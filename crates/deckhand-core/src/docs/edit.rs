@@ -2,7 +2,7 @@
 //!
 //! Every batch is of one text: its places are bytes of that text, in order, and no two edits overlap.
 
-use std::{ops::Range, sync::Arc};
+use std::sync::Arc;
 
 use deckhand_protocol::{command::files::DocChange, number::Count};
 
@@ -46,37 +46,10 @@ pub fn len_before(len: usize, edits: &[Edit]) -> usize {
 /// Whoever does `theirs` and then this has the same text as whoever does it the other way round, with the other order.
 /// `edit_cases` has examples, which every client's own `transform` is tested by.
 pub fn transform(ours: &[Edit], theirs: &[Edit], ours_first: bool) -> Vec<Edit> {
-    moved(ours, theirs, ours_first, |_, _, _| {})
-}
-/// The same, and its inverse. `back`: the inverse of `ours`.
-pub fn transform_both(ours: &[Edit], back: &[Edit], theirs: &[Edit], ours_first: bool) -> (Vec<Edit>, Vec<Edit>) {
-    let mut deleted: Vec<String> = vec![];
-    let out = moved(ours, theirs, ours_first, |to, of, part| {
-        deleted.resize(to + 1, String::new());
-        deleted[to].push_str(&back[of].insert[part]);
-    });
-    deleted.resize(out.len(), String::new());
-    let back = inverse(&out, deleted.into_iter());
-    (out, back)
-}
-/// The batch that takes `edits` back, by the texts that they delete.
-pub fn inverse(edits: &[Edit], deleted: impl Iterator<Item = String>) -> Vec<Edit> {
-    let (mut put, mut gone) = (0, 0);
-    let back = |(edit, deleted): (&Edit, String)| {
-        let at = edit.at + put - gone;
-        put += edit.insert.len();
-        gone += edit.delete;
-        Edit { at, delete: edit.insert.len(), insert: deleted.into() }
-    };
-    edits.iter().zip(deleted).map(back).collect()
-}
-
-/// `deletes`: that an edit that comes out, by its number, deletes this part of what one of ours did.
-fn moved(ours: &[Edit], theirs: &[Edit], ours_first: bool, mut deletes: impl FnMut(usize, usize, Range<usize>)) -> Vec<Edit> {
     let mut out: Vec<Edit> = vec![];
     // which of theirs are wholly before our edit, and what they put in and took away
     let (mut next, mut put, mut gone) = (0, 0, 0);
-    for (n, our) in ours.iter().enumerate() {
+    for our in ours {
         while let Some(their) = theirs.get(next).filter(|their| their.end() < our.at || their.delete > 0 && their.end() == our.at) {
             put += their.insert.len();
             gone += their.delete;
@@ -108,7 +81,6 @@ fn moved(ours: &[Edit], theirs: &[Edit], ours_first: bool, mut deletes: impl FnM
                     Some(last) => last.delete += to - from,
                     None => out.push(Edit { at, delete: to - from, insert: "".into() }),
                 }
-                deletes(out.len() - 1, n, from - our.at..to - our.at);
             }
         };
         for their in theirs.iter().take_while(|their| their.at < our.end()) {
@@ -121,113 +93,14 @@ fn moved(ours: &[Edit], theirs: &[Edit], ours_first: bool, mut deletes: impl FnM
     }
     out
 }
-
-/// Whether both make the same text of every text. (One deletion can be written as two that touch.)
-pub fn do_the_same(a: &[Edit], b: &[Edit]) -> bool {
-    let merged = |edits: &[Edit]| {
-        let mut out: Vec<(usize, usize, String)> = vec![];
-        for edit in edits {
-            match out.last_mut() {
-                Some((at, delete, insert)) if *at + *delete == edit.at => {
-                    *delete += edit.delete;
-                    insert.push_str(&edit.insert);
-                }
-                _ => out.push((edit.at, edit.delete, edit.insert.to_string())),
-            }
-        }
-        out
+/// The batch that takes `edits` back, by the texts that they delete.
+pub fn inverse(edits: &[Edit], deleted: impl Iterator<Item = String>) -> Vec<Edit> {
+    let (mut put, mut gone) = (0, 0);
+    let back = |(edit, deleted): (&Edit, String)| {
+        let at = edit.at + put - gone;
+        put += edit.insert.len();
+        gone += edit.delete;
+        Edit { at, delete: edit.insert.len(), insert: deleted.into() }
     };
-    a == b || merged(a) == merged(b)
-}
-
-/// One batch that does what `first` does and then `then`, which is of the text after `first`.
-pub fn joined(first: &[Edit], then: &[Edit]) -> Vec<Edit> {
-    let mut on = Joining { first: first.iter(), next: None, put: "", at: 0, open: None, out: vec![] };
-    on.next = on.first.next();
-    let mut at = 0;
-    for edit in then {
-        on.pass(edit.at - at, false);
-        on.insert(&edit.insert);
-        on.pass(edit.delete, true);
-        at = edit.end();
-    }
-    on.done()
-}
-/// Goes through the text between the two batches, and says what became of each part of it since the text before both.
-struct Joining<'a> {
-    first: std::slice::Iter<'a, Edit>,
-    next: Option<&'a Edit>,
-    /// What is still to come of a text that `first` put in.
-    put: &'a str,
-    /// How far it is through the text before both.
-    at: usize,
-    /// The edit that is being made: there is nothing between it and here that stays.
-    open: Option<(usize, usize, String)>,
-    out: Vec<Edit>,
-}
-impl Joining<'_> {
-    fn pass(&mut self, mut n: usize, goes: bool) {
-        while n > 0 {
-            if !self.put.is_empty() {
-                let (now, rest) = self.put.split_at(n.min(self.put.len()));
-                if !goes {
-                    self.insert(now);
-                }
-                self.put = rest;
-                n -= now.len();
-                continue;
-            }
-            let until = self.next.map_or(usize::MAX, |edit| edit.at - self.at);
-            if until == 0 {
-                self.begin();
-                continue;
-            }
-            let now = n.min(until);
-            if goes {
-                self.delete(now)
-            } else {
-                self.keep(now)
-            }
-            n -= now;
-        }
-    }
-    /// The next edit of `first` is here.
-    fn begin(&mut self) {
-        let edit = self.next.take().expect("there is one");
-        self.delete(edit.delete);
-        self.put = &edit.insert;
-        self.next = self.first.next();
-    }
-    fn open(&mut self) -> &mut (usize, usize, String) {
-        self.open.get_or_insert((self.at, 0, String::new()))
-    }
-    fn insert(&mut self, text: &str) {
-        self.open().2.push_str(text);
-    }
-    fn delete(&mut self, n: usize) {
-        self.open().1 += n;
-        self.at += n;
-    }
-    fn keep(&mut self, n: usize) {
-        self.close();
-        self.at += n;
-    }
-    fn close(&mut self) {
-        if let Some((at, delete, insert)) = self.open.take().filter(|(_, delete, insert)| *delete > 0 || !insert.is_empty()) {
-            self.out.push(Edit { at, delete, insert: insert.into() });
-        }
-    }
-    fn done(mut self) -> Vec<Edit> {
-        loop {
-            let put = std::mem::take(&mut self.put);
-            self.insert(put);
-            let Some(edit) = self.next else { break };
-            if edit.at > self.at {
-                self.keep(edit.at - self.at);
-            }
-            self.begin();
-        }
-        self.close();
-        self.out
-    }
+    edits.iter().zip(deleted).map(back).collect()
 }

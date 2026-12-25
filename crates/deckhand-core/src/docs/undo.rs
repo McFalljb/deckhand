@@ -1,20 +1,21 @@
 //! What was done to a document, and the batch that takes it back. Nothing in here knows a document.
 //!
-//! To take a batch back, its inverse is moved over everything that came after it. On its way it would get lost: type `a`,
-//! delete it, and take the deletion back. The inverse of the first is to delete that `a`, finds it deleted, and does nothing
-//! from then on, though the `a` is there again. So **a batch and the one that took it back count as if neither had been**,
-//! and what others wrote in between is moved to where it would be without them. That is done only where it comes to exactly
-//! what was done then, and only as long as it takes no more than `STEPS_MAX`. Else both count like any other batch. So the
-//! batches that are left always lead from the old text to the new one.
+//! **Every text that was put in keeps its place, seen or not.** What somebody deletes is only not seen any more. So to take a
+//! batch back is to show again what it hid and to hide what it put in, wherever that is by now, and nobody has to guess where a
+//! text belongs that comes back. A batch that took another one back is read the same way. Then whatever is behind two that
+//! undo each other is as if neither had been.
 //!
-//! What it can't do: several people type at the very same place, and the only letter that told the order of their texts is
-//! taken back. Then a text that was deleted and brought back there can stay when the rest is undone. Nobody else's is touched.
+//! All this is made anew from the history for each undo, and forgotten. It begins as far back as the undos in it reach. What
+//! the history doesn't reach back to any more counts as a text of its own: only then can something of one's own stay.
+//!
+//! Two rules for several people: what somebody deleted comes when they take that back, also if whoever wrote it has taken it back
+//! meanwhile. And what isn't seen changes for nobody: a redo doesn't delete once more what somebody else has deleted by then.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use deckhand_protocol::{caller::Caller, id::TabId, number::Serial};
 
-use super::edit::{Edit, do_the_same, joined, transform, transform_both};
+use super::edit::Edit;
 
 /// What made one revision of a text.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,10 +54,8 @@ impl Revs {
         self.0[0].0
     }
     fn has(&self, rev: u64) -> bool {
-        self.0.iter().any(|(first, last)| (*first..=*last).contains(&rev))
-    }
-    fn count(&self) -> u64 {
-        self.0.iter().map(|(first, last)| last - first + 1).sum()
+        let after = self.0.partition_point(|(first, _)| *first <= rev);
+        after > 0 && rev <= self.0[after - 1].1
     }
 }
 
@@ -99,62 +98,254 @@ pub fn goes_on(stack: &mut Stack, whose: &Whose, by: Serial, group: Serial, rev:
     true
 }
 
-/// How many batches are moved in all to count others out, for one undo: some 20 ms. A hundred undos before it that each went back
-/// over 500 batches of somebody else need as many.
-const STEPS_MAX: usize = 50_000;
+/// What one undo may cost, in chunks that are passed: with the batch that comes of it some 100 ms. 200,000 edits since what is
+/// taken back cost less than that, and 300,000 more.
+const COST_MAX: usize = 40_000_000;
+/// To look at a piece, and to do an edit.
+const COST_OF_A_PIECE: usize = 4;
+const COST_OF_AN_EDIT: usize = 128;
 
-/// A batch on a way from an old text to a newer one.
+/// A text that was put in, or that was there at the beginning, or a part of one.
 #[derive(Clone)]
-struct Way {
-    rev: u64,
-    by: Serial,
-    edits: Arc<[Edit]>,
-    back: Arc<[Edit]>,
+struct Piece<'a> {
+    len: usize,
+    /// Empty as long as nobody has deleted what was there at the beginning, and nobody asks for it.
+    says: &'a str,
+    /// The batch that put it in, or that brought that back. 0: it was there at the beginning.
+    put: u64,
+    /// The batch that hid it, if it isn't seen. If that is `put`: by taking back that it was put in.
+    hid: Option<u64>,
+    /// The batches that took back somebody's deletion of it. Each of them can be taken back, too.
+    given: Vec<u64>,
 }
-
-/// The batch that takes `which` back, for the text after all of `history`. That begins with the first of `which`, and has every
-/// revision since. `by`: whoever takes it back. Their text comes before that of a higher serial, as always.
-pub fn taken_back(history: &[(u64, &Batch)], which: &Revs, by: Serial) -> Vec<Edit> {
-    let mut way: Vec<Way> = vec![];
-    let mut steps = 0;
-    for (rev, batch) in history {
-        let as_if_neither = batch.undoes.as_ref().and_then(|undoes| {
-            let from = way.iter().position(|it| undoes.has(it.rev))?;
-            // (what stood between two texts and told their order can be taken back by now. Then it is one of the other two)
-            [batch.by, Serial::from(0), Serial::MAX].into_iter().find_map(|by| {
-                steps += way.len() - from;
-                let (others, back) = if steps > STEPS_MAX { None } else { without(&way[from..], undoes, by) }?;
-                do_the_same(&back, &batch.edits).then_some((from, others))
-            })
-        });
-        match as_if_neither {
-            Some((from, others)) => {
-                way.truncate(from);
-                way.extend(others);
-            }
-            None => way.push(Way { rev: *rev, by: batch.by, edits: batch.edits.clone(), back: batch.back.clone() }),
+impl<'a> Piece<'a> {
+    fn new(len: usize, says: &'a str, put: u64) -> Self {
+        Self { len, says, put, hid: None, given: vec![] }
+    }
+    fn is_seen(&self) -> bool {
+        self.hid.is_none()
+    }
+    /// Its end, from `at` on.
+    fn split_off(&mut self, at: usize) -> Self {
+        let (says, rest) = if self.says.is_empty() { ("", "") } else { self.says.split_at(at) };
+        let end = Self { len: self.len - at, says: rest, ..self.clone() };
+        (self.len, self.says) = (at, says);
+        end
+    }
+    /// Whether it is seen where it wasn't, or the other way round, without `which`.
+    fn turns(&self, which: &Revs) -> bool {
+        match self.hid {
+            // (they can have put it in themselves before they deleted it. Then it wasn't there before either)
+            Some(hid) => which.has(hid) && (hid == self.put || !which.has(self.put)),
+            None => which.has(self.put) || self.given.iter().any(|rev| which.has(*rev)),
         }
     }
-    let (_, back) = without(&way, which, by).expect("whatever can be taken back wasn't yet, so it is on the way");
-    back
-}
-
-/// The same way without `which`, and the batch that leads from the end of this one to the end of that. `None`: not all of
-/// them are on it.
-fn without(way: &[Way], which: &Revs, by: Serial) -> Option<(Vec<Way>, Vec<Edit>)> {
-    let (mut others, mut out, mut found) = (vec![], vec![], 0);
-    for it in way {
-        if which.has(it.rev) {
-            out = joined(&it.back, &out);
-            found += 1;
-        } else if out.is_empty() {
-            others.push(it.clone());
+    /// It turns, because `rev` takes `which` back.
+    fn turn(&mut self, which: &Revs, rev: u64) {
+        let is_put = which.has(self.put);
+        if is_put {
+            self.put = rev;
+        } else if self.is_seen() {
+            self.given.retain(|rev| !which.has(*rev));
         } else {
-            let first = by < it.by;
-            let (edits, back) = transform_both(&it.edits, &it.back, &out, !first);
-            out = transform(&out, &it.edits, first);
-            others.push(Way { edits: edits.into(), back: back.into(), ..*it });
+            self.given.push(rev);
+        }
+        self.hid = if self.is_seen() { Some(rev) } else { None };
+    }
+}
+
+/// Every piece in its place. In chunks, so that a place in the text is found without a look at all of them.
+struct Pieces<'a> {
+    chunks: Vec<Chunk<'a>>,
+    /// The most pieces that a chunk has.
+    most: usize,
+    cost: usize,
+}
+struct Chunk<'a> {
+    /// How long the text in it is that is seen.
+    seen: usize,
+    pieces: Vec<Piece<'a>>,
+}
+impl<'a> Chunk<'a> {
+    fn new(pieces: Vec<Piece<'a>>) -> Self {
+        Self { seen: pieces.iter().filter(|it| it.is_seen()).map(|it| it.len).sum(), pieces }
+    }
+}
+/// Pieces in a chunk, about. One that has more after a batch is divided.
+const CHUNK: usize = 64;
+/// Between two pieces: a chunk, and how many of its pieces are before it.
+type Place = (usize, usize);
+
+impl<'a> Pieces<'a> {
+    /// The chunk of the next piece, if this isn't the end.
+    fn next(&mut self, at: &mut Place) -> Option<&mut Chunk<'a>> {
+        self.cost += COST_OF_A_PIECE;
+        while at.1 == self.chunks.get(at.0)?.pieces.len() {
+            *at = (at.0 + 1, 0);
+        }
+        self.chunks.get_mut(at.0)
+    }
+    fn insert(&mut self, at: Place, piece: Piece<'a>) {
+        let pieces = &mut self.chunks[at.0].pieces;
+        pieces.insert(at.1, piece);
+        self.most = self.most.max(pieces.len());
+    }
+    /// Goes on over so much that is seen, and is right behind it: before whatever isn't seen there.
+    fn pass(&mut self, at: &mut Place, mut seen: usize) {
+        while seen > 0 {
+            if at.1 == 0 && self.chunks[at.0].seen < seen {
+                self.cost += 1;
+                seen -= self.chunks[at.0].seen;
+                at.0 += 1;
+                continue;
+            }
+            let chunk = self.next(at).expect("an edit is within its text");
+            let piece = &mut chunk.pieces[at.1];
+            at.1 += 1;
+            if piece.is_seen() && piece.len > seen {
+                let end = piece.split_off(seen);
+                return self.insert(*at, end);
+            }
+            seen -= if piece.is_seen() { piece.len } else { 0 };
         }
     }
-    (found == which.count()).then_some((others, out))
+    /// Hides so much from here on. `says`: that text.
+    fn hide(&mut self, at: &mut Place, mut says: &'a str, rev: u64) {
+        while !says.is_empty() {
+            let chunk = self.next(at).expect("an edit is within its text");
+            let piece = &mut chunk.pieces[at.1];
+            at.1 += 1;
+            if !piece.is_seen() {
+                continue;
+            }
+            let end = (piece.len > says.len()).then(|| piece.split_off(says.len()));
+            (piece.says, says) = says.split_at(piece.len);
+            piece.hid = Some(rev);
+            chunk.seen -= piece.len;
+            if let Some(end) = end {
+                self.insert(*at, end);
+            }
+        }
+    }
+    fn put(&mut self, at: &mut Place, says: &'a str, rev: u64) {
+        if !says.is_empty() {
+            self.insert(*at, Piece::new(says.len(), says, rev));
+            self.chunks[at.0].seen += says.len();
+            at.1 += 1;
+        }
+    }
+    /// Turns what is without `which` here, if that is what this edit did: all that it deleted, and what it put in there.
+    fn turn(&mut self, at: &mut Place, which: &Revs, edit: &Edit, rev: u64) -> bool {
+        for does in [false, true] {
+            let (mut place, mut delete, mut insert) = (*at, edit.delete, &*edit.insert);
+            while delete > 0 || !insert.is_empty() {
+                let Some(chunk) = self.next(&mut place) else { return false };
+                let piece = &mut chunk.pieces[place.1];
+                place.1 += 1;
+                let turns = piece.turns(which);
+                if piece.is_seen() {
+                    if !turns || piece.len > delete {
+                        return false;
+                    }
+                    delete -= piece.len;
+                } else if turns {
+                    let Some(rest) = insert.strip_prefix(piece.says) else { return false };
+                    insert = rest;
+                }
+                if turns && does {
+                    chunk.seen = if piece.is_seen() { chunk.seen - piece.len } else { chunk.seen + piece.len };
+                    piece.turn(which, rev);
+                }
+            }
+            *at = if does { place } else { *at };
+        }
+        true
+    }
+    fn takes(&mut self, rev: u64, batch: &'a Batch, undoes: Option<&Revs>) {
+        self.cost += COST_OF_AN_EDIT * batch.edits.len();
+        let (mut at, mut end) = ((0, 0), 0);
+        for (edit, back) in batch.edits.iter().zip(&*batch.back) {
+            self.pass(&mut at, edit.at - end);
+            end = edit.end();
+            if !undoes.is_some_and(|which| self.turn(&mut at, which, edit, rev)) {
+                self.hide(&mut at, &back.insert, rev);
+                self.put(&mut at, &edit.insert, rev);
+            }
+        }
+        if self.most > 2 * CHUNK {
+            self.divide();
+        }
+    }
+    fn divide(&mut self) {
+        self.most = 0;
+        self.cost += self.chunks.len();
+        for mut chunk in std::mem::take(&mut self.chunks) {
+            if chunk.pieces.len() > 2 * CHUNK {
+                let mut pieces = chunk.pieces.into_iter();
+                while pieces.len() > CHUNK {
+                    self.chunks.push(Chunk::new(pieces.by_ref().take(CHUNK).collect()));
+                }
+                chunk = Chunk::new(pieces.collect());
+            }
+            self.chunks.push(chunk);
+        }
+    }
+}
+
+/// The batch that takes `which` back, for the text after all of `history`. That has every revision up to now, and `which` among
+/// them. `None`: too much has changed since.
+pub fn taken_back(history: &[(u64, &Batch)], which: &Revs) -> Option<Vec<Edit>> {
+    // An undo and the redo right behind it leave everything as it was: neither is looked at, and that redo stands for what the undo
+    // took back. The same goes for a redo and an undo.
+    let mut is: BTreeMap<u64, &Revs> = BTreeMap::new();
+    let mut way: Vec<(u64, &Batch, Option<&Revs>)> = vec![];
+    for (rev, batch) in history {
+        let undoes = batch.undoes.as_ref();
+        if let Some((last, _, Some(before))) = way.last()
+            && undoes == Some(&Revs::one(*last))
+        {
+            is.insert(*rev, before);
+            way.pop();
+            continue;
+        }
+        // (if it isn't known any more what it took back, it is an edit like any other)
+        let undoes = undoes.map(|it| is.get(&it.first()).copied().unwrap_or(it)).filter(|it| it.first() >= history[0].0);
+        way.push((*rev, batch, undoes));
+    }
+    let which = is.get(&which.first()).copied().unwrap_or(which);
+    // (what was done last is known without all this)
+    if let Some((last, batch, _)) = way.last()
+        && *which == Revs::one(*last)
+    {
+        return Some(batch.back.to_vec());
+    }
+    // What an undo took back has to be known, too.
+    let mut first = which.first();
+    for (rev, _, undoes) in way.iter().rev() {
+        if *rev < first {
+            break;
+        }
+        first = undoes.map_or(first, |undoes| first.min(undoes.first()));
+    }
+    // (more than any text has: its end is never reached)
+    let all = Piece::new(usize::MAX / 4, "", 0);
+    let mut pieces = Pieces { chunks: vec![Chunk::new(vec![all])], most: 1, cost: 0 };
+    for (rev, batch, undoes) in way.into_iter().filter(|(rev, ..)| *rev >= first) {
+        pieces.takes(rev, batch, undoes);
+        if pieces.cost > COST_MAX {
+            return None;
+        }
+    }
+    let (mut at, mut out): (usize, Vec<(usize, usize, String)>) = (0, vec![]);
+    for piece in pieces.chunks.iter().flat_map(|chunk| &chunk.pieces) {
+        if piece.turns(which) {
+            if !out.last().is_some_and(|(last, delete, _)| last + delete == at) {
+                out.push((at, 0, String::new()));
+            }
+            let (_, delete, insert) = out.last_mut().expect("just there");
+            if piece.is_seen() { *delete += piece.len } else { insert.push_str(piece.says) }
+        }
+        at += if piece.is_seen() { piece.len } else { 0 };
+    }
+    Some(out.into_iter().map(|(at, delete, insert)| Edit { at, delete, insert: insert.into() }).collect())
 }

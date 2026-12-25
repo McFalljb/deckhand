@@ -11,7 +11,7 @@ use deckhand_protocol::number::Serial;
 use serde_json::json;
 
 use super::{
-    edit::{self, Edit, joined, transform},
+    edit::{self, Edit, transform},
     text::Text,
 };
 
@@ -129,8 +129,6 @@ fn two_batches_come_to_what_the_model_says() {
                     let between = after(&whole, first);
                     assert!(is_a_batch(&between, then), "{first:?}, then {then:?}");
                     assert_eq!(after(&between, then), want, "{first:?}, then {then:?}");
-                    let both = joined(first, then);
-                    assert!(is_a_batch(&whole, &both) && after(&whole, &both) == want, "{first:?} and {then:?} in one: {both:?}");
                 }
                 cases += 1;
                 splits += usize::from(a_moved.len() > a_edits.len());
@@ -157,8 +155,9 @@ fn some(dice: &mut Dice, units: &[Unit], text: usize, near: usize) -> Vec<(usize
 
 #[test]
 fn the_web_client_is_tested_by_what_this_transform_does() {
-    let units: [Unit; 7] = ["a", "b", " ", "é", "€", "𝄞", "\r\n"];
-    let (mut dice, mut cases, mut seen) = (Dice(11), vec![], [0; 7]);
+    // (the last ones make one letter with what is before them, and an edit can still be between)
+    let units: [Unit; 11] = ["a", "b", " ", "é", "€", "𝄞", "\r\n", "\t", "👩", "\u{200d}", "\u{301}"];
+    let (mut dice, mut cases, mut seen) = (Dice(11), vec![], [0; 10]);
     for n in 0..CASES {
         let length = dice.below(12);
         let text = dice.units(&units, length);
@@ -167,10 +166,14 @@ fn the_web_client_is_tested_by_what_this_transform_does() {
         if n % 10 == 0 {
             b = vec![(0, text.len(), vec![])];
         }
-        // (small ones, too: as texts `9` comes after `10`)
+        // Small ones, too: as texts `9` comes after `10`. And real ones, that differ only in the last bits: as a `Number` in JavaScript
+        // both are the same.
         let bits = [4, 8, 64][n % 3];
         let mut serial = || Serial::random(dice.next() >> (64 - bits));
-        let (a_serial, b_serial) = (serial(), serial());
+        let (mut a_serial, mut b_serial) = (serial(), serial());
+        if n % 4 == 0 {
+            [a_serial, b_serial] = [1 + n / 4 % 2, 2 - n / 4 % 2].map(|run| Serial::new(2 << 60 | run as u64).unwrap());
+        }
         if a_serial == b_serial {
             continue;
         }
@@ -181,7 +184,18 @@ fn the_web_client_is_tested_by_what_this_transform_does() {
         let end = a_marks.over(&b_marks, a_first).after(&b_marks.after(&text)).concat();
         assert_eq!((after(&after(&whole, &b), &a_moved), after(&after(&whole, &a), &b_moved)), (end.clone(), end.clone()), "{whole:?}, {a:?}, {b:?}");
         let wrong = after(&after(&whole, &b), &transform(&a, &b, !a_first));
-        let has = [whole.contains('é'), whole.contains('𝄞'), whole.contains("\r\n"), a_moved.len() > a.len(), wrong != end, a_moved.len() < a.len(), whole.is_empty()];
+        let has = [
+            whole.contains('é'),
+            whole.contains('𝄞'),
+            whole.contains("\r\n"),
+            whole.contains('\t'),
+            whole.contains("👩\u{200d}") || whole.contains("e\u{301}"),
+            a_moved.len() > a.len(),
+            wrong != end,
+            n % 4 == 0 && wrong != end,
+            a_moved.len() < a.len(),
+            whole.is_empty(),
+        ];
         seen.iter_mut().zip(has).for_each(|(seen, has)| *seen += usize::from(has));
         let side = |serial: Serial, edits: &[Edit]| json!({ "serial": serial, "changes": edit::tell(edits) });
         cases.push(json!({ "text": whole, "a": side(a_serial, &a), "b": side(b_serial, &b), "end": end }).to_string());

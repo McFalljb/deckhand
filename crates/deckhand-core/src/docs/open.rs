@@ -212,6 +212,7 @@ impl Step for Opening {
         if cx.model.docs.at(&place).is_some() {
             return self.0.run(cx);
         }
+        // (D2: that two names are one file is known only here, once it was read)
         let read = came?;
         if read.place != place {
             return self.0.run(cx);

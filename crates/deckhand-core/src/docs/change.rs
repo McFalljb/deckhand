@@ -53,7 +53,8 @@ fn serial(who: &Caller, client: Option<ClientId>) -> Serial {
     Serial::new(kind << 60 | run).expect("less than 2^63")
 }
 
-/// What a batch is to the undo.
+/// What a batch is to the undo. (D2: what comes from the disk needs one of its own. It counts as saved before `patch::tell` says so,
+/// everybody is told of it, also whoever asked, and nobody can undo it.)
 pub enum How {
     Edit(Option<Serial>),
     /// These were done, and are taken back.
@@ -161,11 +162,11 @@ fn takes_back(cx: &mut Cx<'_>, id: DocId, redo: bool) -> Outcome<DocRevReply> {
     let at = stack.iter().rposition(|it| it.whose == author.whose);
     let at = at.ok_or_else(|| refuse(if redo { "There is nothing to redo." } else { "There is nothing to undo." }))?;
     let revs = stack[at].revs.clone();
-    let before = Count::new(revs.first() - 1).expect("it was one");
-    if before < doc.oldest {
-        return Err(refuse("Too much was written since for this to be taken back."));
+    let too_much = || refuse("Too much was written since for this to be taken back.");
+    if revs.first() <= doc.oldest.get() {
+        return Err(too_much());
     }
-    let edits = taken_back(&cx.model.docs.since(id, before), &revs, author.by);
+    let edits = taken_back(&cx.model.docs.since(id, doc.oldest), &revs).ok_or_else(too_much)?;
     if !doc.text.takes(&edits) {
         return Err(refuse("What was written since stands in the way of taking this back."));
     }

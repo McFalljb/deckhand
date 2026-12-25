@@ -536,36 +536,11 @@ impl Sessions {
         let own = |member: &Member| self.tabs.get(&member.tab).filter(|tab| tab.session == session).map(|tab| (member.tab, tab.what()));
         Tabs { known: row.layout.tabs.iter().filter_map(own).collect(), atlas: row.atlas }
     }
-    /// Where a session's tabs are.
-    pub fn layout(&self, session: SessionId) -> Result<Cow<'_, Layout>, Refusal> {
-        Ok(self.session(session)?.layout.as_far_as(&self.tabs_of(session)))
-    }
-    /// What somebody has in front of them there. Who has done nothing there yet is shown what the window has.
-    pub fn sight(&self, session: SessionId, viewer: Viewer) -> Result<Sight, Refusal> {
-        let own = if let Viewer::Client(client) = viewer { self.sights.get(&(session, client)) } else { None };
-        if let Some(own) = own {
-            return Ok(own.clone());
-        }
-        let stored = self.session(session)?;
-        let mut sight = Sight { panes: stored.shown.clone(), covers: self.covers.get(&session).copied().unwrap_or_default() };
-        if let layout @ Cow::Owned(_) = self.layout(session)? {
-            sight.settle(&stored.layout, &layout);
-        }
-        Ok(sight)
-    }
     /// Everybody's who has their own, and the asker's.
     fn sights(&self, session: SessionId, asker: Viewer) -> Vec<(Viewer, Sight)> {
         let others = self.sights.iter().filter(|((of, _), _)| *of == session).map(|((_, client), _)| Viewer::Client(*client));
         let viewers: BTreeSet<_> = others.chain([Viewer::Window, asker]).collect();
         viewers.into_iter().map(|viewer| (viewer, self.sight(session, viewer).expect("the session was looked up"))).collect()
-    }
-    /// From now on whoever looks at this session has their own place there: S4 says so when somebody comes to it.
-    pub fn has_own_place(&mut self, session: SessionId, viewer: Viewer) -> Result<(), Refusal> {
-        let sight = self.sight(session, viewer)?;
-        if let Viewer::Client(client) = viewer {
-            self.sights.insert((session, client), sight);
-        }
-        Ok(())
     }
     /// `now`: nothing, if the session is over.
     fn writes(&mut self, session: SessionId, now: Option<Whole>) {

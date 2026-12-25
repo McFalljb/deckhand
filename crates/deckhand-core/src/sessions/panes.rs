@@ -85,8 +85,9 @@ fn looks_at(_: &Cx<'_>) -> Option<SessionId> {
 /// This client shows that session from now on. **A stand-in** for S4's, too.
 fn looks_there(_: &mut Cx<'_>, _: SessionId) {}
 
-/// How far to the front something comes that is moved. `keys`: whether it is to have the keyboard, if somebody says. Only the user's own hand, or their script, brings it there: an agent
-/// leaves them where they are, and a plugin that may move a tab may not have the leave to take their keyboard.
+/// How far to the front something comes that is moved. `keys`: whether it is to have the keyboard, if somebody says. Only the user's
+/// own hand, or their script, brings it there: an agent leaves them where they are, and a plugin that may move a tab may not have the
+/// leave to take their keyboard.
 fn front(cx: &Cx<'_>, keys: Option<bool>) -> Front {
     match cx.caller {
         _ if keys == Some(false) => Front::Beside,

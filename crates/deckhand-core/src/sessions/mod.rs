@@ -30,6 +30,8 @@ pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
 pub use sight::{Sight, Viewer};
 
+use std::borrow::Cow;
+
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::Exit,
@@ -151,6 +153,31 @@ impl Sessions {
     pub fn with_pane(&self, pane: PaneId) -> Result<SessionId, Refusal> {
         let found = self.sessions.iter().find(|(_, session)| session.layout.side_of(pane).is_some());
         found.map(|(id, _)| *id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {pane}.")))
+    }
+    /// Where a session's tabs are.
+    pub fn layout(&self, session: SessionId) -> Result<Cow<'_, Layout>, Refusal> {
+        Ok(self.session(session)?.layout.as_far_as(&self.tabs_of(session)))
+    }
+    /// What somebody has in front of them there. Who has done nothing there yet is shown what the window has.
+    pub fn sight(&self, session: SessionId, viewer: Viewer) -> Result<Sight, Refusal> {
+        let own = if let Viewer::Client(client) = viewer { self.sights.get(&(session, client)) } else { None };
+        if let Some(own) = own {
+            return Ok(own.clone());
+        }
+        let stored = self.session(session)?;
+        let mut sight = Sight { panes: stored.shown.clone(), covers: self.covers.get(&session).copied().unwrap_or_default() };
+        if let layout @ Cow::Owned(_) = self.layout(session)? {
+            sight.settle(&stored.layout, &layout);
+        }
+        Ok(sight)
+    }
+    /// From now on whoever looks at this session has their own place there: S4 says so when somebody comes to it.
+    pub fn has_own_place(&mut self, session: SessionId, viewer: Viewer) -> Result<(), Refusal> {
+        let sight = self.sight(session, viewer)?;
+        if let Viewer::Client(client) = viewer {
+            self.sights.insert((session, client), sight);
+        }
+        Ok(())
     }
     /// How large all panes together are for whoever looks at them. **A stand-in:** nobody keeps yet what clients say in `Panes`
     /// (`terminal::panes`, W2-E), so nobody knows, and every pane can be split.

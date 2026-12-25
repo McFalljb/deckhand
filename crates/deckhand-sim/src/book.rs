@@ -28,7 +28,10 @@ use deckhand_protocol::{
 };
 use serde_json::Value;
 
-use crate::lane::{Does, What};
+use crate::{
+    judge::{About, Breach},
+    lane::{Does, What},
+};
 
 #[cfg(test)]
 mod tests;
@@ -117,26 +120,6 @@ impl From<&RequestOutcomeReply> for Says {
 }
 fn value(it: &impl serde::Serialize) -> Value {
     serde_json::to_value(it).expect("it was JSON")
-}
-
-/// A rule that was broken, and by what kind of thing: the same two are the same mistake.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Breach {
-    pub rule: &'static str,
-    pub about: &'static str,
-    pub why: String,
-}
-pub fn breaks(rule: &'static str, about: &'static str, why: impl Into<String>) -> ! {
-    std::panic::panic_any(Breach { rule, about, why: why.into() })
-}
-
-/// What a request says of another one, once it is done.
-#[derive(Debug, Clone)]
-pub enum About {
-    Became(usize),
-    /// The other can be refused with this from now on.
-    Unwants(usize, ErrorCode),
-    Agrees(usize, String),
 }
 
 pub struct Asked {
@@ -286,7 +269,7 @@ impl Asked {
     /// The rows that it wrote once are there again, or aren't.
     pub fn has_rows(&mut self, store: &Store) {
         for nth in 0..self.does.len() {
-            let is_there = self.does[nth].is_in(store) == Some(true);
+            let is_there = self.does[nth].was_in(store) == Some(true);
             if self.record.contains(&Was::Came(nth, true)) && matches!(self.does[nth].what, What::Row { shared: false, .. }) && is_there != self.has_made(nth) {
                 self.record.push(Was::Came(nth, is_there));
             }
@@ -536,7 +519,7 @@ impl Asked {
     fn is_made(&self, store: &Store) -> bool {
         self.does.iter().enumerate().all(|(nth, does)| {
             // (what others can take away is as it should be then, too)
-            let is_so = if let What::Row { shared, .. } = does.what { does.is_in(store).unwrap_or(shared) } else { self.has_made(nth) };
+            let is_so = if let What::Row { shared, .. } = does.what { does.was_in(store).unwrap_or(shared) } else { self.has_made(nth) };
             is_so || !does.must
         })
     }
@@ -593,38 +576,9 @@ fn is_unknown(end: &End) -> bool {
 }
 
 impl Does {
-    pub fn is(&self, left: &Left) -> bool {
-        match (&self.what, left) {
-            (What::Acts(what) | What::Looks(what), left) => what == left,
-            (What::Runs(whose), Left::Start(arguments)) => arguments.contains(whose),
-            (What::File { at, .. }, Left::Save(to)) => at == to,
-            _ => false,
-        }
-    }
-    pub fn kind(&self) -> &'static str {
-        match self.what {
-            What::Acts(Left::Call(_)) | What::Looks(Left::Call(_)) => "call",
-            What::Acts(_) => "act",
-            What::Looks(_) => "look",
-            What::Runs(_) => "start",
-            What::Row { .. } => "row",
-            What::File { .. } => "save",
-            What::Nothing => "nothing",
-        }
-    }
     /// Whether the store has this row as it is to be. `None`: it has no such row, or this is none.
-    pub fn is_in(&self, store: &Store) -> Option<bool> {
+    pub fn was_in(&self, store: &Store) -> Option<bool> {
         let What::Row { table, key, .. } = &self.what else { return None };
         store.get(&(table.to_string(), key.clone())).map(|row| self.fits(row))
-    }
-    pub fn fits(&self, row: &str) -> bool {
-        let What::Row { has, .. } = &self.what else { return false };
-        let row: Value = serde_json::from_str(row).expect("a row is JSON");
-        // (all these fields of it, or just this)
-        match has {
-            Value::Object(fields) => fields.iter().all(|(name, value)| row.get(name) == Some(value)),
-            Value::Null => true,
-            other => row == *other,
-        }
     }
 }

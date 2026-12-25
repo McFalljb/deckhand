@@ -63,7 +63,11 @@ type Table = BTreeMap<(String, String), String>;
 pub enum Saw {
     Left(Box<Left>),
     /// A commit: when it was tried, in milliseconds, and whether it was stored.
-    Commit { when: u64, changes: Vec<Change>, stored: bool },
+    Commit {
+        when: u64,
+        changes: Vec<Change>,
+        stored: bool,
+    },
     /// What is said to a client. (Not its views: whoever reads them sees whether they are right.)
     Said(LinkId, Box<CoreMessage>),
 }

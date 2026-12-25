@@ -11,8 +11,8 @@ use std::{
 };
 
 use crate::{
-    book::Breach,
     domains::{ALWAYS, lanes},
+    judge::{Breach, LET_GO},
     lane::Dice,
     run::Run,
 };
@@ -119,6 +119,11 @@ fn listen() {
     });
 }
 
+/// What this breaks, and the run goes on.
+pub fn caught(does: impl FnOnce()) -> Option<Broke> {
+    catch_unwind(AssertUnwindSafe(does)).err().map(|_| BROKE.take().expect("somebody listens"))
+}
+
 /// Plays these steps. `sees`: is given every situation. `is_loud`: it says what happens.
 pub fn runs(steps: &[Step], is_loud: bool, mut sees: impl FnMut(u64)) -> Result<Ran, Broke> {
     listen();
@@ -147,6 +152,8 @@ pub fn runs(steps: &[Step], is_loud: bool, mut sees: impl FnMut(u64)) -> Result<
         run.heals();
         run.at_rest();
         lanes.iter_mut().for_each(|(_, lane)| lane.at_rest(&mut run));
+        run.agree();
+        reached.extend(LET_GO.iter().filter_map(|why| Some((why.to_string(), *run.judge.reached.get(*why)?))));
         reached.append(&mut run.reached);
         let seen = run.desk.there.0.borrow_mut().seen.take();
         Ran { reached, all: seen.expect("`Run::new` wants it").all, turns: run.desk.turns }

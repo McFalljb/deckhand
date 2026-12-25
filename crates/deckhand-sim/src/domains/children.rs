@@ -73,9 +73,9 @@ impl Children {
     fn asks_for_one(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
         let (who, n) = (run.somebody(dice)?, run.next_request());
         let name = format!("child.{}", n + 1);
-        let asked = run.asks(who, a_script(&format!("start {name}")), vec![Does::runs(name.clone())]);
+        let mut asked = run.asks(who, a_script(&format!("start {name}")), vec![Does::runs(name.clone())]);
         // (what it says of a start that the holder didn't do)
-        asked.says.extend([ErrorCode::Busy, ErrorCode::QueueFull, ErrorCode::NotFound, ErrorCode::Interrupted]);
+        asked.in_own_words([ErrorCode::Busy, ErrorCode::QueueFull, ErrorCode::NotFound, ErrorCode::Interrupted]);
         asked.because(ErrorCode::Timeout);
         // (a full disk doesn't let its agent be given anything, and an older store hasn't got it)
         asked.because(ErrorCode::GivenLess);

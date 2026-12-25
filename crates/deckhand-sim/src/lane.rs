@@ -36,6 +36,9 @@ pub struct Does {
     pub must: bool,
     /// It is done also if what comes before it failed, or nobody wanted that any more: the command says so itself.
     pub anyway: bool,
+    /// Nobody waits for it: it leaves at any time after what comes before it, also when the request is over. It counts as done
+    /// by the request all the same.
+    pub beside: bool,
     /// What the store has in this row would be lost with it: the user has agreed to just that.
     pub loses: Option<(&'static str, String)>,
 }
@@ -62,7 +65,7 @@ pub enum What {
 }
 impl Does {
     fn of(what: What) -> Self {
-        Self { what, must: true, anyway: false, loses: None }
+        Self { what, must: true, anyway: false, beside: false, loses: None }
     }
     pub fn acts(what: Left) -> Self {
         Self::of(What::Acts(what))
@@ -98,6 +101,9 @@ impl Does {
     }
     pub fn perhaps(self) -> Self {
         Self { must: false, ..self }
+    }
+    pub fn beside(self) -> Self {
+        Self { beside: true, ..self.perhaps() }
     }
     pub fn anyway(self) -> Self {
         Self { anyway: true, ..self }

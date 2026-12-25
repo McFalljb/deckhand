@@ -11,6 +11,7 @@ mod agents;
 mod book;
 mod domains;
 mod holder;
+mod judge;
 mod lane;
 mod plan;
 mod run;

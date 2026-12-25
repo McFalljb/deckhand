@@ -158,12 +158,15 @@ impl Scripts {
         if script.contains("begin") {
             run.expects(Does::acts(acts(&format!("g{n}"))));
         }
-        let asked = run.asks(who, a_script(&script), does(&script));
+        let mut asked = run.asks(who, a_script(&script), does(&script));
         if script.contains("wait") {
             asked.because(ErrorCode::Timeout);
         }
         if script.contains("refuse") {
-            asked.says.push(ErrorCode::NotNow);
+            asked.in_own_words([ErrorCode::NotNow]);
+        }
+        if script.contains("save") {
+            asked.in_own_words([ErrorCode::NoAccess]);
         }
         self.asked.insert(n, script);
     }
@@ -207,7 +210,7 @@ impl Scripts {
         let (n, script) = dice.one_of(self.asked.iter().filter(|(n, script)| script.contains("of q") && run.book[**n].lives()))?;
         let what = dice.one_of(["set lost.q# vim", "set lost.q# npm", "unset lost.q#"])?.replace('#', &n.to_string());
         // (two can have asked for the same)
-        self.asked.iter().filter(|(_, other)| *other == script).for_each(|(n, _)| run.book[*n].because(ErrorCode::Stale));
+        self.asked.iter().filter(|(_, other)| *other == script).for_each(|(n, _)| run.asked(*n).because(ErrorCode::Stale));
         run.does(|cx| probe::does(cx, &what));
         Some(())
     }
@@ -230,6 +233,7 @@ fn does(script: &str) -> Vec<Does> {
                 continue;
             }
             ["act", name] => Does::acts(acts(name)),
+            ["begin", name] => Does::acts(acts(name)).beside(),
             ["look", name] => Does::looks(Leaves::Job(format!("Looks({name:?})"))),
             ["open", url] => Does::acts(Leaves::Call(CallWhat::OpenOutside(OpenOutside { url: Line::new(url).expect("a line") }))),
             ["copy", text] => Does::looks(Leaves::Call(CallWhat::CopyText(CopyText { text: Text::new(text).expect("a text") }))),

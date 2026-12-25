@@ -38,8 +38,10 @@ use deckhand_protocol::{
 use serde_json::{Value, json};
 
 use crate::{
-    book::{About, Asked, End, Says, Store, Was, breaks},
+    book::{Asked, End, Says, Store, Was},
+    judge::{self, About, Judge, breaks},
     lane::{Dice, Did, Does, What, json},
+    plan::{self, Broke},
 };
 
 /// What a link takes, of views and of all else, before whoever doesn't read it feels that.
@@ -47,6 +49,10 @@ const SMALL: (usize, usize) = (1 << 10, 12 << 10);
 
 /// What an agent is told that has too few rights.
 const NOT_ALLOWED: &[ErrorCode] = &[ErrorCode::NotPermitted, ErrorCode::OutOfReach, ErrorCode::UserOnly, ErrorCode::Stale];
+
+/// Who is there, by their place in `Run::people`.
+pub const WINDOW: usize = 0;
+pub const BROWSER: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -99,7 +105,25 @@ struct Out {
     time: usize,
 }
 
+/// A request in both books.
+pub struct Both<'a>(&'a mut Asked, Option<&'a mut judge::Asked>);
+impl Both<'_> {
+    pub fn because(&mut self, code: ErrorCode) {
+        self.0.because(code);
+        self.1.iter_mut().for_each(|asked| _ = asked.because(code));
+    }
+    pub fn in_own_words<const N: usize>(&mut self, codes: [ErrorCode; N]) {
+        self.0.says.extend(codes);
+        self.1.iter_mut().for_each(|asked| _ = asked.in_own_words(codes));
+    }
+}
+
 pub struct Run {
+    pub judge: Judge,
+    /// What the new judge found, and the old one hasn't.
+    found: Option<Broke>,
+    /// The numbers of the answers that came since somebody last said hello, each with its link.
+    came: Vec<(LinkId, Count)>,
     pub desk: Desk,
     pub people: Vec<Person>,
     pub book: Vec<Asked>,
@@ -167,10 +191,56 @@ impl Run {
         }
         let (book, ids, rows, gone, out, moves, told, last, away, owed, expected, troubles) = Default::default();
         let (calls, old_calls, just_left, heard, dies, windows, starts, reached) = Default::default();
-        let mut run =
-            Self { desk, people, book, ids, rows, store, gone, out, moves, told, last, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, starts, is_loud, reached };
+        let (judge, found, came) = (Judge::new(store.clone()), None, vec![]);
+        let mut run = Self {
+            judge,
+            found,
+            came,
+            desk,
+            people,
+            book,
+            ids,
+            rows,
+            store,
+            gone,
+            out,
+            moves,
+            told,
+            last,
+            away,
+            owed,
+            expected,
+            troubles,
+            calls,
+            old_calls,
+            just_left,
+            heard,
+            dies,
+            windows,
+            starts,
+            is_loud,
+            reached,
+        };
+        for who in 0..run.people.len() {
+            let id = run.people[who].it.run;
+            run.tells(|judge| judge.comes(id, Count::default(), None, &[]));
+        }
         run.sees();
         run
+    }
+    fn tells(&mut self, fact: impl FnOnce(&mut Judge)) {
+        if self.found.is_none() {
+            self.found = plan::caught(|| fact(&mut self.judge));
+        }
+    }
+    /// At the end: whether the new judge has found what the old one didn't.
+    pub fn agree(&mut self) {
+        if let Some(Broke { at, what, why }) = self.found.take() {
+            breaks("only the new judge", what.0.leak(), format!("{} {why} ({at})", what.1));
+        }
+    }
+    pub fn asked(&mut self, n: usize) -> Both<'_> {
+        Both(&mut self.book[n], self.judge.book.get_mut(n))
     }
 
     // ---- for a lane
@@ -194,12 +264,13 @@ impl Run {
     }
     /// `does`: everything that the request changes, starts or asks of others, in this order. Whatever acts and isn't here makes
     /// the run fail.
-    pub fn asks(&mut self, who: usize, command: impl Into<Command>, does: Vec<Does>) -> &mut Asked {
+    pub fn asks(&mut self, who: usize, command: impl Into<Command>, does: Vec<Does>) -> Both<'_> {
         assert!(!does.is_empty(), "say what it does, or that it does `Does::nothing`, and why");
         self.sees();
         let command = command.into();
         let id = self.desk.asks(&mut self.people[who].it, command.clone());
-        self.writes(id, who, command, does, None)
+        let n = self.writes(id, who, command, does, None);
+        self.asked(n)
     }
     /// The same, and it is only on its way: the core hasn't looked at it. (`desk.serves`)
     pub fn puts(&mut self, who: usize, command: impl Into<Command>, does: Vec<Does>) {
@@ -209,8 +280,11 @@ impl Run {
         self.writes(id, who, command, does, None);
     }
     /// Into the book. (What the core did with it already is looked at after that.)
-    fn writes(&mut self, id: RequestId, who: usize, command: Command, does: Vec<Does>, about: Option<About>) -> &mut Asked {
+    fn writes(&mut self, id: RequestId, who: usize, command: Command, does: Vec<Does>, about: Option<About>) -> usize {
         let n = self.book.len();
+        let its = judge::Asked::new(id, who, command.clone(), does.clone(), about.clone());
+        self.tells(|judge| _ = judge.asks(its));
+        let does: Vec<_> = does.into_iter().filter(|does| !does.beside).collect();
         if self.is_loud {
             println!("    {who} asks {id}: {}", json(&command));
         }
@@ -222,12 +296,14 @@ impl Run {
         self.ids.insert(id, n);
         self.book.push(Asked::new(id, who, command, does, about));
         self.is_sent(n);
-        &mut self.book[n]
+        n
     }
     fn is_sent(&mut self, n: usize) {
         let who = self.book[n].who;
         // (what a level doesn't allow is `decide`'s to say, and proved there)
         let may_all = self.people[who].level == Some(Level::Free) && matches!(self.people[who].kind, Kind::Window | Kind::Agent(_));
+        let now = self.now();
+        self.tells(|judge| judge.is_sent(n, now, if may_all { &[] } else { NOT_ALLOWED }));
         let (since, about) = (self.moves(), self.book[n].about.clone());
         if let Some(About::Unwants(other, code)) = about {
             self.book[other].reaches(code);
@@ -287,12 +363,14 @@ impl Run {
             self.troubles.push(code);
         }
         self.live(|_| true).for_each(|asked| asked.may_be(code));
+        self.tells(|judge| judge.trouble(code));
     }
     /// It is over: requests that come after this can't, nor those that go on.
     pub fn no_trouble(&mut self, code: ErrorCode) {
         self.sees();
         self.troubles.retain(|it| *it != code);
         self.live(|_| true).for_each(|asked| asked.is_not(code));
+        self.tells(|judge| judge.no_trouble(code));
     }
     fn live(&mut self, which: impl Fn(&Asked) -> bool) -> impl Iterator<Item = &mut Asked> {
         self.book.iter_mut().filter(move |asked| asked.lives() && which(asked))
@@ -362,6 +440,8 @@ impl Run {
             };
             (how != Ends::Killed || world.may_lack, next)
         };
+        let (runs, when, its) = (self.people.iter().map(|it| it.it.run).collect::<Vec<_>>(), self.now() + 1, next.clone());
+        self.tells(|judge| judge.core_ends(how, its, when, runs));
         for asked in &mut self.book {
             let key = ("requests".to_string(), json(&asked.id));
             asked.notes(Was::CoreEnded { older, lacks: self.store.get(&key) != next.get(&key) });
@@ -384,6 +464,7 @@ impl Run {
     pub fn later(&mut self, by: Duration) {
         self.sees();
         let end = self.now() + by.as_millis() as u64;
+        self.tells(|judge| judge.waits(end));
         for asked in self.live(|asked| asked.waits_for(|_| true) || asked.waits_for_a_worker()) {
             if end - asked.since.0 >= CALL_WAIT.as_millis() as u64 {
                 asked.reaches(ErrorCode::Timeout);
@@ -402,6 +483,7 @@ impl Run {
             self.goes_on_to(at);
         }
         self.goes_on_to(end);
+        self.tells(|judge| judge.passes(end));
     }
     fn goes_on_to(&mut self, at: u64) {
         self.desk.later(Duration::from_millis(at.saturating_sub(self.now())));
@@ -439,6 +521,11 @@ impl Run {
     }
     /// Something that had left is over. `in_time`: the core hadn't given it up.
     fn came(&mut self, at: At, is_done: bool, in_time: bool) -> Option<usize> {
+        let (now, there) = (self.now(), self.desk.there.clone());
+        self.tells(|judge| {
+            let is_all_done = |what: &What| if let What::File { at, text } = what { there.0.borrow().files.get(at).is_some_and(|file| file == text.as_bytes()) } else { is_done };
+            judge.came(at, now, in_time, is_all_done);
+        });
         let Out { n, nth, time } = self.out.remove(&at)?;
         let since = self.moves();
         let is_done = match &self.book[n].does[nth].what {
@@ -464,7 +551,7 @@ impl Run {
         if let Some(n) = self.came(At::Client(call.call.get()), ok, true)
             && !ok
         {
-            self.book[n].says.push(ErrorCode::NotNow);
+            self.asked(n).in_own_words([ErrorCode::NotNow]);
         }
         self.says_again(&call, call.who, ok);
         self.old_calls.push(call);
@@ -480,7 +567,8 @@ impl Run {
     /// `by_them`: it hangs up, and has ended.
     pub fn leaves(&mut self, who: usize, by_them: bool) {
         self.sees();
-        let (run, kind) = (self.people[who].it.run, self.people[who].kind);
+        let (run, kind, now) = (self.people[who].it.run, self.people[who].kind, self.now());
+        self.tells(|judge| judge.goes(run, now, by_them && matches!(kind, Kind::Agent(_) | Kind::Script)));
         if by_them && matches!(kind, Kind::Agent(_) | Kind::Script) {
             // (what waits for somebody else ends with it. Only a call leaves something to see that by.)
             for asked in self.live(|asked| asked.id.client == run) {
@@ -506,6 +594,7 @@ impl Run {
         let theirs = self.calls.extract_if(.., |call| call.who == who).collect::<Vec<_>>();
         self.old_calls.extend(theirs);
         if self.people[who].kind == Kind::Window {
+            self.tells(Judge::window_goes);
             self.out.retain(|at, _| !matches!(at, At::Client(_)));
             self.trouble(ErrorCode::NoWindow);
             self.live(|_| true).for_each(|asked| asked.may_be(ErrorCode::Gone));
@@ -520,6 +609,11 @@ impl Run {
         self.sees();
         let is_same = was == Is::Away && self.people[who].kind != Kind::Browser;
         let mut it = self.people[who].it.clone();
+        self.came.clear();
+        if is_same {
+            let (run, received) = (it.run, it.serial);
+            self.tells(|judge| judge.has(run, received));
+        }
         let came = if is_same { self.desk.tries_to_come_back(&mut it).map(|()| it) } else { self.comes_anew(who) };
         let it = match came {
             Ok(it) => it,
@@ -551,6 +645,8 @@ impl Run {
         if self.is_dead() {
             return Some(());
         }
+        let came: Vec<_> = self.came.iter().filter(|(on, _)| *on == link).map(|(_, serial)| *serial).collect();
+        self.tells(|judge| judge.comes(run, if is_same { received } else { Count::default() }, again, &came));
         match again {
             Some(again) if is_same => self.is_welcomed(link, received, again, seen),
             None if is_known => breaks("whoever comes back within the hour finds all that is theirs", "welcome", format!("{who} is welcomed as if nothing were known of them")),
@@ -616,12 +712,17 @@ impl Run {
         }
         let old = self.people[who].it.clone();
         let said = self.desk.last_words(old.link);
+        let now = self.now();
+        self.tells(|judge| judge.goes(old.run, now, false));
         let is_told = |message: &CoreMessage| matches!(message, CoreMessage::Call(call) if matches!(call.what, CallWhat::CloseWindow(_)));
         assert!(said.iter().any(is_told), "the older window isn't told to close: {said:?}");
         // (what it had asked for can be over by now, for nobody else did what it was to do)
         self.loses_link(who);
         self.desk.leaves(&old);
-        self.is_here_again(who, new.expect("it is the newer one"));
+        let new = new.expect("it is the newer one");
+        let run = new.run;
+        self.is_here_again(who, new);
+        self.tells(|judge| judge.comes(run, Count::default(), None, &[]));
         self.no_trouble(ErrorCode::NoWindow);
         self.hears(who);
         self.asks_after(who);
@@ -642,6 +743,7 @@ impl Run {
         }
         // (what this unit itself brought is judged after this)
         self.live(|asked| asked.who == who).for_each(|asked| NOT_ALLOWED.iter().for_each(|code| asked.reaches(*code)));
+        self.tells(|judge| judge.book.iter_mut().filter(|asked| asked.who == who && asked.lives()).for_each(|asked| NOT_ALLOWED.iter().for_each(|code| asked.reaches(*code))));
         Some(())
     }
     /// Its token is taken back, and so are its links.
@@ -649,6 +751,7 @@ impl Run {
         let (_, caller) = self.agent(who).filter(|_| self.is_here(who))?;
         self.sees();
         self.live(|asked| asked.who == who).for_each(|asked| asked.reaches(ErrorCode::UnknownToken));
+        self.tells(|judge| judge.book.iter_mut().filter(|asked| asked.who == who && asked.lives()).for_each(|asked| asked.reaches(ErrorCode::UnknownToken)));
         self.does(|cx| tokens::revoke(cx, |of| *of == caller));
         self.sees();
         let by = serde_json::to_value(&caller).expect("JSON");
@@ -658,6 +761,7 @@ impl Run {
         // (a full disk keeps it from being done)
         if self.is_dropped(who) {
             self.live(|asked| asked.who == who).for_each(|asked| asked.notes(Was::Unwanted { by_rights: true }));
+            self.tells(|judge| judge.book.iter_mut().filter(|asked| asked.who == who).for_each(|asked| asked.is_unwanted(true)));
             self.hears(who);
             self.people[who].is = Is::Over;
         }
@@ -725,6 +829,8 @@ impl Run {
             && let Some(About::Agrees(other, _) | About::Unwants(other, _)) = &mut self.book[n].about
         {
             *other = self.ids[&of];
+            let its = self.book[n].about.clone();
+            self.tells(|judge| judge.book[n].about = its);
         }
         self.is_sent(n);
         self.desk.says(&self.people[who].it, &ClientMessage::Command(Request { id, command }));
@@ -736,6 +842,7 @@ impl Run {
         self.sees();
         let it = &self.people[who].it;
         let (run, received) = (it.run, it.serial);
+        self.tells(|judge| judge.has(run, received));
         self.has(run, received);
         self.desk.has(&self.people[who].it);
         self.sees();
@@ -801,9 +908,27 @@ impl Run {
         saw.0.into_iter().for_each(|at| _ = self.came(at, true, true));
         for it in saw.1 {
             match it {
-                Saw::Left(left) => self.left(*left),
-                Saw::Commit { changes, stored, .. } => self.commit(changes, stored),
-                Saw::Said(link, message) => self.said(link, *message),
+                Saw::Left(left) => {
+                    let is_expected = left.effect == Effect::Looks || self.expected.iter().any(|does| does.is(&left.what)) || self.is_a_program_of_ours(&left.what);
+                    self.tells(|judge| {
+                        if !judge.left(&left) && !is_expected {
+                            breaks("whatever acts is somebody's", "job", format!("{:?} leaves, and nobody wants it", left.what));
+                        }
+                    });
+                    self.left(*left);
+                }
+                Saw::Commit { when, changes, stored } => {
+                    let its = changes.clone();
+                    self.tells(|judge| judge.commits(when, its, stored));
+                    self.commit(changes, stored);
+                }
+                Saw::Said(link, message) => {
+                    if let CoreMessage::Result(ResultMessage { serial, .. }) | CoreMessage::Finished(Finished { serial, .. }) = &*message {
+                        self.came.push((link, *serial));
+                    }
+                    self.tells(|judge| judge.said(&message));
+                    self.said(link, *message);
+                }
             }
         }
     }

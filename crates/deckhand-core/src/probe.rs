@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -201,7 +202,7 @@ pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
 }
 /// The same for a new file.
 pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
-    cx.begin(on::work(a_new_file(to, text)), Rest::<deckhand_files::save::Saved>(String::new(), PhantomData))
+    cx.begin(on::work(a_new_file(to, text)), Rest::<Saved>(String::new(), PhantomData))
 }
 fn a_new_file(to: &str, text: &str) -> Save {
     Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
@@ -316,6 +317,20 @@ impl<C: Debug + 'static> Step for Rest<C> {
     }
 }
 
+/// The rest of a script, if the file was written. Else it is refused, as whoever saves a text says it.
+#[derive(Debug, Clone, PartialEq)]
+struct Saves(String);
+impl Step for Saves {
+    type Came = Saved;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
+        match came? {
+            Saved::Saved(_) | Saved::NotKept(..) => run(cx, &self.0),
+            Saved::Untouched(_) | Saved::KeptBeside(..) => Err(Refusal::new(ErrorCode::NoAccess, "The file wasn't saved.")),
+        }
+    }
+}
+
 impl<C: Debug + 'static> Unasked for Rest<C> {
     fn still(&self, cx: &Cx<'_>) -> bool {
         cx.model.probe.row("unwanted").is_none()
@@ -385,7 +400,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "look" => return go_on(cx, on::work(Looks(with.into())), rest),
             "act" => return go_on(cx, on::work(Acts(with.into())), rest),
             // (a new file)
-            "save" => return go_on(cx, on::work(a_new_file(two().0, two().1)), rest),
+            "save" => return cx.wait(on::work(a_new_file(two().0, two().1)), Saves(rest.into())),
             other => panic!("a script can't {other}"),
         }
     }

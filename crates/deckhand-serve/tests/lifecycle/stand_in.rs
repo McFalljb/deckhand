@@ -137,16 +137,17 @@ extern "C" fn told_to_end(_: libc::c_int) {
 /// Notes down how it was started, listens, attaches to the holder and has it watch over this program. Once the test is gone it
 /// has the holder end, and itself: so a core that is started then ends what is left.
 fn serve(run: &Path, data: &Path) -> ExitCode {
-    // (GitHub's machine has no test that could be gone)
-    let is_alone = || data.join("stand-in.json").is_file() && !is_wanted(&orders(data));
+    // (on GitHub's machine nobody gives orders, and there is no test that could be gone)
+    let has_orders = || data.join("stand-in.json").is_file();
+    let is_alone = || has_orders() && !is_wanted(&orders(data));
     note_down(run, data);
-    if !is_alone() && orders(data)["core"].as_str().unwrap().starts_with("serves") {
+    let how = if has_orders() && !is_alone() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
+    if how.starts_with("serves") {
         return serve_really(run, data);
     }
     // as every core does, before anything that takes long
     Cores::of(data).make().unwrap();
     let Some(_lock) = lock::be_the_one(&places::data_v2(data)).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
-    let how = if data.join("stand-in.json").is_file() && !is_alone() { orders(data)["core"].as_str().unwrap().to_owned() } else { "runs".into() };
     match how.as_str() {
         "runs" => {}
         "ends" => {

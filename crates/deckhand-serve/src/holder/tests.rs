@@ -289,8 +289,14 @@ fn whoever_was_told_that_there_is_no_room_hears_of_it_once() {
         desk.round();
     }
     assert!(matches!(desk.heard[..], [FromHolder::Room]) && desk.link.has_room());
-    desk.rounds(&mut holder);
-    assert_eq!((desk.heard.len(), holder.heard.last().unwrap().as_str()), (1, "said 1000"));
+    // (on macOS a socket holds only a few KB, so what is left takes many rounds)
+    let mut rounds = 0;
+    while holder.heard.last().is_none_or(|last| last != "said 1000") {
+        desk.rounds(&mut holder);
+        rounds += 1;
+        assert!(rounds < 100, "the last one never comes, after {:?}", holder.heard.last());
+    }
+    assert_eq!(desk.heard.len(), 1);
 }
 
 /// Nothing wakes the core but the question whether the other end is still there, which the wire wants every five seconds, and its

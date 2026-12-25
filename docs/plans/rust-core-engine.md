@@ -122,7 +122,7 @@ let Some(Found { repository, .. }) = git.find(&self.of)?.filter(|found| !found.i
 let did = git.change(&repository, &Ask::new(Change::WorktreeAdd, ["-b".as_ref(), self.branch.as_ref(), "--".as_ref(), at.as_os_str()]))?;
 if !did.is_done() { outside.git(&self.git, UNDOING).change(…) … outside.files().at(&self.at, Last::Itself) … }
 ```
-(compiled and tested as `MakeCheckout`, `engine/proofs/git.rs`.) Keep the `Repository`, not the folder: `find` is for a folder that the user trusts.
+(compiled and tested as `MakeCheckout`, `engine/proofs/git.rs`.) Keep the `Repository`, not the folder: `find` is for a folder that the user trusts. An answer whose `code` is `None` was cut.
 - **`Err`: nothing was done. `Ok`: it began,** and `ran.end` says how it ended. After anything but `Code(0)` a part can be done, or all of it: look again. `left` is a lock or half a clone that is there now. A commit says by itself whether there is one, also if a hook after it failed.
 - **Undoing has a time of its own,** and `AT_MOST` has room for both and for `AFTER` each. After a cancel nothing begins any more: say what is left.
 - **A program that changes something and then ends** (a skill's check, a dock's recipe): `outside.run(&run)`, from `launch::run(cx, ToRun { … })?`. All that it started ends with it. What it said last can have a secret in it.

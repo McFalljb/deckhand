@@ -166,12 +166,15 @@ fn a_large_input_and_a_large_answer_dont_wait_for_each_other() {
         command.args(["-c", script]).current_dir(Path::new("/"));
         ask(command, input.as_bytes(), RunLimits { time: LONG, grace: Duration::ZERO, output }, &|| false)
     };
-    let output = shell("cat", &input, input.len()).unwrap();
-    assert!(output.bytes == input.as_bytes() && !output.cut);
-    let output = shell("cat", &input, input.len() - 1).unwrap();
-    assert!(output.bytes == input.as_bytes()[..input.len() - 1] && output.cut);
+    let answer = shell("cat", &input, input.len()).unwrap();
+    assert!(answer.out == input.as_bytes() && answer.code == Some(0));
+    // more than anybody wants, also without an end: it is ended then, and says so
+    for script in ["cat", "cat; yes"] {
+        let answer = shell(script, &input, input.len() - 1).unwrap();
+        assert!(answer.out == input.as_bytes()[..input.len() - 1] && answer.code.is_none());
+    }
     // one that isn't read is no error
-    let output = shell("exec <&-; echo done; echo wrong >&2; exit 3", &input, 100).unwrap();
-    assert_eq!((output.bytes.as_slice(), output.code, &*output.errors), (&b"done\n"[..], 3, "wrong\n"));
+    let answer = shell("exec <&-; echo done; echo wrong >&2; exit 3", &input, 100).unwrap();
+    assert_eq!((answer.out.as_slice(), answer.code, &*answer.errors), (&b"done\n"[..], Some(3), "wrong\n"));
     assert!(matches!(shell("kill -9 $$", "", 100), Err(RunError::Killed)));
 }

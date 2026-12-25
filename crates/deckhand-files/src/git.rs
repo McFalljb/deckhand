@@ -22,7 +22,7 @@
 //! nobody is there to answer a question. It is the only one, and takes nothing but a message. (Git's own tidying up afterwards goes on
 //! by itself, outside of its process group, as in a terminal.)
 
-pub use crate::program::{AFTER, End, Ran};
+pub use crate::program::{AFTER, Answer, End, Ran};
 
 use crate::acts::Gate;
 use crate::program::{self, GRACE, Output, RunError, RunLimits, SAID};
@@ -420,24 +420,6 @@ impl Kind for Change {
     }
 }
 
-/// What git said.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Answer {
-    /// Its exit code. Some questions are answered with it.
-    pub code: i32,
-    pub out: Vec<u8>,
-    /// Whether there was more than `out`.
-    pub cut: bool,
-    /// The start of what it said was wrong. It can have paths in it.
-    pub errors: String,
-}
-/// (what it said is for whoever asked, and this ends in logs)
-impl fmt::Debug for Answer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Answer({}, {} bytes{})", self.code, self.out.len(), if self.cut { ", and there was more" } else { "" })
-    }
-}
-
 /// What came of a git that was to change something. It was begun.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Did<P = PathBuf> {
@@ -546,7 +528,7 @@ impl<G: Gate> Git<G> {
     }
 
     /// Asks git something at the top of the checkout. An exit code other than 0 isn't an error here. Of the answer it gives so many
-    /// bytes at most.
+    /// bytes at most, and says if there was more.
     pub fn ask(&self, repository: &Repository, ask: &Ask<Look>, most: usize) -> Result<Answer, GitError> {
         ask.check()?;
         self.through(|| {
@@ -649,8 +631,7 @@ impl<G: Gate> Git<G> {
         // (`diff` writes the index: it notes that a file has only another time, in spite of `--no-optional-locks`, and without that such
         // a file looks changed. That runs hooks)
         let git = self.question(repository, ask, ask.what == Look::Diff)?;
-        let Output { bytes, cut, code, errors } = program::ask(git, &ask.input, self.limits(most)?, &|| self.gate.is_stopped())?;
-        Ok(Answer { code, out: bytes, cut, errors })
+        Ok(program::ask(git, &ask.input, self.limits(most)?, &|| self.gate.is_stopped())?)
     }
 
     /// What `HEAD` is. `None`: there is no commit yet.
@@ -706,9 +687,7 @@ impl<G: Gate> Git<G> {
         }
         let args = ["-z", "--stage", "--"].map(OsStr::new).into_iter().chain(names.iter().map(|(path, _)| path.as_os_str()));
         let output = self.answer(repository, &Ask::new(Look::LsFiles, args), SETTINGS)?;
-        if output.cut {
-            return Err(GitError::TooMuch);
-        } else if output.code != 0 {
+        if output.code.ok_or(GitError::TooMuch)? != 0 {
             return Err(GitError::Broken(repository.work_tree.clone(), output.errors));
         }
         let is_one = |path: &Path| output.out.split(|byte| *byte == 0).any(|line| line.starts_with(b"160000 ") && line.ends_with(&[b"\t", path.as_os_str().as_bytes()].concat()));

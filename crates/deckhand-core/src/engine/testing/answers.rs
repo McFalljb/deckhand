@@ -94,7 +94,7 @@ impl Git for MadeUp {
     }
     fn ask(&self, of: &Repository, what: &Ask<git::Look>, most: usize) -> Result<Answer, Refusal> {
         let mut answer: Answer = self.asks(false, of, what)?;
-        answer.cut |= answer.out.len() > most;
+        answer.code = answer.code.filter(|_| answer.out.len() <= most);
         answer.out.truncate(most);
         Ok(answer)
     }
@@ -117,7 +117,7 @@ pub fn repository(work_tree: &str) -> Repository {
 }
 /// Git says this, and all is well.
 pub fn answer(out: impl Into<Vec<u8>>) -> Result<Answer, Refusal> {
-    Ok(Answer { code: 0, out: out.into(), cut: false, errors: String::new() })
+    Ok(Answer { code: Some(0), out: out.into(), errors: String::new() })
 }
 /// What was to change something has ended like this, and said this.
 pub fn ran(end: End, said: impl Into<Vec<u8>>) -> Ran {

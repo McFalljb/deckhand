@@ -4,7 +4,7 @@
 //! | Act | Runs of the user's own programs | What an `Err` means | And an `Ok` |
 //! |---|---|---|---|
 //! | [`find`](Git::find), [`submodules`](Git::submodules) | none | nobody knows | |
-//! | [`ask`](Git::ask) | their filters, like Git LFS | nobody knows | git's own answer. `cut`: there was more |
+//! | [`ask`](Git::ask) | their filters, like Git LFS | nobody knows | git's own answer. `code: None`: there was more |
 //! | [`change`](Git::change) | the same | **nothing was done** | it began. [`Did`] says how it ended |
 //! | [`clone_to`](Git::clone_to) | the same | nothing was done | the same |
 //! | [`commit`](Git::commit) | all that their terminal would: hooks, signing, their environment | nothing was done | the same, and whether there is a commit |
@@ -33,8 +33,8 @@ use deckhand_files::{
     git::{self, GitError},
 };
 pub use deckhand_files::{
-    git::{Answer, Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
-    program::{AFTER, End, Ran},
+    git::{Ask, Change, CloneAs, Found, Head, Look, Repository, Submodule},
+    program::{AFTER, Answer, End, Ran},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
@@ -48,7 +48,7 @@ pub trait Git {
     fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal>;
     /// Those of its submodules that are checked out. No answer says what was changed in one: ask each like any other repository.
     fn submodules(&self, of: &Repository) -> Result<Vec<Submodule>, Refusal>;
-    /// So many bytes of the answer, at most. An exit code other than 0 is an answer, too.
+    /// So many bytes of the answer, at most: with more to say, git is ended, and has no `code`. One other than 0 is an answer, too.
     fn ask(&self, of: &Repository, what: &Ask<Look>, most: usize) -> Result<Answer, Refusal>;
     fn change(&self, of: &Repository, what: &Ask<Change>) -> Result<Did, Refusal>;
     /// Makes a repository of its own from one that is here, where nothing is. Its folder has to be there.

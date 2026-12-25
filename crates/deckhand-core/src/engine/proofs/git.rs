@@ -157,7 +157,7 @@ fn the_made_up_git_keeps_the_rules() {
     answers.to("/w/r: ls-files -z", || answer("a\0b\0"));
     answers.to("/w/r: ls-files -z", || answer("a\0b\0"));
     let list = |most| git.ask(&of, &Ask::new(Look::LsFiles, ["-z"]), most).unwrap();
-    assert_eq!((list(4), list(3)), (answer("a\0b\0").unwrap(), Answer { cut: true, ..answer("a\0b").unwrap() }));
+    assert_eq!((list(4), list(3)), (answer("a\0b\0").unwrap(), Answer { code: None, ..answer("a\0b").unwrap() }));
     // and what it was given to read is there to be looked at
     answers.to("/w/r: commit", || Ok(Committed { did: done().unwrap(), head: Head::New("1234".into()) }));
     assert_eq!(git.commit(&of, "why").unwrap().head, Head::New("1234".into()));

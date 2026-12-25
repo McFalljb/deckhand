@@ -170,9 +170,8 @@ trait Asked: Kind {
 }
 impl Asked for Look {
     fn asks(self, git: &Git<Go>, repository: &Repository, ask: &Ask<Self>) -> Result<(i32, Vec<u8>, String), GitError> {
-        let Answer { code, out, cut, errors } = git.ask(repository, ask, MOST)?;
-        assert!(!cut);
-        Ok((code, out, errors))
+        let Answer { code, out, errors } = git.ask(repository, ask, MOST)?;
+        Ok((code.expect("all of it"), out, errors))
     }
 }
 impl Asked for Change {
@@ -636,7 +635,7 @@ fn a_git_in_the_checkout_is_never_run() {
     let path = &place.env["PATH"];
     for path in [format!(".:{path}"), format!(":{path}"), format!("bin:./bin:{path}"), format!("{path}:.:bin")] {
         let git = system::git(place.with(&[("PATH", &path)]), vec![], LONG, Go);
-        assert_eq!(git.ask(&repository, &Ask::new(Look::RevParse, ["--verify", "HEAD"]), MOST).unwrap().code, 0);
+        assert_eq!(git.ask(&repository, &Ask::new(Look::RevParse, ["--verify", "HEAD"]), MOST).unwrap().code, Some(0));
         git.ask(&repository, &Ask::new(Look::Status, STATUS), MOST).unwrap();
         assert!(!place.was_caught(), "{path}");
     }
@@ -651,9 +650,11 @@ fn an_answer_that_is_cut_says_so() {
     place.write("r/new", "new");
     let repository = place.find("r").repository;
     let ask = |most| place.git(&[]).ask(&repository, &Ask::new(Look::LsFiles, ["-z", "--cached", "--others"]), most).unwrap();
-    for (most, out, cut) in [(0, "", true), (5, "a\0new", false), (6, "a\0new\0", false), (4, "new\0", true)] {
-        let (all, answer) = (ask(MOST).out, ask(most));
-        assert_eq!((answer.code, answer.out.as_slice(), answer.cut), (0, &all[..all.len().min(most)], most < all.len()), "{most} {out:?} {cut}");
+    let all = ask(MOST).out;
+    assert_eq!(all.len(), "a\0new\0".len());
+    for (most, code) in [(0, None), (5, None), (6, Some(0)), (7, Some(0))] {
+        let answer = ask(most);
+        assert_eq!((answer.code, answer.out.as_slice()), (code, &all[..most.min(6)]), "{most}");
     }
 }
 

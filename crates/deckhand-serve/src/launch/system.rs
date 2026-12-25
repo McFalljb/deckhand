@@ -90,7 +90,7 @@ impl System {
         let limits = RunLimits { time: TOOL_WAIT.min(until.saturating_duration_since(Instant::now())), grace: Duration::from_millis(100), output: TOOL_SAYS_MOST };
         let mut command = Command::new(tool);
         command.args(arguments).env_clear().envs(self.environment());
-        let Output { bytes, code, errors, .. } = run(command, &[], limits, &|| false).map_err(|why| format!("{name}: {why}"))?;
+        let Output { bytes, code, errors } = run(command, &[], limits, &|| false).map_err(|why| format!("{name}: {why}"))?;
         let said = String::from_utf8_lossy(&bytes);
         if code == 0 { Ok(said.into_owned()) } else { Err(format!("{name} failed ({code}): {}", format!("{} {}", errors.trim(), said.trim()).trim())) }
     }

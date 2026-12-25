@@ -88,16 +88,31 @@ pub struct Run {
 /// Of what it says is wrong, for a message to the user.
 const ERRORS: usize = 16 * 1024;
 
-/// What a program answered.
+/// What a program answered, whole.
 #[derive(Debug)]
 pub struct Output {
-    /// The start of it, if it is [`cut`](Self::cut), and else all.
     pub bytes: Vec<u8>,
-    pub cut: bool,
     /// Its exit code. Some programs say something with it.
     pub code: i32,
     /// The start of what it said was wrong.
     pub errors: String,
+}
+
+/// What a program answered, or the start of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// Its exit code. Some questions are answered with it. **`None`: it had more to say than `out`,** and was ended then.
+    pub code: Option<i32>,
+    pub out: Vec<u8>,
+    /// The start of what it said was wrong. It can have paths in it.
+    pub errors: String,
+}
+/// (what it said is for whoever asked, and this ends in logs)
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = self.code.map_or("there was more".into(), |code| code.to_string());
+        write!(f, "Answer({code}, {} bytes)", self.out.len())
+    }
 }
 
 #[derive(Debug)]
@@ -176,11 +191,13 @@ struct Heard {
     most: usize,
     is_end: bool,
     is_cut: bool,
+    /// Once there is more, nobody wants any of it, and the program is ended.
+    ends_it: bool,
 }
 
 impl Heard {
     fn start(most: usize) -> Self {
-        Self { bytes: Vec::new(), most, is_end: false, is_cut: false }
+        Self { bytes: Vec::new(), most, is_end: false, is_cut: false, ends_it: false }
     }
 
     fn end(most: usize) -> Self {
@@ -218,16 +235,18 @@ fn read_some(from: &mut impl Read, into: &mut Heard) -> io::Result<bool> {
 /// Runs it, with `input` to read, until `stop` says otherwise. An exit code other than 0 isn't an error here, and too much output is
 /// one. When this returns, nothing that it started runs any more, unless that has left its process group.
 pub fn run(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() -> bool) -> Result<Output, RunError> {
-    let output = ask(command, input, limits, stop)?;
-    if output.cut { Err(RunError::TooMuch) } else { Ok(output) }
+    let Answer { code, out, errors } = ask(command, input, limits, stop)?;
+    Ok(Output { bytes: out, code: code.ok_or(RunError::TooMuch)?, errors })
 }
 
 /// The same for whoever can do something with the start of an output.
-pub fn ask(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() -> bool) -> Result<Output, RunError> {
-    let whole = to_its_end(command, input, limits, [Heard::start(limits.output), Heard::start(ERRORS)], stop)?;
-    let status = whole.by_itself()?;
+pub fn ask(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() -> bool) -> Result<Answer, RunError> {
+    let out = Heard { ends_it: true, ..Heard::start(limits.output) };
+    let whole = to_its_end(command, input, limits, [out, Heard::start(ERRORS)], stop)?;
+    // (also if it had just ended: whether it had, is chance)
+    let code = if whole.heard[0].is_cut { None } else { Some(whole.by_itself()?.code().ok_or(RunError::Killed)?) };
     let [out, err] = whole.heard;
-    Ok(Output { bytes: out.bytes, cut: out.is_cut, code: status.code().ok_or(RunError::Killed)?, errors: String::from_utf8_lossy(&err.bytes).into_owned() })
+    Ok(Answer { code, out: out.bytes, errors: String::from_utf8_lossy(&err.bytes).into_owned() })
 }
 
 /// The same for whoever wants to know how it ended, whatever that is. More output than [`RunLimits::output`], on either side, is
@@ -246,8 +265,8 @@ pub fn act(command: Command, input: &[u8], limits: RunLimits, stop: &dyn Fn() ->
     let end = match ended_by {
         Some(EndedBy::Time) => End::TimeUp,
         Some(EndedBy::Caller) => End::Stopped,
-        // (one that couldn't be heard any more was killed, and that is a signal)
-        None | Some(EndedBy::Deafness(_)) => status.code().map_or_else(|| End::Signal(status.signal().unwrap_or_default()), End::Code),
+        // (one that couldn't be heard any more was killed, and that is a signal. Here nobody has ever heard enough)
+        None | Some(EndedBy::Enough | EndedBy::Deafness(_)) => status.code().map_or_else(|| End::Signal(status.signal().unwrap_or_default()), End::Code),
     };
     Ok(Ran { end, said: said.bytes, cut: said.is_cut })
 }
@@ -276,6 +295,8 @@ struct Whole<const OUTPUTS: usize> {
 enum EndedBy {
     Time,
     Caller,
+    /// [`Heard::ends_it`].
+    Enough,
     /// It couldn't be heard any more.
     Deafness(io::Error),
 }
@@ -283,7 +304,7 @@ enum EndedBy {
 impl<const OUTPUTS: usize> Whole<OUTPUTS> {
     fn by_itself(&self) -> Result<ExitStatus, RunError> {
         match &self.ended_by {
-            None => Ok(self.status),
+            None | Some(EndedBy::Enough) => Ok(self.status),
             Some(EndedBy::Time) => Err(RunError::TimedOut),
             Some(EndedBy::Caller) => Err(RunError::Stopped),
             Some(EndedBy::Deafness(error)) => Err(RunError::Io(io::Error::new(error.kind(), error.to_string()))),
@@ -313,6 +334,7 @@ fn to_its_end<const OUTPUTS: usize>(mut command: Command, input: &[u8], limits: 
     let ended_by = running.hear(input, &mut stdin, &mut outputs, &mut heard, &|| is_late(until), stop);
     if matches!(ended_by, Ok(Some(_))) {
         // it is asked to end, and still heard: nobody can write to a full pipe
+        heard.iter_mut().for_each(|it| it.ends_it = false);
         running.signal(Signal::TERM);
         let until = Instant::now().checked_add(limits.grace);
         let _ = running.hear(&[], &mut stdin, &mut outputs, &mut heard, &|| is_late(until), &|| false);
@@ -356,6 +378,8 @@ impl Running {
             }
             if has_ended {
                 return Ok(None);
+            } else if heard.iter().any(|it| it.ends_it && it.is_cut) {
+                return Ok(Some(EndedBy::Enough));
             } else if stop() {
                 return Ok(Some(EndedBy::Caller));
             } else if is_late() {

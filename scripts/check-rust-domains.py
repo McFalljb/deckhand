@@ -23,7 +23,7 @@ PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
 PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
 PURE += ["deckhand_files::git"]  # the same with the git that somebody gives them: only `system` makes one
-PURE += [f"deckhand_files::program::{it}" for it in ("AFTER", "End", "Ran", "Run", "RunError")]
+PURE += [f"deckhand_files::program::{it}" for it in ("AFTER", "Answer", "End", "Ran", "Run", "RunError")]
 
 failed = False
 

@@ -340,30 +340,84 @@ fn a_lost_link_claims_nothing_until_everything_was_said_anew() {
     assert_eq!((team.state(1), tasks(&mut team)), ("waiting_on_background".into(), before), "the same task, with its id");
 }
 
-/// A task's end, and what a command printed last: the harness's own words for everybody who reads them.
+/// A task's end, and what a command printed last: the harness's own words for everybody who reads them. (`deckhand_files::secrets`
+/// proves which lines those are.)
 #[test]
 fn a_task_ends_with_the_last_lines_that_say_something() {
-    let lines = |output: &str| report::last_lines(output).map(|lines| lines.into_string());
-    let twelve: Vec<_> = (1..=12).map(|n| format!("line {n}")).collect();
-    assert_eq!(lines(&twelve.join("\n\n  \n")).unwrap(), twelve[2..].join("\n"));
-    assert_eq!(lines(" \n\t\n"), None);
-    assert_eq!(lines("\u{1b}[31mred\u{1b}[0m \u{1b}]0;a title\u{7}and \u{1b}]8;;http://x\u{1b}\\link\u{1b}[K\r\n50%\r100%").unwrap(), "red and link\n100%");
-    // Of more than 64 KiB the line that is cut isn't shown, whatever character is there.
-    let long = format!("{}\nlast", "é".repeat(40 << 10));
-    assert_eq!(lines(&long).unwrap(), "last");
-    assert_eq!(lines(&"é".repeat(40 << 10)), None);
-    // No part of a key, also if it began before all that is there, and if it hasn't ended.
-    let key = |label: &str| format!("before\n-----BEGIN {label}PRIVATE KEY-----\nMIIsecret\n-----END {label}PRIVATE KEY-----\nafter");
-    assert_eq!(lines(&key("RSA ")).unwrap(), "before\n[a private key]\nafter");
-    assert_eq!(lines("MIIsecret\n-----END PRIVATE KEY-----\nafter").unwrap(), "[a private key]\nafter");
-    assert_eq!(lines("before\n\u{1b}[1m-----BEGIN PRI\u{1b}[0mVATE KEY-----\nMIIsecret").unwrap(), "before\n[a private key]");
+    let key = |what: &str| format!("before\n-----BEGIN {what}PRIVATE KEY-----\nMIIsecret\n-----END {what}PRIVATE KEY-----\nafter");
+    let lines: Vec<_> = (1..=12).map(|n| format!("line {n}")).collect();
+    // (of a million bytes nobody looks at more than the last)
+    // (in words: the rest of one long word could be a flag whose value comes next, so the line after it would go, too)
+    let long = format!("password=hunter2 {}\nlast", "é ".repeat(400 << 10));
+    let twice = |text: &str| format!("{text}\n{text}");
+    for (printed, kept) in [
+        (lines.join("\n\n  \n"), Some(lines[2..].join("\n"))),
+        (" \n\t\n".into(), None),
+        ("\u{1b}[31mred\u{1b}[0m \u{1b}]0;a title\u{7}and \u{1b}]8;;http://x\u{1b}\\link\u{1b}[K\r\n50%\r100%".into(), Some("red and link\n100%".into())),
+        (key("RSA "), Some(format!("before\n{KEY}\nafter"))),
+        ("before\n\u{1b}[1m-----BEGIN PRI\u{1b}[0mVATE KEY-----\nMIIsecret".into(), Some(format!("before\n{KEY}"))),
+        ("MIIsecret\n-----END PRIVATE KEY-----\nafter".into(), Some(format!("{KEY}\nafter"))),
+        (twice("curl -u me:hunter2 https://example.com"), Some(twice(&format!("curl -u {PLAIN} https://example.com")))),
+        (long, Some("last".into())),
+    ] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.reports(1, &[now(true, &["build"]), json!({ "fact": "task_ended", "task": "build", "exit": { "signal": 9 }, "output": printed })]);
+        let row = &team.row(1).tasks.unwrap()[0];
+        assert_eq!(row.exit, Some(Exit::Signal(9)), "a signal isn't a code");
+        assert_eq!(row.last_output.as_ref().map(|output| output.as_str()), kept.as_deref());
+        assert_eq!(team.told(1), ["task build failed"]);
+    }
+}
+const PLAIN: &str = concat!("[REDA", "CTED]");
+const KEY: &str = concat!("[REDA", "CTED PRIVATE KEY]");
 
+/// Whatever a harness says of a conversation loses its secrets before anybody keeps it: the core, the store, a view, an event, the
+/// domains above. Also a title, for that is often how the first prompt began (v1 `prompt_preview`).
+#[test]
+fn no_secret_of_a_conversation_gets_any_further() {
+    const SECRET: &str = "hunter2-and-more";
+    let says = format!("Use password={SECRET} now");
+    let task = |name: &str| json!({ "task": name, "kind": "command", "title": says, "command": says });
+    let facts = [
+        json!({ "fact": "now", "turn": true, "running": [task("a")], "dialogs": [{ "dialog": "d", "question": says }] }),
+        json!({ "fact": "turn_began", "prompt": says }),
+        json!({ "fact": "subagent_asked", "agent_type": "x", "title": says }),
+        json!({ "fact": "task_began", "task": "b", "kind": "subagent", "title": says, "command": says }),
+        json!({ "fact": "tasks", "running": [task("a"), task("b"), task("c")] }),
+        json!({ "fact": "dialog_opened", "dialog": "e", "question": says }),
+        json!({ "fact": "todos", "todos": [{ "text": says, "state": "done", "doing": says }] }),
+        json!({ "fact": "todo", "todo": "1", "text": says, "doing": says }),
+        json!({ "fact": "task_ended", "task": "a", "failed": true, "message": says, "output": says }),
+        json!({ "fact": "task_ended", "task": "b", "result": says, "warnings": [says], "message": says }),
+        json!({ "fact": "turn_ended", "how": "failed", "message": says, "result": says }),
+    ];
     let mut team = Team::new();
+    let mut script = team.listens();
     team.starts(1, new(1));
-    team.reports(1, &[now(true, &["build"]), json!({ "fact": "task_ended", "task": "build", "exit": { "signal": 9 }, "output": "\u{1b}[31mout of memory\u{1b}[0m\n" })]);
-    let row = &team.row(1).tasks.unwrap()[0];
-    assert_eq!((row.exit, row.last_output.as_ref().unwrap().as_str()), (Some(Exit::Signal(9)), "out of memory"), "a signal isn't a code");
-    assert_eq!(team.told(1), ["task build failed"]);
+    let mut called = child_of(1, 2, true);
+    called.known.title = title(&says, false);
+    team.starts(2, called);
+    let mut heard = vec![];
+    for fact in &facts {
+        team.reports(2, std::slice::from_ref(fact));
+        heard.push(format!("{:?} {:?}", team.row(2), team.row(1)));
+    }
+    team.desk.does(|cx| {
+        known(cx, agent(1), |its| its.title = title(&says, true));
+        heard.push(format!("{:?} {:?}", cx.model.activity.news.get(&agent(1)), cx.model.activity.news.get(&agent(2))));
+    });
+    heard.push(format!("{:?} {:?}", team.desk.hears(&mut script), team.looks_at(1, "agt_2")));
+    heard.push(format!("{:?}", team.desk.there.0.borrow().store));
+    // (what the domains above are given isn't kept here)
+    for all in &heard {
+        assert!(!all.contains(SECRET), "{all}");
+    }
+    assert!(heard.iter().filter(|all| all.contains(PLAIN)).count() > 5, "it was never there: {heard:?}");
+    for fact in facts {
+        let Seen { facts, .. } = seen(&[fact]);
+        assert!(!format!("{:?}", facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>()).contains(SECRET));
+    }
 }
 
 /// What is large is whole only for whoever asks for it.

@@ -24,8 +24,9 @@
 //! nor with whoever started it: neither hears of the other, and what it hadn't been told yet is dropped. A `/clear` does that too, also
 //! if the harness keeps the conversation's id.
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
+use deckhand_files::secrets;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::{self, ActivityState, Came, Exit, Failed, Kept, NeedsUser, NewIds, Odd, Report, Reporter},
@@ -73,6 +74,16 @@ pub struct Known {
     pub account: Option<Account>,
     pub folder: Option<Place>,
     pub title: Option<Title>,
+}
+impl Known {
+    /// A conversation is often called what its first prompt began with.
+    fn loses_secrets(&mut self) {
+        if let Some(title) = &mut self.title
+            && let Cow::Owned(hidden) = secrets::hidden(title.text.told())
+        {
+            title.text = Words::new(&hidden);
+        }
+    }
 }
 /// Two accounts are the same if their folders are, whatever they are called.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -289,7 +300,8 @@ fn line(words: &Words) -> Line {
 /// **Whoever makes an agent says so here,** in the unit that does: after `policy::begins` and before `launch::start`. It is
 /// `NotStarted` until `began`. This is for a new one: `again` is for one that goes on.
 pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
-    let New { role, harness, parent, reporter, answers, known } = new;
+    let New { role, harness, parent, reporter, answers, mut known } = new;
+    known.loses_secrets();
     let (now, task) = (cx.now(), cx.new_id());
     let doing = Doing::new(activity::Activity::new(agent, role, harness, reporter, answers), now);
     let its = &mut cx.model.activity;
@@ -396,7 +408,10 @@ pub fn was_read(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
 }
 /// It is somewhere else now, or is called otherwise.
 pub fn known(cx: &mut Cx<'_>, agent: AgentId, change: impl FnOnce(&mut Known)) {
-    cx.model.activity.change(agent, |row| change(&mut row.known));
+    cx.model.activity.change(agent, |row| {
+        change(&mut row.known);
+        row.known.loses_secrets();
+    });
 }
 pub fn mute(cx: &mut Cx<'_>, agent: AgentId, muted: bool) {
     cx.model.activity.change(agent, |row| row.muted = muted);

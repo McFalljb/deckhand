@@ -71,7 +71,8 @@ state! {
 }
 #[derive(Debug)]
 pub enum News {
-    /// What its integration saw, all of one report. What the agent does by it is known here already: this is for whoever needs more of it.
+    /// What its integration saw, all of one report, without the secrets in its texts. What the agent does by it is known here already:
+    /// this is for whoever needs more of it.
     Saw { agent: AgentId, seen: Seen },
     /// It does something else than before.
     Changed { agent: AgentId, from: ActivityState, to: ActivityState },

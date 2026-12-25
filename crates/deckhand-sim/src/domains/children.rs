@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use deckhand_core::{
-    engine::testing::{self, Ends, What, holder::Asked},
+    engine::testing::{self, Ends, holder::Asked},
     launch,
     probe::{AGENT, a_script},
 };
@@ -110,9 +110,6 @@ impl Children {
             run.desk.cuts(0);
         }
         run.desk.there.0.borrow_mut().holder.dies();
-        // (what still runs is nobody's child, and the core ends it itself)
-        let left: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().filter(|it| it.runs).map(|it| format!("End({:?})", it.id())).collect();
-        left.into_iter().for_each(|end| run.expects(Does::acts(What::Job(end))));
         run.reached("the holder was gone");
         Some(())
     }

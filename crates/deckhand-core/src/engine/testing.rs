@@ -62,8 +62,8 @@ type Table = BTreeMap<(String, String), String>;
 #[derive(Debug)]
 pub enum Saw {
     Left(Box<Left>),
-    /// A commit, and whether it was stored.
-    Commit(Vec<Change>, bool),
+    /// A commit: when it was tried, in milliseconds, and whether it was stored.
+    Commit { when: u64, changes: Vec<Change>, stored: bool },
     /// What is said to a client. (Not its views: whoever reads them sees whether they are right.)
     Said(LinkId, Box<CoreMessage>),
 }
@@ -245,10 +245,10 @@ impl Storage for There {
         if !world.is_done("commit") {
             return Ok(world.revision);
         }
-        let trouble = world.trouble.clone();
+        let (trouble, when) = (world.trouble.clone(), world.now);
         if let Some(seen) = &mut world.seen {
             seen.add(format_args!("commit {lasts:?} {} {changes:?}", trouble.is_none()), &[]);
-            seen.saw.push(Saw::Commit(changes.into(), trouble.is_none()));
+            seen.saw.push(Saw::Commit { when, changes: changes.into(), stored: trouble.is_none() });
         }
         if let Some(why) = trouble {
             return Err(why);
@@ -841,10 +841,8 @@ impl Desk {
         client.welcome = self.is_let_in(link, &client.kind.clone(), ClientRun { id: ClientId(client.run), received: client.serial })?;
         client.link = link;
         client.epoch = client.welcome.store_epoch;
-        if client.welcome.again.is_none() {
-            // (a new run of the core, or it was away for too long)
-            client.serial = Count::default();
-        }
+        // (whatever it had, it counts on from there. Without one the core has nothing of it, and counts from 1.)
+        client.serial = client.welcome.again.map_or(Count::default(), |again| again.after);
         client.has_views = false;
         self.watches(client);
         Ok(())
@@ -853,23 +851,36 @@ impl Desk {
     pub fn reads(&mut self, link: LinkId) -> Vec<CoreMessage> {
         std::iter::from_fn(|| self.next(link)).collect()
     }
+    /// The core hears it now. (Also behind the end of its link: the engine does what it is told, and `serves` tells it nothing
+    /// of that kind.)
     pub fn says(&mut self, client: &Someone, message: &ClientMessage) {
+        if !self.is_open(client.link) {
+            return self.turn(Event::Said { link: client.link, bytes: write(message) });
+        }
         self.puts(client, message);
         while self.serves().is_some() {}
+    }
+    fn is_open(&self, link: LinkId) -> bool {
+        !self.there.0.borrow().dropped.contains(&link)
     }
     /// It is on its way, and the core hasn't looked at it.
     pub fn puts(&mut self, client: &Someone, message: &ClientMessage) {
         self.inbox.put(client.link, write(message));
     }
-    /// The core does the next message, and whose that was.
+    /// The core does the next message, and whose that was. (Nothing that came behind the last word of a link counts.)
     pub fn serves(&mut self) -> Option<LinkId> {
-        if self.round.is_empty() {
-            self.round = self.inbox.links().collect();
+        loop {
+            if self.round.is_empty() {
+                self.round = self.inbox.links().filter(|link| self.is_open(*link)).collect();
+            }
+            let link = self.round.pop_front()?;
+            if self.is_open(link)
+                && let Some(bytes) = self.inbox.take(link)
+            {
+                self.turn(Event::Said { link, bytes });
+                return Some(link);
+            }
         }
-        let link = self.round.pop_front()?;
-        let bytes = self.inbox.take(link).expect("only `serves` takes something out");
-        self.turn(Event::Said { link, bytes });
-        Some(link)
     }
     pub fn watch(&mut self, client: &mut Someone, views: &[ViewName]) {
         client.watches = views.into();
@@ -911,12 +922,16 @@ impl Desk {
     pub fn has(&mut self, client: &Someone) {
         self.says(client, &ClientMessage::Received(Received { serial: client.serial }));
     }
-    /// Its link is lost, and it may come back.
+    /// Its link is lost, with what is still on its way there, and it may come back.
     pub fn leaves(&mut self, client: &Someone) {
-        self.turn(Event::Closed { link: client.link, by_them: false });
+        self.closes(client.link, false);
     }
     pub fn hangs_up(&mut self, client: &Someone) {
-        self.turn(Event::Closed { link: client.link, by_them: true });
+        self.closes(client.link, true);
+    }
+    fn closes(&mut self, link: LinkId, by_them: bool) {
+        self.inbox.forget(link);
+        self.turn(Event::Closed { link, by_them });
     }
     /// Who that is for the core.
     pub fn caller(&self, client: &Someone) -> Option<Caller> {

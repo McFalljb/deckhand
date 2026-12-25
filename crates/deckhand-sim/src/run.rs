@@ -10,8 +10,11 @@ use std::{
 use deckhand_core::{
     engine::{
         Cx,
-        io::{Effect, Pool, ProcessId, Slot},
-        testing::{self, At, Desk, Ends, Left, Saw, Seen, Someone, What as Leaves, for_agent, for_script, holder::Scripted},
+        io::{Effect, LinkId, Pool, ProcessId, Slot},
+        testing::{
+            self, At, Desk, Ends, Left, Saw, Seen, Someone, What as Leaves, for_agent, for_script,
+            holder::{Ran, Scripted},
+        },
         tokens,
     },
     limits::{ANSWERS_KEPT_MAX, ASKS_PER_CALLER_MAX, CALL_WAIT, CLIENT_WAIT, PENDING_PER_CLIENT_MAX, workers},
@@ -25,6 +28,7 @@ use deckhand_protocol::{
         desk::{ConfirmAccept, ConfirmCancel, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
     error::{ErrorCode, Refusal},
+    hello::Again,
     id::{AgentId, RequestId},
     message::{CallWhat, ClientMessage, CoreMessage, Final, Finally, Finished, Request, ResultMessage, Said},
     number::Count,
@@ -112,6 +116,8 @@ pub struct Run {
     moves: u64,
     /// The answers of this core that their clients haven't said they have, by its client and its number.
     told: BTreeMap<(u64, Count), CoreMessage>,
+    /// The number of the last answer on each link.
+    last: BTreeMap<LinkId, Count>,
     /// The runs of clients that have no link, and since when.
     away: BTreeMap<u64, u64>,
     /// Whose word a commit still owes the store.
@@ -159,10 +165,10 @@ impl Run {
         for who in [1, 3] {
             desk.watch(&mut people[who].it, &[ViewName::Notifications]);
         }
-        let (book, ids, rows, gone, out, moves, told, away, owed, expected, troubles) = Default::default();
+        let (book, ids, rows, gone, out, moves, told, last, away, owed, expected, troubles) = Default::default();
         let (calls, old_calls, just_left, heard, dies, windows, starts, reached) = Default::default();
         let mut run =
-            Self { desk, people, book, ids, rows, store, gone, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, starts, is_loud, reached };
+            Self { desk, people, book, ids, rows, store, gone, out, moves, told, last, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, starts, is_loud, reached };
         run.sees();
         run
     }
@@ -175,8 +181,9 @@ impl Run {
     pub fn somebody(&self, dice: &mut Dice) -> Option<usize> {
         dice.one_of((0..self.people.len()).filter(|who| self.is_here(*who)))
     }
+    /// It has a link that the core still listens to: what it says on another is lost.
     pub fn is_here(&self, who: usize) -> bool {
-        self.people[who].is == Is::Here && !self.is_dead()
+        self.people[who].is == Is::Here && !self.is_dead() && !self.is_dropped(who)
     }
     pub fn is_an_agent(&self, who: usize) -> bool {
         matches!(self.people[who].kind, Kind::Agent(_))
@@ -525,15 +532,17 @@ impl Run {
             }
         };
         let (run, received) = (it.run, self.people[who].it.serial);
+        let seen = self.told.range(of_run(run)).next_back().map_or(received, |((_, serial), _)| received.max(*serial));
         if let Some(again) = it.welcome.again.filter(|_| is_same) {
             // (its hello said which answers it has, and it was let in. What the core kept until then was more.)
-            let seen = self.told.range(of_run(run)).next_back().map_or(received, |((_, serial), _)| received.max(*serial));
             self.keeps_no_more(run, again.up_to.get().saturating_sub(seen.get()) as usize);
             self.has(run, received);
         } else {
             self.told.retain(|(client, _), _| *client != run);
         }
         let goes_on = is_same && it.welcome.again.is_some_and(|again| again.after == received);
+        let is_known = is_same && self.away.contains_key(&run) && (self.told.range(of_run(run)).next().is_some() || self.book.iter().any(|asked| asked.id.client == run && asked.lives()));
+        let (link, again) = (it.link, it.welcome.again);
         self.is_here_again(who, it);
         for asked in self.book.iter_mut().filter(|asked| asked.id.client == run) {
             // (what it had no answer to at all never came there)
@@ -541,6 +550,11 @@ impl Run {
         }
         if self.is_dead() {
             return Some(());
+        }
+        match again {
+            Some(again) if is_same => self.is_welcomed(link, received, again, seen),
+            None if is_known => breaks("whoever comes back within the hour finds all that is theirs", "welcome", format!("{who} is welcomed as if nothing were known of them")),
+            _ => {}
         }
         if self.people[who].kind == Kind::Window {
             self.no_trouble(ErrorCode::NoWindow);
@@ -550,6 +564,21 @@ impl Run {
             self.asks_after(who);
         }
         Some(())
+    }
+    /// What a welcome says is what comes: every answer after `after` and up to `up_to`, right behind it. Between `received` and
+    /// that one is missing only if as many as are kept come after it. `seen`: the last one that the core ever gave.
+    fn is_welcomed(&self, link: LinkId, received: Count, again: Again, seen: Count) {
+        let last = self.last.get(&link).copied().unwrap_or(again.after);
+        let no = |why: &str| breaks("a welcome says which answers come again", "welcome", format!("{why}: {again:?} for whoever has {received:?}, and {last:?} was the last to come"));
+        if again.after < received || again.up_to < seen {
+            no("the core counts anew in the middle of its run");
+        }
+        if last < again.up_to {
+            no("not all of them come");
+        }
+        if again.after > received && again.up_to.get() - again.after.get() < ANSWERS_KEPT_MAX as u64 {
+            no("some are gone, and they weren't too many");
+        }
     }
     fn is_here_again(&mut self, who: usize, it: Someone) {
         self.away.remove(&it.run);
@@ -622,6 +651,10 @@ impl Run {
         self.live(|asked| asked.who == who).for_each(|asked| asked.reaches(ErrorCode::UnknownToken));
         self.does(|cx| tokens::revoke(cx, |of| *of == caller));
         self.sees();
+        let by = serde_json::to_value(&caller).expect("JSON");
+        if !self.is_dead() && !self.is_dropped(who) && !self.rows("tokens").values().any(|token| token["caller"] == by) {
+            breaks("a link ends with the token that it came with", "link", format!("{who} has no token any more, and can go on"));
+        }
         // (a full disk keeps it from being done)
         if self.is_dropped(who) {
             self.live(|asked| asked.who == who).for_each(|asked| asked.notes(Was::Unwanted { by_rights: true }));
@@ -769,8 +802,8 @@ impl Run {
         for it in saw.1 {
             match it {
                 Saw::Left(left) => self.left(*left),
-                Saw::Commit(changes, stored) => self.commit(changes, stored),
-                Saw::Said(_, message) => self.said(*message),
+                Saw::Commit { changes, stored, .. } => self.commit(changes, stored),
+                Saw::Said(link, message) => self.said(link, *message),
             }
         }
     }
@@ -797,6 +830,9 @@ impl Run {
             self.just_left.push(what.clone());
         }
         let Some((n, nth)) = whose else {
+            if self.is_a_program_of_ours(&what) {
+                return;
+            }
             if let Some(at) = self.expected.iter().position(|does| does.is(&what)) {
                 if effect == Effect::Acts {
                     self.expected.remove(at);
@@ -824,6 +860,11 @@ impl Run {
         self.moves += 1;
         self.book[n].since = (when, self.moves);
         self.out.insert(at, Out { n, nth, time: self.book[n].times() });
+    }
+    /// The core ends a program that the holder ran once: whatever became of the holder, nobody else's is ended.
+    fn is_a_program_of_ours(&self, what: &Leaves) -> bool {
+        let ends = |it: &Ran| *what == Leaves::Job(format!("End({:?})", it.id()));
+        self.desk.there.0.borrow().holder.ran.iter().any(ends)
     }
     fn commit(&mut self, changes: Vec<Change>, stored: bool) {
         if self.is_loud {
@@ -889,10 +930,11 @@ impl Run {
             self.book[n].since = self.moves();
         }
     }
-    fn said(&mut self, message: CoreMessage) {
+    fn said(&mut self, link: LinkId, message: CoreMessage) {
         let (CoreMessage::Result(ResultMessage { id, serial, .. }) | CoreMessage::Finished(Finished { id, serial, .. })) = &message else { return };
         let (id, serial) = (*id, *serial);
         let Some(n) = self.ids.get(&id).copied() else { breaks("an answer is to something that was asked", "answer", format!("nobody asked {id}: {message:?}")) };
+        self.last.insert(link, serial);
         if let Some(before) = self.told.get(&(id.client, serial)) {
             if *before != message {
                 breaks("an answer that comes again is the same", "answer", format!("{serial:?} was {before:?}, and now it is {message:?}"));
@@ -1118,6 +1160,9 @@ impl Run {
 fn may(cx: &mut Cx<'_>, agent: u64, level: Level) {
     testing::may(cx, agent, level, (agent == 1).then_some(Reach::AllLocal));
 }
+#[cfg(test)]
+mod tests;
+
 /// All answers to a run of a client, in `Run::told`.
 fn of_run(run: u64) -> RangeInclusive<(u64, Count)> {
     (run, Count::default())..=(run, Count::MAX)

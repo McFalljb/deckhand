@@ -43,6 +43,7 @@ use crate::{
     model::place::Place,
     sessions::Tab,
     views::See,
+    workspace::Workspace,
 };
 
 /// In the folder of a project.
@@ -1895,6 +1896,50 @@ fn whoever_closes_a_tab_decides_only_about_what_they_may_write() {
         assert_eq!(format!("{said:?}").contains("a.md"), reads, "{said:?}");
         assert_eq!(said.into_iter().map(Heard::of).map(is_refused).collect::<Vec<_>>(), [says], "{then:?}");
         assert!(text(&desk, window.doc) == "xtext" && desk.there.0.borrow().jobs.is_empty());
+    }
+}
+/// Its file can't be written any more, or its project has gone, and the document is still open in front of them.
+#[test]
+fn whoever_sits_here_can_close_whatever_is_open_here() {
+    let tab = TabId::here(1);
+    let to_read: fn(&mut Workspace) = |it| it.allow(place(""), true, true);
+    let gone: fn(&mut Workspace) = |it| it.forbid(&place(""));
+    for (is_so, no) in [(to_read, ErrorCode::NoAccess), (gone, ErrorCode::OutsideProject)] {
+        let typed = |target: fn(&Desk, &Someone) -> DocTarget| {
+            let mut desk = desk_with("a.md", "text");
+            desk.does(|cx| cx.model.sessions.put(tab, Tab { session: SessionId::here(1), title: Line::new("site").unwrap(), child: None }));
+            let who = desk.window();
+            let target = target(&desk, &who);
+            if matches!(target, DocTarget::Tab(_)) {
+                desk.does(|cx| shows(cx, tab, place("a.md")));
+            }
+            let mut window = Page::of(&mut desk, who, target);
+            window.types(&mut desk, one(0, 0, "x"), None);
+            desk.does(|cx| is_so(&mut cx.model.workspace));
+            (desk, window)
+        };
+
+        let (mut desk, mut window) = typed(|desk, who| by_path(desk, who, &place("a.md")));
+        let gives_up = DocClose { doc: window.doc, which: OrAll::ALL, losing: Some(count(1)) };
+        let mut browser = desk.browser();
+        desk.asks(&mut browser, gives_up.clone());
+        assert_eq!(is_refused(desk.answer(&mut browser)), no, "whoever is somewhere else is refused as before");
+        assert!(is_open(&desk, window.doc));
+        desk.asks(&mut window.who, gives_up);
+        assert_eq!((desk.answer(&mut window.who), is_open(&desk, window.doc)), (Heard::Done, false));
+
+        let (mut desk, mut window) = typed(|_, _| by_tab(1));
+        let state = json!({ "doc": window.doc, "path": path("a.md"), "rev": 1, "line_end": "lf", "readonly": true, "disk": "same", "lines": 1, "bytes": 5 });
+        // (the first says that something isn't saved, so that the window can ask)
+        for (then, says) in [(None, Some(ErrorCode::UnsavedChanges)), (Some(UnsavedFate::Save), Some(no)), (Some(UnsavedFate::Discard), None)] {
+            desk.asks(&mut window.who, TabClose { tab, comments: None, unsaved: then.map(|then| vec![DocDecision { doc: window.doc, rev: count(1), then }]) });
+            let heard = desk.heard(&mut window.who);
+            let [Heard::Called(call), Heard::Pending] = heard[..] else { panic!("it is asked for what isn't here yet: {heard:?}") };
+            desk.answers(&window.who, call, Final::ok::<DocState>(&serde_json::from_value(state.clone()).unwrap()));
+            let answer = desk.answer(&mut window.who);
+            assert_eq!(if answer == finished(Heard::Done) { None } else { Some(is_refused(answer)) }, says, "{then:?}");
+            assert_eq!(is_open(&desk, window.doc), says.is_some());
+        }
     }
 }
 /// Every call of `deckhand` is another client, and the agent behind it is the same. All scripts have one name, so there each is

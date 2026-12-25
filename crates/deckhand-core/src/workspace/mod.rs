@@ -59,6 +59,10 @@ impl Workspace {
     pub(crate) fn allow(&mut self, place: Place, others: bool, readonly: bool) {
         self.allowed.insert(place, Allowed { others, readonly });
     }
+    /// As if its project had been removed.
+    pub(crate) fn forbid(&mut self, place: &Place) {
+        self.allowed.remove(place);
+    }
 }
 
 pub fn projects(_: &See<'_>) -> Option<Table<ProjectId, ProjectRow>> {

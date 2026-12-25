@@ -247,7 +247,8 @@ impl Handle for DocClose {
             // (this is asked again after a wait, and it may have gone by itself. Of one that never was, `run` says it)
             return Ok(Target { harmless: true, ..Target::new(Reach::OwnSession, Is::Thing { started: true, taken_over: false }) });
         }
-        about(cx, self.doc, For::Read)
+        // (whoever sits here can close what is open here, whatever has become of its project: `may_decide`)
+        about(cx, self.doc, For::Read).or_else(|why| if *cx.caller == (Caller::UserHere {}) { Ok(Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false })) } else { Err(why) })
     }
     /// It takes only the caller's own views away. A tab shows its file until whoever closes the tab says so: `let_go`.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocCloseReply> {

@@ -229,11 +229,14 @@ pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate
 }
 /// Whether the caller may do that with its unsaved text. Whoever may not even read it is told no name. To save it is to write its file,
 /// and to throw it away is to change the text, so they have to be somebody who may. And only the user throws away what somebody else
-/// wrote.
+/// wrote. **Whoever sits here can always give up what is open here,** whatever has become of its project: else nothing would close it.
 fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), Refusal> {
     let doc = cx.model.docs.doc(id)?;
-    about(cx, id, For::Read)?;
-    if then.is_some() {
+    let is_here = *cx.caller == Caller::UserHere {};
+    if !is_here {
+        about(cx, id, For::Read)?;
+    }
+    if then == Some(UnsavedFate::Save) || then.is_some() && !is_here {
         change::may_write(cx, id)?;
     }
     // (a link is another client each time, and an agent is still the same one. All scripts have one name)

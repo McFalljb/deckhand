@@ -446,7 +446,7 @@ impl Case<'_> {
             let its = |world: &World| world.at(note.at.path()).map(|n| (n, world.all[&n].is.written, world.all[&n].is.mode));
             its(wanted) == Some((note.is.id.ino, note.is.written, note.is.mode)) && self.worlds().all(|world| world.is_open(note.at.path()))
         };
-        let is_left = |note: &Item| self.now.all.contains_key(&note.is.id.ino);
+        let is_left = |note: &Item| self.now.at(note.at.path()) == Some(note.is.id.ino);
         ensure!(self.broke || !note.as_ref().is_some_and(|note| is_known(note) && is_left(note)), "it is back, and its note is in the Trash");
         Ok(())
     }

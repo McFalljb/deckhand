@@ -212,6 +212,7 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
         Other::PutAnew(TRASH[0].into(), "theirs".into()),
         Other::PutAnew("/home/ada/.local/share/Trash/files/a".into(), "theirs".into()),
         Other::Delete(TRASH[0].into()),
+        Other::Name(TRASH[0].into(), "/w/e".into()),
         rename(TRASH[0], "/w/e"),
         rename(TRASH[2], "/w/e"),
         rename(TRASH[3], "/w/e"),

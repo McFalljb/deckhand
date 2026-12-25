@@ -271,8 +271,11 @@ impl Drive for System {
         })?;
         Ok(OpenFile { path: file.real().into(), file: file.into_file() })
     }
-    fn about_file(&mut self, file: &OpenFile) -> Result<Thing, Errno> {
-        self.thing_open(&file.file, &file.path)
+    fn about_open(&mut self, of: Open<'_, Self>) -> Result<Thing, Errno> {
+        match of {
+            Open::Folder(folder) => Ok(self.thing(&stat(folder.fd.as_fd(), ".".as_ref(), AtFlags::empty())?, None, &folder.path, None)),
+            Open::File(file) => self.thing_open(&file.file, &file.path),
+        }
     }
     fn read(&mut self, file: &mut OpenFile, into: &mut [u8]) -> Result<usize, Errno> {
         loop {

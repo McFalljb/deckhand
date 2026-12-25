@@ -183,8 +183,9 @@ impl Drive for Disk {
             _ => Err(Errno::LOOP),
         }
     }
-    fn about_file(&mut self, file: &File) -> Result<Thing, Errno> {
-        Ok(self.looks()?.thing(file.node, &file.path))
+    fn about_open(&mut self, of: Open<'_, Self>) -> Result<Thing, Errno> {
+        let (Open::Folder(Folder { node, path }) | Open::File(File { node, path, .. })) = of;
+        Ok(self.looks()?.thing(*node, path))
     }
     fn read(&mut self, file: &mut File, into: &mut [u8]) -> Result<usize, Errno> {
         let tree = self.looks()?;

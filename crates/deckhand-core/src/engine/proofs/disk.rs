@@ -400,7 +400,11 @@ impl<'a> Side<'a> {
                 }
                 (item, holds)
             }),
-            Act::BringBack(which) => chosen(*which, &self.trashed)?.now.clone().map(|now| (now.item, vec![])),
+            // (its note goes with it)
+            Act::BringBack(which) => chosen(*which, &self.trashed)?.now.clone().map(|InTrash { item, note }| {
+                let note = note.map(|note| Entry { way: Way::new(note.at.name()).unwrap(), is: note.is, inside: None });
+                (item, note.into_iter().collect())
+            }),
             _ => None,
         }
     }

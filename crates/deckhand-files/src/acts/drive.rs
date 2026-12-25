@@ -33,10 +33,10 @@ pub trait Drive {
     /// Writes a name in another way that this disk takes for the same. It may do nothing, and say so by nothing.
     fn respell(&mut self, within: &Self::Folder, name: &OsStr, new: &OsStr) -> Result<(), Errno>;
 
-    // ---- files that are open
+    // ---- files and folders that are open
+    /// What it is by now, whatever its name is.
+    fn about_open(&mut self, of: Open<'_, Self>) -> Result<Thing, Errno>;
     fn file(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Self::File, Errno>;
-    /// What an open file is by now.
-    fn about_file(&mut self, file: &Self::File) -> Result<Thing, Errno>;
     /// 0 at its end.
     fn read(&mut self, file: &mut Self::File, into: &mut [u8]) -> Result<usize, Errno>;
     fn write(&mut self, file: &mut Self::File, bytes: &[u8]) -> Result<(), Errno>;

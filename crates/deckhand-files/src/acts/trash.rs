@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Acts, At, Bin, Done, Drive, Errno, Found, Gate, Hitch, Kind, NotDone, OWNERS, Thing, cut};
+use super::{Acts, At, Bin, Done, Drive, Errno, Found, Gate, Hitch, Kind, NotDone, OWNERS, Open, Thing, cut};
 
 /// So many things of one name the Trash holds.
 const NAMES: usize = 1000;
@@ -131,7 +131,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         };
         let written = self.drive.write(&mut file, text.as_bytes());
         // (as it was written, so that what somebody else writes into it shows)
-        let note = self.drive.about_file(&file).map_err(|why| NotDone { why: why.into(), left: self.left(at) })?;
+        let note = self.drive.about_open(Open::File(&file)).map_err(|why| NotDone { why: why.into(), left: self.left(at) })?;
         let is_there = written.map_err(Hitch::from).and_then(|()| self.found(path, &note).ok_or(Hitch::Changed));
         is_there.map_err(|why| NotDone { why, left: self.clear_note(at, &note) })?;
         Ok(Some(note))

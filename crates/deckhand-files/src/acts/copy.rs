@@ -161,6 +161,6 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         Ok(self.drive.set_mode(Open::File(&target), is.mode & MODE)?)
     }
     fn is_still(&mut self, file: &D::File, is: &Thing) -> Result<(), Hitch> {
-        if is.is_still(&self.drive.about_file(file)?) { Ok(()) } else { Err(Hitch::Changed) }
+        if is.is_still(&self.drive.about_open(Open::File(file))?) { Ok(()) } else { Err(Hitch::Changed) }
     }
 }

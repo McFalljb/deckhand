@@ -80,7 +80,8 @@ pub trait Files {
     ///
     /// The list has to be whole, with no other disk in it. If anything is more than on it, or was changed since, nothing goes
     /// ([`Hitch::Changed`]). An empty list means an empty folder. What comes into it once it is being removed stays, and `left` says
-    /// where. It never goes through a link: one in it goes itself, and what it leads to stays.
+    /// where. If others take the rest of it away meanwhile, it is removed. It never goes through a link: one in it goes itself, and
+    /// what it leads to stays.
     fn remove(&mut self, item: &Item, holds: &[Entry]) -> Result<(), NotDone>;
 }
 

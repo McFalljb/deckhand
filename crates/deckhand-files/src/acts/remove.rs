@@ -20,19 +20,17 @@ impl<D: Drive, G: Gate> Acts<D, G> {
             it.step()?;
             let was = it.look(old, is)?;
             // (macOS 15 gives a folder that its owner can't write to no other name)
-            let is_opened = it.open_up(old, &was)?;
-            it.take_away(old, new, &at.with_file_name(&aside), &goes).inspect_err(|_| {
-                if is_opened {
-                    [old, new].into_iter().for_each(|at| it.lock(at, &was));
-                }
-            })
+            let opened = it.open_up(old, &was)?;
+            it.take_away(old, new, &at.with_file_name(&aside), &goes).inspect_err(|_| it.lock(opened, &was))
         })
     }
     fn take_away(&mut self, old: At<'_, D::Folder>, new: At<'_, D::Folder>, path: &Path, goes: &Goes<'_>) -> Done<()> {
         self.step()?;
         self.rename(goes[Path::new("")], old, new, path)?;
         self.is_all(new, goes).map_err(|why| NotDone { why, left: self.back(new, old) })?;
-        self.clear(new, Path::new(""), Some(goes)).map_err(|why| NotDone { why, left: self.left(new) })
+        let Err(why) = self.clear(new, Path::new(""), Some(goes)) else { return Ok(()) };
+        // (if others took the rest of it away, it is gone all the same)
+        self.left(new).map_or(Ok(()), |left| Err(NotDone { why, left: Some(left) }))
     }
 
     /// Whether this and what is in it is what is on the list, and nothing else.
@@ -65,12 +63,8 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         if is.kind != Kind::Folder {
             return Ok(self.drive.unlink(at.0, at.1)?);
         }
-        let is_opened = self.open_up(at, &is)?;
-        self.clear_folder(at, way, goes).inspect_err(|_| {
-            if is_opened {
-                self.lock(at, &is);
-            }
-        })
+        let opened = self.open_up(at, &is)?;
+        self.clear_folder(at, way, goes).inspect_err(|_| self.lock(opened, &is))
     }
     fn clear_folder(&mut self, at: At<'_, D::Folder>, way: &Path, goes: Option<&Goes<'_>>) -> Result<(), Hitch> {
         let folder = self.drive.enter(at.0, at.1)?;
@@ -81,18 +75,18 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         Ok(self.drive.remove_folder(at.0, at.1)?)
     }
 
-    /// Lets the user change a folder of theirs that they have locked. Whether it was.
-    fn open_up(&mut self, at: At<'_, D::Folder>, is: &Thing) -> Result<bool, Hitch> {
-        let is_locked = is.kind == Kind::Folder && is.mode & OWNERS != OWNERS;
-        if is_locked {
-            self.drive.unlock(at.0, at.1)?;
+    /// Lets the user change a folder of theirs that they have locked. `None`: it wasn't.
+    fn open_up(&mut self, at: At<'_, D::Folder>, is: &Thing) -> Result<Option<D::Folder>, Hitch> {
+        if is.kind != Kind::Folder || is.mode & OWNERS == OWNERS {
+            return Ok(None);
         }
-        Ok(is_locked)
+        self.drive.unlock(at.0, at.1)?;
+        Ok(Some(self.drive.enter(at.0, at.1)?))
     }
-    /// Gives it its permissions back if it stays, and if nobody else has changed them.
-    fn lock(&mut self, at: At<'_, D::Folder>, was: &Thing) {
-        if self.drive.about(at.0, at.1).is_ok_and(|now| was.is_it(&now) && now.mode == OWNERS)
-            && let Ok(folder) = self.drive.enter(at.0, at.1)
+    /// Gives it its permissions back if it stays, wherever it is by now, and if nobody else has changed them.
+    fn lock(&mut self, opened: Option<D::Folder>, was: &Thing) {
+        if let Some(folder) = opened
+            && self.drive.about_open(Open::Folder(&folder)).is_ok_and(|now| now.mode == OWNERS)
         {
             let _ = self.drive.set_mode(Open::Folder(&folder), was.mode);
         }

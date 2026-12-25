@@ -175,10 +175,10 @@ impl Case<'_> {
         let as_seen = |seen: &Thing| seen.id.ino == n && (seen.kind != Kind::File || (seen.size, seen.written, seen.mode) == (it.is.size, it.is.written, it.is.mode));
         match self.act {
             Act::Remove(..) => self.named.as_ref().is_some_and(|(item, holds)| as_seen(&item.is) || holds.iter().any(|entry| as_seen(&entry.is))),
+            // (its note, which says nothing any more)
+            Act::BringBack(_) => self.named.as_ref().is_some_and(|(_, note)| note.iter().any(|entry| as_seen(&entry.is))),
             // (what it replaces was there before, with the text that it was to have)
             Act::Save(at, ..) => self.was.at(at) == Some(n) && self.was.all[&n].text == it.text,
-            // (its note, which says nothing any more. What it was then, `named` doesn't have)
-            Act::BringBack(_) => self.was.all.get(&n).is_some_and(|was| was == it) && it.at.iter().any(|(_, name)| Path::new(name).extension().is_some_and(|end| end == "trashinfo")),
             _ => false,
         }
     }
@@ -426,10 +426,15 @@ fn each_thing_that_can_happen_at_each_place_does_no_harm() {
     let put = |at: &str, text: &str| Other::Put(at.into(), text.into());
     // (three pieces, only where it is asked for, and on one kind of disk: it takes long)
     let large = "0123456789abcdef".repeat(150_000);
-    let tree = |looks: &str| {
-        let small = [put("/w/a/b/c", "two"), Other::Link("/w/a/c".into(), "a".into()), Other::Mode("/w/a/b".into(), 0o500), Other::Folder("/w/a/d".into())];
-        small.into_iter().chain((looks == LARGE).then(|| put(LARGE, &large))).collect()
+    let tree = |looks: &str| -> Vec<Other> {
+        let folders = ["/w/a/b", "/w/a/d"].map(|at| Other::Folder(at.into()));
+        let small = folders.into_iter().chain([put("/w/a/b/c", "two"), put("/w/a/b/d", "three"), Other::Link("/w/a/c".into(), "a".into()), Other::Mode("/w/a/b".into(), 0o500)]);
+        small.chain((looks == LARGE).then(|| put(LARGE, &large))).collect()
     };
+    // (whoever can't do something doesn't do it. All of this can be done)
+    let disk = Disk::default();
+    disk.folder("/w/a");
+    tree(LARGE).iter().for_each(|other| on_made(&disk, &as_done(&disk, other).expect("it can be done")));
     let acts = [
         ("/w/a", Act::Folder("/w/a/x".into(), 0o777)),
         ("/w/a", Act::Folder("/w/new/a".into(), 0o777)),

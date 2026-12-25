@@ -129,13 +129,21 @@ fn an_unknown_local_folder_cannot_be_substituted_by_the_session_folder() {
 
     let mut core = Core::new();
     core.is_busy("file.trash");
+    let mut lines = vec![core.desk.program("/bin/sh")];
+    lines[0].args(["-c", "mkdir gone && cd gone && rmdir ../gone && exec deckhand file trash old.md"]);
+    // (macOS has no such names)
     let folder = core.desk.work().join(OsStr::from_bytes(b"work-\xff"));
-    fs::create_dir(&folder).unwrap();
-    let mut program = core.desk.deckhand("file trash old.md");
-    program.current_dir(folder);
-    let (sent, ran) = core.sent_by(Running::new(&mut program));
-    assert_eq!(ran.code, Some(2), "{ran:?}");
-    assert!(sent.is_empty(), "{sent:?}");
+    let made = fs::create_dir(&folder);
+    assert!(made.is_ok() || cfg!(target_os = "macos"), "{made:?}");
+    if made.is_ok() {
+        lines.push(core.desk.deckhand("file trash old.md"));
+        lines[1].current_dir(folder);
+    }
+    for mut line in lines {
+        let (sent, ran) = core.sent_by(Running::new(&mut line));
+        assert!(ran.code == Some(2) && ran.err.contains("ive the whole path."), "{ran:?}");
+        assert!(sent.is_empty(), "{sent:?}");
+    }
 }
 
 #[test]

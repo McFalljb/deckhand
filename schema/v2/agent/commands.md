@@ -5,9 +5,11 @@
 What an agent, a script or you can do with Deckhand from a shell. This is what `deckhand help` prints. There it has only what the one who asks may use.
 
 ```text
-  deckhand help browser        the commands of a group, and how to use them
-  deckhand help browser click  one command, with its arguments and an example
-  deckhand COMMAND --json      the answer as JSON
+  deckhand help browser          the commands of a group, and how to use them
+  deckhand help browser click    one command, with its arguments and an example
+  deckhand COMMAND --json        the answer as JSON
+  deckhand COMMAND --args -      its arguments as JSON, from the input
+  deckhand COMMAND --wait-ms MS  how long to wait for its answer
 
 Your work
   state        what is on the desk, and what waits for the user
@@ -810,7 +812,7 @@ Read what a page wrote to its console.
 Recording starts with the first call: call once before you reproduce a problem, and then pass the `next` you got as `--after`.
 
   <tab>           A browser tab's id, like `tab_7`. Needed.
-  --after NUMBER  Where to go on: the `next` of the last answer. Without it: from the oldest that is kept.
+  --after NUMBER  Where to go on: what the last answer ended with, or its `next` once more has come. Without it: from the oldest that is kept.
   --limit NUMBER  How many at most. Without it: `100`.
 
 Example:
@@ -826,7 +828,7 @@ Read which requests a page made.
 Recording starts with the first call: call once before you reproduce a problem, and then pass the `next` you got as `--after`.
 
   <tab>           A browser tab's id, like `tab_7`. Needed.
-  --after NUMBER  Where to go on: the `next` of the last answer. Without it: from the oldest that is kept.
+  --after NUMBER  Where to go on: what the last answer ended with, or its `next` once more has come. Without it: from the oldest that is kept.
   --limit NUMBER  How many at most. Without it: `100`.
 
 Example:
@@ -1044,7 +1046,7 @@ Read an app tab's last events.
 
   <tab>           An app tab's id, like `tab_7`. Needed.
   <topic>         Which events, like `log`. Needed.
-  --after NUMBER  Where to go on: the `next` of the last answer. Without it: from the oldest that is kept.
+  --after NUMBER  Where to go on: what the last answer ended with, or its `next` once more has come. Without it: from the oldest that is kept.
   --limit NUMBER  How many at most. Without it: `100`.
 
 Example:
@@ -1376,7 +1378,7 @@ Show the user a file, beside what they are looking at.
   --session TEXT  A session's id, like `ses_3`. Without it: your own session.
 
 Example:
-  deckhand file show docs/plan.md --anchor setup
+  deckhand file show docs/plan.md
 ```
 
 ## memory
@@ -1599,8 +1601,8 @@ Add, change or archive a skill.
   --locked[=false]       Keep agents from changing it. Without it: it stays as it is.
   --evidence TEXT        What showed that it is needed. `-` reads it from the input. Without it: the user sees none.
   --why TEXT             Why, in one sentence, for the user. Without it: the record has no reason.
-  --version NUMBER       The version you saw, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
-  --hash TEXT            The hash of the text you changed, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
+  --version NUMBER       The version you saw, so that nobody's edit is lost. Without it: say the `--hash`: `update` and `archive` need one of the two.
+  --hash TEXT            The hash of the text you changed, so that nobody's edit is lost. Without it: say the `--version`: `update` and `archive` need one of the two.
 
 Example:
   deckhand skill write add deploy --description 'Put the site online' --body 'Run `make deploy`.' --projects prj_2
@@ -1629,10 +1631,12 @@ Make a draft an active skill.
   <skill>           A skill's name. Needed.
   --pinned[=false]  It is never counted as stale. Without it: it can become stale.
   --why TEXT        Why, in one sentence, for the user. Without it: the record has no reason.
-  --version NUMBER  The version you saw, so that nobody's edit is lost. Without it: it isn't checked whether somebody changed it.
+  --version NUMBER  The version you saw, so that nobody's edit is lost.
+  --hash TEXT       The hash of the draft you read.
+                    One of these is needed: `--version`, or `--hash`.
 
 Example:
-  deckhand skill graduate deploy
+  deckhand skill graduate deploy --version 1
 ```
 
 ### deckhand skill scope
@@ -1716,6 +1720,22 @@ Delete an archived skill for good.
 
 Example:
   deckhand skill purge deploy
+```
+
+### deckhand skill record-use
+
+```text
+deckhand skill record-use <skill> [FLAGS]
+
+Count that a skill was used.
+Only for a skill that you read as a file. What your harness loads is counted by itself.
+
+  <skill>                  A skill's name. Needed.
+  --version NUMBER         The version you used. Without it: the newest one.
+  --asked-by-user[=false]  The user asked for it. Without it: you chose it yourself.
+
+Example:
+  deckhand skill record-use deploy --asked-by-user
 ```
 
 ### deckhand skill adopt
@@ -3065,7 +3085,7 @@ deckhand service logs <service> [FLAGS]
 Read a service's log.
 
   <service>           A service's id, like `u/web`. Needed.
-  --after JSON        Where to go on: the `next` of the last answer. `-` reads it from the input. Without it: the newest lines.
+  --after JSON        Where to go on: what the last answer ended with, or its `next` once more has come. `-` reads it from the input. Without it: the newest lines.
   --max-bytes NUMBER  How much at most. Without it: 24 KB, as much as one answer has.
   --log TEXT          `current`, or `previous` for the one before the last start. Without it: `current`.
 
@@ -3177,7 +3197,7 @@ Run an action of a plugin, as that plugin.
   <plugin>        A plugin's id. Needed.
   <action>        One of its actions, by its name. Needed.
   <package>       The hash of the plugin's package, from the list of the plugins. Needed.
-  --args JSON     What the action takes. `-` reads it from the input. Without it: nothing.
+  --params JSON   What the action takes. `-` reads it from the input. Without it: nothing.
   --session TEXT  A session's id, like `ses_3`. Without it: your own session.
 
 Example:
@@ -3331,7 +3351,7 @@ deckhand notice list [FLAGS]
 List the bell's notices, newest first.
 
   --limit NUMBER  How many at most. Without it: `20`.
-  --after TEXT    Where to go on: the `next` of the last answer. Without it: from the start.
+  --after TEXT    Where to go on: what the last answer ended with. Without it: from the start.
 
 Example:
   deckhand notice list --limit 10
@@ -3373,7 +3393,7 @@ Put a notice into the bell: one every 5 seconds at most.
 
   <title>         A title of a few words. Needed.
   --summary TEXT  More of it, in one sentence. Without it: it has only its title.
-  --kind TEXT     Which sign and sound it has: `finished`, `waiting`, `error`, `exited`, `job`, `service`, `plugin` or `agent`. Without it: those of whoever posts it.
+  --kind TEXT     Which sign and sound it has: `finished`, `waiting` or `error`. Without it: `finished`.
   --session TEXT  The session that a click on it opens. Without it: your own session.
 
 Example:
@@ -3655,7 +3675,7 @@ List what was changed, by whom and why.
 
   --kind TEXT     Only these: `plugin`, `skill`, `memory`, `prompt`, `tools`, `grant` or `settings`. Without it: all kinds.
   --limit NUMBER  How many at most. Without it: `50`.
-  --after TEXT    Where to go on: the last change you have, like `chg_8`. Without it: from the start.
+  --after TEXT    Where to go on: what the last answer ended with, or the last change you have, like `chg_8`. Without it: from the start.
 
 Example:
   deckhand ledger list --kind skill

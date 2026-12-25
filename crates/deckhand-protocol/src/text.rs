@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
     id::{as_text, export_as, hex, no_ids},
-    limits::{APP_LINE_BYTES_MAX, LINE_CHARS_MAX, PATH_BYTES_MAX, TEXT_BYTES_MAX},
+    limits::{APP_LINE_BYTES_MAX, LINE_CHARS_MAX, PATH_BYTES_MAX, TEXT_BYTES_MAX, URL_BYTES_MAX},
     number::Count,
 };
 
@@ -59,8 +59,17 @@ macro_rules! texts {
 texts! {
     /// A name, title or label: one line without control or invisible characters.
     Line line "string" "^[^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
+    /// The same, and it says something: a selector, an app's name. Nothing but spaces is refused.
+    SomeLine some_line "string" "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x1f\\x7f\\s][^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
+    /// A heading in a document, by its id: `setup` or `#setup`.
+    Heading heading "string" "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x1f\\x7f\\s#][^\\x00-\\x1f\\x7f]*$" at most LINE_CHARS_MAX;
+    /// A web address as somebody typed it, `example.com` too, or a part of one. It can be longer than a line: at most
+    /// `URL_BYTES_MAX`.
+    WebAddress web_address "string" "^[^\\x00-\\x1f\\x7f]*[^\\x00-\\x1f\\x7f\\s][^\\x00-\\x1f\\x7f]*$";
     /// A prompt, a message, a file's text.
     Text text "string" "";
+    /// The same, and it says something.
+    SomeText some_text "string" "\\S";
     /// Where something is on the machine Deckhand runs on. Never what a sandbox calls it: that is a `GuestPath`, and neither
     /// becomes the other without a mount that says how. A browser and another machine aren't told it, so in what they are
     /// sent it is a field that can be left out.
@@ -98,6 +107,26 @@ fn line(text: &str) -> Result<(), BadText> {
         return Err(BadText("one line, without control or invisible characters"));
     }
     if text.chars().count() > LINE_CHARS_MAX { Err(BadText("longer than a line may be (512 characters)")) } else { Ok(()) }
+}
+
+fn says_something(text: &str) -> Result<(), BadText> {
+    if text.trim().is_empty() { Err(BadText("empty, or only spaces")) } else { Ok(()) }
+}
+fn some_line(text: &str) -> Result<(), BadText> {
+    line(text).and_then(|()| says_something(text))
+}
+fn some_text(it: &str) -> Result<(), BadText> {
+    text(it).and_then(|()| says_something(it))
+}
+fn heading(text: &str) -> Result<(), BadText> {
+    line(text)?;
+    if text.chars().all(|c| c == '#' || c.is_whitespace()) { Err(BadText("a heading's id, like setup")) } else { Ok(()) }
+}
+fn web_address(text: &str) -> Result<(), BadText> {
+    if text.chars().any(unseen) {
+        return Err(BadText("one line, without control or invisible characters"));
+    }
+    if text.len() > URL_BYTES_MAX { Err(BadText("longer than a web address may be (64 KiB)")) } else { says_something(text) }
 }
 
 fn text(text: &str) -> Result<(), BadText> {
@@ -146,7 +175,7 @@ fn file_arg(text: &str) -> Result<(), BadText> {
 }
 
 /// Control characters, line ends, and those that change how others are read without being seen.
-fn unseen(c: char) -> bool {
+pub fn unseen(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
@@ -187,6 +216,12 @@ impl Line {
             words.push('…');
         }
         Self(words)
+    }
+}
+
+impl From<SomeText> for Text {
+    fn from(text: SomeText) -> Self {
+        Self(text.0)
     }
 }
 

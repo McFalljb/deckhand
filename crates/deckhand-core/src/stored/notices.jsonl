@@ -1,2 +1,4 @@
 ["ntc_1",{"kind":"finished","title":"Done","session":"ses_1","at":0,"read":false}]
 ["ntc_2",{"kind":"finished","title":"Done","session":null,"at":0,"read":false}]
+["ntc_3",{"kind":"job","title":"nightly","session":"ses_1","at":5,"read":true,"by":null,"summary":"3 keys","conversation":"conv_one","tab":"tab_1","job":"nightly","ended":"needs_user","service":"u/web","plugin":"notes","project":"prj_1","harness":"pi"}]
+["ntc_4",{"kind":"waiting","title":"Look","session":null,"at":6,"read":false,"by":{"kind":"plugin","plugin":"clock"},"summary":null,"conversation":null,"tab":null,"job":null,"ended":null,"service":null,"plugin":null,"project":null,"harness":null}]

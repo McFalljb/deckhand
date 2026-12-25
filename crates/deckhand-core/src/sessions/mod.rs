@@ -30,7 +30,12 @@ pub use panes::panes;
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::Exit,
+    authority::Target,
     caller::Placement,
+    command::{
+        CommandArgs,
+        agents::{AgentStart, AgentStarted},
+    },
     error::{ErrorCode, Refusal},
     id::{ConversationId, PaneId, ProjectId, SessionId, TabId},
     message::PaneRoom,
@@ -42,8 +47,11 @@ use serde::{Deserialize, Serialize};
 
 use self::membership::Covers;
 use crate::{
-    docs,
-    engine::{Cx, command::stubs},
+    activity, docs,
+    engine::{
+        Cx, Handle, Outcome,
+        command::{not_built, stubs},
+    },
     model::{self, Domain, Model, rows::state},
     terminal,
     views::See,
@@ -215,11 +223,22 @@ pub fn navigation(_: &See<'_>) -> Option<NavigationView> {
 /// How its sessions are, and whether it is pinned or hidden.
 pub fn in_projects(_: &See<'_>, _: &mut Table<ProjectId, ProjectRow>) {}
 
+/// (It isn't built yet. What it is about begins with this: an agent hears at once that the flags aren't its to give.)
+impl Handle for AgentStart {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        activity::flags_are_the_users(self, cx.caller)?;
+        Err(not_built(Self::NAME))
+    }
+    fn run(self, _: &mut Cx<'_>) -> Outcome<AgentStarted> {
+        Err(not_built(Self::NAME))
+    }
+}
+
 stubs! {
     desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
         ConversationRename ConversationReceiveCopy ShellOpen ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab
         ViewPageDetail ProjectForgetMissing WorktreeRemove
         WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection;
-    agents: AgentStart AgentResume AgentStop AgentRestart AgentReload;
+    agents: AgentResume AgentStop AgentRestart AgentReload;
     files: DockCreate;
 }

@@ -634,8 +634,8 @@ wire! {
     pub struct NotificationsView { unread: Count, rows: Vec<NoticeRow> }
     /// `ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it
     /// was, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so
-    /// that its settings can be opened.
-    pub struct NoticeRow { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: bool ; summary: Line, session: SessionId, conversation: ConversationId, tab: TabId, job: JobId, ended: JobEnd, service: ServiceId, plugin: PluginId, project: ProjectId, harness: HarnessId }
+    /// that its settings can be opened. `by`: the plugin, agent or script that posted it. Without one it is Deckhand's own.
+    pub struct NoticeRow { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: bool ; by: Caller, summary: Line, session: SessionId, conversation: ConversationId, tab: TabId, job: JobId, ended: JobEnd, service: ServiceId, plugin: PluginId, project: ProjectId, harness: HarnessId }
 }
 union! {
     "kind"

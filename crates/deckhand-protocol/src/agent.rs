@@ -5,11 +5,12 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
-    activity::{ActivityState, Exit, Outcome},
+    activity::{ActivityState, Exit, Outcome, TOO_MANY_WARNINGS},
     caller::{AgentRole, Placement},
     command::agents::ActionItem,
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
-    macros::{args, choice, one_of, union, wire},
+    limits::WARNINGS_MAX,
+    macros::{args, checked, choice, one_of, union, wire},
     number::Count,
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
@@ -112,7 +113,8 @@ wire! {
         ; tab: TabId, session: SessionId, conversation: ConversationId, parent: AgentId, title: Line, folder: HostPath, model: Line, thinking: Line,
           account: Line, muted: bool, context: ContextUse, tasks: Vec<TaskRow>, last_message: Line
     }
-    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit: Exit, outcome: Outcome, last_output: Text }
+    /// `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit: Exit, outcome: Outcome, last_output: Text, agent: AgentId }
     /// `estimated`: Deckhand counted, the harness didn't say.
     pub struct ContextUse { used: Count, window: Count, estimated: bool, at: Wall }
 }
@@ -123,12 +125,14 @@ args! {
     /// Deckhand counts on (`Integration::fit`).
     pub struct Integration { harness: HarnessId, version: Line, tools: Vec<Line>, abilities: Vec<IntegrationAbility> ; failed: Vec<Line> }
 
+    /// Which conversation a report is of (`AgentReport`). `resumed`: said when one begins or goes on, and whether it had been there
+    /// before. **Then it is another stretch for its agent, also with the id it had:** a `/clear` can keep that.
     pub struct ConversationFact { conversation: ConversationId ; file: HostPath, folder: HostPath, resumed: bool, permission_mode: Line }
     pub struct ModelFact { model: Line ; provider: Line, thinking: Line }
     pub struct TurnBeganFact { ; prompt: Line }
     /// `result`: what a run that was started for one gave, once it is known to be valid. With one it is done, whatever
-    /// happens to its program afterwards.
-    pub struct TurnEndedFact { how: TurnEnd ; message: Line, result: Text }
+    /// happens to its program afterwards. Without `how` it says that no turn runs, and nobody knows how the last one ended.
+    pub struct TurnEndedFact { ; how: TurnEnd, message: Line, result: Text }
     /// The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
     /// `elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.
     pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: Count, schedule: Line, recurring: bool, elsewhere: bool }
@@ -137,11 +141,10 @@ args! {
     pub struct SubagentAskedFact { agent_type: Line, title: Line ; model: Line }
     /// It did something. `tool`: what a subagent is using.
     pub struct TaskOutputFact { task: Line ; tool: Line }
-    /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
-    /// `failed` say, and `warnings` has what went wrong besides: a tool that wasn't there. `stopped`: its own agent did.
-    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, warnings: Vec<Line>, file: HostPath }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
-    pub struct TasksFact { running: Vec<TaskBeganFact> }
+    /// `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
+    /// run in front of the turn.
+    pub struct TasksFact { running: Vec<TaskBeganFact> ; background: bool }
     /// Everything as it is now. An integration with a link says it first, each time the link is made: until then
     /// nothing is claimed of its agent, since nobody knows what happened meanwhile.
     pub struct NowFact { turn: bool, running: Vec<TaskBeganFact>, dialogs: Vec<DialogOpenedFact> }
@@ -160,14 +163,23 @@ args! {
     pub struct QuotaFact { ; resets: Wall, account: Line }
     pub struct CommentsTakenFact { attachment: AttachmentId }
 }
+checked! {
+    /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
+    /// `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
+    /// agent did. `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
+    pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, output: Text, warnings: Vec<Line>, file: HostPath }
+}
+impl TaskEndedFact {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.warnings.as_ref().is_none_or(|all| all.len() <= WARNINGS_MAX) { Ok(()) } else { Err(TOO_MANY_WARNINGS) }
+    }
+}
 
 union! {
     "fact"
     /// What happened, as an integration saw it. Never a state: that is worked out in the core.
     pub enum Fact {
         Now(NowFact) = "now",
-        /// Which conversation runs in it now.
-        Conversation(ConversationFact) = "conversation",
         Model(ModelFact) = "model",
         TurnBegan(TurnBeganFact) = "turn_began",
         TurnEnded(TurnEndedFact) = "turn_ended",
@@ -219,7 +231,9 @@ wire! {
     pub struct StalledNews { task: TaskRow, since: Wall }
     /// Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
     /// that any more. A new run of the core goes on with every watch, or says this of it.
-    pub struct WatchNews { what: Watched, title: Line ; happened: WatchedFor, result: Text }
+    ///
+    /// Of an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.
+    pub struct WatchNews { what: Watched ; title: Line, happened: WatchedFor, result: Text }
     /// `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
     /// only with the same number.
     pub struct News { seq: Count, at: Wall, news: NewsItem }

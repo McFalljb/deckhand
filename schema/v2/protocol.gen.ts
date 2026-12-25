@@ -3816,6 +3816,11 @@ export type WorkspaceOpen = { path: FileArg, };
  * `order`: how the projects are sorted, those of every machine.
  */
 export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<RecentFolder>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
+/**
+ * What git has on record of a checkout. `branch`: a detached one has none. `commit`: a bare one has none, nor one in which
+ * nothing was committed yet. `forgettable`: git would drop its record.
+ */
+export type WorktreeGit = { bare: boolean, detached: boolean, locked: boolean, missing: boolean, forgettable: boolean, branch?: Line, commit?: Line, };
 export type WorktreeList = { path?: FileArg, };
 /**
  * `root`: what the Files tree shows. Branches are those without a checkout.
@@ -3823,10 +3828,15 @@ export type WorktreeList = { path?: FileArg, };
 export type WorktreeListReply = { root: FileArg, loading: boolean, worktrees: Array<WorktreeRow>, branches: Array<BranchRow>, base?: FileArg, default_branch?: Line, problem?: Line, };
 export type WorktreeRemove = { path: FileArg, unsaved?: Array<DocDecision>, };
 /**
- * `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
+ * `git` and `work` are left out as long as nobody knows them yet. What is left out in them, there is none of.
  */
-export type WorktreeRow = { path: FileArg, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, can_remove: boolean, head?: Line, detached?: boolean, bare?: boolean, forgettable?: boolean, upstream?: Line, ahead?: Count, behind?: Count, removing?: Removing, not_removed?: Line, };
+export type WorktreeRow = { path: FileArg, main: boolean, can_remove: boolean, git?: WorktreeGit, work?: WorktreeWork, removing?: Removing, not_removed?: Line, };
 export type WorktreeSession = { project: ProjectId, path: FileArg, harness?: HarnessId, use_default_for_now?: boolean, size?: StartSize, };
+/**
+ * What git says of the files and commits in it. `changed`: how many files are changed or new. `ahead` and `behind`: of its
+ * upstream, or of the default branch.
+ */
+export type WorktreeWork = { changed: Count, merged: boolean, upstream?: Line, ahead?: Count, behind?: Count, };
 /**
  * `true`, for what is said by saying it. There is no `false` of it: that would be to say nothing.
  */

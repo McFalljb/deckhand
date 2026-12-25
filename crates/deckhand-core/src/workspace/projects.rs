@@ -156,7 +156,7 @@ pub fn found(cx: &mut Cx<'_>, found: &Found, talk: &Talk) {
     for seen in &talk.found {
         let it = &cx.model.workspace;
         // (whose conversation that is, nobody can tell: it can be any project's)
-        let Some(folder) = found.leads(it, &seen.folder).cloned() else {
+        let Some(folder) = it.leads(&seen.folder).cloned() else {
             whole = false;
             continue;
         };
@@ -202,9 +202,9 @@ fn talks(cx: &mut Cx<'_>, id: ProjectId, seen: &super::Seen, talk: &Talk) {
 /// A project goes with its folder, and not with the place, if both that folder and another one in its place were seen in one look. Without
 /// another one it stays where it is: a folder can be gone and come back, or be put back from a backup, and is a new one then.
 fn moved(cx: &mut Cx<'_>, found: &Found) {
-    let here: BTreeMap<Id, &Place> = found.here().collect();
-    let now: BTreeMap<&Place, Id> = found.here().map(|(id, at)| (at, id)).collect();
     let it = &cx.model.workspace;
+    let here: BTreeMap<Id, &Place> = found.here(it).collect();
+    let now: BTreeMap<&Place, Id> = here.iter().map(|(id, at)| (*at, *id)).collect();
     let mut moves: BTreeMap<&Place, ProjectId> = BTreeMap::new();
     for (id, project) in it.projects.iter() {
         let was = project.is.filter(|is| now.get(&project.folder).is_some_and(|now| now != is));

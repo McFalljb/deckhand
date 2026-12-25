@@ -315,6 +315,10 @@ impl Workspace {
         let leads = |(name, (real, _)): (&Place, &(Place, UnitNo))| Some((name.path().as_os_str().len(), real.inside(name.way_to(place)?)?));
         self.names.iter().filter_map(leads).max_by_key(|(length, _)| *length).map_or_else(|| place.clone(), |(_, real)| real)
     }
+    /// Where this name leads that somebody was asked to look at. `None`: nobody could tell, now or before.
+    fn leads<'a>(&'a self, name: &'a Place) -> Option<&'a Place> {
+        self.names.get(name).map(|(real, _)| real).or_else(|| self.looked(name).map(|_| name))
+    }
     fn looked(&self, folder: &Place) -> Option<&Looked> {
         self.looked.get(folder)
     }

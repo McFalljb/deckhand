@@ -3,6 +3,7 @@
 //! `within` has who gets where, by every way to write a path. `orders` has every short history of a project, and how long a list of
 //! many takes. `real` has what git itself makes, on this machine's disk.
 
+mod looks;
 mod orders;
 mod real;
 mod review_a;
@@ -367,6 +368,15 @@ fn one_scan_runs_at_a_time() {
     assert!(!desk.is_at_work("Looks {"), "an agent isn't somebody who comes to look");
     desk.browser();
     assert!(desk.is_at_work("Looks {"));
+}
+#[test]
+fn nobody_is_sent_to_look_at_nothing() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    assert!(desk.there.0.borrow().jobs.is_empty(), "a client that comes takes no worker's place");
+    desk.asks(&mut window, ProjectRescan {});
+    assert_eq!(desk.answer(&mut window), Heard::Done);
+    assert!(desk.there.0.borrow().jobs.is_empty());
 }
 /// Two look at one folder, and the first to be sent comes back last.
 #[test]

@@ -293,12 +293,7 @@ impl Credentials {
         let whole = lower(&clean(path));
         let name = whole.rsplit('/').next().unwrap_or_default();
         let in_data = || self.data.iter().filter_map(|data| under(&whole, data)).any(|rel| is_in_or_at(rel, "recovery") || OWN_SECRETS.iter().any(|word| name.contains(word)));
-        name == ".env"
-            || name.starts_with(".env.")
-            || name.starts_with("id_")
-            || name.contains(".keychain")
-            || self.is_secret_place(path)
-            || in_data()
+        name == ".env" || name.starts_with(".env.") || name.starts_with("id_") || name.contains(".keychain") || self.is_secret_place(path) || in_data()
     }
     /// Whether it is an agent's own folder, or in one. What the user wrote there is only for whoever sits here, too.
     pub fn is_an_agents(&self, path: &Path) -> bool {

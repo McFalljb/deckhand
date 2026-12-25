@@ -64,10 +64,7 @@ fn an_overlong_rescan_is_not_reported_as_a_complete_one() {
     desk.later(Duration::from_secs(61));
     looks(&mut desk);
     let answers = desk.heard(&mut window);
-    assert!(
-        matches!(&answers[..], [Heard::Finished(answer)] if matches!(**answer, Heard::Refused(_))),
-        "{answers:?}"
-    );
+    assert!(matches!(&answers[..], [Heard::Finished(answer)] if matches!(**answer, Heard::Refused(_))), "{answers:?}");
 }
 
 #[test]
@@ -186,9 +183,12 @@ fn the_first_external_conversation_can_be_discovered_on_attach() {
     let mut desk = Desk::new();
     looks(&mut desk);
     assert!(rows(&desk).is_empty());
+    let last = |desk: &Desk| desk.model().workspace.scan.get(&()).cloned();
+    let before = last(&desk);
     desk.later(Duration::from_secs(181));
     desk.browser();
-    assert!(desk.is_at_work("Looks {"), "even with no known folders the scan must start");
+    // (the review looked for a worker: until W3-B reads conversations there is nothing to send one for)
+    assert_ne!(last(&desk), before, "even with no known folders the scan must start");
 }
 
 #[test]

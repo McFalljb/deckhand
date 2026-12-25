@@ -123,14 +123,10 @@ impl Found {
     pub fn one(&self) -> Result<There, Refusal> {
         self.folders.values().next().expect("one was asked about").clone()
     }
-    /// Those that are here: each folder once, with its place.
-    pub fn here(&self) -> impl Iterator<Item = (Id, &Place)> {
-        self.folders.values().filter_map(|it| it.as_ref().ok()).filter_map(|it| Some((it.folder()?, &it.real)))
-    }
-    /// Where this name leads, that was asked about. `None`: nobody can tell, now or from before.
-    pub fn leads<'a>(&'a self, it: &'a Workspace, name: &'a Place) -> Option<&'a Place> {
-        let before = || it.names.get(name).map(|(real, _)| real).or_else(|| it.looked.get(name).map(|_| name));
-        self.folders.get(name)?.as_ref().map_or_else(|_| before(), |there| Some(&there.real))
+    /// The folders that are here, if nobody has seen anything newer of their places.
+    pub fn here(&self, it: &Workspace) -> impl Iterator<Item = (Id, &Place)> {
+        let is_newest = |at: &Place| it.looked(at).is_some_and(|known| known.at == self.began);
+        self.folders.values().filter_map(|it| it.as_ref().ok()).filter_map(|it| Some((it.folder()?, &it.real))).filter(move |(_, at)| is_newest(at))
     }
     /// It had to end before it was through.
     fn is_cut(&self) -> bool {
@@ -248,19 +244,24 @@ pub struct Scan {
     running: bool,
 }
 
-/// Begins to look at everything again, if nobody does just now. Which reading of the conversations that is.
-fn scans(cx: &mut Cx<'_>) -> Result<Reading, Refusal> {
+/// Begins to look at everything again, if nobody does just now. Which reading of the conversations that is. `None`: nobody can read them,
+/// and there is no folder to look at. Then no worker is sent.
+fn scans(cx: &mut Cx<'_>) -> Result<Option<Reading>, Refusal> {
     let now = cx.now().mono;
     if let Some(scan) = cx.model.workspace.scan.get(&()).filter(|scan| scan.running && now.since(scan.at) <= SCAN_WAIT) {
-        return Ok(scan.reading);
+        return Ok(Some(scan.reading));
     }
     let reading = super::reads(cx);
     cx.model.workspace.scan.insert((), Scan { reading, at: now, running: true });
     if !ABOVE_FOLDERS.iter().any(|it| it.reads_again(cx, reading)) {
-        // (nobody can read them: the folders are looked at all the same)
+        if known(&cx.model.workspace).is_empty() {
+            cx.model.workspace.scan.insert((), Scan { reading, at: now, running: false });
+            return Ok(None);
+        }
+        // (the folders are looked at all the same)
         looks_where(cx, Talk { found: vec![], at: reading, whole: false }, Some(Ok(())))?;
     }
-    Ok(reading)
+    Ok(Some(reading))
 }
 pub fn look_at_all(cx: &mut Cx<'_>) {
     // (without room, the next one who comes begins it)
@@ -327,8 +328,10 @@ impl Unasked for Scanned {
 impl Handle for ProjectRescan {
     /// Whoever asks while it is being done waits for that one, and for no other.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let reading = scans(cx)?;
-        cx.wait(on::word(SCAN_WAIT), Rescans(reading))
+        match scans(cx)? {
+            Some(reading) => cx.wait(on::word(SCAN_WAIT), Rescans(reading)),
+            None => Ok(Done {}.into()),
+        }
     }
 }
 #[derive(Debug, Clone, PartialEq)]

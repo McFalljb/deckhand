@@ -122,6 +122,7 @@ struct Store {
 /// What the core is told of itself and its machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
+    /// The real one, if that is a link.
     pub home: Place,
     pub name: Line,
     pub os: Line,

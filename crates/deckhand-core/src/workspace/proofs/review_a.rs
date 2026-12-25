@@ -14,11 +14,7 @@ fn an_unreadable_alias_does_not_cost_a_project_its_id() {
     desk.restart(Ends::Killed);
     looks(&mut desk);
     talked(&mut desk, &["/aliases/site"]);
-    assert_eq!(
-        super::super::project_at(desk.model(), &place("/w/site")),
-        Some(site),
-        "the conversation is still there; its name could not be resolved"
-    );
+    assert_eq!(super::super::project_at(desk.model(), &place("/w/site")), Some(site), "the conversation is still there; its name could not be resolved");
 
     disk.mode("/aliases", 0o755);
     talked(&mut desk, &["/aliases/site"]);
@@ -45,11 +41,7 @@ fn an_unreadable_checkout_record_does_not_forget_the_tree() {
     disk.mode("/w/site/.git/worktrees/fix", 0o755);
     desk.restart(Ends::Killed);
     looks(&mut desk);
-    assert_eq!(
-        super::super::tree_root(desk.model(), &Caller::UserHere {}, &place("/w/site")),
-        &place("/w/fix"),
-        "a failure to read is not a decision to reset the tree"
-    );
+    assert_eq!(super::super::tree_root(desk.model(), &Caller::UserHere {}, &place("/w/site")), &place("/w/fix"), "a failure to read is not a decision to reset the tree");
     assert!(incomplete, "the list must say that it could not be read whole");
 }
 
@@ -64,10 +56,7 @@ fn a_rescan_that_timed_out_does_not_say_done() {
     desk.asks(&mut window, ProjectRescan {});
     assert_eq!(desk.answer(&mut window), Heard::Pending);
     desk.later(Duration::from_secs(66));
-    assert_eq!(
-        desk.answer(&mut window),
-        finished(Heard::Refused(ErrorCode::Timeout))
-    );
+    assert_eq!(desk.answer(&mut window), finished(Heard::Refused(ErrorCode::Timeout)));
     looks(&mut desk);
     assert!(desk.heard(&mut window).is_empty());
 }
@@ -91,11 +80,7 @@ fn a_late_discovery_does_not_bring_back_a_deleted_conversation() {
     assert_eq!(super::super::project_at(desk.model(), &site), None);
 
     desk.works_in(old, false);
-    assert_eq!(
-        super::super::project_at(desk.model(), &site),
-        None,
-        "the newer census already established that the conversation is gone"
-    );
+    assert_eq!(super::super::project_at(desk.model(), &site), None, "the newer census already established that the conversation is gone");
 }
 
 #[test]
@@ -131,10 +116,7 @@ fn resetting_a_tree_wins_over_an_earlier_pending_choice() {
     desk.later(Duration::from_secs(3));
     desk.hears(&mut window);
 
-    let choose = |path: Option<&str>| FileTreeSetRoot {
-        base: Some(arg("/w/site")),
-        path: path.map(arg),
-    };
+    let choose = |path: Option<&str>| FileTreeSetRoot { base: Some(arg("/w/site")), path: path.map(arg) };
     desk.asks(&mut window, choose(Some("/w/fix")));
     assert_eq!(desk.answer(&mut window), Heard::Pending);
     desk.asks(&mut window, choose(None));
@@ -153,11 +135,7 @@ fn a_moved_project_does_not_give_its_name_to_the_replacement() {
     let mut desk = Desk::new();
     let [site] = projects(&mut desk, ["/w/site"]);
     let mut window = desk.window();
-    does(
-        &mut desk,
-        &mut window,
-        ProjectRename { project: site, name: Line::new("Shop").unwrap() },
-    ).unwrap();
+    does(&mut desk, &mut window, ProjectRename { project: site, name: Line::new("Shop").unwrap() }).unwrap();
 
     let disk = files(&desk);
     disk.rename("/w/site", "/w/moved");

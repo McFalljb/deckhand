@@ -20,7 +20,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{News, Seen, Workspace, folders, git, roots::viewer, tidy};
+use super::{Looked, News, Seen, Workspace, folders, git, roots::viewer, tidy};
 use crate::{
     engine::{Cx, Handle, Outcome, Step, on},
     model::{Model, place::Place},
@@ -59,10 +59,10 @@ impl Project {
 }
 
 impl Workspace {
-    pub fn project(&self, id: ProjectId) -> Result<&Project, Refusal> {
+    pub(super) fn project(&self, id: ProjectId) -> Result<&Project, Refusal> {
         self.projects.get(&id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {id}.")))
     }
-    pub fn project_at(&self, folder: &Place) -> Option<ProjectId> {
+    pub(super) fn project_at(&self, folder: &Place) -> Option<ProjectId> {
         self.projects.iter().find(|(_, it)| it.folder == *folder).map(|(id, _)| *id)
     }
     fn is_open(&self, id: ProjectId) -> bool {
@@ -238,6 +238,7 @@ impl Handle for ProjectRename {
 struct Listed<'a> {
     id: ProjectId,
     is: &'a Project,
+    looked: Option<&'a Looked>,
     pinned: Option<u32>,
     missing: bool,
     temporary: bool,
@@ -247,21 +248,20 @@ pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
     let (it, home) = (&see.model.workspace, see.model.engine.home());
     let tidies = settings::tidies_projects(see.model);
     let open: BTreeSet<ProjectId> = it.open.iter().filter_map(|(_, it)| it.project).collect();
-    let listed = |(id, is): (&ProjectId, &'_ Project)| {
-        let (used, missing) = (it.used.get(id).copied().unwrap_or_default(), it.is_there(&is.folder) == Some(false));
+    let mut all: Vec<Listed<'_>> = Vec::with_capacity(it.projects.len());
+    for (id, is) in it.projects.iter() {
+        let looked = it.looked(&is.folder);
+        let (used, missing) = (it.used.get(id).copied().unwrap_or_default(), looked.is_some_and(|it| !it.there));
         let in_use = used.pinned.is_some() || used.waits || open.contains(id);
         let is_listed = !is.forgotten && (!missing || in_use || is.by_hand || is.name.is_some() || is.hidden || is.dock.is_some());
         let temporary = tidies && tidy::is_temporary(&is.folder, see.model.engine.temporary());
         let shown = !is.hidden && (in_use || !(tidies && missing || temporary));
-        is_listed.then_some((*id, used.pinned, missing, temporary, shown))
-    };
-    let all: Vec<Listed<'_>> = it
-        .projects
-        .iter()
-        .filter_map(|(id, is)| listed((id, is)).map(|(id, pinned, missing, temporary, shown)| Listed { id, is, pinned, missing, temporary, shown }))
-        .collect();
-    let has_git = |place: &Place| it.looked(place).is_some_and(|it| it.has_git);
-    let rows: Vec<_> = all.iter().map(|row| tidy::Row { folder: &row.is.folder, top: row.is.by_hand || row.pinned.is_some() || has_git(&row.is.folder), shown: row.shown }).collect();
+        if is_listed {
+            all.push(Listed { id: *id, is, looked, pinned: used.pinned, missing, temporary, shown });
+        }
+    }
+    let has_git = |row: &Listed<'_>| row.looked.is_some_and(|it| it.has_git);
+    let rows: Vec<_> = all.iter().map(|row| tidy::Row { folder: &row.is.folder, top: row.is.by_hand || row.pinned.is_some() || has_git(row), shown: row.shown }).collect();
     let stands = if tidies { tidy::stands(&rows, home) } else { vec![tidy::Stands::default(); rows.len()] };
     let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     for row in all.iter().filter(|row| row.shown && row.is.name.is_none()) {
@@ -277,7 +277,7 @@ pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
             project: row.id,
             name: row.is.name.clone().unwrap_or_else(|| Line::cleaned(&if others > 0 { longer(see, folder) } else { base(folder).into() })),
             folder: see.file(folder),
-            repository: has_git(folder),
+            repository: has_git(row),
             mark: Mark::Quiet,
             unseen: false,
             missing: row.missing,
@@ -286,7 +286,7 @@ pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
             pinned: row.pinned,
             parent: stands.under.map(|n| all[n].id),
             group: stands.group.as_ref().map(|group| Line::cleaned(&group_name(see, above.as_ref(), group))),
-            branch: it.branch(folder),
+            branch: row.looked.and_then(|looked| it.branch(looked)),
             used: newest,
             created: oldest.or(row.is.since),
             dock: row.is.dock.clone(),
@@ -318,9 +318,10 @@ fn group_name(see: &See<'_>, under: Option<&Place>, group: &Place) -> String {
     }
 }
 impl Workspace {
-    fn branch(&self, folder: &Place) -> Option<Line> {
-        let known = self.repositories.get(self.looked(folder)?.repository.as_ref()?)?;
-        let checkout = known.checkouts.iter().find(|it| Some(&it.folder) == self.looked(folder).and_then(|it| it.top.as_ref()))?;
+    /// The one that the checkout is on that this folder is in.
+    fn branch(&self, folder: &Looked) -> Option<Line> {
+        let (top, repository) = (folder.top.as_ref()?, folder.repository.as_ref()?);
+        let checkout = self.repositories.get(repository)?.checkouts.iter().find(|it| it.folder == *top)?;
         if let git::Head::Branch(branch) = &checkout.head { Some(branch.clone()) } else { None }
     }
 }

@@ -255,6 +255,24 @@ fn what_is_found_is_listed_only_while_its_folder_is_there() {
     looks(&mut desk);
     assert_eq!(names(&desk).len(), 2);
 }
+/// More than the facts that are kept of folders that nobody has: `forget_facts`.
+#[test]
+fn however_many_are_found_at_once_each_is_a_project() {
+    let mut desk = Desk::new();
+    let folders: Vec<_> = (0..300).map(|n| format!("/w/{n:03}/p")).collect();
+    folders.iter().for_each(|folder| files(&desk).folder(folder));
+    let folders: Vec<_> = folders.iter().map(String::as_str).collect();
+    talked(&mut desk, &folders);
+    assert_eq!(rows(&desk).len(), 300);
+    // And what is known of folders that nobody has any more has a bound.
+    talked(&mut desk, &[]);
+    assert_eq!(rows(&desk).len(), 0);
+    for n in 0..20 {
+        desk.does(|cx| super::seen(cx, (0..100).map(|k| seen_at(&format!("/gone/{n}/{k}"), 1)).collect(), true).unwrap());
+        looks(&mut desk);
+    }
+    assert!(desk.model().workspace.looked.len() <= 256 + 100, "{}", desk.model().workspace.looked.len());
+}
 /// What the harness wrote down can be a link, or the same folder written twice.
 #[test]
 fn a_folder_with_two_names_is_one_project() {
@@ -288,7 +306,7 @@ fn a_scan_takes_nothing_away_that_came_meanwhile() {
     talked(&mut desk, &[]);
     assert_eq!(super::project_at(desk.model(), &place("/w/late")), None);
 }
-/// Whoever asks for a scan while one runs waits for that one, and an older look never takes the place of a newer one.
+/// Whoever asks for a scan while one runs waits for that one.
 #[test]
 fn one_scan_runs_at_a_time() {
     let mut desk = Desk::new();
@@ -308,6 +326,25 @@ fn one_scan_runs_at_a_time() {
     desk.later(Duration::from_secs(181));
     desk.does(super::glance);
     assert!(desk.is_at_work("Looks {"));
+}
+/// Two look at one folder, and the first to be sent comes back last.
+#[test]
+fn an_older_look_never_takes_the_place_of_a_newer_one() {
+    let mut desk = Desk::new();
+    let [site] = projects(&mut desk, ["/w/site"]);
+    desk.later(Duration::from_secs(1));
+    desk.does(|cx| super::seen(cx, vec![seen_at("/w/site", 5)], true).unwrap());
+    let first = *desk.there.0.borrow().jobs.keys().next().unwrap();
+    desk.later(Duration::from_secs(1));
+    let it = OpenIn { folder: place("/w/site"), project: Some(site), alone: false };
+    desk.does(|cx| super::works_in(cx, SessionId::here(1), Some(it)));
+    let second = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != first).unwrap();
+    desk.works_in(second, false);
+    files(&desk).delete("/w/site");
+    desk.works_in(first, false);
+    assert!(!row(&desk, site).missing);
+    talked(&mut desk, &[]);
+    assert!(row(&desk, site).missing, "the next one says it");
 }
 /// v1's `tidy_forget_available` and the forgetting: none that is pinned or open, and it comes back by itself or by hand only.
 #[test]
@@ -398,6 +435,9 @@ fn projects_are_nested_as_v1_does_it() {
         "/h/notes2 <  []",
     ];
     assert_eq!(stand(&all, "/h"), says);
+    // (what the home folder is in is a folder like any other)
+    let all = [row("/u", plain), row("/u/h", plain), row("/u/h/a", plain), row("/u/h/b", plain)];
+    assert_eq!(stand(&all, "/u/h"), ["/u <  []", "/u/h < /u []", "/u/h/a < /u []", "/u/h/b < /u []"]);
     // A group in a group, past a row that is hidden, and a hidden one joins a group that is there without it.
     let all = [
         row("/w", plain),

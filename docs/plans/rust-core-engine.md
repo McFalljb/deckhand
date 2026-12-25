@@ -115,6 +115,16 @@ Ok(folders.and_then(|()| files.move_to(&Item { at: real, is }, &to)))  // `NotDo
 - **If the core is killed in the middle of an act** nobody hears an answer. What was there before is where it was, where it was to go, or beside that as `Notes.md.removing-…`, which everybody sees. What the act was making is one `.tmp-…` beside its place, which nobody is shown (`tree::is_unfinished`), and never something that looks whole. No act clears these by their name alone. A domain that has written down what it began (a copy: into which folder) can say after a core's end that one is there, and offer to take it away. A save leaves `.Notes.md.deckhand-….tmp`, which can be the only copy of what another program wrote: `save::left_beside(path)` finds them, and whoever restores a document shows them.
 In a test, `desk.there.0.borrow().files` is a made-up disk: `put`, `link`, `mode`, `mount`, `has_room`, `ignores_case`, and `tree` to compare. `disk.meanwhile(n, …)` has somebody else act right before the change number `n` of the next act, and `disk.at_call(n, …)` before any call to the disk; `disk.steps().stops(n)` cancels the job there, and `dies(n)` kills the core. `disk.fails(n, times)` breaks the disk after `n` calls. Without a `Desk`: `work.work(&mut a_worker(disk.files()))`, and in a temporary folder on the system's own disk `a_worker(disk::real(home, &steps))`.
 
+**Who gets at a file or a folder** is said by `workspace` alone, for each kind of act (`For`: list, read, write, journal, change, reveal, take in), and it is asked twice:
+```rust
+fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> { workspace::reach(cx.model, cx.caller, &place, For::Change).map(|it| Target::new(it.at, …)) }
+let bounds = workspace::bounds(cx.model, cx.caller, &place, For::Change)?;     // in `run`: it goes with the work
+let Found { real, is } = self.bounds.look(outside.files())?;                   // in `work`: where that path really leads
+```
+What was opened by its path since then is judged once more: `bounds.judge(files, &found)`. What stays open, others ask for by `reach_opened`. In a test a folder is a project by `cx.model.workspace.allow(folder, others, readonly)`.
+- `Reached::at` is how far it is for the policy, and `readonly` that nobody changes it here. A file like `.env` can be listed by everybody and read by the user at this machine; its text goes into no journal.
+- **`workspace` is told what it can't know,** in the unit in which it changes: `works_in` (a session's folder), `uses` (pinned, work waits), `seen` (where there are conversations), `holds` (folders that are Deckhand's or an account's), `git_says` (what only git knows of a checkout), `changed` (something changed on the disk). What stands above it and has something to say of its folders is a `workspace::Above` in `tables::ABOVE_FOLDERS`.
+
 **A program** (`launch`). Whatever does something is the session holder's child: a shell, an agent, a job and its script, a service, a program of a plugin's.
 ```rust
 let plan = LaunchPlan {

@@ -103,6 +103,8 @@ impl Found {
 
 /// Notes what a worker found that was sent at `began`.
 pub fn note(cx: &mut Cx<'_>, found: Found, began: Moment) {
+    // (first: what was found just now can be about to become a project)
+    forget_facts(cx);
     let it = &mut cx.model.workspace;
     for (common, repository) in found.repositories {
         if it.repositories.get(&common).is_none_or(|known| known.at <= began) {
@@ -123,7 +125,6 @@ pub fn note(cx: &mut Cx<'_>, found: Found, began: Moment) {
         it.looked.insert(is.real, Looked { there, has_git: is.has_git, top: is.top, repository: is.repository, at: began });
     }
     projects::came_back(cx);
-    forget_facts(cx);
     checkouts::drop_lost(cx);
 }
 /// What nobody needs any more: of folders that are no project's, no session's, and none that was opened lately.

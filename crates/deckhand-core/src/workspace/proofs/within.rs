@@ -153,7 +153,9 @@ fn however_a_path_is_written_it_leads_to_what_is_within_reach() {
                     let mut expected = is_within(who, what, written) && is_within(who, what, leads);
                     let own = |path: &str| ["/w/site", "/w/shown"].iter().any(|root| path == *root || path.starts_with(&format!("{root}/")));
                     let is_far = matches!(who, Caller::Agent { .. }) && own(written) && !own(leads);
-                    let is_out = what == For::TakeIn && is_within(who, For::Change, written) && !["/w/site", "/w/shown", "/w/other", "/w/main", "/w/atlas", "/w/alone"].iter().any(|root| place(root).way_to(&place(leads)).is_some());
+                    let is_out = what == For::TakeIn
+                        && is_within(who, For::Change, written)
+                        && !["/w/site", "/w/shown", "/w/other", "/w/main", "/w/atlas", "/w/alone"].iter().any(|root| place(root).way_to(&place(leads)).is_some());
                     expected &= !is_far && !is_out;
                     if expected {
                         // (the last name as it was typed: a change of its case is the user's to make)
@@ -171,6 +173,20 @@ fn however_a_path_is_written_it_leads_to_what_is_within_reach() {
         }
         println!("{} paths: {yes} times within reach, {no} times not, {led_away} times somewhere else than written", paths.len());
         assert!(yes > 1_000 && no > 1_000 && led_away > 1_000);
+    }
+}
+
+/// v1's `fs_check_git_any_case`, and a name that only begins like it.
+#[test]
+fn what_is_in_git_is_told_by_the_whole_name_in_any_case() {
+    let desk = a_world();
+    let here = Caller::UserHere {};
+    let code = |path: &str, what| reach(desk.model(), &here, &place(path), what).err().map(|why| why.code());
+    for path in ["/w/site/.GIT", "/w/site/.Git/config", "/w/site/sub/.gIt/HEAD", "/w/site/.GIT/new"] {
+        assert_eq!([For::List, For::Change].map(|what| code(path, what)), [Some(ErrorCode::OutsideProject); 2], "{path}");
+    }
+    for path in ["/w/site/.github/x", "/w/site/a.git", "/w/site/.gitignore"] {
+        assert_eq!([For::List, For::Change].map(|what| code(path, what)), [None; 2], "{path}");
     }
 }
 

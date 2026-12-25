@@ -350,3 +350,29 @@ fn names_alone_tell_a_secret_in_a_project_and_in_a_package() {
     assert!(is_secret_folder(".ssh") && is_secret_folder("Secrets") && is_secret_folder(".git"));
     assert!(!is_secret_folder("src") && !is_secret_folder("scripts"));
 }
+
+/// v1's `doc_journal_sensitive`: what only whoever sits here is shown, and what is written down nowhere else.
+#[test]
+fn what_is_private_is_told_by_name_and_place() {
+    let world = world();
+    let credentials = Credentials::new(&world.places());
+    let (home, data) = (&world.home, &world.places().data);
+    let site = home.join("site");
+    for path in [
+        site.join(".env"),
+        site.join(".ENV"),
+        site.join(".env.local"),
+        site.join("id_ed25519.pub"),
+        site.join("server.pem"),
+        site.join("login.keychain-db"),
+        home.join(".ssh/config"),
+        home.join(".claude/settings.json"),
+        data.join("control-token"),
+        data.join("recovery/a.md"),
+    ] {
+        assert!(credentials.is_private(&path), "{}", path.display());
+    }
+    for path in [site.join("env"), site.join("a.env.md"), site.join("notes.md"), site.join("token.rs"), site.join("recovery/a.md"), data.join("atlas/notes.md")] {
+        assert!(!credentials.is_private(&path), "{}", path.display());
+    }
+}

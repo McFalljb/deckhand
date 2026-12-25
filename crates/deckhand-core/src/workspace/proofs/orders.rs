@@ -171,7 +171,7 @@ fn in_every_short_history_a_project_stays_the_one_that_it_is() {
     every_history_of(4);
 }
 #[test]
-#[ignore = "the same with one step more: a minute"]
+#[ignore = "the same with one step more: half a minute"]
 fn in_every_history_of_five_steps_too() {
     every_history_of(5);
 }

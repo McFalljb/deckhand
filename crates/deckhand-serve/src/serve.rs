@@ -1,7 +1,7 @@
 //! `serve`: a core made of the real world ([`crate::io`]) and of real links ([`crate::link`]).
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -81,8 +81,7 @@ fn installed(program: &Path, data: &Path) -> Option<Line> {
     is_version(version).then(|| Line::cleaned(version))
 }
 /// `TMPDIR`, as it is said and as it is.
-fn temporary() -> Vec<Place> {
-    let said = std::env::temp_dir();
+fn temporary(said: PathBuf) -> Vec<Place> {
     let real = said.canonicalize().ok();
     [Some(said), real].into_iter().flatten().filter_map(|path| Place::new(path.to_str()?).ok()).collect()
 }
@@ -105,10 +104,26 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
         version: Some(Line::cleaned(VERSION)),
         managed: installed.is_some(),
         installed,
-        temporary: temporary(),
+        temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
         window: Sha256([0; 32]),
         large_view: FRAME_BYTES_MAX as usize,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v1's `tidy_paths`: a project there can have been written down by either name.
+    #[test]
+    fn the_temporary_folder_is_known_by_both_its_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let (real, link) = (folder.path().canonicalize().unwrap().join("real"), folder.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let known = temporary(link.clone());
+        assert_eq!(known, [link, real].map(|path| Place::new(path.to_str().unwrap()).unwrap()));
+    }
 }

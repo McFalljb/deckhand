@@ -170,7 +170,7 @@ impl Workspace {
     /// The other checkouts that this project's or session's folder may show: **only if it is the top of its repository itself**, so
     /// that a package in a large repository, or a folder in a home folder that is one, gives nothing away of the rest. Never one at
     /// or above the home folder.
-    pub fn others_of<'a>(&'a self, home: Option<&'a Place>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
+    pub(super) fn others_of<'a>(&'a self, home: Option<&'a Place>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
         let is_above_home = move |folder: &Place| home.is_none_or(|home| folder.way_to(home).is_some());
         let repository = self.looked(base).filter(|it| it.top.as_ref() == Some(base) && !is_above_home(base)).and_then(|it| it.repository.as_ref());
         let checkouts = repository.and_then(|common| self.repositories.get(common)).map_or(&[][..], |it| &it.checkouts);

@@ -30,30 +30,63 @@ pub struct Stands {
 /// The system's own folders for what is thrown away. `more`: this user's.
 pub fn is_temporary(folder: &Place, more: &[Place]) -> bool {
     const TEMPORARY: [&str; 4] = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"];
-    TEMPORARY.iter().any(|root| folder.path().starts_with(root)) || more.iter().any(|root| root.way_to(folder).is_some())
+    let is_in = |root: &str| text(folder).strip_prefix(root).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    TEMPORARY.into_iter().any(is_in) || more.iter().any(|root| root.way_to(folder).is_some())
+}
+fn text(folder: &Place) -> &str {
+    folder.path().to_str().expect("a place is text")
+}
+
+/// A folder that a row is of, or one above it.
+struct Folder<'a> {
+    is: &'a str,
+    /// The one that it is in. The home folder and `/` are passed over: nothing is under them.
+    above: Option<usize>,
+    row: Option<usize>,
+    /// How many rows that are shown, and may be in a group, are right in it.
+    holds: usize,
+}
+/// Every folder once, so that nobody goes through the names of one again for each row in it: the list is made anew for each change.
+#[derive(Default)]
+struct Folders<'a> {
+    all: Vec<Folder<'a>>,
+    by_name: BTreeMap<&'a str, usize>,
+}
+impl<'a> Folders<'a> {
+    fn at(&mut self, is: &'a str, home: Option<&str>) -> usize {
+        if let Some(at) = self.by_name.get(is) {
+            return *at;
+        }
+        let up = |folder: &'a str| folder.rsplit_once('/').map(|(above, _)| above).filter(|above| !above.is_empty());
+        let above = up(is).and_then(|above| if Some(above) == home { up(above) } else { Some(above) });
+        let above = above.map(|above| self.at(above, home));
+        self.all.push(Folder { is, above, row: None, holds: 0 });
+        self.by_name.insert(is, self.all.len() - 1);
+        self.all.len() - 1
+    }
 }
 
 pub fn stands(rows: &[Row<'_>], home: Option<&Place>) -> Vec<Stands> {
-    let is_free = |folder: &Place| folder.folder().is_some() && Some(folder) != home;
-    let by_folder: BTreeMap<&Place, usize> = rows.iter().enumerate().map(|(n, row)| (row.folder, n)).collect();
-    let mut inside: BTreeMap<Place, usize> = BTreeMap::new();
-    for row in rows.iter().filter(|row| !row.top && row.shown) {
-        if let Some(folder) = row.folder.folder().filter(|it| is_free(it) && !by_folder.contains_key(it)) {
-            *inside.entry(folder).or_default() += 1;
+    let mut folders = Folders::default();
+    let at: Vec<usize> = rows.iter().map(|row| folders.at(text(row.folder), home.map(text))).collect();
+    let mut all = folders.all;
+    at.iter().enumerate().for_each(|(n, at)| all[*at].row = Some(n));
+    for (row, at) in rows.iter().zip(&at) {
+        if let Some(above) = all[*at].above.filter(|above| !row.top && row.shown && all[*above].row.is_none()) {
+            all[above].holds += 1;
         }
     }
-    let above = |folder: &Place| std::iter::successors(folder.folder(), Place::folder).filter(|it| is_free(it));
-    let stands = |row: &Row<'_>| {
+    let stands = |at: usize| {
         let mut group = None;
-        for folder in above(row.folder) {
-            if let Some(under) = by_folder.get(&folder).copied().filter(|n| rows[*n].shown) {
+        for folder in std::iter::successors(all[at].above, |at| all[*at].above).map(|at| &all[at]) {
+            if let Some(under) = folder.row.filter(|n| rows[*n].shown) {
                 return Stands { under: Some(under), group };
             }
-            if group.is_none() && inside.get(&folder).is_some_and(|there| *there > 1) {
-                group = Some(folder);
+            if group.is_none() && folder.holds > 1 {
+                group = Some(Place::new(folder.is).expect("it is above one"));
             }
         }
         Stands { under: None, group }
     };
-    rows.iter().map(|row| if row.top { Stands::default() } else { stands(row) }).collect()
+    rows.iter().zip(at).map(|(row, at)| if row.top { Stands::default() } else { stands(at) }).collect()
 }

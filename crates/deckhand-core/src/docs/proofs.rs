@@ -20,7 +20,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    change::{Author, HISTORY_MAX, How, take},
+    change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX, How, take},
     edit::{self, Edit, transform},
     edit_cases::{Dice, Marks, Unit, after, in_bytes, is_a_place},
     save, shows,
@@ -424,6 +424,18 @@ fn an_edit_that_ends_up_inside_a_line_end_is_made_again() {
     assert!(!other.undoes(&mut desk, false));
     assert_eq!(desk.model().docs.doc(page.doc).unwrap(), &before);
 }
+/// v1's `doc_undo_refused_whole`: one of the two could be taken back, and isn't without the other.
+#[test]
+fn a_group_is_taken_back_whole_or_not_at_all() {
+    let mut desk = desk_with("a.md", "\rX\n");
+    let mut page = Page::window(&mut desk, "a.md");
+    page.types(&mut desk, one(1, 1, ""), Some(5));
+    page.types(&mut desk, one(2, 0, "z"), Some(5));
+    let before = desk.model().docs.doc(page.doc).unwrap().clone();
+    assert!(!page.undoes(&mut desk, false));
+    let now = desk.model().docs.doc(page.doc).unwrap();
+    assert_eq!((now, now.undo.len(), page.copy.as_str()), (&before, 1, "\r\nz"));
+}
 
 #[test]
 fn only_so_many_edits_are_remembered() {
@@ -438,6 +450,25 @@ fn only_so_many_edits_are_remembered() {
     assert_eq!(text(&desk, page.doc).len() as u64, HISTORY_MAX + 3);
 }
 
+/// The same by what they take.
+#[test]
+fn only_so_much_of_the_history_is_kept() {
+    let mut desk = desk_with("a.md", "");
+    let mut page = Page::window(&mut desk, "a.md");
+    page.types(&mut desk, one(0, 0, "x"), None);
+    // (it is told nothing more, and the document stays: it isn't saved)
+    page.closes(&mut desk, OrAll::ALL, None);
+    const SOME: usize = 4 << 20;
+    // (each takes as much for its text as for the one that it replaces)
+    let most = HISTORY_BYTES_MAX / (2 * SOME);
+    writes(&mut desk, page.doc, 9, most + 2, |n| one(0, if n > 0 { SOME } else { 0 }, &char::from(b'a' + n as u8).to_string().repeat(SOME)));
+    let doc = desk.model().docs.doc(page.doc).unwrap();
+    assert!(doc.history_bytes > HISTORY_BYTES_MAX - 4 * SOME && doc.history_bytes <= HISTORY_BYTES_MAX, "{}", doc.history_bytes);
+    desk.asks(&mut page.who, DocEdit { doc: page.doc, base_rev: count(1), changes: change(0, 0, "q"), group: None });
+    assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::Stale);
+    desk.asks(&mut page.who, DocUndo { doc: page.doc });
+    assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::NotNow, "nor can anything so old be taken back");
+}
 #[test]
 fn no_document_gets_larger_than_one_can_be() {
     let mut desk = desk_with("a.md", "");
@@ -1237,4 +1268,35 @@ fn how_long_a_key_takes() {
         println!("{name}: a key {key} \u{b5}s, a command that changes nothing {nothing} \u{b5}s");
         assert!(key.saturating_sub(nothing) < at_most, "{name}");
     }
+}
+
+/// The longest that one undo can take: all that is taken back, group by group, lies before what somebody else wrote.
+#[test]
+#[ignore = "it says something only for an optimized build on a quiet machine"]
+fn how_long_the_worst_undo_takes() {
+    let mut desk = desk_with("a.md", "some text");
+    let mut page = Page::window(&mut desk, "a.md");
+    let doc = page.doc;
+    for _ in 0..GROUPS_MAX - 1 {
+        page.types(&mut desk, one(4, 0, "x"), None);
+    }
+    desk.does(|cx| {
+        for n in 0..HISTORY_MAX as usize - 2 * GROUPS_MAX {
+            let author = Author { whose: Whose { caller: Caller::Script {}, tab: None }, by: 9.into() };
+            // (all of it one group, or it would push the first ones out)
+            take(cx, doc, author, one(n, 0, "z"), How::Edit(Some(1.into()))).unwrap();
+        }
+    });
+    let mut times = vec![];
+    for _ in 0..GROUPS_MAX - 1 {
+        desk.hears(&mut page.who);
+        let (link, bytes) = (page.who.link, write(&ClientMessage::Command(page.who.request(DocUndo { doc }))));
+        let began = Instant::now();
+        desk.core.turn(Event::Said { link, bytes }).unwrap();
+        times.push(began.elapsed().as_millis());
+    }
+    assert!(!text(&desk, doc).contains("xx"), "all of it was taken back");
+    let longest = *times.iter().max().unwrap();
+    println!("the first {} ms, the last {} ms, the longest {longest} ms", times[0], times.last().unwrap());
+    assert!(longest < 100);
 }

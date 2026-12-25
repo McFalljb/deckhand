@@ -4,8 +4,8 @@
 //! delete it, and take the deletion back. The inverse of the first is to delete that `a`, finds it deleted, and does nothing
 //! from then on, though the `a` is there again. So **a batch and the one that took it back count as if neither had been**,
 //! and what others wrote in between is moved to where it would be without them. That is done only where it comes to exactly
-//! what was done then. Where it doesn't, both count like any other batch. So the batches that are left always lead from the old
-//! text to the new one.
+//! what was done then, and only as long as it takes no more than `STEPS_MAX`. Else both count like any other batch. So the
+//! batches that are left always lead from the old text to the new one.
 
 use std::sync::Arc;
 
@@ -23,6 +23,13 @@ pub struct Batch {
     pub back: Arc<[Edit]>,
     /// The revisions that it took back.
     pub undoes: Option<Revs>,
+}
+
+impl Batch {
+    /// What it takes, about.
+    pub fn bytes(&self) -> usize {
+        self.edits.iter().chain(&*self.back).map(|edit| size_of::<Edit>() + edit.insert.len()).sum()
+    }
 }
 
 /// Some revisions of one document, as runs of them.
@@ -89,6 +96,10 @@ pub fn goes_on(stack: &mut Stack, whose: &Whose, by: Serial, group: Serial, rev:
     true
 }
 
+/// How many batches are moved in all to count others out, for one undo: some 20 ms. A hundred undos before it that each went back
+/// over 500 batches of somebody else need as many.
+const STEPS_MAX: usize = 50_000;
+
 /// A batch on a way from an old text to a newer one.
 #[derive(Clone)]
 struct Way {
@@ -102,9 +113,14 @@ struct Way {
 /// revision since. `by`: whoever takes it back. Their text comes before that of a higher serial, as always.
 pub fn taken_back(history: &[(u64, &Batch)], which: &Revs, by: Serial) -> Vec<Edit> {
     let mut way: Vec<Way> = vec![];
+    let mut steps = 0;
     for (rev, batch) in history {
         let as_if_neither = batch.undoes.as_ref().and_then(|undoes| {
             let from = way.iter().position(|it| undoes.has(it.rev))?;
+            steps += way.len() - from;
+            if steps > STEPS_MAX {
+                return None;
+            }
             let (others, back) = without(&way[from..], undoes, batch.by)?;
             (back[..] == batch.edits[..]).then_some((from, others))
         });

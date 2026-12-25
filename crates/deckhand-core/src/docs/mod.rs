@@ -48,7 +48,7 @@ use crate::{
     views::See,
     workspace::{self, For},
 };
-use change::HISTORY_MAX;
+use change::{HISTORY_BYTES_MAX, HISTORY_MAX};
 use text::Text;
 use undo::{Batch, GROUPS_MAX, Stack};
 
@@ -91,6 +91,8 @@ pub struct Doc {
     rev: Count,
     /// The oldest text that an edit can still be of. `history` has every batch since.
     oldest: Count,
+    /// What those take.
+    history_bytes: usize,
     place: Place,
     text: Text,
     line_end: LineEnd,
@@ -116,7 +118,7 @@ impl Doc {
     /// As it is in its file.
     fn new(place: Place, text: Text, rev: Count, line_end: LineEnd, disk: OnDisk) -> Self {
         let (undo, redo) = Default::default();
-        Self { rev, oldest: rev, place, text, line_end, saved: Some(rev), disk, saving: None, tabs: vec![], undo, redo, left: None }
+        Self { rev, oldest: rev, history_bytes: 0, place, text, line_end, saved: Some(rev), disk, saving: None, tabs: vec![], undo, redo, left: None }
     }
     fn is_unsaved(&self) -> bool {
         unsaved(self.rev, self.saved)
@@ -151,9 +153,7 @@ impl Docs {
     }
     /// What it takes, with its history.
     fn bytes(&self, id: DocId) -> usize {
-        let Some(doc) = self.open.get(&id) else { return 0 };
-        let of = |(_, batch): (u64, &Batch)| batch.edits.iter().chain(&*batch.back).map(|edit| edit.insert.len()).sum::<usize>();
-        doc.text.len() + self.since(id, doc.oldest).into_iter().map(of).sum::<usize>()
+        self.open.get(&id).map_or(0, |doc| doc.text.len() + doc.history_bytes)
     }
 
     fn check(&self) {
@@ -163,7 +163,10 @@ impl Docs {
             doc.text.check();
             assert!(doc.text.len() as u64 <= DOC_BYTES_MAX, "{id} is too large");
             let batches = doc.rev.get() - doc.oldest.get();
-            assert!(batches <= HISTORY_MAX && self.since(id.to_owned(), doc.oldest).len() as u64 == batches, "{id} has a gap in its history");
+            let since = self.since(*id, doc.oldest);
+            assert!(batches <= HISTORY_MAX && since.len() as u64 == batches, "{id} has a gap in its history");
+            assert_eq!(doc.history_bytes, since.iter().map(|(_, batch)| batch.bytes()).sum::<usize>(), "{id} counts what its history takes wrong");
+            assert!(doc.history_bytes <= HISTORY_BYTES_MAX || batches == 1, "the history of {id} takes too much");
             assert!(doc.undo.len() <= GROUPS_MAX && doc.redo.len() <= GROUPS_MAX, "{id} has too much to undo");
             assert_eq!(doc.left.is_none(), self.is_had(*id), "{id} doesn't know whether anybody has it open");
             assert!(doc.saved.is_none_or(|saved| saved <= doc.rev), "{id} was saved before it was written");

@@ -26,6 +26,8 @@ use crate::{
 
 /// Batches of a document that an edit can still be moved over. Whoever has an older text opens it anew.
 pub const HISTORY_MAX: u64 = 4096;
+/// And what they take together, for one document. The last one is always there.
+pub const HISTORY_BYTES_MAX: usize = 64 << 20;
 
 /// Whoever changes a text.
 pub struct Author {
@@ -70,7 +72,10 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
     let Author { whose, by } = author;
     let back = doc.text.inverse(&edits).into();
     let edits: Arc<[Edit]> = edits.into();
-    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    // (whoever changes it gets their answer instead, but for what they can't know: what an undo came to)
+    let not_to = if matches!(how, How::Edit(_)) { cx.link() } else { None };
+    let docs = &mut cx.model.docs;
+    let doc = docs.open.change(&id).expect("just seen");
     doc.text = text;
     doc.rev = Count::new(doc.rev.get() + 1).expect("nobody types so much");
     let (rev, new) = (doc.rev, Revs::one(doc.rev.get()));
@@ -93,16 +98,13 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
             Some(revs)
         }
     };
-    let too_old = (rev.get() - doc.oldest.get() > HISTORY_MAX).then(|| {
+    let batch = Batch { by, edits: edits.clone(), back, undoes };
+    doc.history_bytes += batch.bytes();
+    docs.history.insert((id, rev), batch);
+    while rev.get() - doc.oldest.get() > HISTORY_MAX || doc.history_bytes > HISTORY_BYTES_MAX && doc.oldest.get() + 1 < rev.get() {
         doc.oldest = Count::new(doc.oldest.get() + 1).expect("not newer than the last");
-        (id, doc.oldest)
-    });
-    // (whoever changes it gets their answer instead, but for what they can't know: what an undo came to)
-    let not_to = if undoes.is_none() { cx.link() } else { None };
-    if let Some(it) = too_old {
-        cx.model.docs.history.remove(&it);
+        doc.history_bytes -= docs.history.remove(&(id, doc.oldest)).expect("the history has it").bytes();
     }
-    cx.model.docs.history.insert((id, rev), Batch { by, edits: edits.clone(), back, undoes });
     patch::tell(cx, id, by, &edits, not_to);
     open::seen(cx, id);
     Ok(rev)

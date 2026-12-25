@@ -285,28 +285,28 @@ fn a_folder_with_two_names_is_one_project() {
     let [row] = &rows(&desk)[..] else { panic!() };
     assert_eq!((row.folder.to_string(), row.used, row.created), ("/w/site".into(), Some(Wall::at(9)), Some(Wall::at(4))));
 }
-/// The conversations are read and their folders looked at. Before that is over, somebody talks in two more: one that is a project
-/// already, but for nothing that anybody decided, and one that isn't.
+/// The conversations are read and their folders looked at. Before that is over, somebody talks again in one of these, in a project
+/// whose last conversation is gone, and in a folder that is none yet.
 #[test]
 fn a_scan_takes_nothing_away_that_came_meanwhile() {
     let mut desk = Desk::new();
-    ["/w/old", "/w/late"].iter().for_each(|folder| files(&desk).folder(folder));
-    talked(&mut desk, &["/w/old"]);
+    ["/w/busy", "/w/old", "/w/late"].iter().for_each(|folder| files(&desk).folder(folder));
+    talked(&mut desk, &["/w/busy", "/w/old"]);
     let at = |desk: &Desk, folder: &str| super::project_at(desk.model(), &place(folder));
-    let old = at(&desk, "/w/old").unwrap();
+    let [busy, old] = ["/w/busy", "/w/old"].map(|folder| at(&desk, folder).unwrap());
     let only = |desk: &Desk| *desk.there.0.borrow().jobs.keys().next().unwrap();
 
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::seen(cx, vec![], true).unwrap());
+    desk.does(|cx| super::seen(cx, vec![seen_at("/w/busy", 6)], true).unwrap());
     let whole = only(&desk);
     desk.later(Duration::from_secs(1));
-    desk.does(|cx| super::seen(cx, vec![seen_at("/w/old", 7), seen_at("/w/late", 8)], false).unwrap());
+    desk.does(|cx| super::seen(cx, ["/w/busy", "/w/old", "/w/late"].map(|folder| seen_at(folder, 7)).into(), false).unwrap());
     let later = *desk.there.0.borrow().jobs.keys().find(|slot| **slot != whole).unwrap();
     desk.works_in(later, false);
     desk.works_in(whole, false);
     let late = at(&desk, "/w/late").expect("it is newer than what was looked for");
     assert_eq!(at(&desk, "/w/old"), Some(old));
-    assert_eq!([old, late].map(|id| row(&desk, id).used), [7, 8].map(|at| Some(Wall::at(at))));
+    assert_eq!([busy, old, late].map(|id| row(&desk, id).used), [Some(Wall::at(7)); 3]);
 
     // The next one takes them, since nobody decided anything about them. One that is kept has no conversation any more.
     works(&mut desk, 1, "/w/late", Some(late));

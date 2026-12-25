@@ -175,6 +175,9 @@ const NONE: &[&str] = &[
     "API_TOKEN=$(cat token.txt) TOKEN=\"$(pass show it)\" PASSWORD=$(f $(g) x) secret=$(\n  cat x)",
     "mysql -p --host=db.local, --token --name=x",
     "docker run --user 1000:1000 -u 1000:1000 alpine",
+    "set -x TOKEN; set password policy; machine login with password then",
+    "usage: x <token> name1, <password></password> <secret>false</secret>",
+    "openssl rsa -key a.pem -in b -passin env:SECRET -passout file:a.txt",
     // only words about keys
     concat!("A key begins with -----BEGIN ", "PRIVATE KEY----- and a certificate doesn't.\nIt ends with -----END ", "PUBLIC KEY-----, or so."),
     concat!("The line -----END ", "PRIVATE KEY----- ends it."),
@@ -298,6 +301,18 @@ fn where_v1s_lists_differ_the_one_that_hides_more_counts() {
         ("rk ", concat!("rk_test_", "abc"), ""),
         ("across a line: Authorization: Bearer\n  ", "abcdefgh", ""),
         ("password:\n  ", "abcdefghijkl", "\n"),
+        // a quote within quotes, as a shell has it
+        ("PASSWORD='", r"it'\''s2ecret", "' make"),
+        ("--password '", r"'\''two words'\''", "' next"),
+        // variables of other shells
+        ("set -gx DB_PASSWORD ", "abc", "; make"),
+        ("setx API_TOKEN \"", "abc", "\" /M"),
+        ("setenv DB_PASSWORD '", "abc", "'"),
+        // `.netrc`, a password in XML, and what OpenSSL is given
+        ("machine a.example\n  login me\n  password ", "abc", "\nmachine b.example"),
+        ("<server><id>a</id><password>", "correct horse", "</password></server>"),
+        ("openssl enc -aes-256-cbc -k ", "abc", " -in a"),
+        ("openssl pkcs12 -in a -passin pass:", "abc", " -nodes"),
         // other letters
         ("пароль --password ", "пароль1", " 雪"),
     ];

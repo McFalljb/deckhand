@@ -65,9 +65,13 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             is_one: |_, value| USER.is_match(value.as_bytes()),
             ..certain(&format!(r#"(?m)(?:(\b(?:docker|podman){OPTIONS}(?:[a-z]+\s+)?(?:run|exec|create){COMMAND})|(?:^|[\s"'])(?:(?i:--(?:proxy-)?user){NEXT}|-u))"#), word)
         },
+        Rule { is_one: is_no_flag, ..certain(&format!(r"(?i)\b(?:setx|setenv|set[ \t]+-[a-z]*x[a-z]*)[ \t]+\w*{NAME}[ \t]+"), argument) },
+        certain(r"(?i)\bmachine\s+\S+\s+login\s+\S+\s+password\s+", word),
+        Rule { read: None, is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(&format!(r"(?i)<[\w.:-]*{NAME}>([^<\s][^<\n]*)</"), word) },
         // ---- by the command that it is given to
         command("mysql(?:dump|admin)?|mariadb(?:-dump)?|sshpass", r#"[\s"']-[ABCEGHLNXbfinqrstv]*p(?:["'],)?\s*"#),
         command("redis-cli", r#"[\s"'](?:-a|--pass)(?:["'],)?\s*"#),
+        command("openssl", r#"[\s"'](?:-k\s+|-pass(?:in|out)?\s+["']?pass:)"#),
         command("curl|wget", &format!(r#"[\s"'](?:(?i:--(?:proxy-)?(?:user|pass)){NEXT}|-[#0-346BGILMNOSVZafgijklnpqsRv]*[uU](?:["'],)?(?:[ \t=]|\\\r?\n)*)"#)),
         command("(?:docker|podman) login", r#"[\s"']-p(?:["'],)?[ \t=]*"#),
         command("aws configure set", r"aws_(?:secret_access_key|session_token)\s+"),

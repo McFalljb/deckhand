@@ -122,7 +122,9 @@ pub(super) fn word(text: &str, at: usize, quotes: &mut Quotes) -> Read {
     let (mut opened, mut closed) = (None, None);
     loop {
         let quote = at + slashes(bytes, at);
-        if bytes.get(quote).is_some_and(is_quote) {
+        if at > first && bytes[at - 1] == b'\'' && bytes[at..].starts_with(b"\\''") {
+            at += 2; // (a shell has a `'` within them only so)
+        } else if bytes.get(quote).is_some_and(is_quote) {
             let is_of_open = quote == at && open.is_some_and(|open| bytes[open] == bytes[quote]);
             // `a' b'` is one word, if nobody opened a quote before.
             let opens = || quote == at && quoted(bytes, at).is_some_and(|(inner, next)| closes(next) && !text[inner].contains('\n'));

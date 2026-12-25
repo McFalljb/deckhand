@@ -8,13 +8,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::ErrorKind,
+    io::{BufRead, BufReader, ErrorKind},
     os::{
         fd::{AsFd, AsRawFd},
-        unix::fs::FileExt,
+        unix::{fs::FileExt, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::{Child, ExitStatus},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -36,11 +36,12 @@ use rustix::process::Pid;
 use serde_json::{Value, json};
 
 use crate::{
-    rig::{Rig, SOON},
+    rig::{Rig, SOON, processes},
     stand_in,
 };
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("a_test_that_is_killed_leaves_nothing", a_test_that_is_killed_leaves_nothing),
     ("a_store_that_was_put_back_says_of_nothing_that_it_never_ran", a_store_that_was_put_back_says_of_nothing_that_it_never_ran),
     ("no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill", no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill),
     ("a_holder_that_hangs_isnt_an_empty_one", a_holder_that_hangs_isnt_an_empty_one),
@@ -278,6 +279,37 @@ fn all_is_well(rig: &Rig, children: &[u64]) {
     rig.wait_until("a core serves", || rig.running("launch").is_empty() && rig.running("serve").len() == 1 && answers(rig));
     rig.holder();
     assert_eq!(running(rig), children.iter().copied().collect(), "{}", rig.log("holder.log"));
+}
+
+// ---- the tests themselves
+
+/// `is-killed`: a test in the middle of its work, and where. It plays the core itself, so nobody else has the holder start one
+/// again, and that never ends by itself: it has a program, whose record it keeps until a core lets go of it.
+pub fn is_killed() -> ! {
+    let rig = with_a_holder();
+    let mut core = Played::new(&rig);
+    core.begins(1, LONG);
+    println!("{}", rig.root.path().display());
+    loop {
+        std::thread::sleep(SOON);
+    }
+}
+/// With all of its group, as `nextest` does it when a test's time is over, and `timeout`.
+fn a_test_that_is_killed_leaves_nothing() {
+    let mut test = Command::new(std::env::current_exe().unwrap()).arg("is-killed").stdin(Stdio::null()).stdout(Stdio::piped()).process_group(0).spawn().unwrap();
+    let mut place = String::new();
+    BufReader::new(test.stdout.take().unwrap()).read_line(&mut place).unwrap();
+    let place = Path::new(place.trim_end());
+    let has = processes(place).len();
+    process::signal_group(Pid::from_child(&test), libc::SIGKILL).unwrap();
+    test.wait().unwrap();
+    let begin = Instant::now();
+    while begin.elapsed() < SOON && (!processes(place).is_empty() || place.exists()) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = processes(place);
+    left.iter().for_each(|(pid, _)| drop(process::signal(*pid, libc::SIGKILL)));
+    assert!(has == 2 && left.is_empty() && !place.exists(), "{has} programs, and these are left: {left:?}");
 }
 
 // ---- (a) a store that was put back
@@ -1072,7 +1104,7 @@ fn at_rest_nothing_wakes_a_core_but_its_ping() {
     core.leaves(Leave::Stay);
     let core = Core::settled(&rig);
     std::thread::sleep(Duration::from_secs(1));
-    // (the test's own thread in that process isn't the core's: only its first one is counted)
+    // (its first thread is the loop)
     let slept = || {
         let status = fs::read_to_string(format!("/proc/{0}/task/{0}/status", core.pid())).unwrap();
         status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse::<u64>().unwrap()

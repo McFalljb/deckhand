@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, exit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,17 +16,15 @@ use deckhand_holder_wire::message::{Leave, Supervise, ToCore, ToHolder};
 use deckhand_holder_wire::{Instance, Moment};
 use deckhand_os::framed::{Framed, Unreadable};
 use deckhand_os::places::{self, Account, Cores};
-use deckhand_os::process::{self, Life};
 use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
 use deckhand_serve::launch;
 use deckhand_serve::launch::system::{Manager, Names, System};
 use deckhand_serve::versions::Users;
 use deckhand_trust::AuditToken;
-use rustix::process::Pid;
 use serde_json::{Value, json};
 
-/// Longer than any test takes. Before that, all of this ends when the test does.
+/// Longer than any test takes. Before that, all of this ends with the test (`rig.rs`).
 const ALARM: u32 = 600;
 
 pub fn play(words: &[&str]) -> ! {
@@ -48,6 +46,11 @@ pub fn play(words: &[&str]) -> ! {
             deckhand_serve::versions::remove_unused(&after("--data").unwrap(), &Users { processes: &[], children: &[] }).unwrap();
             ExitCode::SUCCESS
         }
+        ["guard"] => {
+            crate::rig::guard();
+            ExitCode::SUCCESS
+        }
+        ["is-killed"] => crate::core::is_killed(),
         // `log --data DIR --run DIR`
         ["log", ..] => {
             crate::logs::play(&after("--data").unwrap(), &after("--run").unwrap());
@@ -96,18 +99,11 @@ fn command(words: &[&str], data: Option<PathBuf>) -> ExitCode {
     let asked = if ["linger", "check"].contains(&words[0]) { words.split(|word| *word == "--data").next().unwrap() } else { words };
     let wish = Wish::read(&asked.iter().map(OsString::from).collect::<Vec<_>>()).expect("a command that there is");
     let data = data.expect("without a test's orders this would ask the user's own system");
-    // (also when the test is gone: the holder asks for a core then, and that one ends everything)
     obey(&wish, &system(&data))
 }
 
 fn orders(data: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(data.join("stand-in.json")).unwrap()).unwrap()
-}
-
-/// Whether the test is still there.
-fn is_wanted(orders: &Value) -> bool {
-    let test = orders["test"].as_i64().and_then(|pid| Pid::from_raw(pid as i32));
-    test.is_some_and(|test| process::life(test, orders["born"].as_u64().unwrap()) == Life::Runs)
 }
 
 pub fn system(data: &Path) -> System {
@@ -145,12 +141,10 @@ extern "C" fn told_to_end(_: libc::c_int) {
     TOLD_TO_END.store(true, Ordering::Relaxed);
 }
 
-/// Notes down how it was started, has a holder as the real one does, listens, and has that watch over this program. Once the test
-/// is gone it has the holder end, and itself: so a core that is started then ends what is left.
+/// Notes down how it was started, has a holder as the real one does, listens, and has that watch over this program.
 fn serve(run: &Path, data: &Path) -> ExitCode {
-    let is_alone = || !is_wanted(&orders(data));
     note_down(run, data);
-    let how = if is_alone() { "runs".into() } else { orders(data)["core"].as_str().unwrap().to_owned() };
+    let how = orders(data)["core"].as_str().unwrap().to_owned();
     if how.starts_with("serves") {
         return serve_really(run, data);
     }
@@ -163,12 +157,9 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
             eprintln!("the core's store is broken\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace");
             ends(data, 7)
         }
-        "hangs" => {
-            while !is_alone() {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            exit(1)
-        }
+        "hangs" => loop {
+            std::thread::sleep(crate::rig::SOON);
+        },
         _ => panic!("no core does {how:?}"),
     }
     let told: extern "C" fn(libc::c_int) = told_to_end;
@@ -176,9 +167,6 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
     unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
     let say_it = &mut |line: String| println!("{line}");
     if matches!(launch::reach_holder(run, say_it), Ok(None)) {
-        if is_alone() {
-            exit(0)
-        }
         launch::start_holder(&system(data), run, data, None, Instant::now() + crate::rig::SOON, say_it).unwrap();
     }
     let place = places::run_v2(run);
@@ -194,22 +182,12 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
         if ready.iter().any(|it| it.name == 0) {
             drop(sock::accept(&listener));
         }
-        let is_alone = is_alone();
-        if is_alone {
-            // a test may have stopped it
-            let holder = Pid::from_raw(deckhand_trust::peer_read_token(holder.as_fd().as_raw_fd()).0.pid);
-            let _ = holder.map(|holder| process::signal(holder, libc::SIGCONT));
-        }
         if ready.iter().any(|it| it.name == 1) && next(&mut holder).is_none() {
-            #[cfg(target_os = "macos")]
-            if is_alone {
-                crate::jobs::take_out_all(orders(data)["family"].as_str().unwrap());
-            }
             ends(data, 0) // the holder has said its last word, or was killed
         }
-        if (is_alone || TOLD_TO_END.load(Ordering::Relaxed)) && !leaves {
+        if TOLD_TO_END.load(Ordering::Relaxed) && !leaves {
             leaves = true;
-            say(&mut holder, &ToHolder::Goodbye(if is_alone { Leave::EndAll } else { Leave::Stay }));
+            say(&mut holder, &ToHolder::Goodbye(Leave::Stay));
         }
     }
 }
@@ -222,26 +200,16 @@ fn serve_really(run: &Path, data: &Path) -> ExitCode {
         use rustix::process::{Resource, getrlimit, setrlimit};
         setrlimit(Resource::Nofile, rustix::process::Rlimit { current: Some(files.parse().unwrap()), ..getrlimit(Resource::Nofile) }).unwrap();
     }
-    let (its_run, its_data, mut once) = (run.to_owned(), data.to_owned(), how == "serves once");
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_millis(if once { 5 } else { 50 }));
-            if !is_wanted(&orders(&its_data)) {
-                // (nobody starts anything for a holder that is told to end, and a test may have stopped it)
-                let holders = places::holder_sockets(&its_run).unwrap_or_default().into_iter().filter_map(|path| sock::connect(&path).ok());
-                for holder in holders.filter_map(|link| Pid::from_raw(deckhand_trust::peer_read_token(link.as_fd().as_raw_fd()).0.pid)) {
-                    let _ = process::signal(holder, libc::SIGTERM);
-                    let _ = process::signal(holder, libc::SIGCONT);
-                }
-                exit(0)
+    if how == "serves once" {
+        let socket = places::run_v2(run).join(places::CORE_SOCKET);
+        std::thread::spawn(move || {
+            while sock::connect(&socket).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
             }
-            if once && sock::connect(&places::run_v2(&its_run).join(places::CORE_SOCKET)).is_ok() {
-                once = false;
-                // SAFETY: a system call without conditions.
-                unsafe { libc::raise(libc::SIGTERM) };
-            }
-        }
-    });
+            // SAFETY: a system call without conditions.
+            unsafe { libc::raise(libc::SIGTERM) };
+        });
+    }
     obey(&Wish::Serve { run: run.into(), data: data.into() }, &system(data))
 }
 
@@ -258,7 +226,7 @@ fn hold(run: &Path, data: &Path) -> ! {
     // each link, when it said its hello, and whether it was let in
     let mut links: Vec<(Framed, Option<Instant>, bool)> = vec![];
     let mut has_hung_up = false;
-    while is_wanted(&orders(data)) {
+    loop {
         std::thread::sleep(Duration::from_millis(10));
         let Some(listener) = listener.as_ref().filter(|_| how != "reads nothing") else { continue };
         while let Ok(socket) = sock::accept(listener) {
@@ -285,7 +253,6 @@ fn hold(run: &Path, data: &Path) -> ! {
             !hangs_up
         });
     }
-    exit(0)
 }
 
 fn note_down(run: &Path, data: &Path) {

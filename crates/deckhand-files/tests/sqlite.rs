@@ -254,6 +254,12 @@ fn another_programs_journal_is_not_written_back() {
             is_kept(&own, &SCHEMA, |error| matches!(error, OpenError::Another));
         }
     }
+    // one that was cut short doesn't say how many pages there were
+    for length in 1..20 {
+        fs::write(&own, "").unwrap();
+        fs::write(folder.path().join("own.db-journal"), &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0][..length]).unwrap();
+        is_kept(&own, &SCHEMA, |error| matches!(error, OpenError::Another));
+    }
 }
 
 #[test]

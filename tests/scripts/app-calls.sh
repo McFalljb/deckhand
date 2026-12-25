@@ -11,7 +11,7 @@ unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 . tests/scripts/fresh-build.sh
-[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh test (or ./build.sh fake-app)"; exit 1; }
+[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh fake-app"; exit 1; }
 ROUNDS=${1:-20}
 CALLS=${2:-20}
 W="$ROOT/build/app-calls"

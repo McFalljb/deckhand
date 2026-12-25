@@ -184,11 +184,8 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
         id: setup
-        with: { odin: "${{ matrix.part == '2/2' }}", vendor: "false", cef: "false", rust: "true" }
-      - name: The fake app (deckhand-app-tab's tests drive it)
-        if: matrix.part == '2/2'
-        run: ./build.sh fake-app
-      # which crates are whose, and why not `cargo test`: tests/window.py
+        with: { odin: "false", cef: "false", rust: "true" }
+      # which crates are whose, and why not `cargo test`: tests/window.py. It builds the app that deckhand-app-tab's tests start
       - name: Test (macOS)
         if: runner.os == 'macOS'
         run: python3 tests/window.py --part "$WINDOW_PART"
@@ -281,12 +278,15 @@ jobs:
     needs: paths
     if: needs.paths.outputs.web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: "22.18" }
+      # its tests talk to the new core's engine, a Rust program (web/tests/stand_in.ts)
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "false", crates: "true" }
       - name: Typecheck, test and build
         run: cd web && npm ci --no-audit --no-fund && npm run check
 

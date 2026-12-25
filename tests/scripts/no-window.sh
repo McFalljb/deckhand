@@ -5,13 +5,13 @@
 # what the core keeps (state, the project's files, app status) still answers; attach_window, and
 # the app tab, the Markdown tab and the editor answer again as before. No CEF page is loaded: a
 # browser call is refused before it would need one. Quiet test mode, a fake HOME and pi, a temp
-# data dir. Needs build/fake-app (./build.sh test). Usage: tests/scripts/no-window.sh
+# data dir. Needs build/fake-app (./build.sh fake-app). Usage: tests/scripts/no-window.sh
 set -eu
 unset CLAUDE_CONFIG_DIR # never the user's own Claude Code folder (a Claude Code session sets one)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 . tests/scripts/fresh-build.sh
-[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh test (or ./build.sh fake-app)"; exit 1; }
+[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh fake-app"; exit 1; }
 W="$ROOT/build/no-window"
 rm -rf "$W"
 FAKE_HOME="$W/home"

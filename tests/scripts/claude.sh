@@ -9,7 +9,7 @@
 # subagents in the right column, Resume from the project's menu, the dead tab's Restart (exit 3, 127).
 # Run 2 (claude-2.txt): the same data dir; the tab comes back and resumes. Then the fake's log
 # is checked (what the hooks and the CLI printed). A fake HOME and pi, a temp data dir. Needs a
-# CEF build (./build.sh) and build/fake-app (./build.sh test).
+# CEF build (./build.sh) and build/fake-app (./build.sh fake-app).
 # Both runs start Deckhand with a Claude Code session's markers in its environment (as when it is
 # `open`ed from a shell inside Claude Code): no pi or Claude tab may get them (src/core/login_env.odin).
 # Writes build/claude/ (run1.log, run2.log, claude.log, pi-env.txt, claude-env.txt) and build/shots/claude/.
@@ -31,7 +31,7 @@ printf '{"apps":[{"name":"fake","argv":["%s/build/fake-app"]}]}\n' "$ROOT" > "$P
 # native installer's place; DECKHAND_CLAUDE_CMD runs the fake instead, so it never runs
 claude_stub "$FAKE_HOME"
 if [ ! -x build/Deckhand.app/Contents/MacOS/Deckhand ]; then echo "claude scene: no CEF build (run ./build.sh)"; exit 1; fi
-[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh test"; exit 1; }
+[ -x build/fake-app ] || { echo "build/fake-app missing: ./build.sh fake-app"; exit 1; }
 [ -x build/deckhand-cli ] && [ -f build/claude-code/.claude-plugin/plugin.json ] || { echo "build/deckhand-cli or build/claude-code missing: ./build.sh"; exit 1; }
 printf '{"type":"session","version":3,"id":"cccc-1","cwd":"%s"}\n' "$PROJ" \
   > "$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_cccc-1.jsonl"

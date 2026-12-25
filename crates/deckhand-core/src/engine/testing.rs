@@ -29,7 +29,7 @@ use deckhand_protocol::{
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
     text::{Secret, Wall},
-    version::PROTOCOL,
+    version::{PROTOCOL, Release},
     view::{OneView, Replica, Selector, ViewName},
     which,
 };
@@ -186,7 +186,8 @@ impl MessageBus for There {
         self.0.borrow_mut().links.entry(to).or_default().no_views();
     }
     fn end_link(&mut self, link: LinkId, last: Vec<u8>) {
-        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))), "a link ends without a reason");
+        let to_an_app = || bridge::Message::read(&last).is_ok_and(|it| it.field::<serde_json::Value>("result").is_some_and(|result| result["ok"] == false));
+        assert!(matches!(read_core(&last), Ok(FromCore::Message(CoreMessage::Refused(_)))) || to_an_app(), "a link ends without a reason");
         let mut world = self.0.borrow_mut();
         world.dropped.insert(link);
         world.links.entry(link).or_default().ends(last);
@@ -362,6 +363,10 @@ pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, 
     let user = StartedBy::User { role: AgentRole::TabAgent };
     policy::begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
 }
+/// Signed as Deckhand's window. What isn't a release is a development build.
+pub fn signed(version: &str) -> Option<Signed> {
+    Some(Signed { version: Release::parse(version) })
+}
 pub fn program(pid: u32) -> ProcessId {
     ProcessId { pid, started: 1 }
 }
@@ -504,7 +509,7 @@ impl Desk {
     // ---- clients
     pub fn window(&mut self) -> Someone {
         let kind = Kind::Window(WindowHello { token: Secret::new(WINDOW) });
-        let mut window = self.opens(Peer::Program { line: vec![program(100)], ours: true }, kind).unwrap();
+        let mut window = self.opens(Peer::Program { line: vec![program(100)], ours: signed("1.0.0") }, kind).unwrap();
         self.watch(&mut window, &[ViewName::Notifications, ViewName::Confirmations, ViewName::Client]);
         window
     }
@@ -524,7 +529,7 @@ impl Desk {
     pub fn program(&mut self, token: Token) -> Someone {
         let mut secret = None;
         self.does(|cx| secret = Some(tokens::give(cx, token.clone())));
-        self.opens(Peer::Program { line: vec![program(200)], ours: false }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
+        self.opens(Peer::Program { line: vec![program(200)], ours: None }, Kind::Program(ProgramHello { token: secret.unwrap() })).unwrap()
     }
     /// The user in a paired browser.
     pub fn browser(&mut self) -> Someone {
@@ -647,6 +652,30 @@ impl Desk {
                 Next::Nothing => return None,
             }
         }
+    }
+    /// A token for the app in tab 1.
+    pub fn app_token(&mut self, good: Good) -> Secret {
+        self.there.0.borrow_mut().runs.extend([program(200), program(201)]);
+        let mut secret = None;
+        let caller = Caller::App { tab: "tab_1".parse().unwrap() };
+        self.does(|cx| secret = Some(tokens::give(cx, Token { caller, gets: Gets::Nothing, tab: None, session: None, good })));
+        secret.unwrap()
+    }
+    /// Its program connects, which was started by the one that the window started.
+    pub fn app_says_hello(&mut self, link: LinkId, token: &Secret) {
+        self.turn(Event::Opened { link, peer: Peer::Program { line: vec![program(203), program(200)], ours: None } });
+        self.turn(Event::Said { link, bytes: serde_json::to_vec(&serde_json::json!({ "id": "h", "v": 1, "type": "hello", "token": token, "app": "an engine" })).unwrap() });
+    }
+    /// What `tabhost` heard of apps.
+    pub fn app_said(&self) -> Option<&str> {
+        self.model().probe.live("app said")
+    }
+    /// The lines that an app was sent: its link has them instead of messages.
+    pub fn lines(&mut self, link: LinkId) -> Vec<serde_json::Value> {
+        let mut world = self.there.0.borrow_mut();
+        let links = world.links.entry(link).or_default();
+        let next = || if let Next::Send(Sending::Message(line)) = links.take() { Some(serde_json::from_slice(&line).unwrap()) } else { None };
+        std::iter::from_fn(next).collect()
     }
     fn bytes(&mut self, link: LinkId, of: &Streamed) -> Vec<u8> {
         let next = self.there.0.borrow_mut().links.entry(link).or_default().take();

@@ -9,7 +9,7 @@ fn one_client_too_many_is_told_so() {
     // (they count from the start, whether they have said hello or not)
     let more: Vec<_> = (1..crate::limits::LINKS_MAX).map(|_| desk.connects(&a_browser().0)).collect();
     let kind = deckhand_protocol::hello::Client::Window(deckhand_protocol::hello::WindowHello { token: Secret::new(WINDOW) });
-    let full = desk.opens(Peer::Program { line: vec![], ours: true }, kind).err().map(|refusal| refusal.code());
+    let full = desk.opens(Peer::Program { line: vec![], ours: testing::signed("1.0.0") }, kind).err().map(|refusal| refusal.code());
     assert_eq!(full, Some(ErrorCode::TooManyLinks));
     desk.turn(Event::Closed { link: more[0], by_them: false });
     desk.window();
@@ -136,6 +136,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::RESULT_WAIT => crate::activity::proofs::a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed,
         W::LINKS_MAX => one_client_too_many_is_told_so,
         W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,
+        W::APP_EARLY_BYTES_MAX => links::an_app_that_says_too_much_before_it_is_let_in_is_refused,
         W::OUTBOX_VIEW_BYTES_MAX => outbox::tests::the_whole_view_comes_where_the_first_change_was,
         W::OUTBOX_BYTES_MAX => outbox::tests::one_large_message_always_fits,
         W::PENDING_PER_CLIENT_MAX | W::ASKS_PER_CALLER_MAX => a_client_and_a_caller_have_so_many_things_open_at_once,

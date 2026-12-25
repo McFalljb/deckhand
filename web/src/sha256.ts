@@ -1,5 +1,5 @@
-// SHA-256 of a string's UTF-8 bytes, as hex (a browser page served over plain HTTP has no
-// crypto.subtle): the web editor's Overwrite sends the disk text's hash (net/doc.ts).
+// SHA-256, as hex: a browser page served over plain HTTP has no crypto.subtle. Piece by piece, so that what
+// comes over the link is hashed while it comes (net/streams.ts) and the page never stops for a large one.
 
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -9,20 +9,45 @@ const K = new Uint32Array([
   0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
   0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
-export function sha256Hex(s: string): string {
-  const msg = new TextEncoder().encode(s);
-  const n = (((msg.length + 8) >> 6) + 1) << 6;
-  const buf = new Uint8Array(n);
-  buf.set(msg);
-  buf[msg.length] = 0x80;
-  const dv = new DataView(buf.buffer);
-  dv.setUint32(n - 8, Math.floor(msg.length / 0x20000000));
-  dv.setUint32(n - 4, (msg.length * 8) >>> 0);
-  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
-  const W = new Uint32Array(64);
-  const ror = (x: number, r: number) => (x >>> r) | (x << (32 - r));
-  for (let o = 0; o < n; o += 64) {
-    for (let i = 0; i < 16; i++) W[i] = dv.getUint32(o + i * 4);
+const START = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+const W = new Uint32Array(64);
+const ror = (x: number, r: number) => (x >>> r) | (x << (32 - r));
+
+export class Sha256 {
+  private readonly h = new Uint32Array(START);
+  private readonly part = new Uint8Array(64); // what isn't a whole block yet
+  private length = 0;
+
+  add(bytes: Uint8Array): this {
+    let at = 0;
+    const filled = this.length % 64;
+    this.length += bytes.length;
+    if (filled) {
+      at = Math.min(64 - filled, bytes.length);
+      this.part.set(bytes.subarray(0, at), filled);
+      if (filled + at < 64) return this;
+      this.block(this.part, 0);
+    }
+    for (; at + 64 <= bytes.length; at += 64) this.block(bytes, at);
+    this.part.set(bytes.subarray(at));
+    return this;
+  }
+
+  // Once: nothing can be added after it.
+  hex(): string {
+    const { length } = this;
+    const end = new Uint8Array(length % 64 < 56 ? 64 - (length % 64) : 128 - (length % 64));
+    end[0] = 0x80;
+    const dv = new DataView(end.buffer);
+    dv.setUint32(end.length - 8, Math.floor(length / 0x20000000));
+    dv.setUint32(end.length - 4, (length * 8) >>> 0);
+    this.add(end);
+    return Array.from(this.h, (x) => x.toString(16).padStart(8, "0")).join("");
+  }
+
+  private block(from: Uint8Array, o: number): void {
+    const H = this.h;
+    for (let i = 0; i < 16; i++, o += 4) W[i] = (from[o] << 24) | (from[o + 1] << 16) | (from[o + 2] << 8) | from[o + 3];
     for (let i = 16; i < 64; i++) {
       const a = W[i - 15];
       const b = W[i - 2];
@@ -50,5 +75,7 @@ export function sha256Hex(s: string): string {
     H[6] += g;
     H[7] += h;
   }
-  return Array.from(H, (x) => x.toString(16).padStart(8, "0")).join("");
 }
+
+// Of a text's UTF-8 bytes.
+export const sha256Hex = (text: string): string => new Sha256().add(new TextEncoder().encode(text)).hex();

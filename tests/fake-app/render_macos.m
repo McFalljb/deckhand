@@ -1,4 +1,4 @@
-// The fake app's drawing (tests/fake-app/fake_app.odin): no shaders. A
+// The fake app's drawing (crates/deckhand-fake-app, and tests/fake-app/fake_app.odin): no shaders. A
 // render pass clears the slot to the background, then a blit copies a
 // solid-colour buffer into each box. Metal only; no window, no sokol.
 
@@ -10,6 +10,8 @@ void* fake_queue(void* device) {
     id<MTLDevice> d = (__bridge id<MTLDevice>)device;
     return (void*)CFBridgingRetain([d newCommandQueue]);
 }
+
+uint64_t fake_device_id(void* device) { return ((__bridge id<MTLDevice>)device).registryID; }
 
 typedef struct { int x, y, w, h; uint32_t rgb; } fake_box;
 

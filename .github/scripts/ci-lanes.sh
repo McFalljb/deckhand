@@ -34,12 +34,17 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       case "$path" in
         window/defaults/themes/*) window=true crates=true ;;
         window/src/*|window/defaults/*|window/crates/deckhand-shell/src/*|tests/scripts/*.txt) window=true ;;
-        window/*|schema/*|assets/icon/*|src/native/*|src/js_sandbox/*|src/syntax/*|src/core/ui_view*|src/core/ui_palette.odin|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|vendor/tree-sitter/rust/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|tests/window.py|scripts/window_cargo.py|scripts/linker/*|devbox.json|devbox.lock|.github/*) window=true crates=true ;;
+        window/*|schema/*|assets/icon/*|src/native/*|src/js_sandbox/*|src/syntax/*|src/core/ui_view*|src/core/ui_palette.odin|src/core/commands.odin|src/core/command_table.odin|src/core/mod_caller.odin|src/core/persist.odin|vendor/cef/*|vendor/libghostty-vt/*|vendor/tree-sitter/rust/*|tests/framed-wire/*|tests/vt-corpus/*|tests/fake-app/*|crates/deckhand-fake-app/*|tests/window.py|scripts/window_cargo.py|scripts/linker/*|devbox.json|devbox.lock|.github/*) window=true crates=true ;;
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in
         crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
         window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
+      esac
+      # the core that the web client's tests talk to (`deckhand-sim stand-in`): the crates it is built from, and
+      # what cargo builds them by (tests/window_test.py keeps this true)
+      case "$path" in
+        crates/deckhand-sim/*|crates/deckhand-core/*|crates/deckhand-files/*|crates/deckhand-holder/*|crates/deckhand-holder-wire/*|crates/deckhand-os/*|crates/deckhand-protocol/*|crates/deckhand-release/*|crates/deckhand-syntax/*|crates/deckhand-trust/*|crates/ghostty-sys/*|Cargo.toml|Cargo.lock|.cargo/*|rust-toolchain.toml) web=true ;;
       esac
       case "$path" in
         # a crate that the window is built with too (its lockfile names it) counts as the window's own

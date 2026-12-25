@@ -535,7 +535,16 @@ fn whoever_waited_looks_again_where_they_are() {
             let mut waits = if words == "install" { copy(&rig, &packages[2]) } else { rig.command(&std::env::current_exe().unwrap(), &[words]) };
             let waits = waits.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
             let has_open = || fs::read_dir(format!("/proc/{}/fd", waits.id())).unwrap().flatten().any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == rig.cores().folder()));
-            rig.wait_until("it waits", has_open);
+            // (it has it open for a look, too. Only while it waits for the lock does it sleep again and again with it)
+            let sleeps = || {
+                let about = fs::read_to_string(format!("/proc/{}/status", waits.id())).unwrap();
+                about.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:")?.trim().parse::<u64>().ok()).unwrap()
+            };
+            let mut from = None;
+            rig.wait_until("it waits", || {
+                from = has_open().then(|| from.unwrap_or_else(sleeps));
+                from.is_some_and(|from| sleeps() >= from + 3)
+            });
             fs::rename(rig.data.join(moved), rig.root.path().join("moved")).unwrap();
             symlink(link, rig.data.join(moved)).unwrap();
             drop(held);

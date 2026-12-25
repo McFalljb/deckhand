@@ -502,7 +502,7 @@ fn a_result_that_was_answered_is_never_lost() {
             let token = ran.launch.env.iter().find_map(|it| it.strip_prefix("DECKHAND_TOKEN=")).unwrap();
             (Secret::new(token), vec![ran.id()])
         };
-        let link = team.desk.opens(Peer::Program { line, ours: false }, Client::Program(ProgramHello { token })).unwrap();
+        let link = team.desk.opens(Peer::Program { line, ours: None }, Client::Program(ProgramHello { token })).unwrap();
         team.links.insert(probe::AGENT, link);
         team.reports(probe::AGENT, &[now(true, &[])]);
         if answered {

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Tests for tests/window.py, with a cargo that builds nothing: every program and the doc tests run, and
 whatever fails is said (./build.sh test runs it). Run with python3 -B."""
+import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -8,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -133,6 +137,20 @@ class Window(unittest.TestCase):
         for changed, formal in {"schema/smt/authority.json": "true", "tests/formal/smt/run.mjs": "true", "schema/v2/protocol.gen.ts": "true", "schema/v2/agent/pi.gen.ts": "true", "schema/released-v1.json": "false"}.items():
             self.assertEqual(self.lanes(changed)["formal"], formal, changed)
 
+    def test_the_web_clients_tests_run_when_the_core_that_they_talk_to_changed(self):
+        top = window.WINDOW.parent
+        folders = dict(re.findall(r'(?m)^([\w-]+) = \{ path = "([^"]+)"', (top / "Cargo.toml").read_text()))
+        built, new = set(), {"crates/deckhand-sim"}
+        while new:
+            built |= new
+            uses = [part for folder in new for part in re.split(r"(?m)^(?=\[)", (top / folder / "Cargo.toml").read_text()) if re.match(r"\[(.*\.)?(build-)?dependencies\]", part)]
+            new = {folders[name] for part in uses for name in re.findall(r"(?m)^([\w-]+)", part) if name in folders} - built
+        self.assertLess({"crates/deckhand-core", "crates/deckhand-protocol", "crates/deckhand-holder", "crates/ghostty-sys"}, built)
+        for changed in [f"{folder}/src/a" for folder in built] + ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml", "schema/smt/authority.json", "web/src/main.ts"]:
+            self.assertEqual(self.lanes(changed)["web"], "true", f"{changed}: ci-lanes.sh")
+        for changed in ["crates/deckhand-cli/src/main.rs", "clippy.toml", "docs/TESTING.md"]:
+            self.assertEqual(self.lanes(changed)["web"], "false", changed)
+
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -150,6 +168,27 @@ class Window(unittest.TestCase):
         self.assertEqual(self.run_with({"one": "echo one"}, code=101).returncode, 1)
         none = self.run_with({})
         self.assertEqual((none.returncode, "no test program" in none.stderr), (1, True))
+
+    def test_who_doesnt_say_which_app_it_started_fails(self):
+        with tempfile.NamedTemporaryFile() as app, contextlib.redirect_stdout(io.StringIO()) as printed:
+            app.write(b"an app")
+            app.flush()
+            for app_said, passed in [(hashlib.sha256(b"an app").hexdigest(), True), (hashlib.sha256(b"yesterday's").hexdigest(), False)]:
+                self.assertIs(window.run("tests", ["echo", f"the fake app: sha256 {app_said}"], "/", app=app.name)[2], passed)
+        self.assertIn("it doesn't say that it started", printed.getvalue())
+
+    def test_another_app_than_this_checkouts_is_an_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            built, same, other = (Path(folder, name) for name in ["built", "same", "other"])
+            for path, what in [(built, "an app"), (same, "an app"), (other, "yesterday's")]:
+                path.write_text(what)
+            cargo = ["echo", json.dumps({"executable": str(built)})]
+            with unittest.mock.patch.object(window.window_cargo, "toolchain", return_value=(cargo, None)):
+                for said in [None, str(same)]:
+                    self.assertEqual(window.fake_app(said), str(built))
+                for said in [str(other), f"{folder}/nowhere"]:
+                    with self.assertRaisesRegex(SystemExit, "isn't this checkout's"):
+                        window.fake_app(said)
 
     def test_what_a_program_leaves_running_is_not_waited_for(self):
         done = self.run_with({"one": "sleep 30 & echo $!"})

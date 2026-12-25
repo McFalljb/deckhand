@@ -217,6 +217,10 @@ impl Core {
         if model.engine.store.unread().next().is_some() {
             return Err("a newer Deckhand has used this store".into());
         }
+        if model.engine.ids.has_unread() {
+            let which: Vec<_> = model.engine.ids.unread().collect();
+            return Err(format!("this Deckhand can't read how far a newer one has counted {}, and would give a number twice", which.join(" and ")));
+        }
         let may_lack = may_lack || marked.knows_of_more(model.engine.store.get(&()).map(|store| Mark { epoch: store.epoch, revision }));
         assert!(setup.large_view <= FRAME_BYTES_MAX as usize, "a message is one frame");
         model.engine.setup.insert((), setup);
@@ -1019,13 +1023,16 @@ impl Core {
 
 impl Own {
     fn count(&mut self, kind: &str) -> u64 {
-        let next = self.ids.get(&kind.to_string()).copied().unwrap_or_default() + 1;
+        let next = self.last(kind) + 1;
         self.ids.insert(kind.into(), next);
         next
     }
+    fn last(&self, kind: &str) -> u64 {
+        self.ids.find(&kind.into()).map_or(0, |last| *last.expect("a core that can't read a count doesn't start"))
+    }
     /// Whether `Cx::new_id` has given it, or may have.
     pub(crate) fn has_given<K: Kind<Local = Seq>>(&self, id: Id<K>) -> bool {
-        id.machine.is_none() && (1..=self.ids.get(&K::PREFIX.to_string()).copied().unwrap_or_default()).contains(&id.local.get())
+        id.machine.is_none() && (1..=self.last(K::PREFIX)).contains(&id.local.get())
     }
     fn setup(&self) -> &Setup {
         self.setup.get(&()).expect("a core was set up")

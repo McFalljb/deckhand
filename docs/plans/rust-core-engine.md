@@ -261,7 +261,7 @@ Until then `status` says why, and nothing that does more than look begins by its
 - **`folders`** holds what a handle stands for that somebody elsewhere was given. It loses a folder with its project, and that is W3-B's to do. Nothing bounds it before.
 - **What the holder is told waits for that, too.** If the store lacks what led to it, a start and a release stay here, and so does whatever comes later for the same child. A new link clears them: its list is newer.
 - **The holder's mark** (§3.4) is `Process::stored`, after each commit and before anything leaves. W2-E passes it on.
-- **A row that can't be read** stays, and its key stays taken. `unread` names it, and whoever finds no row where one is `unread` allows less, never more.
+- **A row that can't be read** stays, and its key stays taken. `unread` names it, and whoever finds no row where one is `unread` allows less, never more. Where the difference counts ask `find`, which has three answers: a row, one that can't be read, and none. If that is the count of what was given out (`ids`), the core doesn't start.
 
 ## 5. What each reader sees
 A view is built for one reader. Tables note who looks at them, so the engine knows what a view was built from, and builds only that again. `See` knows whether its reader is at this machine: `file` gives a path here and a handle elsewhere, `host` and `here` give nobody elsewhere anything, `only_here` nobody but this machine's own window (`OnlyHere`), `words` and `line` leave folders out of a sentence.

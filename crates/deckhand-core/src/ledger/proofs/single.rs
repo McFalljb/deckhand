@@ -1404,7 +1404,8 @@ fn the_list_comes_in_parts() {
     assert!(!there.summary.unwrap().to_string().contains("/home/ada"));
 }
 
-/// Whoever says why can have told a secret. It is nowhere in the store, also not the first half of one that the end of the text cuts.
+/// Whoever says why can have told a secret. It is nowhere in the store, also not the first half of one that the end of the text cuts. And
+/// however much they say, a line of it is stored.
 #[test]
 fn no_secret_that_somebody_tells_is_stored() {
     let mut desk = Desk::new();
@@ -1416,19 +1417,26 @@ fn no_secret_that_somebody_tells_is_stored() {
     desk.asks(&mut user, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new("/w/a").unwrap(), why: line(&words(1)), summary: line(&words(3)) });
     rests(&mut desk);
     let recorded = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerRecord>().unwrap().change;
-    let part = Part::Whole { at: Place::new("/w/b").unwrap(), was: Image::Nothing, to: Some(New::File(NewFile { text: b"b".as_slice().into(), mode: 0o644 })) };
-    let [summary, why] = [490, 5].map(|before| Some(crate::model::place::Words::new(&words(before))));
-    let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], is_kept: true };
-    desk.does(|cx| probe::begin_to_change(cx, change, "live came done or live came WHY").unwrap());
-    rests(&mut desk);
+    let told = row(&mut desk, &mut user, recorded);
+    assert!([told.why, told.summary].iter().all(|it| it.as_ref().is_some_and(|it| it.as_str().starts_with('x') && it.as_str().ends_with("for it"))));
+    // (wherever the end of the text cuts it)
+    let cuts = 1..=secret.len();
+    for cut in cuts.clone() {
+        let part = Part::Whole { at: Place::new(&format!("/w/b{cut}")).unwrap(), was: Image::Nothing, to: Some(New::File(NewFile { text: b"b".as_slice().into(), mode: 0o644 })) };
+        let long = format!("{}{}", words(LINE_CHARS_MAX - 2 - cut), "y".repeat(LINE_CHARS_MAX));
+        let [summary, why] = [long, words(5)].map(|text| Some(crate::model::place::Words::new(&text)));
+        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], is_kept: true };
+        desk.does(|cx| probe::begin_to_change(cx, change, "live came done or live came WHY").unwrap());
+        rests(&mut desk);
+    }
     let changed = last(&desk);
     assert!(changed > recorded);
     // (an undo says the same of itself)
     undoes(&mut desk, &mut user, one(changed)).unwrap();
     let store = desk.there.0.borrow().store.iter().filter(|((table, _), _)| table == "changes").map(|(_, row)| row.clone()).collect::<Vec<_>>();
-    assert!(store.len() == 3 && store.iter().all(|row| !row.contains(&secret[..10])), "{store:?}");
-    let told = row(&mut desk, &mut user, recorded);
-    assert!([told.why, told.summary].iter().all(|it| it.as_ref().is_some_and(|it| it.as_str().starts_with('x') && it.as_str().ends_with("for it"))));
+    let told: Vec<_> = store.iter().filter(|row| row.contains("ghp_")).collect();
+    assert!(store.len() == cuts.count() + 2 && told.is_empty(), "{} {told:#?}", store.len());
+    assert_eq!(changes(&desk).iter().find(|(id, _)| *id == changed).unwrap().1.summary.as_ref().unwrap().told().chars().count(), LINE_CHARS_MAX);
 }
 /// The rows of a newer Deckhand stay, and whoever looks is told. What it kept for them stays, too.
 #[test]

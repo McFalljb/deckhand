@@ -28,6 +28,7 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ChangeId, ProjectId},
+    limits::LINE_CHARS_MAX,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     number::Positive,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},

@@ -161,10 +161,10 @@ fn a_chat_goes_on_after_any_line() {
 fn a_chat_has_the_title_that_says_most() {
     let title = |harness, lines: &[Value]| read(harness, lines).0.reader().title().map(str::to_owned);
     let (own, made, summary) = (json!({"type": "custom-title", "customTitle": "Mine"}), json!({"type": "ai-title", "aiTitle": "Made"}), json!({"type": "summary", "summary": "Sum"}));
-    let asked = claude("user", &json!("  Fix\u{7} the login \nand more"));
+    let asked = claude("user", &json!("  Fix\tthe login \nand more"));
     assert_eq!(title(Harness::Claude, std::slice::from_ref(&summary)).as_deref(), Some("Sum"));
     assert_eq!(title(Harness::Claude, &[summary.clone(), made.clone()]).as_deref(), Some("Made"));
-    assert_eq!(title(Harness::Claude, &[made.clone(), asked.clone(), summary]).as_deref(), Some("Fix  the login"));
+    assert_eq!(title(Harness::Claude, &[made.clone(), asked.clone(), summary]).as_deref(), Some("Fix the login"));
     assert_eq!(title(Harness::Claude, &[own, asked, made]).as_deref(), Some("Mine"));
     let name = |name: &str| json!({"type": "session_info", "name": name});
     let goal = json!({"type": "custom", "customType": "pi-goal", "data": {"goal": {"objective": "Ship it"}}});

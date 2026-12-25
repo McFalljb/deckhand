@@ -87,6 +87,10 @@ fn every_difference_from_v1_is_named() {
                         "part"
                     } else if now < most && settings == usual {
                         "less"
+                    } else if now < most && settings == Settings::level(Level::Strict) {
+                        "less on Strict"
+                    } else if now < most && settings == Settings::level(Level::Free) {
+                        "less on Free"
                     } else {
                         continue;
                     };
@@ -95,6 +99,12 @@ fn every_difference_from_v1_is_named() {
             }
         }
     }
+    // (what is less on Balanced is named once)
+    let usually: BTreeMap<_, _> = found.iter().filter(|((word, ..), _)| *word == "less").map(|((_, who, command), at)| ((*who, *command), at.clone())).collect();
+    for ((_, who, command), at) in found.iter_mut().filter(|((word, ..), _)| word.starts_with("less on")) {
+        at.retain(|it| !usually.get(&(*who, *command)).is_some_and(|usually| usually.contains(it)));
+    }
+    found.retain(|_, at| !at.is_empty());
     let found: BTreeSet<String> = found.iter().map(|((word, who, command), at)| format!("{word} {who:?} {command}{}", place(*command, at))).collect();
     let unnamed: Vec<_> = found.difference(&named).map(String::as_str).collect();
     let gone: Vec<_> = named.difference(&found).map(String::as_str).collect();

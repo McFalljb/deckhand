@@ -13,9 +13,16 @@ use super::{
 };
 
 /// The word that a difference from v1 is named with, if there is one for this.
-fn named(who: Who1, command: CommandName, target: &Target) -> Option<&'static str> {
-    let is_it = |all: &[Who1], place: &str, commands: &str| all.contains(&who) && commands.split(' ').any(|it| it == command.as_str()) && covers(place, target.at, fact(&target.is));
-    NAMED.iter().find(|(_, all, place, commands, _)| is_it(all, place, commands)).map(|(word, ..)| *word)
+fn named(who: Who1, command: CommandName, target: &Target, settings: &Settings) -> Option<&'static str> {
+    let word_for = |is_it: &dyn Fn(&str) -> bool| {
+        let covers = |(word, all, place, commands, _): &&(&'static str, &[Who1], &str, &str, &str)| {
+            is_it(word) && all.contains(&who) && commands.split(' ').any(|it| it == command.as_str()) && covers(place, target.at, fact(&target.is))
+        };
+        NAMED.iter().find(covers).map(|(word, ..)| *word)
+    };
+    let on_this = format!("less on {:?}", settings.level);
+    let is_preset = *settings == Settings::level(settings.level);
+    word_for(&|word| !word.starts_with("less on")).or_else(|| word_for(&|word| is_preset && word == on_this).map(|_| "less"))
 }
 /// `foreign muted @own_session..linked_projects, atlas @local`: some facts, and how far away. Without a word: all of them.
 fn covers(place: &str, at: Reach, fact: &str) -> bool {
@@ -46,9 +53,8 @@ const BY_HAND: &[ByHand] = {
         (Level::ALL, &[Plugin], "beyond_author", "job.create", Ask, "no preset is about plugins, so none lets one do it without a yes"),
         (&[Balanced], &[Atlas, Tab], "", "memory.pin", Ask, "§3.16 B: asks, except on Free"),
         (&[Balanced], &[Job], "", "memory.pin", Deny, "§3.16 B, and nobody is there to say yes to a job"),
-        (&[Strict], &[Atlas, Job, Tab], "", "memory.pin memory.forget", Deny, "§3.13: on Strict agents can't write notes"),
-        // (v1 asked for these two, and they aren't in its list of differences, which only names what is less on Balanced)
-        (&[Strict], &[Atlas], "", "memory.move", Deny, "the same"),
+        (&[Strict], &[Atlas, Job, Tab], "", "memory.pin memory.forget", Deny, "§3.13: on Strict agents write no notes"),
+        (&[Free], &[Atlas], "atlas foreign muted started taken_over", "agent.reload", Ask, "it can stop several agents, and only the user can tell what that costs"),
         (&[Strict], &[Atlas, Script], "foreign", "agent.send", Ask, "§3.7: on Strict each of the three asks"),
         (&[Strict], &[Job], "foreign", "agent.send", Deny, "the same, and nobody is there to say yes to a job"),
         (&[Strict], &[Atlas, Job], "atlas", "agent.send", Deny, "§3.13: on Strict no agent can message Atlas"),
@@ -69,7 +75,7 @@ impl Case<'_> {
         let olds = v1.of.get(&self.command).map_or(&[][..], Vec::as_slice);
         let then = || olds.iter().map(|old| before(v1, old, who, &self.about, self.settings));
         let (most, least) = (then().max().unwrap_or(Decision::Deny), then().min().unwrap_or(Decision::Deny));
-        let word = named(who, self.command, &self.about);
+        let word = named(who, self.command, &self.about, self.settings);
         let at_most = match word {
             Some("new" | "more") => Decision::Allow,
             Some("part") => most,

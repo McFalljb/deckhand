@@ -374,9 +374,9 @@ pub fn all_settings() -> Vec<Settings> {
     all
 }
 
-/// Every difference, with its reason. `more`: v1 refused or asked. `less`: v1 allowed it, as it came. `part`: one
-/// command now does what several did, and v1 refused or asked for some of them. `new`: v1 had nothing like it. The third
-/// column says about what and how far away, if it isn't everywhere (`place`); `@local` is all of this machine.
+/// Every difference, with its reason. `more`: v1 refused or asked. `less`: v1 allowed it, as it came. `less on Strict`, `less on
+/// Free`: the same on that preset, and not on Balanced. `part`: one command now does what several did, and v1 refused or asked for
+/// some of them. `new`: v1 had nothing like it. The third column says about what and how far away, if it isn't everywhere (`place`); `@local` is all of this machine.
 pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     // ---- more, for others than the user
     (
@@ -508,6 +508,13 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Tab], "foreign taken_over @own_session", "tab.close", "§3.13: a tab it didn't open itself takes more control"),
     ("less", &[Here, Script], "@local", "agent.report", "§3.14 A: only the agent's own integration knows. v1's own tests used it"),
     ("less", &[Script], "@local", "comment.take", "the same"),
+    // ---- less on one preset
+    ("less on Strict", &[Atlas], "@local", "memory.forget memory.move", "§3.13: on Strict agents write no notes, and to forget or move one is a change of them. v1 asked"),
+    ("less on Strict", &[Atlas], "foreign @local, atlas", "agent.send", "§3.7, §3.13: v1's pi_prompt asked nobody. On Strict each message asks, and nobody writes to Atlas"),
+    ("less on Strict", &[Job], "atlas foreign @local", "agent.send", "the same, and nobody is there to say yes to a job"),
+    ("less on Free", &[Atlas], "atlas foreign muted started taken_over", "agent.reload", "§3.7: v1 asked each time for pi_reload_all, and on Free not for one tab (pi_reload). Now it is one command"),
+    ("less on Free", &[Job], "@local", "agent.reload", "the same, and nobody is there to say yes to a job"),
+    ("less on Free", &[Job], "other_account @local", "agent.restart", "§3.13: another account's agents aren't seen. Elsewhere v1 asked, so a job didn't get there"),
 ];
 
 /// What sets this one apart from the first of its kind.

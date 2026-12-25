@@ -545,6 +545,23 @@ fn a_row_that_finds_no_room_in_another_page_is_not_begun_for_ever() {
     }
     vt.check();
 }
+/// And another. A window got wider, a cell with a combined character and a link found no room for the link, and was written once more
+/// on the next page, to which its combined character had gone along already. So that was there twice, and no picture came back.
+#[test]
+fn a_cell_that_is_written_again_has_nothing_twice() {
+    let resize = |vt: &mut Vt, columns, rows| drop(vt.resize(Size { columns, rows, ..SIZE }, Read::First).unwrap());
+    let comes_back = |vt: &Vt| Vt::of(vt.terminal().snapshot().unwrap(), vt.size(), vt.marks().clone(), &Look::of("deckhand", false)).unwrap();
+    let mut vt = Vt::new(Size { rows: 1, ..SIZE }, &Look::of("deckhand", false)).unwrap();
+    resize(&mut vt, 83, 50);
+    read(&mut vt, b"\x1b]8;;f\x1bm\n\n\x97\xa5\x9c\xac\xaa\x9e \xb8\xad\x96\x87 \x95\x9c\xb5\xad\x96\xb4 \x91\xa8\x9f\xdb", Read::First);
+    let mut vt = comes_back(&vt);
+    let link = b"5522;t=r:x=1:y=2:Y=3:id=Zq;https://Zq:state=working:mdiffstat\nxr-xr-x    1 root   wheel   4273072 Aug 12 22:51 diZer e1mbold\xf2\xf0\x9f\x98\xaf\x9e\xbbmY\xf2\xd921A132:80'|\x1b[32767b\xa4\x9d3008;";
+    read(&mut vt, link, Read::First);
+    let mut vt = comes_back(&vt);
+    read(&mut vt, b"\t\x1b\\\xc265535;81'H\xc2L\x1b\x91\xa9\xe2\x80\x8d", Read::First);
+    resize(&mut vt, 132, 57);
+    comes_back(&vt).check();
+}
 #[test]
 fn whatever_is_printed_it_holds() {
     let corpus = corpus();

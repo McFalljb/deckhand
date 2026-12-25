@@ -273,3 +273,154 @@ fn a_row_that_cant_be_read_takes_nobody_along() {
     team.reports(1, &[now(false, &[])]);
     assert_eq!(team.state(1), "idle");
 }
+
+
+
+#[test]
+fn a_new_links_snapshot_is_of_the_conversation_it_names() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(false, &[]), talks(ONE, Some(false))]);
+    team.restarts();
+    team.reports(1, &[now(false, &["build"]), talks(OTHER, Some(false))]);
+    assert_eq!(team.state(1), "waiting_on_background");
+    assert_eq!(running(&mut team, 1), ["build"]);
+}
+
+
+#[test]
+fn a_late_clear_does_not_detach_a_tab_started_since() {
+    let mut team = Team::new();
+    team.starts(1, hooks(1));
+    team.waits(100);
+    team.hook(1, 100, &[talks(ONE, Some(false))]);
+    team.waits(900);
+    team.starts(2, child_of(1, 2, false));
+    team.hook(1, 500, &[talks(ONE, Some(false))]);
+    assert_eq!(team.row(2).parent, Some(agent(1)));
+    team.reports(2, &[now(true, &[]), turn_ends("finished")]);
+    assert_eq!(team.told(1), ["no 2 idle finished"]);
+}
+
+
+#[test]
+fn a_repeated_dialog_in_a_snapshot_is_one_question() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(false, &[]), dialog(true)]);
+    let mut snapshot = now(false, &[]);
+    let d = json!({
+        "dialog": "d", "question": "May it?", "waits_for": "permission"
+    });
+    snapshot["dialogs"] = json!([d.clone(), d]);
+    team.reports(1, &[snapshot]);
+    assert_eq!(team.state(1), "needs_user permission");
+    team.reports(1, &[dialog(false)]);
+    assert_eq!(team.state(1), "idle");
+}
+
+
+#[test]
+fn a_hidden_agents_confirmation_is_hidden_too() {
+    let mut team = Team::new();
+    let mut first = new(1);
+    first.known.account = Some(Account {
+        name: Line::new("other").unwrap(),
+        folder: Place::new("/home/ada/.other").unwrap(),
+    });
+    team.starts(1, first);
+    team.starts(2, new(2));
+    team.desk.does(|cx| {
+        testing::may(cx, 1, Level::Free, None);
+        testing::may(cx, 2, Level::Free, Some(Reach::AllLocal));
+    });
+    assert_eq!(team.looks_at(2, "agt_1").unwrap_err().code(),
+               ErrorCode::NotFound);
+    team.desk.does(|cx| cx.model.probe.set("lost", "work"));
+    team.desk.runs(team.links.get_mut(&1).unwrap(), "set a 1");
+    let Heard::Asks(ask, ..) = team.desk.answer(team.links.get_mut(&1).unwrap())
+        else { panic!("the user was not asked") };
+    assert_eq!(team.desk.question(&mut team.window).unwrap().0, ask);
+    let mut other = team.links.remove(&2).unwrap();
+    team.desk.watch(&mut other, &[ViewName::Confirmations]);
+    let questions = other.views.views().confirmations.as_ref().unwrap();
+    assert!(!questions.0.contains_key(&ask));
+}
+
+#[test]
+fn a_starter_cant_read_what_its_hidden_child_said_later() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(false, &[])]);
+    team.starts(2, child_of(1, 2, true));
+    team.desk.does(|cx| known(cx, agent(1), |it| {
+        it.account = Some(Account {
+            name: Line::new("other").unwrap(),
+            folder: Place::new("/home/ada/.other").unwrap(),
+        });
+    }));
+    assert_eq!(team.looks_at(1, "agt_2").unwrap_err().code(),
+               ErrorCode::NotFound);
+    team.reports(2, &[now(true, &[]), json!({
+        "fact": "turn_ended", "how": "failed", "message": "Private failure"
+    })]);
+    team.desk.does(|cx| was_read(cx, agent(2), ChildKey::new(2).unwrap()));
+    team.is_over(2, launch::Owner::Agent(agent(2)), Some(Exit::Code(1)));
+    let own = team.looks_at(1, "agt_1").unwrap();
+    let tasks = own.tasks.unwrap();
+    assert_eq!(tasks.len(), 1);
+    let Some(Ending::Failed(failed)) = &tasks[0].outcome else { panic!() };
+    assert_eq!(failed.message, None);
+}
+
+
+/// To the nanosecond: one that was started in the very moment in which the new conversation began is of this one.
+#[test]
+fn one_that_was_started_in_the_same_moment_is_of_the_new_conversation() {
+    for (later, is_its_own) in [(-1, true), (0, true), (1, false)] {
+        let mut team = Team::new();
+        team.starts(1, hooks(1));
+        team.waits(1_000);
+        team.hook(1, 100, &[talks(ONE, Some(false))]);
+        team.starts(2, child_of(1, 2, true));
+        let began = team.desk.there.0.borrow().now.strict_add_signed(later);
+        team.waits(10);
+        team.hook(1, began, &[talks(ONE, Some(false))]);
+        assert_eq!(team.row(2).parent.is_some(), is_its_own, "{later}");
+    }
+}
+
+/// Nobody has to say anything more for that.
+#[test]
+fn whoever_waited_for_a_child_that_went_its_own_way_waits_no_longer() {
+    let mut team = Team::new();
+    for (n, new) in [(1, new(1)), (2, child_of(1, 2, true))] {
+        team.starts(n, new);
+        team.reports(n, &[now(false, &[]), talks(ONE, Some(false))]);
+    }
+    team.reports(2, &[turn_begins()]);
+    assert_eq!(team.state(1), "waiting_on_background");
+    let mut script = team.listens();
+    team.events(&mut script);
+    team.reports(2, &[talks(OTHER, Some(false))]);
+    assert_eq!(team.state(1), "idle");
+    assert!(team.events(&mut script).contains(&"waiting_on_background to idle".to_owned()));
+}
+
+/// The clock begins anew with the machine, and what was before it is before everything.
+#[test]
+fn a_clear_after_the_machine_started_anew_leaves_those_from_before() {
+    let mut team = Team::new();
+    team.starts(1, hooks(1));
+    team.waits(100_000);
+    team.hook(1, 100, &[talks(ONE, Some(false))]);
+    team.starts(2, child_of(1, 2, true));
+    {
+        let mut world = team.desk.there.0.borrow_mut();
+        (world.wall, world.now) = (world.wall + world.now as i64, 0);
+    }
+    team.restarts();
+    team.waits(1_000);
+    team.hook(1, 500, &[talks(ONE, Some(false))]);
+    assert_eq!(team.row(2).parent, None);
+}

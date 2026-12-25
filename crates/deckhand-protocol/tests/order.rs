@@ -598,3 +598,31 @@ fn no_hook_speaks_from_the_future() {
     assert_eq!(says(1, 90_000, json!({ "fact": "turn_began" })), "working");
     assert_eq!(says(2, 2, json!({ "fact": "turn_ended", "how": "finished" })), "idle");
 }
+
+
+#[test]
+fn recent_ends_never_take_the_place_of_running_work_on_restore() {
+    use deckhand_protocol::activity::ActivityState;
+    let (mut a, mut ids) = (one(), Ids::default());
+    let list = |ms, running: Vec<Value>| Report::Saw(Seen { began: Some(now(ms).clock), ..seen(&[json!({ "fact": "tasks", "running": running })]) });
+    let first = (0..RUNNING_MAX)
+        .map(|n| task(&format!("old{n}"), "command"))
+        .collect();
+    a.report(now(10), list(10, first), &mut ids).unwrap();
+    a.report(now(20), list(20, vec![]), &mut ids).unwrap();
+    let next = (0..32)
+        .map(|n| task(&format!("server{n}"), "detached"))
+        .chain([task("build", "command")])
+        .collect();
+    a.report(now(30), list(30, next), &mut ids).unwrap();
+    let held = a.held().collect::<Vec<_>>();
+    assert_eq!(held.len(), 1);
+
+    let kept = serde_json::to_string(&a.kept()).unwrap();
+    let mut b = Activity::again(serde_json::from_str(&kept).unwrap(), now(40));
+    b.report(now(50), Report::Saw(Seen { began: Some(now(50).clock), ..seen(&[json!({ "fact": "context", "used": 1, "window": 2 })]) }), &mut ids).unwrap();
+    assert_eq!(b.held().collect::<Vec<_>>(), held);
+    assert!(matches!(
+        b.state(now(50).wall, &[]), ActivityState::WaitingOnBackground(_)
+    ));
+}

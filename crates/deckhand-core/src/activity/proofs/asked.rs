@@ -1,0 +1,340 @@
+//! `ask_user` and `ask.answer`: a question to the user has one end, and its agent hears of that once, by the answer to its request or as
+//! news. Agent 1 asks with a tool of its own, whose link may be lost, or which may be gone when the user answers.
+
+use deckhand_protocol::{
+    command::{
+        agents::{AskUser, AskUserReply, Wait},
+        desk::{AskAnswer, Done, RequestCancel},
+    },
+    id::{AskId, RequestId},
+    message::{Finally, Finished, ResultMessage, Said},
+    text::Text,
+    view::{AskRow, Asked},
+};
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Asks,
+    /// It wants to know within a minute.
+    AsksBriefly,
+    /// The one that was asked first.
+    IsAnswered,
+    IsDeclined,
+    AMinuteGoes,
+    TakesBack,
+    /// The tool that asked is given up by its harness.
+    HangsUp,
+    /// Only its link is lost, and it is there again.
+    Leaves,
+    ComesBack,
+    /// So long that nobody expects it any more.
+    NeverComesBack,
+    /// The agent stops for its user in its own terminal, too.
+    ADialog,
+    AnotherConversation,
+    ProgramEnds,
+    Killed,
+}
+const STEPS: [Step; 14] = {
+    use Step::*;
+    [Asks, AsksBriefly, IsAnswered, IsDeclined, AMinuteGoes, TakesBack, HangsUp, Leaves, ComesBack, NeverComesBack, ADialog, AnotherConversation, ProgramEnds, Killed]
+};
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    n: usize,
+    request: RequestId,
+    /// In so many minutes it is over.
+    minutes: Option<u32>,
+    /// Whoever asked is there, or can come back.
+    is_waited_for: bool,
+}
+struct Asking {
+    team: Team,
+    tool: Someone,
+    is_away: bool,
+    all: usize,
+    open: Vec<Open>,
+    has_dialog: bool,
+    /// What the agent has yet to be told of an answer that nobody waited for.
+    owed: Vec<String>,
+    /// What the tool is told, once it is there.
+    replies: Vec<String>,
+}
+fn ask(n: usize, timeout_ms: Option<u64>) -> AskUser {
+    serde_json::from_value(json!({ "question": format!("Question {n}?"), "options": [{ "label": "Yes" }, { "label": "No" }], "timeout_ms": timeout_ms })).unwrap()
+}
+fn says(ask: AskId, chosen: &[&str], text: Option<&str>) -> AskAnswer {
+    AskAnswer { ask, chosen: Some(chosen.iter().map(|it| Line::new(*it).unwrap()).collect()), text: text.map(|text| Text::new(text).unwrap()) }
+}
+impl Team {
+    /// What waits for the user, as they see it.
+    fn questions(&mut self) -> Vec<AskRow> {
+        self.desk.hears(&mut self.window);
+        self.window.views.views().confirmations.as_ref().unwrap().0.values().cloned().collect()
+    }
+    fn user(&mut self, answer: AskAnswer) -> Result<Done, Refusal> {
+        self.desk.asks(&mut self.window, answer);
+        super::answer::<AskAnswer>(&mut self.desk, &mut self.window)
+    }
+    /// How many pieces of news their `wait` had, if it is over.
+    fn answered(&mut self, who: &mut Someone) -> Option<usize> {
+        self.waits(0);
+        self.desk.hears(who).into_iter().find_map(|message| match message {
+            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { answer, .. }) => Some(answer.read::<Wait>().unwrap().news.len()),
+            _ => None,
+        })
+    }
+    /// The answers that came to somebody's `ask_user`, in short.
+    fn said_to(&mut self, who: &mut Someone) -> Vec<String> {
+        self.waits(0);
+        let finals = self.desk.hears(who).into_iter().filter_map(|message| match message {
+            CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { answer, .. }) => Some(answer),
+            _ => None,
+        });
+        // (that of a cancel says nothing of a question)
+        let short = |it: Result<AskUserReply, Refusal>| match it {
+            Ok(it) => Some(format!("{:?} {}", it.chosen.iter().map(|one| one.as_str()).collect::<Vec<_>>(), it.text.as_ref().map_or("", |text| text.as_str()))),
+            Err(why) if why.code() == ErrorCode::Internal => None,
+            Err(why) => Some(why.code().to_string()),
+        };
+        finals.filter_map(|answer| short(answer.read::<AskUser>())).collect()
+    }
+}
+impl Asking {
+    fn new() -> Self {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.reports(1, &[talks(ONE, Some(false)), now(true, &[])]);
+        let tool = team.a_program(1);
+        Self { team, tool, is_away: false, all: 0, open: vec![], has_dialog: false, owed: vec![], replies: vec![] }
+    }
+    fn ends(&mut self, at: usize, reply: &str, news: Option<String>) {
+        let it = self.open.remove(at);
+        if it.is_waited_for {
+            self.replies.push(reply.into());
+        } else {
+            self.owed.extend(news);
+        }
+    }
+    fn does(&mut self, step: Step) -> bool {
+        match step {
+            Step::Asks | Step::AsksBriefly if !self.is_away && self.open.len() < 2 => {
+                let brief = step == Step::AsksBriefly;
+                let request = self.team.desk.asks(&mut self.tool, ask(self.all, brief.then_some(60_000)));
+                self.open.push(Open { n: self.all, request, minutes: brief.then_some(1), is_waited_for: true });
+                self.all += 1;
+            }
+            Step::IsAnswered | Step::IsDeclined if !self.open.is_empty() => {
+                let (Open { n, is_waited_for: was_waited_for, .. }, declines) = (self.open[0], step == Step::IsDeclined);
+                let all = self.team.questions();
+                let ask = all.iter().find(|row| matches!(&row.asked, Asked::Question(it) if it.question.as_str() == format!("Question {n}?"))).unwrap().ask;
+                let text = format!("Answer {n}.");
+                let answer = if declines { says(ask, &[], None) } else { says(ask, &["Yes"], Some(&text)) };
+                self.team.user(answer.clone()).unwrap();
+                assert_eq!(self.team.user(answer).unwrap_err().code(), ErrorCode::AlreadyAnswered, "it has one end");
+                let (reply, news) = if declines { ("declined".into(), format!("{n} []")) } else { (format!("[\"Yes\"] {text}"), format!("{n} [\"Yes\"] {text}")) };
+                // (nobody is there now, so it comes as news, and whoever comes back for it is told so)
+                self.open[0].is_waited_for &= !self.is_away;
+                if self.is_away && was_waited_for {
+                    self.replies.push("cancelled".into());
+                }
+                self.ends(0, &reply, Some(news));
+            }
+            Step::AMinuteGoes => {
+                self.team.waits(60_000);
+                for at in (0..self.open.len()).rev() {
+                    match &mut self.open[at].minutes {
+                        Some(1) => self.ends(at, "expired", None),
+                        Some(more) => *more -= 1,
+                        None => {}
+                    }
+                }
+            }
+            Step::NeverComesBack if self.is_away => {
+                self.team.waits(crate::limits::CLIENT_WAIT.as_millis() as u64);
+                // (what was to be done within a minute is over, and nobody hears of it)
+                self.open.retain(|it| it.minutes.is_none());
+                self.replies.clear();
+                self.open.iter_mut().for_each(|it| it.is_waited_for = false);
+                (self.is_away, self.tool) = (false, self.team.a_program(1));
+            }
+            Step::TakesBack if !self.is_away && self.open.last().is_some_and(|it| it.is_waited_for) => {
+                self.team.desk.asks(&mut self.tool, RequestCancel { request: self.open.last().unwrap().request });
+                self.ends(self.open.len() - 1, "cancelled", None);
+            }
+            Step::HangsUp if !self.is_away => {
+                self.team.desk.hangs_up(&self.tool.clone());
+                self.open.iter_mut().for_each(|it| it.is_waited_for = false);
+                self.tool = self.team.a_program(1);
+            }
+            Step::Leaves if !self.is_away => {
+                self.is_away = true;
+                self.team.desk.leaves(&self.tool.clone());
+            }
+            Step::ComesBack if self.is_away => {
+                self.is_away = false;
+                self.team.desk.comes_back(&mut self.tool);
+            }
+            Step::ADialog if !self.has_dialog => {
+                self.has_dialog = true;
+                self.team.reports(1, &[dialog(true)]);
+            }
+            Step::AnotherConversation => {
+                // (a `/clear` can keep its id)
+                self.team.reports(1, &[talks(ONE, Some(false)), now(true, &[])]);
+                self.has_dialog = false;
+                self.owed.clear();
+                (0..self.open.len()).for_each(|_| self.ends(0, "cancelled", None));
+            }
+            Step::ProgramEnds => return self.its_program_ends(),
+            Step::Killed if !self.is_away => {
+                self.team.restarts();
+                self.team.desk.comes_back(&mut self.tool);
+                self.team.reports(1, &[now(true, &[])]);
+                (self.has_dialog, self.open) = Default::default();
+            }
+            _ => return false,
+        }
+        self.is_right();
+        true
+    }
+    /// It is the last thing that happens here.
+    fn its_program_ends(&mut self) -> bool {
+        self.team.ends(1, None);
+        assert_eq!(self.team.questions(), [], "somebody asks who has ended");
+        self.open.retain(|it| it.is_waited_for);
+        if !self.is_away {
+            let said = self.team.said_to(&mut self.tool);
+            assert!(said.len() <= self.open.len() && said.iter().all(|it| it == "cancelled"), "{said:?}");
+        }
+        false
+    }
+    /// All that the next steps can depend on.
+    fn state(&self) -> String {
+        let open: Vec<_> = self.open.iter().map(|it| (it.minutes, it.is_waited_for)).collect();
+        let replies: Vec<_> = self.replies.iter().map(|it| it.starts_with('[')).collect();
+        format!("{} {open:?} {} {replies:?} {}", self.is_away, self.has_dialog, stands(&self.team, 1))
+    }
+    fn is_right(&mut self) {
+        let mut shown = self.team.questions().into_iter().map(|row| match row.asked {
+            Asked::Question(it) => (it.question.into_string(), row.until.is_some()),
+            Asked::Terminal(it) => (it.question.into_string(), false),
+            other => panic!("{other:?}"),
+        });
+        let mut wanted: Vec<_> = self.open.iter().map(|it| (format!("Question {}?", it.n), it.minutes.is_some())).collect();
+        wanted.extend(self.has_dialog.then(|| ("May it?".into(), false)));
+        wanted.sort();
+        let mut shown: Vec<_> = shown.by_ref().collect();
+        shown.sort();
+        assert_eq!(shown, wanted, "what the user is asked");
+        assert_eq!(self.team.state(1).starts_with("needs_user"), !wanted.is_empty(), "{}", self.team.state(1));
+        if !self.is_away {
+            let mut said = self.team.said_to(&mut self.tool);
+            let mut wanted = std::mem::take(&mut self.replies);
+            said.sort();
+            wanted.sort();
+            assert_eq!(said, wanted, "what its tool is told");
+        }
+        let news = self.team.is_shown_all(1).into_iter().map(|news| match news {
+            NewsItem::Answer(it) => {
+                let n = it.question.as_str().trim_start_matches("Question ").trim_end_matches('?').to_string();
+                let text = it.text.map_or(String::new(), |text| format!(" {}", text.as_str()));
+                format!("{n} {:?}{text}", it.chosen.iter().map(|one| one.as_str()).collect::<Vec<_>>())
+            }
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(news.collect::<Vec<_>>(), std::mem::take(&mut self.owed), "what comes as news");
+    }
+}
+#[test]
+fn a_question_has_one_end_and_its_agent_hears_of_it_once() {
+    let goes = |steps: &[Step]| {
+        let mut asking = Asking::new();
+        steps.iter().all(|step| asking.does(*step)).then(|| (asking.state(), ()))
+    };
+    let (states, tried) = every_way(&STEPS, usize::MAX, goes, drop);
+    assert!(states > 50 && tried > 400, "{states} {tried}");
+}
+
+// ---- what can be said to it
+
+#[test]
+fn only_what_was_asked_for_can_be_answered() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let mut tool = team.a_program(1);
+    // What it asks, what of an answer is wrong, and what of it comes.
+    let options = json!([{ "label": "Yes" }, { "label": "No" }, { "label": "Later" }]);
+    for (more, refused, takes, comes) in [
+        (json!({}), vec![], (vec![], Some("Port 3000.")), "[] Port 3000."),
+        (json!({ "only_options": true }), vec![], (vec![], Some("It is.")), "[] It is."),
+        (json!({ "options": options }), vec![(vec!["Maybe"], None), (vec!["Yes", "No"], None)], (vec!["Yes", "Yes"], None), "[\"Yes\"] "),
+        (json!({ "options": options }), vec![], (vec![], Some("Both.")), "[] Both."),
+        (json!({ "options": options, "only_options": true }), vec![(vec!["Yes"], Some("But.")), (vec![], Some("No idea."))], (vec!["Later"], Some("  ")), "[\"Later\"] "),
+        (json!({ "options": options, "several": true }), vec![(vec!["Yes", "Maybe"], None)], (vec!["No", "Yes"], Some("Soon.")), "[\"No\", \"Yes\"] Soon."),
+    ] {
+        let mut ask = json!({ "question": "Which?" });
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        team.desk.asks(&mut tool, serde_json::from_value::<AskUser>(ask.clone()).unwrap());
+        let row = team.questions().pop().unwrap();
+        let Asked::Question(shown) = &row.asked else { panic!("{row:?}") };
+        assert_eq!(shown.free_text, more.get("options").is_none() || more.get("only_options").is_none(), "{ask}");
+        for (chosen, text) in refused {
+            assert_eq!(team.user(says(row.ask, &chosen, text)).unwrap_err().code(), ErrorCode::BadArguments, "{chosen:?} {text:?} to {ask}");
+        }
+        team.user(says(row.ask, &takes.0, takes.1)).unwrap();
+        assert_eq!(team.said_to(&mut tool), [comes]);
+    }
+}
+
+/// Whoever isn't told what is said in a conversation sees that its agent needs the user, and not for what. And nobody answers for them.
+#[test]
+fn a_question_is_shown_to_the_user_alone() {
+    let mut team = Team::new();
+    for n in [1, 2] {
+        team.starts(n, new(n));
+        team.reports(n, &[now(true, &[])]);
+    }
+    let mut tool = team.a_program(1);
+    let secret = concat!("ghp_", "0123456789abcdefghijABCDEFGHIJ012345");
+    team.desk.asks(&mut tool, serde_json::from_value::<AskUser>(json!({ "question": format!("Is {secret} right?"), "options": [{ "label": "Yes", "about": secret }] })).unwrap());
+    let row = team.questions().pop().unwrap();
+    assert!(!serde_json::to_string(&row).unwrap().contains(secret) && !format!("{:?}", team.desk.model().activity.asks.iter().collect::<Vec<_>>()).contains(secret));
+    assert_eq!((row.tab, row.session, row.project), (Some(TabId::here(1_u64)), Some(SessionId::here(1_u64)), Some(ProjectId::here(1_u64))));
+    for token in [testing::for_agent(1), testing::for_agent(2), testing::for_script()] {
+        let mut who = team.desk.program(token);
+        team.desk.asks(&mut who, says(row.ask, &["Yes"], None));
+        assert_eq!(answer::<AskAnswer>(&mut team.desk, &mut who).unwrap_err().code(), ErrorCode::UserOnly);
+    }
+    for (who, sees) in
+        [(&Caller::Script {}, 1), (&Caller::UserHere {}, 1), (&Caller::Plugin { plugin: "notes".parse().unwrap() }, 0), (&Caller::Agent { agent: agent(2), role: AgentRole::TabAgent }, 0)]
+    {
+        let mut all = Default::default();
+        in_confirmations(&See { model: team.desk.model(), who }, &mut all);
+        assert_eq!(all.0.len(), sees, "{who:?}");
+    }
+}
+
+/// Whoever asked is gone, and the agent waits for whatever comes: an answer can still come.
+#[test]
+fn a_wait_lasts_as_long_as_the_user_can_answer() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let (tool, mut own) = (&mut team.a_program(1), team.a_program(1));
+    team.desk.asks(tool, ask(0, None));
+    team.desk.hangs_up(&tool.clone());
+    let mut waits = |team: &mut Team| {
+        team.desk.asks(&mut own, serde_json::from_value::<Wait>(json!({})).unwrap());
+        let row = team.questions().pop();
+        let before = team.answered(&mut own);
+        row.inspect(|row| _ = team.user(says(row.ask, &["Yes"], None)).unwrap());
+        (before, team.answered(&mut own))
+    };
+    assert_eq!(waits(&mut team), (None, Some(1)));
+    team.is_shown_all(1);
+    assert_eq!(waits(&mut team), (Some(0), None), "nothing is to come any more");
+}

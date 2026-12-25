@@ -136,6 +136,8 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::limits::Which as W;
     match of {
         W::ENDED_AGENTS_KEPT_MAX => crate::activity::proofs::those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them,
+        W::WATCHES_MAX => crate::activity::proofs::watched::an_agent_watches_so_many,
+        W::FOR_USER_MAX => crate::activity::proofs::watched::nobody_waits_for_ever,
         W::RESULT_WAIT => crate::activity::proofs::a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed,
         W::LINKS_MAX => one_client_too_many_is_told_so,
         W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,

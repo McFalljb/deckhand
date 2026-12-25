@@ -22,7 +22,7 @@ use deckhand_protocol::{
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, AskId, ServiceId, SessionId, TabId},
+    id::{AgentId, AskId, MailId, ServiceId, SessionId, TabId},
     message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
     number::Positive,
     policy::Reach,
@@ -42,7 +42,7 @@ use crate::{
     },
     launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
     model::{
-        Domain, News as AnyNews,
+        Domain, Model, News as AnyNews,
         place::Place,
         rows::{Rows, state},
     },
@@ -137,6 +137,7 @@ impl Domain for Probe {
                 let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
             }
+            AnyNews::Activity(activity::News::Untold(agent)) => cx.model.probe.set_live("untold", &agent.to_string()),
             _ => {}
         }
     }
@@ -229,6 +230,23 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
     let Some(ask) = see.model.probe.row("question").map(|id| id.parse().unwrap()) else { return };
     let asked = Asked::Terminal(AskedInTerminal { question: Line::new("Go on?").unwrap() });
     all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
+}
+
+/// The domains that stand above `activity`: `live["tab_9"]` is a tab without an agent, like `working The shell`, and a line `agt_1 mail_3`
+/// in `live["owed"]` is a question of agent 1 that is still to be answered.
+pub struct Above;
+impl activity::Tabs for Above {
+    fn look(&self, see: &See<'_>, tab: TabId) -> Option<activity::Tab> {
+        let (mark, title) = see.model.probe.live(&tab.to_string())?.split_once(' ').expect("a dot and a title");
+        let is = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
+        Some(activity::Tab { mark: serde_json::from_value(mark.into()).unwrap(), title: Line::new(title).unwrap(), target: Target::new(Reach::OwnSession, is) })
+    }
+}
+impl activity::Answered for Above {
+    fn is_to_come(&self, model: &Model, agent: AgentId, to: Option<&MailId>) -> bool {
+        let owed = model.probe.live("owed").unwrap_or_default();
+        owed.lines().any(|line| line.split_once(' ').is_some_and(|(whose, mail)| whose == agent.to_string() && to.is_none_or(|to| mail == to.to_string())))
+    }
 }
 
 /// One view is there or isn't, as `recoverable` says, whoever makes it.

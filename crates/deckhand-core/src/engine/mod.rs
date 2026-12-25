@@ -555,8 +555,9 @@ impl Core {
         if let Some(why) = unit.not_stored.take() {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
         }
+        let is_given_up = unit.told.is_err();
         self.leave(unit, of);
-        Ok(())
+        if is_given_up { self.news(None, |cx| step.given_up(cx)) } else { Ok(()) }
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
     /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:

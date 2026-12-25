@@ -340,6 +340,7 @@ choice! {
 }
 one_of! {
     /// An agent, or a tab in which there is none.
+    #[derive(Copy)]
     pub enum Watched {
         Agent(AgentId) = "agent",
         Tab(TabId) = "tab",

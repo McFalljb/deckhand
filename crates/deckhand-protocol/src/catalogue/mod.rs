@@ -162,7 +162,7 @@ pub fn patience(command: &Command) -> Duration {
 /// In seconds, for most commands.
 pub const WAITS: u32 = 30;
 /// For what the user is asked: they can be away for days.
-const FOR_USER: u32 = 7 * 24 * 60 * 60;
+pub const FOR_USER: u32 = 7 * 24 * 60 * 60;
 
 /// What any command can be refused with.
 pub const EVERYWHERE: &[ErrorCode] = {

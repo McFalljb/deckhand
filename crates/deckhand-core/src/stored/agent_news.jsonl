@@ -1,0 +1,4 @@
+[["agt_1",1],{"seq":1,"at":1000,"news":{"kind":"task","task":{"task":"task_3","kind":"command","title":"build","started":100,"ended":900,"exit":{"code":0},"outcome":{"result":"done","warnings":[]},"last_output":"ok"}}}]
+[["agt_1",2],{"seq":2,"at":1001,"news":{"kind":"watch","what":{"agent":"agt_2"},"title":"no 2","happened":"finished"}}]
+[["agt_1",3],{"seq":3,"at":1002,"news":{"kind":"mail","mail":"mail_1","from":{"agent":"agt_2","harness":"pi","title":"no 2","tab":"tab_2"},"text":"Look at this.","expects_reply":false},"quiet":true}]
+[["agt_1",4],{"seq":4,"at":1003,"news":{"kind":"answer","ask":"ask_1","question":"Which one?","chosen":["The first"]}}]

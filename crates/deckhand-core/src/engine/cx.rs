@@ -8,6 +8,7 @@ use deckhand_holder_wire::{
     message::{Fault, ToHolder},
 };
 use deckhand_protocol::{
+    agent::IntegrationAbility,
     caller::Caller,
     command::Wire,
     error::{ErrorCode, Refusal},
@@ -49,6 +50,9 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     /// If what it changes or begins can't be stored, that is undone, and this is called again with the reason. What it refuses
     /// is said, whatever the disk says.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
+    /// It is over with a refusal, by itself or because nobody wants it any more, and then `go_on` wasn't even called. A refusal undoes
+    /// its unit. So here goes whatever stands in the model for this wait: in a unit of its own, as something that has happened.
+    fn given_up(self, _: &mut Cx<'_>) {}
 }
 /// A step of what nobody asked for: `Cx::begin`.
 pub trait Unasked: Step {
@@ -60,6 +64,7 @@ pub trait Unasked: Step {
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
+    fn given_up(&self, cx: &mut Cx<'_>);
     fn still(&self, _: &Cx<'_>) -> bool {
         unreachable!("a request's command is asked")
     }
@@ -70,6 +75,9 @@ impl<S: Step> AnyStep for S {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
         Step::go_on(self.clone(), cx, came).map(told)
+    }
+    fn given_up(&self, cx: &mut Cx<'_>) {
+        Step::given_up(self.clone(), cx);
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -84,6 +92,9 @@ struct Nobodys<S>(S);
 impl<S: Unasked> AnyStep for Nobodys<S> {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         AnyStep::go_on(&self.0, cx, came)
+    }
+    fn given_up(&self, cx: &mut Cx<'_>) {
+        AnyStep::given_up(&self.0, cx);
     }
     fn still(&self, cx: &Cx<'_>) -> bool {
         self.0.still(cx)
@@ -201,6 +212,19 @@ impl Cx<'_> {
     /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
+    }
+    /// The request that this is done for.
+    pub fn request(&self) -> Option<RequestId> {
+        self.asked.map(|asked| asked.id)
+    }
+    /// Whether the link over which this is asked is that of an integration that can do this.
+    pub fn can(&self, what: IntegrationAbility) -> bool {
+        let link = self.link().and_then(|link| self.model.engine.links.get(&link));
+        link.and_then(|link| link.integration.as_ref()).is_some_and(|it| it.abilities.contains(&what))
+    }
+    /// Whether the client that sent this request is there now.
+    pub fn is_there(&self, request: RequestId) -> bool {
+        self.model.engine.link_of(request.client).is_some()
     }
     /// The program whose token this is, if Deckhand started it.
     pub fn child(&self) -> Option<ChildKey> {

@@ -91,6 +91,8 @@ limits! {
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
+    /// Agents and tabs that one agent watches.
+    WATCHES_MAX: usize = 20, Wire Refuse;
     /// Entries of the bell.
     NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
@@ -108,6 +110,8 @@ limits! {
     PERSON_WAIT: Duration = Duration::from_secs(3 * 60), Wait GiveUp;
     /// The longest time that a command can ask for.
     ASKED_WAIT_MAX: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
+    /// For a `wait` and a question to the user that say no time of their own, and the longest that they can: the user can be away for days.
+    FOR_USER_MAX: Duration = Duration::from_secs(deckhand_protocol::catalogue::FOR_USER as u64), Wait GiveUp;
     /// For a job's place, until it starts.
     QUEUE_WAIT: Duration = Duration::from_secs(60), Wait GiveUp;
     /// For the end of a cancelled job, or the answer to a cancelled call that acts, before whoever waits is told that nobody

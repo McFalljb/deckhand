@@ -521,12 +521,23 @@ fn who_needs_the_user_says_for_what() {
     assert_eq!(needs(vec![permission(), asks(), closes("d")]), Some((true, Some(WaitsFor::Question))));
     assert_eq!(needs(vec![permission(), closes("d")]), None);
     // One that a snapshot has twice is one.
-    let now = || {
+    let snapshot = || {
         saw(json!({ "fact": "now", "turn": true, "running": [], "dialogs": [{ "dialog": "d", "question": "?", "waits_for": "sign_in" }, { "dialog": "d", "question": "?", "waits_for": "sign_in" }] }))
     };
-    assert_eq!(needs(vec![now()]), Some((false, Some(WaitsFor::SignIn))));
-    assert_eq!(needs(vec![now(), closes("d")]), None);
-    assert_eq!(needs(vec![permission(), now(), closes("d")]), None);
+    assert_eq!(needs(vec![snapshot()]), Some((false, Some(WaitsFor::SignIn))));
+    assert_eq!(needs(vec![snapshot(), closes("d")]), None);
+    assert_eq!(needs(vec![permission(), snapshot(), closes("d")]), None);
+    // What it asks stands beside it, and since when: as it was told first, in the words of the last time.
+    let asks = |reports: Vec<Report>| {
+        let activity = after(Reporter::Link, false, [Report::Started, Step::Now.report()].into_iter().chain(reports)).0;
+        let again = Activity::again(stored(&activity), now(9_000));
+        assert!(activity.dialogs().eq(again.dialogs()), "the next core knows as much");
+        activity.dialogs().map(|(_, question, since)| (question.as_str().to_string(), since.ms())).collect::<Vec<_>>()
+    };
+    let says = |question: &str| saw(json!({ "fact": "dialog_opened", "dialog": "d", "question": question }));
+    assert_eq!(asks(vec![says("May it?"), says("May it now?")]), [("May it now?".into(), 2_000)]);
+    assert_eq!(asks(vec![says("May it?"), closes("d"), says("Once more?")]), [("Once more?".into(), 4_000)]);
+    assert_eq!(asks(vec![says("May it?"), closes("d")]), []);
 
     // One turn can ask for as many permissions as it likes, one after the other.
     let many = (0..100).flat_map(|i| [opens(&format!("d{i}"), json!("permission")), closes(&format!("d{i}"))]);

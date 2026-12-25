@@ -710,11 +710,10 @@ impl World {
             }
         };
         let mut wanted: Vec<_> = hears.into_iter().filter(|(n, _)| ours.contains(n)).filter_map(|(n, what)| Some((n, hidden(n, what)?))).collect();
-        let mut news = vec![];
-        self.team.desk.does(|cx| news = cx.model.activity.news.remove(&agent(1)).unwrap_or_default().for_hook().gives);
+        let news = self.team.is_shown_all(1);
         let mut told = vec![];
         let mut texts = [String::new(), String::new()];
-        for item in news.into_iter().map(|it| it.news) {
+        for item in news {
             match (&item, news_of(&item)) {
                 (NewsItem::Task(it), _) => {
                     let how = it.task.outcome.is_some();

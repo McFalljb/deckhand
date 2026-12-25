@@ -24,11 +24,14 @@ use deckhand_protocol::{
 use proptest::{collection::vec, prelude::*};
 use serde_json::{Value, json};
 
+mod asked;
 mod shown;
 mod stretch;
+mod told;
+pub(crate) mod watched;
 mod world;
 
-use super::{report, *};
+use super::{news::Reader, report, *};
 use crate::{
     engine::{
         io::Peer,
@@ -39,6 +42,7 @@ use crate::{
     model::place::{Place, Words},
     policy::{self, Origin, StartedBy},
     probe,
+    views::See,
 };
 
 fn agent(n: u64) -> AgentId {
@@ -172,12 +176,18 @@ impl Team {
     }
     /// What it has been told, in short, and not what it had been told before.
     fn told(&mut self, n: u64) -> Vec<String> {
-        let mut told = vec![];
+        self.is_shown_all(n).iter().map(short_news).collect()
+    }
+    fn is_shown_all(&mut self, n: u64) -> Vec<NewsItem> {
+        let mut all = vec![];
         self.desk.does(|cx| {
-            let queue = cx.model.activity.news.remove(&agent(n)).unwrap_or_default();
-            told = queue.clone().for_hook().gives.into_iter().map(|news| short_news(&news.news)).collect();
+            news::changes(cx, Reader::Agent(agent(n)), |queue| {
+                queue.way_broke();
+                all = queue.for_hook(usize::MAX).gives;
+                all.last().map(|last| queue.seen(last.seq))
+            });
         });
-        told
+        all.into_iter().map(|news| news.news).collect()
     }
     fn lists(&mut self, n: u64, project: Option<u64>) -> Vec<u64> {
         let link = self.links.get_mut(&n).unwrap();
@@ -218,6 +228,40 @@ fn short_news(news: &NewsItem) -> String {
         NewsItem::Watch(it) => format!("{} can't be followed", it.title.as_ref().unwrap().as_str()),
         other => panic!("{other:?}"),
     }
+}
+
+/// **Every step from every state that can be reached** in fewer than `most` steps: each state is reached by a shortest way, and from there
+/// each step is tried. `goes` does these steps anew and judges after each. It says in which state that ends (all that the next steps can
+/// depend on) with whatever is there then, or nothing if the last of them can't be done. `ends` judges how it could end from each state.
+/// How many states there are, and how many steps were tried.
+fn every_way<S: Copy + std::fmt::Debug, T>(steps: &[S], most: usize, goes: impl Fn(&[S]) -> Option<(String, T)>, ends: impl Fn(T)) -> (usize, usize) {
+    let (mut seen, mut next, mut tried) = (std::collections::BTreeSet::new(), std::collections::VecDeque::from([vec![]]), 0);
+    seen.extend(goes(&[]).map(|(state, _)| state));
+    while let Some(way) = next.pop_front() {
+        for step in steps {
+            let way = [&way[..], &[*step]].concat();
+            let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (state, it) = goes(&way)?;
+                let is_new = seen.insert(state);
+                is_new.then(|| ends(it));
+                Some(is_new)
+            }));
+            let Some(is_new) = went.unwrap_or_else(|_| panic!("after {way:?}")) else { continue };
+            tried += 1;
+            if is_new && way.len() < most {
+                next.push_back(way);
+            }
+        }
+    }
+    (seen.len(), tried)
+}
+/// How things stand with what an agent is told, whichever numbers that has: of each piece whether it was given to anybody, and is quiet.
+fn stands(team: &Team, n: u64) -> String {
+    let (its, reader) = (&team.desk.model().activity, Reader::Agent(agent(n)));
+    let queue = its.queues.get(&reader).unwrap();
+    let waiting: Vec<_> = queue.waiting().map(|it| (it.seq <= queue.given(), it.quiet)).collect();
+    let (carrier, waits) = (its.carriers.get(&agent(n)).map(Option::is_some), its.waits.get(&reader).is_some());
+    format!("{waiting:?} {} {} {waits} {carrier:?} {:?}", queue.is_under_way(), queue.in_turn(), short(&its.doing.get(&agent(n)).unwrap().is))
 }
 
 // ---- facts, as integrations say them
@@ -405,7 +449,7 @@ fn no_secret_of_a_conversation_gets_any_further() {
     }
     team.desk.does(|cx| {
         known(cx, agent(1), |its| its.title = title(&says, true));
-        heard.push(format!("{:?} {:?}", cx.model.activity.news.get(&agent(1)), cx.model.activity.news.get(&agent(2))));
+        heard.push(format!("{:?} {:?}", cx.model.activity.queues.get(&Reader::Agent(agent(1))), cx.model.activity.queues.get(&Reader::Agent(agent(2)))));
     });
     heard.push(format!("{:?} {:?}", team.desk.hears(&mut script), team.looks_at(1, "agt_2")));
     heard.push(format!("{:?}", team.desk.there.0.borrow().store));
@@ -461,7 +505,6 @@ pub(crate) fn a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_f
         team.waits(4_000);
         assert_eq!((team.told(1), team.state(1)), (vec![], "waiting_on_background".into()), "{what}: too early");
         then(&mut team);
-        // (the next core has nothing of what this one was told: part 2 stores it)
         assert_eq!(team.told(1), [hears], "{what}");
         if !what.contains("killed") {
             assert_eq!(team.state(1), "idle", "{what}");
@@ -690,7 +733,7 @@ fn nothing_is_sent_into_a_turn() {
     let mut team = Team::new();
     team.starts(1, new(1));
     let sent = |team: &Team| {
-        let news = team.desk.model().activity.news.get(&agent(1)).cloned().unwrap().notice();
+        let news = team.desk.model().activity.queues.get(&Reader::Agent(agent(1))).cloned().unwrap().notice(usize::MAX);
         news.map(|news| news.iter().map(|news| short_news(&news.news)).collect::<Vec<_>>())
     };
     team.reports(1, &[now(false, &[]), turn_begins(), begins("a"), begins("b"), begins("c")]);
@@ -1116,7 +1159,7 @@ fn somebody_whose_record_is_gone_reports_to_nobody() {
     team.desk.does(|cx| {
         cx.model.activity.agents.remove(&agent(1));
         cx.model.activity.doing.remove(&agent(1));
-        cx.model.activity.news.remove(&agent(1));
+        cx.model.activity.queues.remove(&Reader::Agent(agent(1)));
     });
     assert_eq!(team.tries(1, None, &[now(false, &[])]), Heard::Refused(ErrorCode::NotFound));
 }

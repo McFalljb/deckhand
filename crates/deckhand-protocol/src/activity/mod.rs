@@ -52,7 +52,7 @@ pub use tasks::{ENDED_MAX, RUNNING_MAX};
 use tasks::{End, Tasks};
 
 use crate::{
-    agent::{ContextUse, ConversationFact, Fact, ModelFact, NowFact, TaskEndedFact, TaskRow, TurnEnd, TurnEndedFact, WaitsFor},
+    agent::{ContextUse, ConversationFact, DialogOpenedFact, Fact, ModelFact, NowFact, TaskEndedFact, TaskRow, TurnEnd, TurnEndedFact, WaitsFor},
     caller::{AgentRole, Caller},
     error::ErrorCode,
     id::{AgentId, AskId, ConversationId, HasIds, SeeId, TaskId},
@@ -515,6 +515,9 @@ struct Dialog {
     name: Line,
     said: u64,
     open: Option<NeedsUser>,
+    /// While it is open: what it asks, and since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<(Line, Wall)>,
 }
 
 impl Activity {
@@ -654,6 +657,10 @@ impl Activity {
     fn questions(&self) -> impl Iterator<Item = (u64, &NeedsUser)> {
         let dialogs = self.kept.dialogs.iter().filter_map(|dialog| Some((dialog.said, dialog.open.as_ref()?)));
         self.asks.iter().map(|(since, ask)| (*since, ask)).chain(dialogs)
+    }
+    /// The questions of its harness that stand in its own terminal, each since when.
+    pub fn dialogs(&self) -> impl Iterator<Item = (AskId, &Line, Wall)> {
+        self.kept.dialogs.iter().filter_map(|dialog| dialog.open.as_ref().zip(dialog.asked.as_ref()).map(|(open, (question, since))| (open.ask, question, *since)))
     }
     /// What its harness runs that it will be woken by.
     pub fn held(&self) -> impl Iterator<Item = TaskId> {
@@ -814,7 +821,7 @@ impl Activity {
                 return told(self.kept.tasks.end(&end.task, End { at, exit: end.exit, outcome, output }));
             }
             Fact::Tasks(list) => return told(self.kept.tasks.list(at, &list.running, list.background == Some(true), ids)),
-            Fact::DialogOpened(dialog) => self.dialog(at, &dialog.dialog, Some(dialog.waits_for), ids),
+            Fact::DialogOpened(dialog) => self.dialog(at, &dialog.dialog, Some(&dialog), ids),
             Fact::DialogClosed(closed) => self.dialog(at, &closed.dialog, None, ids),
             Fact::QuotaExhausted(quota) => {
                 let why = Quota { harness: self.kept.who.harness.clone(), account: quota.account };
@@ -850,7 +857,7 @@ impl Activity {
             // (one that was open is the same question)
             let there = before.iter().position(|there| there.name == dialog.dialog);
             self.kept.dialogs.extend(there.map(|there| before.swap_remove(there)));
-            self.dialog(at, &dialog.dialog, Some(dialog.waits_for), ids);
+            self.dialog(at, &dialog.dialog, Some(dialog), ids);
         }
         came.into_iter().chain(told(self.kept.tasks.list(at, &now.running, false, ids))).collect()
     }
@@ -882,15 +889,17 @@ impl Activity {
 
     /// The last word about a dialog, if it is that: whether it is open, and then what for. One that is told again is still the same
     /// question.
-    fn dialog(&mut self, at: At, name: &Line, opens: Option<Option<WaitsFor>>, ids: &mut impl NewIds) {
+    fn dialog(&mut self, at: At, name: &Line, opens: Option<&DialogOpenedFact>, ids: &mut impl NewIds) {
         let there = self.kept.dialogs.iter().position(|dialog| dialog.name == *name);
         let before = there.map(|there| &self.kept.dialogs[there]);
         if at.clock < self.kept.turn.at || before.is_some_and(|before| at.clock <= before.said) {
             return;
         }
-        let ask = before.and_then(|before| before.open.as_ref()).map(|open| open.ask);
-        let open = opens.map(|waits_for| NeedsUser { ask: ask.unwrap_or_else(|| ids.ask(name)), waits_for });
-        let dialog = Dialog { name: name.clone(), said: at.clock, open };
+        let was_open = before.filter(|before| before.open.is_some());
+        let ask = was_open.and_then(|before| before.open.as_ref()).map(|open| open.ask);
+        let since = was_open.and_then(|before| before.asked.as_ref()).map_or(at.wall, |(_, since)| *since);
+        let open = opens.map(|dialog| NeedsUser { ask: ask.unwrap_or_else(|| ids.ask(name)), waits_for: dialog.waits_for });
+        let dialog = Dialog { name: name.clone(), said: at.clock, open, asked: opens.map(|dialog| (dialog.question.clone(), since)) };
         if let Some(there) = there {
             self.kept.dialogs[there] = dialog;
             return;

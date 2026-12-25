@@ -1,6 +1,9 @@
 //! `agent.report`: what an integration saw, and what its agent hears in return.
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use deckhand_files::secrets::{self, Begins};
 use deckhand_holder_wire::ChildKey;
@@ -8,9 +11,9 @@ use deckhand_protocol::{
     activity::{Odd, Report, Seen},
     agent::{Fact, TaskBeganFact},
     caller::Caller,
-    command::agents::{AgentReport, AgentStart, ReportReply},
+    command::agents::{AgentReport, AgentStart, ReportReply, TaskNamed},
     error::{ErrorCode, Refusal},
-    id::AgentId,
+    id::{AgentId, TaskId},
     text::{Line, Text},
 };
 
@@ -30,6 +33,9 @@ impl Handle for AgentReport {
         let who = who.filter(|(_, child)| cx.child().is_none_or(|speaks| Some(speaks) == *child));
         let (agent, child) = who.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know this agent any more."))?;
         agents::may_speak(cx, agent, matches!(facts.first(), Some(Fact::Now(_))))?;
+        // (then nobody listens to a `wait` of its last turn any more)
+        let at_an_edge = conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || facts.iter().any(|fact| matches!(fact, Fact::Now(_) | Fact::TurnBegan(_) | Fact::TurnEnded(_)));
+        let (names, before) = (begun(&facts), all_tasks(cx.model, agent));
         let said = child.map_or(Ok(None), |child| saw(cx, agent, child, Seen { began, conversation, facts }));
         if said == Err(Odd::Before) {
             // (whoever speaks is of a conversation that is over: what there is to say is for the one that runs)
@@ -37,9 +43,30 @@ impl Handle for AgentReport {
         }
         let context = said.unwrap_or_default();
         let title = cx.model.activity.agents.get(&agent).and_then(|row| row.title_for_its_harness());
-        let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent)).filter(|news| !news.is_empty());
-        Ok(ReportReply { title, status_line: None, news, context, tasks: None }.into())
+        let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent, at_an_edge)).filter(|news| !news.is_empty());
+        let tasks = cx.model.activity.doing.get(&agent).map(|doing| {
+            let named = names.into_iter().filter_map(|(name, is_told_again)| Some((doing.activity.task(&name)?, name, is_told_again)));
+            named.filter(|(task, _, again)| *again || !before.contains(task)).map(|(task, name, _)| TaskNamed { name, task }).collect::<Vec<_>>()
+        });
+        Ok(ReportReply { title, status_line: None, news, context, tasks: tasks.filter(|tasks| !tasks.is_empty()) }.into())
     }
+}
+/// The tasks that a report says begin or run, by the harness's names, and whether it says how everything is.
+fn begun(facts: &[Fact]) -> BTreeMap<Line, bool> {
+    let mut names = BTreeMap::new();
+    for fact in facts {
+        let (tasks, is_all) = match fact {
+            Fact::Now(it) => (&*it.running, true),
+            Fact::Tasks(it) => (&*it.running, false),
+            Fact::TaskBegan(it) => (std::slice::from_ref(it), false),
+            _ => continue,
+        };
+        tasks.iter().for_each(|task| *names.entry(task.task.clone()).or_default() |= is_all);
+    }
+    names
+}
+fn all_tasks(model: &Model, agent: AgentId) -> BTreeSet<TaskId> {
+    model.activity.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks()).map(|row| row.task).collect()
 }
 /// What whoever speaks with its harness saw: an integration, or a domain above that reads what a program without a terminal
 /// prints. `child`: the program whose words these are. If that isn't its own any more, they count for nothing. **What comes back the
@@ -102,7 +129,7 @@ pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
     }
     fact
 }
-fn line(it: &mut Line) {
+pub(super) fn line(it: &mut Line) {
     if let Cow::Owned(hidden) = secrets::hidden(it.as_str()) {
         *it = Line::cleaned(&hidden);
     }
@@ -115,7 +142,7 @@ fn all_lines(lines: &[Line]) -> Vec<Line> {
         Cow::Owned(hidden) => hidden.lines().map(Line::cleaned).collect(),
     }
 }
-fn text(it: &mut Text) {
+pub(super) fn text(it: &mut Text) {
     if let Cow::Owned(hidden) = secrets::hidden(it.as_str()) {
         *it = Text::new(hidden).expect("it is hardly longer than what it is from");
     }

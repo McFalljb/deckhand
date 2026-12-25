@@ -27,7 +27,7 @@ use deckhand_protocol::{
     text::{Line, Text},
 };
 
-use super::{Activity, Known};
+use super::{Activity, Known, watch};
 use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
     model::{Model, place::Place},
@@ -44,7 +44,7 @@ fn no_such_agent() -> Refusal {
     // (as `authority` says it of one that is hidden: nobody can tell the two apart)
     Refusal::new(ErrorCode::NotFound, "There is no such agent.")
 }
-fn itself(who: &Caller) -> Option<AgentId> {
+pub(super) fn itself(who: &Caller) -> Option<AgentId> {
     if let Caller::Agent { agent, .. } = who { Some(*agent) } else { None }
 }
 /// The agent that is in this tab.
@@ -142,7 +142,7 @@ pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {
 // ---- what of it
 
 /// Whether they are told what is said in a conversation.
-fn is_told_all(see: &See<'_>) -> bool {
+pub(super) fn is_told_all(see: &See<'_>) -> bool {
     !matches!(see.who, Caller::Plugin { .. })
 }
 pub fn agents(see: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
@@ -258,6 +258,8 @@ impl Handle for AgentList {
         // (somebody who asks for the others isn't one of them)
         let is_asked_for = |agent: &AgentId| itself(see.who) != Some(*agent) && self.project.is_none_or(|project| project_of(see.model, *agent) == Some(project));
         let agents = see.model.activity.agents.iter().map(|(agent, _)| *agent).filter(|agent| is_asked_for(agent) && is_shown(&see, *agent));
-        Ok(AgentListReply { agents: agents.filter_map(|agent| row(&see, agent, false)).collect(), watching: None, level: None }.into())
+        let agents = agents.filter_map(|agent| row(&see, agent, false)).collect();
+        let level = itself(see.who).and_then(|own| policy::rights_of(see.model, &own)).map(|rights| rights.level());
+        Ok(AgentListReply { agents, watching: itself(see.who).map(|own| watch::watched_by(&see, own)), level }.into())
     }
 }

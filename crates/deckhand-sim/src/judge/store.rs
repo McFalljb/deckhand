@@ -192,7 +192,10 @@ impl Judge {
             words.push(self.word(n, None, asked.lives()));
             words.extend(self.tried.as_ref().map(|tried| self.word(n, Some(tried), asked.lives())));
         }
-        words.retain(|word| *word != Word::NeverRan || !asked.has_left());
+        // (an end that was said and can't be stored yet is owed: whoever sends it again hears that, and it isn't done anew)
+        let tried = self.tried.as_ref().and_then(|tried| tried.records.get(&asked.id)?.as_ref());
+        let is_owed = tried.is_some_and(|record| self.is_what_was_said(n, &record.end));
+        words.retain(|word| *word != Word::NeverRan || !asked.has_left() && !is_owed);
         words
     }
     fn word(&self, n: usize, with: Option<&Commit>, lives: bool) -> Word {

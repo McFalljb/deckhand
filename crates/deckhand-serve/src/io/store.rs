@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use deckhand_core::{
-    engine::io::{Found, Lasts, Storage, Stored},
+    engine::io::{Found, Lasts, Marked, Storage, Stored},
     model::rows::Change,
 };
 use deckhand_files::{
@@ -29,9 +29,9 @@ impl Store {
         self.rows = None;
         let (rows, all) = Rows::open(&self.path, &machine::this_start()?)?;
         let all = all.into_iter().map(|[table, key, row]| Stored { table, key, row }).collect();
-        let may_lack = rows.may_lack();
+        let (revision, may_lack) = (rows.revision(), rows.may_lack());
         self.rows = Some(rows);
-        Ok(Found { rows: all, may_lack })
+        Ok(Found { rows: all, revision, may_lack, marked: Marked::Nothing })
     }
 }
 

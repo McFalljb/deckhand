@@ -1,6 +1,15 @@
 //! Who sees which agent, and what of it: in all that anybody can get.
 
-use deckhand_protocol::{command::agents::AgentStop, hello::PluginHello, message::ClientMessage, plugin::PluginCapability, text::Sha256};
+use deckhand_protocol::{
+    command::{
+        agents::AgentStop,
+        desk::{NoticeKind, NoticeList},
+    },
+    hello::PluginHello,
+    message::ClientMessage,
+    plugin::PluginCapability,
+    text::Sha256,
+};
 
 use super::*;
 use crate::engine::tokens;
@@ -52,7 +61,7 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
     let listen = |since| ClientMessage::EventsSubscribe(EventsSubscribe { only: None, session: None, project: None, harness: None, since });
     let mut got = vec![String::new(); readers.len()];
     for (_, reader) in &mut readers {
-        team.desk.watch(reader, &[ViewName::Agents]);
+        team.desk.watch(reader, &[ViewName::Agents, ViewName::Notifications]);
         team.desk.says(reader, &listen(None));
     }
 
@@ -89,6 +98,12 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
         },
         &|team| {
             team.reports(1, &[json!({ "fact": "turn_ended", "how": "failed", "message": says("WORDS") }), begins("last")]);
+            // (as whoever sees it end rings: of 1, and of one that is gone with its tab)
+            let rings = |tab: u64, title: &str| {
+                let (title, summary, harness, conversation) = (says(title), Some(Words::new(&says("WORDS"))), Some("claude".parse().unwrap()), Some("conv_x".parse().unwrap()));
+                Notice { tab: Some(TabId::here(tab)), session: Some(SessionId::here(tab)), summary, harness, conversation, ..Notice::new(NoticeKind::Error, &title) }
+            };
+            team.desk.does(|cx| [rings(1, "TITLE"), rings(77, "CHILD")].into_iter().for_each(|it| ring(cx, it)));
             team.reports(3, &[now(true, &[]), json!({ "fact": "turn_ended", "how": "failed", "message": says("WORDS") })]);
             team.ends(3, Some(Exit::Code(1)));
             // 8 is of the first account, and 4 ends it.
@@ -107,6 +122,7 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
         for ((_, reader), got) in readers.iter_mut().zip(&mut got) {
             gets(&mut team, reader, got);
             team.desk.asks(reader, AgentList { project: None });
+            team.desk.asks(reader, NoticeList { limit: None, after: None });
             for agent in ["agt_1", "agt_2", "agt_3", "tab_1"] {
                 team.desk.asks(reader, AgentStatus { agent: agent.parse().unwrap(), tail: None });
             }

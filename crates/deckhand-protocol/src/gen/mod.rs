@@ -1,8 +1,10 @@
-//! What `deckhand-gen` writes: the schema, TypeScript, `deckhand.d.ts`, the Z3 tables and the agent surface.
+//! What `deckhand-gen` writes: the schema, TypeScript, `deckhand.d.ts`, what is in each reply, the Z3 tables and the agent
+//! surface.
 //! Every file is made whole from the types of this crate, the same bytes each time, and is committed.
 
 pub mod agent;
 pub mod catalogue;
+mod replies;
 mod schema;
 pub mod smt;
 mod typescript;
@@ -28,7 +30,13 @@ pub fn make() -> Result<[(&'static str, Files); 2], Vec<String>> {
 }
 
 fn files() -> Files {
-    let own = [("protocol.schema.json", schema::protocol()), ("protocol.gen.ts", typescript::protocol()), ("deckhand.d.ts", typescript::plugin_sdk())];
+    let own = [
+        ("protocol.schema.json", schema::protocol()),
+        ("commands.schema.json", schema::alone()),
+        ("protocol.gen.ts", typescript::protocol()),
+        ("deckhand.d.ts", typescript::plugin_sdk()),
+        ("replies.rs", replies::table()),
+    ];
     let agent = agent::files().into_iter().map(|(name, text)| (format!("agent/{name}"), text));
     own.into_iter().map(|(name, text)| (name.into(), text)).chain(agent).collect()
 }

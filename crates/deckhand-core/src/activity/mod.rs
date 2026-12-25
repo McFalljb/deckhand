@@ -29,7 +29,7 @@ mod shown;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     activity::{ActivityState, Seen},
-    id::{AgentId, AskId, NoticeId},
+    id::{AgentId, AskId, NoticeId, TabId},
     news::Queue,
     table::Table,
     view::AskRow,
@@ -37,7 +37,9 @@ use deckhand_protocol::{
 
 pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, known, mute, prompted, stops, taken_over, warned, was_read};
 pub use news::{seen as news_seen, tell};
-pub use notices::{Notice, bell, post};
+#[cfg(test)]
+pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
+pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, flags_are_the_users, saw};
 pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, target};
 
@@ -60,6 +62,11 @@ state! {
         /// What it has to be told. (Part 2 puts it into the store.)
         news: Live<AgentId, Queue>,
         notices: Kept<NoticeId, Notice> = "notices",
+        /// The tabs that the user sees now.
+        in_front: Live<TabId, InFront>,
+        /// When each came that is there since a moment ago.
+        rang: Live<NoticeId, Moment>,
+        posted: Live<(), notices::Posted>,
     }
 }
 #[derive(Debug)]
@@ -72,6 +79,8 @@ pub enum News {
     Apart(AgentId),
     /// It is gone for good.
     Gone(AgentId),
+    /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
+    Rang { id: NoticeId, notice: Box<Notice>, again: bool },
 }
 impl Domain for Activity {
     fn start(cx: &mut Cx<'_>) {
@@ -88,6 +97,7 @@ impl Domain for Activity {
     }
     fn check(model: &Model) {
         agents::check(model);
+        notices::check(model);
     }
 }
 
@@ -95,6 +105,6 @@ impl Domain for Activity {
 pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
 
 stubs! {
-    desk: NoticeClear NoticePost AskAnswer;
+    desk: AskAnswer;
     agents: AgentWatch AgentUnwatch AskUser Wait;
 }

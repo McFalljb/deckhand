@@ -22,7 +22,7 @@ use crate::{
     command::{
         CommandName,
         agents::{AgentConfigure, HarnessSetting},
-        desk::PolicySet,
+        desk::{AsksFirst, PolicySet},
     },
     error::{ErrorCode, Liftable, Refusal},
     id::{AgentId, PluginId},
@@ -366,6 +366,17 @@ impl Is {
             About::Extent => Self::Extent { wide: false },
         }
     }
+    /// The same of what somebody is asked about the most.
+    const fn asked_most(about: About) -> Self {
+        match about {
+            About::Thing => Self::Thing { started: false, taken_over: false },
+            About::LibraryItem => Self::LibraryItem { granted: false },
+            About::Agent => Self::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false },
+            About::JobText => Self::JobText { beyond_author: true },
+            About::HarnessSetting => Self::HarnessSetting { guarded: false, weakens: true },
+            other => Self::easiest(other),
+        }
+    }
     const fn started(&self) -> bool {
         matches!(self, Self::Thing { started: true, .. } | Self::Agent { started: true, .. } | Self::NewAgent { started: true, .. })
     }
@@ -388,6 +399,12 @@ impl Target {
     /// What a caller may do the most with: if they may not do the command about this, then about nothing.
     pub const fn easiest(command: CommandName) -> Self {
         Self { harmless: true, ..Self::new(Reach::OwnSession, Is::easiest(row(command).about)) }
+    }
+    /// These stand for all that a command can be about, as to whether the user is asked: that one, the same where something is
+    /// lost, and what a caller is asked about the most. (How far one is only decides whether they may.)
+    pub const fn to_ask_about(command: CommandName) -> [Self; 3] {
+        let easiest = Self::easiest(command);
+        [easiest, Self { harmless: false, ..easiest }, Self::new(easiest.at, Is::asked_most(row(command).about))]
     }
 }
 
@@ -451,6 +468,18 @@ impl Stranded {
 /// refused.
 pub fn offers(asker: Asker<'_>, command: CommandName) -> bool {
     !matches!(decide(asker, command, &Target::easiest(command)), Verdict::Refuse(_))
+}
+
+/// Whether the user is asked before `asker` does this, when nobody knows yet what it will be about.
+pub fn asks_first(asker: Asker<'_>, command: CommandName) -> AsksFirst {
+    let said = Target::to_ask_about(command).map(|target| decide(asker, command, &target));
+    let may = said.iter().filter(|it| !matches!(it, Verdict::Refuse(_)));
+    let asks = may.clone().filter(|it| **it == Verdict::Ask).count();
+    match asks {
+        0 => AsksFirst::Never,
+        all if all == may.count() => AsksFirst::Always,
+        _ => AsksFirst::Sometimes,
+    }
 }
 
 /// Whether this place of the user may say yes to a question about `command`: only one that could have sent

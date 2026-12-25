@@ -274,8 +274,6 @@ fn a_row_that_cant_be_read_takes_nobody_along() {
     assert_eq!(team.state(1), "idle");
 }
 
-
-
 #[test]
 fn a_new_links_snapshot_is_of_the_conversation_it_names() {
     let mut team = Team::new();
@@ -286,7 +284,6 @@ fn a_new_links_snapshot_is_of_the_conversation_it_names() {
     assert_eq!(team.state(1), "waiting_on_background");
     assert_eq!(running(&mut team, 1), ["build"]);
 }
-
 
 #[test]
 fn a_late_clear_does_not_detach_a_tab_started_since() {
@@ -301,7 +298,6 @@ fn a_late_clear_does_not_detach_a_tab_started_since() {
     team.reports(2, &[now(true, &[]), turn_ends("finished")]);
     assert_eq!(team.told(1), ["no 2 idle finished"]);
 }
-
 
 #[test]
 fn a_repeated_dialog_in_a_snapshot_is_one_question() {
@@ -319,27 +315,21 @@ fn a_repeated_dialog_in_a_snapshot_is_one_question() {
     assert_eq!(team.state(1), "idle");
 }
 
-
 #[test]
 fn a_hidden_agents_confirmation_is_hidden_too() {
     let mut team = Team::new();
     let mut first = new(1);
-    first.known.account = Some(Account {
-        name: Line::new("other").unwrap(),
-        folder: Place::new("/home/ada/.other").unwrap(),
-    });
+    first.known.account = Some(Account { name: Line::new("other").unwrap(), folder: Place::new("/home/ada/.other").unwrap() });
     team.starts(1, first);
     team.starts(2, new(2));
     team.desk.does(|cx| {
         testing::may(cx, 1, Level::Free, None);
         testing::may(cx, 2, Level::Free, Some(Reach::AllLocal));
     });
-    assert_eq!(team.looks_at(2, "agt_1").unwrap_err().code(),
-               ErrorCode::NotFound);
+    assert_eq!(team.looks_at(2, "agt_1").unwrap_err().code(), ErrorCode::NotFound);
     team.desk.does(|cx| cx.model.probe.set("lost", "work"));
     team.desk.runs(team.links.get_mut(&1).unwrap(), "set a 1");
-    let Heard::Asks(ask, ..) = team.desk.answer(team.links.get_mut(&1).unwrap())
-        else { panic!("the user was not asked") };
+    let Heard::Asks(ask, ..) = team.desk.answer(team.links.get_mut(&1).unwrap()) else { panic!("the user was not asked") };
     assert_eq!(team.desk.question(&mut team.window).unwrap().0, ask);
     let mut other = team.links.remove(&2).unwrap();
     team.desk.watch(&mut other, &[ViewName::Confirmations]);
@@ -353,17 +343,21 @@ fn a_starter_cant_read_what_its_hidden_child_said_later() {
     team.starts(1, new(1));
     team.reports(1, &[now(false, &[])]);
     team.starts(2, child_of(1, 2, true));
-    team.desk.does(|cx| known(cx, agent(1), |it| {
-        it.account = Some(Account {
-            name: Line::new("other").unwrap(),
-            folder: Place::new("/home/ada/.other").unwrap(),
-        });
-    }));
-    assert_eq!(team.looks_at(1, "agt_2").unwrap_err().code(),
-               ErrorCode::NotFound);
-    team.reports(2, &[now(true, &[]), json!({
-        "fact": "turn_ended", "how": "failed", "message": "Private failure"
-    })]);
+    team.desk.does(|cx| {
+        known(cx, agent(1), |it| {
+            it.account = Some(Account { name: Line::new("other").unwrap(), folder: Place::new("/home/ada/.other").unwrap() });
+        })
+    });
+    assert_eq!(team.looks_at(1, "agt_2").unwrap_err().code(), ErrorCode::NotFound);
+    team.reports(
+        2,
+        &[
+            now(true, &[]),
+            json!({
+                "fact": "turn_ended", "how": "failed", "message": "Private failure"
+            }),
+        ],
+    );
     team.desk.does(|cx| was_read(cx, agent(2), ChildKey::new(2).unwrap()));
     team.is_over(2, launch::Owner::Agent(agent(2)), Some(Exit::Code(1)));
     let own = team.looks_at(1, "agt_1").unwrap();
@@ -372,7 +366,6 @@ fn a_starter_cant_read_what_its_hidden_child_said_later() {
     let Some(Ending::Failed(failed)) = &tasks[0].outcome else { panic!() };
     assert_eq!(failed.message, None);
 }
-
 
 /// To the nanosecond: one that was started in the very moment in which the new conversation began is of this one.
 #[test]

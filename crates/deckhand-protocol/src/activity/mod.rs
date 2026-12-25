@@ -56,6 +56,7 @@ use crate::{
     caller::{AgentRole, Caller},
     error::ErrorCode,
     id::{AgentId, AskId, ConversationId, HasIds, SeeId, TaskId},
+    limits::WARNINGS_MAX,
     macros::{one_of, union, wire},
     number::Serial,
     text::{HarnessId, HostPath, Line, Text, Wall},
@@ -145,12 +146,30 @@ wire! {
     pub struct Exited { outcome: Outcome }
 
     pub struct Quota { harness: HarnessId ; account: Line }
-    pub struct Succeeded { warnings: Vec<Line> }
     pub struct Failed { code: ErrorCode ; message: Line }
     /// Without `by` it was somebody whom the caller may not see.
     pub struct Stopped { ; by: Caller }
     pub struct Lost {}
 }
+
+crate::macros::a_struct! {
+    [open check]
+    /// At most 32 `warnings`.
+    Succeeded { warnings: Vec<Line> }
+}
+impl Succeeded {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.warnings.len() <= WARNINGS_MAX { Ok(()) } else { Err(TOO_MANY_WARNINGS) }
+    }
+    /// With as many as there may be. The last two stay in any case: they say how it ended.
+    fn with(mut warnings: Vec<Line>) -> Self {
+        if warnings.len() > WARNINGS_MAX {
+            warnings.drain(WARNINGS_MAX - 2..warnings.len() - 2);
+        }
+        Self { warnings }
+    }
+}
+pub(crate) const TOO_MANY_WARNINGS: &str = "there are more than 32 warnings";
 
 union! {
     "state"
@@ -639,7 +658,7 @@ impl Activity {
     fn outcome(&self, exit: Option<Exit>) -> Outcome {
         let why = self.last().and_then(|(how, message)| message.clone().filter(|_| *how == TurnEnd::Failed));
         let failed = |code| Outcome::Failed(Failed { code, message: why.clone() });
-        let done = || Outcome::Done(Succeeded { warnings: self.warnings(exit) });
+        let done = || Outcome::Done(Succeeded::with(self.warnings(exit)));
         match (exit, &self.kept.stopped) {
             _ if self.has_result() => done(),
             (_, Some(by)) => Outcome::Stopped(Stopped { by: Some(by.clone()) }),
@@ -892,7 +911,7 @@ impl Who {
         let outcome = if end.result.is_some() {
             warnings.extend(end.message.clone().filter(|_| failed));
             warnings.extend(badly.map(|exit| Line::cleaned(&format!("Its program {exit} after that."))));
-            Outcome::Done(Succeeded { warnings })
+            Outcome::Done(Succeeded::with(warnings))
         } else if end.stopped == Some(true) {
             // (its agent did: what others stop is said by the core)
             Outcome::Stopped(Stopped { by: Some(Caller::Agent { agent: self.agent, role: self.role }) })

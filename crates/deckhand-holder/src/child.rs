@@ -81,8 +81,10 @@ pub(crate) struct Child {
     /// It was only told to end, so its streams are closed when it has done so, or when its time is over. Until then what it
     /// says is read and thrown away.
     closes_later: bool,
+    /// The holder has killed it, and only waits for the system to say that it is gone.
+    killed: bool,
     /// When something is done to it if nothing has happened by then: [`crate::children`]. One that is starting and has
-    /// none any more was killed for taking too long.
+    /// none any more was killed for taking too long. One that runs has one only if it was told to end.
     pub deadline: Option<Moment>,
 
     input: Input,
@@ -118,6 +120,7 @@ impl Child {
             adopted: false,
             released: false,
             closes_later: false,
+            killed: false,
             deadline: Some(now.after(START_WAIT)),
             input: Input { state, accepted: 0, written: 0 },
             closing: false,
@@ -185,6 +188,17 @@ impl Child {
         assert!(self.released && self.kind != Kind::Terminal);
         self.closes_later = true;
         (self.output_over, self.errors_over) = (self.kind != Kind::Stdio, self.kind != Kind::Stdio);
+    }
+    pub fn was_killed(&mut self) {
+        self.killed = true;
+    }
+    /// It was told to end, or killed, and the system hasn't said yet that it is gone.
+    pub fn is_being_ended(&self) -> bool {
+        !self.is_gone() && (self.released || self.killed || (self.deadline.is_some() && !self.is_starting()))
+    }
+    /// There is a time by which it is gone, if the system can do that at all.
+    pub fn ends_in_time(&self) -> bool {
+        self.is_gone() || self.killed || self.deadline.is_some()
     }
     /// Whether its streams have to be closed now. Asked once: nothing is read of it then.
     pub fn closes(&mut self) -> bool {
@@ -406,7 +420,8 @@ impl Child {
             size: child.size,
             adopted: child.adopted || (adopted && runs),
             released: child.released,
-            closes_later: false, // a holder that ends everything does no upgrade
+            closes_later: false,
+            killed: false, // (there is no upgrade while anybody is ended. An older holder can have let go of one that still runs)
             // it was hung up or killed already; this makes sure of it
             deadline: (child.released && runs).then(|| now.after(HANG_UP_WAIT)),
             input: child.input,
@@ -444,5 +459,6 @@ impl Child {
         assert!(!self.closes_later || (self.released && self.kind != Kind::Terminal && !self.is_gone()), "a terminal is hung up by its closing");
         assert!(!self.released || (self.output.len() + self.errors.len() + self.queued.len() == 0 && !self.is_gone()), "a released child is only waited for");
         assert!(output.len() == 0 || self.kind != Kind::Service);
+        assert!(!self.is_gone() || self.deadline.is_none(), "nothing is done any more to one that is gone");
     }
 }

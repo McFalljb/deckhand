@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
-    command::{Told, stubs},
+    command::Told,
     cx::{Decided, Turn, UnitNo},
     events::Named,
     gate::Seen,
@@ -440,8 +440,4 @@ impl Handle for RequestOutcome {
         }
         Ok(if own.never_ran(self.request) { RequestOutcomeReply::NotRun(NoAnswer {}) } else { unknown }.into())
     }
-}
-
-stubs! {
-    desk: StateGet;
 }

@@ -539,6 +539,13 @@ fn whoever_gave_a_result_is_done() {
     };
     let with = end(json!({ "exit": { "code": 1 }, "failed": true, "message": "no such tool", "result": "All is well.", "warnings": ["`lint` wasn't there."] }));
     assert_eq!(serde_json::to_value(with).unwrap(), json!({ "result": "done", "warnings": ["`lint` wasn't there.", "no such tool", "Its program ended with code 1 after that."] }));
+    // However many there are, an outcome has as many as one may have, and how it ended is among them.
+    let many: Vec<_> = (0..32).map(|n| n.to_string()).collect();
+    let over = end(json!({ "exit": { "code": 1 }, "failed": true, "message": "no such tool", "result": "All is well.", "warnings": many }));
+    let Outcome::Done(done) = serde_json::from_value(serde_json::to_value(over).unwrap()).unwrap() else { panic!() };
+    let last = done.warnings.iter().map(|it| it.to_string()).collect::<Vec<_>>();
+    assert_eq!((last.len(), &last[29..]), (32, &["29", "no such tool", "Its program ended with code 1 after that."].map(String::from)[..]));
+    assert!(serde_json::from_value::<Outcome>(json!({ "result": "done", "warnings": vec!["w"; 33] })).is_err());
     assert!(matches!(end(json!({ "failed": true })), Outcome::Failed(why) if why.code == ErrorCode::ProgramFailed));
     assert!(matches!(end(json!({ "exit": { "signal": 9 } })), Outcome::Failed(_)));
     assert!(matches!(end(json!({ "exit": { "signal": 15 }, "stopped": true })), Outcome::Stopped(by) if by.by == Some(Caller::Agent { agent: agent(1), role: AgentRole::TabAgent })));

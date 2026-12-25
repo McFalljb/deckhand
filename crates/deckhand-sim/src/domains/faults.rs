@@ -52,6 +52,7 @@ impl Lane for Faults {
         "a job was through before it heard of its cancel",
         "somebody was away for too long",
         "nothing could be stored for an hour",
+        "the core ended, since nobody needed it, and another one was started",
     ];
     const WITH: &[&str] = &["scripts"];
 

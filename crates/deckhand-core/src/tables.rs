@@ -60,6 +60,10 @@ macro_rules! domains {
             pub(crate) fn next(&self, now: Now) -> Option<Moment> {
                 DUES.iter().filter_map(|(next, _)| next(self, now)).min()
             }
+            pub(crate) fn keeps_awake(&self, now: Now) -> bool {
+                $( $(#[$m])* if self.$name.keeps_awake(now) { return true; } )*
+                self.engine.keeps_awake(now)
+            }
             pub(crate) fn check(&self) {
                 $( $(#[$m])* <crate::$name::$state as Domain>::check(self); )*
             }
@@ -80,7 +84,7 @@ domains! {
     // them, is refused by `scripts/check-rust-domains.py`.
     settings: Settings [];
     policy: Policy [];
-    terminal: Terminals [];
+    terminal: Terminals [Settings];
     launch: Launches [Policy Terminals];
     workspace: Workspace [Settings Policy];
     ledger: Ledger [Policy Workspace];
@@ -142,7 +146,7 @@ views! {
     //
     // **`shown` stands at each that names an agent, or a tab that one is in:** whoever makes it asks `activity::is_shown` of every one.
     // `Shown::check` holds that, after each turn of every test, and that one without this word names none to anybody. So whoever
-    // puts the first agent into a view writes it here. Still to come are `tabs`, `chat`, `attention`, `notifications`, `jobs` and `atlas`,
+    // puts the first agent into a view writes it here. Still to come are `tabs`, `chat`, `attention`, `jobs` and `atlas`,
     // and what names those tabs.
     projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
     sessions Sessions: sessions::sessions + comments::in_sessions;
@@ -156,7 +160,7 @@ views! {
     start Start: harness::start + machines::in_start;
     confirmations Confirmations shown: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
-    notifications Notifications: activity::bell;
+    notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
     file_tree FileTree: workspace::file_tree + viewer::in_file_tree;
     jobs Jobs: jobs::jobs;
@@ -186,7 +190,7 @@ macro_rules! commands {
     };
 }
 commands! {
-    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome StateGet;
+    engine: ConfirmAccept ConfirmCancel RequestCancel RequestOutcome;
     settings: SettingSet TokenCopyControl;
     policy: PolicySet StandingApprovalAdd StandingApprovalRevoke;
     terminal: HolderReplace HolderRecover HolderRestart;
@@ -196,7 +200,7 @@ commands! {
     ledger: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList
         GrantPause GrantResume GrantRevoke GrantNarrow;
     docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
-    activity: NoticeList NoticeMarkRead NoticeClear NoticePost AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
+    activity: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
     usage: UsageRefresh UsageSetSources;
     memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
         MemoryLinkProjects ConversationSearch;
@@ -232,7 +236,7 @@ commands! {
     updates: UpdateCheck UpdateSkip UpdateLater UpdateDownload UpdateInstall UpdateSetCheck Quit;
     machines: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
         SessionMarkAllRead ConversationResumeCopy;
-    toolset: Help AtlasOverview;
+    toolset: StateGet Help NoticeList NoticeMarkRead NoticeClear NoticePost AtlasOverview;
 }
 
 /// What names another machine's things is done there (`machines::pass_on`), but for these: they are about what is shown at

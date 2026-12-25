@@ -227,6 +227,10 @@ impl Domain for Launches {
     fn due(cx: &mut Cx<'_>) {
         to_end::due(cx);
     }
+    /// A program that somebody wants runs, or may. Whose it is doesn't matter, nor whether the holder can be asked just now.
+    fn keeps_awake(&self, _: Now) -> bool {
+        self.starts.has_unread() || self.starts.iter().any(|(_, start)| !matches!(start.how, How::Over(_)))
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         use terminal::News as T;
         let model::News::Terminals(news) = news else { return };

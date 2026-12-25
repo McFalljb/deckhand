@@ -20,7 +20,7 @@ use deckhand_protocol::{
         agents::{AgentList, AgentListReply, AgentStatus, AgentStatusReply},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, ProjectId, SessionId, TabId},
+    id::{AgentId, ProjectId, SessionId, TabId, is_on_another_machine},
     message::Happened,
     policy::Reach,
     table::Table,
@@ -32,7 +32,7 @@ use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
     model::{Model, place::Place},
     policy,
-    views::See,
+    views::{See, may_look},
 };
 
 /// So much of what a task gave is in the view and in a list. `agent.status` has the rest.
@@ -114,14 +114,18 @@ fn is_of_another_account(see: &See<'_>, agent: AgentId) -> bool {
     }
 }
 /// Whether whoever looks is told that it is there. Atlas is shown only to those who may write to it. One that is gone nobody can
-/// judge any more, so agents hear nothing of it.
+/// judge any more, so agents hear nothing of it. Of one that is on another machine, and of which nothing is known here, those hear who
+/// may look there. (W4-G brings what that machine says of it.)
 pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
-    if itself(see.who).is_none() {
+    if itself(see.who).is_none_or(|own| own == agent) {
         return true;
+    }
+    if is_on_another_machine(agent) && see.model.activity.agents.get(&agent).is_none() {
+        return may_look(see, Reach::PairedMachines);
     }
     let target = target(see, agent);
     let may = |command| !matches!(decide(see.who.asker(&Given(see.model)), command, &target), Verdict::Refuse(_));
-    may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || itself(see.who) == Some(agent) || may(CommandName::AgentSend))
+    may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || may(CommandName::AgentSend))
 }
 
 /// Whether an agent is shown this one that it started, or another. (It is asked each time: one that is on another account now can be
@@ -216,6 +220,7 @@ pub fn event_for(see: &See<'_>, what: &mut Happened) {
     match what {
         Happened::AgentChanged(it) => [&mut it.from, &mut it.to].into_iter().for_each(|state| state_for(see, state)),
         Happened::TurnFinished(it) if !is_told_all(see) => it.message = None,
+        Happened::NoticePosted(it) if !is_told_all(see) => it.summary = None,
         _ => {}
     }
 }

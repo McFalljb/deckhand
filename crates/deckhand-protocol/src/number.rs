@@ -2,6 +2,7 @@
 //! word, so a wire type can't hold a `u64` at all (it has no `HasIds`, and doesn't compile). It holds one of:
 //!
 //! - `Count`: how many, how far, how long. A JSON number, and never above 2^53 - 1.
+//! - `Positive`: the same, from 1 on, for what makes no sense as 0: a line, a version, how many at most, how long.
 //! - `Serial`: a larger one, or one that is a key. Its digits as a text.
 //! - `text::Wall`: a moment, within what a `Count` can be.
 //!
@@ -47,6 +48,32 @@ impl<'de> Deserialize<'de> for Count {
 }
 export_as!(Count, "Count", "number", { "type": "integer", "minimum": 0, "maximum": Count::MAX.0 });
 no_ids!(Count);
+
+/// From 1 on: a line's number, a version, how many at most, how long in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Positive(u32);
+
+impl Positive {
+    pub const fn new(n: u32) -> Option<Self> {
+        if n > 0 { Some(Self(n)) } else { None }
+    }
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+impl fmt::Display for Positive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<'de> Deserialize<'de> for Positive {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        u32::deserialize(from).ok().and_then(Self::new).ok_or_else(|| D::Error::custom("a whole number from 1 to 4294967295"))
+    }
+}
+export_as!(Positive, "Positive", "number", { "type": "integer", "minimum": 1, "maximum": u32::MAX });
+no_ids!(Positive);
 
 /// The largest number of 19 digits.
 pub(crate) const DIGITS_MAX: u64 = 9_999_999_999_999_999_999;

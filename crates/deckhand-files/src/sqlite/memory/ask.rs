@@ -7,11 +7,11 @@
 
 use super::{
     ChatRef, Error, File, Index, Owner, Tag,
-    chats::{FILE, file, sign_in},
+    chats::{FILE, WORK, file, sign_in, work},
 };
 use crate::{
     sqlite::query::{QueryLimits, Snapshot},
-    transcript::Harness,
+    transcript::{Harness, Work},
 };
 use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Value};
 use std::collections::BTreeSet;
@@ -117,8 +117,8 @@ pub struct Listing {
     pub parent: Option<String>,
     pub ended: i64,
     pub turns: u32,
-    /// 0 for who doesn't see its calls.
-    pub failed_calls: u32,
+    /// `None` for who doesn't see its calls.
+    pub work: Option<Work>,
 }
 
 /// A condition, and what is in it.
@@ -335,8 +335,8 @@ impl Index {
     fn listings(&self, which: Where, theirs: &Theirs) -> Result<Vec<(Tag, Listing)>, Error> {
         let calls = theirs.calls.has("chat.tag");
         let mut chats = self.index.prepare_cached(&format!(
-            "SELECT tag, harness, account, source.conversation, title, model, role, ended, turns, iif({}, failed_calls, 0),
-               (SELECT its.conversation FROM source AS its WHERE its.path = source.parent AND its.root = source.root)
+            "SELECT tag, harness, account, source.conversation, title, model, role, ended, turns, {},
+               (SELECT its.conversation FROM source AS its WHERE its.path = source.parent AND its.root = source.root), {WORK}
              FROM {CHAT} WHERE {}",
             calls.sql, which.sql
         ))?;
@@ -351,7 +351,7 @@ impl Index {
                 parent: row.get(10)?,
                 ended: row.get(7)?,
                 turns: row.get(8)?,
-                failed_calls: row.get(9)?,
+                work: row.get::<_, bool>(9)?.then(|| work(row, 11)).transpose()?,
             };
             Ok((row.get(0)?, its))
         };
@@ -401,7 +401,7 @@ impl Index {
             pieces.sql
         ))?;
         let snapshot = Snapshot::new(TABLES, &["sessions", "events"], limits, |copy| {
-            let mut session = copy.prepare("INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, datetime(?6, 'unixepoch'), ?7, ?8)")?;
+            let mut session = copy.prepare("INSERT INTO sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, datetime(?8, 'unixepoch'), ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)")?;
             let mut event = copy.prepare("INSERT INTO events VALUES (?1, ?2, ?3, ?4, datetime(?5, 'unixepoch'), ?6)")?;
             let mut names = BTreeSet::new();
             for (tag, chat) in &chats {
@@ -409,7 +409,29 @@ impl Index {
                 let name = if names.insert(&chat.conversation) { chat.conversation.clone() } else { format!("{}@{:016x}", chat.conversation, u64::from_be_bytes(*tag)) };
                 let harness = chat.sign_in.harness.name();
                 let project = chat.owner.as_ref().and_then(|owner| owner.parts().1);
-                session.execute(params![name, harness, project, chat.title, chat.model, chat.ended, chat.turns, chat.failed_calls])?;
+                let Work { calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost } = chat.work.unwrap_or_default();
+                let number = |n: Option<u64>| n.map(|n| n as i64);
+                let [calls, failed, in_a_row, interrupted] = [calls, failed_calls, failed_in_a_row, interrupted].map(number);
+                let ([tokens_in, tokens_out, cached], cost) = ([tokens_in, tokens_out, tokens_from_cache].map(number), cost.map(|cost| cost as f64 / 1e6));
+                session.execute(params![
+                    name,
+                    harness,
+                    project,
+                    chat.sign_in.account(),
+                    chat.model,
+                    chat.title,
+                    chat.role,
+                    chat.ended,
+                    chat.turns,
+                    calls,
+                    failed,
+                    in_a_row,
+                    interrupted,
+                    tokens_in,
+                    tokens_out,
+                    cached,
+                    cost
+                ])?;
                 let mut rows = pieces_of.query(params_from_iter([Value::Blob(tag.to_vec())].into_iter().chain(pieces.values.iter().cloned())))?;
                 while let Some(row) = rows.next()? {
                     event.execute(params![name, harness, row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?])?;
@@ -421,9 +443,14 @@ impl Index {
     }
 }
 
-/// What a query can ask. The names are v1's, as far as there is the same.
+/// What a query can ask. The names are v1's, as far as there is the same. (NULL: the harness doesn't write that down, or whoever asks
+/// doesn't see the calls of that chat.)
 const TABLES: &str = "
-CREATE TABLE sessions (session_id TEXT, harness TEXT, project TEXT, title TEXT, model TEXT, date TEXT, turn_count INTEGER, failed_calls INTEGER);
+CREATE TABLE sessions (
+  session_id TEXT, harness TEXT, project TEXT, account TEXT, model TEXT, title TEXT, agent_role TEXT, date TEXT, turn_count INTEGER,
+  tool_calls INTEGER, failed_calls INTEGER, max_err_streak INTEGER, interrupts INTEGER,
+  input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cost_usd REAL
+);
 CREATE TABLE events (session_id TEXT, harness TEXT, seq INTEGER, role TEXT, date TEXT, body TEXT);
 CREATE INDEX sessions_id ON sessions (session_id);
 CREATE INDEX events_session ON events (session_id, seq);

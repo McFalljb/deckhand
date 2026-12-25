@@ -6,7 +6,7 @@
 use super::{Error, Index, Owner, SignIn, Tag};
 use crate::{
     secrets::hidden,
-    transcript::{Before, Harness, Piece, Said},
+    transcript::{Before, Clean, Harness, Piece, Said, Work},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
@@ -85,6 +85,12 @@ pub struct Within {
 pub enum Midst {
     /// It looks whether what it has read is still there. So far it is the same up to here.
     Checks(Before),
+    /// It looks whether a packed one is whole.
+    #[cfg(feature = "zstd")]
+    Proves(super::Unpacks),
+    /// It is, and is being read.
+    #[cfg(feature = "zstd")]
+    Unpacks(super::Unpacks),
 }
 
 /// What a step read. All of it goes in, with how far it came, or nothing.
@@ -108,13 +114,13 @@ pub struct Chat {
     /// `None`: it doesn't say so far. It counts only as long as the store doesn't know it: what is there stays, also if the folder is
     /// gone.
     pub owner: Option<Owner>,
-    pub title: Option<String>,
-    pub model: String,
-    pub role: String,
+    pub title: Option<Clean>,
+    pub model: Clean,
+    pub role: Clean,
     pub started: i64,
     pub ended: i64,
     pub turns: u32,
-    pub failed_calls: u32,
+    pub work: Work,
 }
 /// What can be searched. Whatever else there is only stays on the lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -370,10 +376,13 @@ fn take(store: &mut Connection, change: &Connection, step: &Step, since: i64) ->
             new_text(change, tag)?;
         }
     }
+    // (those of an open end are counted once they stay)
+    let pieces = step.pieces.iter().filter(|it| !it.is_open).count() as i64;
     let changed = change
-        .prepare_cached("UPDATE chat SET (model, role, title, started, ended, turns, failed_calls, pieces) = (?3, ?4, ?5, ?6, ?7, ?8, ?9, pieces + ?10) WHERE tag = ?1 AND source = ?2")?
-        .execute(params![tag, id, chat.model, chat.role, chat.title, chat.started, chat.ended, chat.turns, chat.failed_calls, step.pieces.len() as i64])?;
+        .prepare_cached("UPDATE chat SET (model, role, title, started, ended, turns, pieces) = (?3, ?4, ?5, ?6, ?7, ?8, pieces + ?9) WHERE tag = ?1 AND source = ?2")?
+        .execute(params![tag, id, &*chat.model, &*chat.role, chat.title.as_deref(), chat.started, chat.ended, chat.turns, pieces])?;
     assert_eq!(changed, 1, "a chat goes on that hasn't begun");
+    change.prepare_cached(&format!("UPDATE chat SET ({WORK}) = (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) WHERE tag = ?1"))?.execute(work_with(&chat.work, tag))?;
     if has_text {
         let text = change.prepare_cached("SELECT id FROM text WHERE chat = ?1")?.query_row([tag], |row| row.get(0))?;
         put_title(change, text, chat.title.as_deref(), chat.ended)?;
@@ -433,15 +442,17 @@ fn put_title(change: &Connection, text: i64, title: Option<&str>, at: i64) -> Re
     }
     Ok(())
 }
+/// What was of an open end until now comes once more with them, as far as it is still there.
 fn put_pieces(change: &Connection, text: i64, pieces: &[Piece]) -> Result<(), Error> {
-    let mut put = change.prepare_cached("INSERT INTO piece (text, kind, turn, author, at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+    change.prepare_cached("DELETE FROM piece WHERE text = ?1 AND is_open")?.execute([text])?;
+    let mut put = change.prepare_cached("INSERT INTO piece (text, kind, turn, author, at, body, is_open) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
     for it in pieces {
         let (kind, author) = match it.what {
             Said::ByUser => ("speech", "user"),
             Said::ByAgent => ("speech", "agent"),
             Said::Call => ("tool", ""),
         };
-        put.execute(params![text, kind, it.turn, author, it.at, it.text])?;
+        put.execute(params![text, kind, it.turn, author, it.at, &*it.text, it.is_open])?;
     }
     Ok(())
 }
@@ -492,6 +503,28 @@ const THERE_IS_MORE: &str = "EXISTS (SELECT 1 FROM source AS other JOIN root AS 
     WHERE other.conversation = source.conversation AND its.harness = root.harness AND its.account = root.account AND other.id <> source.id
       AND other.is_chat IS NOT 0 AND (other.state <> 'unread' OR other.id IN (SELECT source FROM chat))
       AND (other.path NOT LIKE '%.zst', other.size, other.modified, other.path, other.id) > (source.path NOT LIKE '%.zst', source.size, source.modified, source.path, source.id))";
+
+/// The columns of a `chat` with its [`Work`]. **Only who sees its calls may have any of them.**
+pub(super) const WORK: &str = "calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost";
+pub(super) fn work(row: &Row<'_>, at: usize) -> rusqlite::Result<Work> {
+    let number = |n| row.get::<_, Option<i64>>(at + n).map(|n| n.map(|n| n as u64));
+    Ok(Work {
+        calls: number(0)?,
+        failed_calls: number(1)?,
+        failed_in_a_row: number(2)?,
+        interrupted: number(3)?,
+        tokens_in: number(4)?,
+        tokens_out: number(5)?,
+        tokens_from_cache: number(6)?,
+        cost: number(7)?,
+    })
+}
+fn work_with(work: &Work, tag: Tag) -> impl rusqlite::Params {
+    let Work { calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost } = *work;
+    let number = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    let [a, b, c, d, e, f, g, h] = [calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost].map(number);
+    (tag, a, b, c, d, e, f, g, h)
+}
 
 /// The columns that [`file`] reads, of a `source` with its `root`.
 pub(super) const FILE: &str = "root.harness, root.account, root.real, source.path, source.disk, source.file, source.size, source.modified, source.conversation, source.parent";

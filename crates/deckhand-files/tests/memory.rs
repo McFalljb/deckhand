@@ -3,7 +3,7 @@
 use deckhand_files::{
     sqlite::memory::{Behind, Chat, ChatRef, Filter, Index, Keeps, Listed, Own, Owner, Progress, Root, Sees, SignIn, SoFar, Stamp, Step, Those, What},
     sqlite::query::QueryLimits,
-    transcript::{Harness, Piece, Said},
+    transcript::{Clean, Harness, Piece, Said, Work},
 };
 use proptest::prelude::*;
 use std::time::Duration;
@@ -28,17 +28,20 @@ fn chat(conversation: &str, owner: Option<Owner>, ended: i64) -> Chat {
     Chat {
         conversation: conversation.into(),
         owner,
-        title: Some(format!("title {conversation}")),
+        title: Some(format!("title {conversation}").into()),
         model: "anthropic/Opus-4".into(),
-        role: String::new(),
+        role: Clean::default(),
         started: ended - 5,
         ended,
         turns: 2,
-        failed_calls: 0,
+        work: Work::default(),
     }
 }
+fn fails(calls: u64) -> Work {
+    Work { failed_calls: Some(calls), ..Work::default() }
+}
 fn piece(what: Said, turn: u32, at: i64, text: &str) -> Piece {
-    Piece { what, turn, at, text: text.into() }
+    Piece { what, turn, at, text: text.into(), is_open: false }
 }
 fn project(name: &str) -> Owner {
     Owner::Project(format!("/{name}"))
@@ -437,8 +440,8 @@ proptest! {
             let name = format!("c{n}");
             lists(&mut index, &root, &[file(&root, &name, it.day * DAY)], true);
             let behind = index.next().unwrap().unwrap();
-            let model = if it.model { "claude-opus-5" } else { "gpt" }.to_owned();
-            let chat = Chat { title: None, model, failed_calls: it.failed.into(), ..chat(&name, Some(owner(it.owner)), it.day * DAY) };
+            let model = if it.model { "claude-opus-5" } else { "gpt" }.into();
+            let chat = Chat { title: None, model, work: fails(it.failed.into()), ..chat(&name, Some(owner(it.owner)), it.day * DAY) };
             let pieces = vec![piece(Said::ByUser, 1, it.day * DAY, WORDS[it.said]), piece(Said::Call, 1, it.day * DAY, WORDS[it.called])];
             index.take_in(&[whole(&behind, chat, pieces)], 0).unwrap();
         }
@@ -532,11 +535,11 @@ fn speech_alone_says_nothing_about_failed_calls() {
     let mut index = Index::in_memory();
     let pi = root(Harness::Pi, "");
     lists(&mut index, &pi, &[file(&pi, "one", 10)], true);
-    takes_all(&mut index, 0, |name, _| (Chat { failed_calls: 1, ..chat(name, Some(project("p")), 10) }, vec![piece(Said::ByUser, 1, 10, "alpha"), piece(Said::Call, 1, 10, "failure")]));
+    takes_all(&mut index, 0, |name, _| (Chat { work: fails(1), ..chat(name, Some(project("p")), 10) }, vec![piece(Said::ByUser, 1, 10, "alpha"), piece(Said::Call, 1, 10, "failure")]));
     let linked = Sees { speech: Those::These(vec![project("p")]), calls: Those::These(vec![]), ..Sees::everything() };
     let errors = Filter { errors: true, ..Filter::default() };
     assert_eq!(listed(&index, &Sees::everything(), &errors), ["one"]);
-    assert_eq!(index.chats(&linked, &Filter::default(), 0, 5).unwrap()[0].failed_calls, 0);
+    assert_eq!(index.chats(&linked, &Filter::default(), 0, 5).unwrap()[0].work, None);
     assert!(listed(&index, &linked, &errors).is_empty());
     assert!(found(&index, &linked, &["alpha"], &errors).is_empty());
     let mut snapshot = index.snapshot(&linked, None, 5, LIMITS).unwrap().0;
@@ -650,7 +653,7 @@ fn age_belongs_to_the_chat_not_its_copy_and_all_fts_expires() {
     lists(&mut index, &pi, &[file(&pi, "old", 10 * DAY), file(&pi, "recent", DAY)], true);
     takes_all(&mut index, 0, |name, _| {
         let ended = if name == "old" { DAY } else { 10 * DAY };
-        let chat = Chat { title: Some(format!("{name}title")), ..chat(name, None, ended) };
+        let chat = Chat { title: Some(format!("{name}title").into()), ..chat(name, None, ended) };
         let pieces = vec![piece(Said::Call, 0, ended, &format!("{name}tool")), piece(Said::ByUser, 1, ended, &format!("{name}body"))];
         (chat, pieces)
     });

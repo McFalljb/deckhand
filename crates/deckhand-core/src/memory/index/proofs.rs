@@ -968,12 +968,12 @@ fn a_packed_chat_does_not_end_at_the_input_buffer_limit() {
     let mut desk = a_world();
     let mut text = Written::more(9, &[0], 0, true);
     let padding = lines(&[json!({"type": "nothing", "data": "x".repeat(60_000)})]);
-    while text.len() < chat::WHOLE_MAX + 100_000 {
+    while text.len() < (64 << 20) + 100_000 {
         text.push_str(&padding);
     }
     text.push_str(&Written::more(9, &[3], 0, false));
     let bytes = packed(text.as_bytes());
-    assert!(bytes.len() > chat::WHOLE_MAX);
+    assert!(bytes.len() > (64 << 20));
     disk(&desk).put(FILES[9], bytes);
     builds(&mut desk);
     assert_eq!(finds(&desk, &Sees::everything(), "alpha").len(), 1);
@@ -1041,4 +1041,123 @@ fn an_expired_chat_still_has_its_last_title_and_model() {
     assert_eq!(chat.title.as_deref(), Some("Last title"));
     assert_eq!(chat.model, "final-model");
     assert!(finds(&desk, &Sees::everything(), "opening").is_empty());
+}
+
+#[test]
+fn a_complete_last_record_needs_no_newline_and_is_not_counted_twice() {
+    let mut desk = a_world();
+    let text = lines(&[claude("heading"), claude("endmarker")]);
+    disk(&desk).put(FILES[0], text.trim_end().as_bytes().to_vec());
+    builds(&mut desk);
+    assert_eq!(finds(&desk, &Sees::everything(), "endmarker"), [("c1".into(), 2)]);
+    disk(&desk).put(FILES[0], format!("{text}{}", lines(&[claude("nextmarker")])));
+    builds_more(&mut desk);
+    assert_eq!(only(&desk).turns, 3);
+    assert_eq!(finds(&desk, &Sees::everything(), "nextmarker"), [("c1".into(), 3)]);
+}
+
+#[test]
+fn a_cut_packed_chat_is_not_a_complete_new_chat() {
+    let mut desk = a_world();
+    let mut bytes = packed(Written::more(9, &[0, 1], 0, true).as_bytes());
+    bytes.truncate(bytes.len() - 8);
+    disk(&desk).put(FILES[9], bytes);
+    builds(&mut desk);
+    assert!(names(&desk, &Sees::everything()).is_empty());
+    disk(&desk).put(FILES[9], packed(Written::more(9, &[0, 1], 0, true).as_bytes()));
+    builds_more(&mut desk);
+    assert_eq!(only(&desk).turns, 2);
+}
+
+#[test]
+fn provenance_is_of_the_whole_file_not_its_last_step() {
+    let mut desk = a_world();
+    let sdk = json!({"type":"user","entrypoint":"sdk-ts","cwd":"/w/site",
+                     "message":{"role":"user","content":"opening"}});
+    let mut only_sdk = vec![sdk.clone()];
+    only_sdk.extend((0..8).map(|_| claude(&"x".repeat(30000))));
+    disk(&desk).put(FILES[0], lines(&only_sdk));
+
+    let mut mixed = vec![sdk];
+    let pad = json!({"type":"nothing","data":"x".repeat(30000)});
+    mixed.extend(std::iter::repeat_n(pad.clone(), 6));
+    let mut human = claude("middlemarker");
+    human["entrypoint"] = json!("cli");
+    mixed.push(human);
+    mixed.extend(std::iter::repeat_n(pad, 6));
+    disk(&desk).put(FILES[4], lines(&mixed));
+
+    disk(&desk).put(FILES[8], format!("not json\n{}", Written::more(8, &[0], 0, true)));
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), ["c2"]);
+    assert_eq!(finds(&desk, &Sees::everything(), "middlemarker").len(), 1);
+}
+
+#[test]
+fn a_person_can_have_continued_in_the_middle() {
+    let mut desk = a_world();
+    let mut sdk = claude("alpha");
+    sdk["entrypoint"] = json!("sdk-ts");
+    let mut person = claude("gamma");
+    person["entrypoint"] = json!("cli");
+    let long = json!({"type": "nothing", "data": "x".repeat(50_000)});
+    disk(&desk).put(FILES[0], lines(&[sdk, long.clone(), long.clone(), long.clone(), person, long.clone(), long.clone(), long]));
+    builds(&mut desk);
+    assert_eq!(finds(&desk, &Sees::everything(), "gamma").len(), 1);
+}
+
+#[test]
+fn a_helper_belongs_to_the_chat_in_the_parent_file() {
+    let mut desk = a_world();
+    let d = disk(&desk);
+    d.put("/pi/sessions/--w--/parent-sess.jsonl", lines(&pi("p1", "/w/site", &["parent"])));
+    let mut helper = pi("r1", "/w/site", &["helpermarker"]);
+    helper[0]["agentRole"] = json!("deckhand.reviewer");
+    d.put("/pi/sessions/--w--/parent-sess/review/run-1/session.jsonl", lines(&helper));
+    builds(&mut desk);
+    let helpers = look(&desk, |i| i.helpers(&Sees::everything(), Harness::Pi, "p1").unwrap());
+    assert_eq!(helpers.len(), 1);
+    assert_eq!((&*helpers[0].conversation, &*helpers[0].role), ("r1", "deckhand.reviewer"));
+    assert!(finds(&desk, &Sees::everything(), "helpermarker").is_empty());
+}
+
+#[test]
+fn claudes_nested_helper_is_not_an_independent_chat() {
+    let mut desk = a_world();
+    let d = disk(&desk);
+    d.put(FILES[0], lines(&[claude("parent")]));
+    let mut child = claude("childmarker");
+    child["isSidechain"] = json!(true);
+    d.put("/a/projects/one/c1/subagents/agent-1.jsonl", lines(&[child]));
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), ["c1"]);
+    assert!(finds(&desk, &Sees::everything(), "childmarker").is_empty());
+    let helpers = look(&desk, |i| i.helpers(&Sees::everything(), Harness::Claude, "c1").unwrap());
+    assert_eq!(helpers.len(), 1);
+}
+
+#[test]
+fn a_user_can_still_ask_what_a_chat_cost_and_what_went_wrong() {
+    let mut desk = a_world();
+    let mut text = pi("p1", "/w/site", &["Review the widget"]);
+    text.push(json!({"type":"message","message":{"role":"assistant",
+        "timestamp":1796119200000_i64,"model":"gpt-5",
+        "usage":{"input":2000,"output":400,"cacheRead":1000,"cost":{"total":0.12}},
+        "content":[{"type":"toolCall","id":"x","name":"bash",
+                    "arguments":{"command":"cargo test"}}]}}));
+    text.push(json!({"type":"message","message":{"role":"toolResult",
+        "toolCallId":"x","toolName":"bash","isError":true,"content":"Error: failed"}}));
+    disk(&desk).put(FILES[10], lines(&text));
+    builds(&mut desk);
+    let result = look(&desk, |index| {
+        let (mut copy, cut) = index.snapshot(&Sees::everything(), None, 10, LIMITS).unwrap();
+        assert!(!cut);
+        copy.query(
+            "SELECT session_id FROM sessions WHERE tool_calls=1 AND max_err_streak=1
+             AND input_tokens=2000 AND output_tokens=400 AND cache_read_tokens=1000
+             AND cost_usd=0.12",
+            || false,
+        )
+    });
+    assert_eq!(result.unwrap().rows.len(), 1);
 }

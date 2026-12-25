@@ -1,6 +1,6 @@
 //! Copilot: `~/.copilot/session-state/<chat>/events.jsonl`.
 
-use super::{Call, Object, Outcome, filled, object, text};
+use super::{Call, Object, Outcome, filled, key, object, text};
 use serde_json::Value;
 
 /// What a line is.
@@ -74,10 +74,10 @@ fn outcome<'a>(data: &'a Object, id: &'a str) -> Outcome<'a> {
 }
 
 /// Where a chat is, from the `workspace.yaml` beside its file: an old one doesn't say it itself. A path that YAML writes with escapes
-/// isn't guessed.
-pub fn folder_of_workspace(file: &str) -> Option<&str> {
+/// isn't guessed, and one with a secret in it isn't told.
+pub fn folder_of_workspace(file: &str) -> Option<String> {
     let folder = file.lines().find_map(|line| line.strip_prefix("cwd:"))?.trim();
     let plain = |quote| folder.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote)).filter(|path| !path.contains('\\'));
     let folder = plain('"').or_else(|| plain('\'')).unwrap_or(folder);
-    (folder.starts_with('/') && !folder.contains(char::is_control)).then_some(folder)
+    key(folder).filter(|folder| folder.starts_with('/') && !folder.contains(char::is_control))
 }

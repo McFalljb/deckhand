@@ -12,6 +12,8 @@
 
 mod ask;
 mod chats;
+#[cfg(feature = "zstd")]
+mod unpacks;
 
 use super::{OpenError, Schema};
 use crate::write::Lasts;
@@ -25,6 +27,8 @@ use std::{
 
 pub use ask::{Filter, Hit, Listing, Own, Sees, SignIn, Those, What};
 pub use chats::{Behind, Chat, ChatRef, File, Keeps, Listed, Midst, Progress, Root, SoFar, Stamp, Step, Within};
+#[cfg(feature = "zstd")]
+pub use unpacks::{Unpacked, Unpacks};
 
 /// Whose a note or a chat is.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -322,7 +326,15 @@ CREATE TABLE chat (
   started      INTEGER NOT NULL,
   ended        INTEGER NOT NULL,
   turns        INTEGER NOT NULL DEFAULT 0,
-  failed_calls INTEGER NOT NULL DEFAULT 0,
+  -- what was done in it, and what that took. NULL: its harness doesn't write it down
+  calls        INTEGER,
+  failed_calls INTEGER,
+  failed_in_a_row   INTEGER,
+  interrupted       INTEGER,
+  tokens_in         INTEGER,
+  tokens_out        INTEGER,
+  tokens_from_cache INTEGER,
+  cost              INTEGER, -- in millionths of a US dollar
   pieces       INTEGER NOT NULL DEFAULT 0 -- so many it has, or would have if they were kept
 ) STRICT;
 CREATE INDEX chat_newest ON chat (ended);
@@ -353,9 +365,11 @@ CREATE TABLE piece (
   at      INTEGER NOT NULL,
   title   TEXT NOT NULL DEFAULT '',
   body    TEXT NOT NULL,
+  is_open INTEGER NOT NULL DEFAULT 0 CHECK (is_open IN (0, 1)), -- of a last line without its end: it goes when somebody reads on
   CHECK ((kind IN ('speech', 'tool')) = (turn IS NOT NULL))
 ) STRICT;
 CREATE INDEX piece_text ON piece (text, turn);
+CREATE INDEX piece_open ON piece (text) WHERE is_open;
 
 -- What a note has besides. Its id is what the user's file says, so two may have the same.
 CREATE TABLE note (

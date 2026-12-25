@@ -461,14 +461,14 @@ fn pi_lines_are_read() {
             "agyActual":{"input":100,"output":50,"cacheRead":"x"},"cost":{"total":0.25}}}}"#,
     );
     let pi::Line::Message(message) = pi::line(&line) else { panic!() };
-    assert_eq!((message.is_user, message.provider, message.model, message.stop_reason, message.time), (false, Some("antigravity"), Some("gemini-3"), Some("stop"), Some(17)));
+    assert_eq!((message.is_user, message.provider, message.model, message.stop_reason, message.time), (false, Some("antigravity"), Some("gemini-3"), Some("stop"), Some(17_000)));
     assert_eq!((message.text(), message.calls().map(|call| call.name).collect::<Vec<_>>()), ("Hi".into(), vec!["bash"]));
     assert_eq!(message.usage, Some(Usage { input: 100, output: 50, cache_read: 2, cache_write: 4, cost: 0.25 }));
 
     let usage = Some(Usage { input: 1, ..Usage::default() });
     let data = object(r#"{"goal":1}"#);
-    let outcome = |milliseconds| pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\nb".into() }, milliseconds };
-    let spaced = pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\n\nb".into() }, milliseconds: None };
+    let outcome = |milliseconds| pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\nb".into() }, time: None, milliseconds };
+    let spaced = pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\n\nb".into() }, time: None, milliseconds: None };
     let cases = [
         (r#"{"type":"session_info","name":"N"}"#, pi::Line::Name("N")),
         (r#"{"type":"model_change","provider":"p","modelId":"m"}"#, pi::Line::Model { provider: Some("p"), model: Some("m") }),

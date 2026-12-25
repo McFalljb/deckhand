@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use deckhand_files::{
-    sqlite::memory::{Behind, Chat, File, Midst, Owner, SoFar, Stamp, Step, Within},
-    transcript::{Before, Harness, Indexer, Piece, copilot, unpacked},
+    sqlite::memory::{Behind, Chat, File, Midst, Owner, SoFar, Stamp, Step, Unpacked, Unpacks, Within},
+    transcript::{Before, Harness, Helper, Indexer, LinesError, Piece, copilot},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
@@ -24,25 +24,22 @@ use crate::{
 
 /// Bytes of a file that a step reads.
 const STEP: usize = if cfg!(test) { 128 << 10 } else { 1 << 20 };
-/// The same if it only looks whether they are as they were. (It is whole blocks of a [`Before`].)
-const CHECKS: u64 = 4 * STEP as u64;
+/// The same if it only looks whether they are as they were, or unpacks them to get further. (It is whole blocks of a [`Before`].)
+const CHECKS: usize = 4 * STEP;
 /// Of a line. What is longer has a picture in it, and is passed over.
 const LINE_MAX: usize = if cfg!(test) { 512 << 10 } else { 16 << 20 };
 /// So many pieces a step puts in, but for those of its last line.
 const PIECES: usize = 1000;
 /// Of a file beside a chat.
 const BESIDE_MAX: usize = 64 << 10;
-/// Of a packed chat.
-pub const WHOLE_MAX: usize = 64 << 20;
-
 /// Which folder in a main checkout stands for the one that an agent has worked in, also if that is gone.
 pub type Homes = BTreeMap<Place, Place>;
 
 /// What becomes of a file.
 enum Found {
-    /// Somebody has written to it, and so far all is as it was.
-    Checks(Within),
-    /// It isn't.
+    /// So far all is well, and the next step goes on.
+    NotYet,
+    /// Somebody has written to it, and not only at its end.
     IsAnother,
     Step(Box<Step>),
 }
@@ -60,20 +57,21 @@ pub fn step(outside: &mut dyn Outside, since: i64, homes: &Homes) -> Result<Opti
     let at = behind.so_far.as_ref().map_or(0, |it| it.at);
     let left = behind.file.is.stamp.size.saturating_sub(at);
     Ok(Some(match found {
-        Ok(Found::Checks(within)) => {
-            index.within = Some(within);
+        Ok((Found::NotYet, within)) => {
+            index.within = within;
             0
         }
-        Ok(Found::IsAnother) => {
+        Ok((Found::IsAnother, _)) => {
             index.is_another(behind.id)?;
             0
         }
-        Ok(Found::Step(step)) => {
+        Ok((Found::Step(step), within)) => {
             let to = step.so_far.as_ref().filter(|_| !step.is_end).map(|it| it.at);
             index.take_in(&[*step], since)?;
+            index.within = within;
             to.map_or(left, |to| to.saturating_sub(at))
         }
-        // (it is locked, or gone since it was listed, or somebody is writing it anew right now)
+        // (it is locked, or gone since it was listed, or damaged, or somebody is writing it anew right now)
         Err(_) => {
             index.leave(behind.id)?;
             left
@@ -81,25 +79,29 @@ pub fn step(outside: &mut dyn Outside, since: i64, homes: &Homes) -> Result<Opti
     }))
 }
 
-fn look(files: &mut dyn Files, behind: &Behind, within: Option<Within>, homes: &Homes) -> Result<Found, Refusal> {
-    let mut chat = Open::of(files, &behind.file)?;
-    let so_far = match &behind.so_far {
+/// And what the next step goes on with, if this one doesn't end it.
+fn look(files: &mut dyn Files, behind: &Behind, within: Option<Within>, homes: &Homes) -> Result<(Found, Option<Within>), Refusal> {
+    let mut chat = Open::of(files, &behind.file, within)?;
+    if behind.so_far.is_none() && !chat.is_whole()? {
+        return Ok((Found::NotYet, chat.within(behind.id)));
+    }
+    let known = match &behind.so_far {
         None => None,
-        Some(so_far) => match goes_on(&mut chat, behind.id, so_far, within)? {
-            GoesOn::Here(it) => Some(*it),
-            GoesOn::Checks(within) => return Ok(Found::Checks(within)),
-            GoesOn::IsAnother => return Ok(Found::IsAnother),
+        Some(so_far) => match goes_on(&mut chat, so_far)? {
+            Ok(known) => Some(known),
+            Err(found) => return Ok((found, chat.within(behind.id))),
         },
     };
-    let part = Part::read(&mut chat, behind, so_far)?;
+    let part = Part::read(&mut chat, behind, known)?;
+    let within = chat.within(behind.id);
     drop(chat);
-    let about = part.indexer.reader().about();
-    let mut folder = about.folder.clone();
+    let Some(part) = part else { return Ok((Found::NotYet, within)) };
+    let mut folder = part.knows.reader().about().folder.clone();
     if folder.is_none() && behind.file.sign_in.harness == Harness::Copilot {
-        folder = beside(files, &behind.file).as_deref().and_then(copilot::folder_of_workspace).map(str::to_owned);
+        folder = beside(files, &behind.file).as_deref().and_then(copilot::folder_of_workspace);
     }
     let owner = folder.and_then(|folder| whose(files, &folder, homes));
-    Ok(Found::Step(Box::new(part.into_step(behind, owner))))
+    Ok((Found::Step(Box::new(part.into_step(behind, owner))), within))
 }
 
 /// A chat's file, as long as one step has it.
@@ -108,28 +110,76 @@ struct Open<'a> {
     is_packed: bool,
     /// As it was right after it was opened.
     is: Stamp,
+    /// What an earlier step was in the middle of with it, and how it was when that began: all since then is of that one state, but for
+    /// what somebody can have written at its end.
+    midst: Option<Midst>,
+    began: Stamp,
 }
 impl<'a> Open<'a> {
-    fn of(files: &'a mut dyn Files, file: &File) -> Result<Self, Refusal> {
+    fn of(files: &'a mut dyn Files, file: &File, within: Option<Within>) -> Result<Self, Refusal> {
         let is_packed = file.is.path.ends_with(".zst");
         let mut file = files.chat(&super::place(&file.is.path)?, &super::place(&file.folder)?)?;
         let is = stamp_of(&file.is()?);
-        Ok(Self { file, is_packed, is })
+        let within = within.filter(|it| is == it.stamp || !is_packed && is.may_go_on_from(&it.stamp));
+        let (midst, began) = within.map_or((None, is), |it| (Some(it.is), it.stamp));
+        Ok(Self { file, is_packed, is, midst, began })
     }
-    fn text(&mut self, from: u64, most: usize) -> Result<Vec<u8>, Refusal> {
-        if !self.is_packed {
-            return self.file.part(from, most);
+    fn within(&mut self, id: i64) -> Option<Within> {
+        self.midst.take().map(|is| Within { id, stamp: self.began, is })
+    }
+
+    /// At most `most` bytes from this one on, all of the state in which it was opened. Fewer: it ends there. `None`: it is packed, and
+    /// that takes one more step.
+    fn text(&mut self, from: u64, most: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        let text = if self.is_packed {
+            let Some(Midst::Unpacks(mut by)) = self.midst.take().filter(|it| matches!(it, Midst::Unpacks(by) if by.has(from))) else {
+                // (a core before this one has read some of it)
+                self.midst = Some(Midst::Unpacks(Unpacks::new().map_err(unreadable)?));
+                return self.text(from, most);
+            };
+            let text = self.unpacked(&mut by, from, most)?;
+            self.midst = Some(Midst::Unpacks(by));
+            text
+        } else {
+            Some(self.file.part(from, most)?)
+        };
+        self.is_the_same()?;
+        Ok(text)
+    }
+    fn unpacked(&mut self, by: &mut Unpacks, from: u64, most: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        match by.part(from, most, CHECKS, |at, most| self.file.part(at, most))? {
+            Unpacked::Text(text) => Ok(Some(text)),
+            Unpacked::NotYet => Ok(None),
+            Unpacked::Broken => Err(unreadable(LinesError::Damaged)),
         }
-        // STAND-IN until there is a reader that goes on (part R)
-        let packed = self.file.part(0, WHOLE_MAX)?;
-        unpacked(&packed, from, most).map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("A chat can't be read: {why}.")))
     }
-    /// Whether all that was read is of one state of it: meanwhile somebody can have written at its end, and nothing else.
+    /// **Nothing of a packed chat goes in before somebody has seen that all of it is there:** one that is cut off begins like a whole one,
+    /// and would stand in its place. `false`: that takes one more step.
+    fn is_whole(&mut self) -> Result<bool, Refusal> {
+        if !self.is_packed || matches!(self.midst, Some(Midst::Unpacks(_))) {
+            return Ok(true);
+        }
+        let mut by = match self.midst.take() {
+            Some(Midst::Proves(by)) => by,
+            _ => Unpacks::new().map_err(unreadable)?,
+        };
+        let is_it = self.unpacked(&mut by, u64::MAX, 1)?.is_some();
+        self.is_the_same()?;
+        self.midst = Some(if is_it { Midst::Unpacks(Unpacks::new().map_err(unreadable)?) } else { Midst::Proves(by) });
+        Ok(is_it)
+    }
+    /// Meanwhile somebody can have written at the end of a plain one, and nothing else.
     fn is_the_same(&mut self) -> Result<(), Refusal> {
         let now = stamp_of(&self.file.is()?);
         let is_it = now == self.is || !self.is_packed && now.may_go_on_from(&self.is);
-        if is_it { Ok(()) } else { Err(Refusal::new(ErrorCode::Busy, "Somebody is writing this chat anew.")) }
+        if is_it { Ok(()) } else { Err(is_written_anew()) }
     }
+}
+fn unreadable(why: LinesError) -> Refusal {
+    Refusal::new(ErrorCode::NotReadable, format!("A chat can't be read: {why}."))
+}
+fn is_written_anew() -> Refusal {
+    Refusal::new(ErrorCode::Busy, "Somebody is writing this chat anew.")
 }
 
 /// Where somebody goes on with it, and the state of the file of which all is known that stands before that.
@@ -138,64 +188,74 @@ struct Known {
     before: Before,
     indexer: Indexer,
 }
-enum GoesOn {
-    Here(Box<Known>),
-    Checks(Within),
-    IsAnother,
-}
-fn goes_on(chat: &mut Open<'_>, id: i64, so_far: &SoFar, within: Option<Within>) -> Result<GoesOn, Refusal> {
-    let (Some(before), Some(indexer)) = (Before::of_bytes(so_far.at, &so_far.before), Indexer::of_state(&so_far.reader)) else { return Ok(GoesOn::IsAnother) };
-    let is = chat.is;
-    if is == so_far.stamp {
-        return Ok(GoesOn::Here(Box::new(Known { stamp: is, before, indexer })));
+/// Whether it can be read on from there. (An error in it is none: it is what becomes of the file then.)
+fn goes_on(chat: &mut Open<'_>, so_far: &SoFar) -> Result<Result<Known, Found>, Refusal> {
+    let (Some(before), Some(indexer)) = (Before::of_bytes(so_far.at, &so_far.before), Indexer::of_state(&so_far.reader)) else { return Ok(Err(Found::IsAnother)) };
+    if chat.is == so_far.stamp {
+        return Ok(Ok(Known { stamp: chat.is, before, indexer }));
     }
     // (somebody has written into it: at its end, or anywhere)
-    if chat.is_packed || !is.may_go_on_from(&so_far.stamp) {
-        return Ok(GoesOn::IsAnother);
+    if chat.is_packed || !chat.is.may_go_on_from(&so_far.stamp) {
+        return Ok(Err(Found::IsAnother));
     }
-    let (stamp, upto) = match within {
-        Some(Within { stamp, is: Midst::Checks(upto), .. }) if is.may_go_on_from(&stamp) => (stamp, upto),
-        _ => (is, Before::nothing()),
+    let upto = match chat.midst.take() {
+        Some(Midst::Checks(upto)) => upto,
+        _ => {
+            chat.began = chat.is;
+            Before::nothing()
+        }
     };
-    let most = (so_far.at - upto.at()).min(CHECKS) as usize;
-    let text = chat.text(upto.at(), most)?;
-    chat.is_the_same()?;
+    let most = usize::try_from(so_far.at - upto.at()).unwrap_or(usize::MAX).min(CHECKS);
+    let text = chat.text(upto.at(), most)?.unwrap_or_default();
     Ok(match upto.and(&text) {
-        Some(upto) if text.len() == most && upto.at() < so_far.at => GoesOn::Checks(Within { id, stamp, is: Midst::Checks(upto) }),
-        Some(upto) if upto == before => GoesOn::Here(Box::new(Known { stamp, before, indexer })),
-        _ => GoesOn::IsAnother,
+        Some(upto) if text.len() == most && upto.at() < so_far.at => {
+            chat.midst = Some(Midst::Checks(upto));
+            Err(Found::NotYet)
+        }
+        Some(upto) if upto == before => Ok(Known { stamp: chat.began, before, indexer }),
+        _ => Err(Found::IsAnother),
     })
 }
 
 /// What a step read of a chat, up to the end of a line.
 struct Part {
-    indexer: Indexer,
     begins: bool,
     stamp: Stamp,
     before: Before,
+    /// What goes on from there.
+    state: String,
+    /// It is read to its end.
     is_all: bool,
+    /// What is known by now, also from a last line that hasn't ended.
+    knows: Indexer,
     pieces: Vec<Piece>,
 }
 impl Part {
-    fn read(chat: &mut Open<'_>, behind: &Behind, from: Option<Known>) -> Result<Self, Refusal> {
+    /// `None`: it hasn't come as far as that yet.
+    fn read(chat: &mut Open<'_>, behind: &Behind, from: Option<Known>) -> Result<Option<Self>, Refusal> {
         let begins = from.is_none();
         let Known { stamp, before, mut indexer } = from.unwrap_or_else(|| {
-            let indexer = Indexer::new(behind.file.sign_in.harness, chat.is.written / SECOND);
+            let indexer = Indexer::new(behind.file.sign_in.harness, chat.is.written / SECOND, helper(&behind.file).as_ref());
             Known { stamp: chat.is, before: Before::nothing(), indexer }
         });
         let rest = (before.at() - before.from()) as usize;
-        let mut text = chat.text(before.from(), rest + STEP)?;
-        let mut is_all = text.len() < rest + STEP;
         let end = |text: &[u8]| text.iter().skip(rest).rposition(|byte| *byte == b'\n').map(|at| rest + at + 1);
-        if end(&text).is_none() && !is_all {
-            text = chat.text(before.from(), rest + LINE_MAX)?;
-            is_all = text.len() < rest + LINE_MAX;
+        let mut most = rest + STEP;
+        let (mut text, mut is_all) = loop {
+            let Some(text) = chat.text(before.from(), most)? else { return Ok(None) };
+            let is_all = text.len() < most;
+            if is_all || end(&text).is_some() || most == rest + LINE_MAX {
+                break (text, is_all);
+            }
+            most = rest + LINE_MAX;
+        };
+        if text.len() < rest {
+            return Err(is_written_anew());
         }
-        chat.is_the_same()?;
-        // Its program may still write the last line. And what is left of one that is too long is no object, so nobody takes it for one.
-        text.truncate(end(&text).unwrap_or(if is_all { rest.min(text.len()) } else { text.len() }));
+        // (what is left of a line that is too long is no object, so nobody takes it for one)
+        let open = text.split_off(end(&text).unwrap_or(if is_all { rest } else { text.len() }));
         let (mut pieces, mut to) = (vec![], rest);
-        for line in text.get(rest..).unwrap_or_default().split_inclusive(|byte| *byte == b'\n') {
+        for line in text[rest..].split_inclusive(|byte| *byte == b'\n') {
             if pieces.len() >= PIECES {
                 is_all = false;
                 break;
@@ -203,33 +263,45 @@ impl Part {
             indexer.line(line, &mut pieces);
             to += line.len();
         }
-        let before = before.and(&text[..to.min(text.len())]).ok_or_else(|| Refusal::new(ErrorCode::Busy, "Somebody is writing this chat anew."))?;
-        Ok(Self { indexer, begins, stamp, before, is_all, pieces })
+        let before = before.and(&text[..to]).ok_or_else(is_written_anew)?;
+        // Its program may still write its last line. If it looks whole it counts, and is read again with what comes after it.
+        let state = indexer.state();
+        let knows = match is_all.then(|| indexer.with_open_end(&open)).flatten() {
+            Some((knows, more)) => {
+                pieces.extend(more);
+                knows
+            }
+            None => indexer,
+        };
+        Ok(Some(Self { begins, stamp, before, state, is_all, knows, pieces }))
     }
 
     fn into_step(self, behind: &Behind, owner: Option<Owner>) -> Step {
-        let Self { indexer, begins, stamp, before, is_all, pieces } = self;
-        let (reader, about) = (indexer.reader(), indexer.reader().about());
-        let is_empty = about.turns == 0 && reader.title().is_none();
-        let written = stamp.written / SECOND;
+        let Self { begins, stamp, before, state, is_all, knows, pieces } = self;
+        let (reader, written) = (knows.reader(), stamp.written / SECOND);
+        let about = reader.about();
         let chat = Chat {
             conversation: about.conversation.clone().unwrap_or_else(|| behind.file.is.conversation.clone()),
             owner,
-            title: reader.title().map(str::to_owned),
+            title: reader.title().cloned(),
             model: about.model.clone().unwrap_or_default(),
             role: about.role.clone().unwrap_or_default(),
             started: about.started.unwrap_or(written),
             // (as long as nobody knows its end it stands where its file does)
             ended: about.ended.filter(|_| is_all).unwrap_or(written),
             turns: about.turns,
-            failed_calls: indexer.failed_calls(),
+            work: about.work,
         };
-        let so_far = SoFar { stamp, at: before.at(), before: before.bytes(), reader: indexer.state() };
-        let is_chat = !is_empty && (behind.file.is.parent.is_some() || reader.is_a_persons() == Some(true));
-        Step { id: behind.id, so_far: Some(so_far), is_end: is_all, begins, is_chat, chat, pieces }
+        let so_far = SoFar { stamp, at: before.at(), before: before.bytes(), reader: state };
+        Step { id: behind.id, so_far: Some(so_far), is_end: is_all, begins, is_chat: reader.is_a_persons() == Some(true), chat, pieces }
     }
 }
 
+/// What its place says of a helper's chat.
+fn helper(file: &File) -> Option<Helper> {
+    let way = file.is.path.strip_prefix(&*file.folder)?.strip_prefix('/')?;
+    file.sign_in.harness.chat_at(way)?.helper
+}
 /// What Copilot has said of a chat beside it.
 fn beside(files: &mut dyn Files, file: &File) -> Option<String> {
     let path = file.is.path.strip_suffix("/events.jsonl")?;

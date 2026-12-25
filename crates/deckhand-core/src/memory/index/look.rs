@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use deckhand_files::{
     sqlite::memory::{Chat, Listed, Root, SignIn as Account, Stamp, Step},
-    transcript::{Harness, antigravity},
+    transcript::{Clean, Harness, Work, antigravity},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
@@ -154,7 +154,7 @@ impl Look {
             let Some(path) = path else { continue };
             if is.kind == Kind::File {
                 found.extend(listed(harness, real, &path, &is));
-            } else if is.kind == Kind::Folder && self.at.len() <= harness.depth() && harness.enters(path.name()) {
+            } else if is.kind == Kind::Folder && self.at.len() <= harness.depth() && real.way_to(&path).is_some_and(|way| harness.enters(way)) {
                 self.at.push((path, None));
                 pages.push(None);
             }
@@ -173,11 +173,7 @@ struct Unseen {
 fn listed(harness: Harness, real: &Place, path: &Place, is: &Thing) -> Option<Listed> {
     let way = real.way_to(path)?;
     let named = harness.chat_at(way)?;
-    // STAND-IN until `chat_at` says it itself (part R): the file of the chat that started a helper of Pi's
-    let parent = named.parent.and_then(|_| {
-        let mut parts = way.split('/');
-        real.inside(&format!("{}/{}.jsonl", parts.next()?, parts.next()?)).map(String::from)
-    });
+    let parent = named.helper.and_then(|helper| real.inside(&helper.of)).map(String::from);
     Some(Listed { path: path.clone().into(), stamp: stamp_of(is), conversation: named.conversation, parent })
 }
 pub fn stamp_of(is: &Thing) -> Stamp {
@@ -209,7 +205,8 @@ fn on_a_list(outside: &mut dyn Outside, root: &Root, real: &Place, since: i64, h
         let it = &chats[n];
         let ended = it.written / SECOND;
         let owner = it.folder.as_ref().and_then(|folder| owners.entry(folder).or_insert_with(|| whose(outside.files(), folder, homes)).clone());
-        let chat = Chat { conversation: it.conversation.clone(), owner, title: it.title.clone(), model: String::new(), role: String::new(), started: ended, ended, turns: 0, failed_calls: 0 };
+        let chat =
+            Chat { conversation: it.conversation.clone(), owner, title: it.title.clone(), model: Clean::default(), role: Clean::default(), started: ended, ended, turns: 0, work: Work::default() };
         Step { id, so_far: None, is_end: true, begins: true, is_chat: true, chat, pieces: vec![] }
     };
     let steps: Vec<Step> = behind.into_iter().map(step).collect();

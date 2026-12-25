@@ -298,13 +298,61 @@ fn source<R>(file: R, limits: Limits) -> Source<R> {
     Source { file, left: limits.read, is_over: false, failure: None, read: 0 }
 }
 
-/// At most `most` bytes of the text of a file compressed with zstd, from this one on. What stands before is unpacked again. Of a file
-/// that ends too early, or is damaged further on, it is what was good.
+/// Unpacks a file compressed with zstd, piece by piece as it is read. What is broken says so; what only isn't there yet doesn't, so at the
+/// end of the file its reader asks for [`Unpacker::has_ended`].
+#[cfg(feature = "zstd")]
+pub struct Unpacker {
+    decoder: zstd::stream::raw::Decoder<'static>,
+    has_ended: bool,
+}
+#[cfg(feature = "zstd")]
+impl Unpacker {
+    pub fn new() -> Result<Self, LinesError> {
+        use zstd::stream::raw::{DParameter, Decoder};
+        let mut decoder = Decoder::new().map_err(LinesError::Io)?;
+        decoder.set_parameter(DParameter::WindowLogMax(WINDOW_LOG)).map_err(LinesError::Io)?;
+        Ok(Self { decoder, has_ended: true })
+    }
+    /// Adds what the next bytes of the file say to `text`, up to so many bytes more, and gives how many of them it has used: the rest is
+    /// to be given again. If there is room left, only more of the file goes on.
+    pub fn unpack(&mut self, file: &[u8], text: &mut Vec<u8>, most: usize) -> Result<usize, LinesError> {
+        use zstd::stream::raw::Operation;
+        let (mut used, end) = (0, text.len() + most);
+        // (without more of the file it can still have some text that had no room before)
+        while text.len() < end && (used < file.len() || !self.has_ended) {
+            let at = text.len();
+            text.resize(end.min(at + CHUNK), 0);
+            let step = self.decoder.run_on_buffers(&file[used..], &mut text[at..]);
+            text.truncate(at + step.as_ref().map_or(0, |step| step.bytes_written));
+            let step = step.map_err(|_| LinesError::Damaged)?;
+            used += step.bytes_read;
+            self.has_ended = step.remaining == 0;
+            if step.bytes_read == 0 && step.bytes_written == 0 {
+                break;
+            }
+        }
+        Ok(used)
+    }
+    /// Whether all that it was given is whole. Else there is more to come, or the file was cut off.
+    pub fn has_ended(&self) -> bool {
+        self.has_ended
+    }
+}
+
+/// At most `most` bytes of the text of a file compressed with zstd, from this one on. What stands before is unpacked again.
 #[cfg(feature = "zstd")]
 pub fn unpacked(file: &[u8], from: u64, most: usize) -> Result<Vec<u8>, LinesError> {
-    let mut decoder = zstd::stream::read::Decoder::new(file).map_err(LinesError::Io)?;
-    decoder.window_log_max(WINDOW_LOG).map_err(LinesError::Io)?;
+    let (mut unpacker, mut at, mut before) = (Unpacker::new()?, 0, from);
     let mut text = vec![];
-    let read = io::copy(&mut (&mut decoder).take(from), &mut io::sink()).and_then(|_| decoder.take(most as u64).read_to_end(&mut text));
-    if read.is_err() && from == 0 && text.is_empty() && !file.is_empty() { Err(LinesError::Damaged) } else { Ok(text) }
+    while before > 0 {
+        text.clear();
+        at += unpacker.unpack(&file[at..], &mut text, before.min(CHUNK as u64) as usize)?;
+        if text.is_empty() {
+            break;
+        }
+        before -= text.len() as u64;
+    }
+    text.clear();
+    unpacker.unpack(&file[at..], &mut text, most)?;
+    if text.len() < most && !unpacker.has_ended() { Err(LinesError::CutOff) } else { Ok(text) }
 }

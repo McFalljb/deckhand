@@ -3,26 +3,49 @@
 //! Everybody who counts turns counts them here, so turn 5 is the same one everywhere. **A turn is something that was said,** as in
 //! v1, whose notes cite them: a call belongs to the one before it, and what a program put into the user's mouth is none.
 
-use super::{Call, Harness, Object, Outcome, claude, codex, copilot, filled, hidden, object, pi, text};
+use super::{Call, Clean, Harness, Helper, Object, Outcome, Usage, calls, claude, codex, copilot, filled, hash, key, object, parse, pi, text};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// What a chat is, as far as it was read. Times are seconds since 1970.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct About {
     /// The harness's own name for it, if the file says one.
     pub conversation: Option<String>,
-    /// Where it was begun.
+    /// Where it was begun. `None` also if that has a secret in its name.
     pub folder: Option<String>,
     /// The last one that it says.
-    pub model: Option<String>,
-    /// A helper's.
-    pub role: Option<String>,
+    pub model: Option<Clean>,
+    /// A helper's: the first that the chat says, else its folder's.
+    pub role: Option<Clean>,
     pub started: Option<i64>,
     pub ended: Option<i64>,
     pub turns: u32,
+    /// As v1 counted them, whose notes cite them. It passed over what stood on a long line. **The turn that v1 called `n` is the one that
+    /// `turns` says after the line with which this becomes `n`.** If both are the same at the end, they always were.
+    pub v1_turns: u32,
+    pub work: Work,
+}
+/// What was done in a chat, and what that took. What its harness doesn't write down is `None`, and never 0.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Work {
+    pub calls: Option<u64>,
+    /// Without a search that found nothing: most of them say that as if they had failed.
+    pub failed_calls: Option<u64>,
+    /// So many of them one after the other, at most.
+    pub failed_in_a_row: Option<u64>,
+    /// Turns that the user broke off.
+    pub interrupted: Option<u64>,
+    /// As the harness counts them: in Codex's are those from the cache.
+    pub tokens_in: Option<u64>,
+    pub tokens_out: Option<u64>,
+    pub tokens_from_cache: Option<u64>,
+    /// In millionths of a US dollar.
+    pub cost: Option<u64>,
 }
 
-/// A thing in a chat.
+/// A thing in a chat, as it stands there: **with its secrets.** Who keeps or shows any of it makes it [`Clean`].
 #[derive(Clone, PartialEq, Debug)]
 pub struct Part<'a> {
     /// The turn that it is, or that it belongs to. 0: before the first.
@@ -41,90 +64,148 @@ pub enum What<'a> {
         /// The name of what was called, if it says it again.
         tool: Option<&'a str>,
         outcome: Outcome<'a>,
+        /// Whether it says so, or its text does.
+        failed: bool,
     },
 }
+type Each<'e> = &'e mut dyn FnMut(Part<'_>);
 
-/// Reads one chat from its start. It can be stored after any line and go on with the next one, and holds no secret.
+/// Reads one chat from its start. It can be stored after any line and go on with the next one. No text and no name of anything is in it as
+/// the chat has it, but the chat's own id and folder: these are [`key`]s.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Reader {
     harness: Harness,
+    is_helper: bool,
+    /// The role is one that the chat says, and not only its folder's.
+    has_role: bool,
     about: About,
     titles: Titles,
     origin: claude::Origin,
-    turns: codex::Turns,
-    /// Of Codex: whether another chat started it. `None`: it hasn't begun as one of Codex's does.
-    codex_helper: Option<bool>,
+    /// Of Codex: whether a person has it. `None`: it hasn't begun as one of Codex's does.
+    codex: Option<bool>,
+    /// Its id has a secret in it, so nobody can ask for it.
+    is_nameless: bool,
+    /// Whether it has said where it was begun, also if that isn't told.
+    has_folder: bool,
+    twins: codex::Turns,
+    v1_twins: codex::Turns,
+    /// Calls that failed since the last one that didn't.
+    failed: u64,
+    /// Those of a search that wait for what comes of them, by a hash of their id.
+    searches: BTreeSet<u64>,
+    /// The user has broken off this turn. It can be written down twice.
+    is_interrupted: bool,
+    /// The last answer with a usage, by a hash of its id, and what it took: Claude Code writes both once for each part of it.
+    last: Option<(u64, [u64; 4])>,
     /// The time of the last line that said one.
     now: i64,
 }
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 struct Titles {
-    given: Option<String>,
-    asked: Option<String>,
-    made: Option<String>,
-    summary: Option<String>,
+    given: Option<Clean>,
+    asked: Option<Clean>,
+    made: Option<Clean>,
+    summary: Option<Clean>,
 }
 
 impl Reader {
-    /// `written`: when the file was, for a chat that says no times.
-    pub fn new(harness: Harness, written: i64) -> Self {
-        Self { harness, about: About::default(), titles: Titles::default(), origin: claude::Origin::default(), turns: codex::Turns::default(), codex_helper: None, now: written }
+    /// `written`: when the file was, for a chat that says no times. `helper`: another chat started it, as its place says
+    /// ([`Harness::chat_at`]).
+    pub fn new(harness: Harness, written: i64, helper: Option<&Helper>) -> Self {
+        let work = match harness {
+            Harness::Antigravity => Work::default(),
+            _ => Work { calls: Some(0), failed_calls: Some(0), failed_in_a_row: Some(0), interrupted: Some(0), ..Work::default() },
+        };
+        Self {
+            harness,
+            is_helper: helper.is_some(),
+            has_role: false,
+            about: About { work, role: helper.and_then(|helper| helper.role.clone()), ..About::default() },
+            titles: Titles::default(),
+            origin: claude::Origin::default(),
+            codex: None,
+            is_nameless: false,
+            has_folder: false,
+            twins: codex::Turns::default(),
+            v1_twins: codex::Turns::default(),
+            failed: 0,
+            searches: BTreeSet::new(),
+            is_interrupted: false,
+            last: None,
+            now: written,
+        }
     }
     pub fn about(&self) -> &About {
         &self.about
     }
     /// The name that the user gave it, else the first thing they asked, else one that a program made. `None`: it has none.
-    pub fn title(&self) -> Option<&str> {
+    pub fn title(&self) -> Option<&Clean> {
         let Titles { given, asked, made, summary } = &self.titles;
-        [given, asked, made, summary].into_iter().flatten().next().map(String::as_str)
+        [given, asked, made, summary].into_iter().flatten().next()
     }
-    /// Whether a person has it with their agent. Not one of a helper that is no more than a tool of another chat, one that a program had
-    /// over the SDK, or a file that is no chat. `None`: it looks like that so far, and a line that comes can change it.
+    /// Whether it is a chat that a person has with their agent, or of a helper in one. Not what a program had over the SDK, or a file that is no
+    /// chat. `None`: nobody can tell yet, or it looks like a program's so far, and a line that comes can change that.
     pub fn is_a_persons(&self) -> Option<bool> {
-        match self.harness {
+        let is = match self.harness {
+            _ if self.is_nameless => Some(false),
+            _ if self.is_helper => Some(true),
             Harness::Claude => self.origin.is_a_persons(),
-            Harness::Codex => self.codex_helper.map(|is_helper| !is_helper),
+            Harness::Codex => self.codex,
             _ => Some(true),
-        }
+        };
+        is.filter(|is| !is || self.about.turns > 0 || self.title().is_some())
     }
 
-    pub fn read<'a>(&mut self, line: &'a Object, each: &mut dyn FnMut(Part<'a>)) {
+    /// Takes in the next line, without its end.
+    pub fn line(&mut self, line: &[u8], each: Each<'_>) {
+        let Some(object) = parse(line) else {
+            // (one of Codex's begins with an object)
+            if self.harness == Harness::Codex && !line.trim_ascii().is_empty() {
+                self.codex.get_or_insert(false);
+            }
+            return;
+        };
+        let (before, has_v1) = (self.about.turns, v1_read(line, &object));
         match self.harness {
-            Harness::Claude => self.claude(line, each),
-            Harness::Codex => self.codex(line, each),
-            Harness::Copilot => self.copilot(line, each),
-            Harness::Pi => self.pi(line, each),
+            Harness::Claude => self.claude(&object, each),
+            Harness::Codex => return self.codex(&object, has_v1, each),
+            Harness::Copilot => self.copilot(&object, each),
+            Harness::Pi => self.pi(&object, each),
             Harness::Antigravity => {}
         }
+        self.about.v1_turns += if has_v1 { self.about.turns - before } else { 0 };
     }
 
-    fn claude<'a>(&mut self, line: &'a Object, each: &mut dyn FnMut(Part<'a>)) {
-        if !self.origin.see(line) {
+    fn claude(&mut self, line: &Object, each: Each<'_>) {
+        // (all lines of a helper are a helper's)
+        if !self.is_helper && !self.origin.see(line) {
             return;
         }
         self.begun_in(filled(line, "cwd"));
         self.goes_on(text(line, "timestamp"));
+        self.with_model(text(line, "model"));
         match claude::line(line) {
             claude::Line::OwnTitle(title) => self.titles.given = as_title(title),
             claude::Line::Title(title) => self.titles.made = as_title(title),
             claude::Line::Summary(title) => self.titles.summary = as_title(title),
             claude::Line::Message(message) => {
                 self.with_model(message.model);
-                self.said(message.is_user, message.text(), each);
-                message.calls().for_each(|call| self.part(What::Call(call), each));
-                message.outcomes().for_each(|outcome| self.part(What::Outcome { tool: None, outcome }, each));
+                self.took(message.id, message.usage);
+                self.said(message.is_user, &message.text(), each);
+                message.calls().for_each(|call| self.calls(call, each));
+                message.outcomes().for_each(|outcome| self.came(None, outcome, each));
             }
             claude::Line::Compacted | claude::Line::Other => {}
         }
     }
 
-    fn codex<'a>(&mut self, line: &'a Object, each: &mut dyn FnMut(Part<'a>)) {
+    fn codex(&mut self, line: &Object, has_v1: bool, each: Each<'_>) {
         self.goes_on(text(line, "timestamp"));
         match codex::line(line) {
             // (one that goes on from another has that one's first line, too, after its own)
-            codex::Line::Start(start) if self.codex_helper.is_none() => {
-                self.codex_helper = Some(start.is_helper);
-                self.about.conversation = start.id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+            codex::Line::Start(start) if self.codex.is_none() => {
+                self.codex = Some(!start.is_helper);
+                self.is_called(start.id);
                 self.begun_in(start.folder);
                 self.with_model(start.model);
                 self.goes_on(start.time.filter(|_| self.about.started.is_none()));
@@ -132,48 +213,60 @@ impl Reader {
             codex::Line::Model(model) => self.with_model(Some(model)),
             codex::Line::Message(message) => {
                 self.with_model(message.model);
-                if !(message.is_user && is_notice(&message.text)) && !message.text.is_empty() && self.turns.is_new(&message) {
-                    self.said(message.is_user, message.text, each);
+                if message.text.is_empty() || message.is_user && self.is_notice(&message.text) {
+                    return;
+                }
+                if self.twins.is_new(&message) {
+                    self.said(message.is_user, &message.text, each);
+                }
+                // (it can have read only the second of two)
+                self.about.v1_turns += u32::from(has_v1 && self.v1_twins.is_new(&message));
+            }
+            codex::Line::Call(call) => self.calls(call, each),
+            codex::Line::Outcome(outcome) => self.came(None, outcome, each),
+            codex::Line::Tokens(Some(all)) => {
+                let work = &mut self.about.work;
+                for (sum, now) in [(&mut work.tokens_in, all.input), (&mut work.tokens_out, all.output), (&mut work.tokens_from_cache, all.cache_read)] {
+                    *sum = (*sum).max(Some(now));
                 }
             }
-            codex::Line::Call(call) => self.part(What::Call(call), each),
-            codex::Line::Outcome(outcome) => self.part(What::Outcome { tool: None, outcome }, each),
-            codex::Line::Start(_) | codex::Line::Tokens(_) | codex::Line::Aborted | codex::Line::Other => {}
+            codex::Line::Aborted => self.is_broken_off(),
+            // (one without anything in it)
+            codex::Line::Other if text(line, "type") == Some("session_meta") => drop(self.codex.get_or_insert(false)),
+            codex::Line::Start(_) | codex::Line::Tokens(None) | codex::Line::Other => {}
         }
     }
 
-    fn copilot<'a>(&mut self, line: &'a Object, each: &mut dyn FnMut(Part<'a>)) {
+    fn copilot(&mut self, line: &Object, each: Each<'_>) {
         self.goes_on(text(line, "timestamp"));
         match copilot::line(line) {
             copilot::Line::Start(start) => {
-                if !start.is_resumed && self.about.conversation.is_none() {
-                    self.about.conversation = start.id.filter(|id| !id.is_empty()).map(str::to_owned);
-                }
+                self.is_called(start.id.filter(|_| !start.is_resumed));
                 self.begun_in(start.folder);
                 self.with_model(start.model);
                 self.goes_on(start.time.filter(|_| self.about.started.is_none()));
             }
             copilot::Line::Model(model) => self.with_model(Some(model)),
-            copilot::Line::User(text) => self.said(true, text.into(), each),
+            copilot::Line::User(text) => self.said(true, text, each),
             copilot::Line::Answer { text, model } => {
                 self.with_model(model);
-                self.said(false, text.into(), each);
+                self.said(false, text, each);
             }
-            copilot::Line::Call(call) => self.part(What::Call(call), each),
-            copilot::Line::Outcome(outcome) => self.part(What::Outcome { tool: None, outcome }, each),
-            copilot::Line::Skill { .. } | copilot::Line::Aborted | copilot::Line::Other => {}
+            copilot::Line::Call(call) => self.calls(call, each),
+            copilot::Line::Outcome(outcome) => self.came(None, outcome, each),
+            copilot::Line::Aborted => self.is_broken_off(),
+            copilot::Line::Skill { .. } | copilot::Line::Other => {}
         }
     }
 
-    fn pi<'a>(&mut self, line: &'a Object, each: &mut dyn FnMut(Part<'a>)) {
+    fn pi(&mut self, line: &Object, each: Each<'_>) {
         self.goes_on(text(line, "timestamp"));
         match pi::line(line) {
             pi::Line::Start(header) => {
-                if self.about.conversation.is_none() {
-                    self.about.conversation = header.id.filter(|id| !id.is_empty()).map(str::to_owned);
-                }
+                self.is_called(header.id);
                 self.begun_in(header.folder);
                 self.with_model(header.full_model().as_deref());
+                self.with_role(|| pi::role_of(line));
             }
             // (an empty one takes the name away again)
             pi::Line::Name(name) => self.titles.given = as_title(name),
@@ -181,83 +274,178 @@ impl Reader {
                 let full = provider.map_or_else(|| model.to_owned(), |provider| format!("{provider}/{model}"));
                 self.with_model(Some(&full));
             }
-            pi::Line::Custom { kind: "pi-goal", data: Some(data) } if self.titles.made.is_none() => {
-                self.titles.made = object(data, "goal").and_then(|goal| text(goal, "objective")).and_then(as_title);
+            pi::Line::Custom { kind, data: Some(data) } => {
+                self.with_role(|| pi::role_of(data));
+                if kind == "pi-goal" && self.titles.made.is_none() {
+                    self.titles.made = object(data, "goal").and_then(|goal| text(goal, "objective")).and_then(as_title);
+                }
             }
-            pi::Line::Instructions { role } => self.with_role(role),
+            pi::Line::Instructions { role } => self.with_role(|| role),
             pi::Line::Message(message) => {
                 self.with_model(message.model);
-                if text(line, "timestamp").is_none() {
-                    self.is_at(message.time.map(|ms| (ms / 1000) as i64));
+                self.took(None, message.usage);
+                if message.stop_reason == Some("aborted") {
+                    self.is_broken_off();
                 }
+                self.is_from(message.time, line);
                 let said = message.text();
-                self.with_role(pi::active_agent(&said).filter(|_| message.is_user));
-                self.said(message.is_user, said, each);
-                message.calls().for_each(|call| self.part(What::Call(call), each));
+                self.with_role(|| pi::active_agent(&said).filter(|_| message.is_user));
+                self.said(message.is_user, &said, each);
+                message.calls().for_each(|call| self.calls(call, each));
             }
-            pi::Line::Outcome { tool, outcome, .. } => self.part(What::Outcome { tool: Some(tool).filter(|tool| !tool.is_empty()), outcome }, each),
-            pi::Line::Model { .. } | pi::Line::Compacted { .. } | pi::Line::BranchSummary { .. } | pi::Line::Custom { .. } | pi::Line::Other => {}
+            pi::Line::Outcome { tool, outcome, time, .. } => {
+                self.is_from(time, line);
+                self.came(Some(tool).filter(|tool| !tool.is_empty()), outcome, each);
+            }
+            pi::Line::Compacted { usage, .. } | pi::Line::BranchSummary { usage } => self.took(None, usage),
+            pi::Line::Model { .. } | pi::Line::Custom { .. } | pi::Line::Other => {}
         }
     }
 
     // ---- what they have in common
 
-    fn part<'a>(&self, what: What<'a>, each: &mut dyn FnMut(Part<'a>)) {
+    fn part(&self, what: What<'_>, each: Each<'_>) {
         each(Part { turn: self.about.turns, at: self.now, what });
     }
-    fn said<'a>(&mut self, by_user: bool, text: String, each: &mut dyn FnMut(Part<'a>)) {
+    fn said(&mut self, by_user: bool, text: &str, each: Each<'_>) {
         let text = text.trim();
-        if text.is_empty() || by_user && is_notice(text) {
+        if text.is_empty() || by_user && self.is_notice(text) {
             return;
         }
-        if by_user && self.titles.asked.is_none() {
-            self.titles.asked = as_title(text);
+        if by_user {
+            self.is_interrupted = false;
+            if self.titles.asked.is_none() {
+                self.titles.asked = as_title(text);
+            }
         }
         self.about.turns += 1;
         self.part(What::Said { by_user, text: text.into() }, each);
     }
-    fn begun_in(&mut self, folder: Option<&str>) {
-        if self.about.folder.is_none() {
-            self.about.folder = folder.filter(|folder| folder.starts_with('/')).map(str::to_owned);
+    /// Whether a program wrote a text of the user's. It can say that the user broke off a turn.
+    fn is_notice(&mut self, text: &str) -> bool {
+        if INTERRUPTED.iter().any(|begin| text.starts_with(begin)) {
+            self.is_broken_off();
         }
+        is_notice(text)
+    }
+    fn is_broken_off(&mut self) {
+        if !std::mem::replace(&mut self.is_interrupted, true) {
+            add(&mut self.about.work.interrupted, 1);
+        }
+    }
+    fn calls(&mut self, call: Call<'_>, each: Each<'_>) {
+        add(&mut self.about.work.calls, 1);
+        if calls::only_searches(&call) {
+            if self.searches.len() >= calls::WAITING {
+                self.searches.clear();
+            }
+            self.searches.insert(hash(call.id));
+        }
+        self.part(What::Call(call), each);
+    }
+    fn came(&mut self, tool: Option<&str>, outcome: Outcome<'_>, each: Each<'_>) {
+        let failed = calls::failed(&outcome);
+        let counts = failed && !(self.searches.remove(&hash(outcome.id)) && calls::found_nothing(&outcome.text));
+        self.failed = if counts { self.failed + 1 } else { 0 };
+        let work = &mut self.about.work;
+        add(&mut work.failed_calls, u64::from(counts));
+        work.failed_in_a_row = work.failed_in_a_row.max(Some(self.failed));
+        if failed && calls::was_denied(&outcome.text) {
+            self.is_broken_off();
+        }
+        self.part(What::Outcome { tool, outcome, failed }, each);
+    }
+    /// What an answer took. `id`: the same one can be told again, with more.
+    fn took(&mut self, id: Option<&str>, usage: Option<Usage>) {
+        let Some(usage) = usage else { return };
+        let now = [usage.input, usage.output, usage.cache_read, (usage.cost * 1e6).round() as u64];
+        let id = id.filter(|id| !id.is_empty()).map(hash);
+        let before = self.last.filter(|(last, _)| Some(*last) == id).map_or([0; 4], |it| it.1);
+        let all: [u64; 4] = std::array::from_fn(|n| now[n].max(before[n]));
+        let Work { tokens_in, tokens_out, tokens_from_cache, cost, .. } = &mut self.about.work;
+        for (n, sum) in [tokens_in, tokens_out, tokens_from_cache].into_iter().enumerate() {
+            add(sum, all[n] - before[n]);
+        }
+        // (0 is none that was said)
+        if all[3] > before[3] {
+            add(cost, all[3] - before[3]);
+        }
+        self.last = id.map(|id| (id, all));
+    }
+    fn is_called(&mut self, id: Option<&str>) {
+        if let Some(id) = id.map(str::trim).filter(|id| !id.is_empty() && !self.is_nameless && self.about.conversation.is_none()) {
+            self.about.conversation = key(id);
+            self.is_nameless = self.about.conversation.is_none();
+        }
+    }
+    fn begun_in(&mut self, folder: Option<&str>) {
+        let Some(folder) = folder.filter(|folder| !self.has_folder && folder.starts_with('/')) else { return };
+        self.has_folder = true;
+        self.about.folder = key(folder);
     }
     fn with_model(&mut self, model: Option<&str>) {
         // (what Claude Code writes itself is by the model `<synthetic>`)
-        if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty() && !model.starts_with('<')) {
+        let model = model.map(str::trim).filter(|model| !model.is_empty() && !model.starts_with('<'));
+        if let Some(model) = model.filter(|model| self.about.model.as_deref() != Some(model)) {
             self.about.model = Some(model.into());
         }
     }
-    fn with_role(&mut self, role: Option<String>) {
-        if self.about.role.is_none() {
-            self.about.role = role;
+    /// (An agent of the user's own can be asked about a role, too.)
+    fn with_role(&mut self, role: impl FnOnce() -> Option<String>) {
+        if self.is_helper
+            && !self.has_role
+            && let Some(role) = role()
+        {
+            (self.about.role, self.has_role) = (Some(role.into()), true);
         }
     }
     fn goes_on(&mut self, time: Option<&str>) {
-        self.is_at(time.and_then(|time| time.trim().parse::<jiff::Timestamp>().ok()).map(jiff::Timestamp::as_second));
+        self.is_at(time.and_then(|time| time.trim().parse::<jiff::Timestamp>().ok()).map(jiff::Timestamp::as_second), true);
     }
-    fn is_at(&mut self, time: Option<i64>) {
+    /// A message has a time of its own, in milliseconds. It happened then if its line says none.
+    fn is_from(&mut self, time: Option<u64>, line: &Object) {
+        self.is_at(time.map(|time| (time / 1000) as i64), text(line, "timestamp").is_none());
+    }
+    fn is_at(&mut self, time: Option<i64>, is_now: bool) {
         let Some(at) = time.filter(|at| *at > 0) else { return };
-        self.now = at;
+        self.now = if is_now { at } else { self.now };
         self.about.started = Some(self.about.started.map_or(at, |started| started.min(at)));
-        self.about.ended = Some(self.about.ended.map_or(at, |ended| ended.max(at)));
+        self.about.ended = self.about.ended.max(Some(at));
     }
+}
+fn add(sum: &mut Option<u64>, more: u64) {
+    *sum = Some(sum.unwrap_or(0).saturating_add(more));
 }
 
-/// The first line of a text, without secrets. v1 cut it as long.
-fn as_title(text: &str) -> Option<String> {
+/// Whether v1 read a line. It passed over a long one, one with much in one another, and one that doesn't begin at once.
+fn v1_read(line: &[u8], object: &Object) -> bool {
+    const LONGEST: usize = 64 * 1024;
+    const DEEPEST: usize = 64;
+    fn fits(value: &Value, left: usize) -> bool {
+        match value {
+            Value::Object(all) => left > 0 && all.values().all(|it| fits(it, left - 1)),
+            Value::Array(all) => left > 0 && all.iter().all(|it| fits(it, left - 1)),
+            _ => true,
+        }
+    }
+    line.starts_with(b"{") && line.len() <= LONGEST && object.values().all(|it| fits(it, DEEPEST - 1))
+}
+
+/// The first line of a text. v1 cut it as long.
+fn as_title(text: &str) -> Option<Clean> {
     const LONGEST: usize = 80;
     // (all of the text is looked at: a secret can begin on its first line and end on another)
-    let clean = hidden(text.trim());
+    let clean = Clean::of(text.trim());
     let line: String = clean.lines().next()?.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let title = line[..line.floor_char_boundary(LONGEST)].trim();
-    (!title.is_empty()).then(|| title.to_owned())
+    Some(Clean::of(line.trim_start()).cut(LONGEST)).filter(|title| !title.is_empty())
 }
+
+/// How a text begins that says that the user broke off a turn.
+const INTERRUPTED: [&str; 2] = ["[Request interrupted", "<turn_aborted>"];
 
 /// Whether a text of the user's is one that a program wrote: a command's output, a reminder, the end of a helper, a stop.
 pub fn is_notice(text: &str) -> bool {
-    const BEGIN: [&str; 26] = [
-        "[Request interrupted",
-        "<turn_aborted>",
+    const BEGIN: [&str; 24] = [
         "<command-name>",
         "<command-message>",
         "<command-args>",
@@ -284,5 +472,5 @@ pub fn is_notice(text: &str) -> bool {
         "<collaboration_mode>",
     ];
     let text = text.trim_start();
-    BEGIN.iter().any(|begin| text.starts_with(begin))
+    INTERRUPTED.iter().chain(&BEGIN).any(|begin| text.starts_with(begin))
 }

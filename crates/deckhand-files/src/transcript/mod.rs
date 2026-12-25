@@ -10,6 +10,7 @@ pub mod antigravity;
 mod before;
 mod calls;
 pub mod claude;
+mod clean;
 pub mod codex;
 pub mod copilot;
 mod find;
@@ -19,16 +20,17 @@ pub mod pi;
 mod reader;
 
 pub use before::Before;
-pub use find::Named;
+pub use clean::Clean;
+pub use find::{Helper, Named};
 pub use indexer::{Indexer, PIECE, Piece, Said};
-#[cfg(feature = "zstd")]
-pub use lines::unpacked;
 pub use lines::{Limits, Line, Lines, LinesError, Place};
-pub use reader::{About, Part, Reader, What, is_notice};
+#[cfg(feature = "zstd")]
+pub use lines::{Unpacker, unpacked};
+pub use reader::{About, Part, Reader, What, Work, is_notice};
 
-/// All of a text at once: what is cut off can say that the rest is a secret.
-use crate::secrets::hidden_with_addresses as hidden;
+use clean::key;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 pub type Object = Map<String, Value>;
 
@@ -123,6 +125,19 @@ fn as_count(value: &Value) -> Option<u64> {
 /// A sum of money. What is negative or no number is 0.
 fn cost(object: &Object, key: &str) -> f64 {
     object.get(key).and_then(Value::as_f64).unwrap_or(0.0).max(0.0)
+}
+
+/// A time in seconds or milliseconds since 1970, in milliseconds. (Nothing here is of a year that could be both.)
+fn milliseconds(object: &Object, key: &str) -> Option<u64> {
+    const MILLISECONDS: u64 = 1_000_000_000_000;
+    let time = object.get(key).and_then(as_count)?;
+    Some(if time < MILLISECONDS { time * 1000 } else { time })
+}
+
+/// What stands for an id where the id itself may not be stored.
+fn hash(id: &str) -> u64 {
+    let hash: [u8; 32] = Sha256::digest(id).into();
+    u64::from_le_bytes(*hash.first_chunk().expect("it is longer"))
 }
 
 /// The objects in a list.

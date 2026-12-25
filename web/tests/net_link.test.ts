@@ -456,7 +456,9 @@ test("an image comes in as many pieces as it needs", async () => {
   await core.clock.pass(50);
   const ended = await run;
   assert.ok(ended.end === "ok");
-  assert.deepEqual(await page.payload(ended.reply.image), { end: "whole", bytes: image });
+  const got = await page.payload(ended.reply.image);
+  assert.ok(got.end === "whole", "it is lost");
+  assert.ok(Buffer.from(got.bytes).equals(image)); // (`deepEqual` would write out every byte)
   core.check();
 });
 

@@ -219,11 +219,16 @@ test("a file is read by its path without a tab: after each lost link too, and a 
 
 test("a file that a tab opened while the core hadn't said yet which document it is stays open for that tab", async () => {
   const { core, browser, page } = await connected({ views: tabs(tab(shows)) }), docs = Documents.get(page);
-  core.on("doc.open", () => reply("ab"));
+  core.on("doc.open", () => LATER);
   const read = docs.reads(FILE), leaves = read.enters(null, false);
+  await core.clock.pass(5);
   const file = docs.open(DOC, TAB);
   file.enters(TAB, true);
+  await core.clock.pass(5);
   assert.notEqual(file, read);
+  for (const id of core.runningAll("doc.open")) core.finish(id, reply("ab"));
+  await core.clock.pass(20);
+  assert.deepEqual([read, file].map((it) => it.state.getState().layers?.text), ["ab", "ab"]);
   leaves();
   await core.clock.pass(20);
   core.say({ type: "doc.patch", doc: DOC, rev: 2, by: "9", changes: [{ at: 0, delete: 0, insert: "x" }] });
@@ -301,17 +306,21 @@ test("of two texts the user takes one, and the other is never gone before that",
     it.core.on("doc.edit", () => LATER);
     it.types("x");
     await it.core.clock.pass(5);
+    it.file.save();
     it.core.on("doc.open", () => reply("0ab\n", { rev: 9, oldest_base: 5 }));
     it.core.on("doc.edit", () => ({ rev: 10, rebased: false }));
+    it.core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
     it.core.restart();
     await it.core.clock.pass(3000);
     // nothing is typed or sent meanwhile, and another lost link changes nothing
     it.types("z");
     it.browser.cut();
     await it.core.clock.pass(3000);
-    assert.deepEqual([it.text(), it.state().mine, it.edits().length], ["0ab\n", "ab\nx", 1]);
+    const saves = () => it.core.did.flatMap(({ command }) => (command.type === "doc.save" ? [command.rev] : []));
+    assert.deepEqual([it.text(), it.state().mine, it.edits().length, saves()], ["0ab\n", "ab\nx", 1, []], "and no text is saved that the user didn't choose");
     it.file.chooses(mine);
     await it.core.clock.pass(20);
+    assert.deepEqual(saves(), [mine ? 10 : 9]);
     assert.deepEqual([it.text(), it.state().mine, it.edits().slice(1)], [mine ? "ab\nx" : "0ab\n", null, mine ? [[9, "0-1+", "4-0+x"]] : []]);
   }
 });

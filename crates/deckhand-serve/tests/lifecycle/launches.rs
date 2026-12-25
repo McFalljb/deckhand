@@ -1,4 +1,4 @@
-//! Launching: a holder and a core run afterwards, one of each, whatever was there before.
+//! Launching: a core runs afterwards, and the holder that it starts if there is none: one of each, whatever was there before.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -49,9 +49,9 @@ fn from_nothing_a_holder_and_a_core_run() {
     rig.check_one_of_each();
     let (holder, core) = (rig.holder(), rig.core());
     let lines: Vec<_> = done.lines().filter(|line| !line.contains("started directly")).collect();
-    assert!(lines[0].starts_with(&format!("started the session holder of version {version} (process {holder})")), "{done}");
-    assert!(lines[1].starts_with(&format!("started the core of version {version} (process {core})")), "{done}");
-    assert_eq!(lines.len(), 2, "{done}");
+    assert!(lines.len() == 1 && lines[0].starts_with(&format!("started the core of version {version} (process {core})")), "{done}");
+    // what there is to say of the holder, the core says
+    assert!(rig.log("core.log").contains(&format!("started the session holder of version {version} (process {holder})")), "{}", rig.log("core.log"));
     println!("from nothing: {took:?}");
 
     let [start] = &rig.starts()[..] else { panic!("one core was started") };
@@ -117,9 +117,10 @@ fn launches_at_once_start_one_of_each() {
         let done: Vec<_> = all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect();
         rig.check_one_of_each();
         assert_eq!(rig.starts().len(), round, "{done:?}");
-        for (what, count) in [("started the session holder", 1), ("started the core", 1), ("runs already", 5)] {
+        for (what, count) in [("started the core", 1), ("runs already", 5)] {
             assert_eq!(done.iter().filter(|said| said.contains(what)).count(), count, "{done:?}");
         }
+        assert_eq!(rig.log("core.log").matches("started the session holder").count(), round);
         // and once more from nothing. The holder first, or it would start another core
         rig.kill(rig.holder());
         rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
@@ -170,9 +171,10 @@ fn a_socket_that_is_not_deckhands_is_named() {
         return;
     }
     let said = done.unwrap();
-    let who = format!("process {} listens on {}, and isn't Deckhand's", std::process::id(), holders.display());
-    assert!(said.contains(&who) && said.contains("started the core"), "{said}");
+    assert!(said.contains("started the core"), "{said}");
     rig.wait_until("both run", || rig.processes().len() == 2);
+    let who = format!("process {} listens on {}, and isn't Deckhand's", std::process::id(), holders.display());
+    assert!(rig.log("core.log").contains(&who), "{}", rig.log("core.log"));
     // where a core listens there is no way around it
     rig.kill(rig.holder());
     rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
@@ -219,19 +221,17 @@ fn a_core_that_ends_or_hangs_is_told_in_a_sentence() {
     let why = rig.launch().unwrap_err();
     assert!(begin.elapsed() < SOON / 2, "nobody waits for one that has ended: {:?}", begin.elapsed());
     assert!(why.contains("the core was started (process ") && why.contains("ended at once (exit") && why.contains("core.log: the core's store is broken"), "{why}");
-    assert_eq!((rig.starts().len(), rig.running("serve")), (1, vec![]), "it isn't tried in another way");
-    let holder = rig.holder();
+    assert_eq!((rig.starts().len(), rig.processes()), (1, vec![]), "it isn't tried in another way, and it started no holder");
 
     rig.play(json!({ "core": "hangs" }));
     let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
     assert!(why.contains("doesn't answer yet") && why.contains("core.log"), "{why}");
     let core = rig.core(); // it may be busy with what is the user's
-    assert_eq!(rig.holder(), holder);
     // another one is started, and finds it. Nobody can say which one that is
     let why = rig.launch_within(Duration::from_secs(8)).unwrap_err();
     assert!(why.contains(&format!("the core is there already, by its lock on {}, but it doesn't answer", rig.data.join("v2").display())), "{why}");
     assert!(why.contains("log out and in again, or restart") && !why.contains(&core.to_string()), "{why}");
-    assert_eq!((rig.starts().len(), rig.core(), rig.holder()), (3, core, holder));
+    assert_eq!((rig.starts().len(), rig.core()), (3, core));
     rig.kill(rig.core());
     rig.play(json!({ "core": "runs" }));
     rig.launch().unwrap();
@@ -262,10 +262,13 @@ fn whoever_had_the_lock_can_be_gone_by_now() {
     }
     // it stays: then nobody is named, since nobody can know who that is, and the core goes on without a holder
     let _held = lock::be_the_one(&place).unwrap().unwrap();
+    rig.play(json!({ "core": "serves" }));
     let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap();
-    assert!(said.contains(&format!("the session holder is there already, by its lock on {}, but it doesn't answer", place.display())), "{said}");
-    assert!(said.contains("log out and in again, or restart") && !said.contains(&std::process::id().to_string()), "{said}");
-    assert!(said.contains("The core goes on without it") && said.contains(&format!("(process {}", rig.core())), "{said}");
+    assert!(said.contains(&format!("(process {}", rig.core())), "{said}");
+    let why = format!("the session holder is there already, by its lock on {}, but it doesn't answer", place.display());
+    rig.wait_until("the core says so", || rig.log("core.log").contains(&why));
+    let said = rig.log("core.log");
+    assert!(said.contains("log out and in again, or restart") && !said.contains(&format!("process {}", std::process::id())), "{said}");
 }
 
 /// Two things that a person does something else about.
@@ -299,18 +302,25 @@ fn a_log_that_cannot_be_written_is_told() {
     for (n, (what, plant)) in plant.into_iter().enumerate() {
         logs.iter().for_each(|log| plant(log));
         let said = rig.launch().unwrap();
-        assert!(logs.iter().all(|log| said.contains(&format!("{} can't be written", log.display()))), "{what}: {said}");
-        assert!(said.contains("started the session holder") && said.contains("started the core"), "{what}: {said}");
+        let is_told = |said: &str, log: &Path| said.contains(&format!("{} can't be written", log.display()));
+        assert!(is_told(&said, &logs[0]) && said.contains("started the core"), "{what}: {said}");
         rig.check_one_of_each();
         // the holder, too, starts one without a log
         rig.kill(rig.core());
-        rig.wait_for_starts(2 * n + 2);
+        rig.wait_for_starts(3 * n + 2);
         rig.check_one_of_each();
-        rig.kill(rig.holder());
-        rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
         for log in &logs {
+            rig.kill(rig.holder());
+            rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
             let _ = if log.symlink_metadata().unwrap().is_dir() { fs::remove_dir(log) } else { fs::remove_file(log) };
+            // of the holder's the core says it, once that has a log itself
+            if *log == logs[0] {
+                let said = rig.launch().unwrap();
+                rig.check_one_of_each();
+                assert!(!said.contains("can't be written") && is_told(&rig.log("core.log"), &logs[1]), "{what}: {said}");
+            }
         }
+        fs::remove_file(&logs[0]).unwrap();
     }
     assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "somebody's");
     // and what one says that fails at once is lost, and nobody waits for it
@@ -328,7 +338,7 @@ fn a_log_that_cannot_be_written_is_told() {
     rig.check_one_of_each();
 }
 
-/// The window that asked for it is gone, say. Its first word is about the holder, and without a core that is of no use.
+/// The window that asked for it is gone, say. The first word comes before there is a core: that the system refuses to start one.
 fn a_launch_goes_on_when_nobody_listens_to_it() {
     let rig = Rig::new();
     rig.install(&rig.package("one"));
@@ -364,9 +374,7 @@ fn who_is_from_a_login_that_has_ended_is_replaced() {
     let said = rig.launch().unwrap();
     rig.check_one_of_each();
     assert!(rig.holder() != holder && rig.core() != core);
-    for what in ["the core", "the session holder"] {
-        assert!(said.contains(&format!("{what} (process ")) && said.contains(&format!("started {what}")), "{said}");
-    }
+    assert!(["the core", "the session holder"].iter().all(|what| said.contains(&format!("{what} (process "))) && said.contains("started the core"), "{said}");
     assert_eq!(rig.starts().len(), 2, "the holder's own start of a core was not needed");
     assert!(rig.launch().unwrap().contains("runs already"));
 }

@@ -16,7 +16,7 @@ const KNOCKS: Duration = Duration::from_secs(2);
 
 /// A program of Deckhand's at the other end of a socket.
 #[derive(Debug)]
-pub(super) struct Found {
+pub struct Found {
     pub pid: Pid,
     /// Tells it from a later process with its number.
     pub born: u64,

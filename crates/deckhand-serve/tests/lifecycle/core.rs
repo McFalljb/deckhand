@@ -8,7 +8,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    os::{fd::AsFd, unix::fs::FileExt},
+    io::ErrorKind,
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::fs::FileExt,
+    },
     path::{Path, PathBuf},
     process::{Child, ExitStatus},
     time::{Duration, Instant},
@@ -47,6 +51,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_core_that_is_told_to_end_before_it_began_leaves_as_any_other", a_core_that_is_told_to_end_before_it_began_leaves_as_any_other),
     ("in_any_order_the_core_that_was_launched_last_is_the_one", in_any_order_the_core_that_was_launched_last_is_the_one),
     ("whatever_the_holder_does_a_core_serves_in_time", whatever_the_holder_does_a_core_serves_in_time),
+    #[cfg(target_os = "linux")]
+    ("a_core_that_ends_while_somebody_launches_is_no_core_that_runs", a_core_that_ends_while_somebody_launches_is_no_core_that_runs),
     #[cfg(target_os = "linux")]
     ("nothing_of_a_core_outlives_its_lock", nothing_of_a_core_outlives_its_lock),
     ("a_core_that_isnt_awaited_gives_way", a_core_that_isnt_awaited_gives_way),
@@ -744,6 +750,8 @@ fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
 /// opens Deckhand once more. That one is the core at the end, there is no other one, and its program runs, although every older
 /// core said that nothing is to be kept. Its program is started in its place by a core that the test plays, with its lock. Then it
 /// is closed and opened at once: the next one is another core, and the program runs on.
+///
+/// And whoever is told by a launch that a core runs finds that one, unless it began to end after that.
 fn in_any_order_the_core_that_was_launched_last_is_the_one() {
     let mut rigs = vec![];
     for n in 0..HOLDERS {
@@ -759,6 +767,22 @@ fn in_any_order_the_core_that_was_launched_last_is_the_one() {
         let all: Vec<_> = rigs.into_iter().map(|(n, rig)| scope.spawn(move || orders(&rig, n + 1))).collect();
         all.into_iter().for_each(|one| one.join().unwrap());
     });
+}
+/// The cores that let somebody in, looked at all the time, and since when each doesn't any more.
+type Cores = std::sync::Arc<std::sync::Mutex<BTreeMap<i32, Option<Instant>>>>;
+/// Until nobody else has the list.
+fn watches(rig: &Rig, cores: &std::sync::Weak<std::sync::Mutex<BTreeMap<i32, Option<Instant>>>>) {
+    while let Some(cores) = cores.upgrade() {
+        std::thread::sleep(Duration::from_millis(5));
+        let there = match sock::connect(&places::run_v2(&rig.run).join(places::CORE_SOCKET)) {
+            Ok(link) => Some(deckhand_trust::peer_read_token(link.as_raw_fd()).0.pid),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => continue, // (it is there, and busy)
+            Err(_) => None,
+        };
+        let mut cores = cores.lock().unwrap();
+        cores.iter_mut().filter(|(core, gone)| Some(**core) != there && gone.is_none()).for_each(|(_, gone)| *gone = Some(Instant::now()));
+        there.map(|core| cores.entry(core).or_insert(None));
+    }
 }
 fn orders(rig: &Rig, seed: u64) {
     let mut chance = Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
@@ -780,23 +804,36 @@ fn orders(rig: &Rig, seed: u64) {
         drop(lock);
         all_children(rig, &[]);
 
-        let (mut done, mut launches) = (vec![], vec![]);
-        for _ in 0..3 + chance.below(5) {
-            let act = chance.below(6);
-            done.push(["launch", "launch", "quit", "kill", "stop", "go on"][act as usize]);
-            match act {
-                0 | 1 => launches
-                    .push(rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap()),
-                2 => tell("serve", libc::SIGTERM),
-                3 => tell("serve", libc::SIGKILL),
-                4 => tell("hold", libc::SIGSTOP),
-                _ => tell("hold", libc::SIGCONT),
+        let mut done = vec![];
+        let (said, cores) = std::thread::scope(|scope| {
+            let (mut launches, cores) = (vec![], Cores::default());
+            let watched = std::sync::Arc::downgrade(&cores);
+            scope.spawn(move || watches(rig, &watched));
+            for _ in 0..3 + chance.below(5) {
+                let act = chance.below(6);
+                done.push(["launch", "launch", "quit", "kill", "stop", "go on"][act as usize]);
+                match act {
+                    0 | 1 => launches.push(scope.spawn(|| (rig.launch(), Instant::now()))),
+                    2 => tell("serve", libc::SIGTERM),
+                    3 => tell("serve", libc::SIGKILL),
+                    4 => tell("hold", libc::SIGSTOP),
+                    _ => tell("hold", libc::SIGCONT),
+                }
+                std::thread::sleep(Duration::from_millis([0, 20, 200, 1500][chance.below(4) as usize]));
             }
-            std::thread::sleep(Duration::from_millis([0, 20, 200, 1500][chance.below(4) as usize]));
-        }
-        tell("hold", libc::SIGCONT);
-        rig.launch().unwrap(); // (a holder goes if it has nothing for ten seconds: they begin anew now)
+            tell("hold", libc::SIGCONT);
+            let said: Vec<_> = launches.into_iter().map(|launch| launch.join().unwrap()).collect();
+            let cores = cores.lock().unwrap().clone();
+            (said, cores)
+        });
         let at = format!("order {seed}.{n}: {done:?}");
+        for (said, then) in said {
+            // (some are killed as they begin, and a launch says that. Whoever launches takes a moment to end, more on a busy machine)
+            let Ok(said) = said else { continue };
+            let had_gone = cores.iter().find(|(core, gone)| said.contains(&format!("(process {core}")) && gone.is_some_and(|gone| gone + Duration::from_secs(2) < then));
+            assert!(had_gone.is_none(), "{at}: {said}, and that one had ended long before");
+        }
+        rig.launch().unwrap(); // (a holder goes if it has nothing for ten seconds: they begin anew now)
 
         let lock = instead();
         let mut last = Played::new(rig);
@@ -808,9 +845,6 @@ fn orders(rig: &Rig, seed: u64) {
         last.leaves(Leave::Stay);
         drop(lock);
         let said = rig.launch().unwrap_or_else(|why| panic!("{at}: {why}"));
-        for mut launch in launches {
-            launch.wait().unwrap();
-        }
         all_is_well(rig, &[n]);
         assert!(said.contains(&format!("(process {}", rig.core())), "{at}: {said}");
 
@@ -826,32 +860,50 @@ fn orders(rig: &Rig, seed: u64) {
 // ---- how long a core waits for its holder
 
 /// Each holder is played, and does as much as it is named after. Whatever that is: the core serves soon, without one if need be,
-/// and whoever launches it has a core.
+/// and whoever launches it has a core, also if systemd takes the time that it can take.
 ///
 /// This shows that the parts are connected. That no core is ever late, whatever comes in which order, is shown with a clock that is
 /// made up: `holder::tests::no_core_serves_later_than_it_may`.
 fn whatever_the_holder_does_a_core_serves_in_time() {
     const ALL: [&str; 9] = ["says nothing", "reads nothing", "welcomes and lists nothing", "welcomes after 6 s", "hangs up after 5 s", "never listens", "ends", "takes a link and ends", "isn't there"];
     // (a version that lacks a program isn't launched at all: `a_version_that_was_changed_is_not_started`)
-    let mut late: Vec<_> = ALL.into_iter().flat_map(|how| [(how, false), (how, true)]).filter(|it| *it != ("isn't there", true)).collect();
+    let mut late: Vec<_> = ALL.into_iter().flat_map(|how| [(how, By::Itself), (how, By::ALaunch)]).filter(|it| *it != ("isn't there", By::ALaunch)).collect();
+    #[cfg(target_os = "linux")]
+    late.extend(["says nothing", "never listens"].into_iter().flat_map(|how| [(how, By::ALaunchWithout("scope")), (how, By::ALaunchWithout("unit"))]));
     // (a busy machine only ever adds to the time)
     for n in 1..=3 {
         // (macOS looks at every new program before it runs, one after the other)
-        let at_once = if cfg!(target_os = "macos") { 4 } else { ALL.len() * 2 };
-        let is_late = |some: &[(&'static str, bool)]| {
+        let at_once = if cfg!(target_os = "macos") { 4 } else { late.len().max(1) };
+        let is_late = |some: &[(&'static str, By)]| {
             std::thread::scope(|scope| {
                 let some: Vec<_> = some.iter().map(|it| (*it, scope.spawn(|| comes_in_time(it.0, it.1)))).collect();
                 some.into_iter().filter_map(|(it, one)| (!one.join().unwrap()).then_some(it)).collect::<Vec<_>>()
             })
         };
         late = late.chunks(at_once).flat_map(is_late).collect();
-        late.iter().for_each(|(how, launches)| println!("LATE in try {n} of 3: {how}{}", if *launches { ", launched" } else { "" }));
+        late.iter().for_each(|it| println!("LATE in try {n} of 3: {it:?}"));
     }
-    assert!(late.is_empty(), "late each time, launched or not: {late:?}");
+    assert!(late.is_empty(), "late each time: {late:?}");
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Itself,
+    ALaunch,
+    /// systemd is asked for one of these, and nothing comes of it.
+    #[cfg(target_os = "linux")]
+    ALaunchWithout(&'static str),
 }
 /// Within 8.5 s from its own beginning, or, if it is launched, before the launcher gives up.
-fn comes_in_time(how: &str, launches: bool) -> bool {
-    let rig = Rig::new();
+fn comes_in_time(how: &str, by: By) -> bool {
+    let rig = match by {
+        By::Itself | By::ALaunch => Rig::new(),
+        #[cfg(target_os = "linux")]
+        By::ALaunchWithout(what) => {
+            let rig = crate::units::with_tools(if what == "unit" { Rig::at_home() } else { Rig::new() });
+            rig.play(json!({ what: "hangs" }));
+            rig
+        }
+    };
     rig.play(json!({ "core": "serves", "holder": how }));
     rig.install(&rig.package_with_no_holder());
     if how == "isn't there" {
@@ -860,10 +912,10 @@ fn comes_in_time(how: &str, launches: bool) -> bool {
         fs::remove_file(holder).unwrap();
     }
     places::prepare_run(&rig.run).unwrap();
-    if launches {
+    if by != By::Itself {
         let begin = Instant::now();
         let said = rig.launch_within(deckhand_serve::launch::LIMIT);
-        println!("launch  {how:<28}{:>8.2?}  {}", begin.elapsed(), said.as_ref().map_or_else(|why| why.as_str(), |_| ""));
+        println!("{by:?}  {how:<28}{:>8.2?}  {}", begin.elapsed(), said.as_ref().map_or_else(|why| why.as_str(), |_| ""));
         assert!(said.as_ref().is_err() || answers(&rig) && said.as_ref().unwrap().contains(&format!("(process {}", rig.core())), "{how}: {said:?}");
         return said.is_ok();
     }
@@ -872,8 +924,30 @@ fn comes_in_time(how: &str, launches: bool) -> bool {
     let begin = Instant::now();
     rig.wait_until("it serves", || answers(&rig));
     let took = begin.elapsed();
-    println!("serve   {how:<28}{took:>8.2?}");
+    println!("{by:?}  {how:<28}{took:>8.2?}");
     took < Duration::from_millis(8_500)
+}
+
+/// It was told to end, and stands still. Whoever launches looks for a holder that has begun in a login that is over, and that takes
+/// a while, for so many wait at the first one's door. Meanwhile the core comes to its end.
+#[cfg(target_os = "linux")]
+fn a_core_that_ends_while_somebody_launches_is_no_core_that_runs() {
+    let rig = with_a_holder();
+    let core = Core::settled(&rig);
+    let path = places::run_v2(&rig.run).join("holder-00000000.sock");
+    let listener = sock::listen(&path).unwrap();
+    let waiting: Vec<_> = std::iter::from_fn(|| sock::connect(&path).ok()).collect();
+    process::signal(core.pid(), libc::SIGSTOP).unwrap();
+    process::signal(core.pid(), libc::SIGTERM).unwrap();
+    let said = std::thread::scope(|scope| {
+        let launch = scope.spawn(|| rig.launch().unwrap());
+        std::thread::sleep(Duration::from_secs(1));
+        process::signal(core.pid(), libc::SIGCONT).unwrap();
+        launch.join().unwrap()
+    });
+    all_is_well(&rig, &[]);
+    assert!(rig.core() != core.pid() && said.contains(&format!("(process {}", rig.core())), "{said}");
+    drop((listener, waiting));
 }
 
 // ---- (f) with nothing to be kept

@@ -22,7 +22,7 @@ use crate::versions::{self, Installed, VERSION};
 
 pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR           install this core and make it the current one
        deckhand-core-serve use-previous --data DIR      make the core before this one the current one; again, and it is this one
-       deckhand-core-serve launch --run DIR --data DIR  have a session holder and a core run
+       deckhand-core-serve launch --run DIR --data DIR  have a core run, which has its session holder
        deckhand-core-serve serve --run DIR --data DIR   be the core. If there is one already, it ends with 3
        deckhand-core-serve check                        what this core is, as JSON
        deckhand-core-serve linger [--enable]            whether programs go on after a logout (Linux)";

@@ -19,6 +19,7 @@ use deckhand_os::places::{self, Account, Cores};
 use deckhand_os::process::{self, Life};
 use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
+use deckhand_serve::launch;
 use deckhand_serve::launch::system::{Manager, Names, System};
 use deckhand_serve::versions::Users;
 use deckhand_trust::AuditToken;
@@ -144,8 +145,8 @@ extern "C" fn told_to_end(_: libc::c_int) {
     TOLD_TO_END.store(true, Ordering::Relaxed);
 }
 
-/// Notes down how it was started, listens, attaches to the holder and has it watch over this program. Once the test is gone it
-/// has the holder end, and itself: so a core that is started then ends what is left.
+/// Notes down how it was started, has a holder as the real one does, listens, and has that watch over this program. Once the test
+/// is gone it has the holder end, and itself: so a core that is started then ends what is left.
 fn serve(run: &Path, data: &Path) -> ExitCode {
     let is_alone = || !is_wanted(&orders(data));
     note_down(run, data);
@@ -173,6 +174,13 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
     let told: extern "C" fn(libc::c_int) = told_to_end;
     // SAFETY: the handler only sets a flag.
     unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
+    let say_it = &mut |line: String| println!("{line}");
+    if matches!(launch::reach_holder(run, say_it), Ok(None)) {
+        if is_alone() {
+            exit(0)
+        }
+        launch::start_holder(&system(data), run, data, None, Instant::now() + crate::rig::SOON, say_it).unwrap();
+    }
     let place = places::run_v2(run);
     let _ = std::fs::remove_file(place.join(places::CORE_SOCKET));
     let listener = sock::listen(&place.join(places::CORE_SOCKET)).unwrap();

@@ -220,12 +220,13 @@ impl Rig {
         sock::connect(&place.join(places::CORE_SOCKET)).unwrap();
     }
 
-    /// Does it, and looks all the time whether more than one holder listens. The kernel is asked, so no holder notices.
+    /// Does it, and looks all the time whether more than one holder listens, or more than one core. The kernel is asked, so nobody
+    /// notices.
     #[cfg(target_os = "linux")]
     pub fn never_two<T>(&self, what: impl FnOnce() -> T) -> T {
-        let holders = places::run_v2(&self.run).join("holder-");
+        let listeners = ["holder-", places::CORE_SOCKET].map(|name| places::run_v2(&self.run).join(name).into_os_string().into_string().unwrap());
         // (`00010000`: it listens)
-        let is_one = |line: &str| line.contains(" 00010000 ") && line.contains(holders.to_str().unwrap());
+        let count = |all: &str, name: &str| all.lines().filter(|line| line.contains(" 00010000 ") && line.contains(name)).count();
         let is_over = AtomicBool::new(false);
         // (also if `what` fails: a scope waits for all that it began)
         struct Over<'a>(&'a AtomicBool);
@@ -237,9 +238,10 @@ impl Rig {
         std::thread::scope(|scope| {
             let over = Over(&is_over);
             let looks = scope.spawn(|| {
-                let (mut most, mut looks) = (0, 0);
+                let (mut most, mut looks) = ([0; 2], 0);
                 while !is_over.load(Ordering::Relaxed) {
-                    most = most.max(fs::read_to_string("/proc/net/unix").unwrap().lines().filter(|line| is_one(line)).count());
+                    let all = fs::read_to_string("/proc/net/unix").unwrap();
+                    most = std::array::from_fn(|n| count(&all, &listeners[n]).max(most[n]));
                     looks += 1;
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -248,7 +250,7 @@ impl Rig {
             let done = what();
             drop(over);
             let (most, looks) = looks.join().unwrap();
-            assert!(most == 1 && looks > 10, "{most} holders at once, in {looks} looks");
+            assert!(most == [1, 1] && looks > 10, "{most:?} holders and cores at once, in {looks} looks");
             done
         })
     }

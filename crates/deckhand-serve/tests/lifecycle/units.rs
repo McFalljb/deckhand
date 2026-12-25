@@ -80,6 +80,10 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
         }
         ("systemctl", ["--user", "--no-ask-password", rest @ ..]) => match rest {
             _ if is("unit", "no manager") => fails("Failed to connect to bus: No medium found"),
+            ["start", _] if is("unit", "hangs") => {
+                std::thread::sleep(Duration::from_secs(60));
+                ExitCode::FAILURE
+            }
             ["daemon-reload"] => ExitCode::SUCCESS,
             ["start", _] if is("unit", "fails") || is("unit", "starts and fails") => {
                 if is("unit", "starts and fails") {
@@ -90,6 +94,9 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
             ["show", ..] if is("unit", "starts and fails") => fails("Failed to connect to bus: No medium found"),
             // (as the real one: that is done if it runs, or seems to)
             ["start", _] => {
+                if is("unit", "is slow") {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
                 if !data.join("tools/unit").exists() || end_of_the_unit(data, is("unit", "notices late")).is_some() {
                     start_the_unit(data);
                 }
@@ -228,9 +235,9 @@ fn the_core_is_the_unit_if_that_is_ours() {
     let said = rig.launch().unwrap();
     assert!(said.contains("started the core") && said.contains(&format!("systemd's unit {}.unit.service", rig.family())), "{said}");
     rig.check_one_of_each();
-    let asked = calls(&rig);
-    assert!(asked[0].starts_with("systemd-run --user --scope --quiet --collect --unit OURS.holder-"), "{asked:?}");
-    assert_eq!(asked[1..], start);
+    let (scopes, asked): (Vec<_>, Vec<_>) = calls(&rig).into_iter().partition(|call| call.starts_with("systemd-run "));
+    assert!(scopes.len() == 1 && scopes[0].starts_with("systemd-run --user --scope --quiet --collect --unit OURS.holder-"), "{scopes:?}");
+    assert_eq!(asked, start);
     assert_eq!(rig.starts()[0]["environment"]["BY"], json!("the unit"));
 
     // the user goes back to the one before. The unit starts whatever is current
@@ -295,25 +302,27 @@ fn a_start_that_does_nothing_since_the_unit_still_ends_is_made_again() {
     }
 }
 
-/// The user goes back to the core before while the holder is being started. By the unit or in a scope, it is that one that runs
-/// then, and that is told.
+/// The user goes back to the core before while one is being started. The unit starts what is current then, a scope what was when it
+/// was asked for, and it is told which one runs. The holder that it starts is of the current version.
 fn each_is_started_as_it_is_chosen_at_that_moment() {
     for has_unit in [true, false] {
         let rig = with_tools(if has_unit { Rig::at_home() } else { Rig::new() });
         let [one, two] = ["one", "two"].map(|mark| rig.install(&rig.package(mark)));
-        rig.play(json!({ "scope": "is slow" }));
+        rig.play(json!({ "scope": "is slow", "unit": "is slow" }));
         calls(&rig);
         let said = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());
-            rig.wait_until("the holder is being started", || !calls(&rig).is_empty());
+            rig.wait_until("the core is being started", || !calls(&rig).is_empty());
             assert_eq!(rig.use_previous().unwrap(), one);
             launch.join().unwrap()
         });
         rig.check_one_of_each();
         let [start] = &rig.starts()[..] else { panic!("one core was started") };
-        assert!(start["program"].as_str().unwrap().contains(&one) && (start["environment"].get("BY").is_some() == has_unit), "{start}");
-        assert!(said.contains(&format!("started the session holder of version {two} (process {}", rig.holder())), "{said}");
-        assert!(said.contains(&format!("started the core of version {one} (process {}", rig.core())), "{said}");
+        let core = if has_unit { &one } else { &two };
+        assert!(start["program"].as_str().unwrap().contains(core) && (start["environment"].get("BY").is_some() == has_unit), "{start}");
+        assert!(said.contains(&format!("started the core of version {core} (process {}", rig.core())), "{said}");
+        let holder = fs::read_link(format!("/proc/{}/exe", rig.holder())).unwrap();
+        assert_eq!(holder, rig.cores().program(&one, places::HOLDER));
     }
 }
 
@@ -351,13 +360,18 @@ fn a_program_is_in_a_scope_of_its_own_or_started_directly() {
     let names = |calls: &[String]| calls.iter().map(|call| call.split(' ').nth(6).unwrap().rsplit_once('-').unwrap().0.to_owned()).collect::<Vec<_>>();
     for (how, sentence) in [("works", None), ("fails", Some("No medium found")), ("hangs", Some("systemd-run took too long"))] {
         rig.play(json!({ "scope": how }));
+        let before = rig.log("core.log").len();
         let said = rig.launch().unwrap();
         rig.check_one_of_each();
-        assert_eq!(said.matches("is started directly, since the system refused").count(), if sentence.is_some() { 2 } else { 0 }, "{said}");
-        assert!(sentence.is_none_or(|sentence| said.contains(sentence)), "{said}");
-        assert_eq!(said.contains("its sessions can end when you log out"), sentence.is_some(), "{said}");
+        // of the holder the core says it
+        let its = &rig.log("core.log")[before..];
+        for said in [&said[..], its] {
+            assert_eq!(said.matches("is started directly, since the system refused").count(), usize::from(sentence.is_some()), "{said}");
+            assert!(sentence.is_none_or(|sentence| said.contains(sentence)), "{said}");
+        }
+        assert_eq!([&said[..], its].map(|said| said.contains("its sessions can end when you log out")), [false, sentence.is_some()], "{said}{its}");
         let asked = calls(&rig);
-        assert_eq!(names(&asked), ["OURS.holder", "OURS.core"], "{asked:?}");
+        assert_eq!(names(&asked), ["OURS.core", "OURS.holder"], "{asked:?}");
         rig.kill(rig.holder());
         rig.wait_until("the core ends without its holder", || rig.processes().is_empty());
     }
@@ -459,7 +473,7 @@ fn linger_is_told_and_never_forced() {
     assert!(printed == "unknown" && !is_done && said.contains("there is no login manager here"), "{printed} {said}");
 }
 
-/// The launcher is killed while it waits for `systemd-run`, which starts the holder all the same, and later than the next launcher
+/// The launcher is killed while it waits for `systemd-run`, which starts the core all the same, and later than the next launcher
 /// starts another one.
 fn a_start_that_comes_late_is_no_second_one() {
     let rig = with_tools(Rig::new());
@@ -477,7 +491,7 @@ fn a_start_that_comes_late_is_no_second_one() {
         rig.check_one_of_each(); // (it waits a while for the other one before it ends)
         said
     });
-    assert!(said.contains(&format!("(process {}", rig.holder())) && said.contains(&format!("(process {}", rig.core())), "{said}");
+    assert!(said.contains(&format!("(process {}", rig.core())), "{said}");
 }
 
 fn twenty_launches_at_once_start_one_of_each_however_slow_systemd_is() {

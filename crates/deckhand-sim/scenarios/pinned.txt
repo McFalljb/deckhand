@@ -23,3 +23,4 @@ of what an older store lacks nobody knows, also after another answer couldn't be
 nothing was stored of a request that was refused at once, so it isn't let go of with those before it | scripts.asks:0 scripts.gone:0 scripts.asks:0 scripts.is_back:0 people.has_them:0
 on a full disk the user said no for a window that was gone, and another one hears of it before it is stored | scripts.asks:1a13 people.second_window:df58 faults.disk_full:7afc people.no:3a62 people.second_window:5fa
 the epoch of a new core couldn't be stored, and what it refuses is asked for again | scripts.calls:6d13 faults.power_cut:6054 faults.disk_full:8fa4 faults.later:1d84 people.comes_back:30a2 scripts.asks:e40b people.again:22d7
+a program was refused, and the second time that it was asked for it ran: the first end says nothing of that | children.asks:22b3 children.attaches:382d people.again:ab88 children.reads:e67e faults.killed:3a0d scripts.asks:666

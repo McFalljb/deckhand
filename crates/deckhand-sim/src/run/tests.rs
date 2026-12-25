@@ -56,18 +56,19 @@ fn each_link_is_served_in_its_turn_and_none_that_has_ended() {
 }
 
 /// Alters one thing in what the world saw, if there is such a thing in it.
-type Lie = fn(&mut Vec<Saw>) -> Option<()>;
+type Alters = fn(&mut Vec<Saw>) -> Option<()>;
+pub type Lie = Box<dyn FnMut(&mut Vec<Saw>)>;
 
 /// Each pinned run once more, and the first thing of a kind in it is told otherwise. Each run in which there is one breaks a rule,
 /// and at least one of them breaks this.
-fn is_noticed(rule: &str, lie: Lie) {
+fn is_noticed(rule: &str, alters: Alters) {
     let mut broken = BTreeMap::<String, usize>::new();
     for (named, steps) in suite::pins() {
         let was_told = Rc::new(Cell::new(false));
         let tells = was_told.clone();
         let run = || {
             let mut run = Run::new(false);
-            run.lie = Some(Box::new(move |saw| tells.set(tells.get() || lie(saw).is_some())));
+            run.lie = Some(Box::new(move |saw| tells.set(tells.get() || alters(saw).is_some())));
             run
         };
         match plan::runs_with(run, &steps.unwrap(), |_| ()) {
@@ -77,15 +78,15 @@ fn is_noticed(rule: &str, lie: Lie) {
     }
     assert!(broken.contains_key(rule), "for {rule}: {broken:#?}");
 }
-fn changes(saw: &mut Vec<Saw>) -> impl Iterator<Item = &mut Vec<Change>> {
+fn changes(saw: &mut [Saw]) -> impl Iterator<Item = &mut Vec<Change>> {
     saw.iter_mut().filter_map(|it| if let Saw::Commit { changes, stored: true, .. } = it { Some(changes) } else { None })
 }
 /// The first commit with a row that only one request writes.
-fn with_a_row(saw: &mut Vec<Saw>) -> Option<&mut Vec<Change>> {
+fn with_a_row(saw: &mut [Saw]) -> Option<&mut Vec<Change>> {
     changes(saw).find(|all| all.iter().any(|it| it.table == "probe" && it.key.starts_with("\"k") && it.row.is_some()))
 }
 /// The first change of a record of which this is right.
-fn a_record(saw: &mut Vec<Saw>, which: fn(Option<&str>) -> bool) -> Option<(&mut Vec<Change>, usize)> {
+fn a_record(saw: &mut [Saw], which: fn(Option<&str>) -> bool) -> Option<(&mut Vec<Change>, usize)> {
     changes(saw).find_map(|all| {
         let at = all.iter().position(|it| it.table == "requests" && which(it.row.as_deref()))?;
         Some((all, at))

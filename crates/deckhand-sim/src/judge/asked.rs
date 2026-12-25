@@ -43,7 +43,7 @@ pub struct Asked {
     now: Now,
     /// How often it could begin.
     pub times: usize,
-    /// The last end that was said of it, or stored.
+    /// The last end that was said of it, or stored, since it began.
     pub end: Option<Final>,
     /// The number of the last answer that was its end, as this core counts them.
     pub serial: Option<Count>,
@@ -143,6 +143,8 @@ impl Asked {
     pub fn begins_anew(&mut self, since: (u64, u64)) {
         let reasons = if self.now.lives { std::mem::take(&mut self.now.reasons) } else { vec![] };
         self.now = Now { lives: true, reasons, since, ..Now::default() };
+        // (what was said of the last time says nothing of this one)
+        (self.end, self.serial) = (None, None);
         self.times += 1;
         self.is_heard = false;
     }
@@ -180,7 +182,7 @@ impl Asked {
         // (or all of it was done)
         if self.now.lives && self.now.unwanted.is_none() && !self.has_made(self.does.len() - 1) {
             let is_out = |nth: &usize| self.acts(*nth) && !self.does[*nth].beside && !self.now.came.contains_key(nth);
-            self.now.unwanted = Some(!by_rights && self.now.begun.iter().any(|nth| is_out(nth)));
+            self.now.unwanted = Some(!by_rights && self.now.begun.iter().any(is_out));
         }
     }
     pub fn unwanted(&self) -> bool {

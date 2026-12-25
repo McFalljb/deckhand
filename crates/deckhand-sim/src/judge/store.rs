@@ -331,7 +331,8 @@ impl Judge {
         let asked = &self.book[n];
         let (run, client) = (asked.id.client, self.clients.get(&asked.id.client)?);
         match () {
-            () if self.tried.as_ref().is_some_and(|tried| tried.records.get(&asked.id) == Some(&None)) => Some(None),
+            // (the last commit that failed has it, or only its mark: it was written down and let go of at once)
+            () if self.tried.as_ref().is_some_and(|tried| self.word(n, Some(tried), true) == Word::NobodyKnows) => Some(None),
             () if asked.serial.is_some_and(|serial| serial <= client.received) => Some(Some(super::LET_GO[0])),
             () if client.is_away_too_long(when) => Some(Some(super::LET_GO[1])),
             () if self.kept_at_most(run) > ANSWERS_KEPT_MAX => Some(Some(super::LET_GO[2])),

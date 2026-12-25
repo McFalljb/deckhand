@@ -116,7 +116,7 @@ pub struct Run {
     pub is_loud: bool,
     /// The judge is told something else than what the world saw.
     #[cfg(test)]
-    lie: Option<Box<dyn FnMut(&mut Vec<Saw>)>>,
+    lie: Option<tests::Lie>,
 }
 
 impl Run {
@@ -643,7 +643,8 @@ impl Run {
                 Saw::Left(left) => self.left(&left),
                 Saw::Commit { when, changes, stored } => {
                     if self.is_loud {
-                        println!("    {} {}", if stored { "stored:" } else { "can't be stored:" }, changes.iter().map(|it| format!("{} {}", it.table, it.key)).collect::<Vec<_>>().join(", "));
+                        let changes = changes.iter().map(|it| format!("{}{} {}", if it.row.is_none() { "no " } else { "" }, it.table, it.key));
+                        println!("    {} {}", if stored { "stored:" } else { "can't be stored:" }, changes.collect::<Vec<_>>().join(", "));
                     }
                     self.judge.commits(when, changes, stored);
                 }
@@ -664,7 +665,7 @@ impl Run {
         let is_wanted = self.judge.left(left);
         if *effect > Effect::Looks {
             self.just_left.push(what.clone());
-            self.unclaimed.extend(Some(what.clone()).filter(|_| !is_wanted));
+            self.unclaimed.extend((!is_wanted).then(|| what.clone()));
         }
     }
 

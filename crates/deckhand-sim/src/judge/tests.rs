@@ -309,6 +309,40 @@ fn rule_3_a_record_goes() {
     }
     holds(rule, |t| is_back_after(t, HOUR), |t| is_back_after(t, HOUR - 1));
 }
+/// A question of whoever was away for an hour is written down and let go of at once: on a full disk only its mark says so. By the
+/// next commit its client is back.
+#[test]
+fn what_was_let_go_of_on_a_full_disk_goes_whenever_there_is_room() {
+    fn is_back(t: &mut Told, failed: Change) {
+        let n = t.asks(acts());
+        t.judge.goes(RUN, 0, false);
+        t.now = HOUR;
+        t.fails([failed]);
+        t.judge.comes(RUN, count(0), None, &[]);
+        t.stores([t.gone(n), mark(1)]);
+    }
+    holds("a record stays until its client has the end, or an hour is over, or it is one of too many", |t| is_back(t, mark(1)), |t| is_back(t, row("i")));
+}
+/// Its first end was a refusal that was stored nowhere, and its client has that. It did something the second time.
+#[test]
+fn an_answer_to_the_time_before_doesnt_let_a_record_go() {
+    fn is_sent_again(t: &mut Told, has: u64) {
+        let n = t.asks(acts());
+        t.judge.book[n].reaches(ErrorCode::DiskFull);
+        t.hears_the_end(n, no(ErrorCode::DiskFull));
+        t.judge.is_sent(n, 0, &[]);
+        t.stores([t.runs(n)]);
+        t.leaves("a");
+        t.comes_back_with("a");
+        t.stores([row("k"), t.over(n, &done())]);
+        if has > 1 {
+            t.hears_the_end(n, done());
+        }
+        t.judge.has(RUN, count(has));
+        t.stores([t.gone(n), mark(1)]);
+    }
+    holds("a record stays until its client has the end, or an hour is over, or it is one of too many", |t| is_sent_again(t, 2), |t| is_sent_again(t, 1));
+}
 impl Told {
     /// It asked what became of something that never came.
     fn hears_of_nothing(&mut self) -> usize {
@@ -411,7 +445,7 @@ fn rule_7_after_each_commit() {
         let n = t.asks(acts());
         t.stores([t.runs(n)]);
         t.ends(Ends::Killed);
-        t.stores(Some(t.over(n, &no(ErrorCode::Interrupted))).filter(|_| says_so).into_iter().chain([row("i")]));
+        t.stores(says_so.then(|| t.over(n, &no(ErrorCode::Interrupted))).into_iter().chain([row("i")]));
     }
     holds("whatever is said to run lives", |t| is_killed(t, true), |t| is_killed(t, false));
     fn has_room_again(t: &mut Told, stores: bool) {
@@ -420,7 +454,7 @@ fn rule_7_after_each_commit() {
         let over = t.over(n, &no(ErrorCode::Declined));
         t.fails([over.clone()]);
         t.hears_the_end(n, no(ErrorCode::Declined));
-        t.stores(Some(over).filter(|_| stores).into_iter().chain([row("i")]));
+        t.stores(stores.then_some(over).into_iter().chain([row("i")]));
     }
     holds("an end that was said while nothing could be stored is stored after that", |t| has_room_again(t, true), |t| has_room_again(t, false));
 }
@@ -484,7 +518,7 @@ fn on_a_full_disk_two_words_are_right() {
         t.judge.comes(RUN, count(0), None, &[]);
         t.fails([epoch(2)]);
         t.epoch = if of_the_new_one { 2 } else { 1 };
-        let n = t.judge.asks(Asked::new(id(500, t.epoch), WINDOW, a_script("x").into(), writes(), None));
+        let n = t.judge.asks(Asked::new(id(500, t.epoch), WINDOW, a_script("x"), writes(), None));
         t.epoch = 2;
         t.is_told_of(n, said);
     }

@@ -2,6 +2,7 @@
 
 use deckhand_holder_wire::message::Leave;
 use deckhand_protocol::{
+    caller::Caller,
     command::{
         desk::{DocDecision, SettingSet, UnsavedFate},
         files::{DiskHasNothing, OnDisk},
@@ -98,15 +99,23 @@ fn each_end_is_told_to_those_it_is_for() {
 fn nothing_that_isnt_saved_goes_with_a_quit() {
     let (doc, tab) = (DocId::here(1), TabId::here(1));
     type By = fn(&mut Cx<'_>, &[DocDecision]) -> Result<(), Refusal>;
+    // (both are the user's, and only they give up what somebody else wrote)
+    let asks = |cx: &mut Cx<'_>, by: By, decided: &[DocDecision]| {
+        cx.caller = &Caller::UserHere {};
+        by(cx, decided)
+    };
     for (by, leave) in [(ends::quit as By, Leave::Stay), (ends::stop_all, Leave::EndAll)] {
         let mut desk = Desk::new();
-        desk.does(|cx| cx.model.docs.put(doc, Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), tab));
+        desk.does(|cx| {
+            cx.model.workspace.allow(Place::new("/w").unwrap(), true, false);
+            cx.model.docs.put(doc, Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), tab);
+        });
         let decided = |rev: u32, then| vec![DocDecision { doc, rev: rev.into(), then }];
         for not_enough in [vec![], decided(2, UnsavedFate::Discard), decided(3, UnsavedFate::Save)] {
-            desk.does(|cx| assert_eq!(by(cx, &not_enough).unwrap_err().code(), ErrorCode::UnsavedChanges, "{not_enough:?}"));
+            desk.does(|cx| assert_eq!(asks(cx, by, &not_enough).unwrap_err().code(), ErrorCode::UnsavedChanges, "{not_enough:?}"));
         }
         assert_eq!(desk.core.ending(), None);
-        desk.does(|cx| by(cx, &decided(3, UnsavedFate::Discard)).unwrap());
+        desk.does(|cx| asks(cx, by, &decided(3, UnsavedFate::Discard)).unwrap());
         assert_eq!(desk.core.ending().map(Ending::leave), Some(leave));
     }
 }

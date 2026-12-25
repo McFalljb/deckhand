@@ -84,6 +84,8 @@ fn code(end: ExitCode) -> i32 {
 fn ends(data: &Path, code: i32) -> ! {
     #[cfg(target_os = "linux")]
     crate::units::has_ended(data, code);
+    #[cfg(not(target_os = "linux"))]
+    let _ = data;
     exit(code)
 }
 

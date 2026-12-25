@@ -15,6 +15,7 @@ export class FakeEvent {
   cancelable: boolean;
   defaultPrevented = false;
   propagationStopped = false;
+  timeStamp = performance.now();
   target: FakeNode | null = null;
   currentTarget: FakeNode | null = null;
   key?: string;
@@ -172,10 +173,12 @@ export class FakeElement extends FakeNode {
   value = "";
   rows = 1;
   disabled = false;
+  readOnly = false;
   selectionStart = 0;
   selectionEnd = 0;
   scrollTop = 0;
   scrollLeft = 0;
+  offsetTop = 0;
   clientHeight = 600;
   scrollHeight = 44;
   // Preact checks `"on" + event in el` to decide whether to lowercase event names (e.g. onPointerDown -> "pointerdown").
@@ -208,6 +211,9 @@ export class FakeElement extends FakeNode {
     this.tagName = tag.toUpperCase();
     this.ownerDocument = ownerDocument;
     hideLinks(this, "ownerDocument", "listeners");
+  }
+  get children(): FakeElement[] {
+    return this.childNodes.filter((it) => it instanceof FakeElement);
   }
   get className(): string {
     return this.attrs.get("class") ?? "";

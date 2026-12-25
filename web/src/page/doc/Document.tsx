@@ -1,0 +1,63 @@
+// What a tab shows of a file: the editor, the text to read, or the text beside another one. The document itself lives in
+// `documents.ts`, and longer than this.
+
+import { useLayoutEffect, useMemo } from "preact/hooks";
+import type { Core } from "../../net/core.ts";
+import type { Parts } from "../parts.ts";
+import { BothTexts, Comparison } from "./Disk.tsx";
+import type { Document as File } from "./document.ts";
+import { Documents } from "./documents.ts";
+import { Editor } from "./Editor.tsx";
+import { Reader } from "./Reader.tsx";
+import { shown } from "./text.ts";
+import { useStore } from "./use.ts";
+
+export const Document: Parts["Document"] = ({ core, tab, doc, isPhone }) => {
+  const isPaired = useStore(core.shown, (it) => it.welcome !== null), isLive = useStore(core.shown, (it) => it.link.is === "live");
+  const shows = useStore(core.shown, (it) => it.views.tabs?.[tab]?.shows), row = useStore(core.shown, (it) => it.views.docs?.[doc]);
+  // (after another pairing it is another one)
+  const file = useMemo(() => Documents.get(core).open(doc, tab), [core, doc, tab, isPaired]);
+  const other = shows?.kind === "doc" && shows.view === "diff" ? (shows.compared_with ?? "head") : null;
+  const isEditor = !isPhone && !other && !(shows?.kind === "doc" && shows.view !== "editor");
+  useLayoutEffect(() => file.enters(tab, isEditor), [file, tab, isEditor]);
+
+  const layers = useStore(file.state, (it) => it.layers), mine = useStore(file.state, (it) => it.mine), problem = useStore(file.state, (it) => it.problem);
+  const path = row?.path ?? file.path;
+  return (
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      {problem ? <Problem file={file} words={problem} isLive={isLive} /> : null}
+      {!layers ? (problem ? null : <p class="ed-empty">Opening…</p>)
+        : mine !== null ? <BothTexts file={file} theirs={layers.text} mine={mine} path={path} />
+        : other ? <Comparison core={core} file={file} other={other} path={path} isLive={isLive} />
+        : isEditor && row ? <Editor key={file.key} core={core} file={file} row={row} isLive={isLive} />
+        : <Reader core={core} file={file} path={path} />}
+    </div>
+  );
+};
+function Problem({ file, words, isLive }: { file: File; words: string; isLive: boolean }) {
+  const isStuck = useStore(file.state, (it) => it.isStuck), holds = useStore(file.state, () => file.holds);
+  return (
+    <div class="ed-editor-error flex flex-wrap items-center gap-2" role="alert">
+      <span class="ed-grow">{words}{isStuck && holds ? " What you typed is still here, and isn't in Deckhand yet." : ""}</span>
+      {isStuck ? <button type="button" class="ed-btn" disabled={!isLive} onClick={() => file.retry()}>Try again</button> : null}
+    </div>
+  );
+}
+
+/** What was typed in a tab that is gone, and couldn't be given to Deckhand any more. For the frame of the page: nothing else on
+ *  it shows these. */
+export function Unsent({ core }: { core: Core }) {
+  const all = useStore(Documents.get(core).all, (it) => it);
+  return <>{all.map((file) => <Left key={file.key} file={file} />)}</>;
+}
+function Left({ file }: { file: File }) {
+  const { isShown, isStuck, problem, mine, layers } = useStore(file.state, (it) => it), text = mine ?? layers?.text;
+  if (isShown || !isStuck || !file.holds || text === undefined) return null;
+  return (
+    <div class="flex flex-col gap-2 p-3" role="alertdialog" aria-label={`Unsent text of ${file.path}`}>
+      <p>{file.path}: {problem} Not all that you typed in it is in Deckhand. Copy here what you need.</p>
+      <textarea class="ed-code min-h-32 border border-default" readOnly aria-label={`Your text of ${file.path}`} value={shown(text)} />
+      <button type="button" class="ed-btn" onClick={() => file.drops()}>I don't need it</button>
+    </div>
+  );
+}

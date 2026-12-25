@@ -55,7 +55,10 @@ const OF_ANOTHER_TEXT: readonly ErrorCode[] = ["stale", "not_found", "bad_argume
 /** Typing goes on in one undo step if it goes on at the same place within so many milliseconds. */
 const PAUSE_MS = 1000;
 
+let made = 0;
 export class Document {
+  /** For whoever draws a list of them. It is the same one as long as this page has it. */
+  readonly key = ++made;
   readonly state: StoreApi<State> = createStore<State>(() => NOTHING);
   /** As the core names it. It is another one if a core that was started anew has read the file again. */
   doc: DocId;

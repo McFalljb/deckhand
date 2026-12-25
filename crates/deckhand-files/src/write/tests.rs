@@ -173,7 +173,7 @@ fn a_disk_that_cant_rename_without_replacing_takes_the_name_first() {
     let at = |name: &str| dir.path().join(name);
     let rename = |from: &str, to: &str| take_and_rename((CWD, at(from).as_os_str()), (CWD, at(to).as_os_str()));
     let make = |name: &str| match name {
-        "file" => fs::write(at(name), "ours").unwrap(),
+        "file" | "locked/file" => fs::write(at(name), "ours").unwrap(),
         "link" => std::os::unix::fs::symlink("nowhere", at(name)).unwrap(),
         _ => fs::create_dir(at(name)).and_then(|()| fs::write(at(name).join("in it"), "ours")).unwrap(),
     };
@@ -204,6 +204,14 @@ fn a_disk_that_cant_rename_without_replacing_takes_the_name_first() {
         [from, "new"].iter().for_each(|name| clear(&at(name)));
         assert_eq!(rename(from, "new"), Err(Errno::NOENT));
     }
+    // (its folder doesn't let it go, once the name is taken)
+    let locked = |mode| fs::set_permissions(at("locked"), fs::Permissions::from_mode(mode)).unwrap();
+    fs::create_dir(at("locked")).unwrap();
+    make("locked/file");
+    locked(0o500);
+    assert_eq!((rename("locked/file", "new"), names(dir.path())), (Err(Errno::ACCESS), vec!["locked".into()]));
+    locked(0o700);
+    clear(&at("locked"));
     make("folder");
     assert_eq!(rename("folder", "folder/new"), Err(Errno::INVAL));
     assert_eq!((names(dir.path()), names(&at("folder"))), (vec!["folder".into()], vec!["in it".into()]));

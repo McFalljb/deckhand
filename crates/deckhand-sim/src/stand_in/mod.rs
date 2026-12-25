@@ -119,6 +119,7 @@ fn does(core: &mut Option<StandIn>, line: FromTest, talk: &Rc<RefCell<Talk>>) ->
         }
         FromTest::Decide { ask, yes } => core.decide(ask, yes),
         FromTest::Send { link, message } => core.send(LinkId(link), &message),
+        FromTest::Happens { what } => core.happens(&what),
         FromTest::EndLink { link, why } => core.end_link(LinkId(link), stand_in::read(&why)?),
         FromTest::Restart { keeps_store, version } => {
             core.restart(keeps_store, version);

@@ -213,8 +213,15 @@ args! {
     /// Every plugin stops, and keeps its data.
     pub struct PluginPauseAll { paused: bool }
     pub struct PluginAllowHideRows { on: bool }
+    /// An action that its manifest doesn't have. It is there for as long as its worker runs.
     pub struct PluginRegisterAction { action: Line, title: Line ; subtitle: Line }
-    pub struct PluginReportError { error: Text ; kind: Line, plugin: PluginId }
+    /// How a run of a plugin's own code ended. Whoever fails too often in a row is switched off: its token is gone then, and
+    /// its links end. The core counts, and nobody else. A run that went well begins that count anew. So a worker's host says it
+    /// of the first one after a load or a failure, and not of each.
+    pub struct PluginReport { ended: PluginRunEnd ; plugin: PluginId }
+    pub struct WentWell {}
+    /// `error`: what it threw, with the lines of its own file, or which limit it passed.
+    pub struct RunFailed { during: PluginRun, error: Text }
     /// Without `timeout_ms`: half a minute. The longest is a minute.
     pub struct PluginPrompt { question: Line, kind: PromptKind ; placeholder: Line, items: Vec<Line>, timeout_ms: u32 }
     pub struct PluginPromptReply { prompt: crate::id::AskId, accepted: bool ; value: Line }
@@ -222,12 +229,15 @@ args! {
     pub struct PluginExec { command: ExecCommand ; folder: HostPath, stdin: Text, env: BTreeMap<String, String>, timeout_ms: Count }
     pub struct PluginExecStatus { exec: ExecId }
     pub struct PluginExecCancel { exec: ExecId }
+    /// **Whose a bar or a style is: the caller's.** Each plugin has its own, each agent has its own, and all scripts together have
+    /// theirs. Nobody changes or removes another's, whatever its `id`. An agent's go when the agent does.
     pub struct PluginBarSet { bar: crate::plugin::PluginBar }
     /// `on`: as it was set.
     pub struct PluginBarRemove { bar: Line, on: OrAll<OneSession> }
     pub struct PluginStyleSet { style: PluginStyle }
     pub struct PluginStyleClear { which: OrAll<TheseStyles> }
-    /// The caller's own store. What `set` maps to `null` is removed.
+    /// The caller's own store. What `set` maps to `null` is removed. The answer has the values as they are after that: of the
+    /// keys in `get` and `set`, or of all if neither is there. A key without a value isn't in it.
     pub struct PluginStore { ; set: BTreeMap<String, Option<StoredValue>>, get: Vec<String> }
 
     pub struct ExecArgv { argv: Vec<String> }
@@ -238,6 +248,13 @@ union! {
     pub enum ExecCommand {
         Argv(ExecArgv) = "argv",
         Shell(ExecShell) = "shell",
+    }
+}
+union! {
+    "how"
+    pub enum PluginRunEnd {
+        Well(WentWell) = "well",
+        Failed(RunFailed) = "failed",
     }
 }
 one_of! {
@@ -259,6 +276,13 @@ pub type PluginAction = PluginCall;
 
 choice! {
     pub enum PromptKind { Text, Confirm, Choice }
+    pub enum PluginRun {
+        /// Of its worker, which isn't there then.
+        Load,
+        /// What its worker does at an event.
+        Handler,
+        Panel,
+    }
     /// What a click on a plugin did.
     pub enum PluginOpened { Details, Action, Page }
     pub enum PluginState {

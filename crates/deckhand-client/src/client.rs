@@ -105,6 +105,14 @@ impl Client {
         self.stops.stopper.clone()
     }
 
+    /// Why the core lets this program in no more, if it has said so by now. It waits for nothing. What happened before that,
+    /// `next_event` still gives.
+    pub fn over(&mut self) -> Option<Why> {
+        // (what else came to an end, the next call hears)
+        let _ = self.look();
+        self.over.clone().map(Why::Refused)
+    }
+
     /// Sends a command, and waits until it is over or the user is asked.
     pub fn call<C: CommandArgs>(&mut self, command: C, until: Instant) -> Result<Answer<C::Reply>, Unanswered> {
         typed(self.call_any(command.into(), until)?)
@@ -169,6 +177,22 @@ impl Client {
             }
         }
     }
+    /// What happened until now is told to nobody, also what the core still has for this client. Once this returns, `next_event` gives
+    /// what happens from then on.
+    pub fn forget_events(&mut self, until: Instant) -> Result<(), Why> {
+        let mut was_lost = false;
+        loop {
+            self.ready(None, until)?;
+            self.events.forget();
+            // (all that happened before the core reads this comes before its answer)
+            let heard = self.ping(until).and_then(|()| self.is_heard(until));
+            self.events.remember();
+            match heard {
+                Err(why) if why.passes() && !was_lost => was_lost = true,
+                heard => return heard,
+            }
+        }
+    }
     fn hear_more(&mut self, until: Instant) -> Result<(), Why> {
         if self.events.is_behind() && self.link.is_some() {
             self.listen_again(until)?;
@@ -191,9 +215,17 @@ impl Client {
         self.pings.0 += 1;
         self.send(&[&write(message), &write(&ClientMessage::Ping(Ping { n: self.pings.0.into() }))], until)
     }
+    fn ping(&mut self, until: Instant) -> Result<(), Why> {
+        self.pings.0 += 1;
+        self.send(&[&write(&ClientMessage::Ping(Ping { n: self.pings.0.into() }))], until)
+    }
     /// The same, and waits for that. After an error it can be said again.
     fn tell(&mut self, message: &ClientMessage, until: Instant) -> Result<(), Why> {
         self.say(message, until)?;
+        self.is_heard(until)
+    }
+    /// The core has heard all that was said.
+    fn is_heard(&mut self, until: Instant) -> Result<(), Why> {
         while self.pings.1 != self.pings.0 {
             self.step(Some(until))?;
         }

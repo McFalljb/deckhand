@@ -612,7 +612,7 @@ name = "deckhand-plugin-host"
 version = "0.1.0"
 dependencies = [
  "cc",
- "deckhand-os",
+ "deckhand-client",
  "deckhand-protocol",
  "libc",
  "rustix",

@@ -88,6 +88,10 @@ impl Core {
     pub fn ending(&self) -> Option<Ending> {
         self.ending
     }
+    /// What the holder has to know with the goodbye, if there is no link just now: the setting can have changed since the last one.
+    pub fn keeps_sessions(&self) -> bool {
+        self.model.settings.keeps_sessions()
+    }
     /// Its last turn. What is said now is all that is still to leave, and the holder hears its goodbye after it.
     pub fn end(&mut self, how: Ending) {
         // (another one can have been asked for in the same moment)

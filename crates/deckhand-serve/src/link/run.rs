@@ -185,6 +185,9 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
         }
         if let Ok(how) = lived {
             core.end(how);
+            if let Some(holder) = &around.holder {
+                holder.leave(how.leave(), Some(core.keeps_sessions()));
+            }
         }
         lived
     };
@@ -192,9 +195,6 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
     // The next core waits for this one: who still reads, and who still writes, have the same time.
     let until = Instant::now() + LAST_WORDS;
     last(Duration::ZERO);
-    if let (Some(holder), Ok(how)) = (&holder, &lived) {
-        holder.leave(how.leave());
-    }
     let waits_for = holder.as_ref().filter(|_| lived.is_ok());
     let parted = part(&links, waits_for, until).map_err(|e| format!("not everybody heard the end: {e}"));
     if !last(until.saturating_duration_since(Instant::now())) {

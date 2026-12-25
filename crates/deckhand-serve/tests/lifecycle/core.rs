@@ -43,6 +43,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_holder_that_is_gone_is_replaced", a_holder_that_is_gone_is_replaced),
     ("a_core_that_stood_still_finds_its_holder_again", a_core_that_stood_still_finds_its_holder_again),
     ("with_nothing_to_be_kept_no_program_outlives_its_core", with_nothing_to_be_kept_no_program_outlives_its_core),
+    ("a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing", a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing),
     ("a_core_that_isnt_awaited_gives_way", a_core_that_isnt_awaited_gives_way),
     ("programs_may_open_as_many_files_as_before", programs_may_open_as_many_files_as_before),
     #[cfg(target_os = "linux")]
@@ -104,17 +105,23 @@ impl Drop for Core {
 fn attachments(rig: &Rig) -> usize {
     rig.log("core.log").matches("attached to the session holder").count()
 }
-fn installed(rig: &Rig) {
+/// With the real core. (Not on several threads at once: whoever forks while another one copies a program has that open for a
+/// moment, and it can't be started.)
+fn installed() -> Rig {
+    let rig = Rig::new();
     rig.play(json!({ "core": "serves" }));
     rig.install(&rig.package("one"));
+    rig
 }
 /// Where a core was, and has ended.
 fn with_a_holder() -> Rig {
-    let rig = Rig::new();
-    installed(&rig);
-    rig.launch().unwrap();
-    end(&rig);
+    let rig = installed();
+    has_a_holder(&rig);
     rig
+}
+fn has_a_holder(rig: &Rig) {
+    rig.launch().unwrap();
+    end(rig);
 }
 /// Has the core that serves end as the system would.
 fn end(rig: &Rig) {
@@ -181,18 +188,22 @@ impl<'a> Played<'a> {
             }
         }
     }
-    fn stores(&mut self, table: &'static str, key: &str, row: Option<Value>) {
+    /// All of these in one commit. Without a row it goes.
+    fn stores(&mut self, rows: &[(&'static str, Value, Option<Value>)]) {
         let mut store = Store::of(&self.rig.data);
         store.load().unwrap();
-        let revision = store.commit(&[Change { table, key: key.into(), row: row.map(|row| row.to_string()) }], Lasts::Crash).unwrap();
+        let changes: Vec<_> = rows.iter().map(|(table, key, row)| Change { table, key: key.to_string(), row: row.as_ref().map(Value::to_string) }).collect();
+        let revision = store.commit(&changes, Lasts::Crash).unwrap();
         drop(store);
         let mark = Mark { revision, ..seen(self.rig).mark };
         self.says(&ToHolder::Stored { mark: mark.text().as_bytes() });
     }
+    /// (With all features, as the whole workspace is tested, the core has the domain of the engine's own tests, `probe`. It wants to
+    /// know whose each program is, and `keeps` has it keep one that is over. Else nobody reads that table.)
     fn writes_down(&mut self, child: u64) {
         let epoch = seen(self.rig).mark.epoch.to_string();
         let row = json!({ "owner": { "Tab": format!("tab_{child}") }, "how": "Sent", "holder": self.its.instance.0, "epoch": epoch, "token": null });
-        self.stores("starts", &child.to_string(), Some(row));
+        self.stores(&[("starts", json!(child), Some(row)), ("probe", json!(format!("child.{child}")), Some(json!(child.to_string()))), ("probe", json!("keeps"), Some(json!("")))]);
     }
     /// And waits until it runs.
     fn starts(&mut self, child: u64, script: &str) {
@@ -206,7 +217,7 @@ impl<'a> Played<'a> {
         self.starts(child, script);
     }
     fn lets_go(&mut self, child: u64) {
-        self.stores("starts", &child.to_string(), None);
+        self.stores(&[("starts", json!(child), None), ("probe", json!(format!("child.{child}")), None)]);
         self.says(&ToHolder::Release { key: key(child) });
     }
     fn leaves(mut self, how: Leave) -> Option<[u8; 32]> {
@@ -282,7 +293,8 @@ struct Sometimes {
 fn a_store_that_was_put_back_says_of_nothing_that_it_never_ran() {
     let mut sometimes = Sometimes::default();
     std::thread::scope(|scope| {
-        let all: Vec<_> = (1..=10).map(|seed| scope.spawn(move || a_history(seed))).collect();
+        let rigs: Vec<_> = (1..=10).map(|seed| (seed, installed())).collect();
+        let all: Vec<_> = rigs.into_iter().map(|(seed, rig)| scope.spawn(move || a_history(&rig, seed))).collect();
         for one in all {
             let its = one.join().unwrap();
             sometimes.never_arrived += its.never_arrived;
@@ -298,11 +310,12 @@ fn a_store_that_was_put_back_says_of_nothing_that_it_never_ran() {
     let Sometimes { never_arrived, ran_and_nobody_knows, put_back, cut, new_epochs, untouched, let_go_of } = sometimes;
     assert!([never_arrived, ran_and_nobody_knows, put_back, cut, new_epochs, untouched, let_go_of].iter().all(|count| *count > 0), "it goes through all");
 }
-fn a_history(seed: u64) -> Sometimes {
-    let (rig, mut chance, mut seen_so_far) = (with_a_holder(), Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)), Sometimes::default());
+fn a_history(rig: &Rig, seed: u64) -> Sometimes {
+    has_a_holder(rig);
+    let (mut chance, mut seen_so_far) = (Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)), Sometimes::default());
     let holder = rig.holder();
     // (the holder goes if it has nothing for ten seconds)
-    Played::new(&rig).begins(1, LONG);
+    Played::new(rig).begins(1, LONG);
 
     let (mut next, mut has_run, mut held) = (2, BTreeSet::from([1]), BTreeSet::from([1]));
     let (mut copy, mut is_touched) = (None, false);
@@ -314,10 +327,10 @@ fn a_history(seed: u64) -> Sometimes {
         match which {
             // a start, with a copy made between its record and the program
             0..=2 => {
-                let mut core = Played::new(&rig);
+                let mut core = Played::new(rig);
                 core.writes_down(next);
                 if which == 0 {
-                    copy = Some(all_of(&rig));
+                    copy = Some(all_of(rig));
                 }
                 core.starts(next, if which == 1 { SHORT } else { LONG });
                 held.insert(next);
@@ -326,44 +339,44 @@ fn a_history(seed: u64) -> Sometimes {
             }
             // a core that is killed before the holder hears of the start
             3 => {
-                Played::new(&rig).writes_down(next);
+                Played::new(rig).writes_down(next);
                 next += 1;
             }
             // whoever wanted it wants it no more
             4 | 5 => {
-                let known = seen(&rig).starts;
+                let known = seen(rig).starts;
                 let Some(child) = held.iter().copied().rfind(|child| *child > 1 && known.contains_key(child)) else { continue };
-                let mut core = Played::new(&rig);
+                let mut core = Played::new(rig);
                 core.lets_go(child);
                 core.is_heard();
                 held.remove(&child);
             }
-            6 => copy = Some(all_of(&rig)),
+            6 => copy = Some(all_of(rig)),
             7 | 12 | 13 => {
                 let Some(copy) = &copy else { continue };
-                files(&rig).iter().zip(copy).for_each(|(file, bytes)| write_in_place(file, bytes.as_deref()));
+                files(rig).iter().zip(copy).for_each(|(file, bytes)| write_in_place(file, bytes.as_deref()));
                 (is_touched, seen_so_far.put_back) = (true, seen_so_far.put_back + 1);
             }
             8 => {
-                let [_, log] = files(&rig);
+                let [_, log] = files(rig);
                 let Some(length) = log.metadata().ok().map(|about| about.len()).filter(|length| *length > 8192) else { continue };
                 File::options().write(true).open(log).unwrap().set_len(length - 4096 - chance.below(length / 2)).unwrap();
                 (is_touched, seen_so_far.cut) = (true, seen_so_far.cut + 1);
             }
             // a life of the real core, which ends in one way or the other
             _ => {
-                let before = seen(&rig);
-                let told = Marked::read(&Played::new(&rig).its.mark);
-                let core = Core::settled(&rig);
+                let before = seen(rig);
+                let told = Marked::read(&Played::new(rig).its.mark);
+                let core = Core::settled(rig);
                 if which == 9 {
                     core.killed();
                     // (it says goodbye for the one that was killed, so none is started again)
-                    Played::new(&rig).leaves(Leave::Stay);
+                    Played::new(rig).leaves(Leave::Stay);
                     rig.wait_until("nobody else begins", || rig.running("launch").is_empty() && rig.running("serve").is_empty());
                 } else {
                     assert!(core.told_to_end().success(), "{at}");
                 }
-                let after = seen(&rig);
+                let after = seen(rig);
                 let is_new = after.mark.epoch != before.mark.epoch;
                 assert!(is_touched || !is_new, "{at}: nothing was touched, and it is another store: {told:?}, {:?}", before.mark);
                 let is_older = matches!(told, Marked::Last(told) if told.epoch != before.mark.epoch || told.revision > before.mark.revision);
@@ -387,7 +400,7 @@ fn a_history(seed: u64) -> Sometimes {
                 let unknown: Vec<_> = held.iter().copied().filter(|child| !before.starts.contains_key(child)).collect();
                 for child in unknown {
                     held.remove(&child);
-                    rig.wait_until("the holder lets go of it", || !running(&rig).contains(&child));
+                    rig.wait_until("the holder lets go of it", || !running(rig).contains(&child));
                     seen_so_far.let_go_of += 1;
                 }
                 is_touched = false;
@@ -395,7 +408,7 @@ fn a_history(seed: u64) -> Sometimes {
         }
         assert_eq!(rig.holder(), holder, "{at}");
     }
-    assert_eq!(ran(&rig), has_run.into_iter().collect::<Vec<_>>(), "history {seed}: each ran once");
+    assert_eq!(ran(rig), has_run.into_iter().collect::<Vec<_>>(), "history {seed}: each ran once");
     seen_so_far
 }
 
@@ -444,15 +457,16 @@ fn killed_at_any_step(has_holder: bool) {
 /// unless a core lasted a minute.)
 fn no_core_comes_back_after_a_clean_end_and_one_does_after_each_kill() {
     std::thread::scope(|scope| {
-        let all: Vec<_> = (0..10).map(|n| scope.spawn(move || clean_ends_and_kills(n % 2 == 0))).collect();
+        let rigs: Vec<_> = (0..10).map(|n| (n, installed())).collect();
+        let all: Vec<_> = rigs.into_iter().map(|(n, rig)| scope.spawn(move || clean_ends_and_kills(&rig, n % 2 == 0))).collect();
         all.into_iter().for_each(|one| one.join().unwrap());
     });
 }
-fn clean_ends_and_kills(has_child: bool) {
-    let rig = with_a_holder();
+fn clean_ends_and_kills(rig: &Rig, has_child: bool) {
+    has_a_holder(rig);
     let children: &[u64] = if has_child { &[1] } else { &[] };
     if has_child {
-        let mut core = Played::new(&rig);
+        let mut core = Played::new(rig);
         core.begins(1, LONG);
         core.leaves(Leave::Stay);
     }
@@ -460,21 +474,21 @@ fn clean_ends_and_kills(has_child: bool) {
     let started_again = || rig.log("holder.log").matches("started the core again").count();
     let mut starts = 1;
     for n in 0..10 {
-        let core = Core::settled(&rig);
+        let core = Core::settled(rig);
         starts += 1;
         if n % 5 == 4 {
             let (killed, before) = (core.pid(), started_again());
             core.killed();
             rig.wait_until("the holder starts one", || started_again() == before + 1);
-            all_is_well(&rig, children);
+            all_is_well(rig, children);
             starts += 1;
             assert_ne!(rig.core(), killed);
-            end(&rig);
+            end(rig);
         } else {
             assert!(core.told(if n % 2 == 0 { libc::SIGTERM } else { libc::SIGINT }).success());
         }
-        assert!(!answers(&rig) && !places::run_v2(&rig.run).join(places::CORE_SOCKET).exists());
-        assert_eq!(running(&rig).len(), children.len());
+        assert!(!answers(rig) && !places::run_v2(&rig.run).join(places::CORE_SOCKET).exists());
+        assert_eq!(running(rig).len(), children.len());
     }
     // (one that was taken for a crash is started again after a second or two)
     std::thread::sleep(Duration::from_millis(2500));
@@ -509,8 +523,7 @@ fn a_holder_that_hangs_isnt_an_empty_one() {
 }
 
 fn a_holder_that_is_gone_is_replaced() {
-    let rig = Rig::new();
-    installed(&rig);
+    let rig = installed();
     let core = {
         rig.launch().unwrap();
         rig.wait_until("it is attached", || attachments(&rig) == 1);
@@ -573,7 +586,7 @@ fn with_nothing_to_be_kept_no_program_outlives_its_core() {
     for is_killed in [false, true] {
         let mut core = Played::new(&rig);
         assert_eq!(core.its.holder.keeps_sessions, !is_killed, "nobody has told it yet");
-        core.stores("settings", "\"keep_sessions\"", Some(json!({ "name": "keep_sessions", "value": false })));
+        core.stores(&[("settings", json!("keep_sessions"), Some(json!({ "name": "keep_sessions", "value": false })))]);
         core.says(&ToHolder::Keep { sessions: true }); // (or it would end them when this one goes)
         core.begins(1 + u64::from(is_killed), LONG);
         core.leaves(Leave::Stay);
@@ -616,12 +629,30 @@ fn with_nothing_to_be_kept_no_program_outlives_its_core() {
     assert!(begin.elapsed() > Duration::from_secs(15), "they waited for it: {:?}", begin.elapsed());
 }
 
+/// The core had no link when the setting changed, and none since.
+fn a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing() {
+    let rig = with_a_holder();
+    let mut core = Played::new(&rig);
+    core.stores(&[("settings", json!("keep_sessions"), Some(json!({ "name": "keep_sessions", "value": false })))]);
+    core.begins(1, LONG);
+    core.leaves(Leave::Stay);
+    let holder = rig.holder();
+    process::signal(holder, libc::SIGSTOP).unwrap();
+    let core = Core::new(&rig);
+    rig.wait_until("it serves", || answers(&rig));
+    assert_eq!(running(&rig), BTreeSet::from([1]));
+    process::signal(core.pid(), libc::SIGTERM).unwrap();
+    process::signal(holder, libc::SIGCONT).unwrap();
+    assert!(core.told_to_end().success());
+    all_children(&rig, &[]);
+    assert_eq!((attachments(&rig), rig.holder()), (1, holder));
+}
+
 // ---- what a core costs, and what it has
 
 /// Those of a holder that the core has started, too.
 fn programs_may_open_as_many_files_as_before() {
-    let rig = Rig::new();
-    installed(&rig);
+    let rig = installed();
     rig.play(json!({ "core": "serves, and may open 777 files" }));
     rig.launch().unwrap();
     rig.wait_until("it is attached", || attachments(&rig) == 1);

@@ -162,6 +162,7 @@ fn short(said: &ToHolder<'_>) -> String {
         ToHolder::Input { key, .. } => format!("said {}", key.get()),
         ToHolder::Supervise(Supervise::Watch { program }) => format!("watch {program}"),
         ToHolder::Ping { .. } => "ping".into(),
+        ToHolder::Keep { sessions } => format!("keep {sessions}"),
         ToHolder::Goodbye(how) => format!("goodbye {how:?}"),
         other => panic!("{other:?}"),
     }
@@ -407,8 +408,8 @@ fn what_the_holder_was_told_of_the_store_is_known_before_the_core_begins() {
     assert_eq!(desk.link.first(&desk.clients, || true).unwrap(), First::ToldToEnd);
 }
 
-/// Whatever there is of a link when the core leaves: the holder hears of it, after all that was said before. Nobody is started for
-/// that.
+/// Whatever there is of a link when the core leaves: the holder hears of it, after all that was said before, and whether programs go
+/// on now. Nobody is started for that.
 #[test]
 fn a_goodbye_is_heard() {
     let leaves = |desk: &mut Desk, holder: &mut Played| {
@@ -426,13 +427,13 @@ fn a_goodbye_is_heard() {
     holder.takes();
     desk.tells(1, 5);
     desk.link.stored(mark(2));
-    desk.link.leave(Leave::EndAll);
-    assert_eq!(leaves(&mut desk, &mut holder), ["said 1", "stored 2", "goodbye EndAll"]);
+    desk.link.leave(Leave::EndAll, Some(true));
+    assert_eq!(leaves(&mut desk, &mut holder), ["said 1", "stored 2", "keep true", "goodbye EndAll"]);
     // before its list was whole
     let mut desk = Desk::new();
     let mut holder = desk.holder();
     desk.rounds(&mut holder);
-    desk.link.leave(Leave::Stay);
+    desk.link.leave(Leave::Stay, None);
     holder.lets_in(b"");
     assert_eq!(leaves(&mut desk, &mut holder), ["hello", "goodbye Stay"]);
     // when it was lost just before, and the next look would be much later
@@ -441,16 +442,16 @@ fn a_goodbye_is_heard() {
     drop(desk.attached());
     desk.round();
     desk.heard.clear();
-    desk.link.leave(Leave::Stay);
+    desk.link.leave(Leave::Stay, Some(false));
     let mut holder = desk.holder();
     desk.rounds(&mut holder);
     holder.lets_in(b"");
-    assert_eq!(leaves(&mut desk, &mut holder), ["hello", "goodbye Stay"]);
+    assert_eq!(leaves(&mut desk, &mut holder), ["hello", "keep false", "goodbye Stay"]);
     assert_eq!(*desk.looks.lock().unwrap(), [true, false]);
     // when it goes with the goodbye on its way, and nobody is there any more
     let mut desk = Desk::new();
     let holder = desk.attached();
-    desk.link.leave(Leave::Stay);
+    desk.link.leave(Leave::Stay, None);
     desk.finds.lock().unwrap().push_back(Ok(None));
     drop(holder);
     (0..4).for_each(|_| desk.round());

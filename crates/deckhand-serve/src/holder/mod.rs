@@ -128,8 +128,8 @@ struct All {
     serves: bool,
     /// The last commit that the store has.
     mark: Option<Mark>,
-    /// How the core has left, or is about to.
-    leaves: Option<Leave>,
+    /// How the core has left, or is about to, and whether its programs go on without it.
+    leaves: Option<(Leave, Option<bool>)>,
 
     state: State,
     /// How long after the next loss a link is looked for again.
@@ -274,13 +274,15 @@ impl Link {
 
     /// The core has ended like this, and has said all. If there is no link just now, one is looked for: whoever goes without a
     /// goodbye has crashed, and is started again. Nothing is heard any more but [`Self::has_left`].
-    pub fn leave(&self, how: Leave) {
+    ///
+    /// `keeps`: whether programs go on without a core, which this holder may not have been told yet. `None`: this core never knew.
+    pub fn leave(&self, how: Leave, keeps: Option<bool>) {
         let all = &mut *self.0.borrow_mut();
-        assert!(all.leaves.replace(how).is_none(), "a core leaves once");
+        assert!(all.leaves.replace((how, keeps)).is_none(), "a core leaves once");
         (all.is_told, all.wants_room) = (false, false);
         all.events.clear();
         match &mut all.state {
-            State::Attached(_) => all.put(&ToHolder::Goodbye(how)),
+            State::Attached(_) => all.says_goodbye(),
             State::Apart { until } => *until = Moment(0),
             State::Looking(_) | State::Greeting { .. } | State::Over { .. } => {}
         }
@@ -346,6 +348,11 @@ impl All {
         if let Some(mark) = self.mark {
             self.put(&ToHolder::Stored { mark: mark.text().as_bytes() });
         }
+    }
+    fn says_goodbye(&mut self) {
+        let Some((how, keeps)) = self.leaves else { return };
+        keeps.into_iter().for_each(|sessions| self.put(&ToHolder::Keep { sessions }));
+        self.put(&ToHolder::Goodbye(how));
     }
     fn asks_for_the_watch(&mut self) {
         let Some(program) = self.program.take() else { return };
@@ -459,8 +466,8 @@ impl All {
         let State::Greeting { link, .. } = mem::replace(&mut self.state, State::Apart { until: now }) else { unreachable!("it was said there") };
         self.state = State::Attached(Talk { link, since: now, heard: now, asked: now, asks: 0 });
         self.says_mark();
-        if let Some(how) = self.leaves {
-            return self.put(&ToHolder::Goodbye(how));
+        if self.leaves.is_some() {
+            return self.says_goodbye();
         }
         if self.serves {
             self.asks_for_the_watch();

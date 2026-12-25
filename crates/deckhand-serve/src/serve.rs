@@ -69,7 +69,7 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
             First::Goes(marked) => marked,
             First::Reserved => return instead(&holder, End::ThereIsOne),
             First::ToldToEnd => {
-                holder.leave(Leave::Stay);
+                holder.leave(Leave::Stay, None);
                 part(links, Some(&holder), Instant::now() + GOODBYE_WAIT)?;
                 return instead(&holder, End::Over);
             }

@@ -72,7 +72,8 @@ fn is_one(one: &[Step<'_>], other: &[Step<'_>]) -> bool {
     if it.its.zip(its.its).is_some_and(|(it, its)| it.id == its.id) {
         return true;
     }
-    let ignores_case = || [folder, there].into_iter().filter_map(|folder| folder.last()?.its).any(|its| its.ignores_case);
+    // (a folder that isn't there yet will be as the nearest one above it that is)
+    let ignores_case = || [folder, there].into_iter().filter_map(|folder| folder.iter().rev().find_map(|above| above.its)).any(|its| its.ignores_case);
     (it.name == its.name || can_be_one(it.name, its.name) && ignores_case()) && is_one(folder, there)
 }
 /// On a disk that ignores case. (Which letters beyond ASCII it takes for one, each kind of disk has its own tables for.)

@@ -381,9 +381,10 @@ fn looks<'a>(files: &mut dyn Files, order: &'a Order, keeps: &mut Keeps) -> Resu
                         kept.text
                     }
                 };
-                // (somebody else's file can be larger than any that is kept as a text: so an undo moves it away whole)
-                let is_large = text.as_ref().is_some_and(|text| fits(text).is_err());
-                let how = if is_text && !(is_large && undoes.is_some()) { How::Saved } else { How::Moved };
+                // (what was moved is moved back, also if it is a text. And somebody else's file can be larger than any that is kept as a
+                // text: so an undo moves it away whole)
+                let is_whole = matches!(to, To::Kept(..)) || undoes.is_some() && text.as_ref().is_some_and(|text| fits(text).is_err());
+                let how = if is_text && !is_whole { How::Saved } else { How::Moved };
                 if how == How::Saved {
                     text.iter().chain(&leaves).try_for_each(|text| fits(text))?;
                 }

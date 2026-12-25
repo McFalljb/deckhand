@@ -686,6 +686,26 @@ pub(super) fn records(desk: &mut Desk, who: &mut Someone, path: &str) -> Result<
     answered(desk, who).unwrap().map(|answer| answer.read::<LedgerRecord>().unwrap().change)
 }
 
+/// A folder isn't there yet, and two changes each want to make a file in it, by names that this disk takes for one. One of them has the place:
+/// the first, if a worker has looked for it by then.
+#[test]
+fn what_isnt_there_yet_has_names_as_the_disk_compares_them() {
+    for has_looked in [true, false] {
+        let mut desk = Desk::new();
+        let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
+        desk.there.0.borrow().files.ignores_case(true);
+        desk.runs(&mut user, "change /w/new/er/a:->one");
+        if has_looked {
+            desk.works("Prepare");
+        }
+        desk.runs(&mut other, "change /w/new/ER/A:->two");
+        rests(&mut desk);
+        let told = [answered(&mut desk, &mut user), answered(&mut desk, &mut other)].map(|told| told.unwrap().err());
+        let text = text(&desk, "/w/new/er/a");
+        assert!(told == [None, Some(ErrorCode::Busy)] && text == "one" || !has_looked && told == [Some(ErrorCode::Busy), None] && text == "two", "{has_looked}: {told:?} {text}");
+        is_at_rest(&desk);
+    }
+}
 /// The user says of a place that what is there is right, and just then the change that broke off there is to be tried again: because
 /// somebody asks for it, or by itself. Only one of the two is at it at a time.
 #[test]
@@ -1129,6 +1149,25 @@ fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {
     assert_eq!(changes(&desk).last().unwrap().1.undoes, Some(id));
 }
 
+/// Of a folder everything goes with it that was ever moved into it, from wherever that was. What was only beside it stays.
+#[test]
+fn a_purge_of_a_folder_follows_what_was_moved_into_it() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    for (path, text) in [("/w/a", "hidden"), ("/w/s/b", "hidden2"), ("/w/other", "o")] {
+        puts(&desk, path, text);
+    }
+    runs(&mut desk, &mut user, "change /w/other:o>O").unwrap();
+    let other = last(&desk);
+    for script in ["change /w/a:hidden>hidden3", "change /w/s/b:hidden2>hidden4", "change /w/a=>/w/t/a", "change /w/t=>/w/f/t", "change /w/s=>/w/f/s", "purge /w/f:{s/b=hidden4,t/a=hidden3}>-"] {
+        runs(&mut desk, &mut user, script).unwrap();
+    }
+    rests(&mut desk);
+    let all = desk.there.0.borrow().files.all();
+    assert!(!all.iter().any(|(_, _, text)| String::from_utf8_lossy(text).contains("hidden")), "{all:?}");
+    assert_eq!(undoes(&mut desk, &mut user, one(other)).unwrap().undone, [other]);
+    is_at_rest(&desk);
+}
 /// The command that undoes a choice waits, and somebody chooses anew meanwhile. That one stays, and whoever undoes hears which it is: also if
 /// it was one of many.
 #[test]
@@ -1804,6 +1843,35 @@ fn what_is_forgotten_changes_nothing_of_the_others() {
     assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/b"), text(&desk, "/w/c")], ["2", "1", "-"]);
     rests(&mut desk);
     is_at_rest(&desk);
+}
+/// A file of somebody else's is too large to be kept as a text. So the undo of that moves it away whole, and the undo of the undo moves it back:
+/// what was moved is moved again, though each of the two is a text.
+#[test]
+fn a_large_file_of_somebody_elses_goes_and_comes_back_whole() {
+    for is_on_another_disk in [false, true] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        let files = desk.there.0.borrow().files.clone();
+        if is_on_another_disk {
+            files.mount("/w");
+        }
+        files.put("/w/a", "a");
+        runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+        let large = vec![b'x'; crate::limits::KEPT_TEXT_BYTES_MAX + 1];
+        files.put_anew("/w/a", large.clone());
+        let theirs = checks(&mut desk, &mut user, None).changed_outside[0].change.unwrap();
+        let mut undone = theirs;
+        for is_theirs in [false, true, false] {
+            assert_eq!(undoes(&mut desk, &mut user, one(undone)).unwrap().undone, [undone], "{is_on_another_disk} {is_theirs}");
+            assert!(files.get("/w/a").unwrap() == if is_theirs { large.clone() } else { b"A".to_vec() });
+            undone = last(&desk);
+            assert!(row(&mut desk, &mut user, undone).undoable);
+            desk.restart(Ends::Killed);
+            user = desk.window();
+            rests(&mut desk);
+        }
+        is_at_rest(&desk);
+    }
 }
 /// Each limit, and right under it.
 #[test]

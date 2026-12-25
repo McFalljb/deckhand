@@ -39,17 +39,19 @@ pub struct Known {
     pub is: Option<Id>,
     pub checkouts: Vec<Checkout>,
     pub lacks: Option<Lacks>,
-    /// When the last look began that is over, whatever it saw.
-    over: Option<UnitNo>,
-    /// When the one began that is under way.
-    looks: Option<UnitNo>,
-    /// When a worker was last sent, or found no room.
-    sent: Option<Moment>,
+    /// The last look that is over, whatever it saw. How old an answer is, it alone says.
+    over: Option<Sent>,
+    /// The one that is under way.
+    looks: Option<Sent>,
+    /// The next one begins no sooner, whether the last found room or not.
+    next: Moment,
     /// When somebody last said that something in it changed.
     changed: Option<UnitNo>,
     /// Somebody waits for a look that hasn't begun.
     wanted: bool,
 }
+/// When a look began, by both clocks.
+type Sent = (UnitNo, Moment);
 /// Between two looks at one repository. (v1: `WT_GAP`)
 const GAP: Duration = Duration::from_secs(2);
 const LIST_WAIT: Duration = Duration::from_secs(60);
@@ -59,8 +61,8 @@ impl Known {
     pub fn wanted() -> Self {
         Self { wanted: true, ..Self::default() }
     }
-    pub fn sees(&mut self, saw: &Result<Option<Repository>, Refusal>, began: UnitNo) {
-        (self.over, self.looks) = (Some(began), None);
+    pub fn sees(&mut self, saw: &Result<Option<Repository>, Refusal>) {
+        self.over = self.looks.take();
         match saw {
             Ok(Some(now)) => {
                 let before = std::mem::take(&mut self.checkouts);
@@ -75,13 +77,13 @@ impl Known {
             }
         }
     }
-    /// Nobody said that something changed after this look began.
-    fn is_as_seen_by(&self, began: UnitNo) -> bool {
-        self.changed.is_none_or(|changed| changed < began)
+    /// This look, if nobody said that something changed after it began.
+    fn still(&self, look: Option<Sent>) -> Option<Sent> {
+        look.filter(|(began, _)| self.changed.is_none_or(|changed| changed < *began))
     }
     /// When the look may begin that somebody wants.
     fn next(&self) -> Option<Moment> {
-        (self.wanted && self.looks.is_none()).then(|| self.sent.map_or(Moment::default(), |sent| sent.after(GAP)))
+        (self.wanted && self.looks.is_none()).then_some(self.next)
     }
 }
 
@@ -97,7 +99,7 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
 pub fn drop_lost(cx: &mut Cx<'_>) {
     let (it, homes) = (&cx.model.workspace, cx.model.engine.homes());
     let is_lost = |base: &Place, shown: &Shown| {
-        let Some(looked) = it.looked(base).filter(|it| it.sure && it.is.is_some()) else { return false };
+        let Some(looked) = it.looked(base).filter(|looked| it.is_git_sure(base) && looked.is.is_some()) else { return false };
         let Some((_, common)) = &looked.git.of else { return true };
         let known = it.repositories.get(common).filter(|known| known.over.is_some() && known.lacks.is_none());
         known.is_some() && !it.on_record(homes, base).any(|it| it.folder == shown.folder)
@@ -123,28 +125,17 @@ pub fn begin(cx: &mut Cx<'_>) {
     let is_in = |it: &super::Looked| it.git.of.as_ref().is_some_and(|(_, common)| repositories.contains(common));
     let folders = it.looked.iter().filter(|(_, it)| is_in(it)).map(|(folder, _)| folder.clone()).collect();
     let looks = folders::Looks::at(cx, folders, repositories.clone());
-    let began = folders::begin(cx, looks).is_ok().then(|| cx.unit());
+    let sent = folders::begin(cx, looks).is_ok().then(|| (cx.unit(), now));
     for common in &repositories {
         let known = cx.model.workspace.repositories.change(common).expect("just seen");
-        // (without room it is wanted still, and the time until the next try is the same)
-        (known.looks, known.sent, known.wanted) = (began, Some(now), began.is_none());
+        // (without room it is wanted still)
+        (known.looks, known.wanted, known.next) = (sent, sent.is_none(), now.after(GAP));
     }
 }
-/// All are looked at again, as the folders were.
-pub fn want_all(cx: &mut Cx<'_>) {
-    cx.model.workspace.repositories.change_each(|_, known| known.wanted = true);
+/// Somebody wants to know what these repositories have now. A look that is under way says it, if nothing changed since it began.
+pub fn want(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
+    cx.model.workspace.repositories.change_each(|common, known| known.wanted |= which(common) && known.still(known.looks).is_none());
     begin(cx);
-}
-/// Somebody wants to know what this repository has now. Which look says it: one that began then, or later.
-fn want(cx: &mut Cx<'_>, common: &Place) -> UnitNo {
-    let now = cx.unit();
-    let Some(known) = cx.model.workspace.repositories.change(common) else { return now };
-    if let Some(began) = known.looks.filter(|began| known.is_as_seen_by(*began)) {
-        return began;
-    }
-    known.wanted = true;
-    begin(cx);
-    now
 }
 fn repository_of<'a>(cx: &'a Cx<'_>, base: &Place) -> Option<(&'a Place, &'a Known)> {
     let (_, common) = cx.model.workspace.looked(base)?.git.of.as_ref()?;
@@ -152,59 +143,48 @@ fn repository_of<'a>(cx: &'a Cx<'_>, base: &Place) -> Option<(&'a Place, &'a Kno
 }
 /// What is known of the repository of this folder is only moments old.
 fn is_new(cx: &Cx<'_>, base: &Place) -> bool {
-    let is_sure = cx.model.workspace.looked(base).is_some_and(|it| it.sure);
-    let is_over = |known: &Known| known.looks.is_none() && known.lacks != Some(Lacks::Unread) && known.over.is_some_and(|over| known.is_as_seen_by(over));
-    let is_new = |known: &Known| is_over(known) && known.sent.is_some_and(|sent| cx.now().mono.since(sent) < GAP);
-    is_sure && repository_of(cx, base).is_some_and(|(_, known)| is_new(known))
+    let is_new = |known: &Known| known.lacks != Some(Lacks::Unread) && known.still(known.over).is_some_and(|(_, sent)| cx.now().mono.since(sent) < GAP);
+    cx.model.workspace.is_git_sure(base) && repository_of(cx, base).is_some_and(|(_, known)| is_new(known))
 }
 
 /// Whoever waits to hear what the repository of a folder has now.
 #[derive(Debug, Clone, PartialEq)]
 struct Wants {
     base: Place,
-    /// Which repository that is, and from which look on it counts. `None`: the folder itself is looked at first.
-    of: Option<(Place, UnitNo)>,
+    /// Which repository that is. `None`: the folder itself is looked at first.
+    of: Option<Place>,
+    /// Only a look that began then, or later, says it.
+    from: UnitNo,
     until: Moment,
 }
 impl Wants {
     fn new(cx: &mut Cx<'_>, base: Place) -> Result<Self, Refusal> {
-        let mut it = Self { base, of: None, until: cx.now().mono.after(LIST_WAIT) };
-        if !it.finds(cx) {
+        let mut it = Self { base, of: None, from: cx.unit(), until: cx.now().mono.after(LIST_WAIT) };
+        if !it.goes_on(cx) {
             folders::look_at(cx, &it.base)?;
         }
         Ok(it)
     }
-    /// Whether the folder is in a repository, as far as is known by now. Then it is that one that they wait for.
-    fn finds(&mut self, cx: &mut Cx<'_>) -> bool {
-        let common = repository_of(cx, &self.base).map(|(common, _)| common.clone());
-        self.of = common.map(|common| {
-            let from = want(cx, &common);
-            (common, from)
-        });
-        self.of.is_some()
+    /// What they waited for has come. Whether they wait on, since only now it is known which repository it is.
+    fn goes_on(&mut self, cx: &mut Cx<'_>) -> bool {
+        self.base = cx.model.workspace.real_name(&self.base);
+        let Some(common) = repository_of(cx, &self.base).map(|(common, _)| common.clone()).filter(|now| self.of.as_ref() != Some(now)) else { return false };
+        want(cx, |it| *it == common);
+        let looks = cx.model.workspace.repositories.get(&common).and_then(|known| known.still(known.looks));
+        (self.from, self.of) = (looks.map_or(cx.unit(), |(began, _)| began), Some(common));
+        true
     }
-    /// Some look is over. Whether it was the one that they wait for: if not, they go on waiting.
-    fn has_come(&mut self, cx: &mut Cx<'_>) -> bool {
-        let Some((now, known)) = repository_of(cx, &self.base) else { return true };
-        if let Some((common, from)) = &self.of
-            && common == now
-        {
-            return known.over.is_some_and(|over| over >= *from);
-        }
-        // (it is in another one by now, or only now is it known in which)
-        is_new(cx, &self.base) || !self.finds(cx)
+    fn is_said_by(&self, looks: &folders::Looks) -> bool {
+        looks.began >= self.from && self.of.as_ref().map_or(looks.folders.contains(&self.base), |common| looks.repositories.contains(common))
     }
     fn left(&self, cx: &Cx<'_>) -> Duration {
         self.until.since(cx.now().mono)
     }
-    fn is_about(&self, looks: &folders::Looks) -> bool {
-        looks.folders.contains(&self.base) || self.of.as_ref().is_some_and(|(common, _)| looks.repositories.contains(common))
-    }
 }
 /// These looks are over, whatever they saw.
 pub fn is_over(cx: &mut Cx<'_>, looks: &folders::Looks) {
-    cx.end(&(), |step: &Lists| step.0.is_about(looks));
-    cx.end(&(), |step: &Shows| step.wants.is_about(looks));
+    cx.end(&(), |step: &Lists| step.0.is_said_by(looks));
+    cx.end(&(), |step: &Shows| step.wants.is_said_by(looks));
 }
 
 // ---- commands
@@ -246,16 +226,15 @@ impl Step for Lists {
     type Reply = WorktreeListReply;
     fn go_on(mut self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<WorktreeListReply> {
         came?;
-        if !self.0.has_come(cx) {
+        if self.0.goes_on(cx) {
             return cx.wait(on::word(self.0.left(cx)), self);
         }
-        let base = cx.model.workspace.real_name(&self.0.base);
-        reach(cx.model, cx.caller, &base, For::List)?;
-        reply(cx, &base).map(Into::into)
+        reach(cx.model, cx.caller, &self.0.base, For::List)?;
+        reply(cx, &self.0.base).map(Into::into)
     }
 }
 fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
-    let is_sure = cx.model.workspace.looked(base).is_some_and(|it| it.sure);
+    let is_sure = cx.model.workspace.is_git_sure(base);
     let Some((_, known)) = repository_of(cx, base) else {
         let named = cx.see().named(base);
         return Err(match is_sure {
@@ -337,7 +316,7 @@ impl Step for Shows {
             return Err(Refusal::new(ErrorCode::Stale, "Something else was chosen for this folder meanwhile."));
         }
         came?;
-        if !self.wants.has_come(cx) {
+        if self.wants.goes_on(cx) {
             return cx.wait(on::word(self.wants.left(cx)), self);
         }
         if !may_show(cx, &self.wants.base, &self.path) {
@@ -367,22 +346,28 @@ fn shows(cx: &mut Cx<'_>, base: Place, path: Place) -> Outcome<Done> {
 
 // ---- what git says
 
-/// One checkout as it is now, for whoever has git look at it: what git says then is of this one alone.
+/// One checkout as it is now, for whoever has git look at it: what git says then is of this one alone, also once it was moved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OneCheckout {
     pub folder: Place,
-    repository: (Place, Option<Id>),
-    is: Option<Id>,
+    common: Place,
+    /// The very folders of the repository and of the checkout.
+    are: (Id, Id),
 }
 impl super::Workspace {
+    /// The one that is in this folder now. If somebody has looked there, that says of which repository; one that has it on record only,
+    /// and saw something else there, has none.
     pub(super) fn one_checkout(&self, folder: &Place) -> Option<OneCheckout> {
-        let (common, known, it) = self.repositories.iter().find_map(|(common, known)| Some((common, known, known.checkouts.iter().find(|it| it.folder == *folder)?)))?;
-        Some(OneCheckout { folder: folder.clone(), repository: (common.clone(), known.is), is: it.is })
+        let now = self.looked(folder);
+        self.repositories.iter().find_map(|(common, known)| {
+            let is = known.checkouts.iter().find(|it| it.folder == *folder)?.is?;
+            let is_it = now.is_none_or(|now| now.is == Some(is) && now.git.of.as_ref().is_some_and(|(_, of)| of == common));
+            is_it.then_some(OneCheckout { folder: folder.clone(), common: common.clone(), are: (known.is?, is) })
+        })
     }
-    /// It, if it is still that very one.
+    /// It, if it is still there.
     pub(super) fn still(&mut self, one: &OneCheckout) -> Option<&mut Checkout> {
-        let (common, is) = &one.repository;
-        let known = self.repositories.change(common).filter(|known| known.is == *is)?;
-        known.checkouts.iter_mut().find(|it| it.folder == one.folder && it.is == one.is)
+        let known = self.repositories.change(&one.common).filter(|known| known.is == Some(one.are.0))?;
+        known.checkouts.iter_mut().find(|it| it.is == Some(one.are.1))
     }
 }

@@ -394,9 +394,7 @@ fn attaching_to_an_empty_desk_discovers_the_first_external_conversation() {
     desk.browser();
     looks(&mut desk);
 
-    let [only] = &rows(&desk)[..] else {
-        panic!("the reader must find the external conversation")
-    };
+    let [only] = &rows(&desk)[..] else { panic!("the reader must find the external conversation") };
     assert_eq!(only.folder.as_str(), "/w/external");
     assert_eq!(only.used, Some(Wall::at(5)));
 }

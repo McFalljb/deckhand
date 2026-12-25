@@ -183,7 +183,7 @@ impl Workspace {
     /// that a package in a large repository, or a folder in a home folder that is one, gives nothing away of the rest. Never one at
     /// or above the home folder, and none that the last look couldn't tell of.
     pub(super) fn others_of<'a>(&'a self, homes: Homes<'a>, base: &'a Place) -> impl Iterator<Item = &'a git::Checkout> {
-        let is_sure = self.looked(base).is_some_and(|it| it.sure);
+        let is_sure = self.is_git_sure(base);
         self.on_record(homes, base).filter(move |it| is_sure && it.sure)
     }
     /// The same with those: it can still be one.

@@ -21,7 +21,7 @@ use deckhand_protocol::{
     view::RecentFolder,
 };
 
-use super::{Held, Looked, Reading, Seen, Workspace, checkouts, git, projects, unsaved_in};
+use super::{Held, Leads, Looked, Reading, Workspace, checkouts, git, projects, unsaved_in};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked, UnitNo, Warning,
@@ -43,7 +43,7 @@ use crate::{
 pub struct Looks {
     pub folders: BTreeSet<Place>,
     pub repositories: BTreeSet<Place>,
-    began: UnitNo,
+    pub began: UnitNo,
 }
 pub struct Found {
     began: UnitNo,
@@ -57,7 +57,7 @@ pub struct There {
     pub is: Option<(Id, Kind)>,
     /// It is private to an agent.
     pub guarded: bool,
-    git: Result<Git, Refusal>,
+    git: Git,
 }
 /// What git's own files say of a folder.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -66,6 +66,8 @@ pub struct Git {
     pub top: bool,
     /// The top of the checkout that it is in, and the repository of that.
     pub of: Option<(Place, Place)>,
+    /// They couldn't be read. Then this is what was known before.
+    pub unread: bool,
 }
 impl There {
     /// The very folder, if it is one.
@@ -81,11 +83,12 @@ impl There {
             let Some(to) = to else { break };
             found = files.at(&to, Last::Followed)?;
         }
-        let mut there = Self { real: found.real, is: found.is.as_ref().map(|is| (is.id, is.kind)), guarded: false, git: Ok(Git::default()) };
+        let mut there = Self { real: found.real, is: found.is.as_ref().map(|is| (is.id, is.kind)), guarded: false, git: Git::default() };
         if there.folder().is_some() {
             there.guarded = found.is.is_some_and(|is| is.sign_in == SignIn::Is);
             let top = there.real.inside(".git").map_or(Ok(false), |git| files.at(&git, Last::Itself).map(|git| git.is.is_some()));
-            there.git = top.and_then(|top| Ok(Git { top, of: git::belongs(files, &there.real)? }));
+            let git = top.and_then(|top| Ok(Git { top, of: git::belongs(files, &there.real)?, unread: false }));
+            there.git = git.unwrap_or(Git { unread: true, ..Git::default() });
         }
         Ok(there)
     }
@@ -128,27 +131,33 @@ impl Found {
         let is_newest = |at: &Place| it.looked(at).is_some_and(|known| known.at == self.began);
         self.folders.values().filter_map(|it| it.as_ref().ok()).filter_map(|it| Some((it.folder()?, &it.real))).filter(move |(_, at)| is_newest(at))
     }
-    /// It had to end before it was through.
-    fn is_cut(&self) -> bool {
-        let is_cut = |why: Option<&Refusal>| why.is_some_and(|why| why.code() == ErrorCode::Cancelled);
-        self.folders.values().any(|it| is_cut(it.as_ref().err())) || self.repositories.values().any(|it| is_cut(it.as_ref().err()))
+    /// Why it doesn't say all that it was asked, if so.
+    fn is_whole(&self) -> Result<(), Refusal> {
+        let mut missed = self.folders.iter().filter_map(|(folder, it)| Some((folder, it.as_ref().err()?.code())));
+        let Some((folder, _)) = missed.clone().next() else { return Ok(()) };
+        Err(match missed.any(|(_, why)| why == ErrorCode::Cancelled) {
+            true => Refusal::new(ErrorCode::Timeout, "It took too long. Not all of the folders were looked at."),
+            false => Refusal::new(ErrorCode::NotReadable, format!("Not all of the folders could be read just now. One of them is {}", folder.told())),
+        })
     }
 }
 
-/// Takes in what a worker saw.
-pub fn note(cx: &mut Cx<'_>, found: &Found) {
+/// Takes in what a worker saw. `all`: it looked wherever somebody has something. (Whoever sent it does what they came for, and settles
+/// which projects there are after that.)
+pub fn note(cx: &mut Cx<'_>, found: &Found, all: bool) {
     // (first: what was found just now can be about to become a project)
     forget_facts(cx);
     let began = found.began;
     let it = &mut cx.model.workspace;
     for (asked, saw) in &found.folders {
         let is_newer = |it: &Workspace, at: &Place| it.looked.get(at).is_some_and(|known| known.at > began);
-        if is_newer(it, asked) || it.names.get(asked).is_some_and(|(_, at)| *at > began) {
+        if is_newer(it, asked) || it.names.get(asked).is_some_and(|known| known.at > began) {
             continue;
         }
         let Ok(there) = saw else {
-            let real = it.names.get(asked).map_or_else(|| asked.clone(), |(real, _)| real.clone());
-            if let Some(known) = it.looked.change(&real).filter(|known| known.at <= began) {
+            if let Some(known) = it.names.change(asked) {
+                (known.sure, known.at) = (false, began);
+            } else if let Some(known) = it.looked.change(asked) {
                 (known.sure, known.at) = (false, began);
             }
             continue;
@@ -156,7 +165,7 @@ pub fn note(cx: &mut Cx<'_>, found: &Found) {
         if *asked == there.real {
             it.names.remove(asked);
         } else {
-            it.names.insert(asked.clone(), (there.real.clone(), began));
+            it.names.insert(asked.clone(), Leads { to: there.real.clone(), sure: true, at: began });
             // (a link has its place now)
             if let Some(known) = it.looked.change(asked) {
                 *known = Looked { is: None, git: Git::default(), sure: true, at: began };
@@ -165,43 +174,47 @@ pub fn note(cx: &mut Cx<'_>, found: &Found) {
         if is_newer(it, &there.real) {
             continue;
         }
-        let known = || it.looked.get(&there.real).filter(|known| known.is == there.folder()).map(|known| known.git.clone());
-        let git = there.git.clone().unwrap_or_else(|_| known().unwrap_or_default());
+        let known = it.looked.get(&there.real).filter(|known| there.git.unread && known.is == there.folder());
+        let git = known.map_or(there.git.clone(), |known| Git { unread: true, ..known.git.clone() });
         if let Some((_, common)) = &git.of
             && it.repositories.get(common).is_none()
         {
             it.repositories.insert(common.clone(), checkouts::Known::wanted());
         }
-        it.looked.insert(there.real.clone(), Looked { is: there.folder(), git, sure: there.git.is_ok(), at: began });
+        it.looked.insert(there.real.clone(), Looked { is: there.folder(), git, sure: true, at: began });
     }
     for (common, saw) in &found.repositories {
         if let Some(known) = it.repositories.change(common) {
-            known.sees(saw, began);
+            known.sees(saw);
         }
+    }
+    if all {
+        projects::moved(cx, found);
     }
     projects::came_back(cx);
     checkouts::drop_lost(cx);
     checkouts::begin(cx);
 }
-/// What nobody needs any more: of folders that are no project's, no session's, and none that was opened lately.
+/// What nobody needs any more: of folders that are no project's, no session's, none that was opened lately, and where nobody talks.
 fn forget_facts(cx: &mut Cx<'_>) {
     /// More than that, and those go that nobody has. (v1: `WT_WHERE_MAX`)
     const MORE: usize = 256;
     let it = &cx.model.workspace;
-    if it.looked.len() <= it.projects.len() + it.open.len() + it.recent.len() + MORE {
+    if it.looked.len() <= it.projects.len() + it.open.len() + it.recent.len() + it.talks.len() + MORE {
         return;
     }
-    let had = known(&cx.model.workspace);
+    let mut had = known(it);
+    had.extend(it.names.iter().filter(|(name, _)| had.contains(name)).map(|(_, leads)| leads.to.clone()).collect::<Vec<_>>());
     let it = &mut cx.model.workspace;
     it.looked.remove_each(|folder, _| !had.contains(folder));
-    it.names.remove_each(|_, (real, _)| !had.contains(real));
+    it.names.remove_each(|_, leads| !had.contains(&leads.to));
     let used: BTreeSet<Place> = it.looked.iter().filter_map(|(_, it)| it.git.of.as_ref().map(|(_, common)| common.clone())).collect();
     it.repositories.remove_each(|common, _| !used.contains(common));
 }
-/// Every folder that something is known of for good, or as long as a session is open.
+/// Every folder that something is known of for good, or as long as a session is open, and each where somebody talks, as it is named.
 fn known(it: &Workspace) -> BTreeSet<Place> {
-    let projects = it.projects.iter().map(|(_, it)| it.folder.clone());
-    projects.chain(it.open.iter().map(|(_, it)| it.folder.clone())).chain(it.recent.iter().map(|(folder, _)| folder.clone())).collect()
+    let had = it.projects.iter().map(|(_, it)| &it.folder).chain(it.open.iter().map(|(_, it)| &it.folder));
+    had.chain(it.recent.iter().map(|(folder, _)| folder)).chain(it.talks.iter().map(|(name, _)| name)).cloned().collect()
 }
 
 /// Begins to look at this folder. What is found is a fact, and whoever waits for it goes on.
@@ -209,17 +222,35 @@ pub fn look_at(cx: &mut Cx<'_>, folder: &Place) -> Result<(), Refusal> {
     begin(cx, Looks::at(cx, BTreeSet::from([folder.clone()]), BTreeSet::new()))
 }
 pub fn begin(cx: &mut Cx<'_>, looks: Looks) -> Result<(), Refusal> {
-    cx.begin(on::work(looks.clone()), LooksAt(looks))
+    cx.begin(on::work(looks.clone()), LooksAt { looks, all: false, ends: None })
+}
+/// Looks at all folders that somebody has. `ends`: the scan of that reading, which had this end.
+pub fn looks(cx: &mut Cx<'_>, ends: Option<(Reading, Result<(), Refusal>)>) -> Result<(), Refusal> {
+    let looks = Looks::at(cx, known(&cx.model.workspace), BTreeSet::new());
+    cx.begin(on::work(looks.clone()), LooksAt { looks, all: true, ends })
 }
 #[derive(Debug, Clone, PartialEq)]
-struct LooksAt(Looks);
+struct LooksAt {
+    looks: Looks,
+    all: bool,
+    ends: Option<(Reading, Result<(), Refusal>)>,
+}
 impl Step for LooksAt {
     type Came = Found;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Found, Refusal>) -> Outcome<Done> {
-        let found = came.unwrap_or_else(|why| self.0.clone().nothing(&why));
-        note(cx, &found);
-        checkouts::is_over(cx, &self.0);
+        let failed = came.as_ref().err().cloned();
+        let found = came.unwrap_or_else(|why| self.looks.clone().nothing(&why));
+        note(cx, &found, self.all);
+        projects::settle(cx);
+        checkouts::is_over(cx, &self.looks);
+        if let Some((reading, end)) = self.ends {
+            checkouts::want(cx, |_| true);
+            if let Some(scan) = cx.model.workspace.scan.change(&()).filter(|scan| scan.reading == reading) {
+                scan.running = false;
+            }
+            cx.end(&end.and(failed.map_or_else(|| found.is_whole(), Err)), |step: &Rescans| step.0 == reading);
+        }
         Ok(Done {}.into())
     }
 }
@@ -259,7 +290,7 @@ fn scans(cx: &mut Cx<'_>) -> Result<Option<Reading>, Refusal> {
             return Ok(None);
         }
         // (the folders are looked at all the same)
-        looks_where(cx, Talk { found: vec![], at: reading, whole: false }, Some(Ok(())))?;
+        looks(cx, Some((reading, Ok(()))))?;
     }
     Ok(Some(reading))
 }
@@ -273,60 +304,6 @@ pub fn glance(cx: &mut Cx<'_>) {
     let last = cx.model.workspace.scan.get(&()).map(|scan| scan.at);
     if last.is_none_or(|last| cx.now().mono.since(last) >= BETWEEN) {
         look_at_all(cx);
-    }
-}
-
-/// What was read of the conversations, by somebody who began then.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Talk {
-    pub found: Vec<Seen>,
-    pub at: Reading,
-    /// Whatever isn't among it had none then.
-    pub whole: bool,
-}
-/// Looks at the folders of these conversations, and at all others that somebody has. `settles`: it ends the scan of that reading, which
-/// had this end.
-pub fn looks_where(cx: &mut Cx<'_>, talk: Talk, settles: Option<Result<(), Refusal>>) -> Result<(), Refusal> {
-    let mut folders = known(&cx.model.workspace);
-    folders.extend(talk.found.iter().map(|it| it.folder.clone()));
-    let looks = Looks::at(cx, folders, BTreeSet::new());
-    cx.begin(on::work(looks.clone()), Scanned { looks, talk, settles })
-}
-/// Whether somebody has told since of a conversation in a folder that is still being looked at for the first time: it can be any project's.
-pub fn is_one_on_its_way(cx: &Cx<'_>, talk: &Talk) -> bool {
-    let it = &cx.model.workspace;
-    cx.is_awaited(|later: &Scanned| later.talk.at > talk.at && later.talk.found.iter().any(|seen| it.leads(&seen.folder).is_none()))
-}
-#[derive(Debug, Clone, PartialEq)]
-struct Scanned {
-    looks: Looks,
-    talk: Talk,
-    settles: Option<Result<(), Refusal>>,
-}
-impl Step for Scanned {
-    type Came = Found;
-    type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Found, Refusal>) -> Outcome<Done> {
-        let failed = came.as_ref().err().cloned();
-        let found = came.unwrap_or_else(|why| self.looks.nothing(&why));
-        note(cx, &found);
-        projects::found(cx, &found, &self.talk);
-        if let Some(end) = self.settles {
-            checkouts::want_all(cx);
-            let end = failed.map_or(end, Err);
-            // (nobody but the clock ends it)
-            let end = if found.is_cut() { end.and(Err(Refusal::new(ErrorCode::Timeout, "It took too long. Not all of the folders were looked at."))) } else { end };
-            if let Some(scan) = cx.model.workspace.scan.change(&()).filter(|scan| scan.reading == self.talk.at) {
-                scan.running = false;
-            }
-            cx.end(&end, |step: &Rescans| step.0 == self.talk.at);
-        }
-        Ok(Done {}.into())
-    }
-}
-impl Unasked for Scanned {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
     }
 }
 
@@ -387,10 +364,11 @@ impl Handle for WorkspaceForget {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let folder = cx.model.workspace.real_name(&cx.place(&self.path, None)?);
         let it = &mut cx.model.workspace;
+        if it.listed_at(&folder).is_some() {
+            return Err(Refusal::new(ErrorCode::WrongKind, "That is a project, and no recent folder. Take the project off the list instead."));
+        }
         if it.recent.remove(&folder).is_some() {
             it.trees.remove_each(|(_, base), _| *base == folder);
-        } else if it.listed_at(&folder).is_some() {
-            return Err(Refusal::new(ErrorCode::WrongKind, "That is a project, and no recent folder. Take the project off the list instead."));
         }
         Ok(Done {}.into())
     }

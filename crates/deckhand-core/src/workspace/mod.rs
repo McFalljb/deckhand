@@ -59,23 +59,25 @@ state! {
         open: Live<SessionId, OpenIn>,
         /// Told: what the user does with a project.
         used: Live<ProjectId, Used>,
-        /// Told: when somebody first and last talked there.
+        /// Told: the conversations that there are, by the folder as it is named there.
+        talks: Live<Place, Talked>,
+        /// Told: when the last reading of them all began. What was read earlier says nothing any more, also of what is gone since.
+        read: Live<(), Reading>,
+        /// Worked out from these: when somebody first and last talked in a project.
         talked: Live<ProjectId, Talked>,
         /// Told: folders that aren't just the user's.
         own: Live<(Held, Place), ()>,
 
         /// Seen: what is at a folder that somebody asked about, by its real place.
         looked: Live<Place, Looked>,
-        /// Seen: another way to write such a folder, which leads there, and when the worker was sent.
-        names: Live<Place, (Place, UnitNo)>,
+        /// Seen: another way to write such a folder, which leads there.
+        names: Live<Place, Leads>,
         /// Seen: each repository that one of them belongs to, by the folder that its checkouts share. Told: what git says of these.
         repositories: Live<Place, checkouts::Known>,
         /// The checkout that a viewer wants to see for a folder, until it is known whether it is one: their last wish.
         wishes: Live<(Option<DeviceId>, Place), UnitNo>,
         /// The last time that all folders were looked at.
         scan: Live<(), folders::Scan>,
-        /// The last reading of all conversations that counts. What was read earlier says nothing any more, also of what is gone since.
-        read: Live<(), Reading>,
     }
 }
 
@@ -130,7 +132,21 @@ pub struct Reading(UnitNo);
 struct Talked {
     newest: Option<Wall>,
     oldest: Option<Wall>,
-    at: Reading,
+    /// As of which reading: the last that had it.
+    told: Reading,
+}
+impl Talked {
+    fn and(self, other: Self) -> Self {
+        let oldest = [self.oldest, other.oldest].into_iter().flatten().min();
+        Self { newest: self.newest.max(other.newest), oldest, told: self.told.max(other.told) }
+    }
+}
+/// Where a name leads. `sure`: the last look could tell, which began then. If not, it is where it led before.
+#[derive(Debug, Clone, PartialEq)]
+struct Leads {
+    to: Place,
+    sure: bool,
+    at: UnitNo,
 }
 /// What is known of a folder: the last that a worker saw.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,7 +156,7 @@ struct Looked {
     git: folders::Git,
     /// The last look could tell. If not, this is what was known before, and nobody gets anywhere by it.
     sure: bool,
-    /// When that worker was sent.
+    /// When that look began.
     at: UnitNo,
 }
 /// Each comes from a git of its own.
@@ -241,14 +257,14 @@ pub fn reads(cx: &Cx<'_>) -> Reading {
 /// Somebody talked in these folders, or a conversation was found there. It says nothing of others. It finds projects, and changes nothing
 /// that somebody decided. An error, here and below: there is no room, and it has to be told again.
 pub fn seen(cx: &mut Cx<'_>, found: Vec<Seen>) -> Result<(), Refusal> {
-    let talk = folders::Talk { found, at: reads(cx), whole: false };
-    projects::talk_there(cx, &talk);
-    folders::looks_where(cx, talk, None)
+    projects::told(cx, found, reads(cx), false);
+    folders::looks(cx, None)
 }
 /// The folders of all conversations of all harnesses, as this reading had them: whatever isn't among them had none when it began. What was
 /// told since counts more. `whole`: or why they aren't all, which is the answer to whoever asked for them.
 pub fn seen_all(cx: &mut Cx<'_>, reading: Reading, found: Vec<Seen>, whole: Result<(), Refusal>) -> Result<(), Refusal> {
-    folders::looks_where(cx, folders::Talk { found, at: reading, whole: whole.is_ok() }, Some(whole))
+    projects::told(cx, found, reading, whole.is_ok());
+    folders::looks(cx, Some((reading, whole)))
 }
 /// Somebody comes back to Deckhand: a client comes, or its window comes to the front. All is looked at again, if that is long ago.
 pub fn glance(cx: &mut Cx<'_>) {
@@ -313,12 +329,22 @@ pub fn unsaved_in(cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
 impl Workspace {
     /// The place that this one leads to, as far as somebody has looked: its folder can have been named by a link.
     fn real_name(&self, place: &Place) -> Place {
-        let leads = |(name, (real, _)): (&Place, &(Place, UnitNo))| Some((name.path().as_os_str().len(), real.inside(name.way_to(place)?)?));
+        let leads = |(name, it): (&Place, &Leads)| Some((name.path().as_os_str().len(), it.to.inside(name.way_to(place)?)?));
         self.names.iter().filter_map(leads).max_by_key(|(length, _)| *length).map_or_else(|| place.clone(), |(_, real)| real)
     }
-    /// Where this name leads that somebody was asked to look at. `None`: nobody could tell, now or before.
-    fn leads<'a>(&'a self, name: &'a Place) -> Option<&'a Place> {
-        self.names.get(name).map(|(real, _)| real).or_else(|| self.looked(name).map(|_| name))
+    /// The same for a name that somebody was asked to look at.
+    fn leads(&self, name: &Place) -> Place {
+        let known = self.names.get(name).map(|it| &it.to).or_else(|| self.looked(name).map(|_| name));
+        known.cloned().unwrap_or_else(|| self.real_name(name))
+    }
+    /// Whether that is sure: the last look could tell, and it began after somebody told of this name.
+    fn is_sure(&self, name: &Place, told: Reading) -> bool {
+        let known = self.names.get(name).map(|it| (it.sure, it.at)).or_else(|| self.looked(name).map(|it| (it.sure, it.at)));
+        known.is_some_and(|(sure, at)| sure && Reading(at) >= told)
+    }
+    /// The last look could read what git's files say of this folder.
+    fn is_git_sure(&self, folder: &Place) -> bool {
+        self.looked(folder).is_some_and(|it| it.sure && !it.git.unread)
     }
     fn looked(&self, folder: &Place) -> Option<&Looked> {
         self.looked.get(folder)
@@ -342,6 +368,9 @@ impl Workspace {
         assert!(self.used.iter().all(|(id, _)| is_one(id)) && self.talked.iter().all(|(id, _)| is_one(id)), "something is known of a project that isn't there");
         assert!(self.trees.iter().all(|((_, base), it)| *base != it.folder), "a tree shows its own folder instead of itself");
         assert!(self.recent.len() <= crate::limits::RECENT_FOLDERS_MAX, "too many recent folders");
+        for (recent, _) in self.recent.iter() {
+            assert!(!self.projects.iter().any(|(_, it)| !it.forgotten && it.folder == *recent), "{recent:?} is a project's folder, and a recent one");
+        }
         for (common, known) in self.repositories.iter() {
             assert!(known.checkouts.len() <= crate::limits::CHECKOUTS_MAX, "too many checkouts of {common:?}");
             assert!(known.is.is_some() || known.checkouts.is_empty(), "{common:?} has checkouts, and nobody has read it");

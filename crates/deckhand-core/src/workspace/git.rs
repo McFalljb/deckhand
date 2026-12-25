@@ -74,7 +74,7 @@ impl Repository {
     pub fn after(mut self, known: Vec<Checkout>) -> Self {
         for was in known {
             match self.checkouts.iter_mut().find(|it| it.record == was.record) {
-                Some(it) if it.is == was.is && it.folder == was.folder => (it.git, it.work) = (was.git, was.work),
+                Some(it) if it.is == was.is => (it.git, it.work) = (was.git, was.work),
                 Some(_) => {}
                 None if self.more.is_some() || self.unread.contains(&was.record) => self.checkouts.push(Checkout { sure: false, ..was }),
                 None => {}

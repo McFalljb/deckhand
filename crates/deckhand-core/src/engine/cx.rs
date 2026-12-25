@@ -373,10 +373,6 @@ impl Cx<'_> {
     pub fn is_queued<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
         Pool::ALL.iter().flat_map(|pool| self.life.queued(*pool)).any(|(_, step)| step.as_any().downcast_ref().is_some_and(&which))
     }
-    /// Whether anybody waits with such a step, or work that nobody asked for goes on with it.
-    pub fn is_awaited<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
-        self.life.with::<S>().any(|(_, step)| which(step))
-    }
     fn hold<C>(&mut self, on: On<C>, step: Box<dyn AnyStep>) -> Result<Begun, Refusal> {
         let On { mut what, at_most, .. } = on;
         match &mut what {

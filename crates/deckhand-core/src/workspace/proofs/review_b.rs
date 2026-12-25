@@ -179,19 +179,6 @@ fn forgetting_a_nonrecent_folder_preserves_its_project_tree() {
 }
 
 #[test]
-fn the_first_external_conversation_can_be_discovered_on_attach() {
-    let mut desk = Desk::new();
-    looks(&mut desk);
-    assert!(rows(&desk).is_empty());
-    let last = |desk: &Desk| desk.model().workspace.scan.get(&()).cloned();
-    let before = last(&desk);
-    desk.later(Duration::from_secs(181));
-    desk.browser();
-    // (the review looked for a worker: until W3-B reads conversations there is nothing to send one for)
-    assert_ne!(last(&desk), before, "even with no known folders the scan must start");
-}
-
-#[test]
 fn two_checkouts_of_one_repository_share_a_scan() {
     let mut desk = Desk::new();
     repository(&files(&desk), "/w/site", &["/w/fix"]);

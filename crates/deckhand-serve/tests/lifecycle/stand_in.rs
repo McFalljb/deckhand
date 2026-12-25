@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::Moment;
-use deckhand_holder_wire::attach::Attaching;
+use deckhand_holder_wire::attach::{Attached, Attaching};
 use deckhand_holder_wire::frame::{Broken, Frame, measure};
 use deckhand_holder_wire::limits::{DATA_MAX, HEADER_BYTES, WIRE};
 use deckhand_holder_wire::message::{Leave, Supervise, ToCore, ToHolder};
@@ -71,7 +71,8 @@ pub fn play(words: &[&str]) -> ! {
         }
         _ => command(words, after("--data")),
     };
-    exit(if end == ExitCode::SUCCESS { 0 } else { 1 })
+    let codes = [0, 1, lock::THERE_IS_ONE];
+    exit(codes.into_iter().find(|code| end == ExitCode::from(*code)).expect("it ends with one of these").into())
 }
 
 /// The real commands, on a system that the test has made. Without a test, only in GitHub's own machine, on the real one
@@ -139,6 +140,9 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
     // (GitHub's machine has no test that could be gone)
     let is_alone = || data.join("stand-in.json").is_file() && !is_wanted(&orders(data));
     note_down(run, data);
+    if !is_alone() && orders(data)["core"].as_str().unwrap().starts_with("serves") {
+        return serve_really(run, data);
+    }
     // as every core does, before anything that takes long
     Cores::of(data).make().unwrap();
     let Some(_lock) = lock::be_the_one(&places::data_v2(data)).unwrap() else { exit(lock::THERE_IS_ONE.into()) };
@@ -163,7 +167,9 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
     let place = places::run_v2(run);
     let _ = std::fs::remove_file(place.join(places::CORE_SOCKET));
     let listener = sock::listen(&place.join(places::CORE_SOCKET)).unwrap();
-    let mut holder = attach(run);
+    let mut holder = attach(run, None).0;
+    let program = std::env::current_exe().unwrap();
+    say(&mut holder, &ToHolder::Supervise(Supervise::Watch { program: program.to_str().unwrap() }));
     let mut leaves = false;
     loop {
         let wants = [poll::Want { name: 0, fd: listener.as_fd(), read: true, write: false }, poll::Want { name: 1, fd: holder.as_fd(), read: true, write: false }];
@@ -189,6 +195,37 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
             say(&mut holder, &ToHolder::Goodbye(if is_alone { Leave::EndAll } else { Leave::Stay }));
         }
     }
+}
+
+/// The real core. With `serves once` it is told to end as soon as it answers, and `serves, and may open N files` says how many it
+/// has at first.
+fn serve_really(run: &Path, data: &Path) -> ExitCode {
+    let how = orders(data)["core"].as_str().unwrap().to_owned();
+    if let Some(files) = how.strip_prefix("serves, and may open ").and_then(|how| how.strip_suffix(" files")) {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+        setrlimit(Resource::Nofile, rustix::process::Rlimit { current: Some(files.parse().unwrap()), ..getrlimit(Resource::Nofile) }).unwrap();
+    }
+    let (its_run, its_data, mut once) = (run.to_owned(), data.to_owned(), how == "serves once");
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(if once { 5 } else { 50 }));
+            if !is_wanted(&orders(&its_data)) {
+                // (nobody starts anything for a holder that is told to end, and a test may have stopped it)
+                let holders = places::holder_sockets(&its_run).unwrap_or_default().into_iter().filter_map(|path| sock::connect(&path).ok());
+                for holder in holders.filter_map(|link| Pid::from_raw(deckhand_trust::peer_read_token(link.as_fd().as_raw_fd()).0.pid)) {
+                    let _ = process::signal(holder, libc::SIGTERM);
+                    let _ = process::signal(holder, libc::SIGCONT);
+                }
+                exit(0)
+            }
+            if once && sock::connect(&places::run_v2(&its_run).join(places::CORE_SOCKET)).is_ok() {
+                once = false;
+                // SAFETY: a system call without conditions.
+                unsafe { libc::raise(libc::SIGTERM) };
+            }
+        }
+    });
+    obey(&Wish::Serve { run: run.into(), data: data.into() }, &system(data))
 }
 
 fn note_down(run: &Path, data: &Path) {
@@ -223,22 +260,19 @@ fn note_down(run: &Path, data: &Path) {
     println!("a core's own words");
 }
 
-fn attach(run: &Path) -> Framed {
+pub fn attach(run: &Path, secret: Option<&[u8; 32]>) -> (Framed, Attached) {
     let start = Instant::now();
     loop {
         for path in places::holder_sockets(run).unwrap() {
             let Ok(socket) = sock::connect(&path) else { continue };
             let mut link = Framed::new(socket, HEADER_BYTES, HEADER_BYTES + DATA_MAX, 1 << 20).unwrap();
-            say(&mut link, &ToHolder::Hello { wire: WIRE, secret: None });
+            say(&mut link, &ToHolder::Hello { wire: WIRE, secret });
             let mut attaching = Attaching::new(WIRE, Moment(0));
             loop {
                 poll::wait(&[poll::Want { name: (), fd: link.as_fd(), read: true, write: false }], Some(crate::rig::SOON)).unwrap();
                 let Some(frames) = next(&mut link) else { break };
-                let attached = frames.iter().any(|bytes| attaching.take(ToCore::read(&Frame::parse(bytes, false).unwrap()).unwrap(), Moment(0)).unwrap().is_some());
-                if attached {
-                    let program = std::env::current_exe().unwrap();
-                    say(&mut link, &ToHolder::Supervise(Supervise::Watch { program: program.to_str().unwrap() }));
-                    return link;
+                if let Some(attached) = frames.iter().find_map(|bytes| attaching.take(ToCore::read(&Frame::parse(bytes, false).unwrap()).unwrap(), Moment(0)).unwrap()) {
+                    return (link, attached);
                 }
             }
         }
@@ -247,7 +281,7 @@ fn attach(run: &Path) -> Framed {
     }
 }
 
-fn say(link: &mut Framed, words: &ToHolder) {
+pub fn say(link: &mut Framed, words: &ToHolder) {
     let mut frame = vec![];
     words.put(&mut frame).unwrap();
     assert!(link.outgoing.add(&frame));
@@ -255,7 +289,7 @@ fn say(link: &mut Framed, words: &ToHolder) {
 }
 
 /// The frames that are there. `None`: the link has ended.
-fn next(link: &mut Framed) -> Option<Vec<Vec<u8>>> {
+pub fn next(link: &mut Framed) -> Option<Vec<Vec<u8>>> {
     let mut frames = vec![];
     loop {
         match link.fill() {

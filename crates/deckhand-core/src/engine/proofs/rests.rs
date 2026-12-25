@@ -12,7 +12,10 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::{engine::ends, launch};
+use crate::{
+    engine::{ends, testing::holder::Asked},
+    launch,
+};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -108,13 +111,18 @@ fn nothing_that_isnt_saved_goes_with_a_quit() {
     }
 }
 
-/// It isn't only said that the disk is full: what has happened is stored as soon as it can be, at the very end too. And a
-/// signal says in the log what isn't saved.
+/// It isn't only said that the disk is full: what has happened is stored as soon as it can be, at the very end too. If it can't be,
+/// no program is let go of for that. And a signal says in the log what isn't saved.
 #[test]
 fn what_is_owed_is_paid_before_the_end() {
     for is_full in [false, true] {
         let mut desk = Desk::new();
         desk.window();
+        desk.attaches();
+        desk.does(|cx| {
+            launch::users_environment(cx, [("HOME".to_string(), HOME.to_string())].into());
+            probe::launch(cx, "child.1", launch::LaunchPlan { speaks: None, ..probe::plan(launch::Speaker::Script) }).unwrap();
+        });
         desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
         desk.there.0.borrow_mut().trouble = Some(full());
         desk.happens(|cx| cx.model.probe.set("a", "1"));
@@ -124,6 +132,7 @@ fn what_is_owed_is_paid_before_the_end() {
         desk.core.end(Ending::Signal);
         let world = desk.there.0.borrow();
         assert_eq!(world.store.contains_key(&("probe".into(), "\"a\"".into())), !is_full);
+        assert!(!world.holder.asked.iter().chain(&world.holder.on_its_way()).any(|asked| matches!(asked, Asked::Release(_))));
         assert_eq!(world.notes.iter().filter(|note| note.contains("can't be stored")).count(), usize::from(is_full));
         assert!(world.notes.iter().any(|note| note.contains("1 documents") && note.contains("its window hasn't sent")), "{:?}", world.notes);
     }

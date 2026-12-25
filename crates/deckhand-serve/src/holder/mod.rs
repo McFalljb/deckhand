@@ -383,7 +383,6 @@ impl All {
     fn go_on(&mut self, now: Moment) {
         match &mut self.state {
             State::Apart { until } if *until <= now => self.look(now),
-            State::Greeting { it, .. } if it.wait(now).is_err() => self.is_late(now),
             State::Attached(it) if it.asked.after(PING_EVERY) <= now => {
                 (it.asked, it.asks) = (now, it.asks + 1);
                 let ask = it.asks;
@@ -500,8 +499,11 @@ impl All {
             }
             self.said(frame, now);
         }
-        if matches!(&self.state, State::Attached(it) if it.heard.after(SILENCE_MAX) <= now) {
-            self.ends("it doesn't answer any more", None, now);
+        // (whoever waits for a link is told that there is none before anybody sleeps again)
+        match &self.state {
+            State::Greeting { it, .. } if it.wait(now).is_err() => self.is_late(now),
+            State::Attached(it) if it.heard.after(SILENCE_MAX) <= now => self.ends("it doesn't answer any more", None, now),
+            _ => {}
         }
     }
     fn said(&mut self, (frame, has_descriptor): (Vec<u8>, bool), now: Moment) {

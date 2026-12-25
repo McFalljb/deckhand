@@ -33,7 +33,9 @@ use deckhand_core::{
 };
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
-    message::{Piece, ToCore},
+    frame::measure,
+    limits::HEADER_BYTES,
+    message::{Leave, Piece, ToCore, ToHolder},
     record::{After, HolderRecord},
 };
 use deckhand_os::{fd, lock, places, poll, process, pty, sock, wake::Waker};
@@ -63,8 +65,10 @@ const SOON: Duration = Duration::from_secs(50);
 // ---- a core
 
 static BEGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// So many minutes more have passed for a core than for its test. (Each test here is a process of its own.)
+static AHEAD: AtomicU64 = AtomicU64::new(0);
 fn mono() -> Moment {
-    Moment(BEGIN.elapsed().as_nanos() as u64)
+    Moment(BEGIN.elapsed().as_nanos() as u64).after(Duration::from_secs(60 * AHEAD.load(Ordering::SeqCst)))
 }
 
 type Rows = BTreeMap<(String, String), String>;
@@ -953,6 +957,67 @@ fn a_flood_and_a_stalled_client_cost_the_others_nothing() {
     // Each always had more to say than anybody took, and was heard as often as the others were answered.
     let shortest = write(&ping(0)).len();
     assert!(said.iter().all(|(bytes, was_full)| *bytes > 600 * shortest && *was_full > 0), "{said:?}");
+}
+
+/// Ten minutes after the last one was here, on the clock of the core: here the test moves that on. The holder hears a goodbye, so
+/// it starts none again, and what it has goes on.
+#[test]
+fn a_core_that_nobody_needs_ends_by_itself() {
+    let (to, goodbye) = mpsc::channel();
+    let mut home = Home::new();
+    home.holder = Some(Arc::new(move |_, _| {
+        let (here, there) = sock::pair().unwrap();
+        let to = to.clone();
+        thread::spawn(move || {
+            rustix::io::ioctl_fionbio(&there, false).unwrap();
+            let mut there = File::from(there);
+            let says = |there: &mut File, words: ToCore<'_>| {
+                let mut frame = vec![];
+                words.put(&mut frame).unwrap();
+                there.write_all(&frame).unwrap();
+            };
+            loop {
+                let mut frame = vec![0; HEADER_BYTES];
+                there.read_exact(&mut frame).unwrap();
+                frame.resize(measure(&frame).unwrap(), 0);
+                there.read_exact(&mut frame[HEADER_BYTES..]).unwrap();
+                match ToHolder::read(&deckhand_holder_wire::frame::Frame::parse(&frame, false).unwrap()).unwrap() {
+                    ToHolder::Hello { .. } => {
+                        says(&mut there, ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" });
+                        says(&mut there, ToCore::Holder(HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }));
+                        says(&mut there, ToCore::Listed);
+                    }
+                    ToHolder::Ping { ask } => says(&mut there, ToCore::Pong { ask }),
+                    ToHolder::Goodbye(how) => {
+                        says(&mut there, ToCore::Bye { secret: None });
+                        return to.send(how).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Ok(Some(There { link: here, who: ProcessId { pid: 1, started: 1 }, child: None }))
+    }));
+    let token = home.script();
+    let mut core = home.core();
+    let mut client = Client::at(&home, true);
+    client.hello(program(&token)).unwrap();
+    let later = |minutes: u64| {
+        AHEAD.fetch_add(minutes, Ordering::SeqCst);
+        core.waker.wake();
+        thread::sleep(Duration::from_millis(100));
+    };
+    later(30);
+    client.is_there(1);
+    drop(client);
+    thread::sleep(Duration::from_millis(100));
+    later(9);
+    assert!(goodbye.try_recv().is_err() && !core.runs.as_ref().unwrap().is_finished(), "somebody may come back");
+    later(2);
+    assert_eq!(goodbye.recv_timeout(SOON), Ok(Leave::Stay));
+    assert_eq!(core.runs.take().unwrap().join().unwrap(), Ok(End::Over));
+    assert!(!home.socket().exists() && !home.token_file().exists());
+    drop(home.core()); // (and the next one can begin)
 }
 
 /// The session holder says things as fast as they are taken, and a client too. Neither keeps the other waiting, nor anybody else.

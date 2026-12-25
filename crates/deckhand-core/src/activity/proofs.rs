@@ -102,7 +102,7 @@ impl Team {
     fn says(&mut self, n: u64, began_ms: Option<u64>, facts: &[Value]) {
         let Seen { conversation, facts, .. } = seen(facts);
         let began = began_ms.map(|ms| Serial::new(ms * 1_000_000).unwrap());
-        self.desk.asks(self.links.get_mut(&n).unwrap(), AgentReport { facts, conversation, began, takes_news: None });
+        self.desk.asks(self.links.get_mut(&n).unwrap(), AgentReport { facts, conversation, began, takes_news: began.map(|_| true) });
     }
     /// Its integration says so over its link: one message after the other.
     fn reports(&mut self, n: u64, facts: &[Value]) -> ReportReply {

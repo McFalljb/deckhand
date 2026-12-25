@@ -264,13 +264,20 @@ fn an_end_that_was_told_stays() {
     assert_eq!(story("subagent", &[(1, 0, begins), (2, 0, ends), (20_002, 0, has)]), (vec![(id(1), 2)], vec![id(2)]));
 }
 
-/// What ended last is the last to be forgotten, whatever else ended before that. Else a list from right after its end begins it again.
+/// Among many, one that runs is never forgotten, and what ended last is the last to be: else a list from right after its end begins it
+/// again.
 #[test]
-fn no_list_brings_back_what_ended_just_now() {
+fn whatever_else_ends_a_task_is_the_same_one() {
     let (mut activity, mut l) = (one(), Listener::default());
     let lists = |many: usize| hook(json!({ "fact": "tasks", "running": (0..many).map(|i| task(&format!("m{many}_{i}"), "watch")).chain([task("t", "command")]).collect::<Vec<_>>() }));
-    let said = [Word::Begins.said("command"), lists(RUNNING_MAX - 1), lists(0), lists(33), lists(0), Word::Ends.said("command"), lists(0)];
-    (1..).zip(&said).for_each(|(ms, said)| _ = l.hears(&mut activity, ms, 0, said));
+    l.hears(&mut activity, 1, 0, &Word::Begins.said("command")).unwrap();
+    let its = activity.held().collect::<Vec<_>>();
+    (2..).zip([lists(RUNNING_MAX - 1), lists(0), lists(33), lists(0)]).for_each(|(ms, said)| _ = l.hears(&mut activity, ms, 0, &said));
+    assert_eq!(activity.held().collect::<Vec<_>>(), its);
+    let kept = serde_json::from_value(serde_json::to_value(activity.kept()).unwrap()).unwrap();
+    let mut activity = Activity::again(kept, now(6));
+    assert_eq!(activity.held().collect::<Vec<_>>(), its, "and the next core has it, too");
+    (7..).zip([Word::Ends.said("command"), lists(0)]).for_each(|(ms, said)| _ = l.hears(&mut activity, ms, 0, &said));
     assert_eq!((activity.held().count(), l.told.len()), (0, RUNNING_MAX - 1 + 33 + 1));
 }
 

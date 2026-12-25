@@ -387,8 +387,9 @@ fn a_program_that_never_ran_says_why() {
 /// What the store has can be wrong: whatever it says, the next core goes on, and what its clock said before counts for nothing.
 #[test]
 fn a_new_core_takes_whatever_is_stored() {
-    let reports = [Report::Started, Step::Now.report(), Step::TurnBegan.report(), Step::Began(1).report(), Step::Began(0).report()];
-    let mut kept = serde_json::to_value(after(Reporter::Link, false, reports).0.kept()).unwrap();
+    // (one of them has a name that was used before)
+    let steps = [Step::Started, Step::Now, Step::TurnBegan, Step::Began(1), Step::Began(0), Step::Ended(0), Step::Began(0)];
+    let mut kept = serde_json::to_value(after(Reporter::Link, false, steps.map(Step::report)).0.kept()).unwrap();
     let twice = kept["tasks"]["all"][0].clone();
     kept["tasks"]["all"].as_array_mut().unwrap().push(twice);
     let mut again = Activity::again(serde_json::from_value(kept).unwrap(), now(1));
@@ -485,8 +486,13 @@ fn who_needs_the_user_says_for_what() {
     assert_eq!(needs(vec![asks(), permission()]), Some((true, Some(WaitsFor::Question))));
     assert_eq!(needs(vec![permission(), asks(), closes("d")]), Some((true, Some(WaitsFor::Question))));
     assert_eq!(needs(vec![permission(), closes("d")]), None);
-    let now = saw(json!({ "fact": "now", "turn": true, "running": [], "dialogs": [{ "dialog": "d", "question": "?", "waits_for": "sign_in" }] }));
-    assert_eq!(needs(vec![now]), Some((false, Some(WaitsFor::SignIn))));
+    // One that a snapshot has twice is one.
+    let now = || {
+        saw(json!({ "fact": "now", "turn": true, "running": [], "dialogs": [{ "dialog": "d", "question": "?", "waits_for": "sign_in" }, { "dialog": "d", "question": "?", "waits_for": "sign_in" }] }))
+    };
+    assert_eq!(needs(vec![now()]), Some((false, Some(WaitsFor::SignIn))));
+    assert_eq!(needs(vec![now(), closes("d")]), None);
+    assert_eq!(needs(vec![permission(), now(), closes("d")]), None);
 
     // One turn can ask for as many permissions as it likes, one after the other.
     let many = (0..100).flat_map(|i| [opens(&format!("d{i}"), json!("permission")), closes(&format!("d{i}"))]);

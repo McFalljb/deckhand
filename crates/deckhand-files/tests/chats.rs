@@ -1,6 +1,6 @@
 //! A chat of any harness, as all others read it: which file it is in, its turns, its title, and what of it is found by its words.
 
-use deckhand_files::transcript::{Harness, Indexer, LinesError, PIECE, Piece, Said, antigravity, copilot, unpacked};
+use deckhand_files::transcript::{Harness, Indexer, LinesError, PIECE, Piece, Said, Unpacker, Work, antigravity, copilot, unpacked};
 use serde_json::{Value, json};
 
 const TIME: &str = "2026-12-01T10:00:00Z";
@@ -380,6 +380,254 @@ fn a_packed_text_is_read_from_any_place() {
     assert!(matches!(unpacked(b"no zstd at all", 0, 10), Err(LinesError::Damaged)) && unpacked(b"", 0, 10).unwrap().is_empty());
 }
 
+// ---- who is speaking, and what counts as a turn
+
+/// Whether it is a person's follows from all of it, also over many steps.
+#[test]
+fn who_speaks_is_known_from_the_whole_chat() {
+    let said = |by: Option<&str>| {
+        let mut line = claude("user", &json!("x"));
+        by.iter().for_each(|by| line["entrypoint"] = json!(by));
+        line
+    };
+    let is = |lines: &[Value]| {
+        // (stored after each line)
+        let end = lines.iter().fold(Indexer::new(Harness::Claude, 1, None), |indexer, line| {
+            let mut next = Indexer::of_state(&indexer.state()).unwrap();
+            next.line(line.to_string().as_bytes(), &mut vec![]);
+            next
+        });
+        end.reader().is_a_persons()
+    };
+    let (sdk, plain, person) = (said(Some("sdk-ts")), said(None), said(Some("cli")));
+    assert_eq!(is(&[vec![sdk.clone()], vec![plain.clone(); 9]].concat()), None, "a program's, and nobody else said a word");
+    assert_eq!(is(&[vec![sdk.clone()], vec![plain.clone(); 9], vec![person], vec![plain.clone(); 9]].concat()), Some(true), "a person came in the middle");
+    assert_eq!(is(&[plain, sdk]), Some(true));
+}
+
+/// Each beginning of a text that a program wrote into a user's mouth, and one that only looks like it.
+#[test]
+fn what_a_program_put_into_a_users_mouth_is_no_turn() {
+    for (notice, looks) in [
+        ("[Request interrupted by user]", "[Request] interrupted"),
+        ("<turn_aborted>", "<turn_abort>"),
+        ("<command-name>/clear</command-name>", "<command>"),
+        ("<command-message>x", "<command message>"),
+        ("<command-args>x", "command-args"),
+        ("<local-command-stdout>x", "<local-command>"),
+        ("<local-command-stderr>x", "<local-stderr>"),
+        ("<local-command-caveat>x", "<local-caveat>"),
+        ("<bash-input>ls", "<bash>ls"),
+        ("<bash-stdout>x", "bash-stdout"),
+        ("<bash-stderr>x", "<stderr>"),
+        ("<system-reminder>x", "What is a <system-reminder>?"),
+        ("<user-memory-input>x", "<user-memory>"),
+        ("Caveat: The messages below", "Caveat emptor"),
+        ("<pi_subagents_notice id=1>", "<pi_subagents>"),
+        ("Background shell sh1 exited", "Background shells are slow"),
+        ("**From subagent-control** x", "**From subagents**"),
+        ("<SYSTEM_MESSAGE>x", "<system_message>"),
+        ("<CONTEXT_SUMMARY>x", "<CONTEXT>"),
+        ("<task-notification>x", "<task>"),
+        ("The conversation history before this point was compacted into", "The conversation history is long"),
+        ("<environment_context>x", "<environment>"),
+        ("<INSTRUCTIONS>x", "INSTRUCTIONS"),
+        ("# AGENTS.md instructions for /work", "# AGENTS.md"),
+        ("<permissions instructions>x", "<permissions>"),
+        ("<collaboration_mode>x", "<collaboration>"),
+    ] {
+        for (text, turns) in [(notice.to_owned(), 0), (format!(" \n{notice}"), 0), (looks.to_owned(), 1), (format!("See: {notice}"), 1)] {
+            let (indexer, pieces) = read(Harness::Claude, &[claude("user", &json!(text))]);
+            assert_eq!((indexer.reader().about().turns, pieces.len()), (turns, turns as usize), "{text}");
+        }
+        // (an agent can say it)
+        assert_eq!(read(Harness::Claude, &[claude("assistant", &json!(notice))]).0.reader().about().turns, 1, "{notice}");
+    }
+}
+
+/// v1's references count what v1 read. The turn that it called `n` is found by the line with which its count becomes that.
+#[test]
+fn a_long_line_is_a_turn_and_v1s_count_goes_on_without_it() {
+    let said = |harness: Harness, text: &str| match harness {
+        Harness::Claude => claude("assistant", &json!(text)),
+        Harness::Codex => codex(&json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]})),
+        Harness::Copilot => json!({"type": "assistant.message", "timestamp": TIME, "data": {"content": text}}),
+        _ => json!({"type": "message", "timestamp": TIME, "message": {"role": "assistant", "content": text}}),
+    };
+    for harness in FOUR {
+        let mut deep = said(harness, "deep");
+        deep["more"] = (0..64).fold(json!(1), |inner, _| json!([inner]));
+        let line = said(harness, "").to_string().len();
+        let longest = "y".repeat(64 * 1024 - line);
+        let lines = [said(harness, "one"), said(harness, &"x".repeat(70 << 10)), said(harness, "two"), deep, said(harness, &longest), said(harness, &format!("{longest}y")), said(harness, "four")];
+        let (mut indexer, mut counts) = (Indexer::new(harness, 1, None), vec![]);
+        for line in &lines {
+            indexer.line(line.to_string().as_bytes(), &mut vec![]);
+            counts.push((indexer.reader().about().turns, indexer.reader().about().v1_turns));
+        }
+        assert_eq!(counts, [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3), (6, 3), (7, 4)], "{harness:?}");
+    }
+    let mut indexer = Indexer::new(Harness::Claude, 1, None);
+    indexer.line(format!(" {}", claude("user", &json!("x"))).as_bytes(), &mut vec![]);
+    assert_eq!((indexer.reader().about().turns, indexer.reader().about().v1_turns), (1, 0));
+    // Codex writes everything twice, and v1 can have read only one of the two
+    let twin = json!({"type": "event_msg", "timestamp": TIME, "payload": {"type": "agent_message", "message": "z"}});
+    let mut long = said(Harness::Codex, "z");
+    long["more"] = json!("x".repeat(70 << 10));
+    let about = read(Harness::Codex, &[said(Harness::Codex, "a"), long, twin]).0.reader().about().clone();
+    assert_eq!((about.turns, about.v1_turns), (2, 2));
+}
+
+// ---- where a file ends
+
+/// The last line of a chat counts without its end, and what comes later is in place of it.
+#[test]
+fn a_last_line_without_its_end_counts_and_is_not_counted_twice() {
+    for harness in FOUR {
+        let lines: Vec<String> = same_chat(harness).iter().map(ToString::to_string).collect();
+        for at in 0..lines.len() {
+            let (mut before, mut pieces) = (Indexer::new(harness, 1, None), vec![]);
+            lines[..at].iter().for_each(|line| before.line(line.as_bytes(), &mut pieces));
+            let (state, whole) = (before.state(), &lines[at]);
+            let cut = whole.floor_char_boundary(whole.len() / 2);
+            assert!(before.with_open_end(&whole.as_bytes()[..cut]).is_none() && before.with_open_end(b"").is_none(), "{harness:?}: half of line {at}");
+            let (with, open) = before.with_open_end(whole.as_bytes()).unwrap();
+            assert!(open.iter().all(|piece| piece.is_open) && before.state() == state);
+            // it is the same as with its end, but for the mark
+            let mut ended = vec![];
+            before.line(whole.as_bytes(), &mut ended);
+            assert!(ended.iter().all(|piece| !piece.is_open));
+            ended.iter_mut().for_each(|piece| piece.is_open = true);
+            assert_eq!((with, open), (before, ended), "{harness:?}: line {at}");
+        }
+    }
+}
+
+/// Whole, more to come, or broken: in pieces of any length, and of more than one frame.
+#[test]
+fn a_packed_file_says_how_it_ends() {
+    let text: Vec<u8> = (0..30_000u32).flat_map(|n| (n * 7919 % 9973).to_le_bytes()).collect();
+    let (first, second) = text.split_at(50_000);
+    let packed = [zstd::encode_all(first, 3).unwrap(), zstd::encode_all(second, 1).unwrap()].concat();
+    let unpack = |file: &[u8], piece: usize, room: usize| {
+        let (mut unpacker, mut text) = (Unpacker::new().unwrap(), vec![]);
+        for piece in file.chunks(piece) {
+            let mut at = 0;
+            loop {
+                let had = text.len();
+                at += unpacker.unpack(&piece[at..], &mut text, room)?;
+                assert!(text.len() - had <= room);
+                if text.len() - had < room {
+                    break;
+                }
+            }
+            assert_eq!(at, piece.len(), "it has room, and leaves some");
+        }
+        Ok::<_, LinesError>((text, unpacker.has_ended()))
+    };
+    for (piece, room) in [(1, 7), (1000, 100_000), (packed.len(), 1), (packed.len(), text.len()), (packed.len(), text.len() + 1)] {
+        assert!(unpack(&packed, piece, room).unwrap() == (text.clone(), true), "{piece} {room}");
+    }
+    let (cut, broken) = (packed.len() - 8, packed.len() / 3);
+    let (some, has_ended) = unpack(&packed[..cut], 500, 1000).unwrap();
+    assert!(text.starts_with(&some) && !has_ended);
+    let mut other = packed.clone();
+    other[..4].fill(0);
+    assert!(matches!(unpack(&other, 500, 1000), Err(LinesError::Damaged)));
+    // (a changed byte can also say that more is to come, or be of no use; nothing breaks here)
+    other.clone_from(&packed);
+    other[broken] ^= 0xff;
+    drop(unpack(&other, 500, 1000));
+    assert!(Unpacker::new().unwrap().has_ended(), "one that its program has made and not written yet");
+}
+
+// ---- what a chat took
+
+fn work(harness: Harness, lines: &[Value]) -> Work {
+    read(harness, lines).0.reader().about().work
+}
+
+#[test]
+fn what_a_chat_took_is_said_as_far_as_its_harness_says_it() {
+    let none = Work { calls: Some(0), failed_calls: Some(0), failed_in_a_row: Some(0), interrupted: Some(0), ..Work::default() };
+    for harness in FOUR {
+        assert_eq!(work(harness, &[]), none, "{harness:?}");
+        let its = work(harness, &same_chat(harness));
+        assert_eq!((its.calls, its.failed_calls, its.failed_in_a_row, its.interrupted, its.tokens_in, its.cost), (Some(1), Some(1), Some(1), Some(0), None, None), "{harness:?}");
+    }
+    assert_eq!(work(Harness::Antigravity, &[]), Work::default());
+
+    // Pi: each answer, a summary, and what Antigravity really took
+    let answer = |usage: Value| json!({"type": "message", "message": {"role": "assistant", "content": "x", "usage": usage}});
+    let its = work(
+        Harness::Pi,
+        &[
+            answer(json!({"input": 2000, "output": 400, "cacheRead": 1000, "cost": {"total": 0.12}})),
+            answer(json!({"input": 9, "output": 9, "agyActual": {"input": 100, "output": 50, "cacheRead": 7}})),
+            json!({"type": "compaction", "summary": "s", "usage": {"input": 1, "output": 2, "cost": {"total": 0.000_001}}}),
+        ],
+    );
+    assert_eq!((its.tokens_in, its.tokens_out, its.tokens_from_cache, its.cost), (Some(2101), Some(452), Some(1007), Some(120_001)));
+
+    // Claude Code writes an answer once for each of its parts, each time with all that it took so far
+    let part = |id: &str, out: u64| {
+        let mut line = claude("assistant", &json!([{"type": "text", "text": "x"}]));
+        (line["message"]["id"], line["message"]["usage"]) = (json!(id), json!({"input_tokens": 10, "output_tokens": out, "cache_read_input_tokens": 5}));
+        line
+    };
+    let its = work(Harness::Claude, &[part("a", 1), claude("user", &json!("y")), part("a", 8), part("b", 3), part("", 1), part("", 1)]);
+    assert_eq!((its.tokens_in, its.tokens_out, its.tokens_from_cache, its.cost), (Some(40), Some(13), Some(20), None));
+
+    // Codex says each time what all of it took
+    let count = |n: u64| json!({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": n, "output_tokens": 2, "cached_input_tokens": 3}}}});
+    let its = work(Harness::Codex, &[count(10), count(30), json!({"type": "event_msg", "payload": {"type": "token_count", "info": null}})]);
+    assert_eq!((its.tokens_in, its.tokens_out, its.tokens_from_cache, its.cost), (Some(30), Some(2), Some(3), None));
+}
+
+#[test]
+fn a_row_of_failures_and_a_broken_turn_are_counted_once() {
+    let call = |id: &str, command: &str, failed: bool, output: &str| {
+        [
+            json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": id, "name": "bash", "arguments": {"command": command}}]}}),
+            json!({"type": "message", "message": {"role": "toolResult", "toolCallId": id, "toolName": "bash", "isError": failed, "content": output}}),
+        ]
+    };
+    let lines = [call("1", "./a", true, "no"), call("2", "./b", true, "no"), call("3", "./c", false, "fine"), call("4", "./d", false, "Process exited with code 1")].concat();
+    let its = work(Harness::Pi, &lines);
+    assert_eq!((its.calls, its.failed_calls, its.failed_in_a_row, its.interrupted), (Some(4), Some(3), Some(2), Some(0)));
+
+    // a search that finds nothing says so as if it had failed
+    let nothing = "Command exited with code 1";
+    for (command, output, fails) in [
+        ("rg -n 'pattern' src/", nothing, false),
+        ("cd /tmp && grep -rn foo . | head", "(no output)\nCommand exited with code 1", false),
+        ("cat f.txt | grep needle", "No matches found", false),
+        ("git diff --quiet HEAD", nothing, false),
+        ("command -v nonexist", nothing, false),
+        ("sudo -u me rg x", nothing, false),
+        ("rg x", "Command exited with code 2", true),
+        ("rg x", "Exit code 130", true),
+        ("rg x /missing", "rg: /missing: No such file or directory\nCommand exited with code 1", true),
+        ("grep -q x f && ./build.sh test", nothing, true),
+        ("./build.sh test | grep FAIL", nothing, true),
+        ("test -n x && ./deploy.sh", nothing, true),
+        ("sed -i s/a/b/ f && rg x", nothing, true),
+        ("git diff --stat", nothing, true),
+    ] {
+        assert_eq!(work(Harness::Pi, &call("1", command, true, output)).failed_calls, Some(u64::from(fails)), "{command}: {output}");
+    }
+
+    // what the user broke off is written down more than once
+    let denied = call("1", "./a", true, "The tool use was rejected").to_vec();
+    let user = |text: &str| json!({"type": "message", "message": {"role": "user", "content": text}});
+    let stop = json!({"type": "message", "message": {"role": "assistant", "content": "x", "stopReason": "aborted"}});
+    let lines = [vec![user("go")], denied, vec![user("[Request interrupted by user]"), stop.clone(), user("again"), stop]].concat();
+    assert_eq!(work(Harness::Pi, &lines).interrupted, Some(2));
+    let aborted = json!({"type": "event_msg", "payload": {"type": "turn_aborted"}});
+    let told = codex(&json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<turn_aborted>\nx"}]}));
+    assert_eq!((work(Harness::Codex, &[aborted, told]).interrupted, work(Harness::Copilot, &[json!({"type": "abort", "data": {}})]).interrupted), (Some(1), Some(1)));
+}
+
 // ---- the reviews' tests
 
 #[test]
@@ -394,13 +642,77 @@ fn a_checkpoint_holds_no_secret_from_metadata_or_call_ids() {
     assert!(!indexer.state().contains(SECRET));
 }
 
+/// Whatever stands in any field: no secret comes out, and none is stored. An address neither, but where it is a chat's name or place.
+#[test]
+fn whatever_field_has_a_secret_it_stays_there() {
+    fn texts(value: &Value, at: &str, out: &mut Vec<String>) {
+        match value {
+            Value::String(_) => out.push(at.into()),
+            Value::Array(all) => all.iter().enumerate().for_each(|(n, it)| texts(it, &format!("{at}/{n}"), out)),
+            Value::Object(all) => all.iter().for_each(|(key, it)| texts(it, &format!("{at}/{key}"), out)),
+            _ => {}
+        }
+    }
+    let mut seen = 0;
+    for harness in FOUR {
+        let mut lines = same_chat(harness);
+        lines.extend(match harness {
+            Harness::Claude => vec![json!({"type": "custom-title", "customTitle": "Mine", "model": "m"}), json!({"type": "summary", "summary": "Sum"})],
+            Harness::Codex => vec![json!({"type": "turn_context", "payload": {"model": "m"}})],
+            Harness::Copilot => vec![json!({"type": "session.model_change", "data": {"newModel": "m"}})],
+            _ => vec![json!({"type": "session_info", "name": "Mine"}), json!({"type": "custom", "customType": "x", "data": {"agentRole": "r"}})],
+        });
+        for (n, line) in lines.iter().enumerate() {
+            let mut fields = vec![];
+            texts(line, "", &mut fields);
+            for (field, hidden) in fields.iter().flat_map(|field| [(field, SECRET), (field, ADDRESS)]) {
+                let is_key = ["/id", "/cwd", "/sessionId"].iter().any(|key| field.ends_with(key));
+                if hidden == ADDRESS && is_key {
+                    continue;
+                }
+                let mut lines = lines.clone();
+                let it = lines[n].pointer_mut(field).unwrap();
+                *it = json!(format!("{} {hidden}", it.as_str().unwrap()));
+                let helper = Harness::Pi.chat_at("--w--/1_p1/x/run-0/session.jsonl").unwrap().helper.filter(|_| harness == Harness::Pi);
+                let (mut indexer, mut pieces) = (Indexer::new(harness, 1, helper.as_ref()), vec![]);
+                lines.iter().for_each(|line| indexer.line(line.to_string().as_bytes(), &mut pieces));
+                let all = format!("{} {pieces:?} {:?} {:?}", indexer.state(), indexer.reader().about(), indexer.reader().title());
+                assert!(!all.contains(&hidden[4..16]) && !all.contains(&hidden[hidden.len() - 12..]), "{harness:?}, line {n}, {field}: {all}");
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 100, "only {seen} fields");
+}
+
+/// Only the name of its field says that a value is a secret. So an output is looked at as it was written, and what is in it again.
 #[test]
 fn an_error_keeps_the_context_that_identifies_a_password() {
     let marker = "orchidCanary735";
-    let output = json!({"password": marker}).to_string();
-    let answer = ran("./job", Some(true), &output).unwrap();
-    assert!(answer.contains("[error]"));
-    assert!(!answer.contains(marker));
+    let password = json!({"password": marker, "error": "it is wrong"});
+    for output in [password.clone(), json!({"exit_code": 1, "output": password.to_string()}), json!({"stderr": json!({"inner": password.to_string()}).to_string()}), json!([password])] {
+        let answer = ran("./job", Some(true), &output.to_string()).unwrap();
+        assert!(answer.contains("[error]") && !answer.contains(marker), "{answer}");
+        assert!(output.is_array() || answer.contains("it is wrong"), "{answer}");
+    }
+    // and so is what a tool was given
+    for arguments in [json!({"password": "orchid canary words"}), json!({"body": json!({"password": "orchid canary words"}).to_string()})] {
+        let answer = found("fetch", &arguments, Some(true), "Error: 500").unwrap();
+        assert!(answer.starts_with("fetch: ") && !answer.contains("canary"), "{answer}");
+    }
+}
+
+/// An id with a secret in it names no chat, and a later one doesn't give it a name.
+#[test]
+fn a_chat_with_a_secret_for_its_name_is_nobodys() {
+    let start = |id: &str| json!({"type": "session", "id": id, "cwd": "/work"});
+    let said = json!({"type": "message", "message": {"role": "user", "content": "x"}});
+    let (indexer, _) = read(Harness::Pi, &[start(SECRET), start("own"), said.clone()]);
+    assert_eq!((indexer.reader().is_a_persons(), indexer.reader().about().conversation.as_deref()), (Some(false), None));
+    assert_eq!(Harness::Pi.chat_at(&format!("--w--/1_{SECRET}.jsonl")), None);
+    // (a home folder can be called like an address, and its chats are to have their project)
+    let (indexer, _) = read(Harness::Pi, &[json!({"type": "session", "id": "own", "cwd": format!("/home/{ADDRESS}/app")}), said]);
+    assert_eq!(indexer.reader().about().folder, Some(format!("/home/{ADDRESS}/app")));
 }
 
 #[test]
@@ -432,10 +744,32 @@ fn what_ran_out_of_memory_says_so() {
     assert!(failure.contains("OOM killed"), "{failure}");
 }
 
+/// Whatever starts a program, it is still that one.
 #[test]
-fn a_wrapper_does_not_cancel_a_suppression() {
-    let argv = json!({"command": ["bash", "-lc", "cat README.md"]});
-    assert_eq!(found("shell", &argv, Some(true), "Error: readmarker"), None);
+fn a_wrapper_changes_nothing() {
+    let wrapped = |command: &str| {
+        let quoted = format!("'{command}'");
+        ["", "cd app && ", "FOO=1 ", "sudo -u me ", "nice -n 5 ", "timeout 30 ", "stdbuf -oL ", "nohup ", "command ", "devbox run -- ", "ssh -p 22 me@host ", "/usr/bin/time -p "]
+            .map(|with| json!({"command": format!("{with}{command}")}))
+            .into_iter()
+            .chain(["bash -lc ", "sh -c ", "ssh host ", "sudo bash -o pipefail -c "].map(|with| json!({"command": format!("{with}{quoted}")})))
+            .chain([json!({"command": ["bash", "-lc", command]}), json!({"cmd": ["/bin/zsh", "-c", command]}), json!({"command": [command]})])
+            .chain([json!({"command": command.split(' ').collect::<Vec<_>>()})])
+            .collect::<Vec<_>>()
+    };
+    for (command, output) in [("cat README.md", "Error: readmarker"), ("ls -la src", "Error: readmarker")] {
+        for arguments in wrapped(command) {
+            assert_eq!(found("shell", &arguments, Some(true), output), None, "{arguments}");
+        }
+    }
+    for arguments in wrapped("cargo test one") {
+        let build = found("shell", &arguments, Some(false), "compiling\n42 tests passed\nfootmarker").unwrap_or_else(|| panic!("{arguments}"));
+        assert!(build.ends_with(" -> 42 tests passed"), "{arguments}: {build}");
+    }
+    // what is only spoken of isn't started, so nothing that a search shows is taken for a build's
+    for command in ["rg cargo test src", "echo cargo test", "grep -rn 'make test' .", "rg 'CREATE TABLE' src"] {
+        assert_eq!(ran(command, Some(false), "src/a.rs: 3 tests passed, table"), None, "{command}");
+    }
 }
 
 #[test]

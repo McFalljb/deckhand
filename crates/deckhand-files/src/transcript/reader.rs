@@ -45,7 +45,7 @@ pub struct Work {
     pub cost: Option<u64>,
 }
 
-/// A thing in a chat.
+/// A thing in a chat, as it stands there: **with its secrets.** Who keeps or shows any of it makes it [`Clean`].
 #[derive(Clone, PartialEq, Debug)]
 pub struct Part<'a> {
     /// The turn that it is, or that it belongs to. 0: before the first.
@@ -373,9 +373,10 @@ impl Reader {
         self.last = id.map(|id| (id, all));
     }
     fn is_called(&mut self, id: Option<&str>) {
-        let Some(id) = id.map(str::trim).filter(|id| !id.is_empty() && self.about.conversation.is_none()) else { return };
-        self.about.conversation = key(id);
-        self.is_nameless = self.about.conversation.is_none();
+        if let Some(id) = id.map(str::trim).filter(|id| !id.is_empty() && !self.is_nameless && self.about.conversation.is_none()) {
+            self.about.conversation = key(id);
+            self.is_nameless = self.about.conversation.is_none();
+        }
     }
     fn begun_in(&mut self, folder: Option<&str>) {
         let Some(folder) = folder.filter(|folder| !self.has_folder && folder.starts_with('/')) else { return };
@@ -416,7 +417,7 @@ fn add(sum: &mut Option<u64>, more: u64) {
     *sum = Some(sum.unwrap_or(0).saturating_add(more));
 }
 
-/// Whether v1 read a line. It passed over a long one, and one with much in one another.
+/// Whether v1 read a line. It passed over a long one, one with much in one another, and one that doesn't begin at once.
 fn v1_read(line: &[u8], object: &Object) -> bool {
     const LONGEST: usize = 64 * 1024;
     const DEEPEST: usize = 64;
@@ -427,7 +428,7 @@ fn v1_read(line: &[u8], object: &Object) -> bool {
             _ => true,
         }
     }
-    line.len() <= LONGEST && object.values().all(|it| fits(it, DEEPEST - 1))
+    line.starts_with(b"{") && line.len() <= LONGEST && object.values().all(|it| fits(it, DEEPEST - 1))
 }
 
 /// The first line of a text. v1 cut it as long.

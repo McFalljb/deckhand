@@ -69,8 +69,9 @@ impl Harness {
             (Self::Antigravity, ["conversation_summaries.db", chat]) => ((*chat).to_owned(), None),
             _ => return None,
         };
-        // (if nobody is to find the one that started it, nobody finds the helper)
-        let is_found = helper.as_ref().is_none_or(|helper| self.chat_at(&helper.of).is_some());
+        // (if nobody is to find the one that started it, nobody finds the helper. And what is cut out of a file's name can be a part of a
+        // secret that no longer looks like one)
+        let is_found = helper.as_ref().is_none_or(|helper| self.chat_at(&helper.of).is_some()) && parts.last().is_some_and(|file| key(file).is_some());
         key(&conversation).filter(|name| !name.is_empty() && is_found).map(|conversation| Named { conversation, helper })
     }
 }

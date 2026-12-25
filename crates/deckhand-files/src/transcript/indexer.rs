@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 /// Bytes of a piece, at most.
 pub const PIECE: usize = 2000;
+
 /// A text that is found by its words.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Piece {
@@ -55,7 +56,7 @@ impl Indexer {
         reader.line(line, &mut |Part { turn, at, what }| match what {
             What::Said { by_user, text } => {
                 let what = if by_user { Said::ByUser } else { Said::ByAgent };
-                pieces.extend(cut(&Clean::of(&text)).map(|text| Piece { what, turn, at, text: text.into(), is_open: false }));
+                pieces.extend(Clean::of(&text).in_parts(PIECE).map(|text| Piece { what, turn, at, text, is_open: false }));
             }
             What::Call(call) if !call.id.is_empty() => {
                 if waiting.len() >= calls::WAITING {
@@ -83,16 +84,4 @@ impl Indexer {
         pieces.iter_mut().for_each(|piece| piece.is_open = true);
         Some((with, pieces))
     }
-}
-
-/// Parts of at most [`PIECE`] bytes, between words where there are any.
-fn cut(text: &str) -> impl Iterator<Item = &str> {
-    let mut rest = text;
-    std::iter::from_fn(move || {
-        let most = rest.floor_char_boundary(PIECE);
-        let space = (most < rest.len()).then(|| rest[..most].rfind(char::is_whitespace)).flatten().filter(|at| *at > PIECE / 2);
-        let part;
-        (part, rest) = rest.split_at(space.unwrap_or(most));
-        (!part.is_empty()).then_some(part)
-    })
 }

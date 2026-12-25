@@ -19,6 +19,17 @@ impl Clean {
         self.0.truncate(self.0[..self.0.floor_char_boundary(most)].trim_end().len());
         self
     }
+    /// All of it in parts of at most so many bytes, between words where there are any.
+    pub fn in_parts(&self, most: usize) -> impl Iterator<Item = Self> {
+        let mut rest = &*self.0;
+        std::iter::from_fn(move || {
+            let end = rest.floor_char_boundary(most);
+            let space = (end < rest.len()).then(|| rest[..end].rfind(char::is_whitespace)).flatten().filter(|at| *at > most / 2);
+            let part;
+            (part, rest) = rest.split_at(space.unwrap_or(end));
+            (!part.is_empty()).then(|| Self(part.to_owned()))
+        })
+    }
 }
 impl From<&str> for Clean {
     fn from(text: &str) -> Self {

@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
     time::Duration,
 };
 
@@ -103,6 +104,8 @@ pub struct Run {
     rows: BTreeMap<(String, String), Vec<(usize, usize)>>,
     /// What the world has seen stored so far.
     store: Store,
+    /// What this core took from it. The answers that made it do so come after that, and later still to whoever has no link.
+    gone: Store,
     /// What has left for a request, and isn't over.
     out: BTreeMap<At, Out>,
     /// How many things have left, or come back.
@@ -156,9 +159,10 @@ impl Run {
         for who in [1, 3] {
             desk.watch(&mut people[who].it, &[ViewName::Notifications]);
         }
-        let (book, ids, rows, out, moves, told, away, owed, expected, troubles) = Default::default();
+        let (book, ids, rows, gone, out, moves, told, away, owed, expected, troubles) = Default::default();
         let (calls, old_calls, just_left, heard, dies, windows, starts, reached) = Default::default();
-        let mut run = Self { desk, people, book, ids, rows, store, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, starts, is_loud, reached };
+        let mut run =
+            Self { desk, people, book, ids, rows, store, gone, out, moves, told, away, owed, expected, troubles, calls, old_calls, just_left, heard, dies, windows, starts, is_loud, reached };
         run.sees();
         run
     }
@@ -367,7 +371,7 @@ impl Run {
         self.people.iter_mut().filter(|it| it.is != Is::Over).for_each(|it| it.is = Is::Away);
         self.away = self.book.iter().map(|asked| (asked.id.client, now)).chain(self.people.iter().map(|it| (it.it.run, now))).collect();
         self.old_calls.append(&mut self.calls);
-        (self.out, self.told, self.owed) = Default::default();
+        (self.out, self.told, self.owed, self.gone) = Default::default();
     }
     /// Time goes on. Whatever waits for something in the world by then, and doesn't get it, can be told that it was too late.
     pub fn later(&mut self, by: Duration) {
@@ -521,8 +525,10 @@ impl Run {
             }
         };
         let (run, received) = (it.run, self.people[who].it.serial);
-        if is_same && it.welcome.again.is_some() {
-            // (its hello said which answers it has, and it was let in)
+        if let Some(again) = it.welcome.again.filter(|_| is_same) {
+            // (its hello said which answers it has, and it was let in. What the core kept until then was more.)
+            let seen = self.told.range(of_run(run)).next_back().map_or(received, |((_, serial), _)| received.max(*serial));
+            self.keeps_no_more(run, again.up_to.get().saturating_sub(seen.get()) as usize);
             self.has(run, received);
         } else {
             self.told.retain(|(client, _), _| *client != run);
@@ -707,18 +713,21 @@ impl Run {
         self.told.retain(|(client, serial), _| *client != run || *serial > received);
     }
     /// So many answers are kept for a client, and no more. The oldest go: what the store had from the core before (first of all
-    /// that of which nobody can tell), and then by their number.
-    fn keeps_no_more(&mut self, run: u64) {
-        let many = self.told.range((run, Count::default())..=(run, Count::MAX)).count();
+    /// that of which nobody can tell), and then by their number. `unseen`: those that were made while it had no link.
+    fn keeps_no_more(&mut self, run: u64, unseen: usize) {
+        let many = self.told.range(of_run(run)).count() + unseen;
         if many + self.book.len() <= ANSWERS_KEPT_MAX {
             return;
         }
-        let row = |asked: &Asked| self.store.get(&("requests".to_string(), json(&asked.id)));
-        let before = self.book.iter().filter(|asked| asked.id.client == run && asked.serial.is_none());
+        let row = |asked: &Asked| {
+            let at = ("requests".to_string(), json(&asked.id));
+            self.store.get(&at).or(self.gone.get(&at))
+        };
+        let before = self.book.iter().filter(|asked| asked.id.client == run && asked.serial.is_none() && !asked.is_let_go());
         let mut before: Vec<_> = before.filter_map(|asked| Some((!row(asked)?.contains(r#""interrupted""#), asked.id))).collect();
         before.sort();
         let over = (many + before.len()).saturating_sub(ANSWERS_KEPT_MAX);
-        let last = self.told.range((run, Count::default())..).take(over.saturating_sub(before.len())).last().map(|((_, serial), _)| *serial);
+        let last = self.told.range(of_run(run)).take(over.saturating_sub(before.len())).last().map(|((_, serial), _)| *serial);
         before.truncate(over);
         if over > 0 {
             self.reached("a client had too many answers kept");
@@ -860,7 +869,7 @@ impl Run {
         for change in changes {
             let at = (change.table.to_string(), change.key);
             let Some(row) = change.row else {
-                self.store.remove(&at);
+                self.gone.extend(self.store.remove(&at).map(|row| (at, row)));
                 continue;
             };
             self.is_written(&at, &row, |n| says.contains_key(&n));
@@ -905,7 +914,7 @@ impl Run {
         if let Some(answer) = answer {
             self.is_over(n, &answer);
         }
-        self.keeps_no_more(id.client);
+        self.keeps_no_more(id.client, 0);
     }
     /// Somebody says how a request ended, and what that means for another one.
     fn is_over(&mut self, n: usize, answer: &Final) {
@@ -1108,4 +1117,8 @@ impl Run {
 }
 fn may(cx: &mut Cx<'_>, agent: u64, level: Level) {
     testing::may(cx, agent, level, (agent == 1).then_some(Reach::AllLocal));
+}
+/// All answers to a run of a client, in `Run::told`.
+fn of_run(run: u64) -> RangeInclusive<(u64, Count)> {
+    (run, Count::default())..=(run, Count::MAX)
 }

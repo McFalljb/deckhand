@@ -312,10 +312,17 @@ impl Asked {
     pub fn has_a_record(&self) -> bool {
         self.record.iter().any(|it| matches!(it, Was::Written | Was::NotWritten))
     }
+    /// What this core has heard of it.
+    fn in_this_core(&self, was: &Was) -> bool {
+        self.record.iter().rev().take_while(|it| !matches!(it, Was::CoreEnded { .. })).any(|it| it == was)
+    }
     /// The store has something of it, or this core has it and couldn't store it yet.
     fn is_kept(&self) -> bool {
-        let this_core = self.record.iter().rev().take_while(|it| !matches!(it, Was::CoreEnded { .. }));
-        self.record.contains(&Was::Written) || this_core.into_iter().any(|it| *it == Was::NotWritten)
+        self.record.contains(&Was::Written) || self.in_this_core(&Was::NotWritten)
+    }
+    /// This core has let go of it, whether or not the store knows.
+    pub fn is_let_go(&self) -> bool {
+        self.in_this_core(&Was::LetGo)
     }
     /// The first of the things that it does which had still to come by then.
     fn next(&self, now: &[Was]) -> Option<usize> {

@@ -662,6 +662,10 @@ impl Terminal {
         self.set(GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, Some(&palette.map(GhosttyColorRgb::from)));
     }
 
+    pub fn kitty_image_limit(&self) -> u64 {
+        self.get(GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT)
+    }
+
     /// Kitty image storage in bytes (0 turns the protocol off and drops every image).
     pub fn set_kitty_image_limit(&mut self, bytes: u64) {
         self.set(GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, Some(&bytes));
@@ -800,12 +804,42 @@ impl Terminal {
         self.format(replay_options())
     }
 
+    /// Whether the library's text joins rows that aren't one line, or that don't look the same once they are drawn as one. From
+    /// `rows_back` rows above the active area on, and in the line that goes on there.
+    ///
+    /// They aren't one where a row wrapped, and its rest was erased or moved away since, or where a row is the rest of one that
+    /// is gone. A row that wrapped can end before the last column, or be empty, once its terminal got narrower. And whoever draws
+    /// a line at the bottom of the screen gets each new row in the background of its letters, but not one who drew it further up.
+    /// What is below or in such a line stands in another place in a terminal that is drawn from the text, or does with another
+    /// number of columns.
+    pub fn has_torn_lines(&self, rows_back: usize) -> bool {
+        /// A line of more rows than this isn't looked at.
+        const LINE_MAX: u32 = 1000;
+        let last = self.cols() - 1;
+        let cell = |x, y| self.cell(PointSpace::Screen, Point { x, y });
+        let has_text = |cell: &GridCell| cell.codepoint().is_some();
+        let is_whole = |y: u32, above: &GridCell, rest: &GridCell| {
+            let is_full = cell(last, y - 1).is_some_and(|end| match end.wide() {
+                Wide::SpacerHead => rest.wide() == Wide::Wide && (0..last).any(|x| cell(x, y - 1).is_some_and(|cell| has_text(&cell))),
+                Wide::SpacerTail => true,
+                Wide::Narrow | Wide::Wide => has_text(&end),
+            });
+            let is_filled = |end: GridCell| has_text(&end) || end.wide() != Wide::Narrow || end.style().bg != StyleColor::None;
+            above.row_wraps() && is_full && has_text(rest) && (rest.style().bg == StyleColor::None || cell(last, y).is_some_and(is_filled))
+        };
+        let is_torn = |y: u32| {
+            let (Some(above), Some(rest)) = (cell(0, y - 1), cell(0, y)) else { return false };
+            (above.row_wraps() || rest.row_continues()) && !(rest.row_continues() && is_whole(y, &above, &rest))
+        };
+        let from = self.scrollback_rows().saturating_sub(rows_back).max(1) as u32;
+        let begins = (1..=from).rev().take(LINE_MAX as usize).find(|y| !cell(0, y - 1).is_some_and(|above| above.row_wraps()));
+        begins.or((from < LINE_MAX).then_some(1)).is_none_or(|first| (first..self.total_rows() as u32).any(is_torn))
+    }
     /// The same from `rows_back` rows above the active area on, added to `out`, and without the colours ([`Self::own_colors`]).
     /// False: it takes more than `most` bytes, and nothing was added.
     ///
-    /// A row that wrapped, and whose rest was erased since, is written as if the rest were still behind it: then everything
-    /// below stood one row too high. So if there is one in the active area, no row is joined with the next, and that they were
-    /// one line is lost. (Further up only that empty row is missing.)
+    /// If there are torn lines in the active area ([`Self::has_torn_lines`]), no row is joined with the next, and that they were
+    /// one line is lost. (One that is further up only looks a little otherwise there.)
     pub fn vt_replay_into(&self, rows_back: usize, out: &mut Vec<u8>, most: usize) -> Result<bool, Error> {
         let first = Point { x: 0, y: self.scrollback_rows().saturating_sub(rows_back) as u32 };
         let last = Point { x: self.cols() - 1, y: self.total_rows() as u32 - 1 };
@@ -813,11 +847,7 @@ impl Terminal {
         let selection = GhosttySelection { size: size_of::<GhosttySelection>(), start: start.ok_or(Error::InvalidValue)?, end: end.ok_or(Error::InvalidValue)?, rectangle: false };
         let mut options = replay_options();
         options.extra.palette = false;
-        let has_broken = |y| {
-            let above = self.cell(PointSpace::Screen, Point { x: 0, y: y - 1 });
-            above.is_some_and(|above| above.row_wraps()) && self.cell(PointSpace::Screen, Point { x: 0, y }).is_some_and(|first| first.codepoint().is_none())
-        };
-        options.unwrap = !(self.scrollback_rows().max(1) as u32..=last.y).any(has_broken);
+        options.unwrap = !self.has_torn_lines(0);
         options.selection = &raw const selection;
         // SAFETY: the formatter is made, used and freed while the terminal is borrowed, and `selection` outlives it.
         unsafe {
@@ -857,6 +887,57 @@ impl Terminal {
     pub fn snapshot_into(&self, out: &mut Vec<u8>, most: usize) -> Result<bool, Error> {
         // SAFETY: a live terminal, borrowed for the call.
         write_into(out, most, |writer| unsafe { ghostty_snapshot_encode(self.raw.as_ptr(), writer) })
+    }
+
+    /// Where the program has put the cursor away on the screen that is shown (`ESC 7`), if it has. The library says so in a
+    /// snapshot and nowhere else. It stands in the SCREEN record, right before the pages of that screen, so no more is made.
+    pub fn saved_cursor(&self) -> Option<Point> {
+        const VERSION: [u8; 2] = [1, 0];
+        const SCREEN: [u8; 2] = [2, 0];
+        /// Of a SCREEN's payload: whether there is one, and where it stands.
+        const HAS_SAVED: usize = 52;
+        struct Reader {
+            bytes: Vec<u8>,
+            /// Where the next record begins.
+            at: usize,
+            screen: u16,
+            found: Option<Point>,
+        }
+        impl Reader {
+            /// False: it is found, or never will be.
+            fn goes_on(&mut self) -> bool {
+                let number = |at: usize| u16::from_le_bytes([self.bytes[at], self.bytes[at + 1]]);
+                loop {
+                    if self.bytes.len() < self.at + 10 {
+                        return true;
+                    }
+                    let payload = self.at + 10;
+                    let end = payload + (usize::from(number(self.at + 2)) | usize::from(number(self.at + 4)) << 16);
+                    if self.bytes.len() < end {
+                        return true;
+                    }
+                    if self.bytes[self.at..][..2] == SCREEN && number(payload) == self.screen {
+                        let saved = payload + HAS_SAVED + 1;
+                        self.found = (self.bytes[8..10] == VERSION && self.bytes[saved - 1] != 0).then(|| Point { x: number(saved), y: number(saved + 2).into() });
+                        return false;
+                    }
+                    self.at = end;
+                }
+            }
+        }
+        unsafe extern "C" fn take(reader: *mut c_void, data: *const u8, len: usize) -> bool {
+            // SAFETY: what is given with this function below, for as long as the library writes.
+            let reader = unsafe { &mut *reader.cast::<Reader>() };
+            if len > 0 {
+                // SAFETY: the library lends these bytes for the call.
+                reader.bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+            }
+            reader.goes_on()
+        }
+        let mut reader = Reader { bytes: Vec::new(), at: 10, screen: u16::from(self.active_screen() == Screen::Alternate), found: None };
+        // SAFETY: a live terminal, borrowed for the call. (That it was stopped is an error, and was meant.)
+        let _ = unsafe { ghostty_snapshot_encode(self.raw.as_ptr(), GhosttyWriter { write: Some(take), userdata: (&raw mut reader).cast() }) };
+        reader.found
     }
 
     /// Rebuilds a terminal from GHOSTSNP bytes up to its READY point: the screen, the modes and the

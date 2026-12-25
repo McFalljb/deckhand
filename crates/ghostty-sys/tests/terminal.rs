@@ -253,6 +253,13 @@ fn drawn_again_from_a_row_on() {
         "\x1b[2;1Ha long line that goes on in the next row\x1b[3;1H\x1b[J\x1b[5;1Hbelow",
         "\x1b[2;1Ha long line that goes on in the next row\x1b[3;1H\x1b[41m\x1b[2K\x1b[5;1Hbelow",
         "\x1b[2;1Ha long line that goes on in the next row\x1b[3;1H\x1b[41m\x1b[2X\x1b[5;1Hbelow",
+        // the row with its beginning is gone, or there is another between, or another before it
+        "\x1b[3;1Ha long line that goes on in the next row\x1b[3;1H\x1b[M\x1b[6;1Hbelow",
+        "\x1b[2;1Ha long line that goes on in the next row\x1b[3;1H\x1b[L\x1b[6;1Hbelow",
+        "\x1b[2;1Ha long line that goes on in the next row\x1b[2;10H\x1b[K\x1b[5;1Hbelow",
+        "\x1b[2;1Ha long line that goes on in the next row\x1b[2;30H\x1b[X\x1b[5;1Hbelow",
+        // nothing is left of the row that it began in
+        "\x1b[2;1Ha long line that goes on in the next row\x1b[2;1H\x1b[29X\x1b[2;30H\x1b[1K\x1b[5;1Hbelow",
     ];
     for text in texts {
         for before in ["", &lines] {
@@ -276,6 +283,23 @@ fn drawn_again_from_a_row_on() {
                 assert_eq!([4, 6, 2004].map(|mode| again.dec_mode(mode)), [4, 6, 2004].map(|mode| t.dec_mode(mode)), "{what}");
             }
         }
+    }
+}
+
+#[test]
+fn a_cursor_that_was_put_away_can_be_read() {
+    let lines = "one\r\n".repeat(500);
+    for (text, saved) in [
+        ("", None),
+        ("\x1b[3;7H\x1b[31m\x1b7\x1b[H", Some(Point { x: 6, y: 2 })),
+        ("\x1b[8;30H\x1b7\x1b[H\x1b8", Some(Point { x: 29, y: 7 })),
+        // each screen has its own
+        ("\x1b[3;7H\x1b[?1049h", None),
+        ("\x1b[3;7H\x1b[?1049h\x1b[4;5H\x1b7", Some(Point { x: 4, y: 3 })),
+        ("\x1b[3;7H\x1b[?1049h\x1b[4;5H\x1b7\x1b[?1049l", Some(Point { x: 6, y: 2 })),
+        ("\x1b[3;7H\x1b7\x1bc", None),
+    ] {
+        assert_eq!(term(30, 8, &format!("{lines}{text}")).saved_cursor(), saved, "{text:?}");
     }
 }
 

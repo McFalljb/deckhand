@@ -1,5 +1,6 @@
 //! The commands and native tools of each caller, with their budgets and pages.
 
+mod help;
 mod pages;
 #[cfg(test)]
 mod proofs;
@@ -18,5 +19,5 @@ pub enum News {}
 impl Domain for Toolset {}
 
 stubs! {
-    desk: Help AtlasOverview;
+    desk: AtlasOverview;
 }

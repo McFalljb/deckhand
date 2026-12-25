@@ -65,8 +65,14 @@ fn users_own(home: &Path, user: u32) -> Result<PathBuf, Why> {
     let socket = folder.join(places::CORE_SOCKET);
     let about = |path: &Path| path.symlink_metadata().map_err(|e| Why::NotThere(format!("{}: {e}", path.display())));
     let (outer, inner) = (about(&folder)?, about(&socket)?);
-    let is_ours = outer.is_dir() && outer.uid() == user && outer.mode() & 0o022 == 0 && inner.file_type().is_socket() && inner.uid() == user;
-    if is_ours { Ok(socket) } else { Err(Why::NotThere(format!("{} isn't a socket of yours in a folder that only you can change", socket.display()))) }
+    if outer.is_dir() && inner.file_type().is_socket() && is_only_theirs(user, outer.uid(), outer.mode(), inner.uid()) {
+        Ok(socket)
+    } else {
+        Err(Why::NotThere(format!("{} isn't a socket of yours in a folder that only you can change", socket.display())))
+    }
+}
+fn is_only_theirs(user: u32, owns_folder: u32, mode: u32, owns_socket: u32) -> bool {
+    [owns_folder, owns_socket] == [user; 2] && mode & 0o022 == 0
 }
 
 impl Who {
@@ -121,6 +127,8 @@ mod tests {
         assert_eq!(found(), Ok(folder.join("core.sock")));
         assert_eq!(users_own(&home, us), found());
         assert!(matches!(users_own(&home, us + 1), Err(Why::NotThere(_))), "both are somebody else's");
+        let whose = [(1, 0o700, 1), (2, 0o700, 1), (1, 0o700, 2), (1, 0o720, 1), (1, 0o702, 1)];
+        assert_eq!(whose.map(|(folder, mode, socket)| is_only_theirs(1, folder, mode, socket)), [true, false, false, false, false]);
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(matches!(found(), Err(Why::NotThere(_))), "others could put theirs there");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();

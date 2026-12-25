@@ -48,7 +48,7 @@ impl Wire {
                 Err(e) if e.kind() == ErrorKind::ConnectionRefused && refused != REFUSED_TRIES => refused += 1,
                 Err(e) => return Err(Why::NotThere(format!("{}: {e}", path.display()))),
             }
-            stops.pause(LET_IN_PAUSE)?;
+            stops.pause(LET_IN_PAUSE, until)?;
         }
     }
 

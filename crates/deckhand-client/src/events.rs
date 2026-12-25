@@ -56,8 +56,7 @@ impl Events {
 
     pub fn came(&mut self, event: Event) {
         let seq = event.place.seq;
-        let is_old = self.last.is_some_and(|last| last.epoch == event.place.epoch && seq <= last.seq);
-        if is_old || self.cut.is_some_and(|cut| seq >= cut) {
+        if self.is_old(event.place) || self.cut.is_some_and(|cut| seq >= cut) {
             return;
         }
         let bytes = write(&event).len();
@@ -77,8 +76,15 @@ impl Events {
             self.give();
         }
     }
+    /// This one, and all before it, is known. (It can still come: in the answer to an earlier question.)
+    fn is_old(&self, place: EventPlace) -> bool {
+        self.last.is_some_and(|last| last.epoch == place.epoch && place.seq <= last.seq)
+    }
     /// Nobody can say any more what came before `to`, and so before all that is here.
     pub fn missed(&mut self, missed: &Missed) {
+        if self.is_old(missed.to) {
+            return;
+        }
         self.drop_held();
         if self.waits.len() < WAIT_MAX {
             self.waits.push_back((Heard::Missed, 0));
@@ -172,13 +178,16 @@ mod tests {
         /// and `after` more before it has read the ping.
         fn answers(&mut self, events: &mut Events, before: u64, after: u64, ping: u32) {
             let since = events.again(ping).unwrap().since.unwrap().seq.get();
+            self.says_from(events, since, before);
+            self.happens(events, after);
+        }
+        fn says_from(&mut self, events: &mut Events, since: u64, before: u64) {
             self.happens(events, before);
             let gone = self.happened.saturating_sub(Self::KEPT);
             if since < gone {
                 events.missed(&Missed { since: place(1, since), to: place(1, gone) });
             }
             (since.max(gone) + 1..=self.happened).for_each(|seq| events.came(event(1, seq)));
-            self.happens(events, after);
         }
     }
     /// Links are lost, also in the middle of an answer, and whoever listens is slow now and then.
@@ -186,7 +195,16 @@ mod tests {
     enum Now {
         Happens(u64),
         IsRead(usize),
-        LinkIsLost { before: u64, after: u64, once_more: bool },
+        LinkIsLost {
+            before: u64,
+            after: u64,
+            once_more: bool,
+        },
+        /// The link is lost, and whoever listens says anew from where: it knows so many more by now, from somebody else.
+        KnowsMore {
+            more: u64,
+            before: u64,
+        },
     }
     fn now() -> impl Strategy<Value = Now> {
         let few = || prop_oneof![3 => 0..4u64, 1 => 0..1500u64];
@@ -194,6 +212,7 @@ mod tests {
             2 => (0..1500u64).prop_map(Now::Happens),
             2 => (0..1500usize).prop_map(Now::IsRead),
             1 => (few(), few(), any::<bool>()).prop_map(|(before, after, once_more)| Now::LinkIsLost { before, after, once_more }),
+            1 => (few(), few()).prop_map(|(more, before)| Now::KnowsMore { more, before }),
         ]
     }
     proptest! {
@@ -212,6 +231,17 @@ mod tests {
                             ping += 1;
                             core.answers(&mut events, before, after, ping);
                         }
+                        events.pong(ping);
+                    }
+                    Now::KnowsMore { more, before } => {
+                        // (both questions are asked before the first one is answered)
+                        let from = events.again(ping + 1).unwrap().since.unwrap().seq.get();
+                        last = (last + more).min(core.happened);
+                        events.ask(EventsSubscribe { since: Some(place(1, last)), ..listens() }, ping + 2);
+                        core.says_from(&mut events, from, before);
+                        events.pong(ping + 1);
+                        core.says_from(&mut events, last, 0);
+                        ping += 2;
                         events.pong(ping);
                     }
                     Now::IsRead(most) => {

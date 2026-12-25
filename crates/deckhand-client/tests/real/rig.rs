@@ -41,6 +41,8 @@ pub struct Core {
     seen: usize,
     /// Lines that it hasn't dealt with yet.
     owes: usize,
+    /// How many it was told in all.
+    pub told: usize,
     /// Some of them may be about what isn't there any more.
     pub is_wild: bool,
     folder: TempDir,
@@ -66,7 +68,7 @@ impl Core {
         let (says, from) = channel();
         // (it ends with the bridge)
         thread::spawn(move || lines.map_while(Result::ok).try_for_each(|line| says.send(serde_json::from_str(&line).unwrap())));
-        let mut core = Self { bridge, to, from, said: vec![], seen: 0, owes: 0, is_wild: false, folder };
+        let mut core = Self { bridge, to, from, said: vec![], seen: 0, owes: 0, told: 0, is_wild: false, folder };
         core.does(json!({ "do": "begin" }));
         core.does(json!({ "do": "comes", "peer": peer }));
         core
@@ -93,7 +95,7 @@ impl Core {
         Some(line)
     }
     pub fn says(&mut self, line: &Value) {
-        self.owes += 1;
+        (self.owes, self.told) = (self.owes + 1, self.told + 1);
         writeln!(self.to, "{line}").unwrap();
     }
     /// Says a line, and waits until all of it is done.
@@ -123,6 +125,14 @@ impl Core {
     pub fn all(&mut self) -> &[Value] {
         self.does(json!({ "do": "comes", "peer": { "kind": "script", "token": TOKEN } }));
         &self.said
+    }
+    /// Whether it did what it was told in this line (`told` before it).
+    pub fn did(&self, line: usize) -> bool {
+        let mut done = 0;
+        !self.said.iter().any(|it| {
+            done += usize::from(it["is"] == "done");
+            it["is"] == "wrong" && done == line
+        })
     }
     /// Which requests were done, each as often as it was.
     pub fn ran(&mut self) -> Vec<String> {

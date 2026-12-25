@@ -60,8 +60,8 @@ impl Stops {
         }
         Ok(ready.iter().any(|ready| ready.name && ready.read))
     }
-    pub fn pause(&self, time: Duration) -> Result<(), Why> {
-        match self.wait(None, Instant::now() + time) {
+    pub fn pause(&self, time: Duration, until: Instant) -> Result<(), Why> {
+        match self.wait(None, until.min(Instant::now() + time)) {
             Err(Why::Stopped) => Err(Why::Stopped),
             _ => Ok(()),
         }

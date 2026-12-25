@@ -308,7 +308,7 @@ impl Client {
         // (a core that ended the link by itself needs a moment)
         let mut pause = if matches!(why, Some(Why::Refused(_))) { PAUSE_MIN } else { Duration::ZERO };
         loop {
-            self.stops.pause(pause)?;
+            self.stops.pause(pause, until)?;
             let why = match self.enter_again(until) {
                 Ok(()) => return Ok(()),
                 Err(why) => why,

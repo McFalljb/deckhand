@@ -1,6 +1,9 @@
 //! How a value is written, and so where it ends: a function for each way. None of them knows what stands before it.
 
-use super::table::{is_mixed, regex};
+use super::{
+    Kind,
+    table::{is_mixed, regex},
+};
 use regex::bytes::Regex;
 use std::{ops::Range, sync::LazyLock};
 
@@ -10,14 +13,26 @@ pub(super) type Reader = fn(text: &str, at: usize, open: Option<usize>) -> Range
 
 /// So much of a value in quotes may stand on more than one line.
 pub(super) const LINES: usize = 4 << 10;
+/// What stands for a secret that was hidden already.
+static MARKERS: LazyLock<String> = LazyLock::new(|| [Kind::Plain, Kind::Jwt, Kind::PrivateKey].map(|kind| regex::escape(kind.word())).join("|"));
+static MARKER: LazyLock<Regex> = LazyLock::new(|| regex(&format!("^(?:{})", *MARKERS)));
 /// `user=` or `"user":`, which is the next one's name.
-pub(super) static NAMED: LazyLock<Regex> = LazyLock::new(|| regex(r#"^\\*["']?[A-Za-z_][\w.-]*\\*["']?(?::|=[^=\s])"#));
+pub(super) static NAMED: LazyLock<Regex> = LazyLock::new(|| regex(&format!(r#"^\\*["']?(?:[A-Za-z_]|{0})(?:[\w.-]|{0})*\\*["']?(?::|=[^=\s])"#, *MARKERS)));
 /// What a header says before its secret.
-static SCHEME: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?i:bearer|basic|token|api-?key|negotiate|digest|aws4-hmac-sha256)\s+"));
-/// A place to fill in may have spaces in it.
-static PLACE: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:<[^<>\n]*>|\[[A-Z _-]+\]|\$\{[^{}\n]*\}|\$\{\{[^{}\n]*\}\})"));
+const SCHEMES: &str = r"(?i:bearer|basic|token|api-?key|negotiate|digest|aws4-hmac-sha256)\s+";
+static SCHEME: LazyLock<Regex> = LazyLock::new(|| regex(&format!("^{SCHEMES}")));
+/// A place to fill in may have spaces in it, and so may a command.
+static PLACE: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:\$\((?:[^()\n]|\([^()\n]*\))*\)|<[^<>\n]*>|\[[A-Z _-]+\]|\$\{[^{}\n]*\}|\$\{\{[^{}\n]*\}\})"));
 /// What code does with a text in quotes is none of it: `"abc".to_owned()`.
 static CALL: LazyLock<Regex> = LazyLock::new(|| regex(r"^\.[a-z_]+\("));
+
+/// How many bytes of this value stand for something that was hidden already, or right after it. If there are any, all of it was
+/// looked at before.
+pub(super) fn seen(text: &str, value: &Range<usize>) -> Option<usize> {
+    let bytes = &text.as_bytes()[value.start..];
+    let ends = |at: usize| MARKER.find(&bytes[at..]).map(|it| (at + it.len()).min(value.len()) - at);
+    (0..bytes.len().min(value.len() + 1)).filter(|at| bytes[*at] == b'[').filter_map(ends).reduce(|all, it| all + it)
+}
 
 // ---- quotes
 
@@ -35,8 +50,8 @@ impl Quotes {
         }
         while self.at < at {
             let c = bytes[self.at];
-            // (after a letter it is an apostrophe)
-            let opens = c == b'"' || c == b'\'' && !(self.at > 0 && bytes[self.at - 1].is_ascii_alphanumeric());
+            // (after a letter it is an apostrophe, and after what stands for a secret)
+            let opens = c == b'"' || c == b'\'' && !(self.at > 0 && (bytes[self.at - 1].is_ascii_alphanumeric() || bytes[self.at - 1] == b']'));
             match self.open {
                 _ if c == b'\\' => self.at += 1,
                 Some(open) if c == bytes[open] => self.open = None,
@@ -84,35 +99,36 @@ pub(super) fn word(text: &str, at: usize, open: Option<usize>) -> Range<usize> {
     let bytes = text.as_bytes();
     let after = |what: &Regex, at: usize| what.find(&bytes[at..]).map_or(at, |it| at + it.end());
     let first = after(&SCHEME, at);
-    let mut all = first..after(&PLACE, first);
-    let (mut at, mut brackets) = (all.end, 0);
+    let (mut at, mut brackets) = (after(&PLACE, first), 0);
+    // Where it begins after the quote before it, and where it ends before the one after it.
+    let (mut opened, mut closed) = (None, None);
     loop {
         let quote = at + slashes(bytes, at);
         if bytes.get(quote).is_some_and(is_quote) {
             let is_of_open = quote == at && open.is_some_and(|open| bytes[open] == bytes[quote]);
             let closes = ends(&bytes[quote + 1..]) || b",;:)]}&|>.+".contains(&bytes[quote + 1]);
             if at > first && (closes || is_of_open) || closes && (is_of_open || quote > at && open.is_some()) {
-                return all;
+                break;
             }
             match quoted(bytes, at) {
                 Some((inner, next)) => {
-                    all.start = if at == first { after(&SCHEME, inner.start).min(inner.end) } else { all.start };
-                    all.end = if all.start > first { inner.end } else { next };
+                    opened = if at == first { Some(after(&SCHEME, inner.start).min(inner.end)) } else { opened };
+                    closed = (bytes[quote] == bytes[first + slashes(bytes, first)]).then_some(inner.end);
                     at = next;
                     if CALL.is_match(&bytes[at..]) {
-                        return all;
+                        break;
                     }
                 }
                 None if at == first => return quote + 1..text[quote..].find('\n').map_or(text.len(), |line| quote + line),
-                None => (at, all.end) = (quote + 1, quote + 1),
+                None => (at, closed) = (quote + 1, None),
             }
         } else if let Some(more) = sign(&bytes[at..], &mut brackets) {
-            at += more;
-            all.end = at;
+            (at, closed) = (at + more, None);
         } else {
-            return all;
+            break;
         }
     }
+    if let (Some(from), Some(to)) = (opened, closed) { from..to } else { first..at }
 }
 
 /// How many of the next bytes are the word's, if it doesn't end here.
@@ -130,11 +146,12 @@ fn sign(bytes: &[u8], brackets: &mut usize) -> Option<usize> {
         },
         b',' | b';' | b'&' | b'|' if ends(rest) || c != b',' && next == Some(c) || NAMED.is_match(rest) => None,
         b'<' if next == Some(b'/') => None,
+        b'[' if MARKER.is_match(bytes) => MARKER.find(bytes).map(|it| it.len()),
         b'(' | b'[' | b'{' | b'<' => {
             *brackets += 1;
             Some(1)
         }
-        b')' | b']' | b'}' | b'>' if *brackets == 0 && !next.is_some_and(|c| c.is_ascii_alphanumeric()) => None,
+        b')' | b']' | b'}' | b'>' if *brackets == 0 && !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'[') => None,
         b')' | b']' | b'}' | b'>' => {
             *brackets = brackets.saturating_sub(1);
             Some(1)
@@ -177,7 +194,11 @@ pub(super) fn fields(text: &str, at: usize, open: Option<usize>) -> Range<usize>
 pub(super) fn block(text: &str, at: usize, _: Option<usize>) -> Range<usize> {
     static MARGIN: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:[+-]?(?:[ \t]|- )+)?"));
     let margin = |line: &str| MARGIN.find(line.as_bytes()).map_or(0, |it| it.len());
-    let name = text[..at].lines().next_back().map_or(0, margin);
+    let name = text[..at].lines().next_back().unwrap_or_default();
+    if name.match_indices('[').any(|(sign, _)| MARKER.is_match(&name.as_bytes()[sign..])) {
+        return at..at; // (a secret stood there, and nobody knows how far in)
+    }
+    let name = margin(name);
     let is_in = |line: &&str| matches!(line.trim(), "" | "+" | "-") || margin(line) > name;
     let lines = &text[at..at + text[at..].split_inclusive('\n').take_while(is_in).map(str::len).sum::<usize>()];
     let start = at + lines.len() - lines.trim_start().len();
@@ -199,7 +220,9 @@ pub(super) fn address(text: &str, at: usize, _: Option<usize>) -> Range<usize> {
         first = if is_password { next(first, b"@") } else { first };
     }
     if !is_at(first) {
-        return first..first;
+        // (a `:` there may begin the next one)
+        let on = first - usize::from(text[at..first].ends_with(':'));
+        return on..on;
     }
     let end = first + text[first..next(first, b"/?#")].rfind('@').unwrap_or_default();
     let (name, password) = text[at..end].split_once(':').unwrap_or((&text[at..end], ""));

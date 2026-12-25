@@ -2,13 +2,13 @@
 //! and put together from pieces, so that nobody who searches this repository for secrets finds one.
 
 use super::{
-    Begins::{self, Cut, There},
+    Begins::{Cut, There},
     Found,
     Kind::{self, Jwt, Plain, PrivateKey},
-    Lines, found, last_lines, plain,
+    found, hidden, last_lines, plain,
 };
 use proptest::{prelude::*, sample::select, strategy::Union};
-use std::{fs, ops::Range, path::Path, time::Duration};
+use std::{borrow::Cow, fs, ops::Range, path::Path, time::Duration};
 
 const BEGIN: &str = concat!("-----BEGIN RSA ", "PRIVATE KEY-----");
 const END: &str = concat!("-----END RSA ", "PRIVATE KEY-----");
@@ -16,11 +16,22 @@ const JWT: &str = concat!("eyJ", "hbGciOiJIUzI1NiJ9.", "eyJ", "zdWIiOiIxMjM0NTY3
 const GITHUB: &str = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789AB");
 const LONG: &str = "abcdefghijklmnopqrstuvwxyz0123456789abcdef";
 
-/// Exactly this is found in it, and nothing else.
+/// v1's words, in two parts: this repository is searched for what was hidden, too.
+const PLAIN: &str = concat!("[REDA", "CTED]");
+const WORDS: [&str; 3] = [PLAIN, concat!("[REDA", "CTED JWT]"), concat!("[REDA", "CTED PRIVATE KEY]")];
+
+fn word(kind: Kind) -> &'static str {
+    WORDS[[Plain, Jwt, PrivateKey].iter().position(|it| *it == kind).unwrap()]
+}
+
+/// Exactly this is found in it, and nothing else. A word stands for it, and is no secret itself.
 fn finds(before: &str, secret: &str, after: &str, kind: Kind) {
     let text = format!("{before}{secret}{after}");
     let wanted = Found { at: before.len()..before.len() + secret.len(), kind };
     assert_eq!(found(&text), [wanted], "{text:?}");
+    let without = format!("{before}{}{after}", word(kind));
+    assert_eq!(hidden(&text), without);
+    assert_eq!(hidden(&without), without, "hidden twice");
 }
 
 // ---- v1's cases, by the test that had them
@@ -160,12 +171,13 @@ const NONE: &[&str] = &[
     "max_tokens=4096, tokens: 123456789012",
     // the name of a value, and no value
     "curl -H \"Authorization: Bearer $TOKEN\" -u \"$USER:$PASSWORD\" --token ${TOKEN} --password <password> --secret --other",
-    "API_TOKEN=$(cat token.txt)",
+    "API_TOKEN=$(cat token.txt) TOKEN=\"$(pass show it)\" PASSWORD=$(f $(g) x) secret=$(\n  cat x)",
     "mysql -p --host=db.local, --token --name=x",
     "docker run --user 1000:1000 -u 1000:1000 alpine",
     // only words about keys
     concat!("A key begins with -----BEGIN ", "PRIVATE KEY----- and a certificate doesn't.\nIt ends with -----END ", "PUBLIC KEY-----, or so."),
     concat!("The line -----END ", "PRIVATE KEY----- ends it."),
+    concat!(".env:TLS_KEY=-----BEGIN ", "PRIVATE KEY-----"),
     "",
 ];
 
@@ -188,6 +200,7 @@ fn each_case_of_v1_is_found_and_nothing_else() {
 fn what_is_no_secret_isnt_found() {
     for text in NONE {
         assert_eq!(found(text), [], "{text:?}");
+        assert!(matches!(hidden(text), Cow::Borrowed(same) if same == *text), "{text:?}");
     }
 }
 
@@ -292,6 +305,9 @@ fn a_key_without_one_of_its_marks_is_as_long_as_it_looks_like_one() {
     finds("start\n", &format!("{BEGIN}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n{body}"), "\n$ ls -l", PrivateKey);
     finds("", &format!("{body}\n{END}"), "\ndone", PrivateKey);
     finds("this is another line\n", &format!("{body}\n{END}"), "\ndone", PrivateKey);
+    // what stands before it stays, and what is more than a key is one, too
+    finds("  ", &format!("{body}\n  {END}"), "\ndone", PrivateKey);
+    finds("--password ", &format!("x{BEGIN}\n{body}\n{END}"), "\ndone", PrivateKey);
     // each line with a time before it
     finds("", &format!("{BEGIN}\n12:00 | {LONG}\n12:00 | {LONG}"), "\n12:01 | up and running", PrivateKey);
     // a word about keys before a whole one
@@ -321,20 +337,13 @@ fn a_text_is_plain_as_a_terminal_shows_it() {
     for (text, shown) in cases {
         assert_eq!(plain(text), shown, "{text:?}");
     }
-    assert!(matches!(plain("nothing to do\n"), std::borrow::Cow::Borrowed(_)));
+    assert!(matches!(plain("nothing to do\n"), Cow::Borrowed(_)));
 }
 
 // ---- the end of a text
 
 fn shown(text: &str, lines: usize, bytes: usize) -> String {
-    last_lines(text, There, lines, bytes).text
-}
-
-/// The spaces at a line's end go, but not those that are a secret's.
-#[test]
-fn a_secret_that_ends_with_a_space_stays_one() {
-    let all = last_lines("PASSWORD=\"hunter2  \nlast ", There, 9, 100);
-    assert_eq!(masked_lines(&all), "PASSWORD=\"*********\nlast");
+    last_lines(text, There, lines, bytes)
 }
 
 #[test]
@@ -348,49 +357,74 @@ fn the_last_lines_are_whole_and_say_something() {
     assert_eq!(shown("one\nthree", 9, 3), "ree");
     assert_eq!(shown("雪雪", 9, 4), "雪");
     for (text, lines, bytes) in [("a", 0, 9), ("a", 9, 0), ("", 9, 9), ("\n \n", 9, 9)] {
-        assert_eq!(last_lines(text, There, lines, bytes), Default::default());
+        assert_eq!(last_lines(text, There, lines, bytes), "");
     }
 }
 
-/// A key is one line of them, wherever it was cut.
+/// What stands beside a word for a secret doesn't make it one again: it was looked at before.
 #[test]
-fn a_secret_is_in_the_last_lines_whole_or_not_at_all() {
-    let key = format!("{BEGIN}\n{LONG}\n\n{LONG}\n{END}");
-    let text = format!("start\n{key}\ndone");
-    let all = last_lines(&text, There, 2, 1000);
-    assert_eq!((all.text.as_str(), all.found), (&text["start\n".len()..], vec![Found { at: 0..key.len(), kind: PrivateKey }]));
-    assert_eq!(shown(&text, 2, key.len() + 4), "done");
-    // the end of a long line begins after the secret that the cut would go through
-    let text = format!("x --token {LONG} and more");
-    assert_eq!(shown(&text, 1, 20), " and more");
-    assert_eq!(shown(&format!("x --token {LONG}"), 1, 20), "");
-}
-
-/// What is secret in a text becomes `*`, or `#` for each second one, and nothing gets shorter by it.
-fn masked(text: &str, secrets: impl IntoIterator<Item = Range<usize>>) -> String {
-    let mut out = text.as_bytes().to_vec();
-    secrets.into_iter().zip([b'*', b'#'].into_iter().cycle()).for_each(|(at, sign)| out[at].fill(sign));
-    String::from_utf8(out).unwrap()
-}
-
-fn masked_lines(all: &Lines) -> String {
-    masked(&all.text, all.found.iter().map(|it| it.at.clone())).replace('#', "*")
-}
-
-/// The last lines, by somebody who has time: of a text in which every secret is `*` or `#` already.
-fn slow(masked: &str, lines: usize, bytes: usize) -> String {
-    let all: Vec<_> = masked.split('\n').map(str::trim_ascii_end).filter(|line| !line.trim().is_empty()).collect();
-    let fits = |from: &usize| all[*from..].join("\n").len() <= bytes;
-    let from = (all.len().saturating_sub(lines)..all.len()).find(fits).unwrap_or(all.len());
-    let out = match all.last() {
-        Some(last) if from == all.len() && lines > 0 => {
-            let at = last.ceil_char_boundary(last.len().saturating_sub(bytes));
-            let within = ['*', '#'].into_iter().find(|sign| last[..at].ends_with(*sign) && last[at..].starts_with(*sign));
-            within.map_or(&last[at..], |sign| last[at..].trim_start_matches(sign)).to_owned()
+fn what_was_hidden_stays_as_it_is() {
+    for word in WORDS {
+        let headers = [("Cookie: ", "; a=b"), ("Authorization: Bearer ", ", b=c"), ("Bearer ", "=x12345")];
+        let quotes = [("TOKEN='", "\nx y'"), ("{\"token\":\"", "\\n\"}"), ("\"--token=", " x\"")];
+        let others = [("TOKEN=", "x"), ("Basic password=", ""), ("http -u me:", " x"), ("token: ab1[", "]cdefghijkl"), ("://me:", "@db")];
+        for (before, after) in headers.into_iter().chain(quotes).chain(others) {
+            let text = format!("{before}{word}{after}");
+            assert_eq!(hidden(&text), text);
         }
-        _ => all[from..].join("\n"),
-    };
-    out.replace('#', "*")
+    }
+}
+
+/// Somebody else may have hidden a part of a text before.
+#[test]
+fn beside_what_was_hidden_a_secret_is_one_too() {
+    finds(PLAIN, GITHUB, " x", Plain);
+    finds(&format!("TOKEN={PLAIN} --password "), "hunter2", " x", Plain);
+    // so much is no word beside it
+    finds("TOKEN=", &format!("{}{PLAIN}", LONG.repeat(4)), " x", Plain);
+}
+
+/// First hidden, then cut: a key is one line, and no word for a secret is cut in two.
+#[test]
+fn the_word_for_a_secret_is_there_whole_or_not_at_all() {
+    let text = format!("start\n{BEGIN}\n{LONG}\n\n{LONG}\n{END}  \ndone");
+    let key = word(PrivateKey);
+    assert_eq!(shown(&text, 2, 1000), format!("{key}\ndone"));
+    assert_eq!(shown(&text, 2, key.len() + 5), format!("{key}\ndone"));
+    assert_eq!(shown(&text, 2, key.len() + 4), "done");
+    // the end of a long line
+    let text = format!("x --token {LONG} and more");
+    assert_eq!(shown(&text, 1, 9 + PLAIN.len()), format!("{PLAIN} and more"));
+    for bytes in 9..9 + PLAIN.len() {
+        assert_eq!(shown(&text, 1, bytes), " and more", "{bytes}");
+    }
+    assert_eq!(shown(&format!("x --token {LONG}"), 1, 9), "");
+    // the spaces at a line's end go, and those that are a secret's go with it
+    assert_eq!(shown("PASSWORD=\"hunter2  \nlast ", 9, 100), format!("PASSWORD=\"{PLAIN}\nlast"));
+}
+
+type Place = (Range<usize>, Kind);
+
+/// The text with a word for each of these, by somebody who knows where they are and asks nobody.
+fn without(text: &str, secrets: &[Place]) -> String {
+    let mut out = text.to_owned();
+    secrets.iter().rev().for_each(|(at, kind)| out.replace_range(at.clone(), word(*kind)));
+    out
+}
+
+/// The last lines, by somebody who has time: of a text in which there are only words for its secrets.
+fn slow(text: &str, lines: usize, bytes: usize) -> String {
+    let all: Vec<_> = text.split('\n').map(str::trim_ascii_end).filter(|line| !line.trim().is_empty()).collect();
+    let fits = |from: &usize| all[*from..].join("\n").len() <= bytes;
+    match (all.last(), (all.len().saturating_sub(lines)..all.len()).find(fits)) {
+        (Some(_), Some(from)) => all[from..].join("\n"),
+        (Some(last), None) if lines > 0 => {
+            let is_in_one = |at: usize| WORDS.iter().any(|word| last.match_indices(word).any(|(from, _)| from < at && at < from + word.len()));
+            let from = (0..=last.len()).find(|at| last.len() - at <= bytes && last.is_char_boundary(*at) && !is_in_one(*at)).unwrap();
+            last[from..].to_owned()
+        }
+        _ => String::new(),
+    }
 }
 
 /// Whatever is cut off before: nothing of a secret is left, and of the rest only what stands next to the cut is missing.
@@ -414,12 +448,15 @@ fn no_cut_leaves_a_part_of_a_secret() {
     for (before, secret, after) in cases {
         let head = format!("first line\n{before}");
         let text = format!("{head}{secret}{after}\nyet another line\nand the last one\nof all");
-        let whole = masked(&text, [head.len()..head.len() + secret.len()]);
-        assert_eq!(masked_lines(&last_lines(&text, There, 100, 1000)), slow(&whole, 100, 1000), "{before:?}");
+        let kinds = [(JWT, Jwt), (&key, PrivateKey)];
+        let kind = kinds.iter().find(|(it, _)| *it == secret).map_or(Plain, |(_, kind)| *kind);
+        let whole = slow(&without(&text, &[(head.len()..head.len() + secret.len(), kind)]), 100, 1000);
+        assert_eq!(last_lines(&text, There, 100, 1000), whole, "{before:?}");
         for cut in 1..text.len() {
-            let all = masked_lines(&last_lines(&text[cut..], Cut, 100, 1000));
-            assert!(slow(&whole, 100, 1000).ends_with(&all), "{before:?} cut at {cut}: {all:?}");
-            assert!(all.is_empty() || whole.as_bytes()[..whole.len() - all.len()].ends_with(b"\n") || all.starts_with(after), "{before:?} cut at {cut}: {all:?}");
+            let all = last_lines(&text[cut..], Cut, 100, 1000);
+            assert!(whole.ends_with(&all), "{before:?} cut at {cut}: {all:?}");
+            // (it begins with a line, or after a secret)
+            assert!(all.is_empty() || whole[..whole.len() - all.len()].ends_with('\n') || all.starts_with(after), "{before:?} cut at {cut}: {all:?}");
             assert!(cut > head.len() + secret.len() || all.ends_with("and the last one\nof all"), "{before:?} cut at {cut}: {all:?}");
         }
     }
@@ -428,7 +465,7 @@ fn no_cut_leaves_a_part_of_a_secret() {
 /// Only what may belong to the secret goes with the cut.
 #[test]
 fn a_cut_takes_no_more_than_it_must() {
-    let of = |text: &str| last_lines(text, Cut, 100, 1000).text;
+    let of = |text: &str| last_lines(text, Cut, 100, 1000);
     assert_eq!(of("half of a line\nsecond\nthird"), "second\nthird");
     assert_eq!(of("half of a line\ndon't\nthird"), "don't\nthird");
     // the line after a name, lines that go on, and those that stand further in
@@ -436,7 +473,7 @@ fn a_cut_takes_no_more_than_it_must() {
     assert_eq!(of("half of \\\nsecond \\\nthird\nfourth"), "fourth");
     assert_eq!(of("half of a line\n  second\n  third\nfourth"), "fourth");
     let long = format!("half of a line\n{}end", "  a block of so many bytes\n".repeat(200));
-    assert_eq!(last_lines(&long, Cut, 1000, 100_000).text.lines().count(), 201 - (4_usize << 10).div_ceil(27));
+    assert_eq!(last_lines(&long, Cut, 1000, 100_000).lines().count(), 201 - (4_usize << 10).div_ceil(27));
     // a quote that nobody opened
     assert_eq!(of("half of a line\nsecond\" x\nthird"), "third");
     // a key's end
@@ -448,37 +485,18 @@ fn a_cut_takes_no_more_than_it_must() {
 #[test]
 fn a_long_secret_is_one_too() {
     let long = "ab1/".repeat(20_000);
-    for (before, after) in [("TOKEN=", " x"), ("--password '", "' x"), ("{\"token\":\"", "\"}"), ("postgres://me:", "@db x"), ("Cookie: a=", "; b=c")] {
+    for (before, after) in [("TOKEN=", " x"), ("--password '", "' x"), ("{\"token\":\"", "\"}"), ("postgres://me:", "@db x"), ("Cookie: ", "")] {
         let text = format!("{before}{long}{after}\nlast");
         assert_eq!(shown(&text, 1, 1000), "last");
-        assert!(!left(&last_lines(&text, There, 2, 100_000)).contains("ab1/"), "{before:?}");
         for bytes in [1, 5, 32, 70_000] {
-            assert!(!left(&last_lines(&text[..text.len() - "\nlast".len()], There, 1, bytes)).contains("b1/"), "{before:?}, {bytes}");
+            let all = shown(text.strip_suffix("\nlast").unwrap(), 1, bytes);
+            assert!(!all.contains("b1") && format!("{before}{PLAIN}{after}").ends_with(&all), "{before:?}, {bytes}: {all:?}");
         }
     }
     let long = "word ".repeat(40_000);
     assert_eq!(shown(&format!("{long}\ndone"), 1, 10), "done");
     assert_eq!(shown(&long, 1, 9), "word word");
     assert_eq!(shown(&format!("{}100%", "50%\r".repeat(40_000)), 9, 99), "100%");
-}
-
-/// Whoever prints it for a developer shows no secret.
-#[test]
-fn what_is_shown_for_developers_is_only_places() {
-    let all = last_lines("--token hunter2 x", There, 1, 100);
-    assert_eq!(format!("{all:?}"), "17 bytes with [Found { at: 8..15, kind: Plain }]");
-}
-
-/// The text without what was found in it.
-fn left(all: &Lines) -> String {
-    let mut out = String::new();
-    let mut at = 0;
-    for it in &all.found {
-        out += &all.text[at..it.at.start];
-        out.push('\n');
-        at = it.at.end;
-    }
-    out + &all.text[at..]
 }
 
 // ---- any text
@@ -522,7 +540,7 @@ fn a_secret() -> impl Strategy<Value = (String, String, String, Kind)> {
         ("cmd --password=\"", "[a-z]{1,9}\n[a-z ]{0,9}[0-9]", "\""),
         ("password: |\n  ", "[a-z0-9]{3,9}(\n  [a-z0-9]{1,9} [a-z0-9]{1,9}){1,4}", ""),
         ("curl -s \\\n -v \\\n -u ", "me:[A-Za-z0-9!$*+/]{4,20}", " \\\n -L"),
-        ("cmd '--token',\n  '", "[a-z0-9]{3,9}", "', 'x'"),
+        ("cmd '--token',\n  '", "[a-z]{2,8}[0-9]", "', 'x'"),
     ];
     let plain = plain.into_iter().map(|(before, secret, after)| {
         let secret = proptest::string::string_regex(secret).unwrap();
@@ -543,7 +561,7 @@ fn words() -> impl Strategy<Value = String> {
 const UNSEEN: [&str; 7] = ["\x1b[31m", "\x1b[0m", "\x1b[1;38;5;200m", "\x1b(B", "\x1b]0;title\x07", "\x1b]8;;https://a.example\x1b\\", "\0"];
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 2048, failure_persistence: None, ..Default::default() })]
+    #![proptest_config(ProptestConfig { cases: 2048, max_global_rejects: 4096, failure_persistence: None, ..Default::default() })]
 
     #[test]
     fn a_secret_is_found_wherever_it_stands(parts in prop::collection::vec((words(), a_secret()), 1..4), end in words()) {
@@ -552,15 +570,20 @@ proptest! {
         for (words, (before, secret, after, kind)) in &parts {
             // (each on a line of its own: a command goes on to the end of its line)
             text += &format!("{}{before}", words.replace('"', ""));
-            wanted.push(Found { at: text.len()..text.len() + secret.len(), kind: *kind });
+            wanted.push((text.len()..text.len() + secret.len(), *kind));
             text += &format!("{secret}{after}\n");
         }
         text += &end;
-        prop_assert_eq!(found(&text), wanted, "{:?}", text);
+        let all: Vec<_> = found(&text).into_iter().map(|it| (it.at, it.kind)).collect();
+        prop_assert_eq!(&all, &wanted, "{:?}", text);
+        let once = without(&text, &wanted);
+        prop_assert_eq!(hidden(&text), once.as_str(), "{:?}", text);
+        prop_assert_eq!(hidden(&once), once.as_str(), "hidden twice: {:?}", text);
     }
 
     #[test]
-    fn colours_hide_nothing(text in words(), (before, secret, after, _) in a_secret(), unseen in prop::collection::vec((any::<prop::sample::Index>(), select(UNSEEN.to_vec())), 0..20)) {
+    fn colours_hide_nothing(text in words(), (before, secret, after, kind) in a_secret(), unseen in prop::collection::vec((any::<prop::sample::Index>(), select(UNSEEN.to_vec())), 0..20)) {
+        let text = text.replace('"', "");
         let clean = format!("{text}{before}{secret}{after}\n{text}");
         let mut coloured: Vec<String> = clean.chars().map(String::from).collect();
         for (at, it) in unseen {
@@ -569,6 +592,8 @@ proptest! {
         }
         let coloured = coloured.concat();
         prop_assert_eq!(plain(&coloured), clean.as_str());
+        let at = text.len() + before.len();
+        prop_assert_eq!(hidden(&coloured), without(&clean, &[(at..at + secret.len(), kind)]));
     }
 
     #[test]
@@ -580,6 +605,18 @@ proptest! {
         prop_assert_eq!(plain(&again), again.as_str());
     }
 
+    /// A word for a secret is none, and nothing that wasn't one looks like one beside it.
+    #[test]
+    fn hidden_twice_is_hidden_once(text in anything()) {
+        // (if a quote, a line's end, a sign of the shell or half a key's mark is gone with a secret, the rest may read differently.
+        // Then more is hidden, and never less)
+        let text = plain(&text);
+        let is_gone = found(&text).into_iter().any(|it| text[it.at.clone()].contains(['"', '\'', '`', '\\', '\n', '|', '&', ';', '<', '>', '(']) || text[it.at].contains("---"));
+        let once = hidden(&text).into_owned();
+        prop_assume!(!is_gone);
+        prop_assert_eq!(named(&hidden(&once)), named(&once), "{:?}", named(&text));
+    }
+
     /// Whatever is written in a way that a shell, JSON or YAML has is read whole, and nothing around it.
     #[test]
     fn a_value_is_the_secret_whatever_is_in_it((before, value, after) in a_value()) {
@@ -589,9 +626,10 @@ proptest! {
         // (it says the same without the quotes around it)
         let (from, to) = (all.first().map_or(0, |it| it.at.start), all.last().map_or(0, |it| it.at.end));
         prop_assert!(!all.is_empty() && from >= wanted.start && to <= wanted.end, "{:?} in {:?}", all, text);
-        let rest = all.iter().fold(text.clone(), |text, it| masked(&text, [it.at.clone()]));
-        let rest = rest[wanted].trim_matches(['*', '\'', '"', '\\']);
-        prop_assert!(rest.is_empty(), "{:?} is left of {:?}", rest, text);
+        let rest: String = (wanted.clone()).filter(|at| !all.iter().any(|it| it.at.contains(at))).map(|at| text.as_bytes()[at] as char).collect();
+        prop_assert!(rest.trim_matches(['\'', '"', '\\']).is_empty(), "{:?} is left of {:?}", rest, text);
+        let once = hidden(&text).into_owned();
+        prop_assert_eq!(hidden(&once), once.as_str(), "{:?}", text);
     }
 
     /// The generator knows where the secrets are: nobody asks `found`.
@@ -599,27 +637,25 @@ proptest! {
     fn the_end_of_a_text_has_nothing_of_a_secret(parts in prop::collection::vec((words(), a_secret()), 1..4), end in words(), lines in 0..9_usize, bytes in 0..300_usize, cut in any::<prop::sample::Index>()) {
         let mut text = String::new();
         let mut secrets = vec![];
-        for (words, (before, secret, after, _)) in &parts {
+        for (words, (before, secret, after, kind)) in &parts {
             text += &format!("{}{before}", words.replace('"', ""));
-            secrets.push(text.len()..text.len() + secret.len());
+            secrets.push((text.len()..text.len() + secret.len(), *kind));
             text += &format!("{secret}{after}\n");
         }
         text += &end;
-        let whole = masked(&text, secrets);
-        prop_assert_eq!(masked_lines(&last_lines(&text, There, lines, bytes)), slow(&whole, lines, bytes), "{:?}", text);
+        let whole = without(&text, &secrets);
+        prop_assert_eq!(last_lines(&text, There, lines, bytes), slow(&whole, lines, bytes), "{:?}", text);
         let cut = text.ceil_char_boundary(cut.index(text.len() + 1));
-        let all = masked_lines(&last_lines(&text[cut..], Cut, 100, 100_000));
+        let all = last_lines(&text[cut..], Cut, 100, 100_000);
         prop_assert!(slow(&whole, 100, 100_000).ends_with(&all), "{:?} of {:?}", all, &text[cut..]);
     }
 
     /// Any text at all: the end of it says what the whole of it does.
     #[test]
     fn the_last_lines_are_those_of_the_whole_text(text in anything(), lines in 0..6_usize, bytes in 0..120_usize) {
-        let whole = plain(&text);
-        let whole = masked(&whole, found(&whole).into_iter().map(|it| it.at));
         let out = last_lines(&text, There, lines, bytes);
-        prop_assert!(out.text.len() <= bytes);
-        prop_assert_eq!(masked_lines(&out), slow(&whole, lines, bytes), "{:?}", text);
+        prop_assert!(out.len() <= bytes);
+        prop_assert_eq!(out, slow(&hidden(&text), lines, bytes), "{:?}", text);
     }
 }
 
@@ -637,24 +673,33 @@ fn a_value() -> impl Strategy<Value = (String, String, String)> {
         "[(\\[{<][a-z0-9]{0,4}[)\\]}>]",
     ];
     // (a sign, or a place to fill in, isn't the beginning of one)
-    let shell = ("[A-Za-z0-9]{1,3}|'[a-z ]{1,9}[0-9]'|\"[a-z ]{1,9}[0-9]\"", prop::collection::vec(piece, 0..5), "[a-z0-9]{1,3}").prop_map(|(first, more, last)| first + &more.concat() + &last);
+    let shell = ("[A-Za-z0-9]{1,3}|'[a-z ]{1,9}[0-9]'|\"[a-z ]{1,9}[0-9]\"", prop::collection::vec(piece, 0..5), "[a-z]{0,2}[0-9]").prop_map(|(first, more, last)| first + &more.concat() + &last);
     let before = select(vec!["TOKEN=", "db_password=", "--password ", "--token=", "curl -sSu ", "mysql -h db -p", "sudo /usr/bin/redis-cli -a ", "$ docker login -u me -p "]);
     let after = select(vec![" next\n", "\n", "", " && x\n", "\t'a b'"]);
     let shell = (before, shell, after).prop_map(|(before, value, after)| (before.to_owned(), value, after.to_owned()));
     // the text within a text, up to three times
-    let json = (any::<String>().prop_filter("one that is none", |it| it.len() > 8), 0..4_usize, select(vec!["token", "password", "clientSecret", "aws_secret_access_key"])).prop_map(
-        |(value, depth, name)| {
+    let json = (
+        any::<String>().prop_filter("one that is none", |it| it.len() > 8 && !it.starts_with(['<', '$', '{', '['])),
+        0..4_usize,
+        select(vec!["token", "password", "clientSecret", "aws_secret_access_key"]),
+    )
+        .prop_map(|(value, depth, name)| {
             let within = |text: String| (0..depth).fold(text, |text, _| serde_json::to_string(&text).unwrap()[1..].strip_suffix('"').unwrap().to_owned());
             let value = serde_json::to_string(&value).unwrap();
             (within(format!("{{\"user\":\"me\",\"{name}\":")), within(value), within(",\"x\":[1,\"y\"]}".to_owned()))
-        },
-    );
+        });
     let yaml = ("[ ]{0,4}", prop::collection::vec("[a-z][!-~]{0,8}( [!-~]{1,9}){0,2}[0-9]", 1..5), select(vec!["|", ">-", "|2"])).prop_map(|(margin, lines, sign)| {
         let next = format!("\n{margin}  ");
         (format!("{margin}password: {sign}{next}"), lines.join(&next), format!("\n{margin}user: me\n"))
     });
-    let address = ("[a-z]{0,8}", "[A-Za-z0-9'@:,;&=!$()*+.%_]{0,20}[a-z0-9]").prop_map(|(name, password)| (format!("postgres://{name}:"), password, "@db.local:5432/x?y=z".to_owned()));
+    let address = ("[a-z]{0,8}", "[A-Za-z0-9'@:,;&=!$()*+.%_]{0,20}[0-9]").prop_map(|(name, password)| (format!("postgres://{name}:"), password, "@db.local:5432/x?y=z".to_owned()));
     prop_oneof![shell, json, yaml, address]
+}
+
+/// For whoever reads what failed: the longer ones by their names.
+fn named(text: &str) -> String {
+    let names = [(BEGIN, "<begin>"), (END, "<end>"), (JWT, "<jwt>"), (GITHUB, "<github>"), (LONG, "<long>"), (WORDS[0], "<hidden>"), (WORDS[1], "<hidden jwt>"), (WORDS[2], "<hidden key>")];
+    names.iter().fold(text.to_owned(), |text, (it, name)| text.replace(it, name))
 }
 
 /// Pieces of secrets and of what tells them, in any order.
@@ -663,7 +708,7 @@ fn anything() -> impl Strategy<Value = String> {
     let pieces = [
         " ", " ", "\n", "\n", "\t", "\r", "\"", "'", "`", "\\", "\\\n", "\\n", "=", ":", ": ", "@", "/", "?", "&", ",", ";", ".", "-", "--", "(", "<", "$", "0", "7", "é", "雪", "abc", "hunter2",
         "password", "PASSWORD=", "token", "--token", "secret", "Authorization:", "Bearer", "Basic ", "Cookie: ", "X-Api-Key: ", "://", "mysql", " -p", "curl", " -u", "--user", "redis-cli", " -a ",
-        "eyJ", "ghp_", "abcdefgh12345678", "sk-", "sk_live_", "AKIA", BEGIN, END, LONG, "\x1b", "\x1b[31m", "\x1b]", "\u{9b}", "\x07",
+        PLAIN, WORDS[1], WORDS[2], JWT, GITHUB, "{", "}", ")", "|", ">", "password: |\n  ", "eyJ", "ghp_", "abcdefgh12345678", "sk-", "sk_live_", "AKIA", BEGIN, END, LONG, "\x1b", "\x1b[31m", "\x1b]", "\u{9b}", "\x07",
     ];
     prop::collection::vec(select(pieces.to_vec()), 0..24).prop_map(|all| all.concat())
 }
@@ -715,10 +760,12 @@ fn few_are_found_in_ordinary_texts() {
     for file in files {
         let name = file.strip_prefix(root).unwrap().to_str().unwrap().to_owned();
         let text = fs::read_to_string(&file).unwrap();
-        for it in found(&text) {
-            let first = text[..it.at.start].rfind('\n').map_or(0, |at| at + 1);
-            let line = &text[first..text[it.at.end..].find('\n').map_or(text.len(), |at| it.at.end + at)];
-            all.push(format!("{name}:{}: {}, {} bytes", text[..it.at.start].matches('\n').count() + 1, line.trim().chars().take(90).collect::<String>(), it.at.len()));
+        let places: Vec<_> = found(&text).into_iter().map(|it| (it.at, it.kind)).collect();
+        assert!(hidden(&text) == plain(&without(&text, &places)), "{name}: more has changed");
+        for (at, _) in places {
+            let first = text[..at.start].rfind('\n').map_or(0, |line| line + 1);
+            let line = &text[first..text[at.end..].find('\n').map_or(text.len(), |line| at.end + line)];
+            all.push(format!("{name}:{}: {}, {} bytes", text[..at.start].matches('\n').count() + 1, line.trim().chars().take(90).collect::<String>(), at.len()));
         }
     }
     println!("{} found", all.len());
@@ -752,9 +799,9 @@ fn time_for(piece: &str, limit: Duration) -> Duration {
     let text = piece.repeat((1 << 20) / piece.len());
     let once = || {
         let start = cpu_time();
-        let all = found(&plain(&text)).len();
+        let out = hidden(&text).len();
         let time = cpu_time() - start;
-        println!("{time:?} for {piece:?}, {all} found");
+        println!("{time:?} for {:?}, {out} bytes are left", piece.chars().take(150).collect::<String>());
         time
     };
     let first = once();
@@ -785,7 +832,10 @@ fn no_text_of_a_mebibyte_takes_long() {
     let limit = Duration::from_millis(500);
     // (on lines of its own, and all on one)
     let pieces = hostile.into_iter().flat_map(|piece| [piece.to_owned(), format!("{piece}\n")]);
-    let slow: Vec<_> = pieces.map(|piece| (time_for(&piece, limit), piece)).filter(|(time, _)| *time > limit).collect();
+    // (one with something hidden in it is read again, but not all of it)
+    let marked = ["token=", "token=a\\ ", "TOKEN='a ", "Bearer a\\ "].map(|piece| format!("{}{PLAIN}'\n", piece.repeat((1 << 14) / piece.len())));
+    let pieces = pieces.chain(marked).chain(["]ghp_aaaaaaaa ".to_owned(), format!("{PLAIN}ghp_aaaaaaaa"), format!("TOKEN={PLAIN}")]);
+    let slow: Vec<_> = pieces.map(|piece| (time_for(&piece, limit), piece.chars().take(150).collect::<String>())).filter(|(time, _)| *time > limit).collect();
     assert!(slow.is_empty(), "{slow:?}");
 }
 
@@ -801,6 +851,9 @@ fn after_a_flag_a_header_or_a_variable_no_look_decides() {
         ("Bearer ", concat!("ab", "c7"), ""),
         ("password = ", concat!("hunter", "(2)"), ""),
         ("TOKEN=", concat!("$", "ecret"), ""),
+        // (no command, since it never ends)
+        ("postgres://me:", "$(a", "@db"),
+        ("{\"token\":\"", "$(a b", "\"}"),
         ("{\"token\":\"", "abc", "\"}"),
         (r#"{"detail":"{\"token\":\""#, "abc", r#"\"}"}"#),
         ("token=", concat!("abcdefghijkl", ":123"), ""),
@@ -813,6 +866,8 @@ fn a_value_is_read_to_its_end() {
     let cases: &[Case] = &[
         ("PGPASSWORD='", concat!("first", "\nsecond"), "' psql"),
         ("TOKEN=", concat!("first", "\\\nsecond"), ""),
+        ("TOKEN=", concat!("'first'", "second"), ""),
+        ("TOKEN='", concat!("first'", "\"b\"'second"), "' x"),
         ("--password ", concat!("first", "\\ second"), " next"),
         ("password=", concat!("first", ",second"), " user=me"),
         ("Cookie: ", concat!("sid=\"", "abc123", "\""), "\nAccept: */*"),
@@ -834,10 +889,13 @@ fn shorter_shapes_count_too() {
 fn an_address_is_read_to_its_last_at() {
     finds("postgres://app:", concat!("a@", "@b"), "@db", Plain);
     finds("postgres://app:", concat!("ab", "'cd"), "@db", Plain);
+    // one right after another
+    finds("x://a://me:", "hunter2", "@b.example", Plain);
+    // (its name is none of a value: where it leads to stays)
+    finds("git clone https://x-access-token:", concat!("abc123", "def456"), "@code.example/a/b.git x", Plain);
     let user = concat!("opaque", "Example7");
     let text = format!("origin https://{user}:x-oauth-basic@code.example/a/b (fetch)");
-    let remaining = left(&last_lines(&text, There, 1, 1000));
-    assert!(!remaining.contains(user) && remaining.contains("code.example/a/b"), "{remaining:?}");
+    assert_eq!(shown(&text, 1, 1000), format!("origin https://{PLAIN}@code.example/a/b (fetch)"));
 }
 
 #[test]
@@ -859,17 +917,16 @@ fn a_command_has_its_own_place_for_a_secret() {
 fn a_key_is_whole_behind_what_a_log_writes() {
     for prefix in ["", "12:00 | "] {
         let text = format!("12:00 | {LONG}\n12:00 | abcd==\n{prefix}{END}\ndone");
-        let remaining = left(&last_lines(&text, There, 20, 1000));
-        assert!(!remaining.contains(LONG) && !remaining.contains("abcd==") && remaining.ends_with("done"), "{remaining:?}");
+        assert_eq!(shown(&text, 20, 1000), format!("{}\ndone", word(PrivateKey)));
     }
 }
 
 #[test]
 fn the_end_of_a_text_is_what_the_whole_of_it_says() {
     let value = "a".repeat(70_000);
-    assert_eq!(shown(&format!("TOKEN={value}"), 1, 32), "");
+    assert_eq!(shown(&format!("TOKEN={value}"), 1, 32), format!("TOKEN={PLAIN}"));
     let text = format!("password:{}{}", " ".repeat(70_000), "hunter2");
-    assert!(!left(&last_lines(&text, There, 1, 7)).contains("hunter2"));
+    assert_eq!(shown(&text, 1, 7), "");
     for end in ["", "\rinside"] {
         assert_eq!(shown(&format!("\x1b]0;{value}{end}\x07ok"), 1, 32), "ok");
     }

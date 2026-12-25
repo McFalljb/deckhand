@@ -1,7 +1,7 @@
-//! Secrets in a text that a program printed, or that somebody wrote: where they are.
+//! Secrets in a text that a program printed, or that somebody wrote: where they are, and the text without them.
 //!
-//! A shape is enough for a token that says what it is. Everything else is known by what stands before it, so a text is
-//! looked at whole and cut afterwards, and whoever has a terminal's output takes the escapes out first ([`plain`]).
+//! A shape is enough for a token that says what it is. Everything else is known by what stands before it. So a text is
+//! looked at whole and without a terminal's escapes, and cut afterwards.
 
 mod keys;
 mod read;
@@ -9,9 +9,9 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use read::{LINES, Quotes};
+use read::{LINES, Quotes, seen};
 use regex::bytes::Regex;
-use std::{borrow::Cow, fmt, ops::Range, sync::LazyLock};
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 use table::{NONE, RULES, Rule, regex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,6 +23,17 @@ pub enum Kind {
     PrivateKey,
 }
 
+impl Kind {
+    /// What stands in its place, as v1 had it. In two parts, so that nobody who looks for what was hidden finds this.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Plain => concat!("[REDA", "CTED]"),
+            Self::Jwt => concat!("[REDA", "CTED JWT]"),
+            Self::PrivateKey => concat!("[REDA", "CTED PRIVATE KEY]"),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Found {
     /// Bytes of the text, and never a part of a character. The quotes around a password aren't in it.
@@ -30,7 +41,28 @@ pub struct Found {
     pub kind: Kind,
 }
 
-/// Every secret in the text, in order. None of them overlap.
+/// The text as a terminal shows it, with a word in the place of each secret. Such a word is no secret, so whoever does it again
+/// changes nothing.
+pub fn hidden(text: &str) -> Cow<'_, str> {
+    let text = plain(text);
+    let found = found(&text);
+    if found.is_empty() { text } else { Cow::Owned(replaced(&text, 0, &found)) }
+}
+
+/// What comes from there on, with the words.
+fn replaced(text: &str, from: usize, found: &[Found]) -> String {
+    let mut out = String::with_capacity(text.len() - from);
+    let mut at = from;
+    for it in found.iter().skip_while(|it| it.at.start < from) {
+        out.push_str(&text[at..it.at.start]);
+        out.push_str(it.kind.word());
+        at = it.at.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Every secret in the text, in order. None of them overlap. The text is one without escapes ([`plain`]).
 pub fn found(text: &str) -> Vec<Found> {
     let mut all = keys::keys(text);
     for rule in RULES.iter() {
@@ -39,7 +71,10 @@ pub fn found(text: &str) -> Vec<Found> {
     all.sort_by_key(|it| it.at.start);
     all.dedup_by(|next, last| {
         let overlap = next.at.start < last.at.end;
-        last.at.end = if overlap { last.at.end.max(next.at.end) } else { last.at.end };
+        if overlap {
+            last.at.end = last.at.end.max(next.at.end);
+            last.kind = if next.kind == Kind::PrivateKey { next.kind } else { last.kind };
+        }
         overlap
     });
     debug_assert!(all.iter().all(|it| !it.at.is_empty() && text.get(it.at.clone()).is_some()), "a find is no part of the text");
@@ -66,13 +101,15 @@ impl Rule {
             && let Some(before) = self.before.captures_read_at(&mut groups, &text.as_bytes()[..part.end], from)
         {
             let at = before.end();
-            let value = match (self.read, groups.get(1)) {
+            let value = match (self.read, (1..groups.len()).find_map(|group| groups.get(group))) {
                 (None, Some((start, end))) => start..end,
                 (Some(read), None) => read(text, at, quotes.open_at(text.as_bytes(), at)),
                 _ => at..at,
             };
             let it = &text[value.clone()];
-            let is_one = !it.trim().is_empty() && (it.len() > LONGEST_NAME || !NONE.is_match(it.as_bytes()) && (self.is_one)(&text[before.start()..value.start], it));
+            let seen = self.read.and_then(|_| seen(text, &value));
+            let is_long = it.len() - seen.unwrap_or(0) > LONGEST_NAME;
+            let is_one = !it.trim().is_empty() && (is_long || seen.is_none() && !NONE.is_match(it.as_bytes()) && (self.is_one)(&text[before.start()..value.start], it));
             // (what isn't one may be the name of the next)
             from = if is_one { value.end } else { value.start.max(from + 1) };
             if is_one {
@@ -111,23 +148,9 @@ pub fn plain(text: &str) -> Cow<'_, str> {
 
 // ---- the end of a long text
 
-/// Lines of a text, and the secrets that are **still in them**: nobody may keep or show it like this.
-#[derive(Clone, PartialEq, Eq, Default)]
-pub(crate) struct Lines {
-    pub text: String,
-    pub found: Vec<Found>,
-}
-
-impl fmt::Debug for Lines {
-    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(to, "{} bytes with {:?}", self.text.len(), self.found)
-    }
-}
-
 /// Where a text begins.
-#[cfg_attr(not(test), expect(dead_code, reason = "as with `last_lines`"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Begins {
+pub enum Begins {
     /// Where the output did.
     There,
     /// Somewhere in it.
@@ -135,36 +158,43 @@ pub(crate) enum Begins {
 }
 
 /// Nobody gives more than this at once: all of it is looked at.
-pub(crate) const MOST: usize = 1 << 20;
+pub const MOST: usize = 1 << 20;
 
-/// The last lines of what a program printed that say something, as a terminal shows them. Only whole ones that fit in `bytes`,
-/// but of a last line that is longer, its end. A secret is in there whole or not at all, and counts as part of one line.
-#[cfg_attr(not(test), expect(dead_code, reason = "it says where the secrets are, and nothing takes them out yet"))]
-pub(crate) fn last_lines(text: &str, begins: Begins, lines: usize, bytes: usize) -> Lines {
+/// The last lines of what a program printed that say something, as a terminal shows them, and without its secrets. Only whole ones
+/// that fit in `bytes`, but of a last line that is longer, its end.
+pub fn last_lines(text: &str, begins: Begins, lines: usize, bytes: usize) -> String {
     debug_assert!(text.len() <= MOST, "{} bytes at once", text.len());
     let text = plain(text);
     let found = found(&text);
-    let from = if begins == Begins::Cut { outside(&text, &found, after_the_cut(&text)) } else { 0 };
-    let mut all = lines_of(&text, &found);
-    all.retain_mut(|line| {
-        line.start = line.start.max(from).min(line.end);
-        !text[line.clone()].trim().is_empty()
-    });
+    let from = if begins == Begins::Cut { after_the_cut(&text) } else { 0 };
+    // (and after a secret that this would go through)
+    let from = found.iter().find(|it| it.at.start < from && from < it.at.end).map_or(from, |it| it.at.end);
+    let hidden = replaced(&text, from, &found);
 
     let mut room = bytes;
-    let mut from = all.len();
-    for line in all.iter().rev().take(lines) {
-        let needs = line.len() + usize::from(from < all.len());
+    let mut kept = vec![];
+    let mut all = hidden.lines().rev().map(str::trim_ascii_end).filter(|line| !line.trim().is_empty()).take(lines).peekable();
+    if let Some(last) = all.next_if(|last| last.len() > bytes) {
+        return end_of(last, bytes).to_owned();
+    }
+    for line in all {
+        let needs = line.len() + usize::from(!kept.is_empty());
         if needs > room {
             break;
         }
-        (room, from) = (room - needs, from - 1);
+        room -= needs;
+        kept.push(line);
     }
-    let mut kept = all.split_off(from);
-    if kept.is_empty() && lines > 0 {
-        kept.extend(all.pop().map(|line| outside(&text, &found, line.end.saturating_sub(bytes)).min(line.end)..line.end));
-    }
-    joined(&text, &found, &kept)
+    kept.reverse();
+    kept.join("\n")
+}
+
+/// The end of a line, but no part of a word that stands for a secret.
+fn end_of(line: &str, bytes: usize) -> &str {
+    let at = line.ceil_char_boundary(line.len().saturating_sub(bytes));
+    let words = [Kind::Plain, Kind::Jwt, Kind::PrivateKey].map(Kind::word);
+    let rest = |word: &&str| (1..word.len().min(at + 1)).find(|n| line.as_bytes()[at - n..].starts_with(word.as_bytes())).map(|n| word.len() - n);
+    &line[at + words.iter().find_map(rest).unwrap_or(0)..]
 }
 
 /// From where on a cut text says all that it said. Its first line goes, and whatever may belong to a secret that began in it or
@@ -191,40 +221,5 @@ fn after_the_cut(text: &str) -> usize {
         (waits, last) = if is_empty { (waits, last) } else { (false, line) };
     }
     // (a key without the mark where it began)
-    let key = keys::MARK.find(bytes).filter(|it| !keys::begins(it.as_bytes())).map_or(0, |it| it.end());
-    at.max(key)
-}
-
-/// The lines, without the spaces at their ends, but for a secret's. One that ends within a secret goes on.
-fn lines_of(text: &str, found: &[Found]) -> Vec<Range<usize>> {
-    let mut start = 0;
-    let ends = text.match_indices('\n').map(|(at, _)| at).filter(|at| secret_at(found, *at).is_none()).chain([text.len()]);
-    ends.map(|end| std::mem::replace(&mut start, end + 1)..end).map(|line| line.start..outside(text, found, line.start + text[line].trim_ascii_end().len())).collect()
-}
-
-fn secret_at(found: &[Found], at: usize) -> Option<&Found> {
-    found.get(found.partition_point(|it| it.at.end <= at)).filter(|it| it.at.start <= at)
-}
-
-/// The first place from `at` on that is within no character and no secret.
-fn outside(text: &str, found: &[Found], at: usize) -> usize {
-    let at = text.ceil_char_boundary(at);
-    secret_at(found, at).filter(|it| it.at.start < at).map_or(at, |it| it.at.end)
-}
-
-fn joined(text: &str, found: &[Found], lines: &[Range<usize>]) -> Lines {
-    let mut out = Lines::default();
-    for line in lines {
-        if !out.text.is_empty() {
-            out.text.push('\n');
-        }
-        debug_assert!([line.start, line.end].iter().all(|at| outside(text, found, *at) == *at), "a part of a secret");
-        let first = found.partition_point(|it| it.at.start < line.start);
-        for it in found[first..].iter().take_while(|it| it.at.end <= line.end) {
-            let start = out.text.len() + it.at.start - line.start;
-            out.found.push(Found { at: start..start + it.at.len(), kind: it.kind });
-        }
-        out.text.push_str(&text[line.clone()]);
-    }
-    out
+    at.max(keys::end_of_a_cut_one(text).unwrap_or(0))
 }

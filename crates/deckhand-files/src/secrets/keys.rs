@@ -1,17 +1,27 @@
 //! Private keys: they go over many lines, and a cut takes one of the marks around them.
 
 use super::{Found, Kind, table::regex};
-use regex::bytes::Regex;
+use regex::bytes::{Match, Regex};
 use std::sync::LazyLock;
 
-pub(super) static MARK: LazyLock<Regex> = LazyLock::new(|| regex("-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"));
+/// Where a key begins or ends, and where one was that is hidden already: no other goes on over it.
+static MARK: LazyLock<Regex> = LazyLock::new(|| regex(&format!("-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|{}", regex::escape(Kind::PrivateKey.word()))));
 /// A line of a key, or a field at its head.
 static KEY_LINE: LazyLock<Regex> = LazyLock::new(|| regex(r"^(?:(?:[A-Za-z0-9+/=]|\\[nr])+|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): .*)$"));
 /// Nothing else has so many of its letters.
 static LONG_LINE: LazyLock<Regex> = LazyLock::new(|| regex("[A-Za-z0-9+/]{40}"));
 
-pub(super) fn begins(mark: &[u8]) -> bool {
-    mark.starts_with(b"-----BEGIN")
+fn begins(mark: &Match) -> bool {
+    mark.as_bytes().starts_with(b"-----BEGIN")
+}
+
+fn ends(mark: &Match) -> bool {
+    mark.as_bytes().starts_with(b"-----END")
+}
+
+/// The end of a key that began before this text.
+pub(super) fn end_of_a_cut_one(text: &str) -> Option<usize> {
+    MARK.find(text.as_bytes()).filter(ends).map(|it| it.end())
 }
 
 /// Each key from mark to mark. Where one mark is missing, since the text was cut, as far as the lines look like a key: a mark
@@ -24,20 +34,22 @@ pub(super) fn keys(text: &str) -> Vec<Found> {
     while let Some(mark) = marks.get(n) {
         let next = marks.get(n + 1);
         n += 1;
-        let head = &text[last_end..mark.start()];
-        let head = &head[head.rfind('\n').map_or(0, |at| at + 1)..];
+        let line_of = |mark: &Match, from: usize| text[from..mark.start()].rfind('\n').map_or(from, |at| from + at + 1);
+        let head = &text[line_of(mark, last_end)..mark.start()];
         let key = match next {
-            Some(end) if begins(mark.as_bytes()) && !begins(end.as_bytes()) => {
+            Some(end) if begins(mark) && ends(end) => {
                 n += 1;
                 mark.start()..end.end()
             }
-            _ if begins(mark.as_bytes()) => mark.start()..mark.end() + of_a_key(head, text[mark.end()..next.map_or(text.len(), |next| next.start())].split_inclusive('\n')),
-            _ => mark.start() - of_a_key(head, text[last_end..mark.start()].split_inclusive('\n').rev())..mark.end(),
+            _ if begins(mark) => mark.start()..mark.end() + of_a_key(head, text[mark.end()..next.map_or(text.len(), |next| line_of(next, mark.end()))].split_inclusive('\n')),
+            _ if ends(mark) => mark.start() - of_a_key(head, text[last_end..mark.start()].split_inclusive('\n').rev())..mark.end(),
+            _ => mark.range(),
         };
         last_end = key.end;
         if key != mark.range() {
-            // (its last line keeps its end)
-            all.push(Found { at: key.start..key.start + text[key].trim_end().len(), kind: Kind::PrivateKey });
+            // (its first line keeps what stands before it, and its last one its end)
+            let start = key.end - text[key.clone()].trim_start().len();
+            all.push(Found { at: start..start + text[start..key.end].trim_end().len(), kind: Kind::PrivateKey });
         }
     }
     all

@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 pub(super) struct Rule {
     /// The names of a command, and all of it: only there. The names alone are found much quicker.
     pub within: Option<[Regex; 2]>,
-    /// What stands before a secret. If it has a group, that only looks like it, and no secret follows.
+    /// What stands before a secret. If there is a group, that only looks like it, and no secret follows.
     pub before: Regex,
     /// Without one, the group is the secret itself.
     pub read: Option<Reader>,
@@ -21,6 +21,8 @@ pub(super) struct Rule {
 
 /// The names of secrets. Something may stand before one, and a number after it.
 const NAME: &str = "(?:passw(?:or)?d|passphrase|(?:db|smtp)_pass|mysql_pwd|secret|token|(?:api|access|private|secret|stripe)[_-]?key|credentials?|auth(?:orization)?)[_-]?[0-9]*";
+/// Who signs in at an address may be called `token`, and that is no name of a value.
+const ADDRESS: &str = r"(://[^\s@/:]*:[^\s/]{0,128}@)";
 /// The `:` after a name. Two of them are code: `Secret::new`.
 const COLON: &str = r#"\\*["']?[ \t]*(?:(::)|:\s*)"#;
 /// Between a flag and its value: `=`, the next item of a list, a space or the end of a line.
@@ -42,7 +44,7 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         certain(&format!("(?i)authorization{COLON}"), fields),
         // (this says more than that something is a password)
         Rule { kind: Kind::Jwt, ..shape(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)+|eyJ[A-Za-z0-9_-]{20,}\.") },
-        certain(&format!(r"(?i)\bx-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*){COLON}"), word),
+        certain(&format!(r"(?i)(?:{ADDRESS}|\bx-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*){COLON})"), word),
         certain(&format!(r"(?i)\bcookie{COLON}"), fields),
         Rule { is_one: is_no_flag, ..certain(&format!("(?i)(?:(--(?:no|print|show)-[a-z_-]+)|--(?:[a-z0-9]+[_-])*(?:{NAME}|bearer){NEXT})"), argument) },
         certain(&format!(r"(?i)(?:{NAME}|[?&][\w.%-]*{NAME}[\w.%-]*)=+"), word),
@@ -72,7 +74,7 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         Rule { is_one: |_, value| value.bytes().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase()), ..shape("sk-[A-Za-z0-9_-]{10,}") },
         // ---- by a word before it, where its look decides: words and code stand there too
         Rule { is_one: |_, value| is_mixed(value), ..certain(r"(?i)\b(?:bearer|basic)\s+", word) },
-        Rule { is_one: looks_like_one, ..certain(&format!(r#"(?i){NAME}\\*["']?[ \t]*(?:(::)|:=[ \t]*|:\s*|=>?[ \t]*)"#), word) },
+        Rule { is_one: looks_like_one, ..certain(&format!(r#"(?i)(?:{ADDRESS}|{NAME}\\*["']?[ \t]*(?:(::)|:=[ \t]*|:\s*|=>?[ \t]*))"#), word) },
     ]
 });
 
@@ -83,9 +85,12 @@ pub(super) fn regex(pattern: &str) -> Regex {
 
 // ---- what is no secret where one could stand
 
-/// The name of a variable, a place to fill in, yes and no, dots.
+/// The name of a variable, what a command prints, a place to fill in, yes and no, the mark of a key that isn't there, dots and
+/// other signs.
 pub(super) static NONE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"^(?:(?:(?:\$[A-Z_]+|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}):?)+|\$\(.*|<[^<>]*>|\[[A-Z _-]+\]|\{[\w.:?!]*\}|(?i:true|false|yes|no|on|off|none|null|nil|bearer|basic)|(?:[-*.=>|{(\[]|•|…)*)$")
+    regex(
+        r"^(?:(?:(?:\$[A-Z_]+|\$\{[^{}]*\}|\$\{\{[^{}]*\}\}):?)+|\$\((?:(?:[^()]|\([^()]*\))*\))?|<[^<>]*>|\[[A-Z _-]+\]|\{[\w.:?!]*\}|(?i:true|false|yes|no|on|off|none|null|nil|bearer|basic)|-----(?:BEGIN|END)|(?:[-*.=<>|{(\[\\\s]|•|…)*)$",
+    )
 });
 /// `me:hunter2`, but no ports and no address.
 static USER: LazyLock<Regex> = LazyLock::new(|| regex("^[A-Za-z_][^:/]*:[^/]"));

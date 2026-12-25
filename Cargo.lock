@@ -529,8 +529,11 @@ dependencies = [
 name = "deckhand-fake-app"
 version = "0.1.0"
 dependencies = [
+ "cc",
+ "deckhand-protocol",
  "libc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

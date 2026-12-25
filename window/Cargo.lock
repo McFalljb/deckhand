@@ -1692,6 +1692,7 @@ dependencies = [
  "async-channel",
  "deckhand-core-client",
  "deckhand-kit",
+ "deckhand-protocol",
  "deckhand-surfaces",
  "deckhand-wire",
  "gpui-fast-apple",
@@ -1699,6 +1700,7 @@ dependencies = [
  "image",
  "libc",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
 ]
 
@@ -1800,6 +1802,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tree-sitter",
+]
+
+[[package]]
+name = "deckhand-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]

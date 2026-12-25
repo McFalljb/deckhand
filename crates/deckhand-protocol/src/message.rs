@@ -85,6 +85,8 @@
 //! **The core asks, too.** It sends `call` to the client that can do it, and gets one `answer`. If the link ends before,
 //! nobody waits for that any more.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -111,7 +113,7 @@ use crate::{
     plugin::PluginBundle,
     policy::AgentRights,
     settings::NoticeSound,
-    text::{FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
+    text::{AppLine, FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
     version::OrNew,
     view::{AppState, BrowserTab, Mark, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
 };
@@ -150,6 +152,12 @@ args! {
     pub struct Ping { n: Count }
     /// The answer to a `call`.
     pub struct Answer { call: Count, answer: Final }
+
+    /// The window is about to start the program of an app tab, and waits for what that needs: `app.env`. What it then
+    /// knows of the program, it says in `tab.report`.
+    pub struct AppStarts { tab: TabId }
+    /// A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.
+    pub struct ToApp { tab: TabId, line: AppLine }
 }
 
 args! {
@@ -184,6 +192,9 @@ union! {
         NewsSeen(NewsSeen) = "news.seen",
         /// Only from this machine's window.
         TabReport(TabReportMessage) = "tab.report",
+        /// Only from this machine's window, as the next one is.
+        AppStarts(AppStarts) = "app.starts",
+        AppLine(ToApp) = "app.line",
         Answer(Answer) = "answer",
         Ping(Ping) = "ping",
     }
@@ -273,6 +284,16 @@ wire! {
     pub struct DocSyntax { doc: DocId, rev: Count ; runs: Vec<u32>, splice: SyntaxSplice }
     /// Of the colours at revision `base`: from `at` on, `delete` units go.
     pub struct SyntaxSplice { base: Count, at: u32, delete: u32 }
+}
+
+// ---- the apps that this machine's window hosts
+wire! {
+    /// What its program gets in its environment, the token of this start among it.
+    pub struct AppEnv { tab: TabId, env: BTreeMap<String, Secret> }
+    /// A line of the app's, as it is: the answer to one that the window gave it, or the boxes for Inspect.
+    pub struct FromApp { tab: TabId, line: AppLine }
+    /// The app is connected, or isn't any more. `app`: what it calls itself.
+    pub struct AppLink { tab: TabId, up: bool ; app: Line }
 }
 
 // ---- events
@@ -426,8 +447,9 @@ args! {
     /// what is shown of that tab, and nothing else.
     pub struct TabReportMessage { what: TabNews }
     pub struct PageNews { tab: TabId, title: String, page: BrowserTab }
-    /// `door`: when it is ready, and when it moved to another screen.
-    pub struct AppNews { tab: TabId, state: AppState ; message: Line, door: AppDoor }
+    /// `pid`: of the program that the window has started, which alone may use the token of that start. `door`: when it is
+    /// ready, and when it moved to another screen. The app's hello is answered once both are known.
+    pub struct AppNews { tab: TabId, state: AppState ; message: Line, pid: u32, door: AppDoor }
     /// What an app's program needs to draw in its tab: the port its pictures go to and the key for this tab
     /// (`docs/ENGINE-BRIDGE.md`), the graphics device to make them on, and how often and how finely the screen shows them.
     pub struct AppDoor { service: Line, key: Secret, device: Count, fps: u32, scale: f64 }
@@ -469,11 +491,22 @@ union! {
         Missed(Missed) = "missed",
         /// For an agent, through its integration.
         News(NewsMessage) = "news",
+        /// For this machine's window only, as the next two are.
+        AppEnv(AppEnv) = "app.env",
+        AppSaid(FromApp) = "app.said",
+        AppLink(AppLink) = "app.link",
         /// The code of the approved plugins' panels, for a window.
         PluginBundles(PluginBundles) = "plugin.bundles",
         Call(Call) = "call",
         Toast(Toast) = "toast",
         Pong(Pong) = "pong",
+    }
+}
+
+impl CoreMessage {
+    /// Whether only the window of the core's own machine may be sent it.
+    pub fn is_for_window(&self) -> bool {
+        matches!(self, Self::AppEnv(_) | Self::AppSaid(_) | Self::AppLink(_))
     }
 }
 
@@ -512,7 +545,7 @@ pub enum Waits {
 
 /// What nobody gets an answer to. A client isn't told that one of these couldn't be read. (To an `answer`, whoever asked for
 /// it is told that it didn't come.)
-const HINTS: &[&str] = &["view.unsubscribe", "events.unsubscribe", "panes", "facts", "terminal.detach", "received", "news.seen", "tab.report", "answer"];
+const HINTS: &[&str] = &["view.unsubscribe", "events.unsubscribe", "panes", "facts", "terminal.detach", "received", "news.seen", "tab.report", "app.line", "answer"];
 
 /// Reads what a client sent. The link stays usable after a bad one that says which request it is, and that is told as
 /// exactly what is wrong as it lets us. Good or bad, it takes at most `READ_FACTOR_MAX` times its size in memory.

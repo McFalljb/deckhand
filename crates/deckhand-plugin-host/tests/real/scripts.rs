@@ -113,7 +113,7 @@ fn what_it_returns_and_what_it_was_given() {
     assert!(ended.failed(1).starts_with("TypeError: its own\n    at <anonymous> (steps.js:2:"), "{}", ended.text);
     for (source, words, says) in [
         ("return (", &[][..], "SyntaxError"),
-        ("for (;;);", &["--timeout-ms", "100"], "execution deadline exceeded"),
+        ("for (;;);", &["--timeout-ms", "1e2"], "execution deadline exceeded"),
         ("for (;;);", &["--max-steps=1000", "--timeout-ms=600000"], "instruction budget exceeded"),
         ("const a = []; for (;;) a.push({})", &["--max-memory-mb", "1"], "memory limit exceeded"),
         ("await deck.state()", &[], "cannot connect to Deckhand"),
@@ -155,6 +155,8 @@ fn whoever_calls_it_wrongly_is_told_what_would_be_right() {
         ("good.js --max-steps 999", "`--max-steps` is 1000 to 1000000000, and not 999."),
         ("good.js --max-steps 1000000001", "`--max-steps` is 1000 to 1000000000"),
         ("good.js --max-steps 1000.5", "--max-steps"),
+        ("good.js --max-steps 1e30", "--max-steps"),
+        ("good.js --max-steps -1", "--max-steps"),
         ("good.js --what", "There is no argument `what` here."),
         // as they were in v1
         ("good.js --timeout 5", "`--timeout` is `--timeout-ms` now, in milliseconds."),
@@ -228,6 +230,25 @@ fn a_lost_answer_is_neither_a_yes_nor_a_no() {
             assert!(why.starts_with(says) && why.contains("nobody can tell whether it was done") && (core_goes || why.contains(UNKNOWN)), "{why}");
         }
     }
+    // Of several, the one that may have been done is said: here the last of them, and then the first.
+    let mut core = Core::with(a_script());
+    core.plans("tab.close", json!({ "how": "later", "did": true }));
+    let folder = tempfile::tempdir().unwrap();
+    let comes = folder.path().join("core.sock");
+    let source = format!("for (let n = 0; ; n++) try {{ await {CLOSE} }} catch (e) {{ if (n === 0) deck.log('none'); if (!e.message.includes('nothing was done')) throw 'its own' }}");
+    let script = Script::start(&comes, &source, &["--cap", "run_process"]);
+    script.log.recv_timeout(SOON).unwrap();
+    symlink(core.socket(), &comes).unwrap();
+    core.runs("tab.close");
+    core.does(json!({ "do": "end_link", "link": 1, "why": { "code": "switched_off", "message": "It is off." } }));
+    assert_eq!(script.ended().failed(1), "its own\ntab.close: It is off: nobody can tell whether it was done.");
+    let source = format!("await {CLOSE}.catch(() => {{}}); await deck.state().catch((e) => deck.log(e.message)); throw 'its own'");
+    let script = Script::start(&core.socket(), &source, &["--cap", "run_process,read_state"]);
+    core.runs("tab.close");
+    core.does(json!({ "do": "end_link", "link": 2, "why": { "code": "switched_off", "message": "It is off." } }));
+    let ended = script.ended();
+    assert_eq!((ended.failed(1), &*ended.log), ("its own\ntab.close: It is off: nobody can tell whether it was done.", &["It is off: nothing was done.".to_string()][..]));
+
     // One that takes too long, and one that the script goes on after.
     let mut core = Core::with(a_script());
     core.plans("tab.close", json!({ "how": "later", "did": true }));

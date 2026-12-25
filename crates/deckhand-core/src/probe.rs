@@ -402,8 +402,8 @@ impl Work for Looks {
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(20);
-    fn work(self, _: &mut dyn Outside) -> Result<String, Refusal> {
-        Ok(self.0)
+    fn work(self, outside: &mut dyn Outside) -> Result<String, Refusal> {
+        unless_stopped(outside, self.0)
     }
 }
 #[derive(Debug, PartialEq)]
@@ -414,6 +414,9 @@ impl Work for Acts {
     const EFFECT: Effect = Effect::Acts;
     const AT_MOST: Duration = Duration::from_secs(20);
     fn work(self, outside: &mut dyn Outside) -> Result<String, Refusal> {
-        if outside.cancelled() { Err(Refusal::new(ErrorCode::Interrupted, "It was stopped half way.")) } else { Ok(self.0) }
+        unless_stopped(outside, self.0)
     }
+}
+fn unless_stopped(outside: &dyn Outside, made: String) -> Result<String, Refusal> {
+    if outside.cancelled() { Err(Refusal::new(ErrorCode::Interrupted, "It was stopped half way.")) } else { Ok(made) }
 }

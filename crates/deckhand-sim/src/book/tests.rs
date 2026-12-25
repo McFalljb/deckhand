@@ -54,14 +54,20 @@ fn every_excuse_has_its_entry() {
         }
     }
 }
-/// What a full disk didn't take, a later commit has: then the store knows, whoever ends the core.
+/// What a full disk didn't take, a later commit has: then the store knows, whoever ends the core. It also knows what was stored
+/// whole with its end, and that of which nothing had left.
 #[test]
-fn what_was_paid_is_no_excuse() {
+fn what_is_known_is_no_excuse() {
     use Was::*;
-    let does = || vec![Does::acts(Leaves::Job("a".into()))];
-    let ended = End(refused(ErrorCode::NotNow));
-    for paid in [Written, NotOwed] {
-        let record = [Sent { anew: true }, Written, Left(0), NotWritten, ended.clone(), paid, CoreEnded { older: false, lacks: false }];
-        assert!(asked(does(), &record).may(&Says::NobodyKnows, &Store::default()).is_err());
+    let (sent, killed) = (Sent { anew: true }, CoreEnded { older: false, lacks: false });
+    let (act, row) = (|| vec![Does::acts(Leaves::Job("a".into()))], || vec![Does::row("probe", &"k", json!("1"))]);
+    let paid = |by: Was| vec![sent.clone(), Written, Left(0), NotWritten, End(refused(ErrorCode::NotNow)), by, killed.clone()];
+    let whole = vec![sent.clone(), Written, Came(0, true), killed.clone()];
+    for (does, record) in [(act(), paid(Written)), (act(), paid(NotOwed)), (row(), whole.clone()), (row(), vec![sent.clone(), killed.clone()])] {
+        assert!(asked(does, &record).may(&Says::NobodyKnows, &Store::default()).is_err(), "{record:?}");
     }
+    // Unless somebody can say no after that row: then it wasn't the end.
+    let mut asked = asked(row(), &whole);
+    asked.says.push(ErrorCode::NotNow);
+    assert_eq!(asked.may(&Says::NobodyKnows, &Store::default()), Ok(()));
 }

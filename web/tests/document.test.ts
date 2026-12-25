@@ -576,6 +576,27 @@ test("a save goes after all that was typed before it, also over a gap, and typin
   assert.deepEqual([it.edits().length, it.state().problem, it.state().isStuck, it.page.hasUnsent()], [3, "Another program changed a.txt.", false, false]);
 });
 
+test("a save that nobody can tell of is said to be that, also once the text is here again", async () => {
+  const it = await opened();
+  it.core.on("doc.save", () => LATER);
+  it.file.save();
+  await it.core.clock.pass(5);
+  it.core.restart();
+  await it.core.clock.pass(3000);
+  assert.deepEqual([it.heard("doc.save"), it.heard("doc.open")], [1, 2]);
+  assert.match(it.state().problem!, /Nobody can tell whether that was done/);
+  // what was said of a link that wasn't there goes with the next one
+  it.core.isDown = true;
+  it.browser.cut();
+  await it.core.clock.pass(5);
+  it.file.save();
+  assert.match(it.state().problem!, /there is no link/);
+  it.core.isDown = false;
+  await it.core.clock.pass(BACK);
+  assert.deepEqual([it.state().problem, it.heard("doc.save")], [null, 1]);
+  it.core.check();
+});
+
 test("what was typed for one pairing never goes to another", async () => {
   const it = await opened();
   it.core.on("doc.edit", () => LATER);

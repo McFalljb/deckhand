@@ -74,6 +74,7 @@ const WAITING_BYTES_MAX = 8 << 20;
 const OF_ANOTHER_TEXT: readonly ErrorCode[] = ["stale", "not_found", "bad_arguments"];
 /** Typing goes on in one undo step if it goes on at the same place within so many milliseconds. */
 const PAUSE_MS = 1000;
+const NO_LINK = words({ end: "not_run", why: "offline" });
 const NOT_DONE = "What you wanted done after that wasn't done: the text is another one now.";
 
 let made = 0;
@@ -225,7 +226,7 @@ export class Document {
   private wants(wish: Wish): void {
     if (this.heir) return this.heir.wants(wish);
     const { layers, isStuck, mine } = this.state.getState();
-    if (this.core.shown.getState().link.is !== "live") return this.state.setState({ problem: words({ end: "not_run", why: "offline" }) });
+    if (this.core.shown.getState().link.is !== "live") return this.state.setState({ problem: NO_LINK });
     // (it says already why nothing goes on)
     if (!layers || isStuck || mine !== null) return;
     this.step.until = 0;
@@ -256,10 +257,11 @@ export class Document {
 
   /** A new link: whatever was said since the last one is missed. */
   comes(): void {
+    const { isOver, isStuck, problem } = this.state.getState();
     // (no other link knows more of one that is over)
-    if (this.state.getState().isOver) return;
+    if (isOver) return;
     [this.needsText, this.tries, this.isAttached] = [true, 0, false];
-    if (this.state.getState().isStuck) this.state.setState({ isStuck: false });
+    if (isStuck || problem === NO_LINK) this.state.setState({ isStuck: false, problem: null });
     void this.work();
   }
   /** Its pairing is over, or nobody needs it any more. */
@@ -373,17 +375,17 @@ export class Document {
     this.takesIn();
   }
   private opened(reply: DocOpenReply, text: string): void {
-    const { layers: before, mine, problem: was } = this.state.getState(), rev = reply.rev;
+    const { layers: before, mine, problem } = this.state.getState(), rev = reply.rev;
     let now = before ?? layered.fresh(text, rev), changed: layered.Changed | null = null;
     const fate = now.isSent ? fateOf(reply, this.sent!) : "none";
     if (fate === "taken") now = layered.wasTaken(now, reply.mine ?? rev);
     if (fate === "not_taken") now = layered.wasNotTaken(now);
     if (fate !== "unknown") changed = layered.anew(now, text, rev);
     [this.serial, this.lineEnd, this.sent] = [reply.serial, reply.line_end, null];
-    if (changed) return this.show(changed.layers, changed.theirs, { problem: mine === null ? null : was });
+    if (changed) return this.show(changed.layers, changed.theirs);
     // Nobody can tell. (What the user wanted done with that text isn't done with another one.)
-    const problem = now.list.every(isBatch) ? null : NOT_DONE, { since } = this;
-    this.show(layered.fresh(text, rev), difference(now.text, text), { mine: now.text === text ? mine : now.text, problem });
+    const { since } = this;
+    this.show(layered.fresh(text, rev), difference(now.text, text), { mine: now.text === text ? mine : now.text, problem: now.list.every(isBatch) ? problem : NOT_DONE });
     this.since = since; // (the field still has that text, and no other from here on)
   }
 
@@ -462,15 +464,15 @@ export class Document {
   /** `false`: it won't come by itself. */
   private hasText(): Promise<boolean> {
     return new Promise((done) => {
-      const looks = ({ layers, isStuck }: State) => (layers || isStuck) && (stop(), done(layers !== null));
+      const looks = ({ layers, isStuck }: State) => (layers || isStuck || (this.isGone && !this.heir)) && (stop(), done(layers !== null));
       const stop = this.state.subscribe(looks);
       looks(this.state.getState());
     });
   }
   private inherits(from: Document): boolean {
-    const { layers, mine: has } = this.state.getState(), { layers: old, mine, selection } = from.state.getState();
+    const { layers, mine: has } = this.state.getState(), { layers: old, mine, selection, isStuck, problem: was } = from.state.getState();
     if (!layers || !old || has !== null) return false;
-    const problem = old.list.every(isBatch) ? null : NOT_DONE, text = mine ?? old.text, isKnown = mine === null && !old.isSent;
+    const problem = !old.list.every(isBatch) ? NOT_DONE : isStuck ? null : was, text = mine ?? old.text, isKnown = mine === null && !old.isSent;
     // (nobody else was here: it is the same screen that goes on, with its caret and with what its field holds)
     const isAlone = this.screens === 1 && !layers.list.length, changed = isAlone && isKnown ? layered.anew(layered.typedOnly(old), layers.core, layers.rev) : null;
     if (isAlone) [this.since, this.isMarking] = [from.since, from.isMarking], this.selects(selection);

@@ -28,7 +28,7 @@
 //! The world has them from `deckhand_files::system::git`: in `deckhand-serve`, and in a domain's test in a temporary folder
 //! (`testing::a_real_worker`). A `Desk` has answers that the test writes (`testing::answers`): nobody imitates git.
 
-use std::path::Path;
+use std::{io::ErrorKind, path::Path};
 
 use deckhand_files::{
     acts::Gate,
@@ -94,6 +94,7 @@ pub(in crate::engine) fn refusal(why: GitError) -> Refusal {
         GitError::Taken(_) => ErrorCode::AlreadyExists,
         GitError::Malformed(_) => ErrorCode::NotReadable,
         GitError::NotOurs(_) | GitError::Guest(_) => ErrorCode::NoAccess,
+        GitError::Io(why) if why.kind() == ErrorKind::PermissionDenied => ErrorCode::NoAccess,
         GitError::Redirected(_) => ErrorCode::Conflict,
         GitError::NotAllowed(_) => ErrorCode::BadArguments,
         GitError::TimedOut => ErrorCode::Timeout,

@@ -351,6 +351,43 @@ fn a_repository_that_became_another_one_is_refused() {
     assert!(matches!(status(&inner), Err(GitError::Missing(_))));
 }
 
+/// What can't be looked at isn't gone, and isn't another one either.
+#[test]
+fn a_repository_without_access_is_not_a_missing_one() {
+    let place = Place::new();
+    for name in ["r", "inner"] {
+        place.repository(name);
+    }
+    assert!(place.plain("r", &["submodule", "add", "-q", "../inner", "sub"]));
+    fs::create_dir(place.at("r/in")).unwrap();
+    assert!(place.plain("r/in", &["init", "-q", "."]));
+    let of = place.find("r").repository;
+    let no_access = |why: Option<GitError>, what: &str| assert!(matches!(&why, Some(GitError::Io(why)) if why.kind() == std::io::ErrorKind::PermissionDenied), "{what}: {why:?}");
+    let locked = |path: &str, does: &dyn Fn()| {
+        let mode = |mode| fs::set_permissions(place.at(path), fs::Permissions::from_mode(mode)).unwrap();
+        mode(0);
+        does();
+        mode(0o755);
+    };
+    // a repository in another one: that isn't the one above it
+    locked("r/in/.git", &|| no_access(place.look("r/in").err(), "its git folder"));
+    locked("r/in", &|| no_access(place.look("r/in").err(), "its folder"));
+    locked("r/.git", &|| no_access(place.run_with(&[], &of, Look::Status, STATUS, "").err(), "one that is known"));
+    locked("r", &|| no_access(place.run_with(&[], &of, Look::Status, STATUS, "").err(), "and its folder"));
+    locked("r/sub", &|| no_access(place.git(&[]).submodules(&of).err(), "a submodule"));
+    fs::create_dir(place.at("to")).unwrap();
+    locked("to", &|| no_access(place.git(&[]).clone_to(&of, &place.at("to/c"), &CloneAs::default()).err(), "where a clone is to go"));
+    // what became of something, after git has taken the access away
+    let (lock, folder) = (place.at("r/.git/index.lock"), place.at("to"));
+    let locks = |of: &str, act: &str| stand_in(&place, &format!("case \" $* \" in *' {act} '*) echo > '{}'; chmod 0 '{of}'; exit 1;; esac", lock.display()));
+    let did = system::git(locks(of.git_dir().to_str().unwrap(), "branch"), vec![], LONG, Go).change(&of, &Ask::new(Change::Branch, ["b"])).unwrap();
+    assert_eq!(did.left, Some(lock.clone()));
+    fs::set_permissions(of.git_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+    let cloned = system::git(locks(folder.to_str().unwrap(), "clone"), vec![], LONG, Go).clone_to(&of, &place.at("to/c"), &CloneAs::default()).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(cloned.is, Some(Id::from(&fs::symlink_metadata(place.at("to/c")).unwrap())));
+}
+
 #[test]
 fn a_repository_that_a_guest_can_write_to_is_refused() {
     let place = Place::new();

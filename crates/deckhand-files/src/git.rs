@@ -170,14 +170,26 @@ impl From<RunError> for GitError {
     }
 }
 
+/// What is there, or `None`. **What can't be looked at isn't gone:** that is an error.
+fn there<T>(it: io::Result<T>) -> Result<Option<T>, GitError> {
+    match it {
+        Err(why) if matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        it => Ok(Some(it?)),
+    }
+}
+/// The same for what has to be there.
+fn real(path: &Path) -> Result<PathBuf, GitError> {
+    there(path.canonicalize())?.ok_or_else(|| GitError::Missing(path.into()))
+}
+
 /// The repository whose checkout starts at `work_tree`, if one does. `owner` is as in [`pointer`].
 fn look_at(work_tree: &Path, owner: Option<u32>) -> Result<Option<Found>, GitError> {
     let dot = work_tree.join(".git");
-    let Ok(about) = dot.symlink_metadata() else { return Ok(None) };
-    let missing = || GitError::Missing(dot.clone());
-    let git_dir = if about.is_file() { pointer(&dot, "gitdir:", work_tree, owner)?.ok_or_else(missing)? } else { dot.canonicalize().map_err(|_| missing())? };
+    let Some(about) = there(dot.symlink_metadata())? else { return Ok(None) };
+    let git_dir = if about.is_file() { pointer(&dot, "gitdir:", work_tree, owner)?.ok_or_else(|| GitError::Missing(dot.clone()))? } else { real(&dot)? };
     let common_dir = common_dir(&git_dir, owner)?;
-    if !(git_dir.join("HEAD").symlink_metadata().is_ok() && common_dir.join("objects").is_dir() && common_dir.join("refs").is_dir()) {
+    let is_folder = |name: &str| Ok::<_, GitError>(there(common_dir.join(name).metadata())?.is_some_and(|it| it.is_dir()));
+    if !(there(git_dir.join("HEAD").symlink_metadata())?.is_some() && is_folder("objects")? && is_folder("refs")?) {
         // (only a folder with this name: git passes it over too)
         return if about.is_dir() { Ok(None) } else { Err(GitError::Malformed(git_dir)) };
     }
@@ -195,6 +207,7 @@ fn pointer(file: &Path, start: &str, within: &Path, owner: Option<u32>) -> Resul
     let malformed = || GitError::Malformed(file.into());
     let mut open = match open(file, Links::Refuse, Of::SignIn) {
         Err(ReadError::Missing) => return Ok(None),
+        Err(ReadError::Io(why)) => return Err(why.into()),
         file => file.map_err(|_| malformed())?,
     };
     if owner.is_some_and(|owner| owner != open.owner()) {
@@ -204,7 +217,7 @@ fn pointer(file: &Path, start: &str, within: &Path, owner: Option<u32>) -> Resul
     let line = text.split(|byte| *byte == b'\n').next().unwrap_or_default();
     let path = line.strip_prefix(start.as_bytes()).map(<[u8]>::trim_ascii).filter(|path| !path.is_empty());
     let path = within.join(OsStr::from_bytes(path.ok_or_else(malformed)?));
-    path.canonicalize().map(Some).map_err(|_| GitError::Missing(path))
+    real(&path).map(Some)
 }
 
 /// The folder with the branches and objects of `git_dir`: another one, if that is a worktree's.
@@ -232,8 +245,9 @@ impl Repository {
     fn check(&self, guests: &[PathBuf], owner: Option<u32>) -> Result<(), GitError> {
         for folder in [&self.work_tree, &self.git_dir, &self.common_dir] {
             // (a link anywhere in the path changes the real one, and git follows a file in place of its folder)
-            let about = folder.symlink_metadata().ok().filter(|about| about.is_dir() && folder.canonicalize().is_ok_and(|real| real == *folder));
-            let about = about.ok_or_else(|| GitError::Missing(folder.clone()))?;
+            let is_it = |real: PathBuf| real == *folder;
+            let about = if there(folder.canonicalize())?.is_some_and(is_it) { there(folder.symlink_metadata())? } else { None };
+            let about = about.filter(|about| about.is_dir()).ok_or_else(|| GitError::Missing(folder.clone()))?;
             if *folder != self.work_tree {
                 if owner.is_some_and(|owner| owner != about.uid()) {
                     return Err(GitError::NotOurs(folder.clone()));
@@ -285,8 +299,10 @@ impl Repository {
 /// Makes this folder, where nothing is, in one that is there.
 fn new_folder(at: &Path) -> Result<Id, GitError> {
     // (a link anywhere in the path leads to another folder than the one that was meant)
-    let above = at.parent().filter(|above| above.canonicalize().is_ok_and(|real| real == **above));
-    above.ok_or_else(|| GitError::Missing(at.parent().unwrap_or(at).into()))?;
+    let above = at.parent().unwrap_or(at);
+    if real(above)? != above {
+        return Err(GitError::Missing(above.into()));
+    }
     fs::create_dir(at).map_err(|why| if why.kind() == io::ErrorKind::AlreadyExists { GitError::Taken(at.into()) } else { why.into() })?;
     Ok(Id::from(&at.symlink_metadata()?))
 }
@@ -527,7 +543,7 @@ pub struct Cloned {
     /// Of all of it, as if it was one program. (127: it couldn't be started again for the commit.)
     pub ran: Ran,
     /// That folder, whatever is in it, and only by this is it known later as Deckhand's own. `None`: it isn't there any more, or another
-    /// one is. If nothing came of the clone, that is as it should be: one that stayed empty was taken away again.
+    /// one is. (One that can't be looked at just now is.) If nothing came of the clone, that is as it should be: one that stayed empty was taken away again.
     pub is: Option<Id>,
 }
 impl Cloned {
@@ -637,7 +653,8 @@ impl<G: Gate> Git<G> {
             let limits = self.begin(SAID)?;
             // Git takes an empty folder that somebody else made for its own. So this makes one, which fails where anything is
             let is = new_folder(to)?;
-            let is_ours = || to.symlink_metadata().is_ok_and(|now| Id::from(&now) == is);
+            let now = || Ok::<_, GitError>(there(to.symlink_metadata())?.is_some_and(|now| Id::from(&now) == is));
+            let is_ours = || now().is_ok_and(|is_it| is_it);
             let take_away = || drop(is_ours().then(|| fs::remove_dir(to))); // (one with anything in it stays)
             let mut ran = self.act(git, b"", limits).inspect_err(|_| take_away())?;
             if let Some(commit) = how.at.as_ref().filter(|_| ran.end == End::Code(0) && is_ours()) {
@@ -646,7 +663,7 @@ impl<G: Gate> Git<G> {
             if ran.end != End::Code(0) {
                 take_away();
             }
-            Ok(Cloned { ran, is: is_ours().then_some(is) })
+            Ok(Cloned { ran, is: now().unwrap_or(true).then_some(is) })
         })
     }
     /// The second half of a clone, and so it has no errors: what was begun has an end.
@@ -748,7 +765,7 @@ impl<G: Gate> Git<G> {
     }
 
     fn find_as(&self, me: u32, folder: &Path) -> Result<Option<Found>, GitError> {
-        let real = folder.canonicalize().map_err(|_| GitError::Missing(folder.into()))?;
+        let real = real(folder)?;
         for work_tree in real.ancestors() {
             self.begin(0)?;
             let found = self.allowed(me, work_tree, |owner| {
@@ -798,10 +815,10 @@ impl<G: Gate> Git<G> {
         for (path, name) in names {
             self.begin(0)?;
             let work_tree = repository.work_tree.join(path);
-            let Ok(dot) = work_tree.join(".git").symlink_metadata() else { continue };
+            let Some(dot) = there(work_tree.join(".git").symlink_metadata())? else { continue };
             let git_dir = if dot.is_dir() { work_tree.join(".git") } else { repository.git_dir.join("modules").join(name) };
             let is_new = !submodules.iter().any(|known: &Submodule| known.path == path);
-            if is_new && is_one(path) && git_dir.join("HEAD").symlink_metadata().is_ok() {
+            if is_new && is_one(path) && there(git_dir.join("HEAD").symlink_metadata())?.is_some() {
                 // (it is no worktree of another one. If it became one, no command runs on it)
                 submodules.push(Submodule { path: path.into(), repository: Repository { work_tree, common_dir: git_dir.clone(), git_dir } });
             }
@@ -920,7 +937,8 @@ impl<G: Gate> Git<G> {
 const LOCK: &str = "index.lock";
 
 fn did(ran: Ran, left: PathBuf) -> Did {
-    let is_there = ran.end != End::Code(0) && left.symlink_metadata().is_ok();
+    // (or it can't be looked at)
+    let is_there = ran.end != End::Code(0) && !matches!(there(left.symlink_metadata()), Ok(None));
     Did { ran, left: is_there.then_some(left) }
 }
 

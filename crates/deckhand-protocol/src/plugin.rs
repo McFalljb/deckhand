@@ -3,10 +3,13 @@
 
 use crate::{
     id::{MachineId, PluginId, SessionId},
-    json::Json,
+    json::{self, BadJson, Json},
+    limits::{CLIENT_JSON, HOST_SETTINGS_BYTES_MAX},
     macros::{args, checked, choice, names, wire},
+    message::write,
+    number::Count,
     stream::Streamed,
-    text::{Line, Sha256, Wall},
+    text::{HostPath, Line, Secret, Sha256, Wall},
     which::{OneSession, OrAll},
 };
 
@@ -105,8 +108,11 @@ args! {
         ; description: Line, icon: Line, open: Line, background: bool, actions: Vec<ManifestAction>, events: Vec<ManifestEvent>, panes: Vec<ManifestPane>,
           link_handlers: Vec<ManifestLinkHandler>, services: Vec<ServiceSpec>
     }
-    pub struct ManifestAction { id: Line, title: Line ; subtitle: Line, shortcut: Line }
-    /// Which events its worker hears. Without any: every one it may read.
+    /// `handler`: the name under which its worker has what this one does, so that several can share it. Without it, that is
+    /// its `id`.
+    pub struct ManifestAction { id: Line, title: Line ; subtitle: Line, shortcut: Line, handler: Line }
+    /// Which events its worker hears: one by its name, or each that begins like it if it ends with `*`. Without a list: every one
+    /// that it may read. What is the plugin's own (its actions, and the ends of what it ran) it hears in any case.
     pub struct ManifestEvent { event: Line }
     pub struct ManifestPane { id: Line, title: Line, kind: PaneKind ; entry: Line, argv: Vec<String>, folder: Line, placement: Line }
     pub struct ManifestLinkHandler { id: Line, pattern: Line ; action: Line, pane: Line }
@@ -115,6 +121,32 @@ args! {
     /// named by its hash. A window fills in both; the plugin's own code has no say in them. The core runs
     /// it as that plugin, never as the user.
     pub struct PluginCall { plugin: PluginId, package: Sha256, action: Line ; args: Json, session: SessionId }
+}
+
+args! {
+    /// What the core gives `deckhand-plugin-host` on its standard input: the length of this JSON (a little-endian `u32`, at
+    /// most `HOST_SETTINGS_BYTES_MAX`), this, and then nothing more. The pipe stays open for as long as the core lives, and its
+    /// end is the host's end. So nobody else may have the end that the core writes to.
+    pub struct HostSettings { socket: HostPath, workers: Vec<WorkerSettings> }
+    /// One worker, as the user approved it. `events` and `actions` are its manifest's; without `events` it hears each that it
+    /// listens for, and with an empty list none.
+    pub struct WorkerSettings { plugin: PluginId, package: Sha256, token: Secret, source: String, actions: Vec<ManifestAction>, budget: WorkerBudget ; events: Vec<ManifestEvent> }
+    /// What its engine may take. `steps` and `time_ms` are for its load and for each event anew.
+    #[derive(Copy)]
+    pub struct WorkerBudget { memory_bytes: Count, steps: Count, time_ms: u32 }
+}
+impl HostSettings {
+    /// As they go to the host. `None`: that is more than it takes.
+    pub fn write(&self) -> Option<Vec<u8>> {
+        let json = write(self);
+        let length = u32::try_from(json.len()).ok().filter(|length| *length <= HOST_SETTINGS_BYTES_MAX)?;
+        Some([&length.to_le_bytes(), &json[..]].concat())
+    }
+    /// What came after the length. What is wrong with it is said without anything that was in it, for that could be a token.
+    pub fn read(json: &[u8]) -> Result<Self, BadJson> {
+        json::check_quietly(json, CLIENT_JSON)?;
+        json::parse(json).map_err(|_| BadJson("these aren't the settings of a plugin host".into()))
+    }
 }
 
 wire! {
@@ -132,7 +164,8 @@ wire! {
 }
 
 args! {
-    /// `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.
+    /// `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars. `action`: the plugin's own
+    /// that a click runs; the bar of anybody else has none.
     pub struct PluginBar { id: Line, text: Line, on: OrAll<OneSession> ; tone: crate::command::agents::Tone, action: Line }
     pub struct PluginStyle { on: StyledRow ; color: Line, icon: Line, order: i32, hidden: bool }
     pub struct StyledSession { session: SessionId }

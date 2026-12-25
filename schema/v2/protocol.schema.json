@@ -2025,8 +2025,11 @@
       "type": "object"
     },
     "AgentRuleRow": {
-      "description": "`row`: what it is for. `plugin`: whose it is, if it isn't the user's own. `runs_install`, `runs_update`: the\ncommands with everything filled in, as they would run.",
+      "description": "`row`: what it is for. `by`: whose it is. It outlasts an agent. All scripts together count as one. `runs_install`, `runs_update`: the\ncommands with everything filled in, as they would run.",
       "properties": {
+        "by": {
+          "$ref": "#/$defs/Caller"
+        },
         "created": {
           "anyOf": [
             {
@@ -2062,16 +2065,6 @@
         },
         "pending": {
           "type": "boolean"
-        },
-        "plugin": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PluginId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "row": {
           "$ref": "#/$defs/Line"
@@ -2131,7 +2124,8 @@
         "harness",
         "row",
         "pending",
-        "status"
+        "status",
+        "by"
       ],
       "type": "object"
     },
@@ -6593,7 +6587,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A plugin's worker, over the pipe its host gave it.",
+          "description": "A plugin's worker, over a link of its own. `package`: the hash of what the user approved. The core gave it both, through\nits host (`plugin::HostSettings`).",
           "properties": {
             "kind": {
               "const": "plugin",
@@ -8780,7 +8774,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Put a notice into the bell.",
+          "description": "Put a notice into the bell: one every 5 seconds at most.",
           "properties": {
             "kind": {
               "anyOf": [
@@ -10551,7 +10545,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "List the rules for harnesses: the user's own, and those of plugins.",
+          "description": "List the rules for harnesses, and whose each is.",
           "properties": {
             "type": {
               "const": "agent.rule.list",
@@ -10565,7 +10559,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Save one more rule for a harness. A plugin's waits for the user's approval.",
+          "description": "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs.",
           "properties": {
             "harness": {
               "$ref": "#/$defs/HarnessId"
@@ -10636,7 +10630,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Approve a rule that a plugin proposes.",
+          "description": "Approve a rule that a plugin, an agent or a script proposes.",
           "properties": {
             "rule": {
               "$ref": "#/$defs/RuleId"
@@ -10654,7 +10648,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Turn down a rule that a plugin proposes.",
+          "description": "Turn down a rule that a plugin, an agent or a script proposes.",
           "properties": {
             "rule": {
               "$ref": "#/$defs/RuleId"
@@ -10672,7 +10666,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Remove a rule for a harness. Others for the same part stay.",
+          "description": "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs.",
           "properties": {
             "rule": {
               "$ref": "#/$defs/RuleId"
@@ -16866,20 +16860,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Report an error of a plugin. For plugins.",
+          "description": "Say how a run of a plugin's code ended. For plugins.",
           "properties": {
-            "error": {
-              "$ref": "#/$defs/Text"
-            },
-            "kind": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Line"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+            "ended": {
+              "$ref": "#/$defs/PluginRunEnd"
             },
             "plugin": {
               "anyOf": [
@@ -16892,13 +16876,13 @@
               ]
             },
             "type": {
-              "const": "plugin.report_error",
+              "const": "plugin.report",
               "type": "string"
             }
           },
           "required": [
             "type",
-            "error"
+            "ended"
           ],
           "type": "object"
         },
@@ -17078,7 +17062,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Show a line of text beside a session. For plugins.",
+          "description": "Show a line of your own beside a session, or change it.",
           "properties": {
             "bar": {
               "$ref": "#/$defs/PluginBar"
@@ -17096,7 +17080,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take a plugin's line of text away.",
+          "description": "Take a line of your own away.",
           "properties": {
             "bar": {
               "$ref": "#/$defs/Line"
@@ -17118,7 +17102,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Give a session or file row a colour, icon or place. For plugins.",
+          "description": "Give a session's or file's row a colour, an icon or a place.",
           "properties": {
             "style": {
               "$ref": "#/$defs/PluginStyle"
@@ -17136,7 +17120,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Take the plugin's styles away: those that match, or all.",
+          "description": "Take your own styles away: those that match, or all.",
           "properties": {
             "type": {
               "const": "plugin.style_clear",
@@ -17553,7 +17537,7 @@
         },
         {
           "const": "notice.post",
-          "description": "Put a notice into the bell.",
+          "description": "Put a notice into the bell: one every 5 seconds at most.",
           "type": "string"
         },
         {
@@ -17898,27 +17882,27 @@
         },
         {
           "const": "agent.rule.list",
-          "description": "List the rules for harnesses: the user's own, and those of plugins.",
+          "description": "List the rules for harnesses, and whose each is.",
           "type": "string"
         },
         {
           "const": "agent.rule.set",
-          "description": "Save one more rule for a harness. A plugin's waits for the user's approval.",
+          "description": "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs.",
           "type": "string"
         },
         {
           "const": "agent.rule.approve",
-          "description": "Approve a rule that a plugin proposes.",
+          "description": "Approve a rule that a plugin, an agent or a script proposes.",
           "type": "string"
         },
         {
           "const": "agent.rule.reject",
-          "description": "Turn down a rule that a plugin proposes.",
+          "description": "Turn down a rule that a plugin, an agent or a script proposes.",
           "type": "string"
         },
         {
           "const": "agent.rule.remove",
-          "description": "Remove a rule for a harness. Others for the same part stay.",
+          "description": "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs.",
           "type": "string"
         },
         {
@@ -18977,8 +18961,8 @@
           "type": "string"
         },
         {
-          "const": "plugin.report_error",
-          "description": "Report an error of a plugin. For plugins.",
+          "const": "plugin.report",
+          "description": "Say how a run of a plugin's code ended. For plugins.",
           "type": "string"
         },
         {
@@ -19008,22 +18992,22 @@
         },
         {
           "const": "plugin.bar_set",
-          "description": "Show a line of text beside a session. For plugins.",
+          "description": "Show a line of your own beside a session, or change it.",
           "type": "string"
         },
         {
           "const": "plugin.bar_remove",
-          "description": "Take a plugin's line of text away.",
+          "description": "Take a line of your own away.",
           "type": "string"
         },
         {
           "const": "plugin.style_set",
-          "description": "Give a session or file row a colour, icon or place. For plugins.",
+          "description": "Give a session's or file's row a colour, an icon or a place.",
           "type": "string"
         },
         {
           "const": "plugin.style_clear",
-          "description": "Take the plugin's styles away: those that match, or all.",
+          "description": "Take your own styles away: those that match, or all.",
           "type": "string"
         },
         {
@@ -20743,7 +20727,7 @@
     },
     "DocClose": {
       "additionalProperties": false,
-      "description": "`all`: every view of it that this client has. Nobody else's.",
+      "description": "`all`: every view of it that this client has. Nobody else's, and a tab that shows it still does. `losing`: the unsaved\nrevision that may go if nobody has it open then. Only the user may say so, and whoever wrote all that is unsaved.",
       "properties": {
         "doc": {
           "$ref": "#/$defs/DocId"
@@ -20769,6 +20753,7 @@
       "type": "object"
     },
     "DocCloseReply": {
+      "description": "`closed`: the core doesn't have it any more.",
       "properties": {
         "closed": {
           "type": "boolean"
@@ -20996,7 +20981,7 @@
     },
     "DocOpen": {
       "additionalProperties": false,
-      "description": "`attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets\ngo with `doc.close`. `interactive`: the one of its views that the user types in.",
+      "description": "`attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets\ngo with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can\ncome before its text is there: keep them. Apply the patches after its `rev`, and after a `doc.anew` with a later one open it again.**",
       "properties": {
         "attach": {
           "type": [
@@ -21113,7 +21098,7 @@
       "type": "object"
     },
     "DocPatch": {
-      "description": "A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of\nthe text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own\nunsent edits over the batch, and at one place the text of the lower serial comes first. Nobody gets their\nown `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.\n`saved`: `command::files::unsaved`.",
+      "description": "A batch as the document took it, for a client with a view of it (`doc.open` with `attach`): `changes` of\nthe text at `rev - 1`. `by`: whose it was, as `serial` in that client's `doc.open`; a client moves its own\nunsent edits over the batch, and at one place the text of the lower serial comes first. **With the same serial what\nis in the text already comes first:** one's own undo, before what one typed until it came back. Nobody gets their\nown `doc.edit` back, whose reply says the revision, but does get their undo and what the core did itself.\n`saved`: `command::files::unsaved`.",
       "properties": {
         "by": {
           "$ref": "#/$defs/Serial"
@@ -28865,7 +28850,18 @@
     },
     "ManifestAction": {
       "additionalProperties": false,
+      "description": "`handler`: the name under which its worker has what this one does, so that several can share it. Without it, that is\nits `id`.",
       "properties": {
+        "handler": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "$ref": "#/$defs/Line"
         },
@@ -28901,7 +28897,7 @@
     },
     "ManifestEvent": {
       "additionalProperties": false,
-      "description": "Which events its worker hears. Without any: every one it may read.",
+      "description": "Which events its worker hears: one by its name, or each that begins like it if it ends with `*`. Without a list: every one\nthat it may read. What is the plugin's own (its actions, and the ends of what it ran) it hears in any case.",
       "properties": {
         "event": {
           "$ref": "#/$defs/Line"
@@ -30569,6 +30565,7 @@
     },
     "NoticePost": {
       "additionalProperties": false,
+      "description": "Everybody posts one of their own at most every 5 seconds: each plugin, each agent, and all scripts together.",
       "properties": {
         "kind": {
           "anyOf": [
@@ -33151,7 +33148,7 @@
     },
     "PluginBar": {
       "additionalProperties": false,
-      "description": "`on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars.",
+      "description": "`on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars. `action`: the plugin's own\nthat a click runs; the bar of anybody else has none.",
       "properties": {
         "action": {
           "anyOf": [
@@ -33209,6 +33206,7 @@
     },
     "PluginBarSet": {
       "additionalProperties": false,
+      "description": "**Whose a bar or a style is: the caller's.** Each plugin has its own, each agent has its own, and all scripts together have\ntheirs. Nobody changes or removes another's, whatever its `id`. An agent's go when the agent does.",
       "properties": {
         "bar": {
           "$ref": "#/$defs/PluginBar"
@@ -33853,6 +33851,7 @@
     },
     "PluginRegisterAction": {
       "additionalProperties": false,
+      "description": "An action that its manifest doesn't have. It is there for as long as its worker runs.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -33949,21 +33948,12 @@
       ],
       "type": "object"
     },
-    "PluginReportError": {
+    "PluginReport": {
       "additionalProperties": false,
+      "description": "How a run of a plugin's own code ended. Whoever fails too often in a row is switched off: its token is gone then, and\nits links end. The core counts, and nobody else. A run that went well begins that count anew. So a worker's host says it\nof the first one after a load or a failure, and not of each.",
       "properties": {
-        "error": {
-          "$ref": "#/$defs/Text"
-        },
-        "kind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Line"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "ended": {
+          "$ref": "#/$defs/PluginRunEnd"
         },
         "plugin": {
           "anyOf": [
@@ -33977,7 +33967,7 @@
         }
       },
       "required": [
-        "error"
+        "ended"
       ],
       "type": "object"
     },
@@ -34202,6 +34192,65 @@
       ],
       "type": "object"
     },
+    "PluginRun": {
+      "oneOf": [
+        {
+          "enum": [
+            "panel"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "load",
+          "description": "Of its worker, which isn't there then.",
+          "type": "string"
+        },
+        {
+          "const": "handler",
+          "description": "What its worker does at an event.",
+          "type": "string"
+        }
+      ]
+    },
+    "PluginRunEnd": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "how": {
+              "const": "well",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`error`: what it threw, with the lines of its own file, or which limit it passed.",
+          "properties": {
+            "during": {
+              "$ref": "#/$defs/PluginRun"
+            },
+            "error": {
+              "$ref": "#/$defs/Text"
+            },
+            "how": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how",
+            "during",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PluginSetEnabled": {
       "additionalProperties": false,
       "properties": {
@@ -34289,7 +34338,7 @@
     },
     "PluginStore": {
       "additionalProperties": false,
-      "description": "The caller's own store. What `set` maps to `null` is removed.",
+      "description": "The caller's own store. What `set` maps to `null` is removed. The answer has the values as they are after that: of the\nkeys in `get` and `set`, or of all if neither is there. A key without a value isn't in it.",
       "properties": {
         "get": {
           "items": {
@@ -41838,7 +41887,7 @@
         {
           "properties": {
             "command": {
-              "const": "plugin.report_error",
+              "const": "plugin.report",
               "type": "string"
             },
             "reply": {
@@ -51292,7 +51341,7 @@
       }
     },
     "agent.rule.approve": {
-      "about": "Approve a rule that a plugin proposes.",
+      "about": "Approve a rule that a plugin, an agent or a script proposes.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleApprove"
       },
@@ -51301,7 +51350,7 @@
       }
     },
     "agent.rule.list": {
-      "about": "List the rules for harnesses: the user's own, and those of plugins.",
+      "about": "List the rules for harnesses, and whose each is.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleList"
       },
@@ -51310,7 +51359,7 @@
       }
     },
     "agent.rule.reject": {
-      "about": "Turn down a rule that a plugin proposes.",
+      "about": "Turn down a rule that a plugin, an agent or a script proposes.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleReject"
       },
@@ -51319,7 +51368,7 @@
       }
     },
     "agent.rule.remove": {
-      "about": "Remove a rule for a harness. Others for the same part stay.",
+      "about": "Remove a rule for a harness. Others for the same part stay, and only the user removes one that isn't theirs.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleRemove"
       },
@@ -51328,7 +51377,7 @@
       }
     },
     "agent.rule.set": {
-      "about": "Save one more rule for a harness. A plugin's waits for the user's approval.",
+      "about": "Save one more rule for a harness. Below Free it waits for the user's approval, if it isn't theirs.",
       "arguments": {
         "$ref": "#/$defs/AgentRuleSet"
       },
@@ -53101,7 +53150,7 @@
       }
     },
     "notice.post": {
-      "about": "Put a notice into the bell.",
+      "about": "Put a notice into the bell: one every 5 seconds at most.",
       "arguments": {
         "$ref": "#/$defs/NoticePost"
       },
@@ -53227,7 +53276,7 @@
       }
     },
     "plugin.bar_remove": {
-      "about": "Take a plugin's line of text away.",
+      "about": "Take a line of your own away.",
       "arguments": {
         "$ref": "#/$defs/PluginBarRemove"
       },
@@ -53236,7 +53285,7 @@
       }
     },
     "plugin.bar_set": {
-      "about": "Show a line of text beside a session. For plugins.",
+      "about": "Show a line of your own beside a session, or change it.",
       "arguments": {
         "$ref": "#/$defs/PluginBarSet"
       },
@@ -53361,10 +53410,10 @@
         "$ref": "#/$defs/PluginListReply"
       }
     },
-    "plugin.report_error": {
-      "about": "Report an error of a plugin. For plugins.",
+    "plugin.report": {
+      "about": "Say how a run of a plugin's code ended. For plugins.",
       "arguments": {
-        "$ref": "#/$defs/PluginReportError"
+        "$ref": "#/$defs/PluginReport"
       },
       "reply": {
         "$ref": "#/$defs/Done"
@@ -53407,7 +53456,7 @@
       }
     },
     "plugin.style_clear": {
-      "about": "Take the plugin's styles away: those that match, or all.",
+      "about": "Take your own styles away: those that match, or all.",
       "arguments": {
         "$ref": "#/$defs/PluginStyleClear"
       },
@@ -53416,7 +53465,7 @@
       }
     },
     "plugin.style_set": {
-      "about": "Give a session or file row a colour, icon or place. For plugins.",
+      "about": "Give a session's or file's row a colour, an icon or a place.",
       "arguments": {
         "$ref": "#/$defs/PluginStyleSet"
       },

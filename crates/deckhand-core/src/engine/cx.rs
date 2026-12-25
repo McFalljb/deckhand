@@ -35,7 +35,7 @@ use super::{
     io::{Effect, Io, LinkId, Now, Pool, ProcessId},
     life::Life,
     links, next_channel,
-    on::{On, To, What},
+    on::{EndOf, On, To, What},
     requests::Asked,
 };
 use crate::{
@@ -64,7 +64,7 @@ pub trait Unasked: Step {
     /// It is a part of what somebody waits for the end of (`on::end_of`), and only for them: whatever is asked of a request before
     /// anything of its own leaves is asked of theirs, too. If nobody waits any more, or they may not have it any more, it never
     /// starts.
-    fn is_for(&self) -> Option<String> {
+    fn is_for(&self) -> Option<EndOf> {
         None
     }
 }
@@ -75,7 +75,7 @@ pub(super) trait AnyStep: Debug {
     fn still(&self, _: &Cx<'_>) -> bool {
         unreachable!("a request's command is asked")
     }
-    fn is_for(&self) -> Option<String> {
+    fn is_for(&self) -> Option<EndOf> {
         None
     }
     fn as_any(&self) -> &dyn Any;
@@ -103,7 +103,7 @@ impl<S: Unasked> AnyStep for Nobodys<S> {
     fn still(&self, cx: &Cx<'_>) -> bool {
         self.0.still(cx)
     }
-    fn is_for(&self) -> Option<String> {
+    fn is_for(&self) -> Option<EndOf> {
         self.0.is_for()
     }
     fn as_any(&self) -> &dyn Any {
@@ -218,8 +218,8 @@ impl Cx<'_> {
     pub fn came_after(&self) -> UnitNo {
         self.asked.map_or(self.unit, |asked| asked.after)
     }
-    /// Whether this command waits for something, or has: this isn't the first look at it. `about` is asked again before each later step, and by then what
-    /// the command is about can be gone, also by its own doing. A domain that says yes to that looks in the step what became of it.
+    /// Whether this command waits for something, or has: this isn't the first look at it. (It has a first look of its own also if another
+    /// one has it done.) `about` is asked again before each later step, and by then what the command is about can be gone, also by its own doing. A domain that says yes to that looks in the step what became of it.
     pub fn has_begun(&self) -> bool {
         self.asked.is_some_and(|asked| self.life.has_begun(asked.id))
     }
@@ -414,8 +414,16 @@ impl Cx<'_> {
         self.life.at_work().any(|step| step.as_any().downcast_ref().is_some_and(&which))
     }
     /// Whether somebody still waits for the end of this: `on::end_of`.
-    pub fn is_awaited(&self, what: &impl Display) -> bool {
-        !self.life.waits_for_end(&what.to_string()).is_empty()
+    pub fn is_awaited<C: 'static>(&self, what: &impl Display) -> bool {
+        !self.life.waits_for_end(&EndOf::of::<C>(what)).is_empty()
+    }
+    /// Such steps of all requests that wait with one now.
+    pub fn waiting<S: Step>(&self) -> impl Iterator<Item = &S> {
+        self.life.with::<S>().map(|(_, step)| step)
+    }
+    /// If this command is done for another one (`on::command`): the step that goes on after it, if it is such a one.
+    pub fn done_for<S: Step>(&self) -> Option<&S> {
+        self.life.whole_waits_with(self.asked?.id)?.as_any().downcast_ref()
     }
     fn hold<C>(&mut self, on: On<C>, step: Rc<dyn AnyStep>) -> Result<Begun, Refusal> {
         let On { mut what, at_most, .. } = on;
@@ -455,7 +463,7 @@ impl Cx<'_> {
     }
     /// The same for whoever waits for the end of this (`on::end_of`), or why there is nothing to come. `C` is what they wait for.
     pub fn end_of<C: Clone + 'static>(&mut self, what: &impl Display, came: &Result<C, Refusal>) {
-        let waits = self.life.waits_for_end(&what.to_string());
+        let waits = self.life.waits_for_end(&EndOf::of::<C>(what));
         self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came.clone().map(|came| Box::new(came) as Box<dyn Any>))));
     }
 }

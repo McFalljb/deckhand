@@ -289,7 +289,7 @@ fn runs_beside(desk: &mut Desk, user: &mut Someone, step: &str) -> Result<(), Er
 
 /// The core is killed in the middle, and somebody edits a file that it had written. That one stays, and is named. Everything else goes
 /// back, and is free. Then only the user can say what is right.
-fn broken(desk: &mut Desk) -> Someone {
+pub(super) fn broken(desk: &mut Desk) -> Someone {
     for (path, text) in [("/w/a", "a"), ("/w/b", "b"), ("/w/m/z", "z")] {
         puts(desk, path, text);
     }
@@ -450,7 +450,7 @@ fn what_is_recorded_can_be_had_again() {
         }
     }
 }
-fn records(desk: &mut Desk, who: &mut Someone, path: &str) -> Result<ChangeId, ErrorCode> {
+pub(super) fn records(desk: &mut Desk, who: &mut Someone, path: &str) -> Result<ChangeId, ErrorCode> {
     desk.asks(who, LedgerRecord { kind: LedgerKind::Skill, path: FileArg::new(path).unwrap(), why: None, summary: None });
     rests(desk);
     answered(desk, who).unwrap().map(|answer| answer.read::<LedgerRecord>().unwrap().change)
@@ -531,9 +531,27 @@ fn whoever_may_not_have_it_any_more_gets_nothing() {
     is_at_rest(&desk);
 }
 
+/// Another domain can call something of its own by the same words. The end of that isn't the end of a change.
+#[test]
+fn the_end_of_something_else_with_the_same_name_ends_no_change() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    desk.runs(&mut user, "change /w/a:a>A");
+    desk.works("Prepare");
+    let id = last(&desk);
+
+    desk.runs(&mut user, &format!("part {id}"));
+    desk.works("Acts(");
+    rests(&mut desk);
+
+    assert_eq!(text(&desk, "/w/a"), "A");
+    assert_eq!(row(&mut desk, &mut user, id).state, LedgerState::Active);
+}
+
 // ---- undo
 
-fn now(desk: &Desk) -> Wall {
+pub(super) fn now(desk: &Desk) -> Wall {
     use crate::engine::io::Clock;
     desk.there.now().wall
 }
@@ -641,7 +659,7 @@ fn an_undo_over_somebody_elses_text_says_so() {
 }
 
 /// With the user's yes to each.
-fn lets_agents_undo(desk: &mut Desk) {
+pub(super) fn lets_agents_undo(desk: &mut Desk) {
     let role = AgentRole::TabAgent;
     let all = [PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal })];
     desk.does(|cx| is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, all));
@@ -934,7 +952,7 @@ fn a_folder_on_another_disk_goes_and_comes_back() {
 
 // ---- the check
 
-fn checks(desk: &mut Desk, who: &mut Someone, path: Option<&str>) -> LedgerCheckReply {
+pub(super) fn checks(desk: &mut Desk, who: &mut Someone, path: Option<&str>) -> LedgerCheckReply {
     desk.asks(who, LedgerCheck { kind: None, path: path.map(|path| FileArg::new(path).unwrap()) });
     rests(desk);
     answered(desk, who).unwrap().unwrap().read::<LedgerCheck>().unwrap()

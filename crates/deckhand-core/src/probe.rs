@@ -343,7 +343,7 @@ impl Step for Part {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Done> {
         let how = came.as_ref().map_or_else(|why| why.code().as_str(), |_| "done");
-        let is_awaited = cx.is_awaited(&self.0);
+        let is_awaited = cx.is_awaited::<String>(&self.0);
         cx.model.probe.set_live(&self.0, &format!("{how}, awaited: {is_awaited}"));
         cx.end_of(&self.0, &came);
         Ok(Done {}.into())
@@ -353,8 +353,8 @@ impl Unasked for Part {
     fn still(&self, _: &Cx<'_>) -> bool {
         true
     }
-    fn is_for(&self) -> Option<String> {
-        Some(self.0.clone())
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<String>(&self.0))
     }
 }
 

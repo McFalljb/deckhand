@@ -348,3 +348,15 @@ fn what_a_command_took_away_itself_doesnt_end_it() {
     desk.runs(&mut window, "set gone 1; look x; set a 2");
     assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::Interrupted))], Some("1")));
 }
+
+/// The request that has it done was told that it waits. That says nothing of the command: at its own first look it hasn't begun.
+#[test]
+fn a_stored_command_has_a_first_look_of_its_own() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.does(|cx| cx.model.probe.set("gone.child", "once begun"));
+
+    desk.runs(&mut window, "do (of child; set ran yes)");
+    assert_eq!(row(&desk, "ran"), None);
+    assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::NotFound))]);
+}

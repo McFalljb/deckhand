@@ -194,8 +194,8 @@ impl Unasked for Preparing {
     fn still(&self, _: &Cx<'_>) -> bool {
         true
     }
-    fn is_for(&self) -> Option<String> {
-        Some(self.0.to_string())
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<ChangeId>(&self.0))
     }
 }
 impl Step for Preparing {
@@ -224,7 +224,7 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
     let is_right = order.todo.iter().all(|todo| matches!(todo, Todo::Right { .. }));
     if !is_right {
         cx.begin(on::work(Act(order, Arc::new(ready))), Acting(id))?;
-    } else if !cx.is_awaited(&id) {
+    } else if !cx.is_awaited::<ChangeId>(&id) {
         return Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more."));
     }
     let ledger = &mut cx.model.ledger;
@@ -242,8 +242,8 @@ impl Unasked for Acting {
     fn still(&self, _: &Cx<'_>) -> bool {
         true
     }
-    fn is_for(&self) -> Option<String> {
-        Some(self.0.to_string())
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<ChangeId>(&self.0))
     }
 }
 impl Step for Acting {
@@ -252,7 +252,7 @@ impl Step for Acting {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Did, Refusal>) -> Outcome<Done> {
         let id = self.0;
         match came {
-            Ok(Did::All) if cx.is_awaited(&id) => {
+            Ok(Did::All) if cx.is_awaited::<ChangeId>(&id) => {
                 is_done(cx, id);
                 cx.end_of(&id, &Ok(id));
             }

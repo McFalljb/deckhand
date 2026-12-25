@@ -28,7 +28,7 @@ use super::{
     cx::{AnyStep, Begun, Came, Step},
     gate::Seen,
     io::{Effect, Io, Job, LinkId, Pool, Slot},
-    on::{Read, To, What},
+    on::{EndOf, Read, To, What},
     requests::{Asked, End, half_done, nobody_knows},
 };
 use crate::{
@@ -58,6 +58,8 @@ pub(super) struct Living {
 pub(super) struct Task {
     pub asked: Asked,
     pub agreed: Option<Seen>,
+    /// It waits for something, or has.
+    has_begun: bool,
 }
 #[derive(Debug)]
 pub(super) struct Part {
@@ -117,8 +119,7 @@ enum Held {
     /// For the part of the same request. That always ends.
     Part,
     Word,
-    /// Of whatever is called this.
-    EndOf(String),
+    EndOf(EndOf),
     /// It has come, and the step is in the line.
     Came(Came),
 }
@@ -180,7 +181,7 @@ impl Life {
     /// It is done at once, before what stands in the line.
     pub fn let_in(&mut self, asked: Asked) {
         let id = asked.id;
-        let before = self.requests.insert(id, Living { whole: Task { asked, agreed: None }, part: None, at: At::Next, cancelled: None, told: false, did: false, why: None });
+        let before = self.requests.insert(id, Living { whole: Task { asked, agreed: None, has_begun: false }, part: None, at: At::Next, cancelled: None, told: false, did: false, why: None });
         assert!(before.is_none(), "{id} is here already");
     }
     pub fn get(&self, id: RequestId) -> Option<&Living> {
@@ -220,8 +221,7 @@ impl Life {
         request.part.iter_mut().for_each(|part| part.did = true);
     }
     pub fn has_begun(&self, id: RequestId) -> bool {
-        // (what it waits for first is looked at before anybody is told)
-        self.requests.get(&id).is_some_and(|request| request.told || matches!(request.at, At::Waits(_)))
+        self.requests.get(&id).is_some_and(|request| request.task().has_begun)
     }
     /// The engine itself can't do what this request wanted.
     pub fn because(&mut self, of: Option<RequestId>, why: &Refusal) {
@@ -308,6 +308,10 @@ impl Life {
         self.last += 1;
         let (id, effect) = (self.last, begun.what.effect());
         let mut at = At::Waits(id);
+        if let Some(of) = of {
+            let request = self.change(of);
+            request.part.as_mut().map_or(&mut request.whole, |part| &mut part.task).has_begun = true;
+        }
         let (on, at_most, leaves) = match begun.what {
             What::Call { to: To::Link(link), what, read, .. } => (Held::Call { link, read }, Some(begun.at_most), Leaves::Call(link, Box::new(what))),
             What::Call { .. } => unreachable!("`Cx` finds the window"),
@@ -333,7 +337,7 @@ impl Life {
         let request = self.change(id);
         // (the user decided about what was there when the whole came)
         let Asked { caller, token, after, .. } = request.whole.asked.clone();
-        request.part = Some(Part { task: Task { asked: Asked::new(model, id, caller, token, command, after), agreed: None }, wait, did: false });
+        request.part = Some(Part { task: Task { asked: Asked::new(model, id, caller, token, command, after), agreed: None, has_begun: false }, wait, did: false });
         self.line.push_back(Next::Command(id));
     }
     /// The one end of each wait.
@@ -381,8 +385,13 @@ impl Life {
         self.came(id, Err(why));
     }
     /// Who waits for the end of this, and whose request that is. (Whoever was cancelled doesn't any more.)
-    pub fn waits_for_end(&self, of: &str) -> Vec<(u64, Option<RequestId>)> {
+    pub fn waits_for_end(&self, of: &EndOf) -> Vec<(u64, Option<RequestId>)> {
         self.waits.iter().filter(|(_, wait)| matches!(&wait.on, Held::EndOf(what) if what == of)).map(|(id, wait)| (*id, wait.of)).collect()
+    }
+    /// The step with which the rest of this request waits for the command that is done for it now.
+    pub fn whole_waits_with(&self, id: RequestId) -> Option<&dyn AnyStep> {
+        let part = self.requests.get(&id)?.part.as_ref()?;
+        Some(&*self.waits.get(&part.wait)?.step)
     }
     /// What a client's requests wait for from somebody else: an answer to a call, or a word. No job, begun or queued, nor the end of
     /// what a domain does by itself.

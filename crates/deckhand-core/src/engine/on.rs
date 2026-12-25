@@ -1,6 +1,11 @@
 //! What can be waited for: `cx.wait(on::work(…), step)` for the request, `cx.begin(on::work(…), step)` for nobody.
 
-use std::{any::Any, fmt, marker::PhantomData, time::Duration};
+use std::{
+    any::{Any, TypeId},
+    fmt,
+    marker::PhantomData,
+    time::Duration,
+};
 
 use deckhand_protocol::{
     authority::row,
@@ -37,8 +42,25 @@ pub(super) enum What {
     Command(Command),
     /// `Cx::end`.
     Word,
-    /// `Cx::end_of`, for the one that is called this.
-    EndOf(String),
+    /// `Cx::end_of`.
+    EndOf(EndOf),
+}
+/// The end of one thing that a domain does: which one that is, and what comes then. So two domains that call theirs the same don't
+/// take one for the other.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EndOf {
+    comes: TypeId,
+    of: String,
+}
+impl EndOf {
+    pub fn of<C: 'static>(what: &impl fmt::Display) -> Self {
+        Self { comes: TypeId::of::<C>(), of: what.to_string() }
+    }
+}
+impl fmt::Debug for EndOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the end of {}", self.of)
+    }
 }
 impl What {
     pub fn effect(&self) -> Effect {
@@ -60,7 +82,7 @@ impl fmt::Debug for What {
             Self::Job { job, .. } => job.fmt(f),
             Self::Command(command) => write!(f, "{}", command.name()),
             Self::Word => f.write_str("word"),
-            Self::EndOf(what) => write!(f, "the end of {what}"),
+            Self::EndOf(end) => end.fmt(f),
         }
     }
 }
@@ -106,9 +128,9 @@ pub fn word<C>(at_most: Duration) -> On<C> {
 }
 
 /// The end of something that a domain does by itself and in several jobs, like a change of files: what that domain says with
-/// `Cx::end_of`. Whoever waits stands above it, and it doesn't know them. `what`: its id.
-pub fn end_of<C>(what: &impl fmt::Display, at_most: Duration) -> On<C> {
-    on(What::EndOf(what.to_string()), at_most)
+/// `Cx::end_of`. Whoever waits stands above it, and it doesn't know them. `what`: its id. `C`: the type that it says then.
+pub fn end_of<C: 'static>(what: &impl fmt::Display, at_most: Duration) -> On<C> {
+    on(What::EndOf(EndOf::of::<C>(what)), at_most)
 }
 
 /// What would be wrong to do twice acts. What only shows something isn't, and copying a text again changes nothing.

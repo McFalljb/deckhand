@@ -45,6 +45,7 @@ fn one_part_that_isnt_as_it_was_said_to_be_stops_all() {
         ("/w/n~three>3", ErrorCode::Stale),
         ("/w/n~->one", ErrorCode::Stale),
         ("/w/n=>/w/a3 & /w/b:x>-", ErrorCode::Stale),
+        ("/w/n/x:->x", ErrorCode::WrongKind),
         ("/home/ada/.ssh/id_rsa:key>x", ErrorCode::CredentialsFile),
         ("/home/ada/.ssh/new:->x", ErrorCode::CredentialsFile),
         ("/home/ada/.ssh/n~->x", ErrorCode::CredentialsFile),

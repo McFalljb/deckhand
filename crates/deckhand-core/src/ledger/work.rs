@@ -343,10 +343,12 @@ fn text_at(files: &mut dyn Files, at: &Place) -> Result<Vec<u8>, Refusal> {
 fn missing_above(files: &mut dyn Files, at: &Place) -> Result<Vec<Place>, Refusal> {
     let mut missing = vec![];
     let mut above = at.folder();
-    while let Some(folder) = above
-        && files.at(&folder, Last::Followed)?.is.is_none()
-    {
-        above = folder.folder();
+    while let Some(folder) = above {
+        match files.at(&folder, Last::Followed)?.is {
+            None => above = folder.folder(),
+            Some(is) if is.kind == Kind::Folder => break,
+            Some(_) => return Err(Refusal::new(ErrorCode::WrongKind, format!("{} isn't a folder.", folder.name()))),
+        }
         missing.insert(0, folder);
     }
     Ok(missing)

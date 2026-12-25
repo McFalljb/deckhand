@@ -1525,7 +1525,10 @@ export type DocImage = { doc: DocId, source: string, };
 export type DocImageReply = { kind: ImageKind, image: Streamed, };
 export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
-export type DocOfId = { doc: DocId, };
+/**
+ * `for_tab`: the client's view of it is this tab's, if that still shows it.
+ */
+export type DocOfId = { doc: DocId, for_tab?: TabId, };
 /**
  * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
  * go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can

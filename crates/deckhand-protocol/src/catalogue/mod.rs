@@ -290,6 +290,7 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("attach", "for a client that keeps the document's text up to date"),
     ("interactive", "for a client that keeps the document's text up to date"),
     ("target.doc", "for a client that has typed text of it which isn't sent yet"),
+    ("target.for_tab", "for a client that keeps the document's text up to date"),
     ("target.kind=doc", "for a client that has typed text of it which isn't sent yet"),
     ("generated", "for a window, into which the user drops a file"),
     ("unless", "for a client that keeps the list"),

@@ -21792,9 +21792,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "`for_tab`: the client's view of it is this tab's, if that still shows it.",
           "properties": {
             "doc": {
               "$ref": "#/$defs/DocId"
+            },
+            "for_tab": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TabId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "kind": {
               "const": "doc",

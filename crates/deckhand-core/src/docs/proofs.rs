@@ -631,11 +631,15 @@ fn a_document_is_opened_again_by_its_id_whatever_its_tab_shows() {
     let mut page = Page::of(&mut desk, who, by_tab(1));
     page.types(&mut desk, one(1, 0, "x"), None);
     desk.does(|cx| shows(cx, TabId::here(1), place("b.md")));
-    let by_id = |doc| DocTarget::Doc(DocOfId { doc });
+    let by_id = |doc| DocTarget::Doc(DocOfId { doc, for_tab: Some(TabId::here(1)) });
     let (reply, copy) = asks_to_open(&mut desk, &mut page.who, by_id(page.doc), true);
     assert_eq!((reply.doc, copy.as_str(), reply.mine), (page.doc, "ax", Some(count(1))));
     let (other, copy) = asks_to_open(&mut desk, &mut page.who, by_tab(1), true);
     assert_eq!((other.doc == page.doc, copy.as_str()), (false, "b"));
+    // it is open in that tab only if that is what the tab shows
+    asks_to_open(&mut desk, &mut page.who, by_id(other.doc), true);
+    let views: Vec<_> = desk.model().docs.views.iter().map(|((doc, _, tab), _)| (*doc, *tab)).collect();
+    assert_eq!(views, [(page.doc, None), (other.doc, Some(TabId::here(1)))]);
     // it is told of both from now on
     for name in ["a.md", "b.md"] {
         Page::window(&mut desk, name).types(&mut desk, one(0, 0, "y"), None);

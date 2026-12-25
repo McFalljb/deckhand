@@ -122,7 +122,8 @@ args! {
 
     pub struct DocAtPath { path: FileArg }
     pub struct DocInTab { tab: TabId }
-    pub struct DocOfId { doc: DocId }
+    /// `for_tab`: the client's view of it is this tab's, if that still shows it.
+    pub struct DocOfId { doc: DocId ; for_tab: TabId }
     pub struct DiskHas { hash: Sha256 }
     pub struct DiskHasNothing {}
 }

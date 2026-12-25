@@ -283,6 +283,13 @@ impl Drive for Disk {
         };
         Ok(Whole { bytes: bytes.into(), cut, is: tree.thing(node, &real), real })
     }
+    fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError> {
+        let tree = self.looks()?;
+        let (real, node) = tree.open_chat(path, root)?;
+        let text = tree.text(node);
+        let from = text.len().min(from as usize);
+        Ok((text[from..text.len().min(from.saturating_add(most))].into(), tree.thing(node, &real)))
+    }
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
         let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, most));
         saved.unwrap_or_else(Saved::Untouched)

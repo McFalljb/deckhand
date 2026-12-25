@@ -316,6 +316,10 @@ impl Drive for System {
         let read::Contents { bytes, cut } = file.read(most, over)?;
         Ok(Whole { bytes, cut, real, is })
     }
+    fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError> {
+        let file = read::open(path, Links::Refuse, Of::Chat { root, credentials: &self.credentials })?;
+        Ok((file.part(from, most)?, self.thing_open(file.file(), file.real())?))
+    }
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
         match save::look(to, &self.credentials, most) {
             Ok(found) if found.hash() == instead_of => save::save(found, text, NEW),

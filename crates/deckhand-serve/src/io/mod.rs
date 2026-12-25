@@ -3,6 +3,7 @@
 
 pub mod files;
 pub mod logs;
+pub mod memory;
 pub mod programs;
 pub mod store;
 pub mod workers;

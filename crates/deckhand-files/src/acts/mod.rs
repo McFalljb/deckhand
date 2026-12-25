@@ -286,6 +286,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     pub fn read(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError> {
         self.drive.read_whole(path, most, over)
     }
+    /// A part of a chat, which is in a harness's folder where [`Acts::read`] sees nothing.
+    pub fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError> {
+        self.drive.read_chat(path, root, from, most)
+    }
     /// [`Drive::save`]. `None`: it is too late for it.
     pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Option<Saved> {
         self.through(|it| Some(it.drive.save(to, text, instead_of, most)), || None)

@@ -6,7 +6,7 @@
 //!
 //! | Act | Names | Broken off in the middle |
 //! |---|---|---|
-//! | [`read`](Files::read) | a place, and how much | nothing is said |
+//! | [`read`](Files::read), [`read_chat`](Files::read_chat) | a place, and how much | nothing is said |
 //! | [`save`](Files::save) | the text that it replaces, or that nothing is there | [`Saved`] |
 //! | [`at`](Files::at) | a place | nothing is said |
 //! | [`list`](Files::list) | a folder, how many entries, how deep | of each folder: whether all of it is here |
@@ -65,6 +65,9 @@ use crate::model::place::{Place, Way, Words};
 pub trait Files {
     /// A file, following links. It says which one it read, and where that really is. A sign-in is never read.
     fn read(&mut self, from: &Place, most: usize, over: Over) -> Result<Read, Refusal>;
+    /// So much of a chat from this byte on, and which file that is. Its harness keeps it where [`read`](Files::read) sees nothing.
+    /// `root` is the real folder of that harness's chats: nothing outside it is read, nothing through a link at its end, and no sign-in.
+    fn read_chat(&mut self, chat: &Place, root: &Place, from: u64, most: usize) -> Result<(Vec<u8>, Thing), Refusal>;
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced. The one way to change a file, and to make
     /// a new one with the permissions that the user gives new files.
     fn save(&mut self, save: &Save) -> Saved;
@@ -201,9 +204,11 @@ pub fn folders_above(files: &mut dyn Files, place: &Place) -> (Vec<Item>, Result
 
 impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn read(&mut self, from: &Place, most: usize, over: Over) -> Result<Read, Refusal> {
-        let refused = |why: &ReadError| Refusal::new(code_of(why), format!("{} can't be read: {why}.", from.name()));
-        let whole = Acts::read(self, from.path(), most, over).map_err(|why| refused(&why))?;
+        let whole = Acts::read(self, from.path(), most, over).map_err(|why| unread(from, &why))?;
         Ok(Read { bytes: whole.bytes, cut: whole.cut, is: Item { at: place(&whole.real, from)?, is: whole.is } })
+    }
+    fn read_chat(&mut self, chat: &Place, root: &Place, from: u64, most: usize) -> Result<(Vec<u8>, Thing), Refusal> {
+        Acts::read_chat(self, chat.path(), root.path(), from, most).map_err(|why| unread(chat, &why))
     }
     fn save(&mut self, save: &Save) -> Saved {
         let instead_of = match &save.instead_of {
@@ -278,6 +283,9 @@ fn refusal(at: &Place, why: Errno) -> Refusal {
         Errno::CANCELED => Refusal::new(ErrorCode::Cancelled, format!("Looking at {name} was stopped.")),
         why => Refusal::new(ErrorCode::NoAccess, format!("{name} can't be looked at: {why}.")),
     }
+}
+fn unread(file: &Place, why: &ReadError) -> Refusal {
+    Refusal::new(code_of(why), format!("{} can't be read: {why}.", file.name()))
 }
 fn code_of(why: &ReadError) -> ErrorCode {
     match why {

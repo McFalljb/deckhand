@@ -32,6 +32,7 @@ use deckhand_protocol::{
     which,
 };
 
+use deckhand_files::sqlite::memory::Index;
 use sha2::Digest as _;
 
 use super::{
@@ -142,6 +143,8 @@ pub struct World {
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
     pub files: disk::Disk,
+    /// The memory's databases, once a job has asked for them.
+    pub index: Option<Index>,
     /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
@@ -421,10 +424,22 @@ struct Worker {
     disk: disk::Disk,
     /// Once it asks for them, as in `deckhand-serve`.
     files: Option<Box<dyn files::Files>>,
+    index: Option<Index>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(index) = self.index.take() {
+            self.there.0.borrow_mut().index = Some(index);
+        }
+    }
 }
 impl Outside for Worker {
     fn files(&mut self) -> &mut dyn files::Files {
         &mut **self.files.get_or_insert_with(|| Box::new(self.disk.files()))
+    }
+    /// The real one, in memory. The world keeps it, also when a core is killed.
+    fn index(&mut self) -> Result<&mut Index, Refusal> {
+        Ok(self.index.get_or_insert_with(|| self.there.0.borrow_mut().index.take().unwrap_or_else(Index::in_memory)))
     }
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
@@ -445,7 +460,7 @@ impl Outside for Worker {
 /// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
 /// and programs as in a `Desk`.
 pub fn a_worker(files: impl files::Files + 'static) -> impl Outside {
-    Worker { there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)) }
+    Worker { there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)), index: None }
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
@@ -718,7 +733,7 @@ impl Desk {
             (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None }));
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None, index: None }));
         disk.works(false, false);
         let Some(made) = made else {
             self.restart(Ends::Killed);

@@ -8,6 +8,7 @@ use std::{
     fmt,
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
+    os::unix::fs::FileExt,
     os::{
         fd::{AsFd, BorrowedFd},
         unix::fs::MetadataExt,
@@ -242,6 +243,22 @@ impl Opened {
         bytes.truncate(most);
         assert!(bytes.len() <= most, "a read stays within its limit");
         Ok(Contents { bytes, cut: start > 0 || longer })
+    }
+
+    /// At most `most` bytes from this one on. Fewer only at its end.
+    pub fn part(&self, from: u64, most: usize) -> Result<Vec<u8>, ReadError> {
+        let mut bytes = vec![0; most.min(usize::try_from(self.stamp.size.saturating_sub(from)).unwrap_or(most))];
+        let mut read = 0;
+        while read < bytes.len() {
+            match self.file.read_at(&mut bytes[read..], from + read as u64) {
+                Ok(0) => break,
+                Ok(n) => read += n,
+                Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+                Err(why) => return Err(why.into()),
+            }
+        }
+        bytes.truncate(read);
+        Ok(bytes)
     }
 
     /// Reads all of it, and fails if it changed meanwhile: for a file whose text is written back.

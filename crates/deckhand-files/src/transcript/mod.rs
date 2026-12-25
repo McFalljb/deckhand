@@ -15,6 +15,31 @@ use serde_json::{Map, Value};
 
 pub type Object = Map<String, Value>;
 
+/// Who writes chats.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Harness {
+    Claude,
+    Codex,
+    Copilot,
+    Pi,
+    Antigravity,
+}
+impl Harness {
+    pub const ALL: [Self; 5] = [Self::Claude, Self::Codex, Self::Copilot, Self::Pi, Self::Antigravity];
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Copilot => "copilot",
+            Self::Pi => "pi",
+            Self::Antigravity => "antigravity",
+        }
+    }
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.name() == name)
+    }
+}
+
 /// The object on a line. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text
 /// within an emoji writes half of it down.
 pub fn parse(line: &[u8]) -> Option<Object> {

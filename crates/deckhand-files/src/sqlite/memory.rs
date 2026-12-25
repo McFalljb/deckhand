@@ -9,7 +9,76 @@
 //! is ever given twice, not even if an older copy of the store is put back. **One that the store doesn't know belongs to
 //! nobody,** and only the user and Atlas see it. Times are seconds since 1970.
 
-use super::Schema;
+mod ask;
+mod chats;
+
+use super::{OpenError, Schema};
+use crate::write::Lasts;
+use rusqlite::Connection;
+use std::{fmt, path::Path, time::Duration};
+
+pub use ask::{Accounts, Filter, Hit, Owners, Row, Sees};
+pub use chats::{Behind, Chat, ChatRef, Listed, Other, Piece, Progress, Root, Said, SoFar, Stamp, Step};
+
+/// Whose a note or a chat is.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Owner {
+    Everyone,
+    /// A folder with all below it.
+    Folder(String),
+    /// The main folder of a project, and for one in a part of a repository that part of it.
+    Project(String),
+    Unknown,
+}
+
+/// Both databases of the memory, for the one worker that has them. **Every change is one transaction:** it is all there, or none of
+/// it.
+pub struct Index {
+    store: Connection,
+    index: Connection,
+}
+impl Index {
+    /// `memory.db` and `memory-index.db` in this folder. They are made if they aren't there, and an index that is damaged or another
+    /// version's is made anew.
+    pub fn open(folder: &Path, wait: Duration) -> Result<Self, OpenError> {
+        let store = super::open(&folder.join("memory.db"), &STORE, Lasts::Crash, wait)?;
+        let index = super::open_cache(&folder.join("memory-index.db"), &INDEX, wait)?;
+        Ok(Self { store, index })
+    }
+    /// Both in memory only: for tests, which have the real one so.
+    pub fn in_memory() -> Self {
+        let open = |schema| super::open_in_memory(schema).expect("tables of ours");
+        Self { store: open(&STORE), index: open(&INDEX) }
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// There is no room on the disk. Nothing is broken.
+    Full,
+    /// The index is broken: close it, and open it again.
+    Damaged,
+    Sql(rusqlite::Error),
+}
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            error if super::is_full(&error) => Self::Full,
+            error if super::is_damage(&error) => Self::Damaged,
+            error => Self::Sql(error),
+        }
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full => f.write_str("the disk is full"),
+            Self::Damaged => f.write_str("the index is damaged"),
+            Self::Sql(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {}
 
 /// `memory.db`.
 pub const STORE: Schema = Schema { id: 0x4468_6d73, steps: &[STORE_1] };

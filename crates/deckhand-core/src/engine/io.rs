@@ -4,7 +4,7 @@ pub mod files;
 
 use std::{any::Any, fmt::Debug, sync::Arc, time::Duration};
 
-use deckhand_files::save::Saved;
+use deckhand_files::{save::Saved, sqlite::memory::Index};
 use deckhand_holder_wire::{Moment, attach::Attached};
 use deckhand_protocol::{
     command::files::OnDisk,
@@ -303,6 +303,8 @@ pub trait Work: Debug + PartialEq + Send + 'static {
 pub trait Outside {
     /// The user's files and folders.
     fn files(&mut self) -> &mut dyn Files;
+    /// The memory's databases: only for work in `Pool::Index`, which does one thing at a time. An error if they can't be opened.
+    fn index(&mut self) -> Result<&mut Index, Refusal>;
     /// Runs a program that only looks, to its end. It is in a process group of its own, and all of that is killed when it has
     /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and
     /// the rest is read and thrown away.

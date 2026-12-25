@@ -22,13 +22,14 @@ use deckhand_core::{
 use deckhand_files::{
     acts::{Acts, Gate},
     credentials::Places,
+    sqlite::memory::Index,
     system::{System, Trash},
 };
 use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
-use super::programs;
+use super::{memory::Memory, programs};
 
 type Made = Result<Box<dyn Any + Send>, Refusal>;
 
@@ -45,6 +46,7 @@ struct Shared {
     /// Where the sign-ins are, which no job may read.
     places: Places,
     trash: Trash,
+    memory: Memory,
 }
 
 #[derive(Default)]
@@ -75,7 +77,8 @@ impl Shared {
 
 impl Workers {
     pub fn new(places: Places, trash: Trash, waker: Waker) -> Self {
-        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places, trash }))
+        let memory = Memory::of(&places.data);
+        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places, trash, memory }))
     }
 
     /// For [`Process::start`](deckhand_core::engine::io::Process::start).
@@ -164,6 +167,13 @@ struct Worker {
     going: Going,
     /// Once it asks for them.
     files: Option<Acts<System, Going>>,
+    /// The same. It goes back when the job ends.
+    index: Option<Index>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.index.take().into_iter().for_each(|index| self.going.shared.memory.put_back(index));
+    }
 }
 /// Whether a job may go on.
 #[derive(Clone)]
@@ -187,7 +197,7 @@ impl Gate for Going {
 }
 impl Worker {
     fn new(shared: Arc<Shared>, cancelled: Arc<AtomicBool>) -> Self {
-        Self { going: Going { shared, cancelled }, files: None }
+        Self { going: Going { shared, cancelled }, files: None, index: None }
     }
     fn run(&self, launch: &Launch) -> Result<Looked, Refusal> {
         let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
@@ -199,6 +209,12 @@ impl Outside for Worker {
         let Going { shared, .. } = &self.going;
         // (made anew for each job: accounts come and go)
         self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
+    }
+    fn index(&mut self) -> Result<&mut Index, Refusal> {
+        if self.index.is_none() {
+            self.index = Some(self.going.shared.memory.take()?);
+        }
+        Ok(self.index.as_mut().expect("just now"))
     }
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
         self.run(look.launch())

@@ -217,6 +217,14 @@ pub fn remove(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// One that is gone when it is closed.
+fn open_in_memory(schema: &Schema) -> Result<Connection, OpenError> {
+    let mut connection = Connection::open_in_memory_with_flags(flags(OpenFlags::SQLITE_OPEN_READ_WRITE))?;
+    guard(&connection)?;
+    bring_up_to_date(&mut connection, schema)?;
+    Ok(connection)
+}
+
 /// A second connection to a database of Deckhand's own that only reads. It sees what the first one commits.
 pub fn open_to_read(path: &Path, wait: Duration) -> Result<Connection, OpenError> {
     let connection = Connection::open_with_flags(without_links(path)?, flags(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;

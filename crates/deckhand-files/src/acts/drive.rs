@@ -53,6 +53,9 @@ pub trait Drive {
     // ---- whole acts of its own
     /// A file, by the rules of [`crate::read`].
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError>;
+    /// So much of a chat from this byte on, by [`crate::read::Of::Chat`], and which file that is. `root`: the real folder of the
+    /// harness's chats.
+    fn read_chat(&mut self, path: &Path, root: &Path, from: u64, most: usize) -> Result<(Vec<u8>, Thing), ReadError>;
     /// [`crate::save`], if what is there has this SHA-256. `None`: if nothing is there. Neither may be larger than `most`.
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved;
     /// (Its folders stay, once they are made. `EXIST`: something else is in the place of one.)

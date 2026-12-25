@@ -26,7 +26,7 @@ use deckhand_protocol::{
 };
 use serde::Deserialize;
 
-use crate::{Fate, LongText};
+use crate::{Answer, Done, Fate, LongText, Unanswered, Why};
 
 /// So many requests are remembered: those with an open question, and those that nobody waits for any more. The core has no
 /// more of one client waiting either.
@@ -34,7 +34,7 @@ const ASKED_MAX: usize = 64;
 
 /// How a request ended.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum End {
+enum End {
     Done(Typed, LongText),
     Refused(Refusal),
     Nobody(Fate),
@@ -175,14 +175,29 @@ impl Run {
     pub fn owes_text(&self, id: RequestId) -> bool {
         self.texts.values().any(|(of, _)| *of == id)
     }
-    /// Its end, once. If there is none, nobody waits for it any more.
-    pub fn end(&mut self, id: RequestId) -> Option<End> {
-        if !self.has_end(id) {
-            self.asked.get_mut(&id)?.is_left = true;
-            return None;
-        }
-        let State::Over(end) = self.asked.remove(&id)?.state else { unreachable!("just seen") };
-        Some(end)
+    /// All of its end is here.
+    pub fn is_over(&self, id: RequestId) -> bool {
+        self.has_end(id) && !self.owes_text(id)
+    }
+    /// What whoever waited is told, and nobody waits any more. **An end that is here is told, whatever became of the link.** Only
+    /// without one nobody knows, and then `why` says what kept it from coming.
+    pub fn end(&mut self, id: RequestId, why: Why) -> Result<Answer<Typed>, Unanswered> {
+        let (fate, why) = match self.asked.remove(&id) {
+            Some(Asked { state: State::Over(end), .. }) => match end {
+                End::Done(reply, text) => return Ok(Answer::Done(Done { reply, text })),
+                End::Refused(refusal) if refusal.code() == ErrorCode::Cancelled && why.is_time() => (Fate::Stopped, why),
+                // (this is how the core says that it can't tell)
+                End::Refused(refusal) if refusal.code() == ErrorCode::Interrupted => (Fate::Unknown, Why::Refused(refusal)),
+                End::Refused(refusal) => return Ok(Answer::Refused(refusal)),
+                End::Nobody(fate) => (fate, why),
+            },
+            open => {
+                // (its end may still come)
+                self.asked.extend(open.map(|it| (id, Asked { is_left: true, ..it })));
+                (Fate::Unknown, why)
+            }
+        };
+        Err(Unanswered { fate, why })
     }
 
     // ---- what came
@@ -317,11 +332,6 @@ struct AsWritten {
 struct Its {
     command: OrNew<CommandName>,
     reply: Option<Typed>,
-}
-
-/// Whether nobody can tell how it ended, in the core's own words.
-pub(crate) fn is_unknown(refusal: &Refusal) -> bool {
-    refusal.code() == ErrorCode::Interrupted
 }
 
 #[cfg(test)]

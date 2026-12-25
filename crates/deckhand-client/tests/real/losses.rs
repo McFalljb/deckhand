@@ -44,7 +44,9 @@ fn what_never_reached_the_core_is_left_to_whoever_asked() {
 
 #[test]
 fn a_core_that_is_started_anew_says_what_it_knows() {
-    for (did, keeps_store, fate) in [(true, true, Fate::Unknown), (false, true, Fate::NotRun), (true, false, Fate::Unknown)] {
+    // (with a new store it is another core, whatever it says)
+    let cases = [(true, true, Fate::Unknown, Why::Lost), (false, true, Fate::NotRun, Why::Lost), (true, false, Fate::Unknown, Why::AnotherCore)];
+    for (did, keeps_store, fate, why) in cases {
         let mut core = Core::new();
         let mut client = core.client();
         core.plans(CLOSE, json!({ "how": "later", "did": did }));
@@ -52,9 +54,10 @@ fn a_core_that_is_started_anew_says_what_it_knows() {
             let waits = scope.spawn(|| client.call(close(1), soon()));
             core.next("runs");
             core.does(json!({ "do": "restart", "keeps_store": keeps_store }));
-            assert_eq!(waits.join().unwrap().unwrap_err(), Unanswered { fate, why: Why::Lost }, "{did} {keeps_store}");
+            assert_eq!(waits.join().unwrap().unwrap_err(), Unanswered { fate, why }, "{did} {keeps_store}");
         });
         core.plans(CLOSE, done());
+        let mut client = if keeps_store { client } else { core.client() };
         assert!(is_done(&client.call(close(2), soon())), "and the run goes on");
         assert_eq!(core.ran().len(), 2);
     }

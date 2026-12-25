@@ -17,7 +17,7 @@
 //! > {"do":"goes_on"}                                           no more
 //! < {"is":"opened","link":1}
 //! < {"is":"said","link":1,"text":"{\"type\":\"command\",…}"}    a message of the client's, as it goes to the stand-in
-//! < {"is":"lost","link":1}                                     it was cut
+//! < {"is":"lost","link":1,"way":"to_client"}                   it was cut, as `cuts` said. `null`: at once
 //! < {"is":"closed","link":1}                                   the client hung up
 //! < {"is":"stops","link":1}                                    it has said what `stops_before` names
 //! ```
@@ -165,7 +165,7 @@ impl Bridge {
                 says(&json!({ "is": "closed", "link": link }));
                 self.tells(&json!({ "do": "close", "link": link, "by_them": true }).to_string(), false);
             }
-            Came::Cut(link) => self.cut(link),
+            Came::Cut(link) => self.cut(link, Some("from_client")),
             Came::Said(..) | Came::HungUp(_) => {}
         }
     }
@@ -179,7 +179,7 @@ impl Bridge {
                 let after = |way: &str| line[way].as_u64().map(|bytes| bytes as usize);
                 let cuts = Cuts { to_client: after("to_client"), from_client: after("from_client") };
                 if cuts.to_client.or(cuts.from_client).is_none() {
-                    self.links.keys().copied().collect::<Vec<_>>().into_iter().for_each(|link| self.cut(link));
+                    self.links.keys().copied().collect::<Vec<_>>().into_iter().for_each(|link| self.cut(link, None));
                 }
                 *self.cuts.lock().expect("nobody failed") = cuts;
             }
@@ -189,10 +189,10 @@ impl Bridge {
         }
         Ok(())
     }
-    fn cut(&mut self, link: u64) {
+    fn cut(&mut self, link: u64, way: Option<&str>) {
         if let Some(client) = self.links.remove(&link) {
             let _ = client.shutdown(Shutdown::Both);
-            says(&json!({ "is": "lost", "link": link }));
+            says(&json!({ "is": "lost", "link": link, "way": way }));
             self.tells(&json!({ "do": "close", "link": link }).to_string(), false);
         }
     }
@@ -236,7 +236,7 @@ impl Bridge {
                 _ => {}
             }
         }
-        cut.into_iter().for_each(|link| self.cut(link));
+        cut.into_iter().for_each(|link| self.cut(link, Some("to_client")));
     }
     fn asks_the_test(&mut self) -> Value {
         loop {

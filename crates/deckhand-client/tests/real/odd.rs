@@ -27,6 +27,8 @@ struct Peer {
     link: UnixStream,
     came: Vec<u8>,
     serial: u32,
+    machine: &'static str,
+    protocol: u16,
 }
 impl Peer {
     /// The next message. `None`: the client has closed the link.
@@ -56,8 +58,8 @@ impl Peer {
     /// The client comes in as `caller`. Its hello.
     fn welcomes(&mut self, caller: Value) -> Value {
         let hello = self.hears().unwrap();
-        let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false });
-        self.says(json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": "0000000000000001", "caller": caller, "commands": ["tab.close"] }));
+        let core = json!({ "machine": self.machine, "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false });
+        self.says(json!({ "type": "welcome", "protocol": self.protocol, "core": core, "store_epoch": "0000000000000001", "caller": caller, "commands": ["tab.close"] }));
         hello
     }
     fn answers(&mut self, to: &Value, result: Value) {
@@ -100,7 +102,7 @@ fn server<T: Send + 'static>(serves: impl FnOnce(&mut dyn FnMut() -> Peer) -> T 
         serves(&mut || {
             let (link, _) = listener.accept().unwrap();
             link.set_read_timeout(Some(SOON)).unwrap();
-            Peer { link, came: vec![], serial: 0 }
+            Peer { link, came: vec![], serial: 0, machine: "0123456789abcdef", protocol: 2 }
         })
     });
     Server { folder, who: Who::Program { token: Secret::new("hunter2") }, serves }
@@ -128,7 +130,7 @@ fn has_lost_its_text(it: &Ends) -> bool {
 fn what_isnt_of_the_protocol_ends_the_call_at_once() {
     let cases: [(&str, Says); 14] = [
         ("not valid JSON", |peer, _| peer.sends(&Frame::Message(b"{\"type\":\"resu"))),
-        ("the key \"held\" twice", |peer, _| peer.sends(&Frame::Message(br#"{"type":"result","held":1,"held":2}"#))),
+        ("a key twice in one object, at byte 29", |peer, _| peer.sends(&Frame::Message(br#"{"type":"result","hunter2":1,"\u0068unter2":2}"#))),
         ("none of its messages", |peer, _| peer.says(json!({ "type": "result", "id": "hunter2" }))),
         ("none of its messages", |peer, _| peer.says(json!(7))),
         ("bytes that aren't a message", |peer, _| drop(peer.link.write_all(b"\x01\0\0\0\x07\0\0\0\0"))),
@@ -366,6 +368,42 @@ fn whoever_is_somebody_else_on_the_next_link_asks_nothing_there() {
     let ended = client.call(close(1), soon()).unwrap_err();
     assert!(ended.fate == Fate::NotRun && matches!(ended.why, Why::Stranger(_)), "{ended:?}");
     assert_eq!(server.serves.join().unwrap(), None);
+}
+
+/// It would say of everything that it never ran.
+#[test]
+fn another_core_in_the_same_place_is_asked_nothing() {
+    let server = server(|next| {
+        let mut peer = next();
+        peer.welcomes(script());
+        peer.hears();
+        drop(peer);
+        [(); 2].map(|()| {
+            let mut peer = next();
+            peer.machine = "fedcba9876543210";
+            peer.welcomes(script());
+            peer.hears()
+        })
+    });
+    let mut client = server.client();
+    let [open, next] = [1, 2].map(|tab| client.call(close(tab), soon()).unwrap_err());
+    assert_eq!(open, Unanswered { fate: Fate::Unknown, why: Why::AnotherCore });
+    assert_eq!(next, Unanswered { fate: Fate::NotRun, why: Why::AnotherCore });
+    assert_eq!(server.serves.join().unwrap(), [None, None]);
+}
+
+#[test]
+fn a_core_of_another_protocol_is_asked_nothing() {
+    for protocol in [1, 3] {
+        let server = server(move |next| {
+            let mut peer = next();
+            peer.protocol = protocol;
+            peer.welcomes(script());
+            peer.hears()
+        });
+        assert!(matches!(Client::connect(server.place(), soon()).err(), Some(Why::Nonsense(why)) if why.contains("protocol")));
+        assert_eq!(server.serves.join().unwrap(), None);
+    }
 }
 
 /// A plugin is told of its own things on a new link before it has said from where on.

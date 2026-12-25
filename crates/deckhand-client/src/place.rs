@@ -56,15 +56,14 @@ fn token_in(said: Option<OsString>) -> Result<Secret, Why> {
 fn socket_in(said: Option<OsString>, home: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf, Why> {
     match said.filter(|socket| !socket.is_empty()) {
         Some(socket) => Ok(socket.into()),
-        None => users_own(&home().ok_or_else(|| Why::NotThere("this user has no home folder".into()))?),
+        None => users_own(&home().ok_or_else(|| Why::NotThere("this user has no home folder".into()))?, rustix::process::geteuid().as_raw()),
     }
 }
 /// Whoever listens there is sent the token. So it has to be this user's, in a folder that nobody else can put one into.
-fn users_own(home: &Path) -> Result<PathBuf, Why> {
+fn users_own(home: &Path, user: u32) -> Result<PathBuf, Why> {
     let folder = places::run_v2(&places::run_folder(&places::data_folder(home), home));
     let socket = folder.join(places::CORE_SOCKET);
     let about = |path: &Path| path.symlink_metadata().map_err(|e| Why::NotThere(format!("{}: {e}", path.display())));
-    let user = rustix::process::geteuid().as_raw();
     let (outer, inner) = (about(&folder)?, about(&socket)?);
     let is_ours = outer.is_dir() && outer.uid() == user && outer.mode() & 0o022 == 0 && inner.file_type().is_socket() && inner.uid() == user;
     if is_ours { Ok(socket) } else { Err(Why::NotThere(format!("{} isn't a socket of yours in a folder that only you can change", socket.display()))) }
@@ -92,6 +91,8 @@ impl Who {
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
+    use deckhand_protocol::caller::AgentRole;
+
     use super::*;
 
     #[test]
@@ -110,6 +111,7 @@ mod tests {
         assert_eq!(socket_in(Some("/said.sock".into()), || panic!("nobody asks for it")), Ok("/said.sock".into()));
         let root = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
         let home = root.path().canonicalize().unwrap();
+        let us = rustix::process::geteuid().as_raw();
         let found = || socket_in(Some("".into()), || Some(home.clone()));
         assert!(matches!(found(), Err(Why::NotThere(_))), "there is none yet");
 
@@ -117,6 +119,8 @@ mod tests {
         let folder = places::prepare_run(&run).unwrap();
         let _core = deckhand_os::sock::listen(&folder.join(places::CORE_SOCKET)).unwrap();
         assert_eq!(found(), Ok(folder.join("core.sock")));
+        assert_eq!(users_own(&home, us), found());
+        assert!(matches!(users_own(&home, us + 1), Err(Why::NotThere(_))), "both are somebody else's");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(matches!(found(), Err(Why::NotThere(_))), "others could put theirs there");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
@@ -131,9 +135,14 @@ mod tests {
         let notes: PluginId = "notes".parse().unwrap();
         let program = Who::Program { token: token() };
         let plugin = Who::Plugin { token: token(), plugin: notes.clone(), package: Sha256([5; 32]) };
+        let integration = serde_json::from_value(serde_json::json!({ "harness": "claude", "version": "1", "tools": [], "abilities": [] })).unwrap();
+        let integration = Who::Integration { token: token(), integration };
+        let agent = Caller::Agent { agent: "agt_1".parse().unwrap(), role: AgentRole::TabAgent };
+        assert!(integration.can_be(&agent) && program.can_be(&agent) && !plugin.can_be(&agent));
+        assert!(!integration.can_be(&Caller::Script {}), "it is a part of an agent, and no script's token makes it one");
         assert!(!format!("{program:?}{plugin:?}").contains("hunter2"));
         let user = [Caller::UserHere {}, Caller::Core {}];
-        assert!(user.iter().all(|caller| !program.can_be(caller) && !plugin.can_be(caller)));
+        assert!(user.iter().all(|caller| ![&program, &plugin, &integration].iter().any(|who| who.can_be(caller))));
         assert!(program.can_be(&Caller::Script {}) && !plugin.can_be(&Caller::Script {}));
         let other = Caller::Plugin { plugin: "other".parse().unwrap() };
         assert!(plugin.can_be(&Caller::Plugin { plugin: notes }) && !plugin.can_be(&other) && !program.can_be(&other));

@@ -21,10 +21,10 @@ use deckhand_protocol::{
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Answer, Done, Fate, Heard, Place, Question, Unanswered, Who, Why,
+    Answer, Fate, Heard, Place, Question, Unanswered, Who, Why,
     answer::typed,
     events::Events,
-    run::{End, Run, is_unknown},
+    run::Run,
     stop::{Stopper, Stops},
     wire::Wire,
 };
@@ -79,12 +79,8 @@ impl Why {
         match self {
             Self::Lost | Self::NotThere(_) => true,
             Self::Refused(refusal) => after(refusal.code()) == After::ComeBack,
-            Self::NoToken | Self::Late | Self::Stopped | Self::Nonsense(_) | Self::Stranger(_) => false,
+            Self::NoToken | Self::Late | Self::Stopped | Self::Nonsense(_) | Self::Stranger(_) | Self::AnotherCore => false,
         }
-    }
-    /// The wait is over, and not the link.
-    fn is_time(&self) -> bool {
-        matches!(self, Self::Late | Self::Stopped)
     }
 }
 
@@ -211,7 +207,7 @@ impl Client {
     fn wait(&mut self, id: RequestId, asked: Option<Question<Typed>>, until: Instant) -> Result<Answer<Typed>, Unanswered> {
         let mut lost = None;
         let mut why = loop {
-            if self.is_over(id) {
+            if self.run.is_over(id) {
                 break lost.unwrap_or(Why::Lost);
             }
             if asked.is_none()
@@ -220,7 +216,7 @@ impl Client {
                 return Ok(Answer::Asks(question));
             }
             let Err(why) = self.hear_of(id, until) else { continue };
-            if self.is_over(id) || lost.is_some() || !why.passes() {
+            if self.run.is_over(id) || lost.is_some() || !why.passes() {
                 break why;
             }
             // once more, on a new link
@@ -237,26 +233,13 @@ impl Client {
         }
         self.leave(id, why)
     }
-    /// All of its end is here.
-    fn is_over(&self, id: RequestId) -> bool {
-        self.run.has_end(id) && !self.run.owes_text(id)
-    }
-    /// The one way out of a wait. **An end that is here is told, whatever became of the link,** and only without one nobody
-    /// knows. `why`: what kept it, or its text, from coming.
+    /// The one way out of a wait. `why`: what kept its end, or its text, from coming.
     fn leave(&mut self, id: RequestId, why: Why) -> Result<Answer<Typed>, Unanswered> {
         if self.run.owes_text(id) {
             // (nobody will read the rest)
             self.ended(&Why::Lost);
         }
-        let (fate, why) = match self.run.end(id) {
-            Some(End::Done(reply, text)) => return Ok(Answer::Done(Done { reply, text })),
-            Some(End::Refused(refusal)) if refusal.code() == ErrorCode::Cancelled && why.is_time() => (Fate::Stopped, why),
-            Some(End::Refused(refusal)) if is_unknown(&refusal) => (Fate::Unknown, Why::Refused(refusal)),
-            Some(End::Refused(refusal)) => return Ok(Answer::Refused(refusal)),
-            Some(End::Nobody(fate)) => (fate, why),
-            None => (Fate::Unknown, why),
-        };
-        Err(Unanswered { fate, why })
+        self.run.end(id, why)
     }
     fn question(&self, id: RequestId) -> Option<Question<Typed>> {
         let (asked, command) = self.run.question(id)?;
@@ -277,7 +260,7 @@ impl Client {
         let until = Instant::now() + CANCEL_WAIT;
         let cancel = self.run.next(RequestCancel { request: id }.into());
         let mut heard = self.send(&[&write(&ClientMessage::Command(cancel))], until);
-        while heard.is_ok() && !self.is_over(id) {
+        while heard.is_ok() && !self.run.is_over(id) {
             heard = match self.step(Some(until)) {
                 // (that was for this same wait)
                 Err(Why::Stopped) => Ok(()),
@@ -342,6 +325,10 @@ impl Client {
         if welcome.caller != self.welcome.caller {
             return Err(Why::Stranger(Box::new(welcome.caller)));
         }
+        // (a store that begins anew has another name for its machine)
+        if welcome.core.machine != self.welcome.core.machine {
+            return Err(Why::AnotherCore);
+        }
         (self.link, self.welcome) = (Some(link), welcome);
         self.run.came(&self.welcome);
         self.listen_again(until)
@@ -358,7 +345,7 @@ impl Client {
             },
             // The core would send the same again to the same run.
             Why::Nonsense(_) => self.run.begins_anew(),
-            Why::NoToken | Why::NotThere(_) | Why::Lost | Why::Late | Why::Stopped | Why::Stranger(_) => {}
+            Why::NoToken | Why::NotThere(_) | Why::Lost | Why::Late | Why::Stopped | Why::Stranger(_) | Why::AnotherCore => {}
         }
     }
 
@@ -380,7 +367,7 @@ impl Client {
 
     // ---- what comes
 
-    /// The next thing that comes, or that is here already (`Wire::next`). After every error that isn't the time's the link is gone.
+    /// The next thing that comes, or only what is here (`Wire::next`). After every error but one of time the link is gone.
     fn step(&mut self, until: Option<Instant>) -> Result<(), Why> {
         self.hears(until).inspect_err(|why| {
             if !why.is_time() {
@@ -453,12 +440,15 @@ fn enter(place: &Place, run: &Run, stops: &Arc<Stops>, until: Instant) -> Result
             _ => return Err(Why::Nonsense("something before its welcome".into())),
         }
     };
+    if !(PROTOCOL.accepts..=PROTOCOL.speaks).contains(&welcome.protocol) {
+        return Err(Why::Nonsense(format!("a welcome in protocol {}", welcome.protocol)));
+    }
     if place.who.can_be(&welcome.caller) { Ok((link, welcome)) } else { Err(Why::Stranger(Box::new(welcome.caller))) }
 }
 /// A message of the core's. What is wrong with one is said without anything that was in it: that could be a secret.
 fn read(message: &[u8]) -> Result<FromCore, Why> {
     read_core(message).map_err(|_| {
-        let why = json::check(message, CORE_JSON).err().map_or("none of its messages".into(), |why| format!("not valid JSON: {why}"));
+        let why = json::check_quietly(message, CORE_JSON).err().map_or("none of its messages".into(), |why| format!("not valid JSON: {why}"));
         Why::Nonsense(why)
     })
 }

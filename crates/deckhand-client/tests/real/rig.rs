@@ -55,7 +55,12 @@ impl Core {
     }
     pub fn of(peer: Value) -> Self {
         let folder = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
-        let bridge = Command::new(program("examples/deckhand-bridge")).arg(program("deckhand-sim")).arg(folder.path().join("core.sock")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        let bridge = Command::new(program("examples/deckhand-bridge", "deckhand-client --examples"))
+            .arg(program("deckhand-sim", "deckhand-sim"))
+            .arg(folder.path().join("core.sock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
         let mut bridge = bridge.expect("it is built");
         let (to, lines) = (bridge.stdin.take().unwrap(), BufReader::new(bridge.stdout.take().unwrap()).lines());
         let (says, from) = channel();
@@ -137,15 +142,15 @@ impl Drop for Core {
     }
 }
 
-/// Something that was built beside this program.
-fn program(name: &str) -> PathBuf {
+/// Something that was built beside this program, by `cargo build -p PACKAGE`.
+fn program(name: &str, package: &str) -> PathBuf {
     let this = std::env::current_exe().unwrap();
     let program = this.parent().and_then(Path::parent).unwrap().join(name);
     // (cargo writes down beside it what it was built from. Nothing builds the stand-in anew for these tests alone)
     let sources = fs::read_to_string(program.with_extension("d")).unwrap_or_default();
     let changed = |path: &Path| fs::metadata(path).and_then(|about| about.modified()).ok();
     let is_old = sources.split_whitespace().skip(1).any(|source| changed(Path::new(source)) > changed(&program));
-    assert!(!sources.is_empty() && !is_old, "{} is missing or older than its sources: cargo build -p deckhand-sim, and cargo build -p deckhand-client --examples", program.display());
+    assert!(!sources.is_empty() && !is_old, "these tests need {}, and it is missing or older than its sources: run `cargo build -p {package}`", program.display());
     program
 }
 

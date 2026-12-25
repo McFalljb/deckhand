@@ -35,8 +35,8 @@ pub enum LongText {
     None,
     /// All of it, as it was sent.
     Here(String),
-    /// The link was lost before all of it was here. The command is done all the same, and this text never comes again: ask
-    /// anew if you still want it.
+    /// The link was lost or the time was up before all of it was here, or it wasn't the one that was announced. The command is
+    /// done all the same, and this text never comes again: ask anew if you still want it.
     Lost,
 }
 /// The reply's field in which it is named.
@@ -111,8 +111,17 @@ pub enum Why {
     Nonsense(String),
     /// The core takes this program for somebody else than who it is.
     Stranger(Box<Caller>),
+    /// Another core is there now than the one that this client spoke with: another machine's, or one whose store was lost. What
+    /// it says of a request, it can't know. Whoever wants to speak with it makes a new `Client`.
+    AnotherCore,
 }
 
+impl Why {
+    /// The wait is over, and not the link.
+    pub(crate) fn is_time(&self) -> bool {
+        matches!(self, Self::Late | Self::Stopped)
+    }
+}
 impl fmt::Display for Why {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -123,6 +132,7 @@ impl fmt::Display for Why {
             Self::Late => f.write_str("no answer from Deckhand in time"),
             Self::Stopped => f.write_str("this program waits no longer"),
             Self::Nonsense(why) => write!(f, "Deckhand sent something that this program cannot read ({why})"),
+            Self::AnotherCore => f.write_str("another Deckhand is there now than before"),
             Self::Stranger(caller) => write!(f, "Deckhand takes this program for somebody else ({caller:?})"),
         }
     }

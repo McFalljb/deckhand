@@ -68,11 +68,43 @@ fn happens(core: &mut Core, loss: Option<Loss>) {
 }
 type Ended = Result<Answer<Done>, Unanswered>;
 
-fn plays(steps: &[Step]) -> (Core, Vec<Ended>) {
+/// What really became of the links, as the bridge says it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lost {
+    OnTheWay,
+    OnTheWayBack,
+    ByTheCore,
+    WithTheCore,
+    /// The next welcome was from another run of the core, or from one with another store.
+    TheRun,
+    TheStore,
+}
+/// Of the lines from `from` on.
+fn losses(said: &[Value], from: usize) -> Vec<Lost> {
+    let message = |it: &Value, kind: &str| (it["is"] == "message").then(|| serde_json::from_str::<Value>(it["text"].as_str().unwrap()).unwrap()).filter(|it| it["type"] == kind);
+    let is_refused = |link: &Value| said.iter().any(|it| it["link"] == *link && message(it, "refused").is_some());
+    let core = |it: &Value| message(it, "welcome").map(|it| [&it["core"]["machine"], &it["core"]["epoch"]].map(Value::clone));
+    let mut last = said[..from].iter().rev().find_map(core);
+    let loss = |it: &Value| match (it["is"].as_str()?, it["way"].as_str()) {
+        ("lost", Some("from_client")) => Some(Lost::OnTheWay),
+        ("lost", Some("to_client")) => Some(Lost::OnTheWayBack),
+        ("ended", _) if is_refused(&it["link"]) => Some(Lost::ByTheCore),
+        ("ended", _) => Some(Lost::WithTheCore),
+        _ => {
+            let new = core(it)?;
+            let old = last.replace(new.clone()).filter(|old| *old != new)?;
+            Some(if old[0] == new[0] { Lost::TheRun } else { Lost::TheStore })
+        }
+    };
+    said[from..].iter().filter_map(loss).collect()
+}
+
+/// How each command ended, and what became of the links meanwhile.
+fn plays(steps: &[Step]) -> (Core, Vec<(Ended, Vec<Lost>)>) {
     let mut core = Core::new();
     core.is_wild = true;
     let mut client = core.client();
-    let mut all = vec![];
+    let (mut all, mut began) = (vec![], vec![]);
     for (tab, step) in (1..).zip(steps) {
         let then = match step.does {
             Does::AtOnce => done(),
@@ -92,6 +124,7 @@ fn plays(steps: &[Step]) -> (Core, Vec<Ended>) {
             next = losses.next();
         }
         core.does(json!({ "do": "time", "now": 0 }));
+        began.push(core.said.len());
         let until = if matches!(step.does, Does::Later { ends: false, .. }) { in_ms(60) } else { in_ms(5000) };
         let ended = thread::scope(|scope| {
             let call = scope.spawn(|| client.call(close(tab), until));
@@ -108,15 +141,21 @@ fn plays(steps: &[Step]) -> (Core, Vec<Ended>) {
             }
             call.join().unwrap()
         });
+        if matches!(ended, Err(Unanswered { why: Why::AnotherCore, .. })) {
+            core.does(json!({ "do": "cuts", "to_client": u32::MAX }));
+            client = core.client();
+        }
         all.push(ended);
     }
-    (core, all)
+    let end = core.all().len();
+    let lost: Vec<_> = began.iter().zip(began.iter().skip(1).chain([&end])).map(|(from, to)| losses(&core.said[..*to], *from)).collect();
+    (core, all.into_iter().zip(lost).collect())
 }
 
 /// What it says of a call, if that is true.
-fn judge(step: &Step, ended: &Ended, sent: usize, ran: usize) -> Result<&'static str, String> {
-    let was_restarted = step.losses.iter().any(|loss| matches!(loss, Loss::Restart { .. }));
-    let was_lost = !step.losses.is_empty();
+fn judge(step: &Step, (ended, lost): &(Ended, Vec<Lost>), sent: usize, ran: usize) -> Result<&'static str, String> {
+    let was_restarted = [Lost::WithTheCore, Lost::TheRun, Lost::TheStore].iter().any(|it| lost.contains(it));
+    let was_lost = !lost.is_empty();
     // (of one that did nothing yet, the next core says that it never ran, and that is so)
     let left_something = !matches!(step.does, Does::Refuses | Does::Later { did: false, .. });
     let (what, is_true) = match ended {
@@ -128,9 +167,10 @@ fn judge(step: &Step, ended: &Ended, sent: usize, ran: usize) -> Result<&'static
         Err(Unanswered { fate: Fate::NotRun, .. }) => ("not run", ran == 0),
         Err(Unanswered { fate: Fate::Stopped, why }) => ("stopped", *why == Why::Late && matches!(step.does, Does::Later { .. })),
         Err(Unanswered { fate: Fate::Done, .. }) => ("answer lost", ran == 1 && was_restarted),
-        Err(Unanswered { fate: Fate::Unknown, .. }) => ("unknown", was_restarted || step.losses.len() > 1 || matches!(step.does, Does::Later { .. }) && was_lost),
+        Err(Unanswered { fate: Fate::Unknown, .. }) => ("unknown", was_restarted || lost.len() > 1 || matches!(step.does, Does::Later { .. }) && was_lost),
     };
     let is_plain = match ended {
+        Err(Unanswered { why: Why::AnotherCore, .. }) => lost.contains(&Lost::TheStore),
         Err(Unanswered { why: Why::Nonsense(_) | Why::Stranger(_) | Why::NoToken, .. }) => false,
         // (else it waited for what had come)
         Err(Unanswered { why: Why::Late, .. }) => matches!(step.does, Does::Later { ends: false, .. }),
@@ -139,31 +179,57 @@ fn judge(step: &Step, ended: &Ended, sent: usize, ran: usize) -> Result<&'static
     if is_true && is_plain && ran <= sent && sent <= 1 { Ok(what) } else { Err(format!("{what}, sent {sent} and ran {ran}")) }
 }
 
+/// What it says of each command.
+fn check(steps: &[Step]) -> Result<Vec<(&'static str, Vec<Lost>)>, String> {
+    let (mut core, all) = plays(steps);
+    let tab = |command: &Value| command["tab"].as_str().map(str::to_owned);
+    let said: Vec<Value> = core.all().iter().filter(|it| it["is"] == "said").map(|it| serde_json::from_str(it["text"].as_str().unwrap()).unwrap()).collect();
+    let sent: Vec<_> = said.iter().filter_map(|it| tab(&it["command"])).collect();
+    let ran: Vec<_> = core.said.iter().filter(|it| it["is"] == "runs").filter_map(|it| tab(&it["command"])).collect();
+    let each = (1..).zip(steps.iter().zip(all)).map(|(n, (step, ended))| {
+        let count = |all: &[String]| all.iter().filter(|tab| **tab == format!("tab_{n}")).count();
+        let what = judge(step, &ended, count(&sent), count(&ran)).map_err(|why| {
+            let said: Vec<_> = core.said.iter().map(|it| it.to_string().chars().take(300).collect::<String>()).collect();
+            format!("command {n}: {why}\n{ended:?}\n{said:#?}")
+        })?;
+        Ok((what, ended.1))
+    });
+    each.collect()
+}
+
+/// Each kind of loss, where it is sure to meet the command, and each end.
+#[test]
+fn whatever_is_lost_it_ends_as_it_has_to() {
+    let later = |did| Does::Later { did, ends: true };
+    let cases = [
+        (Does::AtOnce, vec![], "done", vec![]),
+        (Does::Refuses, vec![], "refused", vec![]),
+        (Does::Later { did: true, ends: false }, vec![], "stopped", vec![]),
+        (Does::AtOnce, vec![Loss::OnTheWay(40)], "not run", vec![Lost::OnTheWay]),
+        (Does::AtOnce, vec![Loss::OnTheWayBack(40)], "done, and its link was lost", vec![Lost::OnTheWayBack]),
+        // (the second one hits a welcome: it goes on trying)
+        (Does::AtOnce, vec![Loss::OnTheWayBack(40), Loss::OnTheWayBack(40)], "done, and its link was lost", vec![Lost::OnTheWayBack; 2]),
+        (later(true), vec![Loss::Ended], "done, and its link was lost", vec![Lost::ByTheCore]),
+        (later(true), vec![Loss::Restart { keeps_store: true }], "unknown", vec![Lost::WithTheCore, Lost::TheRun]),
+        (later(false), vec![Loss::Restart { keeps_store: true }], "undone", vec![Lost::WithTheCore, Lost::TheRun]),
+        (later(false), vec![Loss::Restart { keeps_store: false }], "unknown", vec![Lost::WithTheCore, Lost::TheStore]),
+    ];
+    for (does, losses, what, lost) in cases {
+        let step = Step { does, losses };
+        assert_eq!(check(std::slice::from_ref(&step)).unwrap_or_else(|why| panic!("{why}")), [(what, lost)], "{step:?}");
+    }
+}
+
 #[test]
 fn each_ends_once_and_nothing_is_done_twice() {
-    let seen = RefCell::new(BTreeMap::<&str, u32>::new());
+    let seen = RefCell::new(BTreeMap::<String, u32>::new());
     let mut runner = TestRunner::new(Config { cases: 150, max_shrink_iters: 60, failure_persistence: None, ..Config::default() });
     let checked = runner.run(&prop::collection::vec(step(), 1..6), |steps| {
-        let (mut core, all) = plays(&steps);
-        let tab = |command: &Value| command["tab"].as_str().map(str::to_owned);
-        let said: Vec<Value> = core.all().iter().filter(|it| it["is"] == "said").map(|it| serde_json::from_str(it["text"].as_str().unwrap()).unwrap()).collect();
-        let sent: Vec<_> = said.iter().filter_map(|it| tab(&it["command"])).collect();
-        let ran: Vec<_> = core.said.iter().filter(|it| it["is"] == "runs").filter_map(|it| tab(&it["command"])).collect();
-        for (n, (step, ended)) in (1..).zip(steps.iter().zip(&all)) {
-            let count = |all: &[String]| all.iter().filter(|tab| **tab == format!("tab_{n}")).count();
-            match judge(step, ended, count(&sent), count(&ran)) {
-                Ok(what) => *seen.borrow_mut().entry(what).or_default() += 1,
-                Err(why) => {
-                    let said: Vec<_> = core.said.iter().map(|it| it.to_string().chars().take(300).collect::<String>()).collect();
-                    return Err(TestCaseError::fail(format!("command {n}: {why}\n{ended:?}\n{said:#?}")));
-                }
-            }
+        for (what, lost) in check(&steps).map_err(TestCaseError::fail)? {
+            lost.iter().map(|it| format!("{it:?}")).chain([what.into()]).for_each(|it| *seen.borrow_mut().entry(it).or_default() += 1);
         }
         Ok(())
     });
     checked.unwrap_or_else(|why| panic!("{why}"));
-    let seen = seen.into_inner();
-    let wanted = ["done", "done, and its link was lost", "refused", "not run", "undone", "stopped", "unknown"];
-    assert!(wanted.iter().all(|what| seen.contains_key(what)), "it went through all of it: {seen:?}");
-    println!("{seen:?}");
+    println!("{:?}", seen.into_inner());
 }

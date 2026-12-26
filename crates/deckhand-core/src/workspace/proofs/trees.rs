@@ -398,6 +398,25 @@ fn an_old_folder_row_does_not_authorize_its_replacement() {
     lists(&mut desk);
     assert!(!rows(&mut desk, &mut browser).iter().any(|row| row.contains("not-for-this-tree")));
 }
+/// The row that it stands in is older than what is known of the folder, and says nothing of a link.
+#[test]
+fn what_became_a_link_since_shows_only_to_whoever_sits_here() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.put("/w/site/sub/a.txt", "");
+    disk.put("/w/outside/o.txt", "");
+    let mut window = a_window(&mut desk, "/w/site");
+    opens(&mut desk, &mut window, "sub", true).unwrap();
+    let mut script = desk.program(crate::engine::testing::for_script());
+    desk.watch(&mut script, &[ViewName::FileTree]);
+    assert_eq!(rows(&mut desk, &mut script), ["sub/", "  a.txt"]);
+    disk.rename("/w/site/sub", "/w/old");
+    disk.link("/w/site/sub", "/w/outside");
+    desk.turn(Event::OnDisk(Where::In([place("/w/site/sub")].into())));
+    lists(&mut desk);
+    assert_eq!(rows(&mut desk, &mut window), ["sub/", "  o.txt"]);
+    assert_eq!(rows(&mut desk, &mut script), ["sub"]);
+}
 
 #[test]
 fn a_relative_path_that_no_handle_can_hold_is_refused_or_represented() {

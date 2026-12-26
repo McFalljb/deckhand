@@ -133,4 +133,16 @@ fn files_are_found_as_git_has_them() {
     let seen = finds::search(&mut desk, &mut window, "needle").unwrap();
     locked(0o755);
     assert_eq!((seen.hits, seen.problem.map(|it| it.to_string())), (vec![], Some("A folder in here can't be read.".into())));
+
+    // Git still names what was in a folder that is a link now. Only whoever sits here is told of what is behind it.
+    for folder in [site.join("old"), root.join("elsewhere")] {
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("kept.txt"), "").unwrap();
+    }
+    git(&home, &site, &["add", "old/kept.txt"]);
+    fs::remove_dir_all(site.join("old")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), site.join("old")).unwrap();
+    let mut script = desk.program(crate::engine::testing::for_script());
+    let [here, elsewhere] = [&mut window, &mut script].map(|who| finds::find(&mut desk, who, finds::ask(&site, "kept")).unwrap());
+    assert_eq!((here, elsewhere), ((vec!["old/kept.txt".into()], 0), (vec![], 0)));
 }

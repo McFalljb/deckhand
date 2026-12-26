@@ -247,10 +247,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
             let is_its = |agent: &AgentId| harness::started(cx.model, *agent).is_some_and(|its| its.harness == *harness);
             let waits = cx.model.sessions.later.iter().filter(|(agent, row)| !row.is_between() && row.offer().is_none_or(|it| it == *offer) && is_its(agent));
             let all: Vec<_> = waits.map(|(agent, _)| *agent).collect();
-            for agent in all {
-                cx.model.sessions.later.remove(&agent);
-                drops(cx, agent, &Refusal::new(ErrorCode::Cancelled, "The user doesn't want it now."));
-            }
+            all.into_iter().for_each(|agent| drops(cx, agent, &Refusal::new(ErrorCode::Cancelled, "The user doesn't want it now.")));
         }
         model::News::Activity(activity::News::Changed { agent, .. }) => _ = cx.model.sessions.tries.remove(agent),
         // (what it was to do was for the conversation before)

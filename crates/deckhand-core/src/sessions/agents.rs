@@ -361,9 +361,7 @@ impl Handle for AgentStop {
         let agent = find(cx, self.agent)?;
         let (was_starting, tab) = (is_starting(cx.model, agent), tab_of(cx.model, agent));
         drops(cx, agent, &cancelled());
-        let sessions = &mut cx.model.sessions;
-        sessions.later.remove(&agent);
-        sessions.first.remove(&agent);
+        cx.model.sessions.first.remove(&agent);
         let its = [harness::started(cx.model, agent).map(|its| its.child), harness::begins(cx.model, agent)];
         let all: Vec<_> = its.into_iter().flatten().filter(|child| launch::may_run(cx.model, *child) != MayRun::No).collect();
         if all.is_empty() {

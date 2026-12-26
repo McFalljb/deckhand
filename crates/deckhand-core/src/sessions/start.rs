@@ -185,12 +185,13 @@ impl Start {
 pub(super) fn cancelled() -> Refusal {
     Refusal::new(ErrorCode::Cancelled, "It was ended before it ran.")
 }
-/// Nobody has it start any more, and whoever waits for that hears why at once.
+/// Nobody has it start any more, now or later, and whoever waits for that hears why at once.
 pub(super) fn drops(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) {
     cx.end_with(why, |step: &LaidOut| step.0.agent == agent);
     cx.end_with(why, |step: &Theirs| step.0.agent == agent);
     cx.end(&Err(why.clone()), |step: &Began| step.agent == agent);
     cx.model.sessions.going.remove(&agent);
+    cx.model.sessions.later.remove(&agent);
 }
 /// A start came to nothing: a tab in which nothing ever was goes with it (and a session that was only there for that: `change`).
 /// **Nothing else changes:** whatever became of other tabs meanwhile stays.
@@ -371,9 +372,7 @@ fn runs(cx: &mut Cx<'_>, tab: TabId, child: ChildKey) {
     sessions.typed.remove(&tab);
     let Some(row) = sessions.tabs.get(&tab).filter(|row| row.agent.is_some()) else { return };
     let (session, is_next) = (row.session, row.agent.as_ref().is_some_and(|its| its.next == Some(child)));
-    if sessions.sessions.get(&session).is_some_and(|session| session.unkept) {
-        sessions.sessions.change(&session).expect("just seen").unkept = false;
-    }
+    sessions.sessions.change(&session).into_iter().for_each(|session| session.unkept = false);
     if !is_next {
         return;
     }
@@ -400,7 +399,6 @@ fn never_ran(cx: &mut Cx<'_>, tab: TabId, child: ChildKey, why: &Refusal) {
         launch::let_go(cx, child);
     }
     drops(cx, agent, why);
-    cx.model.sessions.later.remove(&agent);
     fell(cx, tab, why);
 }
 /// The user has typed there.
@@ -420,7 +418,6 @@ pub(super) fn let_go(cx: &mut Cx<'_>, tab: TabId) {
     let its = row.agent.as_ref().expect("just seen");
     drops(cx, its.agent, &Refusal::new(ErrorCode::Cancelled, "Its tab was closed."));
     let sessions = &mut cx.model.sessions;
-    sessions.later.remove(&its.agent);
     sessions.tries.remove(&its.agent);
     sessions.first.remove(&its.agent);
     sessions.resting.remove(&tab);
@@ -452,13 +449,15 @@ pub(super) fn begins(cx: &mut Cx<'_>) {
 }
 /// Somebody sees this session as it is now. **Only the user's look has an agent go on, never an agent's,** and never Atlas's own.
 pub(super) fn seen(cx: &mut Cx<'_>, session: SessionId) {
-    let sessions = &cx.model.sessions;
-    if !cx.caller.is_user() || sessions.resting.is_empty() {
-        return;
+    for tab in in_view(cx, session) {
+        cx.model.sessions.resting.change(&tab).into_iter().for_each(|looked| *looked = true);
     }
-    let (Ok(layout), Ok(sight)) = (sessions.layout(session), sessions.sight(session, Viewer::of(&cx.see()))) else { return };
-    let tabs: Vec<_> = sight.visible(&layout, Side::Main).into_iter().filter(|tab| sessions.resting.get(tab).is_some()).collect();
-    tabs.into_iter().for_each(|tab| _ = cx.model.sessions.resting.insert(tab, true));
+}
+/// What the user sees of its main side. Nobody else sees anything here.
+fn in_view(cx: &Cx<'_>, session: SessionId) -> Vec<TabId> {
+    let sessions = &cx.model.sessions;
+    let sight = sessions.sight(session, Viewer::of(&cx.see())).ok().filter(|_| cx.caller.is_user());
+    sight.zip(sessions.layout(session).ok()).map_or(vec![], |(sight, layout)| sight.visible(&layout, Side::Main))
 }
 /// Whether a program can be looked for and started at all: in a new core the holder comes in one turn, and the user's `PATH` in another.
 pub(super) fn can_start(model: &Model) -> bool {
@@ -480,14 +479,9 @@ pub(super) fn has_go_on(cx: &mut Cx<'_>, tabs: Vec<TabId>) {
 }
 /// **The user opens this session once more,** which isn't only a look: what has ended in its main tab, or in one that they see, goes on.
 pub fn opens_again(cx: &mut Cx<'_>, session: SessionId) {
-    let sessions = &cx.model.sessions;
-    let (Ok(layout), Ok(sight)) = (sessions.layout(session), sessions.sight(session, Viewer::of(&cx.see()))) else { return };
-    if !cx.caller.is_user() || sessions.session(session).is_ok_and(|session| session.is_atlas()) {
-        return;
-    }
-    let mut tabs = sight.visible(&layout, Side::Main);
-    tabs.extend(layout.tabs.iter().map(|it| it.tab).filter(|tab| sessions.tab(*tab).is_ok_and(|tab| tab.stays)));
-    tabs.sort();
-    tabs.dedup();
-    has_go_on(cx, tabs);
+    let seen = in_view(cx, session);
+    let main = cx.model.sessions.tabs.iter().filter(|(_, tab)| tab.session == session && tab.stays && cx.caller.is_user()).map(|(tab, _)| *tab);
+    // (one that is in both has gone on by the second time)
+    let all = main.chain(seen).filter(|tab| !is_atlas(cx.model, *tab)).collect();
+    has_go_on(cx, all);
 }

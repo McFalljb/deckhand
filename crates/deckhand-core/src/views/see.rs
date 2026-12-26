@@ -4,6 +4,7 @@
 use deckhand_protocol::{
     caller::Caller,
     error::{ErrorCode, Refusal},
+    id::ClientId,
     message::{CoreMessage, Final, Finally, Finished, Happened, ResultMessage, Said, WithRefusal},
     text::{FileArg, FileKind, HostPath, Line},
     view::OnlyHere,
@@ -13,6 +14,7 @@ use serde_json::Value;
 
 use crate::{
     activity,
+    engine::links::Link,
     model::{
         Model,
         place::{Place, Words},
@@ -24,6 +26,8 @@ use crate::{
 pub struct See<'a> {
     pub model: &'a Model,
     pub who: &'a Caller,
+    /// Which run of a client it is, if it is one: two pages of one browser look at different things.
+    pub client: Option<ClientId>,
 }
 
 /// Whether somebody isn't at this machine: then they aren't told where things are on it.
@@ -35,6 +39,12 @@ pub fn is_elsewhere(who: &Caller) -> bool {
     }
 }
 
+impl<'a> See<'a> {
+    /// Whoever is at this link, once their hello was accepted.
+    pub fn over(model: &'a Model, link: &'a Link) -> Option<Self> {
+        Some(Self { model, who: link.caller.as_ref()?, client: link.client() })
+    }
+}
 impl See<'_> {
     pub fn is_elsewhere(&self) -> bool {
         is_elsewhere(self.who)

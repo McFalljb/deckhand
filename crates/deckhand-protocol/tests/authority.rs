@@ -687,11 +687,12 @@ fn nobody_gets_past_what_confines_them() {
                 Effect::None | Effect::Lasts => [true, true],
                 Effect::MayStartPrograms if target.harmless => [true, true],
                 Effect::Programs | Effect::MayStartPrograms => [listed, false],
+                Effect::RunsAgain => [listed, true],
                 Effect::Files => [near, true],
             };
             assert_eq!([may(Confinement::Sandboxed, true), may(Confinement::None, false)], [sandboxed, without_shell], "{command} {target:?}: in a sandbox, without a shell");
             assert_eq!(may(Confinement::NotKnown, true), !lasts, "{command} {target:?}: what nobody knows counts as read-only");
-            let writes_or_starts = matches!(row(*command).effect, Effect::Files | Effect::Programs) || row(*command).effect == Effect::MayStartPrograms && !target.harmless;
+            let writes_or_starts = matches!(row(*command).effect, Effect::Files | Effect::Programs | Effect::RunsAgain) || row(*command).effect == Effect::MayStartPrograms && !target.harmless;
             assert!(lasts || !writes_or_starts, "{command} {target:?}: for one that may only read, in its own session too");
             if sandboxed && lasts {
                 lasting.insert(*command);
@@ -749,12 +750,29 @@ fn nobody_gets_past_what_confines_them() {
         ServiceDelete,
         PluginPropose,
     ];
-    let files = |command: &CommandName| matches!(row(*command).effect, Effect::Files | Effect::Programs);
+    let files = |command: &CommandName| matches!(row(*command).effect, Effect::Files | Effect::Programs | Effect::RunsAgain);
     assert_eq!(lasting.iter().copied().filter(|command| !files(command)).collect::<BTreeSet<_>>(), BTreeSet::from(written));
     // The commands that start a program or write a file, by name: a new one has to be looked at.
     let with = |effect| CommandName::ALL.iter().copied().filter(|command| row(*command).effect == effect).collect::<BTreeSet<_>>();
     assert_eq!(with(Effect::MayStartPrograms), BTreeSet::from([PaneSplit, JobSetEnabled]));
-    assert_eq!(with(Effect::Programs), BTreeSet::from([ShellOpen, TerminalSendText, AppOpen, AppRestart, SkillVerify, JobRun, JobResume, JobSave, JobCreate, ServiceStart, ServiceRestart]));
+    assert_eq!(with(Effect::Programs), BTreeSet::from([ShellOpen, TerminalSendText, AppOpen, SkillVerify, JobRun, JobResume, JobSave, JobCreate, ServiceStart, ServiceRestart]));
+    assert_eq!(with(Effect::RunsAgain), BTreeSet::from([AppRestart]));
+    // An app that is open runs again for an agent without a shell, as in v1. It opens none, and nothing leads out of a sandbox.
+    let on_an_app = |command, confinement, shell, listed| code(&ask(&confined(confinement, shell), command, Target::new(Reach::OwnSession, Is::App { listed })));
+    for (confinement, shell, listed, again, opens) in [
+        (Confinement::None, true, false, true, true),
+        (Confinement::None, false, false, true, false),
+        (Confinement::None, false, true, true, false),
+        (Confinement::Sandboxed, true, true, true, true),
+        (Confinement::Sandboxed, false, true, true, false),
+        (Confinement::Sandboxed, true, false, false, false),
+        (Confinement::Sandboxed, false, false, false, false),
+        (Confinement::ReadOnly, true, true, false, false),
+        (Confinement::NotKnown, true, true, false, false),
+    ] {
+        let is = [AppRestart, AppOpen].map(|command| on_an_app(command, confinement, shell, listed));
+        assert_eq!(is, [again, opens].map(|may| (!may).then_some(ErrorCode::UserOnly)), "{confinement:?}, shell: {shell}, listed: {listed}");
+    }
     // To switch a job off starts nothing, and is asked about like switching it on.
     let job = |harmless| Target { harmless, ..Target::new(Reach::AllLocal, Is::Job) };
     let sandboxed = |level| bounded(rights_on(level, AgentRole::Atlas), |it| it.confinement = Confinement::Sandboxed);

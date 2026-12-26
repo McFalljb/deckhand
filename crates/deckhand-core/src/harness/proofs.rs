@@ -532,7 +532,7 @@ fn two_that_a_harness_leads_into_one_conversation_go_on_and_nobody_else_comes() 
     let mut desk = desk();
     let [one, two] = [1, 2].map(|n| runs(&mut desk, &wish(n, goes_on(["one", "two"][n as usize - 1]))));
     let warnings = |desk: &mut Desk| {
-        let bell: Vec<_> = activity::bell(&See { model: desk.model(), who: &Caller::UserHere {} }).map(|it| it.tab).collect();
+        let bell: Vec<_> = activity::bell(&See { model: desk.model(), who: &Caller::UserHere {}, client: None }).map(|it| it.tab).collect();
         [1, 2].map(|n| bell.iter().filter(|tab| **tab == Some(TabId::here(n))).count())
     };
     says(&mut desk, 1, one, "one");

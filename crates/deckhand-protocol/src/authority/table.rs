@@ -89,6 +89,9 @@ impl Row {
     const fn may_start_programs(self) -> Self {
         Self { effect: Effect::MayStartPrograms, ..self }
     }
+    const fn runs_again(self) -> Self {
+        Self { effect: Effect::RunsAgain, ..self }
+    }
     const fn writes_files(self) -> Self {
         Self { effect: Effect::Files, ..self }
     }
@@ -283,7 +286,7 @@ pub const fn of(command: CommandName) -> Row {
 
         AppOpen => own(AppTabs, App).starts_programs().plugin(RunProcess),
         AppList | AppEvents | AppScreenshot => own(AppTabs, Thing).plugin(ReadState),
-        AppRestart => own(AppTabs, App).starts_programs().plugin(RunProcess),
+        AppRestart => own(AppTabs, App).runs_again().plugin(RunProcess),
         AppInput => own(AppTabs, Thing).plugin(SendText),
         AppCall => own(AppTabs, Thing).plugin(RunProcess),
         AppInspect => workspace(AppTabs, Thing).plugin(Display),

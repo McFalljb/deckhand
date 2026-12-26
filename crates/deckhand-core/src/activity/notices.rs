@@ -114,7 +114,7 @@ pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
     rang.remove_each(|id, at| !is_lately(at) || notices.get(id).is_none());
     // (no program hears of what another one posted: they would answer each other for ever)
     if notice.by.is_none() {
-        let told = row(&See { model: cx.model, who: &Caller::Script {} }, id, &notice);
+        let told = row(&See { model: cx.model, who: &Caller::Script {}, client: None }, id, &notice);
         cx.rang(told);
     }
     cx.tell(News::Rang { id, notice: Box::new(notice), again: last.is_some_and(|(_, is_the_same)| is_the_same) });

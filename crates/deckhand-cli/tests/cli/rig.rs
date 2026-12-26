@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// What is still to come after this never comes. No test waits for less, or measures who is faster.
-const SOON: Duration = Duration::from_secs(20);
+pub const SOON: Duration = Duration::from_secs(20);
 pub const TOKEN: &str = "hunter2";
 
 /// A folder with the core's socket in it, and `work`, where lines are typed.
@@ -166,6 +166,19 @@ impl Core {
             self.hear();
         }
     }
+    /// The same for a line that the engine takes for a mistake, and why.
+    pub fn is_wrong(&mut self, line: Value) -> String {
+        writeln!(self.to, "{line}").unwrap();
+        let mut why = None;
+        loop {
+            let said = self.from.recv_timeout(SOON).unwrap();
+            match said["is"].as_str() {
+                Some("wrong") => why = Some(said["why"].as_str().unwrap().into()),
+                Some("done") => return why.expect("it was a mistake"),
+                _ => self.said.push(said),
+            }
+        }
+    }
     /// What each such command does from now on.
     pub fn plans(&mut self, command: &str, then: Value) {
         self.does(json!({ "do": "plans", "command": command, "does": { "then": then } }));
@@ -219,6 +232,20 @@ impl Core {
                 self.does(json!({ "do": "decide", "ask": message["result"]["ask"], "yes": true }));
             }
         }
+    }
+    /// The next message of this type, or the next command.
+    pub fn sent(&mut self, what: &str) -> Value {
+        loop {
+            let message: Value = serde_json::from_str(self.next("said")["text"].as_str().unwrap()).unwrap();
+            if let Some(said) = [&message, &message["command"]].into_iter().find(|said| said["type"] == what) {
+                return said.clone();
+            }
+        }
+    }
+    /// Whether the engine has let such a command be done since the last time.
+    pub fn has_run(&mut self, command: &str) -> bool {
+        self.does(json!({ "do": "read", "link": 0, "on": true }));
+        self.said.drain(..).any(|it| it["is"] == "runs" && it["command"]["type"] == command)
     }
     /// The commands that came over the wire since the last time.
     pub fn asked(&mut self) -> Vec<Value> {

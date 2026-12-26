@@ -233,11 +233,13 @@ impl Home {
                 io: Box::new(World { links: links.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
                 setup: Box::new(move |window| Setup {
                     home: Place::new("/home/ada").unwrap(),
+                    home_said: None,
                     name: text("desk"),
                     os: text("linux"),
                     arch: text("x86_64"),
                     version: None,
                     installed: None,
+                    temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
                     boot: "one".into(),
                     managed: false,

@@ -13,7 +13,7 @@
 //! Everything before and after that is the core's own: the link, the token, the policy, the gate, the question and its answer.
 
 mod chains;
-mod commands;
+pub mod commands;
 mod compound;
 mod formal;
 mod rules;

@@ -169,6 +169,12 @@ fn a_value_that_makes_no_sense_is_refused() {
         assert_eq!(sets(&mut desk, &mut window, setting("terminal_text_size", json!(yes))), Did);
         assert!(shown(&mut desk, &mut window).contains(&Setting::TerminalTextSize(yes)));
     }
+    // Each size of Deckhand's own text is one, and that of the terminals stays.
+    for size in [TextSize::Small, TextSize::Medium, TextSize::Large, TextSize::Default] {
+        assert_eq!(sets(&mut desk, &mut window, Setting::TextSize(size)), Did);
+        let all = shown(&mut desk, &mut window);
+        assert!(all.contains(&Setting::TextSize(size)) && all.contains(&Setting::TerminalTextSize(0)), "{size:?}");
+    }
     // Two looks were called something else once.
     for (name, is) in [("graphite", "standard"), ("study06", "deckhand"), ("ghostty", "ghostty")] {
         assert_eq!(sets(&mut desk, &mut window, setting("theme", json!(name))), Did);

@@ -103,7 +103,7 @@ fn the_example_is_what_it_says() {
             _ => {}
         }
     }
-    assert_eq!(example.len(), 6);
+    assert_eq!(example.len(), 8);
     let example: Vec<(Value, &[&str])> = example.iter().map(|(says, wants)| (serde_json::from_str(says).unwrap(), &wants[..])).collect();
     holds(&example);
 }
@@ -243,6 +243,38 @@ fn what_is_too_large_comes_as_a_stream() {
         ),
     ];
     talk.extend(more.iter().cloned());
+    holds(&talk);
+}
+
+/// With files, the documents are the core's own, and no test is asked what becomes of them.
+#[test]
+fn documents_are_the_cores_own_once_there_are_files() {
+    let files = |path: &str| json!({ "do": "files", "files": [{ "path": path, "text": "ab", "tab": "tab_1" }] });
+    let doc = |more: Value| {
+        let mut it = json!({ "doc": "doc_1" });
+        it.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        it
+    };
+    let edit = |link: u64, seq: u64, insert: &str| command(link, seq, doc(json!({ "type": "doc.edit", "base_rev": 0, "changes": [{ "at": 1, "delete": 0, "insert": insert }] })));
+    let opens = |link: u64, seq: u64| command(link, seq, json!({ "type": "doc.open", "target": { "kind": "tab", "tab": "tab_1" }, "attach": true }));
+    let mut talk = came(begin());
+    talk.extend([
+        (edit(1, 1, "x"), &[r#"{"is":"runs",…}"#] as &[_]),
+        (done(), &[r#"{"is":"wrong"…}"#, r#"…\"internal\"…"#, DONE]),
+        (files("/etc/a.txt"), &[r#"{"is":"wrong","why":"/etc/a.txt isn't in /home/ada"}"#, DONE]),
+        (files("/home/ada/a.txt"), &[DONE]),
+        (subscribe(1, &["docs"]), &[r#"…view.full…"#, DONE]),
+        (opens(1, 2), &[r#"…\"pending\"…"#, r#"…\"path\":\"@…/a.txt\",\"rev\":0…\"tabs\":[\"tab_1\"]…"#, r#"…\"oldest_base\":0…"#, r#"{"is":"stream","link":1,"channel":1,"bytes":"YWI="}"#, DONE]),
+        (edit(1, 3, "x"), &[r#"…\"rev\":1…"#, r#"…\"reply\":{\"rev\":1,\"rebased\":false}…"#, DONE]),
+        // A command that the core doesn't have yet is the test's.
+        (command(1, 4, doc(json!({ "type": "doc.keep" }))), &[r#"{"is":"runs",…}"#]),
+        (done(), &[r#"…\"ok\"…"#, DONE]),
+        // The next core reads the file again.
+        (json!({ "do": "restart", "keeps_store": true }), &[r#"{"is":"ended","link":1}"#, DONE]),
+        (open(2), &[DONE]),
+        (hello(2, 0), &[r#"…\"welcome\"…"#, DONE]),
+        (opens(2, 5), &[r#"…\"pending\"…"#, r#"…\"rev\":0…"#, r#"{"is":"stream","link":2,"channel":1,"bytes":"YWI="}"#, DONE]),
+    ]);
     holds(&talk);
 }
 

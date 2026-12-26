@@ -1531,7 +1531,8 @@ export type DocCompareReply = { with: CompareWith, text: Streamed, };
 export type DocDecision = { doc: DocId, rev: Count, then: UnsavedFate, };
 /**
  * Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are
- * undone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
+ * undone together. `changes` can be none if it has one: others took away all that this step did, and an undo
+ * behind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
  * was taken.
  */
 export type DocEdit = { doc: DocId, base_rev: Count, changes: Array<DocChange>, group?: Serial, };
@@ -1550,6 +1551,10 @@ export type DocImage = { doc: DocId, source: string, };
 export type DocImageReply = { kind: ImageKind, image: Streamed, };
 export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
+/**
+ * `for_tab`: the client's view of it is this tab's, if that still shows it.
+ */
+export type DocOfId = { doc: DocId, for_tab?: TabId, };
 /**
  * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
  * go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can
@@ -1627,7 +1632,11 @@ export type DocSyntax = { doc: DocId, rev: Count, runs?: Array<number>, splice?:
  * `compared_with`: what a `diff` compares the text with.
  */
 export type DocTab = { view: DocView, path: FileArg, doc?: DocId, compared_with?: CompareWith, };
-export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab;
+/**
+ * `path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a
+ * restart either. So whoever has something of a document that isn't sent asks by that.
+ */
+export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab | { "kind": "doc" } & DocOfId;
 export type DocUndo = { doc: DocId, };
 export type DocView = "editor" | "page" | "image" | "diff";
 export type DocViewSource = { tab: TabId, source: boolean, };

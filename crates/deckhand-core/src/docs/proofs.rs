@@ -10,7 +10,7 @@ use deckhand_protocol::{
     command::{
         Command, CommandName,
         desk::{DocDecision, TabClose, UnsavedFate},
-        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocState, DocTarget, DocUndo, LineEnd},
+        files::{DocAtPath, DocChange, DocClose, DocEdit, DocInTab, DocOfId, DocOpen, DocOpenReply, DocRedo, DocRevReply, DocState, DocTarget, DocUndo, LineEnd},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, DocId, SessionId, TabId},
@@ -446,6 +446,26 @@ fn a_group_is_taken_back_whole_or_not_at_all() {
     assert_eq!((now, now.undo.len(), page.copy.as_str()), (&before, 1, "\r\nz"));
 }
 
+/// Whoever types counts their own steps. Others can take away all that one did before it arrives: then it is still that step which an
+/// undo takes back, and not the one before it.
+#[test]
+fn a_step_of_which_nothing_is_left_is_still_a_step() {
+    let mut desk = desk_with("a.md", "ab");
+    let (mut page, mut other) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    page.types(&mut desk, one(0, 0, "x"), Some(1));
+    page.types(&mut desk, vec![], Some(2));
+    for (redo, text) in [(false, "xab"), (false, "ab"), (true, "xab"), (true, "xab")] {
+        assert!(page.undoes(&mut desk, redo), "{redo}, {text}");
+        assert_eq!(page.copy, text);
+    }
+    assert!(!page.undoes(&mut desk, true), "there is no third");
+    other.reads(&mut desk);
+    assert_eq!(other.copy, "xab");
+    // Without a step of its own it would be nothing at all.
+    let now = page.rev;
+    assert_eq!(is_as_before(&mut desk, &mut page, &mut other, vec![], now), ErrorCode::BadArguments);
+}
+
 #[test]
 fn only_so_many_edits_are_remembered() {
     let mut desk = desk_with("a.md", "");
@@ -618,6 +638,42 @@ fn no_id_means_another_document_after_a_restart() {
         assert_eq!(is_refused(desk.answer(&mut window)), ErrorCode::NotFound, "{name}");
     }
     assert_eq!(text(&desk, again.doc), "other");
+}
+
+/// A tab shows another file by now. Whoever has something of the first one that isn't sent asks for it by its id, and gets that one or
+/// none.
+#[test]
+fn a_document_is_opened_again_by_its_id_whatever_its_tab_shows() {
+    let mut desk = desk_with("a.md", "a");
+    there_is(&mut desk, "b.md", "b");
+    desk.does(|cx| shows(cx, TabId::here(1), place("a.md")));
+    let who = desk.browser();
+    let mut page = Page::of(&mut desk, who, by_tab(1));
+    page.types(&mut desk, one(1, 0, "x"), None);
+    desk.does(|cx| shows(cx, TabId::here(1), place("b.md")));
+    let by_id = |doc| DocTarget::Doc(DocOfId { doc, for_tab: Some(TabId::here(1)) });
+    let (reply, copy) = asks_to_open(&mut desk, &mut page.who, by_id(page.doc), true);
+    assert_eq!((reply.doc, copy.as_str(), reply.mine), (page.doc, "ax", Some(count(1))));
+    let (other, copy) = asks_to_open(&mut desk, &mut page.who, by_tab(1), true);
+    assert_eq!((other.doc == page.doc, copy.as_str()), (false, "b"));
+    // it is open in that tab only if that is what the tab shows
+    asks_to_open(&mut desk, &mut page.who, by_id(other.doc), true);
+    let views: Vec<_> = desk.model().docs.views.iter().map(|((doc, _, tab), _)| (*doc, *tab)).collect();
+    assert_eq!(views, [(page.doc, None), (other.doc, Some(TabId::here(1)))]);
+    // it is told of both from now on
+    for name in ["a.md", "b.md"] {
+        Page::window(&mut desk, name).types(&mut desk, one(0, 0, "y"), None);
+    }
+    assert_eq!(told(&mut desk, &mut page.who).len(), 2);
+    // nobody gets at it by its id who couldn't by its path, and one that isn't there any more is no other one
+    desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
+    desk.asks(&mut page.who, DocOpen { target: by_id(page.doc), attach: Some(true), interactive: None });
+    assert_eq!(is_refused(desk.answer(&mut page.who)), ErrorCode::OutsideProject);
+    desk.restart(Ends::Killed);
+    there_is(&mut desk, "b.md", "b");
+    let mut again = Page::window(&mut desk, "b.md");
+    desk.asks(&mut again.who, DocOpen { target: by_id(page.doc), attach: Some(true), interactive: None });
+    assert_eq!(is_refused(desk.answer(&mut again.who)), ErrorCode::NotFound);
 }
 
 /// The same by what they take.
@@ -893,7 +949,7 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
                 let is_redo = matches!(does, Does::Redo);
                 let row = cx.model.docs.doc(doc).unwrap();
                 let theirs = |stack: &Stack| stack.iter().rev().find(|it| it.whose == author(who).whose).map(|it| it.revs.first() > row.oldest.get());
-                let (can, rev) = (theirs(if is_redo { &row.redo } else { &row.undo }), row.rev);
+                let can = theirs(if is_redo { &row.redo } else { &row.undo });
                 let from = if is_redo { &mut redo } else { &mut undo };
                 let last = from.iter().rposition(|it| it.who == who);
                 assert_eq!(can.is_some(), last.is_some());
@@ -906,10 +962,8 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
                     assert!(more(&came, shows).is_empty() && more(&went, hides).is_empty(), "what is somebody else's stays as it is: {before} -> {after}");
                     assert!(forgot || more(hides, &after) == *hides, "all of it goes: {before} -> {after}");
                     seen[usize::from(is_redo)] += usize::from(before != after);
-                    seen[2] += usize::from(cx.model.docs.doc(doc).unwrap().rev == rev);
-                    if cx.model.docs.doc(doc).unwrap().rev > rev {
-                        (if is_redo { &mut undo } else { &mut redo }).push(Mine { group: 0, ..it });
-                    }
+                    seen[2] += usize::from(before == after);
+                    (if is_redo { &mut undo } else { &mut redo }).push(Mine { group: 0, ..it });
                 }
             }
         }

@@ -324,7 +324,8 @@ CREATE TABLE reading (
 ) STRICT;
 CREATE UNIQUE INDEX reading_file ON reading (path, ifnull(root, 0));
 CREATE INDEX reading_tag ON reading (tag);
-CREATE INDEX reading_age ON reading (ended, pieces) WHERE tag IS NOT NULL AND parent IS NULL;
+CREATE INDEX reading_root ON reading (root);
+CREATE INDEX reading_age ON reading (ended, pieces, root) WHERE tag IS NOT NULL AND parent IS NULL;
 CREATE INDEX reading_text ON reading (ended) WHERE has_text;
 
 -- Whose pieces are still to be deleted, and about how many. Only these two write it.

@@ -27,7 +27,7 @@ use std::{
 };
 
 use deckhand_files::{
-    sqlite::memory::{self as db, Error, Keeps, Listed, Root, Unpacks},
+    sqlite::memory::{self as db, Error, Keeps, Listed, Root},
     transcript::Harness,
 };
 use deckhand_holder_wire::Moment;
@@ -47,7 +47,7 @@ use crate::{
     model::{Model, place::Place},
     workspace::{self, Mains},
 };
-use chat::InFolder;
+use chat::{Head, InFolder};
 use look::{ChatsIn, Look};
 
 /// After a sign that there is more, so that a few of them are one.
@@ -61,6 +61,10 @@ const REGULARLY: Duration = Duration::from_secs(15 * 60);
 const PIECES_MAX: u64 = 1_000_000;
 /// After so many files a round looks again how far back that goes.
 const FILES: usize = 100;
+/// So many pieces a step deletes beside what else it does, and so many if it does nothing else.
+const SWEEPS: [i64; 2] = [250, 1000];
+/// So many are still to go at most as a step reads on, unless there were more as the round began to read: else it only deletes.
+const TO_GO: i64 = if cfg!(test) { 20 } else { 10_000 };
 const SECOND: i64 = 1_000_000_000;
 const DAY: i64 = 86_400;
 
@@ -285,9 +289,9 @@ impl Step for Built {
                 builds.progress = round.progress();
                 goes_on(cx, Some(round));
             }
-            Ok(Came::Rests) => {
+            Ok(Came::Rests(is_behind)) => {
                 builds.progress = Progress::default();
-                let so_long = if builds.has_more { APART } else { REGULARLY };
+                let so_long = if builds.has_more || is_behind { APART } else { REGULARLY };
                 if builds.again { goes_on(cx, None) } else { rests(cx, so_long) }
             }
             // (once: a disk that breaks it each time isn't helped by one more)
@@ -322,9 +326,13 @@ struct Round {
     folders: BTreeMap<i64, InFolder>,
     /// What is to be read, the newest first.
     reads: BTreeMap<(Reverse<i64>, i64, String), Listed>,
-    /// Of the first of these, if it is packed.
-    unpacks: Option<Unpacks>,
+    /// Of the first of these.
+    head: Head,
     of_one: usize,
+    /// Somebody has written to one that this round is through with.
+    is_behind: bool,
+    /// No step reads on while more pieces than this are still to go. It only gets less.
+    to_go: i64,
     all: usize,
     /// When somebody has last written to the oldest that needn't be read.
     oldest: i64,
@@ -342,8 +350,8 @@ enum Part {
 #[derive(Debug)]
 enum Came {
     Goes(Box<Round>),
-    /// There is nothing left to do.
-    Rests,
+    /// There is nothing left to do, or only what was written meanwhile.
+    Rests(bool),
     /// The index is damaged.
     Broken,
 }
@@ -368,13 +376,14 @@ impl Round {
     fn begins(outside: &mut dyn Outside, folders: &[ChatsIn], keeps: Keeps, owed: &Owed) -> Result<Came, Failed> {
         let named: Vec<Root> = folders.iter().map(ChatsIn::root).collect();
         let index = outside.index()?;
-        let nobodys = index.begins(&named, &keeps, owed.anew)?;
+        let since = index.begins(&named, &keeps, owed.anew)?;
         let project = |at: &Place| in_index(&Owner::Project(at.clone()));
         for went in &owed.went {
             index.go_along(&went.iter().map(|(from, to)| (project(from), project(to))).collect::<Vec<_>>())?;
         }
-        let looks = nobodys.into_iter().map(Look::nobodys).chain(folders.iter().map(Look::at)).collect();
-        let round = Self { keeps, since: index.since(&keeps)?, looks, folders: BTreeMap::new(), reads: BTreeMap::new(), unpacks: None, of_one: 0, all: 0, oldest: i64::MAX };
+        let looks = folders.iter().map(Look::at).collect();
+        let (folders, reads, head) = (BTreeMap::new(), BTreeMap::new(), Head::default());
+        let round = Self { keeps, since, looks, folders, reads, head, of_one: 0, is_behind: false, to_go: i64::MAX, all: 0, oldest: i64::MAX };
         Ok(Came::Goes(Box::new(round)))
     }
     fn step(mut self: Box<Self>, outside: &mut dyn Outside, mains: &Mains) -> Result<Came, Failed> {
@@ -384,31 +393,34 @@ impl Round {
             }
             return Ok(Came::Goes(self));
         }
-        let is_more = outside.index()?.sweeps(self.since)?;
+        let index = outside.index()?;
+        let to_go = index.to_go()?;
+        let only_sweeps = to_go > self.to_go;
+        self.to_go = to_go.clamp(TO_GO, self.to_go);
+        let is_more = index.sweeps(self.since, SWEEPS[usize::from(only_sweeps)])?;
+        if only_sweeps {
+            return Ok(Came::Goes(self));
+        }
         let is_through = self.reads.is_empty();
-        if !is_through {
-            self.reads_on(outside, mains)?;
+        // a part of the newest file
+        if let Some(mut first) = self.reads.first_entry() {
+            let root = first.key().1;
+            let came = chat::step(outside, &self.folders[&root], (root, first.get_mut()), &mut self.head, self.since, mains)?;
+            self.of_one = came.unwrap_or_default();
+            if came.is_none() {
+                first.remove();
+                self.is_behind |= std::mem::take(&mut self.head).is_behind;
+            }
         }
         // (what was read says how old it is, and how much)
         let is_due = if self.reads.is_empty() { !is_more } else { self.of_one == 0 && self.reads.len().is_multiple_of(FILES) };
         if is_due {
             let before = std::mem::replace(&mut self.since, outside.index()?.since(&self.keeps)?);
             if is_through && before == self.since {
-                return Ok(Came::Rests);
+                return Ok(Came::Rests(self.is_behind));
             }
         }
         Ok(Came::Goes(self))
-    }
-    /// A part of the newest file.
-    fn reads_on(&mut self, outside: &mut dyn Outside, mains: &Mains) -> Result<(), Failed> {
-        let ((_, root, _), file) = self.reads.first_key_value().expect("there is one");
-        let came = chat::step(outside, &self.folders[root], (*root, file), &mut self.unpacks, self.since, mains)?;
-        self.of_one = came.unwrap_or_default();
-        if came.is_none() {
-            self.unpacks = None;
-            self.reads.pop_first();
-        }
-        Ok(())
     }
     fn progress(&self) -> Progress {
         let are_newest = self.reads.first_key_value().is_none_or(|((written, ..), _)| written.0 <= self.oldest);

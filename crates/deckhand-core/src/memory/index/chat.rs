@@ -41,12 +41,34 @@ pub struct InFolder {
     pub real: Place,
 }
 
+/// What a round knows of the file that it is at, from one step to the next.
+#[derive(Debug, Default, PartialEq)]
+pub struct Head {
+    is_begun: bool,
+    /// Somebody has written to it since it was found.
+    pub is_behind: bool,
+    /// If it is packed.
+    unpacks: Option<Unpacks>,
+}
+impl Head {
+    /// It is read from its start: **once in a round.** Else whoever writes it anew again and again keeps all others waiting.
+    fn begins(&mut self) -> Result<(), Refusal> {
+        if std::mem::replace(&mut self.is_begun, true) { Err(is_written()) } else { Ok(()) }
+    }
+}
+fn is_written() -> Refusal {
+    Refusal::new(ErrorCode::Busy, "Somebody is writing this chat anew.")
+}
+
 /// Brings a file on. So much of it is read then, in thousandths, or `None`: there is nothing more to do with it. `since`: chats in which
 /// nothing was said since then aren't searched.
-pub fn step(outside: &mut dyn Outside, folder: &InFolder, (root, file): (i64, &Listed), unpacks: &mut Option<Unpacks>, since: i64, mains: &Mains) -> Result<Option<usize>, Failed> {
-    let mut so_far = outside.index()?.so_far(root, &file.path)?;
+///
+/// **A round reads one state of a file:** that in which it was found, and what was written behind that is the next round's. Is there another
+/// one in its place, it is that one as it is then. So whatever somebody does with it, it is read to its end once, or left.
+pub fn step(outside: &mut dyn Outside, folder: &InFolder, (root, file): (i64, &mut Listed), head: &mut Head, since: i64, mains: &Mains) -> Result<Option<usize>, Failed> {
+    let mut so_far = outside.index()?.so_far(root, file)?;
     loop {
-        let read = read(outside.files(), folder, (root, file), so_far.take(), unpacks, mains);
+        let read = read(outside.files(), folder, (root, file), so_far.take(), head, mains);
         if outside.cancelled() {
             return Err(Refusal::new(ErrorCode::Cancelled, "Reading the chats was stopped.").into());
         }
@@ -55,7 +77,10 @@ pub fn step(outside: &mut dyn Outside, folder: &InFolder, (root, file): (i64, &L
             Ok(None) => return Ok(Some(0)),
             // (it is locked, or gone since it was listed, or somebody is writing it anew right now: what was read of it before stays, and the
             // next round tries it again)
-            Err(_) => return Ok(None),
+            Err(why) => {
+                head.is_behind |= why.code() == ErrorCode::Busy;
+                return Ok(None);
+            }
         };
         // (else all of it is to be here, and is read from its start)
         if outside.index()?.takes(std::slice::from_ref(&step), since)? {
@@ -66,16 +91,22 @@ pub fn step(outside: &mut dyn Outside, folder: &InFolder, (root, file): (i64, &L
 }
 
 /// `None`: it hasn't come as far as that yet.
-fn read(files: &mut dyn Files, folder: &InFolder, (root, file): (i64, &Listed), so_far: Option<SoFar>, unpacks: &mut Option<Unpacks>, mains: &Mains) -> Result<Option<Step>, Refusal> {
+fn read(files: &mut dyn Files, folder: &InFolder, (root, file): (i64, &mut Listed), so_far: Option<SoFar>, head: &mut Head, mains: &Mains) -> Result<Option<Step>, Refusal> {
     let mut chat = files.chat(&super::place(&file.path)?, &folder.real)?;
-    let stamp = stamp_of(&chat.is()?);
     let is_packed = file.path.ends_with(".zst");
-    let read = if is_packed { packed(&mut *chat, stamp, so_far, unpacks)? } else { Some(plain(&mut *chat, stamp, so_far)?) };
-    // Meanwhile somebody can have written at the end of a plain one, and nothing else.
+    // (somebody can have written at the end of a plain one, and nothing else)
+    let goes_on = |now: Stamp, from: Stamp| now == from || !is_packed && now.may_go_on_from(&from);
     let now = stamp_of(&chat.is()?);
-    if now != stamp && (is_packed || !now.may_go_on_from(&stamp)) {
-        return Err(Refusal::new(ErrorCode::Busy, "Somebody is writing this chat anew."));
+    if !goes_on(now, file.stamp) {
+        file.stamp = now;
     }
+    let stamp = file.stamp;
+    let read = if is_packed { packed(&mut *chat, stamp, so_far, head)? } else { Some(plain(&mut *chat, stamp, so_far, head)?) };
+    let then = stamp_of(&chat.is()?);
+    if !goes_on(then, now) {
+        return Err(is_written());
+    }
+    head.is_behind = then != stamp;
     drop(chat);
     let Some(text) = read else { return Ok(None) };
     let part = Part::of(text, || Indexer::new(folder.harness, stamp.written / SECOND, helper(folder, file).as_ref()));
@@ -99,13 +130,14 @@ struct Text {
     is_all: bool,
 }
 
-/// The next part of a file as it is. If it has only grown it goes on, else it begins anew.
-fn plain(chat: &mut dyn files::Chat, stamp: Stamp, so_far: Option<SoFar>) -> Result<Text, Refusal> {
+/// The next part of a file, no further than it went in that state. If it has only grown it goes on, else it begins anew.
+fn plain(chat: &mut dyn files::Chat, stamp: Stamp, so_far: Option<SoFar>, head: &mut Head) -> Result<Text, Refusal> {
+    let part = |chat: &mut dyn files::Chat, at: u64, most: usize| chat.part(at, most.min(stamp.size.saturating_sub(at) as usize)).map(Some);
     if let Some(so_far) = so_far.filter(|it| stamp == it.stamp || stamp.may_go_on_from(&it.stamp))
         && let Some(indexer) = Indexer::of_state(&so_far.reader)
     {
         let before = BLOCK.min(so_far.at as usize);
-        let (bytes, is_all) = lines(before, |most| chat.part(so_far.at - before as u64, most).map(Some))?.expect("a plain one has it at once");
+        let (bytes, is_all) = lines(before, |most| part(chat, so_far.at - before as u64, most))?.expect("a plain one has it at once");
         // (after the text: whoever writes a file anew begins at its start)
         let first = if so_far.at > BLOCK as u64 { Some(chat.part(0, BLOCK)?) } else { None };
         let text = Text { from: Some((so_far.at, indexer)), bytes, before, first, is_all };
@@ -113,16 +145,20 @@ fn plain(chat: &mut dyn files::Chat, stamp: Stamp, so_far: Option<SoFar>) -> Res
             return Ok(text);
         }
     }
-    let (bytes, is_all) = lines(0, |most| chat.part(0, most).map(Some))?.expect("a plain one has it at once");
+    head.begins()?;
+    let (bytes, is_all) = lines(0, |most| part(chat, 0, most))?.expect("a plain one has it at once");
     Ok(Text { from: None, bytes, before: 0, first: None, is_all })
 }
 /// The next part of a packed one. It goes on if this round has unpacked it that far.
-fn packed(chat: &mut dyn files::Chat, stamp: Stamp, so_far: Option<SoFar>, unpacks: &mut Option<Unpacks>) -> Result<Option<Text>, Refusal> {
-    let so_far = so_far.filter(|it| it.stamp == stamp && unpacks.as_ref().is_some_and(|by| by.has(stamp, it.at)));
+fn packed(chat: &mut dyn files::Chat, stamp: Stamp, so_far: Option<SoFar>, head: &mut Head) -> Result<Option<Text>, Refusal> {
+    let so_far = so_far.filter(|it| it.stamp == stamp && head.unpacks.as_ref().is_some_and(|by| by.has(stamp, it.at)));
     let from = so_far.and_then(|it| Some((it.at, Indexer::of_state(&it.reader)?)));
     let at = from.as_ref().map_or(0, |it| it.0);
-    let new = || Unpacks::new(stamp).map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("A chat can't be unpacked: {why}.")));
-    let mut by = unpacks.take().filter(|by| by.has(stamp, at)).map_or_else(new, Ok)?;
+    if !head.unpacks.as_ref().is_some_and(|by| by.has(stamp, at)) {
+        head.begins()?;
+        head.unpacks = Some(Unpacks::new(stamp).map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("A chat can't be unpacked: {why}.")))?);
+    }
+    let by = head.unpacks.as_mut().expect("it is there");
     let mut is_broken = false;
     let read = lines(0, |most| {
         Ok(match by.part(at, most, UNPACKS, |at, most| chat.part(at, most))? {
@@ -138,7 +174,6 @@ fn packed(chat: &mut dyn files::Chat, stamp: Stamp, so_far: Option<SoFar>, unpac
         // (it is read as far as it goes, and proves nothing: so nobody tries it again before it is another one)
         return Ok(Some(Text { from: None, bytes: vec![], before: 0, first: None, is_all: true }));
     }
-    *unpacks = Some(by);
     Ok(read.map(|(bytes, is_all)| Text { from, bytes, before: 0, first: None, is_all }))
 }
 /// A step's bytes, with one end of a line at least after `before` of them, unless that line is too long. And whether these are all.

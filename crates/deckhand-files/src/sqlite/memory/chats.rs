@@ -106,41 +106,36 @@ pub struct Keeps {
     pub pieces: u64,
 }
 
-/// What a step writes or deletes at most: readings and pieces.
+/// So many readings a step deletes at most, and of so many it says that their texts may go.
 const READINGS: usize = 250;
-const PIECES: i64 = 250;
+const OLD: i64 = 25;
 /// If more pieces go than this, and more than stay, it is faster to begin with a new file.
 const GO: i64 = 50_000;
 
 /// Of a `reading`: its text is to be here, if what is searched begins then.
 const IS_WANTED: &str = "tag IS NOT NULL AND parent IS NULL AND ended >= ?";
+/// Its folder is one that nobody has any more. (Notes and skills are in none.)
+const IS_NOBODYS: &str = "root IS NOT NULL AND root NOT IN (SELECT id FROM root)";
 
 // ---- what there is
 
 impl Index {
-    /// Somebody begins a round. The folders that aren't `named` any more are nobody's from now on, and so is what is in them. The numbers of
-    /// those of which there is something left are for [`Index::lets_go`]. `anew`: the user wants a new file.
-    pub fn begins(&mut self, named: &[Root], keeps: &Keeps, anew: bool) -> Result<Vec<i64>, Error> {
+    /// Somebody begins a round. The folders that aren't `named` any more are nobody's from now on, and so is what is in them. `anew`: the user
+    /// wants a new file. It says [`Index::since`].
+    pub fn begins(&mut self, named: &[Root], keeps: &Keeps, anew: bool) -> Result<i64, Error> {
         // (first: what is there can be damaged)
         if anew {
             self.begin_again()?;
         }
+        let named = named.iter().map(|it| vec![it.sign_in.harness.name(), it.sign_in.account(), &it.folder]).collect::<Vec<_>>();
+        let sql = "DELETE FROM root WHERE NOT EXISTS (SELECT 1 FROM json_each(?1) AS it WHERE (value ->> 0, value ->> 1, value ->> 2) = (harness, account, folder))";
+        self.index.execute(sql, [serde_json::Value::from(named).to_string()])?;
         let since = self.since(keeps)?;
-        let change = self.index.transaction()?;
-        let roots: Vec<(i64, Root)> = {
-            let mut roots = change.prepare_cached("SELECT id, harness, account, folder FROM root")?;
-            let root = |row: &Row<'_>| Ok((row.get(0)?, Root { sign_in: sign_in(row, 1)?, folder: row.get(3)? }));
-            roots.query_map([], root)?.collect::<Result<_, _>>()?
-        };
-        for (id, _) in roots.iter().filter(|(_, root)| !named.contains(root)) {
-            change.execute("DELETE FROM root WHERE id = ?1", [id])?;
-        }
-        change.commit()?;
         if self.is_mostly_to_go(since)? {
             self.begin_again()?;
+            return Ok(keeps.since);
         }
-        let mut left = self.index.prepare_cached("SELECT DISTINCT root FROM reading WHERE root NOT IN (SELECT id FROM root)")?;
-        Ok(left.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+        Ok(since)
     }
     /// The chats of these owners are those of others from now on, all at once: a folder that a project has stood for went elsewhere. It is
     /// said to the store, so a new index knows it, too.
@@ -152,7 +147,7 @@ impl Index {
         Ok(change.commit()?)
     }
     fn is_mostly_to_go(&self, since: i64) -> Result<bool, Error> {
-        let goes = "tag IS NOT NULL AND is_end AND ended < ?1 OR root NOT IN (SELECT id FROM root)";
+        let goes = format!("tag IS NOT NULL AND is_end AND ended < ?1 OR {IS_NOBODYS}");
         let sql = format!("SELECT ifnull(sum(iif({goes}, pieces, 0)), 0) + (SELECT ifnull(sum(pieces), 0) FROM gone), ifnull(sum(iif({goes}, 0, pieces)), 0) FROM reading WHERE has_text");
         let (go, stay): (i64, i64) = self.index.query_row(&sql, [since], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(go > GO && go > stay)
@@ -185,31 +180,32 @@ impl Index {
     }
     /// Somebody has seen all of a folder: what they haven't `seen` in it isn't there. A part of that goes. Whether there is more.
     pub fn lets_go(&mut self, root: i64, seen: &BTreeSet<i64>) -> Result<bool, Error> {
-        let change = self.index.transaction()?;
-        let known: Vec<i64> = change.prepare_cached("SELECT id FROM reading WHERE root = ?1")?.query_map([root], |row| row.get(0))?.collect::<Result<_, _>>()?;
-        let mut gone = known.iter().filter(|id| !seen.contains(id));
-        for id in gone.by_ref().take(READINGS) {
-            change.prepare_cached("DELETE FROM reading WHERE id = ?1")?.execute([id])?;
-        }
-        let is_more = gone.next().is_some();
-        change.commit()?;
-        Ok(is_more)
+        let gone = "SELECT id FROM reading WHERE root = ?1 AND id NOT IN (SELECT value FROM json_each(?2)) LIMIT ?3";
+        let seen = serde_json::Value::from_iter(seen.iter().copied()).to_string();
+        Ok(self.index.execute(&format!("DELETE FROM reading WHERE id IN ({gone})"), params![root, seen, READINGS as i64])? == READINGS)
     }
 
     /// Since when somebody has to have said something in a chat, for it to be searched: that is what the user has set, or as far back as so
     /// many pieces go.
     pub fn since(&self, keeps: &Keeps) -> Result<i64, Error> {
-        let sql = "SELECT ended + 1 FROM (SELECT ended, sum(pieces) OVER (ORDER BY ended DESC, id) AS so_many FROM reading WHERE tag IS NOT NULL AND parent IS NULL)
-            WHERE so_many > ?1 ORDER BY ended DESC LIMIT 1";
+        let sql = "SELECT ended + 1 FROM (SELECT ended, sum(pieces) OVER (ORDER BY ended DESC, id) AS so_many FROM reading
+            WHERE tag IS NOT NULL AND parent IS NULL AND root IN (SELECT id FROM root)) WHERE so_many > ?1 ORDER BY ended DESC LIMIT 1";
         let end: Option<i64> = self.index.prepare_cached(sql)?.query_row([i64::try_from(keeps.pieces).unwrap_or(i64::MAX)], |row| row.get(0)).optional()?;
         Ok(end.unwrap_or(keeps.since).max(keeps.since))
     }
-    /// Makes room: some of the texts that nobody finds any more go. Whether there may be more.
-    pub fn sweeps(&mut self, since: i64) -> Result<bool, Error> {
+    /// About so many pieces are still to be deleted.
+    pub fn to_go(&self) -> Result<i64, Error> {
+        Ok(self.index.prepare_cached("SELECT ifnull(sum(pieces), 0) FROM gone")?.query_row([], |row| row.get(0))?)
+    }
+    /// Makes room: so many pieces that nobody finds any more go, at most. Whether there may be more. What is in nobody's folder, or has become
+    /// too old, waits in its place until all else is gone.
+    pub fn sweeps(&mut self, since: i64, most: i64) -> Result<bool, Error> {
         let change = self.index.transaction()?;
-        let old = "SELECT id FROM reading WHERE has_text AND tag IS NOT NULL AND is_end AND ended < ?1 LIMIT ?2";
-        let dropped = change.prepare_cached(&format!("UPDATE reading SET has_text = 0 WHERE id IN ({old})"))?.execute(params![since, READINGS as i64])?;
-        let (mut room, mut is_more) = (PIECES, dropped > 0);
+        let next = "NOT EXISTS (SELECT 1 FROM gone) LIMIT ?1";
+        let nobodys = change.prepare_cached(&format!("DELETE FROM reading WHERE id IN (SELECT id FROM reading WHERE {IS_NOBODYS} AND {next})"))?.execute([OLD])?;
+        let old = format!("SELECT id FROM reading WHERE has_text AND tag IS NOT NULL AND is_end AND ended < ?2 AND {next}");
+        let old = change.prepare_cached(&format!("UPDATE reading SET has_text = 0 WHERE id IN ({old})"))?.execute([OLD, since])?;
+        let (mut room, mut is_more) = (most, nobodys + old > 0);
         for _ in 0..READINGS {
             let next: Option<i64> = change.prepare_cached("SELECT min(reading) FROM gone")?.query_row([], |row| row.get(0))?;
             is_more |= next.is_some();
@@ -231,12 +227,14 @@ impl Index {
 // ---- one file after the other
 
 impl Index {
-    /// How far this file was read. `None`: it is to be read from its start.
-    pub fn so_far(&self, root: i64, path: &str) -> Result<Option<SoFar>, Error> {
-        let sql = "SELECT disk, file, size, modified, at, ends, reader, tag FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2";
-        let so_far = |row: &Row<'_>| Ok((SoFar { stamp: stamp(row, 0)?, at: row.get::<_, i64>(4)? as u64, ends: row.get(5)?, reader: row.get(6)? }, row.get(7)?));
-        let Some((so_far, tag)) = self.index.prepare_cached(sql)?.query_row(params![path, root], so_far).optional()? else { return Ok(None) };
-        Ok(self.is_known(tag)?.then_some(so_far))
+    /// How far this file was read. `None`: it is to be read from its start. So is a chat without its text that has changed since: nobody knows
+    /// any more how much of it was of its open end.
+    pub fn so_far(&self, root: i64, file: &Listed) -> Result<Option<SoFar>, Error> {
+        let sql = "SELECT disk, file, size, modified, at, ends, reader, tag, has_text OR tag IS NULL OR parent IS NOT NULL FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2";
+        let so_far = |row: &Row<'_>| Ok((SoFar { stamp: stamp(row, 0)?, at: row.get::<_, i64>(4)? as u64, ends: row.get(5)?, reader: row.get(6)? }, row.get(7)?, row.get(8)?));
+        let Some((so_far, tag, may_go_on)) = self.index.prepare_cached(sql)?.query_row(params![file.path, root], so_far).optional()? else { return Ok(None) };
+        let is_known = self.is_known(tag)?;
+        Ok(Some(so_far).filter(|it| may_go_on || it.stamp == file.stamp).filter(|_| is_known))
     }
     /// `false`: nothing went in. The text of a file is to be here that went before, as it was too old, so it is to be read from its start.
     pub fn takes(&mut self, steps: &[Step], since: i64) -> Result<bool, Error> {
@@ -269,8 +267,9 @@ fn take(store: &mut Connection, change: &Connection, step: &Step, since: i64) ->
     }
     // (that of a chat that turns out to be too old, or none, goes at its end. How many it had only counts for the ceiling)
     let has_text = had_text && (is_wanted || !is_end);
-    let so_many = if has_text { puts(change, id, before, chat, pieces)? } else { before + pieces.len() as i64 };
-    let tag = chat.map(|chat| tag_of(store, &sign_in_of(change, *root)?, chat)).transpose()?;
+    let so_many = if has_text { puts(change, id, before, chat, pieces)? } else { (before + pieces.len() as i64).min(Number::PLACES) };
+    let sign_in = change.prepare_cached("SELECT harness, account FROM root WHERE id = ?1")?.query_row([root], |row| sign_in(row, 0))?;
+    let tag = chat.map(|chat| tag_of(store, &sign_in, chat)).transpose()?;
     writes(change, id, step, chat.zip(tag), (has_text, so_many))?;
     Ok(true)
 }
@@ -295,9 +294,6 @@ fn writes(change: &Connection, id: i64, step: &Step, chat: Option<(&Chat, Tag)>,
     );
     change.prepare_cached(&sql)?.execute(params_from_iter(its))?;
     Ok(())
-}
-fn sign_in_of(change: &Connection, root: i64) -> Result<SignIn, Error> {
-    Ok(change.prepare_cached("SELECT harness, account FROM root WHERE id = ?1")?.query_row([root], |row| sign_in(row, 0))?)
 }
 
 // ---- texts

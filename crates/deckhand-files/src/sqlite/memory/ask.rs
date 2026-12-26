@@ -181,9 +181,9 @@ fn of(readings: Where) -> Where {
 fn blob(tag: Tag) -> String {
     format!("x'{:016x}'", u64::from_be_bytes(tag))
 }
-/// Any of these words. Each is one as the index cuts them, whatever is in it.
+/// Any of these words. Each is one as the index cuts them, whatever is in it, and an empty one is none.
 fn any(words: &[&str]) -> String {
-    words.iter().map(|word| format!("\"{}\"", word.replace('"', "\"\"").replace('\0', " "))).collect::<Vec<_>>().join(" OR ")
+    words.iter().filter(|word| !word.is_empty()).map(|word| format!("\"{}\"", word.replace('"', "\"\"").replace('\0', " "))).collect::<Vec<_>>().join(" OR ")
 }
 
 impl Index {
@@ -273,11 +273,12 @@ impl Index {
 
     /// The best pieces with any of these words, by plain BM25: one of each chat.
     pub fn search(&self, sees: &Sees, words: &[&str], filter: &Filter, skip: usize, most: usize) -> Result<Vec<Hit>, Error> {
+        let words = any(words);
         if words.is_empty() {
             return Ok(vec![]);
         }
         let theirs = self.theirs(sees)?;
-        let mut which = Where::new("words MATCH ?", [any(words).into()]);
+        let mut which = Where::new("words MATCH ?", [words.into()]);
         which.and(self.texts(sees, &theirs)?);
         if *filter != (Filter { since: filter.since, ..Filter::default() }) {
             let Where { sql, values } = self.filtered(filter, &theirs)?;
@@ -320,12 +321,13 @@ impl Index {
     /// Which of these words are in nothing that they may see.
     pub fn nowhere(&self, sees: &Sees, words: &[&str]) -> Result<Vec<String>, Error> {
         let theirs = self.texts(sees, &self.theirs(sees)?)?;
+        let words = || words.iter().filter(|word| !word.is_empty());
         // (all in one query: then who may see what is worked out once)
         let sql = format!("SELECT value FROM json_each(?) AS word WHERE NOT EXISTS (SELECT 1 FROM words WHERE words MATCH word.value AND ({}))", theirs.sql);
-        let asked = serde_json::Value::from_iter(words.iter().map(|word| any(&[word]))).to_string();
+        let asked = serde_json::Value::from_iter(words().map(|word| any(&[word]))).to_string();
         let mut nowhere = self.index.prepare(&sql)?;
         let nowhere = nowhere.query_map(params_from_iter([asked.into()].into_iter().chain(theirs.values)), |row| row.get(0))?.collect::<Result<BTreeSet<String>, _>>()?;
-        Ok(words.iter().filter(|word| nowhere.contains(&any(&[word]))).map(|word| (*word).to_owned()).collect())
+        Ok(words().filter(|word| nowhere.contains(&any(&[word]))).map(|word| (*word).to_owned()).collect())
     }
 
     /// The chats, the newest first, also those whose text isn't kept. Without helpers: those hang below the one that started them.
@@ -342,9 +344,9 @@ impl Index {
     /// The helpers that a chat started, the newest first.
     pub fn helpers(&self, sees: &Sees, harness: Harness, conversation: &str) -> Result<Vec<Listing>, Error> {
         let theirs = self.theirs(sees)?;
-        let mut which = theirs.speech.has("tag");
-        let started = "EXISTS (SELECT 1 FROM reading AS its WHERE its.path = chat.parent AND its.root = chat.root AND its.conversation = ?)";
-        which.and(Where::new(format!("harness = ? AND {started}"), [harness.name().to_owned().into(), conversation.to_owned().into()]));
+        let (mut which, its) = (theirs.speech.has("tag"), theirs.speech.has("its.tag"));
+        let started = format!("EXISTS (SELECT 1 FROM reading AS its WHERE its.path = chat.parent AND its.root = chat.root AND its.conversation = ? AND {})", its.sql);
+        which.and(Where::new(format!("harness = ? AND {started}"), [harness.name().to_owned().into(), conversation.to_owned().into()].into_iter().chain(its.values)));
         which.sql += " ORDER BY ended DESC, tag";
         Ok(self.listings(which, &theirs)?.into_iter().map(|it| it.is).collect())
     }

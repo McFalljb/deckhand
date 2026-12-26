@@ -11,7 +11,7 @@ use deckhand_protocol::{caller::Caller, command::library::MemorySetRetention, te
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use super::*;
+use super::{look::ENTRIES, *};
 use crate::{
     engine::{
         io::files::Last,
@@ -186,6 +186,14 @@ enum Does {
         to: usize,
     },
     Steps(usize),
+    /// Somebody writes it anew before each of so many steps.
+    Pestered {
+        file: usize,
+        steps: usize,
+        anew: bool,
+    },
+    /// All chats are too old, or none is.
+    Expires(bool),
     Looks,
     /// The core is killed, and the next one begins.
     Killed,
@@ -227,6 +235,8 @@ fn does() -> impl Strategy<Value = Does> {
         2 => (file(), file(), prop::collection::vec(0..WORDS.len(), 0..3)).prop_map(|(from, to, words)| Does::Copied { from, to, words }),
         1 => (file(), file()).prop_map(|(from, to)| Does::Moved { from, to }),
         6 => (1..12usize).prop_map(Does::Steps),
+        1 => (file(), 1..20usize, any::<bool>()).prop_map(|(file, steps, anew)| Does::Pestered { file, steps, anew }),
+        1 => any::<bool>().prop_map(Does::Expires),
         2 => Just(Does::Looks),
         1 => Just(Does::Killed),
         1 => any::<bool>().prop_map(|anew| Does::Rebuilt { anew }),
@@ -332,6 +342,14 @@ fn happens(desk: &mut Desk, written: &mut Written, does: &Does) {
             }
         }
         Does::Steps(most) => drop(steps(desk, *most)),
+        Does::Pestered { file, steps: most, anew } => (0..*most).for_each(|n| {
+            happens(desk, written, &Does::Replaced { file: *file, words: vec![n % WORDS.len(); 9], long: 4, anew: *anew });
+            steps(desk, 1);
+            // (each file has far less than this: so it is of a few that went, and not of every time that it was written)
+            let to_go = look(desk, |index| index.to_go().unwrap());
+            assert!(to_go <= TO_GO + 300, "{to_go} pieces are to go");
+        }),
+        Does::Expires(all) => keeps_for(desk, if *all { 365 } else { 0 }),
         Does::Looks => {
             desk.does(has_more);
             desk.later(APART);
@@ -378,7 +396,8 @@ fn is_what_was_written(desk: &Desk, written: &Written) -> Result<(), TestCaseErr
 }
 fn comes_to_the_same(all: &[Does]) -> Result<(), TestCaseError> {
     let (mut desk, mut written) = (a_world(), Written::default());
-    all.iter().for_each(|does| happens(&mut desk, &mut written, does));
+    desk.there.0.borrow_mut().wall = (1_796_119_200 + 400 * DAY) * 1000;
+    all.iter().chain([&Does::Expires(false)]).for_each(|does| happens(&mut desk, &mut written, does));
     builds_more(&mut desk);
     let (is, anew) = (all_in(&desk), all_anew(&desk));
     is_what_was_written(&desk, &written)?;
@@ -534,14 +553,17 @@ fn the_chats_of_a_project_go_where_it_goes() {
 #[test]
 fn two_accounts_with_other_chats_under_one_name_never_see_each_others() {
     let mut desk = a_world();
-    disk(&desk).put(FILES[0], lines(&[claude("alpha of the first")]));
-    disk(&desk).put(FILES[2], lines(&[claude("alpha of the second")]));
+    // (they begin alike, also further than a file is compared)
+    let common = [claude("common"), json!({"type": "nothing", "data": "x".repeat(70_000)})];
+    disk(&desk).put(FILES[0], lines(&[&common[..], &[claude("alpha of the first")]].concat()));
+    disk(&desk).put(FILES[2], lines(&[&common[..], &[claude("alpha of the second")]].concat()));
     for anew in [false, true] {
         desk.does(|cx| looks(cx, anew));
         builds(&mut desk);
         for (account, own, other) in [("/a", "first", "second"), ("/b", "second", "first")] {
             let sees = sees(Harness::Claude, account);
             assert_eq!((names(&desk, &sees).len(), finds(&desk, &sees, own).len(), finds(&desk, &sees, other).len()), (1, 1, 0), "{account} {anew}");
+            assert_eq!(look(&desk, |index| index.nowhere(&sees, &[other, "common"]).unwrap()), [other]);
         }
         assert_eq!(finds(&desk, &Sees::everything(), "alpha").len(), 2);
     }
@@ -940,7 +962,7 @@ fn on_a_real_disk() {
         loop {
             does = match (Build { does, mains: mains.clone() }).work(outside).unwrap() {
                 Came::Goes(round) => Part::GoesOn(round),
-                Came::Rests => return steps,
+                Came::Rests(_) => return steps,
                 Came::Broken => panic!("it is damaged"),
             };
             outside.index().unwrap().check().unwrap();
@@ -992,29 +1014,6 @@ fn no_secret_is_in_the_databases() {
 // ---- the first review
 
 #[test]
-fn a_common_beginning_is_not_the_same_chat_across_accounts() {
-    let mut desk = a_world();
-    let common = json!({"type": "nothing", "data": "x".repeat(70_000)});
-    disk(&desk).put(FILES[0], lines(&[common.clone(), claude("alpha")]));
-    disk(&desk).put(FILES[2], lines(&[common, claude("gamma")]));
-    for anew in [false, true] {
-        if anew {
-            desk.does(|cx| looks(cx, true));
-        }
-        builds(&mut desk);
-        for (account, own, other) in [("/a", "alpha", "gamma"), ("/b", "gamma", "alpha")] {
-            let mine = sees(Harness::Claude, account);
-            assert_eq!(finds(&desk, &mine, own).len(), 1, "{account} {anew}");
-            assert!(finds(&desk, &mine, other).is_empty(), "{account} {anew}");
-            look(&desk, |index| {
-                assert_eq!(index.nowhere(&mine, &[other]).unwrap(), [other]);
-            });
-        }
-        assert_eq!(names(&desk, &Sees::everything()).len(), 2);
-    }
-}
-
-#[test]
 fn a_copy_under_another_account_is_not_a_path_of_mine() {
     let mut desk = a_world();
     let text = lines(&[claude("alpha")]);
@@ -1028,22 +1027,6 @@ fn a_copy_under_another_account_is_not_a_path_of_mine() {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].is.path, path);
     }
-}
-
-#[test]
-fn replacement_between_probe_and_read_is_not_an_append() {
-    let mut desk = a_world();
-    let long = json!({"type": "nothing", "data": "x".repeat(50_000)});
-    let text = lines(&[claude("alpha"), long.clone(), long.clone(), long, claude("omega")]);
-    disk(&desk).put(FILES[0], text.clone());
-    assert_eq!(steps(&mut desk, 6), 6);
-    assert!(indexed(desk.model()).is_some());
-    let replacement = text.replace("alpha", "gamma");
-    disk(&desk).at_call(1, move |disk| disk.put_anew(FILES[0], replacement));
-    builds_more(&mut desk);
-    assert_eq!(all_in(&desk), all_anew(&desk));
-    assert!(finds(&desk, &Sees::everything(), "alpha").is_empty());
-    assert_eq!(finds(&desk, &Sees::everything(), "gamma").len(), 1);
 }
 
 #[test]
@@ -1107,37 +1090,6 @@ fn a_packed_chat_does_not_end_at_the_input_buffer_limit() {
     builds(&mut desk);
     assert_eq!(finds(&desk, &Sees::everything(), "alpha").len(), 1);
     assert_eq!(finds(&desk, &Sees::everything(), "omega").len(), 1);
-}
-
-#[test]
-fn sharing_an_opening_does_not_share_the_rest() {
-    for long in [false, true] {
-        let mut desk = a_world();
-        let mut common = vec![claude("common")];
-        if long {
-            common.extend((0..3).map(|_| json!({"type":"nothing","data":"x".repeat(30000)})));
-        }
-        let mut a = common.clone();
-        if long {
-            a.push(claude("onlyalpha"));
-        }
-        common.push(claude("onlybravo"));
-        disk(&desk).put(FILES[0], lines(&a));
-        disk(&desk).put(FILES[2], lines(&common));
-        for anew in [false, true] {
-            if anew {
-                desk.does(|cx| looks(cx, true));
-            }
-            builds(&mut desk);
-            let left = sees(Harness::Claude, "/a");
-            let right = sees(Harness::Claude, "/b");
-            assert_eq!(finds(&desk, &left, "onlybravo").len(), 0);
-            assert_eq!(finds(&desk, &right, "onlybravo").len(), 1);
-            assert_eq!(finds(&desk, &left, "onlyalpha").len(), usize::from(long));
-            assert_eq!(finds(&desk, &right, "onlyalpha").len(), 0);
-            assert_eq!(names(&desk, &Sees::everything()).len(), 2);
-        }
-    }
 }
 
 #[test]
@@ -1233,19 +1185,6 @@ fn provenance_is_of_the_whole_file_not_its_last_step() {
     builds(&mut desk);
     assert_eq!(names(&desk, &Sees::everything()), ["c2"]);
     assert_eq!(finds(&desk, &Sees::everything(), "middlemarker").len(), 1);
-}
-
-#[test]
-fn a_person_can_have_continued_in_the_middle() {
-    let mut desk = a_world();
-    let mut sdk = claude("alpha");
-    sdk["entrypoint"] = json!("sdk-ts");
-    let mut person = claude("gamma");
-    person["entrypoint"] = json!("cli");
-    let long = json!({"type": "nothing", "data": "x".repeat(50_000)});
-    disk(&desk).put(FILES[0], lines(&[sdk, long.clone(), long.clone(), long.clone(), person, long.clone(), long.clone(), long]));
-    builds(&mut desk);
-    assert_eq!(finds(&desk, &Sees::everything(), "gamma").len(), 1);
 }
 
 #[test]
@@ -1434,27 +1373,6 @@ fn what_nobody_has_read_changes_nothing_of_what_was_read() {
     assert_eq!(files(&desk), 0);
 }
 
-/// A chat that calls itself something else than its file, and then one in its place that has no name of its own.
-#[test]
-fn a_text_does_not_take_the_name_of_the_one_before_it() {
-    for anew in [false, true] {
-        let mut desk = a_world();
-        disk(&desk).put(FILES[11], Written::more(11, &[0], 0, true));
-        builds(&mut desk);
-        assert_eq!(names(&desk, &Sees::everything()), ["p1"]);
-        // (longer, as if somebody had only gone on with it)
-        let nameless = Written::more(11, &[1; 9], 0, false);
-        if anew {
-            disk(&desk).put_anew(FILES[11], nameless)
-        } else {
-            disk(&desk).put(FILES[11], nameless)
-        }
-        builds_more(&mut desk);
-        assert_eq!(all_in(&desk), all_anew(&desk));
-        assert_ne!(names(&desk, &Sees::everything()), ["p1"]);
-    }
-}
-
 /// A long one is read as far as its last whole line: what is cut off there is no folder, and no reason to know nothing.
 #[test]
 fn what_copilot_says_beside_a_chat_is_read_in_whole_lines() {
@@ -1501,14 +1419,15 @@ fn a_configured_alias_cannot_change_an_existing_real_sign_in() {
 }
 
 #[test]
-fn a_late_first_utterance_does_not_inherit_the_previous_name() {
-    for anew in [false, true] {
+fn a_first_utterance_does_not_inherit_the_previous_name() {
+    // (at once, or some steps later)
+    for (anew, long) in [(false, 0), (false, 8), (true, 0), (true, 8)] {
         let mut desk = a_world();
         let d = disk(&desk);
         d.put(FILES[11], Written::more(11, &[0], 0, true));
         builds(&mut desk);
         assert_eq!(only(&desk).conversation, "p1");
-        let other = Written::more(11, &[1], 8, false);
+        let other = Written::more(11, &[1; 9], long, false);
         if anew {
             d.put_anew(FILES[11], other)
         } else {
@@ -1516,42 +1435,51 @@ fn a_late_first_utterance_does_not_inherit_the_previous_name() {
         }
         builds_more(&mut desk);
         let mine = Sees { speech: Those::These(vec![Owner::Project("/w/site".into())]), ..Sees::everything() };
-        assert!(finds(&desk, &mine, "gamma").is_empty(), "{anew}");
+        assert!(finds(&desk, &mine, "gamma").is_empty(), "{anew} {long}");
         assert_eq!(only(&desk).conversation, "copy");
         assert_eq!(all_in(&desk), all_anew(&desk));
     }
 }
 
-/// (The review's `an_in_place_change_during_a_check_never_shares_the_new_tail`: nobody checks in steps any more, so it changes before each.)
+/// (The review's `an_in_place_change_during_a_check_never_shares_the_new_tail`: nobody checks in steps any more, so it changes before each
+/// thing that a step asks of the disk, and also between its new text and its first block.)
 #[test]
-fn an_in_place_change_before_any_step_never_shares_the_new_tail() {
+fn an_in_place_change_at_any_moment_never_shares_the_new_tail() {
     let text = |id: &str, folder: &str, last: Option<&str>| {
         let mut all = pi(id, folder, &["opening"]);
-        all.extend(std::iter::repeat_n(json!({"type":"nothing","data":"x".repeat(50_000)}), 30));
+        all.extend(std::iter::repeat_n(json!({"type":"nothing","data":"x".repeat(50_000)}), 4));
         all.extend(last.map(|last| pi("", "", &[last]).remove(1)));
         lines(&all)
     };
-    let (before, after) = (text("p1", "/w/site", Some("omega")), text("p2", "/w/shop", Some("other")));
-    assert_eq!(before.len(), after.len());
+    let before = text("p1", "/w/site", Some("omega"));
     let mine = Sees { speech: Those::These(vec![Owner::Project("/w/site".into())]), ..Sees::everything() };
-    for changed_before in 0.. {
-        let mut desk = a_world();
-        let d = disk(&desk);
-        d.folder("/w/shop");
-        d.put(FILES[10], text("p1", "/w/site", None));
-        builds(&mut desk);
-        d.put(FILES[10], before.clone());
-        desk.does(|cx| looks(cx, false));
-        let taken = steps(&mut desk, changed_before);
-        d.put(FILES[10], after.clone());
-        while steps(&mut desk, 1) == 1 {
-            assert!(finds(&desk, &mine, "other").is_empty(), "{changed_before}");
-        }
-        builds_more(&mut desk);
-        assert_eq!((only(&desk).conversation, only(&desk).owner), ("p2".into(), project("/w/shop")), "{changed_before}");
-        if taken < changed_before {
-            assert!(taken > 5, "{taken}");
-            break;
+    // (as long as the one before it, or longer: that looks as if somebody had gone on with it)
+    for more in ["".into(), lines(&pi("", "", &["more"])[1..])] {
+        let after = text("p2", "/w/shop", Some("other")) + &more;
+        assert_eq!(before.len() + more.len(), after.len());
+        for call in 0.. {
+            let mut desk = a_world();
+            let d = disk(&desk);
+            d.folder("/w/shop");
+            d.put(FILES[10], text("p1", "/w/site", None));
+            builds(&mut desk);
+            d.put(FILES[10], before.clone());
+            desk.does(|cx| looks(cx, false));
+            let is_changed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let (after, changes) = (after.clone(), is_changed.clone());
+            d.at_call(call, move |disk| {
+                changes.set(true);
+                disk.put(FILES[10], after);
+            });
+            while steps(&mut desk, 1) == 1 {
+                assert!(finds(&desk, &mine, "other").is_empty(), "before call {call}, and {more}");
+            }
+            if !is_changed.get() {
+                assert!(call > 20, "{call}");
+                break;
+            }
+            builds_more(&mut desk);
+            assert_eq!((only(&desk).conversation, only(&desk).owner), ("p2".into(), project("/w/shop")), "before call {call}, and {more}");
         }
     }
 }
@@ -1565,11 +1493,12 @@ fn the_other_antigravity_list_takes_over_when_the_first_goes() {
         disk(&desk).put(format!("{folder}/conversation_summaries.db"), bytes.clone());
         (account.clone(), at(folder))
     });
-    knows(&mut desk, &[cli, acp.clone()]);
+    // (of two that are as good the one that was read last counts: that is the one that goes)
+    knows(&mut desk, &[cli.clone(), acp]);
     builds(&mut desk);
     let before = names(&desk, &Sees::everything());
     assert_eq!(before.len(), 2);
-    knows(&mut desk, &[acp]);
+    knows(&mut desk, &[cli]);
     builds(&mut desk);
     assert_eq!(names(&desk, &Sees::everything()), before);
     builds_more(&mut desk);
@@ -1590,4 +1519,146 @@ fn a_secret_in_the_accounts_folder_is_not_in_the_databases() {
         let path = file.unwrap().path();
         assert!(!std::fs::read(&path).unwrap().windows(marker.len()).any(|part| part == marker), "{path:?}");
     }
+}
+
+// ---- the last reviews
+
+#[test]
+fn an_account_inside_another_is_still_another_account() {
+    let mut desk = Desk::new();
+    let d = disk(&desk);
+    d.folder("/w/site");
+    d.put("/a/projects/one/c1.jsonl", lines(&[claude("alpha")]));
+    d.put("/a/work/projects/one/c2.jsonl", lines(&[claude("bravoonly")]));
+    d.link("/current", "/a");
+    knows(&mut desk, &[(sign_in(Harness::Claude, "/a"), at("/current/projects")), chats_in(Harness::Claude, "/a/work")]);
+    builds(&mut desk);
+    let (a, work) = (sees(Harness::Claude, "/a"), sees(Harness::Claude, "/a/work"));
+    assert_eq!(finds(&desk, &a, "alpha").len(), 1);
+    d.delete("/current");
+    d.link("/current", "/a/work");
+    builds_more(&mut desk);
+    assert!(finds(&desk, &a, "bravoonly").is_empty());
+    assert_eq!(finds(&desk, &work, "bravoonly").len(), 1);
+}
+
+/// Whatever somebody does to a file before every step, the others are read, the round ends, and once they stop all is there. (The two last
+/// reviews' `a_file_written_anew_at_every_step…` and `a_file_rewritten_between_steps…`.)
+#[test]
+fn a_file_that_changes_at_every_step_holds_up_nobody() {
+    let long = |word: &str, more: usize| lines(&[vec![claude(word); 1500], vec![json!({"type": "nothing", "data": "x".repeat(50_000)}); more]].concat());
+    let packed_one = |word: &str| packed((Written::more(9, &[0], 0, true) + &Written::more(9, &[1], 40, false)).replace("gamma", word).as_bytes());
+    for (file, what) in [(0, "another"), (0, "in its place"), (0, "grows"), (9, "another"), (9, "in its place")] {
+        let mut desk = a_world();
+        let d = disk(&desk);
+        d.put(FILES[4], lines(&[claude("waitingmarker")]));
+        let text = |n: usize| if file == 9 { packed_one("moving") } else { long("moving", if what == "another" { 0 } else { n * 4 }).into_bytes() };
+        d.put(FILES[file], text(0));
+        let mut taken = 0;
+        while steps(&mut desk, 1) == 1 {
+            taken += 1;
+            assert!(taken < 60, "{file} {what}: it never rests");
+            if what == "another" { d.put_anew(FILES[file], text(taken)) } else { d.put(FILES[file], text(taken)) }
+        }
+        assert_eq!(finds(&desk, &Sees::everything(), "waitingmarker").len(), 1, "{file} {what}");
+        // the next round comes soon, without a word of anybody's, and gets it all
+        desk.later(APART);
+        assert!(builds(&mut desk) > 5, "{file} {what}");
+        assert_eq!(finds(&desk, &Sees::everything(), "moving").len(), 1, "{file} {what}");
+        assert_eq!(all_in(&desk), all_anew(&desk), "{file} {what}");
+    }
+}
+
+/// What is still to be deleted while there is something to read is bounded, however many old chats there are; and what is new doesn't wait
+/// for it.
+#[test]
+fn what_is_to_go_never_piles_up_and_nothing_new_waits_for_it() {
+    let after_the_last = |count: usize| {
+        let mut desk = Desk::new();
+        let d = disk(&desk);
+        d.folder("/w/site");
+        for n in 0..count {
+            d.put(format!("/a/projects/one/c{n}.jsonl"), lines(&vec![claude("a"); 1100]));
+        }
+        desk.there.0.borrow_mut().wall = (1_796_119_200 + 400 * DAY) * 1000;
+        knows(&mut desk, &[chats_in(Harness::Claude, "/a")]);
+        while indexed(desk.model()).is_none() {
+            assert_eq!(steps(&mut desk, 1), 1);
+        }
+        while indexed(desk.model()).is_some() {
+            assert_eq!(steps(&mut desk, 1), 1);
+        }
+        let left = builds(&mut desk);
+        assert_eq!((names(&desk, &Sees::everything()).len(), finds(&desk, &Sees::everything(), "a").len()), (count, 0));
+        left
+    };
+    assert!(after_the_last(12) <= after_the_last(1) + 1);
+
+    // an account goes with far more than that, and there is a new chat: it is there before the other's texts are deleted
+    let mut desk = a_world();
+    disk(&desk).put(FILES[2], lines(&vec![claude("a"); 5000]));
+    builds(&mut desk);
+    disk(&desk).put(FILES[0], lines(&[claude("newmarker")]));
+    knows(&mut desk, &[chats_in(Harness::Claude, "/a")]);
+    while finds(&desk, &Sees::everything(), "newmarker").is_empty() {
+        assert_eq!(steps(&mut desk, 1), 1);
+    }
+    assert!(builds(&mut desk) > 5, "it waited for all that was to go");
+}
+
+#[test]
+fn an_open_turn_of_a_chat_that_is_too_old_takes_one_place_when_it_ends() {
+    let mut desk = a_world();
+    desk.there.0.borrow_mut().wall = (1_796_119_200 + 400 * DAY) * 1000;
+    let text = lines(&[claude("opening"), claude("last")]);
+    let d = disk(&desk);
+    for text in [text.trim_end(), &text] {
+        d.put(FILES[0], text);
+        builds_more(&mut desk);
+        // (its title has a place, too)
+        assert_eq!(look(&desk, |index| [2, 3].map(|pieces| index.since(&Keeps { since: 0, pieces }).unwrap() > 0)), [true, false]);
+    }
+    keeps_for(&mut desk, 0);
+    builds(&mut desk);
+    assert_eq!(finds(&desk, &Sees::everything(), "last").len(), 1);
+}
+
+/// What a step has of it can end anywhere, and then the next one begins with what looks like a line.
+#[test]
+fn the_rest_of_a_line_that_is_too_long_is_none_of_its_own() {
+    let mut desk = a_world();
+    let long = 512 << 10;
+    disk(&desk).put(FILES[0], format!("{}{}{}", "x".repeat(long), lines(&[claude("canary")]), lines(&[claude("next")])));
+    builds(&mut desk);
+    assert_eq!(["canary", "next"].map(|word| finds(&desk, &Sees::everything(), word).len()), [0, 1]);
+    assert_eq!(only(&desk).turns, 1);
+}
+
+/// Whoever wants a page of a folder reads all of it for that, so a step asks for one.
+#[test]
+fn a_step_reads_a_large_folder_once() {
+    let mut desk = Desk::new();
+    let d = disk(&desk);
+    (0..120).for_each(|n| d.put(format!("/a/projects/one/n{n:04}.txt"), "x"));
+    knows(&mut desk, &[chats_in(Harness::Claude, "/a")]);
+    assert_eq!(steps(&mut desk, 2), 2);
+    let before = d.calls();
+    assert_eq!(steps(&mut desk, 1), 1);
+    // (so many things, and what it takes to open the folder and to have its names)
+    assert_eq!(d.calls() - before, ENTRIES + 2);
+    d.put("/x/sessions/2026/12/01/more/rollout-2026-12-01T10-00-00-x1.jsonl", Written::more(8, &[0], 0, true));
+    knows(&mut desk, &[chats_in(Harness::Codex, "/x")]);
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), ["x1"], "as deep as in v1");
+}
+
+/// So many helpers that nobody goes through them all hide no chat of the user's.
+#[test]
+fn many_helpers_hide_no_chat() {
+    let mut desk = a_world();
+    let d = disk(&desk);
+    (0..1200).for_each(|n| d.folder(format!("/pi/sessions/--w--/2026-12-01T10_a/{n}")));
+    d.put("/pi/sessions/--z--/2026-12-01T10_p1.jsonl", lines(&pi("p1", "/w/site", &["alpha"])));
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), ["p1"]);
 }

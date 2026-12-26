@@ -25,9 +25,9 @@ use crate::{
 };
 
 /// Things that a step looks at.
-const ENTRIES: usize = if cfg!(test) { 40 } else { 2000 };
+pub const ENTRIES: usize = if cfg!(test) { 40 } else { 2000 };
 /// Things in one folder with chats, with all below it. v1 had 80,000.
-const ENTRIES_MAX: usize = 200_000;
+const ENTRIES_MAX: usize = if cfg!(test) { 1000 } else { 200_000 };
 /// Of Antigravity's list, which is read whole.
 const LIST_MAX: usize = 64 << 20;
 
@@ -38,46 +38,35 @@ pub struct ChatsIn {
     pub account: Option<Place>,
     pub folder: Place,
 }
-/// Where its chats really are.
-enum Really {
-    Here(Place),
-    /// Its harness has none. (It would have them here.)
-    Nowhere(Place),
-    /// Nobody can say. What was found there before stays.
-    Unknown,
-}
 impl ChatsIn {
     /// As the index knows it: by what somebody has configured, wherever that leads today.
     pub fn root(&self) -> Root {
         Root { sign_in: Account { harness: self.harness, folder: self.account.clone().map(String::from) }, folder: self.folder.clone().into() }
     }
-    /// The folder of an account can be a link: then that is where the user has it. **The one with its chats can't,** and it has to lie in
-    /// that account's, wherever that leads now: what is elsewhere can be another account's, and would be this one's then.
-    fn really(&self, files: &mut dyn Files) -> Really {
-        let Ok(found) = files.at(&self.folder, Last::Itself) else { return Really::Unknown };
-        let mut holds = |account| files.at(account, Last::Followed).is_ok_and(|it| it.real.way_to(&found.real).is_some());
-        if !self.account.as_ref().is_none_or(&mut holds) {
-            return Really::Unknown;
-        }
-        match found.is {
-            Some(is) if is.kind == Kind::Folder => Really::Here(found.real),
-            Some(_) => Really::Unknown,
-            // (else the account is missing, or the disk that it is on)
-            None if found.real.folder().is_some_and(|account| files.at(&account, Last::Followed).is_ok_and(|it| it.is.is_some())) => Really::Nowhere(found.real),
-            None => Really::Unknown,
-        }
+    /// Where its chats really are, and whether there are any. `None`: nobody can say, and what was found there before stays.
+    ///
+    /// The folder of an account can be a link: then that is where the user has it. **The one with its chats can't,** and it has to lie right
+    /// in that account's, wherever that leads now, as with every harness: what is elsewhere, also further down in it, can be another
+    /// account's, and would be this one's then.
+    fn really(&self, files: &mut dyn Files) -> Option<(Place, bool)> {
+        let found = files.at(&self.folder, Last::Itself).ok()?;
+        let above = found.real.folder()?;
+        let account = files.at(self.account.as_ref().unwrap_or(&above), Last::Followed).ok()?;
+        // (if there are none, the account is there: else it is missing, or the disk that it is on)
+        let is_so = account.real == above && account.is.is_some() && found.is.as_ref().is_none_or(|is| is.kind == Kind::Folder);
+        is_so.then_some((found.real, found.is.is_some()))
     }
 }
 
 /// Somebody looks into one of the folders, and has come this far.
 #[derive(Debug, PartialEq)]
 pub struct Look {
-    /// `None`: it is nobody's any more, so nothing is there.
-    of: Option<ChatsIn>,
+    of: ChatsIn,
     /// Its number in the index. `None`: they haven't begun.
     root: Option<i64>,
-    /// The folders down to where they are, and in each the last name that they have seen.
-    at: Vec<(Place, Option<Way>)>,
+    /// The folders that are left, and of each the last name that they have seen. Those further down come later: so it is helpers that are
+    /// passed over if there is too much, and no chat of the user's.
+    at: VecDeque<(Place, Option<Way>)>,
     entries: usize,
     /// Whether they could look at everything so far. If not, what they don't find isn't gone.
     is_whole: bool,
@@ -86,20 +75,12 @@ pub struct Look {
 }
 impl Look {
     pub fn at(of: &ChatsIn) -> Self {
-        Self { of: Some(of.clone()), root: None, at: vec![], entries: 0, is_whole: true, seen: BTreeSet::new() }
-    }
-    pub fn nobodys(root: i64) -> Self {
-        Self { of: None, root: Some(root), at: vec![], entries: 0, is_whole: true, seen: BTreeSet::new() }
+        Self { of: of.clone(), root: None, at: VecDeque::new(), entries: 0, is_whole: true, seen: BTreeSet::new() }
     }
     /// What is left of it, if anything is. `round` hears what there is to read.
     pub fn step(mut self, outside: &mut dyn Outside, round: &mut Round, mains: &Mains) -> Result<Option<Self>, Failed> {
-        let root = match self.root {
-            Some(root) => root,
-            None => match self.begins(outside, round)? {
-                Some(root) => root,
-                None => return Ok(None),
-            },
-        };
+        let root = if self.root.is_some() { self.root } else { self.begins(outside, round)? };
+        let Some(root) = root else { return Ok(None) };
         if !self.at.is_empty() {
             let InFolder { harness, real } = &round.folders[&root];
             let found = match harness {
@@ -116,7 +97,7 @@ impl Look {
                 round.all += 1;
                 if !is_behind {
                     round.oldest = round.oldest.min(file.stamp.written);
-                } else if self.of.as_ref().is_some_and(|of| of.harness != Harness::Antigravity) {
+                } else if self.of.harness != Harness::Antigravity {
                     round.reads.insert((Reverse(file.stamp.written), root, file.path.clone()), file);
                 }
             }
@@ -127,65 +108,40 @@ impl Look {
     }
     /// `None`: nobody can say what is there.
     fn begins(&mut self, outside: &mut dyn Outside, round: &mut Round) -> Result<Option<i64>, Failed> {
-        let of = self.of.as_ref().expect("somebody's");
-        let real = match of.really(outside.files()) {
-            Really::Unknown => return Ok(None),
-            Really::Here(real) => {
-                self.at = vec![(real.clone(), None)];
-                real
-            }
-            Really::Nowhere(real) => real,
-        };
-        self.root = outside.index()?.root(&of.root(), &String::from(real.clone()))?;
-        round.folders.extend(self.root.map(|root| (root, InFolder { harness: of.harness, real })));
+        let Some((real, has_some)) = self.of.really(outside.files()) else { return Ok(None) };
+        self.at.extend(has_some.then(|| (real.clone(), None)));
+        self.root = outside.index()?.root(&self.of.root(), &String::from(real.clone()))?;
+        round.folders.extend(self.root.map(|root| (root, InFolder { harness: self.of.harness, real })));
         Ok(self.root)
     }
 
     /// The next files with chats. Once there is nothing more to see, `at` is empty.
     fn walk(&mut self, files: &mut dyn Files, harness: Harness, real: &Place) -> Vec<Listed> {
-        let (mut room, mut found) = (ENTRIES, vec![]);
-        // (what was read of each folder and not looked at yet. The next step reads it again)
-        let mut pages: Vec<Option<Unseen>> = self.at.iter().map(|_| None).collect();
-        while let (Some((folder, after)), Some(page)) = (self.at.last_mut(), pages.last_mut()) {
-            let Some(Unseen { entries, more }) = page else {
-                if room == 0 {
-                    break;
-                }
-                // (there has to be room for what is in the folders in it)
-                match files.page(folder, after.as_ref(), room.div_ceil(2)) {
-                    Ok(Page { entries, more }) => {
-                        room = room.saturating_sub(entries.len() + 1);
-                        self.entries += entries.len();
-                        *page = Some(Unseen { entries: entries.into(), more });
-                    }
-                    Err(_) => {
-                        self.is_whole = false;
-                        self.at.pop();
-                        pages.pop();
-                    }
-                }
+        let (mut room, mut found, mut rest) = (ENTRIES, vec![], vec![]);
+        while room > 0
+            && let Some((folder, after)) = self.at.pop_front()
+        {
+            let Ok(Page { entries, more }) = files.page(&folder, after.as_ref(), room) else {
+                self.is_whole = false;
                 continue;
             };
-            let Some((name, is)) = entries.pop_front() else {
-                match more.take() {
-                    Some(more) => (*after, *page) = (Some(more), None),
-                    None => drop((self.at.pop(), pages.pop())),
+            room = room.saturating_sub(entries.len() + 1);
+            self.entries += entries.len();
+            for (name, is) in entries {
+                // (one whose name isn't text is none of a harness's)
+                let Some(path) = name.from(&folder) else { continue };
+                if is.kind == Kind::File {
+                    found.extend(listed(harness, real, &path, &is));
+                } else if is.kind == Kind::Folder && real.way_to(&path).is_some_and(|way| way.split('/').count() <= harness.depth() && harness.enters(way)) {
+                    self.at.push_back((path, None));
                 }
-                continue;
-            };
-            let path = name.from(folder);
-            *after = Some(name);
-            // (one whose name isn't text is none of a harness's)
-            let Some(path) = path else { continue };
-            if is.kind == Kind::File {
-                found.extend(listed(harness, real, &path, &is));
-            } else if is.kind == Kind::Folder && self.at.len() <= harness.depth() && real.way_to(&path).is_some_and(|way| harness.enters(way)) {
-                self.at.push((path, None));
-                pages.push(None);
             }
+            // (the next step's: whoever gives a page reads the whole folder for it)
+            rest.extend(more.map(|more| (folder, Some(more))));
         }
+        rest.into_iter().for_each(|it| self.at.push_front(it));
         if self.entries > ENTRIES_MAX {
-            (self.at, self.is_whole) = (vec![], false);
+            (self.at, self.is_whole) = (VecDeque::new(), false);
         }
         found
     }
@@ -223,11 +179,6 @@ fn on_the_list(root: i64, file: Listed, it: antigravity::Summary, owner: Option<
     let chat = Chat { conversation: it.conversation, owner, title: it.title, model: Clean::default(), role: Clean::default(), started: ended, ended, turns: 0, work: Work::default() };
     let so_far = SoFar { stamp: file.stamp, at: 0, ends: vec![], reader: String::new() };
     Step { root, file, begins: true, is_end: true, so_far, chat: Some(chat), pieces: vec![] }
-}
-/// Of a page of a folder.
-struct Unseen {
-    entries: VecDeque<(Way, Thing)>,
-    more: Option<Way>,
 }
 fn listed(harness: Harness, real: &Place, path: &Place, is: &Thing) -> Option<Listed> {
     let way = real.way_to(path)?;

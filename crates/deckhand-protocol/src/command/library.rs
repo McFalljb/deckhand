@@ -27,6 +27,8 @@ args! {
     pub struct MemoryPin { note: NoteRef, pinned: bool }
     pub struct MemoryLock { note: NoteRef, locked: bool }
     pub struct MemoryMove { note: NoteRef, owner: NoteOwner }
+    /// What `ledger.undo` does with a change of a note: it is as it was before that. What was forgotten comes back only so.
+    pub struct MemoryUndo { change: ChangeId }
     /// Without a query: the tables there are.
     pub struct MemorySql { ; query: SomeText, limit: Positive }
     pub struct MemoryRebuild { ; from_scratch: bool }
@@ -68,8 +70,8 @@ wire! {
     pub struct TurnRow { turn: u32, speaker: Speaker, first_line: String }
     pub struct NoteRow { note: NoteRef, text: Text, date: Wall, owner: NoteOwner, author: Caller, pinned: bool, locked: bool ; owner_name: Line, chats: Vec<ConversationId>, error: Text }
     pub struct NoteReply { note: NoteRef, owner: NoteOwner ; change: ChangeId }
-    /// The chat where it was said stays, and this says which.
-    pub struct ForgetReply { note: NoteId, change: ChangeId ; still_in: Vec<ConversationId> }
+    /// The chat where it was said stays, and this says which. `also`: other notes that say the same to some of the same agents. They stay.
+    pub struct ForgetReply { note: NoteId, change: ChangeId ; still_in: Vec<ConversationId>, also: Vec<NoteRef> }
     /// `truncated`: there are more rows than these. `chats_left_out`: there are more chats than one query looks at, so a count
     /// can be too low.
     pub struct SqlReply { columns: Vec<String>, rows: Vec<Vec<Cell>>, truncated: bool, chats_left_out: bool ; tables: BTreeMap<String, Vec<String>> }

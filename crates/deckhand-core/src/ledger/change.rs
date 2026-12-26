@@ -228,13 +228,17 @@ pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<Chang
     Ok((change, on::end_of(&change, CHANGE_WAIT)))
 }
 /// Something was chosen that is only in the store, like a setting for agents: in this very unit. `what`: which one, the same each time.
-/// `back`: the command that sets it as it was before. An undo has that done by the rights of whoever wants it, and then this is that undo: so
-/// that command calls this, too, in the unit in which it sets it. (If it waits before that, and somebody chooses anew, it is refused.)
-pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back: impl Into<Command>) -> ChangeId {
+/// `back`: the command that sets it as it was before, which can name this change. An undo has that done by the rights of whoever wants it,
+/// and then this is that undo: so that command calls this, too, in the unit in which it sets it. (If it waits before that, and somebody
+/// chooses anew, it is refused.) `undoes`: the change that this sets back, if that command knows it: then it is that undo by itself, too,
+/// also if nobody asked the ledger for it. (One of another kind isn't undone by it.) **Whoever names one has asked before** whether it can go
+/// back, by [`can_go_back`](super::can_go_back): it panics if it can't.
+pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, undoes: Option<ChangeId>, back: impl FnOnce(ChangeId) -> Command) -> ChangeId {
+    assert!(undoes.is_none_or(|id| undo::why_not(cx.model, id).is_none()), "whoever names what this sets back asks `can_go_back` first");
     let change = cx.new_id();
-    let parts = vec![Piece::Choice { what, back: Box::new(back.into()) }];
-    let is_same = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(|row| parts[0].covers(&row.parts[0]));
-    let undoes = undo::undone_by_this(cx).map(|(id, _)| id).filter(is_same);
+    let parts = vec![Piece::Choice { what, back: Box::new(back(change)) }];
+    let is_same = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(|row| row.kind == kind && parts[0].covers(&row.parts[0]));
+    let undoes = undoes.or_else(|| undo::undone_by_this(cx).map(|(id, _)| id)).filter(is_same);
     let row = Row { parts, undoes, ..Row::new(cx, kind, action.as_str()) };
     cx.model.ledger.changes.insert(change, row);
     undo::takes_effect(cx, change);
@@ -553,7 +557,6 @@ fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotB
         cx.lasts();
         forget_kept(cx, id);
         cx.model.ledger.changes.remove(&id);
-        cx.tell(News::WentBack(id));
         return cx.end_of::<ChangeId>(&id, &Err(why.clone()));
     }
     if stays.iter().any(|(_, it)| !it.theirs) {
@@ -616,7 +619,6 @@ pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
         forget_kept(cx, id);
         cx.model.ledger.changes.remove(&id);
         cx.model.ledger.due.remove(&Due::Back(id));
-        cx.tell(News::WentBack(id));
     } else {
         // (the next try passes it over)
         cx.model.ledger.changes.change(&id).expect("just found").stands = Stands::UnderWay { came, left, known };

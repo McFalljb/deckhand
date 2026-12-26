@@ -35,11 +35,14 @@ const FACTS = {
   reload: ['several', 'other_account'],
   restart: ['several', 'other_account'],
   job_text: ['beyond_author'],
+  new_note: ['pinned'],
   app: ['listed'],
   setting: ['guarded', 'window'],
   harness_setting: ['guarded', 'weakens'],
   extent: ['wide'],
 };
+/** Of the user's places only this machine's window may what has one of these: to change a pin is to pin, by a new note, too. */
+const AT_THE_WINDOW = ['wide', 'window', 'pinned'];
 /** The acts that change something which is still there when the agent is gone: §3.16 C, and v1's read-only sessions. */
 const LASTING = ['delete', 'write_files', 'write_library', 'write_note', 'curate_notes', 'write_skill', 'customise', 'change_settings'];
 /** What an agent whose sandbox only lets it read may change all the same: which of its own messages count as read. */
@@ -129,9 +132,11 @@ export async function authority(table = load('authority')) {
     const canBeHarmless = row.effect === 'may_start_programs' ? no : Or(row.about === 'new_agent' ? yes : no, act('close_tab', 'write_files', 'write_library', 'open_link'));
     const ownAgent = And(row.about === 'agent' || row.about === 'new_agent' ? yes : no, fact('started'), act('close_tab', 'message_agent'));
     const acts = And(row.act === null ? no : yes, Not(ownAgent), Not(And(t.harmless, canBeHarmless)));
-    const denied = Or(r.capability.eq(on('decision', 'deny')), And(acts, r.act.eq(on('decision', 'deny'))));
-    const lasting = when('lasting', And(Or(row.asks === 'unless_free' ? yes : no, fact('beyond_author')), Not(free)));
-    const asks = Or(lasting, r.capability.eq(on('decision', 'ask')), And(acts, r.act.eq(on('decision', 'ask'))));
+    // To save a note with a pin is a second act, too.
+    const also = when('also', fact('pinned'));
+    const denied = Or(r.capability.eq(on('decision', 'deny')), And(acts, r.act.eq(on('decision', 'deny'))), And(also, r.also.eq(on('decision', 'deny'))));
+    const lasting = when('lasting', And(Or(row.asks === 'unless_free' ? yes : no, fact('beyond_author'), fact('pinned')), Not(free)));
+    const asks = Or(lasting, r.capability.eq(on('decision', 'ask')), And(acts, r.act.eq(on('decision', 'ask'))), And(also, r.also.eq(on('decision', 'ask'))));
     const granted = And(fact('granted'), Not(strict));
     const unattended = when('unattended', And(job, asks, Not(granted)));
 
@@ -140,7 +145,7 @@ export async function authority(table = load('authority')) {
     // What agents share: notes and chats as far as the links go, and the rest in one's own project. Farther than that, and
     // for every change, it takes one that looks after all of Deckhand.
     const notes = row.agents.capability === 'memory' && row.act === null;
-    const shared = And(row.about === 'shared' && row.agents.capability !== 'agents' && off !== 'links' ? yes : no, t.at.gt(on('reach', notes ? 'linked_projects' : 'same_project')));
+    const shared = And((row.about === 'shared' || row.about === 'new_note') && row.agents.capability !== 'agents' && off !== 'links' ? yes : no, t.at.gt(on('reach', notes ? 'linked_projects' : 'same_project')));
     const beyond = Int.val(on('control', row.act === null && !notes ? 'workspace' : 'deckhand'));
     const takes = If(others, p.max(base, Int.val(on('control', 'workspace'))), If(shared, p.max(base, beyond), base));
 
@@ -155,7 +160,7 @@ export async function authority(table = load('authority')) {
     // (one certain agent is restarted only at its own machine)
     const one = off === 'one' ? no : And(row.about === 'restart' ? yes : no, Not(fact('several')), place === 'elsewhere' ? yes : far);
     const there = And(Not(one), Or(Not(far), row.users.elsewhere === 'allow' ? yes : no));
-    const windows = off === 'window' ? no : And(Or(fact('wide'), fact('window')), place === 'here' ? far : yes);
+    const windows = off === 'window' ? no : And(Or(...AT_THE_WINDOW.map(fact)), place === 'here' ? far : yes);
     const third = And(place === 'elsewhere' ? yes : no, far);
     const services = And(place === 'browser' && row.agents.capability === 'services' ? yes : no, far);
     return If(And(there, Not(windows), Not(third), Not(services)), Int.val(ANSWERS[row.users[place]]), Int.val(REFUSE));
@@ -166,10 +171,10 @@ export async function authority(table = load('authority')) {
   const flag = (names) => (name) => (names.includes(name) ? yes : no);
   const target = (at, flags) => ({ at: Int.val(on('reach', at)), harmless: flag(flags)('harmless'), ...Object.fromEntries(allFacts.map((name) => [name, flag(flags)(name)])) });
   await p.agrees('agents: the model answers as the program does', table.examples.map(([command, words, flags, answer]) => {
-    const [role, level, control, reach, capability, act, confinement, at] = words;
+    const [role, level, control, reach, capability, act, confinement, at, also] = words;
     const given = { role, level, control, reach, confinement };
     const r = Object.fromEntries(Object.entries(given).map(([scale, word]) => [scale, Int.val(on(scale, word))]));
-    Object.assign(r, { capability: Int.val(on('decision', capability)), act: Int.val(on('decision', act)), shell: flag(flags)('shell'), opens_tabs: flag(flags)('opens_tabs') });
+    Object.assign(r, { capability: Int.val(on('decision', capability)), act: Int.val(on('decision', act)), also: Int.val(on('decision', also)), shell: flag(flags)('shell'), opens_tabs: flag(flags)('opens_tabs') });
     return [agent(table.commands[command], r, target(at, flags)), ANSWERS[answer]];
   }));
   await p.agrees('the user: the model answers as the program does', table.users.map(([command, place, at, flags, answer]) => [user(table.commands[command], place, target(at, flags)), ANSWERS[answer]]));
@@ -177,7 +182,7 @@ export async function authority(table = load('authority')) {
   // ------------------------------------------------------------------------------- for every setting and every target
   function rights(name) {
     const scales = ['role', 'level', 'control', 'reach', 'confinement'].map((scale) => [scale, some(scale, `${name}_${scale}`)]);
-    const decisions = ['capability', 'act'].map((which) => [which, some('decision', `${name}_${which}`)]);
+    const decisions = ['capability', 'act', 'also'].map((which) => [which, some('decision', `${name}_${which}`)]);
     const all = [...scales, ...decisions];
     const r = Object.fromEntries(all.map(([key, [it]]) => [key, it]));
     r.shell = Bool.const(`${name}_shell`);
@@ -250,10 +255,16 @@ export async function authority(table = load('authority')) {
 
   const lasting = (off) => And(Not(r.level.eq(on('level', 'free'))), Or(
     among('about what a job will do', (row) => row.about === 'job_text', (row) => And(t.beyond_author, agent(row, r, t, off).eq(ALLOW))),
+    among('a note with a pin', (row) => row.about === 'new_note', (row) => And(t.pinned, agent(row, r, t, off).eq(ALLOW))),
     among('one that asks except on Free', (row) => row.asks === 'unless_free', (row) => agent(row, r, t, off).eq(ALLOW))));
   await p.never('a job that can do more than its author asks, except on Free', world, lasting());
   await p.caught('a job that can do more than its author, without that rule', world, lasting('lasting'));
   await p.sometimes('on Free it does not ask', world, any((row) => (row.about === 'job_text' ? And(t.beyond_author, agent(row, r, t).eq(ALLOW)) : no)));
+
+  const pins = (off) => among('a note with a pin', (row) => row.about === 'new_note', (row) => And(t.pinned, r.also.eq(on('decision', 'deny')), agent(row, r, t, off).gt(REFUSE)));
+  await p.never('who may not pin saves no note with a pin either', world, pins());
+  await p.caught('who may not pin saves one with a pin, if that were one act', world, pins('also'));
+  await p.sometimes('and saves one without', world, r.also.eq(on('decision', 'deny')), among('a note', (row) => row.about === 'new_note', (row) => agent(row, r, t).eq(ALLOW)));
 
   // (a row about a `new_agent` can't say whether it is Atlas. The only message among them is one with which an agent goes on, and for that
   // `sessions` in the core asks what `agent.send` would be told, too)
@@ -280,7 +291,7 @@ export async function authority(table = load('authority')) {
   await p.sometimes('the rest of what a harness is started with is set without a question', world, ofHarness((row) => agent(row, r, t).eq(ALLOW)));
 
   const notes = (off) => And(at.gt(on('reach', 'same_project')), r.control.lt(on('control', 'deckhand')),
-    among('a change of what is shared', (row) => row.about === 'shared' && row.act !== null, (row) => agent(row, r, t, off).gt(REFUSE)));
+    among('a change of what is shared', (row) => (row.about === 'shared' || row.about === 'new_note') && row.act !== null, (row) => agent(row, r, t, off).gt(REFUSE)));
   await p.never('outside its own project only who looks after all of Deckhand changes notes', world, notes());
   await p.caught('outside its own project nobody else changes notes, without that rule', world, notes('links'));
 
@@ -295,17 +306,17 @@ export async function authority(table = load('authority')) {
 
   // Whoever has less gets less: so narrowing the rights is all it takes to narrow what an agent can do.
   const less = rights('less');
-  const within = (but = '') => And(...['level', 'control', 'reach', 'capability', 'act'].filter((axis) => axis !== but).map((axis) => less[axis].le(r[axis])),
+  const within = (but = '') => And(...['level', 'control', 'reach', 'capability', 'act', 'also'].filter((axis) => axis !== but).map((axis) => less[axis].le(r[axis])),
     less.confinement.ge(r.confinement), Implies(less.shell, r.shell), Implies(less.opens_tabs, r.opens_tabs), less.role.eq(on('role', 'job')).eq(job));
   const more = any((row) => agent(row, r, t).lt(agent(row, less, t)));
   await p.never('who has at most the rights of another gets at most its answers', world, less.there, within(), more);
-  for (const axis of ['level', 'control', 'reach', 'capability', 'act']) {
+  for (const axis of ['level', 'control', 'reach', 'capability', 'act', 'also']) {
     await p.caught(`who has at most the rights of another, but for its ${axis}`, world, less.there, within(axis), more);
   }
 
   // --------------------------------------------------------------------------------------------- the user's own places
-  const places = ['extent', 'setting'].flatMap((about) => some_of(`about ${about}`, commands.filter(([, row]) => row.about === about))).map(([, row]) => row);
-  const away = (off) => Or(no, ...places.map((row) => And(Or(...FACTS[row.about].filter((name) => name === 'wide' || name === 'window').map((name) => t[name]), no), Or(user(row, 'browser', t, off).gt(REFUSE), user(row, 'elsewhere', t, off).gt(REFUSE)))));
+  const places = ['extent', 'setting', 'new_note'].flatMap((about) => some_of(`about ${about}`, commands.filter(([, row]) => row.about === about))).map(([, row]) => row);
+  const away = (off) => Or(no, ...places.map((row) => And(Or(...FACTS[row.about].filter((name) => AT_THE_WINDOW.includes(name)).map((name) => t[name]), no), Or(user(row, 'browser', t, off).gt(REFUSE), user(row, 'elsewhere', t, off).gt(REFUSE)))));
   await p.never('what is for the window here is refused to a browser and another machine', world, away());
   await p.caught('what is for the window here, without that rule', world, away('window'));
   const restarts = some_of('about restarting', commands.filter(([, row]) => row.about === 'restart')).map(([, row]) => row);

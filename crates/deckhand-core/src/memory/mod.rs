@@ -1,5 +1,8 @@
 //! Notes and chats: files, search, start-up text and forgetting.
 //!
+//! **A note that was forgotten is never found, told or written again, by nobody and on no way back** (an undo, a move, a kill in the middle,
+//! a full disk, another machine's text); **and one that wasn't is never lost.**
+//!
 //! **What others use** is in this file.
 //! - **Who may see and change what** is `Sees`, for every route. A command has it from `asked`; whoever tells an agent something by itself
 //!   from `unasked` or `at_start`. A query takes its sets, and `Sees::may` answers for a single row. It holds for one step. After a wait it
@@ -8,12 +11,22 @@
 //!   in which chat (`works_as`).
 //! - **The index of the chats** is told where they are (`chats_are_in`) and that somebody says more (`has_more`). What is asked of it, it
 //!   is asked with `finds`.
+//! - **Notes** are rows, and the store is all the truth there is. `notes` has all that somebody sees; what isn't in it is forgotten, or was never
+//!   said. An index follows by each one's `version`. What each pinned one takes at a start is `takes_at_start`, and `owner_told` says whose a note is.
+//! - **Whoever writes something else down for later agents** asks first: whether its text may be there at all (`a_text`), whether it says
+//!   something that was forgotten (`may_be_saved`), and whether agents may write any more today (`is_within_the_day`). `News::Forgotten` comes with
+//!   each forgetting, and `is_forgotten_by` says whether a text says that.
+//! - **Whoever brings notes in** says first what was forgotten (`brings_forgotten`), and then brings each note with its id (`brings_note`).
 
 mod access;
+mod close;
+mod forget;
 mod index;
 mod links;
+mod note;
 #[cfg(test)]
-mod proofs;
+pub(crate) mod proofs;
+mod scan;
 
 use std::collections::BTreeSet;
 
@@ -24,13 +37,14 @@ use deckhand_protocol::{
         desk::Done,
         library::{MemorySetEnabled, MemorySetRetention},
     },
-    id::{AgentId, ConversationId},
+    id::{AgentId, ChangeId, ConversationId, NoteId},
     view::SettingsView,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{
     engine::{Cx, Handle, Now, Outcome, command::stubs, tokens::Given},
+    ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     policy,
     views::See,
@@ -38,9 +52,12 @@ use crate::{
 };
 pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What};
 use access::{At, Route, Who};
+pub use forget::{Forgotten, brings_forgotten, is_forgotten_by, may_be_saved};
 pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
+pub use note::{Author, From, Note, Replaced, Source, brings_note, is_within_the_day, notes, takes_at_start, told as owner_told};
+pub use scan::a_text;
 
 state! {
     pub struct Memory {
@@ -49,6 +66,13 @@ state! {
         links: Kept<Pair, Link> = "memory_links",
         /// What the next round of the index has to do first.
         owed: Kept<(), index::Owed> = "memory_index",
+        notes: Kept<NoteId, Note> = "notes",
+        /// What each change of a note replaced.
+        replaced: Kept<ChangeId, Replaced> = "notes_replaced",
+        /// The last thing that the user decided about any note, or was asked about.
+        decided: Kept<(), ChangeId> = "notes_decided",
+        /// What was forgotten, by the change that did it.
+        forgotten: Kept<ChangeId, Forgotten> = "forgotten_notes",
 
         /// Told: the sign-in that the user has chosen for each harness.
         chosen: Live<SignIn, ()>,
@@ -90,15 +114,25 @@ pub enum News {
     Keeps { days: u32, wider: bool },
     /// Two projects find each other's from now on, or don't any more.
     Links,
+    /// A text was forgotten by this change: `is_forgotten_by`.
+    Forgotten(ChangeId),
 }
 impl Domain for Memory {
     fn start(cx: &mut Cx<'_>) {
+        let is_on = cx.model.memory.is_on();
+        ledger::notes_are_heard(cx, is_on);
         links::tells(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let model::News::Ledger(_) = news {
+            // (what a change replaced stays as long as that can be undone)
+            let over: Vec<_> = cx.model.memory.replaced.iter().map(|(id, _)| *id).filter(|id| !ledger::is_there(cx.model, *id)).collect();
+            over.iter().for_each(|id| drop(cx.model.memory.replaced.remove(id)));
+        }
         let model::News::Workspace(news) = news else { return };
         if let workspace::News::Stands { went } = news {
-            cx.model.memory.go_along(went);
+            let now = cx.new_id();
+            cx.model.memory.go_along(went, now);
             index::go_along(cx, went);
         }
         links::tells(cx);
@@ -111,6 +145,7 @@ impl Domain for Memory {
     }
     fn check(model: &Model) {
         links::check(model);
+        note::check(model);
     }
 }
 
@@ -172,7 +207,7 @@ fn sees(model: &Model, who: &Caller, route: Route) -> Sees {
     let mut place = At::default();
     if let Caller::Agent { agent, .. } = who {
         // (where nobody can say which project it is, it is none: a note would go astray)
-        place.project = policy::origin(model, agent).and_then(|origin| workspace::main_of(model, origin.project?)).cloned();
+        place.project = own_project(model, agent);
         place.linked = place.project.as_ref().map(|project| memory.linked_to(project)).unwrap_or_default();
         if let Some(runs) = memory.runs.get(agent) {
             (place.sign_in, place.conversation) = (Some(runs.sign_in.clone()), runs.conversation.clone());
@@ -180,6 +215,9 @@ fn sees(model: &Model, who: &Caller, route: Route) -> Sees {
     }
     let chosen = memory.chosen.iter().map(|(it, ())| it.clone()).collect();
     Sees::of(&Who { caller: who, asker: who.asker(&Given(model)), route, is_on: memory.is_on(), chosen, place })
+}
+fn own_project(model: &Model, agent: &AgentId) -> Option<Place> {
+    policy::origin(model, agent).and_then(|origin| workspace::main_of(model, origin.project?)).cloned()
 }
 /// Whose the chats and notes are of somebody who works in this real folder. It is the same whoever asks, and says nothing of whether they
 /// get in there.
@@ -193,6 +231,7 @@ impl Handle for MemorySetEnabled {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let before = cx.model.memory.is_on();
         cx.model.memory.sets(|set| set.on = self.on);
+        ledger::notes_are_heard(cx, self.on);
         if self.on != before {
             cx.tell(News::On(self.on));
         }
@@ -225,6 +264,6 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
 }
 
 stubs! {
-    library: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql;
+    library: MemorySearch MemoryOpen MemorySql;
     desk: ConversationSearch;
 }

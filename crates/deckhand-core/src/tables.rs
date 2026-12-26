@@ -209,7 +209,7 @@ commands! {
     docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
     activity: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
     usage: UsageRefresh UsageSetSources;
-    memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
+    memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemoryUndo MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
         MemoryLinkProjects ConversationSearch;
     library: SkillList SkillWrite SkillLint SkillGraduate SkillScope SkillTrust SkillVerify SkillRemove SkillPurge SkillRecordUse SkillAdopt AgentProfileList
         AgentProfileSet AgentProfileCreate AgentProfileClone AgentProfileRemove AgentProfileArchive AgentProfilePurge AgentProfileAdopt LibraryInstructions

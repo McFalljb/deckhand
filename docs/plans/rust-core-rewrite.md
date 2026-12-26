@@ -868,7 +868,7 @@ Memory tells the next agent **what happened here**: what was said, decided, trie
 | An agent in a project | Chats, notes and timelines of its project and of projects linked directly to it; notes for everyone; notes of a folder that holds its project. **From a linked project's chats only what was said, never tool output,** as in v1 | Notes of its own project that aren't locked, and its own project's timeline |
 | Atlas | Everything on this machine | Everything that isn't locked |
 | The user, in the window | Everything | Everything, locks included |
-| A paired browser, or the user of a paired machine | Notes and skills of which somebody knows whose they are. Of chats what is said, with the accounts that the user has chosen, **never tool output,** as in v1 | Such notes, if they aren't locked, as its permissions allow |
+| A paired browser, or the user of a paired machine | Notes and skills of which somebody knows whose they are. Of chats what is said, with the accounts that the user has chosen, **never tool output,** as in v1 | Such notes, if they aren't locked, as its permissions allow. It can neither pin a note nor undo a change: that takes this machine's window |
 | A job's agent | As an agent of the job's project. Without a project: notes and skills for everyone | The same, but nothing if it is read-only |
 | A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes and skills for everyone | Nothing |
 

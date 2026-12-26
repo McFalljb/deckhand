@@ -1,9 +1,8 @@
-//! The tables of the memory. Notes are in files that the user can read (`<owner>.md`), and nothing here replaces
-//! them.
+//! The tables of the memory. Notes, and what was forgotten, are the core's own rows ([`rows`](super::rows)), and nothing here replaces them.
 //!
-//! - [`STORE`] is what exists nowhere else: who owns a file of notes, what was forgotten, which project and account
-//!   a chat belongs to, and v1's history. It survives the end of the program, and a power cut if whoever writes asks for that.
-//! - [`INDEX`] is a cache of the notes, chats and skills, built from their files. Losing it loses nothing.
+//! - [`STORE`] is what exists nowhere else: which project and account a chat belongs to. It survives the end of the program, and a power
+//!   cut if whoever writes asks for that.
+//! - [`INDEX`] is a cache of the notes, chats and skills, built from those rows and files. Losing it loses nothing.
 //!
 //! **The index holds readings:** what was read of one state of one file, and what that very text proved (whose, called what, how old).
 //! 1. A file that has only grown goes on in its reading. Any other change begins a new one, and the old one goes in the same transaction.
@@ -202,7 +201,7 @@ pub const STORE: Schema = Schema { id: 0x4468_6d73, steps: &[STORE_1] };
 
 /// By which rules the index was made: its tables, what is taken out of a chat, and what is hidden. **Whoever changes any of these counts
 /// it up,** so that an index that was made by the old ones is made anew. (`tests/memory.rs` says when somebody forgot.)
-pub const MADE_BY: usize = 7;
+pub const MADE_BY: usize = 10;
 
 /// `memory-index.db`. (Its version is the number of its steps, and nobody goes from one to the next: so there is only the last.)
 pub const INDEX: Schema = Schema { id: 0x4468_6d69, steps: &INDEX_STEPS };
@@ -213,20 +212,18 @@ const INDEX_STEPS: [&str; MADE_BY] = {
 };
 
 const STORE_1: &str = "
--- Whose a note is: everyone's, a folder's with all below it, or a project's (its main folder's, for a worktree).
+-- Whose a chat is: everyone's, a folder's with all below it, or a project's (its main folder's, for a worktree).
 -- What nobody can say is unknown, and only the user and Atlas see it.
 CREATE TABLE owner (
   id   INTEGER PRIMARY KEY,
   tag  BLOB NOT NULL UNIQUE DEFAULT (randomblob(8)) CHECK (length(tag) = 8), -- its name in the index
   kind TEXT NOT NULL CHECK (kind IN ('everyone', 'folder', 'project', 'unknown')),
   path TEXT CHECK (substr(path, 1, 1) = '/'),
-  -- the name of its file of notes, without the end. NULL: it has none yet, only chats
-  file TEXT COLLATE NOCASE UNIQUE CHECK (file <> '' AND instr(file, '/') = 0),
   CHECK ((kind IN ('folder', 'project')) = (path IS NOT NULL)),
   UNIQUE (kind, path)
 ) STRICT;
 CREATE UNIQUE INDEX owner_without_path ON owner (kind) WHERE path IS NULL;
-INSERT INTO owner (kind, file) VALUES ('everyone', 'everyone'), ('unknown', 'unknown');
+INSERT INTO owner (kind) VALUES ('everyone'), ('unknown');
 
 -- A chat by its harness's own name for it, for each account that has it. Written when it is first seen, and kept when
 -- the index is built again or its worktree is gone. Two accounts can have different texts under one name.
@@ -240,32 +237,6 @@ CREATE TABLE chat (
   UNIQUE (harness, conversation, account)
 ) STRICT;
 CREATE INDEX chat_owner ON chat (owner);
-
--- What was forgotten, without its text: nobody can save it again, and no import brings it back.
-CREATE TABLE forgotten (
-  id    INTEGER PRIMARY KEY,
-  owner INTEGER REFERENCES owner (id), -- NULL: whoever's it is, like what v1 forgot
-  text  BLOB CHECK (length(text) = 32), -- the SHA-256 of the text as it is compared
-  note  TEXT CHECK (note <> ''), -- the note of v1 that it was
-  at    INTEGER NOT NULL,
-  CHECK (text IS NOT NULL OR note IS NOT NULL)
-) STRICT;
-CREATE UNIQUE INDEX forgotten_text ON forgotten (text, ifnull(owner, 0)) WHERE text IS NOT NULL;
-CREATE UNIQUE INDEX forgotten_note ON forgotten (note) WHERE note IS NOT NULL;
-CREATE INDEX forgotten_owner ON forgotten (owner);
-
--- What v1 kept beside its notes, word for word. The user and Atlas can open it, and no search finds it.
-CREATE TABLE history (
-  id       INTEGER PRIMARY KEY,
-  owner    INTEGER NOT NULL REFERENCES owner (id),
-  kind     TEXT NOT NULL CHECK (kind IN ('summary', 'waiting', 'archived')),
-  source   TEXT NOT NULL UNIQUE, -- its place in v1, so a second import adds nothing twice
-  revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-  at       INTEGER NOT NULL,
-  text     TEXT,
-  CHECK ((kind = 'waiting') = (text IS NULL)) -- a block that still waited for its summary
-) STRICT;
-CREATE INDEX history_owner ON history (owner);
 ";
 
 const TABLES: &str = "
@@ -279,7 +250,7 @@ CREATE TABLE root (
   UNIQUE (harness, account, folder)
 ) STRICT;
 
--- What was read of one state of one file: of a chat's, or of somebody's notes or skills.
+-- What was read of one state of one file: of a chat's, or of a skill. A note is no file but a row of the core's: its `path` is its id.
 CREATE TABLE reading (
   id           INTEGER PRIMARY KEY AUTOINCREMENT, -- none is given twice: its pieces go later than it does
   root         INTEGER, -- of a chat's. One that isn't there any more: nobody finds it
@@ -354,11 +325,11 @@ CREATE TABLE piece (
 ) STRICT;
 CREATE INDEX piece_open ON piece (id) WHERE is_open;
 
--- What a note has besides. Its id is what the user's file says, so two may have the same.
+-- What a note has besides. (One that was read anew is here twice until what was read before is deleted.)
 CREATE TABLE note (
   piece     INTEGER PRIMARY KEY REFERENCES piece (id) ON DELETE CASCADE,
   id        TEXT NOT NULL CHECK (id <> ''),
-  revision  BLOB NOT NULL CHECK (length(revision) = 32), -- the SHA-256 of its line
+  revision  BLOB NOT NULL CHECK (length(revision) = 4), -- as its name has it
   is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
   is_locked INTEGER NOT NULL DEFAULT 0 CHECK (is_locked IN (0, 1)),
   error     TEXT CHECK (error <> '') -- the exact error that it answers

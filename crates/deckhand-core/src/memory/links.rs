@@ -9,14 +9,14 @@ use deckhand_protocol::{
     authority::{Is, Target, offers},
     command::{CommandArgs, desk::Done, library::MemoryLinkProjects},
     error::{ErrorCode, Refusal},
-    id::ProjectId,
+    id::{ChangeId, ProjectId},
     policy::Reach,
     table::Table,
     view::{MemoryLink, ProjectRow, SettingsView},
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Memory, News};
+use super::{Memory, News, note};
 use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
     model::{Model, place::Place},
@@ -51,7 +51,7 @@ impl Memory {
         self.links.iter().filter_map(|(pair, _)| other(pair)).collect()
     }
     /// Projects went from one place to another, all at once.
-    pub(super) fn go_along(&mut self, went: &[(Place, Place)]) {
+    pub(super) fn go_along(&mut self, went: &[(Place, Place)], now: ChangeId) {
         let to = |at: Place| went.iter().find(|(from, _)| *from == at).map_or(at.clone(), |(_, to)| to.clone());
         for Pair(one, other) in self.links.remove_each(|Pair(one, other), _| went.iter().any(|(from, _)| [one, other].contains(&from))) {
             // (one of them can have gone to where the other was)
@@ -59,6 +59,9 @@ impl Memory {
                 self.links.insert(pair, Link {});
             }
         }
+        // (what they had forgotten goes along before their notes: those are looked at by what is forgotten where they are then)
+        self.forgotten.change_each(|_, it| it.owner.iter_mut().for_each(|owner| owner.went(went)));
+        note::go_along(self, went, now);
     }
 }
 

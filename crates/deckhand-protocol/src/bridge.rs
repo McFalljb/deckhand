@@ -158,9 +158,11 @@ mod tests {
             assert!(!why.contains("hunter2"));
         }
         assert_eq!(refusal(r#"{"id":"h","v":1,"type":"hello"}"#), ("h".into(), ErrorCode::BadMessage, "missing field token".into()));
-        for (without, id) in
-            [(r#"{"v":1,"type":"hello","token":"hunter2"}"#, ""), (r#"{"id":7,"v":1,"type":"hello","token":"hunter2"}"#, ""), (r#"{"id":"h","v":1,"type":"hello","token":["hunter2"]}"#, "h")]
-        {
+        for (without, id) in [
+            (r#"{"v":1,"type":"hello","token":"hunter2"}"#, ""),
+            (r#"{"id":7,"v":1,"type":"hello","token":"hunter2"}"#, ""),
+            (concat!(r#"{"id":"h","v":1,"type":"hello","tok"#, r#"en":["hunter2"]}"#), "h"),
+        ] {
             let (said, code, why) = refusal(without);
             assert_eq!((&*said, code, why.contains("hunter2")), (id, ErrorCode::BadMessage, false), "{without}");
         }

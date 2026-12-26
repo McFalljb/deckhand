@@ -411,6 +411,10 @@ pub fn is_part_of(model: &Model, of: &OpenIn, place: &Place) -> Result<(), Refus
     let is_in = [Some(&of.folder), project].into_iter().flatten().chain(checkouts).any(|folder| it.real_name(folder).way_to(place).is_some());
     if is_in { Ok(()) } else { Err(Refusal::new(ErrorCode::OutsideProject, "An agent works in the project of its session, or in a checkout of that. Start it there.")) }
 }
+/// Whether a project stands in this folder, or is it, however long nobody could look at it.
+pub fn is_around_a_project(model: &Model, folder: &Place) -> bool {
+    model.workspace.projects.iter().filter_map(|(_, project)| project.main.as_ref()).any(|main| folder.way_to(main).is_some())
+}
 /// The folder of an open session.
 pub fn worked_in(model: &Model, session: SessionId) -> Option<&Place> {
     model.workspace.open.get(&session).map(|it| &it.folder)

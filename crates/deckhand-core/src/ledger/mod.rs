@@ -46,8 +46,9 @@ use std::{collections::BTreeMap, os::unix::ffi::OsStrExt};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    caller::Caller,
+    caller::{AgentRole, Caller},
     command::{Command, library::LedgerKind},
+    error::Refusal,
     id::ChangeId,
     text::{Line, Sha256, Wall},
     view::AttentionView,
@@ -56,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 pub use change::{Change, Part, change, chosen, is_open};
 pub use image::{Image, Seen, look};
-pub use undo::undo;
+pub use undo::{undo, unknown};
 
 use crate::{
     engine::{
@@ -87,6 +88,8 @@ state! {
         /// Changes that couldn't begin, as long as somebody still has to hear of it: nothing of them was done. With what a look found at its
         /// place, as a change of whoever did that. (That one's own row can be gone by then.)
         unbegun: Live<ChangeId, Option<Row>>,
+        /// Told: agents hear of changes of notes now.
+        notes_are_heard: Live<(), ()>,
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,8 +126,9 @@ struct Row {
     /// that waits is refused. (None waits any more once the core has ended.)
     #[serde(skip)]
     undone_for: Option<UnitNo>,
-    /// What it left is what was there before that change: the one that it undid, or, if that was such an undo itself, none. So it lies over
-    /// nothing that was there before that one. (The other one can be forgotten by now.)
+    /// What it left is what was there before that change: the one that it undid. So it lies over nothing that was there before that one. An
+    /// undo of an undo has none, for it is as the first one was, and whatever undoes that has the first one's: `undo::takes_effect`. (The
+    /// other one can be forgotten by now.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<ChangeId>,
     /// Which later change lies over which part, so that what is there now is what that one left. It is written once that one is done, and
@@ -350,8 +354,6 @@ pub enum News {
     Changed(ChangeId),
     /// This change isn't in effect any more. `by`: the one that undid it, which is one that can be undone like any other.
     Undone { change: ChangeId, by: Option<ChangeId> },
-    /// It broke off and all went back. Whoever looked at its places meanwhile looks again.
-    WentBack(ChangeId),
 }
 impl Domain for Ledger {
     fn start(cx: &mut Cx<'_>) {
@@ -366,6 +368,35 @@ impl Domain for Ledger {
     fn check(model: &Model) {
         change::check(model);
     }
+}
+
+// ---- what others ask
+
+/// Whether this change is remembered, undone or not.
+pub fn is_there(model: &Model, change: ChangeId) -> bool {
+    model.ledger.changes.find(&change).is_some()
+}
+/// Whether something that is only in the store can go back by this change now, for `who`: else why not. For its own command, that somebody
+/// can send without an undo.
+pub fn can_go_back(model: &Model, who: &Caller, change: ChangeId) -> Result<(), Refusal> {
+    let is_heard = model.ledger.changes.get(&change).is_some_and(|row| hears_of(model, who, row));
+    if is_heard { undo::why_not(model, change).map_or(Ok(()), Err) } else { Err(unknown(change)) }
+}
+/// How many changes of this kind agents and programs have made since then. What was undone counts, and an undo doesn't.
+pub fn made_since(model: &Model, kind: LedgerKind, since: Wall) -> usize {
+    let is_one = |row: &Row| row.kind == kind && row.at >= since && row.undoes.is_none() && row.by.as_ref().is_some_and(|by| !by.is_user());
+    model.ledger.changes.iter().filter(|(_, row)| is_one(row)).count()
+}
+/// Whose notes were changed, and when, is for the user and Atlas. Everybody else hears of what they did themselves, and of the others what
+/// they hear of a change that isn't there. As long as agents have no memory, that is so for all of them, and all changes.
+fn hears_of(model: &Model, who: &Caller, row: &Row) -> bool {
+    let is_atlas = matches!(who, Caller::Agent { agent, role: AgentRole::Atlas } if agent.machine.is_none());
+    row.kind != LedgerKind::Memory || who.is_user() || model.ledger.notes_are_heard.get(&()).is_some() && (is_atlas || row.by.as_ref() == Some(who))
+}
+/// Whether agents hear of changes of notes: `memory` says so when it starts, and whenever that changes. Until then they don't.
+pub fn notes_are_heard(cx: &mut Cx<'_>, yes: bool) {
+    let told = &mut cx.model.ledger.notes_are_heard;
+    _ = if yes { told.insert((), ()) } else { told.remove(&()) };
 }
 
 /// How many proposals wait.

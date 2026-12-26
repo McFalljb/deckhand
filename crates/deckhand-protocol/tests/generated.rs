@@ -177,7 +177,7 @@ fn the_model_is_held_to_each_answer_about_an_app_that_runs_again() {
     let smt = make().unwrap().into_iter().find(|(folder, _)| *folder == deckhand_protocol::r#gen::smt::FOLDER).unwrap().1;
     let table: serde_json::Value = serde_json::from_str(&smt["authority.json"]).unwrap();
     let there = |confinement: &str, shell: bool, listed: bool| {
-        let to = serde_json::json!(["tab_agent", "free", "deckhand", "all_local", "allow", "allow", confinement, "own_session"]);
+        let to = serde_json::json!(["tab_agent", "free", "deckhand", "all_local", "allow", "allow", confinement, "own_session", "allow"]);
         let has = |row: &&serde_json::Value, flag: &str| row[2].as_array().unwrap().iter().any(|it| it == flag);
         let mut rows = table["examples"].as_array().unwrap().iter().filter(|row| row[0] == "app.restart" && row[1] == to);
         rows.find(|row| has(row, "shell") == shell && has(row, "listed") == listed).map(|row| row[3].clone())

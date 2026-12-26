@@ -14218,6 +14218,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "Put a note back as it was before a change.",
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/ChangeId"
+            },
+            "type": {
+              "const": "memory.undo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Ask the memory index with one SQL query that changes nothing.",
           "properties": {
             "limit": {
@@ -18758,6 +18776,11 @@
         {
           "const": "memory.move",
           "description": "Give a note to another project, a folder or everyone.",
+          "type": "string"
+        },
+        {
+          "const": "memory.undo",
+          "description": "Put a note back as it was before a change.",
           "type": "string"
         },
         {
@@ -25083,8 +25106,17 @@
       "type": "object"
     },
     "ForgetReply": {
-      "description": "The chat where it was said stays, and this says which.",
+      "description": "The chat where it was said stays, and this says which. `also`: other notes that say the same to some of the same agents. They stay.",
       "properties": {
+        "also": {
+          "items": {
+            "$ref": "#/$defs/NoteRef"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "change": {
           "$ref": "#/$defs/ChangeId"
         },
@@ -30279,6 +30311,19 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "MemoryUndo": {
+      "additionalProperties": false,
+      "description": "What `ledger.undo` does with a change of a note: it is as it was before that. What was forgotten comes back only so.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/ChangeId"
+        }
+      },
+      "required": [
+        "change"
+      ],
       "type": "object"
     },
     "Missed": {
@@ -41214,6 +41259,22 @@
             },
             "reply": {
               "$ref": "#/$defs/NoteReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "memory.undo",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
             }
           },
           "required": [
@@ -54375,6 +54436,15 @@
       },
       "reply": {
         "$ref": "#/$defs/SqlReply"
+      }
+    },
+    "memory.undo": {
+      "about": "Put a note back as it was before a change.",
+      "arguments": {
+        "$ref": "#/$defs/MemoryUndo"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
       }
     },
     "notice.clear": {

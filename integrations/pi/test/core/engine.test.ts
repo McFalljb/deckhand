@@ -269,8 +269,7 @@ test("news: a wait and a notice share one place; it counts when it is shown, and
 	await comes(() => engine.heard("news.seen").at(-1)?.seq === 3);
 });
 
-// W2-H 4: in the core a batch that nobody shows stays on its way for as long as its link, and holds back what comes later.
-test("after the user stopped a turn, what happens next still reaches an idle Pi, with what that turn would have shown", { todo: "waits for the queue of W2-H 4" }, async (t) => {
+test("after the user stopped a turn, what happens next still reaches an idle Pi, with what that turn would have shown", async (t) => {
 	const { engine, agent, pi } = await begins(t), deckhand = ready(agent, pi);
 	await engine.linked();
 	await engine.tells(1);

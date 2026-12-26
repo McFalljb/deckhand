@@ -64,6 +64,7 @@ fn all_facts(about: About) -> Vec<Is> {
         About::Job => vec![Is::Job],
         About::Thing => (0..4).map(|n| Is::Thing { started: n & 1 > 0, taken_over: n & 2 > 0 }).collect(),
         About::Agent => (0..32).map(|n| Is::Agent { started: n & 1 > 0, taken_over: n & 2 > 0, muted: n & 4 > 0, other_account: n & 8 > 0, atlas: n & 16 > 0 }).collect(),
+        About::NewNote => two(&|pinned| Is::NewNote { pinned }),
         About::LibraryItem => two(&|granted| Is::LibraryItem { granted }),
         About::NewAgent => (0..8).map(|n| Is::NewAgent { beside: n & 1 > 0, started: n & 2 > 0, other_account: n & 4 > 0 }).collect(),
         About::Reload => (0..4).map(|n| Is::Reload { several: n & 1 > 0, other_account: n & 2 > 0 }).collect(),
@@ -612,7 +613,7 @@ fn an_agent_for_a_job_is_a_job_s_whoever_starts_it() {
 
 #[test]
 fn a_switch_that_is_off_is_named_with_the_rest() {
-    let off = Target { off: Some(MemorySetEnabled), ..Target::new(Reach::AllLocal, Is::Shared) };
+    let off = Target { off: Some(MemorySetEnabled), ..Target::new(Reach::AllLocal, Is::NewNote { pinned: false }) };
     let Verdict::Refuse(refusal) = ask(&rights(AgentRole::TabAgent), MemoryNote, off) else { panic!() };
     let lift = refusal.lift().unwrap();
     assert_eq!(refusal.code(), ErrorCode::SwitchedOff);
@@ -628,8 +629,8 @@ fn a_switch_that_is_off_is_named_with_the_rest() {
     let lift = refusal.lift().unwrap();
     assert_eq!((&lift.setting, &lift.also[..]), (&SettingRef::Policy(PolicySet { change: anew, place: Place::Project(project(1)) }), &[][..]), "{refusal:?}");
     assert!(refusal.message().contains("can't read"), "{refusal:?}");
-    assert_eq!(code(&decide(Asker::Script(&policy()), MemorySearch, &off)), Some(ErrorCode::SwitchedOff));
-    assert_eq!(code(&decide(Asker::Plugin(PluginCapability::ALL), MemorySearch, &off)), Some(ErrorCode::SwitchedOff));
+    assert_eq!(code(&decide(Asker::Script(&policy()), MemorySearch, &Target { is: Is::Shared, ..off })), Some(ErrorCode::SwitchedOff));
+    assert_eq!(code(&decide(Asker::Plugin(PluginCapability::ALL), MemorySearch, &Target { is: Is::Shared, ..off })), Some(ErrorCode::SwitchedOff));
     assert_eq!(decide(Asker::UserHere, MemoryNote, &off), Verdict::Allow);
 }
 
@@ -643,6 +644,9 @@ fn a_job_that_can_do_more_than_its_author_asks_except_on_free() {
             assert_eq!(ask(&everything(AgentRole::Atlas, level), command, job(false)), Verdict::Allow);
         }
         assert_eq!(ask(&everything(AgentRole::Atlas, level), MemoryPin, Target::new(Reach::OwnSession, Is::Shared)), verdict);
+        // To save a note with a pin is the same as to pin it.
+        let note = |pinned| ask(&everything(AgentRole::TabAgent, level), MemoryNote, Target::new(Reach::OwnSession, Is::NewNote { pinned }));
+        assert_eq!([true, false].map(note), [verdict.clone(), Verdict::Allow]);
         // It is the same job, whoever writes it.
         assert_eq!([true, false].map(|beyond| decide(Asker::Script(&all_allowed(level)), JobCreate, &job(beyond))), [verdict, Verdict::Allow]);
     }
@@ -734,6 +738,7 @@ fn nobody_gets_past_what_confines_them() {
         MemoryForget,
         MemoryPin,
         MemoryMove,
+        MemoryUndo,
         MemorySetRetention,
         MemoryLinkProjects,
         SkillWrite,
@@ -888,13 +893,15 @@ fn a_grant_answers_a_question_and_nothing_else() {
 #[test]
 fn a_link_is_for_reading() {
     let at = |at| Target::new(at, Is::Shared);
+    let new = |at| Target::new(at, Is::NewNote { pinned: false });
     let far = [Reach::LinkedProjects, Reach::AllLocal];
     for level in Level::ALL {
         for role in [AgentRole::TabAgent, AgentRole::Job] {
             let mut policy = Policy::preset(*level);
             policy.roles.get_mut(&role).unwrap().reach = Reach::AllLocal;
             let agent = started(&policy, role);
-            for command in [MemoryNote, MemoryForget, MemoryPin] {
+            assert!(far.iter().all(|far| matches!(ask(&agent, MemoryNote, new(*far)), Verdict::Refuse(_))), "{level:?} {role:?}");
+            for command in [MemoryForget, MemoryPin] {
                 assert!(far.iter().all(|far| matches!(ask(&agent, command, at(*far)), Verdict::Refuse(_))), "{level:?} {role:?}: {command}");
             }
             for command in [MemorySearch, MemoryOpen] {
@@ -902,7 +909,7 @@ fn a_link_is_for_reading() {
             }
         }
         if *level > Level::Strict {
-            assert!(far.iter().all(|far| ask(&rights_on(*level, AgentRole::Atlas), MemoryNote, at(*far)) == Verdict::Allow));
+            assert!(far.iter().all(|far| ask(&rights_on(*level, AgentRole::Atlas), MemoryNote, new(*far)) == Verdict::Allow));
         }
     }
 }

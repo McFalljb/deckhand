@@ -1356,6 +1356,26 @@ fn a_choice_is_undone_by_its_command() {
     assert_eq!(undoes(&mut desk, &mut user, one(by)).unwrap().undone, [by]);
     assert_eq!(value(&desk).as_deref(), Some("1"));
 }
+/// An undo of an undo of an undo leaves what was there before the first of them, however long the chain is: so what is older than that isn't
+/// covered by it, and what is newer is.
+#[test]
+fn a_chain_of_undos_lies_over_what_its_first_one_does() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let value = |desk: &Desk| desk.model().probe.row("x").map(String::from);
+    let [first, second] = ["choose x 1", "choose x 2"].map(|script| {
+        runs(&mut desk, &mut user, script).unwrap();
+        last(&desk)
+    });
+    undoes(&mut desk, &mut user, one(second)).unwrap();
+    let (undo, mut chain) = (last(&desk), first);
+    for n in 0..6 {
+        assert_eq!(undoes(&mut desk, &mut user, one(chain)).unwrap().undone, [chain]);
+        chain = last(&desk);
+        assert_eq!(value(&desk).as_deref(), Some(if n % 2 == 0 { "-" } else { "1" }), "{n}");
+        assert_eq!(undoes(&mut desk, &mut user, one(undo)).unwrap_err(), ErrorCode::Stale, "{n}");
+    }
+}
 /// Whatever ends the core, a choice that was undone is told as undone.
 #[test]
 fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {
@@ -1375,6 +1395,26 @@ fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {
     assert_eq!(desk.model().probe.row("x"), Some("-"));
     assert_eq!(row(&mut desk, &mut user, id).state, LedgerState::Reverted);
     assert_eq!(changes(&desk).last().unwrap().1.undoes, Some(id));
+}
+/// Whoever names the change that a choice sets back has asked before whether that can go back: one that lies under another, is undone or isn't
+/// there is a mistake of the program, and nothing is written. One of another kind isn't undone by it.
+#[test]
+fn a_choice_sets_back_only_what_can_go_back_and_is_of_its_kind() {
+    let mut desk = Desk::new();
+    let choose = |cx: &mut Cx<'_>, kind, undoes| chosen(cx, kind, Line::new("chosen").unwrap(), Line::new("x").unwrap(), undoes, |_| probe::a_script("choose x -"));
+    desk.does(|cx| {
+        let [first, second, third] = [(); 3].map(|()| choose(cx, LedgerKind::Prompt, None));
+        let undo = choose(cx, LedgerKind::Prompt, Some(third));
+        assert_eq!(cx.model.ledger.changes.get(&third).unwrap().stands, Stands::Undone { by: Some(undo) });
+        for (id, what) in [(first, "covered"), (third, "undone"), ("chg_99999".parse().unwrap(), "not there")] {
+            let is_refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| choose(cx, LedgerKind::Prompt, Some(id)))).is_err();
+            assert!(is_refused, "{what}");
+        }
+        assert_eq!(cx.model.ledger.changes.len(), 4);
+        let other = choose(cx, LedgerKind::Memory, Some(second));
+        let changes = &cx.model.ledger.changes;
+        assert_eq!((changes.get(&other).unwrap().undoes, &changes.get(&second).unwrap().stands), (None, &Stands::Done));
+    });
 }
 
 /// Of a folder everything goes with it that was ever moved into it, from wherever that was. What was only beside it stays.
@@ -1405,7 +1445,7 @@ fn an_undo_that_waits_writes_over_no_newer_choice() {
         let mut user = desk.window();
         let choose = |cx: &mut Cx<'_>, value: &str, back: &str| {
             cx.model.probe.set("x", value);
-            chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script(back))
+            chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script(back))
         };
         desk.does(|cx| _ = choose(cx, "1", "wait; choose x -"));
         let first = last(&desk);
@@ -1545,7 +1585,7 @@ fn two_waiting_undos_cannot_both_restore_the_same_choice() {
     let mut user = desk.window();
     desk.does(|cx| {
         cx.model.probe.set("x", "1");
-        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("wait; choose x -"));
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("wait; choose x -"));
     });
     let original = last(&desk);
 
@@ -1565,7 +1605,7 @@ fn an_undo_isnt_in_its_own_way() {
     let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
     desk.does(|cx| {
         cx.model.probe.set("x", "1");
-        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("choose x -; wait"));
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("choose x -; wait"));
     });
     let original = last(&desk);
     desk.asks(&mut user, LedgerUndo { what: one(original) });
@@ -1988,7 +2028,7 @@ fn whoever_cancels_an_undo_of_many_hears_what_is_undone() {
     let mut desk = Desk::new();
     let mut user = desk.window();
     runs(&mut desk, &mut user, "change /w/a:->A").unwrap();
-    desk.does(|cx| _ = chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("wait; set x -")));
+    desk.does(|cx| _ = chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("wait; set x -")));
     runs(&mut desk, &mut user, "change /w/b:->B").unwrap();
     let ids: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).collect();
     let request = desk.asks(&mut user, LedgerUndo { what: since(Wall::at(0)) });

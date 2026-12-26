@@ -17,6 +17,7 @@ use super::{
     How, Ledger, News, Piece, Row, Stands,
     change::{Start, again, begin, forget_kept, isnt_over},
     check::note,
+    hears_of,
     image::Image,
     work::{Moves, Ours, Text, To, Todo, kept_at, left_at},
 };
@@ -41,9 +42,11 @@ pub(super) fn in_effect(model: &Model) -> BTreeSet<Part> {
 pub(super) fn takes_effect(cx: &mut Cx<'_>, id: ChangeId) {
     let changes = &mut cx.model.ledger.changes;
     let Some(of) = changes.get(&id).expect("it is done").undoes else { return sets_right(cx) };
-    if changes.get(&of).is_some_and(|of| of.as_before.is_none()) {
-        changes.change(&id).expect("just found").as_before = Some(of);
-    }
+    // (what an undo of an undo left is what the first of the two had undone: whoever undoes that is back before it, however long the chain is.
+    // If one of them is forgotten, nobody knows how far back that is, and it lies over all)
+    let first = |undo: &Row| undo.undoes.map_or(Some(of), |it| changes.get(&it)?.as_before);
+    let before = changes.get(&of).filter(|of| of.as_before.is_none()).and_then(first);
+    changes.change(&id).expect("just found").as_before = before;
     is_undone(cx, of, Some(id));
 }
 /// **What lies over what,** written anew wherever that isn't so any more: once something has taken effect, or was undone. Also at each start:
@@ -149,7 +152,8 @@ pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
     };
     Some(Refusal::new(code, why))
 }
-fn unknown(id: ChangeId) -> Refusal {
+/// What everybody hears of a change that isn't there, or that they hear nothing of.
+pub fn unknown(id: ChangeId) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no change {id}, or not any more."))
 }
 
@@ -256,7 +260,7 @@ impl Handle for LedgerUndo {
         }
         let wide = match &self.what {
             UndoWhat::Since(_) => true,
-            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change) {
+            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change).filter(|row| hears_of(cx.model, cx.caller, row)) {
                 Some(row) if is_only_here(row) && !cx.caller.is_user() => return Err(Refusal::new(ErrorCode::UserOnly, "Settings of a harness are the user's to undo.")),
                 Some(row) => is_only_here(row),
                 // (it has gone back, or it was the oldest: nothing more is done with it but to say so)
@@ -278,7 +282,9 @@ impl Handle for LedgerUndo {
         match self.what {
             UndoWhat::Change(UndoChange { change }) => Undoes { now: change, by: None, rest: vec![], undone: vec![], skipped: vec![], is_one: true }.unless(cx, None),
             UndoWhat::Since(UndoSince { since: at }) => {
-                let (skipped, all): (Vec<_>, Vec<_>) = since(cx.model, at).into_iter().partition(|id| cx.model.ledger.changes.get(id).is_some_and(is_only_here));
+                let changes = &cx.model.ledger.changes;
+                let (skipped, all): (Vec<_>, Vec<_>) =
+                    since(cx.model, at).into_iter().filter(|id| hears_of(cx.model, cx.caller, changes.get(id).expect("it is in effect"))).partition(|id| changes.get(id).is_some_and(is_only_here));
                 let skipped = skipped.into_iter().map(|id| (id, "Settings of a harness are undone one by one.".into())).collect();
                 let Some((first, rest)) = all.split_first() else {
                     return Ok(reply(&cx.see(), vec![], skipped).into());

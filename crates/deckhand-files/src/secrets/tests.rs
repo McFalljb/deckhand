@@ -450,6 +450,48 @@ fn a_text_is_plain_as_a_terminal_shows_it() {
     assert!(matches!(plain("nothing to do\n"), Cow::Borrowed(_)));
 }
 
+/// A list or an object under a secret's name is the secret as a whole. What is left is still the same list or object.
+#[test]
+fn all_that_a_secrets_name_holds_is_hidden() {
+    let word = concat!("[REDA", "CTED]");
+    let pass = concat!("pass", "word");
+    for (text, left) in [
+        (format!(r#"{{"{pass}": ["one", "two"], "x": "y"}}"#), format!(r#"{{"{pass}": ["{word}", "{word}"], "x": "y"}}"#)),
+        (r#"{"token":{"kind":"x","text":["a","b"],"n":5},"x":["y"]}"#.into(), format!(r#"{{"token":{{"kind":"{word}","text":["{word}","{word}"],"n":5}},"x":["y"]}}"#)),
+        (r#"{"a":"{\"token\": [\"one\", \"two\"], \"x\": \"y\"}"}"#.into(), format!(r#"{{"a":"{{\"token\": [\"{word}\", \"{word}\"], \"x\": \"y\"}}"}}"#)),
+        // (and these are none)
+        (r#"{"tokens": {"input": 5, "kind": "cached"}}"#.into(), r#"{"tokens": {"input": 5, "kind": "cached"}}"#.into()),
+        (r#"{"token": [], "x": "y"}"#.into(), r#"{"token": [], "x": "y"}"#.into()),
+        (r#"{"token": {"needed": "yes"}, "x": "y"}"#.into(), r#"{"token": {"needed": "yes"}, "x": "y"}"#.into()),
+    ] {
+        assert_eq!(hidden(&text), left, "{text}");
+        assert_eq!(hidden(&left), left, "a second time");
+    }
+}
+
+/// However long it is, and however deep. If nobody closes it, that goes for all that comes.
+#[test]
+fn a_long_secret_container_is_cleaned_through_its_closing_bracket() {
+    let name = concat!("tok", "en");
+    let tail = concat!("second", "Value42");
+    for first in [" ".repeat(4097), format!("\"{}\", ", "a".repeat(4097)), "[".repeat(5_000) + "\"a\"" + &"]".repeat(5_000) + ","] {
+        let text = format!(r#"{{"{name}":[{first}"{tail}"],"after":"ordinary"}}"#);
+        let left = hidden(&text);
+        assert!(!left.contains(tail) && left.contains(r#""after":"ordinary""#));
+        assert_eq!(hidden(&left), left);
+        for open in [format!(r#"{{"{name}":[{first}"{tail}","#), format!(r#"{{"{name}":[{first}"{tail}"#)] {
+            assert!(!hidden(&open).contains(tail));
+        }
+    }
+    // (nor does it matter which quotes they are)
+    let open = format!("{{'{name}': ['{tail}");
+    assert!(!hidden(&open).contains(tail));
+    // (each of many that are never closed isn't read to the end again)
+    let many = format!(r#"{{"{name}":["#).repeat(100_000);
+    let left = hidden(&many);
+    assert_eq!(hidden(&left), left);
+}
+
 // ---- the end of a text
 
 fn shown(text: &str, lines: usize, bytes: usize) -> String {

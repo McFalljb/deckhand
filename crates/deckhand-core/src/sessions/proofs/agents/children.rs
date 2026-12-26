@@ -759,3 +759,24 @@ fn whoever_begins_anew_takes_along_those_that_are_starting() {
     let reads = |which| (Goes::Child { writes: false, keyed: false }, which);
     any_order(&[reads(60), reads(4), (Goes::Any(Now::Turn(false)), 68), (Goes::Any(Now::Looks), 0), (Goes::Clears, 132)]);
 }
+/// It had given its result, so nobody waits for more of it, and its starter begins another conversation before it has ended.
+#[test]
+fn one_that_is_done_and_there_for_nobody_leaves_nothing() {
+    let reads = |which| (Goes::Child { writes: false, keyed: false }, which);
+    let any = |now, which| (Goes::Any(now), which);
+    any_order(&[reads(60), any(Now::Looks, 0), any(Now::Holder, 0), (Goes::Gives, 0), any(Now::Turn(false), 68), (Goes::Clears, 132), reads(0)]);
+}
+/// Its program is over, and what that printed is still waited for. The user can't have it go on for nobody.
+#[test]
+fn one_that_is_there_for_nobody_doesnt_go_on() {
+    let any = |now, which| (Goes::Any(now), which);
+    let child = (Goes::Child { writes: false, keyed: false }, 60);
+    any_order(&[child, any(Now::Looks, 0), any(Now::Holder, 0), (Goes::Exits, 0), any(Now::Turn(false), 68), (Goes::Clears, 132), (Goes::Resumes { anew: false }, 0)]);
+}
+/// It is looked for, to go on, and the tab of its starter closes.
+#[test]
+fn one_that_is_to_go_on_goes_with_its_starter() {
+    let any = |now, which| (Goes::Any(now), which);
+    let child = (Goes::Child { writes: false, keyed: false }, 114);
+    any_order(&[child, any(Now::Looks, 0), any(Now::Holder, 0), (Goes::Gives, 0), (Goes::Exits, 0), (Goes::Resumes { anew: false }, 0), any(Now::Closes, 86)]);
+}

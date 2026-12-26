@@ -143,10 +143,13 @@ pub(super) fn comes(cx: &mut Cx<'_>, its: Its, prompt: Text, model: Option<Line>
     let (agent, may_start_agents, at_most, spent, since, stops) = (its.agent, false, None, 0, None, false);
     cx.model.sessions.children.insert(agent, Child { its, prompt, model, may_start_agents, at_most, spent, since, stops });
 }
-/// Whether there is room for it beside those that work for the same first starter. It has its place itself, if it is there already.
+/// Whether it is there for somebody, and there is room for it beside those that work for the same first starter. It has its place itself, if it is there already.
 pub(super) fn has_room(model: &Model, agent: AgentId) -> Result<(), Refusal> {
     if row(model, agent).is_none() {
         return Ok(());
+    }
+    if activity::does(model, agent).is_some() && starter(model, agent).is_none() {
+        return Err(Refusal::new(ErrorCode::Gone, "Whoever started it isn't there any more, so it doesn't go on. Start another one."));
     }
     let first = first_starter(model, agent);
     let others: Vec<_> = at_work(model, first).filter(|it| *it != agent).map(|it| it.to_string()).collect();
@@ -203,9 +206,10 @@ fn goes(cx: &mut Cx<'_>, agent: AgentId) {
     let sessions = &mut cx.model.sessions;
     if sessions.children.remove(&agent).is_some() {
         sessions.works.remove(&agent);
-        sessions.later.remove(&agent);
         sessions.first.remove(&agent);
         sessions.tries.remove(&agent);
+        // (somebody may just be having it go on)
+        drops(cx, agent, &Refusal::new(ErrorCode::Gone, FOR_NOBODY));
     }
 }
 /// What was to be its program never ran. **Its starter hears that once:** as the answer to its own request, if that still waits, and else as
@@ -230,6 +234,15 @@ fn lets_go(cx: &mut Cx<'_>, agent: AgentId) {
     let has_ended = |child: &ChildKey| cx.model.launch.get(*child).is_some_and(|start| matches!(start.how, How::Over(_)));
     let child = harness::started(cx.model, agent).map(|its| its.child).filter(|child| is_over && has_ended(child));
     child.into_iter().for_each(|child| launch::let_go(cx, child));
+}
+
+/// `lets_go` as soon as its program is over, if it had given its result: one that is there for nobody is forgotten in the same unit, and
+/// then only this news still says which program it had.
+fn is_over(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
+    let is_told = activity::does(cx.model, agent).is_none_or(|(is, _)| matches!(is, ActivityState::Exited(_)));
+    if is_told && cx.model.launch.get(child).is_some() {
+        launch::let_go(cx, child);
+    }
 }
 
 /// It runs and hasn't been told to end, and whoever started it is gone for good.
@@ -289,6 +302,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
         model::News::Launches(launch::News::Over { child, owner: Owner::Agent(agent), .. }) if row(cx.model, *agent).is_some() && !harness::has_run(cx.model, *agent, *child) => {
             never_ran(cx, *agent, *child, &Refusal::new(ErrorCode::ProgramFailed, "It ended before it ran."));
         }
+        model::News::Launches(launch::News::Over { child, owner: Owner::Agent(agent), .. }) if row(cx.model, *agent).is_some() => is_over(cx, *agent, *child),
         model::News::Activity(activity::News::Changed { agent, .. }) if row(cx.model, *agent).is_some() => {
             counts(cx, *agent);
             // (all that have ended: once the first of several is forgotten, `harness` knows none of their programs any more)

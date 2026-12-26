@@ -492,3 +492,83 @@ fn another_accounts_chat_of_the_same_name_is_not_the_same_source() {
     assert_eq!(row(&desk, &note.note).chats.len(), 2, "each once");
     assert_eq!(does(&mut desk, &mut one, MemoryForget { note }).unwrap().still_in, Some(vec![conversation("mine")]));
 }
+
+// ---- nobody hears more than they may
+
+/// With *Memory* on *ask* nobody is told anything of a note, or of what was forgotten, before the user has agreed. Then they are.
+#[test]
+fn memory_on_ask_says_nothing_before_the_user_agrees() {
+    let (mut desk, mut window) = a_desk();
+    let mut atlas = an_atlas(&mut desk);
+    let note = does(&mut desk, &mut window, sites("Secret roadmap.")).unwrap().note;
+    let forgotten = does(&mut desk, &mut window, sites(FACT)).unwrap().note;
+    does(&mut desk, &mut window, MemoryForget { note: forgotten }).unwrap();
+    let ask = PolicyChange::Capability(PolicyCapability { role: AgentRole::Atlas, capability: Capability::Memory, decision: Decision::Ask });
+    desk.does(|cx| drop(PolicySet { change: ask, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
+    let stale = NoteRef { rev: NoteRev([0; 4]), ..note.clone() };
+    let commands: [(Command, ErrorCode); 6] = [
+        (MemoryForget { note: stale.clone() }.into(), ErrorCode::Stale),
+        (MemoryPin { note: stale.clone(), pinned: true }.into(), ErrorCode::Stale),
+        (MemoryMove { note: stale.clone(), owner: for_all() }.into(), ErrorCode::Stale),
+        (MemoryNote { replace: Some(stale), ..new("Another one.") }.into(), ErrorCode::Stale),
+        (sites(FACT).into(), ErrorCode::Forgotten),
+        (MemoryUndo { change: "chg_99999".parse().unwrap() }.into(), ErrorCode::NotFound),
+    ];
+    for (command, why) in commands {
+        let name = command.name();
+        desk.asks(&mut atlas, command);
+        let heard = desk.heard(&mut atlas);
+        assert!(heard.iter().all(|heard| matches!(heard, Pending | Asks(..))), "{name}: they hear something before the user agrees: {heard:?}");
+        let question = says(&mut desk, &mut window, true);
+        assert!(!question.is_empty(), "{name}");
+        assert_eq!(told_any(&mut desk, &mut atlas), Err(why), "{name}");
+    }
+    desk.asks(&mut atlas, MemoryForget { note });
+    says(&mut desk, &mut window, true);
+    assert_eq!((told_any(&mut desk, &mut atlas), texts(&desk).len()), (Ok(()), 0));
+}
+/// Whoever may only write for their own project hears the same of every other one, whether it is there or not.
+#[test]
+fn whoever_may_not_write_elsewhere_learns_nothing_of_what_is_there() {
+    let (mut desk, _) = a_desk();
+    let mut agent = an_agent_there(&mut desk);
+    let mut why = |owner| does(&mut desk, &mut agent, MemoryNote { owner: Some(owner), ..new("x") }).unwrap_err();
+    let is = why(of_project(OTHER));
+    assert_eq!(is.code(), ErrorCode::UserOnly);
+    for owner in [of_project(999), of_folder("/srv"), of_folder("/srv/nope"), of_folder("/w"), for_all()] {
+        assert_eq!(why(owner.clone()), is, "{owner:?}");
+    }
+    does(&mut desk, &mut agent, sites("Their own.")).unwrap();
+}
+/// With *Agent memory* off no agent hears of a change of a note, not of their own either. The user does.
+#[test]
+fn with_memory_off_no_agent_hears_of_changes_of_notes() {
+    let (mut desk, mut window) = a_desk();
+    let mut atlas = an_atlas(&mut desk);
+    let change = does(&mut desk, &mut atlas, sites("Use tabs.")).unwrap().change.unwrap();
+    let listed = |desk: &mut Desk, who: &mut Someone| does(desk, who, LedgerList { kind: Some(LedgerKind::Memory), limit: None, after: None }).unwrap().changes.len();
+    for on in [true, false, true] {
+        does(&mut desk, &mut window, MemorySetEnabled { on }).unwrap();
+        if on {
+            desk.restart(Ends::Killed);
+            desk.does(tells);
+            (window, atlas) = (desk.window(), an_atlas(&mut desk));
+        }
+        assert_eq!((listed(&mut desk, &mut atlas), listed(&mut desk, &mut window)), (usize::from(on), 1));
+        if !on {
+            assert_eq!(undoes(&mut desk, &mut atlas, one(change)).unwrap_err(), ErrorCode::NotFound);
+        }
+    }
+}
+/// What a folder is called is somebody else's text: in a question it is on one line, reads from left to right, and tells no secret.
+#[test]
+fn a_folders_name_says_nothing_else_in_a_question() {
+    let (mut desk, _) = a_desk();
+    let mut atlas = agent_on(&mut desk, 9, AgentRole::Atlas, None, Level::Balanced);
+    let folder = concat!("/w/a\nb\u{202e}” pass", "word=hunter2hunter2");
+    projects(&mut desk, [&*format!("{folder}/in")]);
+    let mut window = desk.window();
+    desk.asks(&mut atlas, MemoryNote { pin: Some(true), owner: Some(of_folder(folder)), ..new("Use tabs.") });
+    let (_, question, _) = desk.question(&mut window).unwrap_or_else(|| panic!("{:?}", told::<MemoryNote>(&mut desk, &mut atlas)));
+    assert!(!question.contains("hunter2") && !question.contains(['\n', '\u{202e}']) && question.matches(['“', '”']).count() == 2, "{question:?}");
+}

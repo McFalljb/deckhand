@@ -260,7 +260,7 @@ impl Handle for LedgerUndo {
         }
         let wide = match &self.what {
             UndoWhat::Since(_) => true,
-            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change).filter(|row| hears_of(cx.caller, row)) {
+            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change).filter(|row| hears_of(cx.model, cx.caller, row)) {
                 Some(row) if is_only_here(row) && !cx.caller.is_user() => return Err(Refusal::new(ErrorCode::UserOnly, "Settings of a harness are the user's to undo.")),
                 Some(row) => is_only_here(row),
                 // (it has gone back, or it was the oldest: nothing more is done with it but to say so)
@@ -284,7 +284,7 @@ impl Handle for LedgerUndo {
             UndoWhat::Since(UndoSince { since: at }) => {
                 let changes = &cx.model.ledger.changes;
                 let (skipped, all): (Vec<_>, Vec<_>) =
-                    since(cx.model, at).into_iter().filter(|id| hears_of(cx.caller, changes.get(id).expect("it is in effect"))).partition(|id| changes.get(id).is_some_and(is_only_here));
+                    since(cx.model, at).into_iter().filter(|id| hears_of(cx.model, cx.caller, changes.get(id).expect("it is in effect"))).partition(|id| changes.get(id).is_some_and(is_only_here));
                 let skipped = skipped.into_iter().map(|id| (id, "Settings of a harness are undone one by one.".into())).collect();
                 let Some((first, rest)) = all.split_first() else {
                     return Ok(reply(&cx.see(), vec![], skipped).into());

@@ -119,6 +119,8 @@ pub enum News {
 }
 impl Domain for Memory {
     fn start(cx: &mut Cx<'_>) {
+        let is_on = cx.model.memory.is_on();
+        ledger::notes_are_heard(cx, is_on);
         links::tells(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
@@ -229,6 +231,7 @@ impl Handle for MemorySetEnabled {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let before = cx.model.memory.is_on();
         cx.model.memory.sets(|set| set.on = self.on);
+        ledger::notes_are_heard(cx, self.on);
         if self.on != before {
             cx.tell(News::On(self.on));
         }

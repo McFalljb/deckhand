@@ -34,7 +34,7 @@ impl pages::Row for LedgerRow {
 impl Handle for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
         let changes = &cx.model.ledger.changes;
-        let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind) && hears_of(cx.caller, row);
+        let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind) && hears_of(cx.model, cx.caller, row);
         let see = cx.see();
         let line = |(id, row): (&ChangeId, &Row)| {
             let why_not: Option<Refusal> = undo::why_not(cx.model, *id);

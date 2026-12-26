@@ -88,6 +88,8 @@ state! {
         /// Changes that couldn't begin, as long as somebody still has to hear of it: nothing of them was done. With what a look found at its
         /// place, as a change of whoever did that. (That one's own row can be gone by then.)
         unbegun: Live<ChangeId, Option<Row>>,
+        /// Told: agents hear of changes of notes now.
+        notes_are_heard: Live<(), ()>,
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -377,7 +379,7 @@ pub fn is_there(model: &Model, change: ChangeId) -> bool {
 /// Whether something that is only in the store can go back by this change now, for `who`: else why not. For its own command, that somebody
 /// can send without an undo.
 pub fn can_go_back(model: &Model, who: &Caller, change: ChangeId) -> Result<(), Refusal> {
-    let is_heard = model.ledger.changes.get(&change).is_some_and(|row| hears_of(who, row));
+    let is_heard = model.ledger.changes.get(&change).is_some_and(|row| hears_of(model, who, row));
     if is_heard { undo::why_not(model, change).map_or(Ok(()), Err) } else { Err(unknown(change)) }
 }
 /// How many changes of this kind agents and programs have made since then. What was undone counts, and an undo doesn't.
@@ -386,10 +388,15 @@ pub fn made_since(model: &Model, kind: LedgerKind, since: Wall) -> usize {
     model.ledger.changes.iter().filter(|(_, row)| is_one(row)).count()
 }
 /// Whose notes were changed, and when, is for the user and Atlas. Everybody else hears of what they did themselves, and of the others what
-/// they hear of a change that isn't there.
-fn hears_of(who: &Caller, row: &Row) -> bool {
-    let sees_all = who.is_user() || matches!(who, Caller::Agent { agent, role: AgentRole::Atlas } if agent.machine.is_none());
-    row.kind != LedgerKind::Memory || sees_all || row.by.as_ref() == Some(who)
+/// they hear of a change that isn't there. As long as agents have no memory, that is so for all of them, and all changes.
+fn hears_of(model: &Model, who: &Caller, row: &Row) -> bool {
+    let is_atlas = matches!(who, Caller::Agent { agent, role: AgentRole::Atlas } if agent.machine.is_none());
+    row.kind != LedgerKind::Memory || who.is_user() || model.ledger.notes_are_heard.get(&()).is_some() && (is_atlas || row.by.as_ref() == Some(who))
+}
+/// Whether agents hear of changes of notes: `memory` says so when it starts, and whenever that changes. Until then they don't.
+pub fn notes_are_heard(cx: &mut Cx<'_>, yes: bool) {
+    let told = &mut cx.model.ledger.notes_are_heard;
+    _ = if yes { told.insert((), ()) } else { told.remove(&()) };
 }
 
 /// How many proposals wait.

@@ -29,6 +29,7 @@ use super::{
     forget::{folded, forgets, may_be_saved},
     own_project,
     scan::{a_text, an_error},
+    unasked,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
@@ -170,11 +171,13 @@ pub fn is_within_the_day(cx: &Cx<'_>) -> Result<(), Refusal> {
 
 // ---- what the commands share
 
-/// What each of them is about. **Nobody is asked about what can't be:** `looks` says why at once, to whoever may do such a thing at all.
+/// What each of them is about. **Nobody is asked about what can't be:** `looks` says why at once, to whoever may do such a thing at all, and
+/// hears of notes without a question. To whoever doesn't, nothing is said before the user has agreed: then `run` says it.
 fn about<C: CommandArgs>(cx: &Cx<'_>, is: Is, looks: impl FnOnce(&Sees) -> Result<(), Refusal>) -> Result<Target, Refusal> {
     let off = (!cx.model.memory.is_on()).then_some(CommandName::MemorySetEnabled);
-    if offers(cx.caller.asker(&Given(cx.model)), C::NAME) && (off.is_none() || cx.caller.is_user()) {
-        looks(&asked(cx))?;
+    let sees = asked(cx);
+    if offers(cx.caller.asker(&Given(cx.model)), C::NAME) && (off.is_none() || cx.caller.is_user()) && unasked(cx.model, cx.caller) == sees {
+        looks(&sees)?;
     }
     Ok(Target { off, ..Target::new(Reach::OwnSession, is) })
 }
@@ -321,22 +324,24 @@ fn checked<'a>(new: &MemoryNote, cx: &'a Cx<'_>, sees: &Sees) -> Result<Checked<
     may_pin(cx.caller, new.pin == Some(true), old)?;
     let owner = match (&new.owner, old) {
         (Some(_), Some(_)) => return Err(Refusal::new(ErrorCode::BadArguments, "A note is replaced where it is. Leave out for whom it is, or move it.")),
-        (Some(owner), None) => meant(cx, owner)?,
+        (Some(owner), None) => gets_there(sees, meant(cx, owner))?,
         (None, Some(old)) => old.owner.clone(),
-        (None, None) => whose_agent(cx, sees)?,
+        (None, None) => gets_there(sees, Ok(whose_agent(cx, sees)?))?,
     };
     if !cx.caller.is_user() && new.pin.is_none() && old.is_some_and(|old| old.pinned) {
         return Err(Refusal::new(ErrorCode::NotNow, "This note is pinned, so each agent there would get the new text at its start. Say whether it stays pinned: with a pin the user is asked."));
     }
-    gets_there(sees, &owner)?;
     [Some(&*text), new.error.as_ref().map(Text::as_str)].into_iter().flatten().try_for_each(|text| may_be_saved(cx.model, &owner, text))?;
     Ok(Checked { text, owner, old })
 }
-fn gets_there(sees: &Sees, owner: &Owner) -> Result<(), Refusal> {
-    if sees.may(Act::Change, &Row { owner, what: What::Note { locked: false } }) {
-        return Ok(());
+/// Whom a note is to be for, if they may write for that one. Whoever may only write for their own project hears the same of every other,
+/// also of one that isn't there: which there are is nothing for them.
+fn gets_there(sees: &Sees, owner: Result<Owner, Refusal>) -> Result<Owner, Refusal> {
+    match owner {
+        Ok(owner) if sees.may(Act::Change, &Row { owner: &owner, what: What::Note { locked: false } }) => Ok(owner),
+        Err(why) if sees.changes == Those::All => Err(why),
+        _ => Err(Refusal::new(ErrorCode::UserOnly, "You can only save notes for your own project. For everyone, a folder or another project the user or Atlas does it.")),
     }
-    Err(Refusal::new(ErrorCode::UserOnly, "You can only save notes for your own project. For everyone, a folder or another project the user or Atlas does it."))
 }
 impl Handle for MemoryNote {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -347,7 +352,7 @@ impl Handle for MemoryNote {
     }
     /// All of the text as it will stand there, whatever else has to be shorter for it.
     fn asks(&self, cx: &Cx<'_>) -> String {
-        let Ok(Checked { text, owner, .. }) = checked(self, cx, &asked(cx)) else { return String::new() };
+        let Ok(Checked { text, owner, .. }) = checked(self, cx, &asked(cx)) else { return Self::NAME.about().into() };
         let whom = if self.owner.is_none() && self.replace.is_none() { "every agent of its project".into() } else { agents_of(cx, &owner) };
         let how = match self.pin {
             Some(true) => format!("Tell this to {whom} at its start"),
@@ -407,7 +412,7 @@ impl Handle for MemoryPin {
         about::<Self>(cx, Is::Shared, |sees| find(cx.model, sees, &self.note).and_then(|note| may_pin(cx.caller, self.pinned, Some(note))))
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
-        let Ok(note) = find(cx.model, &asked(cx), &self.note) else { return String::new() };
+        let Ok(note) = find(cx.model, &asked(cx), &self.note) else { return Self::NAME.about().into() };
         let whom = if self.pinned { format!("{} at its start", agents_of(cx, &note.owner)) } else { "no agent at its start any more".into() };
         format!("Tell this to {whom}: {}", quoted(&note.text))
     }
@@ -434,7 +439,7 @@ impl Handle for MemoryLock {
 }
 /// The note as it is there then.
 fn moved(command: &MemoryMove, cx: &Cx<'_>, sees: &Sees) -> Result<Note, Refusal> {
-    let (note, owner) = (find(cx.model, sees, &command.note)?, meant(cx, &command.owner)?);
+    let (note, owner) = (find(cx.model, sees, &command.note)?, gets_there(sees, meant(cx, &command.owner))?);
     if owner == note.owner {
         return Err(Refusal::new(ErrorCode::AlreadyDone, format!("This note is already for {}.", called(&cx.see(), &owner))));
     }
@@ -442,7 +447,6 @@ fn moved(command: &MemoryMove, cx: &Cx<'_>, sees: &Sees) -> Result<Note, Refusal
     if note.pinned && !cx.caller.is_user() {
         return Err(Refusal::new(ErrorCode::NotNow, "This note is pinned. Take the pin off first, and pin it again where it is then."));
     }
-    gets_there(sees, &owner)?;
     Ok(Note { owner, ..note.clone() })
 }
 impl Handle for MemoryMove {
@@ -450,7 +454,7 @@ impl Handle for MemoryMove {
         about::<Self>(cx, Is::Shared, |sees| moved(self, cx, sees).map(drop))
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
-        let Ok(note) = moved(self, cx, &asked(cx)) else { return String::new() };
+        let Ok(note) = moved(self, cx, &asked(cx)) else { return Self::NAME.about().into() };
         format!("Give this note to {}: {}", called_shortly(cx, &note.owner), quoted(&note.text))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoteReply> {
@@ -561,9 +565,10 @@ fn called(see: &See<'_>, owner: &Owner) -> String {
         Owner::Unknown => "nobody that is known".into(),
     }
 }
-/// The end of it, so that a question has room for all of a text beside it: 4 KiB, of which that can take 4,000 bytes.
+/// The end of it, so that a question has room for all of a text beside it: 4 KiB, of which that can take 4,000 bytes. A folder's name is a
+/// text of somebody's, too. (First it is cleaned, and then cut: half a secret isn't seen)
 fn called_shortly(cx: &Cx<'_>, owner: &Owner) -> String {
-    let whose = called(&cx.see(), owner);
+    let whose = Line::cleaned(&hidden(&called(&cx.see(), owner))).as_str().replace(['“', '”'], "\"");
     if whose.len() <= 40 { whose } else { format!("…{}", &whose[whose.ceil_char_boundary(whose.len() - 37)..]) }
 }
 fn agents_of(cx: &Cx<'_>, owner: &Owner) -> String {

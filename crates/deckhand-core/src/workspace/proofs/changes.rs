@@ -16,7 +16,7 @@ use deckhand_protocol::{
     view::{DiffView, FileTreeView},
 };
 
-use super::*;
+use super::{super::Does, *};
 use crate::engine::testing::{answers, disk::Steps, users_git};
 
 /// The user's machine: `/w/site` is a repository and a project, and session 1 is there.
@@ -624,4 +624,86 @@ fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
     it.put("a.txt", "a\n");
     let tab = it.opens(None);
     assert_eq!(it.rows(tab), Vec::<String>::new());
+}
+
+/// Of random texts, with Windows line ends and without an end of the last line: each hunk of a file goes into the index and comes out
+/// again, in any order. Then the index is as it was, and the file never changed.
+#[test]
+fn hunks_go_into_the_index_and_out_again_in_any_order() {
+    use proptest::{collection::vec, prelude::*, test_runner::TestRunner};
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.commits("first");
+        it.put("b.txt", "untouched\n");
+    });
+    let tab = it.opens(None);
+    // (each line of 30: 0 to 7 leave it, and the others drop it, change it, or put one before it)
+    let texts = (vec(0..11u8, 30), any::<bool>(), any::<bool>(), vec(any::<prop::sample::Index>(), 24));
+    let (it, parts) = (std::cell::RefCell::new(it), std::cell::Cell::new(0));
+    let config = ProptestConfig { cases: 12, failure_persistence: None, ..ProptestConfig::default() };
+    let ran = TestRunner::new(config).run(&texts, |(changes, windows, ends, picks)| {
+        let it = &mut *it.borrow_mut();
+        let end = if windows { "\r\n" } else { "\n" };
+        let text = |lines: Vec<String>| lines.join(end) + if ends { end } else { "" };
+        let new = changes.iter().enumerate().flat_map(|(n, how)| match how {
+            8 => vec![],
+            9 => vec![format!("other {n}")],
+            10 => vec!["one more".into(), format!("line {n}")],
+            _ => vec![format!("line {n}")],
+        });
+        it.put("a.txt", text((0..30).map(|n| format!("line {n}")).collect()));
+        it.git("w/site", &["add", "a.txt"]);
+        it.git("w/site", &["commit", "-qm", "next", "--allow-empty"]);
+        let new = text(new.collect());
+        it.put("a.txt", &new);
+        let before = it.git("w/site", &["ls-files", "--stage"]);
+        let mut pick = picks.into_iter();
+        for does in [Does::Stage, Does::Unstage] {
+            for _ in 0..12 {
+                it.list(tab);
+                let list = it.list(tab);
+                let staged = |row: &&ChangeRow| row.file.path == "a.txt" && row.staged != if does == Does::Stage { Staged::All } else { Staged::None };
+                let Some(row) = list.files.iter().find(staged) else { break };
+                let shown = it.diff(tab, &row.file, does == Does::Unstage);
+                let heads: Vec<_> = shown.lines().filter(|line| line.starts_with("@@ ")).map(Line::cleaned).collect();
+                let (file, hunk) = (row.file.clone(), Some(pick.next().unwrap().get(&heads).clone()));
+                match does {
+                    Does::Stage => it.does(ChangesStage { tab, file, hunk }).unwrap(),
+                    Does::Unstage => it.does(ChangesUnstage { tab, file, hunk }).unwrap(),
+                };
+                parts.set(parts.get() + 1);
+            }
+            let staged = it.git("w/site", &["-c", "core.autocrlf=false", "show", ":a.txt"]);
+            let want = if does == Does::Stage { new.clone() } else { text((0..30).map(|n| format!("line {n}")).collect()) };
+            prop_assert_eq!(staged, want);
+        }
+        prop_assert_eq!(it.git("w/site", &["ls-files", "--stage"]), before);
+        prop_assert_eq!(fs::read_to_string(it.root.join("w/site/a.txt")).unwrap(), new);
+        Ok(())
+    });
+    ran.unwrap();
+    assert!(parts.get() > 30, "{parts:?}");
+}
+
+/// What is changed in a submodule is told, and only there can it be staged. The commit that it is at is staged here.
+#[test]
+fn a_submodule_is_a_change_of_its_own() {
+    let mut it = Machine::new(|it| {
+        fs::create_dir(it.root.join("w/inner")).unwrap();
+        it.git("w/inner", &["init", "-q"]);
+        it.git("w/inner", &["commit", "-qm", "inner", "--allow-empty"]);
+        it.git("w/site", &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "../inner", "sub"]);
+        it.commits("first");
+        it.put("sub/new.txt", "new\n");
+    });
+    let tab = it.opens(None);
+    assert_eq!(it.rows(tab), ["Modified sub"]);
+    assert_eq!(it.does(stage(tab, "sub", GitState::Modified)).unwrap_err().code(), ErrorCode::NotNow);
+    it.git("w/site/sub", &["add", "."]);
+    it.git("w/site/sub", &["commit", "-qm", "more"]);
+    it.list(tab);
+    it.does(stage(tab, "sub", GitState::Modified)).unwrap();
+    assert_eq!(it.git("w/site", &["diff", "--cached", "--name-only"]), "sub\n");
+    let discard = ChangesDiscard { tab, file: is("sub", GitState::Modified), trash: Some(true) };
+    assert_eq!(it.does(discard).unwrap_err().code(), ErrorCode::NotNow);
 }

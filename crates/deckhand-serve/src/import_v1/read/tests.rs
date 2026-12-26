@@ -7,9 +7,11 @@ use deckhand_files::read::Links;
 use serde_json::{Value, json};
 
 use super::database::{COPY, Database};
+use super::fields::Told;
 use super::jobs::{Run, State};
 use super::ledger::{self, Phase, Undo};
 use super::recovery::Unsaved;
+use super::stores::{self, Mode, Stores};
 use super::workspace::{Agent, Removed, TabKind, Tabs, Workspace};
 use super::{Found, Here, MIB, Not, Unread, bytes_while, each, here, jobs, notes, recovery, timelines, workspace};
 
@@ -424,4 +426,114 @@ fn what_can_be_undone_is_told_only_by_a_register_that_is_whole() {
     let ledger = found.unwrap().it;
     assert_eq!((&*ledger.things[0].prev_snapshot_path, &*ledger.things[0].snapshot_path), ("", ""));
     assert!(matches!(ledger.undos, Err(Not::Readable(_))));
+}
+
+/// What is read of one of the stores that are one file.
+fn stores(file: &str, holds: &Value) -> Stores {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join(file), holds.to_string()).unwrap();
+    stores::read(folder.path())
+}
+fn unread(stores: &Stores) -> Vec<String> {
+    let mut to = vec![];
+    stores.unread(&mut to);
+    to.into_iter().map(|lost| lost.what).collect()
+}
+
+#[test]
+fn a_right_that_is_missing_or_damaged_says_so_and_is_none() {
+    let choice = json!({"id": "t", "mode": "on", "origin": "user"});
+    let tool =
+        json!({"id": "t", "project": "", "harnesses": [], "projects": ["/x"], "models": [], "review_required": false, "review": "approved", "locked": false, "default_on": true, "invalid": false});
+    let row = json!({"scope_projects": "", "scope_harnesses": "", "scope_models": ""});
+    for (file, holds, rights) in [
+        (
+            "project-harnesses.json",
+            json!({"v": 1, "choices": [{"workspace": "/x", "harness": "pi", "account": "", "model": "", "thinking": "", "flags": "--verbose"}]}),
+            "choices/0: workspace harness account model thinking flags",
+        ),
+        ("harness-overlays.json", json!({"v": 1, "overlays": [{"status": "active", "expanded_install_cmd": "a", "expanded_update_cmd": "b"}]}), "overlays/0: status"),
+        ("tool-catalog.json", json!({"v": 1, "managed_only": false, "defs": [tool]}), "defs/0: project harnesses projects models review_required review locked default_on invalid"),
+        ("tool-catalog.json", json!({"v": 1, "managed_only": false}), ": managed_only"),
+        ("tool-catalog.json", json!({"v": 1, "managed_only": true, "globals": [choice]}), "globals/0: id mode"),
+        ("tool-catalog.json", json!({"v": 1, "managed_only": true, "workspaces": [{"key": "/x", "managed_only": "", "tools": [choice]}]}), "workspaces/0: key managed_only"),
+        ("tool-catalog.json", json!({"v": 1, "managed_only": true, "workspaces": [{"key": "/x", "managed_only": "", "tools": [choice]}]}), "workspaces/0/tools/0: id mode"),
+        ("setup-templates.json", json!({"v": 1, "templates": [{"selections": [choice]}]}), "templates/0/selections/0: id mode"),
+        // (what a pinned link needs)
+        ("setup-templates.json", json!({"v": 1, "templates": [{"history": [{"rev": 1, "selections": [choice]}]}]}), "templates/0/history/0/selections/0: id mode"),
+        ("setup-templates.json", json!({"v": 1, "links": [{"project_id": "/x", "template_id": "t", "mode": "pinned"}]}), "links/0: project_id template_id mode"),
+        ("mod-state.json", json!({"v": 1, "mods": {"m": {"approved_hash": "", "hold": "none", "archived": false}}}), "mods/m: approved_hash hold archived"),
+        ("skill-asset-manifests.json", json!({"s": {"manifest_sha256": "0"}}), "s: manifest_sha256"),
+        ("metrics/pending-proposals.json", json!({"proposals": [row]}), "proposals/0: scope_projects scope_harnesses scope_models"),
+    ] {
+        let file_is_in = tempfile::tempdir().unwrap();
+        fs::create_dir(file_is_in.path().join("metrics")).unwrap();
+        let read = |holds: &Value| {
+            fs::write(file_is_in.path().join(file), holds.to_string()).unwrap();
+            let stores = stores::read(file_is_in.path());
+            (format!("{stores:?}").matches("Told(Some(").count(), unread(&stores))
+        };
+        let (told, unread) = read(&holds);
+        assert_eq!(unread, [""; 0], "{file}");
+        let (place, keys) = rights.split_once(": ").unwrap();
+        for key in keys.split(' ') {
+            // (one entry of a list is enough: without it the list could mean all)
+            for damage in [None, Some(json!(7)), Some(json!([7])), Some(json!(null))] {
+                let mut holds = holds.clone();
+                let map = holds.pointer_mut(&if place.is_empty() { String::new() } else { format!("/{place}") }).unwrap().as_object_mut().unwrap();
+                map.remove(key);
+                map.extend(damage.map(|damage| (key.to_owned(), damage)));
+                let (now, unread) = read(&holds);
+                assert_eq!(now, told - 1, "{file} {rights} {key}: {holds}");
+                assert!(!unread.is_empty() && unread.iter().all(|what| what.contains(key)), "{key}: {unread:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_choice_that_cant_be_read_leaves_a_hole() {
+    let stores =
+        stores("tool-catalog.json", &json!({"v": 1, "managed_only": true, "workspaces": [{"key": "/x", "managed_only": "off", "tools": [7, {"id": "t", "mode": "off", "origin": "user"}]}, []]}));
+    let [Some(of), None] = &stores.tools.as_ref().unwrap().it.workspaces[..] else { panic!("{stores:?}") };
+    assert!(matches!(&of.tools[..], [None, Some(choice)] if choice.mode == Told(Some(Mode::Off))), "{of:?}");
+    // an approved command is never the one from before the approval in its stead
+    let stores = self::stores("harness-overlays.json", &json!({"v": 1, "overlays": [{"status": "active", "install_cmd": "a", "expanded_install_cmd": 7}]}));
+    let overlay = &stores.overlays.as_ref().unwrap().it.overlays[0];
+    assert_eq!((&overlay.expanded_install_cmd, &overlay.expanded_update_cmd), (&Some(Told(None)), &None));
+}
+
+#[test]
+fn updates_are_looked_for_only_if_nothing_says_otherwise() {
+    let checks = |holds: Value| {
+        let stores = stores("update.json", &holds);
+        (stores.update.as_ref().unwrap().it.checks.clone(), unread(&stores).len())
+    };
+    assert_eq!(checks(json!({})), (None, 0));
+    assert_eq!(checks(json!({"checks": false})), (Some(Told(Some(false))), 0));
+    assert_eq!(checks(json!({"checks": "false"})), (Some(Told(None)), 1));
+}
+
+#[test]
+fn a_service_is_the_one_that_was_approved_or_none() {
+    let hash = ledger::hash("deckhand-service-v1\0\u{37}:name=1\n\0argv0\0/bin/a");
+    let one = |change: &dyn Fn(&mut Value)| {
+        let mut one = json!({"id": "u/a", "hash": hash, "argv0": "/bin/a", "stopped_by_user": true, "toml": "name=1\n"});
+        change(&mut one);
+        one
+    };
+    let all =
+        [one(&|_| {}), one(&|one| one["toml"] = json!("name=2\n")), one(&|one| one["argv0"] = json!("/bin/b")), one(&|one| one["hash"] = json!("")), one(&|one| one["stopped_by_user"] = json!("no"))];
+    let stores = stores("services.json", &json!({"services": all}));
+    let services = &stores.services.as_ref().unwrap().it.services;
+    assert_eq!(services.iter().map(|service| service.stopped_by_user.clone()).collect::<Vec<_>>(), [Told(Some(true)), Told(None)]);
+    assert_eq!(unread(&stores), ["services[4].stopped_by_user", "services<1>", "services<2>", "services<3>"].map(|what| format!("services.json: {what}")));
+}
+
+#[test]
+fn a_key_is_named_by_its_place_and_never_read() {
+    let stores = stores("web-devices.json", &json!({"v": 1, "devices": [{"id": "0", "name": "A phone", "hash": "SECRET", "key": "SECRET"}]}));
+    assert_eq!(stores.devices.as_ref().unwrap().it.devices[0].name, "A phone");
+    assert_eq!(stores.left(), ["hash", "id", "key"].map(|key| format!("web-devices.json: devices[0].{key}")));
+    assert!(!format!("{stores:?}").contains("SECRET"));
 }

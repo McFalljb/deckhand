@@ -206,7 +206,7 @@ fn as_v1_writes(thing: &Thing) -> String {
     format!("{text}\"ts\":{},\"change_id\":{}}}", thing.ts, thing.change_id)
 }
 
-fn hash(text: &str) -> String {
+pub fn hash(text: &str) -> String {
     Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 fn is_hex(byte: u8) -> bool {

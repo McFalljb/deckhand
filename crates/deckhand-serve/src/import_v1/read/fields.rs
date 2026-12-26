@@ -40,7 +40,7 @@ impl At {
     /// Takes a field out of its map. Without it there is the empty value: v1 writes most only if they are something else.
     pub fn field<T: Stored + Default>(&mut self, map: &mut Map<String, Value>, key: &str) -> T {
         match map.remove(key) {
-            None => T::default(),
+            None => self.within(format_args!(".{key}"), T::absent),
             Some(value) => self.within(format_args!(".{key}"), |at| T::stored(value, at)).unwrap_or_default(),
         }
     }
@@ -67,6 +67,36 @@ impl At {
 /// What a value of v1's JSON can be read as. `None`: it is something else, which is in [`At::lost`].
 pub trait Stored: Sized {
     fn stored(value: Value, at: &mut At) -> Option<Self>;
+    /// What there is without its key.
+    fn absent(_: &mut At) -> Self
+    where
+        Self: Default,
+    {
+        Self::default()
+    }
+}
+
+/// What says whether somebody may do something, or whether it is on. **`None`: v1 doesn't say it, or no longer readably. That is
+/// named, and is never *yes*, *all* or *on*.** One bad entry of a list is enough, for an empty list can mean all.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Told<T>(pub Option<T>);
+
+impl<T> Default for Told<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Stored> Stored for Told<T> {
+    fn stored(value: Value, at: &mut At) -> Option<Self> {
+        let before = at.lost.len();
+        let told = T::stored(value, at);
+        Some(Self(told.filter(|_| at.lost.len() == before)))
+    }
+    fn absent(at: &mut At) -> Self {
+        at.lose("it isn't there");
+        Self(None)
+    }
 }
 
 impl Stored for Value {
@@ -136,6 +166,24 @@ macro_rules! stored {
     )*};
 }
 pub(super) use stored;
+
+/// Enums of which v1 writes each as a word.
+macro_rules! words {
+    ($($(#[$about:meta])* enum $name:ident { $($word:ident = $($text:literal)|+,)* })*) => {$(
+        $(#[$about])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($word,)* }
+        impl $crate::import_v1::read::fields::Stored for $name {
+            fn stored(value: serde_json::Value, at: &mut $crate::import_v1::read::fields::At) -> Option<Self> {
+                match value.as_str() {
+                    $(Some($($text)|+) => Some(Self::$word),)*
+                    _ => { at.lose("v1 has no such word here"); None }
+                }
+            }
+        }
+    )*};
+}
+pub(super) use words;
 
 /// A value as v1 parses one: a key that is there twice makes it none, for one of the two would be gone without a word.
 pub fn parse(text: &[u8]) -> Result<Value, String> {

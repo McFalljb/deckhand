@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod ledger;
 pub mod notes;
 pub mod recovery;
+pub mod stores;
 #[cfg(test)]
 mod tests;
 pub mod timelines;
@@ -83,6 +84,7 @@ pub struct V1 {
     pub notes: Found<notes::Notes>,
     pub timelines: Found<timelines::Timelines>,
     pub ledger: Found<ledger::Ledger>,
+    pub stores: stores::Stores,
 }
 
 pub fn read(places: &Places) -> V1 {
@@ -97,6 +99,7 @@ pub fn read(places: &Places) -> V1 {
         notes: part_of_main_folder(&workspace, "memory", |_| "").and_then(|folder| notes::read(&folder)),
         timelines: timelines::read(data, &places.scratch),
         ledger: ledger::read(data),
+        stores: stores::read(data),
         workspace,
     }
 }
@@ -172,6 +175,7 @@ impl V1 {
         self.notes.unread("the folder of notes", &mut to);
         self.timelines.unread(timelines::FILE, &mut to);
         self.ledger.unread(ledger::FILE, &mut to);
+        self.stores.unread(&mut to);
         to
     }
 

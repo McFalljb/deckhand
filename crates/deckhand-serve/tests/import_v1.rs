@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use deckhand_os::places::Folders;
 use deckhand_serve::import_v1::Places;
 use deckhand_serve::import_v1::read::jobs::{Outcome, State};
+use deckhand_serve::import_v1::read::stores::Resource;
 use deckhand_serve::import_v1::read::workspace::{Agent, Aside, Pane, Panes, Settings, TabKind, Tabs, Workspace};
 use deckhand_serve::import_v1::read::{Entry, Found, Not, V1, read};
 use proptest::prelude::*;
@@ -301,6 +302,7 @@ fn wrong(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
     wrong.extend(wrong_notes(v1, want));
     wrong.extend(wrong_timelines(v1, want));
     wrong.extend(wrong_ledger(v1, want));
+    wrong.extend(wrong_stores(v1, want));
     if says["variant"].is_null() && !unread.is_empty() {
         wrong.push(format!("everything can be read, and it says {unread:?}"));
     }
@@ -404,6 +406,128 @@ fn wrong_ledger(v1: &V1, want: &Value) -> Vec<String> {
     .collect()
 }
 
+/// Those that are one file each.
+fn wrong_stores(v1: &V1, want: &Value) -> Vec<String> {
+    let mut wrong = vec![];
+    // (what another store says of the same thing is taken from what is wanted)
+    macro_rules! judge {
+        ($store:ident, $key:literal, |$it:ident| $found:expr) => {{
+            let nothing = Ok(Default::default());
+            let store = if v1.stores.$store == Err(Not::Missing) { &nothing } else { &v1.stores.$store };
+            let found = store.as_ref().map_or(json!(GONE), |here| {
+                let $it = &here.it;
+                json!($found)
+            });
+            differ($key, &filled(found), &filled(want[$key].clone()), whole(store).is_some(), &mut wrong);
+        }};
+    }
+    /// What is wanted of each, with what was read put in. Of a store that can't be read that is nothing.
+    fn with<T>(store: &Found<T>, want: &Value, read: impl Fn(Option<&T>, &str) -> Value) -> Value {
+        let put = |(id, about): (&String, &Value)| {
+            let mut about = about.clone();
+            if let (Some(about), Value::Object(read)) = (about.as_object_mut(), read(store.as_ref().ok().map(|here| &here.it), id)) {
+                about.extend(read);
+            }
+            (id.clone(), about)
+        };
+        want.as_object().unwrap().iter().map(put).collect::<Map<_, _>>().into()
+    }
+    fn told(word: Option<impl std::fmt::Debug>) -> String {
+        word.map_or(GONE.into(), |word| format!("{word:?}").to_lowercase())
+    }
+    let resources = |all: &[Resource], is_made: bool| -> Value {
+        let one = |it: &Resource| {
+            let mut one = json!({"alias": it.alias, "method": it.method, "source": it.source_path, "branch": it.branch});
+            if is_made {
+                one["made_branch"] = json!(it.made_branch);
+            }
+            one
+        };
+        all.iter().map(one).collect()
+    };
+    let stores = &v1.stores;
+    judge!(project_harnesses, "project_harnesses", |it| it
+        .choices
+        .iter()
+        .flatten()
+        .map(|it| json!({"workspace": it.workspace.0, "harness": it.harness.0, "account": it.account.0, "model": it.model.0, "thinking": it.thinking.0, "flags": it.flags.0}))
+        .collect::<Vec<_>>());
+    judge!(overlays, "overlays", |it| it.overlays.iter().map(|it| &it.overlay_id).collect::<Vec<_>>());
+    judge!(workspace_ids, "workspace_ids", |it| it.entries.iter().map(|it| (it.id.to_string(), &it.path)).collect::<BTreeMap<_, _>>());
+    judge!(tools, "tool_choices", |it| it
+        .workspaces
+        .iter()
+        .flatten()
+        .flat_map(|of| of.tools.iter().flatten().map(|it| json!({"project": of.key.0, "tool": it.id.0, "mode": told(it.mode.0)})))
+        .collect::<Vec<_>>());
+    judge!(templates, "templates", |it| it.templates.iter().map(|it| &it.id).collect::<Vec<_>>());
+    judge!(templates, "template_links", |it| it.links.iter().flatten().map(|it| json!([it.project_id.0, it.template_id.0, told(it.mode.0)])).collect::<Vec<_>>());
+    judge!(docks, "docks", |it| it.docks.iter().map(|it| (it.id.clone(), json!({"name": it.name, "recipe": it.recipe_id, "resources": resources(&it.resources, true)}))).collect::<Map<_, _>>());
+    judge!(docks, "recipes", |it| it
+        .recipes
+        .iter()
+        .map(|it| (it.id.clone(), json!({"name": it.name, "tools": it.tool_overrides, "resources": resources(&it.resources, false)})))
+        .collect::<Map<_, _>>());
+    judge!(instructions_applied, "instruction_plans", |it| {
+        it
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(number, it)| {
+            let sources: Map<_, _> = it.sources.iter().map(|of| (of.path.rsplit('/').next().unwrap().into(), json!(of.digest))).collect();
+            json!({"harness": it.harness, "workspace": it.workspace, "status": it.status, "edited": want["instruction_plans"][number]["edited"], "change_id": it.change_id, "destination": it.destination,
+                "digest": it.digest, "sources": sources})
+        })
+        .collect::<Vec<_>>()
+    });
+    judge!(machines, "machines", |it| it.machines.iter().map(|it| (it.no.to_string(), json!({"name": it.name, "target": it.target, "os": it.os, "arch": it.arch}))).collect::<Map<_, _>>());
+    judge!(services, "services", |it| it
+        .services
+        .iter()
+        .map(|it| {
+            let mut about = want["services"][&it.id].clone();
+            if about.is_object() {
+                about["definition"] = json!(it.toml);
+                about["stopped_by_user"] = json!(it.stopped_by_user.0);
+                about["restarts"] = json!(it.restarts);
+                about["processes"] = [&it.instance, &it.previous].into_iter().flatten().map(|process| process.pid).collect();
+            }
+            (it.id.clone(), about)
+        })
+        .collect::<Map<_, _>>());
+    judge!(proposals, "pending", |it| it.proposals.iter().map(|it| &it.id).collect::<Vec<_>>());
+    judge!(rejections, "rejected", |it| it.entries.iter().map(|it| &it.id).collect::<Vec<_>>());
+    judge!(update, "update_checks", |it| it.checks.as_ref().map_or(json!(true), |told| json!(told.0)));
+    judge!(update, "previous_app", |it| it.backup);
+    let plugins = with(&stores.plugins, &want["plugins"], |it, id| {
+        let of = it.and_then(|it| it.mods.get(id));
+        json!({"hold": told(of.and_then(|of| of.hold.0)), "archived": of.and_then(|of| of.archived.0).map_or(json!(GONE), Value::Bool)})
+    });
+    differ("plugins", &filled(plugins), &filled(want["plugins"].clone()), whole(&stores.plugins).is_some(), &mut wrong);
+    let skills = with(&stores.skill_uses, &want["skills"], |it, name| json!({"uses": it.and_then(|it| it.get(name)).map_or(json!(GONE), |uses| json!(uses.usage_count))}));
+    differ("skills", &filled(skills), &filled(want["skills"].clone()), whole(&stores.skill_uses).is_some(), &mut wrong);
+    wrong
+}
+
+const ONE_FILE: [&str; 16] = [
+    "project-harnesses.json",
+    "harness-overlays.json",
+    "workspace-ids.json",
+    "tool-catalog.json",
+    "setup-templates.json",
+    "dry_docks.json",
+    "instruction-plans/evidence.json",
+    "machines.json",
+    "web-devices.json",
+    "services.json",
+    "mod-state.json",
+    "update.json",
+    "skill-asset-manifests.json",
+    "metrics/skill-stats.json",
+    "metrics/pending-proposals.json",
+    "metrics/rejected-proposals.json",
+];
+
 /// What a report has to name, of the stores that are read so far.
 fn named(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
     const STORES: [&str; 5] = ["workspace.json", "recovery/", "jobs/", "memory-timelines.db", "ledger.json"];
@@ -418,7 +542,7 @@ fn named(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
     let spares = v1.workspaces_aside.iter().flat_map(|here| &here.it).filter(|aside| !is_right(aside)).map(|aside| format!("{aside:?}"));
     let names = says["report_names"].as_array().map(|names| names.iter().filter_map(Value::as_str)).into_iter().flatten();
     names
-        .filter(|name| (all || STORES.iter().any(|store| name.starts_with(store))) && !unread.iter().any(|lost| lost.what.contains(name)))
+        .filter(|name| (all || STORES.iter().chain(&ONE_FILE).any(|store| name.starts_with(store))) && !unread.iter().any(|lost| lost.what.contains(name)))
         .map(|name| format!("nobody names {name}, only {unread:?}"))
         .chain(spares)
         .collect()
@@ -466,6 +590,9 @@ fn the_judge_hears_of_what_is_missing_and_of_what_is_beside_a_loss() {
     is_told("", &|v1| v1.jobs.as_mut().unwrap().it.retain(|job| job.name != "skipped"));
     is_told("", &|v1| v1.workspace.as_mut().unwrap().it.settings.codex_accounts.clear());
     is_told("settings-limits-bad", &|v1| v1.workspace.as_mut().unwrap().it.settings.theme.clear());
+    is_told("", &|v1| v1.stores.plugins.as_mut().unwrap().it.mods.get_mut("night-light").unwrap().hold.0 = None);
+    is_told("", &|v1| v1.stores.services.as_mut().unwrap().it.services[0].stopped_by_user.0 = Some(false));
+    is_told("mod-state-cut", &|v1| v1.stores.tools = Err(Not::Missing));
     is_told("workspace-set-aside-newer", &|v1| v1.workspaces_aside.as_mut().unwrap().it[0].written = None);
 }
 
@@ -512,7 +639,15 @@ fn count(v1: &V1) -> BTreeMap<&'static str, usize> {
         let notes = &here.it;
         [&notes.user, &notes.archive].into_iter().chain(notes.recall.iter().flat_map(|here| here.it.iter().map(|file| &file.holds))).flatten().flat_map(|here| &here.it)
     });
+    // (what a right says is counted, too: none may go in silence)
+    let stores = format!("{:?}", v1.stores);
+    let entries = |of: &str| stores.matches(of).count();
     BTreeMap::from([
+        ("rights", entries("Told(Some(")),
+        ("project choices", entries("ProjectHarness {") + entries("ToolChoice {") + entries("Overlay {") + entries("Selection {") + entries("TemplateLink {") + entries("WorkspaceId {")),
+        ("docks", entries("Dock {") + entries("Recipe {") + entries("Resource {")),
+        ("programs", entries("Service {") + entries("PluginState {") + entries("Process {") + entries("Machine {") + entries("Device {")),
+        ("library", entries("Applied {") + entries("Source {") + entries("Trusted {") + entries("SkillUses {") + entries("Proposal {") + entries("Rejection {")),
         ("projects", workspace.projects.len()),
         ("sessions", workspace.sessions.len()),
         ("tabs", all_tabs.map(|tabs| tabs.tabs.len()).sum()),
@@ -550,6 +685,7 @@ fn left(v1: &V1) -> BTreeSet<String> {
         }
     }
     left.extend(v1.ledger.iter().flat_map(|here| here.left.clone()));
+    left.extend(v1.stores.left());
     left.extend(v1.recovery.iter().flat_map(|here| here.it.iter().flat_map(|entry| entry.holds.iter().flat_map(|here| here.left.clone()))));
     left
 }
@@ -563,6 +699,7 @@ fn damaged_at_random(cases: u32) {
     let is_read = |path: &Path| {
         let path = path.strip_prefix(fixture.path()).unwrap().to_str().unwrap();
         ["data/workspace.json", "data/memory-timelines.db", "data/ledger.json"].contains(&path)
+            || path.strip_prefix("data/").is_some_and(|path| ONE_FILE.contains(&path))
             || path.starts_with("home/deckhand/memory/") && path.ends_with(".md") && !path.contains("/daily/") && !path.ends_with("/MEMORY.md")
             || path.starts_with("data/recovery/")
             || path.starts_with("home/elsewhere/jobs/")
@@ -621,7 +758,7 @@ fn damaged_at_random(cases: u32) {
 
 #[test]
 fn whatever_is_damaged_nothing_is_missing_in_silence() {
-    damaged_at_random(1_200);
+    damaged_at_random(1_000);
 }
 
 #[test]

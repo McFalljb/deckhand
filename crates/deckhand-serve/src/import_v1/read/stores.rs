@@ -109,6 +109,7 @@ stored! {
         expanded_install_cmd: Option<Told<String>>,
         expanded_update_cmd: Option<Told<String>>,
         why: String,
+        created_ts: i64,
         status_rules: Vec<StatusRule>,
     }
     struct StatusRule {
@@ -172,8 +173,13 @@ stored! {
         harness: String,
         model: String,
         selections: Vec<Option<Selection>>,
+        provenance: Provenance,
         /// The earlier revisions, which pinned links need.
         history: Vec<Revision>,
+    }
+    struct Provenance {
+        /// The project's folder.
+        created_from: String,
     }
     struct Selection {
         id: Told<String>,
@@ -188,6 +194,8 @@ stored! {
         template_id: Told<String>,
         mode: Told<LinkMode>,
         pinned_rev: i64,
+        /// Without it a project seems to lack changes that it has.
+        applied_rev: i64,
         overrides: Vec<Option<Selection>>,
     }
 
@@ -201,6 +209,8 @@ stored! {
         /// It is never moved: worktrees and conversations say where they are.
         root_dir: String,
         recipe_id: String,
+        created_at: i64,
+        last_opened_at: i64,
         resources: Vec<Resource>,
     }
     struct Recipe {
@@ -232,6 +242,8 @@ stored! {
         digest: String,
         change_id: i64,
         status: String,
+        error: String,
+        ts: i64,
         sources: Vec<Source>,
     }
     struct Source {
@@ -269,11 +281,16 @@ stored! {
         argv0: String,
         stopped_by_user: Told<bool>,
         restarts: i64,
+        last_exit: Option<Exit>,
         /// What may still run, now and from before.
         instance: Option<Process>,
         previous: Option<Process>,
         /// All of its `service.toml` as it was approved, with when it starts.
         toml: String,
+    }
+    struct Exit {
+        code: i64,
+        signal: i64,
     }
     struct Process {
         pid: i64,
@@ -289,6 +306,15 @@ stored! {
         approved_hash: Told<String>,
         hold: Told<Hold>,
         archived: Told<bool>,
+        last_error: String,
+        use_count: i64,
+        error_count_total: i64,
+        total_ms: i64,
+        first_seen_ts: i64,
+        last_used_ts: i64,
+        /// What it was meant to make better, before it and now. Below 0: nobody measured it.
+        baseline_metric: f64,
+        current_metric: f64,
     }
 
     struct Update {
@@ -328,6 +354,10 @@ stored! {
         session_id: String,
         summary: String,
         why: String,
+        /// In how many conversations it came up.
+        seen_sessions: i64,
+        similar_to: String,
+        conflict_note: String,
         custom_cmd_type: String,
         custom_cmd_json: String,
         created_ts: i64,

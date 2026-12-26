@@ -431,7 +431,9 @@ fn what_can_be_undone_is_told_only_by_a_register_that_is_whole() {
 /// What is read of one of the stores that are one file.
 fn stores(file: &str, holds: &Value) -> Stores {
     let folder = tempfile::tempdir().unwrap();
-    fs::write(folder.path().join(file), holds.to_string()).unwrap();
+    let file = folder.path().join(file);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, holds.to_string()).unwrap();
     stores::read(folder.path())
 }
 fn unread(stores: &Stores) -> Vec<String> {
@@ -528,6 +530,26 @@ fn a_service_is_the_one_that_was_approved_or_none() {
     let services = &stores.services.as_ref().unwrap().it.services;
     assert_eq!(services.iter().map(|service| service.stopped_by_user.clone()).collect::<Vec<_>>(), [Told(Some(true)), Told(None)]);
     assert_eq!(unread(&stores), ["services[4].stopped_by_user", "services<1>", "services<2>", "services<3>"].map(|what| format!("services.json: {what}")));
+}
+
+#[test]
+fn what_a_view_of_v2_shows_is_read() {
+    let plugin = json!({"approved_hash": "", "hold": "none", "archived": false, "last_error": "7", "use_count": 7, "error_count_total": 7, "total_ms": 7, "first_seen_ts": 7, "last_used_ts": 7,
+        "baseline_metric": 7.0, "current_metric": 7.0});
+    for (file, holds, shown) in [
+        ("setup-templates.json", json!({"v": 1, "templates": [{"provenance": {"created_from": "7"}}], "links": [{"project_id": "/x", "template_id": "t", "mode": "live", "applied_rev": 7}]}), 2),
+        ("dry_docks.json", json!({"v": 1, "docks": [{"created_at": 7, "last_opened_at": 7}]}), 2),
+        ("harness-overlays.json", json!({"v": 1, "overlays": [{"status": "active", "created_ts": 7}]}), 1),
+        ("instruction-plans/evidence.json", json!({"v": 1, "targets": [{"error": "7", "ts": 7}]}), 2),
+        ("services.json", json!({"services": [{"hash": ledger::hash("deckhand-service-v1\0\u{30}:\0argv0\0"), "stopped_by_user": false, "last_exit": {"code": 7, "signal": 7}}]}), 2),
+        ("mod-state.json", json!({"v": 1, "mods": {"m": plugin}}), 8),
+        ("metrics/pending-proposals.json", json!({"proposals": [{"scope_projects": "", "scope_harnesses": "", "scope_models": "", "seen_sessions": 7, "similar_to": "7", "conflict_note": "7"}]}), 3),
+    ] {
+        let stores = stores(file, &holds);
+        assert_eq!((unread(&stores), stores.left()), (vec![], vec![]), "{file}");
+        let read = format!("{stores:?}");
+        assert_eq!(read.matches(": 7").count() + read.matches(": \"7\"").count(), shown, "{file}: {read}");
+    }
 }
 
 #[test]

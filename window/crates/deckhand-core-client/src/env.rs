@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use deckhand_protocol::environment::is_ours;
+use deckhand_protocol::environment::{is_claudes, is_ours};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
@@ -106,10 +106,15 @@ pub fn env_tab_dropped(k: &str) -> bool {
     is_ours(k) || k.strip_prefix("PI_DESK_").is_some_and(|name| is_ours(&format!("DECKHAND_{name}")))
 }
 
-/// k is Deckhand's own: never taken from the login shell, and no app's. The hooks count in a release too, which never reads
+/// k is Deckhand's own: never taken from the login shell, and no app's or core program's. The hooks count in a release too, which never reads
 /// them: that loses nothing.
 pub fn env_desk_owned(k: &str) -> bool {
     is_ours(k) || k == "DECKHAND_CEF_SHARED_TEXTURE" || k.starts_with("PI_DESK_") || HOOK_ENV.contains(&k) || DEV_KNOBS.contains(&k)
+}
+
+/// Neither Deckhand's own nor a mark of the session of Claude Code that this was started in.
+pub fn env_users(k: &str) -> bool {
+    !is_claudes(k) && !env_desk_owned(k)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -208,7 +213,8 @@ mod tests {
         ] {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }
-        assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE") && env_desk_owned("PI_DESK_X"));
+        assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE"));
+        assert!(["DECKHAND_TOKEN", "PI_DESK_X", "CLAUDECODE"].iter().all(|name| !env_users(name)) && env_users("CLAUDE_CONFIG_DIR"));
         assert!(!env_desk_owned("DECKHAND_SIGN_IDENTITY"), "the user's own switch");
         assert!(env_tab_dropped("PI_DESK_GUI_LAUNCH") && !env_tab_dropped("DECKHAND_CEF_SHARED_TEXTURE") && !env_tab_dropped("DECKHAND_DATA_DIR"));
     }

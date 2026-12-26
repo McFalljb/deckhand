@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use deckhand_os::poll;
-use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, group_life, hold_back, let_through, life, line, program, reap};
+use deckhand_os::process::{self, Ends, Exit, Life, born, group_cpu, group_life, hold_back, let_through, life, line, program, reap};
 use deckhand_os::start::Start;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use started::Guard;
@@ -275,4 +275,61 @@ fn a_line_leads_to_whoever_started_it_all() {
     let gone = pid(&shell);
     ended(gone);
     assert_eq!(line(gone), [], "whoever is gone has none");
+}
+
+/// As in a process that was started without an input: the first file that it opens gets the number 0.
+#[test]
+fn a_stream_on_descriptor_zero_is_not_overwritten_by_input() {
+    const CHILD: &str = "DECKHAND_OS_START_FD0";
+    if std::env::var_os(CHILD).is_some() {
+        let (input, mut says) = std::io::pipe().unwrap();
+        let zero = std::io::stdin();
+        let start = Start {
+            program: "/bin/sh".as_ref(),
+            arguments: &["-c".as_ref(), "read x; echo got:$x".as_ref()],
+            environment: &[("PATH", OsStr::new("/usr/bin:/bin"))],
+            folder: "/".as_ref(),
+            input: input.as_fd(),
+            output: zero.as_fd(),
+            errors: zero.as_fd(),
+        };
+        let guard = Guard(start.alone().unwrap());
+        drop(input);
+        says.write_all(b"ok\n").unwrap();
+        drop(says);
+        assert_eq!(ended(guard.0), Exit { code: Some(0), signal: None });
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("out");
+    let both = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&file).unwrap();
+    let done = Command::new(std::env::current_exe().unwrap())
+        .args(["a_stream_on_descriptor_zero_is_not_overwritten_by_input", "--exact", "--test-threads=1"])
+        .env(CHILD, "1")
+        .stdin(Stdio::from(both))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "got:ok\n");
+}
+
+#[test]
+fn a_stopped_child_has_not_ended_and_one_that_has_can_still_be_reaped() {
+    let (_guard, mut child) = start(Command::new("/bin/sh").args(["-c", "kill -STOP $$; read x; exit 3"]));
+    let id = pid(&child);
+    let until = |what: &str, is_so: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !is_so() {
+            assert!(start.elapsed() < SOON.unwrap(), "never: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    until("it stops", &|| String::from_utf8(Command::new("ps").args(["-o", "stat=", "-p", &child.id().to_string()]).output().unwrap().stdout).unwrap().starts_with('T'));
+    assert_eq!(process::ended(id).unwrap(), None);
+    kill_process(id, Signal::CONT).unwrap();
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    until("it ends", &|| process::ended(id).unwrap().is_some());
+    let exit = Exit { code: Some(3), signal: None };
+    assert_eq!((process::ended(id).unwrap(), reap(id).unwrap()), (Some(exit), Some(exit)));
+    assert!(process::ended(id).is_err(), "nobody can say it any more");
 }

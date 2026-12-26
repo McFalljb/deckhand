@@ -103,6 +103,12 @@ fn one_that_nobody_asks_about_is_found_and_left_to_be_reaped() {
     .unwrap();
     let _guard = Guard(child);
     assert_eq!(unreaped(), None, "it runs");
+    kill_process(child, Signal::STOP).unwrap();
+    for _ in 0..50 {
+        assert_eq!(unreaped(), None, "it is stopped, and that is no end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    kill_process(child, Signal::CONT).unwrap();
     rustix::io::write(&writer, b"x").unwrap();
     let start = Instant::now();
     while unreaped().is_none() {

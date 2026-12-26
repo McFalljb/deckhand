@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use deckhand_protocol::environment::is_claudes;
 
-use crate::env::{Env, Hook, env_desk_owned};
+use crate::env::{Env, Hook, env_users};
 use crate::run::{Variables, run};
 
 /// How long the shell may take, each time that it is asked.
@@ -99,14 +99,16 @@ pub fn ask(shell: &Path, with: &Variables, within: Duration) -> Option<Variables
     let [a, b] = MARK;
     let says = format!("printf '%s%s' {a} {b}; /usr/bin/env -0; printf '%s%s' {a} {b}");
     // As in a terminal first. A start file that becomes another shell (`exec zsh` in `~/.bashrc`) forgets what was asked, and then
-    // only the login's own files are read. One that took too long isn't asked again.
-    [&["-i", "-l", "-c"][..], &["-l", "-c"]]
-        .into_iter()
-        .map_while(|how| {
-            let arguments: Vec<_> = how.iter().copied().chain([says.as_str()]).map(OsStr::new).collect();
-            run(shell, &arguments, with, false, within).ok()
-        })
-        .find_map(|said| read(&said.out))
+    // only the login's own files are read. One that ended badly isn't asked again: its files would begin everything a second time.
+    for how in [&["-i", "-l", "-c"][..], &["-l", "-c"]] {
+        let arguments: Vec<_> = how.iter().copied().chain([says.as_str()]).map(OsStr::new).collect();
+        let said = run(shell, &arguments, with, false, within).ok()?;
+        let answer = read(&said.out);
+        if answer.is_some() || said.exit.signal.is_some() {
+            return answer;
+        }
+    }
+    None
 }
 
 /// What stands between the marks. `None`: not all of it is there, or no `PATH`.
@@ -119,8 +121,7 @@ fn read(out: &[u8]) -> Option<Variables> {
         let name = str::from_utf8(&one[..at]).ok().filter(|name| !name.is_empty())?;
         Some((name.to_owned(), OsStr::from_bytes(&one[at + 1..]).to_owned()))
     });
-    let is_users = |name: &str| !SHELLS.contains(&name) && !is_claudes(name) && !env_desk_owned(name);
-    let all: Variables = all.filter(|(name, _)| is_users(name)).collect();
+    let all: Variables = all.filter(|(name, _)| !SHELLS.contains(&name.as_str()) && env_users(name)).collect();
     all.contains_key("PATH").then_some(all)
 }
 
@@ -172,6 +173,7 @@ mod tests {
             (false, vec![dock], 500, true),
             (false, vec![], 500, true),
             (false, vec![terminal, ("CLAUDE_PID", "9")], 500, true),
+            (false, vec![terminal, ("CLAUDECODE", "1")], 500, false), // (every program of such a session has it, a terminal too)
             (false, vec![terminal, ("DECKHAND_GUI_LAUNCH", "1")], 500, true),
             (false, vec![dock, ("DECKHAND_GUI_LAUNCH", "0")], 1, false),
             (true, vec![dock, ("DECKHAND_SCRIPT", "s")], 1, false), // (a scene)
@@ -253,6 +255,8 @@ mod tests {
             ("echo \"$last\"; eval \"$last\"", long, true, "-i\n"),
             ("[ $1 = -i ] && exec /bin/sh -c 'echo another'; eval \"$last\"", long, true, "-i\n-l\n"),
             ("exit 1", long, false, "-i\n-l\n"),
+            ("kill -KILL $$", long, false, "-i\n"),
+            ("eval \"$last\"; kill -KILL $$", long, true, "-i\n"),
             ("sleep 20", Duration::from_millis(500), false, "-i\n"),
         ] {
             let said = ask(&stand_in(folder.path(), body), &with, within);
@@ -262,13 +266,16 @@ mod tests {
         assert_eq!(ask(&folder.path().join("gone"), &with, long), None);
     }
 
-    /// In a process of its own, since it changes its environment. After it there is no other thread than before.
+    /// In a process of its own, since it changes its environment. After it there is no other thread than before, and neither after a
+    /// shell that took too long.
     #[test]
     fn a_start_from_the_dock_has_the_environment_of_the_shell() {
         const CHILD: &str = "A_TEST_STARTED_THIS";
-        let threads = || std::fs::read_dir("/proc/self/task").map_or(0, |all| all.count()); // (macOS doesn't say it)
-        if std::env::var_os(CHILD).is_some() {
+        let threads = || deckhand_os::process::threads().unwrap();
+        if let Some(folder) = std::env::var_os(CHILD) {
             let before = threads();
+            assert_eq!(ask(&Path::new(&folder).join("slow"), &of_this_process(), Duration::from_millis(500)), None);
+            assert_eq!(threads(), before);
             // SAFETY: the other thread of this process only waits for this one.
             assert!(unsafe { crate::login_env_startup(false) }.gui);
             assert_eq!(threads(), before);
@@ -278,9 +285,10 @@ mod tests {
         }
         let folder = tempfile::tempdir().unwrap();
         let shell = stand_in(folder.path(), "export PATH=/shells NEW=n; eval \"$last\"");
+        program::write(&folder.path().join("slow"), "#!/bin/sh\nsleep 20 &\nsleep 20\n");
         let name = "login_env::tests::a_start_from_the_dock_has_the_environment_of_the_shell";
         let mut child = Command::new(std::env::current_exe().unwrap());
-        child.args([name, "--exact", "--test-threads=1"]).env_clear().env(CHILD, "1").env("HOME", folder.path()).env("SHELL", shell).env("PATH", "/usr/bin:/bin");
+        child.args([name, "--exact", "--test-threads=1"]).env_clear().env(CHILD, folder.path()).env("HOME", folder.path()).env("SHELL", shell).env("PATH", "/usr/bin:/bin");
         let done = child.env("CLAUDECODE", "1").env("BAD", OsStr::from_bytes(b"\xff")).output().unwrap();
         assert!(done.status.success() && String::from_utf8_lossy(&done.stdout).contains("1 passed"), "{done:?}");
     }

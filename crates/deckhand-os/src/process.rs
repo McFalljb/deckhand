@@ -96,6 +96,9 @@ impl Exit {
     fn of(status: WaitStatus) -> Self {
         Self { code: status.exit_status(), signal: status.terminating_signal() }
     }
+    pub fn is_known(self) -> bool {
+        self != Self::default()
+    }
 }
 
 /// Whether a child of ours has ended, and how. After that its number is free, and may become another process's.
@@ -109,14 +112,14 @@ pub fn reap(child: Pid) -> io::Result<Option<Exit>> {
     }
 }
 
-/// Whether a child of ours has ended, and waits to be reaped. Its number stays its own until then, and its group's. An error is
-/// what it is for [`reap`].
-pub fn has_ended(child: Pid) -> io::Result<bool> {
+/// The same of one that then still waits to be reaped. Its number stays its own until that is done, and its group's.
+pub fn ended(child: Pid) -> io::Result<Option<Exit>> {
     use rustix::process::{WaitId, WaitIdOptions, waitid};
     loop {
         match waitid(WaitId::Pid(child), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT) {
             Err(rustix::io::Errno::INTR) => {}
-            ended => return Ok(ended?.is_some()),
+            // (macOS tells of one that is only stopped, too, though it isn't asked)
+            ended => return Ok(ended?.map(|it| Exit { code: it.exit_status(), signal: it.terminating_signal() }).filter(|exit| exit.is_known())),
         }
     }
 }
@@ -129,7 +132,9 @@ pub fn unreaped() -> Option<Pid> {
     unsafe {
         let mut it: libc::siginfo_t = std::mem::zeroed();
         let done = libc::waitid(libc::P_ALL, 0, &mut it, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
-        if done == 0 { Pid::from_raw(it.si_pid()) } else { None }
+        // (macOS as above)
+        let has_ended = done == 0 && [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&it.si_code);
+        if has_ended { Pid::from_raw(it.si_pid()) } else { None }
     }
 }
 
@@ -378,11 +383,14 @@ pub fn group_cpu(group: Pid) -> Option<Duration> {
 }
 
 #[cfg(target_os = "linux")]
+pub use linux::threads;
+#[cfg(target_os = "linux")]
 use linux::*;
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
 
+    /// How many this process has.
     pub fn threads() -> io::Result<usize> {
         Ok(std::fs::read_dir("/proc/self/task")?.count())
     }
@@ -457,6 +465,8 @@ mod linux {
 }
 
 #[cfg(target_os = "macos")]
+pub use macos::threads;
+#[cfg(target_os = "macos")]
 use macos::*;
 #[cfg(target_os = "macos")]
 mod macos {
@@ -481,6 +491,7 @@ mod macos {
         if n == size { Ok(answer) } else { Err(io::Error::last_os_error()) }
     }
 
+    /// How many this process has.
     pub fn threads() -> io::Result<usize> {
         // SAFETY: that is this kind's struct, of numbers only.
         let task: libc::proc_taskinfo = unsafe { ask(std::process::id() as c_int, libc::PROC_PIDTASKINFO, 0) }?;

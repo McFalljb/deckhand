@@ -219,9 +219,13 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
         assert!(numbers.iter().zip(1..).all(|(number, n)| *number == n), "none is missing, and none is there twice");
         core.leaves(Leave::Stay);
     } else {
-        // (and from then on it counts again. The holder hears that a moment after it is written down)
+        // (and from then on it counts again. The holder hears that a moment after it is written down, and else from the next core as soon
+        // as that serves)
         rig.wait_until("nothing is to be kept", || {
-            rig.running("serve").first().into_iter().for_each(|core| _ = process::signal(*core, libc::SIGKILL));
+            if serves(rig).is_some() {
+                Client::new(rig, 0).is_there();
+                rig.kill(rig.core());
+            }
             nothing_runs(rig)
         });
     }

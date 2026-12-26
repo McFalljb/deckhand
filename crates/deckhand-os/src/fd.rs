@@ -5,6 +5,7 @@ use std::os::fd::{AsFd, OwnedFd, RawFd};
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 /// Closes it when another program is started.
 pub fn keep(fd: impl AsFd) -> io::Result<()> {
@@ -95,7 +96,7 @@ unsafe fn close_range(first: RawFd, end: RawFd) {
         }
     }
     // Not even a lowered limit closes what is above it, so this goes by the most that a process can have
-    let most = rustix::process::getrlimit(rustix::process::Resource::Nofile).maximum.unwrap_or(u64::MAX).min(OPEN_MOST);
+    let most = getrlimit(Resource::Nofile).maximum.unwrap_or(u64::MAX).min(OPEN_MOST);
     for n in first..end.min(most as RawFd) {
         // SAFETY: the same.
         unsafe { libc::close(n) };
@@ -106,12 +107,16 @@ unsafe fn close_range(first: RawFd, end: RawFd) {
 /// was less: a program that it starts begins with what this process has now, so whoever starts one that is to have what
 /// everybody has gives it that back.
 pub fn may_open(most: u64) -> io::Result<Option<u64>> {
-    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     let was = getrlimit(Resource::Nofile);
     let most = most.min(was.maximum.unwrap_or(u64::MAX));
     let Some(before) = was.current.filter(|now| *now < most) else { return Ok(None) };
     setrlimit(Resource::Nofile, Rlimit { current: Some(most), ..was })?;
     Ok(Some(before))
+}
+
+/// Takes that back for the program that this process becomes, however many are open now.
+pub fn may_open_only(before: u64) -> io::Result<()> {
+    Ok(setrlimit(Resource::Nofile, Rlimit { current: Some(before), ..getrlimit(Resource::Nofile) })?)
 }
 
 /// No process here has more: macOS lets nobody (`OPEN_MAX`), and on Linux the holder doesn't ask for more.

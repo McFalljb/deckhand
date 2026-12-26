@@ -113,7 +113,7 @@ fn views(rows: &Rows) -> Value {
             2 => json!({ "session": own, "title": line(size), "mark": "quiet", "unseen": false, "placement": "host", "missing": false, "hidden": false, "tabs": vec!["tab_1"; size.list],
                 "created": 0, "unsent_comments": 0, "project": format!("prj_{}", 1 + n % 2) }),
             3 => json!({ "tab": own, "session": session(n), "title": line(size), "mark": "quiet", "unseen": false, "placement": "host", "preview": false, "pinned": false,
-                "shows": { "kind": "agent", "agent": format!("agt_{n}"), "held": vec![json!({ "text": text(size), "at": 0, "from": { "kind": "user_here" } }); size.list] } }),
+                "shows": { "kind": "agent", "agent": format!("agt_{n}"), "held": vec![json!({ "text": text(size), "at": 0, "from": { "kind": "user_here" }, "maybe_there": false }); size.list] } }),
             4 => {
                 json!({ "agent": own, "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": session(n), "tab": id(3, n), "title": line(size),
                 "tasks": vec![json!({ "task": "task_1", "kind": "command", "title": line(size), "started": 0, "last_output": text(size) }); size.list] })
@@ -493,7 +493,7 @@ fn a_row_that_no_answer_has_room_for_comes_alone_and_never_breaks_a_frame() {
     // A tab and an agent gather what came in several messages.
     all["confirmations"] = json!({});
     let gathers = |what: Value| vec![what; 2];
-    all["tabs"]["tab_1"]["shows"]["held"] = gathers(json!({ "text": text(half * 2 / 3), "at": 0, "from": { "kind": "user_here" } })).into();
+    all["tabs"]["tab_1"]["shows"]["held"] = gathers(json!({ "text": text(half * 2 / 3), "at": 0, "from": { "kind": "user_here" }, "maybe_there": false })).into();
     all["agents"]["agt_1"]["tasks"] = gathers(json!({ "task": "task_1", "kind": "command", "title": "over", "started": 0, "ended": 1, "last_output": text(half * 2 / 3) })).into();
     let reply = tells(&all, agent, None).unwrap();
     assert_eq!((told(&reply), reply.shortened, reply.agents[0].tasks.as_deref()), (ids(&["tab_1 agt_1"]), Some(true), Some(&[][..])));

@@ -19,7 +19,7 @@ const SUITES = [
   ['authority-flipped', flippedRows, 'the real table, with one row wrong at a time'],
   ['capabilities', capabilities, 'what is decided for every value of each limit, and examples that mix them'],
   ['scope', scope, 'what is decided for every reach and place'],
-  ['safety-dial', safetyDial, 'every combination of level and dials as it is imported, and the presets'],
+  ['safety-dial', safetyDial, 'the presets, and every choice of one over another'],
   ['files-changed', changedFiles, 'what the four above read, each emptied, one entry short, or with one answer changed'],
   ['tool-calls', toolCalls, 'the schemas that harnesses get, by a validator like theirs'],
 ];
@@ -33,7 +33,7 @@ async function changedFiles() {
       : { ...it, child: { capability: other(decision, it.child), act: other(decision, it.child), reach: other(reach, it.child), level: other(level, it.child) }[part]
         ?? (typeof it.child === 'boolean' ? !it.child : other({ control: ['own_work', 'deckhand'], confinement: ['none', 'read_only'], role: ['job', 'tab_agent'] }[part], it.child)) })],
     'caps handed on': [scope, (_, it, { reach }) => ({ ...it, child: other(reach, it.child) }), handedOn(load('caps'))],
-    safety_dial: [safetyDial, (part, it, { level }) => (part === 'chosen' ? { ...it, level: other(level, it.level) } : { ...it, now: other(level, it.now) })],
+    safety_dial: [safetyDial, (_, it, { level }) => ({ ...it, level: other(level, it.level) })],
     authority: [authority, (_, it) => [...it.slice(0, -1), other(['refuse', 'ask', 'allow'], it.at(-1))]],
   };
   // (of these the proof reads as many as there are, and `tests/generated.rs` holds the file to the program)

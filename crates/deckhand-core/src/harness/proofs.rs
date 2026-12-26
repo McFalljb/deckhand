@@ -2,6 +2,7 @@
 
 mod orders;
 mod picks;
+pub(crate) mod texts;
 
 use std::time::Duration;
 

@@ -8,17 +8,21 @@
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
 //! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS` |
+//! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
+//! | whoever shows them, or acts for the user | `in_tab`, `send_first`, `drop_all`; `take_back` for whoever gave one |
 
 mod adapter;
+mod composer;
 mod manifest;
 mod pick;
 #[cfg(test)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(test)]
 pub(crate) mod scripted;
 mod start;
 mod started;
 
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{
         agents::{AgentReloadLater, OfferKind},
@@ -29,14 +33,15 @@ use deckhand_protocol::{
     view::{SettingsView, StartView, StatusView, ToolsView},
 };
 
-pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Way, Which};
+pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
+pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
 pub use started::{Started, begins, can, has_run, started, tell};
 
 use crate::{
     activity,
-    engine::{Cx, Handle, Outcome, command::stubs},
+    engine::{Cx, Handle, Now, Outcome, command::stubs},
     launch,
     model::{self, Domain, Model, rows::state},
     views::See,
@@ -46,10 +51,22 @@ state! {
     pub struct Harnesses {
         /// What each agent runs with, and what it is about to run with.
         started: Kept<AgentId, started::Row> = "started",
+        /// The texts that wait for each, in the order in which they came.
+        held: Kept<composer::HeldId, composer::Held> = "held_texts",
+        /// What is so of the line in which its user writes.
+        lines: Kept<AgentId, composer::Line> = "agent_lines",
+        /// Something of its first text was sent, or tried. With a moment: when the next step is due. It is so on this link only.
+        hands: Live<AgentId, Option<Moment>>,
+        /// Nothing is typed by itself before that: over a new link comes first what its program has printed meanwhile.
+        quiet: Live<(), Moment>,
+        /// The user has pressed Enter there: up to where the holder has it (`terminal::News::Typed`), and when that was.
+        enters: Live<AgentId, (u64, Moment)>,
     }
 }
 #[derive(Debug)]
 pub enum News {
+    /// What became of a text that `give` took.
+    Composed { held: HeldId, how: How },
     /// The user doesn't want this just now: `AgentReloadLater`.
     PutOff { harness: HarnessId, offer: OfferKind },
 }
@@ -58,9 +75,18 @@ impl Domain for Harnesses {
     fn start(cx: &mut Cx<'_>) {
         let begins = cx.model.harness.started.iter().filter_map(|(_, row)| Some(row.begins.as_ref()?.child));
         let gone: Vec<_> = begins.filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
+        // (a loss is told with the name of its harness)
+        composer::start(cx);
         started::sweeps(cx, &gone);
     }
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        composer::next(model, now)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        composer::due(cx);
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        composer::hear(cx, news);
         match news {
             model::News::Activity(activity::News::Saw { agent, seen }) => {
                 if let Some(it) = &seen.conversation {
@@ -75,6 +101,7 @@ impl Domain for Harnesses {
     }
     fn check(model: &Model) {
         started::check(model);
+        composer::check(model);
     }
 }
 

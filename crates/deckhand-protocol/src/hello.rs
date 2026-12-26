@@ -119,17 +119,18 @@ pub fn read_hello(bytes: &[u8]) -> FirstMessage {
     if let Some((id, hello)) = bridge::hello(bytes) {
         return FirstMessage::App { id, hello };
     }
-    // (some of v1's had none)
-    let version = |number: Value| number.as_u64().map_or(1, |number| number.try_into().unwrap_or(u16::MAX));
-    let protocol = match PROTOCOL.agree(Protocol { speaks: version(speaks), accepts: version(accepts) }) {
+    // (what is wrong with it, but nothing of what was in it: there is a token in it)
+    let unknown = || refuse(ErrorCode::BadMessage, "The hello isn't one that Deckhand knows: its version, its kind of client or one of its fields.");
+    let version = |number: Value| number.as_u64().map(|number| number.try_into().unwrap_or(u16::MAX));
+    let (Some(speaks), Some(accepts)) = (version(speaks), version(accepts)) else { return unknown() };
+    let protocol = match PROTOCOL.agree(Protocol { speaks, accepts }) {
         Ok(protocol) => protocol,
         Err(Skew::TheyAreOlder) => return refuse(ErrorCode::ClientOutdated, "This client is older than Deckhand."),
         Err(Skew::TheyAreNewer) => return refuse(ErrorCode::CoreOutdated, "This client is newer than Deckhand."),
     };
     match json::parse(bytes) {
         Ok(FirstWords::Hello(hello)) => FirstMessage::Hello { protocol, hello: Box::new(hello) },
-        // (what is wrong with it, but nothing of what was in it: there is a token in it)
-        Err(_) => refuse(ErrorCode::BadMessage, "The hello isn't one that Deckhand knows: its kind of client or one of its fields."),
+        Err(_) => unknown(),
     }
 }
 
@@ -185,9 +186,16 @@ mod tests {
 
     #[test]
     fn another_version_is_told_which_side_is_old() {
-        assert_eq!(refusal(json!({ "type": "hello", "token": "t" })), ErrorCode::ClientOutdated);
+        let client = || json!({ "kind": "program", "token": "t" });
+        assert_eq!(refusal(hello(json!({ "speaks": 1, "accepts": 1 }), client())), ErrorCode::ClientOutdated);
         assert_eq!(refusal(hello(json!({ "speaks": 9, "accepts": 9, "new": true }), json!({ "kind": "unheard of" }))), ErrorCode::CoreOutdated);
-        assert!(matches!(first(hello(json!({ "speaks": 9, "accepts": 2 }), json!({ "kind": "program", "token": "t" }))), FirstMessage::Hello { protocol: 2, .. }));
+        assert!(matches!(first(hello(json!({ "speaks": 9, "accepts": 2 }), client())), FirstMessage::Hello { protocol: 2, .. }));
+        // One without a version is no older one.
+        for none in [json!(null), json!(1), json!({}), json!({ "speaks": 1 }), json!({ "speaks": 2 }), json!({ "speaks": 9 }), json!({ "accepts": 2 }), json!({ "speaks": "2", "accepts": 2 })] {
+            assert_eq!(refusal(hello(none.clone(), client())), ErrorCode::BadMessage, "{none}");
+        }
+        assert_eq!(refusal(hello(json!({ "speaks": 2, "accepts": -1 }), client())), ErrorCode::BadMessage);
+        assert_eq!(refusal(json!({ "type": "hello", "token": "t" })), ErrorCode::BadMessage);
     }
 
     #[test]

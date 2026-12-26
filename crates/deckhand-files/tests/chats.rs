@@ -529,44 +529,6 @@ fn what_a_program_put_into_a_users_mouth_is_no_turn() {
     }
 }
 
-/// v1's references count what v1 read. The turn that it called `n` is found by the line with which its count becomes that.
-#[test]
-fn a_long_line_is_a_turn_and_v1s_count_goes_on_without_it() {
-    let said = |harness: Harness, text: &str| match harness {
-        Harness::Claude => claude("assistant", &json!(text)),
-        Harness::Codex => codex(&json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]})),
-        Harness::Copilot => json!({"type": "assistant.message", "timestamp": TIME, "data": {"content": text}}),
-        _ => json!({"type": "message", "timestamp": TIME, "message": {"role": "assistant", "content": text}}),
-    };
-    for harness in FOUR {
-        let mut deep = said(harness, "deep");
-        deep["more"] = (0..64).fold(json!(1), |inner, _| json!([inner]));
-        let line = said(harness, "").to_string().len();
-        let longest = "y".repeat(64 * 1024 - line);
-        let lines = [said(harness, "one"), said(harness, &"x".repeat(70 << 10)), said(harness, "two"), deep, said(harness, &longest), said(harness, &format!("{longest}y")), said(harness, "four")];
-        let (mut indexer, mut counts) = (Indexer::new(harness, 1, None), vec![]);
-        for line in &lines {
-            indexer.line(line.to_string().as_bytes(), &mut vec![]);
-            counts.push((indexer.reader().about().turns, indexer.reader().about().v1_turns));
-        }
-        assert_eq!(counts, [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3), (6, 3), (7, 4)], "{harness:?}");
-    }
-    let mut indexer = Indexer::new(Harness::Claude, 1, None);
-    indexer.line(format!(" {}", claude("user", &json!("x"))).as_bytes(), &mut vec![]);
-    assert_eq!((indexer.reader().about().turns, indexer.reader().about().v1_turns), (1, 0));
-    // the end of a line is none of it, whichever it has
-    let longest = claude("user", &json!("y".repeat(64 * 1024 - claude("user", &json!("")).to_string().len())));
-    let mut indexer = Indexer::new(Harness::Claude, 1, None);
-    indexer.line(format!("{longest}\r").as_bytes(), &mut vec![]);
-    assert_eq!(indexer.reader().about().v1_turns, 1);
-    // Codex writes everything twice, and v1 can have read only one of the two
-    let twin = json!({"type": "event_msg", "timestamp": TIME, "payload": {"type": "agent_message", "message": "z"}});
-    let mut long = said(Harness::Codex, "z");
-    long["more"] = json!("x".repeat(70 << 10));
-    let about = read(Harness::Codex, &[said(Harness::Codex, "a"), long, twin]).0.reader().about().clone();
-    assert_eq!((about.turns, about.v1_turns), (2, 2));
-}
-
 // ---- where a file ends
 
 /// The last line of a chat counts without its end, and what comes later is in place of it.

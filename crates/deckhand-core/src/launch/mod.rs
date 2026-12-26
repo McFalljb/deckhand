@@ -412,7 +412,7 @@ impl Domain for Launches {
             T::Refused { child, code: Code::NoChild } => to_end::has_none(cx, *child),
             T::Exited { child, exit } => ended(cx, *child, *exit),
             T::HolderGone => to_end::holder_gone(cx),
-            T::Refused { .. } | T::HolderHasRoom | T::Typed { .. } | T::Panes(_) => {}
+            T::Refused { .. } | T::HolderHasRoom | T::Typed { .. } | T::Accepted(_) | T::Panes(_) => {}
         }
     }
     fn check(model: &Model) {

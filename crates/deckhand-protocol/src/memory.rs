@@ -44,8 +44,6 @@ pub enum MemoryRef {
     Skill(SkillId),
     /// A chat's outline, or some of its turns: `conv_0199ab#12-30`.
     Chat(ConversationId, Option<Turns>),
-    /// How v1 named a chat in a note's sources: `sess_` and 16 digits.
-    V1Chat([u8; 8]),
 }
 
 /// From the first to the last, both included, counted from 1.
@@ -75,7 +73,6 @@ impl fmt::Display for MemoryRef {
             Self::Skill(skill) => write!(f, "skill_{skill}"),
             Self::Chat(chat, None) => chat.fmt(f),
             Self::Chat(chat, Some(turns)) => write!(f, "{chat}#{}-{}", turns.first, turns.last),
-            Self::V1Chat(chat) => write!(f, "sess_{:016x}", u64::from_be_bytes(*chat)),
         }
     }
 }
@@ -90,9 +87,6 @@ impl FromStr for MemoryRef {
         }
         if let Some(skill) = text.strip_prefix("skill_") {
             return skill.parse().map(Self::Skill);
-        }
-        if let Some(chat) = text.strip_prefix("sess_").and_then(hex) {
-            return Ok(Self::V1Chat(chat));
         }
         let Some((chat, turns)) = text.split_once('#') else {
             return text.parse().map(|chat| Self::Chat(chat, None)).map_err(|BadId(why)| BadId(format!("{why}. Copy an id from memory search")));
@@ -119,7 +113,7 @@ macro_rules! refs {
 }
 refs! {
     NoteRef "`note_${string}#${string}`" "^note_[^#]+#[0-9a-f]{8}$";
-    MemoryRef "`note_${string}` | `skill_${string}` | `conv_${string}` | `sess_${string}`" "^(note|skill|conv|sess)_";
+    MemoryRef "`note_${string}` | `skill_${string}` | `conv_${string}`" "^(note|skill|conv)_";
 }
 impl HasIds for NoteRef {
     fn each_id(&mut self, see: SeeId<'_>) {
@@ -132,7 +126,6 @@ impl HasIds for MemoryRef {
             Self::Note(note, _) => note.each_id(see),
             Self::Skill(skill) => skill.each_id(see),
             Self::Chat(chat, _) => chat.each_id(see),
-            Self::V1Chat(_) => {}
         }
     }
 }
@@ -149,11 +142,10 @@ mod tests {
     }
     impl Sample for MemoryRef {
         fn sample(from: &mut Source) -> Self {
-            match from.byte() % 4 {
+            match from.byte() % 3 {
                 0 => Self::Note(Sample::sample(from), bool::sample(from).then_some(NoteRev([1, 2, 3, 0xff]))),
                 1 => Self::Skill(Sample::sample(from)),
-                2 => Self::Chat(Sample::sample(from), bool::sample(from).then(|| Turns::new(12, 30).unwrap())),
-                _ => Self::V1Chat([from.byte(); 8]),
+                _ => Self::Chat(Sample::sample(from), bool::sample(from).then(|| Turns::new(12, 30).unwrap())),
             }
         }
     }
@@ -169,10 +161,10 @@ mod tests {
 
     #[test]
     fn what_search_prints_can_be_opened() {
-        for text in ["note_k3x9", "note_k3x9#9f3c01aa", "skill_deploy", "conv_0199-ab", "conv_0199-ab#12-30", "sess_0123456789abcdef"] {
+        for text in ["note_k3x9", "note_k3x9#9f3c01aa", "skill_deploy", "conv_0199-ab", "conv_0199-ab#12-30"] {
             assert_eq!(text.parse::<MemoryRef>().unwrap().to_string(), text);
         }
-        for bad in ["", "tab_1", "conv_a#", "conv_a#5", "conv_a#0-3", "conv_a#5-4", "conv_a#+1-4", "sess_01", "k3x9"] {
+        for bad in ["", "tab_1", "conv_a#", "conv_a#5", "conv_a#0-3", "conv_a#5-4", "conv_a#+1-4", "sess_0123456789abcdef", "k3x9"] {
             assert!(bad.parse::<MemoryRef>().is_err(), "{bad}");
         }
     }

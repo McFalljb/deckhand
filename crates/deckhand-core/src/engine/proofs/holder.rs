@@ -83,8 +83,10 @@ fn what_the_holder_says_is_news() {
         terminal::News::Started { child: key(2), fate: Fate::Starting },
         terminal::News::Refused { child: key(3), code: Code::NoRoom },
         terminal::News::Started { child: key(1), fate: Fate::Ran(ran) },
+        terminal::News::Accepted(key(1)),
         terminal::News::Started { child: key(2), fate: Fate::Failed { step: Step::Program, errno: 2 } },
         terminal::News::Started { child: key(1), fate: Fate::Ended(ran) },
+        terminal::News::Accepted(key(1)),
         terminal::News::Exited { child: key(1), exit: Some(deckhand_protocol::activity::Exit::Code(3)) },
     ];
     assert_eq!(heard(&desk), all.map(|news| format!("{news:?}")));

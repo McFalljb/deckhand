@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readFrame, textOf } from "../src/net/frames.ts";
 import type { ClientMessage, Command, CommandName, CoreMessage, DeviceId, Hello, Protocol, RequestId, ViewRev } from "../src/net/protocol.ts";
-import type { OnSocket, Socket, World } from "../src/net/world.ts";
+import { PAGE, type OnSocket, type Socket, type World } from "../src/net/world.ts";
 
 /** What the core takes from a browser: the same table that the core decides by. */
 const TABLE: { commands: { [name: string]: { users: { browser: "allow" | "ask" | "refuse" } } } } = JSON.parse(readFileSync(join(import.meta.dirname, "../../schema/smt/authority.json"), "utf8"));
@@ -283,6 +283,8 @@ export class Wire implements Socket {
 export type Held = "nothing" | "pieces" | "everything";
 /** One tab of a browser: the world that the page's link lives in. */
 export class Browser implements World {
+  readonly client = PAGE.client;
+  readonly retry = PAGE.retry;
   readonly clock: Clock;
   /** The page's half of the pairing, in the browser's storage. */
   stored: string | null = "1".repeat(64);

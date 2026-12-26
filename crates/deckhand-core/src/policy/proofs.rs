@@ -1045,9 +1045,9 @@ fn what_v1_saved_is_taken_over() {
     {
         let mut desk = Desk::new();
         desk.there.0.borrow_mut().store.clear();
-        desk.there.commit(&import(&file), Lasts::PowerCut).unwrap();
+        desk.there.commit(&[matrix::imported(&file)], Lasts::PowerCut).unwrap();
         desk.restart(Ends::Killed);
-        assert_eq!(desk.model().policy.everywhere(), &v1::Settings::read(&file).policy(), "{file}");
+        assert_eq!(desk.model().policy.everywhere(), &matrix::v1::rights::Settings::read(&file).policy(), "{file}");
         assert_eq!(desk.there.0.borrow().notes, Vec::<String>::new());
     }
 }

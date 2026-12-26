@@ -34,7 +34,6 @@ use std::{
 };
 
 use deckhand_protocol::{
-    authority::v1,
     caller::AgentRole,
     command::desk::{Done, PolicySet, StandingApprovalAdd, StandingApprovalRevoke},
     error::{ErrorCode, Refusal},
@@ -49,7 +48,7 @@ use crate::{
     engine::{Cx, Handle, Outcome},
     model::{
         Domain, Model,
-        rows::{Change, State as _, Table as _, Unread, state},
+        rows::{State as _, Unread, state},
     },
     views::See,
 };
@@ -320,16 +319,6 @@ pub fn forgotten(cx: &mut Cx<'_>, agent: &AgentId) {
 /// compaction. It is told, and decides nothing.
 pub fn standing<'a>(model: &'a Model, project: &'a ProjectId, role: AgentRole) -> impl Iterator<Item = &'a StandingApproval> {
     model.policy.set().standing(project, role)
-}
-/// The import, before there is a core: what a new store gets for `settings` of v1's workspace file. They become what is chosen
-/// everywhere.
-pub fn import(settings: &serde_json::Value) -> Vec<Change> {
-    let mut policy = Policy::default();
-    let choices = v1::Settings::read(settings).policy().choices();
-    policy.chosen.insert(None, choices.into_iter().map(Choice::Known).collect());
-    let mut changes = vec![];
-    policy.chosen.changes(&mut changes).expect("there is no row that it can't read");
-    changes
 }
 
 impl Domain for Policy {

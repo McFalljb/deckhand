@@ -573,7 +573,7 @@ impl Chats {
         let conversations: BTreeSet<(Harness, &str)> = self.are.keys().map(|(sign_in, name)| (sign_in.harness, &**name)).chain([(Harness::Pi, "unproved"), (Harness::Pi, "")]).collect();
         let (mut files, mut helpers) = (BTreeSet::new(), BTreeSet::new());
         for (harness, name) in conversations {
-            let of = index.files_of(sees, &db::ChatRef::Named { harness, conversation: name.into() }).unwrap();
+            let of = index.files_of(sees, &db::ChatRef { harness, conversation: name.into() }).unwrap();
             files.extend(of.into_iter().map(|it| (it.sign_in, it.is.conversation)));
             helpers.extend(names(&index.helpers(sees, harness, name).unwrap()));
         }

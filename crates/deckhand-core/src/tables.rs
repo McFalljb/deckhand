@@ -120,7 +120,7 @@ domains! {
     machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Settings Terminals Launches Ledger Activity Memory];
+    probe: Probe [Settings Terminals Launches Ledger Activity Memory Harnesses];
 }
 
 macro_rules! views {

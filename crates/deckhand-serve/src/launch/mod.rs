@@ -30,12 +30,17 @@ use deckhand_os::{lock, machine, places, process};
 use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
-use crate::versions::{self, trial};
+use crate::{
+    handover::{HAS_ENDED, NOT_YET},
+    versions::{self, trial},
+};
 pub use answers::Found;
 use system::{Manager, System};
 
 /// So often the current core may end by itself while another version is on trial. Then that one is started without it.
 const OWN_ENDS: u8 = 3;
+/// What keeps a core from giving its place to another version for so long is told to whoever launches.
+const IS_IN_THE_WAY: Duration = Duration::from_secs(2);
 /// The longest launch. A holder waits a bit longer than that for the core that it had started, and tries again then.
 pub const LIMIT: Duration = Duration::from_secs(15);
 /// How long the system's programs may take to start something, all of them together. Then it is started directly.
@@ -101,11 +106,11 @@ pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Fo
 }
 /// For a core that found none: starts one of the core's own version, as a launch starts a core, and waits until it answers.
 /// Whoever launches this core just now waits for it, so their lock isn't asked for: of two holders one ends by itself. The number:
-/// it is this process's child, which has to reap it. `files`: how many it may have open at first, if this process may have more
-/// than it was given.
-pub fn start_holder(system: &System, run: &Path, data: &Path, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<(Found, Option<Pid>), String> {
+/// it is this process's child, which has to reap it. `version`: the core's. `files`: how many it may have open at first, if this process
+/// may have more than it was given.
+pub fn start_holder(system: &System, run: &Path, data: &Path, version: Option<String>, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<(Found, Option<Pid>), String> {
     let place = places::prepare_run(run)?;
-    Launch { system, run, data, place, proof: proof()?, until, again: false, version: versions::that_is_this(data), files, say }.start(Part::Holder)
+    Launch { system, run, data, place, proof: proof()?, until, again: false, version, files, say }.start(Part::Holder)
 }
 fn proof() -> Result<NotForked, String> {
     NotForked::proof().ok_or_else(|| "this process is a copy of another one, and can't tell who is Deckhand's".into())
@@ -119,12 +124,13 @@ pub fn launch(system: &System, run: &Path, data: &Path, again: bool, until: Inst
     // (whoever gets by this starts something that then finds the other one)
     let path = place.join("launch.lock");
     let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
-    let _one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
-    Launch { system, run, data, place, proof, until, again, version: None, files: None, say }.everything()
+    let one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
+    Launch { system, run, data, place, proof, until, again, version: None, files: None, say }.everything(one)
 }
 
 impl Launch<'_> {
-    fn everything(&mut self) -> Result<(), String> {
+    /// `one`: the lock of a launch.
+    fn everything(&mut self, one: File) -> Result<(), String> {
         if let Manager::Launchd { launchctl } = &self.system.manager {
             launchd::clean_up(self.system, launchctl, self.run, &self.place, self.until);
         }
@@ -135,12 +141,53 @@ impl Launch<'_> {
         if let Err(why) = self.ends_what_is_left(Part::Holder, holder) {
             (self.say)(why);
         }
-        // (nothing that takes time comes between this look and what is said of it)
-        if let Some(core) = answers::core(&self.proof, &self.place)? {
-            (self.say)(format!("the core runs already (process {})", core.pid));
-            return Ok(());
+        match answers::core(&self.proof, &self.place)? {
+            Some(core) => self.has_it_look(&core, one),
+            None => self.start(Part::Core).map(drop),
         }
-        self.start(Part::Core).map(drop)
+    }
+
+    /// Tells the core that answers to look at what is chosen, and says what comes of it. It knows best which version it is and what is in
+    /// the way ([`NOT_YET`]), and if it stays, that is no error, and nobody ends it. **From here on nobody is started, either:** the holder
+    /// does that for one that crashed, and a stop stays a stop.
+    fn has_it_look(&mut self, core: &Found, one: File) -> Result<(), String> {
+        let (path, cores) = (self.place.join(NOT_YET), Cores::of(self.data));
+        let runs = |it: &Found| versions::that_runs(&cores, it.pid);
+        let (before, mut since) = (runs(core), None);
+        // (it can't always be told which version a process runs, and that is no change)
+        let is_another = |it: &Found| (it.pid, it.born) != (core.pid, core.born) || runs(it).is_some_and(|runs| before.as_ref() != Some(&runs));
+        let new = path.with_extension("new");
+        let made = own_file(&new).and_then(|_| std::fs::rename(&new, &path));
+        let cant = made.err().map(|e| format!("It doesn't say yet whether another version is to run, since {} can't be made: {e}\n", path.display()));
+        drop(one); // (this one starts nobody any more, and whoever does isn't kept waiting: the holder, if this core crashes)
+        let until = if answers::tell(core, libc::SIGHUP) { self.until } else { Instant::now() };
+        loop {
+            let now = Instant::now();
+            // (a line, so one without an end is still being written. What is in the way is gone in no time mostly, and the word of one that
+            // has just gone can be there still: so whoever answers counts more)
+            let said = cant.clone().or_else(|| std::fs::read_to_string(&path).ok()).filter(|said| said == "\n" || said.ends_with('\n') && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
+            // (nobody knocks as long as nothing has changed: one that stands still would soon let nobody in any more, and that isn't said here)
+            let is_as_before = said.is_none() && now < until && process::life(core.pid, core.born) == process::Life::Runs && !is_another(core);
+            match if is_as_before { None } else { answers::core(&self.proof, &self.place)? } {
+                Some(now) if is_another(&now) => {
+                    let (pid, runs) = (now.pid, runs(&now));
+                    let new = runs.as_ref().filter(|_| runs != before).map(|runs| format!("the core gave its place to version {runs}"));
+                    (self.say)(format!("{} (process {pid})", new.unwrap_or("another core runs by now".into())));
+                    runs.iter().for_each(|runs| self.says_what_is_on_trial(runs, &Started::Child(pid), &self.place.join("core.log")));
+                    return Ok(());
+                }
+                Some(_) if said.is_some() || now >= until => {
+                    let said = said.unwrap_or_else(|| "It doesn't say yet whether another version is to run, and may only need more time".into());
+                    (self.say)(format!("the core runs already (process {})\n{said}", core.pid).trim_end().replace('\n', ". "));
+                    return Ok(());
+                }
+                None if said.as_deref() == Some(HAS_ENDED) || now >= until => {
+                    let how = if process::life(core.pid, core.born) == process::Life::Ended { "has ended" } else { "is about to become another one" };
+                    return Err(format!("the core (process {}) {how}, and nobody answers. Launch again", core.pid));
+                }
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
     }
 
     /// If it is from a login that has ended.

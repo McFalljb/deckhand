@@ -381,6 +381,8 @@ impl Life {
         let Some(wait) = self.waits.get_mut(&id) else { return };
         let why = match wait.on {
             Held::Part | Held::Came(_) => return,
+            // (it was told so already, and has its time to say how far it was, whoever else wants that)
+            Held::Running(_) if wait.why.is_some() && wait.until > Some(now) => return,
             Held::Running(slot) if wait.why.is_none() => {
                 io.cancel(slot);
                 (wait.until, wait.why) = (Some(now.after(CANCEL_WAIT)), Some(why));
@@ -430,6 +432,10 @@ impl Life {
     /// One that nothing has ended yet.
     pub fn wait(&self, id: u64) -> &Wait {
         &self.waits[&id]
+    }
+    /// The jobs that do more than look, and have begun or are to.
+    pub fn acting(&self) -> impl Iterator<Item = u64> {
+        self.waits.iter().filter(|(_, wait)| wait.effect > Effect::Looks && matches!(wait.on, Held::Queued { .. } | Held::Running(_))).map(|(id, _)| *id)
     }
     pub fn late(&self, now: Moment) -> Vec<u64> {
         self.waits.iter().filter(|(_, wait)| wait.is_late(now)).map(|(id, _)| *id).collect()
@@ -484,10 +490,11 @@ impl Life {
         let Some(place) = place.filter(|place| is_in(place, slot)) else { return };
         *place = None;
         let Some((id, wait)) = self.waits.iter_mut().find(|(_, wait)| matches!(wait.on, Held::Running(on) if on == slot)) else { return };
-        // What was done in time isn't called late. And what only looked says why it was ended, not how.
-        let (id, why) = (*id, wait.why.take().filter(|_| wait.effect == Effect::Looks));
+        // What was done in time isn't called late. And what only looked says why it was ended, not how; so does whoever only says that
+        // they were cancelled, if that was Deckhand's doing.
+        let (id, why, only_looked) = (*id, wait.why.take(), wait.effect == Effect::Looks);
         match (made, why) {
-            (Err(_), Some(why)) => self.refused(id, why),
+            (Err(how), Some(why)) if only_looked || (how.code(), why.code()) == (ErrorCode::Cancelled, ErrorCode::Interrupted) => self.refused(id, why),
             (made, _) => self.came(id, made),
         }
     }

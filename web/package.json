@@ -9,8 +9,8 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "node tests/stand_in.ts && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/results.ts --test-reporter-destination=../target/web-junit.xml tests/*.test.ts",
+    "typecheck": "node ../scripts/share-link.mjs --check && tsc -p tsconfig.json && tsc -p ../integrations/pi/tsconfig.json",
+    "test": "node tests/stand_in.ts && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/results.ts --test-reporter-destination=../target/web-junit.xml tests/*.test.ts ../integrations/pi/test/core/engine.test.ts",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {

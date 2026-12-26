@@ -78,11 +78,12 @@ pub(super) fn so_now(model: &Model, what: Watched) -> Vec<WatchedFor> {
         let its = &model.activity;
         let is = its.doing.get(&agent).map(|doing| &doing.is);
         let gone = matches!(is, Some(ActivityState::Exited(_)));
+        let comes = its.to_come.range((agent, "")..).next().is_some_and(|((of, _), ())| *of == agent);
         // (a turn that ended with a question is over, and nothing goes on without an answer)
-        let asks = matches!(is, Some(ActivityState::NeedsUser(_) | ActivityState::Idle(Idle { after: Some(TurnEnd::Question) })));
+        let asks = matches!(is, Some(ActivityState::NeedsUser(_))) || !comes && matches!(is, Some(ActivityState::Idle(Idle { after: Some(TurnEnd::Question) })));
         // (one that is to give a result hasn't done so while it is idle. And one that is told something in a moment goes on)
         let rests = matches!(is, Some(ActivityState::Idle(_))) && !its.answers(agent) && !its.is_woken(agent);
-        (gone, asks, gone || rests || matches!(is, Some(ActivityState::Parked(_))))
+        (gone, asks, gone || !comes && (rests || matches!(is, Some(ActivityState::Parked(_)))))
     };
     let of_a_tab = |tab| {
         let mark = look(&See { model, who: &Caller::Core {}, client: None }, tab).map(|tab| tab.mark);
@@ -130,6 +131,20 @@ pub(super) fn news_of(model: &Model, reader: Reader, what: Watched, happened: Op
 pub(super) fn looks(cx: &mut Cx<'_>, agent: AgentId, told: Option<AgentId>) {
     let what = Watched::Agent(agent);
     tells(cx, what, &so_now(cx.model, what), false, told);
+}
+/// **Whoever stands above and has something for an agent that it will hear of by itself says so,** each under its own name (`what`), and
+/// says when that is over. Until then the agent isn't done, however idle it is.
+pub fn more_comes(cx: &mut Cx<'_>, agent: AgentId, what: &'static str, comes: bool) {
+    let its = &mut cx.model.activity.to_come;
+    if its.get(&(agent, what)).is_some() == comes {
+        return;
+    }
+    if comes {
+        its.insert((agent, what), ());
+    } else {
+        its.remove(&(agent, what));
+        looks(cx, agent, None);
+    }
 }
 /// It is gone for good.
 pub(super) fn went(cx: &mut Cx<'_>, agent: AgentId) {

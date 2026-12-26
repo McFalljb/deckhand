@@ -7,17 +7,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{
-        Asker, Is, Plugins, Target, Verdict, decide, row,
-        v1::{Class, Mode, Settings, Who},
-    },
+    authority::{Asker, Is, Plugins, Target, Verdict, decide, row},
     caller::AgentRole,
     command::CommandName,
     plugin::PluginCapability,
     policy::{Act, AgentRights, Decision, Level, Policies, Policy, Reach},
 };
 use serde_json::json;
-use v1::{When, Who1::*, *};
+use v1::{
+    When,
+    Who1::*,
+    rights::{Class, Mode, Settings, Who},
+    *,
+};
 
 fn rights(policy: &Policy, role: AgentRole) -> AgentRights {
     Policies::new(policy.clone()).rights(None, role, Confinement::None, true).unwrap()
@@ -168,7 +170,7 @@ fn a_file_of_v1s_says_what_it_said_to_v1() {
         // (v1's level is always what its dials say)
         let level = mods.min(atlas_memory).min(atlas_skills);
         for cell in 0..Who::ALL.len() * Class::ALL.len() {
-            for mode in Mode::ALL {
+            for mode in &Mode::ALL {
                 let mut settings = Settings { mods, atlas_memory, atlas_skills, ..Settings::level(level) };
                 settings.confirm[cell / Class::ALL.len()][cell % Class::ALL.len()] = *mode;
                 let file = saved(&settings);
@@ -195,6 +197,14 @@ fn a_file_of_v1s_says_what_it_said_to_v1() {
     let by_hand = Settings::read(&json!({ "permission_level": "free", "confirm": { "control": { "delete": "ask", "tab_close": "trusted" } } }));
     let atlas = &by_hand.policy().roles[&AgentRole::Atlas];
     assert_eq!([Act::Delete, Act::CloseTab, Act::Quit, Act::WriteFiles].map(|act| atlas.acts[&act]), [Decision::Ask, Decision::Allow, Decision::Ask, Decision::Allow]);
+}
+
+/// Whoever changed nothing in v1 but its level finds the same here.
+#[test]
+fn the_presets_are_v1s_levels() {
+    for level in Level::ALL {
+        assert_eq!(Policy::preset(*level), Settings::level(*level).policy());
+    }
 }
 
 /// v1 saved a template and wrote it into every project that follows it in one go, by the stricter of two permissions

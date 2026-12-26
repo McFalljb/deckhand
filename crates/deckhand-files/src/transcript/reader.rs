@@ -1,11 +1,10 @@
 //! A chat, line by line, whoever wrote it: what was said, what was called and what came of it, and what the chat is.
 //!
-//! Everybody who counts turns counts them here, so turn 5 is the same one everywhere. **A turn is something that was said,** as in
-//! v1, whose notes cite them: a call belongs to the one before it, and what a program put into the user's mouth is none.
+//! Everybody who counts turns counts them here, so turn 5 is the same one everywhere. **A turn is something that was said:** a
+//! call belongs to the one before it, and what a program put into the user's mouth is none.
 
 use super::{Call, Clean, Harness, Helper, Object, Outcome, Usage, calls, claude, codex, copilot, filled, full_model, hash, key, object, parse, pi, text};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// What a chat is, as far as it was read. Times are seconds since 1970.
@@ -22,11 +21,6 @@ pub struct About {
     pub started: Option<i64>,
     pub ended: Option<i64>,
     pub turns: u32,
-    /// As v1 counted them, whose notes cite them. It passed over what stood on a long line. **The turn that v1 called `n` is the one that
-    /// `turns` says after the line with which this becomes `n`.** If both are the same at the end, they always were. It isn't stored: who asks
-    /// for it reads the chat from its start.
-    #[serde(skip)]
-    pub v1_turns: u32,
     pub work: Work,
 }
 /// What was done in a chat, and what that took. What its harness doesn't write down is `None`, and never 0.
@@ -90,8 +84,6 @@ pub struct Reader {
     /// Whether it has said where it was begun, also if that isn't told.
     has_folder: bool,
     twins: codex::Turns,
-    #[serde(skip)]
-    v1_twins: codex::Turns,
     /// Calls that failed since the last one that didn't.
     failed: u64,
     /// Those of a search that wait for what comes of them, by a hash of their id.
@@ -130,7 +122,6 @@ impl Reader {
             is_nameless: false,
             has_folder: false,
             twins: codex::Turns::default(),
-            v1_twins: codex::Turns::default(),
             failed: 0,
             searches: BTreeSet::new(),
             is_interrupted: false,
@@ -169,15 +160,13 @@ impl Reader {
             }
             return;
         };
-        let (before, has_v1) = (self.about.turns, v1_read(line, &object));
         match self.harness {
             Harness::Claude => self.claude(&object, each),
-            Harness::Codex => return self.codex(&object, has_v1, each),
+            Harness::Codex => self.codex(&object, each),
             Harness::Copilot => self.copilot(&object, each),
             Harness::Pi => self.pi(&object, each),
             Harness::Antigravity => {}
         }
-        self.about.v1_turns += if has_v1 { self.about.turns - before } else { 0 };
     }
 
     fn claude(&mut self, line: &Object, each: Each<'_>) {
@@ -208,7 +197,7 @@ impl Reader {
         }
     }
 
-    fn codex(&mut self, line: &Object, has_v1: bool, each: Each<'_>) {
+    fn codex(&mut self, line: &Object, each: Each<'_>) {
         self.goes_on(text(line, "timestamp"));
         match codex::line(line) {
             // (one that goes on from another has that one's first line, too, after its own)
@@ -228,8 +217,6 @@ impl Reader {
                 if self.twins.is_new(&message) {
                     self.said(message.is_user, &message.text, each);
                 }
-                // (it can have read only the second of two)
-                self.about.v1_turns += u32::from(has_v1 && self.v1_twins.is_new(&message));
             }
             codex::Line::Call(call) => self.calls(call, each),
             codex::Line::Outcome(outcome) => self.came(None, outcome, each),
@@ -422,20 +409,6 @@ impl Reader {
 }
 fn add(sum: &mut Option<u64>, more: u64) {
     *sum = Some(sum.unwrap_or(0).saturating_add(more));
-}
-
-/// Whether v1 read a line. It passed over a long one, one with much in one another, and one that doesn't begin at once.
-fn v1_read(line: &[u8], object: &Object) -> bool {
-    const LONGEST: usize = 64 * 1024;
-    const DEEPEST: usize = 64;
-    fn fits(value: &Value, left: usize) -> bool {
-        match value {
-            Value::Object(all) => left > 0 && all.values().all(|it| fits(it, left - 1)),
-            Value::Array(all) => left > 0 && all.iter().all(|it| fits(it, left - 1)),
-            _ => true,
-        }
-    }
-    line.starts_with(b"{") && line.len() <= LONGEST && object.values().all(|it| fits(it, DEEPEST - 1))
 }
 
 /// The first line of a text. v1 cut it as long.

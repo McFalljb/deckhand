@@ -202,7 +202,7 @@ pub const STORE: Schema = Schema { id: 0x4468_6d73, steps: &[STORE_1] };
 
 /// By which rules the index was made: its tables, what is taken out of a chat, and what is hidden. **Whoever changes any of these counts
 /// it up,** so that an index that was made by the old ones is made anew. (`tests/memory.rs` says when somebody forgot.)
-pub const MADE_BY: usize = 6;
+pub const MADE_BY: usize = 7;
 
 /// `memory-index.db`. (Its version is the number of its steps, and nobody goes from one to the next: so there is only the last.)
 pub const INDEX: Schema = Schema { id: 0x4468_6d69, steps: &INDEX_STEPS };
@@ -286,7 +286,6 @@ CREATE TABLE reading (
   owner        BLOB, -- whose notes or skills these are: their tag in the store
   path         TEXT NOT NULL,
   parent       TEXT, -- of a helper's: the file with the chat that started it
-  v1_name      TEXT, -- what v1 called it, after `sess_`
   -- the state that was read
   disk         INTEGER NOT NULL,
   file         INTEGER NOT NULL, -- its inode

@@ -19,43 +19,16 @@ pub const CLAUDES: [&str; 11] = [
     "CLAUDE_CODE_SESSION_*",
     "CLAUDE_CODE_MESSAGING_*",
 ];
-/// What Deckhand sets for its own, and an earlier one did. **Exactly these:** the user can have a `DECKHAND_…` of their own.
-pub const OURS: [&str; 28] = [
-    SOCKET,
-    TOKEN,
-    "DECKHAND_CONTROL_TOKEN",
-    "DECKHAND_SHOTS_DIR",
-    "DECKHAND_CLAUDE_TOKEN",
-    "DECKHAND_CLAUDE_TAB",
-    "DECKHAND_CLAUDE_ACCOUNT",
-    "DECKHAND_CLAUDE_READONLY",
-    "DECKHAND_CLI",
-    "DECKHAND_CODEX_ACCOUNT",
-    "DECKHAND_COPILOT_SESSION",
-    "DECKHAND_STATUSLINE_USER",
-    "DECKHAND_STATUSLINE_DEPTH",
-    "DECKHAND_APP",
-    "DECKHAND_NOTES_DIR",
-    "DECKHAND_EXPECT_CWD",
-    "DECKHAND_EXPECT_DEV_INO",
-    "DECKHAND_JOB",
-    "DECKHAND_RUN",
-    "DECKHAND_RUN_DIR",
-    "DECKHAND_SCHEDULED_AT",
-    "DECKHAND_STEPS_DIR",
-    "DECKHAND_PREV",
-    "DECKHAND_NO_TOOLS",
-    "DECKHAND_AGY_MANAGED_ONLY",
-    "DECKHAND_GUI_LAUNCH",
-    "PI_KIT_READONLY",
-    "PI_KIT_NOTES_DIR",
-];
+/// What Deckhand sets for its own. **Exactly these:** the user can have a `DECKHAND_…` of their own. (`tests/environment.rs` finds
+/// whoever sets one that isn't here.)
+pub const OURS: [&str; 5] = [SOCKET, TOKEN, "DECKHAND_STATUSLINE_DEPTH", "DECKHAND_APP", "DECKHAND_GUI_LAUNCH"];
 
 pub fn is_claudes(name: &str) -> bool {
     is_in(&CLAUDES, name)
 }
+/// What no program inherits: `OURS`, and a token of Deckhand's whatever it is called, for it lets in whoever has it.
 pub fn is_ours(name: &str) -> bool {
-    is_in(&OURS, name)
+    is_in(&OURS, name) || name.starts_with("DECKHAND_") && name.ends_with("TOKEN")
 }
 /// Whether a list has this name. One that ends in `*` stands for all that begin so.
 pub fn is_in(names: &[&str], name: &str) -> bool {

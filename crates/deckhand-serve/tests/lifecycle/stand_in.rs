@@ -18,12 +18,12 @@ use deckhand_os::framed::{Framed, Unreadable};
 use deckhand_os::places::{self, Account, Cores};
 use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
-use deckhand_serve::handover::{LIMITS, Limits, Trial};
+use deckhand_serve::handover::{LIMITS, Limits, NOT_YET, Trial};
 use deckhand_serve::launch;
 use deckhand_serve::launch::system::{Manager, Names, System};
-use deckhand_serve::versions::Users;
 #[cfg(target_os = "linux")]
 use deckhand_serve::versions::trial::Step;
+use deckhand_serve::versions::{Users, that_is_this};
 use deckhand_trust::AuditToken;
 use rustix::process::{Resource, getrlimit, setrlimit};
 use serde_json::{Value, json};
@@ -139,7 +139,8 @@ pub fn system(data: &Path) -> System {
     let account = orders["home"].as_str().map(|home| Account { home: home.into(), name: "somebody".into(), shell: "/bin/sh".into() });
     let [answers_within, goes_on, asks_every] =
         serde_json::from_value(orders["trial"].clone()).map_or([LIMITS.answers_within, LIMITS.goes_on, LIMITS.asks_every], |all: [u64; 3]| all.map(Duration::from_millis));
-    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every } }
+    let works_most = orders["works_most"].as_u64().map_or(LIMITS.works_most, Duration::from_millis);
+    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every, works_most } }
 }
 
 /// The test says whose login has ended.
@@ -218,7 +219,7 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
         },
         // before it listens, and somebody judges it
         "is judged, and hangs" => {
-            let _trial = Trial::begins(&system(data), run, data, goes_on).unwrap();
+            let _trial = Trial::begins(&system(data), run, data, that_is_this(data), goes_on).unwrap();
             loop {
                 std::thread::sleep(crate::rig::SOON);
             }
@@ -230,10 +231,12 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
     let say_it = &mut |line: String| println!("{line}");
     if matches!(launch::reach_holder(run, say_it), Ok(None)) {
-        launch::start_holder(&system(data), run, data, None, Instant::now() + crate::rig::SOON, say_it).unwrap();
+        launch::start_holder(&system(data), run, data, that_is_this(data), None, Instant::now() + crate::rig::SOON, say_it).unwrap();
     }
     let place = places::run_v2(run);
     let _ = std::fs::remove_file(place.join(places::CORE_SOCKET));
+    // SAFETY: a system call without conditions. (By that a launch says that it asks)
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
     let listener = sock::listen(&place.join(places::CORE_SOCKET)).unwrap();
     let mut holder = attach(run, None).0;
     let program = std::env::current_exe().unwrap();
@@ -244,6 +247,9 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
         let ready = poll::wait(&wants, Some(Duration::from_millis(50))).unwrap();
         if ready.iter().any(|it| it.name == 0) {
             drop(sock::accept(&listener));
+        }
+        if std::fs::read(place.join(NOT_YET)).unwrap_or_default().is_empty() {
+            std::fs::write(place.join(NOT_YET), "\n").unwrap(); // (somebody launches, and it is always the one that is to run)
         }
         if ready.iter().any(|it| it.name == 1) && next(&mut holder).is_none() {
             ended(data, 0) // the holder has said its last word, or was killed

@@ -358,7 +358,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
                 cx.model.sessions.resting.remove(tab);
             }
         }
-        model::News::Terminals(terminal::News::Typed { child, by }) if by.is_user() => typed(cx, *child),
+        model::News::Terminals(terminal::News::Typed { child, by, .. }) if by.is_user() => typed(cx, *child),
         model::News::Terminals(terminal::News::Panes(_)) => {
             let laid_out: Vec<_> = cx.waiting::<LaidOut>().filter(|LaidOut(start, link)| shows(cx.model, *link, start.tab)).map(|step| step.0.tab).collect();
             laid_out.into_iter().for_each(|tab| cx.end_of(&the_pane_of(tab), &Ok(())));

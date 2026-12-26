@@ -2,16 +2,16 @@
 //! own list, with the differences that are named beside it.
 
 use deckhand_protocol::{
-    authority::{
-        Is,
-        v1::{Mode, Settings},
-    },
+    authority::Is,
     policy::{Decision, Level, Reach},
 };
 
 use super::{
-    super::import,
-    v1::{EVERYBODY, NAMED, V1, Who1, all_facts, all_settings, before, fact, saved, target, v1},
+    v1::{
+        EVERYBODY, NAMED, V1, Who1, all_facts, all_settings, before, fact,
+        rights::{Mode, Settings},
+        saved, target, v1,
+    },
     *,
 };
 
@@ -118,7 +118,7 @@ pub(super) fn presets() -> Vec<Settings> {
 /// Each of `ENDS`, where v1 had these settings.
 pub(super) fn everybody(settings: &Settings) -> (Room, [Who; ENDS.len()]) {
     // (as a user of v1 has them: from their file)
-    let mut room = Room::with_users(&import(&saved(settings)));
+    let mut room = Room::with_users(&[imported(&saved(settings))]);
     room.desk.does(|cx| {
         for (n, role) in (1..).zip(AgentRole::ALL) {
             begins(cx, agent(n), Origin::new(StartedBy::User { role: *role }, Some(project(1)), Confinement::None, true)).unwrap();

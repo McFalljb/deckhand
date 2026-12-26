@@ -1,39 +1,11 @@
-// Everything around the link that isn't the protocol: the socket, the clock, whether the page is looked at, and what
-// this browser keeps. The tests have a world of their own (tests/browser.ts), and nothing else in net/ knows a browser.
+// The browser that the page's link lives in: the socket, the clock, whether the page is looked at, and what this browser keeps.
+// The tests have a world of their own (tests/browser.ts), and nothing else in net/ knows a browser.
 
 import { forgetKey, pairKey, whoami } from "../api.ts";
+import type { Outside } from "./outside.ts";
 
-export interface Socket {
-  /** Whether what is sent now goes out. */
-  isOpen(): boolean;
-  /** Bytes that were sent and haven't left yet. */
-  waiting(): number;
-  send(bytes: Uint8Array): void;
-  /** Nothing is heard of it any more. */
-  close(): void;
-}
-export interface OnSocket {
-  open(): void;
-  message(data: unknown): void;
-  close(): void;
-}
-export interface World {
-  /** A socket to the core this page came from. */
-  dial(on: OnSocket): Socket;
-  /** Does it once, so many ms from now. It returns how to call that off. */
-  after(ms: number, then: () => void): () => void;
-  /** ms that only go forward. */
-  now(): number;
-  /** 16 digits 0-9 a-f, at random. */
-  random(): string;
-  /** This page's half of the pairing. */
-  key(): string | null;
-  forgetKey(): void;
-  /** Whether this browser is still paired. `null`: nobody answered. */
-  whoami(): Promise<{ readonly paired: boolean } | null>;
-  isVisible(): boolean;
-  /** `wake`: it is looked at again, or the network is back. `sleep`: it is out of sight. It returns how to stop listening. */
-  onSight(listener: (what: "wake" | "sleep") => void): () => void;
+export type { OnSocket, Socket } from "./outside.ts";
+export interface World extends Outside {
   /** Loads the page anew. */
   reload(): void;
   /** Whether it was loaded anew because the core refused it, and hasn't been let in since. */
@@ -42,10 +14,16 @@ export interface World {
   setReloaded(on: boolean): boolean;
 }
 
+/** As a browser says hello, and how soon a page dials again. */
+export const PAGE: Pick<Outside, "client" | "retry"> = {
+  client: (key) => ({ kind: "browser", key }),
+  retry: { first: 100, ms: 1000, most: 15_000 },
+};
 const RELOADED = "deckhand.reloaded";
 
 /** The browser's own. */
 export const browserWorld: World = {
+  ...PAGE,
   dial(on) {
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
     ws.binaryType = "arraybuffer";

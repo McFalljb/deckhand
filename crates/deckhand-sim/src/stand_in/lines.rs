@@ -37,6 +37,9 @@
 //! questions in `confirmations` that stand before a command, and the documents once there are `files`. Whatever the test makes up is read by the protocol's own
 //! types: one that can't exist is `wrong`, and the sentence names the field. So is a field that no type knows, also a `null`.
 //!
+//! An agent that `runs` is one of the core's own: what it reports, what it is to be told and its `wait`s are done by the core, and the
+//! test hears of each such command with `did`. (Its notices go by the core's time, too: one that got lost comes again 5 s later.)
+//!
 //! What is too large for a message comes as a `stream` to every client, whatever it speaks. On a real link only frames carry
 //! one: a client that speaks lines of JSON has no channels, and is told of a stream that never comes. One that wants such things
 //! speaks frames (`deckhand_protocol::frame`; the first byte that it sends says which).
@@ -47,6 +50,7 @@ use deckhand_core::engine::stand_in::why;
 use deckhand_protocol::{
     caller::Caller,
     command::{Command, CommandName},
+    error::Refusal,
     frame::Channel,
     id::{AgentId, AskId, DeviceId, PluginId, RequestId, TabId},
     plugin::PluginCapability,
@@ -100,6 +104,12 @@ pub enum FromTest {
     /// A domain says that this happened: a `Happened`, as in an `event`. Whoever listens for it hears it, by the engine's rules, and
     /// a plugin hears what is its own. The event `command` is the engine's, and `wrong`.
     Happens { what: Value },
+    /// The program of this agent runs, from now on and once for each store: see above.
+    Runs { agent: AgentId },
+    /// Something happened that this agent is to be told: a `NewsItem`.
+    Tell { agent: AgentId, news: Value, quiet: Option<bool> },
+    /// The core asks this integration something: a `CallWhat`. `answered` says under the same number what came of it.
+    Asks { link: u64, n: u32, what: Value },
     /// A domain ends the link, with `why` in its last message: web access was turned off, say, or this browser was unpaired.
     /// `why`: a `Refusal`.
     EndLink { link: u64, why: Value },
@@ -188,6 +198,10 @@ pub enum ToTest {
     /// This command is done now, and the engine waits: the next line has to be `does`. Whether it may be done, and whether the
     /// user agreed, is decided by then.
     Runs { request: RequestId, by: Caller, command: Box<Command> },
+    /// An agent that `runs` did this, and the core didn't refuse it.
+    Did { request: RequestId, command: Box<Command> },
+    /// What came of `asks`. Without a `refusal` it was done.
+    Answered { n: u32, refusal: Option<Refusal> },
     /// The last line can't be: it isn't one of these, or what it made up doesn't exist. Nothing of it was done. A command that
     /// `runs` was about is refused as `internal`. `done` follows.
     Wrong { why: String },

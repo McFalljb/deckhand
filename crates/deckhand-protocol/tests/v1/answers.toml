@@ -914,7 +914,7 @@ args.pinned_sessions = "view.sessions: pinned"
 args.hidden_projects = "hidden"
 args.hidden_sessions = "view.sessions: hidden"
 [core_handover]
-is = "gone: an update is `deckhand-core-serve handover`, which finds the build beside itself"
+is = "gone: §4.1: an update is `deckhand-core-serve launch`, which has the core that runs give its place to the version that was chosen"
 [atlas_overview]
 answer.pending_mods = "plugins_waiting"
 answer.pending_proposals = "proposals"

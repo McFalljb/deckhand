@@ -306,6 +306,16 @@ impl Choice {
         let trial = self.trial.as_ref().filter(|trial| trial.tries == CHANCES)?;
         Some(&*trial.version).filter(|version| self.turned_away.as_deref() != Some(version))
     }
+    /// This version is being tried, or was started for that. (On its last chance it looks to everybody else like one that has failed.)
+    pub fn is_tried(&self, version: &str) -> bool {
+        self.trial.as_ref().is_some_and(|trial| trial.version == version) && self.turned_away.as_deref() != Some(version)
+    }
+    /// The version that a core of this one gives its place to: the one on trial, or the current one. `None`: it is the one that is to
+    /// run.
+    pub fn comes_after(&self, runs: &str) -> Option<&str> {
+        let next = self.on_trial().unwrap_or(&self.current);
+        (next != runs && !self.is_tried(runs)).then_some(next)
+    }
     /// Where *use previous core* leads: from one on trial to the current one, to one that has failed once more, else to the one before.
     pub fn leads_back_to(&self) -> Option<&str> {
         let its = self.trial.as_ref().map(|trial| if trial.tries < CHANCES { &self.current } else { &trial.version });

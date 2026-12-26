@@ -447,8 +447,13 @@ wire! {
     /// The core ends on purpose. The window ends, too, and doesn't try again.
     pub struct CloseWindow { why: Line }
 
-    /// `steer`: into the turn that runs, instead of after it.
-    pub struct GivePrompt { text: Text, wake: bool, steer: bool ; images: Vec<ImageData>, from: MailId }
+    /// `steer`: into the turn that runs, instead of after it. `expands`: a slash command at its beginning is run, as if the user had
+    /// typed it. Otherwise it is text like any other.
+    ///
+    /// `delivery` counts up from 1 for each agent, and is this prompt's own, whatever link it goes over. Whoever lost the answer asks again
+    /// with the same one. **An integration types each once:** the second is refused with `already_done`, or with `interrupted` if nobody
+    /// can tell whether the first was typed. It knows that for as long as its program runs.
+    pub struct GivePrompt { delivery: Positive, text: Text, wake: bool, steer: bool, expands: bool ; images: Vec<ImageData>, from: MailId }
     pub struct SetTitle { title: Line }
     pub struct ReloadSettings {}
     pub struct InterruptTurn {}

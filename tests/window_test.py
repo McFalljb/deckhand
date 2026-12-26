@@ -140,7 +140,7 @@ class Window(unittest.TestCase):
     def test_the_web_clients_tests_run_when_the_core_that_they_talk_to_changed(self):
         top = window.WINDOW.parent
         folders = dict(re.findall(r'(?m)^([\w-]+) = \{ path = "([^"]+)"', (top / "Cargo.toml").read_text()))
-        built, new = set(), {"crates/deckhand-sim"}
+        built, new = set(), {"crates/deckhand-sim", "crates/deckhand-client"}
         while new:
             built |= new
             uses = [part for folder in new for part in re.split(r"(?m)^(?=\[)", (top / folder / "Cargo.toml").read_text()) if re.match(r"\[(.*\.)?(build-)?dependencies\]", part)]

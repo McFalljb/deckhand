@@ -14,8 +14,8 @@ use std::{
     mem,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
-    thread,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -57,7 +57,8 @@ struct Now {
     seen: Seen,
     /// What the loop hears next.
     told: Seen,
-    has_thread: bool,
+    /// The thread, once there was something to do. Whoever lives, that one or `notify`'s, has the other end of the second.
+    thread: Option<(JoinHandle<()>, mpsc::Receiver<()>)>,
     ends: bool,
 }
 impl Now {
@@ -94,24 +95,35 @@ impl Eyes {
         let told = mem::take(&mut self.0.now().told);
         (!told.is_empty()).then(|| Event::OnDisk(if told.lost { Where::Anywhere } else { Where::In(told.folders) }))
     }
-    /// Nobody looks any more. The thread ends by itself.
-    pub fn close(&self) {
-        self.0.now().ends = true;
+    /// Nobody looks any more. Whether nothing of this is left within that time, neither its thread nor `notify`'s: a disk can hold them up.
+    #[must_use]
+    pub fn end(&self, within: Duration) -> bool {
+        let mut now = self.0.now();
+        now.ends = true;
         self.0.changed.notify_one();
+        let Some((thread, lives)) = now.thread.take() else { return true };
+        drop(now);
+        let is_over = lives.recv_timeout(within) != Err(mpsc::RecvTimeoutError::Timeout);
+        if is_over {
+            let _ = thread.join(); // (it has let go of everything, also if it broke off)
+        } else {
+            self.0.now().thread = Some((thread, lives));
+        }
+        is_over
     }
 }
 impl Watch for Eyes {
     fn watches(&mut self, folders: &BTreeSet<Place>) {
         let mut now = self.0.now();
         // (one that couldn't be watched is tried again when somebody looks again. One that isn't there is waited for)
-        if now.wanted == *folders && !now.lacks() {
+        if now.ends || now.wanted == *folders && !now.lacks() {
             return;
         }
         now.wanted.clone_from(folders);
         now.is_new = true;
-        if !now.has_thread {
-            let shared = self.0.clone();
-            now.has_thread = thread::Builder::new().name("watch".into()).spawn(move || shared.lives()).is_ok();
+        if now.thread.is_none() {
+            let (shared, (lives, all)) = (self.0.clone(), mpsc::channel());
+            now.thread = thread::Builder::new().name("watch".into()).spawn(move || shared.lives(lives)).ok().map(|thread| (thread, all));
         }
         self.0.changed.notify_one();
     }
@@ -122,8 +134,8 @@ impl Shared {
         self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
     /// The one thread that begins and ends watches: that can take long, on a disk of another machine for example. So it holds nothing then that
-    /// anybody waits for, and `notify` neither.
-    fn lives(self: Arc<Self>) {
+    /// anybody waits for, and `notify` neither. `alive`: whoever has one may still do something. (It goes last of all, after the watcher.)
+    fn lives(self: Arc<Self>, alive: mpsc::Sender<()>) {
         let (mut watcher, mut watched) = (None::<RecommendedWatcher>, Watched::new());
         // Which folder each wanted name was when somebody last looked, if it can be watched.
         let mut known: BTreeMap<Place, (u64, u64)> = BTreeMap::new();
@@ -168,9 +180,9 @@ impl Shared {
                 let outer: BTreeSet<_> = tops.iter().filter(|(_, (_, how))| *how == RecursiveMode::Recursive).map(|(at, _)| at.clone()).collect();
                 tops.retain(|at, _| !at.ancestors().skip(1).any(|above| outer.contains(above)));
                 if watcher.is_none() && !wanted.is_empty() {
-                    let shared = self.clone();
+                    let (shared, alive) = (self.clone(), alive.clone());
                     let config = Config::default().with_event_kinds(EventKindMask::CORE).with_follow_symlinks(false);
-                    watcher = RecommendedWatcher::new(move |event| shared.hears(event), config).ok();
+                    watcher = RecommendedWatcher::new(move |event| shared.hears(event, &alive), config).ok();
                 }
                 let before = watched.clone();
                 if let Some(watcher) = &mut watcher {
@@ -216,7 +228,7 @@ impl Shared {
         }
     }
     /// On `notify`'s thread, for every single change.
-    fn hears(&self, event: notify::Result<notify::Event>) {
+    fn hears(&self, event: notify::Result<notify::Event>, _alive: &mpsc::Sender<()>) {
         let mut now = self.now();
         let was_quiet = now.seen.is_empty() && !now.moved;
         match event {

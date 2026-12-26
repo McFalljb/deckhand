@@ -6,7 +6,7 @@
 //! | `StopAll` | the user | the same | ends, and the session holder after it |
 //! | `Signal` | the system, or whoever runs `kill` | comes back, and has a core started | goes on, as after `Quit` |
 //! | `Rest` | nobody has needed it for `limits::REST` | isn't there | there is nothing |
-//! | `Successor` | another core takes over | comes back, to that one | goes on |
+//! | `Successor` | another version was chosen, and takes over | comes back, to that one | goes on, whatever is to be kept |
 //!
 //! Whoever else is connected is told nothing: a link that ends without a word says that the core has stopped
 //! (`deckhand_protocol::message`, 6).
@@ -24,8 +24,8 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Core, Cx, io::Lasts, links::Closes, on};
-use crate::{docs, limits::REST};
+use super::{Core, Cx, Setup, io::Lasts, links::Closes, on};
+use crate::{docs, limits::REST, terminal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
@@ -36,12 +36,12 @@ pub enum Ending {
     Successor,
 }
 impl Ending {
-    /// What the session holder is told.
-    pub fn leave(self) -> Leave {
+    /// What the session holder is told. `None`: no goodbye, since a core goes on.
+    pub fn leave(self) -> Option<Leave> {
         match self {
-            Self::Quit | Self::Signal | Self::Rest => Leave::Stay,
-            Self::StopAll => Leave::EndAll,
-            Self::Successor => Leave::Successor,
+            Self::Quit | Self::Signal | Self::Rest => Some(Leave::Stay),
+            Self::StopAll => Some(Leave::EndAll),
+            Self::Successor => None,
         }
     }
     /// Why the window closes, if it does.
@@ -93,6 +93,33 @@ impl Core {
     /// What the holder has to know with the goodbye, if there is no link just now: the setting can have changed since the last one.
     pub fn keeps_sessions(&self) -> bool {
         self.model.settings.keeps_sessions()
+    }
+    /// Text that is only here, and would be lost with this core.
+    pub fn has_unsaved(&self) -> bool {
+        self.model.docs.unsaved().next().is_some()
+    }
+    /// A worker does something that shouldn't be cut short, or is about to. Or something is still to be stored: the next core wouldn't
+    /// know of it.
+    pub fn is_at_work(&self) -> bool {
+        self.life.acting().next().is_some() || self.is_owed_something()
+    }
+    /// All of that is cancelled that isn't yet, and whoever asked for it hears so.
+    pub fn interrupts_work(&mut self) {
+        for wait in self.life.acting().collect::<Vec<_>>() {
+            self.stop(wait, Refusal::new(ErrorCode::Interrupted, "Another version of Deckhand takes over, and this took too long."));
+        }
+    }
+    /// What it knows of the versions can change while it serves.
+    pub fn learns(&mut self, changes: impl FnOnce(&mut Setup)) {
+        let mut setup = self.model.engine.setup().clone();
+        changes(&mut setup);
+        if setup != *self.model.engine.setup() {
+            // (an error is a mistake in there, and the next turn says so again)
+            let _ = self.news(None, |cx| {
+                *cx.model.engine.setup.change(&()).expect("a core was set up") = setup;
+                terminal::says_whether_to_keep(cx);
+            });
+        }
     }
     /// Its last turn. What is said now is all that is still to leave, and the holder hears its goodbye after it.
     pub fn end(&mut self, how: Ending) {

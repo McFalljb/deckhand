@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `authority.json` | the authority table itself, with what `decide` answers |
 //! | `caps.json` | what a child gets: every value of every limit by itself, as `decide` shows it, and examples that mix them |
-//! | `safety_dial.json` | what each preset sets, and what every combination of v1's level and dials becomes |
+//! | `safety_dial.json` | what each preset sets, and what is set after one was chosen over another |
 //! | `tool_calls.json` | no proof: a validator holds the agents' tools to it |
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agent::Confinement,
-    authority::{About, Agents, Asker, Asks, Effect, InBrowser, Is, Plugins, Row, Target, Verdict, decide, row, v1},
+    authority::{About, Agents, Asker, Asks, Effect, InBrowser, Is, Plugins, Row, Target, Verdict, decide, row},
     caller::AgentRole,
     command::CommandName,
     plugin::PluginCapability,
@@ -441,9 +441,8 @@ fn capabilities() -> String {
     lines(json!({ "scales": scales(), "limits": asks }), &sections)
 }
 
-/// What v1's level and its three dials become, and what each preset sets.
+/// What each preset sets.
 fn safety_dial() -> String {
-    let acts = |role: AgentRole, policy: &Policy| json!(policy.roles[&role].acts);
     let presets: BTreeMap<String, Value> = Level::ALL
         .iter()
         .map(|level| {
@@ -465,20 +464,5 @@ fn safety_dial() -> String {
             json!({ "before": before, "chosen": to, "roles": roles, "scripts": scripts, "level": now.level }).to_string()
         })
     });
-    let every =
-        Level::ALL.iter().flat_map(|level| Level::ALL.iter().flat_map(move |mods| Level::ALL.iter().flat_map(move |memory| Level::ALL.iter().map(move |skills| (*level, *mods, *memory, *skills)))));
-    let mut choices = Choices(11);
-    let examples = every.map(|(level, mods, atlas_memory, atlas_skills)| {
-        let confirm = [(); v1::Who::ALL.len()].map(|()| [(); v1::Class::ALL.len()].map(|()| choices.of(v1::Mode::ALL)));
-        let policy = v1::Settings { level, mods, atlas_memory, atlas_skills, confirm }.policy();
-        let confirm: BTreeMap<_, BTreeMap<_, _>> = v1::Who::ALL.iter().map(|who| (*who, v1::Class::ALL.iter().map(|class| (*class, confirm[*who as usize][*class as usize])).collect())).collect();
-        json!({
-            "level": level, "mods": mods, "memory": atlas_memory, "skills": atlas_skills, "confirm": confirm, "now": policy.level,
-            "atlas": acts(AgentRole::Atlas, &policy), "tab_agent": acts(AgentRole::TabAgent, &policy), "script": policy.scripts.acts,
-        })
-        .to_string()
-    });
-    let mut scales = scales();
-    scales["mode"] = json!(v1::Mode::ALL);
-    lines(json!({ "scales": scales, "presets": presets }), &[("chosen", one_after_another.collect()), ("examples", examples.collect())])
+    lines(json!({ "scales": scales(), "presets": presets }), &[("chosen", one_after_another.collect())])
 }

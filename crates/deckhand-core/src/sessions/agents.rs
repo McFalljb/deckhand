@@ -378,7 +378,7 @@ pub(super) fn shown(see: &See<'_>, tab: TabId, its: &Its) -> AgentTab {
     let sessions = &see.model.sessions;
     let banner = sessions.why.get(&tab).map(|why| Banner { kind: BannerKind::NotStarted, text: see.line(why), until: None });
     let needs = sessions.later.get(&its.agent).map(|later| vec![AgentNeed { offer: later.offer(), restart: later.restarts, state: NeedState::Queued, runs: None }]);
-    AgentTab { agent: its.agent, needs, held: None, held_why: None, panels: None, action_items: None, todos: None, banner, waiting_mail: None }
+    harness::in_tab(see, AgentTab { agent: its.agent, needs, held: None, held_why: None, held_revision: None, panels: None, action_items: None, todos: None, banner, waiting_mail: None })
 }
 pub(super) fn check(model: &Model) {
     let sessions = &model.sessions;

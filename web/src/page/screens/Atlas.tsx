@@ -37,9 +37,7 @@ export function Atlas() {
     </div>
   );
 }
-interface Shown {
-  readonly atlas: AtlasView | undefined;
-}
+type Shown = { readonly atlas: AtlasView | undefined };
 
 const scopeOf = (scope: OrAll<ToolScope>) => ({ projects }: Views): string =>
   "all" in scope ? "everywhere" : [...(scope.projects ?? []).map((it) => projects?.[it]?.name ?? "another project"), ...(scope.harnesses ?? []).map(nameOf), ...(scope.models ?? [])].join(", ");

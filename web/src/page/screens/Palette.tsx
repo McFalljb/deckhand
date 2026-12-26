@@ -65,12 +65,11 @@ function Open() {
     const all = (isNames ? namesOf : itemsOf)(page, shown).flatMap((it) => { const score = fits(text, `${it.title} ${it.hint}`); return score === null ? [] : [{ it, score }]; });
     return (text.trim() ? all.sort((a, b) => a.score - b.score) : all).map(({ it }) => it);
   }, [page, shown, query]);
-  const items = found.slice(0, SHOWN), field = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null);
+  const items = found.slice(0, SHOWN), field = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), picked = useRef<Act>();
   // (what is marked is what Enter would do, not its place: if nothing here does that any more, it does nothing)
   const [marked, marks] = useState<{ readonly query: string; readonly key: string | undefined } | null>(null), of = marked?.query === query ? marked : { query, key: items[0] && keyOf(items[0].act) }, on = items.findIndex((it) => keyOf(it.act) === of.key);
   useEffect(() => { if (of !== marked) marks(of); });
   // (only once this is gone can what lies under it take the keyboard, so what was picked is done then)
-  const picked = useRef<Act>();
   useEffect(() => {
     const had = document.activeElement as HTMLElement | null;
     field.current?.focus();

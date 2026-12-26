@@ -33,10 +33,7 @@ export const sessions = (views: Views): SessionRow[] => rowsOf(views.sessions).f
 export const CHATS = "chats";
 export type Space = ProjectId | typeof CHATS;
 /** `revision`: as it was when the user chose it, so that nothing starts in another folder that has its name by then: the core refuses. */
-export interface Picked {
-  readonly space: Space;
-  readonly revision?: Line;
-}
+export type Picked = { readonly space: Space; readonly revision?: Line };
 export const spaceOf = ({ project }: { readonly project?: ProjectId }): Space => project ?? CHATS;
 export const sessionsIn = (space: Space) => (views: Views): SessionRow[] => sessions(views).filter((it) => spaceOf(it) === space);
 /** Those that aren't among what needs the user: at work, or not. */

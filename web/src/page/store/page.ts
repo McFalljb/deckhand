@@ -71,12 +71,7 @@ export const isCovered = ({ drawer, sheet, palette }: Ui): boolean => drawer !==
 export const goesBy = (tab: TabId | null | undefined): "tab.focus" | "session.focus" => (tab ? "tab.focus" : "session.focus");
 
 /** What an agent is started with. `model` and `asks` aren't sent: they are what the user read, so another one is another start. */
-interface Start extends Picked {
-  readonly harness: HarnessId;
-  readonly account?: AccountName;
-  readonly model?: Line;
-  readonly asks: boolean;
-}
+type Start = Picked & { readonly harness: HarnessId; readonly account?: AccountName; readonly model?: Line; readonly asks: boolean };
 /** A press as the whole thing that it does: something below, with all that it is for. */
 export type Act = { [M in Does]: readonly [M, ...Parameters<Page[M]>] }[Does];
 type Does = "toSession" | "toPage" | "looksInto" | "toNextNeeding" | "opens" | "newShell" | "resumesAgent" | "restarts" | "closes" | "starts" | "run" | "toLine";
@@ -190,9 +185,7 @@ export class Page {
 
   // ---- what the user does
 
-  does([name, ...args]: Act): void {
-    void (this[name] as (...args: unknown[]) => unknown).apply(this, args);
-  }
+  readonly does = ([name, ...args]: Act): void => void (this[name] as (...args: unknown[]) => unknown).apply(this, args);
   toLine(tab: TabId, line: number, _name: string): void {
     if (!Documents.get(this.core).does(tab, { line })) this.says("This file isn't open in an editor here.", true);
   }
@@ -244,8 +237,8 @@ export class Page {
   }
   /** What was opened comes to the front, if the core hasn't put it there and the user hasn't chosen anything else since. */
   private async shows<C extends "session.open" | "shell.open" | "agent.start" | "atlas.start" | "session.next_needing_you">(opens: Promise<Ended<C>>): Promise<Ended<C>> {
-    const isSame = sameStore(this.core), { moves } = this, { drawer: from } = this.ui.getState(), opened = await opens, { drawer } = this.ui.getState();
-    if (opened.end !== "ok" || !isSame() || moves !== this.moves || (drawer && drawer !== from)) return opened;
+    const isSame = sameStore(this.core), { moves } = this, { drawer: from } = this.ui.getState(), opened = await opens, { drawer, palette } = this.ui.getState();
+    if (opened.end !== "ok" || !isSame() || moves !== this.moves || palette !== null || (drawer && drawer !== from)) return opened;
     const { session, tab = null } = opened.reply as { readonly session?: SessionId; readonly tab?: TabId };
     if (!session) return opened;
     this.ui.setState({ drawer: null });

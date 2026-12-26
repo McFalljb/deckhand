@@ -332,10 +332,9 @@ const NOT_HERE: { readonly [what: string]: string } = {
   "W5-C L": "project.add project.rename project.forget_missing worktree.list worktree.remove worktree.session session.hide session.mark_all_read conversation.search conversation.info conversation.rename atlas.draft",
   "W5-C X": "project.rescan setup.refresh_shell_env agent.reload agent.reload_later agent.account.remove agent.account.rename library.instructions memory.open memory.note memory.rebuild skill.write job.runs job.create job.trash job.set_owner job.open job.set_limits",
 };
-const COMMANDS_NOT_HERE = Object.values(NOT_HERE).flatMap((it) => it.split(" ")) as CommandName[];
 
 test("each command that a browser may send is sent by a screen, or something else has it", () => {
-  assert.deepEqual([...SENDS, ...COMMANDS_NOT_HERE].sort(), [...BROWSERS_COMMANDS].sort());
+  assert.deepEqual([...SENDS, ...Object.values(NOT_HERE).flatMap((it) => it.split(" "))].sort(), [...BROWSERS_COMMANDS].sort());
 });
 
 test("every control on every screen has a name and is at least 44 x 44 px, and smaller only for a fine pointer on a wide page", async () => {

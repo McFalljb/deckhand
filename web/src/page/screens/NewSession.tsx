@@ -2,7 +2,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import type { AccountName, StartRow, StartState, Views } from "../../net/protocol.ts";
+import type { AccountName, ProjectId, StartRow, StartState, Views } from "../../net/protocol.ts";
 import { Badge, Button, Empty, Row, Section } from "../../ui/kit.tsx";
 import { Icon } from "../../app/icons.tsx";
 import { useHost, usePage, usePlace, useShown, useSpace, useViews } from "../app/context.ts";
@@ -24,7 +24,7 @@ export const startsIn = (space: Space) => ({ start }: Views): readonly StartRow[
 
 export function NewSession() {
   const page = usePage(), mayStart = useMayEver(page.core, "agent.start"), place = usePlace(), looked = useSpace(), session = useViews((views) => views.sessions?.[place?.session!]), projects = useViews((views) => views.projects);
-  const [picked, picks] = useState(() => { const from = session ? spaceOf(session) : looked; return from && pick(from, projects); });
+  const [picked, picks] = useState<Picked | null>(() => { const space = session ? spaceOf(session) : looked; return space && { space, revision: projects?.[space as ProjectId]?.launch_revision }; });
   // (at the link, so that this stays true when the drawer is closed and opened again)
   const isStarting = useShown(({ open }) => [...open.values()].some((it) => it.command === "agent.start"));
   const name = useViews((views) => (picked ? spaceName(views, picked.space) : "")), starts = useViews((views) => (picked ? startsIn(picked.space)(views) : undefined));
@@ -34,13 +34,11 @@ export function NewSession() {
   return (
     <Section title={`In ${name}`} end={<Button onClick={() => picks(null)}>Change</Button>}>
       {isStarting ? <Empty>An agent is being started…</Empty> : null}
-      {starts ? null : <Empty>It isn't known yet what can be started there.</Empty>}
-      {starts?.length === 0 ? <Empty>No agent is installed there.</Empty> : null}
+      {starts?.length ? null : <Empty>{starts ? "No agent is installed there." : "It isn't known yet what can be started there."}</Empty>}
       {all?.map(({ act, row, account }) => <Start key={keyOf(act)} row={row} account={account} begins={isStarting || !mayStart ? undefined : () => page.does(act)} />)}
     </Section>
   );
 }
-const pick = (space: Space, projects: Views["projects"]): Picked => ({ space, revision: space === CHATS ? undefined : projects?.[space]?.launch_revision });
 function Where({ picks }: { picks: (it: Picked) => void }) {
   const all = useViews(projects), machineOf = useViews((views) => Object.fromEntries(all.map(({ project }) => [project, machineName(views, project)])));
   return (

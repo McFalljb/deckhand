@@ -4,12 +4,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobsView, Views } from "../src/net/protocol.ts";
-import { LATER, refuse } from "./core.ts";
+import { LATER, refuse, type StandInCore } from "./core.ts";
 import { asked, at, bell, desk, job, keyed, keys, LINUX, needs, onScreen, ran, session, settings, starts, type Hand } from "./desk.ts";
 import { FakeEvent } from "./fakedom.ts";
 
 const SIZE = { pane: { cols: 80, rows: 24, width: 640, height: 384 } };
 const main = (hand: Hand) => hand.root.find((it) => it.localName === "main")!.textContent;
+const shows = async (core: StandInCore, hand: Hand, views: Views) => (core.show(views), await hand.pass());
 
 // ---- the palette
 
@@ -78,14 +79,12 @@ test("the palette says how many more there are, and has nothing that this browse
     await seeks(hand, "session");
     assert.match(hand.dialog("Command palette")!.textContent, /\d\d more: type to find them/);
     await hits(hand, "Escape");
-    core.show({ sessions: desk().sessions });
-    await hand.pass();
+    await shows(core, hand, { sessions: desk().sessions });
     await hand.press(/^Session 1/);
     await seeks(hand, "");
     const all = () => options(hand).filter((it) => /^(New sessionGo|New shell|Close session|Restart its agent|Theme: Warm|Appearance: dark)/.test(it.textContent)).length;
     assert.equal(all(), 6);
-    core.show({ actions: { can: ["session.focus"] } });
-    await hand.pass();
+    await shows(core, hand, { actions: { can: ["session.focus"] } });
     assert.equal(all(), 0);
   });
 });
@@ -98,8 +97,7 @@ test("the palette: a mark is for what Enter would do, and a new link begins with
       core.show(at("ses_1", "tab_10"));
       await seeks(hand, words);
       assert.match(marked(hand)!, /New shell|Restart/);
-      core.show(at("ses_2", "tab_20"));
-      await hand.pass();
+      await shows(core, hand, at("ses_2", "tab_20"));
       await hits(hand, "Enter");
       assert.deepEqual([types(), marked(hand), options(hand).length > 0], [[], undefined, true]);
       await hits(hand, "Escape");
@@ -184,8 +182,7 @@ test("a start is what the user read: with another model, or if it doesn't ask an
     await hand.press("New session");
     for (const more of [{ model: "large" }, { model: "large", skips_permissions: true }]) {
       const before = hand.button(/^pi/);
-      core.show({ start: { ...desk().start!, everywhere: [starts("pi", more)] } });
-      await hand.pass();
+      await shows(core, hand, { start: { ...desk().start!, everywhere: [starts("pi", more)] } });
       hand.puts(before, hand.button(/^pi/));
       await hand.pass();
       assert.deepEqual(hand.sent(), []);
@@ -265,6 +262,7 @@ test("jobs: not known, none and those there are; what each came to, those of oth
 
 test("one job: its report, what it waits for, and each button for the run that was seen; gone, it says so", async () => {
   await onScreen({}, async ({ hand, core }) => {
+    core.asksFirst("job.run", "It costs money.");
     const reports = () => hand.sent().filter((it) => it.type === "job.report").map((it) => (it as { run?: string }).run);
     await hand.press(/^Jobs/);
     await hand.press(/^The nightly/);
@@ -274,7 +272,11 @@ test("one job: its report, what it waits for, and each button for the run that w
       await hand.press(name);
       assert.deepEqual(hand.sent().at(-1), command);
     }
-    assert.deepEqual(reports(), ["run_1"]);
+    // (this one the core asks about first)
+    const did = () => core.did.some((it) => it.command.type === "job.run");
+    assert.equal(did(), false);
+    await hand.press("Confirm");
+    assert.deepEqual([did(), reports()], [true, ["run_1"]]);
     // another run ends, and its report can't be read
     core.on("job.report", () => refuse("not_found", "Its report is gone."));
     core.show(jobs({ jobs: [job("nightly", { last: ran(2) })] }));
@@ -312,17 +314,6 @@ test("a finger that went down on Run now does nothing to the run that has begun 
   });
 });
 
-test("a job that the core asks about first waits for the user's yes", async () => {
-  await onScreen({}, async ({ hand, core }) => {
-    core.asksFirst("job.run", "It costs money.");
-    for (const name of [/^Jobs/, /^The nightly/, "Run now"]) await hand.press(name);
-    const did = () => core.did.some((it) => it.command.type === "job.run");
-    assert.equal(did(), false);
-    await hand.press("Confirm");
-    assert.equal(did(), true);
-  });
-});
-
 test("what needs the user in a job, and a notice of one, lead to the job", async () => {
   await onScreen({ views: { attention: { rows: [needs(1, { session: undefined, tab: undefined, job: "nightly", title: "The nightly" })], proposals: 0, mail: 0 } } }, async ({ hand, core }) => {
     assert.match(main(hand), /The nightly.*Look at the log/s);
@@ -342,8 +333,7 @@ test("another machine's job is only read, and nothing leads into it", async () =
   const rows = [needs(1, { session: undefined, tab: undefined, job: far.job, title: far.name })];
   await onScreen({ isPhone: true, views: { ...jobs({ jobs: [far], broken: [] }), attention: { rows, proposals: 0, mail: 0 } } }, async ({ hand, core }) => {
     assert.match(main(hand), /Far backup.*Its disk is full/s);
-    core.show(bell({ notice: "ntc_1", kind: "job", title: "Far backup is done", at: 1, read: true, job: far.job }));
-    await hand.pass();
+    await shows(core, hand, bell({ notice: "ntc_1", kind: "job", title: "Far backup is done", at: 1, read: true, job: far.job }));
     await hand.press(/^Notifications/);
     assert.equal(hand.buttons(/Far backup/).length, 0);
     await hand.press("Close");
@@ -448,14 +438,12 @@ test("Atlas's log: while it is read again there is no Undo of what was read befo
     await hand.press(/^Atlas/);
     await hand.press("Log");
     core.on("ledger.list", () => LATER);
-    core.show({ atlas: { ...desk().atlas!, last_change: "chg_9" } });
-    await hand.pass();
+    await shows(core, hand, { atlas: { ...desk().atlas!, last_change: "chg_9" } });
     assert.deepEqual([/Reading…/.test(main(hand)), hand.buttons("Undo").length], [true, 0]);
     core.finish(core.running("ledger.list"), { changes: [] });
     await hand.pass();
     assert.match(main(hand), /No changes yet/);
-    core.show({ actions: { can: ["session.focus", "session.show_none", "ledger.undo"] } });
-    await hand.pass();
+    await shows(core, hand, { actions: { can: ["session.focus", "session.show_none", "ledger.undo"] } });
     assert.deepEqual([hand.buttons(/^(Log|Memory)$/).length, /Changes made/.test(main(hand))], [0, false]);
   });
 });

@@ -557,7 +557,7 @@ impl Work for Looks {
     }
 }
 #[derive(Debug, PartialEq)]
-struct Acts(String);
+pub struct Acts(pub String);
 impl Work for Acts {
     type Made = String;
     const POOL: Pool = Pool::Programs;

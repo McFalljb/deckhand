@@ -286,7 +286,7 @@ impl Core {
                 units += 1;
                 match goes {
                     Goes::Command(id) => self.does(id)?,
-                    Goes::Step { of, step, came, did } => self.go_on(of, &*step, came, did)?,
+                    Goes::Step { of, step, came, did, never_left } => self.go_on(of, &*step, came, did, never_left)?,
                 }
             }
             if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
@@ -535,12 +535,14 @@ impl Core {
             Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
     }
-    /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something.
-    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool) -> Ran {
+    /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something. `never_left`:
+    /// it is sure that it didn't.
+    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool, never_left: bool) -> Ran {
         // (else its step would take it that nothing was done)
         let said = |why: Refusal| if did { half_done(&why) } else { why };
-        let go_on = |core: &mut Self, came: Came| {
+        let go_on = |core: &mut Self, came: Came, never_left: bool| {
             core.attempt(of, None, IfNotStored::Undone, |cx| {
+                cx.never_left = never_left;
                 // (if it didn't come, that is the better reason)
                 if cx.asked.is_some()
                     && let Err(refusal) = cx.still()
@@ -550,9 +552,9 @@ impl Core {
                 step.go_on(cx, came)
             })
         };
-        let mut unit = go_on(self, came)?;
+        let mut unit = go_on(self, came, never_left)?;
         if let Some(why) = unit.not_stored.take() {
-            unit = go_on(self, Err(said(why)))?;
+            unit = go_on(self, Err(said(why)), false)?;
         }
         if let Some(why) = unit.not_stored.take() {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
@@ -665,6 +667,7 @@ impl Core {
             token,
             asked,
             granted: false,
+            never_left: false,
             now,
             unit: self.unit,
             turn,

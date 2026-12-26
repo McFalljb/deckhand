@@ -145,12 +145,13 @@ enum Next {
 /// What goes on now, in a unit of its own.
 pub(super) enum Goes {
     Command(RequestId),
-    /// `did`: what it waited for did something, however it came out.
+    /// `did`: what it waited for did something, however it came out. `never_left`: `Cx::never_left`.
     Step {
         of: Option<RequestId>,
         step: Rc<dyn AnyStep>,
         came: Came,
         did: bool,
+        never_left: bool,
     },
 }
 /// What leaves once a wait is registered.
@@ -292,7 +293,8 @@ impl Life {
             Next::Command(id) => return Some(Goes::Command(id)),
             Next::Step(id) => id,
         };
-        let Some(Wait { of, step, mut did, on: Held::Came(mut came), .. }) = self.waits.remove(&id) else { panic!("only what has come is in the line") };
+        let Some(Wait { of, step, effect, mut did, on: Held::Came(mut came), .. }) = self.waits.remove(&id) else { panic!("only what has come is in the line") };
+        let never_left = effect > Effect::Looks && !did;
         if let Some(of) = of {
             let request = self.change(of);
             request.at = At::Next;
@@ -301,7 +303,7 @@ impl Life {
                 came = Err(why.clone());
             }
         }
-        Some(Goes::Step { of, step, came, did })
+        Some(Goes::Step { of, step, came, did, never_left })
     }
 }
 

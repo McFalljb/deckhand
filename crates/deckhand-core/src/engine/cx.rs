@@ -52,7 +52,8 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     /// What it waits for.
     type Came: 'static;
     type Reply: Wire;
-    /// `came`, or why it doesn't: too late, cancelled, whoever was asked is gone. `came?` refuses the request with that.
+    /// `came`, or why it doesn't: too late, cancelled, whoever was asked is gone. `came?` refuses the request with that. Whether anybody can
+    /// have done some of it, [`Cx::never_left`] says.
     ///
     /// If what it changes or begins can't be stored, that is undone, and this is called again with the reason. What it refuses
     /// is said, whatever the disk says.
@@ -201,6 +202,8 @@ pub struct Cx<'a> {
     pub(super) asked: Option<&'a Asked>,
     /// See `Cx::granted`.
     pub(super) granted: bool,
+    /// See `Cx::never_left`.
+    pub(super) never_left: bool,
     pub(super) now: Now,
     pub(super) unit: UnitNo,
     pub(super) turn: &'a mut Turn,
@@ -255,6 +258,14 @@ impl Cx<'_> {
     /// grant's undo group.
     pub fn granted(&self) -> bool {
         self.granted
+    }
+    /// What comes to this step is an error, and it is the engine that never let the work leave which it waited for: a job or a call that does
+    /// more than look. **So nobody has done anything of it, nor ever will.** Without this an error says that nobody knows how far it came.
+    ///
+    /// If what a step makes of that can't be stored, it is called again with that reason, and then this isn't said any more: the store has
+    /// what it had before, and whoever goes on goes by that.
+    pub fn never_left(&self) -> bool {
+        self.never_left
     }
     /// Refuses what somebody would do to the tab, or to the whole session, that they are in themselves.
     pub fn not_itself(&self, tab: Option<TabId>, session: Option<SessionId>) -> Result<(), Refusal> {

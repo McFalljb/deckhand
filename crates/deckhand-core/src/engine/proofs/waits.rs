@@ -1,5 +1,7 @@
 //! What is waited for, and the workers.
 
+use deckhand_protocol::command::desk::Done as Did;
+
 use super::*;
 
 #[test]
@@ -72,6 +74,71 @@ pub fn whoever_gets_no_place_is_told_so() {
     desk.later(Duration::from_secs(1));
     assert_eq!((desk.answer(&mut agent), outcome(&mut desk, &mut agent, id)), (finished(Refused(ErrorCode::Timeout)), "refused"));
     assert_eq!(desk.there.0.borrow().jobs.len(), places);
+}
+
+/// Writes down what it hears of its work. (In the store only if that is sure.)
+#[derive(Debug, Clone, PartialEq)]
+struct Tells;
+impl Step for Tells {
+    type Came = String;
+    type Reply = Did;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Did> {
+        let how = match came {
+            Err(_) if cx.never_left() => "it never left",
+            Err(_) => "nobody knows",
+            Ok(_) => "done",
+        };
+        if how != "nobody knows" {
+            cx.model.probe.set("told", how);
+        }
+        cx.model.probe.set_live("told", how);
+        Ok(Did {}.into())
+    }
+}
+impl Unasked for Tells {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model.probe.row("unwanted").is_none()
+    }
+}
+/// Whoever begins something hears whether it ever left. Once a worker has it, or if the store can't take what they make of it, nobody says so.
+#[test]
+fn a_step_hears_whether_its_work_ever_left() {
+    /// Its place is free at once, or once another one is through.
+    fn begun(is_free: bool) -> Desk {
+        let (mut desk, places) = (Desk::new(), crate::limits::workers(io::Pool::Programs).0);
+        let taken = if is_free { 0 } else { places };
+        desk.does(|cx| (0..taken).for_each(|n| probe::begin(cx, &format!("n{n}."), "").unwrap()));
+        desk.does(|cx| cx.begin(on::work(probe::Acts("it".into())), Tells).unwrap());
+        desk
+    }
+    let told = |desk: Desk| desk.model().probe.live("told").map(String::from);
+    let tells = |how: &str| Some(how.to_string());
+
+    let mut desk = begun(true);
+    desk.works("it");
+    assert_eq!(told(desk), tells("done"));
+    // Told to end, a worker says itself that it did, or it says nothing.
+    for ends in [true, false] {
+        let mut desk = begun(true);
+        desk.later(Duration::from_secs(20));
+        if ends {
+            desk.works("it")
+        } else {
+            desk.later(crate::limits::CANCEL_WAIT)
+        }
+        assert_eq!(told(desk), tells("nobody knows"), "it ends: {ends}");
+    }
+
+    let mut desk = begun(false);
+    desk.later(crate::limits::QUEUE_WAIT);
+    assert_eq!(told(desk), tells("it never left"));
+    for is_full in [false, true] {
+        let mut desk = begun(false);
+        desk.does(|cx| cx.model.probe.set("unwanted", "1"));
+        desk.there.0.borrow_mut().trouble = is_full.then(full);
+        desk.works("n0.");
+        assert_eq!(told(desk), tells(if is_full { "nobody knows" } else { "it never left" }));
+    }
 }
 
 /// One turn does `UNITS_PER_TURN_MAX` units. Whoever begins itself again and again costs the others that, and no more.

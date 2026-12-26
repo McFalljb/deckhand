@@ -3,7 +3,10 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use deckhand_files::acts::Sync;
 
 use super::*;
-use crate::{engine::Cx, ledger::Stands};
+use crate::{
+    engine::Cx,
+    ledger::{Came, Stands},
+};
 
 /// Every kind of part, there and back and there again. Whoever undoes an undo has the change again.
 #[test]
@@ -327,6 +330,154 @@ fn what_went_astray_is_put_back_or_named() {
             is_at_rest(&desk);
         }
         assert!(reached > 0, "nobody was there in that moment");
+    }
+}
+
+// ---- the way back rests on what is known, and on what the drive has
+
+/// Nobody wants it any more once everything was looked at, so nothing begins. The very file that it was to make is somebody else's then.
+#[test]
+fn an_act_that_never_left_takes_nothing_back() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+
+    let request = desk.runs(&mut user, "change /w/new:->mine");
+    assert!(desk.is_at_work("Prepare"));
+    desk.asks(&mut user, RequestCancel { request });
+    desk.works("Prepare");
+    assert!(!desk.is_at_work("Act("));
+
+    files.put("/w/new", "mine");
+    let theirs = files.thing("/w/new").unwrap().id;
+    rests(&mut desk);
+
+    assert_eq!(files.thing("/w/new").map(|it| it.id), Some(theirs));
+    assert_eq!(text(&desk, "/w/new"), "mine");
+    assert!(changes(&desk).is_empty());
+    is_at_rest(&desk);
+}
+
+/// They may not have it any more once the first part is done. The row says by then that the second one begins, and it never does.
+#[test]
+fn a_later_part_that_never_left_takes_nothing_back() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let files = desk.there.0.borrow().files.clone();
+    desk.runs(&mut agent, "change /w/one:->1 & /w/two:->mine");
+    desk.works("Prepare");
+    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.works("Act(");
+    assert_eq!(text(&desk, "/w/one"), "1");
+    assert!(!desk.is_at_work("Act(") && desk.is_at_work("Back"));
+
+    files.put("/w/two", "mine");
+    let theirs = files.thing("/w/two").unwrap().id;
+    rests(&mut desk);
+
+    assert_eq!(files.thing("/w/two").map(|it| it.id), Some(theirs));
+    assert_eq!([text(&desk, "/w/one"), text(&desk, "/w/two")], ["-", "mine"]);
+    assert!(changes(&desk).is_empty());
+    is_at_rest(&desk);
+}
+
+/// It was cancelled while its worker was at it, and that was faster. What the worker put there is on the drive before anything goes back.
+#[test]
+fn a_power_cut_does_not_turn_a_completed_cancelled_part_into_begun() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+
+    let request = desk.runs(&mut user, "change /w/new:->mine");
+    desk.works("Prepare");
+    let act = *desk.there.0.borrow().jobs.keys().next().unwrap();
+    desk.asks(&mut user, RequestCancel { request });
+    desk.works_in(act, true);
+    assert_eq!(text(&desk, "/w/new"), "mine");
+    assert!(desk.is_at_work("Back"));
+
+    files.put_anew("/w/new", "mine");
+    let theirs = files.thing("/w/new").unwrap().id;
+    desk.restart(Ends::PowerCut);
+    rests(&mut desk);
+
+    assert_eq!(files.thing("/w/new").map(|it| it.id), Some(theirs));
+    assert_eq!(text(&desk, "/w/new"), "mine");
+    assert!(is_open(desk.model(), &Place::new("/w/new").unwrap()));
+}
+
+/// The folder that something goes back into is renamed in that very moment. Where it is now is on the drive before anything else is done.
+#[test]
+fn a_place_discovered_on_the_way_back_survives_a_power_cut() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.put("/w/f/a", "a");
+    files.folder("/w/k");
+    files.put("/w/z", "z");
+
+    desk.runs(&mut user, "change /w/f/a=>/w/k/b & /w/z:z>Z");
+    desk.works("Sees");
+    desk.works("Prepare");
+    desk.works("Act(");
+    assert_eq!(text(&desk, "/w/k/b"), "a");
+    files.put("/w/z", "theirs");
+    desk.works("Act(");
+    assert!(desk.is_at_work("Back"));
+
+    files.meanwhile(0, |disk| disk.rename("/w/f", "/w/g"));
+    desk.works("Back");
+    let actual = Place::new("/w/g/a").unwrap();
+    assert_eq!(text(&desk, "/w/g/a"), "a");
+    assert!(is_open(desk.model(), &actual));
+
+    desk.restart(Ends::PowerCut);
+    rests(&mut desk);
+
+    assert!(text(&desk, "/w/f/a") == "a" || is_open(desk.model(), &actual), "the actual location was forgotten");
+    assert_eq!(text(&desk, "/w/z"), "theirs");
+}
+
+/// Nothing can be stored while the way back is under way, and then the core is killed: the next one goes by the last row that the drive has, and
+/// so does this one if it isn't killed. What the worker had done by then is done once more, or is there already.
+#[test]
+fn a_way_back_that_cant_be_stored_goes_by_what_the_drive_has() {
+    for (is_done, is_killed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut desk = Desk::new();
+        let mut user = desk.window();
+        puts(&desk, "/w/a", "a");
+        let request = desk.runs(&mut user, "change /w/a:a>A & /w/new:->N");
+        desk.works("Prepare");
+        desk.works("Act(");
+        let slot = *desk.there.0.borrow().jobs.keys().next().unwrap();
+        desk.asks(&mut user, RequestCancel { request });
+        let (files, there) = (desk.there.0.borrow().files.clone(), desk.there.clone());
+        // (only the store: the worker has room)
+        let is_full = move || there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+        if !is_done {
+            let is_full = is_full.clone();
+            files.at_call(0, move |_| is_full());
+        }
+        desk.works_in(slot, true);
+        desk.there.0.borrow_mut().trouble = None;
+        files.at_call(0, move |_| is_full());
+        let on_drive = desk.there.0.borrow().on_drive.iter().find(|((table, _), _)| table == "changes").map(|(_, row)| serde_json::from_str::<Row>(row).unwrap()).unwrap();
+        assert_eq!(on_drive.came().last().unwrap().1 != &Came::Begun, is_done, "{on_drive:?}");
+        assert_eq!(changes(&desk).pop().unwrap().1, on_drive);
+        desk.works("Back");
+        assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/new")], ["a", "-"]);
+        assert_eq!(changes(&desk).pop().unwrap().1, on_drive);
+
+        desk.there.0.borrow_mut().trouble = None;
+        if is_killed {
+            desk.restart(Ends::PowerCut);
+        } else {
+            desk.later(BACK_AGAIN);
+        }
+        rests(&mut desk);
+        assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/new")], ["a", "-"]);
+        assert!(changes(&desk).is_empty());
+        is_at_rest(&desk);
     }
 }
 

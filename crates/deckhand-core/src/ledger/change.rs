@@ -317,7 +317,6 @@ fn is_there(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, found: Instead, why: Re
                 // (it is as the last change left it. So there is nothing to write down, but that this is right)
                 [Todo::Right { at, .. }] if cx.is_awaited::<ChangeId>(&id) => {
                     draft.settles.into_iter().for_each(|broken| settle(cx, broken, at));
-                    cx.lasts();
                     check::last_of(cx.model, at).map(|(last, _)| last).ok_or(why)
                 }
                 _ => Err(why),
@@ -354,15 +353,15 @@ pub(super) fn retire(cx: &mut Cx<'_>, id: ChangeId) {
 /// It is stored with all its places, and then workers do it, one part after the other.
 fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> {
     let Some(Begun::Draft(draft)) = cx.model.ledger.begun.get(&id).cloned() else { unreachable!("it is only looked at") };
+    if !cx.is_awaited::<ChangeId>(&id) {
+        return Err(not_wanted());
+    }
     // (only now is it known which things they really are)
     let its = [Some(id), draft.settles].into_iter().flatten().collect::<Vec<_>>();
     is_free(cx.model, &its, ready.pieces.iter().flat_map(Piece::places), &ready.known)?;
     let row = Row { parts: ready.pieces.clone(), kept: Some(draft.name.clone()), ..(*draft.row).clone() };
     if draft.order.todo.iter().all(|todo| matches!(todo, Todo::Right { .. })) {
         // (nothing of it is ever put back: so this is all of it, in one unit)
-        if !cx.is_awaited::<ChangeId>(&id) {
-            return Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more."));
-        }
         let ledger = &mut cx.model.ledger;
         ledger.unneeded.remove(&draft.name);
         ledger.begun.remove(&id);
@@ -387,8 +386,10 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
 fn does(cx: &mut Cx<'_>, order: Arc<Order>, ready: Arc<Ready>, part: u32) -> Result<(), Refusal> {
     cx.begin(on::work(Act { order: order.clone(), ready: ready.clone(), part }), Acting { order, ready, part })
 }
-/// So far this part is now. `None`: nothing of it is anywhere.
+/// So far this part is now. `None`: nothing of it is anywhere. **The drive has that before anything else is done with this change:** after a
+/// power cut the way back goes by what the row says. If it can't be stored, that is what the row said before.
 fn came_to(cx: &mut Cx<'_>, id: ChangeId, part: u32, now: Option<Came>) {
+    cx.lasts();
     let Some(Row { stands: Stands::UnderWay { came, .. }, .. }) = cx.model.ledger.changes.change(&id) else { unreachable!("it is under way") };
     match now {
         Some(now) => _ = came.insert(part, now),
@@ -424,11 +425,14 @@ impl Step for Acting {
             }
             Ok(Err(Broke { why, came })) => {
                 came_to(cx, id, part, came);
-                // (a power cut would forget what the worker knows of it)
-                cx.lasts();
                 Err(why)
             }
-            // It never left, or nobody knows what became of it, or the store doesn't take that it is done: so the row says that it begins.
+            // The row said that it begins, and it never did. So nobody touches its place.
+            Err(why) if cx.never_left() => {
+                came_to(cx, id, part, None);
+                Err(why)
+            }
+            // Nobody knows what became of it, or the store doesn't take that. So what the row says holds: it has begun.
             Err(why) => Err(why),
         };
         done.unwrap_or_else(|why| goes_back(cx, id, why));
@@ -440,7 +444,7 @@ impl Acting {
         let Self { order, ready, part } = self;
         let (id, next) = (order.change, part + 1);
         if !cx.is_awaited::<ChangeId>(&id) {
-            return Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more."));
+            return Err(not_wanted());
         }
         if next as usize == ready.pieces.len() {
             is_done(cx, id);
@@ -531,10 +535,11 @@ impl Step for GoingBack {
         Ok(Done {}.into())
     }
 }
-/// All of it is as it was before, but for what is left.
+/// All of it is as it was before, but for what is left. What that changes in the row, or that it goes, lasts: as in [`came_to`].
 fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotBack)>) {
     cx.model.ledger.begun.remove(&id);
     if stays.is_empty() {
+        cx.lasts();
         forget_kept(cx, id);
         cx.model.ledger.changes.remove(&id);
         cx.tell(News::WentBack(id));
@@ -552,6 +557,7 @@ fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotB
     let stands = Stands::UnderWay { came, left, known: known.clone() };
     if row.stands != stands {
         row.stands = stands;
+        cx.lasts();
     }
     cx.end_of::<ChangeId>(&id, &Err(told));
 }
@@ -567,6 +573,9 @@ pub(super) fn again(cx: &mut Cx<'_>, id: ChangeId) -> Result<On<ChangeId>, Refus
         Some(_) => return Err(isnt_over()),
     }
     Ok(on::end_of(&id, CHANGE_WAIT))
+}
+fn not_wanted() -> Refusal {
+    Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")
 }
 fn interrupted() -> Refusal {
     Refusal::new(ErrorCode::Interrupted, "It was interrupted.")
@@ -588,6 +597,7 @@ pub(super) fn broken_at(model: &Model, at: &Place) -> Option<ChangeId> {
 pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
     let Some(row) = cx.model.ledger.changes.get(&id).cloned() else { return };
     let Stands::UnderWay { mut came, mut left, known } = row.stands else { return };
+    cx.lasts();
     came.retain(|n, came| !row.parts[*n as usize].places().chain(came.at()).any(|its| its == right));
     left.retain(|it| came.contains_key(&it.part));
     if left.is_empty() {

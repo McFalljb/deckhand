@@ -274,10 +274,12 @@ pub fn may_run(model: &Model, child: ChildKey) -> MayRun {
 pub fn runs_now(model: &Model, child: ChildKey) -> bool {
     matches!(written(model, child), (Some(Ok(Start { how: How::Runs(_), boot: Some(boot), .. })), None) if boot == model.engine.boot())
 }
-/// **Nobody can ever say what becomes of it:** no start of it can be read, and the holder that is attached doesn't have it.
+/// **Nobody can ever say what becomes of it:** no start of it can be read, the holder that is attached doesn't have it, and no worker is
+/// to end it.
 pub fn is_lost(model: &Model, child: ChildKey) -> bool {
     let is_held = model.launch.held.get(&()).is_some_and(|held| held.contains(&child));
-    model.launch.get(child).is_none() && model.terminal.holder().is_some() && !is_held
+    let is_to_end = matches!(model.launch.endings.get(&child), Some(to_end::Ending::Waits(_) | to_end::Ending::AtIt));
+    model.launch.get(child).is_none() && model.terminal.holder().is_some() && !is_held && !is_to_end
 }
 /// **Every program that may still run, but for those that are certainly no agent's.** With its agent, if that is known: of one that no
 /// start names, or whose row can't be read, it isn't.

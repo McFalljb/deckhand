@@ -981,6 +981,24 @@ fn unreadable_is_not_ownerless_when_the_holder_lists_a_starting_child() {
     assert_eq!(may_run(desk.model(), child), MayRun::No);
 }
 
+/// Whoever goes on beside it doesn't keep it from ending.
+#[test]
+fn what_a_worker_is_to_end_is_not_lost() {
+    let mut desk = desk();
+    let child = running(&mut desk, 1, Speaker::Script);
+    desk.does(|cx| end(cx, child));
+    desk.there.0.borrow_mut().store.insert(("starts".into(), child.get().to_string()), r#"{"ghost":1}"#.into());
+    desk.restart(Ends::Killed);
+    desk.there.0.borrow_mut().holder.dies();
+    desk.attaches();
+    assert_eq!((may_run(desk.model(), child), is_lost(desk.model(), child)), (MayRun::NobodyKnows, false));
+    desk.later(Duration::from_secs(10));
+    desk.works("End(");
+    assert_eq!((may_run(desk.model(), child), is_lost(desk.model(), child)), (MayRun::NobodyKnows, true));
+    desk.does(|cx| given_up(cx, child));
+    assert_eq!(may_run(desk.model(), child), MayRun::No);
+}
+
 #[test]
 fn a_lost_release_of_an_ended_or_failed_child_does_not_repeat_gone() {
     for failed in [false, true] {

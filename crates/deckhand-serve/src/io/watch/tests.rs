@@ -141,7 +141,8 @@ fn it_tells_of_what_somebody_shows_and_of_nothing_else() {
     fs::write(elsewhere.join("e.txt"), "e").unwrap();
     assert_eq!(looks.next(A_WHILE), None);
 }
-/// One that isn't there is no reason to miss the others, and is watched once it is there and somebody looks again.
+/// One that isn't there is no reason to miss the others, and is watched once it is there. So is one that went and comes back, whatever is
+/// in its place then.
 #[test]
 fn what_cant_be_watched_harms_nobody() {
     let (_folder, at) = folder();
@@ -152,11 +153,28 @@ fn what_cant_be_watched_harms_nobody() {
     fs::write(at.join("a.txt"), "a").unwrap();
     looks.hears(&BTreeSet::from([place(&at)]));
     fs::create_dir(&missing).unwrap();
+    looks.hears(&both);
     looks.rests();
-    looks.eyes.watches(&both);
-    looks.hears(&BTreeSet::from([place(&missing)]));
     fs::write(missing.join("b.txt"), "b").unwrap();
     looks.hears(&BTreeSet::from([place(&missing)]));
+
+    // Nobody shows the folder that it is in, now.
+    let one = BTreeSet::from([place(&missing)]);
+    looks.eyes.watches(&one);
+    looks.rests();
+    let away = at.join("away");
+    fs::rename(&missing, &away).unwrap();
+    looks.hears(&one);
+    looks.rests();
+    fs::write(at.join("nobody shows this"), "").unwrap();
+    assert_eq!(looks.next(A_WHILE), None);
+    fs::create_dir(&missing).unwrap();
+    looks.hears(&one);
+    looks.rests();
+    fs::write(away.join("c.txt"), "c").unwrap();
+    assert_eq!(looks.next(A_WHILE), None, "it is another folder now");
+    fs::write(missing.join("d.txt"), "d").unwrap();
+    looks.hears(&one);
 }
 
 // ---- with a core
@@ -335,4 +353,40 @@ fn a_window_sees_what_changes_and_a_build_keeps_nobody_busy() {
     assert!(hints <= 1 + cfg!(target_os = "macos") as usize * 20, "{hints} hints of what nobody shows");
     assert!(open_hints as u128 <= took.as_millis() / GAP.as_millis() + 2, "{open_hints} hints in {took:?}");
     assert!(open_hints > 0);
+}
+
+#[test]
+fn a_link_with_the_same_name_can_have_another_target() {
+    let (_folder, at) = folder();
+    let (site, one, two) = (at.join("site"), at.join("one"), at.join("two"));
+    for dir in [&site, &one, &two] {
+        fs::create_dir(dir).unwrap();
+    }
+    let link = site.join("link");
+    symlink(&one, &link).unwrap();
+    let mut looks = Looks::at(&[&site, &link]);
+    symlink(&two, at.join("replacement")).unwrap();
+    fs::rename(at.join("replacement"), &link).unwrap();
+    looks.hears(&BTreeSet::from([place(&site), place(&link)]));
+    looks.rests();
+    fs::write(two.join("new"), "x").unwrap();
+    looks.hears(&BTreeSet::from([place(&link)]));
+}
+
+#[test]
+fn loss_repairs_the_binding_not_only_the_list() {
+    let (_folder, at) = folder();
+    let (one, two) = (at.join("one"), at.join("two"));
+    fs::create_dir(&one).unwrap();
+    fs::create_dir(&two).unwrap();
+    let link = at.join("link");
+    symlink(&one, &link).unwrap();
+    let mut looks = Looks::at(&[&link]);
+    symlink(&two, at.join("replacement")).unwrap();
+    fs::rename(at.join("replacement"), &link).unwrap();
+    looks.eyes.0.hears(Ok(notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)));
+    assert_eq!(looks.next(SOON), Some(Where::Anywhere));
+    looks.rests();
+    fs::write(two.join("new"), "x").unwrap();
+    looks.hears(&BTreeSet::from([place(&link)]));
 }

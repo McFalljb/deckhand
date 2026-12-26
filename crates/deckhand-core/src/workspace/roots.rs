@@ -144,8 +144,14 @@ pub struct Root {
 pub fn viewer(who: &Caller) -> Option<DeviceId> {
     if let Caller::UserInBrowser { device } = who { Some(device.clone()) } else { None }
 }
-fn is_here(who: &Caller) -> bool {
+pub fn is_here(who: &Caller) -> bool {
     matches!(who, Caller::UserHere {} | Caller::Core {})
+}
+/// **Whether a reader is told of what is in a folder that they get at,** by a name that they didn't say themselves: in a tree, among what
+/// was found, and with a line of it. Whoever sits here is told of all. Everybody else only of what really is where its name says,
+/// so of nothing behind a link, and of no agent's own things (fs_model:1555). `real`: where a worker found it.
+pub fn tells(here: bool, at: &Place, real: &Place, is: SignIn) -> bool {
+    here || at == real && !matches!(is, SignIn::Is | SignIn::Holds | SignIn::Agents)
 }
 /// `.git` in any case: a disk that ignores it opens `.GIT` as `.git`.
 fn is_in_git(way: &str) -> bool {
@@ -302,6 +308,10 @@ pub fn bounds(model: &Model, who: &Caller, place: &Place, what: For) -> Result<B
     Ok(Bounds { place: place.clone(), what, roots, everywhere: places(who, what) & ELSE != 0, here: is_here(who), own: own_project(model, who), at })
 }
 impl Bounds {
+    /// For [`tells`].
+    pub fn is_here(&self) -> bool {
+        self.here
+    }
     /// Looks where the path leads. Refused, and nothing of what is there was read. Whoever acts then names `Found`: its real place,
     /// and the very thing.
     pub fn look(&self, files: &mut dyn Files) -> Result<Found, Refusal> {

@@ -324,28 +324,33 @@ pub fn glance(cx: &mut Cx<'_>) {
     folders::glance(cx);
     diff::settle(cx);
 }
-/// Something changed at this place on the disk. It is only a hint: what is said of it is looked at again when somebody asks.
+/// Something changed at this place on the disk: whoever did it here says so. (Both names of what got another one.) It is only a hint:
+/// what is shown is looked at again now, and what else is said of it when somebody asks.
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
-    checkouts::changed(cx, place);
-    changes::changed(cx, place);
+    changed_in(cx, &place.folder().into_iter().chain([place.clone()]).collect());
 }
-/// Every folder that is to be watched: those that a tree shows, and what `changes` wants.
-pub fn watched(model: &Model) -> BTreeSet<Place> {
+/// The same from whoever watches [`watched`].
+pub fn on_disk(cx: &mut Cx<'_>, place: &Where) {
+    let folders = if let Where::In(folders) = place { folders.clone() } else { watched(cx.model) };
+    changed_in(cx, &folders);
+}
+fn changed_in(cx: &mut Cx<'_>, folders: &BTreeSet<Place>) {
+    for folder in folders {
+        checkouts::changed(cx, folder);
+        changes::changed(cx, folder);
+    }
+    tree::again(cx, |it| folders.contains(it));
+    find::again(cx, |root| folders.iter().any(|folder| root.way_to(folder).is_some()));
+    let told: Vec<_> = watched(cx.model).intersection(folders).cloned().collect();
+    if !told.is_empty() {
+        cx.tell(News::OnDisk(told));
+    }
+}
+/// The folders of which somebody has to hear when something changes right in them.
+fn watched(model: &Model) -> BTreeSet<Place> {
     let mut all = tree::shown(model);
     all.extend(changes::watched(model));
     all
-}
-/// The same from whoever watches the folders that somebody shows. They are listed anew.
-pub fn on_disk(cx: &mut Cx<'_>, place: &Where) {
-    let is_there = |it: &Place| if let Where::In(folders) = place { folders.contains(it) } else { true };
-    let folders: Vec<_> = watched(cx.model).into_iter().filter(|it| is_there(it)).collect();
-    if folders.is_empty() {
-        return;
-    }
-    folders.iter().for_each(|folder| changed(cx, folder));
-    tree::again(cx, |it| is_there(&it.at));
-    find::again(cx, |root| folders.iter().any(|folder| root.way_to(folder).is_some()));
-    cx.tell(News::OnDisk(folders));
 }
 /// What git said of this checkout, and of no other one that has its place meanwhile. It counts for as long as it is that one.
 pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {

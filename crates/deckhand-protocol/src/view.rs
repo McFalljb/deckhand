@@ -676,14 +676,16 @@ wire! {
     /// What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
     /// fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
     pub struct FileRows { rows: Vec<FileRow>, pages: u32, loading: bool ; more: Count, problem: Line }
-    /// `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read.
-    pub struct FileRow { path: FileArg, name: String, kind: EntryKind, depth: u32, expanded: bool ; git: GitState, more: Count, problem: Line }
+    /// `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its
+    /// name isn't text, so nobody can name it: it is only shown.
+    pub struct FileRow { name: String, kind: EntryKind, depth: u32, expanded: bool ; path: FileArg, git: GitState, more: Count, problem: Line }
     /// `line`: where it begins, from 1. `depth`: how deep it is inside others; 0 is the top.
     pub struct Symbol { name: Line, kind: SymbolKind, line: u32, depth: u32 }
     /// `note`: why it isn't all of it.
     pub struct DiffView { text: String, loading: bool ; note: Line }
     /// The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
-    pub struct SearchView { text: Line, loading: bool, hits: Vec<SearchHit>, more: Count }
+    /// `loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.
+    pub struct SearchView { text: Text, loading: bool, hits: Vec<SearchHit>, more: Count ; problem: Line }
     pub struct SearchHit { path: String, line: u32, text: String }
 
     pub struct JobsView { jobs: Vec<JobRow>, broken: Vec<BrokenNote>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }

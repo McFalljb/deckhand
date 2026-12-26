@@ -59,11 +59,11 @@ impl See<'_> {
     }
     /// A path that the reader can send back: a handle for whoever isn't here (`Cx::place` takes both).
     pub fn file(&self, place: &Place) -> FileArg {
-        if !self.is_elsewhere() {
-            return place.told().into();
-        }
-        let handle = self.model.engine.handle(place);
-        FileArg::new(handle.unwrap_or_else(|| name(place).into())).expect("a handle or a name")
+        self.file_of(place).unwrap_or_else(|| FileArg::new(name(place)).expect("a name"))
+    }
+    /// The same, if there is one: a handle can be longer than the path that it stands for, and then than any may be.
+    pub fn file_of(&self, place: &Place) -> Option<FileArg> {
+        if self.is_elsewhere() { FileArg::new(self.model.engine.handle(place)?).ok() } else { Some(place.told().into()) }
     }
     /// A path to look at. Whoever isn't here gets none.
     pub fn host(&self, place: &Place) -> Option<HostPath> {

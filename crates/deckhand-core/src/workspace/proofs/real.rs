@@ -123,4 +123,26 @@ fn files_are_found_as_git_has_them() {
     assert_eq!(found(&site.join("sub"), "txt"), ["deep/z.txt"]);
     let hits = finds::search(&mut desk, &mut window, "needle").unwrap().hits;
     assert_eq!(hits.into_iter().map(|hit| hit.path).collect::<Vec<_>>(), ["src/ä.txt"]);
+
+    // Git says of a folder that it can't look into it, and nothing of what is in there.
+    let locked = |mode| fs::set_permissions(site.join("sub/deep"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    locked(0);
+    let sub = arg(&at(&site.join("sub")));
+    does(&mut desk, &mut window, ProjectAdd { what: NewProject::Folder(FolderProject { folder: sub, machine: None }) }).unwrap();
+    trees::lists(&mut desk);
+    let seen = finds::search(&mut desk, &mut window, "needle").unwrap();
+    locked(0o755);
+    assert_eq!((seen.hits, seen.problem.map(|it| it.to_string())), (vec![], Some("A folder in here can't be read.".into())));
+
+    // Git still names what was in a folder that is a link now. Only whoever sits here is told of what is behind it.
+    for folder in [site.join("old"), root.join("elsewhere")] {
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("kept.txt"), "").unwrap();
+    }
+    git(&home, &site, &["add", "old/kept.txt"]);
+    fs::remove_dir_all(site.join("old")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), site.join("old")).unwrap();
+    let mut script = desk.program(crate::engine::testing::for_script());
+    let [here, elsewhere] = [&mut window, &mut script].map(|who| finds::find(&mut desk, who, finds::ask(&site, "kept")).unwrap());
+    assert_eq!((here, elsewhere), ((vec!["old/kept.txt".into()], 0), (vec![], 0)));
 }

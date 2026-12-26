@@ -46,6 +46,8 @@ pub const TEXT_BYTES_MAX: usize = 8 << 20;
 pub const URL_BYTES_MAX: usize = 64 << 10;
 /// A path: what the systems we run on take. `text::HostPath`, `text::FileArg`.
 pub const PATH_BYTES_MAX: usize = 4096;
+/// What somebody searches for in files.
+pub const SEARCH_BYTES_MAX: usize = 4096;
 /// The part of an id a harness, a plugin or a person chose. `id::Name`.
 pub const ID_BYTES_MAX: usize = 128;
 

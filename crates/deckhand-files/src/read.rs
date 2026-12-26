@@ -22,6 +22,15 @@ use rustix::{
 
 use crate::credentials::Credentials;
 
+/// Whether somebody can read it. v1's rule (`looks_binary`): by its beginning, no zero, and few other bytes that no text has. (A letter that is cut in two
+/// there counts, too: up to three bytes, of over 800 that it takes.)
+pub fn is_text(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(8192)];
+    let odd = head.iter().filter(|byte| **byte < b' ' && !matches!(byte, b'\n' | b'\r' | b'\t' | 0x1b | 0x0c | 0x08)).count();
+    let invalid = head.utf8_chunks().map(|chunk| chunk.invalid().len()).sum::<usize>();
+    !head.contains(&0) && (odd + invalid) * 10 <= head.len()
+}
+
 /// Who the file belongs to, which decides what is asked of it. There is no default: a reader has to say.
 #[derive(Clone, Copy)]
 pub enum Of<'a> {

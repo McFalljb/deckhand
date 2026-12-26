@@ -178,8 +178,11 @@ fn only_whoever_sits_here_follows_a_link() {
     let mut script = desk.program(crate::engine::testing::for_script());
     desk.watch(&mut script, &[ViewName::FileTree]);
     assert_eq!(rows(&mut desk, &mut script), ["in", "out", "real", "sub/", "  inner/", "    x.txt", "lost"], "it sees the window's, but for what is behind a link");
-    let out = view(&mut desk, &mut browser).tree.rows[1].path.clone().unwrap().to_string();
-    assert_eq!([opens(&mut desk, &mut browser, &out, true), opens(&mut desk, &mut script, "/w/site/out", true)], [Err(ErrorCode::OutsideProject); 2]);
+    // (one leads out of the project, the other to another place in it)
+    for (row, link) in ["/w/site/in", "/w/site/out"].into_iter().enumerate() {
+        let handle = view(&mut desk, &mut browser).tree.rows[row].path.clone().unwrap().to_string();
+        assert_eq!([opens(&mut desk, &mut browser, &handle, true), opens(&mut desk, &mut script, link, true)], [Err(ErrorCode::OutsideProject); 2], "{link}");
+    }
     assert_eq!(rows(&mut desk, &mut browser), ["in", "out", "real", "sub", "lost"]);
 }
 /// v1's `files_tree_git_ignored_and_changes`, its part here, `files_hide_ignored_rows_and_selection` and `files_hide_ignored_more_count`.

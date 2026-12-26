@@ -1739,14 +1739,16 @@ export type FileCreateFolder = { path: FileArg, };
 export type FileEntry = { name: string, kind: EntryKind, git?: GitState, };
 export type FileFind = { query: Line, root?: FileArg, limit?: Positive, };
 /**
- * `paths`: from `root`, the best first. `more`: so many others fit by their names.
+ * `paths`: from `root`, the best first. `more`: so many others fit, as far as somebody looked: they
+ * stop at 1,000. `problem`: why there can be some that nobody saw.
  */
-export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, };
+export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, problem?: Line, };
 export type FileList = { path: FileArg, ignored?: boolean, };
 /**
  * `git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.
+ * `problem`: why there can be others besides.
  */
-export type FileListReply = { path: FileArg, git_pending: boolean, entries: Array<FileEntry>, more?: Count, };
+export type FileListReply = { path: FileArg, git_pending: boolean, entries: Array<FileEntry>, more?: Count, problem?: Line, };
 export type FileMove = { from: FileArg, to: FileArg, };
 /**
  * `unsaved`: about the document in the preview that this one takes the place of.
@@ -1755,9 +1757,10 @@ export type FileOpen = { path: FileArg, line?: Positive, column?: Positive, sess
 export type FileRestore = { trash: TrashId, };
 export type FileRevealOutside = { path: FileArg, };
 /**
- * `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read.
+ * `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its
+ * name isn't text, so nobody can name it: it is only shown.
  */
-export type FileRow = { path: FileArg, name: string, kind: EntryKind, depth: number, expanded: boolean, git?: GitState, more?: Count, problem?: Line, };
+export type FileRow = { name: string, kind: EntryKind, depth: number, expanded: boolean, path?: FileArg, git?: GitState, more?: Count, problem?: Line, };
 /**
  * What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
  * fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
@@ -1766,7 +1769,7 @@ export type FileRows = { rows: Array<FileRow>, pages: number, loading: boolean, 
 /**
  * In the checkout this client shows. An empty text clears the results.
  */
-export type FileSearch = { text: Line, };
+export type FileSearch = { text: Text, };
 /**
  * Beside the user's view, for an agent that wants to show something.
  */
@@ -3007,8 +3010,9 @@ export type ScrolledTo = { x: number, y: number, };
 export type SearchHit = { path: string, line: number, text: string, };
 /**
  * The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
+ * `loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.
  */
-export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
+export type SearchView = { text: Text, loading: boolean, hits: Array<SearchHit>, more: Count, problem?: Line, };
 /**
  * A token or key. It travels, and is never printed.
  */

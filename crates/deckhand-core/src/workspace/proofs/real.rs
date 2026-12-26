@@ -123,4 +123,14 @@ fn files_are_found_as_git_has_them() {
     assert_eq!(found(&site.join("sub"), "txt"), ["deep/z.txt"]);
     let hits = finds::search(&mut desk, &mut window, "needle").unwrap().hits;
     assert_eq!(hits.into_iter().map(|hit| hit.path).collect::<Vec<_>>(), ["src/ä.txt"]);
+
+    // Git says of a folder that it can't look into it, and nothing of what is in there.
+    let locked = |mode| fs::set_permissions(site.join("sub/deep"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    locked(0);
+    let sub = arg(&at(&site.join("sub")));
+    does(&mut desk, &mut window, ProjectAdd { what: NewProject::Folder(FolderProject { folder: sub, machine: None }) }).unwrap();
+    trees::lists(&mut desk);
+    let seen = finds::search(&mut desk, &mut window, "needle").unwrap();
+    locked(0o755);
+    assert_eq!((seen.hits, seen.problem.map(|it| it.to_string())), (vec![], Some("A folder in here can't be read.".into())));
 }

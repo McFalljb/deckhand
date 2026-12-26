@@ -1,7 +1,8 @@
 //! What this domain holds, seen from outside: by the commands, the view, and the front door that others use.
 //!
 //! `within` has who gets where, by every way to write a path. `orders` has every short history of a project, and how long a list of
-//! many takes. `trees` has what somebody sees of the files. `real` has what git itself makes, on this machine's disk.
+//! many takes. `trees` has what somebody sees of the files. `seen` has two who look while folders
+//! become others. `real` has what git itself makes, on this machine's disk.
 
 mod finds;
 mod looks;
@@ -9,6 +10,7 @@ mod orders;
 mod real;
 mod review_a;
 mod review_b;
+mod seen;
 pub(crate) mod trees;
 mod within;
 
@@ -53,8 +55,8 @@ pub(crate) fn files(desk: &Desk) -> Disk {
 }
 /// Whoever looks at folders just now has finished.
 pub(crate) fn looks(desk: &mut Desk) {
-    while desk.is_at_work("Looks {") {
-        desk.works("Looks {");
+    while let Some(job) = ["Looks {", "Opens {"].into_iter().find(|job| desk.is_at_work(job)) {
+        desk.works(job);
     }
 }
 /// What a command came to, once the workers are through. (What is looked at again so soon is put off.)

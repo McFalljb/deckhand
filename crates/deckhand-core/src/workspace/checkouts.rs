@@ -193,10 +193,12 @@ pub fn is_over(cx: &mut Cx<'_>, looks: &folders::Looks) {
 
 /// The project's or session's folder that a command without one is about.
 pub fn usual_base(cx: &Cx<'_>) -> Option<Place> {
-    let it = &cx.model.workspace;
-    let own = cx.at().1.and_then(|session| it.open.get(&session));
-    let chosen = || super::selected(cx.model, cx.caller).and_then(|id| it.projects.get(&id));
-    own.map(|it| it.folder.clone()).or_else(|| chosen().map(|it| it.folder.clone()))
+    let chosen = || super::folder_of(cx.model, super::selected(cx.model, cx.caller)?).ok().cloned();
+    own_base(cx).or_else(chosen)
+}
+/// That of the caller's own session.
+pub fn own_base(cx: &Cx<'_>) -> Option<Place> {
+    cx.model.workspace.open.get(&cx.at().1?).map(|it| it.folder.clone())
 }
 fn base_of(cx: &Cx<'_>, named: Option<&FileArg>) -> Result<Place, Refusal> {
     let usual = usual_base(cx);

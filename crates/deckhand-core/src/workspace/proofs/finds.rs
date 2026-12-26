@@ -2,6 +2,7 @@
 
 use deckhand_protocol::{
     command::files::{FileFind, FileFindReply, FileSearch, FileTreeFilter},
+    text::Text,
     view::{FileTreeView, SearchView},
 };
 
@@ -19,6 +20,9 @@ fn hunts(desk: &mut Desk) {
     lists(desk);
 }
 pub(crate) fn find(desk: &mut Desk, who: &mut Someone, ask: FileFind) -> Result<(Vec<String>, u64), ErrorCode> {
+    answer(desk, who, ask).map(|it| (it.paths, it.more.get()))
+}
+fn answer(desk: &mut Desk, who: &mut Someone, ask: FileFind) -> Result<FileFindReply, ErrorCode> {
     desk.hears(who);
     desk.asks(who, ask);
     hunts(desk);
@@ -29,7 +33,7 @@ pub(crate) fn find(desk: &mut Desk, who: &mut Someone, ask: FileFind) -> Result<
     });
     let reply: FileFindReply = answer.expect("it has ended").read::<FileFind>().map_err(|why| why.code())?;
     assert!(!reply.loading);
-    Ok((reply.paths, reply.more.get()))
+    Ok(reply)
 }
 pub(crate) fn ask(root: &std::path::Path, query: &str) -> FileFind {
     FileFind { query: Line::new(query).unwrap(), root: Some(arg(root.to_str().unwrap())), limit: None }
@@ -47,7 +51,7 @@ fn names(view: &FileTreeView) -> Vec<&str> {
     view.tree.rows.iter().map(|row| &*row.name).collect()
 }
 pub(crate) fn search(desk: &mut Desk, who: &mut Someone, text: &str) -> Option<SearchView> {
-    does(desk, who, FileSearch { text: Line::new(text).unwrap() }).unwrap();
+    does(desk, who, FileSearch { text: Text::new(text).unwrap() }).unwrap();
     hunts(desk);
     view(desk, who).search
 }
@@ -77,7 +81,7 @@ fn what_is_found_fits_every_word_and_is_no_secret() {
 
     // The tree's filter is the same, with a row for each.
     let seen = filter(&mut desk, &mut window, "main odin");
-    assert_eq!((names(&seen), seen.tree.rows[0].path.to_string(), seen.tree.loading), (vec!["src/main.odin", "src/main_test.odin"], "/w/site/src/main.odin".into(), false));
+    assert_eq!((names(&seen), seen.tree.rows[0].path.clone().unwrap().to_string(), seen.tree.loading), (vec!["src/main.odin", "src/main_test.odin"], "/w/site/src/main.odin".into(), false));
     // A file that comes shows, and one that went doesn't.
     disk.put("/w/site/main.odin", "");
     disk.delete("/w/site/src/main.odin");
@@ -163,4 +167,179 @@ fn a_search_finds_each_line_and_tells_only_whoever_searched() {
     assert_eq!((found.hits.len(), found.more.get()), (200, 1));
     assert_eq!(search(&mut desk, &mut window, ""), None);
     assert!(desk.model().workspace.hunts.is_empty());
+}
+
+/// A file with a secret name isn't searched for anybody. Whoever isn't at this window finds no password by searching for it, and gets the
+/// line around one without it.
+#[test]
+fn a_search_shows_no_secret_to_somebody_elsewhere() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    let password = concat!("fixture-", "only-12345678");
+    disk.put("/w/site/secrets.txt", "needle in here");
+    disk.put("/w/site/plain.txt", format!("needle {}={password} {}", "password", "x".repeat(400)));
+    let mut window = a_window(&mut desk, "/w/site");
+    let mut browser = trees::a_browser(&mut desk);
+    let mut lines = |who: &mut Someone, text: &str| search(&mut desk, who, text).unwrap().hits.into_iter().map(|hit| (hit.path, hit.text)).collect::<Vec<_>>();
+    let [(path, text)] = &lines(&mut window, "needle")[..] else { panic!() };
+    assert!(path == "plain.txt" && text.contains(password) && text.len() == 320, "it is their own");
+    let [(path, text)] = &lines(&mut browser, "needle")[..] else { panic!() };
+    assert!(path == "plain.txt" && !text.contains("fixture") && text.contains("xxx"), "{text}");
+    assert_eq!((lines(&mut browser, password), lines(&mut window, password).len()), (vec![], 1));
+}
+
+#[test]
+fn another_machine_has_no_tree_of_ours() {
+    let mut desk = Desk::new();
+    files(&desk).put("/w/site/a.txt", "needle in the window");
+    let mut window = a_window(&mut desk, "/w/site");
+    assert_eq!(search(&mut desk, &mut window, "needle").unwrap().hits.len(), 1);
+    let mut other = desk.pairs(crate::engine::testing::a_machine()).unwrap();
+    desk.watch(&mut other, &[ViewName::FileTree]);
+    lists(&mut desk);
+    desk.hears(&mut other);
+    assert!(other.views.views().file_tree.is_none());
+}
+
+#[test]
+fn hidden_matches_change_neither_the_answer_nor_its_count() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    let root = "/home/ada/.claude";
+    disk.put(format!("{root}/settings.json"), "");
+    let _window = a_window(&mut desk, root);
+    let mut script = desk.program(crate::engine::testing::for_script());
+    let query = || FileFind { limit: deckhand_protocol::number::Positive::new(1), ..looks_for("settings") };
+    let before = find(&mut desk, &mut script, query()).unwrap();
+    assert_eq!(before, (vec![], 0));
+    disk.put(format!("{root}/settings.local.json"), "");
+    assert_eq!(find(&mut desk, &mut script, query()).unwrap(), before);
+}
+
+#[test]
+fn leaving_a_root_ends_its_search_and_resets_its_page() {
+    use deckhand_protocol::command::files::FileTreePage;
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    let [b] = projects(&mut desk, ["/w/b"]);
+    for n in 0..201 {
+        disk.put(format!("/w/a/f{n}"), "needle");
+    }
+    let mut window = a_window(&mut desk, "/w/a");
+    let a = super::super::selected(desk.model(), &Caller::UserHere {}).unwrap();
+    does(&mut desk, &mut window, FileTreePage { page: 1 }).unwrap();
+    assert!(search(&mut desk, &mut window, "needle").is_some());
+    for project in [b, a] {
+        does(&mut desk, &mut window, ProjectSelect { project }).unwrap();
+        hunts(&mut desk);
+    }
+    let seen = view(&mut desk, &mut window);
+    assert_eq!((seen.page, seen.search), (0, None));
+}
+
+/// What nobody could look at is said, in each of the three.
+#[test]
+fn an_unreadable_subtree_is_not_a_complete_negative_answer() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.put("/w/site/locked/needle.txt", "needle");
+    let mut window = a_window(&mut desk, "/w/site");
+    disk.mode("/w/site/locked", 0);
+    let found = answer(&mut desk, &mut window, looks_for("needle")).unwrap();
+    assert_eq!((found.paths, found.more.get(), found.problem.is_some()), (vec![], 0, true));
+    assert!(filter(&mut desk, &mut window, "needle").tree.problem.is_some());
+    assert!(search(&mut desk, &mut window, "needle").unwrap().problem.is_some());
+    disk.mode("/w/site/locked", 0o755);
+    assert_eq!(answer(&mut desk, &mut window, looks_for("needle")).unwrap().problem, None);
+    // A folder that is gone is no empty one, and nobody asks for it again and again.
+    disk.delete("/w/site");
+    let gone = search(&mut desk, &mut window, "needle").unwrap();
+    assert!((gone.loading, gone.problem.is_some()) == (false, true));
+}
+/// A script that reads the window's tree is told what its own `file.find` tells it: neither what is an agent's own, nor that there is more.
+#[test]
+fn a_script_reads_no_more_in_the_windows_filter_than_it_finds() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    ["settings.json", "settings.local.json"].iter().for_each(|file| disk.put(format!("/home/ada/.claude/{file}"), ""));
+    let mut window = a_window(&mut desk, "/home/ada/.claude");
+    assert_eq!(names(&filter(&mut desk, &mut window, "settings")).len(), 2);
+    let mut script = desk.program(crate::engine::testing::for_script());
+    desk.watch(&mut script, &[ViewName::FileTree]);
+    let seen = view(&mut desk, &mut script);
+    assert_eq!((names(&seen), seen.tree.more, seen.tree.pages), (vec![], None, 1));
+    assert_eq!(find(&mut desk, &mut script, looks_for("settings")), Ok((vec![], 0)));
+    // It keeps nothing of the window's, either.
+    desk.leaves(&window);
+    assert!(desk.model().workspace.looks.is_empty() && desk.model().workspace.hunts.is_empty());
+}
+/// The project is taken off the list while its folder can't be looked at: then nothing waits for it.
+#[test]
+fn at_rest_nothing_is_asked_for_that_cant_come() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.put("/w/site/one.txt", "needle");
+    let mut window = a_window(&mut desk, "/w/site");
+    filter(&mut desk, &mut window, "one");
+    disk.delete("/w/site");
+    desk.does(|cx| super::super::folders::looks(cx, None).unwrap());
+    looks(&mut desk);
+    does(&mut desk, &mut window, FileTreeFilter { text: Line::new("two").unwrap() }).ok();
+    hunts(&mut desk);
+    assert!(!super::super::find::waits(&desk.model().workspace) && !desk.is_at_work("Finds"));
+}
+#[test]
+fn what_is_searched_for_can_be_as_long_as_in_v1() {
+    let mut desk = Desk::new();
+    let long = "needle".repeat(682);
+    files(&desk).put("/w/site/a.txt", format!("- {long}"));
+    let mut window = a_window(&mut desk, "/w/site");
+    let found = search(&mut desk, &mut window, &long).unwrap();
+    assert_eq!((found.hits.len(), found.hits[0].text.len(), found.text.as_str()), (1, 320, &*long));
+    for bad in ["x".repeat(4097), "two\nlines".into()] {
+        assert!(FileSearch { text: Text::new(bad).unwrap() }.check().is_err());
+    }
+}
+
+#[test]
+fn exactly_two_hundred_lines_have_no_others() {
+    let mut desk = Desk::new();
+    files(&desk).put("/w/site/a", "needle\n".repeat(200));
+    let mut window = a_window(&mut desk, "/w/site");
+    let found = search(&mut desk, &mut window, "needle").unwrap();
+    assert_eq!((found.hits.len(), found.more.get()), (200, 0));
+}
+
+#[test]
+fn find_without_a_root_looks_in_the_callers_session() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.put("/w/a/needle-a", "");
+    disk.put("/w/b/needle-b", "");
+    let [a, _] = projects(&mut desk, ["/w/a", "/w/b"]);
+    works(&mut desk, 1, "/w/a", Some(a));
+    let mut script = desk.program(Token { session: Some(SessionId::here(1)), tab: Some(TabId::here(1)), ..crate::engine::testing::for_script() });
+    assert_eq!(find(&mut desk, &mut script, looks_for("needle")).unwrap().0, ["needle-a"]);
+}
+
+#[test]
+fn a_search_has_a_first_answer_while_there_is_more_to_read() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.put("/w/site/a", "needle");
+    for n in 0..1024 {
+        disk.put(format!("/w/site/z{n:04}"), "not here");
+    }
+    let mut window = a_window(&mut desk, "/w/site");
+    does(&mut desk, &mut window, FileSearch { text: Text::new("needle").unwrap() }).unwrap();
+    desk.works("Finds");
+    let mut partial = false;
+    while desk.is_at_work("Searches") {
+        desk.works("Searches");
+        let found = view(&mut desk, &mut window).search.unwrap();
+        partial |= found.loading && !found.hits.is_empty();
+    }
+    assert!(partial);
+    let found = view(&mut desk, &mut window).search.unwrap();
+    assert_eq!((found.loading, found.hits.len()), (false, 1));
 }

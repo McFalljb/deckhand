@@ -11330,7 +11330,7 @@
           "description": "Search for text in the files the window shows.",
           "properties": {
             "text": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/Text"
             },
             "type": {
               "const": "file.search",
@@ -24034,7 +24034,7 @@
       "type": "object"
     },
     "FileFindReply": {
-      "description": "`paths`: from `root`, the best first. `more`: so many others fit by their names.",
+      "description": "`paths`: from `root`, the best first. `more`: so many others fit, as far as somebody looked: they\nstop at 1,000. `problem`: why there can be some that nobody saw.",
       "properties": {
         "loading": {
           "type": "boolean"
@@ -24047,6 +24047,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "root": {
           "$ref": "#/$defs/FileArg"
@@ -24079,7 +24089,7 @@
       "type": "object"
     },
     "FileListReply": {
-      "description": "`git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.",
+      "description": "`git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.\n`problem`: why there can be others besides.",
       "properties": {
         "entries": {
           "items": {
@@ -24102,6 +24112,16 @@
         },
         "path": {
           "$ref": "#/$defs/FileArg"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -24216,7 +24236,7 @@
       "type": "object"
     },
     "FileRow": {
-      "description": "`depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read.",
+      "description": "`depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its\nname isn't text, so nobody can name it: it is only shown.",
       "properties": {
         "depth": {
           "format": "uint32",
@@ -24253,7 +24273,14 @@
           "type": "string"
         },
         "path": {
-          "$ref": "#/$defs/FileArg"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileArg"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "problem": {
           "anyOf": [
@@ -24267,7 +24294,6 @@
         }
       },
       "required": [
-        "path",
         "name",
         "kind",
         "depth",
@@ -24325,7 +24351,7 @@
       "description": "In the checkout this client shows. An empty text clears the results.",
       "properties": {
         "text": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/Text"
         }
       },
       "required": [
@@ -43372,7 +43398,7 @@
       "type": "object"
     },
     "SearchView": {
-      "description": "The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.",
+      "description": "The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.\n`loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.",
       "properties": {
         "hits": {
           "items": {
@@ -43386,8 +43412,18 @@
         "more": {
           "$ref": "#/$defs/Count"
         },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "text": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/Text"
         }
       },
       "required": [

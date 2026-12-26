@@ -291,9 +291,10 @@ declare module "deckhand" {
   export type Failed = { code: ErrorCode, message?: Line, };
   export type FileArg = string;
   /**
-   * `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read.
+   * `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its
+   * name isn't text, so nobody can name it: it is only shown.
    */
-  export type FileRow = { path: FileArg, name: string, kind: EntryKind, depth: number, expanded: boolean, git?: GitState, more?: Count, problem?: Line, };
+  export type FileRow = { name: string, kind: EntryKind, depth: number, expanded: boolean, path?: FileArg, git?: GitState, more?: Count, problem?: Line, };
   /**
    * What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
    * fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
@@ -742,8 +743,9 @@ declare module "deckhand" {
   export type SearchHit = { path: string, line: number, text: string, };
   /**
    * The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
+   * `loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.
    */
-  export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
+  export type SearchView = { text: Text, loading: boolean, hits: Array<SearchHit>, more: Count, problem?: Line, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
   export type Serial = string;
   export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };

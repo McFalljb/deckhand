@@ -4,7 +4,7 @@ use super::desk::DocDecision;
 use crate::{
     id::{DocId, DockId, ProjectId, RecipeId, SessionId, TabId, TrashId},
     image::ImageKind,
-    limits::{DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, IMAGE_SOURCE_BYTES_MAX},
+    limits::{DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, IMAGE_SOURCE_BYTES_MAX, SEARCH_BYTES_MAX},
     macros::{args, checked, choice, union, wire},
     number::{Count, Positive, Serial},
     stream::Streamed,
@@ -16,8 +16,6 @@ use crate::{
 args! {
     pub struct FileList { path: FileArg ; ignored: bool }
     pub struct FileFind { query: Line ; root: FileArg, limit: Positive }
-    /// In the checkout this client shows. An empty text clears the results.
-    pub struct FileSearch { text: Line }
     pub struct FileCreate { path: FileArg }
     pub struct FileCreateFolder { path: FileArg }
     pub struct FileMove { from: FileArg, to: FileArg }
@@ -30,8 +28,16 @@ args! {
     pub struct FileOpen { path: FileArg ; line: Positive, column: Positive, session: SessionId, preview: bool, background: bool, unsaved: Vec<DocDecision> }
 }
 checked! {
+    /// In the checkout this client shows. An empty text clears the results.
+    pub struct FileSearch { text: Text }
     /// Beside the user's view, for an agent that wants to show something.
     pub struct FileShow { path: FileArg ; line: Positive, anchor: Heading, session: SessionId }
+}
+impl FileSearch {
+    pub fn check(&self) -> Result<(), &'static str> {
+        let text = self.text.as_str();
+        if text.len() > SEARCH_BYTES_MAX || text.contains(['\n', '\r']) { Err("`text`: a part of one line, of at most 4096 bytes") } else { Ok(()) }
+    }
 }
 impl FileShow {
     pub fn check(&self) -> Result<(), &'static str> {
@@ -44,10 +50,12 @@ choice! {
 }
 wire! {
     /// `git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.
-    pub struct FileListReply { path: FileArg, git_pending: bool, entries: Vec<FileEntry> ; more: Count }
+    /// `problem`: why there can be others besides.
+    pub struct FileListReply { path: FileArg, git_pending: bool, entries: Vec<FileEntry> ; more: Count, problem: Line }
     pub struct FileEntry { name: String, kind: EntryKind ; git: GitState }
-    /// `paths`: from `root`, the best first. `more`: so many others fit by their names.
-    pub struct FileFindReply { root: FileArg, paths: Vec<String>, more: Count, loading: bool }
+    /// `paths`: from `root`, the best first. `more`: so many others fit, as far as somebody looked: they
+    /// stop at 1,000. `problem`: why there can be some that nobody saw.
+    pub struct FileFindReply { root: FileArg, paths: Vec<String>, more: Count, loading: bool ; problem: Line }
     /// `skipped`: what is never copied, like a socket. `failed`: what should have been.
     pub struct FileCopyReply { path: FileArg, copied: Count, skipped: Vec<PathProblem>, failed: Vec<PathProblem> }
     pub struct PathProblem { path: FileArg, why: Line }

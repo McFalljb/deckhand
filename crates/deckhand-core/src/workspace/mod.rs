@@ -26,7 +26,7 @@ mod roots;
 mod tidy;
 mod tree;
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -303,21 +303,28 @@ pub fn seen_all(cx: &mut Cx<'_>, reading: Reading, found: Vec<Seen>, whole: Resu
 pub fn glance(cx: &mut Cx<'_>) {
     folders::glance(cx);
 }
-/// Something changed at this place on the disk. It is only a hint: what is said of it is looked at again when somebody asks.
+/// Something changed at this place on the disk: whoever did it here says so. (Both names of what got another one.) It is only a hint:
+/// what is shown is looked at again now, and what else is said of it when somebody asks.
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
-    checkouts::changed(cx, place);
+    changed_in(cx, &place.folder().into_iter().chain([place.clone()]).collect());
 }
-/// The same from whoever watches the folders that somebody shows. They are listed anew.
+/// The same from whoever watches [`watched`].
 pub fn on_disk(cx: &mut Cx<'_>, place: &Where) {
-    let is_there = |it: &Place| if let Where::In(folders) = place { folders.contains(it) } else { true };
-    let folders: Vec<_> = tree::shown(cx.model).into_iter().filter(|it| is_there(it)).collect();
-    if folders.is_empty() {
-        return;
-    }
-    folders.iter().for_each(|folder| changed(cx, folder));
-    tree::again(cx, |it| is_there(&it.at));
+    let folders = if let Where::In(folders) = place { folders.clone() } else { watched(cx.model) };
+    changed_in(cx, &folders);
+}
+fn changed_in(cx: &mut Cx<'_>, folders: &BTreeSet<Place>) {
+    folders.iter().for_each(|folder| checkouts::changed(cx, folder));
+    tree::again(cx, |it| folders.contains(it));
     find::again(cx, |root| folders.iter().any(|folder| root.way_to(folder).is_some()));
-    cx.tell(News::OnDisk(folders));
+    let told: Vec<_> = watched(cx.model).intersection(folders).cloned().collect();
+    if !told.is_empty() {
+        cx.tell(News::OnDisk(told));
+    }
+}
+/// The folders of which somebody has to hear when something changes right in them. (P4: and those that `changes` wants.)
+fn watched(model: &Model) -> BTreeSet<Place> {
+    tree::shown(model)
 }
 /// What git said of this checkout, and of no other one that has its place meanwhile. It counts for as long as it is that one.
 pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {

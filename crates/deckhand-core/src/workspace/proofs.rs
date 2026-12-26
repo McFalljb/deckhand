@@ -1,13 +1,15 @@
 //! What this domain holds, seen from outside: by the commands, the view, and the front door that others use.
 //!
 //! `within` has who gets where, by every way to write a path. `orders` has every short history of a project, and how long a list of
-//! many takes. `real` has what git itself makes, on this machine's disk.
+//! many takes. `trees` has what somebody sees of the files. `real` has what git itself makes, on this machine's disk.
 
+mod finds;
 mod looks;
 mod orders;
 mod real;
 mod review_a;
 mod review_b;
+pub(crate) mod trees;
 mod within;
 
 use std::time::Duration;

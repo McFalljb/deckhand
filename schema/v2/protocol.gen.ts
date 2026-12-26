@@ -1738,12 +1738,15 @@ export type FileCreate = { path: FileArg, };
 export type FileCreateFolder = { path: FileArg, };
 export type FileEntry = { name: string, kind: EntryKind, git?: GitState, };
 export type FileFind = { query: Line, root?: FileArg, limit?: Positive, };
-export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, };
-export type FileList = { path: FileArg, ignored?: boolean, unless?: Sha256, };
 /**
- * `entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.
+ * `paths`: from `root`, the best first. `more`: so many others fit by their names.
  */
-export type FileListReply = { path: FileArg, hash: Sha256, git_pending: boolean, entries?: Array<FileEntry>, };
+export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, };
+export type FileList = { path: FileArg, ignored?: boolean, };
+/**
+ * `git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.
+ */
+export type FileListReply = { path: FileArg, git_pending: boolean, entries: Array<FileEntry>, more?: Count, };
 export type FileMove = { from: FileArg, to: FileArg, };
 /**
  * `unsaved`: about the document in the preview that this one takes the place of.
@@ -1751,6 +1754,15 @@ export type FileMove = { from: FileArg, to: FileArg, };
 export type FileOpen = { path: FileArg, line?: Positive, column?: Positive, session?: SessionId, preview?: boolean, background?: boolean, unsaved?: Array<DocDecision>, };
 export type FileRestore = { trash: TrashId, };
 export type FileRevealOutside = { path: FileArg, };
+/**
+ * `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read.
+ */
+export type FileRow = { path: FileArg, name: string, kind: EntryKind, depth: number, expanded: boolean, git?: GitState, more?: Count, problem?: Line, };
+/**
+ * What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
+ * fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
+ */
+export type FileRows = { rows: Array<FileRow>, pages: number, loading: boolean, more?: Count, problem?: Line, };
 /**
  * In the checkout this client shows. An empty text clears the results.
  */
@@ -1777,7 +1789,7 @@ export type FileTreeSetRoot = { path?: FileArg, base?: FileArg, };
  * changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
  * git doesn't say what changed, and `loading`: it is being asked. `outline`: of the file in the active tab, if it is one of this machine's.
  */
-export type FileTreeView = { root: FileArg, checkouts: Array<WorktreeRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, outline: Array<Symbol>, default_branch?: Line, problem?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
+export type FileTreeView = { root: FileArg, checkouts: Array<WorktreeRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, tree: FileRows, changes: Array<ChangeRow>, loading: boolean, outline: Array<Symbol>, default_branch?: Line, problem?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
 /**
  * The window's watcher saw these change.
  */
@@ -2993,6 +3005,9 @@ export type ScrollReply = { page: PageAfter, scrolled_to: ScrolledTo, moved: boo
  */
 export type ScrolledTo = { x: number, y: number, };
 export type SearchHit = { path: string, line: number, text: string, };
+/**
+ * The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
+ */
 export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
 /**
  * A token or key. It travels, and is never printed.

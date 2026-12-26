@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, time::Duration};
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     authority::{Is, Target},
+    caller::Caller,
     command::{
         desk::{Done, WorktreeList, WorktreeListReply, WorktreeRow},
         files::FileTreeSetRoot,
@@ -24,12 +25,13 @@ use super::{
     git::{Checkout, Lacks, Repository},
     reach,
     roots::viewer,
+    tree,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, Step, UnitNo, io::files::Id, on},
     limits::TREE_ROOTS_MAX,
-    model::place::Place,
-    views::See,
+    model::{Model, place::Place},
+    views::{See, see::is_elsewhere},
 };
 
 /// What is known of a repository, and how far somebody is with looking at it.
@@ -190,7 +192,7 @@ pub fn is_over(cx: &mut Cx<'_>, looks: &folders::Looks) {
 // ---- commands
 
 /// The project's or session's folder that a command without one is about.
-fn usual_base(cx: &Cx<'_>) -> Option<Place> {
+pub fn usual_base(cx: &Cx<'_>) -> Option<Place> {
     let it = &cx.model.workspace;
     let own = cx.at().1.and_then(|session| it.open.get(&session));
     let chosen = || super::selected(cx.model, cx.caller).and_then(|id| it.projects.get(&id));
@@ -242,20 +244,16 @@ fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
             false => Refusal::new(ErrorCode::NotReadable, format!("Nobody could look at {named} just now.")),
         });
     };
-    let (known, lacks) = (known.checkouts.clone(), if is_sure { known.lacks } else { Some(Lacks::Unread) });
-    let is_elsewhere = cx.see().is_elsewhere();
-    // (a browser can name one of those that a project may show, and gets no others)
-    let others: Vec<Place> = cx.model.workspace.others_of(cx.model.engine.homes(), base).filter(|it| !it.guarded).map(|it| it.folder.clone()).collect();
-    let is_told = |it: &&Checkout| !is_elsewhere || it.folder == *base || others.contains(&it.folder);
-    if is_elsewhere {
-        others.iter().for_each(|folder| cx.show_folder(folder));
+    let lacks = if is_sure { known.lacks } else { Some(Lacks::Unread) };
+    if cx.see().is_elsewhere() {
+        told(cx.model, cx.caller, base).iter().for_each(|folder| cx.show_folder(folder));
     }
     let see = cx.see();
     let root = super::tree_root(cx.model, cx.caller, base);
     Ok(WorktreeListReply {
         root: see.file(root),
         loading: false,
-        worktrees: known.iter().filter(is_told).map(|it| row(&see, it)).collect(),
+        worktrees: rows(&see, base),
         // (P4: only git tells them)
         branches: vec![],
         base: Some(see.file(base)),
@@ -267,6 +265,20 @@ fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
             })
         }),
     })
+}
+/// The other checkouts of this folder's repository that somebody is told of. (A browser can name one of those that a project may show, and
+/// gets no others.)
+pub fn told(model: &Model, who: &Caller, base: &Place) -> Vec<Place> {
+    let is_elsewhere = is_elsewhere(who);
+    model.workspace.others_of(model.engine.homes(), base).filter(|it| !(is_elsewhere && it.guarded)).map(|it| it.folder.clone()).collect()
+}
+/// Those of the repository of this folder, as its last look had them.
+pub fn rows(see: &See<'_>, base: &Place) -> Vec<WorktreeRow> {
+    let it = &see.model.workspace;
+    let of = it.looked(base).and_then(|it| it.git.of.as_ref());
+    let known = of.and_then(|(_, common)| it.repositories.get(common)).map_or(&[][..], |it| &it.checkouts);
+    let others = if see.is_elsewhere() { told(see.model, see.who, base) } else { vec![] };
+    known.iter().filter(|it| !see.is_elsewhere() || it.folder == *base || others.contains(&it.folder)).map(|it| row(see, it)).collect()
 }
 fn row(see: &See<'_>, it: &Checkout) -> WorktreeRow {
     // (P5: whether it can be removed)
@@ -290,6 +302,7 @@ impl Handle for FileTreeSetRoot {
         cx.model.workspace.wishes.remove(&key);
         let Some(path) = path.filter(|path| *path != base) else {
             cx.model.workspace.trees.remove(&key);
+            tree::settle(cx);
             return Ok(Done {}.into());
         };
         if is_new(cx, &base) && may_show(cx, &base, &path) {
@@ -341,6 +354,7 @@ fn shows(cx: &mut Cx<'_>, base: Place, path: Place) -> Outcome<Done> {
         trees.remove(&first.expect("there are some"));
     }
     folders::is_project_now(cx, &path);
+    tree::settle(cx);
     Ok(Done {}.into())
 }
 

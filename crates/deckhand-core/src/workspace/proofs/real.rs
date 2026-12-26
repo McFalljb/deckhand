@@ -77,3 +77,50 @@ fn what_we_read_of_a_repository_is_what_git_says() {
         assert_eq!(as_we_read(&git::read(&mut files, &common).unwrap().unwrap()), as_git_says(&git(&["worktree", "list", "--porcelain"])));
     }
 }
+/// v1's `project_files_leave_out_deleted_tracked`, and `files_tree_git_ignored_and_changes` as far as it is about what git ignores: also in a
+/// folder of a repository, and in one within another.
+#[test]
+fn files_are_found_as_git_has_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let mut desk = Desk::on_this_machine(&root);
+    let (home, site) = (root.join(&crate::engine::testing::HOME[1..]), root.join("site"));
+    for (file, text) in [("a file.txt", ""), ("gone.txt", ""), ("src/ä.txt", "needle"), ("src/build/x.txt", "needle"), (".gitignore", "build/\n*.log\n"), ("sub/deep/z.txt", "")] {
+        let file = site.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    fs::create_dir_all(&home).unwrap();
+    git(&home, &site.join("sub"), &["init", "-q"]);
+    git(&home, &site, &["init", "-q"]);
+    git(&home, &site, &["add", "a file.txt", "gone.txt", ".gitignore"]);
+    fs::remove_file(site.join("gone.txt")).unwrap();
+    fs::write(site.join("debug.log"), "").unwrap();
+
+    desk.does(|cx| crate::launch::users_environment(cx, [("PATH".to_owned(), std::env::var("PATH").unwrap())].into()));
+    let at = |path: &Path| path.to_str().unwrap().to_owned();
+    let mut window = trees::a_window(&mut desk, &at(&site));
+    let ignored = |desk: &mut Desk, window: &mut Someone| {
+        let rows = trees::view(desk, window).tree.rows;
+        rows.into_iter().map(|row| (row.name, row.git.is_some())).collect::<Vec<_>>()
+    };
+    let has = |name: &str, is: bool| (name.to_owned(), is);
+    let closed = [has("src", false), has("sub", false), has(".gitignore", false), has("a file.txt", false), has("debug.log", true)];
+    assert_eq!(ignored(&mut desk, &mut window), closed);
+    for folder in ["src", "sub", "sub/deep"] {
+        trees::opens(&mut desk, &mut window, folder, true).unwrap();
+    }
+    let open = [&[has("src", false), has("build", true), has("ä.txt", false), has("sub", false), has("deep", false), has("z.txt", false)], &closed[2..]].concat();
+    assert_eq!(ignored(&mut desk, &mut window), open);
+
+    let mut found = |root: &Path, query| {
+        let mut all = finds::find(&mut desk, &mut window, finds::ask(root, query)).unwrap().0;
+        all.sort();
+        all
+    };
+    assert_eq!(found(&site, "t"), [".gitignore", "a file.txt", "src/ä.txt"]);
+    assert_eq!(found(&site.join("src"), "txt"), ["ä.txt"]);
+    assert_eq!(found(&site.join("sub"), "txt"), ["deep/z.txt"]);
+    let hits = finds::search(&mut desk, &mut window, "needle").unwrap().hits;
+    assert_eq!(hits.into_iter().map(|hit| hit.path).collect::<Vec<_>>(), ["src/ä.txt"]);
+}

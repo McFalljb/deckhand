@@ -308,6 +308,10 @@ fn refusal(at: &Place, why: Errno) -> Refusal {
         Errno::NOENT => Refusal::new(ErrorCode::NotFound, format!("{name} isn't there.")),
         Errno::NOTDIR => Refusal::new(ErrorCode::WrongKind, format!("{name} isn't a folder.")),
         Errno::CANCELED => Refusal::new(ErrorCode::Cancelled, format!("Looking at {name} was stopped.")),
+        // (a Mac keeps the Desktop, Documents, Downloads and other disks for whoever the user allowed)
+        Errno::PERM if cfg!(target_os = "macos") => {
+            Refusal::new(ErrorCode::NoAccess, format!("macOS doesn't let Deckhand look at {name}. Allow it in System Settings, Privacy & Security, Files and Folders."))
+        }
         why => Refusal::new(ErrorCode::NoAccess, format!("{name} can't be looked at: {why}.")),
     }
 }

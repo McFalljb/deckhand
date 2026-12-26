@@ -94,6 +94,8 @@ limits! {
     RECENT_FOLDERS_MAX: usize = 12, Wire DropOldest;
     /// Projects whose Files tree shows another checkout, for one viewer. (v1: `FILES_ROOTS_MAX`)
     TREE_ROOTS_MAX: usize = 32, Wire DropOldest;
+    /// Folders that are open in one tree. (v1: `FILES_EXPANDED_MAX`)
+    FOLDERS_OPEN_MAX: usize = 256, Wire DropOldest;
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;

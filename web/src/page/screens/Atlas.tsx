@@ -1,23 +1,21 @@
 // Atlas: its conversation, what it proposes, what is remembered, and what agents changed, with Undo. Proposals are only to be read
 // here: the user agrees to them at the machine itself.
 
-import type { JSX } from "preact";
 import { useState } from "preact/hooks";
-import type { AtlasView, Caller, CommandName, LedgerRow, LedgerState, MemorySearch, OrAll, ToolScope, Views } from "../../net/protocol.ts";
+import type { AtlasView, Caller, LedgerRow, LedgerState, MemorySearch, OrAll, ToolScope, Views } from "../../net/protocol.ts";
 import { Button, Card, Chip, Empty, FIELD, Section } from "../../ui/kit.tsx";
 import { useGoes, useHost, usePage, useViews } from "../app/context.ts";
 import { rowsOf } from "../store/select.ts";
+import { useMayEver } from "../use.ts";
 import { named } from "../words.ts";
 import { FromAgent, Waiting } from "./Answer.tsx";
 import { ago, MarkBadge, May, nameOf, Press, Read } from "./look.tsx";
 
-type Part = "proposals" | "memory" | "log";
-/** Each with what it asks the core for. */
-const PARTS: { readonly [P in Part]: readonly [string, (shown: Shown) => JSX.Element, CommandName | null] } = { proposals: ["Proposals", Proposals, null], memory: ["Memory", Memory, "memory.search"], log: ["Log", Log, "ledger.list"] };
-
 export function Atlas() {
-  const page = usePage(), atlas = useViews((views) => views.atlas), waits = useViews((views) => views.attention?.proposals ?? 0), [part, setPart] = useState<Part>("proposals"), [, Body] = PARTS[part];
+  const page = usePage(), atlas = useViews((views) => views.atlas), waits = useViews((views) => views.attention?.proposals ?? 0), [part, setPart] = useState("Proposals"), mayFind = useMayEver(page.core, "memory.search"), mayList = useMayEver(page.core, "ledger.list");
   const goes = useGoes(atlas?.session), asked = useViews((views) => rowsOf(views.confirmations).filter((it) => atlas?.tab && it.tab === atlas.tab)), name = atlas?.name || "Atlas";
+  const shown = (part === "Memory" && mayFind) || (part === "Log" && mayList) ? part : "Proposals";
+  const chip = (it: string, count = 0) => <Chip key={it} on={it === shown} onClick={() => setPart(it)}>{count ? `${it} ${count}` : it}</Chip>;
   return (
     <div class="flex flex-col gap-5 p-2">
       <Card class="mx-1">
@@ -33,9 +31,9 @@ export function Atlas() {
         {atlas?.tab ? <FromAgent tab={atlas.tab} title={name} waits={asked.length > 0 || atlas.mark === "waiting"} /> : null}
       </Card>
       <div class="flex flex-wrap gap-2 px-1" role="group" aria-label="Atlas">
-        {(Object.keys(PARTS) as Part[]).filter((it) => !PARTS[it][2] || page.core.can(PARTS[it][2]!)).map((it) => <Chip key={it} on={it === part} onClick={() => setPart(it)}>{PARTS[it][0]}{it === "proposals" && waits ? ` ${waits}` : ""}</Chip>)}
+        {chip("Proposals", waits)}{mayFind ? chip("Memory") : null}{mayList ? chip("Log") : null}
       </div>
-      <Body atlas={atlas} />
+      {shown === "Memory" ? <Memory atlas={atlas} /> : shown === "Log" ? <Log atlas={atlas} /> : <Proposals atlas={atlas} />}
     </div>
   );
 }
@@ -70,23 +68,24 @@ function Proposals({ atlas }: Shown) {
 
 const MOST = 30;
 function Memory({ atlas }: Shown) {
-  const host = useHost(), isOff = useViews((views) => views.settings?.memory_on === false), [typed, setTyped] = useState(""), [words, setWords] = useState("");
+  const host = useHost(), isOff = useViews((views) => views.settings?.memory_on === false), [typed, setTyped] = useState(""), [asked, asks] = useState({ words: "", nth: 0 });
   return (
     <Section title="Memory">
       {isOff ? <Empty>Memory is off. Turn it on in Deckhand on {host}.</Empty> : null}
       {atlas?.notes_problem ? <Empty>{atlas.notes_problem}</Empty> : null}
+      {atlas?.memory_indexing ? <Empty>Memory is still being indexed, so not everything can be found yet.</Empty> : null}
       <May command="memory.search">
-        <form class="flex gap-2 px-1 pb-2" role="search" onSubmit={(event) => (event.preventDefault(), setWords(typed.trim()))}>
+        <form class="flex gap-2 px-1 pb-2" role="search" onSubmit={(event) => (event.preventDefault(), asks({ words: typed.trim(), nth: asked.nth + 1 }))}>
           <input class={FIELD} type="search" enterkeyhint="search" aria-label="Search memory and past conversations" placeholder="Search memory and past conversations" value={typed} onInput={(event) => setTyped(event.currentTarget.value)} />
           <Button type="submit" icon="search" label="Search memory" />
         </form>
-        <Hits words={words} since={atlas?.last_change} />
+        <Hits words={asked.words} since={[asked.nth, atlas?.last_change, atlas?.memory_indexing]} isWhole={!!atlas && !atlas.notes_problem && !atlas.memory_indexing} />
       </May>
     </Section>
   );
 }
-/** Without words: the notes that are newest. */
-function Hits({ words, since }: { words: string; since: string | undefined }) {
+/** Without words: the notes that are newest. `isWhole`: if nothing is found, there is nothing. */
+function Hits({ words, since, isWhole }: { words: string; since: unknown; isWhole: boolean }) {
   const names = useViews((views) => views.projects), args: MemorySearch = words ? { words, limit: MOST } : { only: "notes", limit: MOST };
   return (
     <Read command="memory.search" args={args} since={since}>
@@ -99,7 +98,7 @@ function Hits({ words, since }: { words: string; since: string | undefined }) {
             <p class="text-sm text-muted">{[it.owner_name ?? names?.[it.project!]?.name, it.harness && nameOf(it.harness), ago(it.date)].filter(Boolean).join(" · ")}</p>
           </article>
         ))}
-        {hits.length ? null : <Empty>{words ? `Nothing matches “${words}”.` : "Nothing remembered yet."}</Empty>}
+        {hits.length ? null : <Empty>{(words ? `Nothing matches “${words}”` : "Nothing remembered") + (isWhole && (indexed ?? 1000) >= 1000 ? (words ? "." : " yet.") : " in what could be read.")}</Empty>}
         {after ? <Empty>There are more than these {hits.length}: search for them.</Empty> : null}
       </>}
     </Read>
@@ -140,7 +139,7 @@ function Change({ row }: { row: LedgerRow }) {
         <p class="break-words text-md">{row.summary ?? `${row.action} ${named(row.path)}`}</p>
         <p class="text-sm text-muted">{[whoDid(row.by), ago(row.at), STANDS[row.state], row.undoable && others ? `Undo takes ${others} more back with it` : ""].filter(Boolean).join(" · ")}</p>
       </div>
-      {row.undoable ? <Press key={others} command="ledger.undo" does={undoes}>Undo</Press> : null}
+      {row.undoable ? <Press key={row.undone_with?.join()} command="ledger.undo" does={undoes}>Undo</Press> : null}
     </div>
   );
 }

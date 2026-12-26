@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobsView, Views } from "../src/net/protocol.ts";
 import { LATER, refuse } from "./core.ts";
-import { asked, bell, desk, job, keyed, keys, LINUX, needs, onScreen, ran, session, settings, starts, type Hand } from "./desk.ts";
+import { asked, at, bell, desk, job, keyed, keys, LINUX, needs, onScreen, ran, session, settings, starts, type Hand } from "./desk.ts";
 import { FakeEvent } from "./fakedom.ts";
 
 const SIZE = { pane: { cols: 80, rows: 24, width: 640, height: 384 } };
@@ -77,9 +77,39 @@ test("the palette says how many more there are, and has nothing that this browse
   await onScreen({ views: { sessions: keyed("session", Array.from({ length: 80 }, (_, n) => session(n + 1))) } }, async ({ hand, core }) => {
     await seeks(hand, "session");
     assert.match(hand.dialog("Command palette")!.textContent, /\d\d more: type to find them/);
+    await hits(hand, "Escape");
+    core.show({ sessions: desk().sessions });
+    await hand.pass();
+    await hand.press(/^Session 1/);
+    await seeks(hand, "");
+    const all = () => options(hand).filter((it) => /^(New sessionGo|New shell|Close session|Restart its agent|Theme: Warm|Appearance: dark)/.test(it.textContent)).length;
+    assert.equal(all(), 6);
     core.show({ actions: { can: ["session.focus"] } });
-    await hand.types(SEARCH, "e");
-    assert.doesNotMatch(options(hand).map((it) => it.textContent).join(), /Theme|New shell|Close session|New session$/);
+    await hand.pass();
+    assert.equal(all(), 0);
+  });
+});
+
+test("the palette: a mark is for what Enter would do, and a new link begins without it", async () => {
+  await onScreen({}, async ({ hand, core, browser }) => {
+    const types = () => hand.sent().map((it) => it.type);
+    await hand.press(/^Session 1/);
+    for (const words of ["new shell", "restart"]) {
+      core.show(at("ses_1", "tab_10"));
+      await seeks(hand, words);
+      assert.match(marked(hand)!, /New shell|Restart/);
+      core.show(at("ses_2", "tab_20"));
+      await hand.pass();
+      await hits(hand, "Enter");
+      assert.deepEqual([types(), marked(hand), options(hand).length > 0], [[], undefined, true]);
+      await hits(hand, "Escape");
+    }
+    await seeks(hand, "appearance:");
+    await hits(hand, "ArrowDown");
+    browser.cut();
+    await hand.pass(1100);
+    if (hand.dialog("Command palette")) await hits(hand, "Enter");
+    assert.deepEqual(types(), []);
   });
 });
 
@@ -148,12 +178,52 @@ test("a new session: what can be started there, with which account, and why some
   });
 });
 
+test("a start is what the user read: with another model, or if it doesn't ask any more, it is another one", async () => {
+  await onScreen({}, async ({ hand, core }) => {
+    await hand.press(/^Session 1/);
+    await hand.press("New session");
+    for (const more of [{ model: "large" }, { model: "large", skips_permissions: true }]) {
+      const before = hand.button(/^pi/);
+      core.show({ start: { ...desk().start!, everywhere: [starts("pi", more)] } });
+      await hand.pass();
+      hand.puts(before, hand.button(/^pi/));
+      await hand.pass();
+      assert.deepEqual(hand.sent(), []);
+    }
+    hand.puts(hand.button(/^pi.*Doesn't ask/));
+    await hand.pass();
+    assert.deepEqual(hand.sent().map((it) => it.type), ["agent.start"]);
+  });
+});
+
+test("one is being started, also after the drawer or the link was gone; its end moves only a user who chose nothing else since", async () => {
+  for (const [isCut, isElsewhere] of [[false, false], [true, false], [false, true]]) {
+    await onScreen({}, async ({ hand, core, browser }) => {
+      core.on("agent.start", () => LATER);
+      await hand.press(/^Session 1/);
+      await hand.press("New session");
+      await hand.press(/^pi/);
+      const all = core.runningAll("agent.start");
+      if (isCut) (browser.cut(), await hand.pass(1100), assert.equal(hand.dialog("New session"), null));
+      else await hand.press("Close");
+      await hand.press("New session");
+      assert.match(hand.dialog("New session")!.textContent, /is being started/);
+      assert.deepEqual([hand.buttons(/^pi/).length, core.runningAll("agent.start")], [0, all]);
+      if (isElsewhere) for (const name of ["Close", /^Session 2/, "Settings"]) await hand.press(name);
+      core.finish(all[0], { agent: "agt_4", session: "ses_4", tab: "tab_40" });
+      await hand.pass();
+      assert.deepEqual([hand.dialog("Settings") !== null, hand.dialog("New session")], [isElsewhere, null]);
+      assert.match(main(hand), isElsewhere ? /terminal of tab_20/ : /terminal of tab_40/);
+    });
+  }
+});
+
 test("a start on another machine is for the project as it was chosen; what isn't known of that machine isn't taken from this one", async () => {
-  const far = `prj_3@${LINUX}` as const, at = (launch_revision: string): Views => ({ projects: { ...desk().projects, [far]: { ...desk().projects![far]!, launch_revision } } });
-  await onScreen({ views: at("run1") }, async ({ hand, core }) => {
+  const far = `prj_3@${LINUX}` as const, of = (launch_revision: string): Views => ({ projects: { ...desk().projects, [far]: { ...desk().projects![far]!, launch_revision } } });
+  await onScreen({ views: of("run1") }, async ({ hand, core }) => {
     await hand.press("New session");
     await hand.press(/^far/);
-    core.show(at("run2"));
+    core.show(of("run2"));
     await hand.pass();
     core.on("agent.start", () => refuse("stale", "That machine started anew."));
     await hand.press("pi");
@@ -242,14 +312,11 @@ test("a finger that went down on Run now does nothing to the run that has begun 
   });
 });
 
-test("a command that the core asks about first waits in the bar for the user's yes", async () => {
+test("a job that the core asks about first waits for the user's yes", async () => {
   await onScreen({}, async ({ hand, core }) => {
     core.asksFirst("job.run", "It costs money.");
-    await hand.press(/^Jobs/);
-    await hand.press(/^The nightly/);
-    await hand.press("Run now");
+    for (const name of [/^Jobs/, /^The nightly/, "Run now"]) await hand.press(name);
     const did = () => core.did.some((it) => it.command.type === "job.run");
-    assert.match(hand.dialog("Confirm")!.textContent, /It costs money/);
     assert.equal(did(), false);
     await hand.press("Confirm");
     assert.equal(did(), true);
@@ -267,6 +334,25 @@ test("what needs the user in a job, and a notice of one, lead to the job", async
     await hand.press(/^The sweep is done/);
     assert.equal(hand.dialog("Notifications"), null);
     assert.match(main(hand), /Running now.*Reading.*line 1/s);
+  });
+});
+
+test("another machine's job is only read, and nothing leads into it", async () => {
+  const far = job(`backup@${LINUX}`, { name: "Far backup", last: ran(1, { needs_you: ["Its disk is full"] }), unread: 7 });
+  const rows = [needs(1, { session: undefined, tab: undefined, job: far.job, title: far.name })];
+  await onScreen({ isPhone: true, views: { ...jobs({ jobs: [far], broken: [] }), attention: { rows, proposals: 0, mail: 0 } } }, async ({ hand, core }) => {
+    assert.match(main(hand), /Far backup.*Its disk is full/s);
+    core.show(bell({ notice: "ntc_1", kind: "job", title: "Far backup is done", at: 1, read: true, job: far.job }));
+    await hand.pass();
+    await hand.press(/^Notifications/);
+    assert.equal(hand.buttons(/Far backup/).length, 0);
+    await hand.press("Close");
+    await hand.press("Jobs");
+    assert.match(main(hand), /Far backup.*Linux box · Its disk is full/s);
+    assert.equal(hand.buttons(/Far backup|Pause all|Resume all/).length, 0);
+    await seeks(hand, "Far backup");
+    assert.equal(options(hand).length, 0);
+    assert.deepEqual(hand.sent(), []);
   });
 });
 
@@ -298,6 +384,7 @@ test("Atlas: its chat, and what it proposes, only to be read here", async () => 
     assert.deepEqual(hand.sent().at(-1), { type: "ask.answer", ask: "ask_1009", chosen: [0] });
     await hand.press("Open chat");
     assert.deepEqual(hand.last(), { type: "session.focus", session: "ses_5" });
+    assert.match(main(hand), /terminal of tab_50/);
   });
 });
 
@@ -325,8 +412,16 @@ test("Atlas's memory: the newest notes, then what the last search found; an earl
     await finds("third");
     assert.match(main(hand), /Memory is off\./);
     core.on("memory.search", () => ({ hits: [] }));
-    await finds("fourth");
-    assert.match(main(hand), /Nothing matches “fourth”/);
+    await finds("third");
+    assert.match(main(hand), /Nothing matches “third”\./, "the same words again are asked again");
+    // it is still being indexed, it can't be read, and there is nothing
+    await finds("");
+    for (const [more, says, not] of [[{ memory_indexing: true }, /still being indexed/, /remembered yet/], [{ notes_problem: "The notes can't be read." }, /The notes can't be read\./, /remembered yet|being indexed/], [{}, /Nothing remembered yet\./, /being indexed|can't be read/]] as const) {
+      core.show({ atlas: { ...desk().atlas!, ...more } });
+      await hand.pass();
+      assert.match(main(hand), says);
+      assert.doesNotMatch(main(hand), not);
+    }
   });
 });
 
@@ -348,6 +443,23 @@ test("Atlas's log: who changed what, read again after a change, and Undo says wh
   });
 });
 
+test("Atlas's log: while it is read again there is no Undo of what was read before, and without the right to it, it is gone", async () => {
+  await onScreen({}, async ({ hand, core }) => {
+    await hand.press(/^Atlas/);
+    await hand.press("Log");
+    core.on("ledger.list", () => LATER);
+    core.show({ atlas: { ...desk().atlas!, last_change: "chg_9" } });
+    await hand.pass();
+    assert.deepEqual([/Reading…/.test(main(hand)), hand.buttons("Undo").length], [true, 0]);
+    core.finish(core.running("ledger.list"), { changes: [] });
+    await hand.pass();
+    assert.match(main(hand), /No changes yet/);
+    core.show({ actions: { can: ["session.focus", "session.show_none", "ledger.undo"] } });
+    await hand.pass();
+    assert.deepEqual([hand.buttons(/^(Log|Memory)$/).length, /Changes made/.test(main(hand))], [0, false]);
+  });
+});
+
 // ---- settings
 
 test("settings: the look goes to the core, terminals' letters stay here, and what is only the machine's isn't shown", async () => {
@@ -363,7 +475,7 @@ test("settings: the look goes to the core, terminals' letters stay here, and wha
     await hand.press("Text larger");
     assert.match(dialog(), /14 px/);
     assert.equal(hand.sent().length, length);
-    assert.match(dialog(), /Claude Code · home.*Max.*Limit reached.*Five hours.*40%.*Deckhand 2\.0\.0 · What agents may do: Custom, set on .* only.*2\.1\.0 is out/s);
+    assert.match(dialog(), /Claude Code · home.*Max.*Limit reached.*Five hours.*40%.*Deckhand 2\.0\.0 · Overall level of what agents may do: Balanced, set on .* only.*2\.1\.0 is out/s);
     assert.doesNotMatch(dialog(), /private/);
     await hand.press("Read usage again");
     assert.equal(hand.sent().at(-1)?.type, "usage.refresh");

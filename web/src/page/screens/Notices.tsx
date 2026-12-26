@@ -4,16 +4,16 @@ import type { NoticeKind, NoticeRow } from "../../net/protocol.ts";
 import { Empty, Row } from "../../ui/kit.tsx";
 import { usePage, useShown, useViews } from "../app/context.ts";
 import { goesBy, type Page } from "../store/page.ts";
-import { spaceName, spaceOf } from "../store/select.ts";
+import { jobsHere, spaceName, spaceOf } from "../store/select.ts";
 import { ago, Press } from "./look.tsx";
 
 const DOTS: { readonly [K in NoticeKind]: string } = { waiting: "bg-warning", error: "bg-danger", exited: "bg-danger", finished: "bg-success", job: "bg-info", service: "bg-info", plugin: "bg-info", agent: "bg-info" };
 
 /** What a tap on one does, as far as this browser may: it is read, and what it is about is shown. */
 function steps(page: Page, { notice, read, session, tab, conversation, job }: NoticeRow): (() => void)[] {
-  const { core } = page, { sessions, tabs, history, jobs } = core.shown.getState().views, all: (() => void)[] = [], known = tab && tabs?.[tab] ? tab : null;
+  const { core } = page, { views } = core.shown.getState(), { sessions, tabs, history } = views, all: (() => void)[] = [], known = tab && tabs?.[tab] ? tab : null;
   if (!read && core.can("notice.mark_read")) all.push(() => void page.run("notice.mark_read", { which: { notice } }));
-  if (job && jobs?.jobs.some((it) => it.job === job)) all.push(() => page.toPage("jobs", null, job));
+  if (jobsHere(views).some((it) => it.job === job)) all.push(() => page.toPage("jobs", null, job));
   else if (session && sessions?.[session]) {
     if (core.can(goesBy(known))) all.push(() => page.toSession(session, known));
   } else if (conversation && history?.[conversation] && core.can("session.open")) all.push(() => void page.resumes(conversation));

@@ -54,7 +54,7 @@ function Tab({ row, isOn }: { row: TabRow; isOn: boolean }) {
 }
 function NewShell({ isSmall }: { isSmall?: boolean }) {
   const page = usePage(), session = usePlace()?.session;
-  return session ? <Press command="shell.open" icon="terminal" {...(isSmall ? { intent: "ghost", label: "New shell" } : { children: "New shell" })} does={() => page.newShell(session)} /> : null;
+  return session ? <Press key={session} command="shell.open" icon="terminal" {...(isSmall ? { intent: "ghost", label: "New shell" } : { children: "New shell" })} does={() => page.newShell(session)} /> : null;
 }
 export function More() {
   const page = usePage();
@@ -91,7 +91,7 @@ export function SessionActions() {
   const { session } = row, isPinned = row.pinned !== undefined;
   const does = (what: (page: Page) => Promise<unknown>) => () => (page.opens(null), void what(page));
   return (
-    <div class="flex flex-col">
+    <div key={`${session} ${agent} ${isPinned}`} class="flex flex-col">
       <p class="flex items-center gap-2 px-3 pb-2 text-md text-secondary"><span class="min-w-0 truncate">{row.title}</span><MarkBadge mark={row.mark} /></p>
       <May command="session.pin"><Row title={isPinned ? "Unpin" : "Pin"} onClick={does(() => page.run("session.pin", { what: { kind: "session", session }, pinned: !isPinned }))} /></May>
       <May command="session.mark_unread"><Row title="Mark as not seen" onClick={does(() => page.run("session.mark_unread", { session, unread: true }))} /></May>
@@ -118,7 +118,7 @@ function Shown({ row }: { row: TabRow }) {
       return (
         <div class="flex min-h-0 flex-1 flex-col">
           <parts.Terminal core={core} tab={tab} isShown={isFree} />
-          <NotRunning row={row} />
+          <NotRunning key={tab} row={row} />
         </div>
       );
     case "doc":

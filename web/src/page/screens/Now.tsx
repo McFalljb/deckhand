@@ -3,13 +3,13 @@
 import type { AttentionRow } from "../../net/protocol.ts";
 import { Button, Card, Empty, Section } from "../../ui/kit.tsx";
 import { useGoes, usePage, useViews } from "../app/context.ts";
-import { atRest } from "../store/select.ts";
+import { atRest, jobsHere } from "../store/select.ts";
 import { FromAgent, There, Waiting } from "./Answer.tsx";
 import { about, MarkBadge, SessionLine } from "./look.tsx";
 
 /** `isFirst`: of those about its tab. What the agent there says stands only in that one. */
 function Needing({ row, isFirst }: { row: AttentionRow; isFirst: boolean }) {
-  const { session, tab, ask, job } = row, page = usePage(), there = useGoes(session, tab), goes = job ? () => page.toPage("jobs", null, job) : there;
+  const { session, tab, ask, job } = row, page = usePage(), there = useGoes(session, tab), isHere = useViews((views) => jobsHere(views).some((it) => it.job === job)), goes = isHere ? () => page.toPage("jobs", null, job) : there;
   const asked = useViews((views) => views.confirmations?.[ask!]), sub = useViews((views) => (views.sessions?.[session!] ? about(views.sessions[session!]!)(views) : (views.jobs?.jobs.find((it) => it.job === job)?.last?.needs_you?.[0] ?? "")));
   return (
     <Card>

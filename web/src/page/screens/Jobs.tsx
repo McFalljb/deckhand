@@ -4,7 +4,7 @@ import type { JobRow, RunRow, RunStatus } from "../../net/protocol.ts";
 import { Badge, Card, Empty, Row, Section, type Tone } from "../../ui/kit.tsx";
 import { useHost, usePage, useUi, useViews } from "../app/context.ts";
 import { Markdown } from "../doc/Markdown.tsx";
-import { machineName, spaceName } from "../store/select.ts";
+import { jobsHere, machineName, spaceName } from "../store/select.ts";
 import { ago, May, Press, Read } from "./look.tsx";
 
 type Says = readonly [string, Tone] | null;
@@ -28,42 +28,41 @@ function saysOf(row: JobRow): Says {
 const endOf = (last: RunRow | undefined) => last?.ended ?? last?.started;
 
 export function Jobs() {
-  const job = useUi((it) => it.job), jobs = useViews((views) => views.jobs), row = jobs?.jobs.find((it) => it.job === job);
-  if (!jobs) return <Empty>Nothing is known of the jobs yet.</Empty>;
+  const job = useUi((it) => it.job), isKnown = useViews((views) => !!views.jobs), row = useViews((views) => jobsHere(views).find((it) => it.job === job));
+  if (!isKnown) return <Empty>Nothing is known of the jobs yet.</Empty>;
   if (!job) return <All />;
   return row ? <Job key={job} row={row} /> : <Empty>This job isn't listed any more.</Empty>;
 }
 function All() {
-  const page = usePage(), host = useHost(), { jobs, broken, paused, no_folder, limit_reached } = useViews((views) => views.jobs!), there = useViews((views) => jobs.map((it) => machineName(views, it.job)));
-  const rows = (isHere: boolean) => jobs.flatMap((row, n) => (!there[n] === isHere ? [<Line key={row.job} row={row} machine={there[n]} />] : []));
-  const all = { which: { all: true } } as const, elsewhere = rows(false);
+  const page = usePage(), host = useHost(), { jobs, broken, paused, no_folder, limit_reached } = useViews((views) => views.jobs!), here = useViews(jobsHere), elsewhere = jobs.filter((it) => !here.includes(it));
+  const all = { which: { all: true } } as const;
   const pauses = paused ? <Press key="resume" command="job.resume" does={() => page.run("job.resume", all)}>Resume all</Press> : <Press key="pause" command="job.pause" does={() => page.run("job.pause", all)}>Pause all</Press>;
   return (
     <div class="flex flex-col gap-5 p-2">
       {limit_reached ? <Empty>The spending limit is reached. No job starts until it resets.</Empty> : null}
-      <Section title="Jobs" count={jobs.length} end={jobs.length ? pauses : null}>
-        {jobs.length || broken.length ? null : <Empty>{no_folder ? `No folder for jobs is chosen yet: do that on ${host}.` : `No jobs yet. Ask Atlas for one, or make one in Deckhand on ${host}.`}</Empty>}
-        {rows(true)}
+      <Section title="Jobs" count={here.length} end={here.length ? pauses : null}>
+        {here.length || broken.length ? null : <Empty>{no_folder ? `No folder for jobs is chosen yet: do that on ${host}.` : `No jobs yet. Ask Atlas for one, or make one in Deckhand on ${host}.`}</Empty>}
+        {here.map((it) => <Line key={it.job} row={it} goes={() => page.toPage("jobs", null, it.job)} />)}
       </Section>
-      {elsewhere.length ? <Section title="On other machines">{elsewhere}</Section> : null}
+      {elsewhere.length ? <Section title="On other machines">{elsewhere.map((it) => <Line key={it.job} row={it} />)}</Section> : null}
       {broken.length ? <Section title="Can't be read">{broken.map((it) => <div key={it.note} class="px-3 py-1"><p class="break-words text-md">{it.name}</p><p class="break-words text-sm text-danger">{it.why}</p></div>)}</Section> : null}
     </div>
   );
 }
-function Line({ row, machine }: { row: JobRow; machine: string }) {
-  const page = usePage(), says = saysOf(row);
-  return <Row title={row.name} sub={[machine, row.last?.headline || row.schedule_words].filter(Boolean).join(" · ")} end={says ? <Badge tone={says[1]}>{says[0]}</Badge> : <span class="text-sm text-muted">{ago(endOf(row.last))}</span>} onClick={() => page.toPage("jobs", null, row.job)} />;
+function Line({ row, goes }: { row: JobRow; goes?: () => void }) {
+  const says = saysOf(row), machine = useViews((views) => machineName(views, row.job)), needs = goes || !waits(row) ? "" : row.last!.needs_you!.join(" · ");
+  return <Row title={row.name} sub={[machine, needs || row.last?.headline || row.schedule_words].filter(Boolean).join(" · ")} end={says ? <Badge tone={says[1]}>{says[0]}</Badge> : <span class="text-sm text-muted">{ago(endOf(row.last))}</span>} onClick={goes} />;
 }
 
 /** What each button does is said with the run that the user saw. */
 function Job({ row }: { row: JobRow }) {
-  const page = usePage(), { job, last, current, note } = row, says = saysOf(row), which = { job }, isRemote = useViews((views) => machineName(views, job));
+  const page = usePage(), { job, last, current, note } = row, says = saysOf(row), which = { job };
   const owner = useViews((views) => row.owner_name ?? (row.project && spaceName(views, row.project))), next = row.next && row.enabled && !row.paused ? `next ${new Date(row.next).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` : "";
   return (
     <div class="flex flex-col gap-5 p-2">
       <div class="flex flex-col gap-1 px-3">
         <h1 class="flex items-center gap-2 text-xl font-semibold"><span class="truncate">{row.name}</span>{says ? <Badge tone={says[1]}>{says[0]}</Badge> : null}</h1>
-        <p class="break-words text-sm text-muted">{[isRemote, row.schedule_words, next, owner, note?.model].filter(Boolean).join(" · ")}</p>
+        <p class="break-words text-sm text-muted">{[row.schedule_words, next, owner, note?.model].filter(Boolean).join(" · ")}</p>
       </div>
       <div class="flex flex-wrap gap-2 px-3">
         {current

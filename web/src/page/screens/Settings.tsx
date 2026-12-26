@@ -4,18 +4,18 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useReducer, useState } from "preact/hooks";
 import { unpair } from "../../api.ts";
-import type { Appearance, Preset, Setting, TextSize, UsageRow } from "../../net/protocol.ts";
+import type { Appearance, Setting, TextSize, UsageRow } from "../../net/protocol.ts";
 import { currentPushEnv, disablePush, enablePush, fetchPushConfig, pushSupportState, sendTestPush, type PushSupportState } from "../../push.ts";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../../termtouch.ts";
 import { THEMES } from "../../theme.gen.ts";
-import { resolveTheme } from "../../theme.ts";
 import { Badge, Button, Chip, Empty, Section } from "../../ui/kit.tsx";
 import { byName } from "../app/browser.ts";
 import { useHost, usePage, useViews } from "../app/context.ts";
 import { ago, May, nameOf, Press } from "./look.tsx";
 
 const SIZES: readonly TextSize[] = ["small", "medium", "default", "large"];
-const MODES: readonly Appearance[] = ["system", "light", "dark"];
+export const MODES: readonly Appearance[] = ["light", "dark", "system"];
+export const LOOKS = Object.entries(THEMES).map(([name, { label }]) => [name, label] as const);
 const named = (value: string) => value[0].toUpperCase() + value.slice(1);
 
 export function Settings() {
@@ -40,7 +40,7 @@ function Look() {
   const set = byName(settings), sets = (setting: Setting) => void page.run("setting.set", { setting }), isStill = !!set.reduce_motion;
   return (
     <div class="flex flex-col gap-3">
-      <Choice title="Theme" options={Object.entries(THEMES).map(([name, { label }]) => [name, label])} value={resolveTheme(set.theme)} picks={(value) => sets({ name: "theme", value })} />
+      <Choice title="Theme" options={LOOKS} value={set.theme} picks={(value) => sets({ name: "theme", value })} />
       <Choice title="Light or dark" options={MODES.map((it) => [it, named(it)])} value={set.appearance} picks={(value) => sets({ name: "appearance", value })} />
       <Choice title="Text size" options={SIZES.map((it) => [it, named(it)])} value={set.text_size} picks={(value) => sets({ name: "text_size", value })} />
       <Choice title="Reduce motion" options={[["on", "On"], ["off", "Off"]]} value={isStill ? "on" : "off"} picks={(value) => sets({ name: "reduce_motion", value: value === "on" })} />
@@ -164,9 +164,8 @@ function Usage() {
   );
 }
 
-const CAREFUL: { readonly [P in Preset]: string } = { strict: "Strict", balanced: "Balanced", free: "Free", custom: "Custom" };
 function About() {
   const host = useHost(), status = useViews((views) => views.status), policy = useViews((views) => views.settings?.policy), next = status?.update.version;
-  const may = policy && `What agents may do: ${CAREFUL[policy.names.tab_agent ?? policy.level]}, set on ${host} only`;
+  const may = policy && `Overall level of what agents may do: ${named(policy.level)}, set on ${host} only`;
   return <Line title={host} sub={[status && `Deckhand ${status.version}`, may].filter(Boolean).join(" · ")}>{next && next !== status.version ? <Badge tone="info">{next} is out</Badge> : null}</Line>;
 }

@@ -10,6 +10,7 @@ import { Now } from "../screens/Now.tsx";
 import { More, Work } from "../screens/Session.tsx";
 import { Spaces } from "../screens/Spaces.tsx";
 import type { PageName } from "../store/page.ts";
+import { jobsHere } from "../store/select.ts";
 import { usePage, usePlace, useSpace, useUi, useViews } from "./context.ts";
 
 export const PAGES: { readonly [P in PageName]: { readonly title: string; readonly icon: IconName; readonly Body: () => preact.JSX.Element } } = {
@@ -20,7 +21,7 @@ export const PAGES: { readonly [P in PageName]: { readonly title: string; readon
 };
 export const PAGE_NAMES = Object.keys(PAGES) as PageName[];
 const COUNTS: { readonly [P in PageName]: (views: Views) => number } = {
-  now: ({ attention }) => attention?.rows.length ?? 0, spaces: () => 0, atlas: ({ atlas, attention }) => (attention?.proposals ?? 0) + (atlas?.unread ?? 0), jobs: ({ jobs }) => jobs?.unread ?? 0,
+  now: ({ attention }) => attention?.rows.length ?? 0, spaces: () => 0, atlas: ({ atlas, attention }) => (attention?.proposals ?? 0) + (atlas?.unread ?? 0), jobs: (views) => jobsHere(views).reduce((n, it) => n + it.unread, 0),
 };
 /** What waits there for the user. */
 export const useCount = (name: PageName): number => useViews(COUNTS[name]);

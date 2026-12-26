@@ -18,11 +18,12 @@ import type { Confirm } from "../../net/asks.ts";
 import type { Core, Runs } from "../../net/core.ts";
 import type { AccountName, Commands, ConversationId, HarnessId, JobId, Line, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
+import { Documents } from "../doc/documents.ts";
 import type { Parts } from "../parts.ts";
 import { words } from "../words.ts";
 import { close, sameStore, type Asks, type Closes } from "./closing.ts";
 import { allOver, isEmpty, newDrafts } from "./drafts.ts";
-import { CHATS, type Space } from "./select.ts";
+import { CHATS, type Picked, type Space } from "./select.ts";
 
 export type PageName = "now" | "spaces" | "atlas" | "jobs";
 export type Drawer = "sessions" | "tabs" | "notices" | "session" | "new" | "settings";
@@ -69,6 +70,19 @@ export const isCovered = ({ drawer, sheet, palette }: Ui): boolean => drawer !==
 /** What goes to a tab, or to a session. */
 export const goesBy = (tab: TabId | null | undefined): "tab.focus" | "session.focus" => (tab ? "tab.focus" : "session.focus");
 
+/** What an agent is started with. `model` and `asks` aren't sent: they are what the user read, so another one is another start. */
+interface Start extends Picked {
+  readonly harness: HarnessId;
+  readonly account?: AccountName;
+  readonly model?: Line;
+  readonly asks: boolean;
+}
+/** A press as the whole thing that it does: something below, with all that it is for. */
+export type Act = { [M in Does]: readonly [M, ...Parameters<Page[M]>] }[Does];
+type Does = "toSession" | "toPage" | "looksInto" | "toNextNeeding" | "opens" | "newShell" | "resumesAgent" | "restarts" | "closes" | "starts" | "run" | "toLine";
+/** Which one it is. A button has it as its `key`: if it would do another thing by now, it is another button. */
+export const keyOf = (act: Act): string => JSON.stringify(act);
+
 export class Page {
   readonly core: Core;
   readonly parts: Parts;
@@ -77,6 +91,8 @@ export class Page {
   private readonly timers = new Set<number>();
   private readonly offs: (() => void)[];
   private toasts = 0;
+  /** How often the user has gone somewhere. */
+  private moves = 0;
   /** Which one it is, of those that this page has had. */
   private pairing = 0;
   /** The core's last word to this page on who it is, of a link that was live. */
@@ -95,6 +111,8 @@ export class Page {
       core.shown.subscribe(({ welcome, views, link }, before) => {
         if ((!welcome && before.welcome) || (link.is === "unpaired" && before.link.is !== "unpaired")) this.endsPairing();
         else if (welcome && before.welcome && welcome.store_epoch !== before.welcome.store_epoch) this.endsStore();
+        // (what is marked or chosen there is of the views of that link)
+        if (before.link.is === "live" && link.is !== "live") this.ui.setState(({ drawer }) => ({ palette: null, drawer: drawer === "new" ? null : drawer }));
         if (welcome && welcome === this.knownBy) this.was = placeOf(this.ui.getState(), views);
       }),
     ];
@@ -130,6 +148,7 @@ export class Page {
 
   /** Goes there now, or once the link is live. */
   async goes(to: Place): Promise<void> {
+    this.moves++;
     const { is } = this.core.shown.getState().link;
     if (is === "unpaired") return;
     if (is !== "live") {
@@ -171,6 +190,12 @@ export class Page {
 
   // ---- what the user does
 
+  does([name, ...args]: Act): void {
+    void (this[name] as (...args: unknown[]) => unknown).apply(this, args);
+  }
+  toLine(tab: TabId, line: number, _name: string): void {
+    if (!Documents.get(this.core).does(tab, { line })) this.says("This file isn't open in an editor here.", true);
+  }
   /** Runs a command, and says how it ended unless it is just done. Whoever calls this shows until then that it goes on. */
   run<C extends Runs>(type: C, args: Commands[C]["arguments"]): Promise<Ended<C>> {
     return this.told(this.core.run(type, args));
@@ -193,9 +218,8 @@ export class Page {
   resumes(conversation: ConversationId): Promise<unknown> {
     return this.shows(this.run("session.open", { conversation, size: this.size() }));
   }
-  /** A session of its own. `revision`: that of the project on another machine as it was when the user chose it. If that is another by
-   *  now, the core refuses. */
-  async starts(harness: HarnessId, account: AccountName | undefined, space: Space, revision: Line | undefined): Promise<void> {
+  /** A session of its own. */
+  async starts({ harness, account, space, revision }: Start): Promise<void> {
     const place = { kind: "session", ...(space !== CHATS && { project: space }) } as const;
     const ended = await this.shows(this.run("agent.start", { harness, place, ...(account && { account }), ...(revision && { launch_revision: revision }), size: this.size() }));
     if (ended.end === "ok" && ended.reply.warnings?.length) this.says(ended.reply.warnings.join(" "), true);
@@ -218,10 +242,10 @@ export class Page {
     const ended = await this.run("agent.restart", { which: { kind: "one", agent } });
     if (ended.end === "ok" && ended.reply.cant.length) this.says("Deckhand couldn't restart this agent.", true);
   }
-  /** What was opened comes to the front, if the core hasn't put it there. */
+  /** What was opened comes to the front, if the core hasn't put it there and the user hasn't chosen anything else since. */
   private async shows<C extends "session.open" | "shell.open" | "agent.start" | "atlas.start" | "session.next_needing_you">(opens: Promise<Ended<C>>): Promise<Ended<C>> {
-    const isSame = sameStore(this.core), opened = await opens;
-    if (opened.end !== "ok" || !isSame()) return opened;
+    const isSame = sameStore(this.core), { moves } = this, { drawer: from } = this.ui.getState(), opened = await opens, { drawer } = this.ui.getState();
+    if (opened.end !== "ok" || !isSame() || moves !== this.moves || (drawer && drawer !== from)) return opened;
     const { session, tab = null } = opened.reply as { readonly session?: SessionId; readonly tab?: TabId };
     if (!session) return opened;
     this.ui.setState({ drawer: null });

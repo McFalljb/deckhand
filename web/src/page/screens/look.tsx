@@ -1,7 +1,7 @@
 // The small things that every screen is made of.
 
 import type { ComponentChildren, ComponentProps } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Runs } from "../../net/core.ts";
 import type { CommandName, Commands, Mark, SessionRow, TabRow, Views } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
@@ -60,15 +60,17 @@ export function SessionLine({ row, isOn }: { row: SessionRow; isOn?: boolean }) 
 }
 
 /** What the core answers to a question that changes nothing: asked again for other `args`, when `since` moves, and over each new link.
- *  Until it has answered, and if it couldn't be read, that is said. */
+ *  An answer is of one asking, so while a new one runs an older one isn't here. Until then, and if it couldn't be read, that is said. */
 export function Read<C extends Runs>({ command, args, since, children }: { command: C; args: Commands[C]["arguments"]; since?: unknown; children: (reply: Commands[C]["reply"]) => ComponentChildren }) {
-  const { core } = usePage(), may = useCan(core, command), no = useShown((it) => it.link.no), key = JSON.stringify(args);
-  const [got, set] = useState<{ readonly key: string; readonly ended: Ended<C> } | null>(null);
+  const { core } = usePage(), may = useCan(core, command), no = useShown((it) => it.link.no), asking = useRef("");
+  // (without a link the last one stays to be read)
+  if (may) asking.current = JSON.stringify([command, args, since, no]);
+  const [got, set] = useState<{ readonly asking: string; readonly ended: Ended<C> } | null>(null), { current } = asking;
   useEffect(() => {
     let isOver = !may;
-    if (may) void core.run(command, args).then((ended) => isOver || set({ key, ended }));
+    if (may) void core.run(command, args).then((ended) => isOver || set({ asking: current, ended }));
     return () => void (isOver = true);
-  }, [core, command, may, no, key, since]);
-  if (got?.key !== key) return <Empty>Reading…</Empty>;
+  }, [core, may, current]);
+  if (got?.asking !== current) return <Empty>Reading…</Empty>;
   return <>{got.ended.end === "ok" ? children(got.ended.reply) : <Empty>{words(got.ended) ?? "The answer to that was lost."}</Empty>}</>;
 }

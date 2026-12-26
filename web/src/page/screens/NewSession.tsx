@@ -2,11 +2,12 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import type { AccountName, Line, StartRow, StartState, Views } from "../../net/protocol.ts";
+import type { AccountName, StartRow, StartState, Views } from "../../net/protocol.ts";
 import { Badge, Button, Empty, Row, Section } from "../../ui/kit.tsx";
 import { Icon } from "../../app/icons.tsx";
-import { useHost, usePage, usePlace, useSpace, useViews } from "../app/context.ts";
-import { CHATS, machineIn, machineName, projects, spaceName, spaceOf, type Space } from "../store/select.ts";
+import { useHost, usePage, usePlace, useShown, useSpace, useViews } from "../app/context.ts";
+import { keyOf } from "../store/page.ts";
+import { CHATS, machineIn, machineName, projects, spaceName, spaceOf, type Picked, type Space } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
 import { May } from "./look.tsx";
 
@@ -21,36 +22,31 @@ export const startsIn = (space: Space) => ({ start }: Views): readonly StartRow[
   return rows && [...rows].sort((a, b) => Number(b.harness === start?.last) - Number(a.harness === start?.last));
 };
 
-/** `revision`: as it was when the user chose this place, so that nothing starts in another folder that has its name by then. */
-interface Picked {
-  readonly space: Space;
-  readonly revision?: Line;
-}
 export function NewSession() {
-  const page = usePage(), mayStart = useMayEver(page.core, "agent.start"), place = usePlace(), looked = useSpace(), session = useViews((views) => views.sessions?.[place?.session!]), rows = useViews((views) => views.projects);
-  const pick = (space: Space): Picked => ({ space, revision: space === CHATS ? undefined : rows?.[space]?.launch_revision });
-  const [picked, setPicked] = useState(() => { const from = session ? spaceOf(session) : looked; return from && pick(from); });
-  const [isStarting, setStarting] = useState(false), name = useViews((views) => (picked ? spaceName(views, picked.space) : "")), starts = useViews((views) => (picked ? startsIn(picked.space)(views) : undefined));
-  if (!picked || !name) return <Where picks={(space) => setPicked(pick(space))} />;
-  const begins = (row: StartRow, account?: AccountName) => {
-    setStarting(true);
-    void page.starts(row.harness, account, picked.space, picked.revision).finally(() => setStarting(false));
-  };
+  const page = usePage(), mayStart = useMayEver(page.core, "agent.start"), place = usePlace(), looked = useSpace(), session = useViews((views) => views.sessions?.[place?.session!]), projects = useViews((views) => views.projects);
+  const [picked, picks] = useState(() => { const from = session ? spaceOf(session) : looked; return from && pick(from, projects); });
+  // (at the link, so that this stays true when the drawer is closed and opened again)
+  const isStarting = useShown(({ open }) => [...open.values()].some((it) => it.command === "agent.start"));
+  const name = useViews((views) => (picked ? spaceName(views, picked.space) : "")), starts = useViews((views) => (picked ? startsIn(picked.space)(views) : undefined));
+  if (!picked || !name) return <Where picks={picks} />;
   const accountsOf = ({ account, accounts = [] }: StartRow) => (account ? [account, ...accounts.filter((it) => it !== account)] : accounts.length ? accounts : [undefined]);
+  const all = starts?.flatMap((row) => accountsOf(row).map((account) => ({ row, account, act: ["starts", { ...picked, harness: row.harness, account, model: row.model, asks: !row.skips_permissions }] as const })));
   return (
-    <Section title={`In ${name}`} end={<Button onClick={() => setPicked(null)}>Change</Button>}>
+    <Section title={`In ${name}`} end={<Button onClick={() => picks(null)}>Change</Button>}>
+      {isStarting ? <Empty>An agent is being started…</Empty> : null}
       {starts ? null : <Empty>It isn't known yet what can be started there.</Empty>}
       {starts?.length === 0 ? <Empty>No agent is installed there.</Empty> : null}
-      {starts?.flatMap((row) => accountsOf(row).map((account) => <Start key={`${row.harness} ${account}`} row={row} account={account} begins={isStarting || !mayStart ? undefined : () => begins(row, account)} />))}
+      {all?.map(({ act, row, account }) => <Start key={keyOf(act)} row={row} account={account} begins={isStarting || !mayStart ? undefined : () => page.does(act)} />)}
     </Section>
   );
 }
-function Where({ picks }: { picks: (space: Space) => void }) {
+const pick = (space: Space, projects: Views["projects"]): Picked => ({ space, revision: space === CHATS ? undefined : projects?.[space]?.launch_revision });
+function Where({ picks }: { picks: (it: Picked) => void }) {
   const all = useViews(projects), machineOf = useViews((views) => Object.fromEntries(all.map(({ project }) => [project, machineName(views, project)])));
   return (
     <Section title="Where">
-      <Row lead={<Icon name="now" class="text-muted" />} title="Chats" sub="Without a project" onClick={() => picks(CHATS)} />
-      {all.map(({ project, name, missing }) => <Row key={project} lead={<Icon name="folder" class="text-muted" />} title={name} sub={missing ? "Its folder isn't there any more" : machineOf[project]} onClick={missing ? undefined : () => picks(project)} />)}
+      <Row lead={<Icon name="now" class="text-muted" />} title="Chats" sub="Without a project" onClick={() => picks({ space: CHATS })} />
+      {all.map(({ project, name, missing, launch_revision: revision }) => <Row key={`${project} ${revision}`} lead={<Icon name="folder" class="text-muted" />} title={name} sub={missing ? "Its folder isn't there any more" : machineOf[project]} onClick={missing ? undefined : () => picks({ space: project, revision })} />)}
     </Section>
   );
 }

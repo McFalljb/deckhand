@@ -2,7 +2,8 @@
 
 import { useEffect } from "preact/hooks";
 import type { Setting } from "../../net/protocol.ts";
-import { applyLook, resolveMode, resolveTheme } from "../../theme.ts";
+import { DEFAULT_THEME, THEMES, type ThemeName } from "../../theme.gen.ts";
+import { applyLook, resolveMode } from "../../theme.ts";
 import { IS_MAC, paletteKey } from "../../app/ctx.ts";
 import type { Page } from "../store/page.ts";
 import { useViews } from "./context.ts";
@@ -70,9 +71,9 @@ export function useLook(): void {
   const settings = useViews((views) => views.settings?.settings);
   useEffect(() => {
     if (!settings) return;
-    const set = byName(settings), light = window.matchMedia(LIGHT), { dataset } = document.documentElement;
+    const set = byName(settings), theme = Object.hasOwn(THEMES, set.theme ?? "") ? (set.theme as ThemeName) : DEFAULT_THEME, light = window.matchMedia(LIGHT), { dataset } = document.documentElement;
     dataset.text = set.text_size ?? "default";
     dataset.still = set.reduce_motion ? "1" : "";
-    return watch(() => applyLook(resolveTheme(set.theme), resolveMode(set.appearance, light.matches)), [light, "change"]);
+    return watch(() => applyLook(theme, resolveMode(set.appearance, light.matches)), [light, "change"]);
   }, [settings]);
 }

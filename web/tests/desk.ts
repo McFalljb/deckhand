@@ -42,7 +42,7 @@ export function desk(): Views {
       tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "tasks", title: "Tasks", rows: [{ id: "r1", text: "Build", actions: [{ id: "stop", label: "Stop it" }] }] }] }), { mark: "working" }),
       tab("tab_11", "ses_1", { kind: "shell", state: "exited" }), tab("tab_12", "ses_1", { kind: "doc", view: "editor", path: "a.txt", doc: "doc_1" }), tab("tab_13", "ses_1", { kind: "changes", root: `@${"0".repeat(32)}/w` }),
       tab("tab_14", "ses_1", { kind: "browser", url: "https://a.b", loading: false, page: "open", private_page: false, per_cent_zoom: 100 }), tab("tab_15", "ses_1", { kind: "shell", state: "running" }),
-      tab("tab_20", "ses_2", agentIn(2), { mark: "waiting" }), tab("tab_30", "ses_3", agentIn(3, { action_items: [SAY_MORE] }), { mark: "question" }), tab("tab_40", "ses_4", agentIn(4)), tab("tab_50", "ses_5", { kind: "atlas", page: "inbox" }, { pinned: true }),
+      tab("tab_20", "ses_2", agentIn(2), { mark: "waiting" }), tab("tab_30", "ses_3", agentIn(3, { action_items: [SAY_MORE] }), { mark: "question" }), tab("tab_40", "ses_4", agentIn(4)), tab("tab_50", "ses_5", agentIn(5), { pinned: true }),
     ]),
     agents: keyed("agent", [agent(1), agent(2, { harness: "claude" }), agent(3), agent(4, { last_message: "All is done." })]),
     atlas: { name: "Atlas", open: false, mark: "quiet", unread: 0, proposals: [], memory_indexing: false, session: "ses_5" },

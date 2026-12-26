@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AskRow, CommandName, Refusal, Views } from "../src/net/protocol.ts";
 import { destination } from "../src/page/app/routes.ts";
-import { inBrowser } from "./browser.ts";
+import { BROWSERS_COMMANDS, inBrowser } from "./browser.ts";
 import { large, LATER, refuse } from "./core.ts";
 import { agentIn, asked, at, bell, crashed, desk, keyed, job, keys, needs, onScreen, tab, type Hand, type OnScreen } from "./desk.ts";
 import { FakeEvent, type FakeElement } from "./fakedom.ts";
@@ -309,12 +309,34 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   settings: ({ hand }) => hand.press("Settings"),
   "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
 };
-/** What these screens send. What else a browser may do belongs to the screens that come. */
-const SENDS: readonly CommandName[] = [
-  "action_item.answer", "agent.restart", "agent.resume", "agent.send", "agent.start", "ask.answer", "atlas.start", "confirm.accept", "confirm.cancel", "job.follow_up", "job.mark_read", "job.pause", "job.report", "job.resume", "job.run", "job.set_enabled", "job.stop",
-  "ledger.list", "ledger.undo", "machine.connect", "memory.search", "notice.clear", "notice.mark_read", "panel.action", "project.select", "session.close", "session.focus", "session.mark_unread", "session.next_needing_you",
-  "session.open", "session.pin", "session.show_none", "setting.set", "shell.open", "tab.close", "tab.focus", "usage.refresh",
-];
+/** Every command that a browser may send: where it is sent from the page, or what has it. */
+const HERE: { readonly [where: string]: readonly CommandName[] } = {
+  "the page itself": ["session.show_none", "session.focus", "tab.focus"], approvals: ["confirm.accept", "confirm.cancel"], answers: ["action_item.answer", "agent.send", "ask.answer", "panel.action"],
+  sessions: ["agent.restart", "agent.resume", "session.close", "session.mark_unread", "session.pin", "shell.open", "tab.close"], spaces: ["machine.connect", "project.select", "session.open"], notices: ["notice.clear", "notice.mark_read"],
+  palette: ["session.next_needing_you"], "a new session": ["agent.start"], settings: ["setting.set", "usage.refresh"], Atlas: ["atlas.start", "ledger.list", "ledger.undo", "memory.search"],
+  jobs: ["job.follow_up", "job.mark_read", "job.pause", "job.report", "job.resume", "job.run", "job.set_enabled", "job.stop"],
+};
+const SENDS = Object.values(HERE).flat();
+const NOT_HERE: { readonly [what: string]: string } = {
+  "the documents": "doc.close doc.compare doc.edit doc.image doc.keep doc.open doc.redo doc.reload doc.save doc.undo",
+  "the link": "request.outcome",
+  "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state changes.list comment.list file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list service.list plugin.list",
+  "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link",
+  "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview setup.open quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group",
+  "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions",
+  "nobody yet": "request.cancel doc.recover agent.stop agent.dismiss_banner",
+  "W5-C S": "agent.status",
+  "W5-C P": "service.start service.stop service.restart plugin.check plugin.propose plugin.disable plugin.revert plugin.open plugin.pause_all plugin.action",
+  "W5-C F": "file.find file.search file.create file.create_folder file.move file.copy file.trash file.restore file.copy_path file.open file.show file_tree.expand file_tree.collapse_all file_tree.reveal file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page",
+  "W5-C C": "changes.open changes.select changes.stage changes.unstage changes.discard changes.commit changes.diff_file comment.add comment.edit comment.delete comment.resolve comment.clear comment.send comment.keep",
+  "W5-C L": "project.add project.rename project.forget_missing worktree.list worktree.remove worktree.session session.hide session.mark_all_read conversation.search conversation.info conversation.rename atlas.draft",
+  "W5-C X": "project.rescan setup.refresh_shell_env agent.reload agent.reload_later agent.account.remove agent.account.rename library.instructions memory.open memory.note memory.rebuild skill.write job.runs job.create job.trash job.set_owner job.open job.set_limits",
+};
+const COMMANDS_NOT_HERE = Object.values(NOT_HERE).flatMap((it) => it.split(" ")) as CommandName[];
+
+test("each command that a browser may send is sent by a screen, or something else has it", () => {
+  assert.deepEqual([...SENDS, ...COMMANDS_NOT_HERE].sort(), [...BROWSERS_COMMANDS].sort());
+});
 
 test("every control on every screen has a name and is at least 44 x 44 px, and smaller only for a fine pointer on a wide page", async () => {
   let seen = 0;

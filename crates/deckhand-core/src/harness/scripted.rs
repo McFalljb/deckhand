@@ -24,7 +24,10 @@ pub struct Scripted {
 }
 pub static NAMES: Scripted = Scripted { facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", home: ".scripted", ways: WAYS, flags: FLAGS, types: Some(&TYPES) }, names: true };
 /// This one chooses that itself, and runs only in a terminal.
-pub static SILENT: Scripted = Scripted { facts: &Facts { harness: "silent", name: "Silent", program: "silent", home: ".silent", ways: &[TERMINAL], flags: FLAGS, types: Some(&TYPES) }, names: false };
+pub static SILENT: Scripted = Scripted {
+    facts: &Facts { harness: "silent", name: "Silent", program: "silent", home: ".silent", ways: &[TERMINAL], flags: FLAGS, types: Some(&Types { begins_silent: true, ..TYPES }) },
+    names: false,
+};
 
 const fn release(major: u32) -> Release {
     Release { major, minor: 0, patch: 0 }
@@ -45,14 +48,8 @@ const WAYS: &[Way] = &[
     Way { terminal: false, from: release(2), reporter: Reporter::Link, can: Cans { first_prompt: Can::NotYet("It takes one once it has connected."), ..ALL } },
 ];
 /// As Claude Code, whose signs v1 knew.
-const TYPES: Types = Types {
-    commands: &['!', '/', '#', '&'],
-    words: &[("@", Some(&['/', '~', '.']))],
-    paste: ["\x1b[200~", "\x1b[201~"],
-    enter: "\r",
-    rests: Duration::from_millis(80),
-    begins_silent: false,
-};
+const TYPES: Types =
+    Types { commands: &['!', '/', '#', '&'], words: &[("@", Some(&['/', '~', '.']))], paste: ["\x1b[200~", "\x1b[201~"], enter: "\r", rests: Duration::from_millis(80), begins_silent: false };
 const FLAGS: &[Flag] = &[
     Flag { name: "--go-on", means: Means::Ours },
     Flag { name: "--model", means: Means::Ours },

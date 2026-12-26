@@ -345,7 +345,7 @@ declare module "deckhand" {
   /**
    * Why a text for an agent isn't given to it now.
    */
-  export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste" | "unknown" | "maybe_there";
+  export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste" | "unknown" | "parked" | "maybe_there";
   export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
   export type HostPath = string;
   /**

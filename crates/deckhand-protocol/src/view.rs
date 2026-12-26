@@ -344,6 +344,8 @@ choice! {
         NoPaste,
         /// Nobody can tell what it does.
         Unknown,
+        /// Its account has nothing left until later.
+        Parked,
         /// The first of them may be in its terminal already: `HeldText.maybe_there`.
         MaybeThere,
     }

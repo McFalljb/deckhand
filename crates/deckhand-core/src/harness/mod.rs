@@ -13,12 +13,13 @@ mod adapter;
 pub mod composer;
 mod manifest;
 #[cfg(test)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(test)]
 pub(crate) mod scripted;
 mod start;
 mod started;
 
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     id::AgentId,
     view::{SettingsView, StartView, StatusView, ToolsView},
@@ -30,7 +31,7 @@ pub use started::{Started, can, started, tell};
 
 use crate::{
     activity,
-    engine::{Cx, command::stubs},
+    engine::{Cx, Now, command::stubs},
     launch,
     model::{self, Domain, Model, rows::state},
     views::See,
@@ -44,11 +45,13 @@ state! {
         held: Kept<composer::HeldId, composer::Held> = "held_texts",
         /// What is so of the line in which its user writes.
         lines: Kept<AgentId, composer::Line> = "agent_lines",
+        hands: Live<AgentId, composer::Hand>,
+        rests: Live<(AgentId, Option<composer::HeldId>), composer::Rest>,
     }
 }
 #[derive(Debug)]
 pub enum News {
-    /// What became of a text that `composer::give` took. Once for each.
+    /// What became of a text that `composer::give` took.
     Composed { held: composer::HeldId, how: composer::How },
 }
 impl Domain for Harnesses {
@@ -57,6 +60,13 @@ impl Domain for Harnesses {
         let begins = cx.model.harness.started.iter().filter_map(|(_, row)| Some(row.begins.as_ref()?.child));
         let gone: Vec<_> = begins.filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
         started::sweeps(cx, &gone);
+        composer::start(cx);
+    }
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        composer::next(model, now)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        composer::due(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         match news {
@@ -70,9 +80,11 @@ impl Domain for Harnesses {
             model::News::Activity(activity::News::Gone(_)) => started::sweeps(cx, &[]),
             _ => {}
         }
+        composer::hear(cx, news);
     }
     fn check(model: &Model) {
         started::check(model);
+        composer::check(model);
     }
 }
 

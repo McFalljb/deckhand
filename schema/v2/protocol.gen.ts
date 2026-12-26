@@ -1914,7 +1914,7 @@ export type HeldText = { text: Text, at: Wall, from: Caller, maybe_there: boolea
 /**
  * Why a text for an agent isn't given to it now.
  */
-export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste" | "unknown" | "maybe_there";
+export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste" | "unknown" | "parked" | "maybe_there";
 /**
  * `version`: of the client's own program; a development build has none. `run`: from everybody who sends commands, on
  * the first link and on each later one. A link without it can send none.

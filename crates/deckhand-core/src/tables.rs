@@ -120,7 +120,7 @@ domains! {
     machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Settings Terminals Launches Ledger Activity Memory];
+    probe: Probe [Settings Terminals Launches Ledger Activity Memory Harnesses];
 }
 
 macro_rules! views {
@@ -281,8 +281,10 @@ pub(crate) const TABS: &[&dyn activity::Tabs] = &[
 ];
 
 /// Whoever stands above `harness` and has something for an agent that it isn't told yet: `mail` (W4-E).
-#[expect(dead_code, reason = "`composer` asks it, whose rules come next")]
-pub(crate) const TO_COME: &[&dyn harness::composer::ToCome] = &[];
+pub(crate) const TO_COME: &[&dyn harness::composer::ToCome] = &[
+    #[cfg(any(test, feature = "sim"))]
+    &crate::probe::Above,
+];
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`, which asks here for the one that a
 /// wish names.

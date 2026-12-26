@@ -1,1 +1,2 @@
-[["agt_1",3],{"what":{"Prompt":"Go on"},"from":{"kind":"user_here"},"at":5,"until":null,"child":7}]
+[["agt_1",3],{"what":{"Prompt":"Go on"},"from":{"kind":"user_here"},"at":5,"until":null,"child":7,"known":true}]
+[["agt_1",4],{"what":{"Command":"/model"},"from":{"kind":"core"},"at":5,"until":9,"child":7,"known":false}]

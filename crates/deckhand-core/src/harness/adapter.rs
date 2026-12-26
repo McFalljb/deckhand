@@ -70,7 +70,9 @@ pub struct Types {
     pub enter: &'static str,
     /// So long after it has read the paste. Sooner some take the key for a part of that.
     pub rests: Duration,
-    /// Its hooks begin only with its first prompt. So until then the word of its own terminal is enough: that it is idle.
+    /// Its hooks begin only with its first prompt. So until then it is enough that its own terminal has said that it is idle (OSC 7501),
+    /// and not that it says nothing. **Only for a harness of which recorded output shows that it never says so in a dialog of its start,**
+    /// like whether a folder is trusted or how to sign in: Enter would answer that.
     pub begins_silent: bool,
 }
 /// One way to run it.

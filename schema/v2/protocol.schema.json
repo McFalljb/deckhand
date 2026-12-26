@@ -26171,6 +26171,11 @@
           "type": "string"
         },
         {
+          "const": "parked",
+          "description": "Its account has nothing left until later.",
+          "type": "string"
+        },
+        {
           "const": "maybe_there",
           "description": "The first of them may be in its terminal already: `HeldText.maybe_there`.",
           "type": "string"

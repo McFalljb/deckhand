@@ -6860,8 +6860,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Shows a terminal on this client. `have`: what it still has of it.",
+          "description": "Shows a terminal on this client. `attach`: a number of the client's own, another one each time on a link. The answer\nnames it. `have`: what it still has of it.",
           "properties": {
+            "attach": {
+              "$ref": "#/$defs/Count"
+            },
             "formats": {
               "items": {
                 "$ref": "#/$defs/PictureFormat"
@@ -6871,7 +6874,7 @@
             "have": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/StreamPlace"
+                  "$ref": "#/$defs/TerminalPlace"
                 },
                 {
                   "type": "null"
@@ -6889,6 +6892,7 @@
           "required": [
             "type",
             "tab",
+            "attach",
             "formats"
           ],
           "type": "object"
@@ -20233,19 +20237,6 @@
           "properties": {
             "type": {
               "const": "terminal.gone",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "$ref": "#/$defs/TerminalScroll",
-          "properties": {
-            "type": {
-              "const": "terminal.scroll",
               "type": "string"
             }
           },
@@ -47618,7 +47609,7 @@
       "type": "object"
     },
     "TerminalAttached": {
-      "description": "The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user\ntypes goes on at `input`, so nothing that had arrived is typed again.",
+      "description": "The terminal is on `channel` now. Its bytes go on at `output`, or a snapshot comes first. What was typed there was taken\nup to `input`, and something was refused so many times. `takes`: whether anything typed is taken from now on. If not, the\nprogram reads no more, or only the window of its own machine may type.",
       "properties": {
         "channel": {
           "format": "uint32",
@@ -47634,19 +47625,31 @@
         "output": {
           "$ref": "#/$defs/Count"
         },
+        "refused": {
+          "$ref": "#/$defs/Count"
+        },
         "run": {
           "type": "string"
         },
         "tab": {
           "$ref": "#/$defs/TabId"
+        },
+        "takes": {
+          "type": "boolean"
+        },
+        "to": {
+          "$ref": "#/$defs/TerminalTo"
         }
       },
       "required": [
         "tab",
+        "to",
         "channel",
         "run",
         "output",
         "input",
+        "refused",
+        "takes",
         "grid"
       ],
       "type": "object"
@@ -47671,10 +47674,14 @@
         },
         "tab": {
           "$ref": "#/$defs/TabId"
+        },
+        "to": {
+          "$ref": "#/$defs/TerminalTo"
         }
       },
       "required": [
         "tab",
+        "to",
         "refusal"
       ],
       "type": "object"
@@ -47702,15 +47709,24 @@
       ],
       "type": "object"
     },
-    "TerminalScroll": {
-      "description": "Deckhand itself has typed or pasted there: whoever has scrolled back goes down to where it shows. What a viewer types\nscrolls only that viewer, by itself.",
+    "TerminalPlace": {
+      "additionalProperties": false,
+      "description": "The `run` that `terminal.attached` named, how far the client has read, and how often it has heard that something typed\nwas refused.",
       "properties": {
-        "tab": {
-          "$ref": "#/$defs/TabId"
+        "offset": {
+          "$ref": "#/$defs/Count"
+        },
+        "refused": {
+          "$ref": "#/$defs/Count"
+        },
+        "run": {
+          "type": "string"
         }
       },
       "required": [
-        "tab"
+        "run",
+        "offset",
+        "refused"
       ],
       "type": "object"
     },
@@ -47742,6 +47758,37 @@
         "text"
       ],
       "type": "object"
+    },
+    "TerminalTo": {
+      "description": "Whom this is for: whoever sent that `terminal.attach`, or, if nobody asked, whoever has the terminal on that channel,\nwhich is over with it.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attach": {
+              "$ref": "#/$defs/Count"
+            }
+          },
+          "required": [
+            "attach"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "channel"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Text": {
       "pattern": "",

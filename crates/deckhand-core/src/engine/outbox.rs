@@ -120,23 +120,25 @@ impl Outbox {
         self.waits.push_back(Waits::View { message, beside, is_fixed: false });
         Sent::Yes
     }
-    /// It never fills this, and costs nobody their link: whoever sends one asks `flows` first.
+    /// It costs nobody their link: whoever sends one asks `flows` first. So there are never more than `OUTBOX_FRAMES_BYTES_MAX`
+    /// and one frame.
     pub fn frame(&mut self, frame: Vec<u8>) -> Sent {
         if self.ended {
             return Sent::No;
         }
+        assert!(self.flows(0), "whoever has a frame asks first");
         self.frames += frame.len();
-        self.stopped |= !self.flows();
+        self.stopped |= !self.flows(0);
         self.waits.push_back(Waits::Other(Sending::Frame(frame)));
         Sent::Yes
     }
-    /// Whether more of them may come.
-    pub fn flows(&self) -> bool {
-        self.frames < OUTBOX_FRAMES_BYTES_MAX
+    /// Whether one more may come, behind so many bytes that are about to.
+    pub fn flows(&self, beside: usize) -> bool {
+        self.frames + beside < OUTBOX_FRAMES_BYTES_MAX
     }
     /// Whether they may again, and may not have since this was last yes: that has to be told to the core.
     pub fn flows_again(&mut self) -> bool {
-        self.flows() && std::mem::take(&mut self.stopped)
+        self.flows(0) && std::mem::take(&mut self.stopped)
     }
     pub fn is_empty(&self) -> bool {
         self.waits.is_empty()
@@ -394,20 +396,22 @@ pub(super) mod tests {
         assert_eq!((outbox.send(message(b"x")), outbox.view(vec![1], None)), (Sent::Yes, Sent::Yes));
     }
 
-    /// A picture is as large as it is. It costs neither a view nor the link.
+    /// A picture is as large as it is, and nothing comes behind it. It costs neither a view nor the link.
     #[test]
     pub fn terminals_go_on_once_little_of_them_waits() {
         let mut outbox = Outbox::default();
-        assert!(outbox.flows() && !outbox.flows_again(), "nothing has stopped them");
-        let sizes = [OUTBOX_FRAMES_BYTES_MAX - 1, OUTBOX_BYTES_MAX, 1];
+        assert!(outbox.flows(0) && !outbox.flows_again(), "nothing has stopped them");
+        let sizes = [1, OUTBOX_FRAMES_BYTES_MAX - 2, OUTBOX_BYTES_MAX];
         assert!(sizes.iter().all(|size| outbox.frame(vec![0; *size]) == Sent::Yes));
-        assert_eq!((outbox.flows(), outbox.bytes, outbox.send(message(b"answer")), outbox.view(b"view".into(), None)), (false, (0, 0), Sent::Yes, Sent::Yes));
+        assert!(!outbox.flows(0) && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outbox.frame(vec![0]))).is_err(), "nobody was asked");
+        assert_eq!((outbox.bytes, outbox.send(message(b"answer")), outbox.view(b"view".into(), None)), ((0, 0), Sent::Yes, Sent::Yes));
         let mut again = vec![];
         for _ in 0..5 {
             assert!(matches!(outbox.take(), Next::Send(_)));
             again.push(outbox.flows_again());
         }
-        assert_eq!((again, outbox.frames), (vec![false, true, false, false, false], 0), "it is said once");
+        assert_eq!((again, outbox.frames), (vec![false, false, true, false, false], 0), "it is said once");
+        assert!(outbox.flows(OUTBOX_FRAMES_BYTES_MAX - 1) && !outbox.flows(OUTBOX_FRAMES_BYTES_MAX), "what is about to come counts");
     }
 
     /// However full it is, and whatever still comes.

@@ -584,8 +584,8 @@ impl MessageBus for Links {
     fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
         self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.frame(frame))
     }
-    fn flows(&self, to: LinkId) -> bool {
-        self.0.borrow().links.get(&to).is_some_and(|link| link.is_open() && link.outbox.flows())
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.0.borrow().links.get(&to).is_some_and(|link| link.is_open() && link.outbox.flows(beside))
     }
     fn no_views(&mut self, to: LinkId) {
         if let Some(link) = self.0.borrow_mut().open(to) {

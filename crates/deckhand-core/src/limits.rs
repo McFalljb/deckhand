@@ -64,8 +64,8 @@ limits! {
     OUTBOX_VIEW_BYTES_MAX: usize = 4 << 20, Wire Replace;
     /// Everything else that waits for one link, in bytes. The message that fills it still goes.
     OUTBOX_BYTES_MAX: usize = 32 << 20, Wire DropLink;
-    /// What terminals show, and waits for one link, in bytes. The frame that fills it still goes, however large its picture is.
-    /// The rest waits in the core, where a picture can take its place.
+    /// What terminals show, and waits for one link, in bytes. The frame that fills it still goes, however large its picture is:
+    /// so there are never more than this and one frame. The rest waits in the core, where a picture can take its place.
     OUTBOX_FRAMES_BYTES_MAX: usize = 128 << 10, Wire Wait;
     /// Output of a terminal that a viewer was sent and hasn't said that it took, in bytes. The rest waits until it has.
     VIEWER_CREDIT: usize = 256 << 10, Wire Wait;
@@ -75,7 +75,7 @@ limits! {
     OUTPUT_KEPT_MAX: usize = 256 << 10, Wire DropOldest;
     /// A terminal's picture for a browser, in bytes. What has scrolled away gives way, and never what can be seen.
     PICTURE_FOR_BROWSER_MAX: usize = 256 << 10, Wire DropOldest;
-    /// The same for another machine.
+    /// The same for another machine. Neither gets a larger one, also if what can be seen now is more: then there is none.
     PICTURE_FOR_MACHINE_MAX: usize = 2 << 20, Wire DropOldest;
     /// The same for this machine's window: one frame has room for it.
     PICTURE_FOR_WINDOW_MAX: usize = client::FRAME_BYTES_MAX as usize - 17, Wire DropOldest;

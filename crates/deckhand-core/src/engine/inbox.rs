@@ -110,7 +110,7 @@ pub(super) mod tests {
 
     #[test]
     pub fn a_full_queue_stops_its_own_link_only() {
-        let typed = |bytes| Said::OnChannel(Channel::MIN, OnChannel::Typed { offset: 0, bytes: vec![0; bytes] });
+        let typed = |bytes| Said::OnChannel(Channel::MIN, OnChannel::Typed { by_user: true, offset: 0, bytes: vec![0; bytes] });
         let all = [
             (message(b"x"), INBOX_MESSAGES_MAX),
             (message(&vec![0; INBOX_BYTES_MAX / 2]), 2),

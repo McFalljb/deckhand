@@ -1,7 +1,7 @@
 use deckhand_protocol::message::{ClientMessage, PaneSize};
 
 use super::*;
-use crate::terminal::viewers::tests::{Page, SIZE, Stage, TAB, settle, tab};
+use crate::terminal::viewers::tests::{Page, SIZE, Stage, TAB, assert_same, settle, tab};
 
 fn columns(stage: &mut Stage, n: u64) -> Vec<u16> {
     stage.reads_input(n, 0);
@@ -34,11 +34,18 @@ fn whoever_typed_or_got_the_keyboard_last_decides() {
     assert_eq!(does(&mut stage, 0, &|_| {}), [30], "nobody has decided: the window here does");
     assert_eq!(does(&mut stage, 1, &|page| page.gets_keyboard(true)), [30, 60]);
     assert_eq!(does(&mut stage, 0, &|page| page.has_room_for(31, 10)), [30, 60], "a layout that comes late");
-    assert_eq!(does(&mut stage, 0, &|page| page.types(b"\x1b[<65;3;4M\x1b[I\x1b[<0;3;4m")), [30, 60], "it only scrolled and clicked");
+    assert_eq!(does(&mut stage, 0, &|page| page.reports(b"\x1b[<65;3;4M\x1b[I\x1b[<0;3;4m\x1b[B")), [30, 60], "it only scrolled and clicked");
     assert_eq!(does(&mut stage, 0, &|page| page.types(b"k")), [30, 60, 31]);
     assert_eq!(does(&mut stage, 1, &|page| page.has_room_for(61, 20)), [30, 60, 31]);
     assert_eq!(does(&mut stage, 1, &|page| page.gets_keyboard(false)), [30, 60, 31], "to lose it decides nothing");
-    assert_eq!(does(&mut stage, 1, &|page| page.types(b"\x1b[<0;3;4mk")), [30, 60, 31, 61], "a key beside a report of the mouse");
+    assert_eq!(
+        does(&mut stage, 1, &|page| {
+            page.reports(b"\x1b[<0;3;4m");
+            page.types(b"k");
+        }),
+        [30, 60, 31, 61],
+        "a key beside a report of the mouse"
+    );
     // The same size isn't sent on: it would end what a program draws at once (mode 2026).
     assert_eq!(does(&mut stage, 1, &|page| page.has_room_for(61, 20)), [30, 60, 31, 61]);
     assert_eq!(does(&mut stage, 1, &|page| page.types(b"kk")), [30, 60, 31, 61]);
@@ -81,6 +88,40 @@ fn a_size_that_the_holder_didnt_hear_of_is_said_again() {
     stage.desk.cuts(0);
     stage.desk.attaches();
     assert_eq!(columns(&mut stage, 1), [30, 33], "it has it");
+}
+
+/// A program can set 132 columns itself. The next layout puts that right, also if it is the same as the last one. The program
+/// has that size already.
+#[test]
+fn a_layout_corrects_columns_that_the_program_changed_itself() {
+    let mut stage = Stage::new();
+    let mut page = Page::window(&mut stage, TAB);
+    page.attaches();
+    page.settles(&mut stage);
+    page.gets_keyboard(true);
+    page.settles(&mut stage);
+    stage.prints(1, b"\x1b[?40h\x1b[?3h");
+    page.settles(&mut stage);
+    assert_eq!((stage.screen(1).vt.terminal().cols(), stage.screen(1).vt.size()), (132, SIZE));
+    page.says(crate::engine::io::OnChannel::Fits(grid(SIZE)));
+    page.settles(&mut stage);
+    assert_eq!(stage.screen(1).vt.terminal().cols(), SIZE.columns);
+    assert_same(&stage.screen(1).vt, &page, "back to the pane's columns");
+    assert!(columns(&mut stage, 1).is_empty());
+}
+/// Of a few pixels that make no cell larger Ghostty hears nothing, and everybody else does.
+#[test]
+fn viewers_hear_of_fractional_cell_changes_too() {
+    let mut stage = Stage::new();
+    let mut pages = [Page::window(&mut stage, TAB), Page::browser(&mut stage, TAB)];
+    pages.iter_mut().for_each(Page::attaches);
+    settle(&mut stage, &mut pages.each_mut());
+    let changed = Size { width: 340, ..SIZE };
+    pages[0].says(crate::engine::io::OnChannel::Fits(grid(changed)));
+    settle(&mut stage, &mut pages.each_mut());
+    stage.reads_input(1, 0);
+    assert_eq!(stage.sizes(1), [changed]);
+    assert!(pages.iter().all(|page| page.vt.as_ref().unwrap().size() == changed));
 }
 
 // ---- before it starts
@@ -152,6 +193,20 @@ fn the_room_of_the_panes_is_what_the_one_says_whose_sizes_count() {
     assert_eq!(width(&stage, None), Some(700));
     stage.desk.hangs_up(&machine.who);
     assert_eq!(width(&stage, None), None);
+}
+/// Also if nobody ever makes it larger or smaller. One that was only guessed is nobody's pane.
+#[test]
+fn the_initial_pane_size_is_known_even_before_any_resize() {
+    let mut stage = Stage::new();
+    let page = Page::browser(&mut stage, 2);
+    let said = Grid { cols: 91, rows: 27, width: 819, height: 500 };
+    let next = |stage: &Stage| size_for(stage.desk.model(), None, None, None, None).size;
+    for (n, by, grid) in [(2, None, None), (3, Some(page.who.link), Some(said))] {
+        let starts = size_for(stage.desk.model(), by, grid, None, None);
+        stage.launches(n, starts.size);
+        stage.begins(n, starts.size, Some(starts));
+        assert_eq!(next(&stage), if by.is_some() { of(said) } else { DEFAULT });
+    }
 }
 /// The one who shows its pane decides from the first moment on, and also if it only starts to look later.
 #[test]

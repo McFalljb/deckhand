@@ -112,6 +112,11 @@ impl Vt {
         vt
     }
 
+    /// So much memory for what has scrolled away, as with much more of it.
+    #[cfg(test)]
+    pub fn keeps(&mut self, scrollback: usize) {
+        self.terminal.set_scrollback_max(scrollback);
+    }
     /// What the program printed next, at most a piece of the holder's.
     pub fn feed(&mut self, bytes: &[u8], read: Read, now: Wall) -> Heard {
         assert!(bytes.len() <= PIECE_MAX, "the holder sends no more at once");
@@ -132,7 +137,7 @@ impl Vt {
     /// modes 40 and 3. Then the size of before is a new one.)
     pub fn resize(&mut self, size: Size, read: Read) -> Result<Vec<u8>, Error> {
         assert!(size.fits(), "whoever reads a size asks it that");
-        if (self.terminal.cols(), self.terminal.rows(), self.terminal.pixel_size()) == (size.columns, size.rows, whole(size)) {
+        if self.has(size) {
             self.size = size;
             return Ok(Vec::new());
         }
@@ -142,6 +147,11 @@ impl Vt {
         done?;
         self.size = size;
         Ok(heard.answers)
+    }
+    /// Whether the screen itself has this size, as far as whole cells go. It may not have even the one that was said last: a
+    /// program can have set other columns since.
+    pub fn has(&self, size: Size) -> bool {
+        (self.terminal.cols(), self.terminal.rows(), self.terminal.pixel_size()) == (size.columns, size.rows, whole(size))
     }
     /// The colours from now on. Those that the program has set stay. What comes back is for the program, if it asked to be told
     /// (mode 2031), also when it is as light as before: it then asks for the colours again.

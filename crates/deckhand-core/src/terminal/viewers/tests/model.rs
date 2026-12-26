@@ -1,13 +1,17 @@
-//! Three viewers in every order: at the end each shows what the core shows, the program got what was typed, once and in
-//! order, and its questions were answered once. And whoever types next sets its size, whatever was before.
+//! Three clients in every order, one of them with two tabs, and two programs: at the end each tab shows what the core shows, the
+//! programs got what was typed, once and in order, and nothing that was refused, and their questions were answered once. And
+//! whoever types next sets the size, whatever was before.
 
 use super::*;
 
+/// The first number of each is whose: a page's, or a program's.
 #[derive(Debug, Clone)]
 enum Act {
-    Prints(usize),
+    Prints(usize, usize),
     /// So many thousand lines.
-    Floods(usize),
+    Floods(usize, usize),
+    /// Its screen is made anew, as after a crash.
+    Anew(usize),
     Attaches(usize),
     Detaches(usize),
     Types(usize),
@@ -17,41 +21,50 @@ enum Act {
     Fits(usize, u16, u16),
     /// So much of what it sent arrives.
     Arrives(usize, usize),
-    /// It reads so many things. Until then it is slow.
+    /// Its client reads so many things. Until then it is slow.
     Reads(usize, usize),
     GivesBack(usize),
     Goes(usize),
     Comes(usize),
     /// Its user loads the page anew.
     Reloads(usize),
+    /// A tab shows this one, or none.
+    Shows(usize, Option<usize>),
     Turn,
     /// The holder reads all, and the program so much.
-    ProgramReads(usize),
+    ProgramReads(usize, usize),
+    /// Deckhand types so much itself that there is room for only so many bytes more. Or the program has read all of that.
+    Fills(usize, Option<usize>),
     /// The holder's link is lost, and so many frames on it still arrive.
     HolderGoes(usize),
     HolderComes,
 }
-const COUNT: usize = 3;
+/// The window, a browser and a machine at the first tab, and the window at the second.
+const PAGES: usize = 4;
+const TABS: [usize; PAGES] = [0, 0, 0, 1];
 fn act() -> impl Strategy<Value = Act> {
-    let who = || 0..COUNT;
+    let (who, of) = (|| 0..PAGES, || 0..2usize);
     prop_oneof![
-        10 => (0..PRINTED.len()).prop_map(Act::Prints),
+        12 => (of(), 0..PRINTED.len()).prop_map(|(of, which)| Act::Prints(of, which)),
         // (a few that are too much for a viewer, and they take most of the time)
-        1 => prop_oneof![6 => 1..5usize, 1 => 55..70usize].prop_map(Act::Floods),
+        1 => (of(), prop_oneof![6 => 1..5usize, 1 => 55..70usize]).prop_map(|(of, lines)| Act::Floods(of, lines)),
+        1 => of().prop_map(Act::Anew),
         2 => who().prop_map(Act::Attaches),
         1 => who().prop_map(Act::Detaches),
-        5 => who().prop_map(Act::Types),
+        6 => who().prop_map(Act::Types),
         1 => who().prop_map(Act::Points),
         3 => (who(), any::<bool>()).prop_map(|(who, has)| Act::Focus(who, has)),
         4 => (who(), 5..70u16, 2..20u16).prop_map(|(who, cols, rows)| Act::Fits(who, cols, rows)),
-        12 => (who(), 1..9usize).prop_map(|(who, most)| Act::Arrives(who, most)),
+        14 => (who(), 1..9usize).prop_map(|(who, most)| Act::Arrives(who, most)),
         12 => (who(), prop_oneof![1..4usize, Just(1000)]).prop_map(|(who, most)| Act::Reads(who, most)),
         6 => who().prop_map(Act::GivesBack),
         3 => who().prop_map(Act::Goes),
         8 => who().prop_map(Act::Comes),
         1 => who().prop_map(Act::Reloads),
+        1 => (of(), prop_oneof![1 => Just(None), 5 => of().prop_map(Some)]).prop_map(|(on, of)| Act::Shows(on, of)),
         8 => Just(Act::Turn),
-        5 => (0..200usize).prop_map(Act::ProgramReads),
+        5 => (of(), 0..200usize).prop_map(|(of, most)| Act::ProgramReads(of, most)),
+        3 => (of(), prop_oneof![2 => (0..12usize).prop_map(Some), 1 => Just(None)]).prop_map(|(of, room)| Act::Fills(of, room)),
         2 => (0..4usize).prop_map(Act::HolderGoes),
         2 => Just(Act::HolderComes),
     ]
@@ -89,36 +102,72 @@ const QUESTION: &str = "\x1b[6n";
 
 /// How often something happened that a run of all of these has to have seen.
 type Seen = BTreeMap<&'static str, usize>;
-const HAS_TO_HAPPEN: [&str; 6] = [
+const HAS_TO_HAPPEN: [&str; 12] = [
     "a picture in the place of what waited",
     "went on without a picture",
     "lost what was typed on its way",
     "lost input on its way to the holder",
     "the program heard of the keyboard",
     "a question was answered",
+    "something was refused",
+    "a link was lost before it was said that something was refused",
+    "a screen was made anew before somebody",
+    "a tab had another terminal",
+    "typed on a link that was full",
+    "a first picture beside a flood",
 ];
+/// What Deckhand types itself.
+const FILLS: u8 = b'~';
 
-/// What one of them typed. A word surely arrives, but not if the page was loaded anew before it was told that the core has it.
-type Words = Vec<(String, bool)>;
+/// The first and the last are one client's, on one link.
+fn of_client(who: usize) -> impl Iterator<Item = usize> {
+    (0..PAGES).filter(move |other| who % (PAGES - 1) == other % (PAGES - 1))
+}
+/// It has a link again, for all of its pages.
+fn comes(stage: &mut Stage, pages: &mut [Page; PAGES], who: usize) {
+    if !pages[who].is_here {
+        pages[who].comes_back(stage);
+        let its = pages[who].who.clone();
+        of_client(who).for_each(|other| (pages[other].who, pages[other].is_here) = (its.clone(), true));
+    }
+}
+
+fn fills(stage: &mut Stage, of: usize, room: Option<usize>) {
+    let child = stage.key(of as u64 + 1);
+    stage.desk.happens(|cx| cx.model.terminal.screens.get_mut(&child).unwrap().typing.fills(FILLS, room));
+}
 
 fn run(acts: &[Act], seen: &mut Seen) {
     let mut stage = Stage::new();
-    let mut pages = [Page::window(&mut stage, TAB), Page::browser(&mut stage, TAB), Page::machine(&mut stage, TAB)];
-    let mut typed: [Words; COUNT] = Default::default();
-    let (mut asked, mut count) = (0, 0);
+    stage.starts(2, SIZE);
+    stage.shows(2, Some(2), false);
+    let window = Page::window(&mut stage, 1);
+    let second = Page::new(window.who.clone(), 2, &[PictureFormat::Vt, PictureFormat::Ghostty]);
+    let mut pages = [window, Page::browser(&mut stage, 1), Page::machine(&mut stage, 1), second];
+    // Each page's words, in their order.
+    let mut typed: [Vec<String>; PAGES] = Default::default();
+    // What each tab shows, and how much was asked by each program.
+    let (mut shown, mut asked, mut count) = ([Some(0), Some(1)], [0, 0], 0);
     let is_linked = |stage: &Stage| stage.desk.there.0.borrow().holder.linked;
+    let is_full = |stage: &Stage, page: &Page| stage.desk.there.0.borrow().links.get(&page.who.link).is_some_and(|link| !link.flows(0));
     let mut saw = |what, times: usize| *seen.entry(what).or_default() += times;
     pages.iter_mut().for_each(Page::attaches);
     settle(&mut stage, &mut pages.each_mut());
     for act in acts.iter().cloned() {
         match act {
-            Act::Prints(which) => {
-                asked += usize::from(PRINTED[which] == QUESTION);
-                stage.prints(1, PRINTED[which].as_bytes());
+            Act::Prints(of, which) => {
+                asked[of] += usize::from(PRINTED[which] == QUESTION);
+                stage.prints(of as u64 + 1, PRINTED[which].as_bytes());
             }
-            Act::Floods(thousands) => {
+            Act::Floods(of, thousands) => {
                 let lines: String = (0..thousands * 1000).map(|n| format!("{n} {}\r\n", "flood ".repeat(12))).collect();
-                stage.prints(1, lines.as_bytes());
+                stage.prints(of as u64 + 1, lines.as_bytes());
+            }
+            Act::Anew(of) => {
+                let n = of as u64 + 1;
+                saw(HAS_TO_HAPPEN[8], pages.iter().zip(TABS).filter(|(page, on)| page.vt.is_some() && shown[*on] == Some(of)).count());
+                stage.makes_anew(n);
+                stage.prints(n, b"made anew\r\n");
             }
             Act::Attaches(who) if pages[who].is_here => pages[who].attaches(),
             Act::Detaches(who) if pages[who].is_here => pages[who].detaches(),
@@ -126,42 +175,58 @@ fn run(acts: &[Act], seen: &mut Seen) {
             Act::Types(who) if pages[who].vt.is_some() => {
                 count += 1;
                 let word = format!("<{who}.{count}>");
+                saw(HAS_TO_HAPPEN[10], usize::from(pages[who].channel.is_some() && is_full(&stage, &pages[who])));
                 pages[who].types(word.as_bytes());
-                typed[who].push((word, true));
+                typed[who].push(word);
             }
-            Act::Points(who) if pages[who].vt.is_some() => pages[who].types(b"\x1b[<65;3;4M"),
+            Act::Points(who) if pages[who].vt.is_some() => pages[who].reports(b"\x1b[<65;3;4M"),
             Act::Focus(who, has) => pages[who].gets_keyboard(has),
             Act::Fits(who, cols, rows) => pages[who].has_room_for(cols, rows),
             Act::Arrives(who, most) if pages[who].is_here => pages[who].arrives(&mut stage, most),
             Act::Reads(who, most) if pages[who].is_here => {
+                let link = pages[who].who.link;
                 for _ in 0..most {
-                    let (pictures, went_on, had) = (pages[who].pictures, pages[who].went_on, pages[who].vt.is_some());
-                    if !pages[who].reads_one(&mut stage) {
+                    let before = pages.each_ref().map(|page| (page.pictures, page.went_on, page.vt.is_some(), page.run.clone(), page.is_refused.len()));
+                    let was_full = is_full(&stage, &pages[who]);
+                    if reads_one(&mut stage, link, &mut pages.each_mut()).is_none() {
                         break;
                     }
-                    saw(HAS_TO_HAPPEN[0], usize::from(had && pages[who].pictures > pictures));
-                    saw(HAS_TO_HAPPEN[1], pages[who].went_on - went_on);
+                    for (page, (pictures, went_on, had, run, refused)) in pages.iter().zip(before) {
+                        saw(HAS_TO_HAPPEN[0], usize::from(had && page.pictures > pictures));
+                        saw(HAS_TO_HAPPEN[11], usize::from(!had && page.pictures > pictures && was_full));
+                        saw(HAS_TO_HAPPEN[1], page.went_on - went_on);
+                        saw(HAS_TO_HAPPEN[9], usize::from(run.is_some() && page.run != run));
+                        saw(HAS_TO_HAPPEN[6], usize::from(page.is_refused.len() > refused));
+                    }
                 }
             }
             Act::GivesBack(who) => pages[who].gives_back(),
             Act::Goes(who) => {
-                saw(HAS_TO_HAPPEN[2], usize::from(pages[who].up.iter().any(|up| matches!(up, Up::OnChannel(_, OnChannel::Typed { .. })))));
-                pages[who].loses_its_link(&mut stage);
+                for who in of_client(who) {
+                    saw(HAS_TO_HAPPEN[2], usize::from(pages[who].up.iter().any(|up| matches!(up, Up::OnChannel(_, OnChannel::Typed { .. })))));
+                    let refused = pages[who].run.as_ref().and_then(|run| (1..=2).find_map(|n| stage.screen(n).typing.refusals(run)));
+                    saw(HAS_TO_HAPPEN[7], usize::from(refused.is_some_and(|times| times > pages[who].refused)));
+                    pages[who].loses_its_link(&mut stage);
+                }
             }
             Act::Comes(who) if !pages[who].is_here => {
-                pages[who].comes_back(&mut stage);
-                pages[who].attaches();
+                comes(&mut stage, &mut pages, who);
+                of_client(who).for_each(|who| pages[who].attaches());
             }
             Act::Reloads(who) => {
-                pages[who].loses_its_link(&mut stage);
-                let [all, taken] = [&pages[who].typed[..], &pages[who].typed[..pages[who].taken]].map(|bytes| String::from_utf8_lossy(bytes).into_owned());
-                for (word, is_sure) in &mut typed[who] {
-                    *is_sure &= !all.contains(&**word) || taken.contains(&**word);
+                for who in of_client(who) {
+                    pages[who].loses_its_link(&mut stage);
+                    pages[who].forgets();
                 }
-                pages[who].forgets();
+            }
+            Act::Shows(on, of) => {
+                shown[on] = of;
+                let child = of.map(|of| stage.key(of as u64 + 1));
+                stage.desk.does(|cx| terminal::shows(cx, tab(on as u64 + 1), child, false));
             }
             Act::Turn => stage.goes_on(),
-            Act::ProgramReads(most) if is_linked(&stage) => stage.reads_input(1, most),
+            Act::ProgramReads(of, most) if is_linked(&stage) => stage.reads_input(of as u64 + 1, most),
+            Act::Fills(of, room) => fills(&mut stage, of, room),
             Act::HolderGoes(arrive) if is_linked(&stage) => {
                 saw(HAS_TO_HAPPEN[3], usize::from(stage.desk.there.0.borrow().holder.unread() > arrive));
                 stage.desk.cuts(arrive);
@@ -175,46 +240,78 @@ fn run(acts: &[Act], seen: &mut Seen) {
     if !is_linked(&stage) {
         stage.desk.attaches();
     }
-    for page in &mut pages {
-        page.comes_back(&mut stage);
-        if !page.wants {
-            page.attaches();
+    for (on, shown) in shown.iter_mut().enumerate().filter(|(_, shown)| shown.is_none()) {
+        *shown = Some(on);
+        stage.shows(on as u64 + 1, Some(on as u64 + 1), false);
+    }
+    let stands = |stage: &Stage| [1, 2].map(|n| stage.desk.there.0.borrow_mut().holder.record(stage.key(n)).input);
+    let all_read = |stage: &mut Stage, pages: &mut [Page; PAGES]| {
+        settle(stage, &mut pages.each_mut());
+        loop {
+            let before = stands(stage);
+            (1..=2).for_each(|n| stage.reads_input(n, usize::MAX));
+            settle(stage, &mut pages.each_mut());
+            if before == stands(stage) {
+                return;
+            }
+        }
+    };
+    settle(&mut stage, &mut pages.each_mut());
+    (0..2).for_each(|of| fills(&mut stage, of, None));
+    for who in 0..PAGES {
+        comes(&mut stage, &mut pages, who);
+        if !pages[who].wants {
+            pages[who].attaches();
         }
     }
-    settle(&mut stage, &mut pages.each_mut());
-    stage.reads_input(1, usize::MAX);
-    settle(&mut stage, &mut pages.each_mut());
-    stage.reads_input(1, usize::MAX);
+    all_read(&mut stage, &mut pages);
 
+    let of = |who: usize| shown[TABS[who]].expect("each shows one") as u64 + 1;
     for (who, page) in pages.iter().enumerate() {
-        assert_same(&stage.screen(1).vt, page, &format!("viewer {who}"));
-        assert_eq!(page.taken, page.typed.len(), "all that viewer {who} typed was taken");
+        assert_same(&stage.screen(of(who)).vt, page, &format!("page {who}"));
+        assert_eq!(page.taken, page.typed.len(), "page {who} knows of all that it typed what became of it");
     }
-    let got = String::from_utf8(stage.got(1)).unwrap();
-    for words in &typed {
-        let mut from = 0;
-        for (word, is_sure) in words {
-            let at: Vec<usize> = got.match_indices(&**word).map(|(at, _)| at).collect();
-            assert!(at.len() == 1 || at.is_empty() && !is_sure, "{word} was typed once, and the program got it {} times", at.len());
-            if let [at] = at[..] {
-                assert!(at >= from, "{word} came too early");
-                from = at;
+    let got = [1, 2].map(|n| {
+        let mut all = stage.got(n);
+        all.retain(|byte| *byte != FILLS);
+        String::from_utf8(all).unwrap()
+    });
+    for (page, words) in pages.iter().zip(&typed) {
+        let [refused, unknown] = [&page.is_refused, &page.unknown].map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        let mut from = [0; 2];
+        for word in words {
+            let at: Vec<(usize, usize)> = got.iter().enumerate().flat_map(|(n, got)| got.match_indices(&**word).map(move |(at, _)| (n, at))).collect();
+            let expected = if refused.contains(&**word) {
+                0..=0
+            } else if unknown.contains(&**word) {
+                0..=1
+            } else {
+                1..=1
+            };
+            assert!(expected.contains(&at.len()), "{word} arrived {} times, and should {expected:?}", at.len());
+            if let [(n, at)] = at[..] {
+                assert!(at >= from[n], "{word} came too early");
+                from[n] = at;
             }
         }
     }
-    assert_eq!(got.matches('R').count(), asked, "each question has one answer, whoever looks");
-    saw(HAS_TO_HAPPEN[4], got.matches("\x1b[I").count() + got.matches("\x1b[O").count());
-    saw(HAS_TO_HAPPEN[5], asked);
+    for (n, (got, asked)) in got.iter().zip(asked).enumerate() {
+        // (unless there is no room for it, nor for word of the keyboard: the program doesn't read)
+        let (answers, unanswered) = (got.matches('R').count(), stage.screen(n as u64 + 1).unanswered as usize);
+        assert!(answers <= asked && asked <= answers + unanswered, "each question has one answer, whoever looks: {answers} of {asked}");
+        saw(HAS_TO_HAPPEN[4], got.matches("\x1b[I").count() + got.matches("\x1b[O").count());
+        saw(HAS_TO_HAPPEN[5], asked);
+    }
 
-    for who in 0..COUNT {
+    for who in 0..PAGES {
         pages[who].types(b"!");
         settle(&mut stage, &mut pages.each_mut());
         stage.desk.holder(|holder| holder.reads_all());
-        let has = stage.screen(1).vt.size();
-        assert_eq!(pages[who].fits.map_or(has, size::of), has, "viewer {who} typed last");
-        assert_eq!(stage.sizes(1).last().copied().unwrap_or(SIZE), has, "the program is told");
+        let has = stage.screen(of(who)).vt.size();
+        assert_eq!(pages[who].fits.map_or(has, size::of), has, "page {who} typed last");
+        assert_eq!(stage.sizes(of(who)).last().copied().unwrap_or(SIZE), has, "the program is told");
         for (other, page) in pages.iter().enumerate() {
-            assert_same(&stage.screen(1).vt, page, &format!("viewer {other}, when {who} has typed"));
+            assert_same(&stage.screen(of(other)).vt, page, &format!("page {other}, when {who} has typed"));
         }
     }
 }

@@ -113,8 +113,8 @@ impl<B: MessageBus, H> MessageBus for World<B, H> {
     fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
         self.bus.frame(to, frame)
     }
-    fn flows(&self, to: LinkId) -> bool {
-        self.bus.flows(to)
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.bus.flows(to, beside)
     }
     fn no_views(&mut self, to: LinkId) {
         self.bus.no_views(to);

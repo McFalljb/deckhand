@@ -32,7 +32,6 @@ use super::{
 };
 use crate::{
     launch,
-    limits::OUTBOX_FRAMES_BYTES_MAX,
     model::{Model, News, place::Place},
     terminal,
     views::See,
@@ -193,6 +192,10 @@ impl Cx<'_> {
     pub fn now(&self) -> Now {
         self.now
     }
+    /// How long this unit has taken until now.
+    pub fn took(&self) -> Duration {
+        self.io.now().mono.since(self.now.mono)
+    }
     /// This unit: for whatever a user may decide about later, when it changes.
     pub fn unit(&self) -> UnitNo {
         self.unit
@@ -274,15 +277,16 @@ impl Cx<'_> {
         assert!(!matches!(who, Some(Caller::App { .. })), "an app is sent lines of its own protocol, and nothing else");
         self.turn.messages.push((link, message));
     }
-    /// A frame of a terminal for one client, after every message of this unit. Only `terminal` can call this, and it asks `flows`
-    /// before it makes one that is large.
+    /// A frame of a terminal for one client, after every message of this unit. Only `terminal` can call this, and only if the
+    /// link `flows`: so no link ever has more of them than its limit and one frame.
     pub fn show(&mut self, _: terminal::Sole, link: LinkId, frame: Vec<u8>) {
+        assert!(self.flows(link), "whoever has a frame asks first");
         self.turn.frames.push((link, frame));
     }
-    /// Whether the link has room for more of its terminals. If not, `terminal` is told when.
+    /// Whether the link has room for one more frame of its terminals. If not, `terminal` is told when.
     pub fn flows(&self, link: LinkId) -> bool {
-        let of_this_unit: usize = self.turn.frames.iter().filter(|(to, _)| *to == link).map(|(_, frame)| frame.len()).sum();
-        of_this_unit < OUTBOX_FRAMES_BYTES_MAX && self.io.flows(link)
+        let of_this_unit = self.turn.frames.iter().filter(|(to, _)| *to == link).map(|(_, frame)| frame.len()).sum();
+        self.io.flows(link, of_this_unit)
     }
     /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
     /// link has used. `to`: `link()`, for a reply. If nobody is there, they hear of it without the bytes, and an answer that

@@ -1438,7 +1438,7 @@ export type CoreInfo = { machine: MachineId, name: Line, epoch: Serial, os: Line
 /**
  * What the core sends.
  */
-export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "terminal.scroll" } & TerminalScroll | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "app.env" } & AppEnv | { "type": "app.said" } & FromApp | { "type": "app.link" } & AppLink | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
+export type CoreMessage = { "type": "welcome" } & Welcome | { "type": "refused" } & Refused | { "type": "result" } & ResultMessage | { "type": "finished" } & Finished | { "type": "view.full" } & ViewFull | { "type": "view.delta" } & ViewDelta | { "type": "view.large" } & ViewLarge | { "type": "doc.patch" } & DocPatch | { "type": "doc.anew" } & DocAnew | { "type": "doc.syntax" } & DocSyntax | { "type": "terminal.attached" } & TerminalAttached | { "type": "terminal.gone" } & TerminalGone | { "type": "event" } & Event | { "type": "missed" } & Missed | { "type": "news" } & NewsMessage | { "type": "app.env" } & AppEnv | { "type": "app.said" } & FromApp | { "type": "app.link" } & AppLink | { "type": "plugin.bundles" } & PluginBundles | { "type": "call" } & Call | { "type": "toast" } & Toast | { "type": "pong" } & Pong;
 export type Count = number;
 export type CountReply = { count: Count, };
 /**
@@ -3303,34 +3303,41 @@ export type TemplateReply = { template: TemplateId, rev: number, change?: Change
  */
 export type TemplateRow = { template: TemplateId, rev: number, name: Line, harness: HarnessId, choices: Array<ToolChoice>, model?: Line, };
 /**
- * Shows a terminal on this client. `have`: what it still has of it.
+ * Shows a terminal on this client. `attach`: a number of the client's own, another one each time on a link. The answer
+ * names it. `have`: what it still has of it.
  */
-export type TerminalAttach = { tab: TabId, formats: Array<PictureFormat>, have?: StreamPlace, };
+export type TerminalAttach = { tab: TabId, attach: Count, formats: Array<PictureFormat>, have?: TerminalPlace, };
 /**
- * The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user
- * types goes on at `input`, so nothing that had arrived is typed again.
+ * The terminal is on `channel` now. Its bytes go on at `output`, or a snapshot comes first. What was typed there was taken
+ * up to `input`, and something was refused so many times. `takes`: whether anything typed is taken from now on. If not, the
+ * program reads no more, or only the window of its own machine may type.
  */
-export type TerminalAttached = { tab: TabId, channel: number, run: string, output: Count, input: Count, grid: Grid, };
+export type TerminalAttached = { tab: TabId, to: TerminalTo, channel: number, run: string, output: Count, input: Count, refused: Count, takes: boolean, grid: Grid, };
 export type TerminalCopySelection = { tab: TabId, };
 export type TerminalDetach = { tab: TabId, };
 /**
  * It can't be shown, or not any more.
  */
-export type TerminalGone = { tab: TabId, refusal: Refusal, };
+export type TerminalGone = { tab: TabId, to: TerminalTo, refusal: Refusal, };
 /**
  * `outside`: in the default browser instead of a tab.
  */
 export type TerminalOpenLink = { tab: TabId, url: Line, outside?: boolean, };
 /**
- * Deckhand itself has typed or pasted there: whoever has scrolled back goes down to where it shows. What a viewer types
- * scrolls only that viewer, by itself.
+ * The `run` that `terminal.attached` named, how far the client has read, and how often it has heard that something typed
+ * was refused.
  */
-export type TerminalScroll = { tab: TabId, };
+export type TerminalPlace = { run: string, offset: Count, refused: Count, };
 /**
  * `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
  * input takes it only while nothing else could be meant by it.
  */
 export type TerminalSendText = { tab: TabId, text: Text, submit?: boolean, generated?: boolean, };
+/**
+ * Whom this is for: whoever sent that `terminal.attach`, or, if nobody asked, whoever has the terminal on that channel,
+ * which is over with it.
+ */
+export type TerminalTo = { "attach": Count } | { "channel": number };
 export type Text = string;
 export type TextEvent = { text: Line, };
 export type TextSize = "small" | "medium" | "default" | "large";

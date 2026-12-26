@@ -195,20 +195,22 @@ mod tests {
     }
     fn item() -> impl Strategy<Value = Item> {
         let bytes = || prop::collection::vec(any::<u8>(), 0..40);
-        prop_oneof![3 => bytes().prop_map(Item::Message), 2 => (0..7usize, bytes()).prop_map(|(kind, bytes)| Item::Other(kind, bytes))]
+        prop_oneof![3 => bytes().prop_map(Item::Message), 2 => (0..9usize, bytes()).prop_map(|(kind, bytes)| Item::Other(kind, bytes))]
     }
     const GRID: Grid = Grid { cols: 80, rows: 24, width: 0, height: 0 };
-    /// What a client can say on a channel, and three that are skipped: what only the core says, and a kind that only a later build
+    /// What a client can say on a channel, and four that are skipped: what only the core says, and a kind that only a later build
     /// knows.
     fn on_channel(kind: usize, bytes: &[u8]) -> (Vec<u8>, Option<Said>) {
         let channel = Channel::new(9).unwrap();
         let (frame, said) = match kind {
-            0 => (Frame::Data { channel, offset: 5, bytes }, Some(OnChannel::Typed { offset: 5, bytes: bytes.into() })),
+            0 => (Frame::Data { channel, offset: 5, bytes }, Some(OnChannel::Typed { by_user: true, offset: 5, bytes: bytes.into() })),
             1 => (Frame::Credit { channel, bytes: 7 }, Some(OnChannel::Took(7))),
             2 => (Frame::Resize { channel, offset: 0, grid: GRID }, Some(OnChannel::Fits(GRID))),
             3 => (Frame::Focus { channel, gained: true }, Some(OnChannel::Focus(true))),
             4 => (Frame::Snapshot { channel, offset: 0, grid: GRID, format: SnapshotFormat::Vt, bytes }, None),
             5 => (Frame::Close { channel }, None),
+            6 => (Frame::Report { channel, offset: 5, bytes }, Some(OnChannel::Typed { by_user: false, offset: 5, bytes: bytes.into() })),
+            7 => (Frame::Scroll { channel, offset: 5 }, None),
             _ => (Frame::Unknown { channel: 9, kind: 200 }, None),
         };
         let mut written = vec![];

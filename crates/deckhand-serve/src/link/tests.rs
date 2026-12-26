@@ -915,18 +915,18 @@ fn a_terminal_goes_on_once_its_reader_does() {
         };
         // (the system takes some of it)
         for _ in 0..3 {
-            while bus.flows(link) {
+            while bus.flows(link, 0) {
                 print(&mut bus);
             }
             desk.round();
         }
-        while bus.flows(link) {
+        while bus.flows(link, 0) {
             print(&mut bus);
         }
         let flows = |desk: &Desk| desk.of(link).iter().filter(|what| **what == What::Flows).count();
         let before = flows(&desk);
         (0..5).for_each(|_| desk.waits(Duration::from_millis(1)));
-        assert_eq!((flows(&desk), bus.flows(link)), (before, false), "nobody reads");
+        assert_eq!((flows(&desk), bus.flows(link, 0)), (before, false), "nobody reads");
         desk.until("the core is told", &mut [&mut client], |desk, _| flows(desk) > before);
         print(&mut bus);
         desk.until("all of it", &mut [&mut client], |_, clients| clients[0].streams.get(&channel).is_some_and(|all| all.len() as u64 == offset));
@@ -938,7 +938,7 @@ fn a_terminal_goes_on_once_its_reader_does() {
         client.say(b"a message");
         Frame::Credit { channel, bytes: 5000 }.write(&mut client.to_write);
         desk.until("it is heard", &mut [&mut client], |desk, _| desk.of(link).contains(&What::OnChannel(OnChannel::Took(5000))));
-        let said = [What::OnChannel(OnChannel::Typed { offset: 0, bytes: b"ls".into() }), What::Said(b"a message".into()), What::OnChannel(OnChannel::Took(5000))];
+        let said = [What::OnChannel(OnChannel::Typed { by_user: true, offset: 0, bytes: b"ls".into() }), What::Said(b"a message".into()), What::OnChannel(OnChannel::Took(5000))];
         assert!(desk.of(link).ends_with(&said));
     }
 }

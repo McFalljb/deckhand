@@ -4,8 +4,11 @@
 //! after its link was lost.
 //!
 //! **A program that doesn't read:** the holder is told no more than `INPUT_AHEAD_MAX`, so its own buffer is never full, and the
-//! rest waits here. With more than `INPUT_WAITS_MAX` the piece that came is dropped, and all that its viewer had sent after it:
-//! half a paste with a hole in it would be worse. They are told from where on. Nothing of what waits already is lost.
+//! rest waits here. With more than `INPUT_WAITS_MAX` the piece that came is refused, and all that its viewer had sent after it:
+//! half a paste with a hole in it would be worse. Nothing of what waits already is lost. **What was refused is counted,** and
+//! that is said each time: so a viewer that missed it over a lost link doesn't send it again.
+//!
+//! **A program that reads no more** takes nothing. (Its input is broken, or it has ended.)
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -16,7 +19,7 @@ use deckhand_holder_wire::{
     record::{Input, InputState},
 };
 
-use super::Sole;
+use super::{Sole, picture::Lacks, vt::Vt};
 use crate::{
     engine::{Cx, io::Effect},
     limits::{INPUT_AHEAD_MAX, INPUT_WAITS_MAX, TYPISTS_MAX},
@@ -30,12 +33,13 @@ const _: () = assert!(INPUT_AHEAD_MAX + DATA_MAX <= INPUT_HELD_MAX);
 struct Typist {
     /// How much of what it typed was taken.
     taken: u64,
-    /// Its last piece was dropped, and it was told so.
-    was_dropped: bool,
+    /// How often something was refused that it typed, and whether nothing was taken since.
+    refused: u64,
+    was_refused: bool,
     /// It isn't here. The one with the lowest number has gone first.
     away: Option<u64>,
-    /// Its picture may lack something (`picture::Lacks`), so it doesn't go on with that once it is back.
-    may_lack: bool,
+    /// While it is away: what its picture lacks. `None`: it can't go on with that, for what it lacks has shown.
+    picture: Option<Lacks>,
 }
 
 /// What became of a piece.
@@ -43,10 +47,26 @@ struct Typist {
 pub enum Typed {
     /// So much of it was new.
     Took(usize),
-    /// It was dropped, since the program doesn't read. `again`: as the one before it.
-    Dropped { again: bool },
-    /// It doesn't go on where the last one ended. Whoever counts wrongly is told where the core is.
-    Gap,
+    /// None of it was taken: the program doesn't read. (Or it doesn't go on where the last one ended. Whoever counts wrongly is
+    /// told where the core is.) `again`: so it was with the one before it.
+    Refused { again: bool },
+}
+/// Whether the program takes what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    Yes,
+    /// Its input is broken, for good.
+    NoMore,
+    HasEnded,
+}
+impl Reads {
+    fn of(input: Input, has_ended: bool) -> Self {
+        match input.state {
+            _ if has_ended => Self::HasEnded,
+            InputState::Open => Self::Yes,
+            _ => Self::NoMore,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -60,68 +80,84 @@ pub struct Typing {
     waits: VecDeque<u8>,
     /// It can be told more: there is a link, and it hasn't refused anything since its last word on this child.
     listens: bool,
-    /// The program takes no more, and never will.
-    is_over: bool,
+    reads: Reads,
     typists: BTreeMap<String, Typist>,
     gone: u64,
 }
 
 impl Typing {
     /// `input`: as the holder has it now.
-    pub fn new(input: Input) -> Self {
-        let Input { state, accepted, written } = input;
-        Self { accepted, written, told: accepted, waits: VecDeque::new(), listens: true, is_over: state != InputState::Open, typists: BTreeMap::new(), gone: 0 }
+    pub fn new(input: Input, has_ended: bool) -> Self {
+        let Input { accepted, written, .. } = input;
+        Self { accepted, written, told: accepted, waits: VecDeque::new(), listens: true, reads: Reads::of(input, has_ended), typists: BTreeMap::new(), gone: 0 }
+    }
+    pub fn reads(&self) -> Reads {
+        self.reads
     }
 
     // ---- who types
     /// Somebody who looks at it for the first time.
     pub fn comes(&mut self, run: String) {
-        let away = |typists: &BTreeMap<String, Typist>| typists.iter().filter_map(|(run, it)| Some((it.away?, run.clone()))).min();
-        while self.typists.len() >= TYPISTS_MAX
-            && let Some((_, first)) = away(&self.typists)
+        assert!(self.typists.insert(run, Typist::default()).is_none(), "nobody had it before");
+        self.forgets();
+    }
+    /// Whoever had this one is back, if it is still known. What its picture lacks, if it can go on with that.
+    pub fn comes_back(&mut self, run: &str) -> Option<Option<Lacks>> {
+        let it = self.typists.get_mut(run)?;
+        it.away = None;
+        Some(it.picture)
+    }
+    /// It can come back. `picture`: what that lacks, if it can go on with it.
+    pub fn leaves(&mut self, run: &str, picture: Option<Lacks>) {
+        self.gone += 1;
+        let it = self.typists.get_mut(run).expect("it was told this one");
+        (it.away, it.picture) = (Some(self.gone), picture);
+        self.forgets();
+    }
+    /// If they are too many, those go that have been away for longest.
+    fn forgets(&mut self) {
+        while self.typists.len() > TYPISTS_MAX
+            && let Some((_, first)) = self.typists.iter().filter_map(|(run, it)| Some((it.away?, run.clone()))).min()
         {
             self.typists.remove(&first);
         }
-        assert!(self.typists.insert(run, Typist::default()).is_none(), "nobody had it before");
     }
-    /// Whoever had this one is back, if it is still known. Whether its picture may lack something.
-    pub fn comes_back(&mut self, run: &str) -> Option<bool> {
-        let it = self.typists.get_mut(run)?;
-        it.away = None;
-        Some(it.may_lack)
+    /// The terminal is like this now: what can be seen that the picture of somebody lacks who is away?
+    pub fn shows(&mut self, vt: &Vt) {
+        self.typists.values_mut().filter(|it| it.picture.is_some_and(|lacks| lacks.shows(vt))).for_each(|it| it.picture = None);
     }
-    /// It can come back.
-    pub fn leaves(&mut self, run: &str, may_lack: bool) {
-        self.gone += 1;
-        if let Some(it) = self.typists.get_mut(run) {
-            (it.away, it.may_lack) = (Some(self.gone), may_lack);
-        }
+    /// The terminal is another one, whose pictures have nothing to do with those before.
+    pub fn is_shown_anew(&mut self) {
+        self.typists.values_mut().for_each(|it| it.picture = None);
     }
-    /// How much of what it typed was taken: there it goes on.
-    pub fn taken(&self, run: &str) -> u64 {
-        self.typists[run].taken
+    /// How much of what it typed was taken, and how often something was refused: there it goes on.
+    pub fn stands_for(&self, run: &str) -> (u64, u64) {
+        let it = &self.typists[run];
+        (it.taken, it.refused)
     }
 
     // ---- what they type
-    /// `offset`: how much it had typed before. `counts`: whether it may type here at all. If not, this is taken and thrown away.
-    pub fn typed(&mut self, run: &str, offset: u64, bytes: &[u8], counts: bool) -> Typed {
-        let typist = self.typists.get_mut(run).expect("it was told this one");
-        if offset > typist.taken {
-            return Typed::Gap;
+    /// `offset`: how much it had typed before. If there is no room for what its terminal says by itself, that is thrown away.
+    pub fn typed(&mut self, run: &str, offset: u64, bytes: &[u8], by_user: bool) -> Typed {
+        let taken = self.typists[run].taken;
+        let new = if offset <= taken { Some(bytes.get((taken - offset) as usize..).unwrap_or_default()) } else { None };
+        let new = new.filter(|new| self.reads == Reads::Yes && (new.is_empty() || self.puts(new) || !by_user));
+        let typist = self.typists.get_mut(run).expect("just there");
+        match new {
+            Some(new) => {
+                typist.taken += new.len() as u64;
+                typist.was_refused &= new.is_empty();
+                Typed::Took(new.len())
+            }
+            None => {
+                typist.refused += 1;
+                Typed::Refused { again: std::mem::replace(&mut typist.was_refused, true) }
+            }
         }
-        let new = bytes.get((typist.taken - offset) as usize..).unwrap_or_default();
-        typist.taken += new.len() as u64;
-        if !counts || new.is_empty() || self.puts(new) {
-            self.typists.get_mut(run).expect("as above").was_dropped &= new.is_empty();
-            return Typed::Took(new.len());
-        }
-        let typist = self.typists.get_mut(run).expect("as above");
-        typist.taken -= new.len() as u64;
-        Typed::Dropped { again: std::mem::replace(&mut typist.was_dropped, true) }
     }
     /// The terminal's answers, or what Deckhand types itself: all of it or nothing. False: there is no room.
     pub fn puts(&mut self, bytes: &[u8]) -> bool {
-        if self.is_over {
+        if self.reads != Reads::Yes {
             return true; // nobody will ever read it
         }
         let has_room = self.waits.len() + bytes.len() <= INPUT_WAITS_MAX;
@@ -145,8 +181,12 @@ impl Typing {
         Some(piece)
     }
     /// How its input stands, as it says.
-    pub fn stands(&mut self, input: Input) {
-        if self.is_over || input.accepted < self.accepted {
+    pub fn stands(&mut self, input: Input, has_ended: bool) {
+        if self.reads != Reads::Yes {
+            self.reads = if has_ended { Reads::HasEnded } else { self.reads };
+            return;
+        }
+        if input.accepted < self.accepted {
             return;
         }
         let new = (input.accepted - self.accepted) as usize;
@@ -155,8 +195,9 @@ impl Typing {
         // (if it was refused something, or there was no link, it goes on from what it has)
         self.told = if self.listens { self.told.max(self.accepted) } else { self.accepted };
         self.listens = true;
-        if input.state != InputState::Open {
-            (self.is_over, self.told) = (true, self.accepted);
+        self.reads = Reads::of(input, has_ended);
+        if self.reads != Reads::Yes {
+            self.told = self.accepted;
             self.waits = VecDeque::new();
         }
         if self.waits.is_empty() {
@@ -172,10 +213,28 @@ impl Typing {
         self.listens = false;
     }
 
+    /// So much of this waits that there is room for only so many bytes more. `None`: what the holder wasn't told of it is gone.
+    #[cfg(test)]
+    pub fn fills(&mut self, with: u8, room: Option<usize>) {
+        let rest: Vec<u8> = self.waits.split_off((self.told - self.accepted) as usize).into();
+        if let Some(room) = room {
+            self.waits.extend(rest);
+            self.waits.extend(vec![with; (INPUT_WAITS_MAX - room).saturating_sub(self.waits.len())]);
+        } else {
+            // (whole pieces of it first: there are 8 MiB, and this isn't optimized)
+            let others = rest.chunks(PIECE_MAX).filter(|piece| **piece != [with; PIECE_MAX]).flatten();
+            self.waits.extend(others.filter(|byte| **byte != with));
+        }
+    }
+    /// How often something was refused that this one typed, if it is known.
+    #[cfg(test)]
+    pub fn refusals(&self, run: &str) -> Option<u64> {
+        Some(self.typists.get(run)?.refused)
+    }
     pub fn check(&self) {
         assert!(self.written <= self.accepted && self.accepted <= self.told && self.told <= self.accepted + self.waits.len() as u64);
         assert!(self.waits.len() <= INPUT_WAITS_MAX && (self.told - self.written) as usize <= INPUT_AHEAD_MAX.max((self.accepted - self.written) as usize));
-        assert!(!self.is_over || self.waits.is_empty());
+        assert!(self.reads == Reads::Yes || self.waits.is_empty());
         assert!(self.typists.len() <= TYPISTS_MAX || self.typists.values().all(|it| it.away.is_none()));
     }
 }
@@ -187,38 +246,6 @@ pub(super) fn send(cx: &mut Cx<'_>, child: ChildKey) {
     {
         // (it follows from nothing that is stored, so it goes also while the disk is full)
         cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes: &bytes } }, Effect::Looks).expect("a piece fits");
-    }
-}
-
-/// Whether the user has typed something in it. What the terminal says of itself, that the mouse moved or that it got the
-/// keyboard, isn't typing: not one report, and not several in one piece.
-pub fn is_typing(mut bytes: &[u8]) -> bool {
-    while let Some(rest) = after_report(bytes) {
-        bytes = rest;
-    }
-    !bytes.is_empty()
-}
-/// What follows the report that this begins with, if it does.
-fn after_report(bytes: &[u8]) -> Option<&[u8]> {
-    let rest = bytes.strip_prefix(b"\x1b[")?;
-    let numbers = |it: &[u8]| it.iter().take_while(|byte| byte.is_ascii_digit() || **byte == b';').count();
-    match rest {
-        // the keyboard: mode 1004
-        [b'I' | b'O', rest @ ..] => Some(rest),
-        // the mouse: mode 1006
-        [b'<', rest @ ..] => {
-            let (numbers, end) = rest.split_at(numbers(rest));
-            let is_report = numbers.iter().any(u8::is_ascii_digit) && matches!(end, [b'M' | b'm', ..]);
-            is_report.then(|| &end[1..])
-        }
-        // mode 1000 alone, where three bytes say it
-        [b'M', _, _, _, rest @ ..] => Some(rest),
-        // mode 1015
-        _ => {
-            let (numbers, end) = rest.split_at(numbers(rest));
-            let is_report = numbers.split(|byte| *byte == b';').filter(|number| !number.is_empty()).count() == 3 && numbers.iter().filter(|byte| **byte == b';').count() == 2;
-            if is_report { end.strip_prefix(b"M") } else { None }
-        }
     }
 }
 

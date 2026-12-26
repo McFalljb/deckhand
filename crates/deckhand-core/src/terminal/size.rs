@@ -16,7 +16,7 @@ use deckhand_protocol::{
     message::{PaneRoom, Panes},
 };
 
-use super::{Sole, typing, viewers::At, vt::Read};
+use super::{Sole, Terminals, tail::Mark, typing, viewers::At, vt::Read};
 use crate::{
     engine::{Cx, LinkId, io::Effect},
     model::Model,
@@ -123,33 +123,37 @@ pub(super) fn lays_out(cx: &mut Cx<'_>, at: At) {
         takes_over(cx, at);
     }
 }
-/// The program, the emulator and all who look get it, each in its place among the bytes.
+/// The program, the emulator and all who look get it, each in its place among the bytes. (The program may have set other columns
+/// in its terminal itself. Then that is put right, and the program knows its size already.)
 fn resize(cx: &mut Cx<'_>, child: ChildKey, size: Size) {
     let terminals = &mut cx.model.terminal;
-    let Some(screen) = terminals.screens.get(&child).filter(|screen| screen.vt.size() != size) else { return };
-    let was = shape(screen.vt.terminal());
+    let Some(is_known) = terminals.screens.get(&child).map(|screen| screen.vt.size() == size && screen.vt.has(size)) else { return };
+    if is_known {
+        return;
+    }
     let screen = terminals.screens.get_mut(&child).expect("just there");
+    let is_new = screen.vt.size() != size;
     // (it can fail for want of memory. Then the terminal is as it was)
     let Ok(answers) = screen.vt.resize(size, Read::First) else { return };
-    if shape(screen.vt.terminal()) != was {
-        screen.tail.resized(grid(size));
-    }
+    screen.tail.marked(Mark::Size(grid(size)));
     screen.answers(&answers);
+    was_given(terminals, size);
+    if is_new {
+        cx.tell_holder(Sole(()), &ToHolder::Resize { key: child, size }, Effect::Looks).expect("a size that was read");
+    }
+    typing::send(cx, child);
+    super::viewers::show(cx, child);
+}
+/// A viewer's place had this size: the next terminal that nobody shows yet gets the same.
+pub(super) fn was_given(terminals: &mut Terminals, size: Size) {
     if terminals.last_size.get(&()) != Some(&size) {
         terminals.last_size.insert((), size);
     }
-    cx.tell_holder(Sole(()), &ToHolder::Resize { key: child, size }, Effect::Looks).expect("a size that was read");
-    typing::send(cx, child);
-    super::viewers::show(cx, child);
 }
 /// There is a link to the holder again, and the program has this size there. If it was given another one meanwhile, that is lost.
 pub(super) fn stands(cx: &mut Cx<'_>, child: ChildKey, has: Option<Size>) {
     let Some(size) = cx.model.terminal.screens.get(&child).map(|screen| screen.vt.size()).filter(|size| has != Some(*size)) else { return };
     cx.tell_holder(Sole(()), &ToHolder::Resize { key: child, size }, Effect::Looks).expect("a size that was read");
-}
-/// What a viewer's copy has to be told of. The rest is a few pixels that no cell covers.
-fn shape(it: &ghostty_sys::Terminal) -> (u16, u16, (u32, u32)) {
-    (it.cols(), it.rows(), it.pixel_size())
 }
 
 #[cfg(test)]

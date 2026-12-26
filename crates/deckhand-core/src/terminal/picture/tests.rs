@@ -26,11 +26,19 @@ fn new(size: Size) -> Vt {
 fn feed(vt: &mut Vt, text: &[u8]) {
     text.chunks(64 << 10).for_each(|piece| _ = vt.feed(piece, Read::First, Wall::at(1)));
 }
-fn taken(vt: &mut Vt, format: SnapshotFormat, most: usize) -> Vec<u8> {
+/// With a limit of its own. The screen alone can be as large as it is.
+fn pictured(vt: &mut Vt, format: SnapshotFormat, most: usize) -> (Vec<u8>, Lacks) {
     let mut out = b"before".to_vec();
-    draw(vt, format, &mut out, most, PICTURE_FOR_WINDOW_MAX).unwrap();
+    let above = match format {
+        SnapshotFormat::Ghostty => exact(vt.terminal(), &mut out, most),
+        SnapshotFormat::Vt => text(vt, &mut out, (most, PICTURE_FOR_WINDOW_MAX)),
+    };
+    let lacks = Lacks::of(vt, format, above.unwrap());
     assert_eq!(&out[..6], b"before");
-    out.split_off(6)
+    (out.split_off(6), lacks)
+}
+fn taken(vt: &mut Vt, format: SnapshotFormat, most: usize) -> Vec<u8> {
+    pictured(vt, format, most).0
 }
 fn drawn(vt: &Vt, format: SnapshotFormat, picture: &[u8]) -> Vt {
     if format == SnapshotFormat::Ghostty {
@@ -112,10 +120,10 @@ fn images_go_before_the_last_rows_above_the_screen() {
     let it = drawn(&vt, SnapshotFormat::Ghostty, &screen);
     assert_eq!((it.terminal().scrollback_rows(), shown(it.terminal(), 24)), (0, shown(vt.terminal(), 24)));
 }
-/// Two emulators, one drawn from the other's picture in text: they show the same, and what comes next goes on from there, until
-/// what the picture lacks shows. Then there is a new one. The window has three sizes: from the start, from `at[0]` on, and from
-/// the `then`th piece after the picture on, which is taken at `at[1]`.
-fn goes_on(name: &str, text: &[u8], mut at: [usize; 2], more: usize, then: usize, [first, before, after]: [Size; 3]) {
+/// Two emulators, one drawn from the other's picture in text, of `most` bytes: they show the same, and what comes next goes on
+/// from there, until what the picture lacks shows. Then there is a new one. The window has three sizes: from the start, from
+/// `at[0]` on, and from the `then`th piece after the picture on, which is taken at `at[1]`.
+fn goes_on(name: &str, text: &[u8], most: usize, mut at: [usize; 2], more: usize, then: usize, [first, before, after]: [Size; 3]) {
     // (a new size never comes in the middle of a letter: the picture's head)
     let after_letter = |at: usize| at + text[at..].iter().take_while(|byte| !byte.is_ascii()).count();
     at.sort_unstable();
@@ -126,8 +134,8 @@ fn goes_on(name: &str, text: &[u8], mut at: [usize; 2], more: usize, then: usize
     vt.resize(before, Read::First).unwrap();
     feed(&mut vt, &text[at[0]..at[1]]);
     let pictured = |vt: &mut Vt| {
-        let picture = taken(vt, SnapshotFormat::Vt, PICTURE_FOR_BROWSER_MAX);
-        (drawn(vt, SnapshotFormat::Vt, &picture), Lacks::of(vt, SnapshotFormat::Vt))
+        let (picture, lacks) = pictured(vt, SnapshotFormat::Vt, most);
+        (drawn(vt, SnapshotFormat::Vt, &picture), lacks)
     };
     let same = |vt: &Vt, it: &Vt, what: &str| {
         let count = usize::from(vt.terminal().rows());
@@ -174,11 +182,13 @@ fn goes_on_for(mut runner: TestRunner) {
     let corpus = corpus().into_iter().filter(|(name, _)| !matches!(*name, "state" | "status" | "broken"));
     let corpus: Vec<_> = corpus.map(|(name, text)| (name, without_prompts(&text))).collect();
     let size = || (5..120u16, 2..40u16).prop_map(|(columns, rows)| cells(columns, rows));
-    let any = (0..corpus.len(), any::<[prop::sample::Index; 2]>(), 0..40usize, (1..40usize, [size(), size(), size()]));
+    // (often there is room for only a few of the rows above)
+    let most = prop_oneof![Just(PICTURE_FOR_BROWSER_MAX), 0..8000usize];
+    let any = (0..corpus.len(), most, any::<[prop::sample::Index; 2]>(), 0..40usize, (1..40usize, [size(), size(), size()]));
     runner
-        .run(&any, |(which, at, more, (then, sizes))| {
+        .run(&any, |(which, most, at, more, (then, sizes))| {
             let (name, text) = &corpus[which];
-            goes_on(name, text, at.map(|at| at.index(text.len())), more, then, sizes);
+            goes_on(name, text, most, at.map(|at| at.index(text.len())), more, then, sizes);
             Ok(())
         })
         .unwrap_or_else(|why| panic!("{why}"));
@@ -206,7 +216,7 @@ fn rows_that_only_seem_to_be_one_line_are_drawn_as_they_stand() {
         ("a background that wrapped in the middle of the screen", &format!("{lines}\x1b[H\x1b[2J\x1b[41mred, {}", "and more ".repeat(6)), [(44, 6), (44, 6), (30, 6)]),
         ("a background that wrapped with a new size", &format!("{lines}\x1b[41mred, {}\x1b[0m\r\n", "and more ".repeat(4)), [(44, 6), (30, 6), (18, 12)]),
     ] {
-        goes_on(name, text.as_bytes(), [text.len(); 2], 3, 1, sizes.map(|(columns, rows)| cells(columns, rows)));
+        goes_on(name, text.as_bytes(), PICTURE_FOR_BROWSER_MAX, [text.len(); 2], 3, 1, sizes.map(|(columns, rows)| cells(columns, rows)));
     }
 }
 /// Also while a program has a screen of its own, however it went there. And that row stays when the window gets smaller.
@@ -242,7 +252,68 @@ fn there_is_none_in_the_middle_of_something_too_long() {
     let mut vt = new(SIZE);
     feed(&mut vt, b"\x1b_G");
     feed(&mut vt, &vec![b'A'; CONTINUATION_MAX + 1]);
-    for format in [SnapshotFormat::Ghostty, SnapshotFormat::Vt] {
-        assert!(draw(&mut vt, format, &mut vec![], PICTURE_FOR_WINDOW_MAX, PICTURE_FOR_WINDOW_MAX).is_err());
+    for whom in [For::Window, For::WindowInText, For::Browser, For::Machine] {
+        assert!(draw(&mut vt, whom, &mut vec![]).is_err());
     }
+}
+/// What is unfinished is part of it, and is as large as an image. The terminal itself loses nothing: once that is over there is
+/// a picture again.
+#[test]
+fn another_machine_never_gets_an_oversize_picture() {
+    let mut vt = new(SIZE);
+    feed(&mut vt, b"before\x1b_G");
+    feed(&mut vt, &vec![b'A'; 300 << 10]);
+    let size = |vt: &mut Vt, whom| {
+        let mut out = vec![];
+        draw(vt, whom, &mut out).map(|_| out.len())
+    };
+    assert!(size(&mut vt, For::Browser).is_err() && size(&mut vt, For::Machine).is_ok_and(|size| size > 300 << 10 && size <= PICTURE_FOR_MACHINE_MAX));
+    feed(&mut vt, &vec![b'A'; 3 << 20]);
+    assert!(size(&mut vt, For::Machine).is_err() && size(&mut vt, For::Window).is_ok());
+    feed(&mut vt, b"\x1b\\after");
+    for whom in [For::Browser, For::Machine] {
+        let mut out = vec![];
+        draw(&mut vt, whom, &mut out).unwrap();
+        assert_eq!(shown(drawn(&vt, SnapshotFormat::Vt, &out).terminal(), 24), shown(vt.terminal(), 24));
+    }
+    // And what can be seen now can be larger than what a browser gets of the rows above, but not than anybody far away gets.
+    for (columns, rows, is_there) in [(300, 60, [true, true]), (1000, 300, [false, false])] {
+        let mut vt = new(cells(columns, rows));
+        let mut text = String::new();
+        (0..u32::from(columns) * u32::from(rows)).for_each(|n| write!(text, "\x1b[38;2;{};{};{}mx", n % 256, n / 256 % 256, n / 65536).unwrap());
+        feed(&mut vt, text.as_bytes());
+        let sizes = [For::Browser, For::Machine].map(|whom| size(&mut vt, whom));
+        assert_eq!(sizes.map(|size| size.is_ok_and(|size| size > PICTURE_FOR_BROWSER_MAX)), is_there, "{sizes:?}");
+    }
+}
+/// A larger window shows rows from above again. If the picture had left them out there is a new one, and only then.
+#[test]
+fn a_larger_window_shows_what_a_picture_has_left_out() {
+    let mut vt = new(cells(40, 10));
+    let line = |n: usize| format!("{n:03} {}\r\n", "word ".repeat(18)); // of three rows, or four at 30 columns
+    (0..200).for_each(|n| feed(&mut vt, line(n).as_bytes()));
+    for format in [SnapshotFormat::Vt, SnapshotFormat::Ghostty] {
+        // (with less than 64 KiB above the screen one in Ghostty's format has nothing there)
+        let (picture, lacks) = pictured(&mut vt, format, 3000);
+        let mut it = drawn(&vt, format, &picture);
+        let above = lacks.above.expect("it lacks many rows");
+        assert!(it.terminal().scrollback_rows() < 100 && above.whole <= it.terminal().total_rows() && above.whole + 3 > it.terminal().total_rows());
+        let mut shows = |columns, rows| {
+            for vt in [&mut vt, &mut it] {
+                let _ = vt.resize(cells(columns, rows), Read::Again).unwrap();
+            }
+            let count = usize::from(rows);
+            let (says, differs) = (lacks.shows(&vt), shown(vt.terminal(), count) != shown(it.terminal(), count));
+            assert!(says || !differs, "{columns} x {rows}: nobody says that something is missing");
+            for vt in [&mut vt, &mut it] {
+                let _ = vt.resize(cells(40, 10), Read::Again).unwrap();
+            }
+            says
+        };
+        assert!(!shows(40, 10) && !shows(20, 5), "{format:?}");
+        assert_eq!(shows(40, 13), format == SnapshotFormat::Ghostty);
+        assert!(shows(40, 200) && shows(200, 60));
+    }
+    // One with all of its rows lacks none, however large the window gets.
+    assert_eq!(pictured(&mut vt, SnapshotFormat::Vt, PICTURE_FOR_BROWSER_MAX).1, Lacks::default());
 }

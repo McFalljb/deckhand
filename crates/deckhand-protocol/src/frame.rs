@@ -73,13 +73,19 @@ pub enum Frame<'a> {
     /// Bytes of a stream from `offset` on: a program's output, what the user typed for it, or a piece of
     /// something large. At most `CHUNK_BYTES_MAX`.
     Data { channel: Channel, offset: u64, bytes: &'a [u8] },
+    /// Only from a client: like the `Data` that its user types, and counted with that, but the terminal says it by itself.
+    /// The mouse moved, a wheel that turns into arrow keys, the keyboard came or went.
+    Report { channel: Channel, offset: u64, bytes: &'a [u8] },
     /// The whole picture at `offset`, instead of the bytes before it.
     Snapshot { channel: Channel, offset: u64, grid: Grid, format: SnapshotFormat, bytes: &'a [u8] },
     /// The size, from `offset` on.
     Resize { channel: Channel, offset: u64, grid: Grid },
+    /// Deckhand itself has typed there at `offset` for somebody: whoever has scrolled back goes down to where it shows. What
+    /// a viewer types scrolls only that viewer, by itself.
+    Scroll { channel: Channel, offset: u64 },
     /// The reader took this many bytes more; the writer may send as many again.
     Credit { channel: Channel, bytes: u32 },
-    /// The stream is over. Its channel can be used again.
+    /// The stream is over. Its channel can be used again. (Of a terminal's the core says it in a message.)
     Close { channel: Channel },
     /// The terminal got or lost the keyboard on this client's screen.
     Focus { channel: Channel, gained: bool },
@@ -104,6 +110,8 @@ const CREDIT: u8 = 4;
 const CLOSE: u8 = 5;
 const FOCUS: u8 = 6;
 const MESSAGE: u8 = 7;
+const REPORT: u8 = 8;
+const SCROLL: u8 = 9;
 
 impl<'a> Frame<'a> {
     /// The first frame of `buf` and how many bytes it took, or `None` until more of it came. `max` is the
@@ -121,7 +129,7 @@ impl<'a> Frame<'a> {
     }
 
     fn read(channel: u32, kind: u8, payload: &'a [u8]) -> Result<Self, BadFrame> {
-        if !(DATA..=MESSAGE).contains(&kind) {
+        if !(DATA..=SCROLL).contains(&kind) {
             return Ok(Self::Unknown { channel, kind });
         }
         let stream = Channel::new(channel);
@@ -130,11 +138,12 @@ impl<'a> Frame<'a> {
         }
         let channel = stream.ok_or(BadFrame::WrongChannel)?;
         let with_offset = || payload.split_first_chunk::<8>().map(|(offset, rest)| (u64::from_le_bytes(*offset), rest));
-        if kind == DATA && payload.len() > 8 + CHUNK_BYTES_MAX as usize {
+        if matches!(kind, DATA | REPORT) && payload.len() > 8 + CHUNK_BYTES_MAX as usize {
             return Err(BadFrame::TooLarge);
         }
         let frame = match kind {
             DATA => with_offset().map(|(offset, bytes)| Self::Data { channel, offset, bytes }),
+            REPORT => with_offset().map(|(offset, bytes)| Self::Report { channel, offset, bytes }),
             SNAPSHOT => with_offset().and_then(|(offset, rest)| {
                 let (grid, rest) = rest.split_first_chunk::<8>()?;
                 let (format, bytes) = rest.split_first()?;
@@ -146,6 +155,7 @@ impl<'a> Frame<'a> {
                 Some(Self::Snapshot { channel, offset, grid: Grid::read(*grid)?, format, bytes })
             }),
             RESIZE => with_offset().and_then(|(offset, grid)| Some(Self::Resize { channel, offset, grid: Grid::read(grid.try_into().ok()?)? })),
+            SCROLL => with_offset().and_then(|(offset, rest)| rest.is_empty().then_some(Self::Scroll { channel, offset })),
             CREDIT => payload.try_into().ok().map(|bytes| Self::Credit { channel, bytes: u32::from_le_bytes(bytes) }),
             CLOSE => payload.is_empty().then_some(Self::Close { channel }),
             FOCUS => match payload {
@@ -175,14 +185,16 @@ impl<'a> Frame<'a> {
         let (channel, kind, fields, bytes): (u32, u8, Vec<u8>, &[u8]) = match *self {
             Self::Message(json) => (0, MESSAGE, vec![], json),
             Self::Data { channel, offset, bytes } => (channel.get(), DATA, offset.to_le_bytes().into(), bytes),
+            Self::Report { channel, offset, bytes } => (channel.get(), REPORT, offset.to_le_bytes().into(), bytes),
             Self::Snapshot { channel, offset, grid, format, bytes } => (channel.get(), SNAPSHOT, [&offset.to_le_bytes()[..], &grid.bytes(), &[format as u8]].concat(), bytes),
             Self::Resize { channel, offset, grid } => (channel.get(), RESIZE, [offset.to_le_bytes(), grid.bytes()].concat(), &[]),
+            Self::Scroll { channel, offset } => (channel.get(), SCROLL, offset.to_le_bytes().into(), &[]),
             Self::Credit { channel, bytes } => (channel.get(), CREDIT, bytes.to_le_bytes().into(), &[]),
             Self::Close { channel } => (channel.get(), CLOSE, vec![], &[]),
             Self::Focus { channel, gained } => (channel.get(), FOCUS, vec![u8::from(gained)], &[]),
             Self::Unknown { channel, kind } => (channel, kind, vec![], &[]),
         };
-        assert!(kind != DATA || bytes.len() <= CHUNK_BYTES_MAX as usize, "a piece within CHUNK_BYTES_MAX");
+        assert!(!matches!(kind, DATA | REPORT) || bytes.len() <= CHUNK_BYTES_MAX as usize, "a piece within CHUNK_BYTES_MAX");
         let length = u32::try_from(fields.len() + bytes.len()).ok().filter(|length| *length <= FRAME_BYTES_MAX);
         let length = length.expect("a frame within FRAME_BYTES_MAX");
         ([&channel.to_le_bytes()[..], &[kind], &length.to_le_bytes(), &fields].concat(), bytes)
@@ -237,7 +249,7 @@ mod tests {
     /// The bytes themselves: another build has to read them.
     #[test]
     fn the_bytes_never_change() {
-        let cases: [(Frame<'_>, &[u8]); 8] = [
+        let cases: [(Frame<'_>, &[u8]); 10] = [
             (Frame::Message(b"{}"), b"\0\0\0\0\x07\x02\0\0\0{}"),
             (Frame::Data { channel: channel(1), offset: 258, bytes: b"ls" }, b"\x01\0\0\0\x01\x0a\0\0\0\x02\x01\0\0\0\0\0\0ls"),
             (Frame::Snapshot { channel: channel(1), offset: 3, grid: GRID, format: SnapshotFormat::Vt, bytes: b"$" }, b"\x01\0\0\0\x02\x12\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\xd0\x02\xbc\x01\x01$"),
@@ -245,6 +257,8 @@ mod tests {
             (Frame::Credit { channel: channel(256), bytes: 65536 }, b"\0\x01\0\0\x04\x04\0\0\0\0\0\x01\0"),
             (Frame::Close { channel: channel(1) }, b"\x01\0\0\0\x05\0\0\0\0"),
             (Frame::Focus { channel: channel(1), gained: true }, b"\x01\0\0\0\x06\x01\0\0\0\x01"),
+            (Frame::Report { channel: channel(1), offset: 258, bytes: b"\x1b[I" }, b"\x01\0\0\0\x08\x0b\0\0\0\x02\x01\0\0\0\0\0\0\x1b[I"),
+            (Frame::Scroll { channel: channel(1), offset: 3 }, b"\x01\0\0\0\x09\x08\0\0\0\x03\0\0\0\0\0\0\0"),
             (Frame::Unknown { channel: 9, kind: 200 }, b"\x09\0\0\0\xc8\0\0\0\0"),
         ];
         for (frame, bytes) in cases {
@@ -258,10 +272,23 @@ mod tests {
         let head = |channel: u32, kind: u8, payload: &[u8]| [&channel.to_le_bytes()[..], &[kind], &(payload.len() as u32).to_le_bytes(), payload].concat();
         let read = |bytes: &[u8]| Frame::split(bytes, FRAME_BYTES_MAX).map(drop);
         assert_eq!(read(&head(1, MESSAGE, b"{}")), Err(BadFrame::WrongChannel));
-        for kind in DATA..=FOCUS {
+        for kind in (DATA..=SCROLL).filter(|kind| *kind != MESSAGE) {
             assert_eq!(read(&head(0, kind, &[0; 40])), Err(BadFrame::WrongChannel), "kind {kind}");
         }
-        for (kind, payload) in [(DATA, &[0; 7][..]), (SNAPSHOT, &[0; 16]), (RESIZE, &[1; 15]), (RESIZE, &[1; 17]), (CREDIT, &[0; 3]), (CREDIT, &[0; 5]), (CLOSE, &[0]), (FOCUS, &[]), (FOCUS, &[2])] {
+        for (kind, payload) in [
+            (DATA, &[0; 7][..]),
+            (SNAPSHOT, &[0; 16]),
+            (RESIZE, &[1; 15]),
+            (RESIZE, &[1; 17]),
+            (CREDIT, &[0; 3]),
+            (CREDIT, &[0; 5]),
+            (CLOSE, &[0]),
+            (FOCUS, &[]),
+            (FOCUS, &[2]),
+            (REPORT, &[0; 7]),
+            (SCROLL, &[0; 7]),
+            (SCROLL, &[0; 9]),
+        ] {
             assert_eq!(read(&head(1, kind, payload)), Err(BadFrame::Malformed), "kind {kind} {payload:?}");
         }
         // (the largest and one more: with a larger one the session holder refuses the terminal, and the emulator ends the core)
@@ -286,11 +313,16 @@ mod tests {
 
     #[test]
     fn a_piece_of_a_stream_is_small() {
-        let piece = |length: u32| [&[1, 0, 0, 0, DATA][..], &(8 + length).to_le_bytes(), &vec![0; 8 + length as usize]].concat();
-        assert!(matches!(Frame::split(&piece(CHUNK_BYTES_MAX), FRAME_BYTES_MAX), Ok(Some(_))));
-        assert_eq!(Frame::split(&piece(CHUNK_BYTES_MAX + 1), FRAME_BYTES_MAX), Err(BadFrame::TooLarge));
-        let write = |length: u32| std::panic::catch_unwind(|| written(Frame::Data { channel: channel(1), offset: 0, bytes: &vec![0; length as usize] }));
-        assert!(write(CHUNK_BYTES_MAX).is_ok() && write(CHUNK_BYTES_MAX + 1).is_err());
+        for kind in [DATA, REPORT] {
+            let piece = |length: u32| [&[1, 0, 0, 0, kind][..], &(8 + length).to_le_bytes(), &vec![0; 8 + length as usize]].concat();
+            assert!(matches!(Frame::split(&piece(CHUNK_BYTES_MAX), FRAME_BYTES_MAX), Ok(Some(_))));
+            assert_eq!(Frame::split(&piece(CHUNK_BYTES_MAX + 1), FRAME_BYTES_MAX), Err(BadFrame::TooLarge));
+            let write = |length: u32| {
+                let (channel, bytes) = (channel(1), vec![0; length as usize]);
+                std::panic::catch_unwind(|| written(if kind == DATA { Frame::Data { channel, offset: 0, bytes: &bytes } } else { Frame::Report { channel, offset: 0, bytes: &bytes } }))
+            };
+            assert!(write(CHUNK_BYTES_MAX).is_ok() && write(CHUNK_BYTES_MAX + 1).is_err());
+        }
     }
 
     #[test]
@@ -313,7 +345,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn frames_come_back_as_they_were(kind in 0u8..7, n in 1u32.., offset in any::<u64>(), bytes in proptest::collection::vec(any::<u8>(), 0..64), cols in 1u16..=COLUMNS_MAX, gained in any::<bool>(), cut in any::<prop::sample::Index>()) {
+        fn frames_come_back_as_they_were(kind in 0u8..9, n in 1u32.., offset in any::<u64>(), bytes in proptest::collection::vec(any::<u8>(), 0..64), cols in 1u16..=COLUMNS_MAX, gained in any::<bool>(), cut in any::<prop::sample::Index>()) {
             let (channel, grid) = (channel(n), Grid { cols, ..GRID });
             let frame = match kind {
                 0 => Frame::Message(&bytes),
@@ -322,6 +354,8 @@ mod tests {
                 3 => Frame::Resize { channel, offset, grid },
                 4 => Frame::Credit { channel, bytes: n },
                 5 => Frame::Close { channel },
+                6 => Frame::Report { channel, offset, bytes: &bytes },
+                7 => Frame::Scroll { channel, offset },
                 _ => Frame::Focus { channel, gained },
             };
             let mut all = written(frame);

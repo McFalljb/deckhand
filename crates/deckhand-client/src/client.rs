@@ -416,7 +416,7 @@ impl Client {
             Frame::Data { channel, offset, bytes } => self.run.piece(channel, offset, bytes),
             Frame::Close { channel } => self.run.closed(channel),
             Frame::Unknown { .. } => Ok(()),
-            Frame::Snapshot { .. } | Frame::Resize { .. } | Frame::Credit { .. } | Frame::Focus { .. } => Err("a terminal that nobody asked for".into()),
+            Frame::Snapshot { .. } | Frame::Resize { .. } | Frame::Scroll { .. } | Frame::Report { .. } | Frame::Credit { .. } | Frame::Focus { .. } => Err("a terminal that nobody asked for".into()),
         };
         heard.map_err(Why::Nonsense)
     }
@@ -440,7 +440,7 @@ impl Client {
             // For clients that show something.
             CoreMessage::ViewFull(_) | CoreMessage::ViewDelta(_) | CoreMessage::ViewLarge(_) | CoreMessage::PluginBundles(_) | CoreMessage::Toast(_) | CoreMessage::News(_) => {}
             CoreMessage::AppEnv(_) | CoreMessage::AppSaid(_) | CoreMessage::AppLink(_) => {}
-            CoreMessage::DocPatch(_) | CoreMessage::DocAnew(_) | CoreMessage::DocSyntax(_) | CoreMessage::TerminalAttached(_) | CoreMessage::TerminalGone(_) | CoreMessage::TerminalScroll(_) => {}
+            CoreMessage::DocPatch(_) | CoreMessage::DocAnew(_) | CoreMessage::DocSyntax(_) | CoreMessage::TerminalAttached(_) | CoreMessage::TerminalGone(_) => {}
         }
         Ok(())
     }

@@ -126,6 +126,8 @@ impl Seen {
 pub struct World {
     /// In milliseconds.
     pub now: u64,
+    /// So much time goes by whenever the core looks at the clock: what it does takes that long.
+    pub ticks: u64,
     /// How far the clock on the wall is ahead of that, or behind. Somebody can set it.
     pub wall: i64,
     pub store: Table,
@@ -216,7 +218,8 @@ pub struct There(pub Rc<RefCell<World>>);
 
 impl Clock for There {
     fn now(&self) -> Now {
-        let world = self.0.borrow();
+        let mut world = self.0.borrow_mut();
+        world.now += world.ticks;
         Now { mono: Moment(world.now * 1_000_000), wall: Wall::at(world.now as i64 + world.wall) }
     }
 }
@@ -331,8 +334,8 @@ impl MessageBus for There {
         world.adds(format_args!("frame {}", to.0), &frame);
         world.link(to).frame(frame)
     }
-    fn flows(&self, to: LinkId) -> bool {
-        self.0.borrow().links.get(&to).is_none_or(Outbox::flows)
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.0.borrow().links.get(&to).is_none_or(|outbox| outbox.flows(beside))
     }
     fn no_views(&mut self, to: LinkId) {
         let mut world = self.0.borrow_mut();
@@ -690,7 +693,8 @@ impl Desk {
         for _ in 0..100 + by.as_secs() / 4 {
             let next = self.core.next_deadline().map(|at| at.0.div_ceil(1_000_000)).filter(|at| *at <= end);
             let Some(next) = next else {
-                self.there.0.borrow_mut().now = end;
+                let mut world = self.there.0.borrow_mut();
+                world.now = world.now.max(end);
                 return;
             };
             {

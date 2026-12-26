@@ -7,13 +7,15 @@
 //! - `room_for`: how much room all panes together have, chosen the same way.
 //! - `scrolls_down`: whoever types into a terminal for somebody says so.
 //!
-//! **For the child behind a terminal** (`child`, which comes next): `begins` with an emulator, `prints` for every slice of its
-//! output, `shows_new` after so many of them, and `ends`. How the holder stands with its input is dealt with here already.
+//! **For the child behind a terminal** (`child`, which comes next): `begins` with an emulator, and once more if that is made anew;
+//! `prints` for every slice of its output, `shows_new` after so many of them, and `ends`. How the holder stands with its input is
+//! dealt with here already.
 
 mod look;
 mod marks;
 mod picture;
 mod size;
+mod tail;
 mod typing;
 mod viewers;
 mod vt;
@@ -23,7 +25,7 @@ use deckhand_holder_wire::{
     attach::Attached,
     launch::Size,
     message::{Code, ToCore},
-    record::{ChildRecord, Input, Process, Step},
+    record::{ChildRecord, Process, Step},
 };
 use deckhand_protocol::{
     activity::Exit,
@@ -33,10 +35,12 @@ use deckhand_protocol::{
     text::Wall,
 };
 
+use picture::{For, Later};
 use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
+use tail::Tail;
 use typing::Typing;
-use viewers::{At, Shown, Tail, Viewer};
+use viewers::{At, Shown, Viewer};
 pub use viewers::{attach, detach, flows, goes_on, said_on, scrolls_down};
 use vt::{Read, Vt};
 
@@ -59,8 +63,11 @@ state! {
         panes: Live<LinkId, LaidOut>,
         /// What any terminal was given last.
         last_size: Live<(), Size>,
+        /// No picture is made before that, and none for these before their own time.
+        pictures_from: Live<(), Moment>,
         /// Only news changes these.
         screens: Loose<ChildKey, Screen>,
+        no_picture: Loose<(ChildKey, For), Later>,
     }
 }
 /// A child's terminal: what it shows, what it printed last for whoever looks, and what is typed for it.
@@ -69,6 +76,8 @@ pub(super) struct Screen {
     tail: Tail,
     typing: Typing,
     decides: Option<size::Decides>,
+    /// Its program was told so, if it asked.
+    has_keyboard: bool,
     /// How often the terminal couldn't answer, since the program doesn't read.
     unanswered: u64,
 }
@@ -171,9 +180,12 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
 }
 fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
-        screen.typing.stands(record.input);
+        screen.typing.stands(record.input, has_ended(record));
         typing::send(cx, child);
     }
+}
+fn has_ended(record: &ChildRecord) -> bool {
+    matches!(record.process, Process::Ended { .. } | Process::Failed { .. })
 }
 fn fate(record: &ChildRecord) -> Fate {
     match record.process {
@@ -212,13 +224,27 @@ pub fn facts(_: &mut Cx<'_>, _: LinkId, _: Facts) {}
 
 // ---- for the child behind a terminal
 
-/// Its terminal is here, and has read its output up to `offset`. `input`: as the holder has it. `starts`: of one that is only
+/// Its terminal is here, and has read its output up to `offset`. `record`: as the holder has it. `starts`: of one that is only
 /// starting now, what `size_for` said.
+///
+/// **If it has one already, this takes its place:** whoever looks gets a picture of it. What was typed stays, and how much of it
+/// was taken, and who decides over the size.
 #[cfg_attr(not(test), expect(dead_code, reason = "`child` starts terminals with it"))]
-pub(super) fn begins(cx: &mut Cx<'_>, child: ChildKey, vt: Vt, offset: u64, input: Input, starts: Option<StartsWith>) {
-    let shown_by = starts.and_then(|it| it.shown_by).and_then(|link| cx.model.engine.links().find(|(id, _)| **id == link)).and_then(|(_, link)| link.caller.clone());
-    let decides = shown_by.map(|who| size::Decides { who, at: None });
-    cx.model.terminal.screens.insert(child, Screen { vt, tail: Tail::new(offset), typing: Typing::new(input), decides, unanswered: 0 });
+pub(super) fn begins(cx: &mut Cx<'_>, child: ChildKey, vt: Vt, offset: u64, record: &ChildRecord, starts: Option<StartsWith>) {
+    if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
+        (screen.vt, screen.tail) = (vt, Tail::new(offset));
+        screen.typing.is_shown_anew();
+        viewers::is_shown_anew(cx, child);
+        return input_stands(cx, child, record);
+    }
+    let shown_by = starts.and_then(|it| it.shown_by);
+    if shown_by.is_some() {
+        size::was_given(&mut cx.model.terminal, vt.size());
+    }
+    let who = shown_by.and_then(|link| cx.model.engine.links().find(|(id, _)| **id == link)).and_then(|(_, link)| link.caller.clone());
+    let decides = who.map(|who| size::Decides { who, at: None });
+    let typing = Typing::new(record.input, has_ended(record));
+    cx.model.terminal.screens.insert(child, Screen { vt, tail: Tail::new(offset), typing, decides, has_keyboard: false, unanswered: 0 });
 }
 /// The next slice of its output. Who looks isn't shown it yet.
 #[cfg_attr(not(test), expect(dead_code, reason = "`child` reads output with it"))]
@@ -229,15 +255,17 @@ pub(super) fn prints(cx: &mut Cx<'_>, child: ChildKey, bytes: &[u8], read: Read,
     screen.answers(&heard.answers);
     typing::send(cx, child);
 }
-/// Everybody who looks is shown what it printed.
+/// Everybody who looks is shown what it printed. No unit ends before that.
 #[cfg_attr(not(test), expect(dead_code, reason = "`child` calls it after so many slices"))]
 pub(super) fn shows_new(cx: &mut Cx<'_>, child: ChildKey) {
     viewers::show(cx, child);
 }
-/// There is nothing of it any more.
+/// There is nothing of it any more. That is the last that is said of it: no tab shows it, and whoever looked is told.
 #[cfg_attr(not(test), expect(dead_code, reason = "`child` lets terminals go with it"))]
 pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
+    viewers::ends(cx, child);
     cx.model.terminal.screens.remove(&child);
+    cx.model.terminal.no_picture.retain(|(of, _), _| *of != child);
 }
 
 #[derive(Debug, Clone, PartialEq)]

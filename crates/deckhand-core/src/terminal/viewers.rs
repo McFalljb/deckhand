@@ -4,136 +4,45 @@
 //!
 //! **A viewer belongs to a tab,** and is told of the terminal that this shows, by `terminal.attached`: on which channel, and
 //! which `run` it is. If the tab gets another terminal, so does the viewer, on another channel. Each `terminal.attach` has one
-//! answer, in their order: this or `terminal.gone`.
+//! answer that names it, and what nobody asked for names the channel that it ends.
 //!
-//! **What goes out.** Of a viewer's bytes at most `VIEWER_CREDIT` are on their way; it gives them back once it has read them.
-//! And a link takes only so much of its terminals (`Cx::flows`): what waits, waits here, where nothing is lost by dropping it.
-//! Whoever is too far behind gets a picture instead, once it has given everything back: so one that is slow gets one at a time.
-//! Of several terminals on one link the one with the least to say comes first, and a flood lets every echo through.
+//! **What a viewer is owed stands with the viewer** (`Told`), and leaves when its link has room: how much of its typing was
+//! taken, a picture, bytes. Only `goes` sends any of it. A link takes little of its terminals (`Cx::flows`), so what waits,
+//! waits here, where nothing is lost by dropping it, and a thousand keys are one frame. Its viewers take turns, one piece each,
+//! whoever had none for longest first: a flood lets every echo through, and every new terminal.
 //!
-//! **Pictures are made one a turn** (`goes_on`), since a large one takes some ms. Bytes go at once.
+//! Of a viewer's bytes at most `VIEWER_CREDIT` are on their way; it gives them back once it has read them. Whoever is too far
+//! behind gets a picture instead, once it has given everything back: so one that is slow gets one at a time.
+//!
+//! **Pictures are made one a turn** (`goes_on`), since a large one takes some ms, **and in half of the core's time at most:** after
+//! one that took so long there is none for as long again. Bytes go meanwhile.
 
-use std::collections::VecDeque;
+use std::collections::BTreeSet;
 
 use deckhand_holder_wire::{ChildKey, Moment, launch::Size};
 use deckhand_protocol::{
     caller::Caller,
     command::agents::Tone,
     error::{ErrorCode, Refusal},
-    frame::{Channel, Frame, Grid, HEADER_BYTES, SnapshotFormat},
+    frame::{Channel, Frame},
     id::TabId,
-    limits::{CHUNK_BYTES_MAX, FRAME_BYTES_MAX},
-    message::{CoreMessage, PictureFormat, StreamPlace, TerminalAttach, TerminalAttached, TerminalDetach, TerminalGone, TerminalScroll, Toast},
+    message::{CoreMessage, TerminalAttach, TerminalAttached, TerminalDetach, TerminalGone, TerminalPlace, TerminalTo, Toast},
     number::Count,
     text::Line,
 };
 use ghostty_sys::encode_focus;
 
 use super::{
-    News, Sole, Terminals, picture, size,
-    typing::{self, Typed},
+    News, Screen, Sole, Terminals,
+    picture::{self, For, Lacks},
+    size,
+    tail::{Mark, Next, Place},
+    typing::{self, Reads, Typed},
 };
 use crate::{
     engine::{Cx, LinkId, UnitNo, io::OnChannel},
-    limits::{OUTPUT_KEPT_MAX, PICTURE_AGAIN, PICTURE_AGAIN_MAX, PICTURE_FOR_BROWSER_MAX, PICTURE_FOR_MACHINE_MAX, PICTURE_FOR_WINDOW_MAX, VIEWER_BEHIND_MAX, VIEWER_CREDIT},
+    limits::{VIEWER_BEHIND_MAX, VIEWER_CREDIT},
 };
-
-/// What a size counts for whoever is behind, beside its bytes: a program can be resized again and again, and print nothing.
-const RESIZE_COUNTS: usize = 4 << 10;
-/// Of a picture's frame, before the picture itself: its head, its offset, its size and its format.
-const BEFORE_PICTURE: usize = HEADER_BYTES + 17;
-const _: () = assert!(PICTURE_FOR_WINDOW_MAX + BEFORE_PICTURE - HEADER_BYTES == FRAME_BYTES_MAX as usize);
-
-// ---- the last output
-
-/// How far somebody is: all bytes before `offset`, and the first so many of all sizes that there ever were.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Place {
-    pub offset: u64,
-    sizes: u64,
-}
-/// What a terminal printed last, and the sizes that it got, each before the byte at its offset.
-#[derive(Debug)]
-pub struct Tail {
-    bytes: VecDeque<u8>,
-    /// Where they begin.
-    base: u64,
-    sizes: VecDeque<(u64, Grid)>,
-    /// How many there were before these, and where the last of them was.
-    sizes_gone: u64,
-    gone_at: Option<u64>,
-}
-#[derive(Debug, PartialEq)]
-enum Next {
-    Bytes(Vec<u8>),
-    Size(Grid),
-}
-impl Tail {
-    pub fn new(offset: u64) -> Self {
-        Self { bytes: VecDeque::new(), base: offset, sizes: VecDeque::new(), sizes_gone: 0, gone_at: None }
-    }
-    pub fn printed(&mut self, bytes: &[u8]) {
-        self.bytes.extend(bytes);
-    }
-    pub fn resized(&mut self, grid: Grid) {
-        self.sizes.push_back((self.end().offset, grid));
-    }
-    pub fn end(&self) -> Place {
-        Place { offset: self.base + self.bytes.len() as u64, sizes: self.sizes_gone + self.sizes.len() as u64 }
-    }
-    /// Where somebody goes on who has read all bytes before `offset`. `None`: with a picture. Whether it had read a size just
-    /// there, nobody knows. To get it once more is harmless, but not to get one of two once more: what a smaller one cut off is
-    /// gone.
-    fn at(&self, offset: u64) -> Option<Place> {
-        let is_here = (self.base..=self.end().offset).contains(&offset) && self.gone_at.is_none_or(|gone| gone < offset);
-        let before = self.sizes.partition_point(|(at, _)| *at < offset);
-        let just_there = self.sizes.range(before..).take_while(|(at, _)| *at == offset).count();
-        (is_here && just_there <= 1).then_some(Place { offset, sizes: self.sizes_gone + before as u64 })
-    }
-    /// What somebody lacks, in bytes, and in sizes for as many as each of them counts.
-    fn lacks(&self, place: Place) -> usize {
-        let end = self.end();
-        (end.offset - place.offset) as usize + (end.sizes - place.sizes) as usize * RESIZE_COUNTS
-    }
-    /// What comes next for somebody there, and where they are then. At most so many bytes.
-    fn next(&self, place: Place, most: usize) -> Option<(Next, Place)> {
-        let size = self.sizes.get((place.sizes - self.sizes_gone) as usize);
-        if let Some((_, grid)) = size.filter(|(at, _)| *at == place.offset) {
-            return Some((Next::Size(*grid), Place { sizes: place.sizes + 1, ..place }));
-        }
-        let until = size.map_or(self.end().offset, |(at, _)| *at);
-        let count = ((until - place.offset) as usize).min(most).min(CHUNK_BYTES_MAX as usize);
-        let from = (place.offset - self.base) as usize;
-        (count > 0).then(|| (Next::Bytes(self.bytes.range(from..from + count).copied().collect()), Place { offset: place.offset + count as u64, ..place }))
-    }
-    /// Lets go of what nobody needs: those who go on from here need everything from `first` on, and whoever comes back most
-    /// often no more than the last of it.
-    fn let_go(&mut self, first: Option<Place>) {
-        let end = self.end();
-        let first = first.unwrap_or(end);
-        let from = first.offset.min(end.offset - (OUTPUT_KEPT_MAX as u64).min(end.offset)).max(self.base);
-        self.bytes.drain(..(from - self.base) as usize);
-        self.base = from;
-        let too_many = |it: &Self| it.sizes.len() * RESIZE_COUNTS > VIEWER_BEHIND_MAX;
-        while self.sizes_gone < first.sizes
-            && let Some((at, _)) = self.sizes.front().copied()
-            && (at < from || too_many(self))
-        {
-            self.sizes.pop_front();
-            (self.sizes_gone, self.gone_at) = (self.sizes_gone + 1, Some(at));
-        }
-        if self.bytes.capacity() > 4 * self.bytes.len().max(OUTPUT_KEPT_MAX) {
-            self.bytes.shrink_to(OUTPUT_KEPT_MAX);
-        }
-    }
-    pub fn check(&self) {
-        assert!(self.sizes.iter().map(|(at, _)| *at).is_sorted() && self.sizes.iter().all(|(at, _)| (self.base..=self.end().offset).contains(at)));
-        assert!(self.gone_at.is_none_or(|gone| gone <= self.end().offset && self.sizes_gone > 0));
-        assert!(self.bytes.len() <= VIEWER_BEHIND_MAX + 2 * CHUNK_BYTES_MAX as usize, "{} bytes are kept", self.bytes.len());
-    }
-}
-
-// ---- who looks
 
 /// One viewer: a link of a client's, and the channel that it has the terminal on.
 pub type At = (LinkId, Channel);
@@ -142,43 +51,58 @@ pub type At = (LinkId, Channel);
 pub struct Viewer {
     tab: TabId,
     pub who: Caller,
-    format: SnapshotFormat,
+    whom: For,
+    /// The `terminal.attach` that has no answer yet. After that it is known by its channel.
+    asked: Option<Count>,
     /// What it still had when it came.
-    have: Option<StreamPlace>,
+    have: Option<TerminalPlace>,
     /// The terminal that it was told of. `None`: the tab's is only starting.
     of: Option<Told>,
     /// How large its place for this tab is.
     pub fits: Option<Size>,
     has_keyboard: bool,
+    /// Which piece on its link was the last for it: they take turns.
+    turn: u64,
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Told {
     child: ChildKey,
     /// What it types is counted under this name: `Typing`.
     run: String,
+    /// It was told that something typed there can be taken.
+    takes: bool,
+    /// So much of its typing was taken, and it wasn't told yet.
+    credit: usize,
     /// What it was sent. If it needs a picture, that is of no use any more.
     place: Place,
     /// Bytes that it hasn't given back.
     on_their_way: usize,
-    needs: Option<Needs>,
-    /// What its picture lacks.
-    lacks: picture::Lacks,
-    /// It may still have a picture that lacks something, this one or the one before: until it has read what follows this one,
-    /// nobody knows that it got it.
-    may_lack: bool,
+    /// It needs a picture, since then.
+    needs: Option<UnitNo>,
+    /// What its picture lacks. `None`: all, since that is of a screen that isn't there any more.
+    lacks: Option<Lacks>,
+    /// It may still have the picture before this one, and can't go on with that: until it has read what follows this one, nobody
+    /// knows that it got it.
+    may_have_older: bool,
 }
-/// It needs a picture.
-#[derive(Debug, Clone, PartialEq)]
-struct Needs {
-    since: UnitNo,
-    /// It couldn't be made. Then it is tried again, after so long.
-    again: Option<(Moment, std::time::Duration)>,
+impl Told {
+    /// What its picture lacks, if it can go on with that when it comes back.
+    fn picture(&self) -> Option<Lacks> {
+        self.lacks.filter(|_| self.needs.is_none() && !self.may_have_older)
+    }
 }
 impl Viewer {
     /// The terminal that it was told of.
     pub fn child(&self) -> Option<ChildKey> {
         Some(self.of.as_ref()?.child)
     }
+}
+/// What can go to a viewer now.
+enum Owed {
+    Credit(usize),
+    /// Only `goes_on` makes one.
+    Picture,
+    Next(Next),
 }
 /// What a tab shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,46 +117,68 @@ impl Terminals {
     pub(super) fn may_touch(&self, viewer: &Viewer) -> bool {
         self.shown.get(&viewer.tab).is_some_and(|shown| Some(shown.child) == viewer.child() && (!shown.only_here || matches!(viewer.who, Caller::UserHere {})))
     }
+    /// Whether anything is taken that it types.
+    fn takes_from(&self, viewer: &Viewer) -> bool {
+        self.may_touch(viewer) && viewer.child().and_then(|child| self.screens.get(&child)).is_some_and(|screen| screen.typing.reads() == Reads::Yes)
+    }
+    fn screen(&mut self, child: ChildKey) -> &mut Screen {
+        self.screens.get_mut(&child).expect("whoever asks has looked")
+    }
     fn of(&self, child: ChildKey) -> Vec<At> {
         self.viewers.iter().filter(|(_, it)| it.child() == Some(child)).map(|(at, _)| *at).collect()
     }
     fn told(&mut self, at: At) -> &mut Told {
         self.viewers.change(&at).and_then(|it| it.of.as_mut()).expect("whoever asks has looked")
     }
-    /// Whether its tab shows another terminal than the one that it was told of, and it can be told now.
+    /// Whether its tab shows another terminal than the one that it was told of, and it can be told now. Or it may type by now,
+    /// and was told that it can't.
     fn is_behind_its_tab(&self, viewer: &Viewer) -> bool {
-        self.shown.get(&viewer.tab).is_none_or(|shown| Some(shown.child) != viewer.child() && self.screens.contains_key(&shown.child))
+        let is_told = |shown: &Shown| Some(shown.child) == viewer.child() && viewer.of.as_ref().is_some_and(|told| told.takes || !self.takes_from(viewer));
+        self.shown.get(&viewer.tab).is_none_or(|shown| !is_told(shown) && self.screens.contains_key(&shown.child))
     }
-    /// When its next picture can be made.
-    fn picture_at(&self, (link, _): At, viewer: &Viewer) -> Option<(Moment, UnitNo)> {
-        let told = viewer.of.as_ref().filter(|told| told.on_their_way == 0 && self.screens.contains_key(&told.child))?;
-        let needs = told.needs.as_ref().filter(|_| self.full.get(&link).is_none())?;
-        Some((needs.again.map_or(Moment(0), |(at, _)| at), needs.since))
+    /// What there is for it at this moment, if its link has room.
+    fn owes(&self, viewer: &Viewer, now: Moment) -> Option<Owed> {
+        let told = viewer.of.as_ref()?;
+        let tail = &self.screens.get(&told.child)?.tail;
+        if told.credit > 0 {
+            return Some(Owed::Credit(told.credit));
+        }
+        if told.needs.is_none() {
+            return tail.next(told.place, VIEWER_CREDIT.saturating_sub(told.on_their_way)).map(Owed::Next);
+        }
+        (told.on_their_way == 0 && self.picture_at(told.child, viewer.whom) <= now).then_some(Owed::Picture)
+    }
+    /// When one can be made: when it is its time, and that of any.
+    fn picture_at(&self, child: ChildKey, whom: For) -> Moment {
+        picture::when(&self.no_picture, child, whom).max(self.pictures_from.get(&()).copied().unwrap_or(Moment(0)))
+    }
+    /// Those that need one, on links that have room, and when it can be made for each.
+    fn need_pictures(&self) -> impl Iterator<Item = (Moment, UnitNo, At)> {
+        self.viewers.iter().filter(|((link, _), _)| self.full.get(link).is_none()).filter_map(|(at, viewer)| {
+            let told = viewer.of.as_ref().filter(|told| told.on_their_way == 0 && self.screens.contains_key(&told.child))?;
+            Some((self.picture_at(told.child, viewer.whom), told.needs?, *at))
+        })
     }
     pub(super) fn next_work(&self) -> Option<Moment> {
-        self.viewers.iter().filter_map(|(at, it)| if self.is_behind_its_tab(it) { Some(Moment(0)) } else { self.picture_at(*at, it).map(|(when, _)| when) }).min()
+        let is_behind = self.viewers.iter().any(|(_, it)| self.is_behind_its_tab(it));
+        if is_behind { Some(Moment(0)) } else { self.need_pictures().map(|(when, ..)| when).min() }
     }
 }
 
 /// A client shows a terminal from now on.
 pub fn attach(cx: &mut Cx<'_>, link: LinkId, it: TerminalAttach) {
-    let TerminalAttach { tab, formats, have } = it;
+    let TerminalAttach { tab, attach, formats, have } = it;
     leaves_tab(cx, link, tab);
-    let who = cx.caller.clone();
-    // (the exact one is for a reader that trusts it)
-    let format = [(PictureFormat::Ghostty, SnapshotFormat::Ghostty), (PictureFormat::Vt, SnapshotFormat::Vt)]
-        .into_iter()
-        .find(|(name, _)| formats.contains(name) && (*name == PictureFormat::Vt || matches!(who, Caller::UserHere {})));
     let refusal = if cx.model.terminal.shown.get(&tab).is_none() {
         Refusal::new(ErrorCode::NotFound, format!("There is no terminal in {tab}."))
-    } else if let Some((_, format)) = format {
-        let at = (link, cx.new_channel());
-        cx.model.terminal.viewers.insert(at, Viewer { tab, who, format, have, of: None, fits: None, has_keyboard: false });
+    } else if let Some(whom) = For::of(cx.caller, &formats) {
+        let (at, who) = ((link, cx.new_channel()), cx.caller.clone());
+        cx.model.terminal.viewers.insert(at, Viewer { tab, who, whom, asked: Some(attach), have, of: None, fits: None, has_keyboard: false, turn: 0 });
         return tell(cx, at);
     } else {
         Refusal::new(ErrorCode::Unsupported, "Another machine or a browser has to be able to draw a terminal from text.")
     };
-    cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, refusal }));
+    cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, to: TerminalTo::Attach(attach), refusal }));
 }
 pub fn detach(cx: &mut Cx<'_>, link: LinkId, it: TerminalDetach) {
     leaves_tab(cx, link, it.tab);
@@ -240,91 +186,115 @@ pub fn detach(cx: &mut Cx<'_>, link: LinkId, it: TerminalDetach) {
 fn leaves_tab(cx: &mut Cx<'_>, link: LinkId, tab: TabId) {
     let before = cx.model.terminal.viewers.iter().find(|((its, _), it)| *its == link && it.tab == tab).map(|(at, _)| *at);
     if let Some(at) = before
-        && leaves(cx, at).is_some_and(|viewer| viewer.of.is_none())
+        && let Some(attach) = leaves(cx, at).asked
     {
-        // (each `terminal.attach` has one answer, so whoever has asked twice knows which one is for the second)
         let refusal = Refusal::new(ErrorCode::Cancelled, format!("The terminal in {tab} isn't asked for any more."));
-        cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, refusal }));
+        cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, to: TerminalTo::Attach(attach), refusal }));
     }
 }
 /// Its link is gone.
 pub(super) fn went(cx: &mut Cx<'_>, link: LinkId) {
     let its: Vec<_> = cx.model.terminal.viewers.iter().filter(|((of, _), _)| *of == link).map(|(at, _)| *at).collect();
+    cx.model.terminal.full.insert(link, ()); // nothing goes there any more
     its.into_iter().for_each(|at| _ = leaves(cx, at));
     cx.model.terminal.panes.remove(&link);
     cx.model.terminal.full.remove(&link);
 }
-/// It looks no more. What it had typed is remembered: it can come back.
-fn leaves(cx: &mut Cx<'_>, at: At) -> Option<Viewer> {
-    has_keyboard(cx, at, false);
-    let viewer = cx.model.terminal.viewers.remove(&at)?;
+/// It looks no more. What it had typed is remembered: it can come back. If the room on its link was held for its picture, the
+/// others there have it now.
+fn leaves(cx: &mut Cx<'_>, at: At) -> Viewer {
+    let terminals = &mut cx.model.terminal;
+    let viewer = terminals.viewers.remove(&at).expect("whoever asks has looked");
     if let Some(told) = &viewer.of {
-        if let Some(screen) = cx.model.terminal.screens.get_mut(&told.child) {
-            screen.typing.leaves(&told.run, told.may_lack);
-        }
-        put(cx, at, &Frame::Close { channel: at.1 });
+        let child = told.child;
+        terminals.screens.get_mut(&child).expect("it ends its viewers").typing.leaves(&told.run, told.picture());
+        keyboard(cx, child);
     }
-    Some(viewer)
+    goes(cx, at.0);
+    viewer
+}
+/// It has no terminal any more, and hears why.
+fn is_gone(cx: &mut Cx<'_>, at: At) {
+    let Viewer { tab, asked, .. } = leaves(cx, at);
+    let refusal = Refusal::new(ErrorCode::Gone, format!("The terminal in {tab} is gone."));
+    cx.send(at.0, CoreMessage::TerminalGone(TerminalGone { tab, to: asked.map_or(TerminalTo::Channel(at.1), TerminalTo::Attach), refusal }));
+}
+/// There is nothing of this child any more, so nobody looks at it.
+pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
+    cx.model.terminal.of(child).into_iter().for_each(|at| is_gone(cx, at));
+    cx.model.terminal.shown.remove_each(|_, shown| shown.child == child);
 }
 
 /// Tells a viewer what its tab shows, if it doesn't know.
 fn tell(cx: &mut Cx<'_>, at: At) {
     let terminals = &cx.model.terminal;
     let Some(viewer) = terminals.viewers.get(&at).filter(|it| terminals.is_behind_its_tab(it)) else { return };
-    let tab = viewer.tab;
-    let Some(child) = terminals.shown.get(&tab).map(|shown| shown.child) else {
-        leaves(cx, at);
-        let refusal = Refusal::new(ErrorCode::Gone, format!("The terminal in {tab} is gone."));
-        return cx.send(at.0, CoreMessage::TerminalGone(TerminalGone { tab, refusal }));
-    };
-    let (at, had_keyboard) = if viewer.of.is_some() {
-        // (a frame that was for the other terminal is on its way, so this one has a channel of its own)
-        let viewer = leaves(cx, at).expect("it is there");
-        let at = (at.0, cx.new_channel());
-        cx.model.terminal.viewers.insert(at, Viewer { of: None, have: None, has_keyboard: false, ..viewer.clone() });
-        (at, viewer.has_keyboard)
+    let Some(child) = terminals.shown.get(&viewer.tab).map(|shown| shown.child) else { return is_gone(cx, at) };
+    if viewer.child() == Some(child) {
+        begins_anew(cx, at);
+        return;
+    }
+    let (mut viewer, new) = if viewer.asked.is_some() {
+        (cx.model.terminal.viewers.remove(&at).expect("just there"), at)
     } else {
-        (at, false)
+        // (a frame that was for the other terminal can be on its way, so this one has a channel of its own)
+        (leaves(cx, at), (at.0, cx.new_channel()))
     };
-    let have = cx.model.terminal.viewers.change(&at).and_then(|it| it.have.take());
-    let screen = |cx: &Cx<'_>| cx.model.terminal.screens.get(&child).map(|screen| (screen.tail.end(), have.as_ref().and_then(|have| screen.tail.at(have.offset.get()))));
-    let (end, place) = screen(cx).expect("it is behind its tab");
-    let screens = &mut cx.model.terminal.screens;
-    let mut may_lack = have.as_ref().and_then(|have| screens.get_mut(&child).expect("as above").typing.comes_back(&have.run));
-    let was_here = may_lack.is_some();
-    let run = if was_here { have.expect("it was here").run } else { cx.random_secret().reveal()[..16].to_string() };
-    if was_here {
+    let have = viewer.have.take();
+    let mut back = have.as_ref().and_then(|have| cx.model.terminal.screen(child).typing.comes_back(&have.run));
+    let run = if back.is_some() { have.as_ref().expect("it is back").run.clone() } else { cx.random_secret().reveal()[..16].to_string() };
+    if back.is_some() {
         // the same client over an older link, which nobody has missed yet
         let older = cx.model.terminal.viewers.iter().find(|(_, it)| it.of.as_ref().is_some_and(|told| told.run == run)).map(|(at, _)| *at);
         if let Some(older) = older {
             leaves(cx, older);
-            may_lack = cx.model.terminal.screens.get_mut(&child).expect("as above").typing.comes_back(&run);
+            back = cx.model.terminal.screen(child).typing.comes_back(&run);
         }
     } else {
-        cx.model.terminal.screens.get_mut(&child).expect("as above").typing.comes(run.clone());
+        cx.model.terminal.screen(child).typing.comes(run.clone());
     }
-    // (what it has of another run is of no use: that can be another program. And what its picture lacks can have shown meanwhile)
-    let place = place.filter(|_| may_lack == Some(false));
-    let needs = place.is_none().then(|| Needs { since: cx.unit(), again: None });
-    let told = Told { child, run, place: place.unwrap_or(end), on_their_way: 0, needs, lacks: picture::Lacks::default(), may_lack: may_lack == Some(true) };
-    cx.model.terminal.viewers.change(&at).expect("it is there").of = Some(told);
-    say_where(cx, at);
-    if had_keyboard {
-        has_keyboard(cx, at, true);
+    let since = cx.unit();
+    let tail = &cx.model.terminal.screen(child).tail;
+    // (what it has of another run is of no use: that can be another program)
+    let goes_on = back.flatten().zip(have.as_ref().and_then(|have| tail.at(have.offset.get())));
+    let (place, needs) = (goes_on.map_or(tail.end(), |(_, place)| place), goes_on.is_none().then_some(since));
+    let lacks = Some(goes_on.map_or(Lacks::default(), |(lacks, _)| lacks));
+    viewer.of = Some(Told { child, run, takes: false, credit: 0, place, on_their_way: 0, needs, lacks, may_have_older: back == Some(None) });
+    let to = viewer.asked.take().map_or(TerminalTo::Channel(at.1), TerminalTo::Attach);
+    cx.model.terminal.viewers.insert(new, viewer);
+    say_where(cx, new, to);
+    // (what it typed may have been refused, and it lost its link before it heard that)
+    if back.is_some() && have.is_some_and(|have| cx.model.terminal.screen(child).typing.stands_for(&have.run).1 > have.refused.get()) {
+        warns(cx, new);
     }
-    size::lays_out(cx, at);
-    flush(cx, at);
+    keyboard(cx, child);
+    size::lays_out(cx, new);
+    goes(cx, new.0);
 }
 /// From where on it is sent what is printed, and what it types is taken.
-fn say_where(cx: &mut Cx<'_>, at: At) {
-    let terminals = &cx.model.terminal;
-    let viewer = &terminals.viewers.get(&at).expect("it is there");
-    let told = viewer.of.as_ref().expect("it was told");
-    let screen = &terminals.screens[&told.child];
+fn say_where(cx: &mut Cx<'_>, at: At, to: TerminalTo) {
+    let terminals = &mut cx.model.terminal;
+    let viewer = terminals.viewers.get(&at).expect("it is there");
+    let (tab, takes) = (viewer.tab, terminals.takes_from(viewer));
+    let told = terminals.told(at);
+    (told.takes, told.credit) = (takes, 0);
+    let (child, run, output) = (told.child, told.run.clone(), told.place.offset);
+    let screen = &terminals.screens[&child];
+    let (taken, refused) = screen.typing.stands_for(&run);
     let count = |n| Count::new(n).unwrap_or(Count::MAX);
-    let (output, input) = (count(told.place.offset), count(screen.typing.taken(&told.run)));
-    let attached = TerminalAttached { tab: viewer.tab, channel: at.1, run: told.run.clone(), output, input, grid: size::grid(screen.vt.size()) };
-    cx.send(at.0, CoreMessage::TerminalAttached(attached));
+    let grid = size::grid(screen.vt.size());
+    cx.send(at.0, CoreMessage::TerminalAttached(TerminalAttached { tab, to, channel: at.1, run, output: count(output), input: count(taken), refused: count(refused), takes, grid }));
+}
+/// Its user hears that what they typed didn't get there. (If the program has ended they see that.)
+fn warns(cx: &mut Cx<'_>, at: At) {
+    let terminals = &cx.model.terminal;
+    let Some(child) = terminals.viewers.get(&at).filter(|it| terminals.may_touch(it)).and_then(Viewer::child) else { return };
+    let text = match terminals.screens[&child].typing.reads() {
+        Reads::Yes => "The program in this terminal isn't reading. The end of what you typed or pasted didn't get there.",
+        Reads::NoMore => "The program in this terminal reads no more. What you type there goes nowhere.",
+        Reads::HasEnded => return,
+    };
+    cx.send(at.0, CoreMessage::Toast(Toast { text: Line::cleaned(text), tone: Tone::Warning }));
 }
 
 // ---- what they say
@@ -332,77 +302,78 @@ fn say_where(cx: &mut Cx<'_>, at: At) {
 pub fn said_on(cx: &mut Cx<'_>, link: LinkId, channel: Channel, said: OnChannel) {
     let at = (link, channel);
     // (one that is over, or was for a terminal that its tab doesn't show any more)
-    let Some(viewer) = cx.model.terminal.viewers.change(&at).filter(|it| it.of.is_some()) else { return };
+    let Some(viewer) = cx.model.terminal.viewers.change(&at) else { return };
+    let Some(told) = &mut viewer.of else { return };
     match said {
         OnChannel::Took(bytes) => {
-            let told = viewer.of.as_mut().expect("just looked");
-            if bytes > 0 && told.on_their_way > 0 {
-                told.may_lack = told.lacks.any();
-            }
+            told.may_have_older &= bytes == 0 || told.on_their_way == 0;
             told.on_their_way = told.on_their_way.saturating_sub(bytes as usize);
-            flush(cx, at);
+            goes(cx, link);
         }
         OnChannel::Fits(grid) => {
             viewer.fits = Some(size::of(grid));
             size::lays_out(cx, at);
         }
         OnChannel::Focus(gained) => {
-            has_keyboard(cx, at, gained);
-            if gained && let Some(viewer) = cx.model.terminal.viewers.get(&at).filter(|it| cx.model.terminal.may_touch(it)) {
-                debug_assert!(viewer.has_keyboard);
+            let child = told.child;
+            viewer.has_keyboard = gained;
+            keyboard(cx, child);
+            if gained && cx.model.terminal.viewers.get(&at).is_some_and(|it| cx.model.terminal.may_touch(it)) {
                 size::takes_over(cx, at);
             }
         }
-        OnChannel::Typed { offset, bytes } => typed(cx, at, offset, &bytes),
+        OnChannel::Typed { by_user, offset, bytes } => typed(cx, at, by_user, offset, &bytes),
     }
 }
 /// The program hears of it if it asked (mode 1004): it has the keyboard for as long as anybody has it there who may type.
-fn has_keyboard(cx: &mut Cx<'_>, at: At, has: bool) {
+fn keyboard(cx: &mut Cx<'_>, child: ChildKey) {
     let terminals = &mut cx.model.terminal;
-    let Some(viewer) = terminals.viewers.get(&at).filter(|it| it.has_keyboard != has) else { return };
-    let child = viewer.child().filter(|_| terminals.may_touch(viewer));
-    let any = |it: &Terminals| it.viewers.iter().any(|(_, other)| other.has_keyboard && other.child() == child && it.may_touch(other));
-    let had = any(terminals);
-    terminals.viewers.change(&at).expect("just there").has_keyboard = has;
-    if let Some(child) = child
-        && any(terminals) != had
-        && let Some(screen) = terminals.screens.get_mut(&child)
-        && screen.vt.terminal().dec_mode(1004) == Some(true)
-    {
+    let has = terminals.viewers.iter().any(|(_, it)| it.has_keyboard && it.child() == Some(child) && terminals.may_touch(it));
+    if terminals.screens.get(&child).is_none_or(|screen| screen.has_keyboard == has) {
+        return;
+    }
+    let screen = terminals.screens.get_mut(&child).expect("just there");
+    screen.has_keyboard = has;
+    if screen.vt.terminal().dec_mode(1004) == Some(true) {
         screen.answers(&encode_focus(has));
         typing::send(cx, child);
     }
 }
-fn typed(cx: &mut Cx<'_>, at: At, offset: u64, bytes: &[u8]) {
+fn typed(cx: &mut Cx<'_>, at: At, by_user: bool, offset: u64, bytes: &[u8]) {
     let terminals = &mut cx.model.terminal;
     let viewer = terminals.viewers.get(&at).expect("whoever asks has looked");
-    let (counts, who) = (terminals.may_touch(viewer), viewer.who.clone());
-    let Told { child, run, .. } = viewer.of.as_ref().expect("whoever asks has looked");
+    let (may_touch, takes, who) = (terminals.may_touch(viewer), terminals.takes_from(viewer), viewer.who.clone());
+    let Told { child, run, takes: was_told, .. } = viewer.of.as_ref().expect("whoever asks has looked");
+    // (it knows that nothing is taken, or it needn't know: the mouse has only moved, and this program never reads again)
+    if !was_told || !by_user && may_touch && !takes {
+        return;
+    }
+    if !may_touch {
+        begins_anew(cx, at);
+        return;
+    }
     let child = *child;
-    let Some(screen) = terminals.screens.get_mut(&child) else { return };
-    match screen.typing.typed(run, offset, bytes, counts) {
-        Typed::Took(0) => {}
+    match terminals.screens.get_mut(&child).expect("it has a viewer").typing.typed(run, offset, bytes, by_user) {
         Typed::Took(new) => {
-            put(cx, at, &Frame::Credit { channel: at.1, bytes: new as u32 });
-            if counts && typing::is_typing(bytes) {
+            terminals.told(at).credit += new;
+            if by_user && new > 0 {
                 // (the program hears of the size before the key)
                 size::takes_over(cx, at);
                 cx.tell(News::Typed { child, by: who });
             }
             typing::send(cx, child);
+            goes(cx, at.0);
         }
-        Typed::Gap => begins_anew(cx, at),
-        Typed::Dropped { again } => {
-            begins_anew(cx, at);
+        Typed::Refused { again } => {
+            let new = begins_anew(cx, at);
             if !again {
-                let text = Line::cleaned("The program in this terminal isn't reading. The end of what you typed or pasted didn't get there.");
-                cx.send(at.0, CoreMessage::Toast(Toast { text, tone: Tone::Warning }));
+                warns(cx, new);
             }
         }
     }
 }
 /// What it has sent and wasn't taken is dropped: on another channel it goes on where the core is.
-fn begins_anew(cx: &mut Cx<'_>, at: At) {
+fn begins_anew(cx: &mut Cx<'_>, at: At) -> At {
     let new = (at.0, cx.new_channel());
     let terminals = &mut cx.model.terminal;
     let mut viewer = terminals.viewers.remove(&at).expect("it is there");
@@ -412,147 +383,147 @@ fn begins_anew(cx: &mut Cx<'_>, at: At) {
         decides.at = Some(new);
     }
     terminals.viewers.insert(new, viewer);
-    put(cx, at, &Frame::Close { channel: at.1 });
-    say_where(cx, new);
-    flush(cx, new);
+    say_where(cx, new, TerminalTo::Channel(at.1));
+    goes(cx, new.0);
+    new
 }
 
 // ---- what they are sent
 
-fn put(cx: &mut Cx<'_>, (link, _): At, frame: &Frame<'_>) {
-    let mut bytes = Vec::new();
-    frame.write(&mut bytes);
-    cx.show(Sole(()), link, bytes);
-}
-/// Whether something large can go to it now. If not, `flows` comes.
+/// Whether something can go to it now. If not, `flows` comes.
 fn has_room(cx: &mut Cx<'_>, link: LinkId) -> bool {
-    let is_full = &cx.model.terminal.full;
-    if is_full.get(&link).is_some() || !cx.flows(link) {
-        if cx.model.terminal.full.get(&link).is_none() {
-            cx.model.terminal.full.insert(link, ());
-        }
-        return false;
+    let has_room = cx.model.terminal.full.get(&link).is_none() && cx.flows(link);
+    if !has_room && cx.model.terminal.full.get(&link).is_none() {
+        cx.model.terminal.full.insert(link, ());
     }
-    true
+    has_room
 }
-/// Everybody who looks at it is sent what is new.
+/// The link has room again.
+pub fn flows(cx: &mut Cx<'_>, link: LinkId) {
+    let terminals = &mut cx.model.terminal;
+    terminals.full.remove(&link);
+    let children: BTreeSet<_> = terminals.viewers.iter().filter(|((of, _), _)| *of == link).filter_map(|(_, it)| it.child()).collect();
+    goes(cx, link);
+    children.into_iter().for_each(|child| let_go(cx, child));
+}
+/// Sends what is owed on this link, as far as it has room: one piece for each in turn. If it is the turn of somebody who needs a
+/// picture, the room is theirs: `goes_on` makes it at once.
+fn goes(cx: &mut Cx<'_>, link: LinkId) {
+    loop {
+        let (terminals, now) = (&cx.model.terminal, cx.now().mono);
+        let its = terminals.viewers.iter().filter(|((of, _), _)| *of == link);
+        let Some((_, at, owed)) = its.filter_map(|(at, it)| Some((it.turn, *at, terminals.owes(it, now)?))).min_by_key(|(turn, at, _)| (*turn, *at)) else { return };
+        if !has_room(cx, link) {
+            return;
+        }
+        match owed {
+            Owed::Picture => return,
+            Owed::Credit(count) => sends_credit(cx, at, count),
+            Owed::Next(next) => sends_next(cx, at, next),
+        }
+    }
+}
+fn sends_credit(cx: &mut Cx<'_>, at: At, count: usize) {
+    let now = u32::try_from(count).unwrap_or(u32::MAX);
+    cx.model.terminal.told(at).credit -= now as usize;
+    let mut frame = Vec::new();
+    Frame::Credit { channel: at.1, bytes: now }.write(&mut frame);
+    cx.show(Sole(()), at.0, frame); // (beside what is its turn: it is a few bytes)
+}
+fn sends_next(cx: &mut Cx<'_>, at: At, next: Next) {
+    let (channel, terminals) = (at.1, &mut cx.model.terminal);
+    let told = terminals.viewers.change(&at).and_then(|it| it.of.as_mut()).expect("it is owed something");
+    let (offset, mut frame) = (told.place.offset, Vec::new());
+    match next {
+        Next::Bytes(count) => {
+            Frame::Data { channel, offset, bytes: &terminals.screens[&told.child].tail.bytes(told.place, count) }.write(&mut frame);
+            told.on_their_way += count;
+        }
+        Next::Mark(Mark::Size(grid)) => Frame::Resize { channel, offset, grid }.write(&mut frame),
+        Next::Mark(Mark::Scroll) => Frame::Scroll { channel, offset }.write(&mut frame),
+    }
+    told.place = told.place.after(next);
+    takes_turn(cx, at, frame);
+}
+/// Makes a picture for this one, and sends it. If there is none now, its terminal has a time for the next attempt.
+fn sends_picture(cx: &mut Cx<'_>, at: At) {
+    let (now, terminals) = (cx.now().mono, &mut cx.model.terminal);
+    let viewer = terminals.viewers.change(&at).expect("it needs one");
+    let told = viewer.of.as_mut().expect("it was told");
+    let screen = terminals.screens.get_mut(&told.child).expect("it has a viewer");
+    let place = screen.tail.end();
+    let Some((frame, lacks)) = picture::make(&mut terminals.no_picture, (told.child, viewer.whom), at.1, &mut screen.vt, place.offset, now) else { return };
+    told.may_have_older |= told.lacks != Some(Lacks::default());
+    (told.place, told.needs, told.lacks) = (place, None, Some(lacks));
+    takes_turn(cx, at, frame);
+}
+fn takes_turn(cx: &mut Cx<'_>, at: At, frame: Vec<u8>) {
+    let viewers = &mut cx.model.terminal.viewers;
+    let last = viewers.iter().filter(|((link, _), _)| *link == at.0).map(|(_, it)| it.turn).max();
+    viewers.change(&at).expect("it was sent something").turn = last.unwrap_or(0) + 1;
+    cx.show(Sole(()), at.0, frame);
+}
+/// Everybody who looks at it is sent what is new, and those whose picture doesn't do any more get another.
 pub(super) fn show(cx: &mut Cx<'_>, child: ChildKey) {
-    cx.model.terminal.of(child).into_iter().for_each(|at| flush(cx, at));
+    let terminals = &mut cx.model.terminal;
+    let Some(screen) = terminals.screens.get_mut(&child) else { return };
+    screen.typing.shows(&screen.vt);
+    let its = terminals.of(child);
+    its.iter().map(|(link, _)| *link).collect::<BTreeSet<_>>().into_iter().for_each(|link| goes(cx, link));
+    let since = cx.unit();
+    for at in its {
+        let terminals = &mut cx.model.terminal;
+        let screen = &terminals.screens[&child];
+        let is_behind = |told: &Told| told.needs.is_none() && (told.lacks.is_none_or(|lacks| lacks.shows(&screen.vt)) || screen.tail.lacks(told.place) > VIEWER_BEHIND_MAX);
+        if terminals.viewers.get(&at).and_then(|it| it.of.as_ref()).is_some_and(is_behind) {
+            terminals.told(at).needs = Some(since);
+        }
+    }
     let_go(cx, child);
 }
 fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
     let terminals = &mut cx.model.terminal;
     let its = terminals.viewers.iter().filter_map(|(_, it)| it.of.as_ref()).filter(|told| told.child == child && told.needs.is_none());
-    let first = its.map(|told| told.place).min_by_key(|place| (place.offset, place.sizes));
+    let first = its.map(|told| told.place).min_by_key(|place| place.offset);
     if let Some(screen) = terminals.screens.get_mut(&child) {
         screen.tail.let_go(first);
     }
 }
-/// The link has room again. One piece for each in turn, and whoever lacks the least comes first.
-pub fn flows(cx: &mut Cx<'_>, link: LinkId) {
+/// The terminal is another one from now on, so everybody gets a picture of it.
+pub(super) fn is_shown_anew(cx: &mut Cx<'_>, child: ChildKey) {
+    let since = cx.unit();
     let terminals = &mut cx.model.terminal;
-    terminals.full.remove(&link);
-    let lacks = |it: &Told| terminals.screens.get(&it.child).map_or(0, |screen| if it.needs.is_some() { 0 } else { screen.tail.lacks(it.place) });
-    let mut its: Vec<_> = terminals.viewers.iter().filter(|((of, _), _)| *of == link).filter_map(|(at, it)| Some((lacks(it.of.as_ref()?), *at, it.child()?))).collect();
-    its.sort_unstable_by_key(|(lacks, at, _)| (*lacks, *at));
-    let mut going = its.clone();
-    while !going.is_empty() {
-        going.retain(|(_, at, _)| step(cx, *at));
-    }
-    for (_, at, child) in its {
-        looks_behind(cx, at);
-        let_go(cx, child);
-    }
-}
-fn flush(cx: &mut Cx<'_>, at: At) {
-    while step(cx, at) {}
-    looks_behind(cx, at);
-}
-/// Sends it the next piece. False: there is none, or it can't go now.
-fn step(cx: &mut Cx<'_>, at: At) -> bool {
-    let missing = |cx: &Cx<'_>, most| {
-        let terminals = &cx.model.terminal;
-        let told = terminals.viewers.get(&at)?.of.as_ref().filter(|told| told.needs.is_none())?;
-        let tail = &terminals.screens.get(&told.child)?.tail;
-        let credit = VIEWER_CREDIT.saturating_sub(told.on_their_way).min(most);
-        tail.next(told.place, credit).map(|(next, place)| (told.place.offset, next, place))
-    };
-    if missing(cx, 1).is_none() || !has_room(cx, at.0) {
-        return false;
-    }
-    let (offset, next, place) = missing(cx, usize::MAX).expect("just looked");
-    let length = match &next {
-        Next::Bytes(bytes) => {
-            put(cx, at, &Frame::Data { channel: at.1, offset, bytes });
-            bytes.len()
-        }
-        Next::Size(grid) => {
-            put(cx, at, &Frame::Resize { channel: at.1, offset, grid: *grid });
-            0
-        }
-    };
-    let told = cx.model.terminal.told(at);
-    (told.place, told.on_their_way) = (place, told.on_their_way + length);
-    true
-}
-/// Whether it needs a picture now.
-fn looks_behind(cx: &mut Cx<'_>, at: At) {
-    let terminals = &cx.model.terminal;
-    let Some(told) = terminals.viewers.get(&at).and_then(|it| it.of.as_ref()).filter(|told| told.needs.is_none()) else { return };
-    let Some(screen) = terminals.screens.get(&told.child) else { return };
-    if told.lacks.shows(&screen.vt) || screen.tail.lacks(told.place) > VIEWER_BEHIND_MAX {
-        let since = cx.unit();
-        cx.model.terminal.told(at).needs = Some(Needs { since, again: None });
+    terminals.no_picture.retain(|(of, _), _| *of != child);
+    for at in terminals.of(child) {
+        let told = terminals.told(at);
+        (told.needs, told.lacks) = (Some(since), None);
     }
 }
 
-/// What is left to do, a part of it each turn: whoever doesn't know what its tab shows is told, and one gets a picture, whoever
-/// has waited longest.
+/// What is left to do, a part of it each turn: whoever doesn't know what its tab shows is told, and one picture is made, for
+/// whoever has waited longest.
 pub fn goes_on(cx: &mut Cx<'_>) {
     let terminals = &cx.model.terminal;
     let behind: Vec<_> = terminals.viewers.iter().filter(|(_, it)| terminals.is_behind_its_tab(it)).map(|(at, _)| *at).collect();
     behind.into_iter().for_each(|at| tell(cx, at));
-    let (terminals, now) = (&cx.model.terminal, cx.now().mono);
-    let waits = terminals.viewers.iter().filter_map(|(at, it)| terminals.picture_at(*at, it).filter(|(when, _)| *when <= now).map(|(_, since)| (since, *at)));
-    if let Some((_, at)) = waits.min() {
-        draws(cx, at);
-    }
-}
-fn draws(cx: &mut Cx<'_>, at: At) {
-    if !has_room(cx, at.0) {
-        return;
-    }
-    let (now, terminals) = (cx.now().mono, &mut cx.model.terminal);
-    let viewer = terminals.viewers.get(&at).expect("it was chosen");
-    let (child, format) = (viewer.child().expect("it was told"), viewer.format);
-    let most = match viewer.who {
-        Caller::UserInBrowser { .. } => PICTURE_FOR_BROWSER_MAX,
-        Caller::UserElsewhere { .. } => PICTURE_FOR_MACHINE_MAX,
-        _ => PICTURE_FOR_WINDOW_MAX,
-    };
-    let screen = terminals.screens.get_mut(&child).expect("it was chosen");
-    let mut frame = vec![0; BEFORE_PICTURE];
-    let made = picture::draw(&mut screen.vt, format, &mut frame, most, PICTURE_FOR_WINDOW_MAX);
-    let (place, grid, lacks) = (screen.tail.end(), size::grid(screen.vt.size()), picture::Lacks::of(&screen.vt, format));
-    let told = terminals.told(at);
-    if made.is_err() {
-        // in the middle of something too long
-        let needs = told.needs.as_mut().expect("it was chosen");
-        let pause = needs.again.map_or(PICTURE_AGAIN, |(_, pause)| (2 * pause).min(PICTURE_AGAIN_MAX));
-        needs.again = Some((now.after(pause), pause));
-        return;
-    }
-    (told.place, told.needs, told.lacks, told.may_lack) = (place, None, lacks, told.may_lack || lacks.any());
-    let (head, _) = Frame::Snapshot { channel: at.1, offset: place.offset, grid, format, bytes: &frame[BEFORE_PICTURE..] }.head();
-    frame[..BEFORE_PICTURE].copy_from_slice(&head);
-    cx.show(Sole(()), at.0, frame);
+    let now = cx.now().mono;
+    let waits = cx.model.terminal.need_pictures().filter(|(when, ..)| *when <= now).map(|(_, since, at)| (since, at)).min();
+    let Some((_, at)) = waits.filter(|(_, (link, _))| has_room(cx, *link)) else { return };
+    sends_picture(cx, at);
+    let rest = now.after(2 * cx.took());
+    cx.model.terminal.pictures_from.insert((), rest);
+    // (what was held for a picture goes meanwhile)
+    let links: BTreeSet<_> = cx.model.terminal.viewers.iter().map(|((link, _), _)| *link).collect();
+    links.into_iter().for_each(|link| goes(cx, link));
 }
 
 /// Deckhand itself has typed or pasted into this terminal for somebody. **Whoever does that calls this, too:** every view of it
-/// goes down to where it shows, as it does where the user types.
+/// goes down to where it shows, as it does where the user types. It has its place behind all that was printed before.
 pub fn scrolls_down(cx: &mut Cx<'_>, child: ChildKey) {
-    let its: Vec<_> = cx.model.terminal.viewers.iter().filter(|(_, it)| it.child() == Some(child)).map(|((link, _), it)| (*link, it.tab)).collect();
-    its.into_iter().for_each(|(link, tab)| cx.send(link, CoreMessage::TerminalScroll(TerminalScroll { tab })));
+    if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
+        screen.tail.marked(Mark::Scroll);
+        show(cx, child);
+    }
 }
 
 impl Terminals {
@@ -561,17 +532,18 @@ impl Terminals {
         for ((link, _), it) in self.viewers.iter() {
             let on_link = self.viewers.iter().filter(|((other, _), other_it)| other == link && other_it.tab == it.tab).count();
             assert_eq!(on_link, 1, "a tab is on a link once");
+            assert_ne!(it.of.is_some(), it.asked.is_some(), "who asked is told once");
             let Some(told) = &it.of else { continue };
             let its_run = self.viewers.iter().filter(|(_, other)| other.of.as_ref().is_some_and(|other| other.run == told.run)).count();
             assert_eq!(its_run, 1, "one counts under a name");
             assert!(told.on_their_way <= VIEWER_CREDIT);
-            let Some(screen) = self.screens.get(&told.child) else { continue };
+            let screen = self.screens.get(&told.child).expect("nobody looks at what isn't there");
+            let _ = screen.typing.stands_for(&told.run);
             if told.needs.is_none() {
-                let (from, end) = (told.place, screen.tail.end());
-                assert!(screen.tail.base <= from.offset && from.offset <= end.offset && screen.tail.sizes_gone <= from.sizes && from.sizes <= end.sizes);
-                assert!(screen.tail.lacks(from) <= VIEWER_BEHIND_MAX, "it needs a picture");
+                assert!(screen.tail.has(told.place) && screen.tail.lacks(told.place) <= VIEWER_BEHIND_MAX, "it needs a picture");
             }
-            let _ = screen.typing.taken(&told.run);
+            let is_held_back = self.full.get(link).is_some() || self.need_pictures().any(|(.., (other, _))| other == *link);
+            assert!(is_held_back || self.owes(it, Moment(0)).is_none(), "something waits here, and its link has room");
         }
     }
 }

@@ -268,6 +268,11 @@ impl Scripted {
         child.is = Process::Ended { code, signal: None, out_end: 0 };
         self.ran.iter_mut().filter(|it| it.key == key).for_each(|it| (it.runs, it.code) = (false, code));
     }
+    /// The same, as the core has it once it has heard it.
+    pub fn record(&mut self, key: ChildKey) -> ChildRecord {
+        self.says(key);
+        self.children[&key].record.clone()
+    }
     /// How it stands with this child: the core hears it, or it is in the next list.
     pub fn says(&mut self, key: ChildKey) -> Vec<u8> {
         let program = self.ran.iter().find(|it| it.key == key).map(|it| it.program);
@@ -289,6 +294,11 @@ impl Scripted {
     }
     pub fn ends(&mut self, key: ChildKey, code: Option<i32>) -> Vec<u8> {
         self.stops(key, code);
+        self.says(key)
+    }
+    /// Its program closes its input, and lives on.
+    pub fn reads_no_more(&mut self, key: ChildKey) -> Vec<u8> {
+        self.children.get_mut(&key).expect("it is there").record.input.state = InputState::Broken;
         self.says(key)
     }
     /// It doesn't start this one, and knows nothing of it.

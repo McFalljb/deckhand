@@ -520,7 +520,7 @@ test("what the core says by itself is heard until nobody listens, and what a lat
   assert.deepEqual([heard, is(page)], [["one"], "live"]);
 });
 
-const ATTACHED = { type: "terminal.attached", tab: "tab_1", channel: 1077, run: "0", output: 0, input: 0, grid: { cols: 80, rows: 24, width: 720, height: 444 } } as const;
+const ATTACHED = { type: "terminal.attached", tab: "tab_1", to: { attach: 1 }, channel: 1077, run: "0", output: 0, input: 0, refused: 0, takes: true, grid: { cols: 80, rows: 24, width: 720, height: 444 } } as const;
 
 test("each link says once that it is live, and a terminal's channel is dead with its link", async () => {
   const { core, browser, page } = await connected();

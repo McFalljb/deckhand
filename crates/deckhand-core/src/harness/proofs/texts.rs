@@ -374,6 +374,26 @@ fn what_may_be_there_is_the_users_to_send_again() {
     it.turn_begins("onekoneone");
     assert_eq!((it.waits(), it.told()), (vec![], vec![(id, How::Unsure), (id, How::Taken)]));
 }
+/// The core ends right behind Enter. What the holder has of it says whether the next one waits for its turn or for the user.
+#[test]
+fn after_a_crash_enter_was_typed_only_if_the_holder_has_it() {
+    for arrives in [false, true] {
+        let mut it = Seat::new();
+        let id = it.gives("one").unwrap().1.get();
+        it.later(TICK);
+        it.desk.later(RESTS);
+        assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "Enter is on its way");
+        it.next_core(arrives, "\x1b[?2004h");
+        it.later(TICK);
+        assert_eq!(it.sent.len(), usize::from(arrives));
+        // (this says nothing of a text that was never sent off)
+        it.turn_ends();
+        let expected = if arrives { (vec![], vec![(id, How::Taken)]) } else { (vec!["one?".to_string()], vec![(id, How::Unsure)]) };
+        assert_eq!((it.waits(), it.told()), expected);
+        it.later(Duration::from_secs(30));
+        assert_eq!((it.got().matches("one").count(), it.sent.len()), (1, usize::from(arrives)), "nothing is typed again by itself");
+    }
+}
 /// v1: `claude_comments_send_now`, `claude_send_now_fixed_line`. It goes now, or whoever gave it hears at once why it doesn't.
 #[test]
 fn what_is_only_for_now_is_refused_with_the_reason_or_goes() {

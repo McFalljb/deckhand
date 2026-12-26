@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, exit};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -213,7 +213,7 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
 /// - `serves once`: it is told to end as soon as it answers.
 /// - `serves without an account`: it says itself why it can't go on.
 /// - `serves until it is counted`: then it breaks off.
-/// - `serves until it is counted, and hangs`, and `serves, and hangs`, once somebody can come in.
+/// - `serves until it is counted, and hangs`, and `serves, and hangs`, once somebody can come in: to it, and not to another one.
 /// - `serves for N ms`: then it is killed.
 fn serve_really(run: &Path, data: &Path) -> ExitCode {
     let how = how(data);
@@ -240,7 +240,9 @@ fn serve_really(run: &Path, data: &Path) -> ExitCode {
             if how.starts_with("serves until it is counted") {
                 waits_until(&|| tries(&cores) > before);
             } else {
-                waits_until(&|| sock::connect(&socket).is_ok());
+                // (one that is started beside another core never serves, and nothing goes wrong with it)
+                let is_this_one = |link: OwnedFd| deckhand_trust::peer_read_token(link.as_raw_fd()).0.pid == rustix::process::getpid().as_raw_nonzero().get();
+                waits_until(&|| sock::connect(&socket).is_ok_and(is_this_one));
             }
             if let Some(time) = how.strip_prefix("serves for ").and_then(|how| how.strip_suffix(" ms")) {
                 std::thread::sleep(Duration::from_millis(time.parse().unwrap()));

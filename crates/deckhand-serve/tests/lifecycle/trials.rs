@@ -11,6 +11,7 @@ use std::{
         fd::AsRawFd,
         unix::{fs::MetadataExt, net::UnixStream},
     },
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -191,6 +192,11 @@ fn gives_way(rig: &Rig, one: &str, two: &str, how: &str, is_the_same: bool) {
     // it isn't on trial: whatever becomes of it, it serves, and no install brings the other one back
     watches(rig, || {
         let before = rig.core();
+        // (nor somebody who had looked which one is current before that, and starts it only now)
+        let mut late = rig.command(&rig.cores().program(two, places::CORE), &["serve", "--run", rig.run.to_str().unwrap()]);
+        let mut late = late.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        rig.wait_until("it finds the other one", || late.try_wait().unwrap().is_some());
+        assert_eq!((late.wait().unwrap().code(), rig.core()), (Some(lock::THERE_IS_ONE.into()), before), "{how}");
         rig.kill(before);
         rig.wait_until("the holder starts one", || rig.running("serve").first().is_some_and(|core| *core != before));
         all_is_well(rig, &[1]);

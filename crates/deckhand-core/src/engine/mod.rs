@@ -586,10 +586,10 @@ impl Core {
         if let Some(why) = unit.not_stored.take() {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
         }
-        let is_given_up = unit.told.is_err();
+        let refused = unit.told.as_ref().err().cloned();
         let why = of.and_then(|id| self.life.request(id).cancelled).unwrap_or(GivenUp::Refused);
         self.leave(unit, of);
-        if is_given_up { self.news(None, |cx| step.given_up(cx, why)) } else { Ok(()) }
+        refused.map_or(Ok(()), |said| self.news(None, |cx| step.given_up(cx, why, &said)))
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
     /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:
@@ -864,6 +864,7 @@ impl Core {
             Decided::Cancelled(id, why) => self.life.cancel(id, why, self.io.now().mono, &mut *self.io),
             Decided::Over(id, answer) | Decided::Answered(id, answer) => self.over(id, answer),
             Decided::Came(wait, came) => self.life.came(wait, came),
+            Decided::Ended(wait, why) => self.life.end_with(wait, why, self.io.now().mono, &mut *self.io),
         }
     }
     /// A request has its end, or its part has: that is stored, or owed. Now it is said.

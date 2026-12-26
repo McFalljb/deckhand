@@ -141,6 +141,96 @@ fn a_step_hears_whether_its_work_ever_left() {
     }
 }
 
+/// Writes down with what it was given up, and refuses in its own words what it hears.
+#[derive(Debug, Clone, PartialEq)]
+struct Hears(&'static str);
+impl Step for Hears {
+    type Came = String;
+    type Reply = Did;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Did> {
+        let why = came.map_or_else(|why| why, |_| Refusal::new(ErrorCode::NotNow, "It came."));
+        Err(Refusal::new(why.code(), format!("{} {}", self.0, why.message())))
+    }
+    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
+        cx.model.probe.set_live(self.0, &format!("{why:?} {}: {}", said.code(), said.message()));
+    }
+}
+impl Unasked for Hears {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model.probe.row("unwanted").is_none()
+    }
+}
+/// A domain ends a wait with its own words, whatever that is for: at once, once, and also for the step that hears how it was given up.
+/// What acts is only told to stop, and then what became of it is what counts.
+#[test]
+fn a_wait_ends_with_the_refusal_that_a_domain_has_for_it() {
+    let why = || Refusal::new(ErrorCode::Gone, "Its tab closed.");
+    let heard = |desk: &Desk| desk.model().probe.live("it").map(String::from);
+    let said = Some("Refused gone: it Its tab closed.".to_string());
+    for on in ["word", "end of", "looks", "waits for a place", "acts, and waits for a place"] {
+        let mut desk = Desk::new();
+        let (files, programs) = (crate::limits::workers(io::Pool::Files).0, crate::limits::workers(io::Pool::Programs).0);
+        desk.does(|cx| (0..files).filter(|_| on == "waits for a place").for_each(|n| probe::begin_to_save(cx, &format!("/w/{n}"), "x").unwrap()));
+        desk.does(|cx| (0..programs).filter(|_| on.starts_with("acts")).for_each(|n| probe::begin(cx, &format!("n{n}."), "").unwrap()));
+        desk.does(|cx| {
+            let it = match on {
+                "word" => on::word(Duration::from_secs(30)),
+                "end of" => on::end_of::<String>(&"it", Duration::from_secs(30)),
+                "acts, and waits for a place" => on::work(probe::Acts("it".into())),
+                _ => on::work(probe::Looks("it".into())),
+            };
+            cx.begin(it, Hears("it")).unwrap();
+        });
+        // (twice in one unit, and once more after it: only the first counts)
+        desk.does(|cx| (0..2).for_each(|_| cx.end_with(&why(), |step: &Hears| step.0 == "it")));
+        assert_eq!(heard(&desk), said, "{on}");
+        desk.does(|cx| {
+            cx.model.probe.forget("it");
+            cx.end_with(&why(), |_: &Hears| true);
+        });
+        if on == "looks" {
+            assert_eq!(desk.there.0.borrow().cancelled.len(), 1);
+            desk.works("Looks(\"it");
+        }
+        assert_eq!(heard(&desk), None, "{on}: its late result is nobody's");
+    }
+    // One that acts says itself how far it was, or nobody knows.
+    for ends in [true, false] {
+        let mut desk = Desk::new();
+        desk.does(|cx| cx.begin(on::work(probe::Acts("it".into())), Hears("it")).unwrap());
+        desk.does(|cx| cx.end_with(&why(), |_: &Hears| true));
+        assert_eq!((heard(&desk), desk.there.0.borrow().cancelled.len()), (None, 1));
+        if ends {
+            desk.works("it")
+        } else {
+            desk.later(crate::limits::CANCEL_WAIT)
+        }
+        assert!(heard(&desk).is_some_and(|it| it.starts_with("Refused interrupted")), "{:?}", heard(&desk));
+    }
+    // A step that isn't wanted any more hears that, too.
+    let mut desk = Desk::new();
+    desk.does(|cx| cx.model.probe.set("unwanted", "1"));
+    desk.does(|cx| cx.begin(on::work(probe::Looks("it".into())), Hears("it")).unwrap());
+    assert!(heard(&desk).is_some_and(|it| it.starts_with("Refused cancelled")), "{:?}", heard(&desk));
+}
+
+/// The request that waits hears those words, and not that something of it was done.
+#[test]
+fn a_request_hears_with_what_its_wait_was_ended() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    for script in ["set a 1; look x; set b 1", "set a 1; wait; set b 1"] {
+        desk.runs(&mut agent, script);
+        desk.does(|cx| probe::ends_with(cx, "set b", &Refusal::new(ErrorCode::Gone, "Its tab closed.")));
+        assert_eq!((desk.heard(&mut agent), row(&desk, "b")), (vec![Pending, finished(Refused(ErrorCode::Gone))], None), "{script}");
+    }
+    // Its command itself goes on as a part, and that is no wait for a domain to end.
+    desk.runs(&mut agent, "do (look y); set b 1");
+    desk.does(|cx| probe::ends_with(cx, "set b", &Refusal::new(ErrorCode::Gone, "Its tab closed.")));
+    desk.works("y");
+    assert_eq!((desk.heard(&mut agent), row(&desk, "b").as_deref()), (vec![Pending, finished(Done)], Some("1")));
+}
+
 /// One turn does `UNITS_PER_TURN_MAX` units. Whoever begins itself again and again costs the others that, and no more.
 #[test]
 pub fn what_never_ends_lets_the_others_go_on() {

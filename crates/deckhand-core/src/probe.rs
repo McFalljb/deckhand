@@ -263,6 +263,11 @@ pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refus
 fn a_new_file(to: &str, text: &str) -> Save {
     Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}), within: None }
 }
+/// Whatever a script waits for ends with this, if the rest of it is this.
+pub fn ends_with(cx: &mut Cx<'_>, rest: &str, why: &Refusal) {
+    cx.end_with(why, |step: &Rest<String>| step.0.contains(rest));
+    cx.end_with(why, |step: &Rest<deckhand_protocol::json::Typed>| step.0.contains(rest));
+}
 pub fn does(cx: &mut Cx<'_>, script: &str) {
     run(cx, script).map(drop).expect("nobody hears of a refusal");
 }
@@ -605,7 +610,7 @@ impl Work for Sees {
 }
 
 #[derive(Debug, PartialEq)]
-struct Looks(String);
+pub struct Looks(pub String);
 impl Work for Looks {
     type Made = String;
     const POOL: Pool = Pool::Files;

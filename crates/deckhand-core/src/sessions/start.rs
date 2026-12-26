@@ -326,7 +326,7 @@ impl Step for Looked {
         }
         Ok(Done {}.into())
     }
-    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp) {
+    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, _: &Refusal) {
         self.0.refused(cx, &why.into());
     }
 }
@@ -360,7 +360,7 @@ impl Step for Begins {
         Ok(AgentStarted { warnings, already_running: None, ..is_there(cx, self.tab, self.agent)? }.into())
     }
     /// (If whoever asked is only gone, it goes on: its tab is there.)
-    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp) {
+    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, _: &Refusal) {
         let going = cx.model.sessions.going.get(&self.agent).map(|going| going.go.clone());
         if let Some(go) = going.filter(|_| why == GivenUp::Refused) {
             go.refused(cx, &why.into());

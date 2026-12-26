@@ -207,8 +207,7 @@ fn ready(model: &Model, agent: AgentId, draft: bool) -> Result<(), HeldWhy> {
 }
 /// Nothing stands in its line, or was just sent off, and no text waits: so nothing of that goes with its program.
 pub fn line_is_free(model: &Model, agent: AgentId) -> bool {
-    let is_free = model.harness.lines.get(&agent).is_none_or(|line| line.draft == Draft::None);
-    is_free && first(&model.harness, agent).is_none() && !is_unread(model, agent)
+    model.harness.lines.get(&agent).is_none_or(|line| line.draft == Draft::None) && first(&model.harness, agent).is_none() && !is_unread(model, agent)
 }
 /// Whether one could go now, by all that is known: also that none waits before it. A text that is given then can still have to wait.
 pub fn may(model: &Model, agent: AgentId) -> Result<(), HeldWhy> {
@@ -343,7 +342,7 @@ pub fn words(why: HeldWhy) -> &'static str {
     }
 }
 /// `held`, `held_why` and `held_revision`. The texts are only for the user, without their secrets.
-pub fn in_tab(see: &See<'_>, tab: &mut AgentTab) {
+pub fn in_tab(see: &See<'_>, mut tab: AgentTab) -> AgentTab {
     tab.held_why = may(see.model, tab.agent).err();
     let shows = |(_, held): (HeldId, &Held)| {
         let (What::Prompt(text) | What::Command(text)) = &held.what;
@@ -356,6 +355,7 @@ pub fn in_tab(see: &See<'_>, tab: &mut AgentTab) {
         let all: Vec<_> = held(&see.model.harness, tab.agent).map(shows).collect();
         (tab.held, tab.held_revision) = if all.is_empty() { (None, None) } else { (Some(all), Some(line.revision)) };
     }
+    tab
 }
 
 // ---- the way of one text
@@ -490,10 +490,9 @@ fn are_lost(cx: &mut Cx<'_>, agent: AgentId) {
     if never + maybe == 0 {
         return;
     }
-    let texts = |count: usize| if count == 1 { "1 text".into() } else { format!("{count} texts") };
     let title = if maybe == 0 { "What waited for an agent wasn't sent" } else { "Nobody knows whether an agent has what was sent to it" };
     let what = [(maybe, "may have been sent"), (never, "can't be sent any more")].into_iter().filter(|(count, _)| *count > 0);
-    let what: Vec<_> = what.map(|(count, what)| format!("{} {what}", texts(count))).collect();
+    let what: Vec<_> = what.map(|(count, what)| format!("{count} text{} {what}", if count == 1 { "" } else { "s" })).collect();
     let summary = format!("Its program ended, or another conversation began there. {}.", what.join(", and "));
     let mut notice = Notice { harness, summary: Some(Words::new(&summary)), ..Notice::new(NoticeKind::Agent, title) };
     activity::known(cx, agent, |its| (notice.tab, notice.session) = (its.tab, its.session));
@@ -503,13 +502,11 @@ fn are_lost(cx: &mut Cx<'_>, agent: AgentId) {
 // ---- what happens, and when
 
 pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
+    let now = cx.now().mono;
     match news {
         model::News::Terminals(terminal::News::Typed { child, sent_off, .. }) => user_types(cx, *child, *sent_off),
         model::News::Terminals(terminal::News::Accepted(child)) => settles(cx, *child),
-        model::News::Terminals(terminal::News::Attached { .. }) => {
-            let at = cx.now().mono.after(AGAIN);
-            cx.model.harness.quiet.insert((), at);
-        }
+        model::News::Terminals(terminal::News::Attached { .. }) => _ = cx.model.harness.quiet.insert((), now.after(AGAIN)),
         model::News::Terminals(terminal::News::HolderGone) => cx.model.harness.hands.remove_each(|_, _| true).clear(),
         model::News::Activity(activity::News::Saw { agent, seen }) => saw(cx, *agent, seen),
         // (what was given before the program has named its first conversation is for that one)
@@ -537,8 +534,7 @@ fn user_types(cx: &mut Cx<'_>, child: ChildKey, sent_off: Option<u64>) {
     let Some(agent) = whose(cx.model, child).filter(|agent| !is_unread(cx.model, *agent)) else { return };
     let now = cx.now().mono;
     // (what it asks can stand in what isn't read here yet)
-    let is_behind = terminal::stands(cx.model, child).is_none_or(|it| it.is_behind);
-    match sent_off.filter(|_| !is_behind && !asks_there(cx.model, agent, child)) {
+    match sent_off.filter(|_| terminal::stands(cx.model, child).is_some_and(|it| !it.is_behind) && !asks_there(cx.model, agent, child)) {
         Some(end) => _ = cx.model.harness.enters.insert(agent, (end, now)),
         None => _ = cx.model.harness.enters.remove(&agent),
     }
@@ -652,22 +648,19 @@ pub(super) fn due(cx: &mut Cx<'_>) {
         // (several can be late)
         for _ in 0..=HELD_TEXTS_MAX {
             let Some((_, id, is_late)) = next_for(cx.model, agent, now).filter(|(at, ..)| *at <= now.mono) else { break };
-            does(cx, id, is_late);
+            match cx.model.harness.held.get(&id).expect("just seen").is {
+                _ if is_late => is_let_go(cx, id),
+                Stage::Waits => match begins(cx, id, true) {
+                    Err(why) if why.code() == ErrorCode::NotNow => waits_for(cx, agent, AGAIN),
+                    Err(_) => is_let_go(cx, id),
+                    Ok(()) => {}
+                },
+                Stage::Pastes { .. } => enters(cx, id),
+                // (no turn began)
+                Stage::Sent { clock } => is_uncertain(cx, id, Some(clock)),
+                is => unreachable!("only the holder's word or the user moves {is:?}"),
+            }
         }
-    }
-}
-fn does(cx: &mut Cx<'_>, id: HeldId, is_late: bool) {
-    match cx.model.harness.held.get(&id).expect("just seen").is {
-        _ if is_late => is_let_go(cx, id),
-        Stage::Waits => match begins(cx, id, true) {
-            Err(why) if why.code() == ErrorCode::NotNow => waits_for(cx, id.0, AGAIN),
-            Err(_) => is_let_go(cx, id),
-            Ok(()) => {}
-        },
-        Stage::Pastes { .. } => enters(cx, id),
-        // (no turn began)
-        Stage::Sent { clock } => is_uncertain(cx, id, Some(clock)),
-        is => unreachable!("only the holder's word or the user moves {is:?}"),
     }
 }
 /// What ended while no core was there, or an older store that was put back: any of its texts can have been typed, and the user can have

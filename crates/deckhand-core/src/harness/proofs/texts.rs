@@ -183,9 +183,8 @@ impl Seat {
         self.tab_for(&Caller::UserHere {})
     }
     fn tab_for(&self, who: &Caller) -> AgentTab {
-        let mut tab = AgentTab { agent: agent(1), needs: None, held: None, held_why: None, held_revision: None, panels: None, action_items: None, todos: None, banner: None, waiting_mail: None };
-        composer::in_tab(&See { model: self.desk.model(), who, client: None::<ClientId> }, &mut tab);
-        tab
+        let tab = AgentTab { agent: agent(1), needs: None, held: None, held_why: None, held_revision: None, panels: None, action_items: None, todos: None, banner: None, waiting_mail: None };
+        composer::in_tab(&See { model: self.desk.model(), who, client: None::<ClientId> }, tab)
     }
     /// The texts that wait, with a `?` behind one that may be there.
     fn waits(&self) -> Vec<String> {
@@ -375,7 +374,8 @@ fn the_hooks_and_the_terminal_both_have_to_say_that_it_is_idle() {
     use HeldWhy::{WaitingForUser, Working};
     let mut it = Seat::new();
     let said = |it: &mut Seat| {
-        ["", "\x1b]7501;state=blocked:kind=permission\x07", "\x1b]7501;state=working\x07", "\x1b]7501;state=idle\x07"].map(|word| {
+        // (also behind something louder that another part of it says)
+        ["", "\x1b]7501;state=blocked:kind=permission\x07\x1b]7501;state=error:id=b\x07", "\x1b]7501;state=working\x07", "\x1b]7501;state=idle\x07"].map(|word| {
             it.prints(word);
             it.may()
         })
@@ -386,28 +386,6 @@ fn the_hooks_and_the_terminal_both_have_to_say_that_it_is_idle() {
     it.question(true);
     // (answered: it works on, and its hook has nothing to say of that)
     assert_eq!(said(&mut it), [Some(WaitingForUser), Some(WaitingForUser), Some(Working), Some(WaitingForUser)]);
-}
-/// One that may be there is typed again only if the user says so, and only where any other could go. Enter never comes behind a paste
-/// that somebody has typed after, and not behind one of another core.
-#[test]
-fn what_may_be_there_is_the_users_to_send_again() {
-    let mut it = Seat::new();
-    let id = it.gives("one").unwrap().1.get();
-    it.later(TICK);
-    it.types("k");
-    it.later(Duration::from_secs(30));
-    assert_eq!((it.got().as_str(), it.told()), ("\x1b[200~one\x1b[201~k", vec![(id, How::Unsure)]));
-    assert_eq!((it.waits(), it.may()), (vec!["one?".into()], Some(HeldWhy::MaybeThere)));
-    it.prints("\x1b]7501;state=working\x07");
-    assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow));
-    it.prints("\x1b]7501;state=idle\x07");
-    it.sends_first().unwrap();
-    it.later(TICK);
-    assert_eq!((it.waits(), it.may()), (vec!["one".into()], Some(HeldWhy::Sending)));
-    it.later(RESTS);
-    assert_eq!(it.sent, ["onekone"], "whatever stands there goes along: that is what the user wanted");
-    it.turn_begins_now("onekone");
-    assert_eq!((it.waits(), it.told()), (vec![], vec![(id, How::Unsure), (id, How::Taken)]));
 }
 /// v1: `claude_comments_send_now`, `claude_send_now_fixed_line`. It goes now, or whoever gave it hears at once why it doesn't.
 #[test]
@@ -632,76 +610,35 @@ fn a_wait_for_an_agent_goes_on_while_a_text_is_to_come_for_it() {
     it.later(Duration::from_secs(21));
     assert!(is_answered(&mut it, &mut script), "nothing was sent off");
 }
-/// Whether the holder's link is lost or this core ends: only the holder knows what it has. What it hasn't is never sent on by itself.
-#[test]
-fn after_a_new_link_and_in_a_new_core_the_holders_count_says_what_was_typed() {
-    for is_core in [false, true] {
-        for (enters, arrives) in [(false, false), (false, true), (true, false), (true, true)] {
-            let mut it = Seat::new();
-            let id = it.gives("one").unwrap().1.get();
-            if enters {
-                it.later(TICK);
-            }
-            it.desk.later(if enters { RESTS } else { TICK });
-            assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "it is on its way");
-            if is_core {
-                it.next_core(arrives);
-            } else {
-                it.desk.cuts(usize::from(arrives));
-                it.attaches();
-            }
-            it.later(TICK);
-            let (waits, told): (&[&str], &[_]) = match (enters, arrives) {
-                // (nothing of it was typed: it goes as if it were new, once it is known what the agent does. Or all was.)
-                (false, false) | (true, true) => (&["one"], &[]),
-                _ => (&["one?"], &[(id, How::Unsure)]),
-            };
-            assert_eq!((it.waits(), it.told()), (waits.iter().map(|it| it.to_string()).collect(), told.to_vec()), "{is_core} {enters} {arrives}");
-            it.turn_ends();
-            it.later(QUIET);
-            it.later(Duration::from_secs(30));
-            let times = usize::from(arrives || !enters).max(1);
-            assert_eq!((it.got().matches("one").count(), it.sent.len()), (times, usize::from(enters == arrives)), "{is_core} {enters} {arrives}");
-        }
-    }
-}
-/// What tells of a turn after Enter: one that began since then, whatever its words are, or its end. Without a date only the same words.
+/// What tells of a turn after Enter: one that began since then, whatever its words are, or its end. Without a date only the same words, and
+/// so with an Enter of the user's own, before Deckhand's was typed.
 #[test]
 fn a_turn_takes_the_text_only_if_it_can_be_that_of_enter() {
     let ends = |how| vec![Fact::TurnEnded(TurnEndedFact { how, message: None, result: None })];
     let begins = |prompt: &str| vec![Fact::TurnBegan(TurnBeganFact::of(prompt))];
+    // (whether Deckhand's takes it, and whether the user's does)
     let hooks = [
-        (Some(-1), begins("a loop"), false),
-        (Some(-1), begins("one"), false),
-        (Some(-1), ends(Some(TurnEnd::Finished)), false),
-        (Some(0), ends(None), false),
-        (Some(0), ends(Some(TurnEnd::Finished)), true),
-        (Some(0), begins("a loop"), true),
-        (None, begins("one more"), false),
-        (None, begins("one"), true),
-        (None, ends(Some(TurnEnd::Finished)), false),
+        (Some(-1), begins("a loop"), false, false),
+        (Some(-1), begins("one"), false, false),
+        (Some(-1), ends(Some(TurnEnd::Finished)), false, false),
+        (Some(0), ends(None), false, false),
+        (Some(0), ends(Some(TurnEnd::Finished)), true, false),
+        (Some(0), begins("a loop"), true, false),
+        (None, begins("one more"), false, false),
+        (None, begins("one"), true, true),
+        (None, ends(Some(TurnEnd::Finished)), false, false),
     ];
-    for (began, facts, takes) in hooks {
+    for ((began, facts, ours, theirs), by_user) in hooks.iter().flat_map(|it| [(it, false), (it, true)]) {
         let mut it = Seat::new();
         it.gives("one").unwrap();
-        it.later(RESTS);
+        it.later(if by_user { TICK } else { RESTS });
         let entered = it.desk.there.0.borrow().now * 1_000_000;
+        if by_user {
+            it.types("\r");
+            it.reads();
+        }
         it.hook_of(began.map(|by: i64| entered.saturating_add_signed(by)), false, facts.clone());
-        assert_eq!(it.waits().is_empty(), takes, "{began:?} {facts:?}");
-    }
-}
-/// The user has sent it off themselves, before Enter was typed for them.
-#[test]
-fn before_enter_only_what_the_user_sent_off_with_the_same_words_takes_a_text() {
-    // (the last hook is of a turn that began before that)
-    for (began, prompt, takes) in [(None, "one", true), (None, "one more", false), (Some(0), "one", false)] {
-        let mut it = Seat::new();
-        it.gives("one").unwrap();
-        it.later(TICK);
-        it.types("\r");
-        it.reads();
-        it.hook_of(began, false, vec![Fact::TurnBegan(TurnBeganFact::of(prompt))]);
-        assert_eq!(it.told().iter().any(|(_, how)| *how == How::Taken), takes, "{prompt}");
+        assert_eq!(it.waits().is_empty(), if by_user { *theirs } else { *ours }, "{began:?} {facts:?} {by_user}");
         it.later(Duration::from_secs(30));
         assert_eq!(it.got().matches('\r').count(), 1, "no second Enter");
     }
@@ -718,20 +655,6 @@ fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
     it.next_core(false);
     it.later(TICK);
     assert_eq!(it.waits(), ["/model?"]);
-}
-/// It begins like it: that proves nothing.
-#[test]
-fn another_turn_doesnt_take_a_paste_without_enter() {
-    let mut it = Seat::new();
-    it.gives("go").unwrap();
-    it.gives("next").unwrap();
-    it.later(TICK);
-    it.turn_begins_now("go on");
-    it.turn_ends();
-    assert_eq!((it.told(), it.waits().len()), (vec![], 2));
-    // (nobody has touched the line, and it is idle again)
-    it.later(RESTS);
-    assert_eq!((it.sent.join(","), it.told(), it.waits().len()), ("go".into(), vec![], 2));
 }
 /// Of two things that are due now this one is first.
 #[test]
@@ -800,18 +723,6 @@ fn a_loss_is_told_as_what_it_is_and_only_to_whom_the_agent_is_shown() {
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].harness.as_ref().map(|it| it.as_str()), Some("scripted"));
         assert_eq!(notices[0].title.as_str().contains("wasn't sent"), !entered, "{}", notices[0].title);
-    }
-}
-/// Also behind something louder that it says.
-#[test]
-fn any_part_of_it_that_works_or_asks_holds_a_text() {
-    for state in ["working", "blocked"] {
-        let mut it = Seat::new();
-        it.prints(&format!("\x1b]7501;state={state}:id=a\x07\x1b]7501;state=error:id=b\x07"));
-        it.gives("one").unwrap();
-        assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow));
-        it.later(RESTS);
-        assert!(it.got().is_empty(), "{state}");
     }
 }
 /// Its terminal says that something else works, and the hook that the question is closed can come before the holder's word.

@@ -212,10 +212,10 @@ pub fn can(model: &Model, agent: AgentId, what: &Do) -> Can {
 pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {
     can(cx.model, agent, &what).or_refused()?;
     let harness = started(cx.model, agent).expect("it can do something").harness.clone();
-    let begins = matches!(what, Do::Prompt(_)) && composer::types_for(cx.model, agent).is_none();
+    let is_prompt = matches!(what, Do::Prompt(_));
     let on = adapter::of(&harness)?.act(cx, agent, what)?;
     // (one that is typed counts once the holder has its Enter: `composer`)
-    if begins {
+    if is_prompt && composer::types_for(cx.model, agent).is_none() {
         activity::prompted(cx, agent);
     }
     Ok(on)

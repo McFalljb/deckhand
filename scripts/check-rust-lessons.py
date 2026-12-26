@@ -45,6 +45,7 @@ RULES = [
 2 crates/deckhand-protocol/src/gen/mod.rs
 1 crates/deckhand-release/src/archive.rs
 1 crates/deckhand-release/src/bin/update-sign.rs
+2 crates/deckhand-serve/src/import_v1/read/database.rs
 2 crates/deckhand-serve/src/launch/launchd.rs
 4 crates/deckhand-serve/src/link/token.rs"""),
     ("waitid", ALL, r"\bwaitid\b",
@@ -106,6 +107,7 @@ IGNORED = """
 7 crates/deckhand-holder/tests/logic/search.rs
 2 crates/deckhand-release/tests/published.rs
 1 crates/deckhand-serve/src/macos/trash.rs
+1 crates/deckhand-serve/tests/import_v1.rs
 """
 FIXTURES, LOCK = ["tests/readonly-corpus", "tests/import-v1"], Path("tests/fixtures.lock")
 NEVER_RELEASED = ("crates/deckhand-sim/", "crates/deckhand-fake-app/")

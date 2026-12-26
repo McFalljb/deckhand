@@ -36,13 +36,24 @@ impl Start<'_> {
     /// other, however that one was opened. It is our child: [`crate::process::reap`] says whether it has ended. An error:
     /// nothing was started.
     pub fn alone(&self) -> io::Result<Pid> {
+        self.begin(FLAGS)
+    }
+
+    /// The same, but it is stopped before its first instruction and goes on with a SIGCONT: whoever has to know its number
+    /// before it runs is told in between.
+    #[cfg(target_os = "macos")]
+    pub fn stopped(&self) -> io::Result<Pid> {
+        self.begin(FLAGS | libc::POSIX_SPAWN_START_SUSPENDED)
+    }
+
+    fn begin(&self, flags: libc::c_int) -> io::Result<Pid> {
         let text = |bytes: &OsStr| CString::new(bytes.as_bytes()).map_err(io::Error::from);
         let program = text(self.program.as_os_str())?;
         let arguments = std::iter::once(Ok(program.clone())).chain(self.arguments.iter().map(|argument| text(argument))).collect::<io::Result<Vec<_>>>()?;
         let environment = self.environment.iter().map(|(name, value)| text(&[OsStr::new(name), value].join(OsStr::new("=")))).collect::<io::Result<Vec<_>>>()?;
         let pointers = |texts: &[CString]| texts.iter().map(|text| text.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect::<Vec<_>>();
         let (arguments_at, environment_at) = (pointers(&arguments), pointers(&environment));
-        let how = How::new([self.input, self.output, self.errors].map(|stream| stream.as_raw_fd()), &text(self.folder.as_os_str())?)?;
+        let how = How::new([self.input, self.output, self.errors].map(|stream| stream.as_raw_fd()), &text(self.folder.as_os_str())?, flags)?;
         let mut pid = 0;
         // SAFETY: both lists end with a null, all that they point to lives until the call is over, and `how` was made.
         said(unsafe { libc::posix_spawn(&mut pid, program.as_ptr(), &how.actions, &how.attributes, arguments_at.as_ptr(), environment_at.as_ptr()) })?;
@@ -62,7 +73,7 @@ struct How {
 
 impl How {
     /// `streams`: what is its input, its output and its errors.
-    fn new(streams: [RawFd; 3], folder: &CStr) -> io::Result<Self> {
+    fn new(streams: [RawFd; 3], folder: &CStr, flags: libc::c_int) -> io::Result<Self> {
         let mut actions = MaybeUninit::uninit();
         let mut attributes = MaybeUninit::uninit();
         // SAFETY: each init makes the value that it is given, and the second one is only reached if the first one did. From
@@ -73,7 +84,7 @@ impl How {
             said(libc::posix_spawnattr_init(attributes.as_mut_ptr()))?;
             Self { actions, attributes: attributes.assume_init() }
         };
-        let flags = FLAGS | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
+        let flags = flags | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
         // SAFETY: both were made, a sigset_t of zeros is a valid value and is set before it is used, and the path is a text that
         // the call copies.
         unsafe {

@@ -62,9 +62,7 @@ uses() { # RULE PATTERN LIST PATHSPEC...: how often each file has PATTERN is wha
   while read -r line; do fail "$rule" "$line"; done < <(diff <(sed '/^$/d' <<<"$list" | sort) <(sed '/^$/d' <<<"$found" | sort) |
     sed -n 's/^< /listed in this script, but not so any more: /p; s/^> /in the sources, but not listed: /p')
 }
-uses pre_exec 'pre_exec *\(|::pre_exec' '
-1 window/crates/deckhand-app-tab/src/process.rs
-' 'crates/*.rs' 'window/*.rs' ':!crates/*/tests/*' ':!window/crates/*/tests/*'
+uses pre_exec 'pre_exec *\(|::pre_exec' '' 'crates/*.rs' 'window/*.rs' ':!crates/*/tests/*' ':!window/crates/*/tests/*'
 uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 1 crates/deckhand-os/src/places.rs
 6 window/crates/deckhand-app-tab/src/wire.rs

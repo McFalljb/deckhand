@@ -242,36 +242,15 @@ mod unix {
 }
 
 /// Starting a child: a session of its own, /dev/null and the output pipe, no other file.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod launch {
-    use std::ffi::{CString, c_char, c_int};
+    use std::ffi::{CString, OsStr};
+    use std::fs::File;
     use std::io;
-    use std::os::fd::AsRawFd as _;
+    use std::os::fd::AsFd as _;
     use std::path::{Path, PathBuf};
-    use std::ptr;
 
-    /// POSIX_SPAWN_SETSID (sys/spawn.h), which the libc crate has not.
-    const SETSID: c_int = 0x0400;
-
-    fn check(code: c_int) -> io::Result<()> {
-        if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) }
-    }
-
-    struct Attributes(libc::posix_spawnattr_t);
-    impl Drop for Attributes {
-        fn drop(&mut self) {
-            // SAFETY: made by posix_spawnattr_init.
-            unsafe { libc::posix_spawnattr_destroy(&mut self.0) };
-        }
-    }
-
-    struct Actions(libc::posix_spawn_file_actions_t);
-    impl Drop for Actions {
-        fn drop(&mut self) {
-            // SAFETY: made by posix_spawn_file_actions_init.
-            unsafe { libc::posix_spawn_file_actions_destroy(&mut self.0) };
-        }
-    }
+    use deckhand_os::start::Start;
 
     /// The program's file: a name without a slash is looked for on the child's own PATH, a relative
     /// path starts at its directory.
@@ -288,73 +267,35 @@ mod launch {
         std::env::split_paths(path).map(|dir| cwd.join(dir).join(program)).find(runs).ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
-    /// The child, stopped before its first instruction ([`run`]).
+    /// The child. On macOS it is stopped before its first instruction ([`run`]); elsewhere it runs at
+    /// once: there is no frame channel whose HELLO could come too early.
     pub fn start(program: &str, argv: &[String], cwd: &Path, env: &[(String, String)], out: &io::PipeWriter) -> io::Result<i32> {
         let cwd = std::path::absolute(cwd)?;
-        let file = CString::new(find(program, &cwd, env)?.into_os_string().into_encoded_bytes())?;
-        let cwd = CString::new(cwd.into_os_string().into_encoded_bytes())?;
-        let argv = argv.iter().map(|a| CString::new(a.as_str())).collect::<Result<Vec<_>, _>>()?;
-        let env = env.iter().map(|(k, v)| CString::new(format!("{k}={v}"))).collect::<Result<Vec<_>, _>>()?;
-        let pointers = |strings: &[CString]| strings.iter().map(|s| s.as_ptr().cast_mut()).chain([ptr::null_mut()]).collect::<Vec<*mut c_char>>();
-        let (argv, env) = (pointers(&argv), pointers(&env));
-
-        // CLOEXEC_DEFAULT: only what the file actions name stays open. The mask and SIGPIPE are ours
-        // changed (Rust ignores SIGPIPE), and would be the child's too.
-        let flags = SETSID | libc::POSIX_SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_START_SUSPENDED | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
-        let (out, mut pid) = (out.as_raw_fd(), 0);
-        // SAFETY: attributes, actions and signal sets are initialized before use and freed by their
-        // owners; every string and array outlives the calls and ends with NUL or null.
-        unsafe {
-            let mut attributes = Attributes(ptr::null_mut());
-            check(libc::posix_spawnattr_init(&mut attributes.0))?;
-            check(libc::posix_spawnattr_setflags(&mut attributes.0, flags as _))?;
-            let mut signals: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut signals);
-            check(libc::posix_spawnattr_setsigmask(&mut attributes.0, &signals))?;
-            libc::sigaddset(&mut signals, libc::SIGPIPE);
-            check(libc::posix_spawnattr_setsigdefault(&mut attributes.0, &signals))?;
-            let mut actions = Actions(ptr::null_mut());
-            check(libc::posix_spawn_file_actions_init(&mut actions.0))?;
-            check(libc::posix_spawn_file_actions_addopen(&mut actions.0, 0, c"/dev/null".as_ptr(), libc::O_RDONLY, 0))?;
-            check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, out, 1))?;
-            check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, out, 2))?;
-            check(libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()))?;
-            // (the p: a script without #! is sh's, as for execvp)
-            check(libc::posix_spawnp(&mut pid, file.as_ptr(), &actions.0, &attributes.0, argv.as_ptr(), env.as_ptr()))?;
-        }
-        Ok(pid)
+        let file = find(program, &cwd, env)?;
+        let nothing = File::open("/dev/null")?;
+        let environment: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), OsStr::new(v))).collect();
+        let begin = |program: &Path, arguments: &[&OsStr]| {
+            let start = Start { program, arguments, environment: &environment, folder: &cwd, input: nothing.as_fd(), output: out.as_fd(), errors: out.as_fd() };
+            #[cfg(target_os = "macos")]
+            return start.stopped();
+            #[cfg(not(target_os = "macos"))]
+            return start.alone();
+        };
+        // (the file, then what it is given: a script without #! is sh's, as in a shell)
+        let all: Vec<_> = [file.as_os_str()].into_iter().chain(argv[1..].iter().map(OsStr::new)).collect();
+        let pid = match begin(&file, &all[1..]) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => begin(Path::new("/bin/sh"), &all),
+            begun => begun,
+        }?;
+        Ok(pid.as_raw_nonzero().get())
     }
 
     pub fn run(pid: i32) {
-        // SAFETY: our own child, not reaped.
-        unsafe { libc::kill(pid, libc::SIGCONT) };
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-mod launch {
-    use std::io;
-    use std::os::unix::process::CommandExt as _;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
-
-    /// It runs at once: there is no frame channel here whose HELLO could come too early.
-    pub fn start(program: &str, argv: &[String], cwd: &Path, env: &[(String, String)], out: &io::PipeWriter) -> io::Result<i32> {
-        let mut command = Command::new(program);
-        command.args(&argv[1..]).current_dir(cwd).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out.try_clone()?);
-        // SAFETY: both calls are async-signal-safe and touch no memory of the parent.
-        unsafe {
-            #[expect(clippy::disallowed_methods, reason = "goes when this start moves to posix_spawn (docs/plans/rust-core-rewrite.md, W2-F)")]
-            command.pre_exec(|| {
-                #[cfg(target_os = "linux")]
-                libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
-                if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-            });
+        if cfg!(target_os = "macos") {
+            // SAFETY: our own child, not reaped.
+            unsafe { libc::kill(pid, libc::SIGCONT) };
         }
-        Ok(command.spawn()?.id() as i32)
     }
-
-    pub fn run(_: i32) {}
 }
 
 #[cfg(not(unix))]
@@ -429,9 +370,10 @@ mod tests {
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let tool = dir.path().join("bin/dh-tool");
         program::write(&tool, "#!/bin/sh\necho \"$1\" in $(/bin/pwd -P)\n");
+        program::write(&dir.path().join("bin/bare"), "echo \"$1\" in $(/bin/pwd -P)\n"); // (no #!)
         let place = format!("it in {}", dir.path().canonicalize().unwrap().display());
         let on_path = [("PATH".to_string(), format!("/nowhere:{}", dir.path().join("bin").display()))];
-        for (program, env) in [("dh-tool", &on_path[..]), ("bin/dh-tool", &[]), ("./bin/dh-tool", &[])] {
+        for (program, env) in [("dh-tool", &on_path[..]), ("bin/dh-tool", &[]), ("./bin/dh-tool", &[]), ("bare", &on_path[..])] {
             let output = Output::default();
             let p = Process::spawn(&[program.into(), "it".into()], dir.path(), env, output.clone(), |_| ()).unwrap();
             while p.events.recv_blocking().unwrap() != ProcessEvent::OutputEnded {}

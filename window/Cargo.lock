@@ -1692,6 +1692,7 @@ dependencies = [
  "async-channel",
  "deckhand-core-client",
  "deckhand-kit",
+ "deckhand-os",
  "deckhand-protocol",
  "deckhand-surfaces",
  "deckhand-wire",

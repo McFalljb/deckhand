@@ -287,8 +287,8 @@ fn a_harness_that_cant_be_kept_to_less_isnt_started_with_less() {
 #[test]
 fn what_an_agent_can_depends_on_its_release_and_on_how_it_runs() {
     let mut desk = desk();
-    let prompt = Some(Text::new("Go").unwrap());
-    let it = Wish { prompt: prompt.clone(), ..wish(1, Talk::New) };
+    let prompt = Text::new("Go").unwrap();
+    let it = Wish { prompt: Some(prompt.clone()), ..wish(1, Talk::New) };
     let old = starts_as(&mut desk, &it, &saw(1, &it)).unwrap_err();
     assert_eq!((old.code(), old.message()), (ErrorCode::Unsupported, "Scripted takes a prompt from release 2 on."));
     let mut unknown = saw(2, &it);
@@ -301,10 +301,10 @@ fn what_an_agent_can_depends_on_its_release_and_on_how_it_runs() {
     assert_eq!((only.code(), only.message()), (ErrorCode::Unsupported, "Silent runs only in a terminal."));
 
     // Without a terminal it has to connect first. Its prompt comes back, and isn't among its arguments.
-    let it = Wish { prompt: prompt.clone(), size: None, ..wish(3, Talk::New) };
+    let it = Wish { prompt: Some(prompt.clone()), size: None, ..wish(3, Talk::New) };
     let begun = starts(&mut desk, &it).unwrap();
-    assert_eq!(begun.prompt, prompt);
-    let give = Do::Prompt(prompt.unwrap());
+    assert_eq!(begun.prompt.as_ref(), Some(&prompt));
+    let give = Do::Prompt(prompt);
     let old = Wish { ..wish(4, Talk::New) };
     starts_as(&mut desk, &old, &saw(1, &old)).unwrap();
     let is = |desk: &Desk, n| can(desk.model(), agent(n), &give);

@@ -413,7 +413,9 @@ fn whatever_is_taken_can_be_passed_on() {
         }
     });
     let replied = json!({ "$ref": "#/$defs/Replied" });
-    schema.at_every_place(&replied, each().1.iter().map(write), &mut |within, with| {
+    // (a refusal has something of an app only now and then)
+    let outcomes = made(400).map(Replied::RequestOutcome);
+    schema.at_every_place(&replied, each().1.into_iter().chain(outcomes).map(|reply| write(&reply)), &mut |within, with| {
         for (value, fits) in [(nested(JSON.depth), true), (nested(JSON.depth + 1), false)] {
             let reply: Typed = json::parse(&with(value)).unwrap();
             let last = write(&CoreMessage::Finished(Finished { answer: Final::Ok(WithReply { reply: reply.clone() }), ..sample_of(7) }));

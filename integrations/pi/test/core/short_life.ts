@@ -6,4 +6,4 @@ import { agentAt, ready, StandInPi } from "./core.ts";
 const agent = agentAt(process.argv[2]), pi = new StandInPi(), deckhand = ready(agent, pi);
 void deckhand.report([{ fact: "turn_began", prompt: "one prompt" } as never]);
 void deckhand.report([{ fact: "turn_ended", result: "finished" } as never]);
-console.log((await agent.ends()) ? "told" : "not told");
+console.log(process.argv[3] ?? ((await agent.ends()) ? "told" : "not told"));

@@ -188,7 +188,7 @@ test("news: a wait and a notice share one place; it counts when it is shown, and
 	// the user stops the turn that would have shown it: it begins no other by itself, and goes with the next
 	core.happens(3);
 	await comes(() => pi.queue.length);
-	deckhand.fails(pi.queue.shift()!.way);
+	deckhand.fails(pi.queue.shift()!.way), deckhand.offers();
 	await settle();
 	assert.deepEqual([pi.queue, core.seen], [[], 2]);
 	const { news } = await deckhand.report([began("next")], { takesNews: true });
@@ -275,8 +275,7 @@ test("a command ends once: done over a lost link, sent anew only if it never ran
 	given.abort();
 	assert.equal((await waits).end, "unknown");
 	await comes(() => [...core.did.values()].some(({ command }) => command.type === "request.cancel"), "the word that nobody waits any more");
-	core.close();
-	await settle();
+	core.close(), await settle();
 	assert.deepEqual(await run(30), { end: "not_run", why: "offline" }, "it was never sent");
 });
 
@@ -372,8 +371,8 @@ test("events: after a lost link it asks for those since the last, and holds what
 
 test("a Pi with one prompt and one turn: it has said all when it ends, it ends by itself, and a dead core holds it 2 s at most", { timeout: 60_000 }, async (t) => {
 	const { core } = begins(t);
-	const lives = (path: string) => {
-		const child = spawn(process.execPath, [join(import.meta.dirname, "short_life.ts"), path], { stdio: ["ignore", "pipe", "inherit"], timeout: 30_000 });
+	const lives = (path: string, ...says: string[]) => {
+		const child = spawn(process.execPath, [join(import.meta.dirname, "short_life.ts"), path, ...says], { stdio: ["ignore", "pipe", "inherit"], timeout: 30_000 });
 		t.after(() => child.kill("SIGKILL"));
 		return new Promise<string>((done) => {
 			let said = "";
@@ -383,6 +382,7 @@ test("a Pi with one prompt and one turn: it has said all when it ends, it ends b
 	};
 	assert.equal(await lives(core.path), "0 told\n");
 	assert.deepEqual([core.knows.turns, core.knows.turn], [["began one prompt", "ended finished"], false]);
+	assert.equal(await lives(core.path, "left"), "0 left\n", "also if it says nothing of its end");
 	core.isSilent = true;
 	const from = performance.now();
 	assert.equal(await lives(core.path), "0 not told\n");

@@ -573,9 +573,8 @@ fn so_many_documents_stay_for_their_copies_and_no_more() {
     });
     assert_eq!(docs.map(|doc| is_open(&desk, doc)), [false, true, true, true, true]);
 }
-/// What is in its file takes no room from what is nowhere else.
-#[test]
-fn copies_of_saved_texts_leave_room_for_the_others() {
+/// All room for copies is taken but for one text of about so many bytes.
+fn almost_full() -> (Desk, usize) {
     let mut desk = desk_with("a.md", "text");
     let one = "y".repeat(COPY_BYTES_MAX - 1000);
     for n in 0..COPIES_BYTES_MAX as usize / COPY_BYTES_MAX - 1 {
@@ -583,6 +582,24 @@ fn copies_of_saved_texts_leave_room_for_the_others() {
         all_work(&mut desk);
     }
     let left = (COPIES_BYTES_MAX - desk.model().docs.copies_bytes() - HEAD_BYTES) as usize - 100;
+    (desk, left)
+}
+/// The next copy of a text takes the place of the last one, so it needs no room of its own.
+#[test]
+fn whoever_types_on_is_kept_though_the_room_is_almost_taken() {
+    let (mut desk, left) = almost_full();
+    let page = Page::window(&mut desk, "a.md");
+    for text in ["z".repeat(left / 3 * 2).as_str(), "x"] {
+        types(&mut desk, page.doc, text);
+        later(&mut desk, 500);
+        all_work(&mut desk);
+        assert_eq!(are_kept(desk.model()), Kept::All);
+    }
+}
+/// What is in its file takes no room from what is nowhere else.
+#[test]
+fn copies_of_saved_texts_leave_room_for_the_others() {
+    let (mut desk, left) = almost_full();
     for name in ["s1.md", "s2.md"] {
         there_is(&mut desk, name, "base");
         let mut page = Page::window(&mut desk, name);
@@ -762,6 +779,20 @@ fn a_document_follows_its_file_until_somebody_types() {
     assert_eq!((text(&desk, page.doc).as_str(), is_unsaved(&desk)), ("my text of theirs", true));
 }
 
+/// A link stands where its file was: that is another file, and whoever has the document open sees nothing of it.
+#[test]
+fn a_document_follows_no_link_that_wasnt_there() {
+    for to in ["/w/other.md".to_owned(), format!("{HOME}/.codex/auth.json")] {
+        let mut desk = desk_with("a.md", "text");
+        let page = Page::window(&mut desk, "a.md");
+        puts(&desk, &to, "theirs");
+        takes(&desk, "a.md");
+        links(&desk, "a.md", &to);
+        hint(&mut desk);
+        all_work(&mut desk);
+        assert_eq!((text(&desk, page.doc).as_str(), on_disk_now(&desk, page.doc)), ("text", DiskState::Missing), "{to}");
+    }
+}
 /// v1's `doc_disk_text_not_applied_is_never_clean`.
 #[test]
 fn a_text_that_cant_be_taken_leaves_the_document_as_it_is() {

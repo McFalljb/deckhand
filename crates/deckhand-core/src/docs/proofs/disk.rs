@@ -779,18 +779,22 @@ fn a_document_follows_its_file_until_somebody_types() {
     assert_eq!((text(&desk, page.doc).as_str(), is_unsaved(&desk)), ("my text of theirs", true));
 }
 
-/// A link stands where its file was: that is another file, and whoever has the document open sees nothing of it.
+/// A link stands where its file was: that is another file. Whoever has the document open sees nothing of it, and a save doesn't go there.
 #[test]
 fn a_document_follows_no_link_that_wasnt_there() {
-    for to in ["/w/other.md".to_owned(), format!("{HOME}/.codex/auth.json")] {
+    // (a sign-in is never read, so nobody knows more of the document's own file than before)
+    for (to, state) in [("/w/other.md".to_owned(), DiskState::Missing), (format!("{HOME}/.codex/auth.json"), DiskState::Same)] {
         let mut desk = desk_with("a.md", "text");
-        let page = Page::window(&mut desk, "a.md");
+        let mut page = Page::window(&mut desk, "a.md");
         puts(&desk, &to, "theirs");
         takes(&desk, "a.md");
         links(&desk, "a.md", &to);
         hint(&mut desk);
         all_work(&mut desk);
-        assert_eq!((text(&desk, page.doc).as_str(), on_disk_now(&desk, page.doc)), ("text", DiskState::Missing), "{to}");
+        assert_eq!((text(&desk, page.doc).as_str(), on_disk_now(&desk, page.doc)), ("text", state), "{to}");
+        types(&mut desk, page.doc, "my ");
+        assert!(saves(&mut desk, &mut page, None).is_err(), "{to}");
+        assert_eq!(gets(&desk, &to).as_deref(), Some("theirs"), "{to}");
     }
 }
 /// v1's `doc_disk_text_not_applied_is_never_clean`.

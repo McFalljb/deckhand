@@ -78,7 +78,7 @@ fn ends(cx: &Cx<'_>, MemoryLinkProjects { project, other, linked }: &MemoryLinkP
     }
     Ok(pair)
 }
-impl Handle for MemoryLinkProjects {
+impl Handle<Memory> for MemoryLinkProjects {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         // (nobody is asked about what can't be done, and whoever may not do it isn't told what is linked)
         if offers(cx.caller.asker(&Given(cx.model)), Self::NAME) {

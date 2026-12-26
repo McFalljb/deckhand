@@ -46,7 +46,7 @@ pub fn about(_: &Model, _: MachineId, command: &Command) -> Target {
 /// Has the other machine do it.
 pub fn pass_on(_cx: &mut Cx<'_>, _: MachineId, _: &Command) -> Outcome<Typed> {
     #[cfg(any(test, feature = "sim"))]
-    if engine::stand_in::is_one(_cx.model) {
+    if crate::probe::stands_in(_cx.model) {
         return engine::stand_in::does(_cx, None);
     }
     Err(not_paired())
@@ -65,6 +65,7 @@ pub fn in_start(_: &See<'_>, _: &mut StartView) {}
 pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
+    Machines;
     desk: MachineSetEnabled MachineSetReachable MachinePair MachineUpdate MachineRepair MachineRemove MachineRename MachineConnect MachineOpenPage
         SessionMarkAllRead ConversationResumeCopy;
 }

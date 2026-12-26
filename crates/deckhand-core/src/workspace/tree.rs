@@ -388,7 +388,7 @@ fn named(cx: &Cx<'_>, path: &FileArg) -> Result<(Reached, Place, Place), Refusal
 fn about(cx: &Cx<'_>, path: &FileArg) -> Result<Target, Refusal> {
     named(cx, path).map(|(it, ..)| Target::new(it.at, Is::Thing { started: false, taken_over: false }))
 }
-impl Handle for FileTreeExpand {
+impl Handle<Workspace> for FileTreeExpand {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.path)
     }
@@ -468,7 +468,7 @@ fn opens(cx: &mut Cx<'_>, root: &Place, place: &Place, is_open: bool) -> Outcome
     again(cx, |it| is_open && it == place);
     Ok(Done {}.into())
 }
-impl Handle for FileTreeCollapseAll {
+impl Handle<Workspace> for FileTreeCollapseAll {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.root)
     }
@@ -479,7 +479,7 @@ impl Handle for FileTreeCollapseAll {
         Ok(Done {}.into())
     }
 }
-impl Handle for FileTreeHideIgnored {
+impl Handle<Workspace> for FileTreeHideIgnored {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let (whose, hides) = (whose(cx)?, &mut cx.model[Workspace].hides_ignored);
         if self.hide {
@@ -491,7 +491,7 @@ impl Handle for FileTreeHideIgnored {
         Ok(Done {}.into())
     }
 }
-impl Handle for FileTreePage {
+impl Handle<Workspace> for FileTreePage {
     /// (past the last one is the last one)
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         if self.page as usize > ROWS_MAX / PAGE {
@@ -500,7 +500,7 @@ impl Handle for FileTreePage {
         looks(cx, |it| it.page = self.page)
     }
 }
-impl Handle for FileTreeFilter {
+impl Handle<Workspace> for FileTreeFilter {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let root = root(cx.model, cx.caller).ok_or_else(no_project)?.1;
         reach(cx.model, cx.caller, root, For::List).map(|it| Target::new(it.at, Is::Thing { started: false, taken_over: false }))

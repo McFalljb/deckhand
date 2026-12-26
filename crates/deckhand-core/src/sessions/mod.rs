@@ -339,6 +339,7 @@ pub fn navigation(_: &See<'_>) -> Option<NavigationView> {
 pub fn in_projects(_: &See<'_>, _: &mut Table<ProjectId, ProjectRow>) {}
 
 stubs! {
+    Sessions;
     desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
         ConversationRename ConversationReceiveCopy ShellOpen ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab
         ViewPageDetail ProjectForgetMissing WorktreeRemove

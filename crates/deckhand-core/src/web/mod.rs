@@ -34,5 +34,6 @@ pub fn lets_in(_model: &Model, _device: &DeviceId, _key: &Secret) -> Result<(), 
 pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
+    Web;
     desk: WebSetAccess WebSetListen WebPair WebDevices WebRevoke;
 }

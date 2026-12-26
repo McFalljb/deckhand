@@ -79,7 +79,7 @@ impl Question {
     }
 }
 
-impl Handle for AskUser {
+impl Handle<Activity> for AskUser {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AskUserReply> {
         let Self { mut question, options, several, only_options, timeout_ms } = self;
         let agent = shown::itself(cx.caller).filter(|agent| cx.model[Activity].doing.get(agent).is_some_and(|doing| doing.runs()));
@@ -139,7 +139,7 @@ pub(super) fn end(cx: &mut Cx<'_>, agent: AgentId, why: &str) {
     }
 }
 
-impl Handle for AskAnswer {
+impl Handle<Activity> for AskAnswer {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let Self { ask, chosen, text } = self;
         let it = cx.model[Activity].asks.get(&ask).ok_or_else(|| Refusal::new(ErrorCode::AlreadyAnswered, "This was answered, or isn't asked any more."))?;

@@ -27,7 +27,7 @@ fn a_shell() -> Launch {
 }
 /// What `terminal` told the domains above it, in short.
 fn heard(desk: &Desk) -> Vec<String> {
-    desk.core.model[Probe].live("holder").map_or(vec![], |all| all.lines().map(String::from).collect())
+    desk.model()[Probe].live("holder").map_or(vec![], |all| all.lines().map(String::from).collect())
 }
 
 #[test]

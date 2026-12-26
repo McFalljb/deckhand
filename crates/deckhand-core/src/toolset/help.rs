@@ -17,6 +17,7 @@ use deckhand_protocol::{
 };
 use serde::Deserialize;
 
+use super::Toolset;
 use crate::engine::{Cx, Handle, Outcome, tokens::Given};
 
 /// Of each command the line that `deckhand-gen` made of its schemas. Nothing is made of what stands there but for the one that is
@@ -34,7 +35,7 @@ fn schemas(command: CommandName) -> Schemas {
     serde_json::from_str(LINES[command.as_str()]).expect("made by `deckhand-gen`")
 }
 
-impl Handle for Help {
+impl Handle<Toolset> for Help {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<HelpReply> {
         let see = cx.see();
         let given = Given(see.model);

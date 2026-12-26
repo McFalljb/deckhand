@@ -51,7 +51,7 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
     let text: Does = |desk| {
         desk.does(|cx| cx.model[Docs].put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
     };
-    let of_a_domain: Does = Desk::is_needed;
+    let of_a_domain: Does = |desk| desk.is_needed();
     let ends: [(&str, Does, Does); 6] = [
         ("a client", window, |desk| {
             let link = desk.model().engine.window().unwrap();
@@ -158,14 +158,14 @@ fn an_end_is_an_end() {
     desk.says(&window, &ClientMessage::Ping(Ping { n: 1.into() }));
     assert_eq!((desk.hears(&mut window), row(&desk, "c")), (vec![], None));
     let another = desk.connects(&a_browser().0);
-    assert!(desk.model().engine.links.get(&another).is_none(), "nobody new comes in");
+    assert!(!inside::has_link(desk.model(), another), "nobody new comes in");
 
     desk.works("x");
     assert_eq!((desk.heard(&mut agent), row(&desk, "a").as_deref()), (vec![finished(Done)], Some("1")));
     desk.holder(|holder| vec![holder.ends(child.unwrap(), Some(0))]);
     assert_eq!(row(&desk, "child.1"), None, "it has ended");
     desk.leaves(&agent);
-    assert!(desk.model().engine.links.get(&agent.link).is_none());
+    assert!(!inside::has_link(desk.model(), agent.link));
     assert_eq!(desk.core.ending(), Some(Ending::Quit));
 
     desk.restart(Ends::Killed);
@@ -255,7 +255,8 @@ fn another_version_waits_for_text_and_work() {
     // that heard it
     desk.asks(&mut window, RequestCancel { request: ids[0] });
     assert_eq!(desk.heard(&mut window), [Done]);
-    desk.works_in(slot(&desk, "x0"), true);
+    let at = slot(&desk, "x0");
+    desk.works_in(at, true);
     assert_eq!((desk.heard(&mut window), row(&desk, "a0").as_deref()), (vec![finished(Done)], Some("1")));
     for n in 1..places {
         let slot = slot(&desk, &format!("x{n}"));
@@ -332,7 +333,7 @@ fn a_store_that_was_put_back_is_known_by_what_the_holder_was_told() {
     use io::Marked as T;
     let mut desk = Desk::new();
     desk.does(|cx| cx.model[Probe].set("a", "1"));
-    let (epoch, revision) = (desk.core.model.engine.epoch(), desk.there.0.borrow().revision);
+    let (epoch, revision) = (desk.model().engine.epoch(), desk.there.0.borrow().revision);
     let mark = |epoch, revision| T::Last(Mark { epoch, revision });
     assert_eq!(T::read(Mark { epoch, revision }.text().as_bytes()), mark(epoch, revision));
     let other = StoreEpoch(epoch.0 ^ 1);
@@ -355,7 +356,7 @@ fn a_store_that_was_put_back_is_known_by_what_the_holder_was_told() {
             (world.store, world.revision, world.marked_before) = (before.clone(), revision, told);
         }
         desk.restart(Ends::Killed);
-        assert_eq!(desk.core.model.engine.epoch() != epoch, may_lack, "{told:?}");
+        assert_eq!(desk.model().engine.epoch() != epoch, may_lack, "{told:?}");
     }
     // Nothing is there any more, and the holder knows that something was.
     assert!(T::Unknown.knows_of_more(None) && mark(epoch, 1).knows_of_more(None) && !T::Nothing.knows_of_more(None));

@@ -1,22 +1,21 @@
 //! What is to be started. Whoever wants a program says all of this, and only `launch` makes a start of it.
 
-use std::{collections::BTreeMap, fmt, io::ErrorKind, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
-use deckhand_files::program::{self, RunError};
+use deckhand_files::program;
 use deckhand_holder_wire::launch::{Confinement, Launch, Role};
 use deckhand_protocol::{
-    activity::Exit,
     caller::Placement,
     error::{ErrorCode, Refusal},
     id::{AgentId, SessionId, TabId},
 };
 use serde::{Deserialize, Serialize};
 
-use super::env::{self, Env, UsersOwn};
-use crate::{
-    engine::io::{Effect, Outside, Pool, Work},
-    model::place::Place,
+use super::{
+    Sole,
+    env::{self, Env, UsersOwn},
 };
+use crate::{engine::io::Run, model::place::Place};
 
 /// A program, and what it is given. (It isn't printed, and no `Step` can hold one: it is made in the unit in which it starts.)
 pub struct Spec {
@@ -60,7 +59,7 @@ macro_rules! not_printed {
         }
     )* };
 }
-not_printed! { Spec LaunchPlan Look Run }
+not_printed! { Spec LaunchPlan }
 impl LaunchPlan {
     fn name(&self) -> &str {
         self.spec.name()
@@ -87,35 +86,6 @@ impl Spec {
 
 fn path_of(place: &Place) -> String {
     place.path().to_str().expect("a place is text").into()
-}
-
-/// A program that only looks, like `claude --version`. A worker runs it, and nobody has to keep it: whatever does something is
-/// the session holder's child. `launch::look` makes one.
-#[derive(PartialEq, Eq)]
-pub struct Look(pub(super) Launch);
-impl Look {
-    pub fn launch(&self) -> &Launch {
-        &self.0
-    }
-    fn name(&self) -> &str {
-        self.0.argv[0].rsplit('/').next().unwrap_or_default()
-    }
-}
-/// What it said.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Looked {
-    pub exit: Exit,
-    pub out: Vec<u8>,
-    pub err: Vec<u8>,
-}
-impl Work for Look {
-    type Made = Looked;
-    const POOL: Pool = Pool::Programs;
-    const EFFECT: Effect = Effect::Looks;
-    const AT_MOST: Duration = Duration::from_secs(10);
-    fn work(self, outside: &mut dyn Outside) -> Result<Looked, Refusal> {
-        outside.look(&self)
-    }
 }
 
 /// Where a program is that a worker runs.
@@ -153,44 +123,6 @@ impl ToRun {
         if [&program].into_iter().chain(&args).chain(env.iter().flat_map(|(name, is)| [name, is])).any(|text| text.contains('\0')) {
             return Err(bad("there is a zero byte in it"));
         }
-        Ok(Run(program::Run { program, args, folder: folder.path().into(), env, within }))
-    }
-}
-/// The same, with all of its environment. `launch::run` makes one, and `Outside::run` runs it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Run(program::Run);
-impl Run {
-    fn name(&self) -> &str {
-        self.0.program.rsplit('/').next().unwrap_or_default()
-    }
-    /// For whoever has the system, or makes one up: `runs` is `deckhand_files::system::run`.
-    pub fn by<T>(&self, runs: impl FnOnce(&program::Run) -> Result<T, RunError>) -> Result<T, Refusal> {
-        runs(&self.0).map_err(|why| {
-            let code = match &why {
-                RunError::Stopped => ErrorCode::Cancelled,
-                RunError::TimedOut => ErrorCode::Timeout,
-                RunError::Io(why) if why.kind() == ErrorKind::NotFound => ErrorCode::NotFound,
-                RunError::Io(why) if why.kind() == ErrorKind::PermissionDenied => ErrorCode::NoAccess,
-                _ => ErrorCode::ProgramFailed,
-            };
-            let folder = self.0.folder.file_name().unwrap_or(self.0.folder.as_os_str()).display();
-            Refusal::new(code, format!("{} can't be run in {folder}: {why}.", self.name()))
-        })
-    }
-}
-
-/// The git that is first on the user's `PATH`, and their environment for it: it finds their settings, their filters and their signing
-/// program by that. `launch::git` makes one, and a job keeps it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct UsersGit(pub(super) Arc<UsersOwn>);
-impl UsersGit {
-    /// For whoever has the system: `deckhand_files::system::git`.
-    pub fn env(&self) -> &Arc<UsersOwn> {
-        &self.0
-    }
-}
-impl fmt::Debug for UsersGit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("UsersGit")
+        Ok(Run::new(Sole(()), program::Run { program, args, folder: folder.path().into(), env, within }))
     }
 }

@@ -249,7 +249,7 @@ fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
     let new = Wish { by_hand, gives_flags, placement, title, chosen, prompt: it.prompt, tools, ..plain(tab, agent, it.harness, by, (at.open.folder, at.open.project)) };
     Start { new: Some(Box::new(new)), size: it.size, ..Start::on(cx, tab, agent) }.for_them(cx)
 }
-impl Handle for AgentStart {
+impl Handle<Sessions> for AgentStart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         activity::flags_are_the_users(self, cx.caller)?;
         Ok(Target::new(whereto(self, cx)?.at, Is::NewAgent { beside: true, started: false, other_account: false }))
@@ -284,7 +284,7 @@ fn start_of(it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refusal> {
     let (tab, agent) = which(it, cx)?;
     Ok(Start { prompt: it.prompt.clone(), model: it.model.clone(), size: it.size, ..Start::on(cx, tab, agent) })
 }
-impl Handle for AgentResume {
+impl Handle<Sessions> for AgentResume {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let (tab, agent) = which(self, cx)?;
         if is_atlas(cx.model, tab) && !cx.caller.is_user() {
@@ -343,7 +343,7 @@ pub(super) fn is_theirs_to_end(cx: &Cx<'_>, tab: Option<TabId>, is_own: bool) ->
 fn is_own(target: &Target) -> bool {
     matches!(target.is, Is::Agent { started: true, .. })
 }
-impl Handle for AgentStop {
+impl Handle<Sessions> for AgentStop {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let agent = find(cx, self.agent)?;
         let target = activity::target(&cx.see(), agent);

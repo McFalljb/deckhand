@@ -1,48 +1,35 @@
-//! A domain for the engine's own tests, so that they don't change with a real one. What it does is written in the text of
-//! a `terminal.send_text`: `set a 1; act build; set a 2`. After whatever waits, the rest is done in the next step.
+//! What the domains do for a script of the tests (`engine::testing::probe`), and whoever owns programs there.
 
-use std::{
-    collections::BTreeMap,
-    fmt::{Debug, Display},
-    marker::PhantomData,
-    time::Duration,
-};
+use std::collections::BTreeMap;
 
-use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
-    activity::NonEmpty,
     agent::{Reply, ReplyNews},
     authority::{Is, Target},
-    caller::{Caller, Placement},
+    caller::Placement,
     command::{
         Command,
-        agents::Tone,
-        desk::{Done, NoticeKind, TerminalSendText},
-        files::{DiskHasNothing, OnDisk},
+        desk::{Done, NoticeKind},
         library::LedgerKind,
-        pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, AskId, MailId, ServiceId, SessionId, TabId},
-    message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
-    number::Positive,
+    id::{AgentId, MailId, ServiceId, SessionId, TabId},
     policy::Reach,
-    table::Table,
-    text::{FileArg, Line, Secret, SomeLine, Text, Wall, WebAddress},
-    view::{AskRow, Asked, AskedInTerminal, ViewName, Views},
+    text::{Line, Text},
+    view::{ViewName, Views},
 };
+use std::time::Duration;
 
+pub use crate::engine::testing::probe::*;
 use crate::{
     activity::{self, Answer},
     engine::{
-        self, Cx, On, Outcome, Step, Unasked, Warning,
-        command::{AnyCommand, Told, told},
+        self, Cx, Outcome, Step,
+        command::AnyCommand,
         io::{
-            Effect, LinkId, Outside, Pool, Save, Work,
+            Effect, Outside, Pool, Work,
             files::{Found, Item, Last, New, NewFile, NewFolder},
         },
-        links::News::Came,
         on,
     },
     harness,
@@ -51,7 +38,7 @@ use crate::{
     model::{
         Domain, Model, News as AnyNews,
         place::{Place, Way, Words},
-        rows::{Rows, state},
+        rows::state,
     },
     sessions::Sessions,
     settings, tables, terminal,
@@ -59,94 +46,11 @@ use crate::{
 };
 
 state! {
-    pub struct Probe {
-        rows: Kept<String, String> = "probe",
-        live: Live<String, String>,
-        loose: Loose<String, String>,
-        /// What `engine::stand_in` was told to show.
-        shows: Live<ViewName, Views>,
-    }
+    /// It hears the domains for the scripts, and what they own is in `Probe`.
+    pub struct Owners {}
 }
-#[derive(Debug)]
-pub enum News {}
-
-impl Probe {
-    pub fn row(&self, key: &str) -> Option<&str> {
-        self.rows.get(&key.into()).map(|row| &**row)
-    }
-    pub fn live(&self, key: &str) -> Option<&str> {
-        self.live.get(&key.into()).map(|row| &**row)
-    }
-    pub fn set(&mut self, key: &str, row: &str) {
-        self.rows.insert(key.into(), row.into());
-    }
-    pub fn set_live(&mut self, key: &str, row: &str) {
-        self.live.insert(key.into(), row.into());
-    }
-    /// One more line.
-    pub fn adds(&mut self, key: &str, line: &str) {
-        let before = self.live(key).map_or(String::new(), |all| format!("{all}\n"));
-        self.set_live(key, &format!("{before}{line}"));
-    }
-    pub fn unset(&mut self, key: &str) {
-        self.rows.remove(&key.into());
-    }
-    pub fn forget(&mut self, key: &str) {
-        self.live.remove(&key.into());
-    }
-    /// A browser or another machine, which the domains that pair them don't know yet. `None`: not any more.
-    pub fn pair(&mut self, who: &impl Display, key: Option<&str>) {
-        let who = format!("paired {who}");
-        match key {
-            Some(key) => self.set(&who, key),
-            None => self.unset(&who),
-        }
-    }
-    pub fn key_of(&self, who: &impl Display) -> Option<&str> {
-        self.row(&format!("paired {who}"))
-    }
-    pub(crate) fn shows(&self) -> &Rows<ViewName, Views> {
-        &self.shows
-    }
-    pub(crate) fn show(&mut self, view: ViewName, it: Option<Views>) {
-        match it {
-            Some(it) => drop(self.shows.insert(view, it)),
-            None => drop(self.shows.remove(&view)),
-        }
-    }
-    /// What was said of texts for an agent's terminal, each by its number.
-    #[cfg(test)]
-    pub fn composed(&self) -> Vec<(u64, harness::How)> {
-        use harness::How::{Dropped, Taken, Unsure};
-        let how = |how: &str| [Taken, Dropped, Unsure].into_iter().find(|it| format!("{it:?}") == how).expect("one of them");
-        self.live("composed").unwrap_or_default().lines().map(|line| line.split_once(' ').map(|(n, is)| (n.parse().unwrap(), how(is))).unwrap()).collect()
-    }
-    pub fn loose(&self, key: &str) -> Option<&str> {
-        self.loose.get(key).map(|row| &**row)
-    }
-}
-impl Domain for Probe {
-    /// Work of its own: `live["due"]` is a job that it wants to begin.
-    fn next(model: &Model, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
-        model[Probe].rows.get(&"due".into()).map(|_| now.mono)
-    }
-    fn keeps_awake(&self, _: crate::engine::Now) -> bool {
-        self.row("awake").is_some()
-    }
-    fn due(cx: &mut Cx<'_>) {
-        if let Some(script) = cx.model[Probe].rows.remove(&"due".into()) {
-            does(cx, &script);
-        }
-    }
+impl Domain for Owners {
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
-        if let Some(news) = news.of() {
-            if let Came(link) = news
-                && cx.model[Probe].row("greets").is_some()
-            {
-                cx.send(*link, CoreMessage::Toast(Toast { text: Line::new("Hello").unwrap(), tone: Tone::Info }));
-            }
-            cx.model[Probe].live.insert("links".into(), format!("{news:?}"));
-        }
         if let Some(news) = news.of::<terminal::News>() {
             cx.model[Probe].adds("holder", &format!("{news:?}"));
         }
@@ -172,6 +76,13 @@ impl Domain for Probe {
             cx.model[Probe].adds("composed", &format!("{} {how:?}", held.1));
         }
     }
+}
+/// What was said of texts for an agent's terminal, each by its number.
+#[cfg(test)]
+pub fn composed(model: &Model) -> Vec<(u64, harness::How)> {
+    use harness::How::{Dropped, Taken, Unsure};
+    let how = |how: &str| [Taken, Dropped, Unsure].into_iter().find(|it| format!("{it:?}") == how).expect("one of them");
+    model[Probe].live("composed").unwrap_or_default().lines().map(|line| line.split_once(' ').map(|(n, is)| (n.parse().unwrap(), how(is))).unwrap()).collect()
 }
 /// Whose program the row `child.2`, `child.agent-3` or `child.u/web` names: that of tab 2, of agent 3 without a tab, or of a service.
 pub fn owner(row: &str) -> launch::Owner {
@@ -199,7 +110,7 @@ pub fn launch(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, 
 }
 /// Whoever has a program here doesn't want it any more: `child.2`. Whether there was one.
 pub fn closes(cx: &mut Cx<'_>, row: &str) -> bool {
-    let Some(child) = cx.model[Probe].rows.remove(&row.into()) else { return false };
+    let Some(child) = cx.model[Probe].takes(row) else { return false };
     launch::let_go(cx, ChildKey::new(child.parse().unwrap()).unwrap());
     true
 }
@@ -224,10 +135,10 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         }
     };
     let before = cx.model[Probe].live("launched").map_or(String::new(), |all| format!("{all}\n"));
-    cx.model[Probe].live.insert("launched".into(), format!("{before}{} {how}", child.get()));
+    cx.model[Probe].set_live("launched", &format!("{before}{} {how}", child.get()));
     cx.end(&came, |step: &Started| step.0 == child);
 
-    let rows = &mut cx.model[Probe].rows;
+    let rows = cx.model[Probe].rows();
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
     let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
         // (what the news before this one said had it let go of, or it is one of `sessions`)
@@ -256,42 +167,11 @@ impl Step for Started {
         Ok(Done {}.into())
     }
 }
-/// A job that nobody asked for, and what is done after it.
-pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
-    cx.begin(on::work(Acts(job.into())), Rest::<String>(then.into(), PhantomData))
-}
-/// The same for a new file.
-pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
-    cx.begin(on::work(a_new_file(to, text)), Rest::<Saved>(String::new(), PhantomData))
-}
 /// The same for a change of files that a script can't say.
 pub fn begin_to_change(cx: &mut Cx<'_>, change: ledger::Change, then: &str) -> Result<(), Refusal> {
     let on = ledger::change(cx, change)?;
-    cx.begin(on, Rest(then.into(), PhantomData))
+    cx.begin(on, Rest::new(then))
 }
-/// The same for a page that the window opens outside.
-pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refusal> {
-    cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(url).unwrap() })), Rest(then.into(), PhantomData))
-}
-fn a_new_file(to: &str, text: &str) -> Save {
-    Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}), within: None }
-}
-/// Whatever a script waits for ends with this, if the rest of it is this.
-pub fn ends_with(cx: &mut Cx<'_>, rest: &str, why: &Refusal) {
-    cx.end_with(why, |step: &Rest<String>| step.0.contains(rest));
-    cx.end_with(why, |step: &Rest<deckhand_protocol::json::Typed>| step.0.contains(rest));
-}
-pub fn does(cx: &mut Cx<'_>, script: &str) {
-    run(cx, script).map(drop).expect("nobody hears of a refusal");
-}
-
-/// A question of its own, beside the engine's.
-pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
-    let Some(ask) = see.model[Probe].row("question").map(|id| id.parse().unwrap()) else { return };
-    let asked = Asked::Terminal(AskedInTerminal { question: Line::new("Go on?").unwrap() });
-    all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
-}
-
 /// Each with its answer, if that has come.
 fn questions_of(model: &Model, agent: AgentId) -> impl Iterator<Item = (String, Option<String>)> {
     let all = model[Probe].live("owed").unwrap_or_default().to_string();
@@ -322,254 +202,43 @@ impl activity::Answered for Above {
     }
 }
 
-/// One view is there or isn't, as `recoverable` says, whoever makes it.
+/// One view is there or isn't, and `engine::stand_in` shows its own.
 pub fn comes_or_goes(view: ViewName, see: &See<'_>, into: &mut Views) {
     engine::stand_in::shows(view, see, into);
-    if view == ViewName::Recoverable
-        && let Some(is_there) = see.model[Probe].row("recoverable")
-    {
-        into.recoverable = (is_there == "yes").then(Table::default);
-    }
+    engine::testing::probe::comes_or_goes(view, see, into);
 }
 
-pub fn a_script(script: &str) -> Command {
-    TerminalSendText { tab: TabId::here(1), text: Text::new(script).unwrap(), submit: None, generated: None }.into()
+/// Every command as it is, but for those that are a script.
+pub(crate) fn handlers(command: &Command) -> Box<dyn AnyCommand + '_> {
+    is_a_script(command).map_or_else(|| tables::handlers(command), |it| it as _)
 }
-/// Every command as it is, but for the one that is a script.
-pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
-    match command {
-        Command::TerminalSendText(_) => &Script,
-        Command::SkillScope(_) => &Granted,
-        other => tables::handlers(other),
-    }
-}
-/// (Its text is in the command that is run.)
-struct Script;
-/// `gone`, `far`, `lost` and `is` say what a script finds. One that begins with `of x` finds `gone.x` and so on instead.
-fn found<'a>(cx: &'a Cx<'_>, what: &str) -> Option<&'a str> {
-    let script = cx.command_text();
-    let of = script.strip_prefix("of ").and_then(|rest| rest.split(';').next());
-    cx.model[Probe].row(&of.map_or(what.into(), |of| format!("{what}.{of}")))
-}
-impl AnyCommand for Script {
-    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        if found(cx, "gone").is_some_and(|how| how != "once begun" || !cx.has_begun()) {
-            return Err(Refusal::new(ErrorCode::NotFound, "There is no such thing any more."));
+/// The words of a script that are about a domain.
+pub fn says(cx: &mut Cx<'_>, what: &str, with: &str, rest: &str) -> Word {
+    let two = || with.split_once(' ').unwrap_or((with, ""));
+    match what {
+        "bell" => activity::post(cx, NoticeKind::Finished, with, None),
+        // (something that is only in the store, and that an undo sets back)
+        "choose" => {
+            let before = cx.model[Probe].row(two().0).unwrap_or("-").to_string();
+            cx.model[Probe].set(two().0, two().1);
+            let what = Line::new(two().0).unwrap();
+            ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, a_script(&format!("choose {} {before}", two().0)));
         }
-        let at = if found(cx, "far").is_some() { Reach::AllLocal } else { Reach::OwnSession };
-        Ok(Target::new(at, Is::Thing { started: true, taken_over: false }))
+        "start" => return Word::Ends(starts(cx, with)),
+        // (`change /w/a:x>y & /w/n~old>new`: see `parts`. With `purge` nothing of it is kept)
+        "change" | "purge" if with.contains("=>") => return Word::Ends(cx.wait(on::work(Sees(with.into())), Changes { what: format!("{what} {with}"), rest: rest.into() })),
+        "change" | "purge" => return Word::Ends(changes(cx, what == "change", with, vec![], rest)),
+        _ => return Word::Unknown,
     }
-    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
-        // `lost` is what would be lost, and `title` what it is called just now
-        let lost = found(cx, "lost")?;
-        Some(Warning::new(&lost, format!("{} would be lost.", cx.model[Probe].row("title").unwrap_or(lost))))
-    }
-    fn asks(&self, cx: &Cx<'_>) -> String {
-        // `is`: what stands behind the name that it was given
-        found(cx, "is").map_or("Do it?".into(), |it| format!("Do it to {it}?"))
-    }
-    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        let script = cx.command_text();
-        run(cx, &script).map(told)
-    }
+    Word::Said
 }
-
-/// Something that a grant can cover: `grant` says whether one does.
-struct Granted;
-impl AnyCommand for Granted {
-    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: cx.model[Probe].row("grant").is_some() }))
-    }
-    fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
-        None
-    }
-    fn asks(&self, _: &Cx<'_>) -> String {
-        "Write it?".into()
-    }
-    fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        run(cx, "granted at first; look skill; granted then").map(told)
-    }
+fn starts(cx: &mut Cx<'_>, row: &str) -> Outcome<Done> {
+    // (whose it is stands in its arguments, for whoever looks at what the holder is told)
+    let mut plan = plan(Speaker::Agent(AgentId::here(AGENT)));
+    plan.spec.args.push(row.into());
+    let child = launch(cx, row, plan)?;
+    cx.wait(on::word(launch::WAIT), Started(child))
 }
-
-/// The rest of a script, once a `C` came.
-pub struct Rest<C>(String, PhantomData<fn() -> C>);
-impl<C> PartialEq for Rest<C> {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-impl<C> Clone for Rest<C> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone(), PhantomData)
-    }
-}
-impl<C> Debug for Rest<C> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl<C: Debug + 'static> Step for Rest<C> {
-    type Came = C;
-    type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<C, Refusal>) -> Outcome<Done> {
-        // `or`: it goes on with this if it didn't come, where `WHY` is with which code
-        match (came, self.0.split_once(" or ")) {
-            (Ok(_), Some((rest, _))) => run(cx, rest),
-            (Ok(_), None) => run(cx, &self.0),
-            (Err(why), Some((_, rest))) => run(cx, &rest.replace("WHY", why.code().as_str())),
-            (Err(refusal), None) => Err(refusal),
-        }
-    }
-}
-
-/// What a script waits for with `part x`. `live["x"]` says whether it still did when that came.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Part(pub String);
-impl Step for Part {
-    type Came = String;
-    type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Done> {
-        let how = came.as_ref().map_or_else(|why| why.code().as_str(), |_| "done");
-        let is_awaited = cx.is_awaited::<String>(&self.0);
-        cx.model[Probe].set_live(&self.0, &format!("{how}, awaited: {is_awaited}"));
-        cx.end_of(&self.0, &came);
-        Ok(Done {}.into())
-    }
-}
-impl Unasked for Part {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-    fn is_for(&self) -> Option<on::EndOf> {
-        Some(on::EndOf::of::<String>(&self.0))
-    }
-}
-
-/// The rest of a script, if the file was written. Else it is refused, as whoever saves a text says it.
-#[derive(Debug, Clone, PartialEq)]
-struct Saves(String);
-impl Step for Saves {
-    type Came = Saved;
-    type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
-        match came? {
-            Saved::Saved(_) | Saved::NotKept(..) => run(cx, &self.0),
-            Saved::Untouched(_) | Saved::KeptBeside(..) => Err(Refusal::new(ErrorCode::NoAccess, "The file wasn't saved.")),
-        }
-    }
-}
-
-/// Whatever comes of a wait, in one word under this name in `live`: `ok`, or why not.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Notes(pub String);
-impl Step for Notes {
-    type Came = ();
-    type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        cx.model[Probe].set_live(&self.0, &came.map_or_else(|why| why.code().to_string(), |()| "ok".into()));
-        Ok(Done {}.into())
-    }
-}
-impl Unasked for Notes {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
-impl<C: Debug + 'static> Unasked for Rest<C> {
-    fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model[Probe].row("unwanted").is_none()
-    }
-}
-
-fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
-    let mut rest = script;
-    while !rest.is_empty() {
-        // (`do (…)`: what is in the brackets is another command's)
-        let end = if rest.starts_with("do (") { rest.find(')').map(|at| at + 1) } else { rest.find(';') };
-        let (this, after) = rest.split_at(end.unwrap_or(rest.len()));
-        let after = after.trim_start_matches(';');
-        rest = after.trim_start();
-        let (what, with) = this.trim().split_once(' ').unwrap_or((this.trim(), ""));
-        let two = || with.split_once(' ').unwrap_or((with, ""));
-        match what {
-            "set" => drop(cx.model[Probe].rows.insert(two().0.into(), two().1.into())),
-            "unset" => drop(cx.model[Probe].rows.remove(&with.into())),
-            "live" => drop(cx.model[Probe].live.insert(two().0.into(), two().1.into())),
-            "loose" => drop(cx.model[Probe].loose.insert(two().0.into(), two().1.into())),
-            "bell" => activity::post(cx, NoticeKind::Finished, with, None),
-            "see" => drop(cx.see().file(&Place::new(with).unwrap())),
-            "of" => {}
-            "lasts" => cx.lasts(),
-            "granted" => {
-                let granted = cx.granted().to_string();
-                cx.model[Probe].set(with, &granted);
-            }
-            "after" => {
-                let after = format!("{:?}", cx.came_after());
-                cx.model[Probe].set(with, &after);
-            }
-            // (it begins itself again, in the same turn)
-            "round" => {
-                cx.end(&String::new(), |step: &Rest<String>| step.0 == "round");
-                cx.begin(on::word::<String>(Duration::from_secs(30)), Rest::<String>("round".into(), PhantomData))?;
-            }
-            "page" => {
-                let wait = BrowserWait { tab: TabId::here(1), until: PageEvent::Loaded(LoadedEvent {}), timeout_ms: with.parse().ok().and_then(Positive::new) };
-                return go_on(cx, on::window(TabId::here(1), wait), rest);
-            }
-            "upload" => {
-                let upload = BrowserUpload { tab: TabId::here(1), selector: SomeLine::new("input").unwrap(), paths: NonEmpty::new(vec![FileArg::new("a.txt").unwrap()]).unwrap() };
-                return go_on(cx, on::window(TabId::here(1), upload), rest);
-            }
-            "forgets" => drop(go_on(cx, on::work(Looks(with.into())), "")?),
-            "refuse" => return Err(Refusal::new(ErrorCode::NotNow, with)),
-            "panic" => panic!("as the test wants"),
-            "end" => cx.end(&with.to_string(), |step: &Rest<String>| step.0.contains(with)),
-            "begin" => begin(cx, with, "")?,
-            "start" => {
-                // (whose it is stands in its arguments, for whoever looks at what the holder is told)
-                let mut plan = plan(Speaker::Agent(AgentId::here(AGENT)));
-                plan.spec.args.push(with.into());
-                let child = launch(cx, with, plan)?;
-                return cx.wait(on::word(launch::WAIT), Started(child));
-            }
-            // (a job of nobody's, for whoever waits for the end of it)
-            "part" => {
-                cx.begin(on::work(Acts(with.into())), Part(with.into()))?;
-                return go_on(cx, on::end_of::<String>(&with, Duration::from_secs(60)), rest);
-            }
-            // (`change /w/a:x>y & /w/n~old>new`: see `parts`. With `purge` nothing of it is kept)
-            "change" | "purge" if with.contains("=>") => return cx.wait(on::work(Sees(with.into())), Changes { what: this.trim().into(), rest: rest.into() }),
-            "change" | "purge" => return changes(cx, what == "change", with, vec![], rest),
-            // (something that is only in the store, and that an undo sets back)
-            "choose" => {
-                let before = cx.model[Probe].row(two().0).unwrap_or("-").to_string();
-                cx.model[Probe].set(two().0, two().1);
-                let what = Line::new(two().0).unwrap();
-                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, a_script(&format!("choose {} {before}", two().0)));
-            }
-            "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
-            "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
-            // (somebody else is named, and it must not go there)
-            "secret" => {
-                let what = CallWhat::CopySecret(CopySecret { secret: Secret::new("s3"), clear_ms: 1.into() });
-                return go_on(cx, on::call(with.parse().map(LinkId).ok(), what), rest);
-            }
-            "open" => return go_on(cx, on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(with).unwrap() })), rest),
-            "do" => return go_on(cx, on::command(a_script(with.trim_matches(['(', ')']))), rest),
-            "look" => return go_on(cx, on::work(Looks(with.into())), rest),
-            "act" => return go_on(cx, on::work(Acts(with.into())), rest),
-            // (a new file)
-            "save" => return cx.wait(on::work(a_new_file(two().0, two().1)), Saves(rest.into())),
-            other => panic!("a script can't {other}"),
-        }
-    }
-    Ok(Done {}.into())
-}
-fn go_on<C: Debug + 'static>(cx: &mut Cx<'_>, on: On<C>, rest: &str) -> Outcome<Done> {
-    cx.wait(on, Rest::<C>(rest.into(), PhantomData))
-}
-
 /// What a script wants changed, in parts with ` & ` between them. `/w/a:x>y`: a file that says x is to say y, where `-` is nothing and
 /// `{a=x,b/c=y}` a folder with these files. `/w/n~x>y`: one line of a file. `/w/a=>/w/b`: it moves, as somebody `saw` it.
 fn parts(text: &str, saw: Vec<Item>) -> Vec<ledger::Part> {
@@ -636,30 +305,4 @@ impl Work for Sees {
         }
         Ok(seen)
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Looks(pub String);
-impl Work for Looks {
-    type Made = String;
-    const POOL: Pool = Pool::Files;
-    const EFFECT: Effect = Effect::Looks;
-    const AT_MOST: Duration = Duration::from_secs(20);
-    fn work(self, outside: &mut dyn Outside) -> Result<String, Refusal> {
-        unless_stopped(outside, self.0)
-    }
-}
-#[derive(Debug, PartialEq)]
-pub struct Acts(pub String);
-impl Work for Acts {
-    type Made = String;
-    const POOL: Pool = Pool::Programs;
-    const EFFECT: Effect = Effect::Acts;
-    const AT_MOST: Duration = Duration::from_secs(20);
-    fn work(self, outside: &mut dyn Outside) -> Result<String, Refusal> {
-        unless_stopped(outside, self.0)
-    }
-}
-fn unless_stopped(outside: &dyn Outside, made: String) -> Result<String, Refusal> {
-    if outside.cancelled() { Err(Refusal::new(ErrorCode::Interrupted, "It was stopped half way.")) } else { Ok(made) }
 }

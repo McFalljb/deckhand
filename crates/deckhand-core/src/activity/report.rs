@@ -29,7 +29,7 @@ use crate::{
     tables::TOLD_AT_START,
 };
 
-impl Handle for AgentReport {
+impl Handle<Activity> for AgentReport {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ReportReply> {
         let Self { facts, conversation, began, takes_news } = self;
         let who = if let Caller::Agent { agent, .. } = cx.caller { cx.model[Activity].agents.get(agent).map(|row| (*agent, row.child())) } else { None };

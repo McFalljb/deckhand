@@ -218,7 +218,8 @@ fn what_somebody_writes_meanwhile_is_never_lost() {
             };
             if undone {
                 runs(&mut desk, &mut user, &format!("change {change}")).unwrap();
-                desk.asks(&mut user, LedgerUndo { what: one(last(&desk)) });
+                let what = one(last(&desk));
+                desk.asks(&mut user, LedgerUndo { what });
                 writes(call);
             } else {
                 // (the last part finds something else, so all before it goes back)
@@ -1746,7 +1747,8 @@ fn nothing_is_saved_through_a_folder_that_has_become_a_link() {
             files.put("/w/other/a", is);
             if is_undone {
                 runs(&mut desk, &mut user, &format!("change {change}")).unwrap();
-                desk.asks(&mut user, LedgerUndo { what: one(last(&desk)) });
+                let what = one(last(&desk));
+                desk.asks(&mut user, LedgerUndo { what });
             } else {
                 desk.runs(&mut user, &format!("change {change}"));
             }

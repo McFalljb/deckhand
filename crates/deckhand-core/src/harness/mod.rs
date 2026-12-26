@@ -120,7 +120,7 @@ pub fn needs(model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
     }
 }
 /// (The offer itself is still to come, with `needs`.)
-impl Handle for AgentReloadLater {
+impl Handle<Harnesses> for AgentReloadLater {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         cx.tell(News::PutOff { harness: self.harness, offer: self.offer });
         Ok(Done {}.into())
@@ -140,6 +140,7 @@ pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 pub fn in_status(_: &See<'_>, _: &mut StatusView) {}
 
 stubs! {
+    Harnesses;
     agents: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
         AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentDismissBanner;
     desk: SetupOpen SetupRefreshShellEnv FolderSet;

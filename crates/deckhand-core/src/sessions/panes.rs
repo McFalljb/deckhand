@@ -133,7 +133,7 @@ fn done(cx: &mut Cx<'_>, session: SessionId, what: Change) -> Outcome<Done> {
 
 // ---- tabs
 
-impl Handle for TabFocus {
+impl Handle<Sessions> for TabFocus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_tab(cx, self.tab)
     }
@@ -148,7 +148,7 @@ impl Handle for TabFocus {
         Ok(Done {}.into())
     }
 }
-impl Handle for TabKeep {
+impl Handle<Sessions> for TabKeep {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_tab(cx, self.tab)
     }
@@ -157,7 +157,7 @@ impl Handle for TabKeep {
         done(cx, session, Change::Keep(self.tab))
     }
 }
-impl Handle for TabMove {
+impl Handle<Sessions> for TabMove {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about_tab(cx, self.tab)
     }
@@ -181,7 +181,7 @@ fn to_split(it: &PaneSplit, cx: &Cx<'_>) -> Result<(SessionId, PaneId), Refusal>
     let pane = it.pane.or_else(own_side).ok_or_else(|| no_such(tab))?;
     Ok((session, pane))
 }
-impl Handle for PaneSplit {
+impl Handle<Sessions> for PaneSplit {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let harmless = matches!(self.content, PaneContent::Move(_));
         Ok(Target { harmless, ..about(cx, to_split(self, cx)?.0)? })
@@ -206,7 +206,7 @@ impl Handle for PaneSplit {
         Ok(PaneReply { pane, tab: Some(tab) }.into())
     }
 }
-impl Handle for PaneClose {
+impl Handle<Sessions> for PaneClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, with_pane(cx, self.pane)?)
     }
@@ -215,7 +215,7 @@ impl Handle for PaneClose {
         done(cx, session, Change::Join(self.pane))
     }
 }
-impl Handle for PaneFocus {
+impl Handle<Sessions> for PaneFocus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, meant_pane(cx, self.pane)?.0)
     }
@@ -238,7 +238,7 @@ impl Handle for PaneFocus {
 fn with_split(cx: &Cx<'_>, split: SplitId) -> Result<SessionId, Refusal> {
     with(cx, split, |layout| layout.side_with(split).is_some())
 }
-impl Handle for PaneResize {
+impl Handle<Sessions> for PaneResize {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, with_split(cx, self.split)?)
     }
@@ -250,7 +250,7 @@ impl Handle for PaneResize {
         done(cx, session, Change::Share { split: self.split, per_mille: self.per_mille })
     }
 }
-impl Handle for PaneEqualize {
+impl Handle<Sessions> for PaneEqualize {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, meant(cx, self.session)?)
     }
@@ -261,7 +261,7 @@ impl Handle for PaneEqualize {
         done(cx, session, Change::EvenOut(side))
     }
 }
-impl Handle for PaneZoom {
+impl Handle<Sessions> for PaneZoom {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, meant_pane(cx, self.pane)?.0)
     }

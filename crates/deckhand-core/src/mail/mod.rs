@@ -25,6 +25,7 @@ pub fn in_tabs(_: &See<'_>, _: &mut Table<TabId, TabRow>) {}
 pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 
 stubs! {
+    Mail;
     agents: AgentSend AgentReply AgentInbox AgentMailApprove AgentMailCancel AgentMailDrop AgentMute AgentHeld ActionItemSet ActionItemWithdraw ActionItemList ActionItemAnswer PanelSet
         PanelRemove PanelAction;
 }

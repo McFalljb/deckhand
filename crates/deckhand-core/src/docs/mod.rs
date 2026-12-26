@@ -384,5 +384,6 @@ pub fn recoverable(_: &See<'_>) -> Option<Table<String, RecoverableRow>> {
 }
 
 stubs! {
+    Docs;
     files: DocSave DocReload DocKeep DocCompare DocRecover DocImage DocState;
 }

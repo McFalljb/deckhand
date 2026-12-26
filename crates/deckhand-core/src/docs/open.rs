@@ -187,7 +187,7 @@ fn may_attach(who: &Caller) -> bool {
     }
 }
 
-impl Handle for DocOpen {
+impl Handle<Docs> for DocOpen {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let place = named(cx, &self.target)?;
         match cx.model[Docs].at(&place) {
@@ -255,7 +255,7 @@ fn opened(cx: &mut Cx<'_>, id: DocId, ask: &DocOpen) -> DocOpenReply {
     DocOpenReply { doc: id, rev, line_end, readonly, text: cx.stream(link, bytes), serial, oldest_base, saved, mine }
 }
 
-impl Handle for DocClose {
+impl Handle<Docs> for DocClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         if cx.model[Docs].doc(self.doc).is_err() {
             // (this is asked again after a wait, and it may have gone by itself. Of one that never was, `run` says it)

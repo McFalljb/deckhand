@@ -53,7 +53,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     let work = Place::new("/home/ada/work").unwrap();
     desk.does(|cx| cx.show_folder(&work));
     let (here, there) = (Caller::UserHere {}, Caller::UserInBrowser { device: "dev_a1".parse().unwrap() });
-    let see = |who| See { model: &desk.core.model, who, client: None };
+    let see = |who| See { model: desk.model(), who, client: None };
     let file = work.inside("src/b.md").unwrap();
     let handle = see(&there).file(&file);
     assert!(handle.as_str().starts_with('@') && handle.as_str().ends_with("/src/b.md"));
@@ -193,7 +193,8 @@ fn nobody_hears_of_themselves() {
     // By their number: 1 and 2 as above, then a command of the window, the agent, the script in tab 2 and the one in tab 3.
     for (n, want) in [vec![1, 2, 4, 5, 6], vec![1], vec![1], vec![1], vec![2, 3, 4, 5]].into_iter().enumerate() {
         let live = numbers(desk.hears(&mut all[n]));
-        desk.says(&all[n], &ClientMessage::EventsSubscribe(listens_since(&desk, 0)));
+        let since = listens_since(&desk, 0);
+        desk.says(&all[n], &ClientMessage::EventsSubscribe(since));
         assert_eq!((live, numbers(desk.hears(&mut all[n]))), (want.clone(), want), "{n}");
     }
     // Nor of another session than the one that they asked for, or of another kind.
@@ -247,7 +248,8 @@ fn what_happens_on_another_machine_is_for_whoever_reaches_there() {
             for (client, hears) in all.iter_mut().zip(hear) {
                 let wanted = if hears { vec![last] } else { vec![] };
                 let live = numbers(desk.hears(client));
-                desk.says(client, &ClientMessage::EventsSubscribe(listens_since(&desk, last - 1)));
+                let since = listens_since(&desk, last - 1);
+                desk.says(client, &ClientMessage::EventsSubscribe(since));
                 assert_eq!((&live, &numbers(desk.hears(client))), (&wanted, &wanted), "{what} for {:?}", client.welcome.caller);
             }
         }
@@ -346,7 +348,7 @@ fn numbers(said: Vec<CoreMessage>) -> Vec<u64> {
 }
 /// From after the event `seq` of this run on.
 fn listens_since(desk: &Desk, seq: u64) -> EventsSubscribe {
-    EventsSubscribe { since: Some(deckhand_protocol::message::EventPlace { epoch: desk.core.run(), seq: Count::new(seq).unwrap() }), ..listens() }
+    EventsSubscribe { since: Some(deckhand_protocol::message::EventPlace { epoch: desk.core.nth_run(), seq: Count::new(seq).unwrap() }), ..listens() }
 }
 
 /// The change belongs to the undo group of the grant that answered for the user, and not of one that nobody needed.

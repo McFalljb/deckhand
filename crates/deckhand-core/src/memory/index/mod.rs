@@ -204,7 +204,7 @@ pub fn searched(model: &Model) -> Option<String> {
     (left > 0).then(|| format!("Searched so far: {}{} of {all} chats.", if are_newest { "the newest " } else { "" }, all - left))
 }
 
-impl Handle for MemoryRebuild {
+impl Handle<Memory> for MemoryRebuild {
     /// It is said at once, and `indexed` says how far it is.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         if cx.model[Memory].index.get(&()).is_none() {

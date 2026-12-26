@@ -24,5 +24,6 @@ impl Domain for Toolset {}
 pub const FOR_ENGINE: above::Bell = above::Bell { shows: |see, own, about| Box::new(shows(see, own, about)) };
 
 stubs! {
+    Toolset;
     desk: AtlasOverview;
 }

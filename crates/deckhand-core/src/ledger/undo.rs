@@ -244,7 +244,7 @@ fn moment(at: Wall) -> String {
 fn is_only_here(row: &Row) -> bool {
     row.kind == LedgerKind::Settings
 }
-impl Handle for LedgerUndo {
+impl Handle<Ledger> for LedgerUndo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         // (while the command waited that is to undo a choice, somebody chose anew, or undid it. It would write over that. What this very
         // command has done by now is no reason to stop it)

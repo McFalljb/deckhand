@@ -238,7 +238,7 @@ pub fn event_for(see: &See<'_>, what: &mut Happened) {
     }
 }
 
-impl Handle for AgentStatus {
+impl Handle<Activity> for AgentStatus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         find(&cx.see(), self.agent).map(|agent| target(&cx.see(), agent))
     }
@@ -252,7 +252,7 @@ impl Handle for AgentStatus {
         Ok(AgentStatusReply { agent: row(&see, agent, true).ok_or_else(no_such_agent)?, result, tail: None }.into())
     }
 }
-impl Handle for AgentList {
+impl Handle<Activity> for AgentList {
     /// Of each agent it is asked besides whether the caller may see it. So without a project this is about nothing far.
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let own = itself(cx.caller).and_then(|own| project_of(cx.model, own));

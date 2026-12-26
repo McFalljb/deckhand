@@ -76,5 +76,6 @@ impl Domain for Comments {}
 pub fn in_sessions(_: &See<'_>, _: &mut Table<SessionId, SessionRow>) {}
 
 stubs! {
+    Comments;
     agents: CommentAdd CommentEdit CommentDelete CommentResolve CommentClear CommentSend CommentKeep CommentList CommentTake;
 }

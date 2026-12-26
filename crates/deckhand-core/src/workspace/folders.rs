@@ -310,7 +310,7 @@ pub fn glance(cx: &mut Cx<'_>) {
     find::again(cx, |_| true);
 }
 
-impl Handle for ProjectRescan {
+impl Handle<Workspace> for ProjectRescan {
     /// Whoever asks while it is being done waits for that one, and for no other.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         match scans(cx)? {
@@ -356,7 +356,7 @@ pub fn recent(see: &See<'_>) -> Vec<RecentFolder> {
     all.sort_by_key(|(_, at)| std::cmp::Reverse(**at));
     all.into_iter().map(|(folder, _)| RecentFolder { folder: see.file(folder), name: Line::cleaned(folder.name()), missing: it.is_there(folder) == Some(false) }).collect()
 }
-impl Handle for WorkspaceForget {
+impl Handle<Workspace> for WorkspaceForget {
     /// Its texts stay open. Only whoever sits here can still save them then.
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         let folder = cx.model[Workspace].real_name(&cx.place(&self.path, None).ok()?);

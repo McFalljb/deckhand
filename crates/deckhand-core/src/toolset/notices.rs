@@ -17,6 +17,7 @@ use deckhand_protocol::{
     which::{NoticesOf, OrAll},
 };
 
+use super::Toolset;
 use super::state::{Near, Of, build, none, target};
 use crate::{
     activity::{self, Notice},
@@ -79,8 +80,8 @@ fn meant(cx: &Cx<'_>, which: impl Fn(&NoticeRow) -> bool) -> BTreeSet<NoticeId> 
     theirs(cx, Reach::AllLocal).rows.iter().filter(|row| which(row)).map(|row| row.notice).collect()
 }
 
-impl Row for NoticeRow {}
-impl Handle for NoticeList {
+impl Row<Toolset> for NoticeRow {}
+impl Handle<Toolset> for NoticeList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoticeListReply> {
         let NotificationsView { unread, rows } = theirs(cx, Reach::OwnSession);
         let mut reply = NoticeListReply { unread, notices: vec![], after: None };
@@ -92,7 +93,7 @@ impl Handle for NoticeList {
     }
 }
 
-impl Handle for NoticeMarkRead {
+impl Handle<Toolset> for NoticeMarkRead {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let which = match self.which {
             OrAll::All(_) => meant(cx, |_| true),
@@ -117,7 +118,7 @@ impl Handle for NoticeMarkRead {
     }
 }
 
-impl Handle for NoticeClear {
+impl Handle<Toolset> for NoticeClear {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let which = meant(cx, |_| true);
         activity::clear(cx, |id| which.contains(&id));
@@ -125,7 +126,7 @@ impl Handle for NoticeClear {
     }
 }
 
-impl Handle for NoticePost {
+impl Handle<Toolset> for NoticePost {
     /// A click on it leads to the session that it names.
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let near = Near::of(cx);

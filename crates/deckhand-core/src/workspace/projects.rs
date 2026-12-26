@@ -308,7 +308,7 @@ pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<Proje
 
 // ---- commands
 
-impl Handle for ProjectAdd {
+impl Handle<Workspace> for ProjectAdd {
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }))
     }
@@ -363,7 +363,7 @@ fn selects(cx: &mut Cx<'_>, project: ProjectId) {
     }
     tree::settle(cx);
 }
-impl Handle for ProjectSelect {
+impl Handle<Workspace> for ProjectSelect {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.project)
     }
@@ -372,7 +372,7 @@ impl Handle for ProjectSelect {
         Ok(Done {}.into())
     }
 }
-impl Handle for ProjectRename {
+impl Handle<Workspace> for ProjectRename {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.project)
     }

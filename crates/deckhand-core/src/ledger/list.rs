@@ -25,13 +25,13 @@ use crate::{
 /// So many without a wish, as in v1.
 const LISTED: usize = 50;
 
-impl pages::Row for LedgerRow {
+impl pages::Row<Ledger> for LedgerRow {
     /// `path` still says how many there are.
     fn shorten(&mut self) -> bool {
         self.paths.take().is_some()
     }
 }
-impl Handle for LedgerList {
+impl Handle<Ledger> for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
         let changes = &cx.model[Ledger].changes;
         let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind);

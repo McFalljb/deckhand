@@ -563,5 +563,6 @@ impl Workspace {
 }
 
 stubs! {
+    Workspace;
     files: FileCreate FileCreateFolder FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
 }

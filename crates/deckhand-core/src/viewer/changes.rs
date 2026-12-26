@@ -60,7 +60,7 @@ fn to_open(cx: &Cx<'_>, it: &ChangesOpen) -> Result<(SessionId, Place), Refusal>
     let place = it.path.as_ref().map(|path| cx.place(path, Some(folder))).transpose()?;
     Ok((session, place.unwrap_or_else(|| folder.clone())))
 }
-impl Handle for ChangesOpen {
+impl Handle<Viewer> for ChangesOpen {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let (session, place) = to_open(cx, self)?;
         about(cx, Some(session), &place)
@@ -104,7 +104,7 @@ fn to_list(cx: &Cx<'_>, it: &ChangesList) -> Result<Place, Refusal> {
     let base = session_of(cx, None).map(|(_, folder)| folder.clone());
     if let Some(path) = &it.path { cx.place(path, base.as_ref().ok()) } else { base }
 }
-impl Handle for ChangesList {
+impl Handle<Viewer> for ChangesList {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         match self.tab {
             Some(_) if self.path.is_some() => Err(Refusal::new(ErrorCode::BadArguments, "Name a tab or a folder, and not both.")),
@@ -130,7 +130,7 @@ impl Step for Lists {
     }
 }
 
-impl Handle for ChangesDiscard {
+impl Handle<Viewer> for ChangesDiscard {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let target = its_user(cx, self.tab)?;
         workspace::may_discard(cx, &checkout_of(cx, self.tab)?, &self.file, self.trash == Some(true))?;
@@ -147,7 +147,7 @@ impl Handle for ChangesDiscard {
 /// What needs no more than that it is the user's.
 macro_rules! users {
     ($($what:ident: |$cx:ident, $of:ident, $it:ident| $does:expr;)*) => {$(
-        impl Handle for $what {
+        impl Handle<Viewer> for $what {
             fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
                 its_user(cx, self.tab)
             }

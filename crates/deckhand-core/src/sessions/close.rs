@@ -62,7 +62,7 @@ fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
     Ok(Warning::all(program.into_iter().chain(agent).chain(lost_above(cx, &closes(it, cx))?)))
 }
 
-impl Handle for TabClose {
+impl Handle<Sessions> for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let tab = agents::tab(cx, self.tab)?;
         cx.not_itself(Some(self.tab), None)?;

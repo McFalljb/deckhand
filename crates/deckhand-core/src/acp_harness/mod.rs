@@ -12,4 +12,5 @@ state! {
 pub enum News {}
 impl Domain for AcpHarness {}
 
-stubs! {}
+stubs! {
+AcpHarness;}

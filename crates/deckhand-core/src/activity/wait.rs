@@ -115,7 +115,7 @@ impl Open {
 /// What is the caller's own.
 const OWN: Target = Target::new(Reach::OwnSession, Is::Agent { started: true, taken_over: false, muted: false, other_account: false, atlas: false });
 
-impl Handle for Wait {
+impl Handle<Activity> for Wait {
     /// Of several agents the one that asks for the most.
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let see = cx.see();

@@ -50,7 +50,7 @@ impl Work for Compare {
     }
 }
 
-impl Handle for LedgerCheck {
+impl Handle<Ledger> for LedgerCheck {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerCheckReply> {
         let only = self.path.as_ref().map(|path| cx.place(path, None)).transpose()?;
         let (parts, places) = all(cx.model, self.kind, only.as_ref()).into_iter().unzip();
@@ -181,7 +181,7 @@ impl Step for Notes {
 }
 
 /// The user says that something is right as it is now.
-impl Handle for LedgerRecord {
+impl Handle<Ledger> for LedgerRecord {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ChangeReply> {
         let place = cx.place(&self.path, None)?;
         cx.wait(on::work(Finds(place)), Records(self))

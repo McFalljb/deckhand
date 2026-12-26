@@ -385,7 +385,7 @@ fn root(cx: &Cx<'_>, ask: &FileFind) -> Result<Place, Refusal> {
     let shown = || tree::root(cx.model, cx.caller).map(|(_, root)| root.clone());
     checkouts::own_base(cx).or_else(shown).ok_or_else(tree::no_project)
 }
-impl Handle for FileFind {
+impl Handle<Workspace> for FileFind {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         reach(cx.model, cx.caller, &root(cx, self)?, For::List).map(|it| Target::new(it.at, Is::Thing { started: false, taken_over: false }))
     }
@@ -416,7 +416,7 @@ impl Step for Answers {
         Ok(FileFindReply { root: see.file(&self.root), paths, more, loading: false, problem }.into())
     }
 }
-impl Handle for FileSearch {
+impl Handle<Workspace> for FileSearch {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let root = tree::root(cx.model, cx.caller).ok_or_else(tree::no_project)?.1.clone();
         if !self.text.as_str().is_empty() {

@@ -372,5 +372,6 @@ impl Domain for Ledger {
 pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 
 stubs! {
+    Ledger;
     library: ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList GrantPause GrantResume GrantRevoke GrantNarrow;
 }

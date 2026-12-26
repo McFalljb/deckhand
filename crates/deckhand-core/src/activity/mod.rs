@@ -61,7 +61,8 @@ use crate::{
 };
 
 // (`stall` is still to be built, which reads a setting and what a program in a terminal does)
-stubs! {}
+stubs! {
+Activity;}
 
 state! {
     pub struct Activity {

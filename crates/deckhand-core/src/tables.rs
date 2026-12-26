@@ -8,7 +8,10 @@ use deckhand_protocol::{
 
 use crate::{
     activity, comments, docs,
-    engine::{above::Above, command::AnyCommand},
+    engine::{
+        above::Above,
+        command::{AnyCommand, by},
+    },
     harness, launch, machines,
     model::{Domains, Part},
     policy, sessions, settings, tabhost, terminal, toolset,
@@ -24,6 +27,12 @@ macro_rules! domains {
             enum At { $( $(#[$m])* $state ),* }
             $( $(#[$m])* { $( assert!((At::$uses as usize) < At::$state as usize, concat!(stringify!($name), " uses one that stands below it")); )* } )*
         };
+        /// Each by its name, as `commands!` has it.
+        #[allow(non_camel_case_types, unused_imports, reason = "names of domains, and some have no commands")]
+        mod of {
+            pub use crate::engine::Own as engine;
+            $( $(#[$m])* pub use crate::$name::$state as $name; )*
+        }
         /// All of them, in this order.
         const PARTS: &[Part] = &[$( $(#[$m])* Part::of::<crate::$name::$state>() ),*];
     };
@@ -62,7 +71,9 @@ domains! {
     machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Settings Terminals Launches Ledger Activity Memory Harnesses];
+    script: Probe [];
+    #[cfg(any(test, feature = "sim"))]
+    probe: Owners [Settings Terminals Launches Ledger Activity Memory Harnesses];
 }
 
 macro_rules! views {
@@ -120,11 +131,11 @@ views! {
 
 /// Whose each command is: the highest domain's that it touches. So one that names a tab or a session stands in `sessions` or
 /// above it. News that comes from above lifts none: `wait` stands where they are kept, and `mail` puts its own there. (The
-/// compiler looks that each is here once, and `scripts/check-rust-domains.py` that its handler is in that domain's folder.)
+/// compiler looks that each is here once, and that this domain has its handler.)
 macro_rules! commands {
     ($( $domain:ident: $($command:ident)*; )*) => {
-        pub(crate) fn handlers(command: &Command) -> &dyn AnyCommand {
-            match command { $( $( Command::$command(command) => command, )* )* }
+        pub(crate) fn handlers(command: &Command) -> Box<dyn AnyCommand + '_> {
+            match command { $( $( Command::$command(command) => by::<of::$domain, _>(command), )* )* }
         }
     };
 }

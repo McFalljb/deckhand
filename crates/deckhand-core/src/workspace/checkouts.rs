@@ -212,7 +212,7 @@ fn base_of(cx: &Cx<'_>, named: Option<&FileArg>) -> Result<Place, Refusal> {
     }
 }
 
-impl Handle for WorktreeList {
+impl Handle<Workspace> for WorktreeList {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let base = base_of(cx, self.path.as_ref())?;
         reach(cx.model, cx.caller, &base, For::List).map(|it| Target::new(it.at, Is::Shared))
@@ -342,7 +342,7 @@ fn row(see: &See<'_>, it: &Checkout) -> WorktreeRow {
     WorktreeRow { path: see.file(&it.folder), main: it.is_main(), can_remove: false, git: it.git.clone(), work: it.work.clone(), removing: None, not_removed: None }
 }
 
-impl Handle for FileTreeSetRoot {
+impl Handle<Workspace> for FileTreeSetRoot {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let base = base_of(cx, self.base.as_ref())?;
         reach(cx.model, cx.caller, &base, For::List).map(|it| Target::new(it.at, Is::Thing { started: false, taken_over: false }))

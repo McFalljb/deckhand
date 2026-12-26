@@ -32,6 +32,7 @@ impl Domain for Viewer {
 }
 
 stubs! {
+    Viewer;
     files: FileOpen FileShow DocOpenMarkdown DocFollowLink ChangesDiffFile FileTreeReveal DocGoto DocWrap DocViewSource DocScroll;
     desk: WorkspaceOpen;
 }

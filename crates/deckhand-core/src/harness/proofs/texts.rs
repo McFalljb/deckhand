@@ -204,7 +204,7 @@ impl Seat {
     }
     /// All that was said of the texts since this core began.
     fn told(&self) -> Vec<(u64, How)> {
-        self.desk.model()[Probe].composed()
+        crate::probe::composed(self.desk.model())
     }
     /// The core ends, and the next one finds the holder with so much more of what it was told.
     fn next_core(&mut self, all_arrives: bool) {

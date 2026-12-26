@@ -123,7 +123,7 @@ fn stale() -> Refusal {
     Refusal::new(ErrorCode::Stale, "The document has changed too much since. Open it again, and make the edit on that text.")
 }
 
-impl Handle for DocEdit {
+impl Handle<Docs> for DocEdit {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.doc, For::Write)
     }
@@ -177,7 +177,7 @@ pub fn takes_back(cx: &mut Cx<'_>, id: DocId, author: Author, redo: bool) -> Out
     let rev = take(cx, id, author, edits, if redo { How::Redoes(revs) } else { How::Undoes(revs) })?;
     Ok(DocRevReply { rev }.into())
 }
-impl Handle for DocUndo {
+impl Handle<Docs> for DocUndo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.doc, For::Write)
     }
@@ -185,7 +185,7 @@ impl Handle for DocUndo {
         takes_back(cx, self.doc, Author::of(cx), false)
     }
 }
-impl Handle for DocRedo {
+impl Handle<Docs> for DocRedo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, self.doc, For::Write)
     }

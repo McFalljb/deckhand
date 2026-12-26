@@ -334,7 +334,7 @@ fn wish(cx: &Cx<'_>, agent: AgentId) -> Result<Wish, Refusal> {
 fn at_once(it: &AgentRestart, cx: &Cx<'_>) -> bool {
     matches!(it.which, AgentSet::One(_)) || it.losing_work == Some(true) && cx.caller.is_user()
 }
-impl Handle for AgentRestart {
+impl Handle<Sessions> for AgentRestart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.which, true)
     }
@@ -370,7 +370,7 @@ impl Handle for AgentRestart {
         sorted(all)
     }
 }
-impl Handle for AgentReload {
+impl Handle<Sessions> for AgentReload {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &self.which, false)
     }

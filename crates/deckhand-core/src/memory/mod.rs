@@ -189,7 +189,7 @@ pub fn owner_of(model: &Model, folder: &Place) -> Owner {
 
 // ---- commands
 
-impl Handle for MemorySetEnabled {
+impl Handle<Memory> for MemorySetEnabled {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let before = cx.model[Memory].is_on();
         cx.model[Memory].sets(|set| set.on = self.on);
@@ -199,7 +199,7 @@ impl Handle for MemorySetEnabled {
         Ok(Done {}.into())
     }
 }
-impl Handle for MemorySetRetention {
+impl Handle<Memory> for MemorySetRetention {
     fn asks(&self, _: &Cx<'_>) -> String {
         match self.days.min(DAYS_MAX) {
             0 => "Let old chats be searched for ever.".into(),
@@ -225,6 +225,7 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
 }
 
 stubs! {
+    Memory;
     library: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql;
     desk: ConversationSearch;
 }

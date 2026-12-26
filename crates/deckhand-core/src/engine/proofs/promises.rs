@@ -14,17 +14,14 @@ use deckhand_protocol::{
     id::{AgentId, ClientId},
     message::{AgentRequest, CallWhat, CopyText, FromCore, Ping, Received, ViewSubscribe, read_core},
     plugin::PluginCapability,
-    text::Text,
+    text::{Sha256, Text},
     version::OrNew,
     view::{Asked, AskedToConfirm, Replica},
 };
 use proptest::prelude::*;
 
 use super::{
-    super::{
-        life::At,
-        stand_in::{self, Out, Shows, StandIn, Then, Who},
-    },
+    super::stand_in::{self, Out, Shows, StandIn, Then, Who},
     *,
 };
 use crate::policy;
@@ -222,7 +219,7 @@ fn a_reply_is_told_later_only_to_whoever_may_ask_for_it_now() {
 #[test]
 fn a_message_that_cant_be_read_costs_only_itself() {
     let command = |id: &str, command: &str| format!(r#"{{"type":"command"{id},"command":{command}}}"#);
-    let who: [fn(&mut Desk) -> Someone; 4] = [Desk::window, Desk::browser, |desk| desk.agent(1, Level::Free), |desk| desk.pairs(a_machine()).unwrap()];
+    let who: [fn(&mut Desk) -> Someone; 4] = [|desk| desk.window(), |desk| desk.browser(), |desk| desk.agent(1, Level::Free), |desk| desk.pairs(a_machine()).unwrap()];
     for who in who {
         let mut desk = Desk::new();
         let mut client = who(&mut desk);
@@ -306,15 +303,10 @@ fn what_cant_be_read_says_nothing_of_a_request_that_runs() {
             let mut yes = desk.question(&mut window).map(|(ask, _, token)| ConfirmAccept { ask, token });
             if place == 2 {
                 // So the next turn begins with it.
-                life::backlog(&mut desk);
+                inside::backlog(&mut desk);
                 desk.asks(&mut window, yes.take().unwrap());
             }
-            let is_at = match desk.core.life.request(id).at {
-                At::Waits(_) => 0,
-                At::Asks(_) => 1,
-                At::Next => 2,
-            };
-            assert_eq!(is_at, place);
+            assert_eq!(desk.core.is_at(id), [inside::IsAt::Waits, inside::IsAt::Asks, inside::IsAt::Next][place]);
             let bytes = unreadable.iter().map(|it| sent_as(id, it)).chain(others(id)).nth(nth).unwrap();
             let notes = desk.there.0.borrow().notes.len();
             desk.turn(Event::Said { link: client.link, bytes });
@@ -964,7 +956,7 @@ fn every_command_that_waits_for_a_yes_is_named_to_whoever_reads_it() {
     let said = desks.says(askers[0].link, write(&ClientMessage::ViewSubscribe(ViewSubscribe { views })));
     said.into_iter().for_each(|message| _ = sees(&mut askers[0], message));
     let (mut never, mut of_a_machine) = (vec![], vec![]);
-    for (name, command) in crate::policy::matrix::commands::one_of_each() {
+    for (name, command) in testing::commands::one_of_each() {
         let Some(asker) = askers.iter_mut().find(|it| it.welcome.commands.contains(&OrNew::Known(name))) else {
             of_a_machine.push(name);
             continue;
@@ -985,76 +977,6 @@ fn every_command_that_waits_for_a_yes_is_named_to_whoever_reads_it() {
     assert_eq!(of_a_machine, [CommandName::ConversationReceiveCopy], "nobody here may do it");
     // (they answer a question, or ask what became of a request)
     assert_eq!(never, [CommandName::ConfirmAccept, CommandName::ConfirmCancel, CommandName::RequestCancel, CommandName::RequestOutcome]);
-}
-
-/// One of each kind there is, each named by the one before. So a new kind doesn't build until it has its place here, and is
-/// tried below.
-fn kinds() -> impl Iterator<Item = Caller> {
-    let after = |caller: &Caller| {
-        Some(match caller {
-            Caller::UserHere {} => Caller::UserInBrowser { device: "dev_1".parse().unwrap() },
-            Caller::UserInBrowser { .. } => Caller::UserElsewhere { machine: MachineId([7; 8]) },
-            Caller::UserElsewhere { .. } => an_agent(),
-            Caller::Agent { .. } => Caller::Sandboxed { sandbox: "box_1".parse().unwrap(), session: "ses_1".parse().unwrap() },
-            Caller::Sandboxed { .. } => Caller::Script {},
-            Caller::Script {} => Caller::Plugin { plugin: "notes".parse().unwrap() },
-            Caller::Plugin { .. } => Caller::App { tab: "tab_1".parse().unwrap() },
-            Caller::App { .. } => Caller::TabHost { tab: "tab_1".parse().unwrap() },
-            Caller::TabHost { .. } => Caller::Core {},
-            Caller::Core {} => return None,
-        })
-    };
-    std::iter::successors(Some(Caller::UserHere {}), after)
-}
-/// Whoever is told that they may say no can, and nobody else, whichever kind asked and whichever reads it. The gate says the
-/// second, and doesn't look at what was told.
-#[test]
-fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
-    let mut desk = Desk::new();
-    desk.does(|cx| cx.model[Probe].set("lost", "x"));
-    desk.does(|cx| may(cx, 1, Level::Free, None));
-    let mut runs = BTreeMap::new();
-    for (run, caller) in (1..).zip(kinds()) {
-        let gets = match &caller {
-            Caller::Plugin { .. } => tokens::Gets::Plugin { package: Sha256([5; 32]), may: PluginCapability::ALL.into() },
-            _ => tokens::Gets::Nothing,
-        };
-        desk.does(|cx| _ = tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: always() }));
-        desk.core.clients.0.insert(run, Client::from_before(caller.clone(), StoreEpoch(1), Moment(u64::MAX)));
-        runs.insert(run, caller);
-    }
-    let mut seq = 0;
-    let mut sends = |desk: &mut Desk, run: u64, command: Command| {
-        seq += 1;
-        let id = RequestId { epoch: desk.core.model.engine.epoch(), client: run, seq: seq.into() };
-        desk.core.command(requests::Asked::new(&desk.core.model, id, runs[&run].clone(), None, command, UnitNo::default())).unwrap();
-        desk.core.go_on_with_all().unwrap();
-        desk.core.check();
-    };
-    let asks = |desk: &Desk| desk.model().engine.asks.iter().next().map(|(ask, question)| (*ask, question.clone()));
-    let (mut askers, mut each) = (vec![], [0; 2]);
-    for asker in 1..=runs.len() as u64 {
-        for reader in 1..=runs.len() as u64 {
-            sends(&mut desk, asker, a_script("set a 1"));
-            let Some((ask, question)) = asks(&desk) else { continue };
-            askers.push(asker);
-            let told = question.told(&See { model: &desk.core.model, who: &runs[&reader], client: None }).may_cancel;
-            sends(&mut desk, reader, ConfirmCancel { ask }.into());
-            assert_eq!(asks(&desk).is_none(), told, "asked by {:?}, for {:?}", runs[&asker], runs[&reader]);
-            assert!(told || reader != asker, "{:?} may drop what it asked itself", runs[&asker]);
-            each[usize::from(told)] += 1;
-            if !told {
-                desk.does(|cx| cx.turn_down(ask, full()));
-            }
-        }
-    }
-    askers.dedup();
-    let askers: Vec<_> = askers.iter().map(|run| &runs[run]).collect();
-    assert!(
-        matches!(askers[..], [Caller::UserHere {}, Caller::UserInBrowser { .. }, Caller::UserElsewhere { .. }, Caller::Agent { .. }, Caller::Script {}, Caller::Plugin { .. }, Caller::Core {}]),
-        "{askers:?}"
-    );
-    assert!(each.iter().all(|times| *times > 10), "{each:?}");
 }
 
 // ---- 6. a link that the core ends says why
@@ -1078,7 +1000,7 @@ fn a_link_that_the_core_ends_says_why_with_a_code_of_the_list() {
         desk.turn(Event::Closed { link, by_them: false });
         heard.insert(why.as_str());
     };
-    use ErrorCode::*;
+    use deckhand_protocol::error::ErrorCode::*;
     let (agent, browser) = (desk.agent(1, Level::Free), desk.browser());
     // As its first message.
     let ((paired, key), here) = (a_browser(), Peer::Program { line: vec![program(9)], ours: signed("a build") });
@@ -1108,7 +1030,7 @@ fn a_link_that_the_core_ends_says_why_with_a_code_of_the_list() {
     let silent = desk.connects(&paired);
     desk.later(crate::limits::HELLO_WAIT);
     ended(&mut desk, silent, Timeout);
-    let many: Vec<_> = (desk.model().engine.links.len()..crate::limits::LINKS_MAX).map(|_| desk.connects(&paired)).collect();
+    let many: Vec<_> = (inside::links(desk.model())..crate::limits::LINKS_MAX).map(|_| desk.connects(&paired)).collect();
     let one_more = desk.connects(&paired);
     ended(&mut desk, one_more, TooManyLinks);
     many.into_iter().for_each(|link| desk.turn(Event::Closed { link, by_them: false }));
@@ -1291,7 +1213,7 @@ impl Watcher {
                 self.was_set_back = true;
             }
             Moves::Restarts(finds) => {
-                let before = self.desk.core.run();
+                let before = self.desk.core.nth_run();
                 // (no core has ended and the next one begun in the same millisecond)
                 self.desk.later(Duration::from_millis(1));
                 match finds {
@@ -1303,7 +1225,7 @@ impl Watcher {
                 let Peer::Browser { device } = a_browser().0 else { panic!() };
                 self.desk.does(|cx| cx.model[Probe].pair(&device, Some("k")));
                 self.is_here = false;
-                if self.desk.core.run() <= before {
+                if self.desk.core.nth_run() <= before {
                     assert!(self.was_set_back && !matches!(finds, Finds::ItsStore), "{before:?} was higher");
                     // (what it was shown and told till now says nothing of the revisions that come)
                     (self.shown, self.needs, self.went_down) = (None, None, true);

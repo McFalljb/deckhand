@@ -215,7 +215,7 @@ fn itself(cx: &Cx<'_>) -> Result<AgentId, Refusal> {
         _ => Err(Refusal::new(ErrorCode::Unsupported, "Only an agent of this machine can be told of another one later.")),
     }
 }
-impl Handle for AgentWatch {
+impl Handle<Activity> for AgentWatch {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         target_of(&cx.see(), self.agent)
     }
@@ -245,7 +245,7 @@ impl Handle for AgentWatch {
         Ok(WatchReply { watching: watched_by(&cx.see(), own), already: (!already.is_empty()).then_some(already) }.into())
     }
 }
-impl Handle for AgentUnwatch {
+impl Handle<Activity> for AgentUnwatch {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<WatchReply> {
         let own = itself(cx)?;
         match self.which {

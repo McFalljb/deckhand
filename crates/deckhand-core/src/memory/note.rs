@@ -177,10 +177,14 @@ pub fn is_within_the_day(cx: &Cx<'_>) -> Result<(), Refusal> {
 fn about<C: CommandArgs>(cx: &Cx<'_>, is: Is, looks: impl FnOnce(&Sees) -> Result<(), Refusal>) -> Result<Target, Refusal> {
     let off = (!cx.model.memory.is_on()).then_some(CommandName::MemorySetEnabled);
     let sees = asked(cx);
-    if offers(cx.caller.asker(&Given(cx.model)), C::NAME) && (off.is_none() || cx.caller.is_user()) && unasked(cx.model, cx.caller) == sees {
+    if offers(cx.caller.asker(&Given(cx.model)), C::NAME) && (off.is_none() || cx.caller.is_user()) && hears_at_once(cx, &sees) {
         looks(&sees)?;
     }
     Ok(Target { off, ..Target::new(Reach::OwnSession, is) })
+}
+/// Whether nobody has to be asked before they hear of notes. `sees`: once somebody was.
+fn hears_at_once(cx: &Cx<'_>, sees: &Sees) -> bool {
+    unasked(cx.model, cx.caller) == *sees
 }
 /// The note that somebody has seen, to change it. **If it isn't there as they have seen it, nothing may be done to it.**
 pub(super) fn find<'a>(model: &'a Model, sees: &Sees, seen: &NoteRef) -> Result<&'a Note, Refusal> {
@@ -280,17 +284,21 @@ fn may_pin(who: &Caller, pinned: bool, note: Option<&Note>) -> Result<(), Refusa
 /// misses what stood there before.**
 pub(super) fn go_along(memory: &mut Memory, went: &[(Place, Place)], now: ChangeId) {
     let goes = |note: &mut Note| [&mut note.owner].into_iter().chain(note.chats.iter_mut().map(|it| &mut it.owner)).for_each(|owner| owner.went(went));
-    memory.notes.change_each(|_, note| {
+    let mut came = BTreeSet::new();
+    memory.notes.change_each(|id, note| {
         let before = note.clone();
         goes(note);
+        if note.owner != before.owner {
+            came.insert(id.clone());
+        }
         if *note != before {
             note.version = now;
         }
     });
     memory.replaced.change_each(|_, it| it.was.iter_mut().for_each(goes));
     let came_to = |owner: &Owner| went.iter().any(|(_, to)| matches!(owner, Owner::Folder(at) | Owner::Project(at) if at == to));
-    // (of two that say the same the one stays that was there)
-    let mut there: Vec<_> = memory.notes.iter().filter(|(_, note)| came_to(&note.owner)).map(|(id, note)| (note.version != now, id.clone())).collect();
+    // (of two that say the same the one stays that was there, also if one of its chats moved)
+    let mut there: Vec<_> = memory.notes.iter().filter(|(_, note)| came_to(&note.owner)).map(|(id, _)| (!came.contains(id), id.clone())).collect();
     there.sort();
     for (_, id) in there {
         let note = memory.notes.get(&id).expect("each is there once");
@@ -344,8 +352,10 @@ fn gets_there(sees: &Sees, owner: Result<Owner, Refusal>) -> Result<Owner, Refus
 }
 impl Handle for MemoryNote {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        // (to take a pin off is to change it, too. Whoever names a note as it is has seen that it is pinned)
-        let was_pinned = || self.replace.as_ref().is_some_and(|seen| find(cx.model, &asked(cx), seen).is_ok_and(|old| old.pinned));
+        // (to take a pin off is to change it, too. Whoever names a note as it is has seen that it is pinned. To whoever doesn't hear of notes
+        // at once it isn't said by this either: for them each note counts as pinned, there or not)
+        let sees = asked(cx);
+        let was_pinned = || self.replace.as_ref().is_some_and(|seen| !hears_at_once(cx, &sees) || find(cx.model, &sees, seen).is_ok_and(|old| old.pinned));
         let pinned = self.pin.is_some_and(|pin| pin || was_pinned());
         about::<Self>(cx, Is::NewNote { pinned }, |sees| checked(self, cx, sees).map(drop))
     }
@@ -465,15 +475,19 @@ impl Handle for MemoryMove {
 /// What this change replaced, for whoever may put it back.
 fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replaced, Refusal> {
     let memory = cx.model.memory.is_readable()?;
-    // (before all else: who doesn't hear of a change learns nothing of it by its number)
-    ledger::can_go_back(cx.model, cx.caller, id)?;
+    // (before all else: of a change that is none of a note's, or that they don't hear of, nobody learns anything by its number)
     let it = memory.replaced.get(&id).ok_or_else(|| ledger::unknown(id))?;
+    ledger::can_go_back(cx.model, cx.caller, id)?;
     let ends = || it.was.iter().chain(memory.notes.get(&it.note));
     if !ends().all(|note| note.may(sees, Act::See)) {
         return Err(ledger::unknown(id));
     }
     if !cx.caller.is_user() && (memory.decided.has_unread() || memory.decided.get(&()).is_some_and(|last| *last >= id)) {
         return Err(Refusal::new(ErrorCode::UserOnly, "This is the user's to undo."));
+    }
+    // (its project came to where the same was said, or forgotten: `go_along`)
+    if ends().next().is_none() {
+        return Err(Refusal::new(ErrorCode::Gone, "This note isn't there any more, so nothing was undone. If another one says the same, have that forgotten."));
     }
     ends().try_for_each(|note| note.may_change(sees)).map(|()| it)
 }
@@ -493,7 +507,8 @@ impl Handle for MemoryUndo {
                 writes(cx, "undone", &id, Some(was), Some(self.change), was_forgotten);
             }
             (None, Some(now)) if was_forgotten => _ = forgets(cx, &id, &now, Some(self.change)),
-            (None, _) => _ = writes(cx, "undone", &id, None, Some(self.change), false),
+            (None, Some(_)) => _ = writes(cx, "undone", &id, None, Some(self.change), false),
+            (None, None) => unreachable!("`replaced` says that it is gone"),
         }
         Ok(Done {}.into())
     }

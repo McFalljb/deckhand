@@ -1396,6 +1396,26 @@ fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {
     assert_eq!(row(&mut desk, &mut user, id).state, LedgerState::Reverted);
     assert_eq!(changes(&desk).last().unwrap().1.undoes, Some(id));
 }
+/// Whoever names the change that a choice sets back has asked before whether that can go back: one that lies under another, is undone or isn't
+/// there is a mistake of the program, and nothing is written. One of another kind isn't undone by it.
+#[test]
+fn a_choice_sets_back_only_what_can_go_back_and_is_of_its_kind() {
+    let mut desk = Desk::new();
+    let choose = |cx: &mut Cx<'_>, kind, undoes| chosen(cx, kind, Line::new("chosen").unwrap(), Line::new("x").unwrap(), undoes, |_| probe::a_script("choose x -"));
+    desk.does(|cx| {
+        let [first, second, third] = [(); 3].map(|()| choose(cx, LedgerKind::Prompt, None));
+        let undo = choose(cx, LedgerKind::Prompt, Some(third));
+        assert_eq!(cx.model.ledger.changes.get(&third).unwrap().stands, Stands::Undone { by: Some(undo) });
+        for (id, what) in [(first, "covered"), (third, "undone"), ("chg_99999".parse().unwrap(), "not there")] {
+            let is_refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| choose(cx, LedgerKind::Prompt, Some(id)))).is_err();
+            assert!(is_refused, "{what}");
+        }
+        assert_eq!(cx.model.ledger.changes.len(), 4);
+        let other = choose(cx, LedgerKind::Memory, Some(second));
+        let changes = &cx.model.ledger.changes;
+        assert_eq!((changes.get(&other).unwrap().undoes, &changes.get(&second).unwrap().stands), (None, &Stands::Done));
+    });
+}
 
 /// Of a folder everything goes with it that was ever moved into it, from wherever that was. What was only beside it stays.
 #[test]

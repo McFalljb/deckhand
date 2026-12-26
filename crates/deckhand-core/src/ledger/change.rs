@@ -231,11 +231,13 @@ pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<Chang
 /// `back`: the command that sets it as it was before, which can name this change. An undo has that done by the rights of whoever wants it,
 /// and then this is that undo: so that command calls this, too, in the unit in which it sets it. (If it waits before that, and somebody
 /// chooses anew, it is refused.) `undoes`: the change that this sets back, if that command knows it: then it is that undo by itself, too,
-/// also if nobody asked the ledger for it.
+/// also if nobody asked the ledger for it. (One of another kind isn't undone by it.) **Whoever names one has asked before** whether it can go
+/// back, by [`can_go_back`](super::can_go_back): it panics if it can't.
 pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, undoes: Option<ChangeId>, back: impl FnOnce(ChangeId) -> Command) -> ChangeId {
+    assert!(undoes.is_none_or(|id| undo::why_not(cx.model, id).is_none()), "whoever names what this sets back asks `can_go_back` first");
     let change = cx.new_id();
     let parts = vec![Piece::Choice { what, back: Box::new(back(change)) }];
-    let is_same = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(|row| parts[0].covers(&row.parts[0]));
+    let is_same = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(|row| row.kind == kind && parts[0].covers(&row.parts[0]));
     let undoes = undoes.or_else(|| undo::undone_by_this(cx).map(|(id, _)| id)).filter(is_same);
     let row = Row { parts, undoes, ..Row::new(cx, kind, action.as_str()) };
     cx.model.ledger.changes.insert(change, row);

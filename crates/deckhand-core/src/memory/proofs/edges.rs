@@ -5,6 +5,7 @@ use deckhand_protocol::{
     error::Detail,
     memory::{NoteRef, NoteRev},
     policy::Act as May,
+    text::Line,
 };
 
 use super::{
@@ -13,7 +14,10 @@ use super::{
 };
 use crate::{
     engine::testing::for_script,
-    ledger::proofs::{one, rests, since, undoes},
+    ledger::{
+        chosen,
+        proofs::{one, rests, since, undoes},
+    },
     limits::{NOTES_OF_ONE_MAX, PINNED_CHARS_MAX},
 };
 
@@ -381,6 +385,21 @@ fn a_change_that_is_not_mine_is_not_mine_to_undo_by_number() {
     // (their own is there for them, and is told as what it is)
     assert_eq!(code(does(&mut desk, &mut one, MemoryUndo { change })), ErrorCode::Stale);
 }
+/// A change that is none of a note's isn't there for this command, however it stands with it.
+#[test]
+fn what_is_no_change_of_a_note_is_told_as_none() {
+    let (mut desk, _) = a_desk();
+    let mut agent = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Free);
+    let mut changes = vec![];
+    for _ in 0..2 {
+        desk.does(|cx| changes.push(chosen(cx, LedgerKind::Prompt, Line::cleaned("chosen"), Line::cleaned("x"), None, |change| MemoryUndo { change }.into())));
+    }
+    let none = does(&mut desk, &mut agent, MemoryUndo { change: "chg_99999".parse().unwrap() }).unwrap_err();
+    for change in changes {
+        let why = does(&mut desk, &mut agent, MemoryUndo { change }).unwrap_err();
+        assert_eq!((why.code(), why.message()), (ErrorCode::NotFound, &*none.message().replace("chg_99999", &change.to_string())));
+    }
+}
 /// The command by itself is an undo as the ledger's is: the change is undone then, the one before it can go back, and there is no other list.
 #[test]
 fn an_undo_by_the_command_itself_is_one_in_the_ledger() {
@@ -436,6 +455,35 @@ fn whoever_replaces_a_note_takes_its_pin_off_only_if_they_may_pin() {
     assert_eq!(code(does(&mut desk, &mut agent, unpins)), ErrorCode::NotPermitted);
     assert_eq!(texts(&desk), ["Use tabs."]);
 }
+/// Whoever is asked for their memory hears nothing of a pin: to say that there is to be none is the same with every note, there or not. And
+/// the user's yes takes none off for somebody who may not.
+#[test]
+fn memory_on_ask_says_nothing_of_a_pin() {
+    let (mut desk, mut window) = a_desk();
+    let mut agent = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Free);
+    let pinned = does(&mut desk, &mut window, MemoryNote { pin: Some(true), ..sites("Use tabs.") }).unwrap().note;
+    let plain = does(&mut desk, &mut window, sites(FACT)).unwrap().note;
+    let all = [pinned.clone(), plain, NoteRef { rev: NoteRev([0; 4]), ..pinned.clone() }, NoteRef { note: "note_ab12".parse().unwrap(), rev: NoteRev([0; 4]) }];
+    let unpins = |note: &NoteRef| MemoryNote { replace: Some(note.clone()), pin: Some(false), ..new("Use spaces.") };
+    let ask = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Memory, decision: Decision::Ask });
+    desk.does(|cx| drop(PolicySet { change: ask, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
+    for note in &all {
+        decides(&mut desk, May::CurateNotes, Decision::Allow);
+        desk.asks(&mut agent, unpins(note));
+        let heard = desk.heard(&mut agent);
+        assert!(heard.iter().all(|heard| matches!(heard, Pending | Asks(..))) && desk.question(&mut window).is_some(), "{note}: {heard:?}");
+        // (they may not any more, and so there is nothing left to agree to)
+        decides(&mut desk, May::CurateNotes, Decision::Deny);
+        assert_eq!((desk.question(&mut window), told_any(&mut desk, &mut agent)), (None, Err(ErrorCode::NotPermitted)), "{note}");
+        desk.asks(&mut agent, unpins(note));
+        assert_eq!((desk.question(&mut window), told_any(&mut desk, &mut agent)), (None, Err(ErrorCode::NotPermitted)), "{note}");
+    }
+    assert_eq!(named(&desk, "Use tabs."), pinned);
+    decides(&mut desk, May::CurateNotes, Decision::Allow);
+    desk.asks(&mut agent, unpins(&pinned));
+    says(&mut desk, &mut window, true);
+    assert!(told_any(&mut desk, &mut agent).is_ok() && !row(&desk, &pinned.note).pinned);
+}
 
 // ---- a project goes elsewhere
 
@@ -466,6 +514,52 @@ fn what_a_project_has_forgotten_is_forgotten_where_it_goes() {
     }
     other_goes(&mut desk);
     assert_eq!(found(&desk), [(Owner::Project(place("/srv/else")), FACT.into())]);
+}
+/// Of two that say the same the one stays that was there, with its pin and its lock: also if a chat that it came from moved, and whatever the
+/// two are called.
+#[test]
+fn a_note_that_was_there_stays_though_its_chat_moved() {
+    for (there, comes) in [("note_aaa", "note_zzz"), ("note_zzz", "note_aaa")] {
+        let (mut desk, _) = a_desk();
+        let [from, to] = ["/srv/other", "/srv/else"].map(|at| Owner::Project(place(at)));
+        let chats = vec![From { conversation: conversation("theirs"), sign_in: None, owner: from.clone() }];
+        plants(&mut desk, there, Note { chats, pinned: true, locked: true, ..a_note(to, "Use tabs.") });
+        plants(&mut desk, comes, a_note(from, "Use tabs."));
+        other_goes(&mut desk);
+        assert_eq!(rows(&desk).map(|(id, note)| (id.to_string(), note.pinned, note.locked)).collect::<Vec<_>>(), [(there.into(), true, true)]);
+    }
+}
+/// A note went when its project came to where the same is said, or was forgotten. An undo that would take it away says that it isn't there, and
+/// leaves what is; one of everything does the others.
+#[test]
+fn an_undo_takes_nothing_away_that_is_gone() {
+    for (restored, is_forgotten_there) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut desk, mut window) = a_desk();
+        let theirs = plants(&mut desk, "note_ab12", a_note(Owner::Project(place("/srv/else")), "Use tabs."));
+        if is_forgotten_there {
+            does(&mut desk, &mut window, MemoryForget { note: theirs }).unwrap();
+        }
+        let NoteReply { note, change, .. } = does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), ..new("Use tabs.") }).unwrap();
+        let mut undo = change.unwrap();
+        let mut began = Wall::at(0);
+        if restored {
+            let forgot = does(&mut desk, &mut window, MemoryForget { note }).unwrap().change;
+            desk.later(Duration::from_secs(1));
+            began = Wall::at(desk.there.0.borrow().now as i64 + desk.there.0.borrow().wall);
+            does(&mut desk, &mut window, MemoryUndo { change: forgot }).unwrap();
+            undo = last_change(&mut desk, &mut window);
+        }
+        let another = does(&mut desk, &mut window, everyones(FACT)).unwrap().change.unwrap();
+        other_goes(&mut desk);
+        let (before, last) = (found(&desk), last_change(&mut desk, &mut window));
+        assert_eq!(before.len(), if is_forgotten_there { 1 } else { 2 });
+        assert_eq!(code(does(&mut desk, &mut window, MemoryUndo { change: undo })), ErrorCode::Gone);
+        assert_eq!(undoes(&mut desk, &mut window, one(undo)).unwrap_err(), ErrorCode::Gone);
+        assert_eq!((found(&desk), last_change(&mut desk, &mut window)), (before, last), "nothing was done");
+        let all = undoes(&mut desk, &mut window, since(began)).unwrap();
+        assert!(all.undone.contains(&another) && !all.undone.contains(&undo), "{all:?}");
+        assert!(all.skipped.iter().any(|it| it.as_str().starts_with(&format!("{undo}: "))), "{all:?}");
+    }
 }
 /// A name says all that a note is: also whose the chats are that it came from.
 #[test]

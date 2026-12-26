@@ -153,8 +153,8 @@ pub fn launch_direct(bin: &Path, run: &Path, data: &Path, env: &Variables, secre
         program: bin,
         arguments: if secret.is_some() { &arguments } else { &arguments[..5] },
         environment: &environment,
-        folder: Path::new("/"),
-        input: input.as_fd(), // (without a secret nobody writes to it: its end)
+        folder: Path::new("."), // (this window's: a test's core has its Trash below it)
+        input: input.as_fd(),   // (without a secret nobody writes to it: its end)
         output: log.as_fd(),
         errors: log.as_fd(),
     };
@@ -289,7 +289,7 @@ mod tests {
             &app,
             "deckhand-core-serve",
             &format!(
-                "case $1 in\n install) echo noise; echo '{}' ;;\n launch) echo \"launch $*\" > '{}' ;;\n serve) read s; echo \"serve $* secret=$s gui=$DECKHAND_GUI_LAUNCH tok=$DECKHAND_TOKEN\" > '{}' ;;\n *) echo 'deckhand-core-serve: no' >&2; exit 2 ;;\nesac",
+                "case $1 in\n install) echo noise; echo '{}' ;;\n launch) echo \"launch $*\" > '{}' ;;\n serve) read s; echo \"serve $* secret=$s gui=$DECKHAND_GUI_LAUNCH tok=$DECKHAND_TOKEN in=$(pwd -P)\" > '{}' ;;\n *) echo 'deckhand-core-serve: no' >&2; exit 2 ;;\nesac",
                 installed.display(),
                 rec.display(),
                 rec.display()
@@ -309,7 +309,12 @@ mod tests {
         let pid = core_launch(&bin, &run, &data, &env, &LaunchSpec { secret: Some(&secret), gui: true, ..Default::default() }).unwrap();
         assert!(pid.is_some());
         let deadline = Instant::now() + Duration::from_secs(60);
-        let want = format!("serve serve --run {} --data {} --secret-stdin secret={secret} gui=1 tok=", run.display(), data.display());
+        let want = format!(
+            "serve serve --run {} --data {} --secret-stdin secret={secret} gui=1 tok= in={}",
+            run.display(),
+            data.display(),
+            std::env::current_dir().unwrap().canonicalize().unwrap().display()
+        );
         while Instant::now() < deadline && std::fs::read_to_string(&rec).unwrap_or_default().trim() != want {
             std::thread::sleep(Duration::from_millis(20));
         }

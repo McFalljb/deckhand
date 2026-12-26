@@ -3,6 +3,7 @@
 //! | Who | Calls |
 //! |---|---|
 //! | whoever wants an agent: a command, a job, Atlas | `looks`, then `start` in its step (`start.rs`). A command: `warns` in its `Handle::warns`, and `agreed` in its `run` |
+//! | whoever starts one with a profile | `pick` first: model, tools and bounds for its `Wish` (`pick.rs`) |
 //! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
@@ -10,6 +11,7 @@
 
 mod adapter;
 mod manifest;
+mod pick;
 #[cfg(test)]
 mod proofs;
 #[cfg(test)]
@@ -18,17 +20,23 @@ mod start;
 mod started;
 
 use deckhand_protocol::{
+    command::{
+        agents::{AgentReloadLater, OfferKind},
+        desk::Done,
+    },
     id::AgentId,
+    text::HarnessId,
     view::{SettingsView, StartView, StatusView, ToolsView},
 };
 
 pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Way, Which};
+pub use pick::{Has, Models, Picked, Profile, Tools, Wants, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
-pub use started::{Started, can, started, tell};
+pub use started::{Started, begins, can, has_run, started, tell};
 
 use crate::{
     activity,
-    engine::{Cx, command::stubs},
+    engine::{Cx, Handle, Outcome, command::stubs},
     launch,
     model::{self, Domain, Model, rows::state},
     views::See,
@@ -41,7 +49,10 @@ state! {
     }
 }
 #[derive(Debug)]
-pub enum News {}
+pub enum News {
+    /// The user doesn't want this just now: `AgentReloadLater`.
+    PutOff { harness: HarnessId, offer: OfferKind },
+}
 impl Domain for Harnesses {
     /// (Of a program from before the machine was started anew it is certain only now.)
     fn start(cx: &mut Cx<'_>) {
@@ -67,6 +78,25 @@ impl Domain for Harnesses {
     }
 }
 
+/// Whether an agent needs what is offered of its harness, and whether only a new start helps it (`AgentNeed.restart`). **A stand-in:**
+/// whoever sees that files or versions change says it.
+pub fn needs(model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
+    #[cfg(test)]
+    return model.probe.row(&format!("needs {offer:?} {agent}")).map(|how| how == "restart");
+    #[cfg(not(test))]
+    {
+        let _ = (model, agent, offer);
+        None
+    }
+}
+/// (The offer itself is still to come, with `needs`.)
+impl Handle for AgentReloadLater {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        cx.tell(News::PutOff { harness: self.harness, offer: self.offer });
+        Ok(Done {}.into())
+    }
+}
+
 pub fn in_start(_: &See<'_>) -> Option<StartView> {
     None
 }
@@ -81,6 +111,6 @@ pub fn in_status(_: &See<'_>, _: &mut StatusView) {}
 
 stubs! {
     agents: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
-        AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater AgentDismissBanner;
+        AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentDismissBanner;
     desk: SetupOpen SetupRefreshShellEnv FolderSet;
 }

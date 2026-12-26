@@ -61,8 +61,9 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     /// is said, whatever the disk says.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
     /// It is over with a refusal, by itself or because nobody wants it any more, and then `go_on` wasn't even called. A refusal undoes
-    /// its unit. So here goes whatever stands in the model for this wait: in a unit of its own, as something that has happened.
-    fn given_up(self, _: &mut Cx<'_>, _: GivenUp) {}
+    /// its unit. So here goes whatever stands in the model for this wait: in a unit of its own, as something that has happened. `said`: the
+    /// refusal, as whoever asked is told it.
+    fn given_up(self, _: &mut Cx<'_>, _: GivenUp, _said: &Refusal) {}
 }
 /// Why a step was given up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +95,7 @@ pub trait Unasked: Step {
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
-    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal);
     fn still(&self, _: &Cx<'_>) -> bool {
         unreachable!("a request's command is asked")
     }
@@ -109,8 +110,8 @@ impl<S: Step> AnyStep for S {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
         Step::go_on(self.clone(), cx, came).map(told)
     }
-    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
-        Step::given_up(self.clone(), cx, why);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
+        Step::given_up(self.clone(), cx, why, said);
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -126,8 +127,8 @@ impl<S: Unasked> AnyStep for Nobodys<S> {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         AnyStep::go_on(&self.0, cx, came)
     }
-    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
-        AnyStep::given_up(&self.0, cx, why);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
+        AnyStep::given_up(&self.0, cx, why, said);
     }
     fn still(&self, cx: &Cx<'_>) -> bool {
         self.0.still(cx)
@@ -167,6 +168,8 @@ pub(super) enum Decided {
     Answered(RequestId, Final),
     /// What this waits for has come.
     Came(u64, Came),
+    /// It isn't to wait any longer, and why.
+    Ended(u64, Refusal),
 }
 
 /// A frame for the session holder. (It has no `Debug`: there can be a secret in it.)
@@ -587,5 +590,12 @@ impl Cx<'_> {
     pub fn end_of<C: Clone + 'static>(&mut self, what: &impl Display, came: &Result<C, Refusal>) {
         let waits = self.life.waits_for_end(&EndOf::of::<C>(what));
         self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came.clone().map(|came| Box::new(came) as Box<dyn Any>))));
+    }
+    /// Every wait with such a step ends with this refusal, whatever it is for, and goes on with that in a unit of its own, right after this
+    /// one. Work that only looks is told to stop, and nobody waits until it has. **Work or a call that acts is stopped as after a cancel:**
+    /// what became of it counts, and not this.
+    pub fn end_with<S: Step>(&mut self, why: &Refusal, which: impl Fn(&S) -> bool) {
+        let waits = self.life.with::<S>().filter(|(_, step)| which(step));
+        self.turn.decided.extend(waits.map(|(wait, _)| Decided::Ended(wait, why.clone())));
     }
 }

@@ -181,13 +181,15 @@ impl Case {
         of_its_kind || matches!(self.row().effect, Effect::Lasts | Effect::Files)
     }
     /// The kind of change, if it is one here. By the sentences of `Act`: closing is one where something still runs or isn't saved,
-    /// files are where they are outside the agent's project, a message is one to an agent that it didn't start. What only shows
+    /// files are where they are outside the agent's project, a message is one to an agent that it didn't start, also as the
+    /// prompt of one that goes on. What only shows
     /// what it would do changes nothing.
     fn act(&self) -> Option<Act> {
-        let own_agent = self.row().about == About::Agent && self.started();
+        let own_agent = matches!(self.row().about, About::Agent | About::NewAgent) && self.started();
         self.row().act.filter(|act| match act {
             Act::CloseTab => !self.harmless && !own_agent,
-            Act::MessageAgent => !own_agent,
+            // (one that goes on without a prompt is told nothing)
+            Act::MessageAgent => !own_agent && !(self.row().about == About::NewAgent && self.harmless),
             Act::WriteFiles | Act::OpenLink => !self.harmless,
             // (to switch a job off starts none, and is a change all the same)
             Act::WriteLibrary => !self.harmless || self.row().effect == Effect::MayStartPrograms,

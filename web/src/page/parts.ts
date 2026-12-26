@@ -10,4 +10,7 @@ export interface Parts {
   Terminal(props: { core: Core; tab: TabId; isShown: boolean }): JSX.Element | null;
   /** The size that a new shell gets, which the user will see in place of this tab. */
   gridOf(tab: TabId | null): Grid | null;
+  /** How large the letters of terminals are, as this browser keeps it. */
+  fontSize(): number;
+  setFontSize(px: number): void;
 }

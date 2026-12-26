@@ -264,8 +264,18 @@ fn who_is_asked_before_agents_start_anew_is_as_it_was() {
                 End::Asked => Decision::Ask,
                 End::Done => Decision::Allow,
             };
-            let ended = at(Is::NewAgent { beside: true, started: false, other_account: false });
+            let ended = Target { harmless: true, ..at(Is::NewAgent { beside: true, started: false, other_account: false }) };
             assert_eq!(room.sends(sender, &commands[&CommandName::AgentResume], ended), End::Done, "{who:?} {settings:?}");
+            // (with a prompt it is told something, and v1 had none there: that is a message)
+            let told = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
+            let [message, prompt] = [(CommandName::AgentSend, at(told)), (CommandName::AgentResume, Target { harmless: false, ..ended })].map(|(command, about)| {
+                let end = is(&room.sends(sender, &commands[&command], about));
+                if end == Decision::Ask {
+                    room.says_no();
+                }
+                end
+            });
+            assert_eq!(prompt, message, "{who:?} {settings:?}");
             let [reloads, restarts] = [Is::Reload { several: true, other_account: false }, Is::Restart { several: true, other_account: false }].map(at);
             let one = at(Is::Restart { several: false, other_account: false });
             for (command, about, old) in [

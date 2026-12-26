@@ -1,6 +1,6 @@
 // What the screens read out of the views: rows, their order, and what belongs to what. Nothing here is kept.
 
-import type { AgentRow, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
+import type { AgentId, AgentRow, JobRow, Line, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
 
 type Rows<K extends string, R> = { readonly [key in K]?: R } | undefined;
 export const rowsOf = <K extends string, R>(rows: Rows<K, R>): R[] => Object.values(rows ?? {}) as R[];
@@ -32,6 +32,8 @@ export const sessions = (views: Views): SessionRow[] => rowsOf(views.sessions).f
 /** A session without a project is a chat, and those are together in a place of their own. */
 export const CHATS = "chats";
 export type Space = ProjectId | typeof CHATS;
+/** `revision`: as it was when the user chose it, so that nothing starts in another folder that has its name by then: the core refuses. */
+export type Picked = { readonly space: Space; readonly revision?: Line };
 export const spaceOf = ({ project }: { readonly project?: ProjectId }): Space => project ?? CHATS;
 export const sessionsIn = (space: Space) => (views: Views): SessionRow[] => sessions(views).filter((it) => spaceOf(it) === space);
 /** Those that aren't among what needs the user: at work, or not. */
@@ -55,6 +57,11 @@ export const agentTab = ({ tabs }: Views, tab: TabId | null | undefined): AgentT
   return shows?.kind === "agent" ? shows : null;
 };
 export const agentOf = (views: Views, tab: TabId | null | undefined): AgentRow | undefined => views.agents?.[agentTab(views, tab)?.agent!];
+/** The one that leads a session, and whether it doesn't run. */
+export function leader(views: Views, row: SessionRow | undefined): { readonly agent: `agt_${string}` | null; readonly isOff: boolean } {
+  const agent = (agentTab(views, row?.main)?.agent ?? null) as `agt_${string}` | null;
+  return { agent, isOff: ["exited", "not_started"].includes(views.agents?.[agent as AgentId]?.activity.state ?? "") };
+}
 /** Whether a document that this tab shows has text that isn't in its file. */
 export const hasUnsaved = ({ docs }: Views, { shows }: TabRow): boolean => {
   const row = shows.kind === "doc" ? docs?.[shows.doc!] : undefined;
@@ -64,13 +71,16 @@ export const hasUnsaved = ({ docs }: Views, { shows }: TabRow): boolean => {
 // ---- machines
 
 /** Of something on another machine, which one. An id says it itself. */
-const machineIn = (id: string): string | null => id.split("@")[1] ?? null;
+export const machineIn = (id: string): string | null => id.split("@")[1] ?? null;
 export const isOn = (machine: MachineRow | null) => ({ project }: ProjectRow): boolean => machineIn(project) === (machine?.machine ?? null);
 export const machineName = ({ workspaces }: Views, id: string): string => {
   const machine = machineIn(id);
   return machine === null ? "" : (workspaces?.machines.find((it) => it.machine === machine)?.name ?? "Another machine");
 };
 export const spaceName = ({ projects }: Views, space: Space): string => (space === CHATS ? "Chats" : (projects?.[space]?.name ?? ""));
+
+/** Another machine's jobs are read here, and changed there. */
+export const jobsHere = ({ jobs }: Views): JobRow[] => (jobs?.jobs ?? []).filter((it) => machineIn(it.job) === null);
 
 /** How many of these need the user. */
 export function needing({ attention }: Views, of: readonly SessionRow[]): number {

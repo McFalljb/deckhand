@@ -6,6 +6,7 @@ import { Icon } from "../../app/icons.tsx";
 import { useHost, usePage, useSpace, useViews } from "../app/context.ts";
 import { CHATS, earlier, isOn, machineName, needing, projects, sessionsIn, spaceName, type Space } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
+import { NewButton } from "./NewSession.tsx";
 import { ago, nameOf, Press, SessionLine } from "./look.tsx";
 
 export function Spaces() {
@@ -65,7 +66,7 @@ function Looked({ space }: { space: Space }) {
         <h1 class="truncate text-xl font-semibold">{name}</h1>
         {sub ? <p class="break-words text-sm text-muted">{sub}</p> : null}
       </div>
-      <Section title="Open sessions">{open.length ? open.map((it) => <SessionLine key={it.session} row={it} />) : <Empty>None open.</Empty>}</Section>
+      <Section title="Open sessions" end={<NewButton>New</NewButton>}>{open.length ? open.map((it) => <SessionLine key={it.session} row={it} />) : <Empty>None open.</Empty>}</Section>
       {before.length ? (
         <Section title="Earlier">
           {before.map((it) => (

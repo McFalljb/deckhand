@@ -12,39 +12,43 @@
 //!   and which tabs can be seen (`Sight::visible`). `Viewer::of` says who looks. `size_of` says how large a terminal is in a pane.
 //! - Who has something in a tab hears before it goes (`InTabs`), and `News::TabClosed` says that it has gone.
 //!
+//! **An agent in a tab** is started, goes on and ends with its commands (`agents`), and starts again or reloads (`again`). Whoever writes
+//! into a conversation, `harness` decides. `start` has what a start is, and `opens_again` is for whoever opens a session once more.
+//!
 //! `membership` holds which tab is where, `sight` what each viewer has in front of them, `tree` how panes share their room, `repair`
 //! puts right what was stored, `panes` has the commands, and `close` has what it takes until a tab can go.
 
+mod again;
+mod agents;
 mod close;
 mod membership;
 mod panes;
 mod repair;
 mod sight;
+mod start;
 mod tree;
 
 #[cfg(test)]
 mod proofs;
 
+pub use again::Later;
+pub use agents::Its;
 pub use close::{Closes, InTabs};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
 pub use sight::{Sight, Viewer};
+pub use start::opens_again;
 
 use std::borrow::Cow;
 
-use deckhand_holder_wire::ChildKey;
+use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::Exit,
-    authority::Target,
     caller::Placement,
-    command::{
-        CommandArgs,
-        agents::{AgentStart, AgentStarted},
-    },
     error::{ErrorCode, Refusal},
-    id::{ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
+    id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
     table::Table,
-    text::Line,
+    text::Text,
     view::{AttentionView, ConversationRow, DeskView, Mark, NavigationView, ProjectRow, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
@@ -55,15 +59,12 @@ use self::{
     tree::Tree,
 };
 use crate::{
-    activity, docs,
-    engine::{
-        Cx, Handle, Outcome,
-        command::{not_built, stubs},
-        links,
-    },
-    model::{self, Domain, Model, rows::state},
+    docs,
+    engine::{Cx, Now, UnitNo, command::stubs, links},
+    model::{self, Domain, Model, place::Words, rows::state},
     terminal,
     views::See,
+    workspace::{self, OpenIn},
 };
 
 state! {
@@ -76,6 +77,20 @@ state! {
         covers: Live<SessionId, Covers>,
         /// What the others have in front of them, since they did something there. It goes with their client.
         sights: Live<(SessionId, ClientId), Sight>,
+        /// Which start is at it for an agent, from its first moment until the holder is told. No two are for the same.
+        going: Live<AgentId, UnitNo>,
+        /// Those that ran until this core began, and don't any more: whether the user has looked at them since. Then they go on.
+        resting: Live<TabId, bool>,
+        /// Why it couldn't go on.
+        why: Live<TabId, Words>,
+        /// The user has typed there, for a program that hadn't run yet.
+        typed: Live<TabId, ()>,
+        /// What waits until an agent is idle.
+        later: Kept<AgentId, Later> = "agents_later",
+        /// When that is tried again, if it wasn't to be.
+        tries: Live<AgentId, Moment>,
+        /// What an agent is to do first, and couldn't be given with its start.
+        first: Kept<AgentId, Text> = "agents_first",
     }
 }
 #[derive(Debug, Clone)]
@@ -88,6 +103,12 @@ pub struct Session {
     /// Atlas's own. It has no side for files, and only the user arranges it.
     #[serde(default)]
     atlas: bool,
+    /// Where it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    works_in: Option<OpenIn>,
+    /// It is there only for an agent that is yet to run: if none ever does, it goes with the last of their tabs.
+    #[serde(default)]
+    unkept: bool,
     layout: Layout,
     /// What the window here shows of it: the pane that was used last comes last.
     #[serde(default)]
@@ -95,10 +116,13 @@ pub struct Session {
 }
 impl Session {
     fn empty(atlas: bool, pane: PaneId) -> Self {
-        Self { atlas, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
+        Self { atlas, works_in: None, unkept: false, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
     }
     pub fn is_atlas(&self) -> bool {
         self.atlas
+    }
+    pub fn works_in(&self) -> Option<&OpenIn> {
+        self.works_in.as_ref()
     }
 }
 
@@ -107,13 +131,15 @@ impl Session {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub session: SessionId,
-    pub title: Line,
+    pub title: Words,
     pub child: Option<u64>,
     #[serde(default)]
     pub kind: Kind,
     /// It goes only with its session: the main tab, and Atlas's own pages.
     #[serde(default)]
     pub stays: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Its>,
 }
 /// The kinds of `TabShows`, without what is in them. It says on which side of a session a tab can be. That it agrees with what whoever
 /// has the tab keeps of it (a document, an agent, a page), S2 holds: here it is only believed.
@@ -139,13 +165,19 @@ impl Tab {
     }
 }
 
+fn no_session(session: SessionId) -> Refusal {
+    Refusal::new(ErrorCode::NotFound, format!("There is no {session}."))
+}
+fn no_tab(tab: TabId) -> Refusal {
+    Refusal::new(ErrorCode::NotFound, format!("There is no {tab}."))
+}
 impl Sessions {
     pub fn session(&self, session: SessionId) -> Result<&Session, Refusal> {
-        self.sessions.get(&session).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {session}.")))
+        self.sessions.get(&session).ok_or_else(|| no_session(session))
     }
     /// (None of a session that this core can't read.)
     pub fn tab(&self, tab: TabId) -> Result<&Tab, Refusal> {
-        self.tabs.get(&tab).filter(|tab| self.sessions.get(&tab.session).is_some()).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {tab}.")))
+        self.tabs.get(&tab).filter(|tab| self.sessions.get(&tab.session).is_some()).ok_or_else(|| no_tab(tab))
     }
     /// The session that has this pane.
     pub fn with_pane(&self, pane: PaneId) -> Result<SessionId, Refusal> {
@@ -186,7 +218,7 @@ pub(crate) fn put(cx: &mut Cx<'_>, tab: TabId, session: SessionId, title: &str, 
         let empty = Session::empty(false, cx.new_id());
         cx.model.sessions.sessions.insert(session, empty);
     }
-    let row = Tab { session, title: Line::new(title).unwrap(), child, kind: Kind::Shell, stays: false };
+    let row = Tab { session, title: Words::new(title), child, kind: Kind::Shell, stays: false, agent: None };
     if cx.model.sessions.tab(tab).is_ok() {
         cx.model.sessions.tabs.insert(tab, row);
     } else {
@@ -210,14 +242,28 @@ pub fn size_of(see: &See<'_>, pane: PaneId) -> Option<(u16, u16)> {
 impl Domain for Sessions {
     fn start(cx: &mut Cx<'_>) {
         repair::repair(cx);
+        start::begins(cx);
+        again::begins(cx);
+    }
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        let rested = start::rested(model).next().map(|_| now.mono);
+        rested.or_else(|| again::next(model, now))
+    }
+    fn due(cx: &mut Cx<'_>) {
+        let rested = start::rested(cx.model).collect();
+        start::has_go_on(cx, rested);
+        again::due(cx);
     }
     fn check(model: &Model) {
         Self::check_layouts(model);
+        agents::check(model);
     }
     fn keeps_for(&self, client: ClientId) -> bool {
         self.sights.iter().any(|((_, of), _)| *of == client)
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        start::hear(cx, news);
+        again::hear(cx, news);
         match news {
             model::News::Terminals(terminal::News::Exited { child, exit }) => {
                 let sessions = &mut cx.model.sessions;
@@ -233,8 +279,15 @@ impl Domain for Sessions {
 }
 
 /// The project that a session is in.
-pub fn project_of(_: &Model, _: SessionId) -> Option<ProjectId> {
-    None
+pub fn project_of(model: &Model, session: SessionId) -> Option<ProjectId> {
+    model.sessions.sessions.get(&session)?.works_in.as_ref()?.project
+}
+/// A session works there from now on.
+pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: OpenIn) {
+    if let Some(row) = cx.model.sessions.sessions.change(&session) {
+        row.works_in = Some(folder.clone());
+        workspace::works_in(cx, session, Some(folder));
+    }
 }
 
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
@@ -242,11 +295,12 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     let row = |id: TabId, tab: &Tab, session: &Session| {
         let exit = sessions.exits.get(&id).copied();
         let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };
-        let shows = TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
+        let shell = || TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
+        let shows = tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its)));
         TabRow {
             tab: id,
             session: tab.session,
-            title: tab.title.clone(),
+            title: see.line(&tab.title),
             mark: Mark::Quiet,
             unseen: false,
             placement: Placement::Host,
@@ -258,8 +312,8 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
             report: None,
         }
     };
-    // (those of a session that this core can't read are shown to nobody)
-    Table(sessions.tabs.iter().filter_map(|(id, tab)| Some((*id, row(*id, tab, sessions.sessions.get(&tab.session)?)))).collect())
+    // (those of a session that this core can't read are shown to nobody, and an agent's only to whoever may see that)
+    Table(sessions.tabs.iter().filter(|(id, _)| agents::may_see(see, **id)).filter_map(|(id, tab)| Some((*id, row(*id, tab, sessions.sessions.get(&tab.session)?)))).collect())
 }
 
 pub fn sessions(_: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
@@ -281,25 +335,10 @@ pub fn navigation(_: &See<'_>) -> Option<NavigationView> {
 /// How its sessions are, and whether it is pinned or hidden.
 pub fn in_projects(_: &See<'_>, _: &mut Table<ProjectId, ProjectRow>) {}
 
-/// (It isn't built yet. What it is about begins with this: an agent hears at once that the flags aren't its to give.)
-impl Handle for AgentStart {
-    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        activity::flags_are_the_users(self, cx.caller)?;
-        Err(not_built(Self::NAME))
-    }
-    fn run(self, _: &mut Cx<'_>) -> Outcome<AgentStarted> {
-        Err(not_built(Self::NAME))
-    }
-}
-
 stubs! {
     desk: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
         ConversationRename ConversationReceiveCopy ShellOpen ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab
         ViewPageDetail ProjectForgetMissing WorktreeRemove
         WorktreeSession ViewExpandRow TerminalSendText TerminalCopySelection;
-    // (`AgentReload` and `AgentRestart` say in what they are about whether it is several: `Changed` and `All`. `authority` asks
-    // about that. They `warn` only of what would be lost: a turn that runs, or what an agent still has in the background. That is
-    // for everybody, the user too)
-    agents: AgentResume AgentStop AgentRestart AgentReload;
     files: DockCreate;
 }

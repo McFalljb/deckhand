@@ -1,6 +1,7 @@
 //! What a wish comes to, judged by what the session holder was asked, what is stored, and who is refused.
 
 mod orders;
+mod picks;
 
 use std::time::Duration;
 

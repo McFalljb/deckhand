@@ -423,7 +423,7 @@ fn reads_one(stage: &mut Stage, link: LinkId, pages: &mut [&mut Page]) -> Option
 }
 /// The same for several, and the program reads all that is typed.
 pub(in crate::terminal) fn settle(stage: &mut Stage, pages: &mut [&mut Page]) {
-    for _ in 0..10_000 {
+    for _ in 0..1000 {
         stage.goes_on();
         let mut is_quiet = true;
         for at in 0..pages.len() {

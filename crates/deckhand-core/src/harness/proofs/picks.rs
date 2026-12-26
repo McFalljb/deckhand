@@ -18,9 +18,8 @@ const WEB: [&str; 4] = ["web_search", "source_check", "fetch_content", "get_sear
 const READS: [&str; 5] = ["read", "ls", "grep", "find", "bash"];
 const ASKS: [&str; 2] = ["agent_send", "wait"];
 /// All that this harness has. (`painter` is somebody's extension: nobody knows what it does.)
-const ALL: [&str; 16] = [
-    "read", "ls", "grep", "find", "bash", "edit", "write", "web_search", "source_check", "fetch_content", "get_search_content", "bg_shell", "bg_control", "agent_send", "wait", "painter",
-];
+const ALL: [&str; 16] =
+    ["read", "ls", "grep", "find", "bash", "edit", "write", "web_search", "source_check", "fetch_content", "get_search_content", "bg_shell", "bg_control", "agent_send", "wait", "painter"];
 
 fn lines(of: &[&str]) -> Vec<Line> {
     of.iter().map(|it| line(it)).collect()
@@ -38,8 +37,7 @@ fn starter(confinement: Confinement, shell: bool) -> (Policies, AgentRights) {
 }
 /// `policy`'s own answer for a child of this one.
 fn child((policies, rights): &(Policies, AgentRights), asked: &Bounds) -> AgentRights {
-    let starting =
-        Starting { place: Reach::OwnSession, beside: false, for_job: false, policies, project: None, confinement: Confinement::None, shell: true, asked: Some(asked) };
+    let starting = Starting { place: Reach::OwnSession, beside: false, for_job: false, policies, project: None, confinement: Confinement::None, shell: true, asked: Some(asked) };
     rights.child(&starting).unwrap()
 }
 /// Started by one that may everything, on a model that `starter` names.
@@ -127,9 +125,7 @@ fn all_cases() -> impl Iterator<Item = Case> {
     const SERVERS: [&[&str]; 3] = [&[], &["mcp:blender", "github"], &["*"]];
     let who = ["worker", "researcher", "painters"].into_iter().flat_map(|role| [None, Some("writer"), Some("Read-Only"), Some("writr")].map(|mode| (role, mode)));
     let what = move |(role, mode)| TOOLS.into_iter().flat_map(move |tools| WITHOUT.into_iter().flat_map(move |without| SERVERS.map(|servers| (role, mode, tools, without, servers))));
-    who.flat_map(what).flat_map(|(role, mode, tools, without, servers)| {
-        BY.into_iter().flat_map(move |starter| BY.map(|asked| Case { role, mode, tools, without, servers, starter, asked }))
-    })
+    who.flat_map(what).flat_map(|(role, mode, tools, without, servers)| BY.into_iter().flat_map(move |starter| BY.map(|asked| Case { role, mode, tools, without, servers, starter, asked })))
 }
 #[test]
 fn nobody_has_more_than_any_one_of_mode_tools_exclusions_servers_and_starter_allows() {

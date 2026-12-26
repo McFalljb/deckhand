@@ -68,7 +68,8 @@ pub struct Picked {
     pub model: Option<Line>,
     pub thinking: Option<Line>,
     pub tools: Tools,
-    /// What is asked of `policy` for it (`StartedBy::Agent::asked`). What that comes to follows the user's settings.
+    /// What is asked of `policy` for it: `StartedBy::Agent::asked`, or for one that the user starts what its `Origin` says of confinement and
+    /// shell. What that comes to follows the user's settings.
     pub bounds: Bounds,
     /// `None`: there is no limit.
     pub at_most: Option<Duration>,
@@ -104,8 +105,7 @@ const ASKS: [&str; 2] = ["agent_send", "wait"];
 /// v1 wrote this for no limit.
 const NO_LIMIT_MS: u64 = i32::MAX as u64;
 
-/// `starter`: the model of whoever starts it. `rights`: what it would have if it began with these bounds, with nothing taken away
-/// besides (`policy::would`).
+/// `starter`: the model of whoever starts it. `rights`: what it would have if it began with these bounds (`policy::would`).
 pub fn pick(profile: &Profile<'_>, asked: &Wants<'_>, starter: Option<&Line>, has: &Has<'_>, rights: impl Fn(&Bounds) -> Result<AgentRights, Refusal>) -> Result<Picked, Refusal> {
     let (fields, mut warnings) = (profile.fields, vec![]);
     let own = OWN.iter().find(|own| profile.builtin && own.role == profile.role.as_str());

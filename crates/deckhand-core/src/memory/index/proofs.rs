@@ -1299,6 +1299,51 @@ proptest! {
     }
 }
 
+/// The same of a packed one, of which a step reads several parts: another text comes in its place between any two of them.
+#[test]
+fn a_packed_chat_is_never_put_together_of_two() {
+    let text = |word: usize| packed((Written::more(9, &[word], 0, true) + &Written::more(9, &[word], 3, false).repeat(3)).as_bytes());
+    let both = ["alpha", "gamma"];
+    for call in 0.. {
+        let mut desk = a_world();
+        disk(&desk).put(FILES[9], text(0));
+        let is_changed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (other, changes) = (text(1), is_changed.clone());
+        disk(&desk).at_call(call, move |disk| {
+            changes.set(true);
+            disk.put(FILES[9], other);
+        });
+        while steps(&mut desk, 1) == 1 {
+            let found = both.map(|word| finds(&desk, &Sees::everything(), word).len());
+            assert!(found != [1, 1], "changed before call {call}");
+        }
+        if !is_changed.get() {
+            assert!(call > 20, "{call}");
+            break;
+        }
+        builds_more(&mut desk);
+        assert_eq!(both.map(|word| finds(&desk, &Sees::everything(), word).len()), [0, 1], "changed before call {call}");
+    }
+}
+
+/// While a long chat is read nobody has the other account any more: that holds with the next step, and not once the round is through.
+#[test]
+fn an_account_that_goes_in_the_middle_of_a_round_is_gone_at_once() {
+    let mut desk = a_world();
+    disk(&desk).put(FILES[2], lines(&[claude("alpha")]));
+    builds(&mut desk);
+    let long: Vec<_> = (0..40).map(|_| json!({"type": "nothing", "data": "x".repeat(50_000)})).collect();
+    disk(&desk).put(FILES[0], lines(&long));
+    desk.does(|cx| looks(cx, false));
+    while indexed(desk.model()).is_none_or(|of_all| of_all <= 500) {
+        assert_eq!(steps(&mut desk, 1), 1);
+    }
+    knows(&mut desk, &[chats_in(Harness::Claude, "/a")]);
+    // (the one that is on, and the next)
+    assert_eq!(steps(&mut desk, 2), 2);
+    assert!(finds(&desk, &Sees::everything(), "alpha").is_empty() && names(&desk, &Sees::everything()).is_empty());
+}
+
 /// Another text comes in the place of a chat, and is gone before anybody could read it.
 #[test]
 fn what_nobody_has_read_changes_nothing_of_what_was_read() {

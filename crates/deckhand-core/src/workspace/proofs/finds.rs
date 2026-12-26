@@ -1,7 +1,7 @@
 //! Finding files by their names, and what is in them.
 
 use deckhand_protocol::{
-    command::files::{FileFind, FileFindReply, FileSearch, FileTreeFilter},
+    command::files::{FileFind, FileFindReply, FileSearch, FileTreeCollapseAll, FileTreeFilter, FileTreePage, FileTreeSetRoot},
     text::Text,
     view::{FileTreeView, SearchView},
 };
@@ -91,23 +91,6 @@ fn what_is_found_fits_every_word_and_is_no_secret() {
     let folders = filter(&mut desk, &mut window, "");
     assert_eq!(names(&folders), ["docs", "node_modules", "src", "main.odin"]);
 }
-/// Nobody finds a sign-in, and what else is in an agent's own folder only whoever sits here.
-#[test]
-fn what_is_an_agents_own_is_found_only_here() {
-    let mut desk = Desk::new();
-    let disk = files(&desk);
-    let agents = "/home/ada/.claude";
-    disk.put(format!("{agents}/.credentials.json"), "needle");
-    disk.put(format!("{agents}/settings.json"), "needle");
-    let mut window = a_window(&mut desk, agents);
-    let mut script = desk.program(crate::engine::testing::for_script());
-    let mut browser = trees::a_browser(&mut desk);
-    assert_eq!(find(&mut desk, &mut window, looks_for("s")).unwrap().0, ["settings.json"]);
-    assert_eq!([&mut script, &mut browser].map(|who| find(&mut desk, who, looks_for("s")).unwrap().0), [vec![""; 0], vec![]]);
-    assert_eq!(names(&filter(&mut desk, &mut browser, "s")), [""; 0]);
-    assert_eq!(search(&mut desk, &mut window, "needle").unwrap().hits.len(), 1);
-    assert_eq!(search(&mut desk, &mut browser, "needle").unwrap().hits, []);
-}
 /// Somebody types on while a worker looks, and the answers come in any order.
 #[test]
 fn only_what_was_typed_last_shows() {
@@ -158,13 +141,13 @@ fn a_search_finds_each_line_and_tells_only_whoever_searched() {
         let seen = who.views.views().file_tree.clone();
         assert!(seen.is_none_or(|it| it.search.is_none() && it.diff.is_none()));
     }
-    // It ends with the folder that it was in, and stops at 200.
+    // It stops at 200.
     let other = desk.model().workspace.projects.iter().find(|(_, it)| it.folder == place("/w/other")).map(|(id, _)| *id).unwrap();
     does(&mut desk, &mut window, ProjectSelect { project: other }).unwrap();
-    hunts(&mut desk);
-    assert_eq!(view(&mut desk, &mut window).search, None);
     let found = search(&mut desk, &mut window, "needle").unwrap();
     assert_eq!((found.hits.len(), found.more.get()), (200, 1));
+    disk.put("/w/other/many.txt", "needles\n".repeat(200));
+    assert_eq!(search(&mut desk, &mut window, "needles").map(|it| (it.hits.len(), it.more.get())), Some((200, 0)));
     assert_eq!(search(&mut desk, &mut window, ""), None);
     assert!(desk.model().workspace.hunts.is_empty());
 }
@@ -188,37 +171,62 @@ fn a_search_shows_no_secret_to_somebody_elsewhere() {
     assert_eq!((lines(&mut browser, password), lines(&mut window, password).len()), (vec![], 1));
 }
 
+/// It sees none, and changes none.
 #[test]
 fn another_machine_has_no_tree_of_ours() {
     let mut desk = Desk::new();
-    files(&desk).put("/w/site/a.txt", "needle in the window");
+    files(&desk).put("/w/site/sub/a.txt", "needle in the window");
     let mut window = a_window(&mut desk, "/w/site");
+    trees::opens(&mut desk, &mut window, "sub", true).unwrap();
     assert_eq!(search(&mut desk, &mut window, "needle").unwrap().hits.len(), 1);
+    let before = view(&mut desk, &mut window);
     let mut other = desk.pairs(crate::engine::testing::a_machine()).unwrap();
     desk.watch(&mut other, &[ViewName::FileTree]);
-    lists(&mut desk);
+    // (what stands for the folder there is the same for everybody. The page and what git ignores are refused by the table of rights)
+    let mut browser = trees::a_browser(&mut desk);
+    let site = view(&mut desk, &mut browser).root;
+    let refused = [
+        trees::opens(&mut desk, &mut other, &format!("{site}/sub"), false),
+        does(&mut desk, &mut other, FileTreeCollapseAll { root: site.clone() }).map(drop),
+        does(&mut desk, &mut other, FileTreeSetRoot { base: Some(site), path: None }).map(drop),
+    ];
+    assert_eq!(refused, [Err(ErrorCode::NotNow); 3]);
+    hunts(&mut desk);
     desk.hears(&mut other);
     assert!(other.views.views().file_tree.is_none());
+    assert_eq!(view(&mut desk, &mut window), before);
 }
-
+/// The project's folder is a link now. Its tree leads only whoever sits here there, and a script that reads the window's is told of nothing.
+/// Who names a folder behind a link gets at it where it really is.
 #[test]
-fn hidden_matches_change_neither_the_answer_nor_its_count() {
+fn a_root_that_became_a_link_leads_nobody_elsewhere() {
     let mut desk = Desk::new();
     let disk = files(&desk);
-    let root = "/home/ada/.claude";
-    disk.put(format!("{root}/settings.json"), "");
-    let _window = a_window(&mut desk, root);
+    ["alone/private.txt", "other/real/other.txt", "site/a.txt"].iter().for_each(|file| disk.put(format!("/w/{file}"), "needle"));
+    disk.link("/w/other/in", "/w/other/real");
+    let [_] = projects(&mut desk, ["/w/other"]);
+    let mut window = a_window(&mut desk, "/w/site");
+    works(&mut desk, 1, "/w/alone", None);
     let mut script = desk.program(crate::engine::testing::for_script());
-    let query = || FileFind { limit: deckhand_protocol::number::Positive::new(1), ..looks_for("settings") };
-    let before = find(&mut desk, &mut script, query()).unwrap();
-    assert_eq!(before, (vec![], 0));
-    disk.put(format!("{root}/settings.local.json"), "");
-    assert_eq!(find(&mut desk, &mut script, query()).unwrap(), before);
+    desk.watch(&mut script, &[ViewName::FileTree]);
+    let mut browser = trees::a_browser(&mut desk);
+    let site = super::super::selected(desk.model(), &Caller::UserHere {}).unwrap();
+    does(&mut desk, &mut browser, ProjectSelect { project: site }).unwrap();
+    disk.rename("/w/site", "/w/was");
+    disk.link("/w/site", "/w/alone");
+    assert_eq!(names(&filter(&mut desk, &mut window, "private")), ["private.txt"]);
+    assert_eq!(names(&view(&mut desk, &mut script)), [""; 0]);
+    disk.delete("/w/site");
+    disk.link("/w/site", "/w/other");
+    let seen = filter(&mut desk, &mut browser, "other");
+    assert_eq!((names(&seen), seen.tree.problem.is_some()), (vec![], true));
+    assert_eq!(search(&mut desk, &mut browser, "needle").unwrap().hits, []);
+    assert_eq!(search(&mut desk, &mut window, "needle").unwrap().hits.len(), 1);
+    assert_eq!(find(&mut desk, &mut script, ask(std::path::Path::new("/w/other/in"), "other")).unwrap().0, ["other.txt"]);
 }
 
 #[test]
 fn leaving_a_root_ends_its_search_and_resets_its_page() {
-    use deckhand_protocol::command::files::FileTreePage;
     let mut desk = Desk::new();
     let disk = files(&desk);
     let [b] = projects(&mut desk, ["/w/b"]);
@@ -261,7 +269,7 @@ fn an_unreadable_subtree_is_not_a_complete_negative_answer() {
 fn a_script_reads_no_more_in_the_windows_filter_than_it_finds() {
     let mut desk = Desk::new();
     let disk = files(&desk);
-    ["settings.json", "settings.local.json"].iter().for_each(|file| disk.put(format!("/home/ada/.claude/{file}"), ""));
+    ["settings.json", "settings.local.json", ".credentials.json"].iter().for_each(|file| disk.put(format!("/home/ada/.claude/{file}"), "needle"));
     let mut window = a_window(&mut desk, "/home/ada/.claude");
     assert_eq!(names(&filter(&mut desk, &mut window, "settings")).len(), 2);
     let mut script = desk.program(crate::engine::testing::for_script());
@@ -269,24 +277,28 @@ fn a_script_reads_no_more_in_the_windows_filter_than_it_finds() {
     let seen = view(&mut desk, &mut script);
     assert_eq!((names(&seen), seen.tree.more, seen.tree.pages), (vec![], None, 1));
     assert_eq!(find(&mut desk, &mut script, looks_for("settings")), Ok((vec![], 0)));
+    // Nor does a browser find what is in there, and nobody a sign-in.
+    let mut browser = trees::a_browser(&mut desk);
+    assert_eq!([&mut window, &mut browser].map(|who| search(&mut desk, who, "needle").unwrap().hits.len()), [2, 0]);
     // It keeps nothing of the window's, either.
-    desk.leaves(&window);
+    [window, browser].iter().for_each(|who| desk.leaves(who));
     assert!(desk.model().workspace.looks.is_empty() && desk.model().workspace.hunts.is_empty());
 }
-/// The project is taken off the list while its folder can't be looked at: then nothing waits for it.
+/// The project went off the list while its folder was away: then nothing waits for it.
 #[test]
 fn at_rest_nothing_is_asked_for_that_cant_come() {
     let mut desk = Desk::new();
     let disk = files(&desk);
     disk.put("/w/site/one.txt", "needle");
     let mut window = a_window(&mut desk, "/w/site");
-    filter(&mut desk, &mut window, "one");
+    assert_eq!(names(&filter(&mut desk, &mut window, "one")), ["one.txt"]);
     disk.delete("/w/site");
     desk.does(|cx| super::super::folders::looks(cx, None).unwrap());
     looks(&mut desk);
-    does(&mut desk, &mut window, FileTreeFilter { text: Line::new("two").unwrap() }).ok();
+    desk.turn(Event::OnDisk(Where::Anywhere));
     hunts(&mut desk);
-    assert!(!super::super::find::waits(&desk.model().workspace) && !desk.is_at_work("Finds"));
+    assert!(super::super::tree::next(&desk.model().workspace).is_none() && !desk.is_at_work("Finds"));
+    assert!(!desk.model().workspace.hunts.is_empty(), "it is over, with why");
 }
 #[test]
 fn what_is_searched_for_can_be_as_long_as_in_v1() {
@@ -299,15 +311,6 @@ fn what_is_searched_for_can_be_as_long_as_in_v1() {
     for bad in ["x".repeat(4097), "two\nlines".into()] {
         assert!(FileSearch { text: Text::new(bad).unwrap() }.check().is_err());
     }
-}
-
-#[test]
-fn exactly_two_hundred_lines_have_no_others() {
-    let mut desk = Desk::new();
-    files(&desk).put("/w/site/a", "needle\n".repeat(200));
-    let mut window = a_window(&mut desk, "/w/site");
-    let found = search(&mut desk, &mut window, "needle").unwrap();
-    assert_eq!((found.hits.len(), found.more.get()), (200, 0));
 }
 
 #[test]

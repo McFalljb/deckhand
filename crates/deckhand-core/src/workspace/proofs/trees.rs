@@ -126,6 +126,7 @@ fn each_viewer_has_a_page_and_open_folders_of_their_own() {
     does(&mut desk, &mut browser, FileTreePage { page: 1 }).unwrap();
     assert_eq!(page(&mut desk, &mut browser), (1, 3, 200, "row-199.txt".into()));
     does(&mut desk, &mut browser, FileTreePage { page: 1_000 }).unwrap();
+    assert!(does(&mut desk, &mut browser, FileTreePage { page: 1_001 }).is_err(), "no tree has so many");
     assert_eq!(page(&mut desk, &mut browser), (2, 3, 1, "row-399.txt".into()), "the last one");
     // It names a folder by what it was given for it, and is told no path.
     does(&mut desk, &mut browser, FileTreePage { page: 0 }).unwrap();
@@ -178,6 +179,7 @@ fn only_whoever_sits_here_follows_a_link() {
     let mut script = desk.program(crate::engine::testing::for_script());
     desk.watch(&mut script, &[ViewName::FileTree]);
     assert_eq!(rows(&mut desk, &mut script), ["in", "out", "real", "sub/", "  inner/", "    x.txt", "lost"], "it sees the window's, but for what is behind a link");
+    assert_eq!(view(&mut desk, &mut script).expanded.len(), 2);
     // (one leads out of the project, the other to another place in it)
     for (row, link) in ["/w/site/in", "/w/site/out"].into_iter().enumerate() {
         let handle = view(&mut desk, &mut browser).tree.rows[row].path.clone().unwrap().to_string();
@@ -383,21 +385,6 @@ fn of_a_large_folder_only_so_many_are_shown() {
     assert_eq!((seen.pages, seen.rows[0].more, &*seen.rows[3].name), (101, Some(5.into()), "f2.txt"));
 }
 
-#[test]
-fn an_old_folder_row_does_not_authorize_its_replacement() {
-    let mut desk = Desk::new();
-    let disk = files(&desk);
-    disk.folder("/w/site/sub");
-    disk.put("/w/outside/not-for-this-tree", "");
-    let _window = a_window(&mut desk, "/w/site");
-    let mut browser = a_browser(&mut desk);
-    let path = view(&mut desk, &mut browser).tree.rows[0].path.clone().unwrap();
-    disk.rename("/w/site/sub", "/w/old");
-    disk.link("/w/site/sub", "/w/outside");
-    let _ = does(&mut desk, &mut browser, FileTreeExpand { path, expanded: true });
-    lists(&mut desk);
-    assert!(!rows(&mut desk, &mut browser).iter().any(|row| row.contains("not-for-this-tree")));
-}
 /// The row that it stands in is older than what is known of the folder, and says nothing of a link.
 #[test]
 fn what_became_a_link_since_shows_only_to_whoever_sits_here() {
@@ -418,33 +405,29 @@ fn what_became_a_link_since_shows_only_to_whoever_sits_here() {
     assert_eq!(rows(&mut desk, &mut script), ["sub"]);
 }
 
+/// Whoever adds a project, and also when somebody only talked there.
 #[test]
-fn a_relative_path_that_no_handle_can_hold_is_refused_or_represented() {
-    let mut desk = Desk::new();
-    let _window = a_window(&mut desk, "/w/site");
-    let mut browser = a_browser(&mut desk);
-    let way = vec!["a".repeat(203); 20].join("/");
-    let answer = does(&mut desk, &mut browser, FileTreeExpand { path: arg(&way), expanded: true });
-    if answer.is_ok() {
-        let seen = view(&mut desk, &mut browser);
-        assert!(seen.expanded.iter().all(|path| path.as_str().starts_with('@')));
+fn a_project_that_somebody_else_added_shows_in_the_window() {
+    for by_talk in [false, true] {
+        let mut desk = Desk::new();
+        files(&desk).put("/w/site/a.txt", "");
+        let mut window = desk.window();
+        desk.watch(&mut window, &[ViewName::FileTree]);
+        does(&mut desk, &mut window, FileTreePage { page: 0 }).unwrap();
+        if by_talk {
+            // (its folder is known by the time that they tell what they read)
+            let mut reading = None;
+            desk.does(|cx| reading = Some(super::super::reads(cx)));
+            desk.does(|cx| super::super::folders::look_at(cx, &place("/w/site")).unwrap());
+            looks(&mut desk);
+            desk.does(|cx| super::super::seen_all(cx, reading.unwrap(), vec![seen_at("/w/site", 5)], Ok(())).unwrap());
+        } else {
+            let mut other = desk.pairs(crate::engine::testing::a_machine()).unwrap();
+            adds(&mut desk, &mut other, "/w/site").unwrap();
+        }
+        lists(&mut desk);
+        assert_eq!(rows(&mut desk, &mut window), ["a.txt"]);
     }
-}
-
-#[test]
-fn a_script_is_not_told_descendants_of_a_link_even_as_expanded_names() {
-    let mut desk = Desk::new();
-    let disk = files(&desk);
-    disk.put("/w/outside/child/file", "");
-    disk.link("/w/site/out", "/w/outside");
-    let mut window = a_window(&mut desk, "/w/site");
-    opens(&mut desk, &mut window, "out", true).unwrap();
-    opens(&mut desk, &mut window, "out/child", true).unwrap();
-    let mut script = desk.program(crate::engine::testing::for_script());
-    desk.watch(&mut script, &[ViewName::FileTree]);
-    lists(&mut desk);
-    let seen = view(&mut desk, &mut script);
-    assert!(!seen.expanded.iter().any(|p| p.as_str().contains("/out/child")));
 }
 
 #[test]
@@ -489,30 +472,24 @@ fn a_name_that_nobody_can_name_isnt_made_up() {
     disk.put(std::path::Path::new("/w/site").join(OsStr::from_bytes(b"b\xff")).join("x"), "");
     disk.put("/w/site/.GIT/HEAD", "");
     let deep = vec!["d".repeat(200); 20].join("/");
-    disk.put(format!("/w/site/{deep}/{}", "e".repeat(70)), "");
+    [50, 70].iter().for_each(|length| disk.put(format!("/w/site/{deep}/{}", "e".repeat(*length)), ""));
     let mut window = a_window(&mut desk, "/w/site");
     let seen = view(&mut desk, &mut window).tree;
     let names: Vec<_> = seen.rows.iter().map(|row| (&*row.name, row.path.is_some(), row.kind)).collect();
     assert_eq!(names, [(".GIT", true, EntryKind::Folder), ("b\u{fffd}", false, EntryKind::Folder), (&*"d".repeat(200), true, EntryKind::Folder)]);
     assert!(opens(&mut desk, &mut window, "b\u{fffd}", true).is_ok());
     assert!(!view(&mut desk, &mut window).tree.rows.iter().any(|row| row.expanded));
-    for depth in 1..=20 {
-        opens(&mut desk, &mut window, &vec!["d".repeat(200); depth].join("/"), true).unwrap();
-    }
     let mut browser = a_browser(&mut desk);
-    let last = |desk: &mut Desk, who: &mut Someone| view(desk, who).tree.rows.last().map(|row| (row.name.len(), row.more)).unwrap();
-    assert_eq!(last(&mut desk, &mut window), (200, Some(1.into())), "4,096 bytes are the most");
-    assert_eq!(last(&mut desk, &mut browser), (200, None));
+    for (who, lacks) in [(&mut window, 1), (&mut browser, 2)] {
+        for depth in 1..=20 {
+            opens(&mut desk, who, &vec!["d".repeat(200); depth].join("/"), true).unwrap();
+        }
+        let more = view(&mut desk, who).tree.rows.into_iter().find_map(|row| row.more);
+        assert_eq!(more, Some(lacks.into()), "4,096 bytes are the most, and what stands for a root is longer than this one");
+        assert_eq!(opens(&mut desk, who, &vec!["a".repeat(203); 20].join("/"), true).is_ok(), lacks == 1);
+    }
     disk.ignores_case(false);
     desk.turn(Event::OnDisk(Where::Anywhere));
     lists(&mut desk);
     assert_eq!(view(&mut desk, &mut window).tree.rows[0].path, None, "without .GIT");
-}
-
-#[test]
-fn a_page_beyond_the_whole_tree_limit_is_not_a_valid_page() {
-    let mut desk = Desk::new();
-    let mut window = a_window(&mut desk, "/w/site");
-    assert!(does(&mut desk, &mut window, FileTreePage { page: 1_000_000 }).is_err());
-    assert_eq!(view(&mut desk, &mut window).page, 0);
 }

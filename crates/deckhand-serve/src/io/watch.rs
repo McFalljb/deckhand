@@ -48,8 +48,8 @@ struct Now {
     is_new: bool,
     /// The wanted folders by where they really are: so the system names them.
     named: BTreeMap<PathBuf, Vec<Place>>,
-    /// Where one that is nowhere would begin to be there.
-    awaited: BTreeSet<PathBuf>,
+    /// Those that are nowhere, by what would come first there.
+    awaited: BTreeMap<PathBuf, Vec<Place>>,
     /// Something came or went, so a name can be another folder's by now.
     moved: bool,
     /// A watch ends with its folder. Another one with the same number can be in its place.
@@ -59,6 +59,12 @@ struct Now {
     told: Seen,
     has_thread: bool,
     ends: bool,
+}
+impl Now {
+    /// Some wanted folder is neither watched nor waited for.
+    fn lacks(&self) -> bool {
+        self.named.values().chain(self.awaited.values()).map(Vec::len).sum::<usize>() < self.wanted.len()
+    }
 }
 #[derive(Default)]
 struct Seen {
@@ -98,8 +104,7 @@ impl Watch for Eyes {
     fn watches(&mut self, folders: &BTreeSet<Place>) {
         let mut now = self.0.now();
         // (one that couldn't be watched is tried again when somebody looks again. One that isn't there is waited for)
-        let lacks = now.named.values().map(Vec::len).sum::<usize>() + now.awaited.len() < now.wanted.len();
-        if now.wanted == *folders && !lacks {
+        if now.wanted == *folders && !now.lacks() {
             return;
         }
         now.wanted.clone_from(folders);
@@ -145,7 +150,7 @@ impl Shared {
                     (watcher, watched) = (None, Watched::new());
                 }
                 let mut named: BTreeMap<PathBuf, Vec<Place>> = BTreeMap::new();
-                let (mut are, mut tops, mut awaited) = (BTreeMap::new(), Watched::new(), BTreeSet::new());
+                let (mut are, mut tops, mut awaited) = (BTreeMap::new(), Watched::new(), BTreeMap::<_, Vec<_>>::new());
                 for place in &wanted {
                     if let Some((real, is)) = really(place.path()) {
                         tops.insert(real.clone(), (is, BELOW));
@@ -156,7 +161,7 @@ impl Shared {
                 for place in wanted.iter().filter(|place| !are.contains_key(*place)) {
                     let mut ways = place.path().ancestors().zip(place.path().ancestors().skip(1));
                     if let Some((next, (real, is))) = ways.find_map(|(next, above)| Some((next, really(above)?))) {
-                        awaited.insert(real.join(next.file_name().unwrap_or_default()));
+                        awaited.entry(real.join(next.file_name().unwrap_or_default())).or_default().push(place.clone());
                         tops.entry(real).or_insert((is, RecursiveMode::NonRecursive));
                     }
                 }
@@ -184,16 +189,17 @@ impl Shared {
                 }
                 let is_watched = |at: &Path| watched.contains_key(at) || at.ancestors().skip(1).any(|above| watched.get(above).is_some_and(|it| it.1 == RecursiveMode::Recursive));
                 named.retain(|at, _| is_watched(at));
+                awaited.retain(|at, _| at.parent().is_some_and(is_watched));
                 are.retain(|place, _| named.values().flatten().any(|it| it == place));
-                if are.len() < wanted.len() && !mem::replace(&mut has_said, true) {
+                if are.len() + awaited.values().map(Vec::len).sum::<usize>() < wanted.len() && !mem::replace(&mut has_said, true) {
                     (self.note)("not every folder that is shown can be watched. What changes there shows when somebody comes back to it.");
                 }
                 // (whoever looked there before this can have missed something. And on macOS all watches are one, which begins anew with each
                 // change of them)
                 let is_anew = BELOW == RecursiveMode::Recursive && watched != before;
-                let is_other = |place: &&Place| is_anew && are.contains_key(*place) || known.get(*place) != are.get(*place) || really(place.path()).is_some_and(|(at, _)| gone.contains(&at));
+                let is_other = |place: &&Place| is_anew && are.contains_key(*place) || known.get(*place) != are.get(*place);
                 now = self.now();
-                now.seen.folders.extend(wanted.iter().filter(is_other).cloned());
+                now.seen.folders.extend(wanted.iter().filter(is_other).chain(gone.iter().filter_map(|at| named.get(at)).flatten()).cloned());
                 (now.named, now.awaited, known) = (named, awaited, are);
             }
             // (somebody can look elsewhere meanwhile)
@@ -225,7 +231,7 @@ impl Shared {
                         now.gone.insert(path.clone());
                     }
                     let folder = path.parent().and_then(|folder| now.named.get(folder));
-                    now.moved |= moves && (folder.is_some() || itself.is_some() || now.awaited.contains(path));
+                    now.moved |= moves && (folder.is_some() || itself.is_some() || now.awaited.contains_key(path));
                     now.seen.folders.extend(folder.into_iter().chain(itself).flatten().cloned());
                 }
             }

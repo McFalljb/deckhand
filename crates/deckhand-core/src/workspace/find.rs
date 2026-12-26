@@ -297,7 +297,8 @@ fn is_told(files: &mut dyn Files, at: &Place, here: bool) -> bool {
     files.at(at, Last::Itself).is_ok_and(|it| it.is.is_some_and(|is| tells(here, at, &it.real, is.sign_in)))
 }
 /// The ways of the files in a folder, and why there can be others.
-fn gather(outside: &mut dyn Outside, users: Option<&UsersGit>, root: &Place) -> Result<(Vec<String>, Option<(Words, bool)>), Refusal> {
+type Gathered = (Vec<String>, Option<(Words, bool)>);
+fn gather(outside: &mut dyn Outside, users: Option<&UsersGit>, root: &Place) -> Result<Gathered, Refusal> {
     let cannot = |for_all| (Words::new("A folder in here can't be read."), for_all);
     let too_many = || (Words::new("There are too many files here to look at all of them."), true);
     let top = git::belongs(outside.files(), root)?.map(|(top, _)| top);

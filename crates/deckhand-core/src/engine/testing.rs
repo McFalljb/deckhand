@@ -568,11 +568,13 @@ pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
     Setup {
         home: Place::new(HOME).unwrap(),
+        home_said: None,
         name: text("desk"),
         os: text("linux"),
         arch: text("x86_64"),
         version: None,
         installed: Some(text("1.0-0123456789ab")),
+        temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
         managed: false,
         runs_without_login: true,

@@ -159,6 +159,8 @@ pub(super) struct Doing {
     pub(super) link: Option<LinkId>,
     /// And it can show its agent a notice.
     pub(super) shows_notices: bool,
+    /// And put something into a turn that runs.
+    pub(super) steers: bool,
     /// The last question of which whoever started it was told.
     asked: Option<AskId>,
     /// All that its program printed was read, though it isn't over yet.
@@ -202,7 +204,7 @@ impl Agent {
 impl Doing {
     fn new(activity: activity::Activity, now: Now) -> Self {
         let is = activity.state(now.wall, &[]);
-        Self { activity, is, since: now.wall, link: None, shows_notices: false, asked: None, was_read: false, until: None }
+        Self { activity, is, since: now.wall, link: None, shows_notices: false, steers: false, asked: None, was_read: false, until: None }
     }
     /// Its program runs, or starts.
     pub(super) fn runs(&self) -> bool {
@@ -477,7 +479,7 @@ pub fn is_linked(model: &Model, agent: AgentId) -> bool {
 /// **Over a link only one speaks for an agent: the one that said last how everything is.** Another one can be of an integration that was
 /// loaded before, or hasn't said yet what happened meanwhile. `begins`: this report does say it, before all else.
 pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result<(), Refusal> {
-    let (link, shows_notices) = (cx.link(), cx.can(IntegrationAbility::Notices));
+    let (link, shows_notices, steers) = (cx.link(), cx.can(IntegrationAbility::Notices), cx.can(IntegrationAbility::Steer));
     let Some(doing) = cx.model.activity.doing.get(&agent) else { return Ok(()) };
     if doing.activity.reporter() == Reporter::Hooks || link.is_some() && doing.link == link {
         return Ok(());
@@ -487,7 +489,7 @@ pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result
     }
     if doing.runs() {
         let before = doing.link;
-        cx.model.activity.change_doing(agent, |doing| (doing.link, doing.shows_notices) = (link, shows_notices));
+        cx.model.activity.change_doing(agent, |doing| (doing.link, doing.shows_notices, doing.steers) = (link, shows_notices, steers));
         // (the one before may still be connected, and shows it nothing any more)
         before.into_iter().for_each(|before| news::broke(cx, agent, By::Link(before)));
     }
@@ -622,7 +624,8 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
     let its = &cx.model.activity;
     let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
     if shown::is_shown_to(cx.model, parent, agent) {
-        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent) };
+        let unheard = news::unheard(its, agent, parent).filter(|_| matches!(activity, ActivityState::Exited(_)));
+        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), unheard };
         tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
     } else if let ActivityState::Exited(_) = activity {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }), Voice::Wakes);

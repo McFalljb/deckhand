@@ -5,6 +5,7 @@
 //! |---|---|
 //! | one that waits, if its `wait` is for it | with the answer (`wait`) |
 //! | one whose integration can show a notice, once no turn runs and it doesn't wait | over that link |
+//! | one in a turn whose integration can put something into that | over that link, but only what somebody says to it ([`is_word`]). Whatever else there is waits for the end of the turn |
 //! | one with a hook that can show it a text | with the answer to the hook's report |
 //! | any other, once it sits idle | from a domain above: `News::Untold` says so. Whoever speaks with its harness gives it to it (`takes`), and whoever has only its terminal can type a line there |
 //!
@@ -29,15 +30,23 @@ use deckhand_protocol::{
     agent::{MatchedNews, News, NewsItem, TaskNews},
     catalogue::ANSWER_BYTES,
     command::CommandName,
+    error::{ErrorCode, Refusal},
     id::{AgentId, TaskId},
     limits::MATCHED_MAX,
     message::{CoreMessage, NewsMessage, NewsSeen},
-    news::{NeverGiven, Piece, Pieces, Queue, WAITING_MAX, wakes},
+    news::{Is, NeverGiven, Piece, Pieces, Queue, WAITING_MAX, wakes},
     number::Count,
+    text::Line,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Activity, News as Tells, agents::Said, fits, wait, wait::Reader, watch};
+use super::{
+    Activity, News as Tells,
+    agents::{self, Said},
+    fits, wait,
+    wait::Reader,
+    watch,
+};
 use crate::{
     engine::{Cx, LinkId, Now},
     model::{Model, rows::Kept},
@@ -97,6 +106,34 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: NewsItem, voice: Voice) {
         wait::is_said(cx, Reader::Agent(agent), &what);
     }
 }
+/// **Whoever says something to another agent does it with this,** whether that is a message, a question or an answer. An error: that one is
+/// over, or has given what it was started for, so nobody would ever hear it. `held_up` says whether it waits.
+pub fn says(cx: &mut Cx<'_>, agent: AgentId, word: NewsItem, voice: Voice) -> Result<(), Refusal> {
+    let is_over = |doing: &agents::Doing| matches!(doing.is, ActivityState::Exited(_)) || doing.activity.answers() && doing.activity.has_result() && !doing.activity.in_turn();
+    if cx.model.activity.doing.get(&agent).is_none_or(is_over) {
+        return Err(Refusal::new(ErrorCode::Gone, "It has ended, so this came too late. With agent.resume it goes on, and can be told."));
+    }
+    tell(cx, agent, word, voice);
+    Ok(())
+}
+/// What the first such piece waits for, for whoever sent it. `None`: it was given to its agent, or is in a moment.
+pub fn held_up(model: &Model, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> Option<&'static str> {
+    let its = &model.activity;
+    let piece = its.news_of(agent).find(|piece| piece.is == Is::Waits && which(&piece.news.news))?;
+    let (doing, queue) = (its.doing.get(&agent)?, its.queues.get(&agent)?);
+    let goes = match way(its, agent, queue) {
+        Some((Way::Notice(_), _)) => true,
+        Some((Way::IntoTurn(_), _)) => is_word(its, agent, &piece.news.news),
+        Some((Way::Nobodys, _)) | None => queue.waits().is_some() && wait::is_over(model, Reader::Agent(agent)),
+    };
+    (!goes).then_some(match &doing.is {
+        ActivityState::NotStarted(_) | ActivityState::Unknown(_) => "It waits until that agent says how it is.",
+        ActivityState::Parked(_) => "It waits until there is room in that agent's account again.",
+        _ if queue.is_under_way() => "It waits until that agent was shown what came before it.",
+        _ if its.in_turn(agent) => "It waits for the end of that agent's turn, or for its next hook.",
+        _ => "It waits for that agent's next turn.",
+    })
+}
 /// It isn't to be told any more. Whether nobody has been given it: then nobody ever will be. Else it counts as told.
 pub fn withdraw(cx: &mut Cx<'_>, agent: AgentId, which: impl Fn(&NewsItem) -> bool) -> bool {
     let was_there = changes(cx, agent, |queue, its| queue.withdraw(its, which)).flatten().is_some();
@@ -138,6 +175,18 @@ pub(super) fn dropped(cx: &mut Cx<'_>, agent: AgentId) {
     wait::closed(cx, agent, closed.flatten());
     watch::ends(cx, agent);
 }
+/// It has ended. What whoever started it has said to it, and nobody said that it was shown, came too late, and they are told so. It is there for
+/// its next program.
+pub(super) fn unheard(its: &Activity, agent: AgentId, starter: AgentId) -> Option<Line> {
+    let of = |piece: &Piece| match &piece.news.news {
+        NewsItem::Mail(it) => Some((it.mail, it.from.agent)),
+        NewsItem::Reply(it) => Some((it.mail, it.from)),
+        _ => None,
+    };
+    let all: BTreeSet<_> = its.news_of(agent).filter(|piece| piece.is != Is::Shown).filter_map(of).filter(|(_, from)| *from == starter).map(|(mail, _)| mail.to_string()).collect();
+    let all = all.into_iter().collect::<Vec<_>>().join(", ");
+    (!all.is_empty()).then(|| Line::cleaned(&format!("It ended before it said that it was shown {all}: too late. With agent.resume it goes on, and hears that.")))
+}
 /// Its program is over, or another one takes its place. What it wasn't told is for the next one.
 pub(super) fn program_ended(cx: &mut Cx<'_>, agent: AgentId) {
     let closed = changes(cx, agent, |queue, _| queue.program_ended());
@@ -166,6 +215,16 @@ pub(super) fn is_shown(cx: &mut Cx<'_>, agent: AgentId, by: By, upto: Count) -> 
     changes(cx, agent, |queue, its| queue.seen(its, &by, upto)).unwrap_or(Err(NeverGiven))
 }
 
+/// **What somebody says to this agent itself:** a word of whoever started it, a question of one that it started, or what came of a question of
+/// its own. That goes into a turn that runs, and ends every `wait`. It goes by what is known here, and not by what whoever sent it says.
+pub(super) fn is_word(its: &Activity, agent: AgentId, news: &NewsItem) -> bool {
+    match news {
+        NewsItem::Mail(it) => its.parent(agent) == Some(it.from.agent) || it.expects_reply && its.parent(it.from.agent) == Some(agent),
+        NewsItem::Reply(_) | NewsItem::Answer(_) => true,
+        _ => false,
+    }
+}
+
 // ---- a queue
 
 /// The rows of one agent.
@@ -187,7 +246,7 @@ impl Pieces for Its<'_> {
         rows_of(self.news, self.agent)
     }
     fn put(&mut self, mut piece: Piece) {
-        if piece.is == deckhand_protocol::news::Is::Shown
+        if piece.is == Is::Shown
             && let NewsItem::Answer(it) = &mut piece.news.news
         {
             // (its agent has it as the user typed it, and nobody else needs it. Hiding what is secret in it wouldn't do: a part can end
@@ -275,12 +334,17 @@ fn with_those_before(queue: &mut Queue<By>, its: &mut Its<'_>, what: NewsItem) -
 #[derive(Clone, Copy)]
 enum Way {
     Notice(LinkId),
+    IntoTurn(LinkId),
     /// It is idle, and nothing takes it there.
     Nobodys,
 }
 /// Where to with what this agent has to be told, and from when on.
 fn way(its: &Activity, agent: AgentId, queue: &Queue<By>) -> Option<(Way, Moment)> {
     let doing = its.doing.get(&agent)?;
+    if let Some(link) = doing.link.filter(|_| doing.steers && its.in_turn(agent)) {
+        let goes = !matches!(doing.is, ActivityState::Parked(_)) && queue.may_go_into_turn(its.news_of(agent), |news| is_word(its, agent, &news.news));
+        return goes.then_some((Way::IntoTurn(link), Moment(0)));
+    }
     if let Some(link) = doing.link.filter(|_| doing.shows_notices) {
         // (a prompt is on its way to it, or a turn would fail at once: its account has nothing left)
         let can_begin = !matches!(doing.is, ActivityState::Working(_) | ActivityState::Parked(_));
@@ -300,6 +364,11 @@ pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
         match way {
             Way::Notice(link) => {
                 let news = changes(cx, agent, |queue, its| queue.notice(its, false, By::Link(link), room())).flatten().expect("it may go");
+                cx.send(link, CoreMessage::News(NewsMessage { news }));
+            }
+            Way::IntoTurn(link) => {
+                let words: BTreeSet<_> = cx.model.activity.news_of(agent).filter(|piece| is_word(&cx.model.activity, agent, &piece.news.news)).map(|piece| piece.news.seq).collect();
+                let news = changes(cx, agent, |queue, its| queue.into_turn(its, By::Link(link), room(), |news| words.contains(&news.seq))).flatten().expect("it may go");
                 cx.send(link, CoreMessage::News(NewsMessage { news }));
             }
             Way::Nobodys => {

@@ -95,8 +95,8 @@ choice! {
     /// What somebody has to do before it goes on.
     pub enum WaitsFor { Permission, Question, SignIn }
     pub enum TurnEnd { Finished, Question, Failed, Interrupted }
-    /// What an integration can do for Deckhand beyond reporting.
-    pub enum IntegrationAbility { Prompt, Notices, Reload, Rename, Panels, Images }
+    /// What an integration can do for Deckhand beyond reporting. `Steer`: it puts what it is sent into the turn that runs.
+    pub enum IntegrationAbility { Prompt, Notices, Steer, Reload, Rename, Panels, Images }
 }
 impl TaskKind {
     /// Whether it wakes its agent when it ends or matches, so that the agent isn't idle while it runs.
@@ -229,7 +229,8 @@ union! {
 
 wire! {
     pub struct TaskNews { task: TaskRow }
-    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text }
+    /// `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
+    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text, unheard: Line }
     /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
     pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
     /// `images`: how many pictures there are. `agent.inbox` has them.

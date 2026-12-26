@@ -32,7 +32,7 @@ use deckhand_protocol::{
 
 use super::{
     Activity, fits,
-    news::{By, Voice, changes, is_shown, room, tell, with_the_answer},
+    news::{By, Voice, changes, is_shown, is_word, room, tell, with_the_answer},
     shown, watch,
 };
 use crate::{
@@ -223,12 +223,14 @@ fn opens(cx: &mut Cx<'_>, reader: Reader, open: Open) {
 // ---- whether it is over
 
 /// Something is held that it is for, or nothing can come any more.
-fn is_over(model: &Model, reader: Reader) -> bool {
+pub(super) fn is_over(model: &Model, reader: Reader) -> bool {
     let its = &model.activity;
     let Some(open) = its.waits.get(&reader) else { return false };
     match reader {
         Reader::Request(_) => !open.said.is_empty(),
-        Reader::Agent(agent) => its.queues.get(&agent).is_some_and(|queue| queue.ends_wait(its.news_of(agent), |news| open.is_for(news))) || !can_come(model, agent, open),
+        Reader::Agent(agent) => {
+            its.queues.get(&agent).is_some_and(|queue| queue.ends_wait(its.news_of(agent), |news| open.is_for(news) || is_word(its, agent, &news.news))) || !can_come(model, agent, open)
+        }
     }
 }
 /// Whether anything of what it is for can still happen, as far as this agent may know. One that is to give it a result it is told of

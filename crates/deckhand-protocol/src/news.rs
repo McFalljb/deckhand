@@ -6,7 +6,8 @@
 //! is asked: whether a notice may go, what a `wait` is answered with, and whether somebody has to be told that there is something.
 //!
 //! 1. What happens is a [`Piece`], with a number that counts up for its agent.
-//! 2. While a turn runs or a `wait` is open no notice is sent: only `wait` takes some.
+//! 2. While a turn runs or a `wait` is open no notice is sent: only `wait` takes some. **What somebody says to this agent isn't a notice:**
+//!    a word goes into the turn that runs ([`Queue::into_turn`]), and what nobody was given yet stands behind it from then on.
 //! 3. When the turn ends, what is left goes out as one batch. While that is on its way, a `wait` gets the same batch, with
 //!    the same numbers, instead of "nothing".
 //! 4. Whoever shows a batch to the agent says up to which number it did. Only then those count as shown.
@@ -256,6 +257,26 @@ impl<By: Clone + PartialEq> Queue<By> {
     pub fn may_go<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, in_turn: bool) -> bool {
         !in_turn && self.wait.is_none() && !self.is_under_way() && wakes(all)
     }
+    /// Whether something goes into the turn that runs. `is_word`: what somebody says to this agent.
+    pub fn may_go_into_turn<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, is_word: impl Fn(&News) -> bool) -> bool {
+        self.wait.is_none() && !self.is_under_way() && held(all).any(|piece| is_word(&piece.news))
+    }
+    /// The words that are held, for the turn that runs, and with them only what was given before: whoever says that it was shown a word says it
+    /// of all that has a lower number. So all else gets a number behind the words. Nobody has seen the one that it had.
+    pub fn into_turn(&mut self, pieces: &mut impl Pieces, by: By, room: usize, is_word: impl Fn(&News) -> bool) -> Option<Vec<News>> {
+        self.may_go_into_turn(pieces.all(), &is_word).then(|| {
+            let is_other = |piece: &&Piece| piece.is == Is::Waits && !is_word(&piece.news);
+            let last = held(pieces.all()).rfind(|piece| is_word(&piece.news)).expect("just seen").seq();
+            let others: Vec<_> = pieces.all().filter(is_other).map(|piece| piece.news.seq).collect();
+            if others.first().is_some_and(|first| first.get() < last) {
+                others.into_iter().for_each(|seq| {
+                    let piece = pieces.take(seq).expect("just seen");
+                    self.adds(pieces, piece);
+                });
+            }
+            self.gives(pieces, by, room, last)
+        })
+    }
     /// From when on somebody is to be told that there would be one, who can take it there and doesn't look by themselves. `None`: they know,
     /// or there is none.
     pub fn is_to_be_offered<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece> + Clone, in_turn: bool) -> Option<u64> {
@@ -281,6 +302,9 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// takes it.
     fn batch(&mut self, pieces: &mut impl Pieces, by: By, room: usize) -> Vec<News> {
         let upto = if let Way::Goes { upto, .. } = self.way { upto } else { self.last };
+        self.gives(pieces, by, room, upto)
+    }
+    fn gives(&mut self, pieces: &mut impl Pieces, by: By, room: usize, upto: u64) -> Vec<News> {
         let mut left = Room(room);
         let there = held(pieces.all()).take_while(|piece| piece.seq() <= upto).enumerate();
         let batch: Vec<_> = there.take_while(|(i, piece)| left.takes(&piece.news) || *i == 0).map(|(_, piece)| piece.clone()).collect();

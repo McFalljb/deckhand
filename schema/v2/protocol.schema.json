@@ -1223,6 +1223,7 @@
       "type": "object"
     },
     "AgentNews": {
+      "description": "`unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.",
       "properties": {
         "activity": {
           "$ref": "#/$defs/ActivityState"
@@ -1242,6 +1243,16 @@
         },
         "title": {
           "$ref": "#/$defs/Line"
+        },
+        "unheard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -26918,10 +26929,11 @@
       "type": "object"
     },
     "IntegrationAbility": {
-      "description": "What an integration can do for Deckhand beyond reporting.",
+      "description": "What an integration can do for Deckhand beyond reporting. `Steer`: it puts what it is sent into the turn that runs.",
       "enum": [
         "prompt",
         "notices",
+        "steer",
         "reload",
         "rename",
         "panels",

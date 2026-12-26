@@ -856,7 +856,10 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
  * harness it is.
  */
 export type AgentNeed = { offer: OfferKind, restart: boolean, state: NeedState, runs?: Line, };
-export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, };
+/**
+ * `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
+ */
+export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, unheard?: Line, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
 /**
@@ -2006,9 +2009,9 @@ export type InstructionsReply = { files: Array<InstructionRow>, native: Array<Na
  */
 export type Integration = { harness: HarnessId, version: Line, tools: Array<Line>, abilities: Array<IntegrationAbility>, failed?: Array<Line>, };
 /**
- * What an integration can do for Deckhand beyond reporting.
+ * What an integration can do for Deckhand beyond reporting. `Steer`: it puts what it is sent into the turn that runs.
  */
-export type IntegrationAbility = "prompt" | "notices" | "reload" | "rename" | "panels" | "images";
+export type IntegrationAbility = "prompt" | "notices" | "steer" | "reload" | "rename" | "panels" | "images";
 /**
  * Deckhand's part inside an agent.
  */

@@ -5,7 +5,7 @@ use deckhand_files::acts::Sync;
 use super::*;
 use crate::{
     engine::Cx,
-    ledger::{Came, Stands},
+    ledger::{Came, How, Piece, Stands, undo},
 };
 
 /// Every kind of part, there and back and there again. Whoever undoes an undo has the change again.
@@ -1419,6 +1419,123 @@ fn an_undo_that_waits_writes_over_no_newer_choice() {
         assert_eq!(changes(&desk).into_iter().map(|(id, row)| (id, row.stands)).collect::<Vec<_>>(), [(first, Stands::Done), (newer, Stands::Done)]);
         let told = desk.hears(&mut user).into_iter().find_map(|message| Some(format!("{message:?}")).filter(|it| it.contains(&format!("Undo {newer} first"))));
         assert!(told.is_some(), "one: {is_one}");
+    }
+}
+/// A folder was made, and two things in it were changed. If the first of these is undone, the second still lies over the folder: nobody else
+/// did that, and the folder doesn't go before it.
+#[test]
+fn an_undo_shows_only_what_nothing_else_lies_over() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let mut made = |desk: &mut Desk, script: &str| {
+        runs(desk, &mut user, script).unwrap();
+        last(desk)
+    };
+    let folder = made(&mut desk, "change /w/f:->{a=1,b=2}");
+    let (first, second) = (made(&mut desk, "change /w/f/a:1>x"), made(&mut desk, "change /w/f/b:2>y"));
+    assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap().undone, [first]);
+    let checked = checks(&mut desk, &mut user, None);
+    assert!(checked.changed_outside.is_empty(), "{checked:?}");
+    assert_eq!(undoes(&mut desk, &mut user, one(folder)).unwrap_err(), ErrorCode::Stale);
+    for id in [second, folder] {
+        assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
+    }
+    assert_eq!(tree(&desk), Vec::<String>::new());
+}
+/// An older core can't read a change of a newer one, and somebody chooses anew there. The one that can be read again lies under that.
+#[test]
+fn an_unreadable_predecessor_cannot_return_above_a_newer_choice() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    runs(&mut desk, &mut user, "choose x 1").unwrap();
+    let first = last(&desk);
+    let key = ("changes".to_string(), format!("\"{first}\""));
+    let original = desk.there.0.borrow_mut().store.insert(key.clone(), "{\"kind\":\"of_later\"}".into()).unwrap();
+
+    desk.restart(Ends::Killed);
+    let mut user = desk.window();
+    assert!(list(&mut desk, &mut user).unreadable.is_some());
+    runs(&mut desk, &mut user, "choose x 2").unwrap();
+    // (so many that `effect` isn't asked)
+    desk.does(|cx| {
+        for n in 0..100 {
+            probe::does(cx, &format!("choose other{n} 1"));
+        }
+    });
+
+    // The next core understands the predecessor again.
+    desk.there.0.borrow_mut().store.insert(key, original);
+    desk.restart(Ends::Killed);
+    let mut user = desk.window();
+    assert_eq!(desk.model().probe.row("x"), Some("2"));
+    assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap_err(), ErrorCode::Stale);
+    assert_eq!(desk.model().probe.row("x"), Some("2"));
+}
+/// The same the other way round: it undoes what lay over the one that it can't read. Then that one is in effect again, and can be undone.
+#[test]
+fn what_an_older_core_undid_lies_over_nothing_any_more() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let mut chosen = |desk: &mut Desk, script: &str| {
+        runs(desk, &mut user, script).unwrap();
+        last(desk)
+    };
+    let (first, second) = (chosen(&mut desk, "choose x 1"), chosen(&mut desk, "choose x 2"));
+    let key = ("changes".to_string(), format!("\"{first}\""));
+    let original = desk.there.0.borrow_mut().store.insert(key.clone(), "{\"kind\":\"of_later\"}".into()).unwrap();
+    desk.restart(Ends::Killed);
+    let mut user = desk.window();
+    assert_eq!(undoes(&mut desk, &mut user, one(second)).unwrap().undone, [second]);
+
+    desk.there.0.borrow_mut().store.insert(key, original);
+    desk.restart(Ends::Killed);
+    let mut user = desk.window();
+    assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap().undone, [first]);
+    assert_eq!(desk.model().probe.row("x"), Some("-"));
+}
+/// Somebody names a file by way of a link, and others change it by its own name until a worker has looked. Of two changes the later one has
+/// the higher number, always: so this one isn't done, though the file says again what it said.
+#[test]
+fn whoever_was_overtaken_by_way_of_a_link_looks_again() {
+    let mut desk = Desk::new();
+    let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
+    puts(&desk, "/w/s/a", "a");
+    desk.there.0.borrow().files.link("/w/link", "/w/s");
+    desk.runs(&mut user, "change /w/link/a:a>x");
+    for (n, script) in [(2, "change /w/s/a:a>b"), (3, "change /w/s/a:b>a")] {
+        desk.runs(&mut other, script);
+        desk.works(&format!("Prepare(chg_{n}"));
+        desk.works(&format!("Act(chg_{n}"));
+    }
+    rests(&mut desk);
+    assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Stale)));
+    assert_eq!((text(&desk, "/w/s/a"), changes(&desk).len()), ("a".into(), 2));
+}
+/// By what each is about, and not each with each. The most that there can be: all in places of their own, all in the same ones, and all of them
+/// lines of one file.
+#[test]
+#[ignore = "it says something only for an optimized build on a quiet machine"]
+fn what_lies_over_what_is_known_in_time() {
+    use crate::limits::PARTS_MAX;
+    let whole = |at: String| Piece::Whole { at: Place::new(&at).unwrap(), was: Image::Nothing, is: Image::of_text(b"x"), how: How::Moved, from: None, folders: vec![] };
+    let line =
+        |n: usize| Piece::Line { at: Place::new("/home/ada/work/project/notes.md").unwrap(), was: None, is: Some(Image::of_text(n.to_string().as_bytes()).hash()), stood: None, folders: vec![] };
+    let all: [&dyn Fn(usize, usize) -> Piece; 3] =
+        [&|n, part| whole(format!("/home/ada/work/project{}/notes/{n}/{part}.md", n % 9)), &|_, part| whole(format!("/home/ada/work/project/notes/{part}.md")), &|n, part| line(n * PARTS_MAX + part)];
+    for (n, (piece, in_effect)) in all.into_iter().zip([64_000, 64, 64_000]).enumerate() {
+        Desk::new().does(|cx| {
+            for n in 0..1_000 {
+                let row = Row { parts: (0..PARTS_MAX).map(|part| piece(n, part)).collect(), ..Row::new(cx, LedgerKind::Memory, "changed") };
+                let id = cx.new_id();
+                cx.model.ledger.changes.insert(id, row);
+            }
+            let began = std::time::Instant::now();
+            undo::sets_right(cx);
+            let took = began.elapsed();
+            println!("{n}: {took:?}");
+            assert_eq!(undo::in_effect(cx.model).len(), in_effect);
+            assert!(took < std::time::Duration::from_millis(20), "{n}: {took:?}");
+        });
     }
 }
 /// Two undos of one choice wait. The first one that goes on does it, and the other hears that it is done.

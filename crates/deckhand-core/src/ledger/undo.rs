@@ -1,6 +1,6 @@
 //! What is still in effect, and how it goes back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -39,24 +39,89 @@ pub(super) fn in_effect(model: &Model) -> BTreeSet<Part> {
 /// In the unit in which a change is done: it lies over all that was in effect at its places. If it is an undo, then the other one isn't in
 /// effect any more, and whatever that lay over shows again.
 pub(super) fn takes_effect(cx: &mut Cx<'_>, id: ChangeId) {
-    let changes = &cx.model.ledger.changes;
-    let row = changes.get(&id).expect("it is done");
-    let undoes = row.undoes;
-    let is_under = |(other, n): &Part| ![Some(id), undoes].contains(&Some(*other)) && row.parts.iter().any(|part| part.covers(&changes.get(other).expect("it is in effect").parts[*n as usize]));
-    let under: Vec<_> = in_effect(cx.model).into_iter().filter(is_under).collect();
-    for (other, n) in under {
-        cx.model.ledger.changes.change(&other).expect("it is in effect").over.insert(n, id);
+    let changes = &mut cx.model.ledger.changes;
+    let Some(of) = changes.get(&id).expect("it is done").undoes else { return sets_right(cx) };
+    if changes.get(&of).is_some_and(|of| of.as_before.is_none()) {
+        changes.change(&id).expect("just found").as_before = Some(of);
     }
-    if let Some(of) = undoes {
-        is_undone(cx, of, Some(id));
+    is_undone(cx, of, Some(id));
+}
+/// **What lies over what,** written anew wherever that isn't so any more: once something has taken effect, or was undone. Also at each start:
+/// an older core can't read every row, and what it did meanwhile can lie over one of those, or have undone what did.
+pub(super) fn sets_right(cx: &mut Cx<'_>) {
+    let changes = &mut cx.model.ledger.changes;
+    let undone: BTreeSet<_> = changes.iter().filter(|(_, row)| matches!(row.stands, Stands::Undone { .. })).map(|(id, _)| *id).collect();
+    let under: Vec<_> = changes.iter().filter(|(_, row)| row.over.values().any(|over| undone.contains(over))).map(|(id, _)| *id).collect();
+    for id in under {
+        changes.change(&id).expect("just found").over.retain(|_, over| !undone.contains(over));
+    }
+    for ((id, n), over) in covered(cx.model) {
+        cx.model.ledger.changes.change(&id).expect("it is in effect").over.insert(n, over);
     }
 }
-/// It lies over nothing any more.
-pub(super) fn lifts(cx: &mut Cx<'_>, id: ChangeId) {
-    let under: Vec<_> = cx.model.ledger.changes.iter().filter(|(_, row)| row.over.values().any(|over| *over == id)).map(|(id, _)| *id).collect();
-    for other in under {
-        cx.model.ledger.changes.change(&other).expect("just found").over.retain(|_, over| *over != id);
+/// A change by its place among all, and since which of them it lies over whatever is there: `Row::as_before`.
+type Reaches = (u32, u32);
+/// Everything that changes are about, by the names on the way to it, and of the changes looked at so far the one that reaches farthest back:
+/// about that itself, and about something in it.
+struct Tree<'a> {
+    /// By the number of what it is in, and its name. (With the beginning of that as a number, for most names differ there.)
+    all: BTreeMap<(u32, u64, &'a [u8]), u32>,
+    over: Vec<[Reaches; 2]>,
+}
+impl<'a> Tree<'a> {
+    fn at(&mut self, outer: u32, name: &'a [u8]) -> (u32, &mut [Reaches; 2]) {
+        let mut first = [0; 8];
+        first.iter_mut().zip(name).for_each(|(to, byte)| *to = *byte);
+        let new = self.over.len() as u32;
+        let n = *self.all.entry((outer, u64::from_be_bytes(first), name)).or_insert(new);
+        if n == new {
+            self.over.push([(u32::MAX, 0); 2]);
+        }
+        (n, &mut self.over[n as usize])
     }
+}
+/// The parts in effect that some later change lies over all the same, each with the newest of these. There are none but while something
+/// changes. By what they are about, and not each with each: there can be a thousand rows of 64 parts.
+pub(super) fn covered(model: &Model) -> Vec<(Part, ChangeId)> {
+    let rows: Vec<_> = model.ledger.changes.iter().collect();
+    let mut tree = Tree { all: BTreeMap::new(), over: Vec::with_capacity(rows.iter().map(|(_, row)| row.parts.len()).sum()) };
+    // The names on the way to the last part, for most of a change are in one folder. With what lies over that or over one further out.
+    let mut way: Vec<(&[u8], u32, Option<u32>)> = vec![];
+    let mut covered = vec![];
+    for (own, (id, row)) in rows.iter().enumerate().rev().filter(|(_, (_, row))| row.stands == Stands::Done) {
+        let (own, since) = (own as u32, row.as_before.map_or(0, |before| rows.partition_point(|(id, _)| **id < before) as u32));
+        let says = |most: &mut Reaches| {
+            if since < most.0 {
+                *most = (since, own);
+            }
+        };
+        // (what this one has just said itself doesn't count: no change lies over itself)
+        let lies_over = |(since, by): Reaches| (since <= own && by != own).then_some(by);
+        let mut last = None;
+        way.clear();
+        for (n, part) in (0..).zip(&row.parts) {
+            let mut over = None;
+            for (outer, name) in part.subjects() {
+                if last != Some(outer) {
+                    last = Some(outer);
+                    let names = || outer.split(|byte| *byte == b'/');
+                    way.truncate(way.iter().zip(names()).take_while(|((known, ..), name)| known == name).count());
+                    for name in names().skip(way.len()) {
+                        let (outer, above) = way.last().map_or((u32::MAX, None), |(_, n, above)| (*n, *above));
+                        let (n, [this, within]) = tree.at(outer, name);
+                        says(within);
+                        way.push((name, n, above.or(lies_over(*this))));
+                    }
+                }
+                let (_, outer, above) = *way.last().expect("a way has a beginning");
+                let (_, [this, within]) = tree.at(outer, name);
+                over = over.or(above).or(lies_over(*within)).or(lies_over(*this));
+                says(this);
+            }
+            covered.extend(over.filter(|_| !row.over.contains_key(&n)).map(|over| ((**id, n), *rows[over as usize].0)));
+        }
+    }
+    covered
 }
 /// The change that has to be undone before this one can be: the one on top of what lies over it. `None` also if that is forgotten by now.
 fn covering(model: &Model, id: ChangeId) -> Option<ChangeId> {
@@ -151,9 +216,9 @@ pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId, by: Option<ChangeId>) {
     if let Some(row) = cx.model.ledger.changes.change(&id) {
         (row.stands, row.undone_for) = (Stands::Undone { by }, undone_for);
         forget_kept(cx, id);
-        lifts(cx, id);
         cx.tell(News::Undone { change: id, by });
     }
+    sets_right(cx);
 }
 
 /// Everything since then that is in effect, the newest first. What was undone since then, too, is as it was.

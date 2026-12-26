@@ -42,7 +42,7 @@ mod spot;
 mod undo;
 mod work;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, os::unix::ffi::OsStrExt};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -123,6 +123,10 @@ struct Row {
     /// that waits is refused. (None waits any more once the core has ended.)
     #[serde(skip)]
     undone_for: Option<UnitNo>,
+    /// What it left is what was there before that change: the one that it undid, or, if that was such an undo itself, none. So it lies over
+    /// nothing that was there before that one. (The other one can be forgotten by now.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    as_before: Option<ChangeId>,
     /// Which later change lies over which part, so that what is there now is what that one left. It is written once that one is done, and
     /// taken away once it is undone, or turns out to be no more. If it is forgotten, it still lies there: nobody says any more what it left.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -274,14 +278,28 @@ impl Piece {
             Self::Moved { .. } | Self::Choice { .. } => (None, none),
         }
     }
-    /// Whether the later of two parts takes the ground from under the earlier one's undo.
-    fn covers(&self, other: &Self) -> bool {
-        match (self, other) {
-            // (each line of a file is a thing of its own)
-            (Self::Line { at, was, is, .. }, Self::Line { at: there, was: before, is: after, .. }) => at == there && [was, is].iter().any(|it| it.is_some() && [before, after].contains(it)),
-            (Self::Choice { what, .. }, Self::Choice { what: other, .. }) => what == other,
-            _ => self.places().any(|one| other.places().any(|other| is_within(one, other) || is_within(other, one))),
+    /// What it is about: the way to what that is in, and its name there. A line is in its file, as a file is in its folder.
+    fn subjects(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        fn way(at: &Place) -> &[u8] {
+            at.path().as_os_str().as_bytes()
         }
+        fn one(at: &Place) -> (&[u8], &[u8]) {
+            let (outer, name) = way(at).split_at(way(at).iter().rposition(|byte| *byte == b'/').expect("a whole path"));
+            (outer, &name[1..])
+        }
+        let (one, other) = match self {
+            Self::Whole { at, .. } => (Some(one(at)), None),
+            Self::Line { at, was, is, .. } => (was.as_ref().map(|line| (way(at), &line.0[..])), is.as_ref().map(|line| (way(at), &line.0[..]))),
+            Self::Moved { from, to, .. } => (Some(one(from)), Some(one(to))),
+            Self::Choice { what, .. } => (Some((&b"a choice"[..], what.as_str().as_bytes())), None),
+        };
+        one.into_iter().chain(other)
+    }
+    /// Whether the later of two parts takes the ground from under the earlier one's undo: both are about the same, or one is about something in
+    /// what the other is about.
+    fn covers(&self, other: &Self) -> bool {
+        let names = |(outer, name)| <[u8]>::split(outer, |byte| *byte == b'/').chain([name]);
+        self.subjects().any(|one| other.subjects().any(|other| names(one).zip(names(other)).all(|(one, other)| one == other)))
     }
 }
 fn is_within(folder: &Place, other: &Place) -> bool {

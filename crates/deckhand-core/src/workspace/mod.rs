@@ -178,8 +178,8 @@ pub enum News {
     Added(ProjectId),
     /// It isn't any more, with its id: nobody decided anything about it, and no conversation is left.
     Gone(ProjectId),
-    /// Something else stands for some project than before (`main_of`), or somebody can tell now. `went`: the folders of projects that went
-    /// from one place to another. Whoever keeps such a place goes along.
+    /// Something else stands for some project than before (`main_of`), or somebody can tell now, or nobody can any more. `went`: from where
+    /// to where what stood for itself went. Whoever keeps such a place goes along.
     Stands { went: Vec<(Place, Place)> },
 }
 impl Domain for Workspace {

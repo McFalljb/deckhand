@@ -121,8 +121,8 @@ pub fn tells(cx: &mut Cx<'_>) {
     policy::near(cx, near(cx.model));
 }
 pub fn check(model: &Model) {
-    let known = |project| workspace::main_of(model, project).is_some();
-    let told = policy::all_near(model).filter(|((one, other), _)| known(*one) && known(*other));
+    let is_here = |project| workspace::folder_of(model, project).is_ok();
+    let told = policy::all_near(model).filter(|((one, other), _)| is_here(*one) && is_here(*other));
     assert!(told.eq(near(model).iter()), "agents get to other projects than those that are linked");
 }
 

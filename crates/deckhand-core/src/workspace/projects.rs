@@ -206,8 +206,8 @@ fn counts(cx: &mut Cx<'_>) -> bool {
 }
 /// A project goes with its folder, and not with the place, if both that folder and another one in its place were seen in one look. Without
 /// another one it stays where it is: a folder can be gone and come back, or be put back from a backup, and is a new one then. From where
-/// to where each went.
-pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Vec<(Place, Place)> {
+/// to where those went that stood for themselves. `None`: each has the folder that it had.
+pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Option<Vec<(Place, Place)>> {
     let it = &cx.model.workspace;
     let here: BTreeMap<Id, &Place> = found.here(it).collect();
     let now: BTreeMap<&Place, Id> = here.iter().map(|(id, at)| (*at, *id)).collect();
@@ -223,35 +223,50 @@ pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Vec<(Place, Place)> {
         moves.remove(to);
     }
     let moves: Vec<_> = moves.into_iter().map(|(to, id)| (to.clone(), id)).collect();
-    let mut went = vec![];
+    let (mut went, has_moved) = (vec![], !moves.is_empty());
     for (to, id) in moves {
         cx.show_folder(&to);
         folders::is_project_now(cx, &to);
         let project = cx.model.workspace.projects.change(&id).expect("just seen");
         let from = std::mem::replace(&mut project.folder, to.clone());
-        project.main = project.main.take().map(|main| if main == from { to.clone() } else { main });
-        went.push((from, to));
+        if project.main.as_ref() == Some(&from) {
+            project.main = Some(to.clone());
+            went.push((from, to));
+        }
     }
     let is_new = |project: &Project| now.get(&project.folder).copied().filter(|now| project.is != Some(*now));
     let new: Vec<_> = cx.model.workspace.projects.iter().filter_map(|(id, project)| Some((*id, is_new(project)?))).collect();
+    let is_any_new = !new.is_empty();
     for (id, is) in new {
         let project = cx.model.workspace.projects.change(&id).expect("just seen");
         (project.is, project.main) = (Some(is), None);
     }
-    went
+    (has_moved || is_any_new).then_some(went)
 }
 /// What stands for each in its repository's main checkout, as far as somebody could tell. What nobody could tell now stays as it was, but
-/// for a folder that is another one since. `went`: from where to where some have just gone.
-pub fn stand(cx: &mut Cx<'_>, went: Vec<(Place, Place)>) {
+/// for a folder that is another one since. `went`: what [`moved`] says.
+pub fn stand(cx: &mut Cx<'_>, went: Option<Vec<(Place, Place)>>) {
     let it = &cx.model.workspace;
     let is_same = |project: &Project| it.looked(&project.folder).is_none_or(|looked| looked.is.is_none() || looked.is == project.is);
     let now = |project: &Project| it.main_of(&project.folder).or_else(|| project.main.clone().filter(|_| is_same(project)));
-    let new: Vec<_> = it.projects.iter().map(|(id, project)| (*id, now(project), &project.main)).filter(|(_, now, was)| now != *was).map(|(id, now, _)| (id, now)).collect();
-    if new.is_empty() && went.is_empty() {
+    let new = it.projects.iter().map(|(id, project)| (*id, now(project), project)).filter(|(_, now, project)| *now != project.main);
+    let new: Vec<_> = new.map(|(id, now, project)| (id, now, is_same(project))).collect();
+    if new.is_empty() && went.is_none() {
         return;
     }
-    for (id, main) in new {
-        cx.model.workspace.projects.change(&id).expect("just seen").main = main;
+    let mut went = went.unwrap_or_default();
+    for (id, main, is_same) in new {
+        let project = cx.model.workspace.projects.change(&id).expect("just seen");
+        let was = std::mem::replace(&mut project.main, main.clone());
+        // (it stood for itself, and is in a worktree now)
+        if let (Some(was), Some(main), true) = (was, main, is_same)
+            && was == project.folder
+        {
+            match went.iter_mut().find(|(_, to)| *to == was) {
+                Some((_, to)) => *to = main,
+                None => went.push((was, main)),
+            }
+        }
     }
     cx.tell(News::Stands { went });
 }

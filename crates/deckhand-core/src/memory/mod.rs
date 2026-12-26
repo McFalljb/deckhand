@@ -137,7 +137,8 @@ pub fn works_as(cx: &mut Cx<'_>, agent: AgentId, runs: Option<RunsAs>) {
 
 // ---- what others ask
 
-/// What whoever sent this command may see and change now. The policy has let the command in, and the user has agreed if they had to.
+/// What whoever sent this command may see and change now. The policy has let the command in, and the user has agreed if they had to. Only
+/// for the commands of `memory`: another one that asks this gets around what the policy says of them.
 pub fn asked(cx: &Cx<'_>) -> Sees {
     sees(cx.model, cx.caller, Route::Asked)
 }

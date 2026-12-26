@@ -732,6 +732,23 @@ fn a_link_is_between_two_projects_that_are_here() {
     assert_eq!(links(&mut desk, &mut window, SITE, shop, false), Done);
     assert_eq!((shown(&mut desk, &mut window), told(&desk)), (Default::default(), vec!["Links".into(), "Links".into()]));
 }
+/// The site is only there in its worktree, and the shop's folder goes to where it was: that is one project then, and no link.
+#[test]
+fn a_folder_that_goes_to_where_its_linked_one_was_is_that_one() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/mono", &["/w/mono-fix"]);
+    let [fix, shop] = projects(&mut desk, ["/w/mono-fix/site", "/w/mono/shop"]).map(|it| it.local.get());
+    let mut window = desk.window();
+    assert_eq!(links(&mut desk, &mut window, fix, shop, true), Done);
+    disk.rename("/w/mono/shop", "/w/mono/site");
+    disk.folder("/w/mono/shop");
+    let opened = workspace::OpenIn { folder: place("/w/mono/site"), project: None, alone: true };
+    desk.does(|cx| workspace::works_in(cx, "ses_1".parse().unwrap(), Some(opened)));
+    looks_again(&mut desk);
+    assert_eq!(workspace::folder_of(desk.model(), project(shop)), Ok(&place("/w/mono/site")));
+    assert!(desk.model().memory.links.is_empty());
+}
 /// Whoever takes a link away takes that one away, also if a disk is, or hears that there is none.
 #[test]
 fn a_link_is_taken_away_by_what_was_known_of_its_folders() {

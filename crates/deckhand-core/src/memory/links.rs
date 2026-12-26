@@ -54,8 +54,10 @@ impl Memory {
     pub(super) fn go_along(&mut self, went: &[(Place, Place)]) {
         let to = |at: Place| went.iter().find(|(from, _)| *from == at).map_or(at.clone(), |(_, to)| to.clone());
         for Pair(one, other) in self.links.remove_each(|Pair(one, other), _| went.iter().any(|(from, _)| [one, other].contains(&from))) {
-            let pair = Pair::of(to(one), to(other)).expect("no two projects have one folder");
-            self.links.insert(pair, Link {});
+            // (one of them can have gone to where the other was)
+            if let Some(pair) = Pair::of(to(one), to(other)) {
+                self.links.insert(pair, Link {});
+            }
         }
     }
 }

@@ -1144,7 +1144,7 @@ Line counts are v1 production lines at v0.32.0. They add up to all of `src/core`
 | Commands, wire, socket | 15,725 | `engine`; `deckhand-protocol`; serve | W1-A, W2-A, W2-D | Confirmations, tokens, event replay |
 | Persistence, files | 4,438 | `deckhand-files` | W1-C | Atomic 0600 writes, corrupt files moved aside |
 | Projects, files, git | 9,918 | `workspace` | W3-A | Stage, hunk, commit, worktrees, Dry Docks, Trash and restore |
-| Documents | 2,574 | `docs`, `viewer`; `deckhand-syntax` | W3-A | Revisioned edits, undo, crash journal, **symbol outline**. Text that was typed, deleted and brought back can be undone (v1 left it). Only the user gives up unsaved text, or whoever wrote all of it (in v1 any agent could) |
+| Documents | 2,574 | `docs`, `viewer`; `deckhand-syntax` | W3-A | Revisioned edits, undo, **symbol outline**, and a crash journal: what was typed two seconds ago is there after a crash, a power cut, an update or *Quit*, nothing is written over a version that nobody saw, and a copy is as secret as its file was when it was made, for as long as it lies there. Text that was typed, deleted and brought back can be undone (v1 left it). Only the user gives up unsaved text, or whoever wrote all of it (in v1 any agent could) |
 | Sessions, tabs, panes | 5,230 | `sessions` | W3-B | Split trees, lazy restore, titles, needing-you order |
 | Settings of no other domain | – | `settings` | W2-A | Text size, motion, folders, the setup screen. (Its lines are counted in the first two rows) |
 | Notifications | 776 | `sessions` | W3-B | Per-group policy, bursts |

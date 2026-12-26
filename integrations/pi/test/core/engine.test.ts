@@ -32,12 +32,12 @@ const again = { conversation: "conv_a" } as ConversationFact;
 
 test("the hello waits for the tools, and says which are there; the first report waits until Pi is ready; the last arrives", async (t) => {
 	const { engine, agent, pi } = await begins(t), deckhand = agent.loads(pi);
-	await settle();
+	await engine.settles();
 	assert.equal(engine.links, 0);
 	deckhand.registered("2.0.0", TOOLS, new StandInRegistry([], ["bg_shell"]));
 	await comes(() => engine.heard("hello").length);
 	assert.deepEqual(engine.heard("hello")[0].client, { kind: "integration", token: TOKEN, integration: { harness: "pi", version: "2.0.0", tools: ["wait", "page_open"], failed: ["bg_shell"], abilities: ["prompt", "notices"] } });
-	await settle();
+	await engine.settles();
 	assert.equal(engine.heard("command").length, 0, "nothing is said before Pi is ready");
 	deckhand.ready(CONVERSATION);
 	await engine.linked();
@@ -53,7 +53,7 @@ test("a token that isn't this agent's: the engine refuses it, and it isn't tried
 	const { engine, agent, pi } = await begins(t);
 	await engine.lets({ kind: "agent", agent: "agt_1", level: "free" }, `${TOKEN}2`);
 	assert.deepEqual(await ready(agent, pi).run("tab.close", close(1)), { end: "not_run", why: "offline" });
-	await settle();
+	await engine.settles();
 	assert.deepEqual([await agent.ends(), engine.links], [false, 1]);
 });
 
@@ -122,7 +122,7 @@ test("a prompt is typed once, whatever is lost; what did nothing can be asked ag
 	wakes(agent);
 	await engine.linked(2);
 	await engine.asks(11, prompt(1));
-	await settle();
+	await engine.settles();
 	goes();
 	assert.equal(await engine.answered(11), "already_done");
 	assert.equal(engine.heard("answer").length, 2, "an answer is for the link that asked");
@@ -159,20 +159,20 @@ test("a reload in the middle of a report, of calls, of commands and of news: the
 	assert.equal(await engine.answered(1), "interrupted");
 	deckhand.registered("2.0.1", TOOLS, new StandInRegistry([]));
 	deckhand.ready(again);
-	await settle();
+	await engine.settles();
 	assert.equal(engine.links, 1, "its link stays while the core waits for an answer on it");
 	// (whoever reads the old link is slow: what is said on a new one would come first, and the core would never hear the answer)
 	await engine.does({ do: "stops_before", message: "answer" });
 	reloaded();
 	await comes(() => engine.said.some(({ is }) => is === "stops"));
-	await settle();
+	await engine.settles();
 	assert.equal(engine.links, 1, "the core hasn't got the answer");
 	await engine.does({ do: "goes_on" });
 	assert.equal(await engine.answered(2), "ok");
 	await comes(() => engine.heard("hello").length === 2);
 	assert.equal(engine.heard("hello")[1].client.integration.version, "2.0.1", "the core knows the new one by a hello of its own");
 	await comes(() => (next.model(deckhand), next.shown.length > 1));
-	assert.deepEqual([engine.shown(next.shown), pi.shown, engine.facts], [[1, 2], [], [began("before the reload")]]);
+	assert.deepEqual([await engine.shown(next.shown), pi.shown, engine.facts], [[1, 2], [], [began("before the reload")]]);
 	assert.equal(engine.ran("agent.report").filter((it) => it.conversation.resumed !== undefined).length, 1, "it is the same conversation");
 });
 
@@ -203,7 +203,7 @@ test("news that a wait was opened for reaches the model, also if a reload comes 
 	assert.equal((await waits).way, null);
 	await comes(() => next.queue.length);
 	next.model(deckhand);
-	assert.deepEqual(engine.shown(next.shown), [1]);
+	assert.deepEqual(await engine.shown(next.shown), [1]);
 });
 
 test("a conversation begins once: after its first report was taken nothing begins again, also if its answer was lost and the core killed", async (t) => {
@@ -227,18 +227,18 @@ test("a conversation begins once: after its first report was taken nothing begin
 	await engine.later();
 	await comes(() => pi.queue.length, "what it was told since");
 	pi.model(deckhand);
-	assert.deepEqual(engine.shown(pi.shown), [1, 2]);
+	assert.deepEqual(await engine.shown(pi.shown), [1, 2]);
 	// (nobody has said whether this one is new to Pi. It is new to the core until a report has named it)
 	await engine.does({ do: "stops_before", message: "command" });
 	deckhand.conversation({ conversation: "conv_c" });
 	await engine.tells(3);
-	await settle();
+	await engine.settles();
 	assert.equal(pi.queue.length, 0, "that is for the conversation before");
 	await engine.does({ do: "goes_on" });
 	await engine.tells(4);
 	await comes(() => pi.queue.length);
 	pi.model(deckhand);
-	assert.deepEqual(engine.shown(pi.shown), [1, 2, 4]);
+	assert.deepEqual(await engine.shown(pi.shown), [1, 2, 4]);
 });
 
 test("news: a wait and a notice share one place; it counts when it is shown, and what comes again is confirmed and not shown", async (t) => {
@@ -246,7 +246,7 @@ test("news: a wait and a notice share one place; it counts when it is shown, and
 	await engine.linked();
 	await engine.tells(1, 2);
 	await comes(() => pi.queue.length);
-	await settle();
+	await engine.settles();
 	assert.equal(engine.heard("news.seen").length, 0, "that Pi was handed it says nothing");
 	await engine.does({ do: "cuts" }); // (the core hasn't heard that it was shown, and gives it again)
 	wakes(agent);
@@ -262,7 +262,7 @@ test("news: a wait and a notice share one place; it counts when it is shown, and
 	await engine.tells(3);
 	await comes(() => pi.queue.length);
 	deckhand.fails(pi.queue.shift()!.way), deckhand.offers();
-	await settle();
+	await engine.settles();
 	assert.equal(pi.queue.length, 0);
 	const { news } = await deckhand.report([began("next")], { takesNews: true });
 	assert.deepEqual([news!.news.map(({ seq }) => seq), deckhand.shows(news!.way), deckhand.shows(news!.way), deckhand.shows(9999)], [[3], [3], [3], null]);
@@ -278,9 +278,9 @@ test("after the user stopped a turn, what happens next still reaches an idle Pi,
 	deckhand.fails(pi.queue.shift()!.way);
 	await engine.later();
 	await engine.tells(2);
-	await settle(50);
+	await engine.settles(50);
 	pi.model(deckhand);
-	assert.deepEqual(engine.shown(pi.shown), [1, 2]);
+	assert.deepEqual(await engine.shown(pi.shown), [1, 2]);
 });
 
 test("what was seen while the link was gone arrives, in its order, after how it was before, each conversation by itself", async (t) => {
@@ -318,9 +318,10 @@ test("a report that can't be read isn't said for ever; once another one speaks f
 	await engine.linked(2);
 	void deckhand.report([ended]);
 	await comes(() => pi.refusals.length === 2);
+	await engine.settles();
 	const before = reports();
 	void deckhand.report([ended]);
-	await settle();
+	await engine.settles();
 	assert.deepEqual([pi.refusals[1], reports()], ["not_now", before]);
 });
 
@@ -340,7 +341,7 @@ test("a socket that is gone before its link knows it: a command waits for the ne
 	(agent as any).link.socket.isOpen = () => false;
 	let isOver = false;
 	const run = deckhand.run("tab.close", close(1)).finally(() => (isOver = true));
-	await settle(20);
+	await engine.settles(20);
 	assert.equal(isOver, false);
 	await engine.does({ do: "cuts" });
 	assert.equal((await run).end, "ok");
@@ -370,6 +371,7 @@ test("a Pi with one prompt and one turn has said all when it ends, and it ends b
 	const { engine } = await begins(t), child = spawn(process.execPath, [join(import.meta.dirname, "short_life.ts"), engine.path], { stdio: ["ignore", "pipe", "inherit"], timeout: 30_000 });
 	t.after(() => child.kill("SIGKILL"));
 	const code = await new Promise((done) => child.on("close", done));
+	await engine.settles();
 	assert.deepEqual([code, engine.facts], [0, [began("one prompt"), ended]]);
 });
 
@@ -442,14 +444,14 @@ for (const seed of SEEDS)
 			void Promise.all(under).then(() => (isOver = true));
 			await comes(() => (wakes(agent), isOver), `an end of all; ${why()}`);
 			if (pi.turn) (pi.turn = false), void reports(ended);
-			const told = () => engine.shown(shown).filter((count) => count).sort((one, other) => one - other);
-			for (const end = Date.now() + 30_000; told().length < news || engine.facts.length < said.length || shown.length < engine.news.size; await engine.later()) {
+			const told = async () => (await engine.shown(shown)).filter((count) => count).sort((one, other) => one - other);
+			for (const end = Date.now() + 30_000; (await told()).length < news || engine.facts.length < said.length || shown.length < engine.news.size; await engine.later()) {
 				wakes(agent), deckhand.offers(true), model(), await settle(2);
-				assert.ok(Date.now() < end, `the last news and facts (${told()} of ${news}, ${engine.facts.length} of ${said.length}, ${shown.length} of ${engine.news.size}); ${why()}`);
+				assert.ok(Date.now() < end, `the last news and facts (${await told()} of ${news}, ${engine.facts.length} of ${said.length}, ${shown.length} of ${engine.news.size}); ${why()}`);
 			}
 			assert.equal(await agent.ends(10_000), true);
-			await settle();
-			assert.deepEqual(told(), Array.from({ length: news }, (_, n) => n + 1), `news; ${why()}`);
+			await engine.settles();
+			assert.deepEqual(await told(), Array.from({ length: news }, (_, n) => n + 1), `news; ${why()}`);
 			assert.equal(new Set(shown).size, shown.length, `a piece twice; ${why()}`);
 			assert.equal(engine.ran("agent.report").filter((it) => it.conversation.resumed !== undefined).length, 1, `the conversation begins once; ${why()}`);
 			assert.equal(new Set(typed).size, typed.length, `a prompt twice; ${why()}`);

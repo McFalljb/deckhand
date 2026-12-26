@@ -85,7 +85,12 @@ export class Engine {
 	async tells(...numbers: number[]): Promise<void> {
 		for (const count of numbers) await this.does({ do: "tell", agent: "agt_1", news: { kind: "left_out", count } });
 	}
-	shown(seqs: readonly number[]): number[] { return seqs.map((seq) => (this.news.get(seq) as { count: number }).count); }
+	/** The numbers of these news. (Pi can have them before this test has read along that the core sent them.) */
+	async shown(seqs: readonly number[]): Promise<number[]> {
+		const all = [...seqs];
+		await comes(() => all.every((seq) => this.news.has(seq)), `what the core sent as ${all}`);
+		return all.map((seq) => (this.news.get(seq) as { count: number }).count);
+	}
 	asks(n: number, what: object): Promise<void> { return this.does({ do: "asks", link: this.links, n, what }); }
 	/** Whether it was done, or the code of the refusal. */
 	async answered(n: number): Promise<string> {
@@ -94,6 +99,8 @@ export class Engine {
 		return its()!.refusal?.code ?? "ok";
 	}
 	later(ms = 5000): Promise<void> { return this.does({ do: "time", now: (this.now += ms) }); }
+	/** What was under way is through, and this test has read all that the core said and did. (It can read later than a client hears of it.) */
+	async settles(turns?: number): Promise<void> { await settle(turns), await this.later(0); }
 	/** Each command of this kind that was done. */
 	ran(type: string): any[] { return this.said.flatMap((it) => ((it.is === "runs" || it.is === "did") && it.command.type === type ? [it.command] : [])); }
 	/** All facts that the core took, but for how it was on each link. */

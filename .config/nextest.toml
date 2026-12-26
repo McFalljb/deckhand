@@ -19,6 +19,11 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 filter = 'test(/^killed_at_any_step_(beside|without)_a_holder$/)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
+# the whole matrix of who may do what, in eight parts, minutes each (only when they are asked for)
+[[profile.default.overrides]]
+filter = 'test(/::the_whole_[1-8]$/)'
+slow-timeout = { period = "60s", terminate-after = 30 }
+
 # it tries again who is late, and says so
 [[profile.default.overrides]]
 filter = 'test(=whatever_the_holder_does_a_core_serves_in_time)'

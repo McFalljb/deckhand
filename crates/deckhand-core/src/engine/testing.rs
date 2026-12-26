@@ -167,6 +167,8 @@ pub struct World {
     elsewhere: BTreeSet<LinkId>,
     pub jobs: BTreeMap<Slot, Box<dyn Job>>,
     pub cancelled: BTreeSet<Slot>,
+    /// What `Watch::watches` was told last.
+    pub watched: BTreeSet<Place>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
     /// The system doesn't say which programs are there.
@@ -417,6 +419,11 @@ impl Holder for There {
     }
     fn has_room(&self) -> bool {
         self.0.borrow().holder.has_room()
+    }
+}
+impl Watch for There {
+    fn watches(&mut self, folders: &BTreeSet<Place>) {
+        self.0.borrow_mut().watched.clone_from(folders);
     }
 }
 impl Log for There {
@@ -723,7 +730,7 @@ impl Desk {
             world.effect = None;
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
-            (world.jobs, world.cancelled, world.links) = Default::default();
+            (world.jobs, world.cancelled, world.watched, world.links) = Default::default();
             world.was_killed = true;
             (world.lives, world.is_dead) = (None, false);
             world.marked = world.revision;

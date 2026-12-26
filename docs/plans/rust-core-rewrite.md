@@ -189,7 +189,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
   | `policy` | – | | `acp_harness` | activity harness acp |
   | `terminal` | settings | | `sessions` | settings workspace docs terminal launch activity library harness |
   | `launch` | policy terminal | | `mail` | workspace activity harness sessions |
-  | `workspace` | settings policy | | `viewer` | workspace docs sessions |
+  | `workspace` | settings policy launch | | `viewer` | workspace docs sessions |
   | `ledger` | policy workspace | | `tabhost` | workspace terminal activity sessions |
   | `docs` | workspace | | `comments` | docs activity harness sessions tabhost |
   | `activity` | settings terminal | | `web` | docs activity sessions tabhost |
@@ -209,7 +209,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 - **TigerStyle guides, it isn't a gate** (user, 2026-12-23). About 70 lines is where one asks whether a function does more than one thing. Reviewers judge that; no tool refuses a build for it.
 - **Binary names stay.** `deckhand-core` (holder) and `deckhand-core-serve` keep their signing identity `dev.deckhand.core`, so macOS privacy grants should carry over (W2-B checks that first, U4).
 - **Two release profiles.** Cargo can't set `panic` per package, so `[profile.release-cli]` inherits `release` and adds `panic = "abort"`. Only `cargo build --profile release-cli -p deckhand-cli` uses it, and packaging takes the CLI from `target/release-cli/`. Everything else is built with `release`, which unwinds. `deckhand-core`, `-serve`, `-holder` and `-plugin-host` refuse to compile under `cfg(panic = "abort")`.
-- **`transport.rs` and `watcher.rs`** move into the window's `deckhand-core-client`. The window stays the file watcher while attached; `deckhand-serve` watches when none is.
+- **`transport.rs` and `watcher.rs`** move into the window's `deckhand-core-client`. `deckhand-serve` watches the folders that somebody looks at, whether a window is there or not; what the window watches is for itself.
 
 **Boundary check** (`scripts/check-rust-boundary.sh`, new; replaces `scripts/check-core-boundary.sh`). It runs `cargo tree -e normal,build --target all` per package, and each rule has a planted violation:
 
@@ -228,7 +228,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 
 ```rust
 pub enum Event { Opened, Said, Closed, Room, Done, Deadline }                   // of a link, a job, or the time
-pub trait Io: Clock + Chance + Storage + MessageBus + Process + Log {}           // engine/io.rs; nothing in it waits
+pub trait Io: Clock + Chance + Storage + MessageBus + Process + Watch + Log {}           // engine/io.rs; nothing in it waits
 
 pub struct Core { model: Model, io: Box<dyn Io>, waits: Waits, … }
 
@@ -1580,6 +1580,7 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 - Library behaviour in §3.5 and §3.6 comes from their documentation, not from running them. The SQLite flags and features in §2.2 were built and queried once, on macOS only.
 - The switch in §4.5 was worked out from v1's source. It hasn't been run against a live v1 holder. The stop order was corrected after a review showed that the earlier one could erase sessions.
 - The counts in §3.14 and §3.12 come from the 2026-12-22 audit of transcripts on one Mac. `desk_state` and `app_*` figures rest on a few sessions, and Copilot and native Codex use of Deckhand's tools was barely seen, so those two harnesses are the least proven.
+- A discard overrules another git that stages the same file within the same few milliseconds, as in v1: git has no way to change an entry of the index only if it is still a certain one. No file's text is lost, and the other's staged text stays in git's store.
 - Stall evidence from CPU and output is a new rule. A quiet network wait uses neither, so it can still raise one signal. The fork has a first version with tests, but no threshold has been tried on recorded runs.
 - The native channels in §3.14 E come from the agents' documentation and v1's code. Only Pi's use of `agy acp` and v1's quota reads from Codex's app-server run today. The limits of 12 tools and 16 KB are proposals, and no eval has been run.
 - The fork's patches pass its own tests (one unit test also fails on untouched upstream). It hasn't been installed in a live Pi yet.

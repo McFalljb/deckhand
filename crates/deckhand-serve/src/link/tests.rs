@@ -192,7 +192,7 @@ impl Desk {
                 Event::OnChannel { link, said, .. } => (link, What::OnChannel(said)),
                 Event::Room { link } => (link, What::Room),
                 Event::Flows { link } => (link, What::Flows),
-                Event::Done { .. } | Event::Holder(_) | Event::Deadline => unreachable!("not of a link"),
+                Event::Done { .. } | Event::Holder(_) | Event::OnDisk(_) | Event::Deadline => unreachable!("not of a link"),
             });
         }
         self.links.check();

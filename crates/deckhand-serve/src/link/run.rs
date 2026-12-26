@@ -28,7 +28,7 @@ const GOODBYE: Duration = Duration::from_secs(5);
 pub struct Around {
     /// The clock that the core has, too.
     pub now: fn() -> Moment,
-    /// The next end of a job. Whoever has one wakes the loop ([`Links::waker`]).
+    /// The next end of a job, or what the watch saw. Whoever has one wakes the loop ([`Links::waker`]).
     pub ended: Box<dyn FnMut() -> Option<Event>>,
     /// Whether this core was told to end from outside. Whoever does that wakes the loop, too.
     pub is_told_to_end: Box<dyn Fn() -> bool>,

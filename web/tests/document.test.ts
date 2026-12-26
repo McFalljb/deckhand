@@ -1254,6 +1254,15 @@ test("behind a word that isn't finished nothing is noted, and a core that was st
   a.file.retry();
   await core.clock.pass(50);
   assert.equal(await textAt(core), "a日b\ncd\n");
+  // and if the text that comes has it already, nothing is left to be said of it
+  const b = await Writer.on(core, 2);
+  await core.clock.pass(50);
+  a.file.keeps([{ at: 2, delete: 0, insert: "本" }], { from: 3, to: 3 });
+  a.browser.cut();
+  b.goes(2);
+  b.types("本");
+  await core.clock.pass(BACK);
+  assert.deepEqual([a.text, a.state.isParked, a.page.hasUnsent()], ["a日本b\ncd\n", false, false]);
 });
 
 test("two texts of one file whose core lost its store go into its new document, each once, also one that couldn't before", async () => {

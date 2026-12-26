@@ -401,7 +401,7 @@ export class Document {
     if (fate !== "unknown") changed = layered.anew(now, text, rev);
     [this.serial, this.lineEnd, this.sent] = [reply.serial, reply.line_end, null];
     if (changed) return this.show(changed.layers, changed.theirs);
-    if (now.text === text) return this.show(layered.hasAll(now, rev), []);
+    if (now.text === text) return this.show(layered.hasAll(now, rev), [], { isParked: false });
     // Nobody can tell. (What the user wanted done with that text isn't done with another one.)
     const { since } = this;
     this.show(layered.fresh(text, rev), difference(now.text, text), { mine: now.text, isParked: false, problem: whyEnds(problem, now) });

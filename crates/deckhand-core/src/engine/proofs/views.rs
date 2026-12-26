@@ -1,5 +1,7 @@
 //! The views, as each client gets them.
 
+use deckhand_protocol::{caller::Caller, id::MachineId, plugin::PluginCapability, version::OrNew};
+
 use super::*;
 
 /// Each fills in what is its own, and the view moves with each of them. What the user is asked has ids of one kind, whoever
@@ -160,4 +162,55 @@ fn only_what_moved_is_built_again() {
         desk.runs(&mut agent, script);
         assert_eq!(sent(&desk) - before, moves, "{script}");
     }
+}
+
+fn own(client: &Someone) -> (Option<&Caller>, Option<&[OrNew<CommandName>]>) {
+    let views = client.views.views();
+    (views.client.as_ref().map(|it| &it.caller), views.actions.as_ref().map(|it| &*it.can))
+}
+
+/// Also those who see nothing else, like an agent that may only look at its own work. (What `Welcome` says is held in `promises`.)
+#[test]
+fn each_caller_sees_who_they_are_and_what_they_may_do() {
+    let mut desk = Desk::new();
+    let plugin = |name: &str| Caller::Plugin { plugin: name.parse().unwrap() };
+    let Caller::Agent { agent, role } = for_agent(1).caller else { panic!() };
+    let all = [
+        (desk.window(), Caller::UserHere {}),
+        (desk.browser(), Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }),
+        (desk.pairs(a_machine()).unwrap(), Caller::UserElsewhere { machine: MachineId([7; 8]) }),
+        (desk.agent(1, Level::Strict), Caller::Agent { agent, role }),
+        (desk.program(for_script()), Caller::Script {}),
+        (desk.plugin("reads", &[PluginCapability::ReadState]), plugin("reads")),
+        (desk.plugin("has-nothing", &[]), plugin("has-nothing")),
+    ];
+    for (mut client, who) in all {
+        desk.watch(&mut client, &[ViewName::Client, ViewName::Actions, ViewName::Agents]);
+        assert_eq!(own(&client), (Some(&who), Some(&*client.welcome.commands)));
+        let sees_more = !matches!(client.welcome.caller, Caller::Agent { .. }) && client.welcome.caller != plugin("has-nothing");
+        assert_eq!(client.views.views().agents.is_some(), sees_more, "{:?}", client.welcome.caller);
+    }
+}
+
+/// Whoever has an agent's tools hears of it when others are to be on, and needs no new hello.
+#[test]
+fn what_an_agent_may_do_moves_with_its_rights() {
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Strict);
+    let mut window = desk.window();
+    [&mut agent, &mut window].into_iter().for_each(|client| desk.watch(client, &[ViewName::Actions]));
+    let sent = |desk: &Desk, to: LinkId| desk.there.0.borrow().trail.iter().filter(|it| it.starts_with("view.") && it.ends_with(&format!(" {}", to.0))).count();
+    let users = sent(&desk, window.link);
+    let has = |agent: &Someone| own(agent).1.unwrap().contains(&OrNew::Known(CommandName::MemoryNote));
+    assert!(!has(&agent));
+    for (level, may_note, moves) in [(Level::Free, true, 1), (Level::Free, true, 0), (Level::Strict, false, 1)] {
+        let before = sent(&desk, agent.link);
+        desk.does(|cx| may(cx, 1, level, None));
+        assert_eq!(desk.hears(&mut agent), []);
+        assert_eq!((has(&agent), sent(&desk, agent.link) - before), (may_note, moves), "{level:?}");
+        // The hello says the same.
+        let again = desk.program(for_agent(1));
+        assert_eq!(own(&agent).1, Some(&*again.welcome.commands), "{level:?}");
+    }
+    assert_eq!(sent(&desk, window.link), users, "for the user nothing has changed");
 }

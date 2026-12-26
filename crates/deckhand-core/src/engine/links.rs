@@ -9,17 +9,15 @@ use std::{
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     agent::Integration,
-    authority::offers,
     bridge::{self, AppHello},
     caller::Caller,
-    command::{CommandName, desk::Done},
+    command::desk::Done,
     error::{ErrorCode, Refusal},
     hello::{Again, Client as Kind, ClientRun, CoreInfo, FirstMessage, Hello, Welcome, read_hello},
     id::{RequestId, StoreEpoch, TabId},
     message::{AppDoor, CallWhat, CloseWindow, CoreMessage, EventsSubscribe},
     number::Count,
     text::{Line, Secret, Sha256},
-    version::OrNew,
 };
 
 use super::{
@@ -28,11 +26,11 @@ use super::{
     io::{LinkId, Peer, ProcessId, Signed},
     on,
     requests::new_epoch,
-    tokens::{self, Gets, Given, Token},
+    tokens::{self, Gets, Token},
 };
 use crate::{
     limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, APP_EARLY_BYTES_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, INBOX_MESSAGES_MAX, LINKS_MAX},
-    machines, tabhost, web,
+    machines, tabhost, views, web,
 };
 
 /// Somebody who is connected.
@@ -328,8 +326,7 @@ impl Core {
             version: setup.version.clone(),
             runs_without_login: Some(setup.runs_without_login),
         };
-        let offered = CommandName::ALL.iter().filter(|name| offers(caller.asker(&Given(&self.model)), **name));
-        let commands = offered.map(|name| OrNew::Known(*name)).collect();
+        let commands = views::offered(&self.model, &caller);
         Welcome { protocol, core, store_epoch: epoch, caller, commands, again }
     }
 

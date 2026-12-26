@@ -290,6 +290,30 @@ fn what_others_put_into_what_is_being_made_stays() {
     all_reached(&reached, ["AtCall", "Taken", LEFT[1]].map(String::from));
 }
 
+/// A copy has its name, somebody takes it away at once, and then the disk doesn't say what is there any more.
+#[test]
+fn what_nobody_can_look_at_isnt_called_gone() {
+    let (mut reached, away) = (Reached::new(), Other::Rename("/w/c".into(), "/w/z".into()));
+    for (at, after) in (0..24).flat_map(|at| (at..at + 6).map(move |after| (at, after))) {
+        let meanwhile = vec![(at, Meanwhile::AtCall(away.clone())), (after, Meanwhile::Fails(2))];
+        let steps = vec![Does { before: vec![], looks: "/w/b".into(), act: Act::Copy(None, "/w/c".into(), None), meanwhile }];
+        history(&History { ignores_case: None, systems_trash: None, steps }, &mut reached).unwrap_or_else(|why| panic!("at {at} and {after}: {why}"));
+    }
+    all_reached(&reached, ["Fails", "left: nobody can say"].map(String::from));
+}
+
+/// Of three folders the first is there, and somebody gives it another name before the next one is. Nobody can say where it is then.
+#[test]
+fn a_folder_that_somebody_took_isnt_hidden() {
+    let mut reached = Reached::new();
+    for at in 0..24 {
+        let meanwhile = vec![(at, Meanwhile::AtCall(Other::Rename("/w/new".into(), "/w/A".into())))];
+        let steps = vec![Does { before: vec![], looks: "/w/new".into(), act: Act::Folders("/w/new/er/a".into()), meanwhile }];
+        history(&History { ignores_case: None, systems_trash: None, steps }, &mut reached).unwrap_or_else(|why| panic!("at {at}: {why}"));
+    }
+    all_reached(&reached, ["AtCall".to_string()]);
+}
+
 /// A user can have the Trash elsewhere, by a link: then what goes there is where that leads. So is what is made for it, also if nothing
 /// goes there in the end.
 #[test]

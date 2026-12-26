@@ -100,7 +100,7 @@ pub(crate) struct Child {
     /// The output that wasn't confirmed, or the last of a terminal's.
     pub output: Held,
     /// So far any core was sent it.
-    told: u64,
+    pub told: u64,
     /// Nothing more will come of it.
     output_over: bool,
     /// The last of its errors.
@@ -350,10 +350,6 @@ impl Child {
             Process::Ended { out_end, .. } => std::mem::replace(out_end, end) != end,
             _ => false,
         }
-    }
-    /// A core was sent its output so far.
-    pub fn was_told(&mut self, offset: u64) {
-        self.told = self.told.max(offset);
     }
     pub fn reads_output(&self) -> bool {
         !self.output_over && !self.is_starting()

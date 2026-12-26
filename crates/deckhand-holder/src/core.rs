@@ -103,7 +103,7 @@ impl Core {
             if !bytes.is_empty() {
                 queue.put(&ToCore::Output { key, piece: Piece { offset: sent.output, bytes: &bytes } });
                 sent.output += bytes.len() as u64;
-                child.was_told(sent.output);
+                child.told = child.told.max(sent.output);
             }
             // some may have been thrown away
             sent.errors = sent.errors.max(child.errors.base());

@@ -689,6 +689,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-session"
+version = "0.1.0"
+dependencies = [
+ "deckhand-os",
+ "deckhand-protocol",
+ "deckhand-trust",
+ "proptest",
+ "rustix",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "deckhand-sim"
 version = "0.1.0"
 dependencies = [

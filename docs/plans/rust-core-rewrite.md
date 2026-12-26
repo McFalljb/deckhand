@@ -174,6 +174,7 @@ crates/
   deckhand-serve           bin deckhand-core-serve: real I/O, lifecycle, network edge, import_v1, macOS shims
   deckhand-holder          bin deckhand-core
   deckhand-client          one link to the core, for every program of ours but the window and a browser
+  deckhand-session         the window's link to the core: what was asked, the copy of the views, terminals
   deckhand-cli             bin deckhand-cli (installed as `deckhand`)
   deckhand-plugin-host     bin deckhand-plugin-host: workers, `do`, the QuickJS sandbox
   deckhand-sim             test only: the World simulator

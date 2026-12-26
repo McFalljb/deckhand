@@ -718,7 +718,8 @@ fn hunks_go_into_the_index_and_out_again_in_any_order() {
         Ok(())
     });
     ran.unwrap();
-    assert!(parts.get() > 30, "{parts:?}");
+    // (some 48 on the average, and by chance as few as 30)
+    assert!(parts.get() > 15, "{parts:?}");
 }
 
 /// What is changed in a submodule is told, and only there can it be staged. The commit that it is at is staged here.

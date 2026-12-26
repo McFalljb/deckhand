@@ -352,7 +352,7 @@ fn typed(cx: &mut Cx<'_>, at: At, by_user: bool, offset: u64, bytes: &[u8]) {
             if by_user && new > 0 {
                 // (the program hears of the size before the key)
                 size::takes_over(cx, at);
-                cx.tell(News::Typed { child, by: who });
+                cx.tell(News::Typed { child, by: who, sent_off: typing::is_sent_off(bytes) });
             }
             typing::send(cx, child);
             goes(cx, at.0);

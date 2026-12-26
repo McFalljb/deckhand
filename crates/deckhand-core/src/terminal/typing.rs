@@ -18,11 +18,13 @@ use deckhand_holder_wire::{
     message::{Piece, ToHolder},
     record::{Input, InputState},
 };
+use deckhand_protocol::view::ReportedState;
 
-use super::{Sole, picture::Lacks, vt::Vt};
+use super::{News, Screen, Sole, picture::Lacks, vt::Vt};
 use crate::{
     engine::{Cx, io::Effect},
     limits::{INPUT_AHEAD_MAX, INPUT_WAITS_MAX, TYPISTS_MAX},
+    model::Model,
 };
 
 // (what a shell gets only at its prompt goes into the same buffer, once nothing else waits in it)
@@ -83,13 +85,15 @@ pub struct Typing {
     reads: Reads,
     typists: BTreeMap<String, Typist>,
     gone: u64,
+    /// How often a user has typed something.
+    keys: u64,
 }
 
 impl Typing {
     /// `input`: as the holder has it now.
     pub fn new(input: Input, has_ended: bool) -> Self {
         let Input { accepted, written, .. } = input;
-        Self { accepted, written, told: accepted, waits: VecDeque::new(), listens: true, reads: Reads::of(input, has_ended), typists: BTreeMap::new(), gone: 0 }
+        Self { accepted, written, told: accepted, waits: VecDeque::new(), listens: true, reads: Reads::of(input, has_ended), typists: BTreeMap::new(), gone: 0, keys: 0 }
     }
     pub fn reads(&self) -> Reads {
         self.reads
@@ -137,6 +141,11 @@ impl Typing {
         (it.taken, it.refused)
     }
 
+    #[cfg(test)]
+    pub fn knows(&self, run: &str) -> bool {
+        self.typists.contains_key(run)
+    }
+
     // ---- what they type
     /// `offset`: how much it had typed before. If there is no room for what its terminal says by itself, that is thrown away.
     pub fn typed(&mut self, run: &str, offset: u64, bytes: &[u8], by_user: bool) -> Typed {
@@ -148,6 +157,7 @@ impl Typing {
             Some(new) => {
                 typist.taken += new.len() as u64;
                 typist.was_refused &= new.is_empty();
+                self.keys += u64::from(by_user && !new.is_empty());
                 Typed::Took(new.len())
             }
             None => {
@@ -240,6 +250,60 @@ pub(super) fn send(cx: &mut Cx<'_>, child: ChildKey) {
         // (it follows from nothing that is stored, so it goes also while the disk is full)
         cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes: &bytes } }, Effect::Looks).expect("a piece fits");
     }
+}
+
+// ---- for whoever types for somebody: `harness::composer`, and nobody else
+
+/// How it stands with what a program is typed, and what it says of itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stands {
+    /// So many bytes were ever typed for it. The holder's own count, which outlives this core.
+    pub end: u64,
+    /// So many of these the holder has.
+    pub accepted: u64,
+    /// The program has read them all, and can be typed more.
+    pub is_read: bool,
+    /// How often a user has typed something, since this core has its terminal.
+    pub keys: u64,
+    /// It takes a pasted text as one (mode 2004).
+    pub takes_pastes: bool,
+    /// By OSC 7501.
+    pub says: Option<ReportedState>,
+}
+/// `None`: this core has no terminal of it, or no link to the holder.
+pub fn stands(model: &Model, child: ChildKey) -> Option<Stands> {
+    model.terminal.holder()?;
+    let Screen { typing: it, vt, .. } = model.terminal.screens.get(&child)?;
+    Some(Stands {
+        end: it.accepted + it.waits.len() as u64,
+        accepted: it.accepted,
+        is_read: it.listens && it.reads == Reads::Yes && it.waits.is_empty() && it.written == it.accepted,
+        keys: it.keys,
+        takes_pastes: vt.terminal().dec_mode(2004) == Some(true),
+        says: vt.marks().loudest().map(|it| it.state),
+    })
+}
+/// `News::MayType` comes for it once this unit is stored, in a unit that nothing undoes: there, and nowhere else, it `types`.
+pub fn wants_to_type(cx: &mut Cx<'_>, child: ChildKey) {
+    cx.model.terminal.want_to_type.insert(child, ());
+}
+pub(super) fn may_type(cx: &mut Cx<'_>) {
+    for child in cx.model.terminal.want_to_type.remove_each(|_, ()| true) {
+        cx.tell(News::MayType { child });
+    }
+}
+/// All of it, or nothing if there is no room. Whoever looks at the terminal is taken to where it shows.
+pub fn types(cx: &mut Cx<'_>, child: ChildKey, text: &str) -> bool {
+    let was_typed = cx.model.terminal.screens.get_mut(&child).is_some_and(|screen| screen.typing.reads == Reads::Yes && screen.typing.puts(text.as_bytes()));
+    if was_typed {
+        send(cx, child);
+        super::scrolls_down(cx, child);
+    }
+    was_typed
+}
+/// Whether what a user has typed ends with the key that sends off a line: Enter, and not one that only begins a new line in it.
+pub(super) fn is_sent_off(bytes: &[u8]) -> bool {
+    bytes.ends_with(b"\r") && !bytes.ends_with(b"\x1b\r") || bytes.ends_with(b"\x1b[13u")
 }
 
 #[cfg(test)]

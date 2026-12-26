@@ -12,6 +12,7 @@ use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
     activity::NonEmpty,
+    agent::{Reply, ReplyNews},
     authority::{Is, Target},
     caller::{Caller, Placement},
     command::{
@@ -32,7 +33,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    activity,
+    activity::{self, Answer},
     engine::{
         self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
@@ -232,8 +233,15 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
     all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
 }
 
+/// Each with its answer, if that has come.
+fn questions_of(model: &Model, agent: AgentId) -> impl Iterator<Item = (String, Option<String>)> {
+    let all = model.probe.live("owed").unwrap_or_default().to_string();
+    let its: Vec<_> =
+        all.lines().filter_map(|line| line.strip_prefix(&format!("{agent} "))).map(|line| line.split_once(' ').map_or((line.into(), None), |(mail, said)| (mail.into(), Some(said.into())))).collect();
+    its.into_iter()
+}
 /// The domains that stand above `activity`: `live["tab_9"]` is a tab without an agent, like `working The shell`, and a line `agt_1 mail_3`
-/// in `live["owed"]` is a question of agent 1 that is still to be answered.
+/// in `live["owed"]` is a question of agent 1 that is still to be answered. With an answer behind it, that has come: `agt_1 mail_3 Yes`.
 pub struct Above;
 impl activity::Tabs for Above {
     fn look(&self, see: &See<'_>, tab: TabId) -> Option<activity::Tab> {
@@ -243,9 +251,15 @@ impl activity::Tabs for Above {
     }
 }
 impl activity::Answered for Above {
-    fn is_to_come(&self, model: &Model, agent: AgentId, to: Option<&MailId>) -> bool {
-        let owed = model.probe.live("owed").unwrap_or_default();
-        owed.lines().any(|line| line.split_once(' ').is_some_and(|(whose, mail)| whose == agent.to_string() && to.is_none_or(|to| mail == to.to_string())))
+    fn answer(&self, model: &Model, agent: AgentId, to: &MailId) -> Answer {
+        let its = questions_of(model, agent).find(|(mail, _)| *mail == to.to_string());
+        its.map_or(Answer::NotYours, |(_, said)| match said {
+            None => Answer::ToCome,
+            Some(said) => Answer::Over(ReplyNews { mail: *to, from: agent, reply: Reply::Text(Text::new(said).unwrap()) }),
+        })
+    }
+    fn is_owed(&self, model: &Model, agent: AgentId) -> bool {
+        questions_of(model, agent).any(|(_, said)| said.is_none())
     }
 }
 

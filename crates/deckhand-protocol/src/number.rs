@@ -31,6 +31,10 @@ impl Count {
     pub const fn get(self) -> u64 {
         self.0
     }
+    /// So many more. The largest that there is stays what it is: whoever counts as far says that there are at least as many.
+    pub fn plus(self, more: u64) -> Self {
+        Self(self.0.saturating_add(more).min(Self::MAX.0))
+    }
 }
 impl From<u32> for Count {
     fn from(n: u32) -> Self {

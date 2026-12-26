@@ -10,13 +10,14 @@
 //! What an agent started it is told of without a watch (`agents::tells_home`). If it watches that one or waits for it as well, that is one
 //! piece of news, not two.
 //!
-//! A tab without an agent is followed by its dot. Whoever has the tabs says what becomes of it: `tab_changed`, `tab_went`.
+//! A tab without an agent is followed by its dot, by the same question ([`so_now`]). Whoever has the tabs says when to ask it:
+//! `tab_changed`, `tab_went`.
 
 use std::collections::BTreeSet;
 
 use deckhand_protocol::{
-    activity::{ActivityState, NonEmpty},
-    agent::{AgentRef, NewsItem, WatchNews, Watched, WatchedFor},
+    activity::{ActivityState, Idle, NonEmpty},
+    agent::{AgentRef, NewsItem, TurnEnd, WatchNews, Watched, WatchedFor},
     authority::Target,
     caller::Caller,
     command::agents::{AgentUnwatch, AgentWatch, OneAgent, WatchReply, WatchRow},
@@ -27,11 +28,7 @@ use deckhand_protocol::{
     which::OrAll,
 };
 
-use super::{
-    Activity,
-    news::{Reader, Voice, puts},
-    shown,
-};
+use super::{Activity, shown, wait, wait::Reader};
 use crate::{
     engine::{Cx, Handle, Outcome},
     limits::WATCHES_MAX,
@@ -73,37 +70,44 @@ pub(super) fn target_of(see: &See<'_>, which: AgentRef) -> Result<Target, Refusa
 
 // ---- what is so
 
-/// Whether that is so of an agent that does this. One that `answers`, and does nothing, hasn't given yet what it was started for.
-fn is_so(wish: WatchedFor, now: &ActivityState, answers: bool) -> bool {
-    match wish {
-        WatchedFor::Exited => matches!(now, ActivityState::Exited(_)),
-        WatchedFor::NeedsUser => matches!(now, ActivityState::NeedsUser(_)),
-        // (whoever has ended or can't go on is at work no longer)
-        WatchedFor::Finished => matches!(now, ActivityState::Exited(_) | ActivityState::Parked(_)) || matches!(now, ActivityState::Idle(_)) && !answers,
-    }
+/// **What it is like now:** which of the three are so, first what matters most. A watch asks this, and a `wait`, when they begin and whenever
+/// something becomes of it.
+fn so_now(model: &Model, what: Watched) -> Vec<WatchedFor> {
+    let of_an_agent = |agent| {
+        let its = &model.activity;
+        let is = its.doing.get(&agent).map(|doing| &doing.is);
+        let gone = matches!(is, Some(ActivityState::Exited(_)));
+        // (a turn that ended with a question is over, and nothing goes on without an answer)
+        let asks = matches!(is, Some(ActivityState::NeedsUser(_) | ActivityState::Idle(Idle { after: Some(TurnEnd::Question) })));
+        // (one that is to give a result hasn't done so while it is idle. And one that is told something in a moment goes on)
+        let rests = matches!(is, Some(ActivityState::Idle(_))) && !its.answers(agent) && !its.is_woken(agent);
+        (gone, asks, gone || rests || matches!(is, Some(ActivityState::Parked(_))))
+    };
+    let of_a_tab = |tab| {
+        let mark = look(&See { model, who: &Caller::Core {} }, tab).map(|tab| tab.mark);
+        (mark == Some(Mark::Exited), matches!(mark, Some(Mark::Waiting | Mark::Question)), !matches!(mark, None | Some(Mark::Working | Mark::Waiting)))
+    };
+    let (exited, needs_user, finished) = match what {
+        Watched::Agent(agent) => of_an_agent(agent),
+        Watched::Tab(tab) => of_a_tab(tab),
+    };
+    let all = [(WatchedFor::Exited, exited), (WatchedFor::NeedsUser, needs_user), (WatchedFor::Finished, finished)];
+    all.into_iter().filter(|(_, is_so)| *is_so).map(|(it, _)| it).collect()
 }
-/// What of `on` is so. If several are, what matters most.
-fn first(on: &[WatchedFor], is_so: impl Fn(WatchedFor) -> bool) -> Option<WatchedFor> {
-    [WatchedFor::Exited, WatchedFor::NeedsUser, WatchedFor::Finished].into_iter().find(|wish| on.contains(wish) && is_so(*wish))
+/// The first of these that somebody wants to hear of.
+fn first(so: &[WatchedFor], on: &[WatchedFor]) -> Option<WatchedFor> {
+    so.iter().copied().find(|it| on.contains(it))
 }
-/// What of all that is so of this agent now. One that is idle and is told something in a moment goes on.
-pub(super) fn is_now(its: &Activity, agent: AgentId) -> Option<WatchedFor> {
-    let doing = its.doing.get(&agent)?;
-    first(WatchedFor::ALL, |wish| is_so(wish, &doing.is, doing.activity.answers())).filter(|so| *so != WatchedFor::Finished || !its.is_woken(agent))
-}
-/// The same of a tab without an agent.
-fn is_so_of_a_tab(wish: WatchedFor, mark: Mark) -> bool {
-    match wish {
-        WatchedFor::Finished => !matches!(mark, Mark::Working | Mark::Waiting),
-        WatchedFor::NeedsUser => matches!(mark, Mark::Waiting | Mark::Question),
-        WatchedFor::Exited => mark == Mark::Exited,
-    }
+/// What this reader is told at once of what it begins to wait for.
+pub(super) fn already(model: &Model, reader: Reader, what: Watched) -> Option<NewsItem> {
+    let happened = first(&so_now(model, what), wait::wants(&model.activity, reader, what))?;
+    Some(news_of(model, reader, what, Some(happened)))
 }
 /// What a reader is told of it. `happened`: nothing of it, if they can't follow it any more.
 pub(super) fn news_of(model: &Model, reader: Reader, what: Watched, happened: Option<WatchedFor>) -> NewsItem {
     let its = &model.activity;
     let who = match reader {
-        Reader::Agent(agent) => its.doing.get(&agent).map(|doing| Caller::Agent { agent, role: doing.activity.role() }),
+        Reader::Agent(agent) => shown::as_reader(model, agent),
         Reader::Request(_) => its.waits.get(&reader).map(|open| open.who.clone()),
     };
     let see = See { model, who: who.as_ref().expect("somebody reads it") };
@@ -121,26 +125,28 @@ pub(super) fn news_of(model: &Model, reader: Reader, what: Watched, happened: Op
 
 // ---- what becomes of it
 
-/// This agent does something else now. `told`: whoever started it, if they are told of that already.
-pub(super) fn looks(cx: &mut Cx<'_>, agent: AgentId, now: &ActivityState, told: Option<AgentId>) {
-    let answers = cx.model.activity.answers(agent);
-    tells(cx, Watched::Agent(agent), told, matches!(now, ActivityState::Exited(_)), |on| first(on, |wish| is_so(wish, now, answers)));
+/// Something may have become of this agent. `told`: whoever started it, if they are told of that already.
+pub(super) fn looks(cx: &mut Cx<'_>, agent: AgentId, told: Option<AgentId>) {
+    let what = Watched::Agent(agent);
+    tells(cx, what, &so_now(cx.model, what), false, told);
 }
 /// It is gone for good.
 pub(super) fn went(cx: &mut Cx<'_>, agent: AgentId) {
-    tells(cx, Watched::Agent(agent), None, true, |_| None);
+    tells(cx, Watched::Agent(agent), &[], true, None);
 }
-/// **Whoever has the tabs says so** when the dot of one without an agent changes, in that unit.
-pub fn tab_changed(cx: &mut Cx<'_>, tab: TabId, from: Mark, to: Mark) {
+/// **Whoever has the tabs says so** when the dot of one without an agent has changed, in that unit.
+pub fn tab_changed(cx: &mut Cx<'_>, tab: TabId) {
     let what = Watched::Tab(tab);
-    tells(cx, what, None, to == Mark::Exited, |on| WatchRow { what, on: on.to_vec() }.told_by(from, to));
+    tells(cx, what, &so_now(cx.model, what), false, None);
 }
 /// And when one closes, or an agent is in it now: before the tab goes.
 pub fn tab_went(cx: &mut Cx<'_>, tab: TabId) {
-    tells(cx, Watched::Tab(tab), None, true, |on| on.contains(&WatchedFor::Exited).then_some(WatchedFor::Exited));
+    tells(cx, Watched::Tab(tab), &[WatchedFor::Exited], true, None);
 }
-/// To each who watches it or waits for it: what of their wishes `fires`. `is_over`: nothing more comes of it, so no watch of it stays.
-fn tells(cx: &mut Cx<'_>, what: Watched, told: Option<AgentId>, is_over: bool, fires: impl Fn(&[WatchedFor]) -> Option<WatchedFor>) {
+/// To each who watches it or waits for it: what of their wishes is `so`, once. `is_over`: nothing more comes of it, so no watch of it
+/// stays.
+fn tells(cx: &mut Cx<'_>, what: Watched, so: &[WatchedFor], is_over: bool, told: Option<AgentId>) {
+    let is_over = is_over || so.contains(&WatchedFor::Exited);
     let its = &cx.model.activity;
     let watching = its.watches.iter().filter(|(_, rows)| rows.iter().any(|row| row.what == what)).map(|(agent, _)| Reader::Agent(*agent));
     let waiting = its.waits.iter().filter(|(_, open)| open.is_about(what)).map(|(reader, _)| *reader);
@@ -149,14 +155,14 @@ fn tells(cx: &mut Cx<'_>, what: Watched, told: Option<AgentId>, is_over: bool, f
         let own = if let Reader::Agent(agent) = reader { Some(agent) } else { None };
         let row = own.and_then(|own| its.watches.get(&own)?.iter().find(|row| row.what == what).cloned());
         let waits = its.waits.get(&reader).is_some_and(|open| open.is_about(what));
-        let watched = row.as_ref().and_then(|row| fires(&row.on));
-        let happened = watched.or_else(|| fires(WatchedFor::ALL).filter(|_| waits));
+        let watched = row.as_ref().and_then(|row| first(so, &row.on));
+        let happened = watched.or_else(|| first(so, wait::wants(its, reader, what)).filter(|_| waits));
         if let Some(own) = own.filter(|_| row.is_some() && (watched.is_some() || is_over)) {
             its.is_watched_no_more(own, what);
         }
         if (happened.is_some() || is_over) && (own.is_none() || own != told) {
             let news = news_of(cx.model, reader, what, happened);
-            puts(cx, reader, news, Voice::Wakes);
+            wait::says(cx, reader, news);
         }
     }
 }
@@ -201,18 +207,15 @@ impl Handle for AgentWatch {
         let own = itself(cx)?;
         let (see, on) = (cx.see(), self.on.as_ref().map_or(WatchedFor::ALL, NonEmpty::as_slice));
         let what = find(&see, self.agent)?;
-        let is_so = |wish: &WatchedFor| match what {
-            Watched::Agent(agent) => cx.model.activity.doing.get(&agent).is_some_and(|doing| is_so(*wish, &doing.is, doing.activity.answers())),
-            Watched::Tab(tab) => look(&see, tab).is_some_and(|tab| is_so_of_a_tab(*wish, tab.mark)),
-        };
+        let so = so_now(cx.model, what);
         if what == Watched::Agent(own) {
             return Err(Refusal::new(ErrorCode::WrongKind, "This is you. What you have started you are told of without a watch."));
         }
-        if is_so(&WatchedFor::Exited) {
+        if so.contains(&WatchedFor::Exited) {
             return Err(Refusal::new(ErrorCode::Gone, "It has ended already, so nothing more happens there."));
         }
         // (each once, in one order, however it was asked)
-        let (already, on): (Vec<WatchedFor>, Vec<_>) = WatchedFor::ALL.iter().filter(|wish| on.contains(wish)).partition(|wish| is_so(wish));
+        let (already, on): (Vec<WatchedFor>, Vec<_>) = WatchedFor::ALL.iter().filter(|wish| on.contains(wish)).partition(|wish| so.contains(wish));
         let its = &mut cx.model.activity;
         let mut rows = its.watches.get(&own).cloned().unwrap_or_default();
         rows.retain(|row| row.what != what);

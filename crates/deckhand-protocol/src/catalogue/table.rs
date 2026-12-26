@@ -174,9 +174,10 @@ const TOLD_EVERYONE: Arg = must("everyone", Mark("\"everyone\""), "what every ha
 const MODE: Arg = may("mode", Text, "how a harness's own text goes with the shared one: `inherit`, `append` or `replace`", "it stays as it is");
 const LEDGER_KIND: Arg = may("kind", Text, "only these: `plugin`, `skill`, `memory`, `prompt`, `tools`, `grant` or `settings`", "all kinds");
 const PREVIEW: Arg = on("preview", "only show what would change", "it is done");
-const OPTIONS: Arg = must("options", TextOr(&["label", "about"]), "the answers to choose from: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
+const OPTIONS: Arg =
+    must("options", TextOr(&["label", "about"]), "the answers to choose from, twelve at most: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
 const SEVERAL: Arg = on("several", "more than one can be chosen", "one");
-const ONLY_OPTIONS: Arg = on("only_options", "the user has to choose one of {--options}", "they may write an answer of their own instead");
+const ONLY_OPTIONS: Arg = on("only_options", "the user has to choose one of {--options}. Without any it does nothing", "they may write an answer of their own instead");
 const ITEM: Arg = must("item", Line, "your own name for the question, like `database`");
 const WHICH_ENDED: &str = "{--agent} or {--conversation}";
 const TOOL_CHOICES: &str = "{--tool} with {--set}, or {--choices}";
@@ -438,7 +439,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             AGENT.about(WATCHED),
             some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("all three"),
         ] "tab_12 --for finished").know(&[
-            "Only if the user wants to be told of it. You are told of what you started without this.",
+            "Only if the user wants to be told of it. You are told of what you started without this. You can watch 20, and the same one again only for what you say then.",
             "What is so already isn't watched. The answer has it under `already`, so tell the user at once.",
         ]),
         AgentUnwatch => gets!(Changes [
@@ -448,7 +449,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentInbox => gets!(Reads [MAIL.may("a list of all, without their texts").placed()] "mail_3"),
         AgentMailCancel => gets!(Changes [MAIL] "mail_3").or(&[E::AlreadyAnswered, E::AlreadyDone]),
         Wait => gets!(Reads [
-            some("task", "until one of these tasks ends, like `task_3`").into("any[].task").kind("task").may(WAIT_ENDS),
+            some("task", "until one of these tasks ends, prints what you watch for, or seems to stand still, like `task_3`").into("any[].task").kind("task").may(WAIT_ENDS),
             some("agent", "until one of these agents is done or needs the user, like `agt_5`").into("any[].agent").kind("agent").may(WAIT_ENDS),
             some("mail", "until one of these messages is answered, like `mail_3`").into("any[].mail").kind("reply").may(WAIT_ENDS),
             must("time_ms", Number, "until so many milliseconds have passed, from 60000 to 3600000").into("any[].ms").kind("time").may(WAIT_ENDS),
@@ -462,7 +463,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             OPTIONS,
             SEVERAL,
             ONLY_OPTIONS,
-            TIMEOUT.may("until the user answers"),
+            TIMEOUT.may("until the user answers, but for seven days at most"),
         ] "'Delete the old backups?' --options Yes --options No")
         .native()
         .waits(FOR_USER)

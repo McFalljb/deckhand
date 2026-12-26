@@ -3,13 +3,18 @@
 //! | What happens | The question | Its agent hears |
 //! |---|---|---|
 //! | the user answers, or doesn't want to | goes | the answer to its request. If nobody waits for that any more: news (`AnswerNews`) |
-//! | its time is over, or its request is taken back | goes | `expired`, or `cancelled` |
+//! | its time is over, or its request is taken back, over whichever link | goes | `expired`, or `cancelled` |
 //! | only whoever waited for it went, like a tool that its harness gave up | stays, with the time that it has | nothing yet |
 //! | its agent's program ends, or another conversation begins there | goes | why, if its request still waits |
 //!
-//! No question outlives the core: its request is as if it never ran, and the agent asks again.
+//! No question outlives the core. But the user has seen it, so it was done (`Cx::is_noticed`): of a request that was open when the core ended
+//! nobody can tell what came of it (`unknown`). And what the user answers is the end of that request in the same unit (`Cx::answers`), so
+//! whoever comes back later hears it.
+//!
+//! **What the user writes gets to the agent as they typed it,** whichever way it goes: one that asks for a key needs it. Once it is there no
+//! store has it like that any more. It is in no event and no view.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, convert::Infallible, time::Duration};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -17,7 +22,7 @@ use deckhand_protocol::{
     agent::{AnswerNews, NewsItem, WaitsFor},
     caller::Caller,
     command::{
-        agents::{AskOption, AskUser, AskUserReply, may_write},
+        agents::{AskOption, AskUser, AskUserReply, OPTIONS_MAX, may_write},
         desk::{AskAnswer, Done},
     },
     error::{ErrorCode, Refusal},
@@ -33,7 +38,7 @@ use super::{
     report, shown,
 };
 use crate::{
-    engine::{Cx, Handle, Now, Outcome, Step, on},
+    engine::{Cx, GivenUp, Handle, Now, Outcome, Step, on},
     limits::{ASKS_PER_CALLER_MAX, FOR_USER_MAX},
     model::Model,
     views::See,
@@ -58,17 +63,13 @@ impl Question {
         may_write(Some(&self.options), Some(self.only_options))
     }
     /// What the user says to it, if it can be said to this. Nothing at all: they don't want to answer.
-    fn takes(&self, chosen: Vec<Line>, text: Option<Text>) -> Result<(Vec<Line>, Option<Text>), Refusal> {
+    fn takes(&self, chosen: Vec<u32>, text: Option<Text>) -> Result<(Vec<Line>, Option<Text>), Refusal> {
         let refuse = |why: &str| Err(Refusal::new(ErrorCode::BadArguments, why));
-        let mut each = vec![];
-        for one in chosen {
-            if !self.options.iter().any(|option| option.label == one) {
-                return refuse("That isn't one of the options.");
-            }
-            if !each.contains(&one) {
-                each.push(one);
-            }
-        }
+        let places: BTreeSet<_> = chosen.into_iter().map(|place| place as usize).collect();
+        // (in the words of whoever asked, and in their order)
+        let Some(each) = places.into_iter().map(|place| Some(self.options.get(place)?.label.clone())).collect::<Option<Vec<_>>>() else {
+            return refuse("That isn't the place of one of the options.");
+        };
         let text = text.filter(|text| !text.as_str().trim().is_empty());
         match (each.len(), &text) {
             (2.., _) if !self.several => refuse("Only one of the options can be chosen."),
@@ -87,6 +88,9 @@ impl Handle for AskUser {
             return Err(Refusal::new(ErrorCode::QueueFull, "The user has too many of your questions to answer already."));
         }
         let mut options = options.unwrap_or_default();
+        if options.len() > OPTIONS_MAX {
+            return Err(Refusal::new(ErrorCode::BadArguments, format!("A question has at most {OPTIONS_MAX} options.")));
+        }
         report::text(&mut question);
         options.iter_mut().flat_map(|option| [Some(&mut option.label), option.about.as_mut()]).flatten().for_each(report::line);
         let (now, request) = (cx.now(), cx.request().expect("a command is a request"));
@@ -94,6 +98,7 @@ impl Handle for AskUser {
         let until = at_most.map(|at_most| (now.mono.after(at_most), Wall::at(now.wall.ms() + at_most.as_millis() as i64)));
         let is = |it: Option<bool>| it == Some(true);
         let ask = cx.new_id();
+        cx.is_noticed();
         let it = Question { agent, by: cx.caller.clone(), request: Some(request), question, options, several: is(several), only_options: is(only_options), at: now.wall, until };
         cx.model.activity.asks.insert(ask, it);
         asked(cx, agent, NeedsUser { ask, waits_for: Some(WaitsFor::Question) });
@@ -106,22 +111,20 @@ struct Asks {
     request: RequestId,
 }
 impl Step for Asks {
-    type Came = Result<AskUserReply, Refusal>;
+    /// What the user says ends the request (`Cx::answers`), and no step goes on.
+    type Came = Infallible;
     type Reply = AskUserReply;
-    fn go_on(self, _: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<AskUserReply> {
-        match came {
-            Ok(said) => Ok(said?.into()),
-            Err(why) if why.code() == ErrorCode::Timeout => Err(Refusal::new(ErrorCode::Expired, "The user hasn't answered in that time.")),
-            Err(why) => Err(why),
-        }
+    fn go_on(self, _: &mut Cx<'_>, came: Result<Infallible, Refusal>) -> Outcome<AskUserReply> {
+        let Err(why) = came;
+        Err(if why.code() == ErrorCode::Timeout { Refusal::new(ErrorCode::Expired, "The user hasn't answered in that time.") } else { why })
     }
-    fn given_up(self, cx: &mut Cx<'_>) {
-        let now = cx.now().mono;
-        let Some(it) = cx.model.activity.asks.get(&self.ask).filter(|it| it.request == Some(self.request)) else { return };
-        if cx.is_there(self.request) || it.until.is_some_and(|(until, _)| until <= now) {
-            ends(cx, self.ask);
-        } else {
-            cx.model.activity.asks.change(&self.ask).expect("just seen").request = None;
+    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp) {
+        if cx.model.activity.asks.get(&self.ask).is_none_or(|it| it.request != Some(self.request)) {
+            return;
+        }
+        match why {
+            GivenUp::Refused => _ = ends(cx, self.ask),
+            GivenUp::Unheard => cx.model.activity.asks.change(&self.ask).expect("just seen").request = None,
         }
     }
 }
@@ -136,7 +139,7 @@ pub(super) fn end(cx: &mut Cx<'_>, agent: AgentId, why: &str) {
     let all: Vec<_> = cx.model.activity.asks.iter().filter(|(_, it)| it.agent == agent).map(|(ask, _)| *ask).collect();
     for ask in all {
         ends(cx, ask);
-        cx.end(&Err(Refusal::new(ErrorCode::Cancelled, why)), |waits: &Asks| waits.ask == ask);
+        cx.answers(&Err(Refusal::new(ErrorCode::Cancelled, why)), |waits: &Asks| waits.ask == ask);
     }
 }
 
@@ -154,9 +157,9 @@ impl Handle for AskAnswer {
         } else {
             Ok(AskUserReply { ask, chosen: chosen.clone(), text: text.clone() })
         };
-        cx.end(&reply, |waits: &Asks| waits.ask == ask);
+        cx.answers(&reply, |waits: &Asks| waits.ask == ask);
         if !is_heard {
-            tell(cx, agent, NewsItem::Answer(AnswerNews { ask, question, chosen, text }), Voice::Wakes);
+            tell(cx, agent, NewsItem::Answer(AnswerNews { ask, question, chosen, text, part: None, parts: None }), Voice::Wakes);
         }
         Ok(Done {}.into())
     }

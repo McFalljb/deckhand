@@ -51,8 +51,9 @@ struct Task {
     /// The newest end that says how.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended: Option<At>,
-    /// As everybody was told it. None, if it had ended before anybody heard that it began. (What it printed isn't stored.)
-    #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "without_output")]
+    /// As everybody was told it, but for what it gave: that is large, and whoever is told that it ended has it. None, if it had ended
+    /// before anybody heard that it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     row: Option<TaskRow>,
     /// A subagent's, by which what was asked for finds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,20 +70,26 @@ struct Task {
     told: Option<Wall>,
 }
 /// When it last showed that something happens in it. Every line that it prints does, so this isn't stored, and makes no other row of it.
-#[derive(Debug, Clone, Copy)]
-struct Active(Wall);
+/// `matched`: when it printed what its agent watches for, by each hook that can still come a second time.
+#[derive(Debug, Clone)]
+struct Active {
+    at: Wall,
+    matched: Vec<u64>,
+}
+impl Active {
+    fn since(at: Wall) -> Self {
+        Self { at, matched: vec![] }
+    }
+}
 impl Default for Active {
     fn default() -> Self {
-        Self(Wall::at(0))
+        Self::since(Wall::at(0))
     }
 }
 impl PartialEq for Active {
     fn eq(&self, _: &Self) -> bool {
         true
     }
-}
-fn without_output<S: serde::Serializer>(row: &Option<TaskRow>, to: S) -> Result<S::Ok, S::Error> {
-    row.as_ref().map(|row| TaskRow { last_output: None, ..row.clone() }).serialize(to)
 }
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct End {
@@ -180,7 +187,7 @@ impl Tasks {
         let until = says.timeout_ms.map(|ms| Wall::at(at.wall.ms().saturating_add_unsigned(ms.get())));
         let before = self.all[there].clone();
         let is_first = before.row.is_none();
-        let task = Task { row: Some(row), agent_type, until, elsewhere: says.elsewhere == Some(true), active: Active(at.wall), told: None, ..before };
+        let task = Task { row: Some(row), agent_type, until, elsewhere: says.elsewhere == Some(true), active: Active::since(at.wall), told: None, ..before };
         if is_first { self.all[there] = task } else { self.all.push(task) }
     }
     /// What a list says is gone.
@@ -201,11 +208,17 @@ impl Tasks {
         is_over.then(|| self.named(name).ends(at.wall, Some(end)))?
     }
 
-    /// Something happens in it. Its row, if everybody was told of it: a line that was printed at the end can come after that.
-    pub fn output(&mut self, at: At, name: &Line) -> Option<&TaskRow> {
-        let task = self.all.iter_mut().rfind(|task| task.name == *name)?;
-        task.active = Active(task.active.0.max(at.wall));
-        task.row.as_ref()
+    /// Something happens in it. Its row, if everybody was told of it: a line that was printed at the end can come after that. Not if it is
+    /// what its agent watches for (`matched`) and this very hook has said so before.
+    pub fn output(&mut self, at: At, name: &Line, matched: bool) -> Option<&TaskRow> {
+        let Task { active, row, .. } = self.all.iter_mut().rfind(|task| task.name == *name)?;
+        active.at = active.at.max(at.wall);
+        let again = matched && active.matched.contains(&at.clock);
+        if at.hook && matched && !again {
+            active.matched.retain(|before| may_still_come(*before, at.clock));
+            active.matched.push(at.clock);
+        }
+        row.as_ref().filter(|_| !again)
     }
     /// That of the one that runs by this name.
     pub fn id(&self, name: &Line) -> Option<TaskId> {
@@ -213,7 +226,7 @@ impl Tasks {
     }
     pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> Option<Wall> {
         let task = self.all.iter_mut().find(|there| there.is_open() && there.row.as_ref().is_some_and(|row| row.task == task))?;
-        let since = task.active.0.max(computed);
+        let since = task.active.at.max(computed);
         let quiet = now.ms().saturating_sub(since.ms()) >= quiet_ms.into() && task.until.is_none_or(|until| now >= until);
         let stalled = quiet && task.row.as_ref()?.kind.holds() && !task.elsewhere && task.told.is_none_or(|told| told < since);
         stalled.then(|| *task.told.insert(since))
@@ -285,7 +298,7 @@ impl Tasks {
     /// The next core has them, whoever wrote that: what can't be is left out. Nobody saw whether something happened in them meanwhile,
     /// and a stall that was told isn't told again for the core's sake.
     pub fn go_on(&mut self, now: At) {
-        self.all.iter_mut().for_each(|task| task.active = Active(task.told.unwrap_or(now.wall)));
+        self.all.iter_mut().for_each(|task| task.active = Active::since(task.told.unwrap_or(now.wall)));
         if self.check().is_err() {
             self.asked_for.clear();
             for task in std::mem::take(&mut self.all).into_iter().take(2 * RUNNING_MAX) {
@@ -322,9 +335,10 @@ impl Task {
     fn ends(&mut self, at: Wall, how: Option<End>) -> Option<TaskRow> {
         let row = self.row.as_mut()?;
         (row.ended, row.started) = (Some(at), row.started.min(at));
+        let mut last_output = None;
         if let Some(End { exit, outcome, output, .. }) = how {
-            (row.exit, row.outcome, row.last_output) = (exit, Some(outcome), output);
+            (row.exit, row.outcome, last_output) = (exit, Some(outcome), output);
         }
-        Some(row.clone())
+        Some(TaskRow { last_output, ..row.clone() })
     }
 }

@@ -307,7 +307,7 @@ pub enum Came {
     /// Another conversation runs in it since then. What was the one before's is gone, its tasks, too. This comes first. (So whatever
     /// it started before that moment isn't its own any more: `Activity::moment`.)
     Anew { since: u64 },
-    /// A task ended, as it is to be told: also one of which it only now became known how.
+    /// A task ended, as it is to be told, and with all that it gave: also one of which it only now became known how.
     Task(TaskRow),
     /// One that runs has printed what its agent watches for. `more`: so many other lines did, too.
     Matched { task: TaskRow, lines: Vec<Line>, more: Option<Count> },
@@ -598,7 +598,7 @@ impl Activity {
     pub fn last_words(&self) -> Option<&Line> {
         self.last().and_then(|(_, message)| message.as_ref())
     }
-    /// What its harness runs, as it became known: all that runs, and the last that ended.
+    /// What its harness runs, as it became known: all that runs, and the last that ended. (What those gave, `Came::Task` has said.)
     pub fn tasks(&self) -> impl Iterator<Item = &TaskRow> {
         self.kept.tasks.rows()
     }
@@ -812,8 +812,8 @@ impl Activity {
             Fact::SubagentAsked(fact) => self.kept.tasks.asked(at, fact),
             Fact::TaskBegan(task) => self.kept.tasks.begins(at, &task, ids),
             Fact::TaskOutput(output) => {
-                let task = self.kept.tasks.output(at, &output.task);
                 let lines = output.matched.filter(|lines| !lines.is_empty());
+                let task = self.kept.tasks.output(at, &output.task, lines.is_some());
                 return task.zip(lines).map(|(task, lines)| Came::Matched { task: task.clone(), lines, more: output.more_matched }).into_iter().collect();
             }
             Fact::TaskEnded(end) => {

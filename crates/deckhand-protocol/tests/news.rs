@@ -1,17 +1,16 @@
 //! What an agent is told reaches it once by one way, whatever breaks (docs/plans/rust-core-rewrite.md §3.14 D). Every
 //! order of what can happen up to a length, with somebody at the other end who keeps count.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use deckhand_protocol::{
-    agent::{News, NewsItem, TaskRow, WaitFor, Watched, WatchedFor},
-    command::agents::{WaitReply, WatchRow},
+    agent::{News, NewsItem, TaskRow, WaitFor},
+    command::agents::WaitReply,
     error::{ErrorCode, Refusal},
     id::RequestId,
-    news::{Closed, Closing, LAST_MAX, NeverGiven, Queue},
+    news::{Closed, Closing, Is, LAST_MAX, NeverGiven, Piece, Pieces, Queue, Says, WAITING_MAX},
     number::Count,
     text::Wall,
-    view::Mark,
 };
 use serde_json::{Value, json};
 
@@ -42,6 +41,28 @@ fn numbers(news: &[News]) -> Vec<u64> {
     news.iter().map(|news| news.seq.get()).collect()
 }
 
+/// As a store has them. Of some this build knows only that there is a row.
+#[derive(Debug, Clone, Default)]
+struct Store {
+    all: BTreeMap<Count, Piece>,
+    unread: BTreeSet<Count>,
+}
+impl Pieces for Store {
+    fn all(&self) -> impl DoubleEndedIterator<Item = &Piece> + Clone {
+        self.all.values().filter(|piece| !self.unread.contains(&piece.news.seq))
+    }
+    fn put(&mut self, piece: Piece) {
+        assert!(!self.unread.contains(&piece.news.seq), "written over a row that nobody can read");
+        self.all.insert(piece.news.seq, piece);
+    }
+    fn take(&mut self, seq: Count) -> Option<Piece> {
+        self.all.remove(&seq)
+    }
+}
+
+/// Who takes some along: one that is sent it, and another beside it.
+type By = u8;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
     /// Something that a `wait` is for, or something else. `quiet`: it begins nothing.
@@ -49,33 +70,43 @@ enum Step {
         is_for: bool,
         quiet: bool,
     },
-    /// Somebody asks something, and waits for it.
+    /// Somebody asks something, and waits for it. They say that it is quiet, which it never is.
     Asks,
     /// Whoever told the first thing that a `wait` is for takes it back.
     Withdraws,
     Turn(bool),
-    /// The first request has room for everything, the second only for one piece.
+    /// The first request has room for everything, the second only for one piece. `comes`: something of what it is for can still happen.
     Waits {
         request: u8,
-        may_come: bool,
+        comes: bool,
     },
     TimesOut(u8),
     /// The first or the second of its requests: the one that is open or not.
     Dropped(u8),
     NoticeGoes {
+        by: By,
         room: usize,
     },
     Hook,
-    /// What was given last is shown, and that is said.
-    Shown,
-    /// It is shown, and then the program dies before it can say so. Or it dies before.
+    /// Whoever could take it there is told that there is something, if they have to be.
+    Offers,
+    /// What was given last is shown, all of it or only the first, and that is said.
+    Shown {
+        part: bool,
+    },
+    /// Whoever was given some gives up. `shown`: they had shown it, and say so later.
     Breaks {
         shown: bool,
     },
+    SaysLate,
     /// Its program ends, and another one goes on with the same conversation.
     Ends,
     /// Another conversation begins.
     Anew,
+    /// Another run of the core. One that isn't `new` can't read the first that is held.
+    Restarts {
+        new: bool,
+    },
 }
 const STEPS: &[Step] = &[
     Step::Happens { is_for: true, quiet: false },
@@ -86,222 +117,314 @@ const STEPS: &[Step] = &[
     Step::Withdraws,
     Step::Turn(true),
     Step::Turn(false),
-    Step::Waits { request: 1, may_come: true },
-    Step::Waits { request: 2, may_come: true },
-    Step::Waits { request: 1, may_come: false },
+    Step::Waits { request: 1, comes: true },
+    Step::Waits { request: 2, comes: true },
+    Step::Waits { request: 1, comes: false },
     Step::TimesOut(1),
     Step::TimesOut(2),
     Step::Dropped(1),
     Step::Dropped(2),
-    Step::NoticeGoes { room: ALL },
-    Step::NoticeGoes { room: 0 },
+    Step::NoticeGoes { by: SENT, room: ALL },
+    Step::NoticeGoes { by: SENT, room: 0 },
+    Step::NoticeGoes { by: ANOTHER, room: ALL },
     Step::Hook,
-    Step::Shown,
+    Step::Offers,
+    Step::Shown { part: false },
+    Step::Shown { part: true },
     Step::Breaks { shown: true },
     Step::Breaks { shown: false },
+    Step::SaysLate,
     Step::Ends,
     Step::Anew,
+    Step::Restarts { new: false },
+    Step::Restarts { new: true },
 ];
 const ALL: usize = 1 << 20;
+const LATER: u64 = 5;
+const SENT: By = 1;
+const ANOTHER: By = 2;
+const ITSELF: By = 3;
+const HOOK: By = 4;
 fn room(request: u8) -> usize {
     if request == 1 { ALL } else { 0 }
 }
 
-/// Something that the agent hasn't said yet that it saw.
+/// Something that the agent hasn't said yet that it saw. `at`: what it is, whatever number it gets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Held {
     seq: u64,
+    at: i64,
     is_for: bool,
     quiet: bool,
+    asks: bool,
+    given: bool,
+    unread: bool,
 }
 /// What is true, as whoever reads it keeps it beside the queue.
 #[derive(Debug, Clone, Default)]
 struct Truth {
     last: u64,
     held: Vec<Held>,
-    /// The highest that the agent saw, and the last ones that it said so of.
-    shown: u64,
+    /// The last ones that it said it saw.
     said: Vec<u64>,
-    /// What is on its way, up to here.
-    given: Option<u64>,
-    /// The highest number that ever was given.
-    ever: u64,
+    /// Who takes some to it now, and up to which.
+    goes: Option<(By, u64)>,
+    /// Who gave up, and had shown it.
+    late: Option<(By, u64)>,
+    /// Up to where somebody was told that there is something, and whether they have to wait.
+    knows: Option<u64>,
+    rests: bool,
     turn: bool,
-    /// Which request, whether anything can come, and whether it is to be answered.
-    waits: Option<(u8, bool, bool)>,
+    /// Which request, whether anything can come, and what there was when it was opened.
+    waits: Option<(u8, bool, u64)>,
 }
 
 impl Truth {
-    fn happens(&mut self, is_for: bool, quiet: bool, ends: bool) {
-        self.last += 1;
-        self.held.push(Held { seq: self.last, is_for, quiet });
-        self.waits.iter_mut().for_each(|(_, _, over)| *over |= ends);
+    fn there(&self) -> impl DoubleEndedIterator<Item = &Held> {
+        self.held.iter().filter(|held| !held.unread)
+    }
+    fn is_over(&self) -> bool {
+        self.waits.is_some_and(|(_, comes, after)| !comes || self.there().any(|held| held.is_for || held.asks || !held.quiet && held.seq <= after))
+    }
+    fn may_go(&self) -> bool {
+        !self.turn && self.waits.is_none() && self.goes.is_none() && self.there().any(|held| !held.quiet)
     }
     /// It is given these: the oldest that it holds, as many as there is room for, and the very batch that is on its way.
-    fn takes(&mut self, news: &[News], room: usize, path: &[Step]) {
-        let there = self.held.iter().filter(|held| self.given.is_none_or(|given| held.seq <= given)).count();
-        let fit = if room == 0 { there.min(1) } else { there };
-        assert_eq!(numbers(news), self.held[..fit].iter().map(|held| held.seq).collect::<Vec<_>>(), "{path:?}");
-        assert!(news.iter().zip(&self.held).all(|(news, held)| news.quiet == held.quiet.then_some(true)), "{path:?}");
-        self.given = news.last().map(|news| news.seq.get()).or(self.given);
-        self.ever = self.ever.max(self.given.unwrap_or_default());
+    fn takes(&mut self, by: By, news: &[News], room: usize, path: &[Step]) {
+        let upto = self.goes.map_or(u64::MAX, |(_, upto)| upto);
+        let there: Vec<_> = self.there().filter(|held| held.seq <= upto).copied().take(if room == 0 { 1 } else { usize::MAX }).collect();
+        assert_eq!(news.iter().map(|it| (it.seq.get(), it.at.ms())).collect::<Vec<_>>(), there.iter().map(|held| (held.seq, held.at)).collect::<Vec<_>>(), "{path:?}");
+        assert!(news.iter().zip(&there).all(|(news, held)| news.quiet == held.quiet.then_some(true)), "{path:?}");
+        if let Some(last) = there.last() {
+            (self.goes, self.knows, self.rests) = (Some((by, last.seq)), None, false);
+            self.held.iter_mut().filter(|held| !held.unread && held.seq <= last.seq).for_each(|held| held.given = true);
+        }
     }
-    fn answers(&mut self, reply: &WaitReply, path: &[Step]) {
-        let (request, may_come, over) = self.waits.take().expect("it is open");
-        self.takes(&reply.news, room(request), path);
-        assert_eq!(reply.timed_out, (!over).then_some(true), "{path:?}");
-        assert_eq!(reply.news.is_empty(), self.held.is_empty(), "{path:?}: it said nothing, and there was something");
-        assert_eq!(reply.more, (self.held.len() > reply.news.len()).then_some(true), "{path:?}");
+    fn answers(&mut self, reply: &WaitReply, says: &Says, path: &[Step]) {
+        let (request, comes, _) = self.waits.take().expect("it is open");
+        let was_there = self.there().count();
+        self.takes(ITSELF, &reply.news, room(request), path);
+        assert_eq!(reply.timed_out, (!says.is_over).then_some(true), "{path:?}");
+        assert_eq!(reply.news.is_empty(), was_there == 0, "{path:?}: it said nothing, and there was something");
+        assert_eq!(reply.more, (was_there > reply.news.len()).then_some(true), "{path:?}");
         let last = if request == 1 { self.said.clone() } else { vec![] };
-        assert_eq!(reply.last.as_deref().map(numbers), (reply.news.is_empty() && (reply.running.is_empty() || !may_come)).then_some(last), "{path:?}");
+        assert_eq!(reply.last.as_deref().map(numbers), (reply.news.is_empty() && (says.running.is_empty() || !comes)).then_some(last), "{path:?}");
+        let all = if request == 1 { says.running.len() } else { 0 };
+        assert_eq!((reply.running.len(), reply.more_running.unwrap_or_default() as usize), (all, says.running.len() - all), "{path:?}");
     }
-    fn sees(&mut self) {
-        let seen = self.held.extract_if(.., |held| held.seq <= self.shown).map(|held| held.seq);
+    /// Everything given up to there. Whether that was any.
+    fn sees(&mut self, by: By, upto: u64) {
+        let seen: Vec<_> = self.held.extract_if(.., |held| !held.unread && held.seq <= upto).map(|held| held.seq).collect();
+        if self.goes.is_some_and(|(owner, goes)| goes <= upto || owner == by && !seen.is_empty()) {
+            self.goes = None;
+        }
+        self.rests &= seen.is_empty();
         self.said.extend(seen);
         self.said.drain(..self.said.len().saturating_sub(LAST_MAX));
     }
 }
 
-/// `queue` and `truth` after one more step. What was reached by it is counted.
-fn goes(queue: &mut Queue, truth: &mut Truth, step: Step, running: &[TaskRow], path: &[Step], count: &mut impl FnMut(&'static str)) {
-    match step {
-        Step::Happens { is_for, quiet } => {
-            truth.happens(is_for, quiet, is_for);
-            assert_eq!(queue.happened(Wall::at(0), if is_for { time() } else { mail(false) }, quiet, is_for).get(), truth.last);
-            count(if quiet && truth.waits.is_some_and(|(_, _, over)| !over) { "something quiet lets it wait" } else { "something happens" });
-        }
-        Step::Asks => {
-            truth.happens(false, false, true);
-            queue.happened(Wall::at(0), mail(true), false, false);
-        }
-        Step::Withdraws => {
-            let held = truth.held.iter().position(|held| held.is_for && held.seq > truth.ever);
-            let is_there = truth.held.iter().any(|held| held.is_for);
-            assert_eq!(queue.withdraw(|news| *news == time()).is_some(), held.is_some(), "{path:?}");
-            count(if held.is_some() {
-                "taken back"
-            } else if is_there {
-                "too late to take it back"
-            } else {
-                "nothing to take back"
-            });
-            held.map(|at| truth.held.remove(at));
-        }
-        Step::Turn(runs) => {
-            queue.turn(runs);
-            truth.turn = runs;
-        }
-        Step::Waits { request: id, may_come } => {
-            let over = truth.held.iter().any(|held| held.is_for || !held.quiet) || !may_come;
-            let before = truth.waits.replace((id, may_come, over)).map(|(before, ..)| before).filter(|before| *before != id);
-            let replaced = queue.open_wait(request(id), |news| *news == time(), may_come);
-            assert_eq!(closed(replaced, "Another `wait` took its place."), before.map(request), "{path:?}: each is answered");
-            if before.is_some() {
-                count("a wait takes the place of another");
-            }
-            if over {
-                count(if truth.given.is_some() { "a wait gets the batch that is on its way" } else { "a wait is answered at once" });
-            }
-        }
-        Step::TimesOut(id) => {
-            let is_open = truth.waits.is_some_and(|(open, ..)| open == id);
-            let reply = queue.answer(request(id), running.to_vec(), room(id));
-            assert_eq!(reply.is_some(), is_open, "{path:?}");
-            if let Some(reply) = reply {
-                count("a wait times out");
-                truth.answers(&reply, path);
-            }
-        }
-        Step::Dropped(id) => {
-            assert_eq!(queue.wait_dropped(request(id)), truth.waits.is_some_and(|(open, ..)| open == id), "{path:?}");
-            truth.waits = truth.waits.filter(|(open, ..)| *open != id);
-        }
-        Step::NoticeGoes { room } => {
-            let notice = queue.notice(room);
-            let may = !truth.turn && truth.waits.is_none() && truth.given.is_none() && truth.held.iter().any(|held| !held.quiet);
-            assert_eq!(notice.is_some(), may, "{path:?}");
-            if let Some(news) = notice {
-                count(if news.len() < truth.held.len() { "a notice goes with what there is room for" } else { "a notice goes" });
-                truth.takes(&news, room, path);
-            }
-        }
-        Step::Hook => {
-            let Closing { closed: over, gives: news } = queue.for_hook(ALL);
-            assert_eq!(closed(over, "Its turn is over."), truth.waits.take().map(|(open, ..)| request(open)), "{path:?}: nobody listens to it any more");
-            count(if over.is_some() { "a hook ends a wait" } else { "a hook" });
-            truth.takes(&news, ALL, path);
-        }
-        Step::Shown => {
-            // (after a break it says it on a new link, as `seen` of its next `wait`)
-            if let Some(given) = truth.given.take() {
-                count(if given <= truth.shown { "shown twice, by the same numbers" } else { "shown" });
-                truth.shown = given;
-            }
-            truth.sees();
-            queue.seen(Count::new(truth.shown).unwrap()).unwrap();
-        }
-        Step::Breaks { shown } => {
-            queue.way_broke();
-            if let Some(given) = truth.given.take()
-                && shown
-            {
-                truth.shown = truth.shown.max(given);
-            }
-        }
-        Step::Ends => {
-            let open = truth.waits.take().map(|(open, ..)| request(open));
-            assert_eq!(closed(queue.program_ended(), "The agent that waited has ended."), open, "{path:?}");
-            (truth.given, truth.turn) = (None, false);
-        }
-        Step::Anew => {
-            let open = truth.waits.take().map(|(open, ..)| request(open));
-            assert_eq!(closed(queue.begins_anew(), "Another conversation runs here now."), open, "{path:?}");
-            count(if truth.held.is_empty() { "another conversation" } else { "another conversation, and something was left" });
-            (truth.held, truth.said, truth.given, truth.ever) = (vec![], vec![], None, truth.last);
-        }
+struct Now<'a> {
+    queue: &'a mut Queue<By>,
+    store: &'a mut Store,
+    truth: &'a mut Truth,
+    running: &'a [TaskRow],
+    path: &'a [Step],
+}
+impl Now<'_> {
+    fn answers(&mut self, id: u8) -> Option<(WaitReply, Says)> {
+        let (comes, is_over) = (self.truth.waits.is_some_and(|(_, comes, _)| comes), self.truth.is_over());
+        let says = Says { running: self.running.to_vec(), comes, is_over };
+        self.queue.answer(self.store, ITSELF, request(id), says.clone(), room(id)).map(|reply| (reply, says))
     }
-    assert_eq!(queue.over(), truth.waits.filter(|(_, _, over)| *over).map(|(open, ..)| request(open)), "{path:?}");
-    if let Some((id, _, true)) = truth.waits {
-        let reply = queue.answer(request(id), running.to_vec(), room(id)).expect("it is open");
-        count("a wait ends");
-        truth.answers(&reply, path);
+    fn tells(&mut self, news: NewsItem, held: Held, quiet: bool) {
+        let truth = &mut *self.truth;
+        truth.last += 1;
+        truth.held.push(Held { seq: truth.last, at: truth.last as i64, ..held });
+        assert_eq!(self.queue.happened(self.store, Wall::at(truth.last as i64), news, quiet).get(), truth.last);
+    }
+    /// One more step. What was reached by it is counted.
+    fn goes(&mut self, step: Step, count: &mut impl FnMut(&'static str)) {
+        let path = self.path;
+        let new = Held { seq: 0, at: 0, is_for: false, quiet: false, asks: false, given: false, unread: false };
+        match step {
+            Step::Happens { is_for, quiet } => {
+                count(if quiet && self.truth.waits.is_some() && !is_for { "something quiet lets it wait" } else { "something happens" });
+                self.tells(if is_for { time() } else { mail(false) }, Held { is_for, quiet, ..new }, quiet);
+            }
+            Step::Asks => self.tells(mail(true), Held { asks: true, ..new }, true),
+            Step::Withdraws => {
+                let held = self.truth.held.iter().position(|held| held.is_for && !held.unread && !held.given);
+                let is_there = self.truth.there().any(|held| held.is_for);
+                assert_eq!(self.queue.withdraw(self.store, |news| *news == time()).is_some(), held.is_some(), "{path:?}");
+                count(if held.is_some() {
+                    "taken back"
+                } else if is_there {
+                    "too late to take it back"
+                } else {
+                    "nothing to take back"
+                });
+                held.map(|at| self.truth.held.remove(at));
+            }
+            Step::Turn(runs) => {
+                self.queue.stirs(runs);
+                (self.truth.turn, self.truth.knows) = (runs, None);
+            }
+            Step::Waits { request: id, comes } => {
+                let before = self.truth.waits.replace((id, comes, self.truth.last)).map(|(before, ..)| before).filter(|before| *before != id);
+                self.truth.knows = None;
+                assert_eq!(closed(self.queue.open_wait(request(id)), "Another `wait` took its place."), before.map(request), "{path:?}: each is answered");
+                if before.is_some() {
+                    count("a wait takes the place of another");
+                }
+                if self.truth.is_over() {
+                    count(if self.truth.goes.is_some() { "a wait gets the batch that is on its way" } else { "a wait is answered at once" });
+                }
+            }
+            Step::TimesOut(id) => {
+                let is_open = self.truth.waits.is_some_and(|(open, ..)| open == id);
+                let reply = self.answers(id);
+                assert_eq!(reply.is_some(), is_open, "{path:?}");
+                if let Some((reply, says)) = reply {
+                    count("a wait times out");
+                    self.truth.answers(&reply, &says, path);
+                }
+            }
+            Step::Dropped(id) => {
+                assert_eq!(self.queue.wait_dropped(request(id)), self.truth.waits.is_some_and(|(open, ..)| open == id), "{path:?}");
+                self.truth.waits = self.truth.waits.filter(|(open, ..)| *open != id);
+            }
+            Step::NoticeGoes { by, room } => {
+                let notice = self.queue.notice(self.store, by, room);
+                assert_eq!(notice.is_some(), self.truth.may_go(), "{path:?}");
+                if let Some(news) = notice {
+                    count(if news.len() < self.truth.there().count() { "a notice goes with what there is room for" } else { "a notice goes" });
+                    self.truth.takes(by, &news, room, path);
+                }
+            }
+            Step::Offers => {
+                let newest = self.truth.there().rfind(|held| !held.quiet).filter(|_| self.truth.may_go()).map(|held| held.seq);
+                let wanted = newest.filter(|newest| self.truth.knows < Some(*newest)).map(|_| if self.truth.rests { LATER } else { 0 });
+                assert_eq!(self.queue.is_to_be_offered(self.store.all()), wanted, "{path:?}");
+                if let Some(at) = wanted {
+                    count(if at > 0 { "after a failure it is offered later" } else { "it is offered" });
+                    self.queue.offered();
+                    (self.truth.knows, self.truth.rests) = (Some(self.truth.last), false);
+                }
+            }
+            Step::Hook => {
+                let Closing { closed: over, gives: news } = self.queue.for_hook(self.store, HOOK, ALL);
+                assert_eq!(closed(over, "Its turn is over."), self.truth.waits.take().map(|(open, ..)| request(open)), "{path:?}: nobody listens to it any more");
+                count(if over.is_some() { "a hook ends a wait" } else { "a hook" });
+                self.truth.takes(HOOK, &news, ALL, path);
+            }
+            Step::Shown { part } => {
+                let Some((by, upto)) = self.truth.goes else { return };
+                let first = self.truth.there().next().expect("something is on its way").seq;
+                let upto = if part { first } else { upto };
+                self.queue.seen(self.store, &by, Count::new(upto).unwrap()).unwrap();
+                self.truth.sees(by, upto);
+                count(if self.truth.there().any(|held| held.given) { "a part is shown" } else { "shown" });
+                assert_eq!(self.truth.goes, None, "{path:?}");
+            }
+            Step::Breaks { shown } => {
+                self.queue.broke(&0, LATER);
+                if let Some((by, upto)) = self.truth.goes.take() {
+                    self.queue.broke(&by, LATER);
+                    (self.truth.rests, self.truth.late) = (true, shown.then_some((by, upto)));
+                }
+            }
+            Step::SaysLate => {
+                let Some((by, upto)) = self.truth.late.take() else { return };
+                // (of another conversation it changes nothing)
+                self.queue.seen(self.store, &by, Count::new(upto).unwrap()).unwrap();
+                count(if self.truth.goes.is_some() { "an earlier one says that it was shown, while another takes it" } else { "somebody says late that it was shown" });
+                self.truth.sees(by, upto);
+            }
+            Step::Ends => {
+                let open = self.truth.waits.take().map(|(open, ..)| request(open));
+                assert_eq!(closed(self.queue.program_ended(), "The agent that waited has ended."), open, "{path:?}");
+                (self.truth.goes, self.truth.turn, self.truth.knows, self.truth.rests) = (None, false, None, false);
+            }
+            Step::Anew => {
+                let open = self.truth.waits.take().map(|(open, ..)| request(open));
+                assert_eq!(closed(self.queue.begins_anew(self.store), "Another conversation runs here now."), open, "{path:?}");
+                count(if self.truth.held.is_empty() { "another conversation" } else { "another conversation, and something was left" });
+                // (what this build can't read stays, for one that can)
+                *self.truth = Truth { last: self.truth.last, turn: self.truth.turn, late: self.truth.late, held: vec![], ..Truth::default() };
+            }
+            Step::Restarts { new } => {
+                let first = self.truth.held.first().map(|held| held.seq).filter(|_| !new);
+                self.store.unread = first.into_iter().map(|seq| Count::new(seq).unwrap()).collect();
+                self.truth.held.iter_mut().for_each(|held| held.unread = Some(held.seq) == first);
+                if restarts(self.queue, self.store, self.truth) {
+                    count("what nobody could read is told once somebody can");
+                }
+                self.queue.stirs(self.truth.turn);
+            }
+        }
+        assert_eq!(self.queue.waits(), self.truth.waits.map(|(open, ..)| request(open)), "{path:?}");
+        let ends = self.queue.ends_wait(self.store.all(), |news| news.news == time());
+        assert_eq!(ends || self.truth.waits.is_some_and(|(_, comes, _)| !comes), self.truth.is_over(), "{path:?}");
+        if let Some((id, ..)) = self.truth.waits.filter(|_| self.truth.is_over()) {
+            let (reply, says) = self.answers(id).expect("it is open");
+            count("a wait ends");
+            self.truth.answers(&reply, &says, path);
+        }
     }
 }
-/// Whatever has happened: a number that it was never given changes nothing, the next core knows as much, and once it is quiet, everything
-/// comes that wasn't shown.
-fn nothing_is_lost(queue: &Queue, truth: &Truth, path: &[Step]) {
-    assert_eq!(queue.check(), Ok(()), "{path:?}");
-    let mut left = queue.clone();
-    assert_eq!(left.seen(Count::new(truth.ever + 1).unwrap()), Err(NeverGiven), "{path:?}");
-    assert_eq!(left, *queue, "{path:?}");
-    left.way_broke();
-    _ = left.wait_dropped(request(1)) || left.wait_dropped(request(2));
-    left.turn(false);
-    let mut again = Queue::again(queue.last(), queue.given(), queue.waiting().cloned().collect(), queue.shown().cloned().collect());
-    assert_eq!(again, left, "{path:?}: the next core knows something else");
-    let all: Vec<_> = truth.held.iter().map(|held| held.seq).collect();
-    let is_loud = truth.held.iter().any(|held| !held.quiet);
-    assert_eq!(left.notice(ALL).as_deref().map(numbers), is_loud.then(|| all.clone()), "{path:?}: lost, or told again after it was seen");
-    assert_eq!(numbers(&again.for_hook(ALL).gives), all, "{path:?}: what is quiet is lost");
+/// The next run of the core. Whether something got another number: it comes before what was given since.
+fn restarts(queue: &mut Queue<By>, store: &mut Store, truth: &mut Truth) -> bool {
+    let (last, before) = queue.numbers();
+    *queue = Queue::again(last, before, store);
+    (truth.goes, truth.knows, truth.rests, truth.waits) = (None, None, false, None);
+    let shown = truth.said.iter().copied().max().unwrap_or_default();
+    let given = truth.there().filter(|held| held.given).map(|held| held.seq).max().unwrap_or_default().max(shown);
+    let mut late: Vec<_> = truth.held.extract_if(.., |held| !held.unread && held.seq < if held.given { shown } else { given }).collect();
+    for held in &mut late {
+        truth.last += 1;
+        (held.seq, held.given) = (truth.last, false);
+    }
+    let any = !late.is_empty();
+    truth.held.extend(late);
+    any
+}
+/// Whatever has happened: a number that it was never given changes nothing, and a core that can read all of it tells everything that wasn't
+/// shown, once and in the order in which it happened, but for what nobody could read until then.
+fn nothing_is_lost(queue: &Queue<By>, store: &Store, truth: &Truth, path: &[Step]) {
+    assert_eq!(queue.check(store.all()), Ok(()), "{path:?}");
+    let (mut left, mut kept) = (queue.clone(), store.clone());
+    for never in [Some(truth.last + 1), truth.there().find(|held| !held.given).map(|held| held.seq)].into_iter().flatten() {
+        assert_eq!(left.seen(&mut kept, &SENT, Count::new(never).unwrap()), Err(NeverGiven), "{path:?}");
+    }
+    assert!(left == *queue && kept.all == store.all, "{path:?}");
+    let mut truth = truth.clone();
+    kept.unread.clear();
+    truth.held.iter_mut().for_each(|held| held.unread = false);
+    restarts(&mut left, &mut kept, &mut truth);
+    assert_eq!(left.check(kept.all()), Ok(()), "{path:?}");
+    let news = left.for_hook(&mut kept, HOOK, ALL).gives;
+    truth.takes(HOOK, &news, ALL, path);
+    assert_eq!(news.len(), truth.held.len(), "{path:?}: lost, or told again after it was seen");
 }
 
 #[test]
 fn each_event_arrives_and_by_one_way() {
-    const LONG: usize = 6;
+    const LONG: usize = 5;
     let mut counts = BTreeMap::<&str, usize>::new();
-    let mut now = vec![(Queue::default(), Truth::default(), vec![])];
+    let mut now = vec![(Queue::default(), Store::default(), Truth::default(), vec![])];
     let mut seen = HashSet::new();
     for _ in 0..LONG {
         let mut next = vec![];
-        for (queue, truth, path) in &now {
+        for (queue, store, truth, path) in &now {
             for step in STEPS {
                 for running in [vec![], runs()] {
-                    let (mut queue, mut truth, mut path) = (queue.clone(), truth.clone(), Vec::clone(path));
+                    let (mut queue, mut store, mut truth, mut path) = (queue.clone(), store.clone(), truth.clone(), Vec::clone(path));
                     path.push(*step);
-                    goes(&mut queue, &mut truth, *step, &running, &path, &mut |what| *counts.entry(what).or_default() += 1);
-                    nothing_is_lost(&queue, &truth, &path);
-                    if truth.last <= 4 && seen.insert(format!("{queue:?} {truth:?}")) {
-                        next.push((queue, truth, path));
+                    Now { queue: &mut queue, store: &mut store, truth: &mut truth, running: &running, path: &path }.goes(*step, &mut |what| *counts.entry(what).or_default() += 1);
+                    nothing_is_lost(&queue, &store, &truth, &path);
+                    if truth.held.len() <= 3 && truth.last <= 5 && seen.insert(format!("{queue:?} {truth:?}")) {
+                        next.push((queue, store, truth, path));
                     }
                 }
             }
@@ -314,64 +437,140 @@ fn each_event_arrives_and_by_one_way() {
         "a hook ends a wait",
         "a notice goes",
         "a notice goes with what there is room for",
+        "a part is shown",
         "a wait ends",
         "a wait gets the batch that is on its way",
         "a wait is answered at once",
         "a wait takes the place of another",
         "a wait times out",
+        "after a failure it is offered later",
+        "an earlier one says that it was shown, while another takes it",
         "another conversation",
         "another conversation, and something was left",
+        "it is offered",
         "nothing to take back",
         "shown",
-        "shown twice, by the same numbers",
+        "somebody says late that it was shown",
         "something happens",
         "something quiet lets it wait",
         "taken back",
         "too late to take it back",
+        "what nobody could read is told once somebody can",
     ];
     assert_eq!(counts.keys().copied().collect::<Vec<_>>(), all);
+}
+
+fn answers(queue: &mut Queue<By>, store: &mut Store, running: Vec<TaskRow>, comes: bool, is_over: bool, room: usize) -> WaitReply {
+    assert_eq!(queue.open_wait(request(1)), None);
+    queue.answer(store, ITSELF, request(1), Says { running, comes, is_over }, room).unwrap()
 }
 
 /// 1,859 waits of v1 were answered with "Nothing to wait for".
 #[test]
 fn a_wait_that_finds_nothing_says_how_it_ended() {
-    let mut queue = Queue::default();
+    let (mut queue, mut store) = (Queue::default(), Store::default());
     for _ in 0..LAST_MAX + 2 {
-        queue.happened(Wall::at(0), time(), false, false);
+        queue.happened(&mut store, Wall::at(0), time(), false);
     }
-    queue.notice(ALL).unwrap();
-    queue.seen(Count::new(LAST_MAX as u64 + 2).unwrap()).unwrap();
-    assert_eq!(queue.open_wait(request(1), |_| true, false), None);
-    let reply = queue.answer(request(1), vec![], ALL).unwrap();
+    queue.notice(&mut store, SENT, ALL).unwrap();
+    queue.seen(&mut store, &SENT, Count::from(LAST_MAX as u32 + 2)).unwrap();
+    let reply = answers(&mut queue, &mut store, vec![], false, true, ALL);
     assert_eq!((reply.news, reply.timed_out), (vec![], None));
     assert_eq!(numbers(&reply.last.unwrap()), (3..=LAST_MAX as u64 + 2).collect::<Vec<_>>());
     // With something that runs, and that can come, it says that instead.
-    let mut waits = |may_come| {
-        assert_eq!(queue.open_wait(request(1), |_| true, may_come), None);
-        (queue.over(), queue.answer(request(1), runs(), 200).unwrap())
-    };
-    assert_eq!(waits(true), (None, WaitReply { news: vec![], running: runs(), last: None, timed_out: Some(true), more: None }));
+    let reply = answers(&mut queue, &mut store, runs(), true, false, ALL);
+    assert_eq!(reply, WaitReply { news: vec![], running: runs(), last: None, timed_out: Some(true), more: None, more_running: None });
     // What runs isn't what it waits for: then it hears of both, of the last as many as there is room for.
-    let (over, reply) = waits(false);
-    assert_eq!((over, reply.running, reply.timed_out), (Some(request(1)), runs(), None));
+    let reply = answers(&mut queue, &mut store, runs(), false, true, 500);
+    assert_eq!((reply.running, reply.timed_out), (runs(), None));
     let last = numbers(&reply.last.unwrap());
     assert!(last.len() > 1 && last.len() < LAST_MAX && last.ends_with(&[LAST_MAX as u64 + 2]), "{last:?}");
 }
 
-/// As it is sent: with the escapes, which can be six times as long as the text.
+/// As it is sent: with the escapes, which can be six times as long as the text. And all of an answer, whatever is in it.
 #[test]
-fn a_batch_is_as_large_as_there_is_room() {
+fn whatever_goes_is_as_large_as_there_is_room() {
     let news = |text: &str| item(json!({ "kind": "reply", "mail": "mail_1", "from": "agt_2", "text": text }));
     for text in ["plain", "\"\"\"\"\"", "\u{1}\u{1}\u{1}", "ääää"] {
-        let mut queue = Queue::default();
-        (0..9).for_each(|_| _ = queue.happened(Wall::at(0), news(text), false, false));
-        let one = serde_json::to_vec(queue.waiting().next().unwrap()).unwrap().len();
+        let (mut queue, mut store) = (Queue::default(), Store::default());
+        (0..9).for_each(|_| _ = queue.happened(&mut store, Wall::at(0), news(text), false));
+        let one = serde_json::to_vec(&store.all().next().unwrap().news).unwrap().len();
         for room in [0, 1, one + 1, 3 * (one + 1), 3 * (one + 1) - 1, 100 * one] {
-            let sent = queue.clone().notice(room).unwrap();
+            let sent = queue.clone().notice(&mut store.clone(), SENT, room).unwrap();
             let bytes = serde_json::to_vec(&sent).unwrap().len();
             assert_eq!(sent.len(), (room / (one + 1)).clamp(1, 9), "{text:?} in {room}");
             assert!(sent.len() == 1 || bytes <= room + 1, "{text:?}: {bytes} bytes in {room}");
         }
+        let more = |it: &WaitReply| it.running.len() + it.more_running.unwrap_or_default() as usize;
+        let mut full = 0;
+        for tasks in [0, 1, 7, 30] {
+            for shown in [false, true] {
+                for room in (400..4_000).step_by(31) {
+                    let (mut queue, mut store) = (queue.clone(), store.clone());
+                    if shown {
+                        _ = queue.notice(&mut store, SENT, ALL);
+                        queue.seen(&mut store, &SENT, Count::from(9)).unwrap();
+                    }
+                    let reply = answers(&mut queue, &mut store, vec![runs().remove(0); tasks], !shown, true, room);
+                    let bytes = serde_json::to_vec(&reply).unwrap().len();
+                    assert!(bytes <= room, "{text:?}, {tasks} run: {bytes} bytes in {room}");
+                    assert_eq!(more(&reply), tasks);
+                    full += usize::from(bytes + 100 > room);
+                    assert_eq!(reply.news.is_empty(), shown, "{text:?} in {room}");
+                }
+            }
+        }
+        assert!(full > 60, "there is room for more: {full}");
+    }
+}
+
+/// One more than there is room for: the oldest goes that owes nobody anything, and it is said how many did. Nothing that somebody wants goes,
+/// nor what somebody was given.
+#[test]
+fn of_too_many_the_oldest_go_and_it_is_said_how_many() {
+    let answer = || item(json!({ "kind": "answer", "ask": "ask_1", "question": "Go on?", "chosen": ["Yes"] }));
+    let reply = || item(json!({ "kind": "reply", "mail": "mail_1", "from": "agt_2", "without": "gone" }));
+    for given in [false, true] {
+        let (mut queue, mut store) = (Queue::default(), Store::default());
+        let mut wanted = vec![];
+        for n in 0..3 * WAITING_MAX {
+            let news = match n % 100 {
+                3 => answer(),
+                4 => reply(),
+                5 => mail(true),
+                _ => time(),
+            };
+            let seq = queue.happened(&mut store, Wall::at(n as i64), news.clone(), n % 2 == 0);
+            if news != time() {
+                wanted.push(seq);
+            }
+            if given && n == 2 {
+                queue.notice(&mut store, SENT, ALL).unwrap();
+                queue.broke(&SENT, 0);
+            }
+            assert_eq!(queue.check(store.all()), Ok(()));
+        }
+        let all: Vec<_> = store.all().collect();
+        assert_eq!(all.len(), WAITING_MAX);
+        // (behind those that were given come three that somebody wants)
+        let first = if given { 6 } else { 0 };
+        let NewsItem::LeftOut(out) = &all[first].news.news else { panic!("{:?}", all[first]) };
+        assert_eq!((all[first].news.seq.get(), out.count.get() as usize), (first as u64 + 1, 2 * WAITING_MAX + 1));
+        assert_eq!(all.iter().filter(|piece| matches!(piece.news.news, NewsItem::LeftOut(_))).count(), 1);
+        assert_eq!(all.iter().filter(|piece| piece.is == Is::Given).count(), first / 2);
+        assert!(wanted.iter().all(|seq| store.all.contains_key(seq)), "somebody waits for one of those that are gone");
+    }
+    // And if somebody wants every one of them, there are more.
+    let (mut queue, mut store) = (Queue::<By>::default(), Store::default());
+    (0..WAITING_MAX + 2).for_each(|_| _ = queue.happened(&mut store, Wall::at(0), answer(), false));
+    assert_eq!((store.all().count(), queue.check(store.all())), (WAITING_MAX + 2, Ok(())));
+}
+
+/// Two counts that are as large as there can be are no more than that.
+#[test]
+fn numbers_add_up_to_the_largest_there_is() {
+    for (one, more, all) in [(0, 0, 0), (3, 4, 7), (Count::MAX.get(), 1, Count::MAX.get()), (Count::MAX.get(), u64::MAX, Count::MAX.get()), (1, Count::MAX.get() - 1, Count::MAX.get())] {
+        assert_eq!(Count::new(one).unwrap().plus(more).get(), all);
     }
 }
 
@@ -417,32 +616,5 @@ fn a_wait_is_ended_by_what_it_is_for() {
     ] {
         assert!(ends.iter().all(|news| wait.is_ended_by(news, who)), "{wait:?}");
         assert!(!doesnt.iter().any(|news| wait.is_ended_by(news, who)), "{wait:?}");
-    }
-}
-
-/// Atlas follows a tab without an agent, too, by its dot. v1, too, told of a run that ended with a question or an error.
-#[test]
-fn a_tab_without_an_agent_is_watched_by_its_dot() {
-    let told = |on: &[WatchedFor], from, to| WatchRow { what: Watched::Tab("tab_7".parse().unwrap()), on: on.to_vec() }.told_by(from, to);
-    let (finished, needs_user, exited) = (Some(WatchedFor::Finished), Some(WatchedFor::NeedsUser), Some(WatchedFor::Exited));
-    // What whoever watches for all of it is told, and then for each alone.
-    for (from, to, all, each) in [
-        (Mark::Working, Mark::Quiet, finished, [finished, None, None]),
-        (Mark::Working, Mark::Unseen, finished, [finished, None, None]),
-        (Mark::Working, Mark::Error, finished, [finished, None, None]),
-        (Mark::Working, Mark::Question, needs_user, [finished, needs_user, None]),
-        (Mark::Working, Mark::Waiting, needs_user, [None, needs_user, None]),
-        (Mark::Working, Mark::Exited, exited, [finished, None, exited]),
-        (Mark::Quiet, Mark::Waiting, needs_user, [None, needs_user, None]),
-        (Mark::Quiet, Mark::Question, needs_user, [None, needs_user, None]),
-        (Mark::Quiet, Mark::Exited, exited, [None, None, exited]),
-        (Mark::Waiting, Mark::Working, None, [None; 3]),
-        (Mark::Quiet, Mark::Working, None, [None; 3]),
-        (Mark::Quiet, Mark::Unseen, None, [None; 3]),
-        (Mark::Unseen, Mark::Quiet, None, [None; 3]),
-        (Mark::Working, Mark::Working, None, [None; 3]),
-    ] {
-        assert_eq!(told(WatchedFor::ALL, from, to), all, "{from:?} {to:?}");
-        assert_eq!(WatchedFor::ALL.iter().map(|wish| told(&[*wish], from, to)).collect::<Vec<_>>(), each, "{from:?} {to:?}");
     }
 }

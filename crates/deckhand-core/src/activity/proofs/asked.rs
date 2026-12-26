@@ -65,8 +65,9 @@ struct Asking {
 fn ask(n: usize, timeout_ms: Option<u64>) -> AskUser {
     serde_json::from_value(json!({ "question": format!("Question {n}?"), "options": [{ "label": "Yes" }, { "label": "No" }], "timeout_ms": timeout_ms })).unwrap()
 }
-fn says(ask: AskId, chosen: &[&str], text: Option<&str>) -> AskAnswer {
-    AskAnswer { ask, chosen: Some(chosen.iter().map(|it| Line::new(*it).unwrap()).collect()), text: text.map(|text| Text::new(text).unwrap()) }
+/// `chosen`: the places of the options in the question.
+fn says(ask: AskId, chosen: &[u32], text: Option<&str>) -> AskAnswer {
+    AskAnswer { ask, chosen: Some(chosen.to_vec()), text: text.map(|text| Text::new(text).unwrap()) }
 }
 impl Team {
     /// What waits for the user, as they see it.
@@ -131,7 +132,7 @@ impl Asking {
                 let all = self.team.questions();
                 let ask = all.iter().find(|row| matches!(&row.asked, Asked::Question(it) if it.question.as_str() == format!("Question {n}?"))).unwrap().ask;
                 let text = format!("Answer {n}.");
-                let answer = if declines { says(ask, &[], None) } else { says(ask, &["Yes"], Some(&text)) };
+                let answer = if declines { says(ask, &[], None) } else { says(ask, &[0], Some(&text)) };
                 self.team.user(answer.clone()).unwrap();
                 assert_eq!(self.team.user(answer).unwrap_err().code(), ErrorCode::AlreadyAnswered, "it has one end");
                 let (reply, news) = if declines { ("declined".into(), format!("{n} []")) } else { (format!("[\"Yes\"] {text}"), format!("{n} [\"Yes\"] {text}")) };
@@ -271,10 +272,10 @@ fn only_what_was_asked_for_can_be_answered() {
     for (more, refused, takes, comes) in [
         (json!({}), vec![], (vec![], Some("Port 3000.")), "[] Port 3000."),
         (json!({ "only_options": true }), vec![], (vec![], Some("It is.")), "[] It is."),
-        (json!({ "options": options }), vec![(vec!["Maybe"], None), (vec!["Yes", "No"], None)], (vec!["Yes", "Yes"], None), "[\"Yes\"] "),
+        (json!({ "options": options }), vec![(vec![3], None), (vec![0, 1], None)], (vec![0, 0], None), "[\"Yes\"] "),
         (json!({ "options": options }), vec![], (vec![], Some("Both.")), "[] Both."),
-        (json!({ "options": options, "only_options": true }), vec![(vec!["Yes"], Some("But.")), (vec![], Some("No idea."))], (vec!["Later"], Some("  ")), "[\"Later\"] "),
-        (json!({ "options": options, "several": true }), vec![(vec!["Yes", "Maybe"], None)], (vec!["No", "Yes"], Some("Soon.")), "[\"No\", \"Yes\"] Soon."),
+        (json!({ "options": options, "only_options": true }), vec![(vec![0], Some("But.")), (vec![], Some("No idea."))], (vec![2], Some("  ")), "[\"Later\"] "),
+        (json!({ "options": options, "several": true }), vec![(vec![0, u32::MAX], None)], (vec![1, 0], Some("Soon.")), "[\"Yes\", \"No\"] Soon."),
     ] {
         let mut ask = json!({ "question": "Which?" });
         ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -306,7 +307,7 @@ fn a_question_is_shown_to_the_user_alone() {
     assert_eq!((row.tab, row.session, row.project), (Some(TabId::here(1_u64)), Some(SessionId::here(1_u64)), Some(ProjectId::here(1_u64))));
     for token in [testing::for_agent(1), testing::for_agent(2), testing::for_script()] {
         let mut who = team.desk.program(token);
-        team.desk.asks(&mut who, says(row.ask, &["Yes"], None));
+        team.desk.asks(&mut who, says(row.ask, &[0], None));
         assert_eq!(answer::<AskAnswer>(&mut team.desk, &mut who).unwrap_err().code(), ErrorCode::UserOnly);
     }
     for (who, sees) in
@@ -331,10 +332,160 @@ fn a_wait_lasts_as_long_as_the_user_can_answer() {
         team.desk.asks(&mut own, serde_json::from_value::<Wait>(json!({})).unwrap());
         let row = team.questions().pop();
         let before = team.answered(&mut own);
-        row.inspect(|row| _ = team.user(says(row.ask, &["Yes"], None)).unwrap());
+        row.inspect(|row| _ = team.user(says(row.ask, &[0], None)).unwrap());
         (before, team.answered(&mut own))
     };
     assert_eq!(waits(&mut team), (None, Some(1)));
     team.is_shown_all(1);
     assert_eq!(waits(&mut team), (Some(0), None), "nothing is to come any more");
+}
+
+// T1
+#[test]
+fn an_answer_the_user_gave_does_not_become_not_run() {
+    use deckhand_protocol::command::desk::{RequestOutcome, RequestOutcomeReply};
+
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let mut tool = team.a_program(1);
+    let request = team.desk.asks(&mut tool, ask(0, None));
+    let question = team.questions().pop().unwrap();
+    team.user(says(question.ask, &[0], None)).unwrap();
+    // The tool has not read its answer.
+    team.restarts();
+    team.desk.comes_back(&mut tool);
+    team.desk.asks(&mut tool, RequestOutcome { request });
+    let outcome = team.desk.reply::<RequestOutcome>(&mut tool);
+    assert!(matches!(outcome, RequestOutcomeReply::Done(_)), "{outcome:?}");
+}
+
+/// After a crash nobody can tell what came of a question that the user was shown. Of a `wait` nobody has noticed anything, so whoever asks can
+/// wait again.
+#[test]
+fn what_the_user_was_shown_was_done_and_an_open_wait_never_was() {
+    use deckhand_protocol::command::desk::{RequestOutcome, RequestOutcomeReply};
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &["build"])]);
+    let mut tool = team.a_program(1);
+    let asked = team.desk.asks(&mut tool, ask(0, None));
+    let waits = team.desk.asks(&mut tool, Wait { any: None, timeout_ms: None, seen: None });
+    assert_eq!(team.desk.heard(&mut tool), [Heard::Pending, Heard::Pending]);
+    team.restarts();
+    team.desk.comes_back(&mut tool);
+    let mut became = |request| {
+        team.desk.asks(&mut tool, RequestOutcome { request });
+        team.desk.reply::<RequestOutcome>(&mut tool)
+    };
+    assert!(matches!([became(asked), became(waits)], [RequestOutcomeReply::Unknown(_), RequestOutcomeReply::NotRun(_)]));
+}
+
+// T7
+#[test]
+fn a_wait_ends_when_the_last_abandoned_question_expires() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let mut tool = team.a_program(1);
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut tool, ask(0, Some(60_000)));
+    team.desk.hangs_up(&tool);
+    team.desk.asks(&mut own, Wait { any: None, timeout_ms: None, seen: None });
+    assert_eq!(team.answered(&mut own), None);
+    team.waits(60_000);
+    assert!(team.questions().is_empty());
+    assert_eq!(team.answered(&mut own), Some(0));
+}
+
+// T11
+#[test]
+fn an_explicit_cancel_on_another_link_takes_the_question_away() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let mut tool = team.a_program(1);
+    let mut other = team.a_program(1);
+    let request = team.desk.asks(&mut tool, ask(0, None));
+    assert_eq!(team.questions().len(), 1);
+    team.desk.leaves(&tool);
+    assert_eq!(team.questions().len(), 1);
+    team.desk.asks(&mut other, RequestCancel { request });
+    team.desk.reply::<RequestCancel>(&mut other);
+    assert!(team.questions().is_empty());
+    assert!(!team.state(1).starts_with("needs_user"));
+}
+
+#[test]
+fn a_browser_can_choose_the_option_that_it_was_shown() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let mut tool = team.a_program(1);
+    let mut browser = team.desk.browser();
+    team.desk.watch(&mut browser, &[ViewName::Confirmations]);
+    let question = serde_json::from_value::<AskUser>(json!({
+        "question":"Which build?",
+        "options":[{"label":"/work/a/build"},{"label":"Skip"}],
+        "only_options":true
+    }))
+    .unwrap();
+    team.desk.asks(&mut tool, question);
+    team.desk.hears(&mut browser);
+    let row = browser.views.views().confirmations.as_ref().unwrap().0.values().next().unwrap();
+    let Asked::Question(it) = &row.asked else { panic!() };
+    assert_eq!(it.options[0].label.as_str(), "build", "it isn't told where that is");
+    let answer_from_browser = says(row.ask, &[0], None);
+    team.desk.asks(&mut browser, answer_from_browser);
+    answer::<AskAnswer>(&mut team.desk, &mut browser).unwrap();
+    assert_eq!(team.said_to(&mut tool), ["[\"/work/a/build\"] "]);
+}
+
+/// An agent that asks for a key needs it as the user typed it, whichever way it comes. Once it was shown, no store has it any more.
+#[test]
+fn the_users_own_answer_comes_as_typed_and_is_kept_no_longer_than_that() {
+    let (key, says_it) = ("hunter2", |key| format!("Use password={key} now"));
+    for away in [false, true] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.reports(1, &[now(true, &[])]);
+        let mut tool = team.a_program(1);
+        team.desk.asks(&mut tool, ask(0, None));
+        let row = team.questions().pop().unwrap();
+        if away {
+            team.desk.hangs_up(&tool.clone());
+        }
+        team.user(says(row.ask, &[], Some(&says_it(key)))).unwrap();
+        let is_kept = |team: &Team| format!("{:?}", team.desk.there.0.borrow().store).contains(key);
+        assert!(is_kept(&team), "a crash now would lose it");
+        let got = if away {
+            let news = team.is_shown_all(1);
+            let [NewsItem::Answer(it)] = &news[..] else { panic!("{news:?}") };
+            it.text.as_ref().unwrap().as_str().to_string()
+        } else {
+            let said = team.said_to(&mut tool).pop().unwrap();
+            team.desk.has(&tool);
+            said
+        };
+        assert!(got.contains(&says_it(key)), "{got}");
+        assert!(!is_kept(&team), "away: {away}");
+    }
+}
+
+/// It is as long as they want, and stands nowhere else: so it comes in several pieces, one after the other.
+#[test]
+fn a_long_answer_of_the_users_comes_whole() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let mut tool = team.a_program(1);
+    team.desk.asks(&mut tool, ask(0, None));
+    let row = team.questions().pop().unwrap();
+    team.desk.hangs_up(&tool.clone());
+    let text = "It is \"雪\".\n".repeat(2_000);
+    team.user(says(row.ask, &[1], Some(&text))).unwrap();
+    let parts: Vec<_> = team.waits_for_all(1).into_iter().map(|it| if let NewsItem::Answer(it) = it.news { it } else { panic!("{it:?}") }).collect();
+    let numbers: Vec<_> = parts.iter().map(|it| (it.part, it.parts, it.chosen[0].as_str())).collect();
+    assert_eq!(numbers, (1..=parts.len() as u32).map(|n| (Some(n), Some(parts.len() as u32), "No")).collect::<Vec<_>>());
+    assert!(parts.len() > 3 && parts.iter().map(|it| it.text.as_ref().unwrap().as_str()).collect::<String>() == text);
 }

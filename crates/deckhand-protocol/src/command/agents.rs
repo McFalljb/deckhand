@@ -13,7 +13,6 @@ use crate::{
     number::{Count, Positive, Serial},
     policy::{Bounds, Level},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, SomeText, Text, Wall},
-    view::Mark,
     which::{OneTab, OrAll, Place},
 };
 
@@ -111,7 +110,7 @@ args! {
     pub struct AgentList { ; project: ProjectId }
     /// Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
     /// any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
-    /// ask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.
+    /// ask for. `agent` can be a tab in which there is none, like a shell's: then it goes by its dot. Without `on`: all of it.
     pub struct AgentWatch { agent: AgentRef ; on: NonEmpty<WatchedFor> }
     pub struct AgentUnwatch { which: OrAll<OneAgent> }
     /// What was sent to the caller. With `mail`: that one, and it counts as read.
@@ -153,27 +152,16 @@ wire! {
     /// `text` and `images`: only of the one that was asked for.
     pub struct MailRow { mail: MailId, from: Sender, bytes: Count, state: MailState, expects_reply: bool ; text: Text, images: Vec<ImageData>, expires: Wall }
     /// With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the
-    /// news, and the next `wait` has the rest at once.
-    pub struct WaitReply { news: Vec<News>, running: Vec<TaskRow> ; last: Vec<News>, timed_out: bool, more: bool }
+    /// news, and the next `wait` has the rest at once. `more_running`: nor for so many of what runs, which `agent.status` has.
+    pub struct WaitReply { news: Vec<News>, running: Vec<TaskRow> ; last: Vec<News>, timed_out: bool, more: bool, more_running: u32 }
     pub struct AskUserReply { ask: AskId, chosen: Vec<Line> ; text: Text }
 }
 
+/// So many options has a question at most. More of them nobody reads.
+pub const OPTIONS_MAX: usize = 12;
 /// Whether the user may write an answer of their own to a question: always, unless an agent wants one of its options.
 pub fn may_write(options: Option<&[AskOption]>, only_options: Option<bool>) -> bool {
     only_options != Some(true) || options.is_none_or(<[_]>::is_empty)
-}
-impl WatchRow {
-    /// What the caller is told when the dot of a tab without an agent changes (`tab.changed`), if it is watched for that. When
-    /// several fit, what matters most: that it is gone, then that the user is needed.
-    pub fn told_by(&self, from: Mark, to: Mark) -> Option<WatchedFor> {
-        let fits = |wish: &WatchedFor| match wish {
-            WatchedFor::Exited => to == Mark::Exited,
-            WatchedFor::NeedsUser => matches!(to, Mark::Waiting | Mark::Question),
-            // (one that stopped with a question or an error, or is gone, is at work no longer)
-            WatchedFor::Finished => from == Mark::Working && !matches!(to, Mark::Working | Mark::Waiting),
-        };
-        [WatchedFor::Exited, WatchedFor::NeedsUser, WatchedFor::Finished].into_iter().find(|wish| self.on.contains(wish) && fits(wish))
-    }
 }
 
 // ---- accounts, installing and configuring
@@ -303,8 +291,8 @@ args! {
     pub struct ActionItemWithdraw { item: Line }
     /// The caller's own.
     pub struct ActionItemList {}
-    /// `rev`: of the item the user saw, so an answer to an older one is refused.
-    pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<Line>, text: Text }
+    /// `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.
+    pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<u32>, text: Text }
 }
 union! {
     "state"

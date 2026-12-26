@@ -23,7 +23,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Broken, By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
+    Broken, By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked, Unwanted,
     command::Told,
     io::{LinkId, Peer, ProcessId, Signed},
     on,
@@ -418,10 +418,10 @@ impl Core {
         // link was closed on this side, for then it can come back. And not a job, nor a question to the user: a tool gives a
         // command line up long before they are back at the desk, and their yes still does it.
         if by_them && it.is_a_program() {
-            let (gone, now) = (Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone."), self.io.now().mono);
+            let now = self.io.now().mono;
             for (id, wait) in self.life.only_waited_for_by(client) {
-                self.life.cancel(id, gone.clone(), now, &mut *self.io);
-                self.life.stop(wait, gone.clone(), now, &mut *self.io);
+                self.life.cancel(id, Unwanted::IsGone, now, &mut *self.io);
+                self.life.stop(wait, Unwanted::IsGone.into(), now, &mut *self.io);
             }
         }
         if !self.has_something_for(client) {
@@ -453,7 +453,7 @@ impl Core {
         let back: BTreeSet<_> = self.clients.0.keys().copied().collect();
         self.news(None, |cx| {
             let theirs: Vec<_> = cx.life.requests().map(|(id, _)| *id).filter(|id| gone.contains(&id.client)).collect();
-            theirs.into_iter().for_each(|id| cx.cancel(id, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone.")));
+            theirs.into_iter().for_each(|id| cx.cancel(id, Unwanted::IsGone));
             let own = &mut cx.model.engine;
             let over: Vec<_> = own.requests.iter().filter(|(id, _)| gone.contains(&id.client)).map(|(id, _)| *id).collect();
             own.let_go(&over);

@@ -91,6 +91,12 @@ limits! {
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
+    /// Pieces of news that wait for one agent. With one more the oldest goes that owes it no answer, and one piece in its place says how many
+    /// did. What the user or somebody else has answered, and what expects an answer, never goes: of those there are as many as
+    /// `ASKS_PER_CALLER_MAX` and the limits of mail allow (16 unread for one agent, 64 open questions).
+    NEWS_WAITING_MAX: usize = deckhand_protocol::news::WAITING_MAX, Wire DropOldest;
+    /// Of what one task gave, in bytes, as long as a piece of news names it. Of more there is the beginning and the end.
+    TASK_RESULT_BYTES_MAX: usize = 256 << 10, Wire DropOldest;
     /// Agents and tabs that one agent watches.
     WATCHES_MAX: usize = 20, Wire Refuse;
     /// Entries of the bell.

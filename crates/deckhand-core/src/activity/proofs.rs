@@ -15,6 +15,7 @@ use deckhand_protocol::{
     hello::{Client, ProgramHello},
     id::{AgentId, ProjectId, SessionId, TabId},
     message::{CoreMessage, EventsSubscribe, Happened},
+    news::Is,
     number::Serial,
     policy::{Level, Reach},
     text::{Line, Secret},
@@ -27,11 +28,11 @@ use serde_json::{Value, json};
 mod asked;
 mod shown;
 mod stretch;
-mod told;
+pub(crate) mod told;
 pub(crate) mod watched;
 mod world;
 
-use super::{news::Reader, report, *};
+use super::{news::By, report, wait::Reader, *};
 use crate::{
     engine::{
         io::Peer,
@@ -181,10 +182,14 @@ impl Team {
     fn is_shown_all(&mut self, n: u64) -> Vec<NewsItem> {
         let mut all = vec![];
         self.desk.does(|cx| {
-            news::changes(cx, Reader::Agent(agent(n)), |queue| {
-                queue.way_broke();
-                all = queue.for_hook(usize::MAX).gives;
-                all.last().map(|last| queue.seen(last.seq))
+            // (what is on its way to somebody comes first, and then the rest)
+            news::changes(cx, agent(n), |queue, its| {
+                while let gives = queue.for_hook(its, By::Above, usize::MAX).gives
+                    && let Some(last) = gives.last()
+                {
+                    queue.seen(its, &By::Above, last.seq).unwrap();
+                    all.extend(gives);
+                }
             });
         });
         all.into_iter().map(|news| news.news).collect()
@@ -255,13 +260,16 @@ fn every_way<S: Copy + std::fmt::Debug, T>(steps: &[S], most: usize, goes: impl 
     }
     (seen.len(), tried)
 }
-/// How things stand with what an agent is told, whichever numbers that has: of each piece whether it was given to anybody, and is quiet.
+/// How things stand with what an agent is told, whichever numbers that has: of each piece that nobody has said was shown, how far it is, and
+/// whether it is quiet. And who takes some there.
 fn stands(team: &Team, n: u64) -> String {
-    let (its, reader) = (&team.desk.model().activity, Reader::Agent(agent(n)));
-    let queue = its.queues.get(&reader).unwrap();
-    let waiting: Vec<_> = queue.waiting().map(|it| (it.seq <= queue.given(), it.quiet)).collect();
-    let (carrier, waits) = (its.carriers.get(&agent(n)).map(Option::is_some), its.waits.get(&reader).is_some());
-    format!("{waiting:?} {} {} {waits} {carrier:?} {:?}", queue.is_under_way(), queue.in_turn(), short(&its.doing.get(&agent(n)).unwrap().is))
+    let its = &team.desk.model().activity;
+    let queue = its.queues.get(&agent(n)).unwrap();
+    let held: Vec<_> = its.news_of(agent(n)).filter(|it| it.is != Is::Shown).map(|it| (it.is, it.news.quiet)).collect();
+    let (way, waits) = (format!("{queue:?}"), its.waits.get(&Reader::Agent(agent(n))).is_some());
+    let way = ["Open", "Offered", "Link", "Above", "Rests"].into_iter().find(|it| way.contains(it)).unwrap();
+    let (is_offered, is) = (queue.is_to_be_offered(its.news_of(agent(n))).is_some(), short(&its.doing.get(&agent(n)).unwrap().is));
+    format!("{held:?} {way} {is_offered} {} {waits} {is}", queue.in_turn())
 }
 
 // ---- facts, as integrations say them
@@ -449,7 +457,7 @@ fn no_secret_of_a_conversation_gets_any_further() {
     }
     team.desk.does(|cx| {
         known(cx, agent(1), |its| its.title = title(&says, true));
-        heard.push(format!("{:?} {:?}", cx.model.activity.queues.get(&Reader::Agent(agent(1))), cx.model.activity.queues.get(&Reader::Agent(agent(2)))));
+        heard.push(format!("{:?} {:?}", cx.model.activity.news.iter().collect::<Vec<_>>(), cx.model.activity.gave.iter().collect::<Vec<_>>()));
     });
     heard.push(format!("{:?} {:?}", team.desk.hears(&mut script), team.looks_at(1, "agt_2")));
     heard.push(format!("{:?}", team.desk.there.0.borrow().store));
@@ -733,8 +741,9 @@ fn nothing_is_sent_into_a_turn() {
     let mut team = Team::new();
     team.starts(1, new(1));
     let sent = |team: &Team| {
-        let news = team.desk.model().activity.queues.get(&Reader::Agent(agent(1))).cloned().unwrap().notice(usize::MAX);
-        news.map(|news| news.iter().map(|news| short_news(&news.news)).collect::<Vec<_>>())
+        let its = &team.desk.model().activity;
+        let goes = its.queues.get(&agent(1)).unwrap().may_go(its.news_of(agent(1)));
+        goes.then(|| its.news_of(agent(1)).map(|piece| short_news(&piece.news.news)).collect::<Vec<_>>())
     };
     team.reports(1, &[now(false, &[]), turn_begins(), begins("a"), begins("b"), begins("c")]);
     team.reports(1, &[ends("a")]);
@@ -1159,7 +1168,7 @@ fn somebody_whose_record_is_gone_reports_to_nobody() {
     team.desk.does(|cx| {
         cx.model.activity.agents.remove(&agent(1));
         cx.model.activity.doing.remove(&agent(1));
-        cx.model.activity.queues.remove(&Reader::Agent(agent(1)));
+        cx.model.activity.queues.remove(&agent(1));
     });
     assert_eq!(team.tries(1, None, &[now(false, &[])]), Heard::Refused(ErrorCode::NotFound));
 }

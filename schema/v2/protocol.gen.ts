@@ -759,9 +759,9 @@ export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "
  */
 export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: boolean, };
 /**
- * `rev`: of the item the user saw, so an answer to an older one is refused.
+ * `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.
  */
-export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: Count, chosen?: Array<Line>, text?: Text, };
+export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: Count, chosen?: Array<number>, text?: Text, };
 /**
  * The caller's own.
  */
@@ -1000,7 +1000,7 @@ export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin:
 /**
  * Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
  * any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
- * ask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.
+ * ask for. `agent` can be a tab in which there is none, like a shell's: then it goes by its dot. Without `on`: all of it.
  */
 export type AgentWatch = { agent: AgentRef, on?: [WatchedFor, ...Array<WatchedFor>], };
 export type AllAgents = { harness: HarnessId, };
@@ -1010,9 +1010,10 @@ export type AllAgents = { harness: HarnessId, };
 export type Answer = { call: Count, answer: Final, };
 /**
  * The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want
- * to answer.
+ * to answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each
+ * stands what was `chosen`.
  */
-export type AnswerNews = { ask: AskId, question: Text, chosen: Array<Line>, text?: Text, };
+export type AnswerNews = { ask: AskId, question: Text, chosen: Array<Line>, text?: Text, part?: number, parts?: number, };
 export type AnsweredDetail = { mail: MailId, text: Text, };
 export type AnsweredRequest = { answer: Replied, };
 /**
@@ -1097,9 +1098,10 @@ export type AsSession = { project?: ProjectId, };
  */
 export type AsTab = { session?: SessionId, reason?: Line, };
 /**
- * What the user says to an agent's `ask_user`. With nothing of both they let the question go, and the agent is told so (`declined`).
+ * What the user says to an agent's `ask_user`. `chosen`: the options by their places in the question, the first is 0. What they are
+ * called can be cut for whoever reads it here. With nothing of both they let the question go, and the agent is told so (`declined`).
  */
-export type AskAnswer = { ask: AskId, chosen?: Array<Line>, text?: Text, };
+export type AskAnswer = { ask: AskId, chosen?: Array<number>, text?: Text, };
 export type AskId = `ask_${number}` | `ask_${number}@${string}`;
 export type AskOption = { label: Line, about?: Line, };
 export type AskRow = { ask: AskId, by: Caller, at: Wall, asked: Asked, until?: Wall, project?: ProjectId, session?: SessionId, tab?: TabId, };
@@ -2070,6 +2072,11 @@ export type LedgerReply = { changes: Array<LedgerRow>, after?: ChangeId, unreada
 export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, undone_with?: Array<ChangeId>, };
 export type LedgerState = "active" | "pending" | "reverted" | "changed_outside";
 export type LedgerUndo = { what: UndoWhat, };
+/**
+ * Too much waited for this agent, so the oldest of it went: so many pieces of news. No answer and no message that expects one was
+ * among them.
+ */
+export type LeftOutNews = { count: Count, };
 export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
 /**
  * How careful Deckhand is. In order: a later one allows more. It holds beside a matrix that was changed
@@ -2303,7 +2310,7 @@ export type News = { seq: Count, at: Wall, news: NewsItem, quiet?: boolean, };
 /**
  * Something an agent is told, by `wait` or as a notice, never both.
  */
-export type NewsItem = { "kind": "task" } & TaskNews | { "kind": "matched" } & MatchedNews | { "kind": "agent" } & AgentNews | { "kind": "reply" } & ReplyNews | { "kind": "mail" } & MailNews | { "kind": "answer" } & AnswerNews | { "kind": "action_item" } & ItemNews | { "kind": "time" } & TimeNews | { "kind": "stalled" } & StalledNews | { "kind": "watch" } & WatchNews;
+export type NewsItem = { "kind": "task" } & TaskNews | { "kind": "matched" } & MatchedNews | { "kind": "agent" } & AgentNews | { "kind": "reply" } & ReplyNews | { "kind": "mail" } & MailNews | { "kind": "answer" } & AnswerNews | { "kind": "action_item" } & ItemNews | { "kind": "time" } & TimeNews | { "kind": "stalled" } & StalledNews | { "kind": "watch" } & WatchNews | { "kind": "left_out" } & LeftOutNews;
 export type NewsMessage = { news: Array<News>, };
 /**
  * The agent was shown all news up to this one.
@@ -2902,7 +2909,7 @@ export type Replied = { "command": "state.get", "reply": StateGetReply } | { "co
 /**
  * What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.
  */
-export type ReplyNews = { mail: MailId, from: AgentId, text?: Text, without?: NoReply, };
+export type ReplyNews = { mail: MailId, from: AgentId, } & ({ "text": Text } | { "without": NoReply });
 /**
  * For the integration that told it: the title the user gave the conversation, and the status line of their
  * own that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook
@@ -3888,9 +3895,9 @@ export type WaitFor = { "kind": "task" } & WaitTask | { "kind": "agent" } & Wait
 export type WaitMail = { mail: MailId, };
 /**
  * With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the
- * news, and the next `wait` has the rest at once.
+ * news, and the next `wait` has the rest at once. `more_running`: nor for so many of what runs, which `agent.status` has.
  */
-export type WaitReply = { news: Array<News>, running: Array<TaskRow>, last?: Array<News>, timed_out?: boolean, more?: boolean, };
+export type WaitReply = { news: Array<News>, running: Array<TaskRow>, last?: Array<News>, timed_out?: boolean, more?: boolean, more_running?: number, };
 export type WaitTask = { task: TaskId, };
 export type WaitTime = { ms: TimerMs, };
 /**

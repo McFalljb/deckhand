@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::{
     Arg, Does,
     Many::Again,
-    Takes::{Json, Long, Number, Path, Text, Word},
+    Takes::{Between, Json, Long, Path, Text, Word},
     args::{may, must, on},
     commands,
     given::{self, Edge, Given, Named},
@@ -24,6 +24,7 @@ use crate::{
     authority::{Effect, row},
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
+    number::TimerMs,
     policy::{Act, Capability},
     text::HarnessId,
 };
@@ -305,13 +306,23 @@ impl Tool {
                     &[
                         must("command", Long, "a shell command").one_of(STARTS),
                         TASK.about("watch what this running command prints, instead of starting one").one_of(STARTS),
-                        must("after_ms", Number, "a timer: you are woken once after so many milliseconds, from 60000 to 3600000. Only for what no command can see").one_of(STARTS),
+                        must(
+                            "after_ms",
+                            Between(TimerMs::MIN.get(), TimerMs::MAX.get()),
+                            "a timer: you are woken once after so many milliseconds, from 60000 to 3600000. Only for what no command can see",
+                        )
+                        .one_of(STARTS),
                         may("prompt", Long, "with {--after_ms}: what you are to do then", "you are only woken"),
                         may("watch", Text, "tell you of each line that matches this JavaScript regular expression. `.*` is every line", "only its end is told"),
                         on("detached", "it is a server that is to go on: you don't wait for its end", "you count as working until it ends"),
                         may("folder", Path, "where it runs", "your own folder"),
                         on("elsewhere", "another program does the work, like Docker or a build on a server, so it may be quiet here for long", "you are told when nothing happens in it any more"),
-                        may("timeout_ms", Number, "a {--command} is stopped after so many milliseconds. With {--id} only the watch ends then, and the command goes on", "it runs until it ends"),
+                        may(
+                            "timeout_ms",
+                            Between(1, u32::MAX),
+                            "a {--command} is stopped after so many milliseconds. With {--id} only the watch ends then, and the command goes on",
+                            "it runs until it ends",
+                        ),
                     ]
                 }
             }

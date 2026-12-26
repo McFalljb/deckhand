@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use deckhand_protocol::{
     id::TaskId,
     message::{ResultMessage, Said as Answered},
+    news::WAITING_MAX,
 };
 
 use super::*;
@@ -713,8 +714,10 @@ impl World {
         let news = self.team.is_shown_all(1);
         let mut told = vec![];
         let mut texts = [String::new(), String::new()];
+        let all = news.len();
         for item in news {
             match (&item, news_of(&item)) {
+                (NewsItem::LeftOut(it), _) => assert!(all == WAITING_MAX && it.count.get() > 0, "{it:?} beside {all}"),
                 (NewsItem::Task(it), _) => {
                     let how = it.task.outcome.is_some();
                     assert!(self.ends.insert(it.task.task, how).is_none_or(|before| !before && how), "the same end again: {it:?}");

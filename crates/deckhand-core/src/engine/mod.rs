@@ -56,7 +56,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use command::{Handle, Outcome, Warning};
-pub use cx::{Cx, Step, Unasked, UnitNo};
+pub use cx::{Cx, GivenUp, Step, Unasked, UnitNo};
 pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
 pub(crate) use requests::{in_status, questions};
@@ -76,7 +76,7 @@ use crate::{
     views::{See, Shown, To},
 };
 use command::{AnyCommand, Told};
-use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
+use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn, Unwanted};
 use ends::Ending;
 use events::{About, Events};
 use gate::Whose;
@@ -477,7 +477,7 @@ impl Core {
             M::Facts(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::facts(cx, link, it)),
             M::TerminalAttach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::attach(cx, link, it)),
             M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::detach(cx, link, it)),
-            M::NewsSeen(it) if matches!(caller, Caller::Agent { .. }) => self.news(Some(&of), |cx| activity::news_seen(cx, it)),
+            M::NewsSeen(it) if let Caller::Agent { agent, .. } = caller => self.news(Some(&of), |cx| activity::news_seen(cx, agent, link, it)),
             M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::report(cx, it.what)),
             M::AppStarts(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::starts(cx, it.tab)),
             M::AppLine(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::to_app(cx, it)),
@@ -556,8 +556,9 @@ impl Core {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
         }
         let is_given_up = unit.told.is_err();
+        let is_gone = of.is_some_and(|id| self.life.request(id).cancelled == Some(Unwanted::IsGone));
         self.leave(unit, of);
-        if is_given_up { self.news(None, |cx| step.given_up(cx)) } else { Ok(()) }
+        if is_given_up { self.news(None, |cx| step.given_up(cx, if is_gone { GivenUp::Unheard } else { GivenUp::Refused })) } else { Ok(()) }
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
     /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:
@@ -759,7 +760,7 @@ impl Core {
         let Unit { turn, told, lasting, .. } = unit;
         // (what it waits for counts when it leaves: `may_leave`. What is begun beside it is nobody's by then, so it counts now: `Cx::begin`)
         let acts = turn.to_holder.iter().any(|word| word.effect > Effect::Looks) || turn.begun.iter().any(|begun| begun.what.effect() > Effect::Looks);
-        if let Some(id) = of.filter(|_| lasting || acts) {
+        if let Some(id) = of.filter(|_| lasting || acts || turn.is_noticed) {
             self.life.did(id);
         }
         self.show();
@@ -807,7 +808,7 @@ impl Core {
         match it {
             Decided::Agreed(id, seen) => self.life.agreed(id, seen),
             Decided::Cancelled(id, why) => self.life.cancel(id, why, self.io.now().mono, &mut *self.io),
-            Decided::Over(id, why) => self.over(id, why.into()),
+            Decided::Over(id, answer) => self.over(id, answer),
             Decided::Came(wait, came) => self.life.came(wait, came),
         }
     }

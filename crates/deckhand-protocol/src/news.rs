@@ -1,29 +1,40 @@
 //! What an agent is told: the results of what it started, messages, answers. Each one reaches it by `wait` **or** as a
 //! notice, never both, and never is lost on the way (`docs/plans/rust-core-rewrite.md` §3.14 D).
 //!
-//! 1. What happens goes into its agent's [`Queue`], with a number that counts up.
-//! 2. While a turn runs or a `wait` is open no notice is sent: only `wait` takes from the queue.
+//! **How far a piece of news is stands at the piece, and nowhere else** ([`Is`]): it waits, it was given to somebody, or its agent has
+//! said that it was shown it. Who takes some along just now is one value, too (`Way`). Everything else follows from the two each time it
+//! is asked: whether a notice may go, what a `wait` is answered with, and whether somebody has to be told that there is something.
+//!
+//! 1. What happens is a [`Piece`], with a number that counts up for its agent.
+//! 2. While a turn runs or a `wait` is open no notice is sent: only `wait` takes some.
 //! 3. When the turn ends, what is left goes out as one batch. While that is on its way, a `wait` gets the same batch, with
 //!    the same numbers, instead of "nothing".
-//! 4. Whoever shows a batch to the agent says up to which number it did. Only then it leaves the queue.
+//! 4. Whoever shows a batch to the agent says up to which number it did. Only then those count as shown.
+//!
+//! **An attempt has an owner and an end.** It ends when its batch was shown, or some of it, when its owner says that it couldn't be, or
+//! when that owner is gone. Then what is left goes again: at once if some was shown, and else whoever is only told that there is something
+//! hears of it after a while, so that nobody goes round in a circle. Who comes by themselves gets it at once.
 //!
 //! **What is quiet** begins no turn, and ends no `wait` but one that is for it. It goes along with whatever goes next. **What isn't
 //! wanted any more** can be taken back until it was given to somebody (`withdraw`), and not after that.
 //!
-//! A batch has as much as there is room for, whole pieces and one at least. The rest stays in the queue, and nobody can say that it
+//! A batch has as much as there is room for, whole pieces and one at least. The rest still waits, and nobody can say that it
 //! was shown.
 //!
-//! A batch whose way broke comes again, each event with the number it had. **It can be longer by then:** what happened
+//! A batch whose way broke comes again, each piece with the number it had. **It can be longer by then:** what happened
 //! meanwhile comes along. So whoever shows it goes by the numbers, and leaves out those that it has shown. A program that
-//! dies between showing and saying so repeats an event, and never loses one.
+//! dies between showing and saying so repeats a piece, and never loses one.
+//!
+//! **A piece that this build can't read isn't among [`Pieces`],** so it is never given and never counts as shown, and holds up no other. A
+//! build that can read it finds it before some that were given since ([`Queue::again`]), and tells it as if it had just happened.
 //!
 //! A `wait` belongs to the request that opened it. Another one takes its place, since a harness that broke off a tool call
 //! doesn't always say so. The answer to the first is in [`Closing`], as it is when a hook ends one.
 
-use std::{collections::VecDeque, sync::Arc};
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    agent::{News, NewsItem, TaskRow},
+    agent::{LeftOutNews, News, NewsItem, TaskRow},
     command::agents::WaitReply,
     error::{ErrorCode, Refusal},
     id::RequestId,
@@ -33,30 +44,95 @@ use crate::{
 
 /// So many of the last ones are kept for a `wait` that finds nothing new and nothing that runs.
 pub const LAST_MAX: usize = 10;
+/// So many wait for one agent. With one more the oldest goes that owes nobody anything, and `NewsItem::LeftOut` says how many did. Never an
+/// answer, a reply or a message that expects one: of those there are only as many as somebody asked for, and that has bounds of its own.
+pub const WAITING_MAX: usize = 500;
 
-/// What one agent has to be told. (A copy of it shares the texts.)
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Queue {
-    /// The number of the last event there was.
-    last: u64,
-    waiting: VecDeque<Arc<News>>,
-    /// A batch is on its way: everything up to this number.
-    under_way: Option<u64>,
-    /// The agent has been given everything up to here at least once. It can't have seen more.
-    given: u64,
-    turn: bool,
-    wait: Option<Wait>,
-    shown: VecDeque<Arc<News>>,
+/// How far a piece of news is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Is {
+    /// Its agent has said that it was shown it.
+    Shown,
+    /// Somebody took it along once, and nobody has said that it was shown.
+    Given,
+    #[default]
+    Waits,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Piece {
+    pub news: News,
+    #[serde(default)]
+    pub is: Is,
+}
+impl Piece {
+    fn seq(&self) -> u64 {
+        self.news.seq.get()
+    }
+    fn is_loud(&self) -> bool {
+        self.news.quiet != Some(true)
+    }
+    /// Somebody wants it, or is to be told that some are gone.
+    fn never_goes(&self) -> bool {
+        matches!(self.news.news, NewsItem::Answer(_) | NewsItem::Item(_) | NewsItem::Reply(_) | NewsItem::LeftOut(_)) || expects_reply(&self.news.news)
+    }
+}
+fn expects_reply(news: &NewsItem) -> bool {
+    matches!(news, NewsItem::Mail(mail) if mail.expects_reply)
 }
 
+/// The news of one agent, wherever they are kept.
+pub trait Pieces {
+    /// By their numbers, the oldest first.
+    fn all(&self) -> impl DoubleEndedIterator<Item = &Piece> + Clone;
+    /// A new one, or one that has the number of another.
+    fn put(&mut self, piece: Piece);
+    fn take(&mut self, seq: Count) -> Option<Piece>;
+}
+/// Of all: those that nobody has said were shown.
+fn held<'a>(all: impl DoubleEndedIterator<Item = &'a Piece>) -> impl DoubleEndedIterator<Item = &'a Piece> {
+    all.filter(|piece| piece.is != Is::Shown)
+}
+/// Whether something is held that begins a turn.
+pub fn wakes<'a>(all: impl DoubleEndedIterator<Item = &'a Piece>) -> bool {
+    held(all).any(Piece::is_loud)
+}
+
+/// Whether anything goes to an agent now, and by whom. `By`: a link, a program, whoever can say that it was shown or is gone.
+#[derive(Debug, Clone, PartialEq, Default)]
+enum Way<By> {
+    #[default]
+    Open,
+    /// Whoever could take it there knows that there is something, up to this number.
+    Offered(u64),
+    /// Everything given up to this number is on its way.
+    Goes { by: By, upto: u64 },
+    /// The last attempt failed. Until then it isn't offered again.
+    Rests { until: u64 },
+}
+
+/// What is to be told to one agent, beside its [`Pieces`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queue<By> {
+    /// The number of the last piece there was.
+    last: u64,
+    /// Up to this one they were for a conversation that is over.
+    before: u64,
+    turn: bool,
+    wait: Option<Wait>,
+    way: Way<By>,
+}
+impl<By> Default for Queue<By> {
+    fn default() -> Self {
+        Self { last: 0, before: 0, turn: false, wait: None, way: Way::Open }
+    }
+}
 /// The `wait` that is open.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Wait {
     request: RequestId,
-    /// It can be answered: something came, or nothing can.
-    over: bool,
-    /// What it is for can still happen, as far as was known when it was opened.
-    may_come: bool,
+    /// The last piece there was when it was opened.
+    after: u64,
 }
 
 /// What a call `gives` that can end a `wait`.
@@ -79,35 +155,48 @@ impl From<Closed> for Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NeverGiven;
 
-impl Queue {
-    /// One that goes on after a run before: `last` is the number of its last event, so that none is used twice, and `given` that of the
-    /// last one that it was given. `waiting`: what the agent never said it was shown. `shown`: the last ones that it was shown, the oldest
-    /// first, for a `wait` that finds nothing. More than `LAST_MAX` are no use.
-    pub fn again(last: Count, given: Count, waiting: Vec<News>, shown: Vec<News>) -> Self {
-        let shared = |all: Vec<News>| all.into_iter().map(Arc::new).collect();
-        let mut again = Self { last: last.get(), given: given.get(), waiting: shared(waiting), shown: shared(shown), ..Self::default() };
-        again.keep_last();
+impl<By: Clone + PartialEq> Queue<By> {
+    /// One that goes on after a run before: `last` is the number of its last piece, so that none is used twice, and `before` that of the
+    /// last one of a conversation that is over. What is on its way ended with that run.
+    ///
+    /// What was given comes in the order of its numbers. So one that comes before another that is further couldn't be read when that one was
+    /// given: it gets a number at the end, and wasn't told yet.
+    pub fn again(last: Count, before: Count, pieces: &mut impl Pieces) -> Self {
+        let mut again = Self { last: last.get(), before: before.get(), ..Self::default() };
+        drop_each(pieces, |piece| piece.seq() <= before.get());
+        let mut further = Is::Waits;
+        let mut late = vec![];
+        for piece in pieces.all().rev() {
+            further = further.min(piece.is);
+            late.extend((piece.is > further).then_some(piece.news.seq));
+        }
+        for seq in late.into_iter().rev() {
+            let Piece { news, .. } = pieces.take(seq).expect("just seen");
+            again.adds(pieces, news);
+        }
+        keeps_last(pieces);
         again
     }
 
-    /// `quiet`: see above. `ends_wait`: an open `wait` is for this (`WaitFor::is_ended_by`; without any, for all that isn't quiet).
-    /// **A message that expects a reply ends every `wait`:** whoever sent it waits, too, and perhaps for longer than it is
-    /// worth. So it is never quiet.
-    pub fn happened(&mut self, at: Wall, news: NewsItem, quiet: bool, ends_wait: bool) -> Count {
+    /// `quiet`: see above. **A message that expects a reply is never quiet,** whatever is said, and ends every `wait`: whoever sent it
+    /// waits, too, and perhaps for longer than it is worth.
+    pub fn happened(&mut self, pieces: &mut impl Pieces, at: Wall, news: NewsItem, quiet: bool) -> Count {
+        while held(pieces.all()).count() >= WAITING_MAX && leaves_one_out(pieces) {}
+        let quiet = (quiet && !expects_reply(&news)).then_some(true);
+        self.adds(pieces, News { seq: self.last(), at, news, quiet })
+    }
+    fn adds(&mut self, pieces: &mut impl Pieces, news: News) -> Count {
         self.last += 1;
-        let asked = matches!(&news, NewsItem::Mail(mail) if mail.expects_reply);
-        assert!(!(quiet && asked), "whoever asks something waits for the answer");
-        if let Some(wait) = &mut self.wait {
-            wait.over |= ends_wait || asked;
-        }
-        let seq = self.last();
-        self.waiting.push_back(Arc::new(News { seq, at, news, quiet: quiet.then_some(true) }));
-        seq
+        pieces.put(Piece { news: News { seq: self.last(), ..news }, is: Is::Waits });
+        self.last()
     }
 
-    /// A turn began or ended.
-    pub fn turn(&mut self, runs: bool) {
+    /// Its agent does something else now, and a turn `runs` or doesn't. So whoever was told that there is something is told once more.
+    pub fn stirs(&mut self, runs: bool) {
         self.turn = runs;
+        if let Way::Offered(_) = self.way {
+            self.way = Way::Open;
+        }
     }
     pub fn in_turn(&self) -> bool {
         self.turn
@@ -115,37 +204,38 @@ impl Queue {
 
     /// It isn't wanted any more: the first such one that has never been given to anybody is taken out, and nobody will ever be told it. None:
     /// it isn't here, or counts as told, whether they have looked at it or not.
-    pub fn withdraw(&mut self, which: impl Fn(&NewsItem) -> bool) -> Option<NewsItem> {
-        let at = self.waiting.iter().position(|news| news.seq.get() > self.given && which(&news.news))?;
-        self.waiting.remove(at).map(|news| Arc::unwrap_or_clone(news).news)
+    pub fn withdraw(&mut self, pieces: &mut impl Pieces, which: impl Fn(&NewsItem) -> bool) -> Option<NewsItem> {
+        let seq = pieces.all().find(|piece| piece.is == Is::Waits && which(&piece.news.news))?.news.seq;
+        pieces.take(seq).map(|piece| piece.news.news)
     }
 
-    /// The agent waits. The one before is closed, if there is one. `is_for`: what it waits for. `may_come`: whether any of that still can
-    /// happen. Whether it is `over` at once is to be looked at now, and after everything that `happened`: something that isn't quiet, or
-    /// that it is for, hasn't been told yet, or nothing can come any more.
+    /// The agent waits. The one before is closed, if there is one.
     #[must_use = "the `wait` that it closed needs its answer"]
-    pub fn open_wait(&mut self, request: RequestId, is_for: impl Fn(&NewsItem) -> bool, may_come: bool) -> Option<Closed> {
-        let there = self.wakes() || self.waiting.iter().any(|news| is_for(&news.news));
-        let before = self.wait.replace(Wait { request, over: there || !may_come, may_come });
+    pub fn open_wait(&mut self, request: RequestId) -> Option<Closed> {
+        self.stirs(self.turn);
+        let before = self.wait.replace(Wait { request, after: self.last });
         before.filter(|before| before.request != request).map(|before| Closed(before.request, "Another `wait` took its place."))
     }
     /// The `wait` that is open.
     pub fn waits(&self) -> Option<RequestId> {
         self.wait.map(|wait| wait.request)
     }
-    /// The one that is to be answered now.
-    pub fn over(&self) -> Option<RequestId> {
-        self.wait.filter(|wait| wait.over).map(|wait| wait.request)
+    /// Whether something is held that ends it: what `is_for` says, a message that expects a reply, and whatever begins a turn if it was
+    /// there when it was opened.
+    pub fn ends_wait<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, is_for: impl Fn(&News) -> bool) -> bool {
+        let ends = |wait: Wait, piece: &Piece| piece.seq() <= wait.after && piece.is_loud() || expects_reply(&piece.news.news) || is_for(&piece.news);
+        self.wait.is_some_and(|wait| held(all).any(|piece| ends(wait, piece)))
     }
-    /// The answer to this one, if it is still open. If it isn't `over`, it lasted as long as it was allowed to, and says what there is all
-    /// the same. `running`: the agent's tasks. `room`: for the news, in bytes.
-    pub fn answer(&mut self, request: RequestId, running: Vec<TaskRow>, room: usize) -> Option<WaitReply> {
-        let wait = self.wait.take_if(|wait| wait.request == request)?;
-        let news = self.batch(room);
-        let more = self.waiting.back().is_some_and(|last| Some(last.seq.get()) > self.under_way);
+    /// The answer to this one, if it is still open, and `by` whom it goes. `says`: what else there is to say.
+    pub fn answer(&mut self, pieces: &mut impl Pieces, by: By, request: RequestId, says: Says, room: usize) -> Option<WaitReply> {
+        self.wait.take_if(|wait| wait.request == request)?;
+        let for_news = says.room_for_news(room);
+        let news = self.batch(pieces, by, for_news);
+        let told = news.last().map_or(self.last, |news| news.seq.get());
+        let more = held(pieces.all()).any(|piece| piece.seq() > told);
         // Nothing new, and nothing to wait for: whoever asks has missed how it ended.
-        let last = (news.is_empty() && (running.is_empty() || !wait.may_come)).then(|| self.last_shown(room));
-        Some(WaitReply { news, running, last, timed_out: (!wait.over).then_some(true), more: more.then_some(true) })
+        let last = (news.is_empty() && (says.running.is_empty() || !says.comes)).then(|| last_shown(pieces, for_news));
+        Some(says.with(news, last, more, room))
     }
     /// Nobody waits for the answer to this one any more. Whether it was still open.
     pub fn wait_dropped(&mut self, request: RequestId) -> bool {
@@ -154,128 +244,194 @@ impl Queue {
 
     /// What to send the agent as a notice now, if anything. To look at after everything that `happened`, and whenever a
     /// turn or a `wait` ended.
-    pub fn notice(&mut self, room: usize) -> Option<Vec<News>> {
-        self.may_go().then(|| self.batch(room))
+    pub fn notice(&mut self, pieces: &mut impl Pieces, by: By, room: usize) -> Option<Vec<News>> {
+        self.may_go(pieces.all()).then(|| self.batch(pieces, by, room))
     }
-    /// Whether there would be a notice: something waits that isn't quiet, and no other way is open for it.
-    pub fn may_go(&self) -> bool {
-        let is_free = !self.turn && self.wait.is_none() && self.under_way.is_none();
-        is_free && self.wakes()
+    /// Whether there would be a notice: something is held that isn't quiet, and no other way is open for it.
+    pub fn may_go<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>) -> bool {
+        !self.turn && self.wait.is_none() && !self.is_under_way() && wakes(all)
     }
-    /// Whether something waits that begins a turn.
-    pub fn wakes(&self) -> bool {
-        self.waiting.iter().any(|news| news.quiet != Some(true))
+    /// From when on somebody is to be told that there would be one, who can take it there and doesn't look by themselves. `None`: they know,
+    /// or there is none.
+    pub fn is_to_be_offered<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece> + Clone) -> Option<u64> {
+        let newest = held(all.clone()).rfind(|piece| piece.is_loud()).filter(|_| self.may_go(all))?;
+        match self.way {
+            Way::Offered(upto) if newest.seq() <= upto => None,
+            Way::Rests { until } => Some(until),
+            _ => Some(0),
+        }
+    }
+    /// They are told.
+    pub fn offered(&mut self) {
+        self.way = Way::Offered(self.last);
     }
     /// What a hook takes along: at the next prompt, or when a turn ends. For a harness that can't be sent anything. A `wait`
     /// that is still open then has nobody listening.
-    pub fn for_hook(&mut self, room: usize) -> Closing<Vec<News>> {
+    pub fn for_hook(&mut self, pieces: &mut impl Pieces, by: By, room: usize) -> Closing<Vec<News>> {
         let closed = self.wait.take().map(|wait| Closed(wait.request, "Its turn is over."));
-        Closing { closed, gives: self.batch(room) }
+        Closing { closed, gives: self.batch(pieces, by, room) }
     }
 
-    /// The batch that is on its way, or a new one of all there is: as much as there is room for, and one piece at least.
-    fn batch(&mut self, room: usize) -> Vec<News> {
-        let upto = self.under_way.unwrap_or(self.last);
-        let (mut batch, mut left) = (vec![], Some(room));
-        for news in self.waiting.iter().take_while(|news| news.seq.get() <= upto) {
-            left = left.and_then(|left| left.checked_sub(bytes(news)));
-            if left.is_none() && !batch.is_empty() {
-                break;
-            }
-            batch.push(News::clone(news));
-        }
+    /// The batch that is on its way, or a new one of all there is: as much as there is room for, and one piece at least. From now on this one
+    /// takes it.
+    fn batch(&mut self, pieces: &mut impl Pieces, by: By, room: usize) -> Vec<News> {
+        let upto = if let Way::Goes { upto, .. } = self.way { upto } else { self.last };
+        let mut left = Room(room);
+        let there = held(pieces.all()).take_while(|piece| piece.seq() <= upto).enumerate();
+        let batch: Vec<_> = there.take_while(|(i, piece)| left.takes(&piece.news) || *i == 0).map(|(_, piece)| piece.clone()).collect();
         if let Some(last) = batch.last() {
-            self.under_way = Some(last.seq.get());
-            self.given = self.given.max(last.seq.get());
+            self.way = Way::Goes { by, upto: last.seq() };
         }
-        batch
-    }
-    /// The newest of what it was shown that there is room for, the oldest of them first.
-    fn last_shown(&self, room: usize) -> Vec<News> {
-        let mut left = Some(room);
-        let fits = |news: &&Arc<News>| {
-            left = left.and_then(|left| left.checked_sub(bytes(news)));
-            left.is_some()
-        };
-        let mut last: Vec<_> = self.shown.iter().rev().take_while(fits).map(|news| News::clone(news)).collect();
-        last.reverse();
-        last
+        batch.iter().filter(|piece| piece.is == Is::Waits).for_each(|piece| pieces.put(Piece { is: Is::Given, ..piece.clone() }));
+        batch.into_iter().map(|piece| piece.news).collect()
     }
 
-    /// The agent was shown everything up to this one. A number that it was never given changes nothing.
-    pub fn seen(&mut self, seq: Count) -> Result<(), NeverGiven> {
-        let upto = seq.get();
-        if upto > self.given {
+    /// The agent was shown everything up to this one, says whoever this is. A number that it was never given changes nothing.
+    pub fn seen(&mut self, pieces: &mut impl Pieces, by: &By, upto: Count) -> Result<(), NeverGiven> {
+        let was_never = |piece: &Piece| piece.is == Is::Waits && piece.seq() <= upto.get();
+        if upto.get() > self.last || pieces.all().any(was_never) {
             return Err(NeverGiven);
         }
-        while self.waiting.front().is_some_and(|news| news.seq.get() <= upto) {
-            self.shown.extend(self.waiting.pop_front());
+        let shown: Vec<_> = held(pieces.all()).take_while(|piece| piece.seq() <= upto.get()).cloned().collect();
+        let any = !shown.is_empty();
+        shown.into_iter().for_each(|piece| pieces.put(Piece { is: Is::Shown, ..piece }));
+        keeps_last(pieces);
+        // (whoever says it of an older batch hasn't been given this one: that goes on)
+        let ends = match &self.way {
+            Way::Goes { by: owner, upto: goes } => *goes <= upto.get() || owner == by && any,
+            Way::Rests { .. } => any,
+            Way::Open | Way::Offered(_) => false,
+        };
+        if ends {
+            self.way = Way::Open;
         }
-        self.keep_last();
-        self.under_way = self.under_way.filter(|under_way| *under_way > upto);
         Ok(())
     }
 
-    fn keep_last(&mut self) {
-        self.shown.drain(..self.shown.len().saturating_sub(LAST_MAX));
-    }
-
-    /// Nobody will say any more that the batch was shown: the link, or the program that asked for it, is gone.
-    pub fn way_broke(&mut self) {
-        self.under_way = None;
+    /// This one won't say any more that its batch was shown: it couldn't be, or it is gone, or another one speaks for the agent now. Until
+    /// `again_at` nobody is told of it.
+    pub fn broke(&mut self, whose: &By, again_at: u64) {
+        if matches!(&self.way, Way::Goes { by, .. } if by == whose) {
+            self.way = Way::Rests { until: again_at };
+        }
     }
     /// Its program is over, or another one takes its place. What it wasn't told is there for the next one.
     #[must_use = "the `wait` that it closed needs its answer"]
     pub fn program_ended(&mut self) -> Option<Closed> {
-        (self.under_way, self.turn) = (None, false);
+        (self.way, self.turn) = (Way::Open, false);
         self.wait.take().map(|wait| Closed(wait.request, "The agent that waited has ended."))
     }
 
     /// Another conversation begins. What the one before wasn't told, and what it was, isn't for this one, and its `wait` is over. The numbers
     /// go on, and what still says that it was shown changes nothing.
     #[must_use = "the `wait` that it closed needs its answer"]
-    pub fn begins_anew(&mut self) -> Option<Closed> {
-        (self.given, self.under_way) = (self.last, None);
-        self.waiting.clear();
-        self.shown.clear();
+    pub fn begins_anew(&mut self, pieces: &mut impl Pieces) -> Option<Closed> {
+        (self.before, self.way) = (self.last, Way::Open);
+        drop_each(pieces, |_| true);
         self.wait.take().map(|wait| Closed(wait.request, "Another conversation runs here now."))
     }
 
     /// Whether a batch is on its way that nobody has confirmed yet.
     pub fn is_under_way(&self) -> bool {
-        self.under_way.is_some()
+        matches!(self.way, Way::Goes { .. })
+    }
+    /// The number of the last piece there was, and of the last one for a conversation that is over: what the next run has to know.
+    pub fn numbers(&self) -> (Count, Count) {
+        (self.last(), counted(self.before))
+    }
+    fn last(&self) -> Count {
+        counted(self.last)
     }
     /// Its invariants.
-    pub fn check(&self) -> Result<(), &'static str> {
-        let numbers = || self.shown.iter().chain(&self.waiting).map(|news| news.seq.get());
-        let is_waiting = |seq| self.waiting.iter().any(|news| news.seq.get() == seq);
+    pub fn check<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece> + Clone) -> Result<(), &'static str> {
+        let all = || all.clone();
+        let given = |upto| all().any(|piece| piece.is == Is::Given && piece.seq() == upto);
         let rules = [
-            (numbers().zip(numbers().skip(1)).all(|(one, next)| one < next), "its numbers don't count up"),
-            (numbers().all(|seq| seq <= self.last) && self.given <= self.last, "a number is higher than the last one"),
-            (self.shown.iter().all(|news| news.seq.get() <= self.given), "it was shown something that it was never given"),
-            (self.under_way.is_none_or(|upto| upto <= self.given && is_waiting(upto)), "something is on its way that nobody was given, or that doesn't wait"),
-            (self.shown.len() <= LAST_MAX, "too many of the last ones are kept"),
+            (all().zip(all().skip(1)).all(|(one, next)| one.seq() < next.seq()), "its numbers don't count up"),
+            (all().zip(all().skip(1)).all(|(one, next)| one.is <= next.is), "one is further than another that comes before it"),
+            (all().all(|piece| self.before < piece.seq() && piece.seq() <= self.last), "a number is higher than the last one, or of a conversation that is over"),
+            (if let Way::Goes { upto, .. } = self.way { given(upto) } else { true }, "something is on its way that nobody was given"),
+            (all().filter(|piece| piece.is == Is::Shown).count() <= LAST_MAX, "too many of the last ones are kept"),
+            (held(all()).filter(|piece| !piece.never_goes()).count() <= WAITING_MAX, "too many wait"),
         ];
         rules.into_iter().find(|(holds, _)| !holds).map_or(Ok(()), |(_, what)| Err(what))
     }
-    /// The number of the last one that it was given.
-    pub fn given(&self) -> Count {
-        Count::new(self.given).expect("nobody counts that far")
+}
+fn counted(n: u64) -> Count {
+    Count::new(n).expect("nobody counts that far")
+}
+fn drop_each(pieces: &mut impl Pieces, which: impl Fn(&Piece) -> bool) {
+    let gone: Vec<_> = pieces.all().filter(|piece| which(piece)).map(|piece| piece.news.seq).collect();
+    gone.into_iter().for_each(|seq| _ = pieces.take(seq));
+}
+fn keeps_last(pieces: &mut impl Pieces) {
+    let shown = || pieces.all().filter(|piece| piece.is == Is::Shown).map(|piece| piece.news.seq);
+    let old: Vec<_> = shown().take(shown().count().saturating_sub(LAST_MAX)).collect();
+    old.into_iter().for_each(|seq| _ = pieces.take(seq));
+}
+/// Makes room for another one: the first that can goes, and `LeftOut` stands in the place of the first of them. `false`: none can.
+fn leaves_one_out<P: Pieces>(pieces: &mut P) -> bool {
+    let first = |pieces: &P, which: fn(&Piece) -> bool| pieces.all().find(|piece| piece.is == Is::Waits && which(piece)).map(|piece| piece.news.clone());
+    let Some(gone) = first(pieces, |piece| !piece.never_goes()) else { return false };
+    let before = first(pieces, |piece| matches!(piece.news.news, NewsItem::LeftOut(_)));
+    let count = if let Some(News { news: NewsItem::LeftOut(it), .. }) = &before { it.count } else { Count::default() };
+    pieces.take(gone.seq);
+    let News { seq, at, quiet, .. } = before.unwrap_or_else(|| gone.clone());
+    let news = NewsItem::LeftOut(LeftOutNews { count: count.plus(1) });
+    pieces.put(Piece { news: News { seq, at, news, quiet: quiet.and(gone.quiet) }, is: Is::Waits });
+    true
+}
+
+/// What an answer to a `wait` says beside its news. `comes`: what it is for can still happen. `is_over`: something ended it, or nothing
+/// can: else it lasted as long as it was allowed to, and says what there is all the same.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Says {
+    pub running: Vec<TaskRow>,
+    pub comes: bool,
+    pub is_over: bool,
+}
+impl Says {
+    /// An answer as long as it can be without anything in it.
+    fn room(room: usize) -> Room {
+        let empty = WaitReply { news: vec![], running: vec![], last: Some(vec![]), timed_out: Some(true), more: Some(true), more_running: Some(u32::MAX) };
+        Room(room.saturating_sub(bytes(&empty)))
     }
-    /// The number of the last event there was.
-    pub fn last(&self) -> Count {
-        Count::new(self.last).expect("nobody counts that far")
+    /// The news come first, but for a quarter of the room, which is for what runs.
+    fn room_for_news(&self, room: usize) -> usize {
+        let Room(room) = Self::room(room);
+        room - self.running.iter().map(bytes).sum::<usize>().min(room / 4)
     }
-    /// What the agent hasn't said yet that it was shown, the oldest first.
-    pub fn waiting(&self) -> impl DoubleEndedIterator<Item = &News> {
-        self.waiting.iter().map(Arc::as_ref)
+    /// **All of the answer has at most so many bytes, as it is sent.** Of what runs there are whole rows, and how many more there are.
+    pub fn with(self, news: Vec<News>, last: Option<Vec<News>>, more: bool, room: usize) -> WaitReply {
+        let mut room = Self::room(room);
+        let _ = news.iter().chain(last.iter().flatten()).all(|it| room.takes(it));
+        let all = self.running.len();
+        let running: Vec<_> = self.running.into_iter().take_while(|task| room.takes(task)).collect();
+        let more_running = u32::try_from(all - running.len()).ok().filter(|more| *more > 0);
+        let flag = |it: bool| it.then_some(true);
+        WaitReply { news, running, last, timed_out: flag(!self.is_over), more: flag(more), more_running }
     }
-    /// The last ones that it was shown.
-    pub fn shown(&self) -> impl DoubleEndedIterator<Item = &News> {
-        self.shown.iter().map(Arc::as_ref)
+}
+/// The newest of what it was shown that there is room for, the oldest of them first.
+fn last_shown(pieces: &impl Pieces, room: usize) -> Vec<News> {
+    let mut left = Room(room);
+    let shown = pieces.all().rev().filter(|piece| piece.is == Is::Shown);
+    let mut last: Vec<_> = shown.take_while(|piece| left.takes(&piece.news)).map(|piece| piece.news.clone()).collect();
+    last.reverse();
+    last
+}
+
+/// So many bytes are left.
+struct Room(usize);
+impl Room {
+    /// Whether it still goes in. Once something doesn't, nothing does any more.
+    fn takes(&mut self, it: &impl Serialize) -> bool {
+        let left = self.0.checked_sub(bytes(it));
+        self.0 = left.unwrap_or_default();
+        left.is_some()
     }
 }
 /// As it is sent, with every escape, and the comma behind it.
-fn bytes(news: &News) -> usize {
-    serde_json::to_vec(news).expect("it is JSON").len() + 1
+pub fn bytes(it: &impl Serialize) -> usize {
+    serde_json::to_vec(it).expect("it is JSON").len() + 1
 }

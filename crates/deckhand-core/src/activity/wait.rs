@@ -1,39 +1,42 @@
-//! `wait`: a request that is open until something is there that it is for. What that is, the queue of whoever waits says (`news`).
+//! `wait`: a request that is open until something is there that it is for, or until nothing can come any more.
 //!
-//! **An agent has one `wait`,** and a queue that outlasts it. Whoever else waits, like a script, has as many as it wants, and with each a
-//! queue of its own that ends with it.
+//! **An agent has one `wait`,** and what it is told stands in its queue (`news`), which outlasts it. Whoever else waits, like a script, has as
+//! many as it wants, and what was said to one stands with that `wait` and ends with it.
 //!
 //! **What it is for is looked up when it begins,** and its rights with it: the tab that is meant then, and the line of a child among the
 //! caller's tasks. An agent that isn't the caller's own is watched for as long as the `wait` lasts (`watch`).
 //!
-//! **Its end is one step,** whichever way it comes: `due` calls it when the queue has something for it, another `wait` or a hook closes it,
-//! its time is over, or nobody wants it any more. Only the first and the third are answered with news.
+//! **Whether it is over is one question, asked anew each time that anything has changed** ([`is_over`]): is something held that it is for,
+//! and else, can anything still come ([`can_come`])? So a question that ends, a watch that is taken back and an agent that goes end it, too.
+//!
+//! **Its end is one step,** whichever way it comes: `due` calls it when it is over, another `wait` or a hook closes it, its time is over, or
+//! nobody wants it any more. Only the first and the third are answered with news.
 
 use std::time::Duration;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    agent::{AgentRef, NewsItem, TaskKind, TaskRow, TimeNews, WaitAgent, WaitFor, WaitMail, WaitTask, WaitTime, Watched, WatchedFor},
+    agent::{AgentRef, News, NewsItem, ReplyNews, TaskKind, TaskRow, TimeNews, WaitAgent, WaitFor, WaitMail, WaitTask, WaitTime, Watched, WatchedFor},
     authority::{Is, Target, Verdict, decide},
     caller::Caller,
-    catalogue::ANSWER_BYTES,
     command::{
         CommandName,
         agents::{Wait, WaitReply},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, MailId, RequestId},
-    news::{Closed, NeverGiven, Queue},
+    news::{Closed, NeverGiven, Says},
+    number::Count,
     policy::Reach,
 };
 
 use super::{
-    Activity,
-    news::{Reader, Voice, changes, goes_over, puts, was_shown},
+    Activity, fits,
+    news::{By, Voice, changes, is_shown, room, tell, with_the_answer},
     shown, watch,
 };
 use crate::{
-    engine::{Cx, Handle, Now, Outcome, Step, on, tokens::Given},
+    engine::{Cx, GivenUp, Handle, Now, Outcome, Step, on, tokens::Given},
     limits::FOR_USER_MAX,
     model::Model,
     tables::ANSWERED_ABOVE,
@@ -42,42 +45,69 @@ use crate::{
 
 /// Whoever stands above `activity` and keeps what an agent asked, like `mail`. `tables::ANSWERED_ABOVE` names them.
 pub trait Answered: Sync {
-    /// Whether an answer is still to come for this agent: to that question to another agent, or, without one, to anything at all. **Once it
-    /// isn't, that was told** (`tell`), whatever became of it.
-    fn is_to_come(&self, model: &Model, agent: AgentId, to: Option<&MailId>) -> bool;
+    /// What became of that question of this agent's.
+    fn answer(&self, model: &Model, agent: AgentId, to: &MailId) -> Answer;
+    /// Whether any answer is still to come for it.
+    fn is_owed(&self, model: &Model, agent: AgentId) -> bool;
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// **Once it does, or it is certain that none will, that is told** (`tell`), whatever became of it.
+    ToCome,
+    /// That was told. This is what came of it.
+    Over(ReplyNews),
+    /// This agent never asked it, or nobody knows of it any more.
+    NotYours,
 }
 
+/// Who waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Reader {
+    Agent(AgentId),
+    /// Somebody else, like a script: for as long as that lasts.
+    Request(RequestId),
+}
 /// A `wait` that is open.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Open {
     pub request: RequestId,
     /// Whose rights count when they are told something.
     pub who: Caller,
-    /// Each with the agent that it means, if it means one. Empty: all that the caller has to do with.
-    any: Vec<(WaitFor, Option<AgentId>)>,
+    /// Empty: all that the caller has to do with.
+    any: Vec<Wish>,
+    /// (Of one for everything.) Somebody above owes it an answer. That one ends it: `Answer::ToCome`.
+    is_owed: bool,
     /// When the time is over that it is for.
     at: Option<Moment>,
     /// Its step comes next.
-    pub was_called: bool,
+    was_called: bool,
+    /// What was said to somebody who isn't an agent.
+    said: Vec<News>,
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Wish {
+    what: WaitFor,
+    /// The agent that it means, if it means one.
+    agent: Option<AgentId>,
+    /// Something was said of it. That uses it up, so whoever goes is told once.
+    was_said: bool,
+}
+impl Wish {
+    fn is_ended_by(&self, news: &NewsItem) -> bool {
+        self.what.is_ended_by(news, |_| self.agent)
+    }
 }
 impl Open {
-    fn is_for(&self, news: &NewsItem) -> bool {
-        self.any.iter().any(|(what, agent)| what.is_ended_by(news, |_| *agent))
+    fn is_for(&self, news: &News) -> bool {
+        if self.any.is_empty() { news.quiet != Some(true) } else { self.any.iter().any(|wish| wish.is_ended_by(&news.news)) }
     }
-    /// Whether it is for that agent, or for a tab without one.
+    /// Whether it still wants to hear of that agent, or of a tab without one.
     pub fn is_about(&self, of: Watched) -> bool {
-        self.any.iter().any(|(what, agent)| match of {
+        self.any.iter().filter(|wish| !wish.was_said).any(|Wish { what, agent, .. }| match of {
             Watched::Agent(of) => *agent == Some(of),
             Watched::Tab(tab) => matches!(what, WaitFor::Agent(WaitAgent { agent: AgentRef::Tab(it) }) if *it == tab && agent.is_none()),
         })
     }
-    fn agents(&self) -> impl Iterator<Item = AgentId> {
-        self.any.iter().filter_map(|(_, agent)| *agent)
-    }
-}
-/// Whether this ends the `wait` that a reader has open.
-pub(super) fn is_for(its: &Activity, reader: Reader, news: &NewsItem, quiet: bool) -> bool {
-    its.waits.get(&reader).is_some_and(|open| if open.any.is_empty() { !quiet } else { open.is_for(news) })
 }
 
 // ---- the command
@@ -110,21 +140,23 @@ impl Handle for Wait {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<WaitReply> {
         let Self { any, timeout_ms, seen } = self;
         let request = cx.request().expect("a command is a request");
-        let own = shown::itself(cx.caller).filter(|own| cx.model.activity.queues.get(&Reader::Agent(*own)).is_some());
+        let own = shown::itself(cx.caller).filter(|own| cx.model.activity.queues.get(own).is_some());
         let reader = own.map_or(Reader::Request(request), Reader::Agent);
         if let Some(seen) = seen {
+            let by = cx.link().map_or(By::Above, By::Link);
             let never = |NeverGiven| Refusal::new(ErrorCode::BadArguments, format!("You were never given news of the number {}.", seen.get()));
-            own.map_or(Err(NeverGiven), |own| was_shown(cx, own, seen)).map_err(never)?;
+            own.map_or(Err(NeverGiven), |own| is_shown(cx, own, by, seen)).map_err(never)?;
         }
         let see = cx.see();
-        let any = any.into_iter().flatten().map(|what| is_known(&see, own, &what).map(|agent| (what, agent))).collect::<Result<Vec<_>, _>>()?;
+        let any = any.into_iter().flatten().map(|what| Ok(Wish { agent: whom(&see, own, &what)?, what, was_said: false })).collect::<Result<Vec<_>, Refusal>>()?;
         if any.is_empty() && own.is_none() {
             return Err(Refusal::new(ErrorCode::BadArguments, "Say what to wait for: `agent`, or `time_ms`. Only an agent has something that it started itself."));
         }
-        let times = any.iter().filter_map(|(what, _)| if let WaitFor::Time(WaitTime { ms }) = what { Some(ms.get()) } else { None });
+        let times = any.iter().filter_map(|wish| if let WaitFor::Time(WaitTime { ms }) = wish.what { Some(ms.get()) } else { None });
         let at = times.min().map(|ms| cx.now().mono.after(Duration::from_millis(ms.into())));
-        opens(cx, reader, Open { request, who: cx.caller.clone(), any, at, was_called: false });
-        if cx.model.activity.queues.get(&reader).is_some_and(|queue| queue.over().is_some()) {
+        let is_owed = own.is_some_and(|own| ANSWERED_ABOVE.iter().any(|above| above.is_owed(cx.model, own)));
+        opens(cx, reader, Open { request, who: cx.caller.clone(), any, is_owed, at, was_called: false, said: vec![] });
+        if is_over(&cx.model.activity, reader) {
             return Ok(answer(cx, reader, request)?.into());
         }
         let at_most = timeout_ms.map_or(FOR_USER_MAX, |ms| Duration::from_millis(ms.get().into()).min(FOR_USER_MAX));
@@ -132,10 +164,10 @@ impl Handle for Wait {
     }
 }
 /// Which agent it means, if it means one. An error: nobody could ever say that this happened.
-fn is_known(see: &See<'_>, own: Option<AgentId>, what: &WaitFor) -> Result<Option<AgentId>, Refusal> {
+fn whom(see: &See<'_>, own: Option<AgentId>, what: &WaitFor) -> Result<Option<AgentId>, Refusal> {
     let refuse = |code, why: &str| Err(Refusal::new(code, why));
-    let task = match (what, own) {
-        (WaitFor::Time(_), _) | (WaitFor::Reply(_), Some(_)) => return Ok(None),
+    let (own, task) = match (what, own) {
+        (WaitFor::Time(_), _) => return Ok(None),
         (WaitFor::Agent(WaitAgent { agent }), _) => {
             return match watch::find(see, *agent)? {
                 Watched::Agent(agent) if Some(agent) == own => refuse(ErrorCode::WrongKind, "This is you. Wait for what you have started, or for another agent."),
@@ -144,60 +176,109 @@ fn is_known(see: &See<'_>, own: Option<AgentId>, what: &WaitFor) -> Result<Optio
             };
         }
         (WaitFor::Reply(_) | WaitFor::Task(_), None) => return refuse(ErrorCode::BadArguments, "Only an agent has tasks, and questions to other agents. Wait for an `agent`."),
-        (WaitFor::Task(WaitTask { task }), Some(_)) => *task,
+        (WaitFor::Reply(WaitMail { mail }), Some(own)) => {
+            let is_its = ask_above(see.model, own, mail) != Answer::NotYours;
+            return if is_its { Ok(None) } else { refuse(ErrorCode::NotFound, &format!("You have asked nobody anything with {mail}.")) };
+        }
+        (WaitFor::Task(WaitTask { task }), Some(own)) => (own, *task),
     };
-    let (its, own) = (&see.model.activity, own.expect("just seen"));
+    let its = &see.model.activity;
     let child = its.children(own).find(|child| its.as_task(*child).is_some_and(|line| line.task == task));
     let is_its = its.doing.get(&own).is_some_and(|doing| doing.activity.tasks().any(|line| line.task == task));
     // (one that ended a while ago is only among what it was told)
-    let is_told = |queue: &Queue| queue.shown().chain(queue.waiting()).any(|news| matches!(&news.news, NewsItem::Task(it) if it.task.task == task));
-    if child.is_some() || is_its || its.queues.get(&Reader::Agent(own)).is_some_and(is_told) {
-        return Ok(child);
-    }
-    refuse(ErrorCode::NotFound, &format!("You have no task {task}."))
+    let is_told = || its.news_of(own).any(|piece| matches!(&piece.news.news, NewsItem::Task(it) if it.task.task == task));
+    if child.is_some() || is_its || is_told() { Ok(child) } else { refuse(ErrorCode::NotFound, &format!("You have no task {task}.")) }
 }
+fn ask_above(model: &Model, own: AgentId, mail: &MailId) -> Answer {
+    ANSWERED_ABOVE.iter().map(|above| above.answer(model, own, mail)).find(|answer| *answer != Answer::NotYours).unwrap_or(Answer::NotYours)
+}
+/// What is so already of what it is for is said now, unless something is held for it anyway.
 fn opens(cx: &mut Cx<'_>, reader: Reader, open: Open) {
-    let may_come = may_come(cx.model, reader, &open);
-    if let Reader::Request(_) = reader {
-        cx.model.activity.queues.insert(reader, Queue::default());
+    if let Reader::Agent(agent) = reader {
+        let before = changes(cx, agent, |queue, _| queue.open_wait(open.request));
+        closed(cx, agent, before.flatten());
     }
-    let before = changes(cx, reader, |queue| queue.open_wait(open.request, |news| open.is_for(news), may_come));
-    closed(cx, reader, before.flatten());
-    let agents: Vec<_> = open.agents().collect();
+    let any = open.any.clone();
     cx.model.activity.waits.insert(reader, open);
-    for agent in agents {
-        // What it is for is so already: that is told now, and once.
-        let its = &cx.model.activity;
-        let is_open = its.queues.get(&reader).is_some_and(|queue| queue.over().is_none());
-        // (whoever started it hears each time that it needs the user, and would else be told the same again and again)
-        let is_told = |so: &WatchedFor| *so == WatchedFor::NeedsUser && its.parent(agent).map(Reader::Agent) == Some(reader);
-        if let Some(so) = watch::is_now(its, agent).filter(|so| is_open && !is_told(so)) {
-            let news = watch::news_of(cx.model, reader, Watched::Agent(agent), Some(so));
-            puts(cx, reader, news, Voice::Wakes);
+    for Wish { what, agent, .. } in any {
+        if is_over(&cx.model.activity, reader) {
+            return;
+        }
+        let news = match (&what, reader) {
+            (WaitFor::Agent(WaitAgent { agent: AgentRef::Tab(tab) }), _) if agent.is_none() => watch::already(cx.model, reader, Watched::Tab(*tab)),
+            (WaitFor::Agent(_), _) => watch::already(cx.model, reader, Watched::Agent(agent.expect("it was found"))),
+            (WaitFor::Reply(WaitMail { mail }), Reader::Agent(own)) => {
+                if let Answer::Over(it) = ask_above(cx.model, own, mail) {
+                    Some(NewsItem::Reply(it))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        news.into_iter().for_each(|news| says(cx, reader, news));
+    }
+}
+
+// ---- whether it is over
+
+/// Something is held that it is for, or nothing can come any more.
+fn is_over(its: &Activity, reader: Reader) -> bool {
+    let Some(open) = its.waits.get(&reader) else { return false };
+    match reader {
+        Reader::Request(_) => !open.said.is_empty(),
+        Reader::Agent(agent) => its.queues.get(&agent).is_some_and(|queue| queue.ends_wait(its.news_of(agent), |news| open.is_for(news))) || !can_come(its, agent, open),
+    }
+}
+/// Whether anything of what it is for can still happen.
+fn can_come(its: &Activity, own: AgentId, open: &Open) -> bool {
+    let tasks = || its.doing.get(&own).into_iter().flat_map(|doing| doing.activity.tasks()).filter(|task| task.ended.is_none());
+    let runs = |child: AgentId| its.as_task(child).is_some_and(|line| line.ended.is_none());
+    if open.any.is_empty() {
+        // (a server is there to run, and an agent in a tab that has nothing to do gets nothing done)
+        return tasks().any(|task| task.kind != TaskKind::Detached)
+            || its.children(own).any(|child| runs(child) || its.is_at_work(child) || its.is_woken(child))
+            || its.watches.get(&own).is_some()
+            || its.asks.iter().any(|(_, asked)| asked.agent == own && asked.request.is_none())
+            || open.is_owed;
+    }
+    open.any.iter().any(|wish| match (&wish.what, wish.agent) {
+        (WaitFor::Time(_) | WaitFor::Agent(_) | WaitFor::Reply(_), _) => true,
+        (WaitFor::Task(WaitTask { task }), Some(child)) => runs(child) && its.as_task(child).is_some_and(|line| line.task == *task),
+        (WaitFor::Task(WaitTask { task }), None) => tasks().any(|line| line.task == *task),
+    })
+}
+
+// ---- what is said to it
+
+/// To an agent it is news, and to anybody else it is said with the end of their `wait`.
+pub(super) fn says(cx: &mut Cx<'_>, reader: Reader, news: NewsItem) {
+    if let Reader::Agent(agent) = reader {
+        return tell(cx, agent, news, Voice::Wakes);
+    }
+    let at = cx.now().wall;
+    is_said(cx, reader, &news);
+    if let Some(open) = cx.model.activity.waits.change(&reader) {
+        for news in fits::pieces_of(news) {
+            let seq = Count::from(open.said.len() as u32 + 1);
+            open.said.push(News { seq, at, news, quiet: None });
         }
     }
 }
-/// Whether anything of what it is for can still happen. If not, it ends at once.
-fn may_come(model: &Model, reader: Reader, open: &Open) -> bool {
-    let its = &model.activity;
-    let Reader::Agent(own) = reader else { return true };
-    let is_to_come = |to: Option<&MailId>| ANSWERED_ABOVE.iter().any(|above| above.is_to_come(model, own, to));
-    let runs = |task: &TaskRow| task.ended.is_none();
-    if open.any.is_empty() {
-        let mut tasks = its.doing.get(&own).into_iter().flat_map(|doing| doing.activity.tasks());
-        // (a server is there to run, and an agent in a tab that has nothing to do gets nothing done)
-        return tasks.any(|task| runs(task) && task.kind != TaskKind::Detached)
-            || its.children(own).any(|child| its.is_at_work(child) || its.is_woken(child))
-            || its.watches.get(&own).is_some()
-            || its.asks.iter().any(|(_, asked)| asked.agent == own && asked.request.is_none())
-            || is_to_come(None);
+/// This reader was told that, or will be.
+pub(super) fn is_said(cx: &mut Cx<'_>, reader: Reader, news: &NewsItem) {
+    let its = &mut cx.model.activity;
+    let is_used = |wish: &Wish| !wish.was_said && wish.is_ended_by(news);
+    if its.waits.get(&reader).is_some_and(|open| open.any.iter().any(is_used)) {
+        let open = its.waits.change(&reader).expect("just seen");
+        open.any.iter_mut().filter(|wish| is_used(wish)).for_each(|wish| wish.was_said = true);
     }
-    open.any.iter().any(|(what, agent)| match (what, agent) {
-        (WaitFor::Time(_) | WaitFor::Agent(_), _) => true,
-        (WaitFor::Reply(WaitMail { mail }), _) => is_to_come(Some(mail)),
-        (WaitFor::Task(WaitTask { task }), Some(child)) => its.as_task(*child).is_some_and(|line| line.task == *task && runs(&line)),
-        (WaitFor::Task(WaitTask { task }), None) => its.doing.get(&own).is_some_and(|doing| doing.activity.tasks().any(|line| line.task == *task && runs(line))),
-    })
+}
+/// What this reader wants to hear of an agent, or a tab, that it waits for. Whoever started it hears each time that it needs the user, and
+/// would else be told the same again and again.
+pub(super) fn wants(its: &Activity, reader: Reader, of: Watched) -> &'static [WatchedFor] {
+    let is_its = if let Watched::Agent(agent) = of { its.parent(agent).map(Reader::Agent) == Some(reader) } else { false };
+    if is_its { &[WatchedFor::Finished, WatchedFor::Exited] } else { WatchedFor::ALL }
 }
 
 // ---- its end
@@ -208,7 +289,7 @@ struct Waits {
     request: RequestId,
 }
 impl Step for Waits {
-    /// There is something for it, or another one closed it.
+    /// It is over, or another one closed it.
     type Came = Result<(), Refusal>;
     type Reply = WaitReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<WaitReply> {
@@ -220,60 +301,55 @@ impl Step for Waits {
         }
         Ok(answer(cx, self.reader, self.request)?.into())
     }
-    fn given_up(self, cx: &mut Cx<'_>) {
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp) {
         if cx.model.activity.waits.get(&self.reader).is_some_and(|open| open.request == self.request) {
-            changes(cx, self.reader, |queue| queue.wait_dropped(self.request));
-            is_over(cx, self.reader);
+            cx.model.activity.waits.remove(&self.reader);
+            if let Reader::Agent(agent) = self.reader {
+                changes(cx, agent, |queue, _| queue.wait_dropped(self.request));
+            }
         }
     }
 }
 fn answer(cx: &mut Cx<'_>, reader: Reader, request: RequestId) -> Result<WaitReply, Refusal> {
-    if cx.model.activity.waits.get(&reader).is_none_or(|open| open.request != request) {
-        return Err(Refusal::new(ErrorCode::Cancelled, "This `wait` isn't open any more."));
-    }
-    let see = cx.see();
-    let running: Vec<_> = if let Reader::Agent(agent) = reader { shown::works(&see, agent, false).into_iter().filter(|task| task.ended.is_none()).collect() } else { vec![] };
-    let room = ANSWER_BYTES as usize;
-    // (what runs for one agent can fill an answer by itself: then the news has the half of it all the same)
-    let taken = serde_json::to_vec(&running).expect("it is JSON").len().min(room / 2);
-    let reply = changes(cx, reader, |queue| queue.answer(request, running, room - taken)).flatten().expect("it is open");
-    is_over(cx, reader);
-    let link = cx.link();
-    goes_over(cx, reader, link);
-    // (somebody else has no last results)
-    let last = reply.last.filter(|_| matches!(reader, Reader::Agent(_)));
-    Ok(cx.see().all(WaitReply { last, ..reply }))
-}
-/// Whoever waited for that isn't answered any more, or was just now.
-fn is_over(cx: &mut Cx<'_>, reader: Reader) {
-    let its = &mut cx.model.activity;
-    its.waits.remove(&reader);
-    if let Reader::Request(_) = reader {
-        its.queues.remove(&reader);
-    }
+    let its = &cx.model.activity;
+    let is_over = is_over(its, reader);
+    let open = its.waits.get(&reader).filter(|open| open.request == request);
+    let open = open.ok_or_else(|| Refusal::new(ErrorCode::Cancelled, "This `wait` isn't open any more."))?.clone();
+    let reply = match reader {
+        Reader::Request(_) => Says { is_over, ..Says::default() }.with(open.said, None, false, room()),
+        Reader::Agent(agent) => {
+            let running: Vec<TaskRow> = shown::works(&cx.see(), agent, false).into_iter().filter(|task| task.ended.is_none()).collect();
+            let says = Says { running, comes: can_come(its, agent, &open), is_over };
+            with_the_answer(cx, agent, |queue, its, by| queue.answer(its, by, request, says, room())).flatten().expect("it is open")
+        }
+    };
+    cx.model.activity.waits.remove(&reader);
+    Ok(cx.see().all(reply))
 }
 /// Its queue has closed it, for a reason that its request is told.
-pub(super) fn closed(cx: &mut Cx<'_>, reader: Reader, closed: Option<Closed>) {
+pub(super) fn closed(cx: &mut Cx<'_>, agent: AgentId, closed: Option<Closed>) {
     if let Some(closed) = closed {
-        is_over(cx, reader);
+        cx.model.activity.waits.remove(&Reader::Agent(agent));
         cx.end(&Err(closed.into()), |waits: &Waits| waits.request == closed.0);
     }
-}
-/// Its queue has something for it.
-pub(super) fn calls(cx: &mut Cx<'_>, reader: Reader, request: RequestId) {
-    cx.model.activity.waits.change(&reader).expect("it is open").was_called = true;
-    cx.end(&Ok(()), |waits: &Waits| waits.request == request);
 }
 
 // ---- its time
 
-pub(super) fn next(its: &Activity) -> Option<Moment> {
-    its.waits.iter().filter_map(|(_, open)| open.at).min()
+pub(super) fn next(its: &Activity, now: Now) -> Option<Moment> {
+    let at = |(reader, open): (&Reader, &Open)| if !open.was_called && is_over(its, *reader) { Some(now.mono) } else { open.at };
+    its.waits.iter().filter_map(at).min()
 }
 pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
     let late: Vec<_> = cx.model.activity.waits.iter().filter(|(_, open)| open.at.is_some_and(|at| at <= now.mono)).map(|(reader, _)| *reader).collect();
     for reader in late {
         cx.model.activity.waits.change(&reader).expect("just seen").at = None;
-        puts(cx, reader, NewsItem::Time(TimeNews {}), Voice::Wakes);
+        says(cx, reader, NewsItem::Time(TimeNews {}));
+    }
+    let its = &cx.model.activity;
+    let over: Vec<_> = its.waits.iter().filter(|(reader, open)| !open.was_called && is_over(its, **reader)).map(|(reader, open)| (*reader, open.request)).collect();
+    for (reader, request) in over {
+        cx.model.activity.waits.change(&reader).expect("just seen").was_called = true;
+        cx.end(&Ok(()), |waits: &Waits| waits.request == request);
     }
 }

@@ -732,6 +732,10 @@ fn one_value(of: Of<'_>, value: Value, in_session: bool, edge: &impl Edge) -> Re
         Takes::Picture => serde_json::to_value(edge.picture(&whole(path(of, &value)?)?).map_err(in_edge)?).expect("a picture is JSON"),
         Takes::Folder => serde_json::to_value(edge.folder(&whole(path(of, &value)?)?).map_err(in_edge)?).expect("texts are JSON"),
         Takes::Number => number(&value).ok_or_else(|| wrong("a number"))?,
+        Takes::Between(least, most) => {
+            let fits = |it: &Value| it.as_u64().is_some_and(|it| (least.into()..=most.into()).contains(&it));
+            number(&value).filter(fits).ok_or_else(|| wrong(&format!("a whole number from {least} to {most}")))?
+        }
         Takes::Truth => truth(of, &value)?.into(),
         Takes::Time => value.as_str().and_then(moment).ok_or_else(|| wrong("a day or a time, like `2026-12-24` or `2026-12-24T09:30:00Z`"))?.into(),
         Takes::TextOr(fields) => {

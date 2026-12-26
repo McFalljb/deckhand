@@ -1,7 +1,7 @@
 //! `agent.watch`, and a `wait` that is for something: who hears of what, and once.
 
 use deckhand_protocol::{
-    agent::{News as Told, Watched, WatchedFor},
+    agent::{News as Told, Reply, ReplyNews, Watched, WatchedFor},
     command::{
         Command, CommandArgs,
         agents::{AgentUnwatch, AgentWatch, OneAgent, Wait, WaitReply, WatchReply, WatchRow},
@@ -305,14 +305,20 @@ fn a_wait_ends_with_what_it_is_for() {
     team.desk.asks(&mut own, wait(json!([])));
     let nothing = team.waited(&mut own).unwrap().unwrap();
     assert_eq!((nothing.news, nothing.running.len(), nothing.last, nothing.timed_out), (vec![], 0, Some(vec![]), None));
-    // An answer. (The first one was given already, or never asked for.)
-    team.desk.does(|cx| cx.model.probe.set_live("owed", "agt_1 mail_3"));
+    // An answer. What became of one that was told already is said again, and one that it never asked for never comes.
+    team.desk.does(|cx| cx.model.probe.set_live("owed", "agt_1 mail_2 Port 80.\nagt_1 mail_3\nagt_3 mail_4"));
     team.desk.asks(&mut own, wait(json!([{ "kind": "reply", "mail": "mail_2" }])));
-    assert_eq!(team.waited(&mut own).unwrap().unwrap().news, []);
+    let again = team.waited(&mut own).unwrap().unwrap().news;
+    assert!(matches!(&again[..], [Told { news: NewsItem::Reply(ReplyNews { reply: Reply::Text(it), .. }), .. }] if it.as_str() == "Port 80."), "{again:?}");
+    team.is_shown_all(1);
+    for mail in ["mail_4", "mail_5"] {
+        team.desk.asks(&mut own, wait(json!([{ "kind": "reply", "mail": mail }])));
+        assert_eq!(team.waited(&mut own).unwrap().unwrap_err().code(), ErrorCode::NotFound);
+    }
     team.desk.asks(&mut own, wait(json!([{ "kind": "reply", "mail": "mail_3" }])));
     assert_eq!(team.waited(&mut own), None);
     let mail: MailId = "mail_3".parse().unwrap();
-    team.desk.does(|cx| tell(cx, agent(1), NewsItem::Reply(deckhand_protocol::agent::ReplyNews::of(mail, agent(3), Ok(Text::new("Port 3000.").unwrap()))), Voice::Wakes));
+    team.desk.does(|cx| tell(cx, agent(1), NewsItem::Reply(ReplyNews { mail, from: agent(3), reply: Reply::Text(Text::new("Port 3000.").unwrap()) }), Voice::Wakes));
     assert_eq!(team.waited(&mut own).unwrap().unwrap().news.len(), 1);
     team.is_shown_all(1);
     // The time, for whoever it is. And what somebody else has isn't theirs to wait for.
@@ -439,20 +445,20 @@ fn a_tab_without_an_agent_is_followed_by_its_dot() {
     team.starts(1, new(1));
     team.reports(1, &[now(true, &[])]);
     let tab = TabId::here(9_u64);
-    let changes = |team: &mut Team, from: Mark, to: Mark| {
+    let changes = |team: &mut Team, to: Mark| {
         team.desk.does(|cx| {
             let to_say = serde_json::to_value(to).unwrap();
             cx.model.probe.set_live("tab_9", &format!("{} The shell", to_say.as_str().unwrap()));
-            tab_changed(cx, tab, from, to);
+            tab_changed(cx, tab);
         });
     };
     assert_eq!(team.asks(1, watch("tab_9", WatchedFor::ALL)).unwrap_err().code(), ErrorCode::NotFound);
-    changes(&mut team, Mark::Quiet, Mark::Working);
+    changes(&mut team, Mark::Working);
     assert_eq!(team.asks(1, watch("tab_9", WatchedFor::ALL)).unwrap().already, None);
     let mut own = team.a_program(1);
     team.desk.asks(&mut own, wait(json!([{ "kind": "agent", "agent": "tab_9" }])));
     assert_eq!(team.waited(&mut own), None);
-    changes(&mut team, Mark::Working, Mark::Quiet);
+    changes(&mut team, Mark::Quiet);
     assert_eq!(said(&team.waited(&mut own).unwrap().unwrap().news), ["finished The shell"]);
     assert_eq!(team.hears(1).len(), 1, "of the watch and the `wait` one piece of news");
     // What is so already is said at once. And when it goes, that is what happened.
@@ -498,4 +504,317 @@ fn a_report_says_which_ids_its_tasks_have() {
     assert_eq!(all, first, "one that says anew how everything is hears all of them again");
     let rows: Vec<_> = team.row(1).tasks.unwrap().into_iter().map(|row| row.task).collect();
     assert!(rows.contains(&first[0].1) && rows.contains(&begun[0].1));
+}
+
+// T3
+#[test]
+fn gathering_valid_match_counts_never_ends_the_core() {
+    use deckhand_protocol::number::Count;
+
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &["w"])]);
+    for more in [Count::MAX.get(), 1] {
+        let output = json!({
+            "fact": "task_output", "task": "w",
+            "matched": ["ready"], "more_matched": more
+        });
+        let heard = team.tries(1, None, &[output]);
+        assert!(matches!(heard, Heard::Done | Heard::Refused(ErrorCode::BadArguments)));
+    }
+    assert_eq!(team.state(1), "working");
+}
+
+// T8
+#[test]
+fn an_idle_child_that_owes_a_result_is_still_work_to_wait_for() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    team.starts(2, child_of(1, 2, true));
+    team.reports(2, &[now(false, &[])]);
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut own, wait(json!([])));
+    assert_eq!(team.waited(&mut own), None);
+    team.reports(2, &[gives("42")]);
+    team.ends(2, Some(Exit::Code(0)));
+    let reply = team.waited(&mut own).unwrap().unwrap();
+    assert_eq!(said(&reply.news), ["no 2 exited done: 42"]);
+}
+
+// T9
+#[test]
+fn a_wait_for_a_tab_that_has_exited_ends_at_once() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| cx.model.probe.set_live("tab_9", "exited The shell"));
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut own, wait(json!([{ "kind": "agent", "agent": "tab_9" }])));
+    let reply = team.waited(&mut own).expect("nothing more can happen there").unwrap();
+    assert_eq!(said(&reply.news), ["exited The shell"]);
+}
+
+// T10
+#[test]
+fn closing_a_running_agents_tab_ends_the_wait_once() {
+    let mut team = Team::new();
+    team.starts(2, new(2));
+    team.reports(2, &[now(true, &[])]);
+    let mut script = team.desk.program(testing::for_script());
+    team.desk.asks(&mut script, wait(json!([{ "kind": "agent", "agent": "agt_2" }])));
+    assert_eq!(team.waited(&mut script), None);
+    team.desk.does(|cx| forgotten(cx, agent(2)));
+    let reply = team.waited(&mut script).unwrap().unwrap();
+    assert_eq!(said(&reply.news), ["exited no 2"]);
+}
+
+// T12
+#[test]
+fn a_visible_child_does_not_name_a_hidden_agent_that_stopped_it() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    team.starts(2, New { harness: "claude".parse().unwrap(), ..child_of(1, 2, true) });
+    team.starts(3, New { known: Known { account: other_account(true), ..new(3).known }, ..new(3) });
+    team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
+    let parent = Caller::Agent { agent: agent(1), role: AgentRole::TabAgent };
+    let see = See { model: team.desk.model(), who: &parent };
+    assert!(is_shown(&see, agent(2)));
+    assert!(!is_shown(&see, agent(3)));
+    team.desk.does(|cx| stops(cx, agent(2), Caller::Agent { agent: agent(3), role: AgentRole::TabAgent }));
+    team.ends(2, Some(Exit::Signal(15)));
+    let reply = team.asks(1, wait(json!([]))).unwrap();
+    let encoded = serde_json::to_string(&reply).unwrap();
+    assert!(encoded.contains("stopped"), "{encoded}");
+    assert!(!encoded.contains("agt_3"), "{encoded}");
+}
+
+// T13
+#[test]
+fn matched_lines_fit_the_encoded_wait_budget() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[]), json!({ "fact": "task_began", "task": "w", "kind": "watch", "title": "watch" })]);
+    team.reports(
+        1,
+        &[json!({
+            "fact": "task_output", "task": "w",
+            "matched": vec!["🛟".repeat(300); 20]
+        })],
+    );
+    let reply = team.asks(1, wait(json!([]))).unwrap();
+    assert!(!reply.news.is_empty());
+    let bytes = serde_json::to_vec(&reply).unwrap().len();
+    assert!(bytes <= deckhand_protocol::catalogue::ANSWER_BYTES as usize, "{bytes}");
+}
+
+// T14
+#[test]
+fn the_detail_promised_in_news_survives_a_restart() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &["build"])]);
+    let long = "a result with words\n".repeat(600);
+    team.reports(1, &[json!({ "fact": "task_ended", "task": "build", "result": long })]);
+    team.restarts();
+    let reply = team.asks(1, wait(json!([]))).unwrap();
+    let NewsItem::Task(task) = &reply.news[0].news else { panic!("{reply:?}") };
+    let preview = task.task.last_output.as_ref().unwrap().as_str();
+    assert!(preview.contains("agent.status"), "{preview}");
+    let status = team.looks_at(1, "agt_1").unwrap();
+    let row = status.tasks.unwrap().into_iter().find(|row| row.task == task.task.task).unwrap();
+    assert_eq!(row.last_output.as_ref().map(Text::as_str), Some(long.as_str()));
+}
+
+// T15
+#[test]
+fn a_repeated_output_hook_is_one_match() {
+    let mut team = Team::new();
+    team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+    team.waits(1_000);
+    team.hook(1, 100, &[turn_begins(), begins("w")]);
+    let matched = json!({ "fact": "task_output", "task": "w", "matched": ["ready"] });
+    team.hook(1, 200, std::slice::from_ref(&matched));
+    team.hook(1, 200, &[matched]);
+    let all = team.is_shown_all(1);
+    let lines: Vec<_> = all
+        .iter()
+        .flat_map(|item| match item {
+            NewsItem::Matched(it) => it.lines.iter().map(Line::as_str),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(lines, ["ready"]);
+}
+
+// T16
+#[test]
+fn a_task_that_begins_and_ends_in_one_report_has_its_id() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let report = team.reports(1, &[begins("sh1"), ends("sh1")]);
+    let named = report.tasks.expect("the report began sh1");
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].name.as_str(), "sh1");
+    let reply = team
+        .asks(
+            1,
+            wait(json!([
+                { "kind": "task", "task": named[0].task }
+            ])),
+        )
+        .unwrap();
+    let NewsItem::Task(it) = &reply.news[0].news else { panic!("{reply:?}") };
+    assert_eq!(it.task.task, named[0].task);
+}
+
+#[test]
+fn hiding_short_values_near_the_text_limit_does_not_end_the_core() {
+    use deckhand_protocol::text::Text;
+    let input = "a".repeat(8_200_000) + "\n" + &["password", "x\n"].join("=").repeat(12_000);
+    let result = Text::new(input).unwrap();
+    let fact = deckhand_protocol::agent::Fact::TurnEnded(deckhand_protocol::agent::TurnEndedFact { how: None, message: None, result: Some(result) });
+    let kept = report::as_it_is_kept(fact);
+    let deckhand_protocol::agent::Fact::TurnEnded(it) = kept else { panic!() };
+    assert!(!it.result.unwrap().as_str().contains("=x"));
+}
+
+#[test]
+fn two_valid_reports_of_matches_cannot_overflow_the_count() {
+    use deckhand_protocol::number::Count;
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &["w"])]);
+    let printed = |more| {
+        json!({
+            "fact": "task_output", "task": "w",
+            "matched": ["ready"], "more_matched": more
+        })
+    };
+    team.reports(1, &[printed(Count::MAX.get())]);
+    team.reports(1, &[printed(1)]);
+    let news = team.is_shown_all(1);
+    let [NewsItem::Matched(it)] = &news[..] else { panic!("{news:?}") };
+    assert_eq!(it.more, Some(Count::MAX));
+}
+
+#[test]
+fn a_whole_answer_fits_with_multibyte_matches_and_running_tasks() {
+    for many in [false, true] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        let names: Vec<_> = (0..100).map(|n| format!("build-{n}")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        team.reports(1, &[now(true, if many { &names } else { &["w"] })]);
+        let lines = if many { vec!["done".to_string()] } else { vec!["雪".repeat(300); 20] };
+        team.reports(
+            1,
+            &[json!({
+                "fact": "task_output",
+                "task": if many { "build-0" } else { "w" },
+                "matched": lines
+            })],
+        );
+        let mut own = team.a_program(1);
+        team.desk.asks(&mut own, wait(json!([])));
+        let reply = team.waited(&mut own).unwrap().unwrap();
+        assert!(!reply.news.is_empty());
+        let bytes = serde_json::to_vec(&reply).unwrap().len();
+        assert!(bytes <= 8 << 10, "{bytes} bytes, many={many}");
+    }
+}
+
+#[test]
+fn the_detail_promised_by_unconfirmed_news_survives_a_kill() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    let result = "whole result ".repeat(1_000);
+    team.reports(1, &[now(true, &["build"])]);
+    team.reports(
+        1,
+        &[json!({
+            "fact": "task_ended", "task": "build", "result": result
+        })],
+    );
+    team.restarts();
+    team.reports(1, &[now(true, &[])]);
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut own, wait(json!([])));
+    let reply = team.waited(&mut own).unwrap().unwrap();
+    let NewsItem::Task(it) = &reply.news[0].news else { panic!() };
+    assert!(it.task.last_output.as_ref().unwrap().as_str().contains("agent.status"));
+    let detail = team.looks_at(1, "agt_1").unwrap();
+    let task = detail.tasks.unwrap().into_iter().find(|row| row.task == it.task.task).unwrap();
+    assert_eq!(task.last_output.unwrap().as_str(), result);
+}
+
+#[test]
+fn a_prompt_derived_title_hides_the_password_that_v1_hid() {
+    let mut team = Team::new();
+    let mut script = team.listens();
+    let mut one = new(1);
+    one.known.title = title("my password is hunter2", false);
+    team.starts(1, one);
+    team.reports(1, &[now(false, &[]), turn_begins()]);
+    let events = team.events(&mut script);
+    assert!(events.iter().any(|it| it.starts_with("prompt in ")));
+    assert!(events.iter().all(|it| !it.contains("hunter2")));
+    assert!(!team.stored(1).unwrap().contains("hunter2"));
+}
+
+#[test]
+fn a_turn_ending_with_a_question_needs_the_user_too() {
+    let mut watching = Watching::new();
+    let team = &mut watching.team;
+    team.reports(2, &[turn_begins()]);
+    team.asks(1, watch("agt_2", &[WatchedFor::NeedsUser])).unwrap();
+    team.reports(2, &[turn_ends("question")]);
+    assert_eq!(team.hears(1), ["needs_user no 2"]);
+    let again = team.asks(1, watch("agt_2", &[WatchedFor::NeedsUser])).unwrap();
+    assert_eq!(again.already, Some(vec![WatchedFor::NeedsUser]));
+    assert!(again.watching.is_empty());
+}
+
+#[test]
+fn a_wait_on_a_tab_that_is_done_answers_at_once() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| cx.model.probe.set_live("tab_9", "quiet The shell"));
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut own, wait(json!([{"kind":"agent","agent":"tab_9"}])));
+    let reply = team.waited(&mut own).expect("already finished").unwrap();
+    assert_eq!(said(&reply.news), ["finished The shell"]);
+}
+
+#[test]
+fn a_report_names_a_task_that_also_ended_in_it() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let reply = team.reports(1, &[begins("sh1"), ends("sh1")]);
+    let news = team.is_shown_all(1);
+    let [NewsItem::Task(it)] = &news[..] else { panic!("{news:?}") };
+    let names = reply.tasks.expect("the report began sh1");
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].name.as_str(), "sh1");
+    assert_eq!(names[0].task, it.task.task);
+}
+
+#[test]
+fn a_reply_has_exactly_one_outcome() {
+    for (fields, valid) in [
+        (json!({}), false),
+        (json!({"text":"yes","without":"gone"}), false),
+        (json!({"text":"yes"}), true),
+        (json!({"without":"expired"}), true),
+        (json!({"without":"declined"}), true),
+        (json!({"without":"gone"}), true),
+    ] {
+        let mut news = json!({"kind":"reply","mail":"mail_1","from":"agt_2"});
+        news.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        assert_eq!(serde_json::from_value::<NewsItem>(news.clone()).is_ok(), valid, "{news}");
+    }
 }

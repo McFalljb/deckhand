@@ -14,7 +14,8 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     frame::Channel,
     id::{ClientId, Id, Kind, RequestId, Seq, SessionId, TabId},
-    message::{CallWhat, CoreMessage, Happened},
+    json::Typed,
+    message::{CallWhat, CoreMessage, Final, Happened, WithReply},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
     view::NoticeRow,
@@ -52,7 +53,26 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
     /// It is over with a refusal, by itself or because nobody wants it any more, and then `go_on` wasn't even called. A refusal undoes
     /// its unit. So here goes whatever stands in the model for this wait: in a unit of its own, as something that has happened.
-    fn given_up(self, _: &mut Cx<'_>) {}
+    fn given_up(self, _: &mut Cx<'_>, _: GivenUp) {}
+}
+/// Why a step was given up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GivenUp {
+    /// Whoever asked is gone, so nobody hears what comes of it. They haven't said that they don't want it.
+    Unheard,
+    /// It was refused, took too long, or whoever asked took it back.
+    Refused,
+}
+/// Why nobody wants a request any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unwanted {
+    IsGone,
+    TookItBack,
+}
+impl From<Unwanted> for Refusal {
+    fn from(why: Unwanted) -> Self {
+        Self::new(ErrorCode::Cancelled, if why == Unwanted::IsGone { "Whoever asked for it is gone." } else { "It was cancelled." })
+    }
 }
 /// A step of what nobody asked for: `Cx::begin`.
 pub trait Unasked: Step {
@@ -64,7 +84,7 @@ pub trait Unasked: Step {
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
-    fn given_up(&self, cx: &mut Cx<'_>);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp);
     fn still(&self, _: &Cx<'_>) -> bool {
         unreachable!("a request's command is asked")
     }
@@ -76,8 +96,8 @@ impl<S: Step> AnyStep for S {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
         Step::go_on(self.clone(), cx, came).map(told)
     }
-    fn given_up(&self, cx: &mut Cx<'_>) {
-        Step::given_up(self.clone(), cx);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
+        Step::given_up(self.clone(), cx, why);
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -93,8 +113,8 @@ impl<S: Unasked> AnyStep for Nobodys<S> {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         AnyStep::go_on(&self.0, cx, came)
     }
-    fn given_up(&self, cx: &mut Cx<'_>) {
-        AnyStep::given_up(&self.0, cx);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
+        AnyStep::given_up(&self.0, cx, why);
     }
     fn still(&self, cx: &Cx<'_>) -> bool {
         self.0.still(cx)
@@ -124,9 +144,9 @@ pub(super) enum Decided {
     /// The user has agreed to it.
     Agreed(RequestId, Seen),
     /// Nobody wants it any more.
-    Cancelled(RequestId, Refusal),
+    Cancelled(RequestId, Unwanted),
     /// It ends, or its part does, without having gone on. That is stored in the same unit.
-    Over(RequestId, Refusal),
+    Over(RequestId, Final),
     /// What this waits for has come.
     Came(u64, Came),
 }
@@ -161,6 +181,8 @@ pub(super) struct Turn {
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.
     pub has_happened: bool,
+    /// See `Cx::is_noticed`.
+    pub is_noticed: bool,
     /// The core ends after it: `ends`.
     pub ends: Option<Ending>,
 }
@@ -440,6 +462,21 @@ impl Cx<'_> {
             What::Command(_) | What::Word => {}
         }
         Ok(Begun { what, at_most, step })
+    }
+    /// Somebody is shown something for this request, like a question. So from this unit on it was done, though nothing that lasts has
+    /// changed: whoever asks after a crash hears that nobody can tell what came of it, and never that it didn't run.
+    pub fn is_noticed(&mut self) {
+        self.turn.is_noticed = true;
+    }
+    /// The end of every request with such a step: in this very unit, and stored with it. So nobody can have said something that never gets
+    /// to whoever waits for it. No step goes on for it, so what stands in the model for that wait goes here.
+    pub fn answers<S: Step>(&mut self, reply: &Result<S::Reply, Refusal>, which: impl Fn(&S) -> bool) {
+        let answer: Final = match reply {
+            Ok(reply) => Final::Ok(WithReply { reply: Typed::of(reply) }),
+            Err(why) => why.clone().into(),
+        };
+        let requests = self.life.with::<S>().filter(|(_, step)| which(step)).filter_map(|(wait, _)| self.life.wait(wait).of);
+        self.turn.decided.extend(requests.map(|request| Decided::Over(request, answer.clone())));
     }
     /// What every request with such a step waited for has come. Each goes on in a unit of its own, right after this one.
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {

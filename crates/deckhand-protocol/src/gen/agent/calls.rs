@@ -135,7 +135,7 @@ fn others(arg: &Arg, right: &Value) -> Vec<(&'static str, Value)> {
     let one = right.as_array().and_then(|several| several.first()).filter(|_| matches!(arg.many, Many::Commas | Many::Again)).unwrap_or(right);
     let mut of_one = vec![("nothing", Value::Null), ("something else", json!({ "no": [] }))];
     of_one.extend(match arg.takes {
-        Takes::Number => {
+        Takes::Number | Takes::Between(..) => {
             let numbers = NUMBERS.map(|number| ("another number", serde_json::from_str(number).expect("a number")));
             numbers.into_iter().chain([("a number as a text", json!(one.to_string())), ("a text", json!("soon")), ("a yes", json!(true))]).collect()
         }
@@ -269,7 +269,7 @@ fn example(entry: &Entry) -> Args {
         let value: Value = value.read().expect("it was written here");
         let value = match (of(&name).many, of(&name).takes, value.as_str()) {
             (Many::Commas, _, Some(several)) => several.split(',').collect(),
-            (_, Takes::Number, Some(number)) => serde_json::from_str(number).expect("a number"),
+            (_, Takes::Number | Takes::Between(..), Some(number)) => serde_json::from_str(number).expect("a number"),
             _ => value,
         };
         (name, value)
@@ -306,6 +306,7 @@ fn values(command: CommandName, arg: &Arg) -> Vec<Value> {
         Takes::TextOr(_) => vec![json!("Here"), json!({ "label": "There", "about": "as before" })],
         // (how long a timer lasts is a minute at least)
         Takes::Number => vec![json!(3), json!(400), json!(0.5), json!(60_000)],
+        Takes::Between(least, most) => vec![json!(least), json!(most)],
         Takes::Truth => vec![json!(true), json!(false)],
         Takes::Mark(_) => vec![json!(true)],
         Takes::Word(words) => words.iter().map(|word| json!(word)).collect(),

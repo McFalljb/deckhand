@@ -30,7 +30,7 @@ use std::rc::Rc;
 use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
     command::Told,
-    cx::{Decided, Turn, UnitNo},
+    cx::{Decided, Turn, UnitNo, Unwanted},
     events::Named,
     gate::Seen,
     io::Effect,
@@ -220,16 +220,16 @@ impl Core {
     }
 
     /// Writes down what the next core is to know of the requests that a unit moves, in that unit: its own, and those that it
-    /// ends. `did`: it left more than a refusal. `lasting`: it changed something that is stored. What else it changed ends with the core,
-    /// and then it is as if it never ran.
+    /// ends. `did`: it left more than a refusal. `lasting`: it changed something that is stored. **That it never ran is said only of what
+    /// nobody could have noticed:** what else it changed ends with the core, unless somebody was shown something (`Cx::is_noticed`).
     pub(super) fn write_down(&mut self, of: Option<RequestId>, told: &Result<Told, Refusal>, turn: &Turn, did: bool, lasting: bool) {
         let own = of.and_then(|id| Some((id, self.record(id, told, turn, did, lasting)?)));
-        let others = turn.decided.iter().filter_map(|it| if let Decided::Over(id, why) = it { Some((*id, why)) } else { None });
-        let others = others.filter_map(|(id, why)| {
+        let others = turn.decided.iter().filter_map(|it| if let Decided::Over(id, answer) = it { Some((*id, answer)) } else { None });
+        let others = others.filter_map(|(id, answer)| {
             let request = self.life.request(id);
-            // (A part: the whole has yet to say what follows from it. Until then this is what is known, if it did nothing else.)
-            let is_known = request.part.is_some() && self.model.engine.requests.get(&id).is_some();
-            (!is_known).then(|| (id, Record::over(&request.whole.asked, &why.clone().into(), true)))
+            // (A part: the whole has yet to say what follows from it. Until then a no is what is known, if it did nothing else.)
+            let is_known = request.part.is_some() && (matches!(answer, Final::Ok(_)) || self.model.engine.requests.get(&id).is_some());
+            (!is_known).then(|| (id, Record::over(&request.whole.asked, answer, true)))
         });
         for (id, record) in own.into_iter().chain(others).collect::<Vec<_>>() {
             self.model.engine.write_down(id, record, self.clients.0.contains_key(&id.client));
@@ -243,7 +243,7 @@ impl Core {
             Ok(Told::Asks(_)) => return None,
             Ok(Told::Reply(answer)) if request.part.is_none() => Record::over(&request.whole.asked, answer, turn.streams.is_empty()),
             Err(refusal) if request.part.is_none() => Record::over(&request.whole.asked, &refusal.clone().into(), true),
-            _ => return ((lasting || turn.effect() > Effect::Looks) && had.is_none_or(|had| had.end != End::Running)).then(|| Record::began(&request.whole.asked)),
+            _ => return ((lasting || turn.is_noticed || turn.effect() > Effect::Looks) && had.is_none_or(|had| had.end != End::Running)).then(|| Record::began(&request.whole.asked)),
         };
         // (one that the user agreed to, too: whoever asks again hears the same)
         (had.is_some() || did || request.whole.agreed.is_some()).then_some(over)
@@ -301,17 +301,17 @@ impl Cx<'_> {
         if all <= PENDING_PER_CLIENT_MAX { Ok(()) } else { Err(Refusal::new(ErrorCode::QueueFull, "Too many of your requests are waiting already.")) }
     }
     /// Nobody wants it any more, wherever it is.
-    pub(super) fn cancel(&mut self, id: RequestId, why: Refusal) {
-        self.turn.decided.push(Decided::Cancelled(id, why.clone()));
+    pub(super) fn cancel(&mut self, id: RequestId, why: Unwanted) {
+        self.turn.decided.push(Decided::Cancelled(id, why));
         if let At::Asks(ask) = self.life.request(id).at {
-            self.turn_down(ask, why);
+            self.turn_down(ask, why.into());
         }
     }
     /// The question goes, and what it was about isn't done.
     pub(super) fn turn_down(&mut self, ask: AskId, why: Refusal) {
         let question = self.model.engine.asks.remove(&ask).expect("just seen");
         self.waits_no_more(&question.asked.caller, ask);
-        self.turn.decided.push(Decided::Over(question.asked.id, why));
+        self.turn.decided.push(Decided::Over(question.asked.id, why.into()));
     }
     /// Puts it to the user, before anything of it is done.
     pub(super) fn ask(&mut self, seen: Seen, words: String) -> Result<Told, Refusal> {
@@ -323,7 +323,7 @@ impl Cx<'_> {
             let question = self.model.engine.asks.change(&ask).expect("just seen");
             question.words = Words::new(&words);
             let before = std::mem::replace(&mut question.asked, asked.clone());
-            self.turn.decided.push(Decided::Over(before.id, Refusal::new(ErrorCode::Cancelled, "The same was asked again, and the user answers that.")));
+            self.turn.decided.push(Decided::Over(before.id, Refusal::new(ErrorCode::Cancelled, "The same was asked again, and the user answers that.").into()));
             return Ok(Told::Asks(ask));
         }
         self.model.engine.may_ask(asked)?;
@@ -423,7 +423,7 @@ impl Handle for RequestCancel {
         if cx.life.get(self.request).is_none_or(|request| request.whole.asked.caller != *cx.caller) {
             return Err(Refusal::new(ErrorCode::NotFound, "None of your requests that still run has this id."));
         }
-        cx.cancel(self.request, Refusal::new(ErrorCode::Cancelled, "It was cancelled."));
+        cx.cancel(self.request, Unwanted::TookItBack);
         Ok(Done {}.into())
     }
 }

@@ -11,7 +11,7 @@
 //! | whoever reads what one without a terminal prints | as it comes, and at its end | `saw`, as an integration says it with `agent.report`, and `was_read` |
 //! | whoever gives it a prompt, or ends it | in that unit | `prompted`, `stops` |
 //! | whoever has something to tell it | in the unit in which it happened, and when it isn't wanted any more | `tell`, `withdraw` |
-//! | whoever speaks with its harness themselves | they hear `News::Untold`, and then when it was shown | `takes`, `was_shown` |
+//! | whoever speaks with its harness themselves | they hear `News::Untold`, and then when it was shown, or couldn't be | `takes`, `was_shown`, `wasnt_shown` |
 //! | whoever keeps what it asked another agent | when it waits (`tables::ANSWERED_ABOVE`) | `Answered` |
 //! | whoever has the tabs | one without an agent is looked at (`tables::TABS`), changes, or goes | `Tabs`, `tab_changed`, `tab_went` |
 //! | whoever asks the user for it | when the question comes, and when it goes | `asked`, `answered` |
@@ -23,6 +23,7 @@
 
 mod agents;
 mod asks;
+mod fits;
 mod news;
 mod notices;
 #[cfg(test)]
@@ -35,10 +36,9 @@ mod watch;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     activity::{ActivityState, Seen},
-    agent,
     command::agents::WatchRow,
-    id::{AgentId, AskId, NoticeId, TabId},
-    news::Queue,
+    id::{AgentId, AskId, NoticeId, TabId, TaskId},
+    news::{Piece, Queue},
     number::Count,
 };
 
@@ -50,11 +50,11 @@ pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, flags_are_the_users, saw};
 pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, target};
-pub use wait::Answered;
+pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, tab_changed, tab_went};
 
 use crate::{
-    engine::{Cx, LinkId, Now, command::stubs, links},
+    engine::{Cx, Now, command::stubs, links},
     model::{self, Domain, Model, rows::state},
 };
 
@@ -71,15 +71,14 @@ state! {
         children: Live<AgentId, std::collections::BTreeSet<AgentId>>,
         /// What it was started for, once it is there.
         results: Kept<AgentId, agents::Said> = "agent_results",
-        /// What somebody has to be told: every agent, and whoever else waits. Of an agent the store has it, too, each by its number.
-        queues: Live<news::Reader, Queue>,
-        news: Kept<(AgentId, Count), agent::News> = "agent_news",
-        told: Kept<AgentId, news::HowFar> = "agent_told",
-        /// Who takes along what is on its way to it: a link, or a domain above.
-        carriers: Live<AgentId, Option<LinkId>>,
-        /// Up to which number the domains above know that it is to be told something, and that nothing takes it there.
-        untold: Live<AgentId, Count>,
-        waits: Live<news::Reader, wait::Open>,
+        /// What each agent is to be told, by its number, and how far that is. The last that it was shown stay for a while.
+        news: Kept<(AgentId, Count), Piece> = "agent_news",
+        told: Kept<AgentId, news::Numbers> = "agent_told",
+        /// All that a task gave of whose end such a piece tells.
+        gave: Kept<(AgentId, TaskId), agents::Said> = "agent_task_results",
+        /// What else there is to its news, and ends with the core: who takes some there now, and whether a turn runs.
+        queues: Live<AgentId, Queue<news::By>>,
+        waits: Live<wait::Reader, wait::Open>,
         /// What it asks the user.
         asks: Live<AskId, asks::Question>,
         watches: Kept<AgentId, Vec<WatchRow>> = "agent_watches",
@@ -102,8 +101,9 @@ pub enum News {
     Apart(AgentId),
     /// It is gone for good.
     Gone(AgentId),
-    /// It sits idle and has to be told something, and nothing takes it there by itself. Once, until there is more. **That is a fact with a
-    /// time:** ask what it `does` right before you do anything about it.
+    /// It sits idle and has to be told something, and nothing takes it there by itself. Once, until there is more, or until an attempt has
+    /// ended (`was_shown`, `wasnt_shown`) and something is left. **That is a fact with a time:** ask what it `does` right before you do
+    /// anything about it.
     Untold(AgentId),
     /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
     Rang { id: NoticeId, notice: Box<Notice>, again: bool },
@@ -120,8 +120,7 @@ impl Domain for Activity {
         }
     }
     fn next(&self, now: Now) -> Option<Moment> {
-        let is_due = news::is_due(self).then_some(now.mono);
-        is_due.or_else(|| [agents::next(self, now), asks::next(self), wait::next(self)].into_iter().flatten().min())
+        [agents::next(self, now), asks::next(self), wait::next(self, now), news::next(self, now)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let now = cx.now();
@@ -129,7 +128,7 @@ impl Domain for Activity {
         asks::due(cx, now);
         wait::due(cx, now);
         // (last: so what has just happened goes along)
-        news::due(cx);
+        news::due(cx, now);
     }
     fn check(model: &Model) {
         agents::check(model);

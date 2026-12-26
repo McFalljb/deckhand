@@ -32,6 +32,7 @@ use deckhand_protocol::{
     activity::{self, ActivityState, Came, Exit, Failed, Kept, NeedsUser, NewIds, Odd, Report, Reporter},
     agent::{AgentNews, IntegrationAbility, MatchedNews, NewsItem, TaskKind, TaskNews, TaskRow, WatchNews, Watched, WatchedFor},
     caller::{AgentRole, Caller, Placement},
+    command::agents::TaskNamed,
     error::{ErrorCode, Refusal},
     id::{AgentId, AskId, SessionId, TabId, TaskId},
     message::{AgentChanged, Happened, PromptSubmitted, TurnFinished},
@@ -42,7 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Activity, News, asks,
-    news::{self, Voice, tell},
+    news::{self, By, Voice, tell},
     shown, watch,
 };
 use crate::{
@@ -82,10 +83,11 @@ pub struct Known {
 impl Known {
     /// A conversation is often called what its first prompt began with.
     fn loses_secrets(&mut self) {
-        if let Some(title) = &mut self.title
-            && let Cow::Owned(hidden) = secrets::hidden(title.text.told())
-        {
-            title.text = Words::new(&hidden);
+        if let Some(title) = &mut self.title {
+            let hides = if title.by_user { secrets::hidden } else { secrets::hidden_in_a_prompt };
+            if let Cow::Owned(hidden) = hides(title.text.told()) {
+                title.text = Words::new(&hidden);
+            }
         }
     }
 }
@@ -164,7 +166,7 @@ pub(super) struct Doing {
     /// So long somebody may still read what it printed.
     until: Option<Moment>,
 }
-/// What an agent was started for. It is large, and stands beside the row, which is written often.
+/// What an agent was started for, or what a task of its harness gave. It is large, and stands beside the row, which is written often.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub(super) struct Said(std::sync::Arc<str>);
@@ -176,6 +178,14 @@ impl From<String> for Said {
 impl From<Said> for String {
     fn from(result: Said) -> Self {
         (*result.0).into()
+    }
+}
+impl Said {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub(super) fn text(&self) -> Text {
+        Text::new(self.as_str()).expect("it was one")
     }
 }
 
@@ -199,13 +209,26 @@ impl Doing {
         !matches!(self.is, ActivityState::NotStarted(_) | ActivityState::Exited(_))
     }
 }
-struct Ids<'a, 'b>(&'a mut Cx<'b>);
+/// What a report did, by what came of it: a word that counts for nothing looks the same as one that does.
+#[derive(Default)]
+pub(super) struct Did {
+    /// A turn began or is over, or another conversation runs.
+    pub is_edge: bool,
+    /// The tasks that got an id by it, also those that have ended since.
+    pub tasks: Vec<TaskNamed>,
+}
+struct Ids<'a, 'b> {
+    cx: &'a mut Cx<'b>,
+    tasks: Vec<TaskNamed>,
+}
 impl NewIds for Ids<'_, '_> {
-    fn task(&mut self, _: &Line) -> TaskId {
-        self.0.new_id()
+    fn task(&mut self, name: &Line) -> TaskId {
+        let task = self.cx.new_id();
+        self.tasks.push(TaskNamed { name: name.clone(), task });
+        task
     }
     fn ask(&mut self, _: &Line) -> AskId {
-        self.0.new_id()
+        self.cx.new_id()
     }
 }
 fn both_clocks(now: Now) -> activity::Now {
@@ -298,7 +321,7 @@ impl Activity {
         title.map_or_else(|| Line::cleaned(&agent.to_string()), |title| line(&title.text))
     }
     pub(super) fn result(&self, agent: AgentId) -> Option<Text> {
-        self.results.get(&agent).map(|result| Text::new(String::from(result.clone())).expect("it was one"))
+        self.results.get(&agent).map(Said::text)
     }
 }
 fn line(words: &Words) -> Line {
@@ -447,8 +470,7 @@ pub fn does(model: &Model, agent: AgentId) -> Option<(ActivityState, Wall)> {
 /// loaded before, or hasn't said yet what happened meanwhile. `begins`: this report does say it, before all else.
 pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result<(), Refusal> {
     let (link, shows_notices) = (cx.link(), cx.can(IntegrationAbility::Notices));
-    let its = &mut cx.model.activity;
-    let Some(doing) = its.doing.get(&agent) else { return Ok(()) };
+    let Some(doing) = cx.model.activity.doing.get(&agent) else { return Ok(()) };
     if doing.activity.reporter() == Reporter::Hooks || link.is_some() && doing.link == link {
         return Ok(());
     }
@@ -456,17 +478,24 @@ pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result
         return Err(Refusal::new(ErrorCode::NotNow, "Nobody has said over this link yet how everything is, or another one has since. Begin a report with `now`."));
     }
     if doing.runs() {
-        its.change_doing(agent, |doing| (doing.link, doing.shows_notices) = (link, shows_notices));
+        let before = doing.link;
+        cx.model.activity.change_doing(agent, |doing| (doing.link, doing.shows_notices) = (link, shows_notices));
+        // (the one before may still be connected, and shows it nothing any more)
+        before.into_iter().for_each(|before| news::broke(cx, agent, By::Link(before)));
     }
     Ok(())
 }
 /// All of one report, and then what follows from it. Whether what an integration says counts.
-pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<(), Odd> {
-    let Some(mut doing) = cx.model.activity.doing.get(&agent).cloned() else { return Ok(()) };
+pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<Did, Odd> {
+    let Some(mut doing) = cx.model.activity.doing.get(&agent).cloned() else { return Ok(Did::default()) };
     let ran = doing.activity.in_turn();
     let (mut turns, mut told, mut another, mut gives) = (vec![], vec![], None, None);
     let mut was_given = matches!(report, Report::Prompted);
-    for came in doing.activity.report(both_clocks(cx.now()), report, &mut Ids(cx))? {
+    let now = both_clocks(cx.now());
+    let mut ids = Ids { cx, tasks: vec![] };
+    let all = doing.activity.report(now, report, &mut ids)?;
+    let tasks = ids.tasks;
+    for came in all {
         match came {
             Came::Anew { since } => another = Some(since),
             Came::Task(task) => told.push(NewsItem::Task(TaskNews { task })),
@@ -485,6 +514,8 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<(
     }
     let (runs, kept, has_result) = (doing.activity.in_turn(), doing.activity.kept().clone(), doing.activity.has_result());
     let harness = doing.activity.harness().clone();
+    // (an end that comes while a turn runs is that of an earlier one)
+    let is_edge = another.is_some() || runs != ran || turns.iter().any(|turn| turn.is_none() || !runs);
     let its = &mut cx.model.activity;
     its.doing.insert(agent, doing);
     its.change(agent, |row| row.kept = kept);
@@ -518,12 +549,13 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<(
         // (whatever else it printed)
         reads_no_more(cx, agent);
     }
-    Ok(())
+    Ok(Did { is_edge, tasks })
 }
 /// The same for what Deckhand itself says: that never contradicts what is known.
 fn happens(cx: &mut Cx<'_>, agent: AgentId, report: Report) {
     let said = format!("{report:?}");
-    hears(cx, agent, report).unwrap_or_else(|odd| panic!("Deckhand itself says of {agent} what can't be: {said} is {odd:?}"));
+    let did = hears(cx, agent, report);
+    assert!(did.is_ok(), "Deckhand itself says of {agent} what can't be: {said} is {:?}", did.err());
 }
 /// Whether it does something else than everybody was told, and then they are: after each report, when time alone changes it, and when
 /// one that it started begins, ends, or isn't its own any more.
@@ -539,8 +571,8 @@ fn looks(cx: &mut Cx<'_>, agent: AgentId) {
         cx.happened(Happened::AgentChanged(AgentChanged { agent, harness, from: from.clone(), to: to.clone(), tab, session }));
     }
     let told = tells_home(cx, agent, &from, &to);
+    watch::looks(cx, agent, told);
     if from != to {
-        watch::looks(cx, agent, &to, told);
         cx.tell(News::Changed { agent, from, to });
     }
 }
@@ -572,7 +604,7 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
     let its = &cx.model.activity;
     let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
     if shown::is_shown_to(cx.model, parent, agent) {
-        let news = AgentNews { agent, title: its.title(agent), activity, result: its.result(agent) };
+        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent) };
         tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
     } else if let ActivityState::Exited(_) = activity {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }), Voice::Wakes);

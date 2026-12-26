@@ -1,9 +1,6 @@
 //! `agent.report`: what an integration saw, and what its agent hears in return.
 
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::borrow::Cow;
 
 use deckhand_files::secrets::{self, Begins};
 use deckhand_holder_wire::ChildKey;
@@ -13,13 +10,20 @@ use deckhand_protocol::{
     caller::Caller,
     command::agents::{AgentReport, AgentStart, ReportReply, TaskNamed},
     error::{ErrorCode, Refusal},
-    id::{AgentId, TaskId},
+    id::AgentId,
+    limits::TEXT_BYTES_MAX,
     text::{Line, Text},
 };
 
-use super::{News, agents, news, shown};
+use super::{
+    News,
+    agents::{self, Did},
+    fits::both_ends,
+    news, shown,
+};
 use crate::{
     engine::{Cx, Handle, Outcome},
+    limits::TASK_RESULT_BYTES_MAX,
     model::Model,
     policy,
     tables::TOLD_AT_START,
@@ -33,40 +37,23 @@ impl Handle for AgentReport {
         let who = who.filter(|(_, child)| cx.child().is_none_or(|speaks| Some(speaks) == *child));
         let (agent, child) = who.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know this agent any more."))?;
         agents::may_speak(cx, agent, matches!(facts.first(), Some(Fact::Now(_))))?;
-        // (then nobody listens to a `wait` of its last turn any more)
-        let at_an_edge = conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || facts.iter().any(|fact| matches!(fact, Fact::Now(_) | Fact::TurnBegan(_) | Fact::TurnEnded(_)));
-        let (names, before) = (begun(&facts), all_tasks(cx.model, agent));
-        let said = child.map_or(Ok(None), |child| saw(cx, agent, child, Seen { began, conversation, facts }));
-        if said == Err(Odd::Before) {
+        let all_that_run: Vec<_> = facts.iter().filter_map(|fact| if let Fact::Now(it) = fact { Some(&it.running) } else { None }).flatten().map(|task| task.task.clone()).collect();
+        let said = child.map_or(Err(Odd::Over), |child| sees(cx, agent, child, Seen { began, conversation, facts }));
+        if let Err(Odd::Before) = said {
             // (whoever speaks is of a conversation that is over: what there is to say is for the one that runs)
             return Ok(ReportReply { title: None, status_line: None, news: None, context: None, tasks: None }.into());
         }
-        let context = said.unwrap_or_default();
+        let (Did { is_edge, mut tasks }, context) = said.unwrap_or_default();
         let title = cx.model.activity.agents.get(&agent).and_then(|row| row.title_for_its_harness());
-        let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent, at_an_edge)).filter(|news| !news.is_empty());
-        let tasks = cx.model.activity.doing.get(&agent).map(|doing| {
-            let named = names.into_iter().filter_map(|(name, is_told_again)| Some((doing.activity.task(&name)?, name, is_told_again)));
-            named.filter(|(task, _, again)| *again || !before.contains(task)).map(|(task, name, _)| TaskNamed { name, task }).collect::<Vec<_>>()
-        });
-        Ok(ReportReply { title, status_line: None, news, context, tasks: tasks.filter(|tasks| !tasks.is_empty()) }.into())
+        let news = (takes_news == Some(true)).then(|| news::for_hook(cx, agent, is_edge)).filter(|news| !news.is_empty());
+        // (whoever says how everything is hears the ids of all that run, whether they are new or not)
+        let doing = cx.model.activity.doing.get(&agent);
+        for name in all_that_run {
+            let task = doing.and_then(|doing| doing.activity.task(&name)).filter(|task| tasks.iter().all(|it| it.task != *task));
+            tasks.extend(task.map(|task| TaskNamed { name, task }));
+        }
+        Ok(ReportReply { title, status_line: None, news, context, tasks: (!tasks.is_empty()).then_some(tasks) }.into())
     }
-}
-/// The tasks that a report says begin or run, by the harness's names, and whether it says how everything is.
-fn begun(facts: &[Fact]) -> BTreeMap<Line, bool> {
-    let mut names = BTreeMap::new();
-    for fact in facts {
-        let (tasks, is_all) = match fact {
-            Fact::Now(it) => (&*it.running, true),
-            Fact::Tasks(it) => (&*it.running, false),
-            Fact::TaskBegan(it) => (std::slice::from_ref(it), false),
-            _ => continue,
-        };
-        tasks.iter().for_each(|task| *names.entry(task.task.clone()).or_default() |= is_all);
-    }
-    names
-}
-fn all_tasks(model: &Model, agent: AgentId) -> BTreeSet<TaskId> {
-    model.activity.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks()).map(|row| row.task).collect()
 }
 /// What whoever speaks with its harness saw: an integration, or a domain above that reads what a program without a terminal
 /// prints. `child`: the program whose words these are. If that isn't its own any more, they count for nothing. **What comes back the
@@ -75,18 +62,19 @@ fn all_tasks(model: &Model, agent: AgentId) -> BTreeSet<TaskId> {
 /// All of it is one unit: first everything that was seen, then what follows from it. So nobody is told of the end of a turn in
 /// whose last report three tasks end, too, before those are there.
 pub fn saw(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<Option<Text>, Odd> {
+    sees(cx, agent, child, seen).map(|(_, told)| told)
+}
+fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<(Did, Option<Text>), Odd> {
     if cx.model.activity.agents.get(&agent).and_then(|row| row.child()) != Some(child) {
         return Err(Odd::Over);
     }
     let seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };
-    agents::hears(cx, agent, Report::Saw(seen.clone()))?;
+    let did = agents::hears(cx, agent, Report::Saw(seen.clone()))?;
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     cx.tell(News::Saw { agent, seen });
-    Ok(if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None })
+    Ok((did, if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None }))
 }
 
-/// So much of what a task gave is kept. It is in memory for each of an agent's last tasks.
-const TASK_RESULT_CHARS_MAX: usize = 64 << 10;
 /// **The one way in for every text of a conversation:** what a program printed, what somebody wrote or was asked, what came of it.
 /// None of its secrets stays, and of what is long only as much as is kept.
 pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
@@ -101,7 +89,7 @@ pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
             it.running.iter_mut().for_each(began);
             it.dialogs.iter_mut().for_each(|dialog| line(&mut dialog.question));
         }
-        Fact::TurnBegan(it) => some_line(&mut it.prompt),
+        Fact::TurnBegan(it) => it.prompt.iter_mut().for_each(|prompt| *prompt = Line::cleaned(&secrets::hidden_in_a_prompt(prompt.as_str()))),
         Fact::TurnEnded(it) => {
             some_line(&mut it.message);
             some_text(&mut it.result);
@@ -113,7 +101,7 @@ pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
             some_line(&mut it.message);
             it.warnings.iter_mut().flatten().for_each(line);
             it.output = it.output.take().and_then(|output| last_lines(output.as_str()));
-            it.result = it.result.take().map(|result| beginning(result.as_str()));
+            it.result = it.result.take().map(|result| both_ends(&secrets::hidden(result.as_str()), TASK_RESULT_BYTES_MAX));
         }
         Fact::Tasks(it) => it.running.iter_mut().for_each(began),
         Fact::DialogOpened(it) => line(&mut it.question),
@@ -144,14 +132,9 @@ fn all_lines(lines: &[Line]) -> Vec<Line> {
 }
 pub(super) fn text(it: &mut Text) {
     if let Cow::Owned(hidden) = secrets::hidden(it.as_str()) {
-        *it = Text::new(hidden).expect("it is hardly longer than what it is from");
+        // (what stands for a secret can be longer than that was)
+        *it = both_ends(&hidden, TEXT_BYTES_MAX);
     }
-}
-/// How what a task gave begins. (It is hidden first and cut then: half a secret looks like none.)
-fn beginning(result: &str) -> Text {
-    let near = &result[..result.floor_char_boundary(secrets::MOST)];
-    let hidden = Text::new(secrets::hidden(near).into_owned()).expect("it is short");
-    shown::shortened(&hidden, TASK_RESULT_CHARS_MAX, "Deckhand keeps no more of what a task gave")
 }
 /// The last lines that say something of what a command printed. Whoever sent it said that it is the end of it, and of whole lines:
 /// only what is cut here is known to be cut.

@@ -12,7 +12,7 @@
 
 use deckhand_protocol::{
     activity::{ActivityState, Outcome as Ending},
-    agent::{AgentRef, AgentRow, Confinement, TaskRow},
+    agent::{AgentRef, AgentRow, Confinement, NewsItem, TaskRow},
     authority::{Is, Target, Verdict, decide},
     caller::{AgentRole, Caller},
     command::{
@@ -22,12 +22,13 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId, SessionId, TabId, is_on_another_machine},
     message::Happened,
+    news::Is as HowFar,
     policy::Reach,
     table::Table,
-    text::{Line, Text},
+    text::Line,
 };
 
-use super::{Activity, Known, watch};
+use super::{Activity, Known, fits::shortened, watch};
 use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
     model::{Model, place::Place},
@@ -128,11 +129,19 @@ pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
     may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || may(CommandName::AgentSend))
 }
 
+/// This agent, as one who looks.
+pub(super) fn as_reader(model: &Model, agent: AgentId) -> Option<Caller> {
+    model.activity.doing.get(&agent).map(|doing| Caller::Agent { agent, role: doing.activity.role() })
+}
 /// Whether an agent is shown this one that it started, or another. (It is asked each time: one that is on another account now can be
 /// on the same one again.)
 pub(super) fn is_shown_to(model: &Model, to: AgentId, agent: AgentId) -> bool {
-    let role = model.activity.doing.get(&to).map(|doing| doing.activity.role());
-    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role } }, agent))
+    as_reader(model, to).is_some_and(|who| is_shown(&See { model, who: &who }, agent))
+}
+/// What another one does, as this agent may be told it.
+pub(super) fn state_to(model: &Model, to: AgentId, mut state: ActivityState) -> ActivityState {
+    as_reader(model, to).iter().for_each(|who| state_for(&See { model, who }, &mut state));
+    state
 }
 /// Whether they may be told of a tab: an agent that is in it is known by it, too.
 pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {
@@ -180,23 +189,26 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
         last_message: activity.last_words().filter(|_| is_told_all(see)).cloned(),
     }))
 }
-/// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result.
+/// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result. `whole`: with all
+/// that each gave, and with those, too, that ended so long ago that only a piece of news names them which it was given.
 pub(super) fn works(see: &See<'_>, agent: AgentId, whole: bool) -> Vec<TaskRow> {
     let its = &see.model.activity;
-    let own = its.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks().cloned());
+    let gave = |task: &TaskRow| {
+        let all = its.gave(agent, task.task).filter(|_| is_told_all(see))?;
+        Some(if whole { all.text() } else { shortened(all.as_str(), SHOWN_CHARS_MAX, "agent.status has all of it") })
+    };
+    let own = || its.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks());
+    let named = its.news_of(agent).filter(|piece| whole && piece.is != HowFar::Waits).filter_map(|piece| if let NewsItem::Task(it) = &piece.news.news { Some(&it.task) } else { None });
+    let older = named.filter(|named| own().all(|task| task.task != named.task));
+    let own = older.chain(own()).map(|task| TaskRow { last_output: gave(task), ..task.clone() });
     let children = its.children(agent).filter_map(|child| its.as_task(child));
-    own.chain(children).map(|task| task_for(see, task, whole)).collect()
+    own.chain(children).map(|task| task_for(see, task)).collect()
 }
 /// Of an agent that they may not see they are told that something runs.
-fn task_for(see: &See<'_>, mut task: TaskRow, whole: bool) -> TaskRow {
+fn task_for(see: &See<'_>, mut task: TaskRow) -> TaskRow {
     let is_hidden = task.agent.is_some_and(|agent| !is_shown(see, agent));
     if is_hidden {
         (task.title, task.agent) = (Line::cleaned("An agent"), None);
-    }
-    if is_hidden || !is_told_all(see) {
-        task.last_output = None;
-    } else if !whole && let Some(output) = &task.last_output {
-        task.last_output = Some(shortened(output, SHOWN_CHARS_MAX, "agent.status has all of it"));
     }
     task.outcome.iter_mut().for_each(|outcome| outcome_for(see, outcome, is_hidden));
     task
@@ -222,13 +234,6 @@ pub fn event_for(see: &See<'_>, what: &mut Happened) {
         Happened::TurnFinished(it) if !is_told_all(see) => it.message = None,
         Happened::NoticePosted(it) if !is_told_all(see) => it.summary = None,
         _ => {}
-    }
-}
-/// Its beginning, and that there is more.
-pub(super) fn shortened(all: &Text, most: usize, more: &str) -> Text {
-    match all.as_str().char_indices().nth(most) {
-        None => all.clone(),
-        Some((at, _)) => Text::new(format!("{}…\n(This is only the beginning: {more}.)", &all.as_str()[..at])).expect("it isn't longer than what it was made of"),
     }
 }
 

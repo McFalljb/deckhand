@@ -2,15 +2,16 @@
 
 use std::{fmt, str::FromStr};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::SerializeMap};
 
 use crate::{
     activity::{ActivityState, Exit, Outcome, TOO_MANY_WARNINGS},
     caller::{AgentRole, Placement},
     command::agents::ActionItem,
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
+    json::{Fields, Object},
     limits::{MATCHED_MAX, WARNINGS_MAX},
-    macros::{args, checked, choice, one_of, union, wire},
+    macros::{args, by_fields, checked, choice, one_of, union, wire},
     number::{Count, TimerMs},
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
@@ -230,18 +231,20 @@ wire! {
     pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text }
     /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
     pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
-    /// What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.
-    pub struct ReplyNews { mail: MailId, from: AgentId ; text: Text, without: NoReply }
     /// `images`: how many pictures there are. `agent.inbox` has them.
     pub struct MailNews { mail: MailId, from: Sender, text: Text, expects_reply: bool ; images: Count }
     /// Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.
     pub struct Sender { agent: AgentId, harness: HarnessId, title: Line ; tab: TabId, conversation: ConversationId }
     /// The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want
-    /// to answer.
-    pub struct AnswerNews { ask: AskId, question: Text, chosen: Vec<Line> ; text: Text }
+    /// to answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each
+    /// stands what was `chosen`.
+    pub struct AnswerNews { ask: AskId, question: Text, chosen: Vec<Line> ; text: Text, part: u32, parts: u32 }
     /// The user answered a question that didn't wait (`action_item.set`).
     pub struct ItemNews { item: ActionItem }
     pub struct TimeNews {}
+    /// Too much waited for this agent, so the oldest of it went: so many pieces of news. No answer and no message that expects one was
+    /// among them.
+    pub struct LeftOutNews { count: Count }
     /// Since then nothing was seen of a task that runs: it printed nothing and used no computing time.
     pub struct StalledNews { task: TaskRow, since: Wall }
     /// Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
@@ -265,11 +268,44 @@ choice! {
         Gone,
     }
 }
-impl ReplyNews {
-    /// The one or the other.
-    pub fn of(mail: MailId, from: AgentId, reply: Result<Text, NoReply>) -> Self {
-        let (text, without) = reply.map_or_else(|without| (None, Some(without)), |text| (Some(text), None));
-        Self { mail, from, text, without }
+one_of! {
+    pub enum Reply {
+        Text(Text) = "text",
+        /// None comes, and why.
+        Without(NoReply) = "without",
+    }
+}
+/// What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+pub struct ReplyNews {
+    pub mail: MailId,
+    pub from: AgentId,
+    #[cfg_attr(feature = "export", serde(flatten))]
+    pub reply: Reply,
+}
+impl Object for ReplyNews {
+    fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
+        Ok(Self { mail: fields.needed("mail")?, from: fields.needed("from")?, reply: Reply::from_fields(fields)? })
+    }
+    fn put_fields<M: SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
+        to.serialize_entry("mail", &self.mail)?;
+        to.serialize_entry("from", &self.from)?;
+        self.reply.put_fields(to)
+    }
+}
+by_fields!(ReplyNews);
+impl HasIds for ReplyNews {
+    fn each_id(&mut self, see: SeeId<'_>) {
+        self.mail.each_id(see);
+        self.from.each_id(see);
+    }
+}
+#[cfg(test)]
+impl crate::sample::Sample for ReplyNews {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        use crate::sample::Sample;
+        Self { mail: Sample::sample(from), from: Sample::sample(from), reply: Sample::sample(from) }
     }
 }
 union! {
@@ -286,6 +322,7 @@ union! {
         Time(TimeNews) = "time",
         Stalled(StalledNews) = "stalled",
         Watch(WatchNews) = "watch",
+        LeftOut(LeftOutNews) = "left_out",
     }
 }
 impl WaitFor {

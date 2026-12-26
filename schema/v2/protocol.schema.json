@@ -176,14 +176,16 @@
     },
     "ActionItemAnswer": {
       "additionalProperties": false,
-      "description": "`rev`: of the item the user saw, so an answer to an older one is refused.",
+      "description": "`rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
         },
         "chosen": {
           "items": {
-            "$ref": "#/$defs/Line"
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "type": [
             "array",
@@ -2807,7 +2809,7 @@
     },
     "AgentWatch": {
       "additionalProperties": false,
-      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.",
+      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for. `agent` can be a tab in which there is none, like a shell's: then it goes by its dot. Without `on`: all of it.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
@@ -2829,7 +2831,7 @@
       "type": "object"
     },
     "AnswerNews": {
-      "description": "The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want\nto answer.",
+      "description": "The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want\nto answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each\nstands what was `chosen`.",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
@@ -2839,6 +2841,22 @@
             "$ref": "#/$defs/Line"
           },
           "type": "array"
+        },
+        "part": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "question": {
           "$ref": "#/$defs/Text"
@@ -3436,14 +3454,16 @@
     },
     "AskAnswer": {
       "additionalProperties": false,
-      "description": "What the user says to an agent's `ask_user`. With nothing of both they let the question go, and the agent is told so (`declined`).",
+      "description": "What the user says to an agent's `ask_user`. `chosen`: the options by their places in the question, the first is 0. What they are\ncalled can be cut for whoever reads it here. With nothing of both they let the question go, and the agent is told so (`declined`).",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
         },
         "chosen": {
           "items": {
-            "$ref": "#/$defs/Line"
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "type": [
             "array",
@@ -8967,7 +8987,9 @@
             },
             "chosen": {
               "items": {
-                "$ref": "#/$defs/Line"
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "type": [
                 "array",
@@ -11030,7 +11052,9 @@
             },
             "chosen": {
               "items": {
-                "$ref": "#/$defs/Line"
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "type": [
                 "array",
@@ -27981,6 +28005,18 @@
       ],
       "type": "object"
     },
+    "LeftOutNews": {
+      "description": "Too much waited for this agent, so the oldest of it went: so many pieces of news. No answer and no message that expects one was\namong them.",
+      "properties": {
+        "count": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "count"
+      ],
+      "type": "object"
+    },
     "LeftTab": {
       "enum": [
         "sessions",
@@ -30592,6 +30628,19 @@
           "properties": {
             "kind": {
               "const": "watch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LeftOutNews",
+          "properties": {
+            "kind": {
+              "const": "left_out",
               "type": "string"
             }
           },
@@ -42495,32 +42544,37 @@
     },
     "ReplyNews": {
       "description": "What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.",
+      "oneOf": [
+        {
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "None comes, and why.",
+          "properties": {
+            "without": {
+              "$ref": "#/$defs/NoReply"
+            }
+          },
+          "required": [
+            "without"
+          ],
+          "type": "object"
+        }
+      ],
       "properties": {
         "from": {
           "$ref": "#/$defs/AgentId"
         },
         "mail": {
           "$ref": "#/$defs/MailId"
-        },
-        "text": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Text"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "without": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/NoReply"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -50915,7 +50969,7 @@
       ]
     },
     "WaitReply": {
-      "description": "With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the\nnews, and the next `wait` has the rest at once.",
+      "description": "With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the\nnews, and the next `wait` has the rest at once. `more_running`: nor for so many of what runs, which `agent.status` has.",
       "properties": {
         "last": {
           "items": {
@@ -50929,6 +50983,14 @@
         "more": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "more_running": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },

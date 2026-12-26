@@ -42,6 +42,8 @@ struct Did {
     /// Which of the forgotten texts it has put there, or taken away.
     forgot: Option<usize>,
     is_undone: bool,
+    /// It undid this one, so that all is as before that: it lies over nothing older. (Whoever undoes an undo lies over all.)
+    as_before: Option<usize>,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Judge {
@@ -94,7 +96,7 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
         let (to, text, on) = (dice.below(3), TEXTS[dice.below(TEXTS.len())], dice.is(2));
         let kind = dice.below(10);
         let at = format!("seed {seed}, step {n}, {} does {kind}", WHO[who]);
-        let mut after = judge.clone();
+        let (mut after, mut undoes) = (judge.clone(), None);
         // What it is told to do, and what becomes of the list. `cant`: why it has to be refused, if it does. `None` in it: for some reason.
         let (what, command, cant): (_, Command, Option<Option<ErrorCode>>) = if kind <= 6 && !there.is_empty() {
             let (id, old) = dice.of(&there);
@@ -112,7 +114,7 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
                     its.from_job = !is_user && (old.from_job || who == 4);
                     let not_so = (!is_user && old.pinned).then_some(Some(ErrorCode::NotNow));
                     let command = MemoryNote { replace: Some(note), keep_both: Some(true), ..new(text) };
-                    ("replace", command.into(), not_theirs.or(not_so).or(if text == old.text { None } else { judge.cant_be(Some(&id), its).map(Some) }))
+                    ("replace", command.into(), not_theirs.or(not_so).or(judge.cant_be(Some(&id), its).map(Some)))
                 }
                 4 => {
                     its.pinned = on;
@@ -136,8 +138,9 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
                 after.forgotten[forgot].2 ^= true
             }
             after.did[of].is_undone = true;
-            // (whatever was done to this note since then lies over it)
-            let is_newest = judge.all.get(&did.note) == did.is.as_ref() && judge.did[of + 1..].iter().all(|later| later.note != did.note || later.is_undone);
+            let is_newest = judge.did[of + 1..].iter().all(|later| later.note != did.note || later.is_undone || later.as_before.is_some_and(|before| before > of));
+            assert!(!is_newest || did.is_undone || judge.all.get(&did.note) == did.is.as_ref(), "{at}: what the newest change left is what stands");
+            undoes = Some(of).filter(|_| did.as_before.is_none());
             let may = is_user || judge.decided().is_none_or(|last| did.change > last) && (did.by == who || who == 3);
             let is_theirs = did.was.iter().chain(&did.is).all(|it| may_change(who, it));
             let stays = |it: &It| did.is.as_ref().is_some_and(|is| (is.owner, &is.text) == (it.owner, &it.text));
@@ -216,14 +219,14 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
             if what == "undo" && forgot.is_some() {
                 *seen.entry(if after.all.contains_key(note) { "a forgotten one is back" } else { "and forgotten again" }.into()).or_default() += 1;
             }
-            after.did.push(Did { change, note: note.clone(), was: judge.all.get(note).cloned(), is: after.all.get(note).cloned(), by: who, forgot, is_undone: false });
+            after.did.push(Did { change, note: note.clone(), was: judge.all.get(note).cloned(), is: after.all.get(note).cloned(), by: who, forgot, is_undone: false, as_before: undoes });
             judge = after;
         } else if is_done {
             // (the same text again is a change, too: it has a new version, and who wrote it)
             if let Some((note, _)) = rows(&desk).find(|(id, note)| index.get(id).is_some_and(|it| it.version != note.version)) {
                 let change = desk.model().memory.replaced.iter().map(|(id, _)| *id).max().unwrap();
                 let it = judge.all.get(note).cloned();
-                after.did.push(Did { change, note: note.clone(), was: it.clone(), is: it, by: who, forgot: None, is_undone: false });
+                after.did.push(Did { change, note: note.clone(), was: it.clone(), is: it, by: who, forgot: None, is_undone: false, as_before: undoes });
             }
             judge = after;
         }

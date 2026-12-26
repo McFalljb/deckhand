@@ -1,5 +1,6 @@
 //! What was forgotten. **Its text isn't here,** only a print of it: how long it is, a sum that can be rolled over another text, and its
 //! SHA-256. So it is known again, also in the middle of a longer text, and nobody can read it here.
+//! (Its undo needs the note itself: that is in `Replaced` until the ledger lets go of the change, and nobody is shown it.)
 //!
 //! It goes by whose the note was. Another project may have written down the same by itself: that one stays, and nobody there is told that
 //! somebody else has forgotten it. A row goes only with the undo of the very change that made it.

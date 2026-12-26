@@ -1,0 +1,153 @@
+// The open session: its tabs, and the one on the screen as what it is.
+
+import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
+import { Icon, type IconName } from "../../app/icons.tsx";
+import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
+import { useHost, usePage, usePlace, useUi, useViews } from "../app/context.ts";
+import type { Page } from "../store/page.ts";
+import { agentOf, agentTab, canClose, hasUnsaved, isClosable, machineName, tabsOf } from "../store/select.ts";
+import { useMayEver } from "../use.ts";
+import { Dot, MarkBadge, May, nameOf, Press, wordOf } from "./look.tsx";
+
+const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
+const TabMark = ({ row }: { row: TabRow }) => (row.mark === "quiet" ? <Icon name={ICONS[row.shows.kind]} size={16} class="text-muted" /> : <Dot mark={row.mark} />);
+
+/** What is said of a tab, wherever it is listed. */
+function useTab(row: TabRow) {
+  const page = usePage(), harness = useViews((views) => nameOf(agentOf(views, row.tab)?.harness)), mayClose = useMayEver(page.core, "tab.close");
+  const canClose = useViews((views) => isClosable(views, row)) && mayClose, isUnsaved = useViews((views) => hasUnsaved(views, row));
+  return { page, harness, title: row.title || harness || row.shows.kind, canClose, isUnsaved, closes: () => page.closes({ tab: row.tab }) };
+}
+const Unsaved = () => <span class="size-2 shrink-0 rounded-full bg-warning" role="img" aria-label="Unsaved changes" />;
+
+/** Of a wide page. */
+export function TabStrip() {
+  const place = usePlace(), tabs = useViews(tabsOf(place?.session ?? null));
+  return (
+    <div class="flex shrink-0 items-center gap-1 border-b border-default bg-panel px-1">
+      <div class="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]" role="tablist" aria-label="Tabs">{tabs.map((it) => <Tab key={it.tab} row={it} isOn={it.tab === place?.tab} />)}</div>
+      <NewShell isSmall />
+      <More />
+    </div>
+  );
+}
+function Tab({ row, isOn }: { row: TabRow; isOn: boolean }) {
+  const { page, title, canClose, isUnsaved, closes } = useTab(row);
+  return (
+    <div class={cx("group flex shrink-0 items-center border-b-2", isOn ? "border-focus" : "border-transparent")}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={isOn}
+        class={cx(TAP, "flex max-w-56 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-hover", isOn ? "text-primary" : "text-secondary")}
+        onClick={() => page.toSession(row.session, row.tab)}
+        onAuxClick={(event) => event.button === 1 && canClose && void closes()}
+      >
+        <TabMark row={row} />
+        <span class="truncate text-md">{title}</span>
+        {isUnsaved ? <Unsaved /> : null}
+      </button>
+      {canClose ? <Press command="tab.close" intent="ghost" icon="close" label={`Close ${title}`} class={isOn ? "" : "fine:opacity-0 fine:group-hover:opacity-100 fine:focus-visible:opacity-100"} does={closes} /> : null}
+    </div>
+  );
+}
+function NewShell({ isSmall }: { isSmall?: boolean }) {
+  const page = usePage(), session = usePlace()?.session;
+  return session ? <Press command="shell.open" icon="terminal" {...(isSmall ? { intent: "ghost", label: "New shell" } : { children: "New shell" })} does={() => page.newShell(session)} /> : null;
+}
+export function More() {
+  const page = usePage();
+  return <Button intent="ghost" icon="more" label="Session actions" onClick={() => page.opens("session")} />;
+}
+
+/** The same as a list, for a phone. */
+export function TabList() {
+  const place = usePlace(), tabs = useViews(tabsOf(place?.session ?? null));
+  return (
+    <>
+      <div class="flex flex-col">{tabs.map((it) => <TabLine key={it.tab} row={it} isOn={it.tab === place?.tab} />)}</div>
+      <div class="flex flex-wrap gap-2 px-3"><NewShell /></div>
+    </>
+  );
+}
+function TabLine({ row, isOn }: { row: TabRow; isOn: boolean }) {
+  const { page, harness, title, canClose, isUnsaved, closes } = useTab(row);
+  return (
+    <div class="flex items-center">
+      <div class="min-w-0 flex-1">
+        <Row lead={<TabMark row={row} />} title={title} sub={wordOf(row.mark) || harness} end={isUnsaved ? <Unsaved /> : null} on={isOn} onClick={() => page.toSession(row.session, row.tab)} />
+      </div>
+      {canClose ? <Press command="tab.close" intent="ghost" icon="close" label={`Close ${title}`} does={closes} /> : null}
+    </div>
+  );
+}
+
+/** What the user can do with the whole session. */
+export function SessionActions() {
+  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), agent = useViews((views) => agentTab(views, row?.main)?.agent);
+  const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
+  if (!row) return <Empty>No session is open.</Empty>;
+  const { session } = row, isPinned = row.pinned !== undefined;
+  const does = (what: (page: Page) => Promise<unknown>) => () => (page.opens(null), void what(page));
+  return (
+    <div class="flex flex-col">
+      <p class="flex items-center gap-2 px-3 pb-2 text-md text-secondary"><span class="min-w-0 truncate">{row.title}</span><MarkBadge mark={row.mark} /></p>
+      <May command="session.pin"><Row title={isPinned ? "Unpin" : "Pin"} onClick={does(() => page.run("session.pin", { what: { kind: "session", session }, pinned: !isPinned }))} /></May>
+      <May command="session.mark_unread"><Row title="Mark as not seen" onClick={does(() => page.run("session.mark_unread", { session, unread: true }))} /></May>
+      {agent ? <May command="agent.restart"><Row title="Restart its agent" sub="The conversation is kept" onClick={does(() => page.run("agent.restart", { which: { kind: "one", agent: agent as `agt_${string}` } }))} /></May> : null}
+      {mayBeClosed ? <May command="session.close"><Row title={<span class="text-danger">Close session</span>} sub="Stops its tabs. The conversation stays in Earlier" onClick={does(() => page.closes({ session }))} /></May> : null}
+    </div>
+  );
+}
+
+// ---- the tab on the screen
+
+export function Work() {
+  const place = usePlace(), row = useViews((views) => views.tabs?.[place?.tab!]);
+  if (!row || row.session !== place?.session) return <Empty>{place?.tab ? "Opening…" : "This session has no tab open."}</Empty>;
+  return <Shown row={row} />;
+}
+/** (Every terminal has the same place here, so that whoever draws them can keep some of them.) */
+function Shown({ row }: { row: TabRow }) {
+  const { core, parts } = usePage(), { tab, shows } = row, isPhone = useUi((it) => it.isPhone), isFree = useUi((it) => !it.drawer && !it.sheet);
+  switch (shows.kind) {
+    case "shell":
+    case "agent":
+      return (
+        <div class="flex min-h-0 flex-1 flex-col">
+          <parts.Terminal core={core} tab={tab} isShown={isFree} />
+          <Ended row={row} />
+        </div>
+      );
+    case "doc":
+      return <parts.Document key={tab} core={core} tab={tab} doc={shows.doc} isPhone={isPhone} />;
+    default:
+      return <Elsewhere tab={tab} what={shows.kind} />;
+  }
+}
+
+/** The bar under the terminal of a program that has ended. */
+function Ended({ row }: { row: TabRow }) {
+  const { page, canClose, closes } = useTab(row), { shows } = row, activity = useViews((views) => agentOf(views, row.tab)?.activity);
+  const agent = shows.kind === "agent" ? (shows.agent as `agt_${string}`) : null;
+  if (shows.kind === "shell" ? shows.state !== "exited" : activity?.state !== "exited") return null;
+  const why = activity?.state === "exited" && activity.outcome.result === "failed" ? activity.outcome.message : undefined;
+  return (
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-t border-default bg-panel p-2">
+      <span class="min-w-0 flex-1 text-md text-secondary">{why ?? "This tab's program ended."}</span>
+      {agent ? <Press command="agent.resume" intent="primary" icon="reload" does={() => page.run("agent.resume", { what: { kind: "agent", agent }, size: page.size() })}>Start again</Press> : null}
+      {canClose ? <Press command="tab.close" does={closes}>Close tab</Press> : null}
+    </div>
+  );
+}
+function Elsewhere({ tab, what }: { tab: TabId; what: "browser" | "app" | "changes" | "atlas" }) {
+  const name = { browser: "This browser tab", app: "This app", changes: "This list of changes", atlas: "This page of Atlas" }[what], here = useHost(), host = useViews((views) => machineName(views, tab)) || here;
+  return (
+    <div class="grid min-h-0 flex-1 place-items-center p-6">
+      <div class="flex max-w-sm flex-col gap-1 text-center" role="note">
+        <strong class="text-lg">Open on {host}</strong>
+        <span class="text-md text-secondary">{name} runs in Deckhand's own window and does not show in a web browser.</span>
+      </div>
+    </div>
+  );
+}

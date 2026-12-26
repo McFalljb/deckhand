@@ -1,0 +1,325 @@
+// What the user sees and does on the new page's screens (src/page/screens): what needs them, sessions and tabs, projects, notices.
+// Looked at as they do, and at what then arrives at the core.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Command, Views } from "../src/net/protocol.ts";
+import { LATER, refuse } from "./core.ts";
+import { agentIn, asked, at, bell, crashed, desk, keyed, LINUX, needs, onScreen, SAY_MORE, tab, type Hand } from "./desk.ts";
+import { FakeEvent } from "./fakedom.ts";
+
+const SIZE = { pane: { cols: 80, rows: 24, cell_w: 8, cell_h: 16 } };
+const order = (text: string, ...words: string[]) => words.map((it) => text.indexOf(it));
+const isSorted = (places: number[]) => places.every((it, n) => it >= 0 && (n === 0 || places[n - 1] < it));
+
+// ---- what needs the user
+
+test("Now: who needs the user comes first, in the core's order, and each is answered in place", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    assert.ok(isSorted(order(hand.text, "Needs you", "Session 2", "Session 3", "Session 4", "Working", "Session 1")), hand.text);
+    assert.doesNotMatch(hand.text, /Put away|Atlas/, "hidden, and on a page of its own");
+    await hand.press(/^Blue/);
+    assert.deepEqual(hand.last(), { type: "ask.answer", ask: "ask_1003", chosen: ["Blue"] });
+    await hand.types("Your answer to Say more", " because ");
+    await hand.sends("Your answer to Say more");
+    assert.deepEqual(hand.last(), { type: "action_item.answer", agent: "agt_3", item: "more", rev: 1, chosen: [], text: "because" });
+    assert.equal(hand.field("Your answer to Say more").value, "", "it was taken");
+    core.on("agent.send", () => ({ mail: "mail_1", state: "queued", waits: "its turn to end" }));
+    await hand.types("Reply", "go on");
+    await hand.sends("Reply");
+    assert.deepEqual(hand.last(), { type: "agent.send", to: "agt_4", text: "go on", wake: true });
+    assert.match(hand.text, /It gets that later: its turn to end/);
+    // a permission is its terminal's, and that is the tab that waits
+    await hand.press("Answer in its terminal");
+    assert.deepEqual(hand.last(), { type: "tab.focus", tab: "tab_20" });
+    assert.match(hand.text, /terminal of tab_20/);
+  });
+});
+
+test("of several that can be picked none is sent before the user says so", async () => {
+  const views: Views = { confirmations: keyed("ask", [asked("ask_1003", { kind: "question", question: "Which?", options: [{ label: "Red" }, { label: "Blue" }, { label: "Green" }], several: true, free_text: true })]), attention: { rows: [needs(3, { ask: "ask_1003" })], proposals: 0, mail: 0 } };
+  await onScreen({ views }, async ({ hand }) => {
+    for (const it of ["Blue", "Red", "Blue", "Green"]) await hand.press(it);
+    assert.equal(hand.button("Red").getAttribute("aria-pressed"), "true");
+    assert.deepEqual(hand.sent(), []);
+    await hand.types("Your answer to Which?", "or none");
+    await hand.press("Send answer");
+    assert.deepEqual(hand.sent(), [{ type: "ask.answer", ask: "ask_1003", chosen: ["Red", "Green"], text: "or none" }]);
+  });
+});
+
+test("an answer that is refused, or of which nobody knows, says so and is still there; it isn't sent twice", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core, browser }) => {
+    const answers = () => hand.sent().filter((it) => it.type === "action_item.answer").length;
+    core.on("action_item.answer", () => LATER);
+    await hand.types("Your answer to Say more", "because");
+    await hand.sends("Your answer to Say more");
+    await hand.sends("Your answer to Say more");
+    assert.deepEqual([answers(), hand.field("Your answer to Say more").readOnly], [1, true], "it is on its way");
+    core.finish(core.running("action_item.answer"), refuse("gone", "That question is gone."));
+    await hand.pass();
+    assert.match(hand.text, /That question is gone\./);
+    assert.deepEqual([hand.field("Your answer to Say more").value, hand.field("Your answer to Say more").readOnly], ["because", false]);
+
+    await hand.sends("Your answer to Say more");
+    core.restart();
+    await hand.pass(1100);
+    assert.equal(browser.wires.length, 2);
+    assert.match(hand.text, /Nobody can tell whether that was done: have a look\./);
+    assert.deepEqual([answers(), hand.field("Your answer to Say more").value], [2, "because"]);
+  });
+});
+
+test("what was typed for one question never goes to another, and stays on the page until the user doesn't need it", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core, page }) => {
+    const ask = (rev: number | null) => {
+      const shows = agentIn(3, { action_items: rev === null ? [] : [{ ...SAY_MORE, rev }] });
+      core.show({ tabs: { ...desk().tabs, tab_30: tab("tab_30", "ses_3", shows) } });
+      return hand.pass();
+    };
+    await hand.types("Your answer to Say more", "for the first");
+    assert.ok(page.hasUnsent(), "so the page isn't loaded anew by itself");
+    await ask(1);
+    assert.equal(hand.field("Your answer to Say more").value, "for the first");
+    assert.equal(hand.dialog("Unsent text for Say more"), null);
+    await ask(2);
+    assert.equal(hand.field("Your answer to Say more").value, "", "it asks something else now");
+    assert.equal(hand.field("Your text for Say more").value, "for the first");
+    await hand.types("Your answer to Say more", "for the second");
+    await ask(null);
+    assert.equal(hand.root.findAll((it) => it.getAttribute("role") === "alertdialog").length, 2, "both have lost their place");
+    for (const _ of [1, 2]) await hand.press("I don't need it");
+    assert.equal(page.hasUnsent(), false);
+
+    // a screen that goes takes nothing with it, and an id of another store is another agent's
+    await hand.types("Reply", "to four");
+    await hand.press("Spaces");
+    await hand.press(/^Now/);
+    assert.equal(hand.field("Reply").value, "to four");
+    core.restart({ store: false });
+    await hand.pass(1100);
+    core.show({ ...desk(), ...at() });
+    await hand.pass();
+    assert.deepEqual([hand.field("Reply").value, hand.field("Your text for Session 4").value], ["", "to four"]);
+    assert.deepEqual(hand.sent(), []);
+  });
+});
+
+// ---- where the user is
+
+test("a page begins with Now, whatever the window shows, and is where it was if the core forgot it", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    assert.deepEqual(hand.last(), { type: "session.show_none" });
+    assert.match(hand.text, /Needs you/);
+    await hand.press(/^Session 1/);
+    assert.match(hand.text, /terminal of tab_10/);
+    core.show(at("ses_4", "tab_40")); // (as the window has it by now, and this page once it is a new one to the core)
+    await hand.pass();
+    assert.match(hand.text, /terminal of tab_40/);
+    await hand.press("Back");
+    assert.deepEqual(hand.last(), { type: "session.show_none" }, "so what ends there now is something new to the user");
+    core.show(at("ses_4", "tab_40"));
+    await hand.pass();
+    await hand.press("Switch session");
+    await hand.press(/^Session 1/);
+    await core.forgetPages();
+    core.show(at("ses_4", "tab_40"));
+    await hand.pass(15_100);
+    assert.deepEqual(hand.last(), { type: "tab.focus", tab: "tab_10" });
+    assert.match(hand.text, /terminal of tab_10/);
+  });
+});
+
+test("a tap on a session shows at once; a refusal goes back, and only that of the last tap", async () => {
+  await onScreen({}, async ({ hand, core }) => {
+    await hand.press(/^Session 1/);
+    core.on("session.focus", () => LATER);
+    hand.button(/^Session 4/).click();
+    await hand.pass(0);
+    assert.match(hand.text, /terminal of tab_40/, "before the core has said anything");
+    await hand.pass();
+    const first = core.running("session.focus");
+    await hand.press(/^Session 2/);
+    core.finish(first, refuse("not_found", "No such session."));
+    await hand.pass();
+    assert.match(hand.text, /No such session\./);
+    assert.match(hand.text, /terminal of tab_20/);
+    core.finish(core.running("session.focus"), refuse("not_found"));
+    await hand.pass();
+    assert.match(hand.text, /terminal of tab_10/);
+  });
+});
+
+// ---- sessions and tabs
+
+test("a session's main tab and a pinned one have no way to be closed, also when they have ended; the others do", async () => {
+  for (const isPhone of [true, false]) {
+    await onScreen({ isPhone, views: crashed() }, async ({ hand, core }) => {
+      const closes = () => hand.buttons(/^Close (?!session)./).map((it) => hand.nameOf(it));
+      await hand.press(/^Session 1/);
+      if (isPhone) await hand.press("Tabs, 6 open");
+      assert.deepEqual(closes(), ["11", "12", "13", "14", "15"].map((it) => `Close Title tab_${it}`));
+      const main = hand.root.find((it) => it.getAttribute("role") === "tab" && it.textContent === "Title tab_10");
+      main?.dispatchEvent(new FakeEvent("auxclick", { button: 1, bubbles: true }));
+      await hand.pass();
+      assert.deepEqual(hand.sent(), []);
+      assert.match(hand.text, /It crashed\./);
+      if (isPhone) await hand.press("Close");
+      await hand.press("Start again");
+      assert.deepEqual(hand.last(), { type: "agent.resume", what: { kind: "agent", agent: "agt_1" }, size: SIZE });
+      core.show(at("ses_5", "tab_50"));
+      await hand.pass();
+      if (isPhone) await hand.press("Tabs, 1 open");
+      assert.deepEqual(closes(), []);
+    });
+  }
+});
+
+test("tabs: one is shown as what it is, a new shell comes to the front, and a middle click closes", async () => {
+  await onScreen({}, async ({ hand, core }) => {
+    await hand.press(/^Session 1/);
+    assert.ok(hand.root.find((it) => it.getAttribute("aria-label") === "Unsaved changes"));
+    for (const [name, words] of [["Title tab_12", /document of tab_12/], ["Title tab_14", /Open on Studio|Open on /], ["Title tab_11", /This tab's program ended/]] as const) {
+      const it = hand.root.find((it) => it.getAttribute("role") === "tab" && it.textContent.startsWith(name))!;
+      it.click();
+      await hand.pass();
+      assert.match(hand.text, words);
+    }
+    assert.ok(hand.buttons("Close tab").length);
+    await hand.press("New shell");
+    assert.deepEqual(hand.sent(), [{ type: "shell.open", session: "ses_1", size: SIZE }]);
+    assert.match(hand.text, /terminal of tab_40/);
+    await hand.press(/^Session 1/);
+    hand.root.find((it) => it.getAttribute("role") === "tab" && it.textContent === "Title tab_15")!.dispatchEvent(new FakeEvent("auxclick", { button: 1, bubbles: true }));
+    await hand.pass();
+    assert.deepEqual(hand.last(), { type: "tab.close", tab: "tab_15" });
+  });
+});
+
+test("closing: unsent comments and unsaved texts are decided about, each for what the user saw, until the core has no question", async () => {
+  await onScreen({}, async ({ hand, core }) => {
+    const { docs } = desk(), said = (type: Command["type"]) => hand.sent().filter((it) => it.type === type);
+    const row = docs!.doc_1!;
+    let rev = 3;
+    core.on("tab.close", ({ comments, unsaved }) => (!comments ? refuse("unsent_comments") : unsaved?.[0]?.rev === rev ? {} : refuse("unsaved_changes")));
+    await hand.press(/^Session 1/);
+    await hand.press("Close Title tab_12");
+    await hand.press("Cancel");
+    assert.deepEqual([hand.dialog("Unsent comments"), said("tab.close").length], [null, 1]);
+    await hand.press("Close Title tab_12");
+    assert.match(hand.dialog("Unsent comments")!.textContent, /Title tab_12/);
+    await hand.press("Send and close");
+    assert.match(hand.dialog("Unsaved changes")!.textContent, /a\.txt/);
+    // somebody types on while it is asked: the decision is for the text that was there, so it is asked again
+    core.show({ docs: { doc_1: { ...row, rev: (rev = 4) } } });
+    await hand.pass();
+    await hand.press("Discard and close");
+    assert.deepEqual(hand.last(), { type: "tab.close", tab: "tab_12", comments: "send", unsaved: [{ doc: "doc_1", rev: 3, then: "discard" }] });
+    await hand.press("Save and close");
+    assert.deepEqual(hand.last(), { type: "tab.close", tab: "tab_12", comments: "send", unsaved: [{ doc: "doc_1", rev: 4, then: "save" }] });
+    assert.equal(hand.root.find((it) => it.getAttribute("role") === "dialog"), null);
+
+    // with a session goes its agent, so nothing can be sent any more
+    core.on("session.close", ({ comments }) => (comments ? {} : refuse("unsent_comments")));
+    await hand.press("Session actions");
+    await hand.press(/^Close session/);
+    assert.equal(hand.buttons("Send and close").length, 0);
+    await hand.press("Drop and close");
+    assert.deepEqual(hand.last(), { type: "session.close", session: "ses_1", comments: "drop" });
+    assert.doesNotMatch(hand.text, /is unsent_comments|is unsaved_changes/, "the core's word for it isn't the user's");
+  });
+});
+
+test("the whole session: pinned, marked as not seen, its agent started anew; Atlas can't be closed", async () => {
+  await onScreen({}, async ({ hand, core }) => {
+    await hand.press(/^Session 1/);
+    for (const name of ["Pin", "Mark as not seen", /^Restart its agent/]) {
+      await hand.press("Session actions");
+      await hand.press(name);
+      assert.equal(hand.dialog("Session"), null);
+    }
+    assert.deepEqual(hand.sent(), [
+      { type: "session.pin", what: { kind: "session", session: "ses_1" }, pinned: true }, { type: "session.mark_unread", session: "ses_1", unread: true }, { type: "agent.restart", which: { kind: "one", agent: "agt_1" } },
+    ]);
+    core.show(at("ses_5", "tab_50"));
+    await hand.pass();
+    await hand.press("Session actions");
+    assert.equal(hand.buttons(/^Close session/).length, 0);
+  });
+});
+
+test("beside the work stands what its agent says, and an action that wants words asks for them", async () => {
+  await onScreen({ views: { attention: { rows: [], proposals: 0, mail: 0 } } }, async ({ hand, core }) => {
+    await hand.press(/^Session 1/);
+    assert.ok(isSorted(order(hand.text, "Agent", "pi · m", "Tasks", "Build", "Stop it")));
+    await hand.press("Stop it");
+    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", row: "r1", action: "stop" });
+    const shows = agentIn(1, { panels: [{ panel: "tasks", title: "Tasks", rows: [{ id: "r1", text: "Build", actions: [{ id: "tell", label: "Tell it", prompt: "What?" }] }] }] });
+    core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", shows) } });
+    await hand.pass();
+    const n = hand.sent().length, answers = [null, "faster"];
+    (globalThis as any).window.prompt = () => answers.shift();
+    await hand.press("Tell it");
+    assert.equal(hand.sent().length, n, "the user thought better of it");
+    await hand.press("Tell it");
+    assert.deepEqual(hand.last(), { type: "panel.action", agent: "agt_1", panel: "tasks", row: "r1", action: "tell", text: "faster" });
+  });
+});
+
+// ---- projects and notices
+
+test("Spaces: the projects of each machine in the core's order, the chats, and none that is hidden; one of them has its sessions, open and earlier", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    await hand.press("Spaces");
+    assert.ok(isSorted(order(hand.text, "Chats", "app", "Linux box", "Offline", "far")), hand.text);
+    assert.doesNotMatch(hand.text, /secret|0000/, "nor the handle of a folder");
+    await hand.press("Connect");
+    assert.deepEqual(hand.last(), { type: "machine.connect", machine: LINUX });
+    await hand.press(/^Chats/);
+    assert.match(hand.text, /Session 4/);
+    assert.doesNotMatch(hand.text, /Session 1/);
+    await hand.press("Back");
+    await hand.press(/^app/);
+    assert.match(hand.text, /Session 1/);
+    assert.doesNotMatch(hand.text, /Session 4|Lost/);
+    await hand.press(/^An earlier one/);
+    assert.deepEqual(hand.sent().at(-1), { type: "session.open", conversation: "conv_old", size: SIZE });
+    assert.match(hand.text, /terminal of tab_40/);
+    await hand.press("Back");
+    assert.match(hand.text, /An earlier one/, "and back is where the user was");
+  });
+});
+
+test("a notice is read and goes where it is about, and its drawer closes: a tab, a session whose tab is gone, or a conversation", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    const notice = (n: number, more: object) => ({ notice: `ntc_${n}` as const, kind: "finished" as const, title: `Notice ${n}`, at: n, read: false, ...more });
+    const opens = async (hand: Hand) => {
+      core.show(bell(notice(1, { session: "ses_1", tab: "tab_15" }), notice(2, { session: "ses_4", tab: "tab_99", read: true }), notice(3, { session: "ses_99", conversation: "conv_old", project: "prj_1" })));
+      await hand.pass();
+      await hand.press("Notifications, 2 not read");
+    };
+    const goes: [string, Command[], RegExp][] = [
+      ["Notice 1", [{ type: "notice.mark_read", which: { notice: "ntc_1" } }], /terminal of tab_15/],
+      ["Notice 2", [], /terminal of tab_40/],
+      ["Notice 3", [{ type: "notice.mark_read", which: { notice: "ntc_3" } }, { type: "session.open", conversation: "conv_old", size: SIZE }], /terminal of tab_40/],
+    ];
+    for (const [name, sent, shows] of goes) {
+      const n = hand.sent().length;
+      await opens(hand);
+      assert.ok(isSorted(order(hand.text, "Notice 3", "Notice 2", "Notice 1")), "the newest first");
+      await hand.press(new RegExp(`^${name}`));
+      assert.deepEqual(hand.sent().slice(n), sent);
+      assert.match(hand.text, shows);
+      assert.equal(hand.dialog("Notifications"), null);
+      await hand.press("Back");
+    }
+    await opens(hand);
+    await hand.press("Mark all as read");
+    assert.deepEqual(hand.last(), { type: "notice.mark_read", which: { all: true } });
+    assert.match(hand.text, /No notifications/, "(the engine's own mark took them)");
+    core.show(bell(notice(1, {})));
+    await hand.pass();
+    await hand.press("Clear");
+    assert.deepEqual(hand.last(), { type: "notice.clear" });
+  });
+});

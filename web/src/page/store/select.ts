@@ -1,0 +1,79 @@
+// What the screens read out of the views: rows, their order, and what belongs to what. Nothing here is kept.
+
+import type { AgentId, AgentRow, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
+
+type Rows<K extends string, R> = { readonly [key in K]?: R } | undefined;
+export const rowsOf = <K extends string, R>(rows: Rows<K, R>): R[] => Object.values(rows ?? {}) as R[];
+
+// ---- order
+
+interface Used {
+  readonly pinned?: number;
+  readonly used?: number;
+  readonly created?: number;
+}
+/** Those that are pinned in their own order, and then what was used last. */
+const byUse = (a: Used, b: Used) => (a.pinned ?? Infinity) - (b.pinned ?? Infinity) || lastUse(b) - lastUse(a);
+const lastUse = ({ used, created }: Used) => used ?? created ?? 0;
+
+/** The core has its own order for them, of all machines. */
+export function projects({ projects, workspaces }: Views): ProjectRow[] {
+  const places = new Map(workspaces?.order.map((id, place) => [id, place]));
+  const place = (it: ProjectRow) => places.get(it.project) ?? Infinity;
+  return rowsOf(projects).filter((it) => !it.hidden).sort((a, b) => place(a) - place(b) || 0);
+}
+
+// ---- sessions
+
+const isAtlas = (views: Views, id: SessionId) => views.atlas?.session === id;
+/** The open ones. Atlas has a page of its own. */
+export const sessions = (views: Views): SessionRow[] => rowsOf(views.sessions).filter((it) => !it.hidden && !isAtlas(views, it.session)).sort(byUse);
+/** A session without a project is a chat, and those are together in a place of their own. */
+export const CHATS = "chats";
+export type Space = ProjectId | typeof CHATS;
+export const spaceOf = ({ project }: { readonly project?: ProjectId }): Space => project ?? CHATS;
+export const sessionsIn = (space: Space) => (views: Views): SessionRow[] => sessions(views).filter((it) => spaceOf(it) === space);
+/** Those that aren't among what needs the user: at work, or not. */
+export function atRest(views: Views, isWorking: boolean): SessionRow[] {
+  const needing = new Set(views.attention?.rows.map((it) => it.session));
+  return sessions(views).filter((it) => !needing.has(it.session) && (it.mark === "working") === isWorking);
+}
+export const canClose = (views: Views, { session }: SessionRow): boolean => !isAtlas(views, session);
+
+/** Conversations of this place that aren't open, the last one first. */
+export const earlier = (space: Space) => ({ history }: Views) => rowsOf(history).filter((it) => spaceOf(it) === space && !it.hidden && !it.gone).sort((a, b) => byUse({ ...a, used: a.changed }, { ...b, used: b.changed }));
+
+// ---- tabs and their agents
+
+export const tabsOf = (session: SessionId | null) => ({ sessions, tabs }: Views): TabRow[] => (sessions?.[session!]?.tabs ?? []).map((id) => tabs?.[id]).filter((it) => it !== undefined);
+/** The main one goes only with its session, and one of Atlas's never. */
+export const isClosable = ({ sessions }: Views, tab: TabRow): boolean => !tab.pinned && sessions?.[tab.session]?.main !== tab.tab;
+export type AgentTab = Extract<TabShows, { kind: "agent" }>;
+export const agentTab = ({ tabs }: Views, tab: TabId | null | undefined): AgentTab | null => {
+  const shows = tabs?.[tab!]?.shows;
+  return shows?.kind === "agent" ? shows : null;
+};
+export const agentOf = (views: Views, tab: TabId | null | undefined): AgentRow | undefined => agentBy(views, agentTab(views, tab)?.agent);
+const agentBy = ({ agents }: Views, id: AgentId | undefined) => agents?.[id!];
+/** Whether a document that this tab shows has text that isn't in its file. */
+export const hasUnsaved = ({ docs }: Views, { shows }: TabRow): boolean => {
+  const row = shows.kind === "doc" ? docs?.[shows.doc!] : undefined;
+  return row !== undefined && row.saved !== row.rev;
+};
+
+// ---- machines
+
+/** Of something on another machine, which one. An id says it itself. */
+const machineIn = (id: string): string | null => id.split("@")[1] ?? null;
+export const isOn = (machine: MachineRow | null) => ({ project }: ProjectRow): boolean => machineIn(project) === (machine?.machine ?? null);
+export const machineName = ({ workspaces }: Views, id: string): string => {
+  const machine = machineIn(id);
+  return machine === null ? "" : (workspaces?.machines.find((it) => it.machine === machine)?.name ?? "Another machine");
+};
+export const spaceName = ({ projects }: Views, space: Space): string => (space === CHATS ? "Chats" : (projects?.[space]?.name ?? ""));
+
+/** How many of these need the user. */
+export function needing({ attention }: Views, of: readonly SessionRow[]): number {
+  const those = new Set(attention?.rows.map((it) => it.session));
+  return of.filter((it) => those.has(it.session)).length;
+}

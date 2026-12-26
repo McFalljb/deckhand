@@ -1,0 +1,126 @@
+// What somebody asks the user, answered where it is read. Three things ask: an agent that waits for its answer (`ask.answer`), an
+// agent that goes on meanwhile (an action item), and an agent that ended its turn, which can be told what to do next.
+
+import type { AgentId, AskOption, AskRow, TabId } from "../../net/protocol.ts";
+import type { Ended } from "../../net/requests.ts";
+import { Badge, Button, cx, FIELD, TAP } from "../../ui/kit.tsx";
+import { useHost, usePage, useViews } from "../app/context.ts";
+import { change, isEmpty, keyOf, type Draft, type For } from "../store/drafts.ts";
+import type { Page } from "../store/page.ts";
+import { agentTab, type AgentTab } from "../store/select.ts";
+import { useMayEver, useStore } from "../use.ts";
+
+/** What is typed here, and how it is sent: it stays until the core has taken it. */
+function useDraft(of: For, title: string, send: (page: Page, draft: Draft) => Promise<Ended>) {
+  const page = usePage(), key = keyOf(of), kept = useStore(page.drafts, (it) => it.get(key));
+  const draft = kept ?? { of, title, chosen: [], text: "", isSending: false, isOver: false };
+  const set = (more: Partial<Draft>) => change(page.drafts, key, { ...draft, ...more });
+  const sends = async (more: Partial<Draft> = {}) => {
+    const now = { ...draft, ...more, isSending: true };
+    if (draft.isSending || isEmpty(now)) return;
+    set(now);
+    const { end } = await send(page, now);
+    // (nobody can change it meanwhile. If the pairing has ended, it is gone already)
+    if (page.drafts.getState().get(key)?.isSending) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, isSending: false });
+  };
+  return { draft, set, sends };
+}
+
+interface Asks {
+  readonly question: string;
+  readonly context?: string;
+  readonly options?: readonly AskOption[];
+  readonly several?: boolean;
+  readonly free_text?: boolean;
+}
+function Question({ of, asks, note, send }: { of: For; asks: Asks; note?: string; send: (page: Page, draft: Draft) => Promise<Ended> }) {
+  const { question, context, options = [], several = false } = asks, writes = asks.free_text || !options.length;
+  const { draft, set, sends } = useDraft(of, question, send), { chosen, isSending } = draft;
+  const picks = (label: string) => (several ? set({ chosen: chosen.includes(label) ? chosen.filter((it) => it !== label) : [...chosen, label] }) : void sends({ chosen: [label] }));
+  return (
+    <form class="flex flex-col gap-2" aria-label={question} onSubmit={(event) => (event.preventDefault(), void sends())}>
+      <p class="whitespace-pre-wrap break-words text-md font-semibold text-primary">{question}</p>
+      {context ? <p class="whitespace-pre-wrap break-words text-sm text-secondary">{context}</p> : null}
+      {note ? <Badge tone="info">{note}</Badge> : null}
+      {options.map(({ label, about }) => <Option key={label} label={label} about={about} isOn={several ? chosen.includes(label) : undefined} isBusy={isSending} onClick={() => picks(label)} />)}
+      {writes ? <input class={FIELD} aria-label={`Your answer to ${question}`} placeholder="Your answer" value={draft.text} readOnly={isSending} onInput={(event) => set({ text: event.currentTarget.value })} /> : null}
+      {writes || several ? <Button type="submit" intent="primary" isBusy={isSending} disabled={isEmpty(draft)}>Send answer</Button> : null}
+    </form>
+  );
+}
+/** `isOn`: if several can be picked. */
+function Option({ label, about, isOn, isBusy, onClick }: AskOption & { isOn: boolean | undefined; isBusy: boolean; onClick: () => void }) {
+  return (
+    <button type="button" aria-pressed={isOn} disabled={isBusy} onClick={onClick} class={cx(TAP, "flex cursor-pointer touch-manipulation flex-col items-start justify-center rounded-md border px-3 py-2 text-left hover:bg-hover active:bg-active disabled:opacity-50", isOn ? "border-focus bg-selected" : "border-default bg-elevated")}>
+      <span class="text-md text-primary">{label}</span>
+      {about ? <span class="text-sm text-muted">{about}</span> : null}
+    </button>
+  );
+}
+
+const trimmed = (text: string) => (text.trim() ? { text: text.trim() } : {});
+
+/** What waits for an answer. A yes or no to a command stands in the bar over the page (`Approval`). */
+export function Waiting({ row }: { row: AskRow }) {
+  const page = usePage(), mayAnswer = useMayEver(page.core, "ask.answer"), { asked, ask, session, tab } = row;
+  if (asked.kind === "question" && mayAnswer)
+    return <Question of={{ ask }} asks={asked} send={(page, { chosen, text }) => page.run("ask.answer", { ask, chosen: [...chosen], ...trimmed(text) })} />;
+  if (asked.kind === "confirm" && (asked.token !== undefined || asked.may_cancel)) return null;
+  const words = asked.kind === "confirm" ? asked.summary : asked.question;
+  return (
+    <>
+      <p class="whitespace-pre-wrap break-words text-md">{words}</p>
+      {asked.kind === "terminal" && session && tab ? <Button intent="primary" icon="terminal" onClick={() => page.toSession(session, tab)}>Answer in its terminal</Button> : <AtTheMachine />}
+    </>
+  );
+}
+const AtTheMachine = () => <p class="text-sm text-muted">Only {useHost()} itself can answer this.</p>;
+
+/** What an agent would like to know while it goes on. One that is asked anew is another question, and begins empty. */
+export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {
+  const mayAnswer = useMayEver(usePage().core, "action_item.answer"), { agent } = shows;
+  if (!mayAnswer) return null;
+  return (
+    <>
+      {shows.action_items?.map(({ asked, rev, state }) => (
+        <Question
+          key={`${asked.item} ${rev}`}
+          of={{ agent, tab, item: asked.item, rev }}
+          asks={asked}
+          note={state.state === "answered" ? "Answered: it goes when its turn ends" : undefined}
+          send={(page, { chosen, text }) => page.run("action_item.answer", { agent, item: asked.item, rev, chosen: [...chosen], ...trimmed(text) })}
+        />
+      ))}
+    </>
+  );
+}
+
+/** A message to the agent as the user. */
+export function Reply({ agent, tab, title }: { agent: AgentId; tab: TabId; title: string }) {
+  const send = async (page: Page, { text }: Draft) => {
+    const ended = await page.run("agent.send", { to: agent as `agt_${string}`, text, wake: true });
+    if (ended.end === "ok" && ended.reply.waits) page.says(`It gets that later: ${ended.reply.waits}`);
+    return ended;
+  };
+  const { draft, set, sends } = useDraft({ agent, tab }, title, send), mayWrite = useMayEver(usePage().core, "agent.send");
+  if (!mayWrite) return null;
+  return (
+    <form class="flex gap-2" onSubmit={(event) => (event.preventDefault(), void sends())}>
+      <input class={FIELD} aria-label="Reply" placeholder="Reply…" value={draft.text} readOnly={draft.isSending} onInput={(event) => set({ text: event.currentTarget.value })} />
+      <Button type="submit" intent="primary" icon="send" label="Send reply" isBusy={draft.isSending} disabled={isEmpty(draft)} />
+    </form>
+  );
+}
+
+/** All that the agent in this tab wants to know, or a place to tell it something. `waits`: it is at a question that comes first. */
+export function FromAgent({ tab, title, waits }: { tab: TabId; title: string; waits: boolean }) {
+  const shows = useViews((views) => agentTab(views, tab)), last = useViews((views) => views.agents?.[shows?.agent!]?.last_message);
+  if (!shows) return null;
+  return (
+    <>
+      {last ? <p class="line-clamp-4 whitespace-pre-wrap break-words text-sm text-secondary">{last}</p> : null}
+      <ActionItems tab={tab} shows={shows} />
+      {waits || shows.action_items?.length ? null : <Reply key={shows.agent} agent={shows.agent} tab={tab} title={title} />}
+    </>
+  );
+}

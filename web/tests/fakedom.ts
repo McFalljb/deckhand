@@ -331,7 +331,10 @@ export class FakeElement extends FakeNode {
     return this.find((el) => el.localName === "button" && el.textContent.trim() === text);
   }
   click() {
-    if (!this.disabled) this.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    if (this.disabled) return;
+    const event = new FakeEvent("click", { bubbles: true });
+    this.dispatchEvent(event);
+    if (this.localName === "button" && this.getAttribute("type") === "submit" && !event.defaultPrevented) this.closest("form")?.dispatchEvent(new FakeEvent("submit", { bubbles: true }));
   }
   // types text into a field (Preact's onInput reads the target's value)
   typeIn(text: string) {

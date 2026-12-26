@@ -40,7 +40,8 @@ use crate::{
 };
 
 pub const TESTS: &[(&str, fn())] = &[
-    ("a_version_that_doesnt_work_leaves_the_one_before", a_version_that_doesnt_work_leaves_the_one_before),
+    ("a_version_that_ends_leaves_the_one_before", || each_with_two(["ends", "serves without an account", "is killed"], leaves_the_one_before)),
+    ("a_version_that_hangs_leaves_the_one_before", || each_with_two(["hangs", "is judged, and hangs", "serves, and hangs"], leaves_the_one_before)),
     ("a_version_that_works_stays_whatever_becomes_of_it_later", a_version_that_works_stays_whatever_becomes_of_it_later),
     ("a_core_that_ends_as_it_is_told_has_used_up_no_chance", a_core_that_ends_as_it_is_told_has_used_up_no_chance),
     ("a_launch_doesnt_undo_a_stop", a_launch_doesnt_undo_a_stop),
@@ -173,11 +174,8 @@ fn each_with_two<T: Send, const N: usize>(all: [T; N], test: impl Fn(T, &Rig, &s
 
 // ---- the tests themselves
 
-/// Each fails in a way of its own, each time that it is started. Nobody but the user's one launch asks for a core. In the order in
-/// which a core comes to it: before its first line, before anybody judges it, and later and later.
-fn a_version_that_doesnt_work_leaves_the_one_before() {
-    each_with_two(["ends", "hangs", "is judged, and hangs", "serves without an account", "serves, and hangs", "is killed"], leaves_the_one_before);
-}
+/// Each fails in a way of its own, each time that it is started: before its first line, before anybody judges it, or later. Nobody but
+/// the user's one launch asks for a core.
 fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
     let holder = rig.holder();
     let is_killed = how == "is killed";

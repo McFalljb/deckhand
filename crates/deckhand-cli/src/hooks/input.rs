@@ -38,13 +38,13 @@ impl<'a> Input<'a> {
         self.0?.as_str()
     }
 
-    /// Somebody's words, as the core gets them.
+    /// Somebody's words, or a name, as the core gets them.
     pub fn said(self, name: &str) -> Option<Line> {
         line(self.text(name)?)
     }
-    /// The name of a kind, a type or a model.
-    pub fn name(self, name: &str) -> Option<Line> {
-        line(self.text(name)?)
+    /// Only what stands before the first end of a line.
+    pub fn first_line(self, name: &str) -> Option<Line> {
+        line(self.text(name)?.split(['\r', '\n']).next()?)
     }
     /// The harness's own name for one thing: whole, or not at all.
     pub fn id(self, name: &str) -> Option<Line> {
@@ -56,8 +56,7 @@ impl<'a> Input<'a> {
 
     /// A turn began with this prompt. Its first line says which one it is, and no more of it goes anywhere.
     pub fn turn(self) -> Fact {
-        let prompt = self.text("prompt").and_then(|prompt| line(prompt.lines().next()?));
-        Fact::TurnBegan(TurnBeganFact { prompt })
+        Fact::TurnBegan(TurnBeganFact { prompt: self.first_line("prompt") })
     }
     /// It ended. Of the last answer counts only whether it asks something.
     pub fn end(self) -> Fact {
@@ -65,7 +64,7 @@ impl<'a> Input<'a> {
         over(Some(if asks { TurnEnd::Question } else { TurnEnd::Finished }))
     }
     pub fn model(self, name: &str) -> Option<Fact> {
-        Some(Fact::Model(ModelFact { model: self.name(name)?, provider: None, thinking: None }))
+        Some(Fact::Model(ModelFact { model: self.said(name)?, provider: None, thinking: None }))
     }
 }
 

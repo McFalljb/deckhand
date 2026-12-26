@@ -20,7 +20,8 @@ pub(super) struct Rule {
 }
 
 /// The names of secrets. Something may stand before one, and a number after it.
-const NAME: &str = "(?:passw(?:or)?d|passphrase|(?:db|smtp)_pass|mysql_pwd|secret|token|(?:api|access|private|secret|stripe)[_-]?key|credentials?|auth(?:orization)?)[_-]?[0-9]*";
+const NAME: &str =
+    "(?:passw(?:or)?d|passphrase|(?:db|smtp)_pass|mysql_pwd|secret|token|(?:api|access|private|secret|stripe|master|encryption|signing)[_-]?key|credentials?|auth(?:orization)?)[_-]?[0-9]*";
 /// Who signs in at an address may be called `token`, and that is no name of a value. It holds no sign after which something else
 /// may begin: what stands in here is passed over.
 const ADDRESS: &str = r#"(://[^\s/:?#"'`<>\\,;&]*:[^\s/?#"'`<>\\,;&]{0,128}@)"#;
@@ -68,6 +69,8 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         Rule { is_one: is_no_flag, ..certain(&format!(r"(?i)\b(?:setx|setenv|set[ \t]+-[a-z]*x[a-z]*)[ \t]+\w*{NAME}[ \t]+"), argument) },
         certain(r"(?i)\bmachine\s+\S+\s+login\s+\S+\s+password\s+", word),
         Rule { read: None, is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(&format!(r"(?i)<[\w.:-]*{NAME}>([^<\s][^<\n]*)</"), word) },
+        // (the text was cut before its end. After a place to fill in stands a space or a sign, and other names are mostly such a place)
+        Rule { read: None, is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(r#"(?i)<[\w.:-]*(?:passw(?:or)?d|passphrase)[_-]?[0-9]*>([^<\s"'`.,;:()\[\]{}|/\\@>=][^<]*?)\s*$"#, word) },
         // ---- by the command that it is given to
         command("mysql(?:dump|admin)?|mariadb(?:-dump)?|sshpass", r#"[\s"']-[ABCEGHLNXbfinqrstv]*p(?:["'],)?\s*"#),
         command("redis-cli", r#"[\s"'](?:-a|--pass)(?:["'],)?\s*"#),

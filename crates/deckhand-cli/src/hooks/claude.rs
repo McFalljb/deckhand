@@ -43,7 +43,7 @@ pub fn saw(word: &str, input: Input<'_>, _: Option<&str>) -> Option<Saw> {
             [end].into_iter().chain(rest).collect()
         }
         // (the agent's own calls say nothing new)
-        "agent-tool" => vec![Fact::TaskOutput(TaskOutputFact { task: input.id("agent_id")?, tool: Some(input.name("tool_name")?), matched: None, more_matched: None })],
+        "agent-tool" => vec![Fact::TaskOutput(TaskOutputFact { task: input.id("agent_id")?, tool: Some(input.said("tool_name")?), matched: None, more_matched: None })],
         "bash-bg" if tool(&["Bash"]) => vec![Fact::TaskBegan(background(input.at("tool_response").text("backgroundTaskId")?, "shell", input.at("tool_input"))?)],
         "skill-use" if !input.is("is_error") && !input.at("tool_response").is("is_error") => return skill(input),
         _ => return None,
@@ -114,14 +114,14 @@ fn changed(todo: Input<'_>) -> Option<Fact> {
 // ---- what it runs
 
 fn asked(asks: Input<'_>) -> Fact {
-    let agent_type = asks.name("subagent_type").unwrap_or_else(|| words("general-purpose"));
+    let agent_type = asks.said("subagent_type").unwrap_or_else(|| words("general-purpose"));
     let title = asks.said("description").unwrap_or_else(|| agent_type.clone());
-    Fact::SubagentAsked(SubagentAskedFact { agent_type, title, model: asks.name("model") })
+    Fact::SubagentAsked(SubagentAskedFact { agent_type, title, model: asks.said("model") })
 }
 fn subagent(input: Input<'_>) -> Option<Fact> {
-    let agent_type = input.name("agent_type");
+    let agent_type = input.said("agent_type");
     let title = agent_type.clone().unwrap_or_else(|| words("subagent"));
-    Some(Fact::TaskBegan(TaskBeganFact { agent_type, model: input.name("model"), ..task(input.id("agent_id")?, TaskKind::Subagent, title) }))
+    Some(Fact::TaskBegan(TaskBeganFact { agent_type, model: input.said("model"), ..task(input.id("agent_id")?, TaskKind::Subagent, title) }))
 }
 /// What still runs in the background, and what is to wake it. `None`: its Claude Code doesn't say.
 fn running(input: Input<'_>) -> Option<Vec<TaskBeganFact>> {
@@ -142,12 +142,12 @@ fn background(id: &str, kind: &str, says: Input<'_>) -> Option<TaskBeganFact> {
         "subagent" => TaskKind::Subagent,
         _ => TaskKind::Command,
     };
-    Some(TaskBeganFact { command: says.said("command").as_ref().map(plain), agent_type: says.name("agent_type"), ..task(id, kind, title) })
+    Some(TaskBeganFact { command: says.said("command").as_ref().map(plain), agent_type: says.said("agent_type"), ..task(id, kind, title) })
 }
 fn timer(cron: Input<'_>) -> Option<TaskBeganFact> {
     let prompt = cron.said("prompt");
     let title = prompt.clone().unwrap_or_else(|| words("wakeup"));
-    Some(TaskBeganFact { command: prompt.as_ref().map(plain), schedule: cron.name("schedule"), recurring: Some(cron.is("recurring")), ..task(cron.id("id")?, TaskKind::Timer, title) })
+    Some(TaskBeganFact { command: prompt.as_ref().map(plain), schedule: cron.said("schedule"), recurring: Some(cron.is("recurring")), ..task(cron.id("id")?, TaskKind::Timer, title) })
 }
 
 fn skill(input: Input<'_>) -> Option<Saw> {

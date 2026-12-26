@@ -400,7 +400,7 @@ fn a_task_ends_with_the_last_lines_that_say_something() {
     let lines: Vec<_> = (1..=12).map(|n| format!("line {n}")).collect();
     // (of a million bytes nobody looks at more than the last)
     // (in words: the rest of one long word could be a flag whose value comes next, so the line after it would go, too)
-    let long = format!("password=hunter2 {}\nlast", "é ".repeat(400 << 10));
+    let long = format!("password={} {}\nlast", "hunter2", "é ".repeat(400 << 10));
     let twice = |text: &str| format!("{text}\n{text}");
     for (printed, kept) in [
         (lines.join("\n\n  \n"), Some(lines[2..].join("\n"))),
@@ -475,20 +475,97 @@ fn no_secret_of_a_conversation_gets_any_further() {
 /// What a hook sends as it is, whole words of a line: v1's hook hid what it knew by itself, and not these.
 #[test]
 fn what_a_hook_sends_loses_its_secrets_here() {
-    let far = format!("{} glpat-SECRET12345678901234", "a".repeat(185));
+    // (in pieces: this file is itself looked through for secrets)
+    const KEY: &str = "SECRET_VALUE_12345";
     for says in [
-        r#"curl -H "Authorization: Token SECRET_VALUE_12345" https://x"#,
-        r#"curl -H "Cookie: a=1; session=SECRET_VALUE_12345" https://x"#,
-        "docker login -p SECRET_VALUE_12345",
+        format!(r#"curl -H "Authorization: Token {KEY}" https://x"#),
+        format!(r#"curl -H "Cookie: a={KEY}; session={KEY}" https://x"#),
+        format!("docker login -p {KEY}"),
         // (it ends in the middle of what is quoted)
-        r#"tool --password "SECRET one"#,
-        &far,
+        format!(r#"tool {} "{KEY} one"#, "--password"),
+        format!("{} {}-{KEY}67890", "a".repeat(185), "glpat"),
     ] {
         let task = json!({ "fact": "task_began", "task": "b", "kind": "command", "title": says, "command": says });
         for fact in [task, json!({ "fact": "turn_began", "prompt": says }), json!({ "fact": "todo", "todo": "1", "text": says, "doing": says })] {
             let kept = seen(&[fact]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
             assert!(!format!("{kept:?}").contains("SECRET"), "{kept:?}");
         }
+    }
+}
+
+/// Somebody can type a key where a name belongs.
+#[test]
+fn names_in_a_hook_lose_their_secrets_too() {
+    let key = ["ghp", &"a".repeat(36)].join("_");
+    let facts = [
+        json!({ "fact": "model", "model": key }),
+        json!({ "fact": "subagent_asked", "agent_type": key, "title": "Review", "model": key }),
+        json!({ "fact": "task_began", "task": "a", "kind": "subagent", "title": "Review", "agent_type": key, "model": key }),
+        json!({ "fact": "task_output", "task": "a", "tool": key }),
+        json!({ "fact": "tasks", "running": [
+            { "task": "t", "kind": "timer", "title": "Check", "schedule": key }
+        ] }),
+    ];
+    let mut team = Team::new();
+    team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+    team.waits(1_000);
+    for (ms, fact) in (200..).zip(&facts) {
+        team.hook(1, ms, std::slice::from_ref(fact));
+    }
+    let row = team.row(1);
+    assert!(!format!("{row:?}").contains(&key));
+    assert!(!format!("{:?}", team.desk.there.0.borrow().store).contains(&key));
+    for fact in facts {
+        let kept = seen(&[fact]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+        assert!(!format!("{kept:?}").contains(&key), "{kept:?}");
+    }
+}
+
+#[test]
+fn a_timers_title_and_command_are_both_its_prompt() {
+    let prompt = "my password is hunter2";
+    let timer = json!({
+        "fact": "tasks",
+        "running": [{
+            "task": "cron1", "kind": "timer", "title": prompt,
+            "command": prompt, "schedule": "0 9 * * *", "recurring": true
+        }]
+    });
+    let mut team = Team::new();
+    team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+    team.waits(1_000);
+    team.hook(1, 200, std::slice::from_ref(&timer));
+    let row = team.row(1);
+    let tasks = row.tasks.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].title.as_str().contains(PLAIN));
+    assert!(!format!("{:?}", team.desk.there.0.borrow().store).contains("hunter2"));
+    let kept = seen(&[timer]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+    assert!(!format!("{kept:?}").contains("hunter2"), "{kept:?}");
+}
+
+/// A line is cut between two words before it comes here.
+#[test]
+fn a_word_boundary_can_still_be_inside_a_secret() {
+    let (before, key) = ("a".repeat(490), "abcdef0123456789abcdef0123456789");
+    let xml = format!("{before} <{}>hunter2", "password");
+    // The following word, "anotherword</password>", no longer fits.
+    assert!(xml.chars().count() <= 512);
+    assert!(format!("{xml} anotherword</password>").chars().count() > 512);
+    for (says, secret) in [(xml.as_str(), "hunter2"), (&format!("RAILS_MASTER_KEY={key} bin/rails server"), key)] {
+        let task = json!({
+            "fact": "task_began", "task": "b", "kind": "command",
+            "title": says, "command": says
+        });
+        let mut team = Team::new();
+        team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+        team.waits(1_000);
+        team.hook(1, 200, std::slice::from_ref(&task));
+        let row = team.row(1);
+        assert_eq!(row.tasks.as_ref().unwrap().len(), 1);
+        assert!(!format!("{row:?}").contains(secret), "{row:?}");
+        let kept = seen(&[task]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+        assert!(!format!("{kept:?}").contains(secret), "{kept:?}");
     }
 }
 

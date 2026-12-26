@@ -181,7 +181,7 @@ fn antigravitys_subagents() {
     says("agy-subagent-post", call("c1", "invoke_subagent", json!({})), json!(null));
     let kill = json!({ "Action": "kill", "ConversationIds": ["a", 3, "b"] });
     says("agy-subagent-post", call("m", "manage_subagents", kill), json!([{ "fact": "task_ended", "task": "a", "stopped": true }, { "fact": "task_ended", "task": "b", "stopped": true }]));
-    let many = call("m", "manage_subagents", json!({ "Action": "kill", "ConversationIds": (0..40).map(|i| format!("c{i}")).collect::<Vec<_>>() }));
+    let many = call("m", "manage_subagents", json!({ "Action": "kill", "ConversationIds": (0..40).map(|i| if i < 9 { json!(i) } else { json!(format!("c{i}")) }).collect::<Vec<_>>() }));
     assert_eq!(said("agy-subagent-post", &many).as_array().unwrap().len(), 16);
     says("agy-subagent-post", call("m", "manage_subagents", json!({ "Action": "kill_all" })), json!([{ "fact": "tasks", "running": [] }]));
     says("agy-stop", json!({ "fullyIdle": true }), json!([{ "fact": "tasks", "running": [] }]));
@@ -231,6 +231,30 @@ fn a_skill_is_used_when_it_is_called_or_its_file_is_read() {
         "/database/skills/my-skill/SKILL.md",
     ] {
         assert!(!is_one(path), "{path}");
+    }
+}
+
+#[test]
+fn only_the_first_line_of_a_prompt_or_workflow_title_leaves_here() {
+    for end in ["\r", "\n", "\r\n"] {
+        let text = format!("Review{end}SECRET second line");
+        for word in ["prompt-submit", "codex-prompt-submit", "copilot-prompt-submit"] {
+            says(word, json!({ "prompt": text }), json!([{ "fact": "turn_began", "prompt": "Review" }]));
+        }
+        let workflow = json!({
+            "toolCall": {
+                "id": "w", "name": "run_workflow",
+                "args": { "Description": text }
+            }
+        });
+        says(
+            "agy-subagent-pre",
+            workflow,
+            json!([{
+                "fact": "task_began", "task": "w", "kind": "subagent",
+                "agent_type": "workflow", "title": "Review"
+            }]),
+        );
     }
 }
 

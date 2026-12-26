@@ -1,7 +1,7 @@
 //! What the hooks of Codex and Copilot say: nearly what Claude Code's do, and less. Neither says what still runs in the
 //! background, so nothing is said of that.
 
-use deckhand_protocol::agent::{ConversationFact, Fact};
+use deckhand_protocol::agent::ConversationFact;
 
 use super::{
     Saw,
@@ -25,8 +25,8 @@ pub fn saw(word: &str, input: Input<'_>, started_with: Option<&str>) -> Option<S
     Saw::report(named(), facts)
 }
 fn begins(input: Input<'_>, conversation: ConversationFact) -> Option<Saw> {
-    let (conversation, facts): (_, Vec<Fact>) = starts(input, Some(conversation), "model");
-    Some(Saw::Report { conversation, facts })
+    let (conversation, facts) = starts(input, Some(conversation), "model");
+    Saw::report(conversation, facts)
 }
 /// Both name theirs so: 32 hex digits in five groups.
 fn uuid(id: Option<&str>) -> Option<&str> {

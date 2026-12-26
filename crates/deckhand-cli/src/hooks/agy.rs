@@ -18,7 +18,7 @@ pub fn saw(word: &str, input: Input<'_>, _: Option<&str>) -> Option<Saw> {
     let facts = match word {
         "agy-session-start" => {
             let (conversation, facts) = starts(input, Some(conversation?), "modelName");
-            return Some(Saw::Report { conversation, facts });
+            return Saw::report(conversation, facts);
         }
         "agy-post-tool-use" if !failed => return Some(Saw::Reads(read(input, call.at("args"))?.into())),
         "agy-subagent-pre" => vec![Fact::TaskBegan(begins(input, call)?)],
@@ -40,8 +40,8 @@ fn name(input: Input<'_>, call: Input<'_>) -> Option<Line> {
 fn begins(input: Input<'_>, call: Input<'_>) -> Option<TaskBeganFact> {
     let args = call.at("args");
     let (agent_type, title, model) = match call.text("name")? {
-        "invoke_subagent" => (args.name("TypeName"), args.name("Role"), args.name("Model").filter(|model| !model.as_str().eq_ignore_ascii_case("inherit"))),
-        "run_workflow" => (Some(words("workflow")), args.said("Description"), None),
+        "invoke_subagent" => (args.said("TypeName"), args.said("Role"), args.said("Model").filter(|model| !model.as_str().eq_ignore_ascii_case("inherit"))),
+        "run_workflow" => (Some(words("workflow")), args.first_line("Description"), None),
         _ => return None,
     };
     let title = title.or_else(|| agent_type.clone()).unwrap_or_else(|| words("subagent"));
@@ -56,7 +56,7 @@ fn ends(input: Input<'_>, call: Input<'_>, failed: bool) -> Vec<Fact> {
             Some("kill_all") => vec![nothing_runs()],
             Some("kill") => {
                 const MOST: usize = 16;
-                let named = args.each("ConversationIds").into_iter().flatten().take(MOST).filter_map(|id| Line::new(id.itself()?.trim()).ok().filter(|id| !id.as_str().is_empty()));
+                let named = args.each("ConversationIds").into_iter().flatten().filter_map(|id| Line::new(id.itself()?.trim()).ok().filter(|id| !id.as_str().is_empty())).take(MOST);
                 named.map(|task| Fact::TaskEnded(TaskEndedFact { stopped: Some(true), ..ended(task) })).collect()
             }
             _ => vec![],

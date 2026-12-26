@@ -1253,7 +1253,8 @@ fn has_one_mark(changes: &[(u8, bool, bool)]) -> Result<(), TestCaseError> {
     let (mut now, mut more) = (0, 3);
     disk(&desk).put(FILES[10], text(now, more));
     for (mark, is_new_file, grows) in changes {
-        if *grows {
+        // (up to 1.5 MB, so that a long history is one of many changes and not of a long file)
+        if *grows && more < 15 {
             more += 1;
         } else {
             now = *mark;

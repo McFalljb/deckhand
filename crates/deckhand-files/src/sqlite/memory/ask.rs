@@ -387,10 +387,7 @@ impl Index {
     /// text isn't kept.
     pub fn files_of(&self, sees: &Sees, chat: &ChatRef) -> Result<Vec<File>, Error> {
         let mut which = self.theirs(sees)?.speech.has("lead.tag");
-        which.and(match chat {
-            ChatRef::Named { harness, conversation } => Where::new("lead.harness = ? AND lead.conversation = ?", [harness.name().to_owned().into(), conversation.clone().into()]),
-            ChatRef::V1(name) => Where::new("lead.tag IN (SELECT it.tag FROM reading AS it JOIN root AS its ON its.id = it.root WHERE it.v1_name = ?)", [name.clone().into()]),
-        });
+        which.and(Where::new("lead.harness = ? AND lead.conversation = ?", [chat.harness.name().to_owned().into(), chat.conversation.clone().into()]));
         let sql = format!(
             "SELECT {FILE} FROM chat AS lead JOIN reading ON reading.tag = lead.tag JOIN root ON root.id = reading.root
              WHERE {} ORDER BY lead.ended DESC, lead.tag, reading.id <> lead.id, reading.path",

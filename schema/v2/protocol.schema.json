@@ -29972,7 +29972,7 @@
       "type": "object"
     },
     "MemoryRef": {
-      "pattern": "^(note|skill|conv|sess)_",
+      "pattern": "^(note|skill|conv)_",
       "type": "string"
     },
     "MemorySearch": {

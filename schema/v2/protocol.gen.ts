@@ -2281,7 +2281,7 @@ export type MemoryOpen = { what: MemoryRef, tools?: boolean, after?: Line, };
 export type MemoryOpenReply = { what: MemoryRef, title: Line, text: string, date: Wall, note?: NoteRow, after?: Line, turns?: Array<TurnRow>, };
 export type MemoryPin = { note: NoteRef, pinned: boolean, };
 export type MemoryRebuild = { from_scratch?: boolean, };
-export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` | `sess_${string}`;
+export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}`;
 /**
  * Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
  */

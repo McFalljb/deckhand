@@ -135,10 +135,8 @@ fn a_chat_is_found_by_its_words_and_opened_by_any_name_it_had() {
     let page = |skip| index.search(&sees, &["rank"], &Filter::default(), skip, 1).unwrap().into_iter().map(|hit| hit.chat.unwrap().conversation).collect::<Vec<_>>();
     assert!(page(0) != page(1) && page(1).len() == 1 && page(2).is_empty());
     assert_eq!(all_listed(&index, &sees), ["two", "one"]);
-    // by its name, and by what v1 called it: the first 16 digits of the SHA-256 of `/pi/one.jsonl`
     let files = |chat: &ChatRef| index.files_of(&sees, chat).unwrap().into_iter().map(|file| file.is.path).collect::<Vec<_>>();
-    assert_eq!(files(&ChatRef::Named { harness: Harness::Pi, conversation: "one".into() }), ["/pi/one.jsonl"]);
-    assert_eq!(files(&ChatRef::V1("77c55bf5bd7042ab".into())), files(&ChatRef::Named { harness: Harness::Pi, conversation: "one".into() }));
+    assert_eq!(files(&ChatRef { harness: Harness::Pi, conversation: "one".into() }), ["/pi/one.jsonl"]);
 }
 
 #[test]
@@ -158,7 +156,7 @@ fn two_accounts_with_one_name_for_two_chats_never_see_each_others() {
             let texts: Vec<_> = index.search(&sees, &["word"], &Filter::default(), 0, 9).unwrap().into_iter().map(|hit| hit.text).collect();
             assert_eq!(texts, [format!("word only {own}")]);
             assert_eq!(index.nowhere(&sees, &[other]).unwrap(), [other]);
-            assert_eq!(index.files_of(&sees, &ChatRef::Named { harness: Harness::Claude, conversation: "same".into() }).unwrap().len(), 1);
+            assert_eq!(index.files_of(&sees, &ChatRef { harness: Harness::Claude, conversation: "same".into() }).unwrap().len(), 1);
         }
         assert_eq!(finds(&index, &Sees::everything(), "word"), 2);
         // and in a query their names are two
@@ -178,16 +176,12 @@ fn the_file_with_more_of_a_chat_counts_and_a_copy_under_another_account_is_anoth
         round(index, &[(&a, in_a), (&b, std::slice::from_ref(&other))], ALL, with)
     };
     assert_eq!(reads(&mut index, &[plain.clone(), copy.clone()], Some(project("p"))), ["/a/claude/one.jsonl", "/a/claude/copy.jsonl", "/b/claude/one.jsonl"]);
-    let named = ChatRef::Named { harness: Harness::Claude, conversation: "one".into() };
+    let named = ChatRef { harness: Harness::Claude, conversation: "one".into() };
     let files = |index: &Index, sees: &Sees| index.files_of(sees, &named).unwrap().into_iter().map(|it| it.is.path).collect::<Vec<_>>();
     assert_eq!(files(&index, &of_account("/a")), ["/a/claude/copy.jsonl", "/a/claude/one.jsonl"]);
     assert_eq!(files(&index, &of_account("/b")), ["/b/claude/one.jsonl"]);
     assert_eq!(files(&index, &Sees::everything()).len(), 3);
     assert_eq!(finds(&index, &Sees::everything(), "word"), 2);
-    // and v1's names for its files are names of the same chat
-    let v1 = |path: &str| ChatRef::V1(sha2_16(path));
-    assert_eq!(index.files_of(&of_account("/a"), &v1("/a/claude/one.jsonl")).unwrap().len(), 2);
-    assert!(index.files_of(&of_account("/b"), &v1("/a/claude/one.jsonl")).unwrap().is_empty());
     // The one with more goes, and the other one counts at once. Its worktree is gone, too, and nobody can say any more whose it is.
     assert_eq!(reads(&mut index, std::slice::from_ref(&plain), None), [""; 0]);
     assert_eq!((files(&index, &of_account("/a")), finds(&index, &of_account("/a"), "word")), (vec!["/a/claude/one.jsonl".to_owned()], 1));
@@ -351,7 +345,7 @@ fn whoever_may_see_nothing_gets_nothing_from_any_question() {
     let everything = ["search", "nowhere", "chats", "helpers", "files_of", "snapshot"];
     let asks = |sees: &Sees| {
         let names = ["known", "helper", "unknown", "forgotten", "unproved", "old", "gone", ""];
-        let refs = names.iter().flat_map(|name| [ChatRef::Named { harness: Harness::Pi, conversation: (*name).into() }, ChatRef::V1(sha2_16(&format!("/pi/{name}.jsonl")))]);
+        let refs = names.iter().map(|name| ChatRef { harness: Harness::Pi, conversation: (*name).into() });
         let snapshots = [None].into_iter().chain(names.iter().map(|name| Some((Harness::Pi, *name)))).map(|only| {
             let (mut copy, is_cut) = index.snapshot(sees, only, 100, LIMITS).unwrap();
             let rows = ["SELECT * FROM sessions", "SELECT * FROM events"].map(|sql| copy.query(sql, || false).unwrap().rows.len());
@@ -379,7 +373,7 @@ fn whoever_may_see_nothing_gets_nothing_from_any_question() {
         assert_eq!(asks(&Sees { own, since: 0, ..Sees::nothing() }), [0; 6], "{conversation}");
     }
     let own = Own { sign_in: pi.sign_in.clone(), conversation: "unknown".into() };
-    assert_eq!(asks(&Sees { own: Some(own), since: 0, ..Sees::nothing() }), [3, 3, 2, 0, 2, 6]);
+    assert_eq!(asks(&Sees { own: Some(own), since: 0, ..Sees::nothing() }), [3, 3, 2, 0, 1, 6]);
     // the notes: everyone's, and what is nobody's only for who sees that, too
     let notes = |sees: Sees| index.search(&sees, &["note"], &Filter::default(), 0, 9).unwrap().len();
     let these = |owner| Sees { notes: Those::These(vec![owner]), ..Sees::nothing() };
@@ -564,7 +558,7 @@ proptest! {
         }
         prop_assert_eq!(sorted(listed(&index, &sees, &filter)), wanted(&filter, &sees_speech));
         for (n, it) in all.iter().enumerate() {
-            let chat = ChatRef::Named { harness: HARNESSES[it.harness], conversation: format!("c{n}") };
+            let chat = ChatRef { harness: HARNESSES[it.harness], conversation: format!("c{n}") };
             prop_assert_eq!(index.files_of(&sees, &chat).unwrap().len(), usize::from(sees_speech(n, it)));
         }
         // and the same in what a query of theirs runs over
@@ -786,7 +780,7 @@ fn if_most_of_it_goes_all_is_made_anew() {
 #[test]
 fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     /// The number, and what the rules give: it goes with that number alone.
-    const RULES: (usize, &str) = (6, "915cae1fcb82cc56");
+    const RULES: (usize, &str) = (7, "03f5fac89918723a");
     let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
     // a chat of each harness, with something of all that is told apart in it
     let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");

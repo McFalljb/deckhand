@@ -9,8 +9,7 @@ use crate::{
     transcript::{Clean, Harness, Piece, Said, Work},
 };
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fmt::Write};
+use std::collections::BTreeSet;
 
 /// A folder with chats of one harness, under one account, as somebody has configured it.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -257,8 +256,8 @@ fn take(store: &mut Connection, change: &Connection, step: &Step, since: i64) ->
     if *begins {
         change.prepare_cached("DELETE FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2")?.execute(params![file.path, root])?;
         let has_text = file.parent.is_none() && (is_wanted || !is_end);
-        let sql = "INSERT INTO reading (root, path, parent, v1_name, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 0, x'', 0, ?5, 1, '')";
-        change.prepare_cached(sql)?.execute(params![root, file.path, file.parent, v1_name(&file.path), has_text])?;
+        let sql = "INSERT INTO reading (root, path, parent, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (?1, ?2, ?3, 0, 0, 0, 0, 0, x'', 0, ?4, 1, '')";
+        change.prepare_cached(sql)?.execute(params![root, file.path, file.parent, has_text])?;
     }
     let mut its = change.prepare_cached("SELECT id, has_text, pieces FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2")?;
     let (id, had_text, before): (i64, bool, i64) = its.query_row(params![file.path, root], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
@@ -357,15 +356,6 @@ fn owner_in(store: &Connection, owner: &Owner) -> Result<i64, Error> {
     Ok(store.prepare_cached("SELECT id FROM owner WHERE kind = ?1 AND path IS ?2")?.query_row(its, |row| row.get(0))?)
 }
 
-/// What v1 called a chat, by its file: Codex packs an old one, and that changed nothing.
-fn v1_name(path: &str) -> String {
-    let digest = Sha256::digest(path.strip_suffix(".zst").unwrap_or(path));
-    digest[..8].iter().fold(String::new(), |mut name, byte| {
-        let _ = write!(name, "{byte:02x}");
-        name
-    })
-}
-
 // ---- rows
 
 /// The columns of a `chat` with its [`Work`]. **Only who sees its calls may have any of them.**
@@ -442,11 +432,7 @@ impl Index {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum ChatRef {
-    Named {
-        harness: Harness,
-        conversation: String,
-    },
-    /// The 16 digits after `sess_`.
-    V1(String),
+pub struct ChatRef {
+    pub harness: Harness,
+    pub conversation: String,
 }

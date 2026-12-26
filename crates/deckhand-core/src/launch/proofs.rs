@@ -620,6 +620,69 @@ fn what_nobody_will_ever_know_stays_until_the_machine_was_started_anew_or_the_us
         assert_eq!((heard(&mut desk), may_run(desk.model(), child), ending(&desk)), (vec![says(child, "over None")], MayRun::No, (0, 0, 0)));
     }
 }
+/// After the machine's next start the same number, and on Linux the same tick, can be somebody else's program.
+#[test]
+fn a_program_to_end_from_before_a_reboot_is_gone_and_never_killed() {
+    let mut desk = desk();
+    let child = running(&mut desk, 1, Speaker::Script);
+    closes(&mut desk, 1, child);
+    {
+        let mut world = desk.there.0.borrow_mut();
+        world.on_drive = world.store.clone();
+    }
+    desk.restart(Ends::PowerCut);
+    assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::No, (0, 0, 0)));
+    desk.later(Duration::from_secs(10));
+    assert_eq!(ending(&desk), (0, 0, 0));
+}
+/// An older core didn't write down in which start of the machine a program ran. So its number can be anybody's by now.
+#[test]
+fn nothing_is_ended_by_a_number_from_nobody_knows_when() {
+    let old = |child: ChildKey, desk: &mut Desk, table: &str| {
+        let mut world = desk.there.0.borrow_mut();
+        let row = world.store.get_mut(&(table.into(), child.get().to_string())).unwrap();
+        let mut it: serde_json::Value = serde_json::from_str(row).unwrap();
+        it.as_object_mut().unwrap().remove("boot").expect("it says it now");
+        *row = it.to_string();
+    };
+    // One that was to end already.
+    for (then, is) in [(None, MayRun::No), (Some(Ends::PowerCut), MayRun::No), (Some(Ends::Killed), MayRun::NobodyKnows)] {
+        let mut desk = desk();
+        let child = running(&mut desk, 1, Speaker::Script);
+        closes(&mut desk, 1, child);
+        desk.holder(|holder| holder.reads_all());
+        old(child, &mut desk, "to_end");
+        desk.restart(Ends::Killed);
+        desk.attaches();
+        desk.later(Duration::from_secs(3_600));
+        assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::NobodyKnows, (0, 0, 1)));
+        if let Some(how) = then {
+            let store = desk.there.0.borrow().store.clone();
+            desk.there.0.borrow_mut().on_drive = store;
+            desk.restart(how);
+        } else {
+            desk.does(|cx| given_up(cx, child));
+        }
+        assert_eq!(may_run(desk.model(), child), is);
+        desk.later(Duration::from_secs(3_600));
+        assert_eq!(ending(&desk), (0, 0, usize::from(is == MayRun::NobodyKnows)));
+    }
+    // One whose tab closes. If its holder still has it, that says which it is, and that it is from now.
+    for its_holder in [false, true] {
+        let mut desk = desk();
+        let child = running(&mut desk, 1, Speaker::Script);
+        old(child, &mut desk, "starts");
+        desk.restart(Ends::Killed);
+        if its_holder {
+            desk.attaches();
+        }
+        closes(&mut desk, 1, child);
+        desk.holder_dies();
+        desk.attaches();
+        desk.later(Duration::from_secs(10));
+        assert_eq!((may_run(desk.model(), child), ending(&desk)), if its_holder { (MayRun::Yes, (1, 1, 1)) } else { (MayRun::NobodyKnows, (0, 0, 1)) });
+    }
+}
 /// It ends, and its owner keeps the record and the screen. Whoever waits to start another one needs no more than `Over`.
 #[test]
 fn a_program_is_ended_and_its_owner_keeps_what_it_printed() {

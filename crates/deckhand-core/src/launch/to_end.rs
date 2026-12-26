@@ -1,6 +1,7 @@
 //! Programs that are to end, until they are surely gone. The holder ends whatever it is told to let go of. But it can die before it
 //! hears that. Its terminals hang up then, and whatever has none goes on in a group of its own, as nobody's child. So a worker ends
-//! each of them: the very process that was written down when it began to run, if it is still there.
+//! each of them: the very process that was written down when it began to run, if it is still there. **After the machine's next start
+//! its number is somebody else's,** and there is nothing left to end.
 //!
 //! **One of which its holder never said which process it is, is written down as well:** its tab closed in the first moment of its
 //! start, say. Nobody can end that one, for nothing is ever ended by a guess. What becomes of it:
@@ -37,17 +38,19 @@ const HOLDER_NEEDS: Duration = Duration::from_secs(10);
 /// It couldn't be ended, or there was no place for the work.
 const AGAIN: Duration = Duration::from_secs(30);
 
-/// (An older core writes and reads only the first.)
+/// (An older core writes and reads only the first, without its `boot`.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Which {
-    Is(ProcessId),
-    /// Its holder hasn't said it, and may not even have it.
-    NotSaid {
-        holder: Instance,
-        /// In which start of the machine: nothing outlives that.
-        boot: String,
+    Is {
+        #[serde(flatten)]
+        program: ProcessId,
+        /// In which start of the machine. `None`: an older core didn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boot: Option<String>,
     },
+    /// Its holder hasn't said it, and may not even have it. `None`: nobody knows which one that was.
+    NotSaid { holder: Option<Instance>, boot: String },
 }
 /// How it stands with one of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,10 +78,11 @@ pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey, start: &Start, so_long: Dur
     }
     let which = match start.how {
         How::Over(_) => return,
-        How::Runs(program) => Which::Is(program),
-        How::Sent | How::Starts => Which::NotSaid { holder: start.holder, boot: cx.model.engine.boot().into() },
+        How::Runs(program) if start.boot.is_some() => Which::Is { program, boot: start.boot.clone() },
+        // (one that runs, and an older core didn't say since when: its holder's next list does)
+        How::Sent | How::Starts | How::Runs(_) => Which::NotSaid { holder: Some(start.holder), boot: cx.model.engine.boot().into() },
     };
-    let is_known = matches!(which, Which::Is(_));
+    let is_known = matches!(which, Which::Is { .. });
     cx.model.launch.to_end.insert(child, which);
     if is_known { waits(cx, child, so_long) } else { stands(cx, child, Ending::NotSaid) }
 }
@@ -96,7 +100,7 @@ pub(super) fn gone(cx: &mut Cx<'_>, child: ChildKey) {
         cx.tell(News::Gone(child));
     }
 }
-fn not_said(launches: &Launches) -> Vec<(ChildKey, Instance)> {
+fn not_said(launches: &Launches) -> Vec<(ChildKey, Option<Instance>)> {
     launches.to_end.iter().filter_map(|(child, which)| if let Which::NotSaid { holder, .. } = which { Some((*child, *holder)) } else { None }).collect()
 }
 
@@ -109,7 +113,8 @@ pub(super) fn said(cx: &mut Cx<'_>, child: ChildKey, fate: Fate) {
         Fate::Ran(program) => {
             // (one that has an owner was only to end: nobody has told the holder to let go of it)
             let is_let_go = cx.model.launch.get(child).is_none();
-            cx.model.launch.to_end.insert(child, Which::Is(program));
+            let boot = Some(cx.model.engine.boot().into());
+            cx.model.launch.to_end.insert(child, Which::Is { program, boot });
             waits(cx, child, if is_let_go { HOLDER_NEEDS } else { Duration::ZERO });
         }
     }
@@ -124,8 +129,10 @@ pub(super) fn has_none(cx: &mut Cx<'_>, child: ChildKey) {
 pub(super) fn listed(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, Fate>) {
     for (child, its) in not_said(&cx.model.launch) {
         match children.get(&child) {
-            _ if its != holder => stands(cx, child, Ending::NobodyKnows),
+            None if its != Some(holder) => stands(cx, child, Ending::NobodyKnows),
             Some(fate) => {
+                let boot = cx.model.engine.boot().into();
+                cx.model.launch.to_end.insert(child, Which::NotSaid { holder: Some(holder), boot });
                 stands(cx, child, Ending::NotSaid);
                 said(cx, child, *fate);
                 is_asked(cx, child);
@@ -153,9 +160,16 @@ pub(super) fn holder_gone(cx: &mut Cx<'_>) {
 pub(super) fn start(cx: &mut Cx<'_>) {
     let all: Vec<_> = cx.model.launch.to_end.iter().map(|(child, which)| (*child, which.clone())).collect();
     for (child, which) in all {
+        let now = cx.model.engine.boot().to_string();
         match which {
-            Which::Is(_) => waits(cx, child, HOLDER_NEEDS),
-            Which::NotSaid { boot, .. } if boot != cx.model.engine.boot() => gone(cx, child),
+            Which::Is { boot: Some(boot), .. } | Which::NotSaid { boot, .. } if boot != now => gone(cx, child),
+            Which::Is { boot: Some(_), .. } => waits(cx, child, HOLDER_NEEDS),
+            // (its number can be somebody else's by now, and nothing is ended by a guess. The machine's next start settles it)
+            Which::Is { boot: None, .. } => {
+                cx.model.launch.to_end.insert(child, Which::NotSaid { holder: None, boot: now });
+                stands(cx, child, Ending::NobodyKnows);
+            }
+            Which::NotSaid { holder: None, .. } => stands(cx, child, Ending::NobodyKnows),
             Which::NotSaid { .. } => stands(cx, child, Ending::NotSaid),
         }
     }
@@ -170,7 +184,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
     let due: Vec<_> = waiting(&cx.model.launch).filter(|(_, until)| *until <= now).map(|(child, _)| child).collect();
     for child in due {
-        let Which::Is(program) = *cx.model.launch.to_end.get(&child).expect("see `check`") else {
+        let Which::Is { program, .. } = *cx.model.launch.to_end.get(&child).expect("see `check`") else {
             gone(cx, child);
             continue;
         };
@@ -186,10 +200,10 @@ pub(super) fn check(model: &Model) {
     let linked = model.terminal.holder();
     for ((child, which), (_, ending)) in to_end.iter().zip(endings.iter()) {
         let is_so = match (which, ending) {
-            (Which::Is(_), ending) => matches!(ending, Ending::Waits(_) | Ending::AtIt),
-            (Which::NotSaid { holder, .. }, Ending::Waits(_)) => linked == Some(*holder),
-            (Which::NotSaid { holder, .. }, Ending::NotSaid) => linked.is_none_or(|linked| linked == *holder),
-            (Which::NotSaid { holder, .. }, Ending::NobodyKnows) => linked != Some(*holder),
+            (Which::Is { boot, .. }, ending) => boot.as_deref() == Some(model.engine.boot()) && matches!(ending, Ending::Waits(_) | Ending::AtIt),
+            (Which::NotSaid { holder, .. }, Ending::Waits(_)) => linked.is_some() && linked == *holder,
+            (Which::NotSaid { holder, .. }, Ending::NotSaid) => linked.is_none() || linked == *holder,
+            (Which::NotSaid { holder, .. }, Ending::NobodyKnows) => linked.is_none() || linked != *holder,
             (Which::NotSaid { .. }, Ending::AtIt) => false,
         };
         assert!(is_so, "{child:?} is {which:?}, and it is {ending:?}");

@@ -367,7 +367,14 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, termi
             // (that it has ended follows by itself: `Exited`)
             (How::Over(_), Some(_)) => {}
             (How::Over(exit), None) => over(cx, child, exit),
-            (How::Runs(program), Some(_)) => cx.tell(News::Runs { child, owner: start.owner, program }),
+            (How::Runs(program), Some(_)) => {
+                if start.boot.is_none() {
+                    // (an older core didn't say it, and this holder was started since)
+                    let boot = Some(cx.model.engine.boot().into());
+                    cx.model.launch.starts.insert(child, Start { boot, ..start.clone() });
+                }
+                cx.tell(News::Runs { child, owner: start.owner, program });
+            }
             (_, Some(fate)) => answered(cx, child, *fate),
             (How::Sent, None) if is_its && start.epoch == epoch => failed(cx, child, why::never_arrived()),
             (_, None) => {

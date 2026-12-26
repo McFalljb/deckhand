@@ -1,0 +1,291 @@
+//! A program that prints, a holder that can lose its link, and cores that come and go: what a terminal shows then, what its
+//! program is answered, and who has to wait.
+
+use deckhand_protocol::{
+    activity::Exit,
+    command::desk::SettingSet,
+    settings::{Appearance, Setting},
+    text::Line,
+};
+
+use super::*;
+use crate::{
+    engine::{Handle, io::Event, testing::Ends},
+    launch::How,
+    terminal::viewers::tests::{Page, SIZE, Stage, TAB, assert_same, settle, tab},
+};
+
+mod model;
+
+/// Its rows, from the top, without what is empty at their ends.
+fn rows(vt: &Vt) -> Vec<String> {
+    let it = vt.terminal();
+    let row = |y| {
+        let mut row = String::new();
+        for x in 0..it.cols() {
+            let before = row.len();
+            it.cell(ghostty_sys::PointSpace::Screen, ghostty_sys::Point::new(x, y)).unwrap().push_grapheme(&mut row);
+            if row.len() == before {
+                row.push(' ');
+            }
+        }
+        row.trim_end().to_string()
+    };
+    let mut rows: Vec<_> = (0..it.total_rows() as u32).map(row).collect();
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    rows
+}
+fn waits(stage: &Stage, n: u64) -> usize {
+    stage.desk.model().terminal.waits.get(&stage.key(n)).map_or(0, VecDeque::len)
+}
+/// So much time goes by at each look at the clock.
+fn takes(stage: &Stage, ms: u64) {
+    stage.desk.there.0.borrow_mut().ticks = ms;
+}
+/// One turn in which nothing else happens.
+fn turn(stage: &mut Stage) {
+    assert!(stage.desk.model().terminal.work_at().is_some(), "something is left to do");
+    stage.desk.turn(Event::Deadline);
+}
+fn how(stage: &Stage, n: u64) -> How {
+    stage.desk.model().launch.get(stage.key(n)).expect("somebody wants it").how
+}
+/// A new core, that has a link and reads what the holder has.
+fn begins_again(stage: &mut Stage) {
+    stage.desk.restart(Ends::Killed);
+    stage.desk.attaches();
+    stage.desk.holder(|holder| holder.reads_all());
+}
+
+// ---- what is missing
+
+/// As good as v1: the last 1 MiB is there again, and a line says how much isn't. What a program had switched on before that is lost.
+#[test]
+fn a_new_core_shows_the_last_mebibyte_again_and_says_what_is_missing() {
+    let mut stage = Stage::new();
+    stage.prints(1, b"\x1b[?2004hshort\r\n");
+    begins_again(&mut stage);
+    assert_eq!((rows(&stage.screen(1).vt), stage.screen(1).vt.terminal().dec_mode(2004)), (vec!["short".to_string()], Some(true)), "all of it is there");
+
+    let lines: String = (0..30_000).map(|n| format!("line {n:06}{}\r\n", " long".repeat(5))).collect();
+    stage.prints(1, lines.as_bytes());
+    begins_again(&mut stage);
+    let (vt, printed) = (&stage.screen(1).vt, 15 + 38 * 30_000);
+    let missing = printed - (1 << 20);
+    let rows = rows(vt);
+    assert!(rows[0].is_empty() && rows[1].starts_with(&format!("[Deckhand: {} KB of the output", missing / 1000)), "{:?}", &rows[..3]);
+    let line = |n: usize| rows.iter().filter(|row| row.starts_with(&format!("line {n:06}"))).count();
+    let first = (missing - 15) / 38 + 1;
+    assert_eq!([first - 1, first, first + 1, 29_999].map(line), [0, 1, 1, 1], "each from the first whole one that is kept");
+    assert_eq!(vt.terminal().dec_mode(2004), Some(false));
+}
+/// Half a sequence that was cut off there doesn't eat the line, nor what comes after it, and whoever looks sees the same. What isn't
+/// missing is shown once, also if it came twice.
+#[test]
+fn a_line_stands_where_something_is_missing_and_nothing_is_shown_twice() {
+    let mut stage = Stage::new();
+    let child = stage.key(1);
+    stage.desk.there.0.borrow_mut().holder.output_held = Some(10);
+    let mut page = Page::window(&mut stage, TAB);
+    page.attaches();
+    page.settles(&mut stage);
+    stage.prints(1, b"red: \x1b[31m\x1b]2;a title that isn't over");
+    // Of the same 20 bytes the holder keeps 10.
+    stage.desk.cuts(0);
+    stage.desk.there.0.borrow_mut().holder.prints(child, b"the rest\x07 1234567890");
+    stage.desk.attaches();
+    stage.desk.holder(|holder| holder.reads_all());
+    page.settles(&mut stage);
+    assert_eq!(rows(&stage.screen(1).vt), ["red:", "[Deckhand: 10 B of the output are missin", "g here]", "1234567890"]);
+    assert_eq!(stage.screen(1).vt.title().as_str(), "");
+    assert_same(&stage.screen(1).vt, &page, "with a line in it");
+    // More goes between the list and the core's word, and there is nothing else to hear.
+    stage.desk.cuts(0);
+    stage.desk.attaches();
+    stage.desk.there.0.borrow_mut().holder.prints(child, b"\r\n234567890\r\nthe end.");
+    stage.desk.holder(|holder| holder.reads_all());
+    assert_eq!(rows(&stage.screen(1).vt)[4..], ["[Deckhand: 11 B of the output are missin", "g here]", "", "the end."]);
+
+    let offset = stage.desk.there.0.borrow().holder.printed(child).len() as u64 - 4;
+    stage.desk.happens(|cx| printed(cx, child, Piece { offset, bytes: b"end. And more" }));
+    assert_eq!(rows(&stage.screen(1).vt).last().unwrap(), "the end. And more");
+}
+/// Exactly at the limit nothing is missing.
+#[test]
+pub(crate) fn of_what_a_slow_terminal_hasnt_read_the_oldest_goes_and_it_says_so() {
+    for more in [0, 1] {
+        let mut stage = Stage::new();
+        takes(&stage, 4);
+        let all: Vec<u8> = b"0123456789abcde\n".iter().copied().cycle().take(SLICE + OUTPUT_WAITS_MAX + more).collect();
+        stage.prints(1, &all);
+        assert_eq!(waits(&stage, 1), if more == 0 { OUTPUT_WAITS_MAX } else { OUTPUT_WAITS_MAX / 2 });
+        takes(&stage, 0);
+        turn(&mut stage);
+        stage.prints(1, b"\r\nlast");
+        assert_eq!(waits(&stage, 1), 0);
+        let rows = rows(&stage.screen(1).vt);
+        assert_eq!(rows.iter().filter(|row| row.starts_with("[Deckhand: 524 KB of the output")).count(), more);
+        assert_eq!(rows.last().unwrap(), "last");
+    }
+}
+
+// ---- turns
+
+/// By turns, and not by a clock: whoever prints what takes long to read holds up nobody but themselves.
+#[test]
+fn a_flood_lets_an_echo_through_and_floods_take_turns() {
+    let mut stage = Stage::new();
+    let mut page = Page::window(&mut stage, 4);
+    (2..=4).for_each(|n| stage.starts(n, SIZE));
+    stage.shows(4, Some(4), false);
+    page.attaches();
+    page.settles(&mut stage);
+    takes(&stage, 1);
+    let flood = [b'x'; 100 << 10];
+    (1..=3).for_each(|n| stage.prints(n, &flood));
+    let read = |stage: &Stage| [1, 2, 3].map(|n| flood.len() - waits(stage, n));
+    let a_turn = 4 * SLICE;
+    assert_eq!(read(&stage), [a_turn; 3], "each read for one turn's time, and then only gathers what comes");
+    for n in 0..12 {
+        let before = read(&stage);
+        stage.prints(4, format!("{n}.").as_bytes());
+        assert_eq!((waits(&stage, 4), read(&stage)), (0, before), "the echo is read as it comes, and nobody else in its turn");
+        while page.reads_one(&mut stage) {}
+        assert_same(&stage.screen(4).vt, &page, "the echo is shown");
+        turn(&mut stage);
+        let went = [0, 1, 2].map(|it| read(&stage)[it] - before[it]);
+        assert_eq!((went.iter().sum::<usize>(), went.iter().filter(|went| **went > 0).count()), (a_turn, 1));
+    }
+    assert_eq!(read(&stage), [a_turn * 5; 3], "each had every third one");
+}
+
+// ---- its end
+
+/// It has ended, and that is said only when all is read that it printed: also if that is long after, or was never sent, or if its
+/// holder is gone before that.
+#[test]
+fn an_end_is_told_once_all_was_read() {
+    for holder_dies in [false, true] {
+        let mut stage = Stage::new();
+        stage.keeps_tabs();
+        let child = stage.key(1);
+        stage.prints(1, b"first ");
+        takes(&stage, 4);
+        stage.desk.there.0.borrow_mut().holder.prints(child, &[b'.'; 2 * SLICE]);
+        stage.desk.holder(|holder| vec![holder.ends(child, Some(3))]);
+        assert!(matches!(how(&stage, 1), How::Runs(_)), "its last output is still to come");
+        stage.desk.holder(|holder| holder.sends(child));
+        assert!(matches!(how(&stage, 1), How::Runs(_)), "half of that waits");
+        if holder_dies {
+            stage.desk.holder_dies();
+            assert!(matches!(how(&stage, 1), How::Runs(_)));
+            stage.desk.attaches();
+        } else {
+            turn(&mut stage);
+            assert_eq!(rows(&stage.screen(1).vt).concat().len(), 6 + 2 * SLICE + "[process exited: code 3]".len(), "the screen stays");
+        }
+        assert_eq!(how(&stage, 1), How::Over(Some(Exit::Code(3))));
+    }
+    // One that ended with no core there, and of whose output nothing is left, is over at once.
+    let mut stage = Stage::new();
+    stage.keeps_tabs();
+    let child = stage.key(1);
+    stage.desk.restart(Ends::Killed);
+    {
+        let holder = &mut stage.desk.there.0.borrow_mut().holder;
+        holder.output_held = Some(0);
+        holder.prints(child, b"nobody ever reads this");
+        holder.ends(child, None);
+    }
+    stage.desk.attaches();
+    assert_eq!((how(&stage, 1), &*rows(&stage.screen(1).vt)[1]), (How::Over(None), "[Deckhand: 22 B of the output are missin"));
+}
+/// How it ended is the last that its terminal shows, once: for whoever looks, on the next link, and with the next core, which has it
+/// from nowhere but the holder's word on the end.
+#[test]
+fn how_it_ended_stands_there_once() {
+    for (code, signal, says) in [(Some(4), None, ": code 4"), (None, Some(9), ": signal 9 (SIGKILL)"), (None, Some(40), ": signal 40"), (None, None, "")] {
+        let mut stage = Stage::new();
+        stage.keeps_tabs();
+        let child = stage.key(1);
+        let mut page = Page::window(&mut stage, TAB);
+        page.attaches();
+        page.settles(&mut stage);
+        stage.prints(1, b"its last words\x1b]2;and half a title");
+        stage.desk.holder(|holder| {
+            holder.stops_by(child, code, signal);
+            vec![holder.says(child), holder.says(child)]
+        });
+        page.settles(&mut stage);
+        let all = ["its last words".to_string(), format!("[process exited{says}]")];
+        assert_eq!(rows(&stage.screen(1).vt), all);
+        assert_same(&stage.screen(1).vt, &page, "whoever looks sees it");
+        stage.desk.cuts(0);
+        stage.desk.attaches();
+        stage.desk.holder(|holder| holder.reads_all());
+        assert_eq!(rows(&stage.screen(1).vt), all, "the same core, on another link");
+        begins_again(&mut stage);
+        assert_eq!(rows(&stage.screen(1).vt), all, "and another core");
+    }
+}
+/// Once nobody wants it, its terminal goes, whoever looks is told, and what is still on its way of it begins nothing anew.
+#[test]
+fn a_terminal_that_was_let_go_of_stays_away() {
+    let mut stage = Stage::new();
+    let child = stage.key(1);
+    let mut page = Page::window(&mut stage, TAB);
+    page.attaches();
+    page.settles(&mut stage);
+    takes(&stage, 4);
+    stage.prints(1, &[b'.'; 3 * SLICE]);
+    takes(&stage, 0);
+    stage.closes(1);
+    settle(&mut stage, &mut [&mut page]);
+    let is_gone = |stage: &Stage| {
+        let it = &stage.desk.model().terminal;
+        it.screens.is_empty() && it.waits.is_empty() && it.children.is_empty() && it.shown.get(&tab(TAB)).is_none() && it.work_at().is_none()
+    };
+    assert!(is_gone(&stage) && page.channel.is_none());
+    stage.desk.there.0.borrow_mut().holder.prints(child, b"more");
+    stage.desk.holder(|holder| [vec![holder.says(child)], holder.sends(child)].concat());
+    assert!(is_gone(&stage), "it was on its way");
+    // The holder's link goes before it has heard that, so it is on the next list, and is let go of once more.
+    stage.desk.cuts(0);
+    stage.desk.attaches();
+    stage.desk.holder(|holder| holder.reads_all());
+    stage.desk.later(Duration::ZERO);
+    assert!(is_gone(&stage) && stage.desk.there.0.borrow().holder.forgot == [child]);
+}
+
+// ---- colours
+
+/// The user chooses another look: whoever asks for its background gets the new one, and whoever wanted to hear of it does.
+#[test]
+fn a_program_that_asks_for_its_background_gets_that_of_now() {
+    let mut stage = Stage::new();
+    let ask = |stage: &mut Stage| {
+        stage.prints(1, b"\x1b]11;?\x1b\\");
+        stage.reads_input(1, usize::MAX);
+        let bg = Look::now(stage.desk.model()).bg;
+        (String::from_utf8(stage.got(1)).unwrap(), format!("\x1b]11;rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}\x1b\\", bg.r, bg.g, bg.b))
+    };
+    let (first, is) = ask(&mut stage);
+    assert_eq!(first, is);
+    let sets = |stage: &mut Stage, setting| {
+        stage.desk.does(|cx| _ = SettingSet { setting }.run(cx).unwrap());
+        stage.desk.later(Duration::ZERO);
+        stage.reads_input(1, usize::MAX);
+        String::from_utf8(stage.got(1)).unwrap()
+    };
+    assert_eq!(sets(&mut stage, Setting::Appearance(Appearance::Light)), first, "it didn't ask to be told");
+    stage.prints(1, b"\x1b[?2031h\x1b[?996n");
+    let all = sets(&mut stage, Setting::Appearance(Appearance::Dark));
+    assert_eq!(all, format!("{first}\x1b[?997;2n\x1b[?997;1n"), "what it is, and what it is now");
+    let all = sets(&mut stage, Setting::Theme(Line::cleaned("warm")));
+    assert!(all.ends_with("\x1b[?997;1n\x1b[?997;1n"), "as dark, and with other colours");
+    let (last, now) = ask(&mut stage);
+    assert_ne!(is, now);
+    assert_eq!(last, format!("{all}{now}"));
+}

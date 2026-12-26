@@ -11,7 +11,7 @@ use deckhand_holder_wire::{
     attach::Attached,
     frame::Frame,
     launch::{Kind, Launch, Role, Size},
-    limits::{INPUT_HELD_MAX, WIRE},
+    limits::{INPUT_HELD_MAX, OUTPUT_HELD_MAX, WIRE},
     message::{Code, Piece, ToCore, ToHolder},
     record::{After, ChildRecord, HolderRecord, Input, InputState, Process, Program, Step},
 };
@@ -38,14 +38,24 @@ struct Child {
     typed: Vec<u8>,
     /// The sizes that it was given.
     sizes: Vec<Size>,
+    /// All that it printed. The holder has it from `record.output_base` on.
+    printed: Vec<u8>,
+    /// How much of that the core there was sent. `None`: it hasn't said yet from where on it wants it.
+    sent: Option<u64>,
 }
 impl Child {
     fn new(launch: Launch) -> Self {
         let size = if let Role::Terminal(size) = launch.role { Some(size) } else { None };
         let state = if launch.kind() == Kind::Service { InputState::Broken } else { InputState::Open };
         let input = Input { state, accepted: 0, written: 0 };
-        let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, age_ms: 0, size, adopted: false };
-        Self { launch, record, is: Process::Starting, typed: vec![], sizes: vec![] }
+        let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, told: 0, age_ms: 0, size, adopted: false };
+        Self { launch, record, is: Process::Starting, typed: vec![], sizes: vec![], printed: vec![], sent: None }
+    }
+    /// The oldest goes that there is no room for. What the core there wasn't sent stays: the program would wait.
+    fn keeps(&mut self, most: usize) {
+        let end = self.printed.len() as u64;
+        let first = end.saturating_sub(most as u64).min(self.sent.unwrap_or(end));
+        self.record.output_base = self.record.output_base.max(first);
     }
 }
 /// A program that it ran.
@@ -73,10 +83,14 @@ pub struct Scripted {
     pub full: bool,
     /// How much input it keeps for a program that doesn't read, if it isn't as much as we know of.
     pub input_held: Option<usize>,
+    /// The same for output, for each program.
+    pub output_held: Option<usize>,
     /// Whether its children go on without a core, as each core on this link has told it. That is read at once.
     pub keeps: Vec<bool>,
     /// What the core has told it, and it hasn't read.
     on_its_way: VecDeque<Vec<u8>>,
+    /// The same, of how far the core has whose output. (Apart from the rest: nothing else that it is told has to do with it.)
+    confirms: Vec<(ChildKey, u64)>,
     children: BTreeMap<ChildKey, Child>,
     /// All that it was asked, in its order.
     pub asked: Vec<Asked>,
@@ -87,7 +101,20 @@ pub struct Scripted {
 }
 impl Default for Scripted {
     fn default() -> Self {
-        Self { instance: 1, linked: false, full: false, input_held: None, keeps: vec![], on_its_way: VecDeque::new(), children: BTreeMap::new(), asked: vec![], ran: vec![], forgot: vec![] }
+        Self {
+            instance: 1,
+            linked: false,
+            full: false,
+            input_held: None,
+            output_held: None,
+            keeps: vec![],
+            on_its_way: VecDeque::new(),
+            confirms: vec![],
+            children: BTreeMap::new(),
+            asked: vec![],
+            ran: vec![],
+            forgot: vec![],
+        }
     }
 }
 
@@ -99,6 +126,7 @@ impl Scripted {
         }
         match ToHolder::read(&Frame::parse(&frame, false).expect("a whole frame")) {
             Ok(ToHolder::Keep { sessions }) => self.keeps.push(sessions),
+            Ok(ToHolder::Confirm { key, offset }) => self.confirms.push((key, offset)),
             _ => self.on_its_way.push_back(frame),
         }
     }
@@ -124,7 +152,12 @@ impl Scripted {
     pub fn cut(&mut self, arrive: usize) {
         self.on_its_way.truncate(arrive);
         while self.reads().is_some() {}
+        self.confirms.clear();
         (self.linked, self.full) = (false, false);
+        for child in self.children.values_mut() {
+            child.sent = None;
+            child.keeps(self.output_held.unwrap_or(OUTPUT_HELD_MAX));
+        }
     }
     /// A new link, and the list of all that it has.
     pub fn attaches(&mut self) -> Attached {
@@ -160,7 +193,7 @@ impl Scripted {
         let Some(it) = self.ran.iter_mut().find(|it| it.runs && it.id() == program) else { return };
         it.runs = false;
         if let Some(child) = self.children.get_mut(&it.key) {
-            child.is = Process::Ended { code: None, signal: Some(9), out_end: 0 };
+            child.is = Process::Ended { code: None, signal: Some(9), out_end: child.printed.len() as u64 };
         }
     }
 
@@ -227,7 +260,46 @@ impl Scripted {
         (&child.typed, &child.sizes)
     }
     pub fn reads_all(&mut self) -> Vec<Vec<u8>> {
-        std::iter::from_fn(|| self.reads()).flatten().collect()
+        let said: Vec<_> = std::iter::from_fn(|| self.reads()).flatten().collect();
+        said.into_iter().chain(self.reads_confirms()).collect()
+    }
+
+    // ---- what its programs print
+    pub fn prints(&mut self, key: ChildKey, bytes: &[u8]) {
+        let most = self.output_held.unwrap_or(OUTPUT_HELD_MAX);
+        let child = self.children.get_mut(&key).expect("it is there");
+        child.printed.extend_from_slice(bytes);
+        child.keeps(most);
+    }
+    /// How far the core has the output, for all of whom it has said so. What is there from then on.
+    pub fn reads_confirms(&mut self) -> Vec<Vec<u8>> {
+        let mut said = vec![];
+        for (key, offset) in std::mem::take(&mut self.confirms) {
+            let Some(child) = self.children.get_mut(&key) else { continue };
+            assert!(offset <= child.printed.len() as u64, "it can't have had that");
+            if child.sent.is_none() {
+                child.sent = Some(offset.max(child.record.output_base));
+                said.extend(self.sends(key));
+            }
+        }
+        said
+    }
+    /// All that the core there wasn't sent, in frames as the real one's.
+    pub fn sends(&mut self, key: ChildKey) -> Vec<Vec<u8>> {
+        let child = self.children.get_mut(&key).expect("it is there");
+        let Some(from) = child.sent.filter(|_| self.linked) else { return vec![] };
+        let end = child.printed.len() as u64;
+        (child.sent, child.record.told) = (Some(end), child.record.told.max(end));
+        let pieces = child.printed[from as usize..].chunks(16 << 10);
+        pieces.scan(from, |offset, bytes| Some(frame(&ToCore::Output { key, piece: Piece { offset: std::mem::replace(offset, *offset + bytes.len() as u64), bytes } }))).collect()
+    }
+    /// Who has printed something that the core there waits for.
+    pub fn unsent(&self) -> Vec<ChildKey> {
+        self.children.iter().filter(|(_, child)| self.linked && child.sent.is_some_and(|sent| sent < child.printed.len() as u64)).map(|(key, _)| *key).collect()
+    }
+    /// All that it ever printed.
+    pub fn printed(&self, key: ChildKey) -> &[u8] {
+        &self.children[&key].printed
     }
     /// Whose start hasn't settled.
     pub fn starting(&self) -> Vec<ChildKey> {
@@ -269,9 +341,12 @@ impl Scripted {
     }
     /// Its program ends. Without a code nobody knows how.
     pub fn stops(&mut self, key: ChildKey, code: Option<i32>) {
+        self.stops_by(key, code, None);
+    }
+    pub fn stops_by(&mut self, key: ChildKey, code: Option<i32>, signal: Option<i32>) {
         let child = self.children.get_mut(&key).expect("it is there");
         assert_eq!(child.is, Process::Running);
-        child.is = Process::Ended { code, signal: None, out_end: 0 };
+        child.is = Process::Ended { code, signal, out_end: child.printed.len() as u64 };
         self.ran.iter_mut().filter(|it| it.key == key).for_each(|it| (it.runs, it.code) = (false, code));
     }
     /// The same, as the core has it once it has heard it.

@@ -210,7 +210,7 @@ fn the_initial_pane_size_is_known_even_before_any_resize() {
     for (n, by, grid) in [(2, None, None), (3, Some(page.who.link), Some(said))] {
         let starts = size_for(stage.desk.model(), by, grid, None, None);
         stage.launches(n, starts.size);
-        stage.begins(n, starts.size, Some(starts));
+        stage.begins(n, Some(starts));
         assert_eq!(next(&stage), if by.is_some() { of(said) } else { DEFAULT });
     }
 }
@@ -222,7 +222,7 @@ fn a_terminal_that_was_started_for_a_pane_is_theirs_who_show_it() {
     lays_out(&mut stage, &browser, Some(50), None);
     let starts = size_for(stage.desk.model(), Some(browser.who.link), None, Some(pane()), None);
     stage.launches(2, starts.size);
-    stage.begins(2, starts.size, Some(starts));
+    stage.begins(2, Some(starts));
     stage.shows(2, Some(2), false);
     for (page, cols) in [(&mut window, 30), (&mut browser, 51)] {
         page.attaches();

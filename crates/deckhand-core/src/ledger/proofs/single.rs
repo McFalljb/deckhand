@@ -278,28 +278,55 @@ fn what_was_moved_away_stays_kept_if_somebody_takes_its_place() {
     }
     assert!(taken > 0);
 }
-/// Somebody moves the folder that something is just being moved into. Nobody says then that it is where it was to go.
+/// Somebody moves the folder right after something was moved into it, at any moment until the worker has looked. The row says where that is
+/// now, so it comes back from there. If its old place is somebody else's by then, it stays where it is, is named there and is nobody else's to
+/// change, also for the next core, until the user undoes it once more.
 #[test]
 fn what_went_astray_is_put_back_or_named() {
-    let mut desk = Desk::new();
-    let mut user = desk.window();
-    let files = desk.there.0.borrow().files.clone();
-    files.put("/w/a", "a");
-    files.folder("/w/f");
-    desk.runs(&mut user, "change /w/a=>/w/f/b");
-    desk.works("Sees");
-    desk.works("Prepare");
-    files.meanwhile(0, |files| files.rename("/w/f", "/w/g"));
-    rests(&mut desk);
-
-    let answer = answered(&mut desk, &mut user).unwrap();
-    assert!(files.steps().all_happened());
-    if answer.is_ok() {
-        let id = last(&desk);
-        assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id]);
-        assert_eq!(text(&desk, "/w/a"), "a");
-    } else {
-        assert!(text(&desk, "/w/a") == "a" || changes(&desk).iter().any(|(_, row)| row.is_under_way()));
+    for is_taken in [false, true] {
+        let mut reached = 0;
+        for call in 0..200 {
+            let mut desk = Desk::new();
+            let mut user = desk.window();
+            let files = desk.there.0.borrow().files.clone();
+            files.put("/w/a", "a");
+            files.folder("/w/f");
+            desk.runs(&mut user, "change /w/a=>/w/f/b");
+            desk.works("Sees");
+            desk.works("Prepare");
+            files.at_call(call, move |disk| {
+                if disk.get("/w/f/b").is_some() {
+                    disk.rename("/w/f", "/w/g");
+                    if is_taken {
+                        disk.put("/w/a", "theirs");
+                    }
+                }
+            });
+            desk.works("Act");
+            files.is_well();
+            let id = last(&desk);
+            if files.get("/w/g/b").is_none() || !desk.is_at_work("Back") {
+                continue;
+            }
+            reached += 1;
+            rests(&mut desk);
+            assert!(answered(&mut desk, &mut user).unwrap().is_err());
+            if is_taken {
+                desk.restart(Ends::PowerCut);
+                rests(&mut desk);
+                user = desk.window();
+                assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/g/b")], ["theirs", "a"], "{call}");
+                assert!(is_open(desk.model(), &Place::new("/w/g/b").unwrap()), "{call}");
+                let paths = row(&mut desk, &mut user, id).paths.unwrap();
+                assert!(paths.iter().any(|path| path.as_str() == "/w/g/b"), "{call} {paths:?}");
+                files.delete("/w/a");
+                assert_eq!(undoes(&mut desk, &mut user, one(id)).unwrap().undone, [id], "{call}");
+            }
+            assert_eq!([text(&desk, "/w/a"), text(&desk, "/w/g/b")], ["a", "-"], "{call}, taken: {is_taken}");
+            rests(&mut desk);
+            is_at_rest(&desk);
+        }
+        assert!(reached > 0, "nobody was there in that moment");
     }
 }
 

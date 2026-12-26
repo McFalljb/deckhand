@@ -8,10 +8,12 @@ use deckhand_protocol::{
     agent::Confinement,
     caller::AgentRole,
     command::{
-        desk::PolicySet,
+        Command,
+        desk::{ConfirmAccept, PolicySet},
         library::{MemoryLinkProjects, MemorySetEnabled, MemorySetRetention},
     },
-    error::ErrorCode,
+    error::{ErrorCode, Refusal},
+    id::ProjectId,
     plugin::PluginCapability,
     policy::{AgentRights, Bounds, Capability, Control, Decision, Level, Policies, Policy, PolicyCapability, PolicyChange, PolicyPreset, PolicyReach, Reach},
     text::{HarnessId, Sha256},
@@ -20,7 +22,7 @@ use deckhand_protocol::{
 };
 use serde_json::{Value, json};
 
-use super::{joins::Looked, *};
+use super::*;
 use crate::{
     engine::{
         Step, Unasked,
@@ -30,10 +32,13 @@ use crate::{
             Desk, Ends,
             Heard::{self, *},
             Someone,
+            disk::Disk,
+            finished,
         },
         tokens::{self, Gets, Good, Token},
     },
-    policy::{self, Origin, StartedBy},
+    policy::{Origin, StartedBy},
+    workspace::proofs::{adds, files, looks, projects, repository},
 };
 
 fn place(path: &str) -> Place {
@@ -62,29 +67,15 @@ const OTHER: u64 = 5;
 const MONO: u64 = 6;
 const FOLDERS: [(u64, &str); 6] = [(SITE, "/w/mono/site"), (SITE_FIX, "/w/mono-fix/site"), (SHOP, "/w/mono/shop"), (API, "/srv/api"), (OTHER, "/srv/other"), (MONO, "/w/mono")];
 
-/// The world changes, and memory is told.
-fn finds(desk: &mut Desk, change: impl Fn(&mut joins::World)) {
-    desk.does(|cx| {
-        let mut world = cx.model.memory.world.get(&()).unwrap().clone();
-        change(&mut world);
-        cx.model.memory.world.insert((), world);
-    });
-}
-/// What is told again to every core, and what a worker finds.
+/// What `harness` tells again to every core.
 fn tells(cx: &mut Cx<'_>) {
-    let checkouts = || vec![(place("/w/mono"), true), (place("/w/mono-fix"), false)];
-    let in_repository = |top: &str| Looked { checkout: Some((place(top), place("/w/mono/.git"))), on_record: checkouts() };
-    let looked = FOLDERS.map(|(_, folder)| {
-        let top = ["/w/mono-fix", "/w/mono"].into_iter().find(|top| place(top).way_to(&place(folder)).is_some());
-        (place(folder), top.map_or(Looked::default(), in_repository))
-    });
-    let world = joins::World { projects: FOLDERS.map(|(n, folder)| (project(n), place(folder))).into(), agents: agents(cx), looked: looked.into() };
-    cx.model.memory.world.insert((), world);
     signs_in(cx, [sign_in("claude", Some("/acc/chosen")), sign_in("codex", Some("/acc/codex")), sign_in("pi", None)]);
 }
-/// Where this test has put agents.
-fn agents(cx: &Cx<'_>) -> BTreeMap<AgentId, ProjectId> {
-    cx.model.memory.world.get(&()).map(|world| world.agents.clone()).unwrap_or_default()
+/// Everything is looked at again.
+fn looks_again(desk: &mut Desk) {
+    desk.later(Duration::from_secs(2));
+    desk.does(|cx| workspace::seen(cx, vec![]).unwrap());
+    looks(desk);
 }
 /// An agent that runs with an account of its own, which isn't the one that the user has chosen.
 fn begins(cx: &mut Cx<'_>, agent: AgentId, role: AgentRole, at: Option<u64>, confinement: Confinement) -> Caller {
@@ -92,19 +83,28 @@ fn begins(cx: &mut Cx<'_>, agent: AgentId, role: AgentRole, at: Option<u64>, con
     if policy::rights_of(cx.model, &agent).is_none() {
         policy::begins(cx, agent, Origin::new(StartedBy::User { role }, at.map(project), confinement, true)).unwrap();
     }
-    let mut world = cx.model.memory.world.get(&()).unwrap().clone();
-    world.agents.extend(at.map(|at| (agent, project(at))));
-    cx.model.memory.world.insert((), world);
     runs(cx, agent);
+    Caller::Agent { agent, role }
+}
+/// The same for one of this machine that may all but what is set for all, in a core that is there.
+fn an_agent(desk: &mut Desk, agent: AgentId, role: AgentRole, at: Option<u64>) -> Caller {
+    desk.does(|cx| drop(begins(cx, agent, role, at, Confinement::None)));
     Caller::Agent { agent, role }
 }
 fn runs(cx: &mut Cx<'_>, agent: AgentId) {
     works_as(cx, agent, Some(RunsAs { sign_in: sign_in("claude", Some("/acc/own")), conversation: Some(conversation("mine")) }));
 }
+/// Each folder is there, and a project.
+fn a_world() -> Desk {
+    let mut desk = Desk::new();
+    repository(&files(&desk), "/w/mono", &["/w/mono-fix"]);
+    assert_eq!(projects(&mut desk, FOLDERS.map(|(_, folder)| folder)), FOLDERS.map(|(n, _)| project(n)));
+    desk.does(tells);
+    desk
+}
 /// A core with all of that, *Agent memory* on, and two links.
 fn a_desk() -> (Desk, Someone) {
-    let mut desk = Desk::new();
-    desk.does(tells);
+    let mut desk = a_world();
     let mut window = desk.window();
     desk.asks(&mut window, MemorySetEnabled { on: true });
     assert_eq!(desk.answer(&mut window), Done);
@@ -260,7 +260,8 @@ const USER: May = May { changes_locked: "*", ..ATLAS };
 /// "What is said in chats of the accounts that the user has chosen, and nothing of tools; notes and skills of which somebody knows whose
 /// they are." The same of what they change, but for what is locked.
 const ELSEWHERE: May = May { notes: KNOWN, skills: KNOWN, speech: "*", calls: "", with: "claude, codex, pi", own_chat: false, changes: KNOWN, changes_locked: "" };
-const KNOWN: &str = "everyone, a folder around it, the folder above, another folder, the worktree's folder, its project, the whole repository, the worktree itself, a linked one, one linked to that, another project";
+const KNOWN: &str =
+    "everyone, a folder around it, the folder above, another folder, the worktree's folder, its project, the whole repository, the worktree itself, a linked one, one linked to that, another project";
 const NOTHING: May = May { notes: "", skills: "", speech: "", calls: "", with: "", own_chat: false, changes: "", changes_locked: "" };
 /// "Nothing, unless the matrix gives it memory, and then notes for everyone", and "whoever sees notes for everyone sees skills for
 /// everyone, too". The same for a job without a project.
@@ -279,6 +280,16 @@ struct Case {
     unasked: May,
     at_start: May,
 }
+impl Case {
+    fn begins(&self, desk: &mut Desk) -> Caller {
+        let mut who = None;
+        desk.does(|cx| {
+            self.set.iter().for_each(|change| drop(PolicySet { change: change.clone(), place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
+            who = Some((self.who)(cx));
+        });
+        who.unwrap()
+    }
+}
 fn me() -> AgentId {
     AgentId::here(1)
 }
@@ -292,10 +303,6 @@ fn guest(role: AgentRole, changes: Vec<PolicyChange>) -> Box<dyn Fn(&mut Cx<'_>)
         let agent: AgentId = "agt_1@0707070707070707".parse().unwrap();
         policy::begins(cx, agent, Origin::new(StartedBy::Elsewhere(policy::AtHome::default()), None, Confinement::None, true)).unwrap();
         policy::visits(cx, &agent, rights);
-        // (also if somebody took it for one of this machine)
-        let mut world = cx.model.memory.world.get(&()).unwrap().clone();
-        world.agents.insert(agent, project(SITE));
-        cx.model.memory.world.insert((), world);
         runs(cx, agent);
         Caller::Agent { agent, role }
     })
@@ -339,7 +346,8 @@ fn cases() -> Vec<Case> {
     agent("Atlas that asks first", Atlas, None, free, vec![memory(Atlas, Decision::Ask)], [ATLAS, NOTHING, NOTHING]);
     agent("a job that would have to ask", Job, in_site, free, vec![memory(Job, Decision::Ask)], [NOTHING; 3]);
     agent("an agent on Strict", TabAgent, in_site, free, strict(), only_reads);
-    agent("Atlas on Strict", Atlas, None, free, strict(), [May { changes: "", ..ATLAS }, May { changes: "", ..ATLAS }, AGENT_NOWHERE]);
+    // (it may forget and move notes once the user says yes: §3.13)
+    agent("Atlas on Strict", Atlas, None, free, strict(), [ATLAS, ATLAS, AGENT_NOWHERE]);
     // The reach, and what somebody may handle
     agent("an agent that gets to its session", TabAgent, in_site, free, vec![reach(TabAgent, Reach::OwnSession)], [AGENT_NOWHERE; 3]);
     agent("an agent that gets to its project", TabAgent, in_site, free, vec![reach(TabAgent, Reach::SameProject)], [WITHOUT_LINKS; 3]);
@@ -348,21 +356,24 @@ fn cases() -> Vec<Case> {
     let control = PolicyChange::Control(deckhand_protocol::policy::PolicyControl { role: Atlas, control: Control::Workspace });
     agent("Atlas that doesn't look after Deckhand", Atlas, None, free, vec![control], [AGENT_NOWHERE; 3]);
 
+    // One of another machine is a guest, whatever it is at home, where everything is allowed but for this. Here it has to get to all of
+    // this machine, and nobody can be asked on its behalf if nobody asked.
+    let mut visits = |name, role, there, set, [asked, by_itself]: [May; 2]| all.push(Case { name, set, who: guest(role, there), asked, unasked: by_itself, at_start: by_itself });
+    let gets_here = || vec![reach(TabAgent, Reach::AllLocal)];
+    visits("an agent of another machine", TabAgent, vec![], gets_here(), [OUTSIDE; 2]);
+    visits("Atlas of another machine", Atlas, vec![], vec![], [OUTSIDE; 2]);
+    visits("one that asks first there", TabAgent, vec![memory(TabAgent, Decision::Ask)], gets_here(), [OUTSIDE, NOTHING]);
+    visits("one without memory there", TabAgent, vec![memory(TabAgent, Decision::Deny)], gets_here(), [NOTHING; 2]);
+    visits("one that doesn't get here", TabAgent, vec![], vec![], [NOTHING; 2]);
+
     // Everybody else. However it gets to them, it is the same.
     let mut other = |name, who, may| all.push(Case { name, set: vec![], who, asked: may, unasked: may, at_start: may });
     other("the user here", Box::new(|_| Caller::UserHere {}), USER);
     other("a browser", Box::new(|_| Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }), ELSEWHERE);
     other("the user of another machine", Box::new(|_| Caller::UserElsewhere { machine: "0707070707070707".parse().unwrap() }), ELSEWHERE);
     other("a plugin that reads", plugin(vec![PluginCapability::ReadState]), OUTSIDE);
-    // (nobody can be asked on its behalf)
-    let asks = guest(TabAgent, vec![memory(TabAgent, Decision::Ask)]);
-    all.push(Case { name: "an agent of another machine that asks first", set: vec![], who: asks, asked: OUTSIDE, unasked: NOTHING, at_start: NOTHING });
-    let mut other = |name, who, may| all.push(Case { name, set: vec![], who, asked: may, unasked: may, at_start: may });
     other("a plugin that doesn't", plugin(vec![PluginCapability::SendText]), NOTHING);
     other("a script", Box::new(|_| Caller::Script {}), OUTSIDE);
-    other("an agent of another machine", guest(TabAgent, vec![]), OUTSIDE);
-    other("Atlas of another machine", guest(Atlas, vec![]), OUTSIDE);
-    other("one without memory there", guest(TabAgent, vec![memory(TabAgent, Decision::Deny)]), NOTHING);
     let goes = |cx: &mut Cx<'_>| {
         let who = begins(cx, me(), TabAgent, Some(SITE), Confinement::None);
         policy::forgotten(cx, &me());
@@ -387,7 +398,6 @@ fn everybody_sees_and_changes_what_the_plan_says() {
     let mut wrong = vec![];
     for case in cases() {
         let (mut desk, _) = a_desk();
-        desk.does(|cx| case.set.iter().for_each(|change| drop(PolicySet { change: change.clone(), place: which::Place::Default(which::Yes) }.run(cx).unwrap())));
         for when in ["at first", "after a restart", "without agent memory"] {
             match when {
                 "after a restart" => {
@@ -401,9 +411,7 @@ fn everybody_sees_and_changes_what_the_plan_says() {
                 }
                 _ => {}
             }
-            let mut who = None;
-            desk.does(|cx| who = Some((case.who)(cx)));
-            let who = who.unwrap();
+            let who = case.begins(&mut desk);
             for (route, may) in [(Route::Asked, case.asked), (Route::Unasked, case.unasked), (Route::AtStart, case.at_start)] {
                 let may = if when == "without agent memory" && !who.is_user() { NOTHING } else { may };
                 wrong.extend(may.wrong(&sees(desk.model(), &who, route)).into_iter().map(|cell| format!("{when}, {}, {route:?}: {cell}", case.name)));
@@ -501,20 +509,17 @@ impl Agent {
     }
 }
 
-/// The rows of `things` in a real database, and one fixed query over them. It takes the sets of `Sees` as they are, and `NULL` for all
-/// there are.
-struct Rows<C> {
-    database: C,
-    _folder: tempfile::TempDir,
-}
+/// One fixed query over the rows of `things` in a real database. It takes the sets of `Sees` as they are, and `NULL` for all there are.
+/// What it doesn't know is nobody's.
 const SEES: &str = "SELECT id FROM thing WHERE CASE kind
-    WHEN 'note' THEN ?1 IS NULL OR owner IN (SELECT value FROM json_each(?1))
-    WHEN 'skill' THEN ?2 IS NULL OR owner IN (SELECT value FROM json_each(?2))
-    ELSE (sign_in, conversation) IS (?6, ?7) OR (?5 IS NULL OR sign_in IN (SELECT value FROM json_each(?5))) AND CASE kind
-        WHEN 'speech' THEN ?3 IS NULL OR owner IN (SELECT value FROM json_each(?3))
-        ELSE ?4 IS NULL OR owner IN (SELECT value FROM json_each(?4)) END
-    END";
-const CHANGES: &str = "SELECT id FROM thing WHERE kind = 'note' AND (?1 IS NULL OR owner IN (SELECT value FROM json_each(?1))) AND (?2 OR NOT locked)";
+    WHEN 'note' THEN (?1 IS NULL OR owner IN (SELECT value FROM json_each(?1))) AND (?8 OR owner <> 'unknown')
+    WHEN 'skill' THEN (?2 IS NULL OR owner IN (SELECT value FROM json_each(?2))) AND (?8 OR owner <> 'unknown')
+    WHEN 'speech' THEN owner = 'unknown' AND (sign_in, conversation) IS (?6, ?7)
+        OR (?3 IS NULL OR owner IN (SELECT value FROM json_each(?3))) AND (?5 IS NULL OR sign_in IN (SELECT value FROM json_each(?5)))
+    WHEN 'call' THEN owner = 'unknown' AND (sign_in, conversation) IS (?6, ?7)
+        OR (?4 IS NULL OR owner IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR sign_in IN (SELECT value FROM json_each(?5)))
+    ELSE FALSE END";
+const CHANGES: &str = "SELECT id FROM thing WHERE kind = 'note' AND (?1 IS NULL OR owner IN (SELECT value FROM json_each(?1))) AND (?2 OR NOT locked) AND (?3 OR owner <> 'unknown')";
 
 fn text_of(owner: &Owner) -> String {
     match owner {
@@ -531,12 +536,14 @@ fn listed<T>(those: &Those<T>, text: impl Fn(&T) -> String) -> Option<String> {
     if let Those::These(these) = those { Some(json!(these.iter().map(text).collect::<Vec<_>>()).to_string()) } else { None }
 }
 
-/// The table is made here, since `deckhand-files` offers no database without a schema of its own.
-macro_rules! rows {
+/// Asks the database what somebody sees, and what they change, as places in `$things`. The table is made here, since `deckhand-files` offers
+/// no database without a schema of its own. One row, the -1, is of a kind that nobody knows.
+macro_rules! asks {
     ($things:expr) => {{
         let folder = tempfile::tempdir().unwrap();
         let database = sqlite::open_cache(&folder.path().join("things.db"), &sqlite::memory::INDEX, Duration::from_secs(5)).unwrap();
         database.execute_batch("CREATE TEMP TABLE thing (id INTEGER PRIMARY KEY, kind TEXT, owner TEXT, locked INTEGER, sign_in TEXT, conversation TEXT)").unwrap();
+        database.execute("INSERT INTO thing VALUES (-1, 'future', 'unknown', 0, NULL, NULL)", ()).unwrap();
         for (id, thing) in $things.iter().enumerate() {
             let (kind, locked, chat) = match &thing.is {
                 Is::Note { locked } => ("note", *locked, None),
@@ -548,15 +555,22 @@ macro_rules! rows {
             let row = (id as i64, kind, text_of(&thing.owner), locked, sign_in, conversation);
             database.execute("INSERT INTO thing VALUES (?1, ?2, ?3, ?4, ?5, ?6)", row).unwrap();
         }
-        Rows { database, _folder: folder }
+        move |it: &Sees| -> [BTreeSet<i64>; 2] {
+            let _ = &folder;
+            let owners = |those| listed(those, text_of);
+            let own = it.own.as_ref().map(|it| (text_of_sign_in(&it.sign_in), it.conversation.to_string())).unzip();
+            let sees = (owners(&it.notes), owners(&it.skills), owners(&it.speech), owners(&it.calls), listed(&it.sign_ins, text_of_sign_in), own.0, own.1, it.nobodys);
+            let changes = (owners(&it.changes), it.changes_locked, it.nobodys);
+            let seen = database.prepare_cached(SEES).unwrap().query_map(sees, |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+            [seen, database.prepare_cached(CHANGES).unwrap().query_map(changes, |row| row.get(0)).unwrap().map(Result::unwrap).collect()]
+        }
     }};
 }
 
 #[test]
 fn less_is_never_more_and_a_query_finds_what_may_says() {
     let things = things();
-    let rows = rows!(things);
-    let (mut sees_by, mut changes_by) = (rows.database.prepare(SEES).unwrap(), rows.database.prepare(CHANGES).unwrap());
+    let asks = asks!(things);
     let mut dice = Dice(0x5ee5);
     // How often it was really less, or the same; and how often there was something to see, or to change.
     let mut happened = [0; 4];
@@ -575,17 +589,9 @@ fn less_is_never_more_and_a_query_finds_what_may_says() {
         assert!(all.covers(&some), "round {round}: what is less isn't covered\n{agent:?}\n{less:?}");
         assert!(may(&some, Act::See) == may(&all, Act::See) || !some.covers(&all), "round {round}: something is gone, and nobody says so");
 
-        if round % 4 != 0 {
-            continue;
+        if round % 4 == 0 {
+            assert_eq!(asks(&all), [Act::See, Act::Change].map(|act| may(&all, act)), "round {round}: a query finds something else\n{all:?}");
         }
-        let owners = |those| listed(those, text_of);
-        let own = all.own.as_ref().map(|it| (text_of_sign_in(&it.sign_in), it.conversation.to_string())).unzip();
-        // (no chat is without an id, so for whoever is in none nothing is their own)
-        let sets = (owners(&all.notes), owners(&all.skills), owners(&all.speech), owners(&all.calls), listed(&all.sign_ins, text_of_sign_in), own.0, own.1);
-        let found: BTreeSet<i64> = sees_by.query_map(sets, |row| row.get(0)).unwrap().map(Result::unwrap).collect();
-        assert_eq!(found, may(&all, Act::See), "round {round}: a query finds something else\n{all:?}");
-        let found: BTreeSet<i64> = changes_by.query_map((owners(&all.changes), all.changes_locked), |row| row.get(0)).unwrap().map(Result::unwrap).collect();
-        assert_eq!(found, may(&all, Act::Change), "round {round}: a query changes something else\n{all:?}");
     }
     assert!(happened.iter().all(|times| *times > 2_000), "the test itself hardly looks at some of it: {happened:?}");
 }
@@ -595,57 +601,71 @@ fn less_is_never_more_and_a_query_finds_what_may_says() {
 /// One folder of a repository stays that folder in a worktree, and nobody becomes another project by what stands in their own `.git`.
 #[test]
 fn a_worktree_is_its_main_project_with_the_folder_inside_kept() {
-    let git = || place("/w/mono/.git");
-    let in_mono = |top: &str| Looked { checkout: Some((place(top), git())), on_record: vec![(place("/w/mono"), true), (place("/w/mono-fix"), false)] };
-    let bare = || Looked { checkout: Some((place("/w/tools-fix"), place("/w/tools.git"))), on_record: vec![(place("/w/tools-fix"), false)] };
-    let submodule = || Looked { checkout: Some((place("/w/mono/lib"), place("/w/mono/.git/modules/lib"))), on_record: vec![(place("/w/mono/lib"), true)] };
     let mut desk = Desk::new();
-    for (what, folder, looked, is) in [
-        ("a worktree", "/w/mono-fix", Some(in_mono("/w/mono-fix")), Some("/w/mono")),
-        ("a folder in it", "/w/mono-fix/services/a", Some(in_mono("/w/mono-fix")), Some("/w/mono/services/a")),
-        ("one in the main checkout", "/w/mono/services/a", Some(in_mono("/w/mono")), Some("/w/mono/services/a")),
-        ("a folder that names a repository which doesn't know it", "/w/forged", Some(in_mono("/w/forged")), Some("/w/forged")),
-        ("a folder in no repository", "/w/plain", Some(Looked::default()), Some("/w/plain")),
-        ("a submodule", "/w/mono/lib/src", Some(submodule()), Some("/w/mono/lib/src")),
-        ("a worktree of a repository without a main checkout", "/w/tools-fix/cli", Some(bare()), Some("/w/tools.git/cli")),
-        ("a folder that isn't there, or where nobody has looked", "/w/gone", None, None),
+    let disk = files(&desk);
+    repository(&disk, "/w/mono", &["/w/mono-fix"]);
+    repository(&disk, "/w/tools", &["/w/tools-fix"]);
+    disk.rename("/w/tools/.git", "/w/tools.git");
+    disk.put("/w/tools-fix/.git", "gitdir: /w/tools.git/worktrees/tools-fix\n");
+    disk.put("/w/forged/.git", "gitdir: /w/mono/.git/worktrees/mono-fix\n");
+    disk.put("/w/mono/lib/.git", "gitdir: ../.git/modules/lib\n");
+    disk.put("/w/mono/.git/modules/lib/config", "[core]\n\tworktree = ../../../lib\n");
+    ["/w/mono-fix/services/a", "/w/mono/services/a", "/w/plain", "/w/mono/lib/src", "/w/tools-fix/cli"].iter().for_each(|folder| disk.folder(folder));
+    for (what, folder, is) in [
+        ("a worktree", "/w/mono-fix", Some("/w/mono")),
+        ("a folder in it", "/w/mono-fix/services/a", Some("/w/mono/services/a")),
+        ("one in the main checkout", "/w/mono/services/a", Some("/w/mono/services/a")),
+        ("a folder that names a repository which doesn't know it", "/w/forged", Some("/w/forged")),
+        ("a folder in no repository", "/w/plain", Some("/w/plain")),
+        ("a submodule", "/w/mono/lib/src", Some("/w/mono/lib/src")),
+        ("a worktree of a repository without a main checkout", "/w/tools-fix/cli", Some("/w/tools.git/cli")),
+        ("a folder that isn't there", "/w/gone", None),
     ] {
-        desk.does(|cx| drop(cx.model.memory.world.insert((), joins::World { looked: looked.into_iter().map(|it| (place(folder), it)).collect(), ..Default::default() })));
+        assert_eq!(owner_of(desk.model(), &place(folder)), Owner::Unknown, "{what}: nobody has looked");
+        desk.does(|cx| workspace::opened_alone(cx, &place(folder)));
+        looks(&mut desk);
         assert_eq!(owner_of(desk.model(), &place(folder)), is.map_or(Owner::Unknown, |is| Owner::Project(place(is))), "{what}");
     }
 }
 
-/// Between a restart and the first look at the disk, and when its worktree is gone, an agent is where it was. As soon as somebody has
-/// looked, that counts.
+/// Between a restart and the first look at the disk, and when its worktree is gone or can't be read, an agent is where it was. As soon as
+/// somebody saw another folder in that place, that counts, and as long as nobody can tell what that one is, it is nobody's: neither the
+/// notes nor the links of the one before are its own.
 #[test]
-fn an_agent_keeps_its_project_when_nobody_can_look() {
+fn a_project_keeps_what_was_known_of_its_folder_and_another_folder_has_nothing_of_it() {
     let (mut desk, _) = a_desk();
-    let mut who = None;
-    desk.does(|cx| who = Some(begins(cx, me(), AgentRole::TabAgent, Some(SITE_FIX), Confinement::None)));
-    let who = who.unwrap();
+    let who = an_agent(&mut desk, me(), AgentRole::TabAgent, Some(SITE_FIX));
     let wrong = |desk: &Desk, may: May| may.wrong(&sees(desk.model(), &who, Route::Asked));
     assert_eq!(wrong(&desk, IN_A_PROJECT), Vec::<String>::new());
     desk.restart(Ends::Killed);
     desk.does(tells);
-    finds(&mut desk, |world| {
-        world.agents.insert(me(), project(SITE_FIX));
-        world.looked.clear();
-    });
     let before_told = May { own_chat: false, with: "", ..IN_A_PROJECT };
     assert_eq!(wrong(&desk, before_told), Vec::<String>::new(), "nobody has said yet with which account it runs");
     desk.does(|cx| runs(cx, me()));
     assert_eq!(wrong(&desk, IN_A_PROJECT), Vec::<String>::new());
-    // Another repository is at its folder now, and it was never in any project that this one is linked to.
-    finds(&mut desk, |world| drop(world.looked.insert(place("/w/mono-fix/site"), Looked::default())));
-    assert_eq!(owner_of(desk.model(), &place("/w/mono-fix/site")), Owner::Project(place("/w/mono-fix/site")));
-    // One that was never looked at is in none.
-    finds(&mut desk, |world| world.agents.extend([(AgentId::here(2), project(OTHER))]));
-    desk.does(|cx| {
-        let origin = Origin::new(StartedBy::User { role: AgentRole::TabAgent }, Some(project(OTHER)), Confinement::None, true);
-        policy::begins(cx, AgentId::here(2), origin).unwrap();
-    });
-    let nowhere = sees(desk.model(), &Caller::Agent { agent: AgentId::here(2), role: AgentRole::TabAgent }, Route::Asked);
-    assert_eq!(May { own_chat: false, ..AGENT_NOWHERE }.wrong(&nowhere), Vec::<String>::new());
+    let (disk, folder) = (files(&desk), place("/w/mono-fix/site"));
+    let changes: [(&str, &dyn Fn()); 2] = [("it can't be read", &|| disk.mode("/w/mono-fix", 0)), ("it is gone", &|| disk.delete("/w/mono-fix"))];
+    for (what, change) in changes {
+        change();
+        looks_again(&mut desk);
+        assert_eq!((wrong(&desk, IN_A_PROJECT), owner_of(desk.model(), &folder)), (vec![], Owner::Project(place("/w/mono/site"))), "{what}");
+    }
+    // It is let go of, and another folder comes. Who adds it can't be told which repository that is in.
+    desk.does(|cx| assert_eq!(workspace::forget_missing(cx, None), [project(SITE_FIX)]));
+    assert_eq!(wrong(&desk, IN_A_PROJECT), Vec::<String>::new());
+    disk.folder("/w/mono-fix/site");
+    disk.put("/w/mono-fix/.git", "gitdir: /srv/another\n");
+    disk.mode("/w/mono-fix/.git", 0);
+    let mut window = desk.window();
+    let new = adds(&mut desk, &mut window, "/w/mono-fix/site").unwrap();
+    let another = an_agent(&mut desk, AgentId::here(2), AgentRole::TabAgent, Some(new.local.get()));
+    for who in [&who, &another] {
+        assert_eq!(AGENT_NOWHERE.wrong(&sees(desk.model(), who, Route::Asked)), Vec::<String>::new());
+    }
+    assert_eq!(owner_of(desk.model(), &folder), Owner::Unknown);
+    disk.delete("/w/mono-fix/.git");
+    looks_again(&mut desk);
+    assert_eq!(owner_of(desk.model(), &folder), Owner::Project(folder));
 }
 
 // ---- links
@@ -654,76 +674,136 @@ fn an_agent_keeps_its_project_when_nobody_can_look() {
 type Shown = (Vec<(u64, u64)>, BTreeMap<u64, Vec<u64>>);
 fn shown(desk: &mut Desk, window: &mut Someone) -> Shown {
     desk.hears(window);
-    let settings = window.views.views().settings.clone().unwrap();
-    let number = |project: ProjectId| project.local.get();
-    let rows = joins::projects(desk.model()).map(|project| {
-        let row = json!({ "project": project, "name": "a", "folder": "/a", "repository": false, "mark": "quiet", "unseen": false, "missing": false, "temporary": false, "hidden": false });
-        (project, serde_json::from_value(row).unwrap())
-    });
-    let mut rows = Table(rows.collect());
-    in_projects(&See { model: desk.model(), who: &Caller::UserHere {}, client: None }, &mut rows);
-    let linked = rows.0.into_iter().filter_map(|(project, row)| Some((number(project), row.linked?.into_iter().map(number).collect())));
-    (settings.memory_links.iter().map(|MemoryLink { project, other }| (number(*project), number(*other))).collect(), linked.collect())
+    let (views, number) = (window.views.views(), |project: &ProjectId| project.local.get());
+    let settings = views.settings.as_ref().unwrap().memory_links.iter().map(|MemoryLink { project, other }| (number(project), number(other)));
+    let rows = views.projects.as_ref().unwrap().0.iter().filter_map(|(project, row)| Some((number(project), row.linked.as_ref()?.iter().map(number).collect())));
+    (settings.collect(), rows.collect())
 }
 fn told(desk: &Desk) -> Vec<String> {
     desk.model().probe.live("memory").map_or(vec![], |all| all.lines().map(String::from).collect())
 }
 
-/// Both ways, once however it is said, only between two projects that are here, and it stays when one of them gets another id.
+/// Both ways, once however it is said, only between two projects that are here, and it stays with their folders: when one of them gets
+/// another id, and when it goes elsewhere.
 #[test]
 fn a_link_is_between_two_projects_that_are_here() {
-    let mut desk = Desk::new();
-    desk.does(tells);
+    let mut desk = a_world();
+    let disk = files(&desk);
     let mut window = desk.window();
-    desk.watch(&mut window, &[ViewName::Settings]);
-    let elsewhere: ProjectId = "prj_3@0707070707070707".parse().unwrap();
-    finds(&mut desk, |world| {
-        world.projects.extend([(project(7), place("/w/gone")), (project(8), place("/w/mono/site"))]);
-    });
+    disk.folder("/w/gone");
+    let gone = adds(&mut desk, &mut window, "/w/gone").unwrap().local.get();
+    disk.delete("/w/gone");
+    looks_again(&mut desk);
+    desk.watch(&mut window, &[ViewName::Settings, ViewName::Projects]);
     for (what, one, other, code) in [
         ("itself", SITE, SITE, ErrorCode::BadArguments),
         ("its own worktree", SITE, SITE_FIX, ErrorCode::BadArguments),
-        ("a second one at the same folder", SITE, 8, ErrorCode::BadArguments),
         ("one that nobody knows", SITE, 99, ErrorCode::NotFound),
-        ("one whose folder isn't there", SITE, 7, ErrorCode::NotNow),
+        ("one whose folder isn't there", SITE, gone, ErrorCode::NotNow),
     ] {
         assert_eq!(links(&mut desk, &mut window, one, other, true), Refused(code), "{what}");
         assert_eq!(links(&mut desk, &mut window, other, one, true), Refused(code), "{what}, the other way round");
     }
-    desk.asks(&mut window, MemoryLinkProjects { project: project(SITE), other: elsewhere, linked: true });
+    desk.asks(&mut window, MemoryLinkProjects { project: project(SITE), other: "prj_3@0707070707070707".parse().unwrap(), linked: true });
     assert!(matches!(desk.answer(&mut window), Refused(_)), "one of another machine");
     assert_eq!((shown(&mut desk, &mut window), told(&desk)), (Default::default(), vec![]));
 
-    finds(&mut desk, |world| drop(world.projects.remove(&project(8))));
     // By its worktree, and then again from the other end: that is the same link.
-    let link = (vec![(SHOP, SITE)], [(SITE, vec![SHOP]), (SITE_FIX, vec![SHOP]), (SHOP, vec![SITE, SITE_FIX])].into());
+    let link = |shop| (vec![(shop, SITE)], [(SITE, vec![shop]), (SITE_FIX, vec![shop]), (shop, vec![SITE, SITE_FIX])].into());
     for (one, other) in [(SITE_FIX, SHOP), (SHOP, SITE), (SITE, SHOP)] {
         assert_eq!(links(&mut desk, &mut window, one, other, true), Done);
-        assert_eq!((shown(&mut desk, &mut window), told(&desk)), (link.clone(), vec!["Links".into()]));
+        assert_eq!((shown(&mut desk, &mut window), told(&desk)), (link(SHOP), vec!["Links".into()]));
     }
-    // The project goes off the list and comes back.
-    finds(&mut desk, |world| {
-        world.projects.remove(&project(SHOP));
-        world.projects.insert(project(20), place("/w/mono/shop"));
-    });
-    desk.watches(&window);
-    assert_eq!(shown(&mut desk, &mut window), (vec![(20, SITE)], [(SITE, vec![20]), (SITE_FIX, vec![20]), (20, vec![SITE, SITE_FIX])].into()));
-    // It can be taken away when nobody finds the folder any more. A second time there is nothing to do.
-    finds(&mut desk, |world| drop(world.looked.remove(&place("/w/mono/shop"))));
-    for _ in 0..2 {
-        assert_eq!(links(&mut desk, &mut window, 20, SITE, false), Done);
-        assert_eq!((shown(&mut desk, &mut window), told(&desk)), (Default::default(), vec!["Links".into(), "Links".into()]));
+    desk.does(|cx| cx.model.workspace.forbid(&place("/w/mono/shop")));
+    assert_eq!(shown(&mut desk, &mut window), Default::default());
+    let shop = adds(&mut desk, &mut window, "/w/mono/shop").unwrap().local.get();
+    assert!(shop != SHOP);
+    assert_eq!(shown(&mut desk, &mut window), link(shop));
+    // It goes elsewhere, and another folder has its place.
+    disk.rename("/w/mono/shop", "/w/mono/store");
+    disk.folder("/w/mono/shop");
+    let opened = workspace::OpenIn { folder: place("/w/mono/store"), project: None, alone: true };
+    desk.does(|cx| workspace::works_in(cx, "ses_1".parse().unwrap(), Some(opened)));
+    looks_again(&mut desk);
+    assert_eq!(workspace::folder_of(desk.model(), project(shop)), Ok(&place("/w/mono/store")));
+    let new = adds(&mut desk, &mut window, "/w/mono/shop").unwrap().local.get();
+    assert_eq!(shown(&mut desk, &mut window), (vec![(SITE, shop)], link(shop).1));
+    assert_eq!(links(&mut desk, &mut window, SITE, new, false), Refused(ErrorCode::NotFound));
+    assert_eq!(links(&mut desk, &mut window, SITE, shop, false), Done);
+    assert_eq!((shown(&mut desk, &mut window), told(&desk)), (Default::default(), vec!["Links".into(), "Links".into()]));
+}
+/// Whoever takes a link away takes that one away, also if a disk is, or hears that there is none.
+#[test]
+fn a_link_is_taken_away_by_what_was_known_of_its_folders() {
+    let replaced = |disk: &Disk| {
+        disk.delete("/w/mono-fix");
+        disk.folder("/w/mono-fix/site");
+    };
+    type Meanwhile<'a> = &'a dyn Fn(&Disk);
+    let cases: [(&str, Meanwhile<'_>, Heard); 4] = [
+        ("nothing", &|_| {}, Done),
+        ("its worktree can't be read", &|disk| disk.mode("/w/mono-fix", 0), Done),
+        ("it is gone", &|disk| disk.delete("/w/mono-fix"), Done),
+        ("another folder is there", &replaced, Refused(ErrorCode::NotFound)),
+    ];
+    for (what, meanwhile, answer) in cases {
+        let (mut desk, mut window) = a_desk();
+        assert_eq!(links(&mut desk, &mut window, SITE_FIX, OTHER, true), Done);
+        meanwhile(&files(&desk));
+        looks_again(&mut desk);
+        let stays = answer != Done;
+        assert_eq!(links(&mut desk, &mut window, SITE_FIX, OTHER, false), answer, "{what}");
+        assert_eq!(desk.model().memory.linked_to(&place("/w/mono/site")).contains(&place("/srv/other")), stays, "{what}");
+        assert_eq!(links(&mut desk, &mut window, SITE_FIX, OTHER, false), Refused(ErrorCode::NotFound), "{what}, a second time");
     }
+}
+
+fn an_atlas(desk: &mut Desk) -> Someone {
+    let caller = an_agent(desk, AgentId::here(9), AgentRole::Atlas, None);
+    desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })
+}
+/// The question says all that the user agrees to: both folders and what becomes of them, or the days. A yes to that is none to another
+/// folder in the place of one.
+#[test]
+fn agreeing_to_a_link_does_not_link_a_replacement_folder() {
+    let (mut desk, mut window) = a_desk();
+    let mut atlas = an_atlas(&mut desk);
+    let link = |linked| Command::from(MemoryLinkProjects { project: project(SITE_FIX), other: project(OTHER), linked });
+    let others = |desk: &Desk| desk.model().memory.linked_to(&place("/srv/other"));
+    let (site, linked) = (place("/w/mono/site"), "Let /srv/other and /w/mono/site find each other's chats and notes.");
+    for (command, words, is_linked) in [
+        (MemorySetRetention { days: 30 }.into(), "Let old chats be searched for 30 days.", false),
+        (MemorySetRetention { days: 0 }.into(), "Let old chats be searched for ever.", false),
+        (link(true), linked, true),
+        (link(false), "Let /srv/other and /w/mono/site no longer find each other's chats and notes.", false),
+    ] {
+        desk.asks(&mut atlas, command);
+        assert!(matches!(desk.answer(&mut atlas), Asks(..)));
+        let (ask, asked, token) = desk.question(&mut window).unwrap();
+        assert_eq!(asked, words);
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!((desk.answer(&mut window), desk.answer(&mut atlas)), (Done, finished(Done)));
+        assert_eq!(others(&desk).contains(&site), is_linked);
+    }
+    desk.asks(&mut atlas, link(false));
+    assert_eq!((desk.answer(&mut atlas), desk.question(&mut window)), (Refused(ErrorCode::NotFound), None), "nobody is asked about nothing");
+
+    desk.asks(&mut atlas, link(true));
+    let (ask, asked, token) = desk.question(&mut window).unwrap();
+    assert_eq!(asked, linked);
+    files(&desk).delete("/w/mono-fix");
+    files(&desk).folder("/w/mono-fix/site");
+    looks_again(&mut desk);
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    desk.hears(&mut window);
+    assert_eq!(others(&desk), BTreeSet::new());
 }
 
 /// *Agent memory* is the user's alone, at this machine. Atlas may set the rest, once the user says yes; and nobody else.
 #[test]
 fn nobody_else_sets_any_of_it() {
     let (mut desk, mut window) = a_desk();
-    let atlas = AgentId::here(9);
-    desk.does(|cx| drop(begins(cx, atlas, AgentRole::Atlas, None, Confinement::None)));
-    let token = Token { caller: Caller::Agent { agent: atlas, role: AgentRole::Atlas }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
-    let (mut atlas, mut browser, mut agent) = (desk.program(token), desk.browser(), desk.agent(1, Level::Free));
+    let (mut atlas, mut browser, mut agent) = (an_atlas(&mut desk), desk.browser(), desk.agent(1, Level::Free));
     let set = |desk: &Desk| (desk.model().memory.is_on(), desk.model().memory.days(), desk.model().memory.links.len());
     let before = set(&desk);
     let commands = || -> [deckhand_protocol::command::Command; 3] {
@@ -794,38 +874,44 @@ fn what_the_user_set_lasts_and_is_told_once() {
     news.push("Keeps { days: 20, wider: true }".into());
     assert_eq!(told(&desk), news);
 
-    desk.restart(Ends::Killed);
-    let mut window = desk.window();
-    desk.watch(&mut window, &[ViewName::Settings]);
-    assert_eq!((shows(&mut desk, &mut window), told(&desk)), ((true, 20), vec![]), "nothing is told again");
+    // (for ever isn't what it is by itself)
+    for days in [20, 0] {
+        assert_eq!(sets(&mut desk, &mut window, days), Done);
+        desk.restart(Ends::Killed);
+        window = desk.window();
+        desk.watch(&mut window, &[ViewName::Settings]);
+        assert_eq!((shows(&mut desk, &mut window), told(&desk)), ((true, days), vec![]), "nothing is told again");
+    }
 }
 
-/// Where a row can't be read, less is allowed and never more, and what the user says anew counts.
+/// Where a row can't be read, less is allowed and never more, and what the user says anew counts. One that says what nobody here would have
+/// written can't be read, either.
 #[test]
 fn what_cant_be_read_is_off() {
     let (mut desk, mut window) = a_desk();
     assert_eq!(links(&mut desk, &mut window, SITE, OTHER, true), Done);
-    let rows: [(&str, Value, Value); 3] =
-        [("memory", json!(null), json!({ "on": "always" })), ("memory_links", json!(["/w/mono/shop", "/w/mono/site"]), json!(1)), ("memory_homes", json!("/w/mono/site"), json!({ "new": 1 }))];
-    for (table, key, row) in rows {
-        let before = desk.there.0.borrow_mut().store.insert((table.into(), key.to_string()), row.to_string());
-        assert_eq!(before.is_some(), table != "memory_homes", "{table}: the row that the test means");
+    let link = |one: &str, other: &str| json!([one, other]);
+    let turned_round = link("/w/mono/site", "/srv/api");
+    let linked = [(link("/w/mono/shop", "/w/mono/site"), json!(1)), (turned_round.clone(), json!({})), (link("/w/mono/site", "/w/mono/site"), json!({}))];
+    for set in [json!({ "on": "always" }), json!({ "on": true, "days": 36_501 })] {
+        for (table, key, row) in linked.iter().map(|(key, row)| ("memory_links", key, row)).chain([("memory", &json!(null), &set)]) {
+            desk.there.0.borrow_mut().store.insert((table.into(), key.to_string()), row.to_string());
+        }
+        desk.restart(Ends::Killed);
+        let memory = &desk.model().memory;
+        assert_eq!((memory.is_on(), memory.days()), (false, 365));
+        assert_eq!(memory.linked_to(&place("/w/mono/site")), [place("/srv/other")].into(), "the other link is there");
     }
-    desk.restart(Ends::Killed);
     desk.does(tells);
     let mut window = desk.window();
-    let memory = &desk.model().memory;
-    assert_eq!((memory.is_on(), memory.days()), (false, 365));
-    assert_eq!(memory.linked_to(&place("/w/mono/site")), [place("/srv/other")].into(), "the other link is there");
     desk.asks(&mut window, MemorySetEnabled { on: true });
     assert_eq!(desk.answer(&mut window), Done);
     // (gone is gone, also for the Deckhand that could have read it)
+    looks_again(&mut desk);
     assert_eq!(links(&mut desk, &mut window, SITE, SHOP, false), Done);
-    desk.does(|cx| drop(begins(cx, me(), AgentRole::TabAgent, Some(SITE), Confinement::None)));
     desk.restart(Ends::Killed);
-    let memory = &desk.model().memory;
-    assert!(memory.is_on() && !memory.set.has_unread() && !memory.links.has_unread() && !memory.homes.has_unread());
-    assert_eq!(memory.homes.get(&place("/w/mono/site")), Some(&place("/w/mono/site")));
+    let has = |key: &Value| desk.there.0.borrow().store.contains_key(&("memory_links".into(), key.to_string()));
+    assert!(desk.model().memory.is_on() && !desk.model().memory.set.has_unread() && !has(&linked[0].0) && has(&turned_round));
 }
 
 // ---- while a search is at work
@@ -907,351 +993,88 @@ fn what_was_found_with_more_is_not_shown() {
     }
 }
 
-// ---- A1 to A14
+// ---- what the first review found, beside what is above
 
-#[test]
-fn an_unidentified_replacement_does_not_inherit_the_old_worktree() {
-    let (mut desk, _) = a_desk();
-    desk.does(|cx| {
-        drop(begins(cx, me(), AgentRole::TabAgent, Some(SITE_FIX), Confinement::None));
-    });
-    let folder = place("/w/mono-fix/site");
-    finds(&mut desk, |world| {
-        world.projects.remove(&project(SITE_FIX));
-        world.looked.remove(&folder);
-        world.projects.insert(project(20), folder.clone());
-    });
-
-    let mut who = None;
-    desk.does(|cx| {
-        who = Some(begins(cx, AgentId::here(2), AgentRole::TabAgent, Some(20), Confinement::None));
-    });
-    let now = sees(desk.model(), &who.unwrap(), Route::Asked);
-    for path in ["/w/mono/site", "/w/mono/shop"] {
-        let owner = Owner::Project(place(path));
-        let row = Row { owner: &owner, what: What::Note { locked: false } };
-        assert!(!now.may(Act::See, &row), "{path}");
-        assert!(!now.may(Act::Change, &row), "{path}");
-    }
-}
-
-#[test]
-fn an_unlink_does_not_succeed_against_a_different_folder() {
-    let (mut desk, mut window) = a_desk();
-    let site = place("/w/mono/site");
-    let other = place("/srv/other");
-    assert_eq!(links(&mut desk, &mut window, SITE_FIX, OTHER, true), Done);
-    assert!(desk.model().memory.linked_to(&site).contains(&other));
-
-    finds(&mut desk, |world| {
-        world.looked.remove(&place("/w/mono-fix/site"));
-    });
-    let answer = links(&mut desk, &mut window, SITE_FIX, OTHER, false);
-    if answer == Done {
-        assert!(!desk.model().memory.linked_to(&site).contains(&other));
-    } else {
-        assert!(matches!(answer, Refused(_)));
-    }
-}
-
-#[test]
-fn agreeing_to_a_link_does_not_link_a_replacement_folder() {
-    use deckhand_protocol::command::desk::ConfirmAccept;
-
-    let (mut desk, mut window) = a_desk();
-    let agent = AgentId::here(9);
-    desk.does(|cx| {
-        drop(begins(cx, agent, AgentRole::Atlas, None, Confinement::None));
-    });
-    let mut atlas = desk.program(Token {
-        caller: Caller::Agent { agent, role: AgentRole::Atlas },
-        gets: Gets::Nothing,
-        tab: None,
-        session: None,
-        good: Good::Anywhere,
-    });
-    desk.asks(&mut atlas, MemoryLinkProjects {
-        project: project(SITE_FIX),
-        other: project(OTHER),
-        linked: true,
-    });
-    assert!(matches!(desk.answer(&mut atlas), Asks(..)));
-    let (ask, _, token) = desk.question(&mut window).unwrap();
-
-    let replacement = place("/w/mono-fix/site");
-    finds(&mut desk, |world| {
-        world.looked.insert(replacement.clone(), Looked::default());
-    });
-    desk.asks(&mut window, ConfirmAccept { ask, token });
-    let _ = desk.answer(&mut window);
-    assert!(!desk.model().memory.linked_to(&replacement).contains(&place("/srv/other")));
-}
-
-#[test]
-fn paired_readers_get_chosen_prose_not_private_notes_or_calls() {
-    let (desk, _) = a_desk();
-    let chat = Chat { sign_in: sign_in("pi", None), conversation: conversation("another") };
-    let site = Owner::Project(place("/w/mono/site"));
-    let unknown = Row { owner: &Owner::Unknown, what: What::Note { locked: false } };
-    let speech = Row { owner: &site, what: What::Speech(&chat) };
-    let call = Row { owner: &site, what: What::Call(&chat) };
-    for caller in [
-        Caller::UserInBrowser { device: "dev_a1".parse().unwrap() },
-        Caller::UserElsewhere { machine: "0707070707070707".parse().unwrap() },
-    ] {
-        let reader = sees(desk.model(), &caller, Route::Asked);
-        assert!(reader.may(Act::See, &speech));
-        assert!(!reader.may(Act::See, &call));
-        assert!(!reader.may(Act::See, &unknown));
-        assert!(!reader.may(Act::Change, &unknown));
-    }
-    let local = sees(desk.model(), &Caller::UserHere {}, Route::Asked);
-    assert!(local.may(Act::See, &unknown));
-    assert!(local.may(Act::See, &call));
-}
-
+/// The chat that they say is their own is with a project, and they are in another one by now.
 #[test]
 fn a_moved_session_does_not_make_linked_calls_its_own() {
     let (mut desk, mut window) = a_desk();
     let role = AgentRole::TabAgent;
-    let mut who = None;
-    desk.does(|cx| who = Some(begins(cx, me(), role, Some(SITE), Confinement::None)));
-    let who = who.unwrap();
+    let who = an_agent(&mut desk, me(), role, Some(SITE));
     let site = Owner::Project(place("/w/mono/site"));
-    let chat = Chat {
-        sign_in: sign_in("claude", Some("/acc/own")),
-        conversation: conversation("mine"),
-    };
-    let call = Row { owner: &site, what: What::Call(&chat) };
-    let speech = Row { owner: &site, what: What::Speech(&chat) };
-    assert!(sees(desk.model(), &who, Route::Asked).may(Act::See, &call));
-
-    desk.does(|cx| {
-        policy::begins(cx, me(), Origin::new(
-            StartedBy::User { role }, Some(project(SHOP)), Confinement::None, true,
-        )).unwrap();
-        drop(begins(cx, me(), role, Some(SHOP), Confinement::None));
-    });
-    let linked = sees(desk.model(), &who, Route::Asked);
-    assert!(linked.may(Act::See, &speech));
-    assert!(!linked.may(Act::See, &call));
-
+    let chat = Chat { sign_in: sign_in("claude", Some("/acc/own")), conversation: conversation("mine") };
+    let may = |desk: &Desk| [What::Call(&chat), What::Speech(&chat)].map(|what| sees(desk.model(), &who, Route::Asked).may(Act::See, &Row { owner: &site, what }));
+    assert_eq!(may(&desk), [true, true]);
+    desk.does(|cx| policy::begins(cx, me(), Origin::new(StartedBy::User { role }, Some(project(SHOP)), Confinement::None, true)).unwrap());
+    assert_eq!(may(&desk), [false, true]);
     assert_eq!(links(&mut desk, &mut window, SITE, SHOP, false), Done);
-    assert!(!sees(desk.model(), &who, Route::Asked).may(Act::See, &speech));
+    assert_eq!(may(&desk), [false, false]);
 }
 
-#[test]
-fn automatic_routes_never_answer_a_foreign_agents_question() {
-    let (mut desk, _) = a_desk();
-    let role = AgentRole::TabAgent;
-    let ask = PolicyChange::Capability(PolicyCapability {
-        role, capability: Capability::Memory, decision: Decision::Ask,
-    });
-    let mut who = None;
-    desk.does(|cx| who = Some(guest(role, vec![ask])(cx)));
-    let who = who.unwrap();
-    let note = Row { owner: &Owner::Everyone, what: What::Note { locked: false } };
-    assert!(sees(desk.model(), &who, Route::Asked).may(Act::See, &note));
-    for route in [Route::Unasked, Route::AtStart] {
-        assert!(!sees(desk.model(), &who, route).may(Act::See, &note));
-    }
-}
-
+/// Wherever a child was put by a link, it has nothing there as soon as whoever started it doesn't get to it any more; and again when they
+/// do. One in a worktree is in the same project.
 #[test]
 fn a_child_does_not_keep_a_projects_notes_after_its_starter_loses_the_link() {
     let (mut desk, mut window) = a_desk();
     let role = AgentRole::TabAgent;
-    let child = AgentId::here(2);
-    let mut callers = None;
-    desk.does(|cx| {
-        let parent = begins(cx, me(), role, Some(SITE), Confinement::None);
-        let by = StartedBy::Agent {
-            agent: me(),
-            place: Reach::LinkedProjects,
-            beside: true,
-            for_job: false,
-            asked: None,
-        };
-        policy::begins(cx, child, Origin::new(
-            by, Some(project(SHOP)), Confinement::None, true,
-        )).unwrap();
-        let child = begins(cx, child, role, Some(SHOP), Confinement::None);
-        callers = Some((parent, child));
+    let parent = an_agent(&mut desk, me(), role, Some(SITE));
+    let [shops, fixes] = [(2, SHOP), (3, SITE_FIX)].map(|(n, at)| {
+        let by = StartedBy::Agent { agent: me(), place: Reach::LinkedProjects, beside: true, for_job: false, asked: None };
+        desk.does(|cx| policy::begins(cx, AgentId::here(n), Origin::new(by, Some(project(at)), Confinement::None, true)).unwrap());
+        an_agent(&mut desk, AgentId::here(n), role, Some(at))
     });
-    let (parent, child) = callers.unwrap();
     let shop = Owner::Project(place("/w/mono/shop"));
     let row = Row { owner: &shop, what: What::Note { locked: false } };
-    let before = sees(desk.model(), &child, Route::Asked);
-    assert!(before.may(Act::See, &row));
-    assert!(sees(desk.model(), &parent, Route::Asked).may(Act::See, &row));
-
-    assert_eq!(links(&mut desk, &mut window, SITE, SHOP, false), Done);
-    assert!(!sees(desk.model(), &parent, Route::Asked).may(Act::See, &row));
-    let after = sees(desk.model(), &child, Route::Asked);
-    assert!(!after.may(Act::See, &row));
-    assert!(!after.may(Act::Change, &row));
-    assert!(!after.covers(&before));
-}
-
-#[test]
-fn a_readable_but_invalid_link_is_not_a_grant() {
-    for key in [
-        json!(["/w/mono/site", "/srv/other"]),
-        json!(["/w/mono/site", "/w/mono/site"]),
-    ] {
-        let (mut desk, _) = a_desk();
-        desk.there.0.borrow_mut().store.insert(
-            ("memory_links".into(), key.to_string()), json!({}).to_string(),
-        );
-        desk.restart(Ends::Killed);
-        desk.does(tells);
-        assert_eq!(
-            desk.model().memory.linked_to(&place("/w/mono/site")),
-            [place("/w/mono/shop")].into(),
-        );
+    let may = |desk: &Desk, who| [Act::See, Act::Change].map(|act| sees(desk.model(), who, Route::Asked).may(act, &row));
+    let before = sees(desk.model(), &shops, Route::Asked);
+    for is_linked in [true, false, true] {
+        assert_eq!(links(&mut desk, &mut window, SITE, SHOP, is_linked), Done);
+        assert_eq!([&parent, &shops, &fixes].map(|who| may(&desk, who)), [[is_linked, false], [is_linked; 2], [is_linked, false]]);
+        assert_eq!(sees(desk.model(), &shops, Route::Asked).covers(&before), is_linked);
+        assert!(policy::rights_of(desk.model(), &AgentId::here(3)).is_some());
     }
 }
 
-#[test]
-fn a_stored_retention_is_bounded_too() {
-    let mut desk = Desk::new();
-    desk.there.0.borrow_mut().store.insert(
-        ("memory".into(), "null".into()),
-        json!({ "on": true, "days": 36501 }).to_string(),
-    );
-    desk.restart(Ends::Killed);
-    assert!(desk.model().memory.days() <= 36_500);
-}
-
+/// By names alone on both sides: what the database finds, and what the table says.
 #[test]
 fn the_query_obeys_every_named_cell_of_the_table() {
     let things = things();
-    let rows = rows!(things);
-    let mut see = rows.database.prepare(SEES).unwrap();
-    let mut change = rows.database.prepare(CHANGES).unwrap();
-
+    let asks = asks!(things);
+    assert_eq!(asks(&sees(Desk::new().model(), &Caller::Core {}, Route::Asked)), [BTreeSet::new(), BTreeSet::new()], "a kind that nobody knows is nobody's own");
     for case in cases() {
         let (mut desk, _) = a_desk();
-        desk.does(|cx| {
-            for change in &case.set {
-                drop(PolicySet {
-                    change: change.clone(),
-                    place: which::Place::Default(which::Yes),
-                }.run(cx).unwrap());
-            }
-        });
-        let mut who = None;
-        desk.does(|cx| who = Some((case.who)(cx)));
-        let who = who.unwrap();
-        for (route, expected) in [
-            (Route::Asked, case.asked),
-            (Route::Unasked, case.unasked),
-            (Route::AtStart, case.at_start),
-        ] {
-            let allowed = sees(desk.model(), &who, route);
-            let owners = |those| listed(those, text_of);
-            let own = allowed.own.as_ref()
-                .map(|it| (text_of_sign_in(&it.sign_in), it.conversation.to_string()))
-                .unzip();
-            let sets = (
-                owners(&allowed.notes), owners(&allowed.skills),
-                owners(&allowed.speech), owners(&allowed.calls),
-                listed(&allowed.sign_ins, text_of_sign_in), own.0, own.1,
-            );
-            let seen: BTreeSet<i64> = see.query_map(sets, |row| row.get(0))
-                .unwrap().map(Result::unwrap).collect();
-            let changed: BTreeSet<i64> = change.query_map(
-                (owners(&allowed.changes), allowed.changes_locked), |row| row.get(0),
-            ).unwrap().map(Result::unwrap).collect();
-            for (id, thing) in things.iter().enumerate() {
-                for (act, actual) in [(Act::See, &seen), (Act::Change, &changed)] {
-                    assert_eq!(
-                        actual.contains(&(id as i64)), expected.says(act, &thing.name),
-                        "{} {route:?} {act:?}: {}", case.name, thing.name,
-                    );
-                }
-            }
+        let who = case.begins(&mut desk);
+        for (route, expected) in [(Route::Asked, case.asked), (Route::Unasked, case.unasked), (Route::AtStart, case.at_start)] {
+            let should = [Act::See, Act::Change].map(|act| things.iter().enumerate().filter(|(_, thing)| expected.says(act, &thing.name)).map(|(id, _)| id as i64).collect());
+            assert_eq!(asks(&sees(desk.model(), &who, route)), should, "{}, {route:?}", case.name);
         }
     }
-}
-
-#[test]
-fn an_unrecognized_kind_is_not_an_own_chat() {
-    let things = things();
-    let rows = rows!(things);
-    rows.database.execute(
-        "INSERT INTO thing VALUES (-1, 'future', 'unknown', 0, NULL, NULL)", (),
-    ).unwrap();
-    let none = "[]";
-    let empty: Option<String> = None;
-    let mut query = rows.database.prepare(SEES).unwrap();
-    let found: Vec<i64> = query.query_map(
-        (none, none, none, none, none, empty.clone(), empty),
-        |row| row.get(0),
-    ).unwrap().map(Result::unwrap).collect();
-    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
 fn losing_only_a_change_right_invalidates_the_earlier_answer() {
     let (mut desk, _) = a_desk();
     let role = AgentRole::TabAgent;
-    let mut who = None;
-    desk.does(|cx| who = Some(begins(cx, me(), role, Some(SITE), Confinement::None)));
-    let who = who.unwrap();
+    let who = an_agent(&mut desk, me(), role, Some(SITE));
     let before = sees(desk.model(), &who, Route::Asked);
-    desk.does(|cx| {
-        policy::begins(cx, me(), Origin::new(
-            StartedBy::User { role }, Some(project(SITE)), Confinement::ReadOnly, true,
-        )).unwrap();
-    });
+    desk.does(|cx| policy::begins(cx, me(), Origin::new(StartedBy::User { role }, Some(project(SITE)), Confinement::ReadOnly, true)).unwrap());
     let after = sees(desk.model(), &who, Route::Asked);
     let owner = Owner::Project(place("/w/mono/site"));
-    let note = Row { owner: &owner, what: What::Note { locked: false } };
-    assert!(before.may(Act::Change, &note));
-    assert!(after.may(Act::See, &note));
-    assert!(!after.may(Act::Change, &note));
+    let note = |locked| Row { owner: &owner, what: What::Note { locked } };
+    assert!(before.may(Act::Change, &note(false)) && after.may(Act::See, &note(false)) && !after.may(Act::Change, &note(false)));
     assert!(!after.covers(&before));
 
-    let user = sees(desk.model(), &Caller::UserHere {}, Route::Asked);
-    let mut atlas = None;
-    desk.does(|cx| {
-        atlas = Some(begins(cx, AgentId::here(9), AgentRole::Atlas, None, Confinement::None));
-    });
-    let atlas = sees(desk.model(), &atlas.unwrap(), Route::Asked);
-    let locked = Row { owner: &owner, what: What::Note { locked: true } };
-    assert!(user.may(Act::Change, &locked));
-    assert!(!atlas.may(Act::Change, &locked));
-    assert!(!atlas.covers(&user));
-    assert!(user.covers(&atlas));
+    let atlas = an_agent(&mut desk, AgentId::here(9), AgentRole::Atlas, None);
+    let [user, atlas] = [&Caller::UserHere {}, &atlas].map(|who| sees(desk.model(), who, Route::Asked));
+    assert!(user.may(Act::Change, &note(true)) && !atlas.may(Act::Change, &note(true)));
+    assert!(user.covers(&atlas) && !atlas.covers(&user));
 }
 
 #[test]
 fn a_browser_cannot_opt_the_user_in() {
     let mut desk = Desk::new();
-    let mut browser = desk.browser();
-    let mut window = desk.window();
-    assert!(!desk.model().memory.is_on());
-
+    let (mut browser, mut window) = (desk.browser(), desk.window());
     desk.asks(&mut browser, MemorySetEnabled { on: true });
     assert!(matches!(desk.answer(&mut browser), Refused(_)));
-    assert!(!desk.model().memory.is_on());
-    assert!(desk.question(&mut window).is_none());
-
-    for on in [true, false] {
-        desk.asks(&mut window, MemorySetEnabled { on });
-        assert_eq!(desk.answer(&mut window), Done);
-        assert_eq!(desk.model().memory.is_on(), on);
-    }
-}
-
-#[test]
-fn unlimited_is_not_the_default_after_a_restart() {
-    let mut desk = Desk::new();
-    let mut window = desk.window();
-    desk.asks(&mut window, MemorySetRetention { days: 0 });
-    assert_eq!(desk.answer(&mut window), Done);
-    desk.restart(Ends::Killed);
-    assert_eq!(desk.model().memory.days(), 0);
-    assert!(told(&desk).is_empty());
+    assert!(!desk.model().memory.is_on() && desk.question(&mut window).is_none());
 }

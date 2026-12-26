@@ -39,7 +39,7 @@ use deckhand_protocol::{
 use sha2::Digest as _;
 
 use super::{
-    inbox::Inbox,
+    inbox::{Inbox, Said as Came},
     io::*,
     outbox::{Next, Outbox, Sending},
     tokens::*,
@@ -130,6 +130,8 @@ impl Seen {
 pub struct World {
     /// In milliseconds.
     pub now: u64,
+    /// So much time goes by whenever the core looks at the clock: what it does takes that long.
+    pub ticks: u64,
     /// How far the clock on the wall is ahead of that, or behind. Somebody can set it.
     pub wall: i64,
     pub store: Table,
@@ -230,7 +232,8 @@ pub struct There(pub Rc<RefCell<World>>);
 
 impl Clock for There {
     fn now(&self) -> Now {
-        let world = self.0.borrow();
+        let mut world = self.0.borrow_mut();
+        world.now += world.ticks;
         Now { mono: Moment(world.now * 1_000_000), wall: Wall::at(world.now as i64 + world.wall) }
     }
 }
@@ -336,6 +339,17 @@ impl MessageBus for There {
         world.said.extend(&*bytes);
         world.adds(format_args!("stream {} {}", to.0, channel.get()), &bytes);
         world.link(to).send(Sending::Stream(channel, bytes))
+    }
+    fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
+        let mut world = self.0.borrow_mut();
+        if !world.is_done("frame") {
+            return Sent::Yes;
+        }
+        world.adds(format_args!("frame {}", to.0), &frame);
+        world.link(to).frame(frame)
+    }
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.0.borrow().links.get(&to).is_none_or(|outbox| outbox.flows(beside))
     }
     fn no_views(&mut self, to: LinkId) {
         let mut world = self.0.borrow_mut();
@@ -588,6 +602,7 @@ pub fn setup() -> Setup {
         installed: Some(text("1.0-0123456789ab")),
         temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
+        boot: "the first".into(),
         managed: false,
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
@@ -694,6 +709,9 @@ impl Desk {
         }
         (self.inbox, self.round) = Default::default();
         self.cores += 1;
+        if how == Ends::PowerCut {
+            self.setup.boot = format!("that of core {}", self.cores);
+        }
         self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
     }
@@ -741,6 +759,21 @@ impl Desk {
         self.core.look_whether_it_rests();
         self.check();
     }
+    /// The same for what can be refused. Then nothing of it was done.
+    pub fn tries<T>(&mut self, what: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let mut came = None;
+        let run = |cx: &mut Cx<'_>| {
+            let it = what(cx);
+            let told = it.as_ref().map(|_| Told::Later).map_err(Refusal::clone);
+            came = Some(it);
+            told
+        };
+        self.core.unit(None, run).unwrap();
+        self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
+        self.check();
+        came.expect("what the test does or claims in here is wrong")
+    }
     /// The same for a program that is at this link, as in a command of its own. (Which page of a browser it is only a command says: `asks`.)
     pub fn does_as(&mut self, who: &Someone, what: impl FnOnce(&mut Cx<'_>)) {
         let link = self.model().engine.links.get(&who.link).expect("they are there").clone();
@@ -764,7 +797,8 @@ impl Desk {
         for _ in 0..100 + by.as_secs() / 4 {
             let next = self.core.next_deadline().map(|at| at.0.div_ceil(1_000_000)).filter(|at| *at <= end);
             let Some(next) = next else {
-                self.there.0.borrow_mut().now = end;
+                let mut world = self.there.0.borrow_mut();
+                world.now = world.now.max(end);
                 return;
             };
             {
@@ -971,7 +1005,7 @@ impl Desk {
     }
     /// It is on its way, and the core hasn't looked at it.
     pub fn puts(&mut self, client: &Someone, message: &ClientMessage) {
-        self.inbox.put(client.link, write(message));
+        self.inbox.put(client.link, Came::Message(write(message)));
     }
     /// The core does the next message, and whose that was. (Nothing that came behind the last word of a link counts.)
     pub fn serves(&mut self) -> Option<LinkId> {
@@ -981,9 +1015,9 @@ impl Desk {
             }
             let link = self.round.pop_front()?;
             if self.is_open(link)
-                && let Some(bytes) = self.inbox.take(link)
+                && let Some(came) = self.inbox.take(link)
             {
-                self.turn(Event::Said { link, bytes });
+                self.turn(came.of(link));
                 return Some(link);
             }
         }
@@ -1046,14 +1080,28 @@ impl Desk {
     }
     /// The next message on its link. There is room again once it is read.
     fn next(&mut self, link: LinkId) -> Option<CoreMessage> {
+        match self.takes(link)? {
+            Sending::Message(message) => match read_core(&message) {
+                Ok(FromCore::Message(message)) => Some(message),
+                other => panic!("not a message: {other:?}"),
+            },
+            Sending::Stream(..) => panic!("bytes that nothing told of"),
+            Sending::Frame(_) => panic!("a terminal that nobody looks at here"),
+        }
+    }
+    /// Whatever comes next on a link, and the core hears that there is room again.
+    pub fn takes(&mut self, link: LinkId) -> Option<Sending> {
         loop {
-            let next = self.there.0.borrow_mut().link(link).take();
+            let (next, flows) = {
+                let mut world = self.there.0.borrow_mut();
+                let outbox = world.link(link);
+                (outbox.take(), outbox.flows_again())
+            };
+            if flows {
+                self.turn(Event::Flows { link });
+            }
             match next {
-                Next::Send(Sending::Message(message)) => match read_core(&message) {
-                    Ok(FromCore::Message(message)) => return Some(message),
-                    other => panic!("not a message: {other:?}"),
-                },
-                Next::Send(Sending::Stream(..)) => panic!("bytes that nothing told of"),
+                Next::Send(what) => return Some(what),
                 Next::AskForView => {
                     self.shown_anew += 1;
                     self.turn(Event::Room { link });
@@ -1173,7 +1221,7 @@ impl Desk {
                     Ok(FromCore::Message(message)) => Some(message),
                     _ => None,
                 }),
-                Next::Send(Sending::Stream(..)) => {}
+                Next::Send(Sending::Stream(..) | Sending::Frame(_)) => {}
                 Next::AskForView => self.turn(Event::Room { link }),
                 Next::Nothing => return words,
             }

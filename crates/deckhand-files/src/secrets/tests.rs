@@ -5,7 +5,7 @@ use super::{
     Begins::{Cut, There},
     Found,
     Kind::{self, Jwt, Plain, PrivateKey},
-    found, hidden, last_lines, plain,
+    found, hidden, hidden_in_a_prompt, last_lines, plain,
 };
 use proptest::{prelude::*, sample::select, strategy::Union};
 use std::{borrow::Cow, fs, ops::Range, path::Path, time::Duration};
@@ -209,6 +209,56 @@ fn v1s_cases_in_one_text_are_all_hidden() {
     assert_eq!(hidden(&text), without);
 }
 
+/// Each case of v1's `events_prompt_preview_redaction_and_truncation`: what goes, and how it reads then.
+#[test]
+fn what_somebody_tells_in_words_is_hidden_in_a_prompt() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("Use key ", concat!("sk-", "ant-api03-abcdefghijklmnopqrst"), " please"),
+        ("API_KEY=", "supersecretvalue123", " check auth"),
+        ("password: ", "my-secret-password", ""),
+        ("token ", concat!("ghp_", "1234567890abcdefghijklmnop"), ""),
+        ("Authorization: Bearer ", "abc123def456", ""),
+        ("connect postgres://admin:", "s3cretpw", "@db:5432/app"),
+        ("aws secret ", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ""),
+        ("login --password ", "hunter2", " now"),
+        ("my password is ", "hunter2", ""),
+        ("[reset](https://app.example/reset?", "token=Ab3xYz", ")"),
+        ("(postgres://db/app?", "password=hunter2", ")"),
+        ("redis://h/0?", "password=short", ""),
+        ("https://app.example/cb#", "access_token=xyz123", ""),
+        // and what its rules say beside them
+        ("the token is ", "missing", " here"),
+        ("my \"password\" is = ", "swordfish", ", try it"),
+        ("API key is bearer ", "swordfish", ""),
+        ("password: ", "swordfish", " for ada"),
+        ("Token ", "abc123", " works"),
+        ("https://a.example/login?", "code=swordfish&state=1", " fails"),
+        ("npm says ", concat!("npm_", "abcd1234"), ""),
+        ("deploy with ", "0123456789abcdef01234567", " now"),
+    ];
+    for (before, secret, after) in cases {
+        let without = format!("{before}{PLAIN}{after}");
+        assert_eq!(hidden_in_a_prompt(&format!("{before}{secret}{after}")), without);
+        assert_eq!(hidden_in_a_prompt(&without), without, "hidden twice");
+    }
+    assert_eq!(hidden_in_a_prompt(concat!("Bearer eyJ", "hbGciOiJIUzI1NiJ9.payload.sig")), format!("Bearer {}", word(Jwt)));
+    for stays in [
+        "Fix the sidebar sort bug",
+        "Edit src/core/events.odin please",
+        "fix(auth): refresh the token first",
+        "Session: restore the tabs of 2 windows",
+        "Basic auth, a token bucket and the key bindings",
+        "See https://a.example/docs#install and /Users/ada/Projects/Some-Thing/README2",
+        "Password::new is slow",
+    ] {
+        assert_eq!(hidden_in_a_prompt(stays), stays);
+    }
+    // Any other text says that in words, and is read as it is.
+    for stays in ["the token is missing", "password is required", "https://a.example/search?q=tea"] {
+        assert_eq!(hidden(stays), stays);
+    }
+}
+
 /// `is_secret_next_token_flag` of the CLI's hooks: whatever stands after one of these.
 #[test]
 fn each_flag_that_v1s_hooks_knew_is_followed_by_a_secret() {
@@ -311,6 +361,14 @@ fn where_v1s_lists_differ_the_one_that_hides_more_counts() {
         // `.netrc`, a password in XML, and what OpenSSL is given
         ("machine a.example\n  login me\n  password ", "abc", "\nmachine b.example"),
         ("<server><id>a</id><password>", "correct horse", "</password></server>"),
+        // and one whose end was cut off
+        ("<server><id>a</id><password>", "correct horse", ""),
+        ("<a:dbPassword>", "p@ss, word\nand more", "\n"),
+        ("<passphrase>", "abc", ""),
+        // keys that open others
+        ("RAILS_MASTER_KEY=", "abc", " bin/rails server"),
+        ("ENCRYPTION_KEY: ", LONG, ""),
+        ("jwt-signing-key: ", LONG, "\nx: y"),
         ("openssl enc -aes-256-cbc -k ", "abc", " -in a"),
         ("openssl pkcs12 -in a -passin pass:", "abc", " -nodes"),
         // other letters
@@ -600,6 +658,7 @@ fn a_secret() -> impl Strategy<Value = (String, String, String, Kind)> {
         ("--secret '", QUOTED, "'"),
         ("--api-key \\\n  ", BARE, " \\\n"),
         ("PGPASSWORD=", BARE, " psql"),
+        ("export RAILS_MASTER_KEY=", BARE, " x"),
         ("export SOME_SECRET=\"", QUOTED, "\""),
         ("postgres://me:", "[A-Za-z][A-Za-z0-9/!$*+]{4,20}", "@db.local/x"),
         ("https://a.example/b?c=1&token=", "[A-Za-z0-9%.-]{4,30}[0-9]", "&d=2"),
@@ -654,6 +713,16 @@ proptest! {
         let once = without(&text, &wanted);
         prop_assert_eq!(hidden(&text), once.as_str(), "{:?}", text);
         prop_assert_eq!(hidden(&once), once.as_str(), "hidden twice: {:?}", text);
+    }
+
+    /// An element whose end was cut off.
+    #[test]
+    fn a_cut_password_is_hidden_to_the_end(text in words(), value in "[A-Za-z0-9!#$*-][ -;=-~\n]{0,40}[0-9]", end in select(vec!["", " ", "\n"])) {
+        let before = format!("{text}<db:password>");
+        let once = format!("{before}{PLAIN}{end}");
+        let all = format!("{before}{value}{end}");
+        prop_assert_eq!(hidden(&all), once.as_str(), "{:?}", all);
+        prop_assert_eq!(hidden(&once), once.as_str(), "hidden twice: {:?}", all);
     }
 
     #[test]
@@ -805,6 +874,20 @@ fn what_must_stay_stays() {
         "git clone ssh://git@code.example/a/b && pip install git+https://git@code.example/a/b",
         "https://a.example/@me/post, http://[::1]:80/@x, me@a.example",
         "deckhand --print-token script DIR, --no-password here",
+        "the master key to this",
+        "master_key == other && let master_key = MasterKey::new(1);",
+        "The master-key: see the notes",
+        "an encryption key is made for each file",
+        "encryption_key: None, encryption_key: &Key",
+        "ENCRYPTION_KEY=$KEY make",
+        "each release has a signing key of its own",
+        "signing_key=${SIGNING_KEY} signing-key: <your key>",
+        "fn signing_key(&self) -> SigningKey",
+        "mysql -p<password> db",
+        "Type <password>, or `<password>`, and then <passphrase>.",
+        "https://me:<password>@db.local/x",
+        "usage: login <user> <password> [--force]",
+        "a <password>x and <token>y stand for something",
     ];
     for text in texts {
         assert_eq!(found(text).iter().map(|it| &text[it.at.clone()]).collect::<Vec<_>>(), [""; 0], "{text:?}");

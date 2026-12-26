@@ -12,6 +12,7 @@ use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
     activity::NonEmpty,
+    agent::{Reply, ReplyNews},
     authority::{Is, Target},
     caller::{Caller, Placement},
     command::{
@@ -23,7 +24,7 @@ use deckhand_protocol::{
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, AskId, ServiceId, SessionId, TabId},
+    id::{AgentId, AskId, MailId, ServiceId, SessionId, TabId},
     message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
     number::Positive,
     policy::Reach,
@@ -33,7 +34,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    activity,
+    activity::{self, Answer},
     engine::{
         self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
@@ -47,7 +48,7 @@ use crate::{
     launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
     ledger,
     model::{
-        Domain, News as AnyNews,
+        Domain, Model, News as AnyNews,
         place::{Place, Way, Words},
         rows::{Rows, state},
     },
@@ -112,8 +113,8 @@ impl Probe {
 }
 impl Domain for Probe {
     /// Work of its own: `live["due"]` is a job that it wants to begin.
-    fn next(&self, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
-        self.rows.get(&"due".into()).map(|_| now.mono)
+    fn next(model: &Model, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
+        model.probe.rows.get(&"due".into()).map(|_| now.mono)
     }
     fn keeps_awake(&self, _: crate::engine::Now) -> bool {
         self.row("awake").is_some()
@@ -154,13 +155,17 @@ impl Domain for Probe {
                 let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
             }
+            AnyNews::Activity(activity::News::Untold(agent)) => cx.model.probe.set_live("untold", &agent.to_string()),
             _ => {}
         }
     }
 }
-/// Whose program the row `child.2` or `child.u/web` names: that of tab 2, or of a service.
+/// Whose program the row `child.2`, `child.agent-3` or `child.u/web` names: that of tab 2, of agent 3 without a tab, or of a service.
 pub fn owner(row: &str) -> launch::Owner {
     let (_, whose) = row.split_once('.').expect("a kind and an owner");
+    if let Some(agent) = whose.strip_prefix("agent-") {
+        return launch::Owner::Agent(AgentId::here(agent.parse::<u64>().unwrap()));
+    }
     whose.parse::<u64>().map_or_else(|_| launch::Owner::Service(ServiceId::named(whose).unwrap()), |tab| launch::Owner::Tab(TabId::here(tab)))
 }
 /// Whose agent a script starts.
@@ -179,9 +184,19 @@ pub fn launch(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, 
     cx.model.probe.set(row, &child.get().to_string());
     Ok(child)
 }
+/// Whoever has a program here doesn't want it any more: `child.2`. Whether there was one.
+pub fn closes(cx: &mut Cx<'_>, row: &str) -> bool {
+    let Some(child) = cx.model.probe.rows.remove(&row.into()) else { return false };
+    launch::let_go(cx, ChildKey::new(child.parse().unwrap()).unwrap());
+    true
+}
+/// Of whom this core has said that there is no program any more.
+pub fn gone(model: &Model) -> impl Iterator<Item = ChildKey> {
+    model.probe.live("gone").unwrap_or_default().lines().map(|child| ChildKey::new(child.parse().unwrap()).unwrap())
+}
 /// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs,
 /// and only then. With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is
-/// all that was heard.
+/// all that was heard, and `live["gone"]` of which there is no program any more.
 fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     use launch::News as L;
     let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
@@ -189,6 +204,11 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         L::Runs { child, owner, program } => (*child, owner, format!("runs {} {}", program.pid, program.started), Ok(())),
         L::Failed { child, owner, why } => (*child, owner, format!("failed {}", why.code()), Err(why.clone())),
         L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
+        L::Gone(child) => {
+            assert_eq!(launch::may_run(cx.model, *child), launch::MayRun::No, "it is gone, they say");
+            let before = cx.model.probe.live("gone").map_or(String::new(), |all| format!("{all}\n"));
+            return cx.model.probe.set_live("gone", &format!("{before}{}", child.get()));
+        }
     };
     let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
     cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
@@ -206,7 +226,7 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         (L::Runs { .. }, None) => return,
         (L::Over { .. }, None) if rows.get(&"keeps".into()).is_some() => return,
         (L::Over { .. }, _) => Some(child),
-        (L::Failed { .. }, _) => None,
+        (L::Failed { .. } | L::Gone(_), _) => None,
     };
     rows.remove(&name);
     goes.into_iter().for_each(|child| launch::let_go(cx, child));
@@ -251,6 +271,36 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
     let Some(ask) = see.model.probe.row("question").map(|id| id.parse().unwrap()) else { return };
     let asked = Asked::Terminal(AskedInTerminal { question: Line::new("Go on?").unwrap() });
     all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
+}
+
+/// Each with its answer, if that has come.
+fn questions_of(model: &Model, agent: AgentId) -> impl Iterator<Item = (String, Option<String>)> {
+    let all = model.probe.live("owed").unwrap_or_default().to_string();
+    let its: Vec<_> =
+        all.lines().filter_map(|line| line.strip_prefix(&format!("{agent} "))).map(|line| line.split_once(' ').map_or((line.into(), None), |(mail, said)| (mail.into(), Some(said.into())))).collect();
+    its.into_iter()
+}
+/// The domains that stand above `activity`: `live["tab_9"]` is a tab without an agent, like `working The shell`, and a line `agt_1 mail_3`
+/// in `live["owed"]` is a question of agent 1 that is still to be answered. With an answer behind it, that has come: `agt_1 mail_3 Yes`.
+pub struct Above;
+impl activity::Tabs for Above {
+    fn look(&self, see: &See<'_>, tab: TabId) -> Option<activity::Tab> {
+        let (mark, title) = see.model.probe.live(&tab.to_string())?.split_once(' ').expect("a dot and a title");
+        let is = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
+        Some(activity::Tab { mark: serde_json::from_value(mark.into()).unwrap(), title: Line::new(title).unwrap(), target: Target::new(Reach::OwnSession, is) })
+    }
+}
+impl activity::Answered for Above {
+    fn answer(&self, model: &Model, agent: AgentId, to: &MailId) -> Answer {
+        let its = questions_of(model, agent).find(|(mail, _)| *mail == to.to_string());
+        its.map_or(Answer::NotYours, |(_, said)| match said {
+            None => Answer::ToCome,
+            Some(said) => Answer::Over(ReplyNews { mail: *to, from: agent, reply: Reply::Text(Text::new(said).unwrap()) }),
+        })
+    }
+    fn is_owed(&self, model: &Model, agent: AgentId) -> bool {
+        questions_of(model, agent).any(|(_, said)| said.is_none())
+    }
 }
 
 /// One view is there or isn't, as `recoverable` says, whoever makes it.

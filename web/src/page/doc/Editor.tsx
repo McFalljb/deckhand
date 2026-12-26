@@ -8,8 +8,8 @@ import { isUnsaved, type Document } from "./document.ts";
 import { Field, type InField } from "./Field.tsx";
 import { Find, nextOf, places } from "./Find.tsx";
 import { Lines, shown } from "./text.ts";
-import { useCan, useMayEver, useStore } from "./use.ts";
-import { named } from "./words.ts";
+import { useCan, useMayEver, useStore } from "../use.ts";
+import { named } from "../words.ts";
 
 /** Below this, long lines wrap by themselves: 80 letters and the numbers beside them. */
 const NARROW = 672;

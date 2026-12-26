@@ -60,15 +60,15 @@ declare module "deckhand" {
    */
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
   /**
-   * `rev`: the core counts it up with each change of what is `asked`.
+   * `rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.
    */
-  export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, };
+  export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: boolean, };
   /**
    * One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they
-   * are. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything
+   * are. `item`: the agent's own name for it. `only_options`: as in `ask_user`. `otherwise`: what the agent does until there is an answer. If anything
    * is different from before, an answer that was there doesn't count any more, and the user is asked anew.
    */
-  export type ActionItemSet = { item: Line, question: Line, context?: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, otherwise?: Text, };
+  export type ActionItemSet = { item: Line, question: Line, context?: Text, options?: Array<AskOption>, several?: boolean, only_options?: boolean, otherwise?: Text, };
   export type ActionItemState = { "state": "open" } & ItemOpen | { "state": "answered" } & ItemAnswered | { "state": "withdrawn" } & ItemWithdrawn;
   export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
   /**
@@ -228,7 +228,7 @@ declare module "deckhand" {
   /**
    * What a client needs besides the sentence, to offer a way on.
    */
-  export type Detail = { "kind": "quota" } & QuotaDetail | { "kind": "room" } & RoomDetail | { "kind": "present" } & PresentDetail | { "kind": "choice" } & ChoiceDetail | { "kind": "answered" } & AnsweredDetail | { "kind": "app" } & AppErrorDetail;
+  export type Detail = { "kind": "quota" } & QuotaDetail | { "kind": "room" } & RoomDetail | { "kind": "present" } & PresentDetail | { "kind": "choice" } & ChoiceDetail | { "kind": "answered" } & AnsweredDetail | { "kind": "held" } & HeldDetail | { "kind": "app" } & AppErrorDetail;
   export type DetailPage = "plugins" | "services";
   export type DeviceId = `dev_${string}` | `dev_${string}@${string}`;
   export type DialogKind = "alert" | "confirm" | "prompt" | "before_unload";
@@ -265,7 +265,7 @@ declare module "deckhand" {
   /**
    * Why something was refused.
    */
-  export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "still_running" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "no_result" | "program_failed" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "unsent_comments" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "stopped" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+  export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "still_running" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "choices_unreadable" | "no_result" | "program_failed" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "unsent_comments" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "stopped" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
   export type Event = { place: EventPlace, at: Wall, what: Happened, };
   /**
    * Which event of which run of the core. `epoch`: as in every `ViewRev`. `seq` begins at 1 in each run, and goes up
@@ -344,6 +344,10 @@ declare module "deckhand" {
    * `models`: the names of those it offers, if it can say so.
    */
   export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, can: { [key in string]: Support }, isolation: Support, terminals: boolean, version?: Line, notes?: Array<Line>, isolation_note?: Line, instructions?: Array<Line>, library?: Array<LibrarySupport>, models?: Array<Line>, };
+  /**
+   * The agent that has what was asked for, like a conversation. A window shows its tab.
+   */
+  export type HeldDetail = { agent: AgentId, tab?: TabId, };
   export type HeldText = { text: Text, at: Wall, from: Caller, };
   /**
    * Why a text for an agent isn't given to it now.
@@ -356,6 +360,10 @@ declare module "deckhand" {
    * waits for them.
    */
   export type Idle = { after?: TurnEnd, };
+  /**
+   * The picture's bytes in base64.
+   */
+  export type ImageData = { mime: Line, data: string, };
   export type Inherited = "inherit" | "on" | "off";
   /**
    * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
@@ -436,7 +444,10 @@ declare module "deckhand" {
   export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
   export type MachineState = "here" | "connecting" | "online" | "stale" | "reconnecting" | "offline" | "needs_login" | "needs_update" | "not_installed" | "refused" | "unsupported" | "updating";
   export type MailId = `mail_${number}` | `mail_${number}@${string}`;
-  export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
+  /**
+   * `text` and `images`: only of the one that was asked for.
+   */
+  export type MailRow = { mail: MailId, from: Sender, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, images?: Array<ImageData>, expires?: Wall, };
   export type MailState = "queued" | "awaiting_approval" | "delivered" | "read" | "answered" | "expired" | "cancelled" | "dropped";
   export type ManagedOnly = { everywhere: boolean, here: Inherited, on: boolean, };
   /**
@@ -675,6 +686,9 @@ declare module "deckhand" {
    * Where a project chose otherwise.
    */
   export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
+  /**
+   * `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
+   */
   export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
   export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
   /**
@@ -747,6 +761,10 @@ declare module "deckhand" {
    */
   export type SearchView = { text: Text, loading: boolean, hits: Array<SearchHit>, more: Count, problem?: Line, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
+  /**
+   * Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.
+   */
+  export type Sender = { agent: AgentId, harness: HarnessId, title: Line, tab?: TabId, conversation?: ConversationId, };
   export type Serial = string;
   export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };
   export type ServiceHealth = "none" | "unknown" | "ok" | "failing";

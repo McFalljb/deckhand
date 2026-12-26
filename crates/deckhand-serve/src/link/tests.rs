@@ -6,7 +6,10 @@ use std::{
     io::{Read, Write},
 };
 
-use deckhand_core::limits::{INBOX_BYTES_MAX, INBOX_MESSAGES_MAX, OUTBOX_VIEW_BYTES_MAX};
+use deckhand_core::{
+    engine::io::OnChannel,
+    limits::{INBOX_BYTES_MAX, INBOX_MESSAGES_MAX, OUTBOX_VIEW_BYTES_MAX},
+};
 use deckhand_os::{fd, sock};
 use deckhand_protocol::{
     frame::Frame,
@@ -157,6 +160,8 @@ enum What {
     Said(Vec<u8>),
     Closed { by_them: bool },
     Room,
+    OnChannel(OnChannel),
+    Flows,
 }
 
 impl Desk {
@@ -184,7 +189,9 @@ impl Desk {
                 Event::Opened { link, .. } => (link, What::Opened),
                 Event::Said { link, bytes } => (link, What::Said(bytes)),
                 Event::Closed { link, by_them } => (link, What::Closed { by_them }),
+                Event::OnChannel { link, said, .. } => (link, What::OnChannel(said)),
                 Event::Room { link } => (link, What::Room),
+                Event::Flows { link } => (link, What::Flows),
                 Event::Done { .. } | Event::Holder(_) | Event::OnDisk(_) | Event::Deadline => unreachable!("not of a link"),
             });
         }
@@ -889,4 +896,50 @@ fn many_descriptors() -> (u64, u64) {
     let most = limit.maximum.unwrap_or(u64::MAX).min(10_240);
     setrlimit(Resource::Nofile, Rlimit { current: Some(most), ..limit }).unwrap();
     (limit.current.unwrap_or(0), most)
+}
+
+/// What waits here can't be taken back, so little does. Whoever reads gets all of it, in its order.
+#[test]
+fn a_terminal_goes_on_once_its_reader_does() {
+    let channel = Channel::new(3).unwrap();
+    for over in [Over::Socket, Over::Pipes] {
+        let mut desk = Desk::new();
+        let mut client = desk.open(over, true);
+        client.say(b"hello");
+        desk.until("it is there", &mut [], |desk, _| !desk.said(LinkId(1)).is_empty());
+        let (link, mut bus, mut offset) = (client.link, desk.links.clone(), 0);
+        let mut print = |bus: &mut Links| {
+            let mut frame = vec![];
+            Frame::Data { channel, offset, bytes: &[offset as u8; 5000] }.write(&mut frame);
+            assert_eq!(bus.frame(link, frame), Sent::Yes);
+            offset += 5000;
+        };
+        // (the system takes some of it)
+        for _ in 0..3 {
+            while bus.flows(link, 0) {
+                print(&mut bus);
+            }
+            desk.round();
+        }
+        while bus.flows(link, 0) {
+            print(&mut bus);
+        }
+        let flows = |desk: &Desk| desk.of(link).iter().filter(|what| **what == What::Flows).count();
+        let before = flows(&desk);
+        (0..5).for_each(|_| desk.waits(Duration::from_millis(1)));
+        assert_eq!((flows(&desk), bus.flows(link, 0)), (before, false), "nobody reads");
+        desk.until("the core is told", &mut [&mut client], |desk, _| flows(desk) > before);
+        print(&mut bus);
+        desk.until("all of it", &mut [&mut client], |_, clients| clients[0].streams.get(&channel).is_some_and(|all| all.len() as u64 == offset));
+        let all = &client.streams[&channel];
+        assert!(all.chunks(5000).enumerate().all(|(n, piece)| piece == [(n * 5000) as u8; 5000]));
+        assert_eq!(flows(&desk), before + 1, "it is told once");
+        // And what is said on its channel comes in its place.
+        Frame::Data { channel, offset: 0, bytes: b"ls" }.write(&mut client.to_write);
+        client.say(b"a message");
+        Frame::Credit { channel, bytes: 5000 }.write(&mut client.to_write);
+        desk.until("it is heard", &mut [&mut client], |desk, _| desk.of(link).contains(&What::OnChannel(OnChannel::Took(5000))));
+        let said = [What::OnChannel(OnChannel::Typed { by_user: true, offset: 0, bytes: b"ls".into() }), What::Said(b"a message".into()), What::OnChannel(OnChannel::Took(5000))];
+        assert!(desk.of(link).ends_with(&said));
+    }
 }

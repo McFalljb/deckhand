@@ -6,12 +6,37 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use super::io::LinkId;
+use deckhand_protocol::frame::Channel;
+
+use super::io::{Event, LinkId, OnChannel};
 use crate::limits::{INBOX_BYTES_MAX, INBOX_MESSAGES_MAX};
+
+/// What came: a message, or something on a terminal's channel. A link's stay in the order in which they were sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Message(Vec<u8>),
+    OnChannel(Channel, OnChannel),
+}
+impl Said {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Message(message) => message.len(),
+            Self::OnChannel(_, OnChannel::Typed { bytes, .. }) => bytes.len(),
+            Self::OnChannel(..) => 0,
+        }
+    }
+    /// The core's next turn.
+    pub fn of(self, link: LinkId) -> Event {
+        match self {
+            Self::Message(bytes) => Event::Said { link, bytes },
+            Self::OnChannel(channel, said) => Event::OnChannel { link, channel, said },
+        }
+    }
+}
 
 #[derive(Default)]
 struct Queue {
-    messages: VecDeque<Vec<u8>>,
+    messages: VecDeque<Said>,
     bytes: usize,
 }
 
@@ -20,9 +45,9 @@ pub struct Inbox(BTreeMap<LinkId, Queue>);
 
 impl Inbox {
     /// Everything that was read goes in, so that nothing waits elsewhere: the limit is for reading on.
-    pub fn put(&mut self, link: LinkId, message: Vec<u8>) {
+    pub fn put(&mut self, link: LinkId, message: Said) {
         let queue = self.0.entry(link).or_default();
-        queue.bytes += message.len();
+        queue.bytes += message.bytes();
         queue.messages.push_back(message);
     }
     /// Whether to read on from this link.
@@ -34,10 +59,10 @@ impl Inbox {
         self.0.keys().copied()
     }
     /// The next message of this link.
-    pub fn take(&mut self, link: LinkId) -> Option<Vec<u8>> {
+    pub fn take(&mut self, link: LinkId) -> Option<Said> {
         let queue = self.0.get_mut(&link)?;
         let message = queue.messages.pop_front().expect("a queue without a message goes");
-        queue.bytes -= message.len();
+        queue.bytes -= message.bytes();
         if queue.messages.is_empty() {
             self.0.remove(&link);
         }
@@ -57,13 +82,16 @@ impl Inbox {
 pub(super) mod tests {
     use super::*;
 
+    fn message(bytes: &[u8]) -> Said {
+        Said::Message(bytes.into())
+    }
     fn fill(inbox: &mut Inbox, link: u64) {
         while inbox.has_room(LinkId(link)) {
-            inbox.put(LinkId(link), b"flood".into());
+            inbox.put(LinkId(link), message(b"flood"));
         }
     }
     /// One of each.
-    fn round(inbox: &mut Inbox) -> Vec<(u64, Vec<u8>)> {
+    fn round(inbox: &mut Inbox) -> Vec<(u64, Said)> {
         let links: Vec<_> = inbox.links().collect();
         links.into_iter().map(|link| (link.0, inbox.take(link).unwrap())).collect()
     }
@@ -74,23 +102,31 @@ pub(super) mod tests {
         fill(&mut inbox, 1);
         fill(&mut inbox, 3);
         assert!(inbox.has_room(LinkId(2)), "nobody else's flood fills this link's queue");
-        inbox.put(LinkId(2), b"save".into());
-        let flood = |link| (link, b"flood".to_vec());
-        assert_eq!(round(&mut inbox), [flood(1), (2, b"save".into()), flood(3)]);
+        inbox.put(LinkId(2), message(b"save"));
+        let flood = |link| (link, message(b"flood"));
+        assert_eq!(round(&mut inbox), [flood(1), (2, message(b"save")), flood(3)]);
         assert_eq!(round(&mut inbox), [flood(1), flood(3)]);
     }
 
     #[test]
     pub fn a_full_queue_stops_its_own_link_only() {
-        for (message, most) in [(vec![b'x'], INBOX_MESSAGES_MAX), (vec![0; INBOX_BYTES_MAX / 2], 2), (vec![0; INBOX_BYTES_MAX], 1)] {
+        let typed = |bytes| Said::OnChannel(Channel::MIN, OnChannel::Typed { by_user: true, offset: 0, bytes: vec![0; bytes] });
+        let all = [
+            (message(b"x"), INBOX_MESSAGES_MAX),
+            (message(&vec![0; INBOX_BYTES_MAX / 2]), 2),
+            (message(&vec![0; INBOX_BYTES_MAX]), 1),
+            (Said::OnChannel(Channel::MIN, OnChannel::Took(1)), INBOX_MESSAGES_MAX),
+            (typed(INBOX_BYTES_MAX / 2), 2),
+        ];
+        for (one, most) in all {
             let mut inbox = Inbox::default();
             for _ in 0..most {
                 assert!(inbox.has_room(LinkId(1)));
-                inbox.put(LinkId(1), message.clone());
+                inbox.put(LinkId(1), one.clone());
             }
-            assert!(!inbox.has_room(LinkId(1)) && inbox.has_room(LinkId(2)), "{} bytes", message.len());
+            assert!(!inbox.has_room(LinkId(1)) && inbox.has_room(LinkId(2)), "{} bytes", one.bytes());
             // (what one read brought goes in all the same)
-            inbox.put(LinkId(1), b"last".into());
+            inbox.put(LinkId(1), message(b"last"));
             (0..2).for_each(|_| drop(inbox.take(LinkId(1))));
             assert!(inbox.has_room(LinkId(1)));
         }
@@ -99,10 +135,10 @@ pub(super) mod tests {
     #[test]
     fn a_links_messages_stay_in_their_order() {
         let mut inbox = Inbox::default();
-        (0..10_u8).for_each(|n| inbox.put(LinkId(1 + u64::from(n % 2)), vec![n]));
+        (0..10_u8).for_each(|n| inbox.put(LinkId(1 + u64::from(n % 2)), message(&[n])));
         let all: Vec<_> = std::iter::from_fn(|| inbox.take(LinkId(1))).collect();
-        assert!(all == [[0], [2], [4], [6], [8]] && inbox.is_empty(LinkId(1)));
-        assert_eq!(inbox.take(LinkId(2)), Some(vec![1]));
+        assert!(all == [0, 2, 4, 6, 8].map(|n| message(&[n])) && inbox.is_empty(LinkId(1)));
+        assert_eq!(inbox.take(LinkId(2)), Some(message(&[1])));
     }
 
     #[test]

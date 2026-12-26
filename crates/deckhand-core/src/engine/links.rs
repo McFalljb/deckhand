@@ -22,7 +22,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Broken, By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked,
+    Broken, By, Core, Cx, GivenUp, IfNotStored, Outcome, Own, Ran, Step, Unasked,
     command::Told,
     io::{LinkId, Peer, ProcessId, Signed},
     on,
@@ -116,7 +116,7 @@ impl Own {
     pub fn links(&self) -> impl Iterator<Item = (&LinkId, &Link)> {
         self.links.iter().filter(|(_, link)| link.caller.is_some())
     }
-    pub(super) fn link_of(&self, client: u64) -> Option<LinkId> {
+    pub fn link_of(&self, client: u64) -> Option<LinkId> {
         self.links().find(|(_, link)| link.client == Some(client)).map(|(id, _)| *id)
     }
     /// This machine's own window: the only one that has tabs in it.
@@ -429,10 +429,10 @@ impl Core {
         // link was closed on this side, for then it can come back. And not a job, nor a question to the user: a tool gives a
         // command line up long before they are back at the desk, and their yes still does it.
         if by_them && it.is_a_program() {
-            let (gone, now) = (Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone."), self.io.now().mono);
+            let now = self.io.now().mono;
             for (id, wait) in self.life.only_waited_for_by(client) {
-                self.life.cancel(id, gone.clone(), now, &mut *self.io);
-                self.life.stop(wait, gone.clone(), now, &mut *self.io);
+                self.life.cancel(id, GivenUp::Unheard, now, &mut *self.io);
+                self.life.stop(wait, GivenUp::Unheard.into(), now, &mut *self.io);
             }
         }
         if !self.has_something_for(client) {
@@ -464,7 +464,7 @@ impl Core {
         let back: BTreeSet<_> = self.clients.0.keys().copied().collect();
         self.news(None, |cx| {
             let theirs: Vec<_> = cx.life.requests().map(|(id, _)| *id).filter(|id| gone.contains(&id.client)).collect();
-            theirs.into_iter().for_each(|id| cx.cancel(id, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone.")));
+            theirs.into_iter().for_each(|id| cx.cancel(id, GivenUp::Unheard));
             gone.iter().for_each(|client| cx.tell(News::Left(ClientId(*client))));
             let own = &mut cx.model.engine;
             let over: Vec<_> = own.requests.iter().filter(|(id, _)| gone.contains(&id.client)).map(|(id, _)| *id).collect();

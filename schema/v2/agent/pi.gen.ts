@@ -355,7 +355,7 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "string"
         },
         "options": {
-          "description": "The answers to choose from: a text, or `{\"label\": …, \"about\": …}`. Without it: the user writes the answer.",
+          "description": "The answers to choose from, twelve at most: a text, or `{\"label\": …, \"about\": …}`. Without it: the user writes the answer.",
           "items": {
             "anyOf": [
               {
@@ -387,12 +387,12 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "description": "More than one can be chosen. Without it: one.",
           "type": "boolean"
         },
-        "free_text": {
-          "description": "The user may write an answer instead. Without it: only if there are no options.",
+        "only_options": {
+          "description": "The user has to choose one of `options`. Without any it does nothing. Without it: they may write an answer of their own instead.",
           "type": "boolean"
         },
         "timeout_ms": {
-          "description": "How long to wait at most, in milliseconds. Without it: until the user answers.",
+          "description": "How long to wait at most, in milliseconds. Without it: until the user answers, but for seven days at most.",
           "maximum": 4294967295,
           "minimum": 1,
           "type": "integer"
@@ -473,9 +473,9 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "string"
         },
         "after_ms": {
-          "description": "A timer: you are woken once after so many milliseconds. Only for what no command can see. One of these is needed: `command`, `id` or `after_ms`.",
-          "maximum": 9007199254740991,
-          "minimum": 0,
+          "description": "A timer: you are woken once after so many milliseconds, from 60000 to 3600000. Only for what no command can see. One of these is needed: `command`, `id` or `after_ms`.",
+          "maximum": 3600000,
+          "minimum": 60000,
           "type": "integer"
         },
         "prompt": {
@@ -500,8 +500,8 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
         },
         "timeout_ms": {
           "description": "A `command` is stopped after so many milliseconds. With `id` only the watch ends then, and the command goes on. Without it: it runs until it ends.",
-          "maximum": 9007199254740991,
-          "minimum": 0,
+          "maximum": 4294967295,
+          "minimum": 1,
           "type": "integer"
         }
       }
@@ -613,7 +613,7 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
       "type": "object",
       "properties": {
         "task": {
-          "description": "Until one of these tasks ends, like `task_3`. Without it: anything you started ends it.",
+          "description": "Until one of these tasks ends, prints what you watch for, or seems to stand still, like `task_3`. Without it: anything you started ends it.",
           "items": {
             "type": "string"
           },
@@ -634,9 +634,9 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "array"
         },
         "time_ms": {
-          "description": "Until so many milliseconds have passed. Without it: anything you started ends it.",
-          "maximum": 9007199254740991,
-          "minimum": 0,
+          "description": "Until so many milliseconds have passed, from 60000 to 3600000. Without it: anything you started ends it.",
+          "maximum": 3600000,
+          "minimum": 60000,
           "type": "integer"
         },
         "timeout_ms": {
@@ -814,6 +814,7 @@ const NEXT_STEPS: Readonly<Record<string, Sentences>> = {
   cant_narrow: [[{"needs":{},"say":"Start it with your own rights, or with a harness that runs it as a process of its own."}]],
   missing_tools: [[{"needs":{"commands":["agent.capabilities"],"shell":true},"say":"Choose a harness or profile that has them: `deckhand agent capabilities`."},{"needs":{"commands":["agent.capabilities"],"tools":["deckhand_read"]},"say":"Choose a harness or profile that has them: `deckhand_read` with `deckhand agent capabilities`."},{"needs":{"commands":["agent.capabilities"],"tools":["deckhand_run"]},"say":"Choose a harness or profile that has them: `deckhand_run` with `deckhand agent capabilities`."},{"needs":{},"say":"Ask the user to show what each harness can do."}]],
   project_choice_gone: [[{"needs":{},"say":"Ask the user to choose another one for this project."}]],
+  choices_unreadable: [[{"needs":{},"say":"Ask the user to look at Deckhand's settings."}],[{"needs":{},"say":"In its window they can start it once with the defaults."}]],
   no_result: [[{"needs":{"tools":["agent_status"]},"say":"See how far it got with `agent_status`."},{"needs":{},"say":"Ask the user to show what an agent is doing, and its result once it is done."}],[{"needs":{},"say":"Send it what is missing, or start it again."}]],
   program_failed: [[{"needs":{},"say":"Read the last lines it printed, and put right what they say."}]],
   wait_cycle: [[{"needs":{"tools":["agent_reply"]},"say":"Answer the other agent first: `agent_reply`."},{"needs":{},"say":"Ask the user to answer a message that expects a reply."}]],

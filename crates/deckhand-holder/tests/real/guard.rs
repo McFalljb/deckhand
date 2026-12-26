@@ -68,6 +68,8 @@ pub fn processes(place: &Path) -> Vec<(Pid, String)> {
     let name = place.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     assert!(place.is_absolute() && name.starts_with("dh") && name.len() > 7, "never anybody else's: {place:?}");
     let listed = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,stat=,args="]).output().unwrap();
+    // (a list that failed says that nothing runs)
+    assert!(listed.status.success(), "no list of what runs: {listed:?}");
     let of_a_line = |line: &str| {
         let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
         let (state, arguments) = rest.trim_start().split_once(char::is_whitespace)?;

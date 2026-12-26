@@ -133,15 +133,28 @@ fn a_new_epoch_forgets_nobody_who_can_come_back() {
 
 /// Whoever adds a limit names the test here that shows what happens when it is full. It doesn't build without.
 const _: fn(crate::limits::Which) -> fn() = |of| {
-    use crate::{ledger::proofs as ledger, limits::Which as W};
+    use crate::{ledger::proofs as ledger, limits::Which as W, terminal::full as full_terminals};
     match of {
         W::ENDED_AGENTS_KEPT_MAX => crate::activity::proofs::those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them,
+        W::NEWS_WAITING_MAX => crate::activity::proofs::told::of_more_news_than_that_the_oldest_go_and_that_is_said,
+        W::TASK_RESULT_BYTES_MAX => crate::activity::proofs::told::what_a_piece_promises_is_there,
+        W::WATCHES_MAX => crate::activity::proofs::watched::an_agent_watches_so_many,
+        W::FOR_USER_MAX => crate::activity::proofs::watched::nobody_waits_for_ever,
         W::RESULT_WAIT => crate::activity::proofs::a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed,
         W::LINKS_MAX => one_client_too_many_is_told_so,
         W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,
         W::APP_EARLY_BYTES_MAX => links::an_app_that_says_too_much_before_it_is_let_in_is_refused,
         W::OUTBOX_VIEW_BYTES_MAX => outbox::tests::the_whole_view_comes_where_the_first_change_was,
         W::OUTBOX_BYTES_MAX => outbox::tests::one_large_message_always_fits,
+        W::OUTBOX_FRAMES_BYTES_MAX => outbox::tests::terminals_go_on_once_little_of_them_waits,
+        W::VIEWER_CREDIT => full_terminals::only_so_many_bytes_are_on_their_way,
+        W::VIEWER_BEHIND_MAX => full_terminals::a_picture_takes_the_place_of_too_much_that_waits,
+        W::OUTPUT_KEPT_MAX => full_terminals::whoever_comes_back_in_time_goes_on_where_it_was,
+        W::PICTURE_AGAIN | W::PICTURE_AGAIN_MAX => full_terminals::a_picture_that_cant_be_made_is_tried_again,
+        W::PICTURE_FOR_BROWSER_MAX | W::PICTURE_FOR_MACHINE_MAX | W::PICTURE_FOR_WINDOW_MAX => full_terminals::a_picture_has_its_limit,
+        W::INPUT_WAITS_MAX => full_terminals::a_program_that_doesnt_read_gets_no_paste_with_a_hole_in_it,
+        W::INPUT_AHEAD_MAX => full_terminals::the_holder_is_told_no_more_than_the_program_is_about_to_read,
+        W::TYPISTS_MAX => full_terminals::of_too_many_typists_the_one_that_has_been_away_for_longest_is_forgotten,
         W::PENDING_PER_CLIENT_MAX | W::ASKS_PER_CALLER_MAX => a_client_and_a_caller_have_so_many_things_open_at_once,
         W::ANSWERS_KEPT_MAX | W::ANSWER_STORED_BYTES_MAX => answers_are_kept_for_so_long_and_no_longer,
         W::ANSWERS_KEPT_BYTES_MAX => crate::engine::links::tests::the_oldest_answers_go_when_all_are_too_large,

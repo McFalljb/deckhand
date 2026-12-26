@@ -103,8 +103,8 @@ impl<'a> Cx<'a> {
     }
     /// Whether whoever sent it still wants it. Without that nothing of it begins.
     pub(super) fn wanted(&self) -> Result<(), Refusal> {
-        match &self.life.request(self.asked.expect("a request").id).cancelled {
-            Some(why) => Err(why.clone()),
+        match self.life.request(self.asked.expect("a request").id).cancelled {
+            Some(why) => Err(why.into()),
             None => Ok(()),
         }
     }

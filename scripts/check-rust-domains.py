@@ -21,6 +21,7 @@ CORE = Path("crates/deckhand-core/src")
 # connect or start something, and so may whatever is new.
 PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
 PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
+PURE += ["deckhand_files::secrets"]
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
 PURE += [f"deckhand_files::secrets::{it}" for it in ("hidden", "last_lines", "Begins", "MOST")]  # they look at a text
 PURE += [f"deckhand_files::{it}" for it in ("read::is_text", "credentials::is_secret_name", "tree::is_unfinished")]  # they look at a text or a name

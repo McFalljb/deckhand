@@ -12,8 +12,8 @@ import { Documents } from "./documents.ts";
 import { Editor } from "./Editor.tsx";
 import { Reader } from "./Reader.tsx";
 import { shown } from "./text.ts";
-import { useMayEver, useStore } from "./use.ts";
-import { named } from "./words.ts";
+import { useMayEver, useStore } from "../use.ts";
+import { named } from "../words.ts";
 
 /** The document that is shown, as this tab does or to read it, and what it has. It can go on as another one. */
 function useFile(docs: Documents, opened: File, tab: Parameters<File["enters"]>[0], isEditor: boolean) {

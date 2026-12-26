@@ -56,7 +56,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use command::{Handle, Outcome, Warning};
-pub use cx::{Cx, Step, Unasked, UnitNo};
+pub use cx::{Cx, GivenUp, Step, Unasked, UnitNo};
 pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
 pub(crate) use requests::{in_status, questions};
@@ -77,11 +77,11 @@ use crate::{
     workspace,
 };
 use command::{AnyCommand, Told};
-use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
+use cx::{AnyStep, Begun, Came, Decided, ForClient, ForHolder, Turn};
 use ends::Ending;
 use events::{About, Events};
 use gate::Whose;
-use io::{Effect, Found, FromHolder, Lasts, Mark, Peer, Pool, Sent};
+use io::{Effect, Found, FromHolder, Lasts, Mark, OnChannel, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
 use links::{Client, Clients, Link};
 use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, half_done};
@@ -143,6 +143,8 @@ pub struct Setup {
     pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.
     pub socket: Place,
+    /// A name for this start of the machine: no program outlives that.
+    pub boot: String,
     pub managed: bool,
     pub runs_without_login: bool,
     /// The hash of the token that this run's window was given.
@@ -314,6 +316,8 @@ impl Core {
         match event {
             Event::Opened { link, peer } => self.opened(link, peer),
             Event::Said { link, bytes } => self.said(link, &bytes),
+            Event::OnChannel { link, channel, said } => self.said_on(link, channel, said),
+            Event::Flows { link } => self.news(None, |cx| terminal::flows(cx, link)),
             Event::Closed { link, by_them } => self.closed(link, by_them),
             Event::Room { link } => {
                 // (a call can have taken its view with it meanwhile)
@@ -374,7 +378,7 @@ impl Core {
         let owed = self.is_owed_something().then_some(self.not_before);
         let rested = self.rests.map(|since| since.after(REST));
         let clients = self.clients.0.values().filter_map(|client| client.until);
-        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).min()
+        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).chain(self.model.terminal.work_at()).min()
     }
     fn deadline(&mut self) -> Ran {
         let now = self.io.now();
@@ -387,6 +391,11 @@ impl Core {
         if self.has_rested() {
             self.ending = Some(Ending::Rest);
             return Ok(());
+        }
+        // A part of it, and then whatever else has happened. (It changes nothing that is stored, so a full disk is no reason to
+        // wait.)
+        if self.model.terminal.work_at().is_some_and(|at| at <= now.mono) {
+            self.news(None, terminal::goes_on)?;
         }
         if now.mono < self.not_before {
             return Ok(());
@@ -439,6 +448,14 @@ impl Core {
         }
     }
 
+    /// Only a client of the user's can have a terminal, and only that is about one.
+    fn said_on(&mut self, link: LinkId, channel: Channel, said: OnChannel) -> Ran {
+        let Some(it) = self.model.engine.links.get(&link) else { return Ok(()) };
+        let Some(caller) = it.caller.clone().filter(Caller::is_user) else { return Ok(()) };
+        let of = By { caller, token: it.token };
+        self.news(Some(&of), |cx| terminal::said_on(cx, link, channel, said))
+    }
+
     fn heard(&mut self, link: LinkId, of: By, message: ClientMessage) -> Ran {
         use ClientMessage as M;
         let caller = of.caller.clone();
@@ -485,7 +502,7 @@ impl Core {
             M::Facts(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::facts(cx, link, it)),
             M::TerminalAttach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::attach(cx, link, it)),
             M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::detach(cx, link, it)),
-            M::NewsSeen(it) if matches!(caller, Caller::Agent { .. }) => self.news(Some(&of), |cx| activity::news_seen(cx, it)),
+            M::NewsSeen(it) if let Caller::Agent { agent, .. } = caller => self.news(Some(&of), |cx| activity::news_seen(cx, agent, link, it)),
             M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::report(cx, it.what)),
             M::AppStarts(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::starts(cx, it.tab)),
             M::AppLine(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::to_app(cx, it)),
@@ -565,8 +582,10 @@ impl Core {
         if let Some(why) = unit.not_stored.take() {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
         }
+        let is_given_up = unit.told.is_err();
+        let why = of.and_then(|id| self.life.request(id).cancelled).unwrap_or(GivenUp::Refused);
         self.leave(unit, of);
-        Ok(())
+        if is_given_up { self.news(None, |cx| step.given_up(cx, why)) } else { Ok(()) }
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
     /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:
@@ -723,7 +742,7 @@ impl Core {
             told = Err(self.life.as_told(of, refusal, why));
         }
         let mut lasting = self.model.has_lasting_change();
-        self.write_down(of, &told, &turn, did, self.model.is_touched());
+        self.write_down(of, &told, &turn, did, lasting);
         // What ends counts whatever the disk says: it was refused, somebody said no, or nobody wants it any more.
         let ends = told.is_err() || turn.decided.iter().any(|it| matches!(it, Decided::Over(..) | Decided::Cancelled(..)));
         let not_stored = self.store(turn.effect(), if ends { IfNotStored::Owed } else { if_not }).err();
@@ -787,12 +806,16 @@ impl Core {
         let Unit { turn, told, lasting, .. } = unit;
         // (what it waits for counts when it leaves: `may_leave`. What is begun beside it is nobody's by then, so it counts now: `Cx::begin`)
         let acts = turn.to_holder.iter().any(|word| word.effect > Effect::Looks) || turn.begun.iter().any(|begun| begun.what.effect() > Effect::Looks);
-        if let Some(id) = of.filter(|_| lasting || acts) {
+        if let Some(id) = of.filter(|_| lasting || acts || turn.is_noticed) {
             self.life.did(id);
         }
         self.show();
-        for (link, message) in turn.messages {
-            self.send(link, message);
+        for (link, what) in turn.to_clients {
+            match what {
+                ForClient::Message(message) => self.send(link, *message),
+                // (whoever may nothing any more is shown nothing. A link that is over doesn't take it, and is told why already)
+                ForClient::Frame(frame) => _ = self.model.engine.links.get(&link).is_some_and(|it| it.caller.is_some()).then(|| self.io.frame(link, frame)),
+            }
         }
         self.publish(turn.events, of);
         self.begin(turn.waiting, turn.begun, of);
@@ -838,7 +861,7 @@ impl Core {
         match it {
             Decided::Agreed(id, seen) => self.life.agreed(id, seen),
             Decided::Cancelled(id, why) => self.life.cancel(id, why, self.io.now().mono, &mut *self.io),
-            Decided::Over(id, why) => self.over(id, why.into()),
+            Decided::Over(id, answer) | Decided::Answered(id, answer) => self.over(id, answer),
             Decided::Came(wait, came) => self.life.came(wait, came),
         }
     }
@@ -1083,6 +1106,9 @@ impl Own {
     pub(crate) fn data(&self) -> &Place {
         &self.setup().data
     }
+    pub(crate) fn boot(&self) -> &str {
+        &self.setup().boot
+    }
     /// By both its names.
     pub(crate) fn homes(&self) -> [Option<&Place>; 2] {
         let setup = self.setup.get(&());
@@ -1121,9 +1147,10 @@ impl Domain for Own {
     fn keeps_awake(&self, _: Now) -> bool {
         self.links().next().is_some()
     }
-    fn next(&self, _: Now) -> Option<Moment> {
-        let hellos = self.links.iter().filter_map(|(_, link)| link.until);
-        let tick = self.has_listeners().then(|| self.ticked.get(&()).map_or(Moment(0), |last| last.after(TICK)));
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        let its = &model.engine;
+        let hellos = its.links.iter().filter_map(|(_, link)| link.until);
+        let tick = its.has_listeners().then(|| its.ticked.get(&()).map_or(Moment(0), |last| last.after(TICK)));
         hellos.chain(tick).min()
     }
     fn due(cx: &mut Cx<'_>) {

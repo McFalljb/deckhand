@@ -213,6 +213,10 @@ impl Shown {
             tables::build(*view, see, &mut fresh);
         }
         assert_eq!(self.views, fresh, "{:?} sees something old", see.who);
+        #[cfg(any(test, feature = "sim"))]
+        if crate::engine::stand_in::is_one(see.model) {
+            return; // (what a stand-in shows is its test's, and no domain knows the agents in it)
+        }
         tables::there(&fresh).into_iter().for_each(|view| check_names(view, see, &mut fresh));
     }
 }

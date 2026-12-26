@@ -229,7 +229,8 @@ union! {
 
 wire! {
     pub struct TaskNews { task: TaskRow }
-    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text }
+    /// `result_file`: all of a result that is too long for `agent.status`.
+    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text, result_file: HostPath }
     /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
     pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
     /// `images`: how many pictures there are. `agent.inbox` has them.

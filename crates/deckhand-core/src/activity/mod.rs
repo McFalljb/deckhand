@@ -23,6 +23,7 @@
 
 mod agents;
 mod asks;
+mod children;
 mod fits;
 mod news;
 mod notices;
@@ -54,6 +55,8 @@ pub use report::{AtItsStart, flags_are_the_users, saw};
 pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, no_such_agent, target};
 pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, tab_changed, tab_went};
+
+pub use children::{again_anew, is_taken_over, long_result, runs_on, starter, stops_since};
 
 use crate::{
     engine::{Cx, Now, command::stubs, links},

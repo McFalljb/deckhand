@@ -15,7 +15,7 @@ mod control;
 #[cfg(test)]
 pub(crate) mod proofs;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -44,6 +44,8 @@ pub const LOOKS: [&str; 4] = ["deckhand", "standard", "warm", "ghostty"];
 const A_PART: &str = "A newer Deckhand set your notifications. Update this one, or set all of them.";
 /// In points.
 const TERMINAL_TEXT: std::ops::RangeInclusive<u16> = 9..=28;
+/// A week at most.
+const SUBAGENT_HOURS: std::ops::RangeInclusive<u16> = 1..=168;
 
 /// Of the tabs of a kind, or only of the agents of one harness.
 type Closes = (TabKind, Option<HarnessId>);
@@ -84,6 +86,7 @@ fn at_first(name: SettingName) -> Option<Setting> {
         N::TidyProjects => Setting::TidyProjects(true),
         N::AtlasNotifications => Setting::AtlasNotifications(true),
         N::Notifications => Setting::Notifications(NotificationSettings::at_first()),
+        N::SubagentHours => Setting::SubagentHours(6),
         N::CloseConfirm => return None,
     })
 }
@@ -108,6 +111,7 @@ fn fitting(setting: Setting) -> Result<Setting, Refusal> {
         Setting::TerminalTextSize(points) if points != 0 && !TERMINAL_TEXT.contains(&points) => {
             refuse(format!("{points} points can't be read, or don't fit. It is 0 for the look's own size, or {} to {}.", TERMINAL_TEXT.start(), TERMINAL_TEXT.end()))
         }
+        Setting::SubagentHours(hours) if !SUBAGENT_HOURS.contains(&hours) => refuse(format!("It is {} to {} hours.", SUBAGENT_HOURS.start(), SUBAGENT_HOURS.end())),
         Setting::Notifications(set) => Ok(Setting::Notifications(over(NotificationSettings::at_first(), set))),
         fits => Ok(fits),
     }
@@ -229,6 +233,10 @@ impl Settings {
             K::Job => it.jobs,
         };
         by.expect("`now` leaves none out")
+    }
+    /// So long an agent that another one started may be at work, if its profile doesn't say.
+    pub fn subagents_work(&self) -> Duration {
+        Duration::from_secs(3600 * u64::from(now!(self, SubagentHours)))
     }
     /// Whether what Atlas has to say may be one of the system's notices, while Deckhand isn't in front.
     pub fn atlas_notifies(&self) -> bool {

@@ -162,7 +162,7 @@ pub fn agents(see: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
 fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
     let its = &see.model.activity;
     let (row, doing) = its.agents.get(&agent).zip(its.doing.get(&agent))?;
-    let Known { tab, session, placement, account, folder, title } = &row.known;
+    let Known { tab, session, placement, account, folder, title, .. } = &row.known;
     let activity = &doing.activity;
     let folder = activity.folder().and_then(|folder| Place::new(folder.as_str()).ok()).or_else(|| folder.clone());
     let mut state = doing.is.clone();
@@ -249,7 +249,7 @@ impl Handle for AgentStatus {
             return Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't read the conversation of an agent yet. Ask without `tail`."));
         }
         let result = see.all(cx.model.activity.result(agent).filter(|_| is_told_all(&see)));
-        Ok(AgentStatusReply { agent: row(&see, agent, true).ok_or_else(no_such_agent)?, result, tail: None }.into())
+        Ok(AgentStatusReply { agent: row(&see, agent, true).ok_or_else(no_such_agent)?, result, tail: None, result_file: super::children::file_of(&see, agent) }.into())
     }
 }
 impl Handle for AgentList {

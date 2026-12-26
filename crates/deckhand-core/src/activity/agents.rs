@@ -79,6 +79,9 @@ pub struct Known {
     pub account: Option<Account>,
     pub folder: Option<Place>,
     pub title: Option<Title>,
+    /// All that its last run gave, if that is long and there is a file of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_file: Option<Place>,
 }
 impl Known {
     /// A conversation is often called what its first prompt began with.
@@ -356,7 +359,7 @@ pub fn again(cx: &mut Cx<'_>, agent: AgentId, known: Known) {
     reads_no_more(cx, agent);
     self::known(cx, agent, |its| *its = known);
     if !cx.model.activity.runs(agent) {
-        happens(cx, agent, Report::GoesOn);
+        happens(cx, agent, Report::GoesOn { anew: false });
     }
 }
 /// This child is its program from now on: in the unit of `launch::start`. If it takes the place of one that runs, in the unit in
@@ -388,7 +391,7 @@ pub fn began(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
 /// Somebody ends it. How that went, `launch` says.
 pub fn stops(cx: &mut Cx<'_>, agent: AgentId, by: Caller) {
     if let Some(Program::Runs(_)) = cx.model.activity.program(agent) {
-        happens(cx, agent, Report::Stopping { by });
+        happens(cx, agent, Report::Stopping { by, why: None });
     }
 }
 /// Its program was let go of (`launch::let_go`), so nobody will hear how it ended, nor will a result come that was on its way.
@@ -631,7 +634,7 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
     let its = &cx.model.activity;
     let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
     if shown::is_shown_to(cx.model, parent, agent) {
-        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent) };
+        let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent), result_file: super::children::result_file(cx.model, parent, agent) };
         tell(cx, parent, NewsItem::Agent(news), Voice::Wakes);
     } else if let ActivityState::Exited(_) = activity {
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title: None, happened: Some(WatchedFor::Exited), result: None }), Voice::Wakes);

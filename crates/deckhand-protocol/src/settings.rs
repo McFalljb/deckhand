@@ -65,6 +65,8 @@ settings! {
     AtlasNotifications(bool) = "atlas_notifications";
     Notifications(NotificationSettings) = "notifications";
     CloseConfirm(CloseConfirm) = "close_confirm";
+    /// So many hours an agent that another one started may be at work, unless its profile says otherwise. 1 to 168.
+    SubagentHours(u16) = "subagent_hours";
 }
 
 impl HasIds for Setting {

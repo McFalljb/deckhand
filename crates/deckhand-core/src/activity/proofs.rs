@@ -54,7 +54,7 @@ fn title(text: &str, by_user: bool) -> Option<Title> {
 }
 /// Agent `n` is in the tab and the session of that number, and reports over a link.
 pub(crate) fn new(n: u64) -> New {
-    let known = Known { tab: Some(TabId::here(n)), session: Some(SessionId::here(n)), placement: Placement::Host, account: None, folder: None, title: title(&format!("no {n}"), false) };
+    let known = Known { tab: Some(TabId::here(n)), session: Some(SessionId::here(n)), placement: Placement::Host, account: None, folder: None, title: title(&format!("no {n}"), false), result_file: None };
     New { role: AgentRole::TabAgent, harness: "pi".parse().unwrap(), parent: None, reporter: Reporter::Link, answers: false, known }
 }
 /// One that agent `parent` started: for a result, or in a tab of its own.
@@ -1051,7 +1051,7 @@ fn an_agent_sees_those_that_it_may_look_at() {
     // Atlas gets everywhere, and it isn't told of another account either.
     let role = AgentRole::Atlas;
     team.desk.does(|cx| {
-        policy::begins(cx, agent(9), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
+        policy::begins(cx, agent(9), Origin::new(StartedBy::User { role, asked: None }, None, Confinement::None, true)).unwrap();
         comes(cx, agent(9), New { role, ..on(9, Some("/home/ada/.claude")) });
     });
     let atlas = team.desk.program(Token { caller: Caller::Agent { agent: agent(9), role }, gets: Gets::Nothing, tab: None, session: None, good: always() });
@@ -1112,8 +1112,9 @@ fn only_the_user_and_their_scripts_give_flags() {
         team.desk.asks(who, start(flags));
         team.desk.answer(who)
     };
-    assert_eq!([asks(link, &["--yolo"]), asks(link, &[])], [Heard::Refused(ErrorCode::UserOnly), Heard::Refused(ErrorCode::Unsupported)]);
-    assert_eq!([asks(&mut script, &["--yolo"]), asks(&mut team.window, &["--yolo"])], [Heard::Refused(ErrorCode::Unsupported), Heard::Refused(ErrorCode::Unsupported)]);
+    // (without flags what comes next refuses it: nobody knows in which folder it works, and only an agent has one that works for it)
+    assert_eq!([asks(link, &["--yolo"]), asks(link, &[])], [Heard::Refused(ErrorCode::UserOnly), Heard::Refused(ErrorCode::NotNow)]);
+    assert_eq!([asks(&mut script, &["--yolo"]), asks(&mut team.window, &["--yolo"])], [Heard::Refused(ErrorCode::WrongKind), Heard::Refused(ErrorCode::WrongKind)]);
 }
 
 // ---- what it is told in return

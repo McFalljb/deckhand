@@ -663,7 +663,7 @@ pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, 
     for change in [preset].into_iter().chain(rest) {
         drop(PolicySet { change, place: which::Place::Project(project) }.run(cx).unwrap());
     }
-    let user = StartedBy::User { role: AgentRole::TabAgent };
+    let user = StartedBy::User { role: AgentRole::TabAgent, asked: None };
     policy::begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
 }
 /// Good as long as the machine runs: for whoever's program doesn't matter to a test.

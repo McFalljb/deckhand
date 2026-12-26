@@ -197,6 +197,8 @@ impl Shared {
                 (now.named, now.awaited, known) = (named, awaited, are);
             }
             // (somebody can look elsewhere meanwhile)
+            let it = &mut *now;
+            it.seen.folders.retain(|place| it.wanted.contains(place));
             if now.is_new || told.is_some_and(|told| told.elapsed() < GAP) || now.seen.is_empty() {
                 continue;
             }

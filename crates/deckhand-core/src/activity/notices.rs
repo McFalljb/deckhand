@@ -92,6 +92,7 @@ impl InFront {
 
 /// Something happened that the user may want to know. There is no entry for what they look at.
 pub fn ring(cx: &mut Cx<'_>, notice: Notice) {
+    assert!(notice.kind != NoticeKind::Agent || notice.by.is_some() || notice.harness.is_some(), "whose agent it is about decides who may see it");
     let its = &cx.model.activity;
     if notice.by.is_none() && its.in_front.iter().any(|(_, tab)| tab.shows(&notice)) {
         return;

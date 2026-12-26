@@ -7,13 +7,16 @@ mod orders;
 
 use deckhand_protocol::{
     agent::{DialogClosedFact, DialogOpenedFact, Fact, TurnBeganFact, TurnEnd, TurnEndedFact},
+    command::agents::Wait,
     id::ClientId,
+    message::{CoreMessage, ResultMessage, Said},
     number::{Count, Serial},
     view::{AgentTab, HeldWhy},
 };
 
 use super::*;
 use crate::{
+    engine::testing,
     harness::composer::{self, Give, HeldId, How, What},
     limits::{HELD_TEXT_BYTES_MAX, HELD_TEXTS_MAX},
     terminal::testing::{begins_for, prints_for, user_types},
@@ -78,7 +81,12 @@ impl Seat {
         self.begins_talk();
     }
     fn turn_begins(&mut self, prompt: &str) {
-        self.hook(false, vec![Fact::TurnBegan(TurnBeganFact { prompt: prompt.lines().next().map(Line::cleaned) })]);
+        self.hook(false, vec![Fact::TurnBegan(TurnBeganFact::of(prompt))]);
+    }
+    /// Its hook says when it began, too.
+    fn turn_begins_now(&mut self, prompt: &str) {
+        let now = self.desk.there.0.borrow().now * 1_000_000;
+        self.hook_of(Some(now), false, vec![Fact::TurnBegan(TurnBeganFact::of(prompt))]);
     }
     fn turn_ends(&mut self) {
         self.hook(false, vec![Fact::TurnEnded(TurnEndedFact { how: Some(TurnEnd::Finished), message: None, result: None })]);
@@ -96,7 +104,12 @@ impl Seat {
     fn reads(&mut self) {
         self.desk.holder(|holder| holder.reads_all());
         let child = self.child;
-        self.desk.holder(|holder| holder.reads_input(child, usize::MAX));
+        if self.desk.there.0.borrow().holder.linked {
+            self.desk.holder(|holder| holder.reads_input(child, usize::MAX));
+        } else {
+            // (it reads what the holder has, and this core hears nothing of that)
+            self.desk.there.0.borrow_mut().holder.reads_input(child, usize::MAX);
+        }
         let got = self.got();
         let mut rest = &got[self.read..];
         while let Some(sign) = rest.chars().next() {
@@ -318,7 +331,7 @@ fn the_user_sends_the_first_one_now_or_drops_all() {
     assert_eq!(code(&it.desk.tries(late)), Some(ErrorCode::Stale), "the user hasn't seen that it goes");
     it.later(RESTS);
     assert_eq!(it.sent, ["a draft, one"]);
-    it.turn_begins("a draft, one");
+    it.turn_begins_now("a draft, one");
     it.turn_ends();
     it.types("x");
     it.later(RESTS);
@@ -371,28 +384,8 @@ fn what_may_be_there_is_the_users_to_send_again() {
     it.sends_first().unwrap();
     it.later(RESTS);
     assert_eq!(it.sent, ["onekoneone"], "whatever stands there goes along: that is what the user wanted");
-    it.turn_begins("onekoneone");
+    it.turn_begins_now("onekoneone");
     assert_eq!((it.waits(), it.told()), (vec![], vec![(id, How::Unsure), (id, How::Taken)]));
-}
-/// The core ends right behind Enter. What the holder has of it says whether the next one waits for its turn or for the user.
-#[test]
-fn after_a_crash_enter_was_typed_only_if_the_holder_has_it() {
-    for arrives in [false, true] {
-        let mut it = Seat::new();
-        let id = it.gives("one").unwrap().1.get();
-        it.later(TICK);
-        it.desk.later(RESTS);
-        assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "Enter is on its way");
-        it.next_core(arrives, "\x1b[?2004h");
-        it.later(TICK);
-        assert_eq!(it.sent.len(), usize::from(arrives));
-        // (this says nothing of a text that was never sent off)
-        it.turn_ends();
-        let expected = if arrives { (vec![], vec![(id, How::Taken)]) } else { (vec!["one?".to_string()], vec![(id, How::Unsure)]) };
-        assert_eq!((it.waits(), it.told()), expected);
-        it.later(Duration::from_secs(30));
-        assert_eq!((it.got().matches("one").count(), it.sent.len()), (1, usize::from(arrives)), "nothing is typed again by itself");
-    }
 }
 /// v1: `claude_comments_send_now`, `claude_send_now_fixed_line`. It goes now, or whoever gave it hears at once why it doesn't.
 #[test]
@@ -407,13 +400,8 @@ fn what_is_only_for_now_is_refused_with_the_reason_or_goes() {
     it.turn_begins("d");
     it.turn_ends();
     it.reads();
-    let id = it.gives_within("Here are my comments.", now).unwrap().1.get();
-    // Before it is typed the agent begins something: it isn't, and that is said at once.
-    it.turn_begins("a loop");
-    it.desk.turn(crate::engine::io::Event::Deadline);
-    assert_eq!((it.told(), it.waits()), (vec![(id, How::Dropped)], vec![]));
-    it.turn_ends();
     it.gives_within("Here are my comments.", now).unwrap();
+    assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "it left with the answer");
     assert_eq!(it.gives_within("and more", now).unwrap_err().code(), ErrorCode::NotNow, "one at a time");
     it.later(RESTS);
     assert_eq!(it.sent, ["d", "Here are my comments."]);
@@ -435,7 +423,7 @@ fn a_command_goes_once_and_in_time_and_what_waits_behind_it_waits_for_the_user()
     it.later(RESTS);
     assert_eq!((it.sent.clone(), it.told()), (vec!["/model".into()], vec![(id, How::Taken)]));
     it.later(soon);
-    assert_eq!((it.waits(), it.tab().held_why), (vec!["go on".into()], Some(HeldWhy::UserTyping)), "the user may be choosing there");
+    assert_eq!((it.waits(), it.tab().held_why), (vec!["go on".into()], Some(HeldWhy::WaitingForUser)), "the user may be choosing there");
     it.types("opus\r");
     it.turn_begins("x");
     it.turn_ends();
@@ -540,102 +528,6 @@ fn whoever_waits_for_a_text_hears_what_became_of_it() {
     it.turn_begins("three");
     assert_eq!((it.waits(), it.told().last().unwrap().1), (vec![], How::Taken));
 }
-/// A hook that began before Enter says nothing of what Enter sent.
-#[test]
-fn a_turn_that_began_before_enter_isnt_that_of_the_text() {
-    let mut it = Seat::new();
-    it.gives("one").unwrap();
-    it.later(RESTS);
-    let entered = it.desk.there.0.borrow().now * 1_000_000;
-    it.hook_of(Some(entered - 1), false, vec![Fact::TurnBegan(TurnBeganFact { prompt: Some(line("a loop")) })]);
-    assert_eq!(it.waits(), ["one"]);
-    it.hook_of(Some(entered), false, vec![Fact::TurnBegan(TurnBeganFact { prompt: Some(line("one")) })]);
-    assert_eq!((it.waits(), it.told().len()), (vec![], 1));
-}
-/// v1: `claude_wait_idle_conditions`, `claude_wait_idle_ends_and_refusals`.
-#[test]
-fn an_agent_is_idle_once_it_has_been_for_a_while_and_nothing_waits_for_it() {
-    const WHILE: Duration = Duration::from_millis(300);
-    let mut it = Seat::silent("scripted");
-    let waits = |it: &mut Seat, held: Option<HeldId>, name: &str| {
-        let name = probe::Notes(name.into());
-        it.desk.tries(|cx| {
-            let on = composer::until_idle(cx, agent(1), held, Duration::from_secs(3600))?;
-            cx.begin(on, name)
-        })
-    };
-    let end = |it: &Seat, name: &str| it.desk.model().probe.live(name).map(str::to_string);
-    waits(&mut it, None, "a").unwrap();
-    it.later(Duration::from_secs(2));
-    assert_eq!((end(&it, "a"), it.may()), (None, Some(HeldWhy::Starting)));
-    it.prints("\x1b[?2004h");
-    it.begins_talk();
-    it.later(WHILE - Duration::from_millis(1));
-    assert_eq!(end(&it, "a"), None);
-    // Anything in between, and it begins again.
-    it.turn_begins("x");
-    it.later(TICK);
-    it.turn_ends();
-    it.later(WHILE - Duration::from_millis(1));
-    assert_eq!(end(&it, "a"), None);
-    it.later(Duration::from_millis(1));
-    assert_eq!(end(&it, "a").as_deref(), Some("ok"));
-
-    waits(&mut it, None, "b").unwrap();
-    type Does = fn(&mut Seat);
-    let busy: [(&str, Does, Does); 5] = [
-        ("its terminal says that it works", |it| it.prints("\x1b]7501;state=working\x07"), |it| it.prints("\x1b]7501;state=idle\x07")),
-        (
-            "it asks something",
-            |it| it.question(true),
-            |it| {
-                it.question(false);
-                it.turn_ends();
-            },
-        ),
-        ("something above is for it", |it| it.desk.does(|cx| cx.model.probe.set("to come agt_1", "1")), |it| it.desk.does(|cx| cx.model.probe.unset("to come agt_1"))),
-        (
-            "the user types",
-            |it| it.types("d"),
-            |it| {
-                it.types("\r");
-                it.turn_begins("d");
-                it.turn_ends();
-                it.reads();
-            },
-        ),
-        (
-            "a text waits",
-            |it| {
-                it.prints("\x1b[?2004l");
-                it.gives("one").unwrap();
-            },
-            |it| it.drops_all().unwrap(),
-        ),
-    ];
-    for (why, begins, ends) in busy {
-        begins(&mut it);
-        it.later(Duration::from_secs(2));
-        assert_eq!(end(&it, "b"), None, "{why}");
-        ends(&mut it);
-        it.later(Duration::from_millis(200));
-        assert_eq!(end(&it, "b"), None, "{why}");
-    }
-    // (that it takes no paste now is no reason: nobody wants to type)
-    it.later(WHILE);
-    assert_eq!(end(&it, "b").as_deref(), Some("ok"));
-
-    let held = it.gives("two").unwrap();
-    waits(&mut it, Some(held), "c").unwrap();
-    waits(&mut it, None, "d").unwrap();
-    it.drops_all().unwrap();
-    assert_eq!((end(&it, "c").as_deref(), end(&it, "d")), (Some("cancelled"), None), "whose answer it was about");
-    let child = it.child;
-    ends(&mut it.desk, child);
-    it.later(TICK);
-    assert_eq!(end(&it, "d").as_deref(), Some("gone"));
-    assert_eq!(code(&waits(&mut it, None, "e")), Some(ErrorCode::Gone));
-}
 /// What was given before the program named its conversation is for that one. After a `/clear` a text is for nobody, and the user is told.
 #[test]
 fn a_text_goes_with_its_conversation_and_with_its_program_and_the_user_hears_it() {
@@ -680,4 +572,332 @@ fn a_draft_is_gone_only_once_it_was_sent_off() {
     it.turn_ends();
     it.reads();
     assert_eq!(it.may(), None);
+}
+
+/// v1: `claude_wait_idle_conditions`. An agent for which a text waits isn't done, however idle it is.
+#[test]
+fn a_wait_for_an_agent_goes_on_while_a_text_is_to_come_for_it() {
+    let mut it = Seat::new();
+    let mut script = it.desk.program(testing::for_script());
+    let asks = |it: &mut Seat, script: &mut testing::Someone| {
+        it.desk.asks(script, serde_json::from_value::<Wait>(serde_json::json!({ "any": [{ "kind": "agent", "agent": agent(1) }] })).unwrap());
+    };
+    let is_answered = |it: &mut Seat, script: &mut testing::Someone| {
+        it.later(TICK);
+        it.desk.hears(script).iter().any(|message| matches!(message, CoreMessage::Result(ResultMessage { result: Said::Final(_), .. }) | CoreMessage::Finished(_)))
+    };
+    asks(&mut it, &mut script);
+    assert!(is_answered(&mut it, &mut script), "it is idle, and nothing is to come");
+
+    it.gives("one").unwrap();
+    asks(&mut it, &mut script);
+    it.later(RESTS);
+    assert_eq!(it.sent, ["one"]);
+    assert!(!is_answered(&mut it, &mut script), "it hasn't begun");
+    it.turn_begins("one");
+    assert!(!is_answered(&mut it, &mut script), "its turn runs");
+    it.turn_ends();
+    assert!(is_answered(&mut it, &mut script));
+
+    it.types("d");
+    it.gives("two").unwrap();
+    asks(&mut it, &mut script);
+    assert!(!is_answered(&mut it, &mut script), "a text waits");
+    it.drops_all().unwrap();
+    assert!(is_answered(&mut it, &mut script), "it was dropped");
+}
+/// Whether the holder's link is lost or this core ends: only the holder knows what it has. What it hasn't is never sent on by itself.
+#[test]
+fn after_a_new_link_and_in_a_new_core_the_holders_count_says_what_was_typed() {
+    for is_core in [false, true] {
+        for (enters, arrives) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut it = Seat::new();
+            let id = it.gives("one").unwrap().1.get();
+            if enters {
+                it.later(TICK);
+                it.desk.later(RESTS);
+            } else {
+                it.desk.later(TICK);
+            }
+            assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "it is on its way");
+            if is_core {
+                it.next_core(arrives, "\x1b[?2004h");
+            } else {
+                it.desk.cuts(usize::from(arrives));
+                it.desk.attaches();
+            }
+            it.later(TICK);
+            let (waits, told): (&[&str], &[_]) = match (enters, arrives) {
+                // (nothing of it was typed: it goes as if it were new, once it is known what the agent does)
+                (false, false) => (&["one"], &[]),
+                (true, true) => (&["one"], &[]),
+                _ => (&["one?"], &[(id, How::Unsure)]),
+            };
+            assert_eq!((it.waits(), it.told()), (waits.iter().map(|it| it.to_string()).collect(), told.to_vec()), "{is_core} {enters} {arrives}");
+            it.turn_ends();
+            it.later(RESTS);
+            it.later(Duration::from_secs(30));
+            let times = usize::from(arrives || !enters).max(1);
+            assert_eq!((it.got().matches("one").count(), it.sent.len()), (times, usize::from(enters == arrives)), "{is_core} {enters} {arrives}");
+        }
+    }
+}
+/// What tells of a turn after Enter: one that began since then, whatever its words are, or its end. Without a date only the same words.
+#[test]
+fn a_turn_takes_the_text_only_if_it_can_be_that_of_enter() {
+    let ends = |how| vec![Fact::TurnEnded(TurnEndedFact { how, message: None, result: None })];
+    let begins = |prompt: &str| vec![Fact::TurnBegan(TurnBeganFact::of(prompt))];
+    let hooks = [
+        (Some(-1), begins("a loop"), false),
+        (Some(-1), ends(Some(TurnEnd::Finished)), false),
+        (Some(0), ends(None), false),
+        (Some(0), ends(Some(TurnEnd::Finished)), true),
+        (Some(0), begins("a loop"), true),
+        (None, begins("one more"), false),
+        (None, begins("one"), true),
+        (None, ends(Some(TurnEnd::Finished)), false),
+    ];
+    for (began, facts, takes) in hooks {
+        let mut it = Seat::new();
+        it.gives("one").unwrap();
+        it.later(RESTS);
+        let entered = it.desk.there.0.borrow().now * 1_000_000;
+        it.hook_of(began.map(|by: i64| entered.saturating_add_signed(by)), false, facts.clone());
+        assert_eq!(it.waits().is_empty(), takes, "{began:?} {facts:?}");
+    }
+}
+/// The user has sent it off themselves, before Enter was typed for them.
+#[test]
+fn before_enter_only_what_the_user_sent_off_with_the_same_words_takes_a_text() {
+    for (prompt, takes) in [("one", true), ("one more", false)] {
+        let mut it = Seat::new();
+        it.gives("one").unwrap();
+        it.later(TICK);
+        it.types("\r");
+        it.turn_begins(prompt);
+        assert_eq!(it.told().iter().any(|(_, how)| *how == How::Taken), takes, "{prompt}");
+        it.later(Duration::from_secs(30));
+        assert_eq!(it.got().matches('\r').count(), 1, "no second Enter");
+    }
+}
+#[test]
+fn enter_that_the_holder_hasnt_taken_never_answers_a_later_question() {
+    for lost in [false, true] {
+        let mut it = Seat::new();
+        it.gives("one").unwrap();
+        it.later(TICK);
+        if !lost {
+            it.desk.there.0.borrow_mut().holder.full = true;
+        }
+        it.desk.later(RESTS);
+        if lost {
+            assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
+            it.desk.cuts(0);
+        }
+        it.question(true);
+        if lost {
+            it.desk.attaches();
+        } else {
+            it.desk.there.0.borrow_mut().holder.full = false;
+            it.desk.happens(crate::terminal::holder_has_room);
+        }
+        it.reads();
+        assert!(it.asks, "the question is still open");
+        assert!(!it.got().ends_with('\r'));
+    }
+}
+#[test]
+fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
+    let mut it = Seat::new();
+    it.commands("/model", Duration::from_secs(30)).unwrap();
+    it.later(TICK);
+    it.desk.there.0.borrow_mut().holder.full = true;
+    it.desk.later(RESTS);
+    assert!(!it.told().iter().any(|(_, how)| *how == How::Taken));
+    it.next_core(false, "\x1b[?2004h");
+    it.later(TICK);
+    assert_eq!(it.waits(), ["/model?"]);
+}
+#[test]
+fn an_older_store_never_sends_a_text_again() {
+    let mut it = Seat::new();
+    it.gives("one").unwrap();
+    let before = it.desk.there.0.borrow().store.clone();
+    it.later(RESTS);
+    it.turn_begins("one");
+    it.turn_ends();
+    assert_eq!(it.sent, ["one"]);
+    it.desk.there.0.borrow_mut().copy = Some(before);
+    it.desk.restart(Ends::PutBack);
+    knows(&mut it.desk);
+    it.desk.attaches();
+    it.has_terminal();
+    it.prints("\x1b[?2004h");
+    it.turn_ends();
+    it.later(RESTS);
+    assert_eq!(it.sent, ["one"]);
+    assert_eq!(it.waits(), ["one?"]);
+}
+#[test]
+fn an_older_store_never_gives_an_old_click_a_new_text() {
+    let mut it = Seat::new();
+    it.types("d");
+    it.reads();
+    let before = it.desk.there.0.borrow().store.clone();
+    let old = it.gives("one").unwrap();
+    let revision = it.revision();
+    it.desk.there.0.borrow_mut().copy = Some(before);
+    it.desk.restart(Ends::PutBack);
+    knows(&mut it.desk);
+    it.desk.attaches();
+    it.has_terminal();
+    it.prints("\x1b[?2004h");
+    it.turn_ends();
+    let new = it.gives("two").unwrap();
+    assert_ne!(old, new);
+    let late = it.desk.tries(|cx| composer::drop_all(cx, agent(1), revision));
+    assert_eq!(code(&late), Some(ErrorCode::Stale));
+    assert_eq!(it.waits(), ["two"]);
+}
+#[test]
+fn a_power_cut_cant_make_a_sent_prompt_one_that_was_dropped() {
+    let mut it = Seat::new();
+    let id = it.gives("one").unwrap().1.get();
+    let before = it.desk.there.0.borrow().store.clone();
+    it.desk.there.0.borrow_mut().on_drive = before;
+    it.later(RESTS);
+    assert_eq!(it.sent, ["one"]);
+    it.desk.restart(Ends::PowerCut);
+    assert_eq!(it.told(), [(id, How::Unsure)]);
+}
+#[test]
+fn another_turn_doesnt_take_a_paste_without_enter() {
+    for text in ["go", "\nfix the typo"] {
+        let mut it = Seat::new();
+        it.gives(text).unwrap();
+        it.gives("next").unwrap();
+        it.later(TICK);
+        it.turn_begins_now("go on");
+        it.turn_ends();
+        assert_eq!((it.told(), it.waits().len()), (vec![], 2));
+        // (nobody has touched the line, and it is idle again)
+        it.later(RESTS);
+        assert_eq!((it.sent.clone(), it.told()), (vec![text.to_string()], vec![]));
+        assert!(!it.got().contains("next"));
+    }
+}
+#[test]
+fn send_first_doesnt_choose_a_model() {
+    let mut it = Seat::new();
+    it.commands("/model", Duration::from_secs(30)).unwrap();
+    it.gives("go on").unwrap();
+    it.later(RESTS);
+    assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow));
+    it.later(RESTS);
+    assert_eq!(it.sent, ["/model"]);
+}
+#[test]
+fn any_part_of_it_that_works_holds_a_text() {
+    {
+        let word = "\x1b]7501;state=working:id=a\x07\x1b]7501;state=error:id=b\x07";
+        let mut it = Seat::new();
+        it.prints(word);
+        it.gives("one").unwrap();
+        assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow));
+        it.later(RESTS);
+        assert!(it.got().is_empty());
+    }
+}
+#[test]
+fn send_first_checks_the_current_rules_too() {
+    let mut it = Seat::new();
+    it.gives("safe").unwrap();
+    {
+        let mut world = it.desk.there.0.borrow_mut();
+        for ((table, _), row) in &mut world.store {
+            if table == "held_texts" {
+                *row = row.replace("safe", "/quit");
+            }
+        }
+    }
+    it.next_core(true, "\x1b[?2004h");
+    it.turn_ends();
+    let _ = it.sends_first();
+    it.later(RESTS);
+    assert!(!it.got().contains("/quit"));
+}
+#[test]
+fn a_command_that_is_late_when_the_core_wakes_is_dropped() {
+    let mut it = Seat::new();
+    let id = it.commands("/model", Duration::from_secs(30)).unwrap();
+    it.desk.there.0.borrow_mut().now += 30_001;
+    it.later(RESTS);
+    assert!(it.got().is_empty());
+    assert_eq!(it.told(), [(id.1.get(), How::Dropped)]);
+}
+#[test]
+fn the_view_hides_what_the_agent_itself_has_to_receive() {
+    let mut it = Seat::new();
+    let secret = ["hun", "ter2"].concat();
+    let text = format!("my {} is {secret}", "password");
+    it.gives(&text).unwrap();
+    assert!(!format!("{:?}", it.tab()).contains(&secret));
+    it.later(RESTS);
+    assert_eq!(it.sent, [text]);
+}
+#[test]
+fn forgetting_an_agent_tells_the_user_and_an_uncertain_send_isnt_denied() {
+    for entered in [false, true] {
+        let mut it = Seat::new();
+        it.desk.does(|cx| cx.model.probe.set("listens", "1"));
+        it.gives("one").unwrap();
+        if entered {
+            it.later(RESTS);
+            ends(&mut it.desk, it.child);
+        } else {
+            closes(&mut it.desk, 1);
+        }
+        assert_eq!(it.desk.model().probe.live("rang"), Some("Agent"));
+        if entered {
+            let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
+            let notice = activity::bell(&see).next().unwrap();
+            assert!(!notice.title.as_str().contains("wasn't sent"));
+        }
+    }
+}
+#[test]
+fn only_the_user_sees_held_texts_and_never_with_host_paths_elsewhere() {
+    let mut it = Seat::silent("scripted");
+    // Before any text or key, held_why already says why one would wait.
+    assert_eq!(it.tab().held_why, Some(HeldWhy::Starting));
+    it.gives("check /Users/jane/secret-path/repo").unwrap();
+    let here = it.tab_for(&Caller::UserHere {});
+    assert_eq!(here.held.as_ref().unwrap()[0].text.as_str(), "check /Users/jane/secret-path/repo");
+    for elsewhere in [Caller::UserInBrowser { device: "dev_1".parse().unwrap() }, Caller::UserElsewhere { machine: deckhand_protocol::id::MachineId([7; 8]) }] {
+        let shown = it.tab_for(&elsewhere);
+        let text = shown.held.as_ref().unwrap()[0].text.as_str();
+        assert!(!text.contains("secret-path"), "{elsewhere:?}: {text}");
+        assert_eq!(text, "check repo");
+        assert!(shown.held_revision.is_some());
+    }
+    for other in [
+        Caller::Script {},
+        Caller::Plugin { plugin: "plg".parse().unwrap() },
+        Caller::Agent { agent: agent(2), role: AgentRole::TabAgent },
+        Caller::Agent { agent: agent(2), role: AgentRole::Atlas },
+        Caller::Agent { agent: agent(2), role: AgentRole::Job },
+    ] {
+        let shown = it.tab_for(&other);
+        assert_eq!((shown.held, shown.held_revision, shown.held_why), (None, None, Some(HeldWhy::Starting)), "{other:?}");
+    }
+}
+#[test]
+fn lost_text_notice_names_the_harness_so_hidden_agents_stay_hidden() {
+    let mut it = Seat::silent("scripted");
+    it.gives("one").unwrap();
+    let child = it.child;
+    ends(&mut it.desk, child);
+    let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
+    let notice = activity::bell(&see).next().expect("lost-text notice");
+    assert_eq!(notice.harness.as_ref().map(|h| h.as_str()), Some("scripted"));
 }

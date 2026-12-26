@@ -10,7 +10,7 @@ use super::*;
 use crate::{
     engine::io::Event,
     launch::proofs::orders::{World, search},
-    terminal,
+    terminal::{self, Stands, testing::end_of_input},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,11 @@ enum Then {
     /// So many of the frames that the holder was sent still arrive.
     CoreDies(usize),
     LinkLost(usize),
+    LinkBack,
+    /// There is no room on the link, or there is again.
+    NoRoom,
+    /// The holder refuses whatever is typed, or takes it again.
+    Refuses,
     DiskFull,
     /// The next thing that is due is done, whenever that is.
     TimeGoes,
@@ -60,8 +65,8 @@ struct Seen {
     before: Vec<String>,
     /// How many bytes of the input before that the judge has looked at.
     judged: usize,
-    /// Hooks that haven't come: the first line of each prompt.
-    hooks: Vec<String>,
+    /// Hooks that haven't come: each prompt, and when the program read it.
+    hooks: Vec<(u64, String)>,
     /// A turn runs, and whether anybody has said so.
     works: bool,
     is_known: bool,
@@ -102,8 +107,16 @@ impl Seen {
     }
     /// Whatever was typed since then was typed while the program was like this.
     fn typed_while(&mut self, is_ready: bool) {
-        let Some(stands) = terminal::stands(self.seat.desk.model(), self.seat.child) else { return };
-        self.then.push((stands.end as usize, is_ready));
+        let Some(end) = end_of_input(self.seat.desk.model(), self.seat.child) else { return };
+        // (what was on its way over a link that is gone never came)
+        self.then.iter_mut().for_each(|(to, _)| *to = (*to).min(end as usize));
+        self.then.push((end as usize, is_ready));
+    }
+    fn is_linked(&self) -> bool {
+        self.seat.desk.there.0.borrow().holder.linked
+    }
+    fn refuses(&self) -> bool {
+        self.seat.desk.there.0.borrow().holder.input_held.is_some()
     }
     fn was_ready(&self, at: usize) -> bool {
         self.then.iter().find(|(end, _)| *end > at).is_some_and(|(_, is)| *is)
@@ -153,7 +166,7 @@ impl Seen {
             // (an empty one begins nothing)
             if !line.is_empty() {
                 self.works = true;
-                self.hooks.push(line);
+                self.hooks.push((self.seat.desk.there.0.borrow().now * 1_000_000, line));
             }
         }
     }
@@ -196,6 +209,10 @@ impl World for Seen {
         let is_full = self.seat.desk.there.0.borrow().trouble.is_some();
         match then {
             Clears | HookComes if is_full => false,
+            Replaced => self.is_linked() && !self.seat.desk.there.0.borrow().holder.full,
+            NoRoom => self.is_linked(),
+            LinkBack => !self.is_linked(),
+            LinkLost(_) if !self.is_linked() => false,
             Gives => self.given.len() < TEXTS,
             Asks(_) => !self.works,
             Clears => !self.works && !self.seat.asks && self.hooks.is_empty(),
@@ -205,7 +222,7 @@ impl World for Seen {
             DropsAll => !self.seat.waits().is_empty(),
             TimeGoes => self.seat.desk.core.next_deadline().is_some(),
             Works => self.hooks.is_empty() && !self.seat.asks,
-            Types | Submits | Mode | Replaced | Full | DiskFull => true,
+            Types | Submits | Mode | Full | Refuses | DiskFull => true,
         }
     }
     fn does(&mut self, then: Then) -> bool {
@@ -250,6 +267,15 @@ impl World for Seen {
     fn comes_to_rest(&mut self) {
         self.seat.desk.there.0.borrow_mut().trouble = None;
         self.is_full = false;
+        if !self.is_linked() {
+            self.does(LinkBack);
+        }
+        if self.seat.desk.there.0.borrow().holder.full {
+            self.does(NoRoom);
+        }
+        if self.refuses() {
+            self.does(Refuses);
+        }
         if !self.has_mode {
             self.does(Mode);
         }
@@ -283,6 +309,10 @@ impl World for Seen {
                 self.rests(Duration::from_millis(100));
                 self.reads();
             }
+            if self.hooks.is_empty() && self.seat.tab().held_why == Some(HeldWhy::Sending) {
+                // (its hook was lost: nobody waits for that for ever)
+                self.rests(Duration::from_secs(20));
+            }
             let waits = self.seat.waits();
             if self.hooks.is_empty() && waits.first().is_some_and(|it| it.ends_with('?')) {
                 self.does(DropsAll);
@@ -311,19 +341,23 @@ impl World for Seen {
         let now = world.now * 1_000_000;
         let next = next.map(|at| at.0.saturating_sub(now));
         let does = activity::does(model, agent(1)).map(|(is, _)| is);
-        let ours = format!("{:?} {:?}", model.harness.held.iter().map(|(id, it)| (id.1, it.is_for(self.seat.child))).collect::<Vec<_>>(), model.harness.lines.iter().collect::<Vec<_>>());
-        let hands = format!("{:?}", model.harness.hands.iter().map(|(_, hand)| hand.ahead(now)).collect::<Vec<_>>());
+        // (no name and no moment is a difference that matters)
+        let ours: Vec<_> = model.harness.held.iter().map(|(id, it)| (self.given.iter().position(|given| given == id), without_moments(&format!("{:?}", it.is)))).collect();
+        let lines: Vec<_> = model.harness.lines.iter().map(|(_, line)| (line.draft, line.child == self.seat.child)).collect();
+        let breaks = terminal::stands(model, self.seat.child).map(|it| it.breaks);
+        let hands: Vec<_> = model.harness.hands.iter().map(|(_, hand)| (Some(hand.breaks) == breaks, hand.at.map(|at| at.0.saturating_sub(now)))).collect();
         // (what the store lacks matters only if there is something)
-        let stored: Vec<_> = world.store.iter().filter(|((name, _), _)| name == "agent_lines" && !desk.owes_nothing()).collect();
+        let row = |row: &str| serde_json::from_str::<serde_json::Value>(row).map(|row| without_moments(&format!("{} {}", row["is"], row["draft"]))).unwrap();
+        let stored: Vec<_> = world.store.iter().filter(|((name, _), _)| ["agent_lines", "held_texts"].contains(&name.as_str()) && !desk.owes_nothing()).map(|(_, it)| row(it)).collect();
         let child = self.seat.child.get().to_string();
         [
-            format!("{does:?} {next:?} {:?} {:?} {:?}", self.said, self.again, self.hooks),
-            without_moments(&format!("{ours} {stored:?}").replace(&child, "its child")),
-            hands,
+            format!("{does:?} {next:?} {:?} {:?} {:?}", self.said, self.again, self.hooks.iter().map(|(at, prompt)| (now - at, prompt)).collect::<Vec<_>>()),
+            format!("{ours:?} {lines:?} {stored:?} {hands:?}"),
             format!("{:?} {:?} {} {} {}", self.seat.line, self.seat.sent, self.seat.asks, self.works, self.is_known),
             format!("{} {} {:?} {:?}", format!("{:?}", world.holder.on_its_way()).replace(&child, "its child"), self.is_full, world.trouble.is_some(), self.before.len()),
             format!("{} {} {:?}", self.has_mode, self.by_hook, self.forced),
-            format!("{:?} {:?}", terminal::stands(model, self.seat.child), self.seat.got()),
+            format!("{} {} {}", world.holder.linked, world.holder.full, world.holder.input_held.is_some()),
+            format!("{:?} {:?} {:?}", terminal::stands(model, self.seat.child).map(|it| Stands { breaks: 0, ..it }), end_of_input(model, self.seat.child), self.seat.got()),
         ]
         .join("\n")
     }
@@ -344,7 +378,11 @@ impl Seen {
                 }
             },
             Types => self.seat.types("k"),
-            Submits => self.seat.types("\n\r"),
+            Submits => {
+                // (a hook that began in the same moment as something else is the older one)
+                self.rests(Duration::from_millis(1));
+                self.seat.types("\n\r");
+            }
             Asks(by_hook) => {
                 self.seat.asks = !self.seat.asks;
                 if self.seat.asks {
@@ -401,7 +439,24 @@ impl Seen {
             }
             LinkLost(arrive) => {
                 self.seat.desk.cuts(arrive);
-                self.seat.desk.attaches();
+                self.came.insert("the link is lost");
+            }
+            LinkBack => self.seat.desk.attaches(),
+            NoRoom => {
+                let is_full = !self.seat.desk.there.0.borrow().holder.full;
+                self.seat.desk.there.0.borrow_mut().holder.full = is_full;
+                if !is_full {
+                    self.seat.desk.happens(terminal::holder_has_room);
+                }
+            }
+            Refuses => {
+                let refuses = !self.refuses();
+                self.seat.desk.there.0.borrow_mut().holder.input_held = refuses.then_some(0);
+                // (it says how it stands once its program has read something)
+                if !refuses && self.is_linked() {
+                    let child = self.seat.child;
+                    self.seat.desk.holder(|holder| vec![holder.says(child)]);
+                }
             }
             DiskFull => {
                 let mut world = self.seat.desk.there.0.borrow_mut();
@@ -423,9 +478,9 @@ impl Seen {
                 }
             }
             HookComes => {
-                let prompt = self.hooks.remove(0);
+                let (at, prompt) = self.hooks.remove(0);
                 self.is_known = true;
-                self.seat.turn_begins(&prompt);
+                self.seat.hook_of(Some(at), false, vec![Fact::TurnBegan(TurnBeganFact::of(&prompt))]);
             }
             HookIsLost => drop(self.hooks.remove(0)),
             SendsFirst => {
@@ -461,7 +516,8 @@ fn without_moments(state: &str) -> String {
     parts.fold(first, |all, part| all + "clock" + part.trim_start_matches(|it: char| !it.is_ascii_alphabetic() && it != '}'))
 }
 
-const CAN_COME: [&str; 8] = ["Enter is typed", "taken", "dropped", "unsure", "another conversation begins", "another program takes its place", "the core ends", "the user has one typed again"];
+const CAN_COME: [&str; 9] =
+    ["Enter is typed", "taken", "dropped", "unsure", "another conversation begins", "another program takes its place", "the core ends", "the link is lost", "the user has one typed again"];
 /// `first`: with what an order can begin. The rest is every order of so many of `steps`.
 fn finds(first: &[(&[Then], usize)], steps: &[Then], never: &[&str]) {
     let came: BTreeSet<_> = first.iter().flat_map(|(first, deep)| search(Seen::new, first, steps, *deep)).collect();
@@ -471,10 +527,11 @@ fn finds(first: &[(&[Then], usize)], steps: &[Then], never: &[&str]) {
 #[test]
 fn whatever_the_user_and_the_program_do_no_text_goes_where_it_shouldnt() {
     let steps = &[Types, Submits, Asks(true), Asks(false), Works, Mode, TimeGoes, HookComes, HookIsLost, SendsFirst, DropsAll];
-    finds(&[(&[Gives], 5), (&[Gives, TimeGoes, Types], 3)], steps, &["another conversation begins", "another program takes its place", "the core ends"]);
+    let never = &["another conversation begins", "another program takes its place", "the core ends", "the link is lost"];
+    finds(&[(&[Gives], 5), (&[Gives, TimeGoes, Types], 3)], steps, never);
 }
 #[test]
-fn whatever_ends_every_text_is_accounted_for() {
-    let steps = &[Gives, Types, Submits, Clears, Replaced, Full, CoreDies(0), CoreDies(1), LinkLost(0), LinkLost(1), DiskFull, TimeGoes, HookComes, SendsFirst];
-    finds(&[(&[Gives], 4), (&[Full, Gives], 3), (&[Gives, TimeGoes, Types], 3)], steps, &[]);
+fn whatever_ends_or_lasts_every_text_is_accounted_for() {
+    let steps = &[Gives, Types, Submits, Asks(true), Clears, Replaced, Full, NoRoom, Refuses, CoreDies(0), CoreDies(1), LinkLost(0), LinkLost(1), LinkBack, DiskFull, TimeGoes, HookComes, SendsFirst];
+    finds(&[(&[Gives], 4), (&[Full, Gives], 3), (&[Gives, TimeGoes], 3), (&[Gives, TimeGoes, Types], 3)], steps, &[]);
 }

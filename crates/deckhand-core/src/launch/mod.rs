@@ -410,7 +410,7 @@ impl Domain for Launches {
                 is_over(cx, *child);
             }
             T::HolderGone => to_end::holder_gone(cx),
-            T::Refused { .. } | T::HolderHasRoom | T::Typed { .. } | T::MayType { .. } | T::Panes(_) => {}
+            T::Refused { .. } | T::HolderHasRoom | T::Typed { .. } | T::Panes(_) => {}
         }
     }
     fn check(model: &Model) {

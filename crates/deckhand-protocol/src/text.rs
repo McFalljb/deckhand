@@ -206,6 +206,17 @@ impl Line {
     pub fn of(text: &str) -> Result<Self, BadText> {
         Self::new(if text.chars().any(unseen) { one_line(text) } else { text.into() })
     }
+    /// The same of a text, and of a long one whole words: half a key doesn't look like one, and wouldn't be hidden. `None`: there are none.
+    pub fn of_words(text: &str) -> Option<Self> {
+        let (mut all, mut room) = (String::new(), LINE_CHARS_MAX + 1);
+        for word in text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()) {
+            let Some(rest) = room.checked_sub(word.chars().count() + 1) else { break };
+            room = rest;
+            all += word;
+            all.push(' ');
+        }
+        Self::of(all.trim_end()).ok().filter(|line| !line.as_str().is_empty())
+    }
     /// What another program or machine calls something, made to fit: one line, and a long one is cut with an ellipsis.
     pub fn cleaned(text: &str) -> Self {
         let mut words = one_line(text);

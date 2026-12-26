@@ -9,7 +9,6 @@
 //! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS` |
 //! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
 //! | whoever shows them, or acts for the user | `in_tab`, `send_first`, `drop_all`; `take_back` for whoever gave one |
-//! | whoever waits for an agent | `until_idle`. What has something for one that it will hear of by itself is a `ToCome`, with a line in `tables::TO_COME` |
 
 mod adapter;
 mod composer;
@@ -28,7 +27,7 @@ use deckhand_protocol::{
 };
 
 pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
-pub use composer::{Give, HeldId, How, ToCome, What, drop_all, give, in_tab, may as may_give, send_first, take_back, until_idle, until_taken, words as words_for};
+pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
 pub use started::{Started, can, started, tell};
 
@@ -49,7 +48,6 @@ state! {
         /// What is so of the line in which its user writes.
         lines: Kept<AgentId, composer::Line> = "agent_lines",
         hands: Live<AgentId, composer::Hand>,
-        rests: Live<(AgentId, Option<composer::HeldId>), composer::Rest>,
     }
 }
 #[derive(Debug)]
@@ -62,8 +60,9 @@ impl Domain for Harnesses {
     fn start(cx: &mut Cx<'_>) {
         let begins = cx.model.harness.started.iter().filter_map(|(_, row)| Some(row.begins.as_ref()?.child));
         let gone: Vec<_> = begins.filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
-        started::sweeps(cx, &gone);
+        // (a loss is told with the name of its harness)
         composer::start(cx);
+        started::sweeps(cx, &gone);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         composer::next(model, now)
@@ -72,6 +71,7 @@ impl Domain for Harnesses {
         composer::due(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        composer::hear(cx, news);
         match news {
             model::News::Activity(activity::News::Saw { agent, seen }) => {
                 if let Some(it) = &seen.conversation {
@@ -83,7 +83,6 @@ impl Domain for Harnesses {
             model::News::Activity(activity::News::Gone(_)) => started::sweeps(cx, &[]),
             _ => {}
         }
-        composer::hear(cx, news);
     }
     fn check(model: &Model) {
         started::check(model);

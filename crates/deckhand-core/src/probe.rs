@@ -302,11 +302,6 @@ impl activity::Tabs for Above {
         Some(activity::Tab { mark: serde_json::from_value(mark.into()).unwrap(), title: Line::new(title).unwrap(), target: Target::new(Reach::OwnSession, is) })
     }
 }
-impl harness::ToCome for Above {
-    fn is_to_come(&self, model: &Model, agent: AgentId) -> bool {
-        model.probe.row(&format!("to come {agent}")).is_some()
-    }
-}
 impl activity::Answered for Above {
     fn answer(&self, model: &Model, agent: AgentId, to: &MailId) -> Answer {
         let its = questions_of(model, agent).find(|(mail, _)| *mail == to.to_string());

@@ -5,7 +5,7 @@
 //! - `shows`: which child a tab shows, whenever that changes. Whoever looks at the tab is told, and moves on with it.
 //! - `size_for`: what a new terminal starts with. If the command said that its pane isn't laid out yet, wait for `News::Panes`.
 //! - `room_for`: how much room all panes together have, chosen the same way.
-//! - `stands`, `wants_to_type`, `types`: only for `harness::composer`, which types for somebody. (`scrolls_down` is a part of `types`.)
+//! - `stands`, `types`: only for `harness::composer`, which types for somebody.
 //!
 //! **For the child behind a terminal** (`child`, which comes next): `begins` with an emulator, and once more if that is made anew;
 //! `prints` for every slice of its output, `shows_new` after so many of them, and `ends`. How the holder stands with its input is
@@ -41,9 +41,9 @@ use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
 use tail::Tail;
 use typing::Typing;
-pub use typing::{Stands, stands, types, wants_to_type};
+pub use typing::{Stands, stands, types};
 use viewers::{At, Shown, Viewer};
-pub use viewers::{attach, detach, flows, said_on, scrolls_down};
+pub use viewers::{attach, detach, flows, goes_on, said_on, scrolls_down};
 use vt::{Read, Vt};
 
 use crate::{
@@ -62,8 +62,8 @@ state! {
         /// The holder that there is a link to.
         holder: Live<(), Instance>,
         children: Live<ChildKey, Child>,
-        /// See `wants_to_type`.
-        want_to_type: Live<ChildKey, ()>,
+        /// What `types` has sent, until it `counts`.
+        typed: Live<ChildKey, String>,
         /// Which child each tab shows.
         shown: Live<TabId, Shown>,
         viewers: Live<At, Viewer>,
@@ -115,8 +115,6 @@ pub enum News {
     ///
     /// `sent_off`: it ended with Enter.
     Typed { child: ChildKey, by: Caller, sent_off: bool },
-    /// See `wants_to_type`.
-    MayType { child: ChildKey },
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
 }
@@ -181,7 +179,8 @@ pub fn attached(cx: &mut Cx<'_>, it: Attached) {
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
     cx.model.terminal.holder.remove(&());
-    cx.model.terminal.screens.values_mut().for_each(|screen| screen.typing.waits_for_its_word());
+    let all: Vec<_> = cx.model.terminal.screens.keys().copied().collect();
+    all.into_iter().for_each(|child| stops_listening(cx, child));
     cx.tell(News::HolderGone);
 }
 pub fn holder_has_room(cx: &mut Cx<'_>) {
@@ -197,16 +196,21 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
             tell_end(cx, key, &record);
         }
         ToCore::Refused { key: Some(key), code: Code::InputFull | Code::Gap, .. } => {
-            if let Some(screen) = cx.model.terminal.screens.get_mut(&key) {
-                screen.typing.waits_for_its_word();
-            }
+            stops_listening(cx, key);
         }
         // (also of one that it was asked something else about: whoever waits for its start knows)
         ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
         _ => {}
     }
 }
+fn stops_listening(cx: &mut Cx<'_>, child: ChildKey) {
+    typing::counts(cx, child);
+    if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
+        screen.typing.waits_for_its_word();
+    }
+}
 fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
+    typing::counts(cx, child);
     if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
         screen.typing.stands(record.input, has_ended(record));
         typing::send(cx, child);
@@ -299,13 +303,8 @@ pub(super) fn shows_new(cx: &mut Cx<'_>, child: ChildKey) {
 pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
     viewers::ends(cx, child);
     cx.model.terminal.screens.remove(&child);
+    cx.model.terminal.typed.remove(&child);
     cx.model.terminal.no_picture.retain(|(of, _), _| *of != child);
-}
-
-/// What is left to do, a part of it each turn.
-pub fn goes_on(cx: &mut Cx<'_>) {
-    typing::may_type(cx);
-    viewers::goes_on(cx);
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,7 +321,7 @@ impl Terminals {
     }
     /// When `goes_on` has something to do.
     pub fn work_at(&self) -> Option<Moment> {
-        if self.want_to_type.is_empty() { self.next_work() } else { Some(Moment(0)) }
+        self.next_work()
     }
     /// Whether this client has said how large it shows the pane.
     pub fn shows_pane(&self, link: LinkId, pane: PaneId) -> bool {
@@ -369,6 +368,11 @@ pub(crate) mod testing {
     pub(crate) fn prints_for(cx: &mut Cx<'_>, child: ChildKey, bytes: &str) {
         prints(cx, child, bytes.as_bytes(), Read::First, Wall::at(1));
         shows_new(cx, child);
+    }
+    /// So many bytes were ever typed for it, by all that this core knows.
+    pub(crate) fn end_of_input(model: &Model, child: ChildKey) -> Option<u64> {
+        let of = &model.terminal;
+        Some(of.screens.get(&child)?.typing.end() + of.typed.get(&child).map_or(0, |text| text.len() as u64))
     }
     /// Somebody who looks at it types. (How that comes over a link, `viewers` has its own tests for.)
     pub(crate) fn user_types(cx: &mut Cx<'_>, child: ChildKey, bytes: &str) {

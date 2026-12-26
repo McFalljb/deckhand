@@ -79,7 +79,7 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
 /// **The one way in for every text of a conversation:** what a program printed, what somebody wrote or was asked, what came of it.
 /// None of its secrets stays, and of what is long only as much as is kept. Names are texts, too: somebody can type a key where one
 /// belongs. **Only ids and paths stay as they are:** something is found by them.
-pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
+pub fn as_it_is_kept(mut fact: Fact) -> Fact {
     let some_line = |it: &mut Option<Line>| it.iter_mut().for_each(line);
     let some_text = |it: &mut Option<Text>| it.iter_mut().for_each(text);
     let began = |it: &mut TaskBeganFact| {

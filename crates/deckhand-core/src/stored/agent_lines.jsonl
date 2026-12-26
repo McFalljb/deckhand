@@ -1,3 +1,5 @@
-["agt_1",{"revision":4,"child":7,"draft":"Begun","way":{"held":3,"from":40,"forced":false,"is":{"Enters":{"after":60,"clock":9000}}}}]
-["agt_2",{"revision":1,"child":8,"draft":"SentOff","way":{"held":1,"from":0,"forced":true,"is":"Pastes"}}]
-["agt_3",{"revision":2,"child":9,"draft":"None","way":{"held":1,"from":0,"forced":true,"again":true,"is":{"MaybeThere":{"clock":null}}}}]
+["agt_1",{"revision":1750000000004,"child":7,"epoch":"dbc1b4c900ffe48d","draft":"Begun"}]
+["agt_2",{"revision":1750000000001,"child":8,"epoch":"dbc1b4c900ffe48d","draft":"SentOff"}]
+["agt_3",{"revision":1750000000002,"child":9,"epoch":"dbc1b4c900ffe48d","draft":{"Ours":{"over":true}}}]
+["agt_4",{"revision":2,"child":10,"epoch":"dbc1b4c900ffe48d","draft":"None"}]
+["agt_5",{"revision":2,"child":11,"epoch":"dbc1b4c900ffe48d","draft":"Chooses"}]

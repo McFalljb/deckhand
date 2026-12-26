@@ -10,6 +10,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 mod core;
+mod gives_way;
 mod installs;
 #[cfg(target_os = "macos")]
 mod jobs;
@@ -33,6 +34,7 @@ const TESTS: &[Tests] = &[
     launches::TESTS,
     logs::TESTS,
     trials::TESTS,
+    gives_way::TESTS,
     #[cfg(target_os = "linux")]
     steps::TESTS,
     #[cfg(target_os = "linux")]

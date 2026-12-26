@@ -141,6 +141,10 @@ pub struct Setup {
     pub installed: Option<Line>,
     /// The version that was chosen last and didn't work here, for which this one serves again.
     pub failed_version: Option<Line>,
+    /// This one is on trial. What runs is kept until it has worked, whatever the user has set: it can crash.
+    pub is_tried: bool,
+    /// Another one is about to take over, and the same counts until then: nobody knows what the holder still hears of this one.
+    pub gives_way: bool,
     /// Where this user's programs put what is thrown away (`TMPDIR`), as it is said and as it is.
     pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.
@@ -1100,7 +1104,7 @@ impl Own {
     pub(crate) fn has_given<K: Kind<Local = Seq>>(&self, id: Id<K>) -> bool {
         id.machine.is_none() && (1..=self.last(K::PREFIX)).contains(&id.local.get())
     }
-    fn setup(&self) -> &Setup {
+    pub(crate) fn setup(&self) -> &Setup {
         self.setup.get(&()).expect("a core was set up")
     }
     pub(crate) fn home(&self) -> Option<&Place> {

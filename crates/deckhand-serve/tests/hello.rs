@@ -256,6 +256,8 @@ impl Home {
                     version: None,
                     installed: None,
                     failed_version: None,
+                    is_tried: false,
+                    gives_way: false,
                     temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
                     boot: "one".into(),
@@ -264,12 +266,11 @@ impl Home {
                     window,
                     large_view: FRAME_BYTES_MAX as usize,
                 }),
-                around: Around { now: mono, ended, is_told_to_end: is_over, holder },
+                around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder },
                 last: Box::new(move |within| {
                     lasts.lock().unwrap().push(within);
                     true
                 }),
-                ends_well: Box::new(|| {}),
             })
         })
     }

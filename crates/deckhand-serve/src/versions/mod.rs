@@ -275,7 +275,7 @@ pub(crate) fn to_start(data: &Path, version: Option<&str>, name: &str) -> Result
 
 /// The installed version that this program belongs to. (A core can be started through the links of the choice, and macOS says that
 /// path.)
-pub(crate) fn that_is_this(data: &Path) -> Option<String> {
+pub fn that_is_this(data: &Path) -> Option<String> {
     let (cores, program) = (Cores::of(data).folder().canonicalize().ok()?, std::env::current_exe().ok()?.canonicalize().ok()?);
     let version = program.strip_prefix(cores).ok()?.components().next()?.as_os_str().to_str()?;
     places::is_version(version).then(|| version.to_owned())

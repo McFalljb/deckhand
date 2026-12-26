@@ -282,6 +282,11 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
         now.check();
         assert_eq!((now.trial.as_ref().map(|trial| trial.tries), now.on_trial(), now.has_failed()), (read, on_trial, has_failed), "{before:?} {trials:?}");
         assert_eq!(&*now.current, ONE);
+        // What each of them gives its place to. The one on trial stays, also with its last chance, when it looks as if it had failed
+        let tried = read.map(|_| THREE);
+        assert_eq!([ONE, TWO, THREE].map(|runs| now.is_tried(runs)), [false, false, tried.is_some() && before[1] != three], "{before:?} {trials:?}");
+        let next = on_trial.unwrap_or(ONE);
+        assert_eq!([ONE, TWO, THREE].map(|runs| now.comes_after(runs)), [on_trial, Some(next), (!now.is_tried(THREE)).then_some(next)], "{before:?} {trials:?}");
         let written = now.links()[3];
         assert!(read.is_none_or(|tries| written == (NAMES[3 + usize::from(tries)], Some(THREE))), "and it is written as it was read");
     }

@@ -68,7 +68,12 @@ pub const TESTS: &[(&str, fn())] = &[
 pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[
     ("killed_at_any_step_beside_a_holder", || killed_at_any_step(true)),
     ("killed_at_any_step_without_a_holder", || killed_at_any_step(false)),
-    ("killed_at_any_step_on_trial", crate::trials::killed_at_any_step_on_trial),
+    ("killed_at_any_step_of_the_first_chance_1", || crate::trials::killed_at_any_step_on_trial(0, 0)),
+    ("killed_at_any_step_of_the_first_chance_2", || crate::trials::killed_at_any_step_on_trial(0, 2)),
+    ("killed_at_any_step_of_the_last_chance_1", || crate::trials::killed_at_any_step_on_trial(1, 0)),
+    ("killed_at_any_step_of_the_last_chance_2", || crate::trials::killed_at_any_step_on_trial(1, 2)),
+    ("killed_at_any_step_of_giving_way_1", || crate::gives_way::killed_at_any_step_of_giving_way(0)),
+    ("killed_at_any_step_of_giving_way_2", || crate::gives_way::killed_at_any_step_of_giving_way(1)),
 ];
 
 /// How many holders a test takes that does the same again and again. Fewer on macOS: there each commit that has to survive a power
@@ -265,6 +270,19 @@ impl<'a> Played<'a> {
         self.says(&ToHolder::Goodbye(how));
         self.until(|said| if let ToCore::Bye { secret } = said { Some(secret.copied()) } else { None })
     }
+    /// The numbers that a program has printed until now, from its first one on.
+    pub fn printed(&mut self, child: u64) -> Vec<u64> {
+        self.says(&ToHolder::Confirm { key: key(child), offset: 0 });
+        let mut all = vec![];
+        self.until(|said| {
+            if let ToCore::Output { key: its, piece } = said {
+                assert_eq!((its, piece.offset), (key(child), all.len() as u64), "what comes goes on where the last piece ended");
+                all.extend_from_slice(piece.bytes);
+            }
+            (all.len() > 2000).then_some(())
+        });
+        String::from_utf8(all).unwrap().rsplit_once('\n').unwrap().0.lines().map(|line| line.parse().unwrap()).collect()
+    }
     /// All that it said was heard.
     fn is_heard(&mut self) {
         self.says(&ToHolder::Ping { ask: 1 });
@@ -284,6 +302,9 @@ fn key(child: u64) -> ChildKey {
 /// The programs that run just now.
 fn running(rig: &Rig) -> BTreeSet<u64> {
     rig.processes().iter().filter_map(|(_, arguments)| arguments.split_once(" child ")?.1.split(' ').next()?.parse().ok()).collect()
+}
+pub fn nothing_runs(rig: &Rig) -> bool {
+    running(rig).is_empty()
 }
 /// Each one that ever ran, as often as it did.
 pub fn ran(rig: &Rig) -> Vec<u64> {
@@ -518,7 +539,7 @@ fn killed_at_any_step(has_holder: bool) {
         assert!(step < 400, "it never comes to its end");
         rig.play(json!({ "core": "serves once" }));
         let program = rig.cores().program(places::CURRENT, places::CORE);
-        let whole = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step);
+        let whole = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step, false);
         rig.play(json!({ "core": "serves" }));
         if has_holder {
             assert_eq!(running(&rig).len(), children.len(), "killed before step {step}");
@@ -640,6 +661,7 @@ fn a_core_that_stood_still_finds_its_holder_again() {
     let core = Core::settled(&rig);
     let told = |what: &str| rig.log("holder.log").matches(what).count();
     let attached = told("a core attached");
+    rig.play(json!({ "limit": 3000 })); // (as long as a launch waits for a word of the one that is there)
     process::signal(core.pid(), libc::SIGSTOP).unwrap();
     rig.wait_until("the holder wants another one", || rig.log("core.log").contains("the core runs already"));
     process::signal(core.pid(), libc::SIGCONT).unwrap();

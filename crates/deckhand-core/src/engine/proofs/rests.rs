@@ -4,7 +4,7 @@ use deckhand_holder_wire::{ChildKey, message::Leave};
 use deckhand_protocol::{
     caller::Caller,
     command::{
-        desk::{DocDecision, SettingSet, UnsavedFate},
+        desk::{DocDecision, RequestCancel, SettingSet, UnsavedFate},
         files::{DiskHasNothing, OnDisk},
     },
     id::{DocId, TabId},
@@ -195,7 +195,7 @@ fn nothing_that_isnt_saved_goes_with_a_quit() {
         }
         assert_eq!(desk.core.ending(), None);
         desk.does(|cx| asks(cx, by, &decided(3, UnsavedFate::Discard)).unwrap());
-        assert_eq!(desk.core.ending().map(Ending::leave), Some(leave));
+        assert_eq!(desk.core.ending().map(Ending::leave), Some(Some(leave)));
     }
 }
 
@@ -214,6 +214,7 @@ fn what_is_owed_is_paid_before_the_end() {
         desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
         desk.there.0.borrow_mut().trouble = Some(full());
         desk.happens(|cx| cx.model.probe.set("a", "1"));
+        assert!(desk.core.is_at_work(), "another version waits for that, too");
         if !is_full {
             desk.there.0.borrow_mut().trouble = None;
         }
@@ -224,6 +225,71 @@ fn what_is_owed_is_paid_before_the_end() {
         assert_eq!(world.notes.iter().filter(|note| note.contains("can't be stored")).count(), usize::from(is_full));
         assert!(world.notes.iter().any(|note| note.contains("1 documents") && note.contains("its window hasn't sent")), "{:?}", world.notes);
     }
+}
+
+/// What another version waits for that is to take over, and that whoever asked for work hears why that was cut short.
+#[test]
+fn another_version_waits_for_text_and_work() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let stands = |desk: &Desk| (desk.core.has_unsaved(), desk.core.is_at_work());
+    desk.runs(&mut window, "look a");
+    desk.runs(&mut window, "wait");
+    assert_eq!(stands(&desk), (false, false), "nothing is lost with those");
+    desk.does(|cx| cx.model.docs.put(DocId::here(1), Place::new("/w/a.md").unwrap(), "text", 3, OnDisk::Nothing(DiskHasNothing {}), TabId::here(1)));
+    assert_eq!(stands(&desk), (true, false));
+    desk.heard(&mut window);
+    // (as many as run at once, and one that waits for its turn)
+    let places = crate::limits::workers(crate::engine::io::Pool::Programs).0;
+    let ids: Vec<_> = (0..=places).map(|n| desk.runs(&mut window, &format!("act x{n}; set a{n} 1"))).collect();
+    desk.heard(&mut window);
+    assert_eq!(stands(&desk), (true, true));
+    // (in every round from then on, and whoever has heard it once keeps their time to say how far they were)
+    (0..2).for_each(|_| desk.core.interrupts_work());
+    desk.turn(Event::Deadline);
+    assert_eq!(desk.heard(&mut window), [finished(Refused(ErrorCode::Interrupted))], "that one never began");
+    assert_eq!(stands(&desk), (true, true));
+    // One had done it in time, also if whoever asked for it gives it up by then. The others only say that they were cancelled, as jobs do
+    // that heard it
+    desk.asks(&mut window, RequestCancel { request: ids[0] });
+    assert_eq!(desk.heard(&mut window), [Done]);
+    desk.works_in(slot(&desk, "x0"), true);
+    assert_eq!((desk.heard(&mut window), row(&desk, "a0").as_deref()), (vec![finished(Done)], Some("1")));
+    for n in 1..places {
+        let slot = slot(&desk, &format!("x{n}"));
+        desk.there.0.borrow_mut().jobs.remove(&slot);
+        desk.turn(Event::Done { slot, made: Err(Refusal::new(ErrorCode::Cancelled, "It was stopped.")) });
+        assert_eq!(desk.heard(&mut window), [finished(Refused(ErrorCode::Interrupted))]);
+    }
+    assert_eq!(stands(&desk), (true, false));
+}
+fn slot(desk: &Desk, job: &str) -> crate::engine::io::Slot {
+    let world = desk.there.0.borrow();
+    *world.jobs.iter().find(|(_, it)| format!("{it:?}").contains(job)).expect("it runs").0
+}
+
+/// While a version is on trial it can crash, and nothing may be lost with that. Whether the user wants anything kept is told once it
+/// has worked, and also which version didn't.
+#[test]
+fn what_runs_is_kept_while_a_version_is_on_trial() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.asks(&mut window, SettingSet { setting: Setting::KeepSessions(false) });
+    desk.core.learns(|setup| setup.is_tried = true);
+    let told = |desk: &Desk| desk.there.0.borrow().holder.keeps.clone();
+    desk.attaches();
+    for keeps in [true, false] {
+        desk.asks(&mut window, SettingSet { setting: Setting::KeepSessions(keeps) });
+    }
+    assert_eq!(told(&desk), [true; 3]);
+    desk.core.learns(|setup| setup.is_tried = true);
+    assert_eq!(told(&desk), [true; 3], "it knows that");
+    let failed = Some(Line::cleaned("2.0.0"));
+    desk.core.learns(|setup| (setup.is_tried, setup.failed_version) = (false, failed.clone()));
+    assert_eq!((told(&desk), &desk.model().engine.setup().failed_version), (vec![true, true, true, false], &failed));
+    // The same while another version is about to take over
+    [true, false].into_iter().for_each(|does| desk.core.learns(|setup| setup.gives_way = does));
+    assert_eq!(told(&desk)[4..], [true, false]);
 }
 
 /// The user's choice is stored, shown, and said to the holder: when it changes, and first of all on each link.

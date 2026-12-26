@@ -310,7 +310,8 @@ fn an_answer_repeats_only_numbers_and_one_word() {
 // ---- what it costs
 
 /// What 8 bytes can take at worst: the library repeats a character 65535 times (`ESC [ 65535 b`), and most slowly with a link open.
-/// It is about 50 ms, and as much for 132 columns and back with full scrollback. More than this would be news.
+/// It is about 50 ms, and as much for 132 columns and back with full scrollback. More than this would be news. (After it comes a
+/// picture for another machine, with up to 36 ms: `picture`.)
 const SLOWEST: u64 = 400_000_000;
 
 /// How much time this thread has worked, in nanoseconds.
@@ -563,19 +564,29 @@ fn a_cell_that_is_written_again_has_nothing_twice() {
     comes_back(&vt).check();
 }
 /// The fifth. What came back from a picture kept a blank row at the bottom that the one it was taken of lost, once both got smaller:
-/// whoever looks saw every line one row higher than the core has it.
+/// whoever looks saw every line one row higher than the core has it. So it is behind a program's own screen, too. And whoever has
+/// scrolled to the top stays there.
 #[test]
 fn one_that_came_back_gets_smaller_like_the_other() {
-    let mut vt = Vt::new(Size { columns: 40, rows: 10, ..SIZE }, &Look::of("deckhand", false)).unwrap();
     let lines: String = (0..20).map(|n| format!("{n} {}\r\n", "text that wraps ".repeat(4))).collect();
-    read(&mut vt, lines.as_bytes(), Read::First);
-    let mut back = Vt::of(vt.terminal().snapshot().unwrap(), vt.size(), vt.marks().clone(), &Look::of("deckhand", false)).unwrap();
-    for (columns, rows, text) in [(40, 11, "\x1b[2J\x1b[H"), (5, 2, ""), (40, 11, "$ ")] {
-        for vt in [&mut vt, &mut back] {
-            drop(vt.resize(Size { columns, rows, ..SIZE }, Read::First).unwrap());
-            read(vt, text.as_bytes(), Read::First);
+    let (shown, behind) = (["", "\x1b[2J\x1b[H", "$ "], ["\x1b[?1049h", "\x1b[?1049l\x1b[2J\x1b[H\x1b[?1049h", "\x1b[?1049l$ "]);
+    for (what, [before, clears, at_the_end], at_the_top) in [("shown", shown, false), ("behind another", behind, false), ("scrolled to the top", shown, true)] {
+        let mut vt = Vt::new(Size { columns: 40, rows: 10, ..SIZE }, &Look::of("deckhand", false)).unwrap();
+        read(&mut vt, lines.as_bytes(), Read::First);
+        read(&mut vt, before.as_bytes(), Read::First);
+        let mut back = Vt::of(vt.terminal().snapshot().unwrap(), vt.size(), vt.marks().clone(), &Look::of("deckhand", false)).unwrap();
+        if at_the_top {
+            [&mut vt, &mut back].into_iter().for_each(|vt| vt.terminal.scroll_to_top());
         }
-        assert_eq!(screen(back.terminal()), screen(vt.terminal()), "{columns} x {rows}");
+        for (columns, rows, text) in [(40, 11, clears), (5, 2, ""), (40, 11, at_the_end)] {
+            for vt in [&mut vt, &mut back] {
+                drop(vt.resize(Size { columns, rows, ..SIZE }, Read::First).unwrap());
+                read(vt, text.as_bytes(), Read::First);
+            }
+            assert_eq!(screen(back.terminal()), screen(vt.terminal()), "{what}: {columns} x {rows}");
+            let bars = [&vt, &back].map(|vt| vt.terminal().scrollbar());
+            assert!(bars[0] == bars[1] && (!at_the_top || bars[0].offset == 0 && !bars[0].at_bottom()), "{what}: {columns} x {rows}, {bars:?}");
+        }
     }
 }
 #[test]

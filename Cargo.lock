@@ -547,7 +547,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml_edit",
- "trybuild",
 ]
 
 [[package]]
@@ -620,6 +619,16 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "deckhand-not-allowed"
+version = "0.1.0"
+dependencies = [
+ "deckhand-core",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "trybuild",
 ]
 
 [[package]]

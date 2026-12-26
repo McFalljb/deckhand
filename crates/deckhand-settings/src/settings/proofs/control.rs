@@ -4,17 +4,12 @@ use std::{process::Command as Shell, time::Duration};
 
 use deckhand_protocol::{
     caller::Caller,
-    command::{
-        Command,
-        desk::{PolicySet, RequestCancel, TokenCopyControl},
-    },
+    command::desk::{RequestCancel, TokenCopyControl},
     hello::{Client as Kind, ProgramHello},
     id::RequestId,
     message::{Call, CallWhat, ClientMessage, CoreMessage, EventsSubscribe},
     number::Count,
-    policy::{Act, Decision, PolicyChange, PolicyScript},
     text::Secret,
-    which::{Place, Yes},
 };
 
 use super::*;
@@ -186,30 +181,6 @@ fn a_window_that_takes_anothers_place_gets_no_control_token() {
     assert_eq!((comes(&mut desk, &token), good(&desk)), (Err(ErrorCode::UnknownToken), 0));
     let said = desk.hears(&mut newer);
     assert!(!said.iter().any(|it| matches!(it, CoreMessage::Call(Call { what: CallWhat::CopySecret(_), .. }) | CoreMessage::Toast(_))), "{said:?}");
-}
-
-/// Whoever is in by one may what scripts may at that moment, and only as long as it is good.
-#[test]
-fn whoever_comes_with_a_control_token_follows_the_policy_and_goes_with_it() {
-    type Takes = fn(&mut Cx<'_>, &Secret);
-    let ends: [Takes; 2] = [|cx, token| tokens::take_back(cx, &tokens::hash(token)), |cx, _| tokens::revoke(cx, |of| *of == Caller::Script {})];
-    for takes in ends {
-        let mut desk = Desk::new();
-        let mut window = desk.window();
-        let token = copies(&mut desk, &mut window);
-        let mut script = desk.opens(Peer::Program { line: vec![program(300)], ours: None }, Kind::Program(ProgramHello { token: token.clone() })).unwrap();
-        let write: Command = serde_json::from_value(json!({ "type": "skill.scope", "skill": "tidy", "scope": { "all": true } })).unwrap();
-        for (decision, is) in [(Decision::Allow, Heard::Pending), (Decision::Deny, Refused(ErrorCode::NotPermitted))] {
-            let change = PolicyChange::Script(PolicyScript { act: Act::Customise, decision });
-            desk.asks(&mut window, PolicySet { change, place: Place::Default(Yes) });
-            assert_eq!(desk.answer(&mut window), Did);
-            desk.asks(&mut script, write.clone());
-            assert_eq!(desk.answer(&mut script), is, "{decision:?}");
-        }
-        desk.does(|cx| takes(cx, &token));
-        assert!(desk.there.0.borrow().dropped.contains(&script.link));
-        assert_eq!((comes(&mut desk, &token), good(&desk)), (Err(ErrorCode::UnknownToken), 0));
-    }
 }
 
 #[test]

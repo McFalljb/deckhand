@@ -6,8 +6,7 @@ pub mod rows;
 
 use std::{
     any::{Any, TypeId, type_name},
-    collections::HashMap,
-    hash::{BuildHasherDefault, Hasher},
+    collections::BTreeMap,
     marker::PhantomData,
     ops::{Index, IndexMut},
 };
@@ -127,26 +126,9 @@ pub struct Model {
     pub engine: Own,
     domains: &'static Domains,
     slots: Vec<Box<dyn Slot>>,
-    at: Places,
+    /// Where each is.
+    at: BTreeMap<TypeId, usize>,
 }
-/// Where each slot is.
-#[allow(clippy::disallowed_types, reason = "nobody goes through it, so its order is never seen")]
-type Places = HashMap<TypeId, usize, BuildHasherDefault<Itself>>;
-/// (A type's id is a hash already.)
-#[derive(Default)]
-struct Itself(u64);
-impl Hasher for Itself {
-    fn write(&mut self, _: &[u8]) {
-        unreachable!("a type's id is one number")
-    }
-    fn write_u64(&mut self, id: u64) {
-        self.0 = id;
-    }
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
 impl<S: Domain> Index<Key<S>> for Model {
     type Output = S;
     #[inline]
@@ -167,7 +149,7 @@ fn isnt_here(state: &str) -> ! {
 impl Model {
     pub fn new(domains: &'static Domains) -> Self {
         let slots: Vec<_> = domains.parts.iter().map(|part| (part.new)()).collect();
-        let at: Places = slots.iter().enumerate().map(|(at, slot)| ((&**slot as &dyn Any).type_id(), at)).collect();
+        let at: BTreeMap<_, _> = slots.iter().enumerate().map(|(at, slot)| ((&**slot as &dyn Any).type_id(), at)).collect();
         assert_eq!(at.len(), slots.len(), "a domain is in there twice");
         Self { engine: Own::default(), domains, slots, at }
     }

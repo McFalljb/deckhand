@@ -5,6 +5,7 @@ mod holder;
 mod limits;
 mod promises;
 mod rests;
+mod rights;
 mod store;
 mod told;
 

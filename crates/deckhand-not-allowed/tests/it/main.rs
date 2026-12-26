@@ -3,5 +3,5 @@
 
 #[test]
 fn mistakes_that_dont_compile() {
-    trybuild::TestCases::new().compile_fail("tests/not_allowed/*.rs");
+    trybuild::TestCases::new().compile_fail("tests/it/a_*.rs");
 }

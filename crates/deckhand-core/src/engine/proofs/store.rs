@@ -10,7 +10,7 @@ fn every_row_that_was_ever_written_can_be_read() {
     let mut model = Model::new(&crate::ALL);
     let mut names = std::collections::BTreeSet::new();
     for table in model.tables_mut() {
-        let Some(name) = table.kept().filter(|name| *name != "probe") else { continue };
+        let Some(name) = table.kept().filter(|name| !name.starts_with("probe")) else { continue };
         assert!(names.insert(name.to_string()), "two tables are called {name}");
         let lines = std::fs::read_to_string(format!("{folder}/{name}.jsonl")).unwrap_or_else(|_| panic!("there is no example of {name}: stored/{name}.jsonl"));
         assert!(!lines.is_empty(), "{name} has no example");

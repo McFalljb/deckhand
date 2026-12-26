@@ -62,7 +62,7 @@ pub use requests::{in_status, questions};
 use crate::{
     limits::{self, CLIENT_WAIT, REST, UNITS_PER_TURN_MAX, WRITE_AGAIN},
     model::{
-        Domain, Domains, Model,
+        Domain, Domains, Model, Part,
         place::{Place, Words},
         rows::{Change, state},
     },
@@ -401,9 +401,8 @@ impl Core {
             return Ok(());
         }
         // Each in a unit of its own: what goes wrong in one costs the others nothing.
-        let dues = self.model.domains().parts.iter().map(|part| (part.next, part.due));
-        let own: (fn(&Model, Now) -> _, fn(&mut Cx<'_>)) = (Own::next, Own::due);
-        for (next, due) in [own].into_iter().chain(dues) {
+        static OWN: Part = Part::of::<Own>();
+        for Part { next, due, .. } in std::iter::once(&OWN).chain(self.model.domains().parts) {
             if next(&self.model, now).is_some_and(|at| at <= now.mono) {
                 self.unit(None, |cx| {
                     due(cx);

@@ -55,9 +55,9 @@ state! {
         /// What of a script the domains do that this core has.
         words: Loose<(), Words>,
         /// What a core without `policy` lets an agent do.
-        rights: Live<AgentId, AgentRights>,
+        rights: Kept<AgentId, AgentRights> = "probe_rights",
         /// What a core without `activity` has in its bell.
-        bell: Live<NoticeId, NoticeRow>,
+        bell: Kept<NoticeId, NoticeRow> = "probe_bell",
         /// What `engine::stand_in` was told to show.
         shows: Live<ViewName, Views>,
     }
@@ -567,6 +567,7 @@ pub fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
             into.confirmations = Some(all);
         }
         ViewName::Notifications => into.notifications = Some(bell(see)),
+        ViewName::Agents => into.agents = Some(Table::default()),
         ViewName::Client => into.client = views::client(see).into(),
         ViewName::Actions => into.actions = views::actions(see).into(),
         _ => {}

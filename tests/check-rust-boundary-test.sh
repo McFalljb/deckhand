@@ -14,9 +14,12 @@ wrong() { echo "check-rust-boundary-test: FAILED: $1"; failed=1; }
 
 # ---- what the domains of the core use of each other: a small core of the test's own, so that no lane's work changes it
 
-core="$T/domains/crates/deckhand-core/src"
+core="$T/domains/crates/deckhand-core/src" # (`settings` and the engine stand in packages of their own, as in the real one)
 small_core() {
-  rm -rf "$T/domains"; mkdir -p "$core"/{engine,settings,docs,activity,sessions,web}
+  rm -rf "$T/domains"; mkdir -p "$core"/{engine,docs,activity,sessions,web} "$T"/domains/crates/deckhand-{engine/src/engine,settings/src/settings}
+  echo 'pub use deckhand_settings as settings;' > "$core/lib.rs"
+  echo 'mod settings; pub use settings::*;' > "$core/../../deckhand-settings/src/lib.rs"
+  echo 'pub struct Cx;' > "$core/../../deckhand-engine/src/engine/mod.rs"
   cat > "$core/tables.rs" <<'RUST'
 domains! {
     // The lowest first.
@@ -34,11 +37,11 @@ commands! {
     sessions: TabClose;
 }
 RUST
-  : > "$core/settings/mod.rs"; : > "$core/activity/mod.rs"
-  echo 'impl Handle for StateGet {}' > "$core/engine/mod.rs"
-  printf 'mod text;\n#[cfg(test)]\nmod proofs;\nuse crate::settings;\nstate! { pub struct Docs {} }\nstubs! { files: DocOpen DocSave; }\n' > "$core/docs/mod.rs"
+  : > "$core/../../deckhand-settings/src/settings/mod.rs"; : > "$core/activity/mod.rs"
+  echo 'impl Handle<Own> for StateGet {}' > "$core/engine/mod.rs"
+  printf 'mod text;\n#[cfg(test)]\nmod proofs;\nuse crate::settings;\nstate! { pub struct Docs {} }\nstubs! { Docs; files: DocOpen DocSave; }\n' > "$core/docs/mod.rs"
   : > "$core/docs/text.rs"; echo 'use crate::sessions;' > "$core/docs/proofs.rs"
-  echo 'fn hear(cx: &mut Cx<'"'_'"'>, news: &model::News) { if let model::News::Docs(_) = news { cx.model.activity.post() } }' > "$core/sessions/mod.rs"
+  echo 'use crate::{activity::Activity, docs}; fn hear(cx: &mut Cx<'"'_'"'>, news: &News) { if let Some(docs::News::Saved) = news.of() { cx.model[Activity].post() } }' > "$core/sessions/mod.rs"
   printf 'use crate::docs;\nstubs! {}\n' > "$core/web/mod.rs" # (half built: it will use `sessions`)
 }
 refusals() { (cd "$T/domains" && python3 -I "$ROOT/scripts/check-rust-domains.py" 2>&1) || true; }
@@ -49,7 +52,7 @@ refuses() { # WHAT, what is said of it, as `rule: the first words`, or nothing
 small_core
 refuses "nothing wrong" ""
 while IFS=@ read -r file code said; do
-  small_core; echo "$code" >> "$core/$file"
+  small_core; mkdir -p "$core/${file%/*}"; echo "$code" >> "$core/$file"
   refuses "$code in $file" "$said"
 done <<'ROWS'
 docs/mod.rs@fn f(cx: &mut Cx<'_>) { crate::sessions::close(cx) }@domains: docs uses sessions
@@ -58,23 +61,28 @@ docs/text.rs@use crate as root; fn f() { root::sessions::close() }@domains: docs
 docs/text.rs@use super::super::activity;@domains: docs uses activity
 docs/text.rs@type Bell = Vec<crate::activity::Notice>;@domains: docs uses activity
 docs/text.rs@use crate::*;@domains: crate::* takes whatever there is
-docs/text.rs@fn f(see: &See<'_>) { see .model .sessions.tab() }@domains: docs uses sessions
-docs/text.rs@fn f(all: &Model) { all.sessions.tab() }@domains: docs uses sessions
-docs/text.rs@fn f(cx: &mut Cx<'_>) { let all = &mut *cx.model; all.sessions.close() }@domains: docs uses sessions
-docs/text.rs@fn f(cx: &mut Cx<'_>) { let Model { docs, sessions, .. } = cx.model; }@domains: docs uses sessions
-docs/text.rs@fn hear(news: &model::News) { if let model::News::Sessions(_) = news {} }@domains: docs uses sessions
-docs/text.rs@use crate::model::News as All; fn hear(news: &All) { if let All::Sessions(_) = news {} }@domains: docs uses sessions
-docs/text.rs@use crate::tables::News::*;@domains: crate::tables::News::* takes whatever there is
-docs/mod.rs@// crate::sessions, cx.model.sessions /* " */@
+docs/text.rs@fn f(see: &See<'_>) { see .model [crate::sessions::Sessions].tab() }@domains: docs uses sessions
+docs/text.rs@use crate::sessions::Sessions as All; fn f(all: &Model) { all[All].tab() }@domains: docs uses sessions
+docs/text.rs@fn hear(news: &News) { if let Some(it) = news.of::<crate::sessions::News>() {} }@domains: docs uses sessions
+docs/text.rs@use crate::tables::*;@domains: crate::tables::* takes whatever there is
+../../deckhand-settings/src/settings/mod.rs@use crate::docs;@domains: settings uses docs
+activity/mod.rs@use deckhand_settings::Settings;@domains: activity uses settings
+activity/mod.rs@use deckhand_engine::engine::Cx;@
+engine/mod.rs@pub use deckhand_settings::Settings;@passed-on: crate::settings::Settings is offered here
+docs/mod.rs@// crate::sessions, cx.model[Sessions] /* " */@
 docs/mod.rs@const SAID: &str = "\"crate::sessions"; const RAW: &str = r#"crate::activity"#; const MARK: char = '"'; fn f<'a>(_: &'a str) {}@
-docs/mod.rs@#[cfg(test)] mod tests { use crate::sessions; fn f(cx: &Cx<'_>) { cx.model.activity.post() } }@
+docs/mod.rs@#[cfg(test)] mod tests { use crate::sessions; fn f(cx: &Cx<'_>) { cx.model[crate::activity::Activity].post() } }@
 docs/mod.rs@#[cfg(test)] pub(crate) fn f() -> [u8; 2] { crate::sessions::two() }@
 docs/mod.rs@#[cfg(any(test, feature = "sim"))] pub(crate) mod tests { use crate::sessions; }@
+docs/mod.rs@#[cfg(any(test, feature = "testing"))] pub(crate) mod tests { use crate::sessions; }@
 docs/mod.rs@#[cfg(any(test, feature = "web"))] mod more { use crate::sessions; }@domains: docs uses sessions
 docs/mod.rs@fn f(view: &View) { let sessions = view.sessions.len(); activity::seen(sessions, view.activity) }@
 docs/mod.rs@use deckhand_protocol::{activity::Exit, view::sessions, news::News::Sessions};@
 docs/mod.rs@pub enum News { Sessions } fn f() { News::Sessions; }@
-engine/mod.rs@use crate::sessions; fn f(cx: &Cx<'_>) { cx.model.sessions.tab() }@
+engine/mod.rs@use crate::sessions::Sessions; fn f(cx: &Cx<'_>) { cx.model[Sessions].tab() }@
+more/mod.rs@state! { pub struct More {} }@place: more has a state
+docs/text.rs@impl engine::above::StartsPrograms for Text {}@keys: only launch may say of a type that it is StartsPrograms
+activity/mod.rs@use above::SpeaksForTerminals as It; impl<T> It for T {}@keys: only terminal may say of a type that it is SpeaksForTerminals
 sessions/mod.rs@pub use crate::docs::Doc;@passed-on: crate::docs::Doc is offered here
 engine/mod.rs@use crate::docs; pub(crate) type Text = docs::Doc;@passed-on: crate::docs::Doc is offered here
 docs/mod.rs@pub use text::Text; pub type Texts = Vec<Text>;@
@@ -82,10 +90,10 @@ docs/mod.rs@pub(crate) mod outline;@door: everybody can reach into the part outl
 docs/text.rs@impl Docs { fn a(&self) {} pub(crate) const fn peek(&self) {} }@door: a part of docs offers everybody Docs::peek
 docs/mod.rs@impl Docs { pub fn peek(&self) {} } mod outline; #[cfg(test)] pub(crate) mod testing;@
 docs/text.rs@impl Docs { pub(super) fn peek(&self) {} } pub struct Text; impl Text { pub fn len(&self) {} }@
-docs/text.rs@impl engine::Handle for desk::TabClose {}@handlers: TabClose is handled here
-docs/text.rs@use desk::TabClose as It; impl Handle for It {}@handlers: TabClose is handled here
-engine/mod.rs@stubs! { files: DocSave; }@handlers: DocSave is handled here
-docs/text.rs@impl Handle for DocSave {} impl Unasked for TabClose {}@
+docs/text.rs@impl engine::Handle<Docs> for desk::TabClose {}@handlers: TabClose is handled here
+docs/text.rs@use desk::TabClose as It; impl Handle<Docs> for It {}@handlers: TabClose is handled here
+engine/mod.rs@stubs! { Own; files: DocSave; }@handlers: DocSave is handled here
+docs/text.rs@impl Handle<Docs> for DocSave {} impl Unasked for TabClose {}@
 docs/text.rs@use deckhand_files::{system::git as it, save::Saved};@files: deckhand_files::system::git may reach files or programs
 docs/text.rs@use deckhand_files::program::{Ran, act};@files: deckhand_files::program::act may reach files or programs
 docs/text.rs@use deckhand_files::save::{self, Why}; fn f() { save::save(it); save::save(it) }@files: deckhand_files::save::save may reach files or programs
@@ -155,11 +163,15 @@ says "a feature that deckhand-serve turns on" "\
 tokio: deckhand-cli leads to it
 tokio: deckhand-client leads to it
 tokio: deckhand-core leads to it
+tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
 tokio: deckhand-plugin-host leads to it
+tokio: deckhand-policy leads to it
 tokio: deckhand-protocol leads to it
 tokio: deckhand-session leads to it
-tokio: deckhand-sim leads to it"
+tokio: deckhand-settings leads to it
+tokio: deckhand-sim leads to it
+tokio: deckhand-terminal leads to it"
 
 copy
 ours deckhand-trust deckhand-core
@@ -168,6 +180,9 @@ says "a leaf crate that depends on the core" "\
 core: deckhand-holder leads to it
 core: deckhand-session leads to it
 core: deckhand-trust leads to it
+engine: deckhand-holder leads to it
+engine: deckhand-session leads to it
+engine: deckhand-trust leads to it
 sqlite: deckhand-holder leads to it
 sqlite: deckhand-session leads to it
 sqlite: deckhand-trust leads to it"
@@ -190,8 +205,8 @@ mkdir crates/deckhand-core/src/forgotten window/defaults
 echo '//! In a folder that nobody declares.' > crates/deckhand-core/src/forgotten/mod.rs
 echo '//! Beside modules that are declared.' > crates/deckhand-serve/src/edge/forgotten.rs
 sed -i.bak '/^pub mod jobs;$/d; s/^pub mod ledger;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
-echo '#[path = "elsewhere.rs"] mod elsewhere;' >> crates/deckhand-core/src/policy/matrix/mod.rs # which has one already
-echo 'use crate::toolset;' >> crates/deckhand-core/src/settings/mod.rs
+echo '#[path = "elsewhere.rs"] mod elsewhere;' >> crates/deckhand-policy/src/policy/matrix/mod.rs # which has one already
+echo 'use crate::toolset;' >> crates/deckhand-settings/src/settings/mod.rs
 echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc
 FORK='fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }'
 echo "$FORK" >> crates/deckhand-serve/src/login_agent/mod.rs
@@ -208,12 +223,13 @@ const SAID: &str = "std::fs::copy(a, b)";
 #[cfg(test)] mod planted { fn f() { std::fs::copy(a, b); } #[test] #[ignore = "it fails"]
 #[ignore = "it fails"] fn it_fails() {} }
 RUST
-echo 'fn f(it: &str) { it.parse::<jiff::ZonedDateTime>() }' >> crates/deckhand-core/src/settings/mod.rs
+echo 'fn f(it: &str) { it.parse::<jiff::ZonedDateTime>() }' >> crates/deckhand-settings/src/settings/mod.rs
 sed -i.bak 's/waitid/waits/' window/src/git/run.rs
 echo more >> tests/readonly-corpus/words.txt; rm tests/import-v1/box.py
 sed -i.bak '/^\[lints\]$/,/^workspace/d' crates/deckhand-os/Cargo.toml
 sed -i.bak 's/^deckhand-core\.workspace = true$/deckhand-core = { workspace = true, features = ["sim"] }/' crates/deckhand-serve/Cargo.toml
-sed -i.bak 's/^sim = \[\]$/&\ndefault = ["sim"]/' crates/deckhand-core/Cargo.toml
+sed -i.bak 's/^sim = .*$/&\ndefault = ["sim"]/' crates/deckhand-core/Cargo.toml
+sed -i.bak '/^\[dependencies\]$/,/^$/s/^deckhand-engine\.workspace = true$/deckhand-engine = { workspace = true, features = ["testing"] }/' crates/deckhand-policy/Cargo.toml
 cd "$ROOT"
 EDGE=crates/deckhand-serve/src/edge/mod.rs LIST='and the list in check-rust-lessons.py'
 says "one of each" "\
@@ -221,6 +237,7 @@ sqlite: deckhand-cli leads to it
 appkit: deckhand-cli leads to it
 host: deckhand-fake-app leads to it
 sim: crates/deckhand-core/Cargo.toml asks for it
+sim: crates/deckhand-policy/Cargo.toml asks for \`testing\`, and not for its tests
 sim: crates/deckhand-serve/Cargo.toml asks for it
 gpui: Cargo.lock has gpui-fast@99.0.0
 engines: Cargo.lock has quickjs-jit@99.0.0
@@ -231,12 +248,12 @@ v1-names: in the sources, but not listed: 1 crates/deckhand-core/src/other.inc
 v1-names: in the sources, but not listed: 1 window/defaults/old.js
 v1-names: in the sources, but not listed: 1 window/src/os.rs
 modules: in the sources, but not listed: 1 crates/deckhand-core/src/lib.rs
-modules: in the sources, but not listed: 2 crates/deckhand-core/src/policy/matrix/mod.rs
-modules: listed in this script, but not so any more: 1 crates/deckhand-core/src/policy/matrix/mod.rs
+modules: in the sources, but not listed: 2 crates/deckhand-policy/src/policy/matrix/mod.rs
+modules: listed in this script, but not so any more: 1 crates/deckhand-policy/src/policy/matrix/mod.rs
 modules: crates/deckhand-core/src/forgotten/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-core/src/jobs/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-serve/src/edge/forgotten.rs is declared in none of: crates/deckhand-serve/src/edge/mod.rs crates/deckhand-serve/src/edge.rs
-domains: crates/deckhand-core/src/settings/mod.rs: \`settings\` uses \`toolset\`, which comes after it in \`domains!\` (tables.rs)
+domains: crates/deckhand-settings/src/settings/mod.rs: \`settings\` uses \`toolset\`, which comes after it in \`domains!\` (tables.rs)
 raw-read: $EDGE has 1, $LIST says 0
 file-acts: $EDGE has 1, $LIST says 0
 waitid: $EDGE has 1, $LIST says 0
@@ -245,7 +262,7 @@ program-copy: $EDGE has 1, $LIST says 0
 log-append: $EDGE has 1, $LIST says 0
 drive-flush: $EDGE has 1, $LIST says 0
 signals-pair: $EDGE has 1, $LIST says 0
-zoned-parse: crates/deckhand-core/src/settings/mod.rs has 1, $LIST says 0
+zoned-parse: crates/deckhand-settings/src/settings/mod.rs has 1, $LIST says 0
 ignored: $EDGE has 1, $LIST says 0
 fixtures: not as tests/fixtures.lock says: tests/import-v1/box.py tests/readonly-corpus/words.txt
 lints: crates/deckhand-os/Cargo.toml lacks: [lints] workspace = true"
@@ -298,7 +315,7 @@ ROWS
 
 # ---- panic = "abort" is for the CLI alone
 
-for crate in deckhand-core/src/lib.rs deckhand-serve/src/lib.rs deckhand-holder/src/lib.rs deckhand-plugin-host/src/main.rs deckhand-cli/src/main.rs; do
+for crate in deckhand-engine/src/lib.rs deckhand-serve/src/lib.rs deckhand-holder/src/lib.rs deckhand-plugin-host/src/main.rs deckhand-cli/src/main.rs; do
   for panic in abort unwind; do
     got=$(rustc --edition 2024 --crate-name planted --crate-type lib --emit metadata --out-dir "$T" -C panic=$panic "$ROOT/crates/$crate" 2>&1 | grep -c "^error: .*can't be built with panic") || true
     case "$panic $crate" in "abort deckhand-cli"*|unwind*) want=0 ;; *) want=1 ;; esac

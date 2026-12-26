@@ -35,6 +35,15 @@ macro_rules! domains {
         }
         /// All of them, in this order.
         const PARTS: &[Part] = &[$( $(#[$m])* Part::of::<crate::$name::$state>() ),*];
+        /// Everybody who has a state is in the core, or `cx.model[...]` panics with the name of the one that isn't.
+        #[test]
+        fn each_domain_has_its_place() {
+            let mut model = crate::model::Model::new(&ALL);
+            $( $(#[$m])* {
+                let _: &crate::$name::$state = &model[crate::$name::$state];
+                let _: &mut crate::$name::$state = &mut model[crate::$name::$state];
+            } )*
+        }
     };
 }
 domains! {

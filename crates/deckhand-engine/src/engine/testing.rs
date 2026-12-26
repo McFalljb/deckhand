@@ -700,6 +700,7 @@ macro_rules! desk {
                 Self($crate::engine::testing::Desk::of(setup, cast))
             }
             /// Its files are real ones, in this folder. The store and all else is made up as ever.
+            #[allow(dead_code, reason = "not every package has a test with real files")]
             pub fn on_this_machine(root: &std::path::Path) -> Self {
                 Self($crate::engine::testing::Desk::of_this_machine(root, &$cast))
             }

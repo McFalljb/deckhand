@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # What each Rust program may be built from (docs/plans/rust-core-rewrite.md §3.1). It reads manifests,
 # lockfiles and sources, and compiles nothing. Fails if:
-#   tokio, sqlite, appkit, host, core
+#   tokio, sqlite, appkit, host, core, engine
 #             a crate leads to one of these that isn't on its list below, in the workspace as it is built
 #             whole: a feature that one crate turns on is on for all
-#   sim       a manifest but deckhand-sim's asks for `sim`, the world that the tests make up: it would be in a program
+#   sim       a manifest but deckhand-sim's asks for `sim`, the world that the tests make up: it would be in a program. Or one asks
+#             for `testing`, what a package of the core has of that world, and not only for its tests
 #   gpui      the root Cargo.lock has a GPUI crate
 #   engines   a lockfile has another JavaScript engine than its own: two copies of QuickJS export the same
 #             names. The root's is deckhand-plugin-host's, compiled from vendor/; the window's is quickjs-jit
@@ -14,7 +15,7 @@
 #   modules   a source file that no `mod` declares, which would never be compiled, or a #[path], which
 #             could hide one
 #   lints     a crate without the workspace's lints
-# and what the domains of deckhand-core use of each other: scripts/check-rust-domains.py, whose head names its rules
+# and what the domains of the core use of each other: scripts/check-rust-domains.py, whose head names its rules
 # and what once went wrong is written again: scripts/check-rust-lessons.py
 #
 #   scripts/check-rust-boundary.sh [ROOT]   ROOT: the tree to check (default: this one; the test,
@@ -41,12 +42,20 @@ only() { # RULE PATTERN CRATE...: no other crate of ours leads to a package with
   done
 }
 only tokio '(tokio|mio|hyper|axum|quinn)(-.*)?' deckhand-serve
-only sqlite 'rusqlite|(lib)?sqlite.*' deckhand-files deckhand-core deckhand-serve deckhand-sim
+CORE='deckhand-core deckhand-serve deckhand-sim' ENGINE='deckhand-engine deckhand-settings deckhand-policy deckhand-terminal'
+# shellcheck disable=SC2086 # lists of crates
+only sqlite 'rusqlite|(lib)?sqlite.*' deckhand-files $ENGINE $CORE
 only appkit 'cocoa.*|appkit.*|objc2-app-kit' deckhand-serve
 only host 'deckhand-plugin-host' deckhand-plugin-host
-only core 'deckhand-core' deckhand-core deckhand-serve deckhand-sim
+# shellcheck disable=SC2086
+only core 'deckhand-core' $CORE
+# shellcheck disable=SC2086
+only engine 'deckhand-engine' $ENGINE $CORE
 for manifest in Cargo.toml crates/*/Cargo.toml; do
   [ "$manifest" = crates/deckhand-sim/Cargo.toml ] || ! grep -qE '"([^"]*/)?sim"' "$manifest" || fail sim "$manifest asks for it"
+  # (what a feature called `sim` or `testing` itself turns on is that world, too)
+  awk '/^\[/{tests = /dev-dependencies/} !tests && !/^(sim|testing) = / && /"([^"]*\/)?testing"/{found = 1} END{exit !found}' "$manifest" &&
+    fail sim "$manifest asks for \`testing\`, and not for its tests"
 done
 
 ENGINES='.*quickjs.*|boa_engine|deno_core|mozjs.*|(rusty_)?v8'
@@ -80,7 +89,7 @@ uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 # what the importer makes of v1's settings, since two of either could say different things. Whoever wants another `#[path]` puts
 # the module where Rust looks for it.)
 uses modules '#!?\[[^]]*path *= *"[^"]*"' '
-1 crates/deckhand-core/src/policy/matrix/mod.rs
+1 crates/deckhand-policy/src/policy/matrix/mod.rs
 1 crates/deckhand-protocol/tests/v1/mod.rs
 ' 'crates/*.rs'
 

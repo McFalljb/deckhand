@@ -437,8 +437,8 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, ChildRecord
     let epoch = Some(cx.model.engine.epoch());
     let held = children.keys().copied().filter(|child| matches!(written(cx.model, *child).0, Some(Err(Unread)))).collect();
     cx.model.launch.held.insert((), held);
-    for (child, kind, record) in all {
-        let fate = terminal::fate(record);
+    for (child, kind, _) in all {
+        let fate = children[child];
         // (nobody here knows of it: its tab has closed, or an older store was put back)
         if written(cx.model, *child).0.is_none() {
             cx.release_child(Sole(()), *child);

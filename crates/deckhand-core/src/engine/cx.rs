@@ -429,7 +429,7 @@ impl Cx<'_> {
         let is_terminal = matches!(launch.role, Role::Terminal(_));
         self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)?;
         if is_terminal {
-            terminal::is_to_start(self, child);
+            terminal::starts_with(self, child, None);
         }
         Ok(())
     }

@@ -6,10 +6,10 @@
 //! - `size_for`: what a new terminal starts with. If the command said that its pane isn't laid out yet, wait for `News::Panes`.
 //! - `room_for`: how much room all panes together have, chosen the same way.
 //! - `scrolls_down`: whoever types into a terminal for somebody says so.
-//! - `starts_with`: whoever starts a terminal says what `size_for` said, in the same unit.
+//! - `starts_with`: whoever starts a terminal says what `size_for` said, right after `launch::start`.
 //!
-//! **Between the child behind a terminal** (`child`) **and all the rest of it** stand `begins`, `prints` for every slice of its output,
-//! `shows_new` after so many of them, `is_anew` if some is missing, and `ends`.
+//! **Whether a terminal is there says its row in `children`, and nothing else does.** `screens` is only its memory, and stays for one
+//! turn more: a command that lets it go can still be refused. So everybody asks `screen`.
 
 mod child;
 mod look;
@@ -36,7 +36,6 @@ use deckhand_protocol::{
     id::{PaneId, TabId},
     message::{Facts, Panes},
     settings::SettingName,
-    text::Wall,
 };
 
 use child::Child;
@@ -47,7 +46,7 @@ use tail::Tail;
 use typing::Typing;
 use viewers::{At, Shown, Viewer};
 pub use viewers::{attach, detach, flows, said_on, scrolls_down};
-use vt::{Read, Vt};
+use vt::Vt;
 
 use crate::{
     engine::{
@@ -64,7 +63,7 @@ state! {
     pub struct Terminals {
         /// The holder that there is a link to.
         holder: Live<(), Instance>,
-        /// The terminals that the holder was asked to start, and hasn't said a word of.
+        /// The terminals that the holder was asked to start, until their programs run.
         starts: Live<ChildKey, Option<StartsWith>>,
         /// Those that it has, and that somebody wants.
         children: Live<ChildKey, Child>,
@@ -84,7 +83,7 @@ state! {
         last_size: Live<(), Size>,
         /// No picture is made before that, and none for these before their own time.
         pictures_from: Live<(), Moment>,
-        /// Only news changes these.
+        /// Only news changes these. See above: `screen`.
         screens: Loose<ChildKey, Screen>,
         /// Output that has come, and that its terminal hasn't read.
         waits: Loose<ChildKey, VecDeque<u8>>,
@@ -189,6 +188,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
     let is_gone = |key: &ChildKey| !all.iter().any(|(listed, ..)| listed == key);
     cx.model.terminal.starts.remove_each(|key, _| is_gone(key));
     cx.model.terminal.children.remove_each(|key, _| is_gone(key));
+    cx.model.terminal.shown.remove_each(|_, shown| is_gone(&shown.child));
     for (key, _, record) in all {
         if wants(cx.model, *key) {
             child::listed(cx, *key, record);
@@ -200,12 +200,13 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
     cx.model.terminal.holder.remove(&());
-    cx.model.terminal.screens.values_mut().for_each(|screen| screen.typing.waits_for_its_word());
+    for child in cx.model.terminal.all() {
+        cx.model.terminal.screen_mut(child).expect("it is there").typing.waits_for_its_word();
+    }
     cx.tell(News::HolderGone);
 }
 pub fn holder_has_room(cx: &mut Cx<'_>) {
-    let all: Vec<_> = cx.model.terminal.screens.keys().copied().collect();
-    all.into_iter().for_each(|child| typing::send(cx, child));
+    cx.model.terminal.all().into_iter().for_each(|child| typing::send(cx, child));
     cx.tell(News::HolderHasRoom);
 }
 pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
@@ -218,7 +219,7 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
         }
         ToCore::Output { key, piece } => child::printed(cx, key, piece),
         ToCore::Refused { key: Some(key), code: Code::InputFull | Code::Gap, .. } => {
-            if let Some(screen) = cx.model.terminal.screens.get_mut(&key) {
+            if let Some(screen) = cx.model.terminal.screen_mut(key) {
                 screen.typing.waits_for_its_word();
             }
         }
@@ -228,13 +229,10 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
     }
 }
 fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
-    if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
-        screen.typing.stands(record.input, has_ended(record));
+    if let Some(screen) = cx.model.terminal.screen_mut(child) {
+        screen.typing.stands(record.input, record.process != Process::Running);
         typing::send(cx, child);
     }
-}
-fn has_ended(record: &ChildRecord) -> bool {
-    matches!(record.process, Process::Ended { .. } | Process::Failed { .. })
 }
 pub fn fate(record: &ChildRecord) -> Fate {
     match record.process {
@@ -254,7 +252,9 @@ fn exit(record: &ChildRecord) -> Option<Option<Exit>> {
 }
 /// If it has ended, and all that it printed is read.
 fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
-    if let Some(exit) = exit(record).filter(|_| cx.model.terminal.is_over(child)) {
+    let (Some(exit), Process::Ended { out_end, .. }) = (exit(record), &record.process) else { return };
+    // (of one that has no terminal here nobody reads any output)
+    if cx.model.terminal.children.get(&child).is_none() || *out_end <= cx.model.terminal.read(child) {
         child::says_its_end(cx, child, exit);
         cx.tell(News::Exited { child, exit });
     }
@@ -293,46 +293,26 @@ fn begins(cx: &mut Cx<'_>, child: ChildKey, vt: Vt, offset: u64, record: &ChildR
     }
     let who = shown_by.and_then(|link| cx.model.engine.links().find(|(id, _)| **id == link)).and_then(|(_, link)| link.caller.clone());
     let decides = who.map(|who| size::Decides { who, at: None });
-    let typing = Typing::new(record.input, has_ended(record));
+    let typing = Typing::new(record.input, record.process != Process::Running);
     cx.model.terminal.screens.insert(child, Screen { vt, tail: Tail::new(offset), typing, decides, has_keyboard: false, unanswered: 0 });
 }
 /// What its terminal shows doesn't follow from what was printed before `offset`: whoever looks gets a picture of it. What was typed
 /// stays, and how much of it was taken, and who decides over the size.
 fn is_anew(cx: &mut Cx<'_>, child: ChildKey, offset: u64) {
-    let screen = cx.model.terminal.screens.get_mut(&child).expect("whoever asks has looked");
+    let screen = cx.model.terminal.screen_mut(child).expect("whoever asks has looked");
     screen.tail = Tail::new(offset);
     screen.typing.is_shown_anew();
     viewers::is_shown_anew(cx, child);
 }
-/// The next slice of its output. Who looks isn't shown it yet.
-fn prints(cx: &mut Cx<'_>, child: ChildKey, bytes: &[u8], read: Read, now: Wall) {
-    let Some(screen) = cx.model.terminal.screens.get_mut(&child) else { return };
-    let heard = screen.vt.feed(bytes, read, now);
-    screen.tail.printed(bytes);
-    screen.answers(&heard.answers);
-    typing::send(cx, child);
-}
-/// Everybody who looks is shown what it printed. No unit ends before that.
-fn shows_new(cx: &mut Cx<'_>, child: ChildKey) {
-    viewers::show(cx, child);
-}
-/// There is nothing of it any more. That is the last that is said of it: no tab shows it, and whoever looked is told.
-fn ends(cx: &mut Cx<'_>, child: ChildKey) {
-    viewers::ends(cx, child);
-    cx.model.terminal.screens.remove(&child);
-    cx.model.terminal.no_picture.retain(|(of, _), _| *of != child);
-}
 
-/// The holder is asked to start this terminal. Only then does anybody here listen to what it says of it.
-pub fn is_to_start(cx: &mut Cx<'_>, child: ChildKey) {
-    cx.model.terminal.starts.insert(child, None);
+/// The holder is asked to start this terminal: only then does anybody here listen to what it says of it. `it`: what `size_for` said,
+/// if anybody asked. Whoever shows its pane decides over its size.
+pub fn starts_with(cx: &mut Cx<'_>, child: ChildKey, it: Option<StartsWith>) {
+    cx.model.terminal.starts.insert(child, it);
 }
-/// What `size_for` said for the one that `launch::start` has just begun: whoever shows its pane decides over its size.
-pub fn starts_with(cx: &mut Cx<'_>, child: ChildKey, it: StartsWith) {
-    cx.model.terminal.starts.insert(child, Some(it));
-}
-/// Nobody wants it any more. (This can still be refused, so its terminal goes in the next turn: `goes_on`.)
+/// Nobody wants it any more: it isn't there from now on, and no tab shows it. (Its memory goes in the next turn: `goes_on`.)
 pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
+    cx.model.terminal.shown.remove_each(|_, shown| shown.child == child);
     cx.model.terminal.starts.remove(&child);
     cx.model.terminal.children.remove(&child);
 }
@@ -350,6 +330,16 @@ pub struct Front {
 }
 
 impl Terminals {
+    /// This terminal, if it is there.
+    fn screen(&self, child: ChildKey) -> Option<&Screen> {
+        self.children.get(&child).and_then(|_| self.screens.get(&child))
+    }
+    fn screen_mut(&mut self, child: ChildKey) -> Option<&mut Screen> {
+        self.children.get(&child).and_then(|_| self.screens.get_mut(&child))
+    }
+    fn all(&self) -> Vec<ChildKey> {
+        self.children.iter().map(|(child, _)| *child).collect()
+    }
     /// The holder that there is a link to.
     pub fn holder(&self) -> Option<Instance> {
         self.holder.get(&()).copied()
@@ -360,7 +350,8 @@ impl Terminals {
     }
     /// When `goes_on` has something to do.
     pub fn work_at(&self) -> Option<Moment> {
-        if self.children_have_work() { Some(Moment(0)) } else { self.next_work() }
+        let reads = !self.waits.is_empty() || !self.repaints.is_empty() || self.let_go().next().is_some();
+        if reads { Some(Moment(0)) } else { self.next_work() }
     }
     /// Whether this client has said how large it shows the pane.
     pub fn shows_pane(&self, link: LinkId, pane: PaneId) -> bool {

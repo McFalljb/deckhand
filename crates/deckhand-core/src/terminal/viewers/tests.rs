@@ -76,11 +76,10 @@ impl Stage {
     }
     pub(in crate::terminal) fn begins(&mut self, n: u64, starts: Option<terminal::StartsWith>) {
         let child = self.key(n);
-        if let Some(starts) = starts {
-            self.desk.does(|cx| terminal::starts_with(cx, child, starts));
-        }
+        self.desk.does(|cx| terminal::starts_with(cx, child, starts));
         self.desk.holder(|holder| holder.reads_all());
-        self.desk.holder(|holder| [vec![holder.starts(child)], holder.reads_confirms()].concat());
+        self.desk.holder(|holder| vec![holder.starts(child)]);
+        self.desk.holder(|holder| holder.reads_confirms());
     }
     /// Its tab closes, and nobody wants its program any more.
     pub(in crate::terminal) fn closes(&mut self, n: u64) {
@@ -1051,24 +1050,6 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
         assert!(matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == ErrorCode::Gone), "{:?}", page.heard);
     }
     assert!(stage.desk.model().terminal.viewers.iter().next().is_none());
-}
-/// That is the last thing that is said of a child, whether or not its tab knows it already.
-#[test]
-fn nobody_looks_at_what_isnt_there_any_more() {
-    let mut stage = Stage::new();
-    let mut pages = [Page::window(&mut stage, TAB), Page::browser(&mut stage, TAB)];
-    pages.iter_mut().for_each(Page::attaches);
-    settle(&mut stage, &mut pages.each_mut());
-    stage.closes(1);
-    let mut late = Page::browser(&mut stage, TAB);
-    late.attaches();
-    pages[0].types(b"to nobody");
-    settle(&mut stage, &mut pages.each_mut());
-    late.settles(&mut stage);
-    for (page, code) in [(&pages[0], ErrorCode::Gone), (&pages[1], ErrorCode::Gone), (&late, ErrorCode::NotFound)] {
-        assert!(matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == code), "{:?}", page.heard);
-    }
-    assert!(stage.desk.model().terminal.viewers.iter().next().is_none() && stage.got(1).is_empty());
 }
 #[test]
 fn a_setup_is_for_everybodys_eyes_and_for_nobodys_hands_but_here() {

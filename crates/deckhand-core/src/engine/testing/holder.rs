@@ -90,7 +90,7 @@ pub struct Scripted {
     /// What the core has told it, and it hasn't read.
     on_its_way: VecDeque<Vec<u8>>,
     /// The same, of how far the core has whose output. (Apart from the rest: nothing else that it is told has to do with it.)
-    confirms: Vec<(ChildKey, u64)>,
+    pub confirms: Vec<(ChildKey, u64)>,
     children: BTreeMap<ChildKey, Child>,
     /// All that it was asked, in its order.
     pub asked: Vec<Asked>,
@@ -206,7 +206,8 @@ impl Scripted {
             ToHolder::Spawn { key, launch } => {
                 self.asked.push(Asked::Spawn(key));
                 // (the key of one that is there starts nothing)
-                self.children.entry(key).or_insert_with(|| Child::new(launch));
+                // (and the core there is sent what it prints from the first byte on)
+                self.children.entry(key).or_insert_with(|| Child { sent: Some(0), ..Child::new(launch) });
                 vec![self.says(key)]
             }
             ToHolder::Release { key } => {

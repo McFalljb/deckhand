@@ -255,6 +255,7 @@ pub static REPLIES: &[&Is] = &[
     &NoteReply, // memory.pin
     &NoteReply, // memory.lock
     &NoteReply, // memory.move
+    &Done, // memory.undo
     &SqlReply, // memory.sql
     &Done, // memory.rebuild
     &Done, // memory.set_enabled
@@ -475,7 +476,7 @@ pub static FileFindReply: Is = Record(&[must("loading", &Truth), must("more", &N
 pub static FileListReply: Is = Record(&[must("entries", &List(&FileEntry)), must("git_pending", &Truth), may("more", &Number), must("path", &Text(Others)), may("problem", &Text(Others))]);
 pub static FileShowReply: Is = Record(&[must("already_open", &Truth), must("path", &Text(Others)), must("session", &Ident("session")), must("shown_as", &Choice), must("tab", &Ident("tab"))]);
 pub static FileTrashReply: Is = Record(&[must("failed", &List(&PathProblem)), must("trashed", &List(&TrashedFile))]);
-pub static ForgetReply: Is = Record(&[must("change", &Ident("change")), must("note", &Ident("note")), may("still_in", &List(&Ident("conversation")))]);
+pub static ForgetReply: Is = Record(&[may("also", &List(&Ident(""))), must("change", &Ident("change")), must("note", &Ident("note")), may("still_in", &List(&Ident("conversation")))]);
 pub static GrantGroupRow: Is = Record(&[must("changes", &Number), must("grant", &Ident("grant")), must("group", &Ident("change")), must("last", &Moment), must("opened", &Moment), must("state", &Choice), must("target", &Text(Others))]);
 pub static GrantReply: Is = Record(&[must("grant", &Ident("grant"))]);
 pub static GrantRow: Is = Record(&[must("actions", &List(&Choice)), must("created", &Moment), may("ended", &Moment), must("grant", &Ident("grant")), must("harness", &Ident("")), may("last_used", &Moment), must("lasts", &Choice), must("profile", &Text(Others)), must("state", &Choice), must("targets", &List(&Text(Others)))]);

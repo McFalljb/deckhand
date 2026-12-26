@@ -207,8 +207,8 @@ fn authority() -> String {
         let mut is: Vec<_> = facts(target.is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
         let flags = [("harmless", target.harmless), ("shell", to.shell), ("opens_tabs", opens_tabs)];
         is.extend(flags.into_iter().filter(|(_, there)| *there).map(|(name, _)| name));
-        // (the same decision for every area and act)
-        let scales = json!([role, to.level, to.control, to.reach, to.capability(Capability::Files), to.act(Act::Delete), to.confinement, target.at]);
+        // (the same decision for every area and act, but for the second of two acts: the last word)
+        let scales = json!([role, to.level, to.control, to.reach, to.capability(Capability::Files), to.act(Act::Delete), to.confinement, target.at, to.act(Act::CurateNotes)]);
         json!([command, scales, is, answer(&decide(Asker::Agent(&rights), command, &target))]).to_string()
     };
     let by_chance = (0..800).map(|_| {
@@ -222,7 +222,7 @@ fn authority() -> String {
         example(command, role, opens_tabs, &Bounds { confinement, shell, ..all_of(level, control, reach, capability, act) }, target)
     });
     let mut examples: Vec<_> = by_chance.collect();
-    // Two commands have a rule of their own, and chance doesn't get there.
+    // Three commands have a rule of their own, and chance doesn't get there.
     for (confinement, shell) in Confinement::ALL.iter().flat_map(|confinement| [false, true].map(|shell| (*confinement, shell))) {
         let to = Bounds { confinement, shell, ..all_of(Level::Free, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow) };
         examples.extend(all_facts(About::App).into_iter().map(|is| example(CommandName::AppRestart, AgentRole::TabAgent, false, &to, Target::new(Reach::OwnSession, is))));
@@ -230,6 +230,14 @@ fn authority() -> String {
     for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(move |level| (*role, *level))) {
         let to = all_of(level, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow);
         examples.extend(all_facts(About::HarnessSetting).into_iter().map(|is| example(CommandName::AgentConfigure, role, false, &to, Target::new(Reach::AllLocal, is))));
+    }
+    for (role, level, act, also) in AgentRole::ALL
+        .iter()
+        .flat_map(|role| [Level::Balanced, Level::Free].into_iter().flat_map(move |level| Decision::ALL.iter().flat_map(move |act| Decision::ALL.iter().map(move |also| (*role, level, *act, *also)))))
+    {
+        let mut to = all_of(level, Control::Deckhand, Reach::AllLocal, Decision::Allow, act);
+        to.acts.insert(Act::CurateNotes, also);
+        examples.extend(all_facts(About::NewNote).into_iter().map(|is| example(CommandName::MemoryNote, role, false, &to, Target::new(Reach::OwnSession, is))));
     }
     lines(json!({ "scales": scales() }), &[("commands", commands.collect()), ("examples", examples), ("users", user_examples())])
 }

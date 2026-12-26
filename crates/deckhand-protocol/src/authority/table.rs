@@ -296,6 +296,7 @@ pub const fn of(command: CommandName) -> Row {
         MemoryNote => own(Memory, NewNote).act(WriteNote).no_scripts(),
         MemoryForget => own(Memory, Shared).act(CurateNotes).no_scripts().users(HERE),
         MemoryPin => own(Memory, Shared).act(CurateNotes).asks(Asks::UnlessFree).no_scripts().users(HERE),
+        MemoryUndo => own(Memory, Shared).act(CurateNotes).no_scripts(),
         MemoryLock | MemorySetEnabled => user(HERE),
         MemoryMove => deckhand(HERE, Memory, Shared).act(CurateNotes),
         MemorySql => deckhand(ALL, Memory, Deckhand),

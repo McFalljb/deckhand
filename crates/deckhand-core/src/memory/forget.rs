@@ -1,15 +1,8 @@
 //! What was forgotten. **Its text isn't here,** only a print of it: how long it is, a sum that can be rolled over another text, and its
 //! SHA-256. So it is known again, also in the middle of a longer text, and nobody can read it here.
 //!
-//! | When | How it stands |
-//! |---|---|
-//! | The unit in which the change of the file begins | `Begun`: nobody finds or saves it from now on, wherever the change is |
-//! | It is done | `Forgotten` |
-//! | It broke off and went back, or the core was killed before it began | gone |
-//! | The user undoes it | `Lifted`. If they undo that, too, it is forgotten again |
-//!
 //! It goes by whose the note was. Another project may have written down the same by itself: that one stays, and nobody there is told that
-//! somebody else has forgotten it.
+//! somebody else has forgotten it. A row goes only with the undo of the very change that made it.
 
 use std::collections::BTreeMap;
 
@@ -21,12 +14,12 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
-use super::{Memory, Owner, scan::on_one_line};
-use crate::{
-    engine::{Cx, UnitNo},
-    ledger,
-    model::Model,
+use super::{
+    Memory, News, Owner,
+    note::{Note, writes},
+    scan::on_one_line,
 };
+use crate::{engine::Cx, model::Model};
 
 /// In bytes. One that is shorter says nothing, and from the second one on it is also found within a longer text.
 const COUNTS_FROM: usize = 3;
@@ -39,20 +32,9 @@ pub struct Forgotten {
     pub(super) owner: Option<Owner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<Print>,
-    /// The notes that it was: an import passes them over, whatever they say by then.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    notes: Vec<NoteId>,
-    stands: Stands,
-    /// The change that says so. `None`: none does any more, or it was brought in.
+    /// The note that it was: an import passes it over, whatever it says by then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    by: Option<ChangeId>,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Stands {
-    Begun,
-    Forgotten,
-    Lifted,
+    note: Option<NoteId>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Print {
@@ -95,93 +77,77 @@ pub fn folded(text: &str) -> String {
     on_one_line(text).chars().filter_map(|letter| letter.to_lowercase().next()).collect()
 }
 
+/// Whether one of these is said here: as all of it, or within it.
+fn says_one_of(text: &str, prints: impl Iterator<Item = Print>) -> bool {
+    let text = folded(text).into_bytes();
+    let mut by_length: BTreeMap<usize, Vec<Print>> = BTreeMap::new();
+    prints.for_each(|print| by_length.entry(print.bytes as usize).or_default().push(print));
+    by_length.iter().any(|(length, prints)| {
+        let is_one = |(at, sum): (usize, u64)| prints.iter().any(|print| print.sum == sum && print.hash.0[..] == sha2::Sha256::digest(&text[at..at + length])[..]);
+        (*length == text.len() || *length >= WITHIN_FROM && *length < text.len()) && sums(&text, *length).any(is_one)
+    })
+}
+impl Forgotten {
+    /// For whom it was forgotten, and for whoever gets theirs or gives them their own.
+    fn counts_for(&self, owner: &Owner) -> bool {
+        self.owner.as_ref().is_none_or(|its| its.is_for(owner) || owner.is_for(its))
+    }
+}
 impl Memory {
-    /// Whether this very text of theirs was forgotten. So nobody finds it, wherever it stands: also while its line is still there, and if
-    /// somebody has put the file back.
-    pub(super) fn is_hidden(&self, owner: &Owner, text: &str) -> bool {
-        let is_theirs = |it: &Forgotten| it.stands != Stands::Lifted && it.owner.as_ref().is_none_or(|its| its == owner);
-        let mut all = self.forgotten.iter().filter(|(_, it)| is_theirs(it)).filter_map(|(_, it)| it.text).peekable();
-        all.peek().is_some() && Print::of(&folded(text)).is_some_and(|print| all.any(|its| its == print))
+    /// Refused as long as there is something forgotten that nobody can read here: then nobody knows what may be told.
+    pub(super) fn is_readable(&self) -> Result<&Self, Refusal> {
+        let why = "A newer Deckhand has written down here what was forgotten. This one can't read that, so it neither shows nor saves any notes.";
+        if self.forgotten.has_unread() { Err(Refusal::new(ErrorCode::CoreOutdated, why)) } else { Ok(self) }
     }
-    /// **The one place that says whether a text may be saved as theirs:** for a new note, another text, a move and an import. Refused is what
-    /// somebody would find again for whom it was forgotten, also within a longer text.
-    pub(super) fn may_be_saved(&self, owner: &Owner, text: &str) -> Result<(), Refusal> {
-        if self.forgotten.has_unread() {
-            return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written down here what was forgotten. This one can't read that, so it saves no notes."));
-        }
-        let text = folded(text).into_bytes();
-        let counts = |it: &Forgotten| it.stands != Stands::Lifted && it.owner.as_ref().is_none_or(|its| its.is_for(owner) || owner.is_for(its));
-        let mut by_length: BTreeMap<usize, Vec<Print>> = BTreeMap::new();
-        let prints = self.forgotten.iter().filter(|(_, it)| counts(it)).filter_map(|(_, it)| it.text);
-        prints.for_each(|print| by_length.entry(print.bytes as usize).or_default().push(print));
-        let is_there = |(length, prints): (&usize, &Vec<Print>)| {
-            let is_one = |(at, sum): (usize, u64)| prints.iter().any(|print| print.sum == sum && print.hash.0[..] == sha2::Sha256::digest(&text[at..at + length])[..]);
-            (*length == text.len() || *length >= WITHIN_FROM && *length < text.len()) && sums(&text, *length).any(is_one)
-        };
-        if by_length.iter().any(is_there) {
-            return Err(Refusal::new(ErrorCode::Forgotten, "The user has had this forgotten, or something that this text says again."));
-        }
-        Ok(())
+    /// Whether this very text of theirs was forgotten.
+    pub(super) fn is_forgotten(&self, owner: &Owner, text: &str) -> bool {
+        let print = Print::of(&folded(text));
+        print.is_some() && self.forgotten.iter().any(|(_, it)| it.text == print && it.owner.as_ref().is_none_or(|its| its == owner))
     }
-
-    /// In the unit in which the change begins that takes them out of their files.
-    pub(super) fn begins_to_forget(&mut self, change: ChangeId, owner: &Owner, text: &str, notes: Vec<NoteId>) {
-        let row = Forgotten { owner: Some(owner.clone()), text: Print::of(&folded(text)), notes, stands: Stands::Begun, by: Some(change) };
-        assert!(self.forgotten.insert(change, row).is_none(), "{change} forgets two things");
-    }
-    pub(super) fn heard_of(&mut self, news: &ledger::News, at: UnitNo) {
-        // (whoever has read notes before this reads them again)
-        self.changed.insert((), at);
-        match news {
-            ledger::News::Changed(id) => self.stands_anew(*id, |it| it.stands = if it.stands == Stands::Begun { Stands::Forgotten } else { it.stands }),
-            ledger::News::WentBack(id) => drop(self.forgotten.remove_each(|_, it| it.by == Some(*id) && it.stands == Stands::Begun)),
-            // (an undo can be undone, and what it says then is the other way round)
-            ledger::News::Undone { change, by } => self.stands_anew(*change, |it| {
-                it.stands = if it.stands == Stands::Lifted { Stands::Forgotten } else { Stands::Lifted };
-                it.by = *by;
-            }),
-        }
-    }
-    fn stands_anew(&mut self, by: ChangeId, how: impl Fn(&mut Forgotten)) {
-        self.forgotten.change_each(|_, it| {
-            if it.by == Some(by) {
-                how(it)
-            }
-        });
+    pub(super) fn is_forgotten_note(&self, note: &NoteId) -> bool {
+        self.forgotten.iter().any(|(_, it)| it.note.as_ref() == Some(note))
     }
 }
 
-/// This is forgotten for everybody, by whoever brings notes in: its text, the note that it was, or both. That comes before the first note.
+// ---- what others use
+
+/// **The one place that says whether a text may be written down as theirs:** for a note, a move, an undo, an import and a timeline. Refused is
+/// what somebody would find again for whom it was forgotten, also within a longer text.
+pub fn may_be_saved(model: &Model, owner: &Owner, text: &str) -> Result<(), Refusal> {
+    let all = model.memory.is_readable()?.forgotten.iter();
+    if says_one_of(text, all.filter(|(_, it)| it.counts_for(owner)).filter_map(|(_, it)| it.text)) {
+        return Err(Refusal::new(ErrorCode::Forgotten, "The user has had this forgotten, or something that this text says again. Only undoing that brings it back."));
+    }
+    Ok(())
+}
+/// Whether what was forgotten by this change ([`News::Forgotten`]) is said again in a text of theirs.
+pub fn is_forgotten_by(model: &Model, change: ChangeId, owner: &Owner, text: &str) -> bool {
+    model.memory.forgotten.get(&change).filter(|it| it.counts_for(owner)).is_some_and(|it| says_one_of(text, it.text.into_iter()))
+}
+/// Takes this note away, for good. In this very unit nobody finds it any more, and nobody can save it again.
+pub(super) fn forgets(cx: &mut Cx<'_>, id: &NoteId, note: &Note) -> ChangeId {
+    let change = writes(cx, "forgotten", id, None, false);
+    let row = Forgotten { owner: Some(note.owner.clone()), text: Print::of(&folded(&note.text)), note: Some(id.clone()) };
+    cx.model.memory.forgotten.insert(change, row);
+    cx.tell(News::Forgotten(change));
+    change
+}
+/// This is forgotten for everybody, by whoever brings notes in: its text, the note that it was, or both. That comes before the first note, and
+/// takes away what says it by then.
 pub fn brings_forgotten(cx: &mut Cx<'_>, text: &str, note: Option<NoteId>) {
-    let row = Forgotten { owner: None, text: Print::of(&folded(text)), notes: note.into_iter().collect(), stands: Stands::Forgotten, by: None };
-    if (row.text.is_some() || !row.notes.is_empty()) && !cx.model.memory.forgotten.iter().any(|(_, it)| *it == row) {
-        // (it has a number of its own, as if somebody had just done it)
-        let number = cx.new_id();
-        cx.model.memory.forgotten.insert(number, row);
+    let row = Forgotten { owner: None, text: Print::of(&folded(text)), note };
+    if row.text.is_none() && row.note.is_none() || cx.model.memory.forgotten.iter().any(|(_, it)| *it == row) {
+        return;
     }
-}
-
-/// Whether a note may be brought in as theirs: neither its text nor the note itself, by its id, was forgotten.
-pub fn may_be_brought_in(model: &Model, owner: &Owner, note: &NoteId, text: &str) -> Result<(), Refusal> {
-    if model.memory.forgotten.iter().any(|(_, it)| it.stands != Stands::Lifted && it.notes.contains(note)) {
-        return Err(Refusal::new(ErrorCode::Forgotten, "The user has had this note forgotten."));
+    let is_it = |(id, it): &(&NoteId, &Note)| row.note.as_ref() == Some(id) || row.text.is_some() && Print::of(&folded(&it.text)) == row.text;
+    let said: Vec<_> = cx.model.memory.notes.iter().filter(is_it).map(|(id, it)| (id.clone(), it.clone())).collect();
+    for (id, it) in &said {
+        forgets(cx, id, it);
     }
-    model.memory.may_be_saved(owner, text)
-}
-
-/// What the core before this one had begun and never got to: nothing of the change is stored, so nothing was forgotten. And what was lifted by
-/// something that nobody can undo any more says nothing.
-pub(super) fn start(cx: &mut Cx<'_>) {
-    let is_known = |it: &Forgotten| it.by.is_some_and(|by| ledger::is_there(cx.model, by));
-    let gone: Vec<_> = cx.model.memory.forgotten.iter().filter(|(_, it)| it.stands != Stands::Forgotten && !is_known(it)).map(|(id, _)| *id).collect();
-    gone.iter().for_each(|id| drop(cx.model.memory.forgotten.remove(id)));
-}
-pub(super) fn check(model: &Model) {
-    for (id, it) in model.memory.forgotten.iter() {
-        assert!(it.text.is_some() || !it.notes.is_empty(), "{id} says nothing of what was forgotten");
-        let is_begun = it.by.is_some_and(|by| ledger::is_there(model, by) || ledger::is_at_work(model, by));
-        assert!(it.stands != Stands::Begun || is_begun, "{id} is about to be forgotten, and nobody is at it");
-    }
+    // (it has a number of its own, as if somebody had just done it)
+    let number = cx.new_id();
+    cx.model.memory.forgotten.insert(number, row);
+    cx.tell(News::Forgotten(number));
 }
 
 #[cfg(test)]

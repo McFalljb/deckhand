@@ -51,9 +51,10 @@ impl Owner {
 }
 /// An account of a harness, by the real folder of its sign-in and never by its name. `None`: the harness's own, and the only one that
 /// Pi and Copilot have.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SignIn {
     pub harness: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<Place>,
 }
 /// A chat. Under one id two accounts can have different ones.

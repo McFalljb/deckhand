@@ -12,7 +12,7 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Piece, Row, Stands, change::is_at_work, undo};
+use super::{Piece, Row, Stands, change::is_at_work, hears_of, undo};
 use crate::{
     engine::{Cx, Handle, Outcome},
     model::place::{Place, Words},
@@ -34,7 +34,7 @@ impl pages::Row for LedgerRow {
 impl Handle for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
         let changes = &cx.model.ledger.changes;
-        let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind);
+        let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind) && hears_of(cx.caller, row);
         let see = cx.see();
         let line = |(id, row): (&ChangeId, &Row)| {
             let why_not: Option<Refusal> = undo::why_not(cx.model, *id);

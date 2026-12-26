@@ -39,7 +39,7 @@ use deckhand_protocol::{
     view::{Asked, ViewName},
 };
 
-use super::{Change, Image, Ledger, Part, Row, UndoneBy, chosen, is_open};
+use super::{Change, Image, Ledger, Part, Row, chosen, is_open};
 use crate::{
     engine::{
         io::{

@@ -1405,7 +1405,7 @@ fn an_undo_that_waits_writes_over_no_newer_choice() {
         let mut user = desk.window();
         let choose = |cx: &mut Cx<'_>, value: &str, back: &str| {
             cx.model.probe.set("x", value);
-            chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script(back))
+            chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script(back))
         };
         desk.does(|cx| _ = choose(cx, "1", "wait; choose x -"));
         let first = last(&desk);
@@ -1545,7 +1545,7 @@ fn two_waiting_undos_cannot_both_restore_the_same_choice() {
     let mut user = desk.window();
     desk.does(|cx| {
         cx.model.probe.set("x", "1");
-        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("wait; choose x -"));
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script("wait; choose x -"));
     });
     let original = last(&desk);
 
@@ -1565,7 +1565,7 @@ fn an_undo_isnt_in_its_own_way() {
     let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
     desk.does(|cx| {
         cx.model.probe.set("x", "1");
-        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("choose x -; wait"));
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script("choose x -; wait"));
     });
     let original = last(&desk);
     desk.asks(&mut user, LedgerUndo { what: one(original) });
@@ -1988,7 +1988,7 @@ fn whoever_cancels_an_undo_of_many_hears_what_is_undone() {
     let mut desk = Desk::new();
     let mut user = desk.window();
     runs(&mut desk, &mut user, "change /w/a:->A").unwrap();
-    desk.does(|cx| _ = chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("wait; set x -")));
+    desk.does(|cx| _ = chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script("wait; set x -")));
     runs(&mut desk, &mut user, "change /w/b:->B").unwrap();
     let ids: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).collect();
     let request = desk.asks(&mut user, LedgerUndo { what: since(Wall::at(0)) });
@@ -2122,7 +2122,7 @@ fn no_secret_that_somebody_tells_is_stored() {
         let part = Part::Whole { at: Place::new(&format!("/w/b{cut}")).unwrap(), was: Image::Nothing, to: Some(New::File(NewFile { text: b"b".as_slice().into(), mode: 0o644 })) };
         let long = format!("{}{}", words(LINE_CHARS_MAX - 2 - cut), "y".repeat(LINE_CHARS_MAX));
         let [summary, why] = [long, words(5)].map(|text| Some(crate::model::place::Words::new(&text)));
-        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], undone_by: UndoneBy::Anybody, is_kept: true };
+        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], is_kept: true };
         desk.does(|cx| probe::begin_to_change(cx, change, "live came done or live came WHY").unwrap());
         rests(&mut desk);
     }
@@ -2341,7 +2341,7 @@ pub fn what_is_too_large_to_be_kept_isnt_changed() {
     let new = |text: &[u8]| Some(New::File(NewFile { text: text.into(), mode: 0o644 }));
     let mut tries = |part: Part| {
         let parts = vec![whole("/w/a", Image::of_text(b"a"), new(b"b")), part];
-        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary: None, why: None, parts, undone_by: UndoneBy::Anybody, is_kept: true };
+        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary: None, why: None, parts, is_kept: true };
         let mut begun = Ok(());
         desk.does(|cx| begun = probe::begin_to_change(cx, change, "live came done or live came WHY"));
         rests(&mut desk);

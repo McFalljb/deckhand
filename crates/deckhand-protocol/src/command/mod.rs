@@ -721,6 +721,8 @@ commands! {
     "memory.lock" MemoryLock -> NoteReply;
     #[doc = "Give a note to another project, a folder or everyone."]
     "memory.move" MemoryMove -> NoteReply;
+    #[doc = "Put a note back as it was before a change."]
+    "memory.undo" MemoryUndo -> Done;
     #[doc = "Ask the memory index with one SQL query that changes nothing."]
     "memory.sql" MemorySql -> SqlReply;
     #[doc = "Build the memory index again."]

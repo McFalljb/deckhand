@@ -11,19 +11,44 @@ const WITHIN: usize = 88;
 /// A shorter text is in many others by chance.
 const RUNS_MIN: usize = 12;
 
-pub fn are_close(one: &str, other: &str) -> bool {
-    let ((one, ones), (other, others)) = (runs(one), runs(other));
-    let both: usize = one.iter().map(|(run, times)| *times.min(other.get(run).unwrap_or(&0))).sum();
-    let shorter = ones.min(others);
-    2 * both * 100 >= ALIKE * (ones + others) && shorter > 0 || shorter >= RUNS_MIN && both * 100 >= WITHIN * shorter
+/// The runs of one text, that many others are compared with.
+pub struct Runs {
+    /// How often each is in it.
+    all: BTreeMap<[char; 3], usize>,
+    count: usize,
 }
-fn runs(text: &str) -> (BTreeMap<[char; 3], usize>, usize) {
-    let words: Vec<String> = text.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect();
-    let letters: Vec<char> = format!(" {} ", words.join(" ")).chars().collect();
-    let mut all = BTreeMap::new();
-    letters.windows(3).for_each(|run| *all.entry([run[0], run[1], run[2]]).or_default() += 1);
-    // (there are two spaces at least)
-    (all, letters.len() - 2)
+impl Runs {
+    pub fn of(text: &str) -> Self {
+        let (mut all, mut count) = (BTreeMap::new(), 0);
+        each(text, |run| {
+            *all.entry(run).or_default() += 1;
+            count += 1;
+        });
+        Self { all, count }
+    }
+    pub fn are_close(&self, other: &str) -> bool {
+        let (mut left, mut both, mut others) = (BTreeMap::new(), 0, 0);
+        each(other, |run| {
+            others += 1;
+            if let Some(times) = self.all.get(&run) {
+                let left = left.entry(run).or_insert(*times);
+                both += usize::from(*left > 0);
+                *left = left.saturating_sub(1);
+            }
+        });
+        let (all, shorter) = (self.count + others, self.count.min(others));
+        2 * both * 100 >= ALIKE * all && shorter > 0 || shorter >= RUNS_MIN && both * 100 >= WITHIN * shorter
+    }
+}
+fn each(text: &str, mut does: impl FnMut([char; 3])) {
+    let words = text.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty());
+    let mut run = ['\0', '\0', ' '];
+    for letter in words.flat_map(|word| word.chars().flat_map(char::to_lowercase).chain([' '])) {
+        run = [run[1], run[2], letter];
+        if run[0] != '\0' {
+            does(run);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -52,7 +77,9 @@ mod tests {
             ("", "Use pnpm, not npm."),
             ("!", "?"),
         ];
-        let wrong = |all: &[(&'static str, &'static str)], is: bool| all.iter().filter(|(one, other)| are_close(one, other) != is || are_close(other, one) != is).copied().collect::<Vec<_>>();
+        let wrong = |all: &[(&'static str, &'static str)], is: bool| {
+            all.iter().filter(|(one, other)| Runs::of(one).are_close(other) != is || Runs::of(other).are_close(one) != is).copied().collect::<Vec<_>>()
+        };
         assert_eq!((wrong(&same, true), wrong(&others, false)), (vec![], vec![]));
     }
 }

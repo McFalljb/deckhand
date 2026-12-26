@@ -252,7 +252,7 @@ pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusa
 }
 /// The same for a change of files that a script can't say.
 pub fn begin_to_change(cx: &mut Cx<'_>, change: ledger::Change, then: &str) -> Result<(), Refusal> {
-    let (_, on) = ledger::change(cx, change)?;
+    let on = ledger::change(cx, change)?;
     cx.begin(on, Rest(then.into(), PhantomData))
 }
 /// The same for a page that the window opens outside.
@@ -513,7 +513,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let before = cx.model.probe.row(two().0).unwrap_or("-").to_string();
                 cx.model.probe.set(two().0, two().1);
                 let what = Line::new(two().0).unwrap();
-                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, a_script(&format!("choose {} {before}", two().0)));
+                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, |_| a_script(&format!("choose {} {before}", two().0)));
             }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
@@ -571,7 +571,7 @@ fn new(text: &str) -> Option<New> {
 fn changes(cx: &mut Cx<'_>, is_kept: bool, text: &str, saw: Vec<Item>, rest: &str) -> Outcome<Done> {
     let kind = if cx.model.probe.row("kind") == Some("settings") { LedgerKind::Settings } else { LedgerKind::Skill };
     let (action, summary) = (Line::new("saved").unwrap(), Some(Words::new(text)));
-    let (_, on) = ledger::change(cx, ledger::Change { kind, action, summary, why: None, parts: parts(text, saw), undone_by: ledger::UndoneBy::Anybody, is_kept })?;
+    let on = ledger::change(cx, ledger::Change { kind, action, summary, why: None, parts: parts(text, saw), is_kept })?;
     go_on(cx, on, rest)
 }
 #[derive(Debug, Clone, PartialEq)]

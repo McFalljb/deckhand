@@ -246,7 +246,7 @@ fn of_the_table(ordinary: bool) -> BTreeMap<&'static str, usize> {
     let examples: Vec<_> = all(&authority["examples"]).iter().enumerate().filter(|(n, _)| (n % 4 == 0) == ordinary).map(|(_, it)| it).collect();
     let (mut looked, mut left_out) = (BTreeMap::new(), 0);
     for some in examples.chunks(IN_ONE_CORE) {
-        // In these files one word counts for every area, and one for every kind of change.
+        // In these files one word counts for every area, and one for every kind of change but the second of two that one command is.
         let somebody = |[_, words, there, _]: [&Value; 4]| {
             let of = |name: &str| all(there).iter().any(|it| it == name);
             let to = Bounds {
@@ -254,7 +254,7 @@ fn of_the_table(ordinary: bool) -> BTreeMap<&'static str, usize> {
                 control: is(&words[2]),
                 reach: is(&words[3]),
                 capabilities: Capability::ALL.iter().map(|it| (*it, is(&words[4]))).collect(),
-                acts: Act::ALL.iter().map(|it| (*it, is(&words[5]))).collect(),
+                acts: Act::ALL.iter().map(|it| (*it, is(&words[if *it == Act::CurateNotes { 8 } else { 5 }]))).collect(),
                 confinement: is(&words[6]),
                 shell: of("shell"),
             };

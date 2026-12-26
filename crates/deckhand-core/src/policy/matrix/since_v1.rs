@@ -59,8 +59,9 @@ const BY_HAND: &[ByHand] = {
         (&[Balanced], &[Atlas], "pinned @linked_projects..all_local", "memory.note", Ask, "the same"),
         (&[Free], &[Atlas, Job, Tab], "pinned @own_session..same_project", "memory.note", Allow, "the same: except on Free"),
         (&[Free], &[Atlas], "pinned @linked_projects..all_local", "memory.note", Allow, "the same"),
+        (&[Strict], &[Atlas], "", "memory.undo", Ask, "as in v1, where Atlas changed no notes on Strict without a yes"),
         (&[Balanced], &[Job], "", "memory.pin", Deny, "§3.16 B, and nobody is there to say yes to a job"),
-        (&[Strict], &[Job, Tab], "", "memory.pin memory.forget", Deny, "as in v1, where they wrote no notes on Strict, and had neither of these"),
+        (&[Strict], &[Job, Tab], "", "memory.pin memory.forget memory.undo", Deny, "as in v1, where they wrote no notes on Strict, and had neither of these"),
     ]
 };
 

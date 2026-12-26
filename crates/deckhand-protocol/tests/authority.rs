@@ -718,6 +718,7 @@ fn nobody_gets_past_what_confines_them() {
         MemoryForget,
         MemoryPin,
         MemoryMove,
+        MemoryUndo,
         MemorySetRetention,
         MemoryLinkProjects,
         SkillWrite,

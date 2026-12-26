@@ -236,8 +236,11 @@ impl Case {
         self.is(self.of.area).min(given)
     }
     fn of_act(&self) -> Decision {
+        // ("Pin, move or forget notes": to save one with a pin is that, too)
+        let is_two = self.is == Is::NewNote { pinned: true };
         match self.act() {
             None => Decision::Allow,
+            Some(_) if is_two && self.of.act == Chosen::Alone && !self.is_unread() => Decision::Deny,
             Some(_) if self.of.from == From::LessAct => Decision::Deny,
             Some(_) => self.is(self.of.act),
         }

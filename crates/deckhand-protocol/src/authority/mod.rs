@@ -783,7 +783,7 @@ fn by_its_rights(rights: &AgentRights, capability: Capability, control: Control,
         below(it.allows.capabilities.get(&capability)).then_some(PolicyChange::Capability(PolicyCapability { role: it.role, capability, decision: needed }))
     });
     weigh(rights.capability(capability), in_area);
-    if let Some(act) = act {
+    for act in act.into_iter().chain(also(target)) {
         let of_act = rights.lifts(rights.bounds.act(act) >= needed, |it| below(it.allows.acts.get(&act)).then_some(PolicyChange::Act(PolicyAct { role: it.role, act, decision: needed })));
         weigh(rights.act(act), of_act);
     }
@@ -859,6 +859,11 @@ fn act_of(row: &Row, target: &Target) -> Option<Act> {
     let can_be_harmless = matches!(row.act, Some(Act::CloseTab | Act::WriteFiles | Act::WriteLibrary | Act::OpenLink)) && row.effect != Effect::MayStartPrograms;
     let own_agent = matches!((target.is, row.act), (Is::Agent { started: true, .. }, Some(Act::CloseTab | Act::MessageAgent)));
     row.act.filter(|_| !own_agent && !(target.harmless && can_be_harmless))
+}
+
+/// To save a note with a pin is both: to save it, and to pin it.
+fn also(target: &Target) -> Option<Act> {
+    (target.is == Is::NewNote { pinned: true }).then_some(Act::CurateNotes)
 }
 
 fn script(policy: &Policy, row: &Row, target: &Target) -> Outcome {

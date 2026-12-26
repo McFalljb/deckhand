@@ -1,9 +1,8 @@
-//! The tables of the memory. Notes are in files that the user can read (`<owner>.md`), and nothing here replaces
-//! them.
+//! The tables of the memory. Notes, and what was forgotten, are the core's own rows ([`rows`](super::rows)), and nothing here replaces them.
 //!
-//! - [`STORE`] is what exists nowhere else: who owns a file of notes, what was forgotten, which project and account
-//!   a chat belongs to, and v1's history. It survives the end of the program, and a power cut if whoever writes asks for that.
-//! - [`INDEX`] is a cache of the notes, chats and skills, built from their files. Losing it loses nothing.
+//! - [`STORE`] is what exists nowhere else: which project and account a chat belongs to. It survives the end of the program, and a power
+//!   cut if whoever writes asks for that.
+//! - [`INDEX`] is a cache of the notes, chats and skills, built from those rows and files. Losing it loses nothing.
 //!
 //! **The index holds readings:** what was read of one state of one file, and what that very text proved (whose, called what, how old).
 //! 1. A file that has only grown goes on in its reading. Any other change begins a new one, and the old one goes in the same transaction.
@@ -213,20 +212,18 @@ const INDEX_STEPS: [&str; MADE_BY] = {
 };
 
 const STORE_1: &str = "
--- Whose a note is: everyone's, a folder's with all below it, or a project's (its main folder's, for a worktree).
+-- Whose a chat is: everyone's, a folder's with all below it, or a project's (its main folder's, for a worktree).
 -- What nobody can say is unknown, and only the user and Atlas see it.
 CREATE TABLE owner (
   id   INTEGER PRIMARY KEY,
   tag  BLOB NOT NULL UNIQUE DEFAULT (randomblob(8)) CHECK (length(tag) = 8), -- its name in the index
   kind TEXT NOT NULL CHECK (kind IN ('everyone', 'folder', 'project', 'unknown')),
   path TEXT CHECK (substr(path, 1, 1) = '/'),
-  -- the name of its file of notes, without the end. NULL: it has none yet, only chats
-  file TEXT COLLATE NOCASE UNIQUE CHECK (file <> '' AND instr(file, '/') = 0),
   CHECK ((kind IN ('folder', 'project')) = (path IS NOT NULL)),
   UNIQUE (kind, path)
 ) STRICT;
 CREATE UNIQUE INDEX owner_without_path ON owner (kind) WHERE path IS NULL;
-INSERT INTO owner (kind, file) VALUES ('everyone', 'everyone'), ('unknown', 'unknown');
+INSERT INTO owner (kind) VALUES ('everyone'), ('unknown');
 
 -- A chat by its harness's own name for it, for each account that has it. Written when it is first seen, and kept when
 -- the index is built again or its worktree is gone. Two accounts can have different texts under one name.
@@ -240,32 +237,6 @@ CREATE TABLE chat (
   UNIQUE (harness, conversation, account)
 ) STRICT;
 CREATE INDEX chat_owner ON chat (owner);
-
--- What was forgotten, without its text: nobody can save it again, and no import brings it back.
-CREATE TABLE forgotten (
-  id    INTEGER PRIMARY KEY,
-  owner INTEGER REFERENCES owner (id), -- NULL: whoever's it is, like what v1 forgot
-  text  BLOB CHECK (length(text) = 32), -- the SHA-256 of the text as it is compared
-  note  TEXT CHECK (note <> ''), -- the note of v1 that it was
-  at    INTEGER NOT NULL,
-  CHECK (text IS NOT NULL OR note IS NOT NULL)
-) STRICT;
-CREATE UNIQUE INDEX forgotten_text ON forgotten (text, ifnull(owner, 0)) WHERE text IS NOT NULL;
-CREATE UNIQUE INDEX forgotten_note ON forgotten (note) WHERE note IS NOT NULL;
-CREATE INDEX forgotten_owner ON forgotten (owner);
-
--- What v1 kept beside its notes, word for word. The user and Atlas can open it, and no search finds it.
-CREATE TABLE history (
-  id       INTEGER PRIMARY KEY,
-  owner    INTEGER NOT NULL REFERENCES owner (id),
-  kind     TEXT NOT NULL CHECK (kind IN ('summary', 'waiting', 'archived')),
-  source   TEXT NOT NULL UNIQUE, -- its place in v1, so a second import adds nothing twice
-  revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-  at       INTEGER NOT NULL,
-  text     TEXT,
-  CHECK ((kind = 'waiting') = (text IS NULL)) -- a block that still waited for its summary
-) STRICT;
-CREATE INDEX history_owner ON history (owner);
 ";
 
 const TABLES: &str = "

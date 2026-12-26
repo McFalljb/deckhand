@@ -17,6 +17,7 @@ use super::{
     How, Ledger, News, Piece, Row, Stands,
     change::{Start, again, begin, forget_kept, isnt_over},
     check::note,
+    hears_of,
     image::Image,
     work::{Moves, Ours, Text, To, Todo, kept_at, left_at},
 };
@@ -207,7 +208,7 @@ fn begins(cx: &mut Cx<'_>, id: ChangeId) -> Result<(ChangeId, On<ChangeId>), Ref
     let mut tidies: Vec<_> = row.parts.iter().flat_map(Piece::folders).cloned().collect();
     tidies.sort();
     tidies.dedup();
-    let undoing = Row { undoes: Some(id), summary: row.summary.clone(), undone_by: row.undone_by, ..Row::new(cx, row.kind, "undone") };
+    let undoing = Row { undoes: Some(id), summary: row.summary.clone(), ..Row::new(cx, row.kind, "undone") };
     begin(cx, Start { tidies, takes_from: vec![id], instead_of: row.is_theirs().then_some(id), ..Start::new(undoing, todo) })
 }
 /// In the unit in which the undo is done.
@@ -256,8 +257,8 @@ impl Handle for LedgerUndo {
         }
         let wide = match &self.what {
             UndoWhat::Since(_) => true,
-            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change) {
-                Some(row) if is_only_here(row) && !cx.caller.is_user() || !row.undone_by.allows(cx.caller) => return Err(Refusal::new(ErrorCode::UserOnly, "This is the user's to undo.")),
+            UndoWhat::Change(UndoChange { change }) => match cx.model.ledger.changes.get(change).filter(|row| hears_of(cx.caller, row)) {
+                Some(row) if is_only_here(row) && !cx.caller.is_user() => return Err(Refusal::new(ErrorCode::UserOnly, "Settings of a harness are the user's to undo.")),
                 Some(row) => is_only_here(row),
                 // (it has gone back, or it was the oldest: nothing more is done with it but to say so)
                 None if cx.has_begun() => false,
@@ -278,10 +279,10 @@ impl Handle for LedgerUndo {
         match self.what {
             UndoWhat::Change(UndoChange { change }) => Undoes { now: change, by: None, rest: vec![], undone: vec![], skipped: vec![], is_one: true }.unless(cx, None),
             UndoWhat::Since(UndoSince { since: at }) => {
+                let changes = &cx.model.ledger.changes;
                 let (skipped, all): (Vec<_>, Vec<_>) =
-                    since(cx.model, at).into_iter().partition(|id| cx.model.ledger.changes.get(id).is_some_and(|row| is_only_here(row) || !row.undone_by.allows(cx.caller)));
-                let why = |id: &ChangeId| if cx.model.ledger.changes.get(id).is_some_and(is_only_here) { "Settings of a harness are undone one by one." } else { "This is the user's to undo." };
-                let skipped = skipped.into_iter().map(|id| (id, why(&id).into())).collect();
+                    since(cx.model, at).into_iter().filter(|id| hears_of(cx.caller, changes.get(id).expect("it is in effect"))).partition(|id| changes.get(id).is_some_and(is_only_here));
+                let skipped = skipped.into_iter().map(|id| (id, "Settings of a harness are undone one by one.".into())).collect();
                 let Some((first, rest)) = all.split_first() else {
                     return Ok(reply(&cx.see(), vec![], skipped).into());
                 };

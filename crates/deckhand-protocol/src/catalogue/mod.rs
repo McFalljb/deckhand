@@ -48,7 +48,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Offer {
     Agents(Entry),
-    /// It has no command and no tool: an agent's integration sends it for the agent, or a script of `deckhand do`.
+    /// It has no command and no tool: an agent's integration sends it for the agent, a script of `deckhand do`, or another command has it done.
     Integration,
     /// No row of the authority table lets an agent.
     Never,

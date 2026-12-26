@@ -1,18 +1,27 @@
-//! In whatever order notes are saved, replaced, forgotten, pinned, locked, moved and undone, with somebody else's edits, a full disk and a
-//! core that is killed: what is there is what a plain list says that was only told what each command said of itself.
+//! In whatever order notes are saved, replaced, forgotten, pinned, locked, moved and undone, by whomever, with a full disk and a core that is
+//! killed: what is there is what a plain list says that was only told what each command said of itself.
 
-use deckhand_protocol::{
-    command::library::{LedgerUndo, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, NoteOwner, OwnedByEveryone, OwnedByProject},
-    id::NoteId,
-};
+use deckhand_protocol::command::library::{LedgerUndo, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, NoteOwner};
 
 use super::{notes::*, *};
-use crate::ledger::proofs::{is_at_rest, one, rests};
+use crate::ledger::proofs::{one, rests};
 
-/// The site's, everyone's, and one that has nothing to do with the site.
-const FILES: [&str; 3] = ["/m/agent-notes/site.md", "/m/agent-notes/everyone.md", "/m/agent-notes/other.md"];
 /// One of them is within another one, and one is too short to be found within others.
 const TEXTS: [&str; 6] = ["Use tabs.", "Ada is on leave until May.", "Ada is on leave until May. Ben stands in.", "use TABS.", "Go.", "Go. Deploys are on Monday."];
+/// The site's, everyone's, and one that has nothing to do with the site.
+const EVERYONE: usize = 1;
+fn owners() -> [Owner; 3] {
+    [Owner::Project(place("/w/mono/site")), Owner::Everyone, Owner::Project(place("/srv/other"))]
+}
+fn owner(n: usize) -> NoteOwner {
+    [of_project(SITE), for_all(), of_project(OTHER)][n].clone()
+}
+/// The agent and the job are in the site.
+const WHO: [&str; 5] = ["user", "browser", "agent", "atlas", "job"];
+fn begin(desk: &mut Desk) -> [Someone; 5] {
+    let agent = |desk: &mut Desk, n, role, at| agent_on(desk, n, role, at, Level::Free);
+    [desk.window(), desk.browser(), agent(desk, 1, AgentRole::TabAgent, Some(SITE)), agent(desk, 9, AgentRole::Atlas, None), agent(desk, 3, AgentRole::Job, Some(SITE))]
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct It {
@@ -20,50 +29,51 @@ struct It {
     text: String,
     pinned: bool,
     locked: bool,
+    from_job: bool,
 }
-type All = BTreeMap<NoteId, It>;
-/// Of each note that it was about, what was there before.
-type Before = Vec<(NoteId, Option<It>)>;
+/// What a change that was told left, and what was there before.
+#[derive(Debug, Clone, PartialEq)]
+struct Did {
+    change: ChangeId,
+    note: NoteId,
+    was: Option<It>,
+    is: Option<It>,
+    by: usize,
+    /// Which of the forgotten texts it has put there, or taken away.
+    forgot: Option<usize>,
+    is_undone: bool,
+}
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Judge {
-    /// What stands in the files.
-    all: All,
+    all: BTreeMap<NoteId, It>,
     /// Whose, what, and whether that still holds.
     forgotten: Vec<(usize, String, bool)>,
-    did: Vec<(ChangeId, Before, Option<usize>)>,
+    did: Vec<Did>,
 }
 impl Judge {
-    fn is_hidden(&self, it: &It) -> bool {
-        self.forgotten.iter().any(|(owner, text, holds)| *holds && *owner == it.owner && *text == it.text.to_lowercase())
-    }
-    fn visible(&self) -> Vec<(NoteId, It)> {
-        self.all.iter().filter(|(_, it)| !self.is_hidden(it)).map(|(id, it)| (id.clone(), it.clone())).collect()
-    }
     /// Everyone's counts for each, and each one's for everyone.
     fn is_kept_out(&self, owner: usize, text: &str) -> bool {
         let text = text.to_lowercase();
         let is_in = |old: &str| text == *old || old.len() >= 8 && text.contains(old);
-        self.forgotten.iter().any(|(whose, old, holds)| *holds && (*whose == owner || *whose == 1 || owner == 1) && is_in(old))
+        self.forgotten.iter().any(|(whose, old, holds)| *holds && (*whose == owner || *whose == EVERYONE || owner == EVERYONE) && is_in(old))
     }
-    fn cant_be(&self, owner: usize, text: &str, but: Option<&NoteId>) -> Option<ErrorCode> {
-        let is_there = self.visible().iter().any(|(id, it)| Some(id) != but && it.owner == owner && it.text.to_lowercase() == text.to_lowercase());
-        if is_there { Some(ErrorCode::AlreadyExists) } else { self.is_kept_out(owner, text).then_some(ErrorCode::Forgotten) }
+    fn cant_be(&self, id: Option<&NoteId>, it: &It) -> Option<ErrorCode> {
+        let is_there = self.all.iter().any(|(its, other)| Some(its) != id && other.owner == it.owner && other.text.to_lowercase() == it.text.to_lowercase());
+        if self.is_kept_out(it.owner, &it.text) { Some(ErrorCode::Forgotten) } else { is_there.then_some(ErrorCode::AlreadyExists) }
+    }
+    /// The number of the last thing that is the user's alone to undo.
+    fn decided(&self) -> Option<ChangeId> {
+        let is_theirs = |did: &&Did| did.by < 2 || did.is.is_none() && did.forgot.is_some() || did.was.iter().chain(&did.is).any(|it| it.pinned);
+        self.did.iter().filter(is_theirs).map(|did| did.change).max()
     }
 }
-
-fn owner(n: usize) -> NoteOwner {
-    [SITE, 0, OTHER].map(|project| if project == 0 { NoteOwner::Everyone(OwnedByEveryone {}) } else { NoteOwner::Project(OwnedByProject { project: super::project(project) }) })[n].clone()
-}
-/// What stands in the files, whoever may find it.
-fn stands(desk: &Desk) -> All {
-    let mut all = All::new();
-    for (owner, file) in FILES.iter().enumerate() {
-        for line in files(desk).get(file).unwrap_or_default().split(|byte| *byte == b'\n').filter_map(Line::read) {
-            let it = It { owner, text: line.text().into(), pinned: line.is("pinned"), locked: line.is("locked") };
-            assert!(all.insert(line.id.clone(), it).is_none(), "{} stands there twice", line.id);
-        }
+/// Whether somebody may change this at all.
+fn may_change(who: usize, it: &It) -> bool {
+    match WHO[who] {
+        "user" => true,
+        "browser" | "atlas" => !it.locked,
+        _ => !it.locked && it.owner == 0,
     }
-    all
 }
 
 /// How often each thing came: so that nobody takes a test for one that it isn't.
@@ -71,149 +81,169 @@ type Seen = BTreeMap<String, usize>;
 
 fn in_some_order(seed: u64, seen: &mut Seen) {
     let mut dice = Dice(seed);
-    let (mut desk, mut window) = shelves();
-    // (so that a line that somebody writes there is theirs, also before the first note)
-    for (stem, at) in [("site", "/w/mono/site"), ("other", "/srv/other")] {
-        desk.does(|cx| drop(cx.model.memory.note_files.insert(stem.into(), Owner::Project(place(at)))));
-    }
+    let (mut desk, _window) = a_desk();
+    let mut all = begin(&mut desk);
     let mut judge = Judge::default();
+    // (what an index has that only ever looks at each note's version)
+    let mut index: BTreeMap<NoteId, Note> = BTreeMap::new();
     for n in 0..30 {
-        let at = format!("seed {seed}, step {n}");
-        let visible = judge.visible();
-        let (id, old) = if visible.is_empty() { (None, None) } else { Some(dice.of(&visible)).unzip() };
-        let (to, text) = (dice.below(3), TEXTS[dice.below(TEXTS.len())]);
-        let on = dice.is(2);
+        let who = [0, 0, 0, 1, 2, 2, 3, 3, 4][dice.below(9)];
+        let is_user = who < 2;
+        let is_here = who == 0;
+        let there: Vec<_> = judge.all.iter().map(|(id, it)| (id.clone(), it.clone())).collect();
+        let (to, text, on) = (dice.below(3), TEXTS[dice.below(TEXTS.len())], dice.is(2));
+        let kind = dice.below(10);
+        let at = format!("seed {seed}, step {n}, {} does {kind}", WHO[who]);
         let mut after = judge.clone();
-        // What it is told to do, and what becomes of the list. `cant`: why it has to be refused, if it does.
-        let (what, command, cant, mut before): (_, Command, Option<ErrorCode>, Before) = match (dice.below(9), id, old) {
-            (kind @ 0..=6, Some(id), Some(old)) => {
-                let note = named_of(&desk, &old.text, &id);
-                let before = vec![(id.clone(), Some(old.clone()))];
-                let its = after.all.get_mut(&id).unwrap();
-                match kind {
-                    0 | 1 => {
-                        let same = |it: &It| it.owner == old.owner && it.text.to_lowercase() == old.text.to_lowercase();
-                        let all: Before = visible.iter().filter(|(_, it)| same(it)).map(|(id, it)| (id.clone(), Some(it.clone()))).collect();
-                        all.iter().for_each(|(id, _)| drop(after.all.remove(id)));
-                        after.forgotten.push((old.owner, old.text.to_lowercase(), true));
-                        ("forget", MemoryForget { note }.into(), None, all)
-                    }
-                    2 | 3 => {
-                        its.text = text.into();
-                        let command = MemoryNote { replace: Some(note), keep_both: Some(true), ..new(text) };
-                        ("replace", command.into(), judge.cant_be(old.owner, text, Some(&id)), before)
-                    }
-                    4 => {
-                        its.pinned = on;
-                        ("pin", MemoryPin { note, pinned: on }.into(), None, before)
-                    }
-                    5 => {
-                        its.locked = on;
-                        ("lock", MemoryLock { note, locked: on }.into(), None, before)
-                    }
-                    _ => {
-                        its.owner = to;
-                        let cant = if to == old.owner { Some(ErrorCode::AlreadyDone) } else { judge.cant_be(to, &old.text, None) };
-                        ("move", MemoryMove { note, owner: owner(to) }.into(), cant, before)
-                    }
+        // What it is told to do, and what becomes of the list. `cant`: why it has to be refused, if it does. `None` in it: for some reason.
+        let (what, command, cant): (_, Command, Option<Option<ErrorCode>>) = if kind <= 6 && !there.is_empty() {
+            let (id, old) = dice.of(&there);
+            let (note, its) = (row(&desk, &id).name(&id), after.all.get_mut(&id).unwrap());
+            let not_theirs = (!may_change(who, &old)).then_some(None);
+            match kind {
+                0 | 1 => {
+                    after.all.remove(&id);
+                    after.forgotten.push((old.owner, old.text.to_lowercase(), true));
+                    ("forget", MemoryForget { note }.into(), if who == 1 { Some(None) } else { not_theirs })
+                }
+                2 | 3 => {
+                    its.text = text.into();
+                    // (a job's stays a job's until the user writes it anew)
+                    its.from_job = !is_user && (old.from_job || who == 4);
+                    let not_so = (!is_user && old.pinned).then_some(Some(ErrorCode::NotNow));
+                    let command = MemoryNote { replace: Some(note), keep_both: Some(true), ..new(text) };
+                    ("replace", command.into(), not_theirs.or(not_so).or(if text == old.text { None } else { judge.cant_be(Some(&id), its).map(Some) }))
+                }
+                4 => {
+                    its.pinned = on;
+                    let not_so = (who == 1 || on && !is_user && (who == 4 || old.from_job)).then_some(None);
+                    ("pin", MemoryPin { note, pinned: on }.into(), not_theirs.or(not_so))
+                }
+                5 => {
+                    its.locked = on;
+                    ("lock", MemoryLock { note, locked: on }.into(), (!is_here).then_some(None))
+                }
+                _ => {
+                    its.owner = to;
+                    let not_so = (!is_here && who != 3 || to == old.owner || old.pinned && !is_user).then_some(None);
+                    ("move", MemoryMove { note, owner: owner(to) }.into(), not_theirs.or(not_so).or(judge.cant_be(Some(&id), its).map(Some)))
                 }
             }
-            (7, ..) if !judge.did.is_empty() => {
-                let (change, was, forgot) = dice.of(&judge.did);
-                for (id, was) in &was {
-                    if let Some(was) = was { drop(after.all.insert(id.clone(), was.clone())) } else { drop(after.all.remove(id)) }
-                }
-                forgot.into_iter().for_each(|n| after.forgotten[n].2 ^= true);
-                let before = was.iter().map(|(id, _)| (id.clone(), judge.all.get(id).cloned())).collect();
-                ("undo", LedgerUndo { what: one(change) }.into(), None, before)
+        } else if (7..=8).contains(&kind) && !judge.did.is_empty() {
+            let of = (0..judge.did.len()).rev().nth(dice.below(6).min(judge.did.len() - 1)).unwrap();
+            let did = &judge.did[of];
+            if let Some(forgot) = did.forgot {
+                after.forgotten[forgot].2 ^= true
             }
-            _ => ("save", MemoryNote { keep_both: Some(true), owner: Some(owner(to)), ..new(text) }.into(), judge.cant_be(to, text, None), vec![]),
-        };
-        let forgot = match what {
-            "forget" => Some(judge.forgotten.len()),
-            "undo" => (0..judge.forgotten.len()).find(|n| after.forgotten[*n] != judge.forgotten[*n]),
-            _ => None,
+            after.did[of].is_undone = true;
+            // (whatever was done to this note since then lies over it)
+            let is_newest = judge.all.get(&did.note) == did.is.as_ref() && judge.did[of + 1..].iter().all(|later| later.note != did.note || later.is_undone);
+            let may = is_user || judge.decided().is_none_or(|last| did.change > last) && (did.by == who || who == 3);
+            let is_theirs = did.was.iter().chain(&did.is).all(|it| may_change(who, it));
+            let stays = |it: &It| did.is.as_ref().is_some_and(|is| (is.owner, &is.text) == (it.owner, &it.text));
+            let cant =
+                if !may || !is_theirs || did.is_undone || !is_newest { Some(None) } else { did.was.as_ref().filter(|it| !stays(it)).and_then(|it| after.cant_be(Some(&did.note), it)).map(Some) };
+            if let Some(was) = &did.was {
+                drop(after.all.insert(did.note.clone(), was.clone()))
+            } else {
+                drop(after.all.remove(&did.note))
+            }
+            ("undo", LedgerUndo { what: one(did.change) }.into(), cant)
+        } else {
+            let it = It { owner: to, text: text.into(), pinned: false, locked: false, from_job: who == 4 };
+            let not_so = (!may_change(who, &it)).then_some(None);
+            ("save", MemoryNote { keep_both: Some(true), owner: Some(owner(to)), ..new(text) }.into(), not_so.or(judge.cant_be(None, &it).map(Some)))
         };
 
         // What goes wrong meanwhile.
-        let trouble = ["none", "killed", "power cut", "full", "another line"][dice.below(9).min(4) * usize::from(dice.is(2))];
+        let trouble = ["none", "killed", "power cut", "full"][dice.below(8).min(3) * usize::from(dice.is(1))];
         match trouble {
-            "killed" | "power cut" => {
-                desk.there.0.borrow_mut().loses_power = trouble == "power cut";
-                files(&desk).dies(dice.below(10));
-            }
-            "full" => files(&desk).has_room(Some(0)),
+            "killed" | "power cut" => desk.there.0.borrow_mut().lives = Some(dice.below(8) as u64),
+            "full" => desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full.")),
             _ => {}
         }
-        let cores = desk.cores();
-        desk.asks(&mut window, command);
-        if trouble == "another line" {
-            for _ in 0..dice.below(4) {
-                let next = desk.there.0.borrow().jobs.keys().next().copied();
-                next.map(|slot| desk.works_in(slot, false));
-            }
-            let (id, own) = (NoteId::named(&format!("by_hand{n}")).unwrap(), dice.below(3));
-            let text = files(&desk).get(FILES[own]).unwrap_or_default();
-            files(&desk).put_anew(FILES[own], [&*text, format!("- [v:1] By hand, {n} <!-- ^{id} -->\n").as_bytes()].concat());
-            let it = It { owner: own, text: format!("By hand, {n}"), pinned: false, locked: false };
-            [&mut judge, &mut after].into_iter().for_each(|list| drop(list.all.insert(id.clone(), it.clone())));
-        }
-        rests(&mut desk);
-        files(&desk).is_well();
-        files(&desk).has_room(None);
-        let is_dead = desk.cores() > cores;
-        if is_dead {
-            is_told(&mut desk);
+        desk.asks(&mut all[who], command);
+        if !desk.there.0.borrow().is_dead {
             rests(&mut desk);
-            window = desk.window();
         }
-        is_at_rest(&desk);
+        let answer = desk.heard(&mut all[who]).into_iter().filter_map(|heard| if let Finished(it) = heard { Some(*it) } else { Some(heard).filter(|it| *it != Pending) }).next_back();
+        let is_dead = trouble == "killed" || trouble == "power cut";
+        desk.there.0.borrow_mut().trouble = None;
+        if is_dead {
+            desk.restart(if trouble == "killed" { Ends::Killed } else { Ends::PowerCut });
+            desk.does(tells);
+            all = begin(&mut desk);
+        }
 
         // What was said of it, and what is there.
-        let now = stands(&desk);
+        let whose = |it: &Owner| owners().iter().position(|owner| owner == it).unwrap();
+        let of = |it: &Note| It { owner: whose(&it.owner), text: it.text.clone(), pinned: it.pinned, locked: it.locked, from_job: it.by.source == Source::Job };
+        let now: BTreeMap<_, _> = rows(&desk).map(|(id, note)| (id.clone(), of(note))).collect();
         if what == "save"
             && let Some((id, it)) = now.iter().find(|(id, _)| !judge.all.contains_key(*id))
         {
-            assert_eq!(*it, It { owner: to, text: text.into(), pinned: false, locked: false }, "{at}");
+            assert_eq!(*it, It { owner: to, text: text.into(), pinned: false, locked: false, from_job: who == 4 }, "{at}");
             after.all.insert(id.clone(), it.clone());
-            before.push((id.clone(), None));
         }
-        let answer = if is_dead { None } else { Some(told_any(&mut desk, &mut window)) };
         let is_done = match &answer {
-            Some(Ok(())) => {
+            Some(Done) => {
                 assert_eq!(cant, None, "{at}: {what} was done");
                 true
             }
-            Some(Err(why)) => {
-                let is_expected = cant == Some(*why) || trouble == "full" || trouble == "another line" || what == "undo";
-                assert!(is_expected, "{at}: {what} is refused with {why:?}, and not {cant:?}");
+            Some(Refused(why)) => {
+                let is_expected = cant.is_some_and(|cant| cant.is_none_or(|cant| cant == *why)) || trouble == "full" && *why == ErrorCode::DiskFull;
+                assert!(is_expected || is_dead, "{at}: {what} is refused with {why:?}, and not {cant:?}");
                 false
             }
-            None => now == after.all && now != judge.all,
+            // (the store has it, or not: the next core says which)
+            _ => {
+                assert!(is_dead, "{at}: {what} isn't answered: {answer:?}");
+                now == after.all && now != judge.all
+            }
         };
-        *seen.entry(format!("{what}, {trouble}: {}", if is_dead { "killed, and " } else { "" }.to_string() + if is_done { "done" } else { "not done" })).or_default() += 1;
-        if let Some(why) = cant.filter(|_| !is_done) {
-            *seen.entry(format!("{why:?}")).or_default() += 1;
+        let label = format!("{what}, {trouble}: {}", if is_done { "done" } else { "not done" });
+        for label in [label, format!("{} {what}: {is_done}", WHO[who])] {
+            *seen.entry(label).or_default() += 1;
         }
-        if is_done {
+        if let Some(Some(why)) = cant.filter(|_| !is_done) {
+            *seen.entry(format!("{what}: {why:?}")).or_default() += 1;
+        }
+        if is_done && now != judge.all {
+            let changed: Vec<_> = judge.all.keys().chain(after.all.keys()).filter(|id| judge.all.get(*id) != after.all.get(*id)).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+            let [note] = &changed[..] else { panic!("{at}: {what} changed {changed:?}") };
+            let forgot = (0..after.forgotten.len()).find(|n| after.forgotten.get(*n) != judge.forgotten.get(*n));
+            let change = desk.model().memory.replaced.iter().map(|(id, _)| *id).max().unwrap();
             if what == "undo" && forgot.is_some() {
-                *seen.entry("undo of a forget".into()).or_default() += 1;
+                *seen.entry(if after.all.contains_key(note) { "a forgotten one is back" } else { "and forgotten again" }.into()).or_default() += 1;
+            }
+            after.did.push(Did { change, note: note.clone(), was: judge.all.get(note).cloned(), is: after.all.get(note).cloned(), by: who, forgot, is_undone: false });
+            judge = after;
+        } else if is_done {
+            // (the same text again is a change, too: it has a new version, and who wrote it)
+            if let Some((note, _)) = rows(&desk).find(|(id, note)| index.get(id).is_some_and(|it| it.version != note.version)) {
+                let change = desk.model().memory.replaced.iter().map(|(id, _)| *id).max().unwrap();
+                let it = judge.all.get(note).cloned();
+                after.did.push(Did { change, note: note.clone(), was: it.clone(), is: it, by: who, forgot: None, is_undone: false });
             }
             judge = after;
-            if !is_dead && before.iter().any(|(id, was)| judge.all.get(id) != was.as_ref()) {
-                judge.did.push((last_change(&mut desk, &mut window), before, forgot));
-            }
         }
         assert_eq!(now, judge.all, "{at}: {what}, {trouble}, {answer:?}");
-        let mut found: Vec<_> = found(&desk).into_iter().map(|(_, text)| text).collect();
-        let mut should: Vec<_> = judge.visible().into_iter().map(|(_, it)| it.text).collect();
-        found.sort();
-        should.sort();
-        assert_eq!(found, should, "{at}: {what}, {trouble}");
-        for (whose, by) in [Owner::Project(place("/w/mono/site")), Owner::Everyone, Owner::Project(place("/srv/other"))].iter().enumerate() {
+        for (n, whose) in owners().iter().enumerate() {
             for text in TEXTS {
-                assert_eq!(desk.model().memory.may_be_saved(by, text).is_err(), judge.is_kept_out(whose, text), "{at}: {text} for {by:?}");
+                assert_eq!(may_be_saved(desk.model(), whose, text).is_err(), judge.is_kept_out(n, text), "{at}: {text} for {whose:?}");
             }
+        }
+        // (the ledger's newest change of a note is what stands)
+        for (id, note) in rows(&desk) {
+            let newest = desk.model().memory.replaced.iter().filter(|(_, it)| it.note == *id).map(|(change, _)| *change).max();
+            assert_eq!(newest, Some(note.version), "{at}: {id}");
+        }
+        index.retain(|id, _| now.contains_key(id));
+        for (id, note) in rows(&desk) {
+            if index.get(id).is_none_or(|it| it.version != note.version) {
+                index.insert(id.clone(), note.clone());
+            }
+            assert_eq!(index[id], *note, "{at}: an index wouldn't see that");
         }
     }
 }
@@ -221,19 +251,28 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
 #[test]
 fn whatever_the_order_what_is_there_is_what_was_said() {
     let mut seen = Seen::new();
-    (0..40).for_each(|seed| in_some_order(seed, &mut seen));
+    (0..60).for_each(|seed| in_some_order(seed, &mut seen));
     for it in [
-        ": killed, and done",
-        "forget, killed: killed, and not done",
-        "undo of a forget",
+        "a forgotten one is back",
+        "and forgotten again",
         "undo, none: done",
         "move, none: done",
-        "Forgotten",
-        "AlreadyExists",
+        "undo: Forgotten",
+        "undo: AlreadyExists",
+        "move: Forgotten",
+        "save: AlreadyExists",
         "forget, full: not done",
-        "save, another line: done",
+        "forget, killed: done",
+        "forget, killed: not done",
+        "undo, power cut: done",
+        "undo, power cut: not done",
+        "agent undo: true",
+        "atlas undo: true",
+        "browser undo: true",
+        "job save: true",
+        "browser forget: false",
     ] {
-        assert!(seen.keys().any(|key| key.ends_with(it)), "{it} never came: {seen:#?}");
+        assert!(seen.contains_key(it), "{it} never came: {seen:#?}");
     }
 }
 /// Minutes: for whoever changes how notes are written.
@@ -241,6 +280,6 @@ fn whatever_the_order_what_is_there_is_what_was_said() {
 #[ignore = "long"]
 fn whatever_the_order_for_long() {
     let mut seen = Seen::new();
-    (1_000..1_000 + 4 * 160).for_each(|seed| in_some_order(seed, &mut seen));
+    (1_000..1_000 + 4 * 240).for_each(|seed| in_some_order(seed, &mut seen));
     println!("{seen:#?}");
 }

@@ -10,11 +10,11 @@
 //! |---|---|---|
 //! | A file the user saves | a power cut | it may be the only copy, and its journal goes once it is saved |
 //! | The journal of unsaved text | a power cut | it is there for crashes. It is written after a pause, not with each key |
-//! | The core's durable state: tabs, agents, jobs, pending messages | a power cut | **it hands out work.** A start or a message leaves after the commit, so a commit that vanished would send it twice |
+//! | The core's durable state: tabs, agents, jobs, pending messages, notes and what was forgotten | a power cut | **it hands out work.** A start or a message leaves after the commit, so a commit that vanished would send it twice |
 //! | Plugin approvals, permissions, paired machines, keys | a power cut | a lost *no* would be a *yes* again |
 //! | `accounts.json` | a power cut | another program edits it too, and it is rarely written |
 //! | Package copies | a power cut | the approval names their hash, and is written after them |
-//! | Notes, and `memory.db` (owners, forgotten notes, a chat's project) | a power cut | nothing else has it |
+//! | `memory.db` (a chat's project) | a power cut | nothing else has it |
 //! | `plugin-store.db` | a power cut | it is the plugin's only copy |
 //! | `memory-index.db` | a crash | a cache: damaged or empty, it is built again |
 //! | Hints, caches, window sizes and other per-run files | a crash | the same |

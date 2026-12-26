@@ -130,9 +130,11 @@ export async function authority(table = load('authority')) {
     const canBeHarmless = row.effect === 'may_start_programs' ? no : act('close_tab', 'write_files', 'write_library', 'open_link');
     const ownAgent = And(row.about === 'agent' ? yes : no, fact('started'), act('close_tab', 'message_agent'));
     const acts = And(row.act === null ? no : yes, Not(ownAgent), Not(And(t.harmless, canBeHarmless)));
-    const denied = Or(r.capability.eq(on('decision', 'deny')), And(acts, r.act.eq(on('decision', 'deny'))));
+    // To save a note with a pin is a second act, too.
+    const also = when('also', fact('pinned'));
+    const denied = Or(r.capability.eq(on('decision', 'deny')), And(acts, r.act.eq(on('decision', 'deny'))), And(also, r.also.eq(on('decision', 'deny'))));
     const lasting = when('lasting', And(Or(row.asks === 'unless_free' ? yes : no, fact('beyond_author'), fact('pinned')), Not(free)));
-    const asks = Or(lasting, r.capability.eq(on('decision', 'ask')), And(acts, r.act.eq(on('decision', 'ask'))));
+    const asks = Or(lasting, r.capability.eq(on('decision', 'ask')), And(acts, r.act.eq(on('decision', 'ask'))), And(also, r.also.eq(on('decision', 'ask'))));
     const granted = And(fact('granted'), Not(strict));
     const unattended = when('unattended', And(job, asks, Not(granted)));
 
@@ -167,10 +169,10 @@ export async function authority(table = load('authority')) {
   const flag = (names) => (name) => (names.includes(name) ? yes : no);
   const target = (at, flags) => ({ at: Int.val(on('reach', at)), harmless: flag(flags)('harmless'), ...Object.fromEntries(allFacts.map((name) => [name, flag(flags)(name)])) });
   await p.agrees('agents: the model answers as the program does', table.examples.map(([command, words, flags, answer]) => {
-    const [role, level, control, reach, capability, act, confinement, at] = words;
+    const [role, level, control, reach, capability, act, confinement, at, also] = words;
     const given = { role, level, control, reach, confinement };
     const r = Object.fromEntries(Object.entries(given).map(([scale, word]) => [scale, Int.val(on(scale, word))]));
-    Object.assign(r, { capability: Int.val(on('decision', capability)), act: Int.val(on('decision', act)), shell: flag(flags)('shell'), opens_tabs: flag(flags)('opens_tabs') });
+    Object.assign(r, { capability: Int.val(on('decision', capability)), act: Int.val(on('decision', act)), also: Int.val(on('decision', also)), shell: flag(flags)('shell'), opens_tabs: flag(flags)('opens_tabs') });
     return [agent(table.commands[command], r, target(at, flags)), ANSWERS[answer]];
   }));
   await p.agrees('the user: the model answers as the program does', table.users.map(([command, place, at, flags, answer]) => [user(table.commands[command], place, target(at, flags)), ANSWERS[answer]]));
@@ -178,7 +180,7 @@ export async function authority(table = load('authority')) {
   // ------------------------------------------------------------------------------- for every setting and every target
   function rights(name) {
     const scales = ['role', 'level', 'control', 'reach', 'confinement'].map((scale) => [scale, some(scale, `${name}_${scale}`)]);
-    const decisions = ['capability', 'act'].map((which) => [which, some('decision', `${name}_${which}`)]);
+    const decisions = ['capability', 'act', 'also'].map((which) => [which, some('decision', `${name}_${which}`)]);
     const all = [...scales, ...decisions];
     const r = Object.fromEntries(all.map(([key, [it]]) => [key, it]));
     r.shell = Bool.const(`${name}_shell`);
@@ -257,6 +259,11 @@ export async function authority(table = load('authority')) {
   await p.caught('a job that can do more than its author, without that rule', world, lasting('lasting'));
   await p.sometimes('on Free it does not ask', world, any((row) => (row.about === 'job_text' ? And(t.beyond_author, agent(row, r, t).eq(ALLOW)) : no)));
 
+  const pins = (off) => among('a note with a pin', (row) => row.about === 'new_note', (row) => And(t.pinned, r.also.eq(on('decision', 'deny')), agent(row, r, t, off).gt(REFUSE)));
+  await p.never('who may not pin saves no note with a pin either', world, pins());
+  await p.caught('who may not pin saves one with a pin, if that were one act', world, pins('also'));
+  await p.sometimes('and saves one without', world, r.also.eq(on('decision', 'deny')), among('a note', (row) => row.about === 'new_note', (row) => agent(row, r, t).eq(ALLOW)));
+
   const writes = (off) => among('a message', (row) => row.act === 'message_agent', (row) => And(t.atlas, r.level.eq(on('level', 'strict')), agent(row, r, t, off).gt(REFUSE)));
   await p.never('on Strict no agent writes to Atlas', world, writes());
   await p.caught('on Strict no agent writes to Atlas, without that rule', world, writes('atlas'));
@@ -293,11 +300,11 @@ export async function authority(table = load('authority')) {
 
   // Whoever has less gets less: so narrowing the rights is all it takes to narrow what an agent can do.
   const less = rights('less');
-  const within = (but = '') => And(...['level', 'control', 'reach', 'capability', 'act'].filter((axis) => axis !== but).map((axis) => less[axis].le(r[axis])),
+  const within = (but = '') => And(...['level', 'control', 'reach', 'capability', 'act', 'also'].filter((axis) => axis !== but).map((axis) => less[axis].le(r[axis])),
     less.confinement.ge(r.confinement), Implies(less.shell, r.shell), Implies(less.opens_tabs, r.opens_tabs), less.role.eq(on('role', 'job')).eq(job));
   const more = any((row) => agent(row, r, t).lt(agent(row, less, t)));
   await p.never('who has at most the rights of another gets at most its answers', world, less.there, within(), more);
-  for (const axis of ['level', 'control', 'reach', 'capability', 'act']) {
+  for (const axis of ['level', 'control', 'reach', 'capability', 'act', 'also']) {
     await p.caught(`who has at most the rights of another, but for its ${axis}`, world, less.there, within(axis), more);
   }
 

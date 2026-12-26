@@ -14,8 +14,9 @@
 //! | a row that can't be read | `Policy::unread` for everybody there, and no choice for another place widens it. Only the user's next choice there replaces it |
 //! | an agent without a row, or with one that can't be read | it may nothing, and neither may those that it started |
 //!
-//! **An agent whose starter doesn't get to it may nothing either,** as long as that is so: a setting changed, or one of the two went to
-//! another project. It hears what would help. One from another machine is in no project here, so for it all of them are equally far.
+//! **An agent whose starter doesn't get to it may nothing either,** as long as that is so: a setting changed, a link between their
+//! projects was taken away, or one of the two went to another project. It hears what would help. One from another machine is in no
+//! project here, so for it all of them are equally far.
 //!
 //! **An agent has what it was given for as long as it can come back,** and not only while its program runs. So nothing is said here
 //! when that ends: then its token is gone, and with it all that it could do. It goes on with the rights that follow by then.
@@ -39,7 +40,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId},
     number::Count,
-    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, StandingApproval, Stranded},
+    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, Reach, StandingApproval, Stranded},
     view::{PolicyView, PolicyWithin, SettingsView},
     which::{Place, Yes},
 };
@@ -67,6 +68,8 @@ state! {
         set: Live<(), Policies>,
         /// What each agent that is there may do, or why it may nothing.
         rights: Live<AgentId, Standing>,
+        /// Told: which two projects, the first of them first, are nearer to each other than any others: `near`.
+        near: Live<(ProjectId, ProjectId), Reach>,
     }
 }
 type Standing = Result<AgentRights, Stranded>;
@@ -120,14 +123,23 @@ impl Policy {
         // (whoever would come from themselves has nothing)
         found.insert(*agent, None);
         let origin = self.origins.get(agent)?;
-        let is_visitors = origin.parent().and_then(|parent| self.origins.get(parent)).is_some_and(|starter| matches!(starter.by, StartedBy::Elsewhere(_)));
+        let starter = origin.parent().and_then(|parent| self.origins.get(parent));
+        let place = starter.map_or(Reach::AllLocal, |starter| origin.from(starter, self.between(starter.project, origin.project)));
         let parent = origin.parent().and_then(|parent| self.rights_from(parent, set, found));
-        let rights = origin.rights(parent.as_ref(), is_visitors, set);
+        let rights = origin.rights(parent.as_ref(), place, set);
         found.insert(*agent, rights.clone());
         rights
     }
 
-    /// Everything that follows from what is stored. Whoever changes a stored table here calls this.
+    fn between(&self, one: Option<ProjectId>, other: Option<ProjectId>) -> Reach {
+        match one.zip(other) {
+            Some((one, other)) if one == other => Reach::SameProject,
+            Some((one, other)) => self.near.get(&(one.min(other), one.max(other))).copied().unwrap_or(Reach::AllLocal),
+            None => Reach::AllLocal,
+        }
+    }
+
+    /// Everything that follows from what is stored, and from what is near. Whoever changes a table of that calls this.
     fn work_out(&mut self) {
         // Whoever is forgotten has a row as long as somebody that it started has one. (One that can't be read can be anybody's.)
         while !self.origins.has_unread() {
@@ -192,6 +204,29 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
 pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> {
     model.policy.rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
 }
+/// **How far two projects of this machine are from each other,** for whoever asks how far an agent has to reach. One is near to nobody that
+/// is in none.
+pub fn between(model: &Model, one: Option<ProjectId>, other: Option<ProjectId>) -> Reach {
+    model.policy.between(one, other)
+}
+/// `memory` says which projects are nearer to each other than others, all of them each time: those that the user linked, and several that
+/// are one, like a repository and its worktrees. It holds for every agent from now on.
+pub fn near(cx: &mut Cx<'_>, all: BTreeMap<(ProjectId, ProjectId), Reach>) {
+    let policy = &mut cx.model.policy;
+    if policy.near.iter().eq(&all) {
+        return;
+    }
+    assert!(all.keys().all(|(one, other)| one < other), "two projects are near to each other in both orders, or one to itself");
+    policy.near.remove_each(|pair, _| !all.contains_key(pair));
+    for (pair, at) in all {
+        policy.near.insert(pair, at);
+    }
+    policy.work_out();
+}
+/// All that `near` said.
+pub fn all_near(model: &Model) -> impl Iterator<Item = (&(ProjectId, ProjectId), &Reach)> {
+    model.policy.near.iter()
+}
 /// Whether the user chose something for this project alone, or somebody works there: then it stays the one that it is, by its id.
 pub fn knows(model: &Model, project: ProjectId) -> bool {
     let policy = &model.policy;
@@ -206,10 +241,9 @@ pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
 /// setting it takes, if one helps.
 ///
 /// One that goes on needs no word, unless it does so in another project or confined otherwise. Then this is called for it again,
-/// and it stays whose it was, whatever `origin.by` says. **Only how far it is from its starter now counts of that:** the `place`
-/// of a `StartedBy::Agent` that names them, whoever has it go on. If nobody says it, that is the farthest on this machine. (Who
-/// may have it go on, `authority` has decided before: the row of `agent.resume` lets whoever started it, and those who may handle
-/// all that is the user's.)
+/// and it stays whose it was, whatever `origin.by` says. **Only whether it is in its starter's own session counts of that:** the
+/// `place` of a `StartedBy::Agent` that names them, whoever has it go on. (Who may have it go on, `authority` has decided before: the
+/// row of `agent.resume` lets whoever started it, and those who may handle all that is the user's.)
 ///
 /// **For one of another machine it only says that it is one,** and is never refused. What that one may, `visits` says, and until then it
 /// may nothing.
@@ -224,7 +258,7 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     if goes {
         policy.origins.change_each(|_, other| {
             if other.parent() == Some(&agent) {
-                other.is_apart(origin.project, None)
+                other.is_in_its_session(false);
             }
         });
     }

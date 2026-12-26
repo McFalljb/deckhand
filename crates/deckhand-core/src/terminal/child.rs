@@ -49,7 +49,7 @@ const SIGNALS: &[(i32, &str)] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Child {
     /// As the holder said it last.
-    record: ChildRecord,
+    pub(super) record: ChildRecord,
     /// So far its terminal has read its output.
     read: u64,
     /// See above.
@@ -71,10 +71,6 @@ impl Terminals {
     /// Nothing more will be heard of its program. (Of one that has no terminal here nobody reads any output.)
     pub(super) fn is_over(&self, child: ChildKey) -> bool {
         self.children.get(&child).is_none_or(Child::is_over)
-    }
-    /// Those that have ended, as the holder said it last, and how: also if some of the output never came.
-    pub fn ended(&self) -> impl Iterator<Item = (ChildKey, Option<Exit>)> {
-        self.children.iter().filter_map(|(key, child)| Some((*key, super::exit(&child.record)?)))
     }
     fn child(&self, key: ChildKey) -> &Child {
         self.children.get(&key).expect("whoever asks has looked")

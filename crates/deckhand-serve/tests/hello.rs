@@ -1140,7 +1140,10 @@ fn a_key_waits_for_no_more_than_a_round_of_what_the_holder_said() {
     for n in 1..=ALL {
         let runs = json!({ "Runs": { "pid": 1000, "started": n } });
         let start = json!({ "owner": { "Tab": format!("tab_{n}") }, "how": runs, "holder": Instance([1; 16]), "boot": "one", "token": null });
-        home.rows.lock().unwrap().insert(("starts".into(), serde_json::to_string(&key(n)).unwrap()), start.to_string());
+        let mut rows = home.rows.lock().unwrap();
+        rows.insert(("starts".into(), serde_json::to_string(&key(n)).unwrap()), start.to_string());
+        rows.insert(("probe".into(), format!("\"child.{n}\"")), format!("\"{n}\"")); // (who has it, in a build with that part)
+        drop(rows);
         let record = json!({ "label": "", "process": "running", "program": { "pid": 1000, "born": n }, "input": { "state": "open", "accepted": 0, "written": 0 },
             "output_base": 0, "age_ms": 0, "size": { "columns": 80, "rows": 24, "width": 0, "height": 0 } });
         ToCore::Child { key: key(n), kind: deckhand_holder_wire::launch::Kind::Terminal, record: serde_json::from_value(record).unwrap() }.put(&mut list).unwrap();

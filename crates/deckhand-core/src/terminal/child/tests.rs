@@ -175,9 +175,9 @@ fn two_slow_sequences_are_never_read_in_one_go() {
 
 // ---- its end
 
-/// It has ended, and its owner hears that once, though its holder is gone before all of its last output came.
+/// It has ended, and its owner hears that once, when all is read that it printed; or when its holder is gone before that.
 #[test]
-fn an_end_is_told_once_also_if_its_last_output_never_comes() {
+fn an_end_is_told_once_all_was_read() {
     let mut stage = Stage::new();
     stage.keeps_tabs();
     let child = stage.key(1);

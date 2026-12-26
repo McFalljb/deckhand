@@ -354,6 +354,10 @@ impl Terminals {
     pub fn holder(&self) -> Option<Instance> {
         self.holder.get(&()).copied()
     }
+    /// Those that have ended, as the holder said it last, and how: also if some of the output never came.
+    pub fn ended(&self) -> impl Iterator<Item = (ChildKey, Option<Exit>)> {
+        self.children.iter().filter_map(|(key, child)| Some((*key, exit(&child.record)?)))
+    }
     /// When `goes_on` has something to do.
     pub fn work_at(&self) -> Option<Moment> {
         if self.children_have_work() { Some(Moment(0)) } else { self.next_work() }

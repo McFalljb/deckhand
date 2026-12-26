@@ -361,6 +361,14 @@ fn where_v1s_lists_differ_the_one_that_hides_more_counts() {
         // `.netrc`, a password in XML, and what OpenSSL is given
         ("machine a.example\n  login me\n  password ", "abc", "\nmachine b.example"),
         ("<server><id>a</id><password>", "correct horse", "</password></server>"),
+        // and one whose end was cut off
+        ("<server><id>a</id><password>", "correct horse", ""),
+        ("<a:dbPassword>", "p@ss, word\nand more", "\n"),
+        ("<passphrase>", "abc", ""),
+        // keys that open others
+        ("RAILS_MASTER_KEY=", "abc", " bin/rails server"),
+        ("ENCRYPTION_KEY: ", LONG, ""),
+        ("jwt-signing-key: ", LONG, "\nx: y"),
         ("openssl enc -aes-256-cbc -k ", "abc", " -in a"),
         ("openssl pkcs12 -in a -passin pass:", "abc", " -nodes"),
         // other letters
@@ -650,6 +658,7 @@ fn a_secret() -> impl Strategy<Value = (String, String, String, Kind)> {
         ("--secret '", QUOTED, "'"),
         ("--api-key \\\n  ", BARE, " \\\n"),
         ("PGPASSWORD=", BARE, " psql"),
+        ("export RAILS_MASTER_KEY=", BARE, " x"),
         ("export SOME_SECRET=\"", QUOTED, "\""),
         ("postgres://me:", "[A-Za-z][A-Za-z0-9/!$*+]{4,20}", "@db.local/x"),
         ("https://a.example/b?c=1&token=", "[A-Za-z0-9%.-]{4,30}[0-9]", "&d=2"),
@@ -704,6 +713,16 @@ proptest! {
         let once = without(&text, &wanted);
         prop_assert_eq!(hidden(&text), once.as_str(), "{:?}", text);
         prop_assert_eq!(hidden(&once), once.as_str(), "hidden twice: {:?}", text);
+    }
+
+    /// An element whose end was cut off.
+    #[test]
+    fn a_cut_password_is_hidden_to_the_end(text in words(), value in "[A-Za-z0-9!#$*-][ -;=-~\n]{0,40}[0-9]", end in select(vec!["", " ", "\n"])) {
+        let before = format!("{text}<db:password>");
+        let once = format!("{before}{PLAIN}{end}");
+        let all = format!("{before}{value}{end}");
+        prop_assert_eq!(hidden(&all), once.as_str(), "{:?}", all);
+        prop_assert_eq!(hidden(&once), once.as_str(), "hidden twice: {:?}", all);
     }
 
     #[test]
@@ -855,6 +874,20 @@ fn what_must_stay_stays() {
         "git clone ssh://git@code.example/a/b && pip install git+https://git@code.example/a/b",
         "https://a.example/@me/post, http://[::1]:80/@x, me@a.example",
         "deckhand --print-token script DIR, --no-password here",
+        "the master key to this",
+        "master_key == other && let master_key = MasterKey::new(1);",
+        "The master-key: see the notes",
+        "an encryption key is made for each file",
+        "encryption_key: None, encryption_key: &Key",
+        "ENCRYPTION_KEY=$KEY make",
+        "each release has a signing key of its own",
+        "signing_key=${SIGNING_KEY} signing-key: <your key>",
+        "fn signing_key(&self) -> SigningKey",
+        "mysql -p<password> db",
+        "Type <password>, or `<password>`, and then <passphrase>.",
+        "https://me:<password>@db.local/x",
+        "usage: login <user> <password> [--force]",
+        "a <password>x and <token>y stand for something",
     ];
     for text in texts {
         assert_eq!(found(text).iter().map(|it| &text[it.at.clone()]).collect::<Vec<_>>(), [""; 0], "{text:?}");

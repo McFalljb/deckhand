@@ -11,6 +11,7 @@ use deckhand_protocol::{
 use crate::{
     activity, comments, docs,
     engine::{Cx, Now, command::AnyCommand},
+    harness,
     model::{
         Domain,
         rows::{State, Table},
@@ -100,24 +101,24 @@ domains! {
     memory: Memory [Settings Policy Workspace Ledger];
     library: Library [Workspace Ledger];
     services: Services [Workspace Terminals Launches Activity Ledger];
-    harness: Harness [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
-    acp: Acp [Terminals Launches Activity Harness];
-    claude: Claude [Terminals Activity Usage Memory Harness];
-    agents: Agents [Terminals Activity Usage Memory Harness Acp];
-    pi: Pi [Terminals Activity Usage Memory Harness];
-    acp_harness: AcpHarness [Activity Harness Acp];
-    sessions: Sessions [Settings Workspace Docs Terminals Launches Activity Library Harness];
-    mail: Mail [Workspace Activity Harness Sessions];
+    harness: Harnesses [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
+    acp: Acp [Terminals Launches Activity Harnesses];
+    claude: Claude [Terminals Activity Usage Memory Harnesses];
+    agents: Agents [Terminals Activity Usage Memory Harnesses Acp];
+    pi: Pi [Terminals Activity Usage Memory Harnesses];
+    acp_harness: AcpHarness [Activity Harnesses Acp];
+    sessions: Sessions [Settings Workspace Docs Terminals Launches Activity Library Harnesses];
+    mail: Mail [Workspace Activity Harnesses Sessions];
     viewer: Viewer [Workspace Docs Sessions];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
-    comments: Comments [Docs Activity Harness Sessions TabHost];
+    comments: Comments [Docs Activity Harnesses Sessions TabHost];
     web: Web [Docs Activity Sessions TabHost];
-    atlas: Atlas [Settings Memory Ledger Harness Activity Sessions];
-    jobs: Jobs [Settings Workspace Terminals Launches Activity Ledger Harness Sessions Viewer Atlas];
-    plugins: Plugins [Settings Launches Ledger Services Activity Harness Sessions TabHost Jobs];
+    atlas: Atlas [Settings Memory Ledger Harnesses Activity Sessions];
+    jobs: Jobs [Settings Workspace Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
+    plugins: Plugins [Settings Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
     updates: Updates [Terminals Docs Activity Services Sessions Jobs];
-    machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
-    toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
+    machines: Machines [Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
+    toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harnesses Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
     probe: Probe [Settings Terminals Launches Ledger Activity Memory];
 }
@@ -163,7 +164,7 @@ views! {
     docs Docs: docs::docs;
     recoverable Recoverable: docs::recoverable;
     chat Chat: acp::chat;
-    start Start: harness::start + machines::in_start;
+    start Start: harness::in_start + machines::in_start;
     confirmations Confirmations shown: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications shown: toolset::bell;
@@ -277,4 +278,13 @@ pub(crate) const ANSWERED_ABOVE: &[&dyn activity::Answered] = &[
 pub(crate) const TABS: &[&dyn activity::Tabs] = &[
     #[cfg(any(test, feature = "sim"))]
     &crate::probe::Above,
+];
+
+/// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`, which asks here for the one that a
+/// wish names.
+pub(crate) const ADAPTERS: &[&dyn harness::Harness] = &[
+    #[cfg(test)]
+    &harness::scripted::NAMES,
+    #[cfg(test)]
+    &harness::scripted::SILENT,
 ];

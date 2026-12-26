@@ -981,7 +981,8 @@ export type AgentSetReply = { now: Array<AgentId>, once_idle: Array<AgentId>, ca
 /**
  * `key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user
  * and their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and
- * asks less.
+ * asks less. `use_default_for_now`: if what the project chose can't be read (`choices_unreadable`), this one start does
+ * without it. Nothing else is passed by that: not an account that is gone (`project_choice_gone`).
  */
 export type AgentStart = { harness: HarnessId, place: AgentPlace, key?: Line, title?: Line, prompt?: Text, profile?: Line, model?: Line, thinking?: Line, account?: AccountName, folder?: FileArg, flags?: Array<string>, rights?: Bounds, placement?: Placement, required_tools?: Array<Line>, launch_revision?: Line, use_default_for_now?: boolean, size?: StartSize, };
 export type AgentStarted = { agent: AgentId, tab?: TabId, session?: SessionId, conversation?: ConversationId, already_running?: boolean, warnings?: Array<Line>, };
@@ -1418,7 +1419,10 @@ export type CommentTakeReply = { count: number, more: number, attachment?: Attac
  */
 export type CommentsFate = "send" | "drop";
 export type CommentsTakenFact = { attachment: AttachmentId, };
-export type CompactionFact = { automatic: boolean, };
+/**
+ * `automatic`: left out if nobody said whether the user wanted it.
+ */
+export type CompactionFact = { automatic?: boolean, };
 export type CompareWith = "disk" | "recovery" | "head";
 /**
  * What confines an agent, as its adapter knows from how it was started. Not known counts as
@@ -1504,7 +1508,7 @@ export type DeskView = { atlas_open: boolean, left_tab: LeftTab, project?: Proje
 /**
  * What a client needs besides the sentence, to offer a way on.
  */
-export type Detail = { "kind": "quota" } & QuotaDetail | { "kind": "room" } & RoomDetail | { "kind": "present" } & PresentDetail | { "kind": "choice" } & ChoiceDetail | { "kind": "answered" } & AnsweredDetail | { "kind": "app" } & AppErrorDetail;
+export type Detail = { "kind": "quota" } & QuotaDetail | { "kind": "room" } & RoomDetail | { "kind": "present" } & PresentDetail | { "kind": "choice" } & ChoiceDetail | { "kind": "answered" } & AnsweredDetail | { "kind": "held" } & HeldDetail | { "kind": "app" } & AppErrorDetail;
 export type DetailPage = "plugins" | "services";
 export type DeviceId = `dev_${string}` | `dev_${string}@${string}`;
 export type DialogClosedFact = { dialog: Line, };
@@ -1695,7 +1699,7 @@ export type EntryKind = "file" | "folder" | "link";
 /**
  * Why something was refused.
  */
-export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "still_running" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "no_result" | "program_failed" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "unsent_comments" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "stopped" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
+export type ErrorCode = "bad_message" | "unknown_command" | "bad_arguments" | "too_large" | "mixed_machines" | "request_reused" | "hello_first" | "unknown_token" | "not_deckhand" | "client_outdated" | "core_outdated" | "window_too_old" | "not_accepting" | "too_many_links" | "not_found" | "wrong_kind" | "stale" | "already_exists" | "already_done" | "not_now" | "busy" | "queue_full" | "rate_limited" | "not_permitted" | "out_of_reach" | "user_only" | "given_less" | "unattended" | "switched_off" | "declined" | "confirmation_expired" | "no_sandbox" | "timeout" | "cancelled" | "gone" | "already_answered" | "expired" | "no_window" | "browser_not_here" | "machine_offline" | "machine_outdated" | "not_installed" | "signed_out" | "still_running" | "unsupported" | "quota_exhausted" | "cant_narrow" | "missing_tools" | "project_choice_gone" | "choices_unreadable" | "no_result" | "program_failed" | "wait_cycle" | "muted" | "taken_over" | "no_access" | "credentials_file" | "outside_project" | "not_readable" | "not_downloaded" | "slow_place" | "too_many_tabs" | "conflict" | "unsaved_changes" | "unsent_comments" | "disk_full" | "not_in_document" | "not_an_image" | "holds_secret" | "hostile_text" | "forgotten" | "similar_exists" | "no_room" | "locked" | "no_page" | "not_on_page" | "page_error" | "no_frame" | "sensitive_visible" | "not_a_field" | "use_upload" | "covered" | "disabled" | "sensitive_field" | "user_has_control" | "stopped" | "page_changed" | "page_not_allowed" | "app_error" | "app_not_responding" | "interrupted" | "internal" | "unrecognised";
 export type Event = { place: EventPlace, at: Wall, what: Happened, };
 export type EventName = "command" | "session.opened" | "session.closed" | "session.focused" | "tab.exited" | "tab.changed" | "agent.changed" | "turn.finished" | "prompt.submitted" | "service.changed" | "job.finished" | "notice.posted" | "plugin.action" | "plugin.exec_done" | "core.tick";
 /**
@@ -1897,6 +1901,10 @@ export type HarnessRow = { harness: HarnessId, name: Line, installed: boolean, c
 export type HarnessSetting = { "kind": "model" } & ModelSetting | { "kind": "flags" } & FlagsSetting | { "kind": "account" } & AccountSetting | { "kind": "fallback" } & FallbackSetting | { "kind": "skip_permissions" } & SkipPermissionsSetting | { "kind": "use" } & UseSetting;
 export type Heading = string;
 export type HeldAction = "send_first" | "drop_all";
+/**
+ * The agent that has what was asked for, like a conversation. A window shows its tab.
+ */
+export type HeldDetail = { agent: AgentId, tab?: TabId, };
 export type HeldText = { text: Text, at: Wall, from: Caller, };
 /**
  * Why a text for an agent isn't given to it now.

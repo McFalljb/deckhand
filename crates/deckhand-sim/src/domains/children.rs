@@ -1,15 +1,16 @@
 //! The session holder's link, and the programs that it starts for a script (`deckhand_core::probe`): the holder loses frames
 //! with its link, turns a start away, fails, or is gone and another one has come. What becomes of them in a domain is `launch`'s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_core::{
     engine::testing::{self, Ends, What as Left, holder::Asked},
-    launch,
-    probe::{AGENT, a_script},
+    launch::{self, MayRun},
+    probe::{self, AGENT, a_script},
 };
-use deckhand_holder_wire::{message::Code, record};
+use deckhand_holder_wire::{ChildKey, message::Code, record};
 use deckhand_protocol::{error::ErrorCode, policy::Level};
+use serde_json::Value;
 
 use crate::{
     lane::{Dice, Did, Does, Lane, Step},
@@ -20,6 +21,12 @@ use crate::{
 pub struct Children {
     /// What each request's program is called.
     names: BTreeMap<usize, String>,
+    /// Which store it is: another one after somebody has put an older one back.
+    store: Option<Value>,
+    /// Since then no holder has said what it has, or the disk was full. So nobody could write down what that store lacks.
+    is_older: bool,
+    /// Programs that nobody can know of: that store lacks them, and their holder was gone by then. And those that the user gave up.
+    unknown: BTreeSet<ChildKey>,
 }
 impl Lane for Children {
     const STEPS: &[Step<Self>] = &[
@@ -34,12 +41,58 @@ impl Lane for Children {
         ("fails", 1, Self::fails),
         ("turns_away", 1, Self::turns_away),
         ("ends", 3, Self::ends),
+        ("closes", 5, Self::closes),
+        ("is_ended", 2, Self::is_ended),
+        ("given_up", 2, Self::given_up),
     ];
-    const SOMETIMES: &[&str] = &["killed at a frame for the holder", "a start never came there", "the holder was gone"];
+    const SOMETIMES: &[&str] = &[
+        "killed at a frame for the holder",
+        "a start never came there",
+        "the holder was gone",
+        "nobody wants a program that isn't known yet",
+        "an older store lacked a program that ran",
+        "a program was ended, and its owner kept what it printed",
+        "the user went on without knowing",
+    ];
 
     /// The core ends a program that the holder ran once: whatever became of the holder, nobody else's is ended.
     fn claims(&mut self, run: &Run, left: &Left) -> bool {
         run.desk.there.0.borrow().holder.ran.iter().any(|it| *left == Left::Job(format!("End({:?})", it.id())))
+    }
+    /// No program runs of which nothing is written down, and of none that runs somebody says that there is none.
+    fn always(&mut self, run: &mut Run) {
+        let running: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().filter(|it| it.runs).map(|it| it.key).collect();
+        let (starts, to_end) = (run.rows("starts"), run.rows("to_end"));
+        let is_in = |rows: &BTreeMap<String, Value>, child: &ChildKey| rows.contains_key(&child.get().to_string());
+        let unwritten: Vec<_> = running.iter().filter(|child| !is_in(&starts, child) && !is_in(&to_end, child)).copied().collect();
+
+        let may_lack = run.desk.there.0.borrow().may_lack;
+        let store = run.rows("store").into_values().next().map(|row| row["epoch"].clone());
+        self.is_older |= may_lack || store != self.store;
+        self.store = store;
+        if self.is_older && !unwritten.is_empty() {
+            run.reached("an older store lacked a program that ran");
+        }
+        // (what the disk doesn't take, the core has, and no holder is told anything of it before)
+        if Self::is_linked(run) && !may_lack && run.desk.owes_nothing() && std::mem::take(&mut self.is_older) {
+            let its = run.desk.there.0.borrow().holder.running();
+            self.unknown.extend(unwritten.iter().filter(|child| !its.contains(child)));
+        }
+        let is_known = |child: &&ChildKey| !self.is_older && !self.unknown.contains(child);
+        let nothing = unwritten.iter().find(is_known);
+        assert!(nothing.is_none(), "a program runs of which nothing is written down: {nothing:?}");
+
+        let world = run.desk.there.0.borrow();
+        let on_drive = |table: &str, child: &ChildKey| world.on_drive.contains_key(&(table.into(), child.get().to_string()));
+        let early = running.iter().find(|child| is_in(&starts, child) && !on_drive("starts", child) && !on_drive("to_end", child));
+        assert!(early.is_none(), "the holder was told to start it, and the drive doesn't know of it: {early:?}");
+        if !world.is_dead {
+            let model = run.desk.model();
+            let gone: BTreeSet<_> = probe::gone(model).collect();
+            let is_none = |child: &&ChildKey| launch::may_run(model, **child) == MayRun::No || gone.contains(*child);
+            let none = running.iter().filter(is_known).find(is_none);
+            assert!(none.is_none(), "it is gone, they say, and it runs: {none:?}");
+        }
     }
     fn heals(&mut self, run: &mut Run) {
         run.desk.there.0.borrow_mut().holder.full = false;
@@ -155,6 +208,40 @@ impl Children {
         let key = dice.one_of(run.desk.there.0.borrow().holder.running())?;
         let code = (dice.below(4) != 0).then_some(0);
         run.holder_says(|holder| holder.ends(key, code));
+        Some(())
+    }
+    /// Its tab closes, however far its start is.
+    fn closes(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let row = dice.one_of(run.rows("probe").into_keys().filter(|row| row.contains("child.")))?;
+        let row: String = serde_json::from_str(&row).expect("a name");
+        let was: ChildKey = ChildKey::new(run.rows("probe")[&crate::lane::json(&row)].as_str()?.parse().ok()?)?;
+        if run.desk.there.0.borrow().holder.starting().contains(&was) {
+            run.reached("nobody wants a program that isn't known yet");
+        }
+        run.does(|cx| _ = probe::closes(cx, &row));
+        Some(())
+    }
+    /// It is to end, and its tab keeps its record and its screen.
+    fn is_ended(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let child = dice.one_of(run.rows("starts").into_keys())?;
+        let child = ChildKey::new(child.parse().expect("a number"))?;
+        if launch::may_run(run.desk.model(), child) == MayRun::Yes {
+            run.reached("a program was ended, and its owner kept what it printed");
+        }
+        run.does(|cx| launch::end(cx, child));
+        Some(())
+    }
+    /// The user agrees to go on, whether it runs or not.
+    fn given_up(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let model = run.desk.model();
+        let all: Vec<_> = run.rows("to_end").into_keys().filter_map(|child| ChildKey::new(child.parse().ok()?)).collect();
+        let child = dice.one_of(all.into_iter().filter(|child| launch::may_run(model, *child) == MayRun::NobodyKnows))?;
+        run.does(|cx| launch::given_up(cx, child));
+        // (on a full disk nobody gives anything up)
+        if launch::may_run(run.desk.model(), child) == MayRun::No {
+            self.unknown.insert(child);
+            run.reached("the user went on without knowing");
+        }
         Some(())
     }
 }

@@ -2430,7 +2430,7 @@
     },
     "AgentStart": {
       "additionalProperties": false,
-      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user\nand their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and\nasks less.",
+      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user\nand their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and\nasks less. `use_default_for_now`: if what the project chose can't be read (`choices_unreadable`), this one start does\nwithout it. Nothing else is passed by that: not an account that is gone (`project_choice_gone`).",
       "properties": {
         "account": {
           "anyOf": [
@@ -20859,6 +20859,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/HeldDetail",
+          "properties": {
+            "kind": {
+              "const": "held",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/AppErrorDetail",
           "properties": {
             "kind": {
@@ -22799,6 +22812,11 @@
           "type": "string"
         },
         {
+          "const": "choices_unreadable",
+          "description": "What its project chose can't be read just now, so nobody knows whether it is the default.",
+          "type": "string"
+        },
+        {
           "const": "no_result",
           "description": "What it was started for never came.",
           "type": "string"
@@ -23835,9 +23853,13 @@
         },
         {
           "additionalProperties": false,
+          "description": "`automatic`: left out if nobody said whether the user wanted it.",
           "properties": {
             "automatic": {
-              "type": "boolean"
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "fact": {
               "const": "compacted",
@@ -23845,8 +23867,7 @@
             }
           },
           "required": [
-            "fact",
-            "automatic"
+            "fact"
           ],
           "type": "object"
         },
@@ -26048,6 +26069,28 @@
         "drop_all"
       ],
       "type": "string"
+    },
+    "HeldDetail": {
+      "description": "The agent that has what was asked for, like a conversation. A window shows its tab.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentId"
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
     },
     "HeldText": {
       "properties": {
@@ -55231,6 +55274,11 @@
       "commands": [],
       "say": "Start it with your own rights, or with a harness that runs it as a process of its own.",
       "then": "change"
+    },
+    "choices_unreadable": {
+      "commands": [],
+      "say": "Ask the user to look at Deckhand's settings. In its window they can start it once with the defaults.",
+      "then": "ask_user"
     },
     "client_outdated": {
       "commands": [],

@@ -202,7 +202,8 @@ impl Drive for Disk {
     fn file(&mut self, within: &Folder, name: &OsStr) -> Result<File, Errno> {
         let tree = self.looks()?;
         let (name, node) = tree.child(within.node, name, false)?;
-        let path = within.path.join(name);
+        // (where the folder is by now: somebody can have moved it to where a sign-in is)
+        let path = tree.path_of(within.node).ok_or(Errno::NOENT)?.join(name);
         let is = tree.thing(node, &path);
         match is.kind {
             Kind::Link => return Err(Errno::LOOP),

@@ -389,6 +389,10 @@ fn many(histories: Option<u32>) {
         let link = Does { before: vec![moved], looks: "/w/b".into(), act: Act::Link("/home/ada/.codex/config.toml".into(), to), meanwhile: vec![] };
         history(&History { ignores_case: None, systems_trash: None, steps: vec![link] }, &mut reached).unwrap();
     }
+    // a folder that is being copied is moved to where an agent has its sign-in: what is in it is looked at where it is by then
+    let moved = Meanwhile::Does(Other::Rename("/w/a".into(), SIGN_IN.into()));
+    let copy = Does { before: vec![], looks: "/w/a".into(), act: Act::Copy(None, "/w/c".into(), None), meanwhile: vec![(0, moved)] };
+    history(&History { ignores_case: None, systems_trash: None, steps: vec![copy] }, &mut reached).unwrap();
     println!("{reached:#?}");
     let acts = ["Read", "Save", "At", "List", "Folder", "Folders", "Filled", "File", "Link", "Move", "Copy", "Trash", "BringBack", "Remove"];
     all_reached(&reached, acts.iter().flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}"))).chain(WORDS.map(String::from)));

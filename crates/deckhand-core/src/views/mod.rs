@@ -44,9 +44,8 @@ pub struct To<'a> {
     pub channel: &'a dyn Fn() -> Channel,
 }
 
-/// What a client was sent last, and what that was built from.
+/// What a client was sent last, and what that was built from. Which views it wants, its link says (`Link::views`).
 pub struct Shown {
-    wanted: Vec<ViewName>,
     views: Views,
     /// For each view it has: the tables that were looked at, and the generation each had. The one under `None` is of who
     /// may see what.
@@ -100,15 +99,19 @@ pub(crate) fn offered(model: &Model, who: &Caller) -> Vec<OrNew<CommandName>> {
     CommandName::ALL.iter().filter(|name| offers(asker, **name)).map(|name| OrNew::Known(*name)).collect()
 }
 
+/// Those that somebody asks for.
+pub fn named(wanted: &[Selector]) -> Vec<ViewName> {
+    let each = |selector: &Selector| match selector {
+        Selector::View(one) => vec![one.view],
+        Selector::Mirror(_) => MIRROR.to_vec(),
+    };
+    wanted.iter().flat_map(each).collect()
+}
+
 impl Shown {
     /// `rev`: the last one that this client was sent, by whichever link. `waits`: its link has no room yet.
-    pub fn of(wanted: &[Selector], rev: Count, waits: bool) -> Self {
-        let each = |selector: &Selector| match selector {
-            Selector::View(one) => vec![one.view],
-            Selector::Mirror(_) => MIRROR.to_vec(),
-        };
+    pub fn of(rev: Count, waits: bool) -> Self {
         Self {
-            wanted: wanted.iter().flat_map(each).collect(),
             views: Views::default(),
             read: BTreeMap::new(),
             rev,
@@ -125,15 +128,15 @@ impl Shown {
     }
 
     /// Everything whole: at first, and where a slow reader has room again.
-    pub fn all(&mut self, see: &See<'_>, to: &mut To<'_>) {
-        self.build_all(see);
+    pub fn all(&mut self, wanted: &[ViewName], see: &See<'_>, to: &mut To<'_>) {
+        self.build_all(wanted, see);
         self.rev = next(self.rev);
         self.waits = false;
         self.send_whole(to);
     }
     /// What moved. Built again is only what was built from something that moved. A change is only of what was there and still
     /// is: if a view comes or goes, everything is sent whole.
-    pub fn moved(&mut self, see: &See<'_>, to: &mut To<'_>) {
+    pub fn moved(&mut self, wanted: &[ViewName], see: &See<'_>, to: &mut To<'_>) {
         let tables = see.model.tables();
         let has_moved = |read: &Read| read.iter().any(|(table, generation)| tables[*table].generation() != *generation);
         if self.waits {
@@ -141,7 +144,7 @@ impl Shown {
         }
         if self.read.get(&None).is_some_and(has_moved) {
             let before = std::mem::take(&mut self.views);
-            self.build_all(see);
+            self.build_all(wanted, see);
             let moved = (tables::there(&before) == tables::there(&self.views)).then(|| before.diff(&self.views));
             return self.send_moved(moved, to);
         }
@@ -156,9 +159,9 @@ impl Shown {
         self.send_moved(moved, to);
     }
 
-    fn build_all(&mut self, see: &See<'_>) {
+    fn build_all(&mut self, wanted: &[ViewName], see: &See<'_>) {
         let mut seen = vec![];
-        let who = noting(see.model, || seen = self.wanted.iter().copied().filter(|view| may_see(see, *view)).collect());
+        let who = noting(see.model, || seen = wanted.iter().copied().filter(|view| may_see(see, *view)).collect());
         self.read = BTreeMap::from([(None, who)]);
         let mut views = Views::default();
         seen.into_iter().for_each(|view| self.build(view, see, &mut views));
@@ -201,12 +204,12 @@ impl Shown {
     }
 
     /// What was put together from changes is what it would be if it were built now.
-    pub fn check(&self, see: &See<'_>) {
+    pub fn check(&self, wanted: &[ViewName], see: &See<'_>) {
         if self.waits {
             return;
         }
         let mut fresh = Views::default();
-        for view in self.wanted.iter().filter(|view| may_see(see, **view)) {
+        for view in wanted.iter().filter(|view| may_see(see, **view)) {
             tables::build(*view, see, &mut fresh);
         }
         assert_eq!(self.views, fresh, "{:?} sees something old", see.who);

@@ -12,11 +12,14 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
+deckhand-protocol.workspace = true
 deckhand-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+deckhand-os.workspace = true
+rustix.workspace = true
 libc.workspace = true
 
 [dev-dependencies]

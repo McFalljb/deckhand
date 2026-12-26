@@ -4,6 +4,8 @@
 
 use std::collections::HashMap;
 
+use deckhand_protocol::environment::{is_claudes, is_ours};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook {
     DataDir,
@@ -99,54 +101,20 @@ pub const HOOK_ENV: &[&str] = &[
 /// Development knobs read outside hook_env (env_names.odin's env_desk_owned).
 pub const DEV_KNOBS: &[&str] = &["DECKHAND_CEF_SPARE", "DECKHAND_CEF_NETLOG", "DECKHAND_HOLDER_HOOKS"];
 
-/// What Deckhand sets for its tabs, jobs and control callers (env_names.odin's DESK_SET_ENV):
-/// suffixes after DECKHAND_ / PI_DESK_.
-pub const DESK_SET_ENV: &[&str] = &[
-    "SOCKET",
-    "TOKEN",
-    "CONTROL_TOKEN",
-    "SHOTS_DIR",
-    "CLAUDE_TOKEN",
-    "CLAUDE_TAB",
-    "CLAUDE_ACCOUNT",
-    "CLI",
-    "CODEX_ACCOUNT",
-    "COPILOT_SESSION",
-    "CLAUDE_READONLY",
-    "STATUSLINE_USER",
-    "STATUSLINE_DEPTH",
-    "APP",
-    "NOTES_DIR",
-    "EXPECT_CWD",
-    "EXPECT_DEV_INO",
-    "JOB",
-    "RUN",
-    "RUN_DIR",
-    "SCHEDULED_AT",
-    "NO_TOOLS",
-    "AGY_MANAGED_ONLY",
-];
-
-/// The user's documented workarounds, read under both names (DESK_WORKAROUND_ENV).
-pub const DESK_WORKAROUND_ENV: &[&str] = &["GUI_LAUNCH", "CEF_SHARED_TEXTURE"];
-
-/// k is one Deckhand sets for a tab, job or control caller, or a workaround, under either name.
-pub fn env_desk_set(k: &str) -> bool {
-    let Some(suffix) = k.strip_prefix("DECKHAND_").or_else(|| k.strip_prefix("PI_DESK_")) else { return false };
-    DESK_SET_ENV.contains(&suffix) || DESK_WORKAROUND_ENV.contains(&suffix)
-}
-
-/// What a tab's (and a separate core's) environment drops of what it inherits: env_desk_set's
-/// names, but CEF_SHARED_TEXTURE passes (the user's workaround).
+/// What a separate core's environment drops of what it inherits: what says who a program is, under its old name too.
 pub fn env_tab_dropped(k: &str) -> bool {
-    env_desk_set(k) && k != "DECKHAND_CEF_SHARED_TEXTURE" && k != "PI_DESK_CEF_SHARED_TEXTURE"
+    is_ours(k) || k.strip_prefix("PI_DESK_").is_some_and(|name| is_ours(&format!("DECKHAND_{name}")))
 }
 
-/// k is Deckhand's own: env_desk_set's, any old PI_DESK_ name, every registered test hook and
-/// development knob. Never taken from the login shell. (The Odin window counts the hooks only in
-/// test builds; a release window never reads them, so excluding them always loses nothing.)
+/// k is Deckhand's own: never taken from the login shell, and no app's or core program's. The hooks count in a release too, which never reads
+/// them: that loses nothing.
 pub fn env_desk_owned(k: &str) -> bool {
-    k.starts_with("PI_DESK_") || env_desk_set(k) || HOOK_ENV.contains(&k) || DEV_KNOBS.contains(&k)
+    is_ours(k) || k == "DECKHAND_CEF_SHARED_TEXTURE" || k.starts_with("PI_DESK_") || HOOK_ENV.contains(&k) || DEV_KNOBS.contains(&k)
+}
+
+/// Neither Deckhand's own nor a mark of the session of Claude Code that this was started in.
+pub fn env_users(k: &str) -> bool {
+    !is_claudes(k) && !env_desk_owned(k)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -182,7 +150,8 @@ impl Env {
                 v.sort();
                 v
             }
-            None => std::env::vars().collect(),
+            // (one that is no text has to end nobody's start)
+            None => std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
         }
     }
 
@@ -244,7 +213,8 @@ mod tests {
         ] {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }
-        assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE") && env_desk_owned("PI_DESK_X"));
+        assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE"));
+        assert!(["DECKHAND_TOKEN", "PI_DESK_X", "CLAUDECODE"].iter().all(|name| !env_users(name)) && env_users("CLAUDE_CONFIG_DIR"));
         assert!(!env_desk_owned("DECKHAND_SIGN_IDENTITY"), "the user's own switch");
         assert!(env_tab_dropped("PI_DESK_GUI_LAUNCH") && !env_tab_dropped("DECKHAND_CEF_SHARED_TEXTURE") && !env_tab_dropped("DECKHAND_DATA_DIR"));
     }

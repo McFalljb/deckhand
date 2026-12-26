@@ -65,7 +65,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("at_rest_nothing_wakes_a_core_but_its_ping", at_rest_nothing_wakes_a_core_but_its_ping),
 ];
 #[cfg(target_os = "linux")]
-pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[("killed_at_any_step_beside_a_holder", || killed_at_any_step(true)), ("killed_at_any_step_without_a_holder", || killed_at_any_step(false))];
+pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[
+    ("killed_at_any_step_beside_a_holder", || killed_at_any_step(true)),
+    ("killed_at_any_step_without_a_holder", || killed_at_any_step(false)),
+    ("killed_at_any_step_on_trial", crate::trials::killed_at_any_step_on_trial),
+];
 
 /// How many holders a test takes that does the same again and again. Fewer on macOS: there each commit that has to survive a power
 /// cut flushes the whole drive, for every program, and nothing in these tests is another there.
@@ -77,9 +81,9 @@ const HISTORIES: u64 = 3;
 // ---- the core
 
 /// A core that this test has started. (One that the holder starts is found by [`Rig::core`].)
-struct Core(Child);
+pub struct Core(Child);
 impl Core {
-    fn new(rig: &Rig) -> Self {
+    pub fn new(rig: &Rig) -> Self {
         let mut command = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["serve", "--run", rig.run.to_str().unwrap()]);
         // (the folder is there as soon as anything was launched here)
         let log = File::options().create(true).append(true).open(places::run_v2(&rig.run).join("core.log")).unwrap();
@@ -101,14 +105,14 @@ impl Core {
         self.0.kill().unwrap();
         self.0.wait().unwrap();
     }
-    fn told_to_end(self) -> ExitStatus {
+    pub fn told_to_end(self) -> ExitStatus {
         self.told(libc::SIGTERM)
     }
     fn told(mut self, signal: i32) -> ExitStatus {
         process::signal(self.pid(), signal).unwrap();
         self.waited(SOON)
     }
-    fn waited(&mut self, most: Duration) -> ExitStatus {
+    pub fn waited(&mut self, most: Duration) -> ExitStatus {
         let begin = Instant::now();
         loop {
             if let Some(status) = self.0.try_wait().unwrap() {
@@ -131,7 +135,7 @@ fn attachments(rig: &Rig) -> usize {
 }
 /// With the real core. (Not on several threads at once: whoever forks while another one copies a program has that open for a
 /// moment, and it can't be started.)
-fn installed() -> Rig {
+pub fn installed() -> Rig {
     let rig = Rig::new();
     rig.play(json!({ "core": "serves" }));
     rig.install(&rig.package("one"));
@@ -148,11 +152,11 @@ fn has_a_holder(rig: &Rig) {
     end(rig);
 }
 /// Has the core that serves end as the system would.
-fn end(rig: &Rig) {
+pub fn end(rig: &Rig) {
     process::signal(rig.core(), libc::SIGTERM).unwrap();
     rig.wait_until("it ends", || rig.running("serve").is_empty());
 }
-fn answers(rig: &Rig) -> bool {
+pub fn answers(rig: &Rig) -> bool {
     sock::connect(&places::run_v2(&rig.run).join(places::CORE_SOCKET)).is_ok()
 }
 
@@ -162,6 +166,7 @@ fn answers(rig: &Rig) -> bool {
 struct Seen {
     mark: Mark,
     starts: BTreeMap<u64, Value>,
+    all: Vec<(String, String, Value)>,
 }
 fn files(rig: &Rig) -> [PathBuf; 2] {
     let store = places::store(&rig.data);
@@ -177,24 +182,30 @@ fn seen(rig: &Rig) -> Seen {
     let found = Store::of(copy.path()).load().unwrap();
     let rows = |table: &'static str| found.rows.iter().filter(move |row| row.table == table).map(|row| (&row.key, serde_json::from_str::<Value>(&row.row).unwrap()));
     let epoch = rows("store").next().expect("a core has been here").1["epoch"].as_str().unwrap().parse().unwrap();
-    Seen { mark: Mark { epoch, revision: found.revision }, starts: rows("starts").map(|(key, row)| (key.parse().unwrap(), row)).collect() }
+    let all = found.rows.iter().map(|row| (row.table.to_string(), row.key.clone(), serde_json::from_str(&row.row).unwrap())).collect();
+    Seen { mark: Mark { epoch, revision: found.revision }, starts: rows("starts").map(|(key, row)| (key.parse().unwrap(), row)).collect(), all }
+}
+/// What the store has under this name.
+pub fn row(rig: &Rig, table: &str, key: &str) -> Option<Value> {
+    let key = json!(key).to_string();
+    seen(rig).all.into_iter().find(|(its, of, _)| its == table && *of == key).map(|(.., row)| row)
 }
 
 // ---- programs
 
 /// A core for a moment, which the test plays while there is no other one.
-struct Played<'a> {
+pub struct Played<'a> {
     rig: &'a Rig,
     link: Framed,
     its: Attached,
 }
 /// It says that it was here, and goes on for longer than any test may take (`killed_at_any_step_*` ten minutes, `.config/nextest.toml`),
 /// but not for ever: one that ended by itself on a slow machine looked like one that Deckhand had lost.
-const LONG: &str = r#"echo "$0" >> "$1/ran"; for n in $(seq 660); do sleep 1; done"#;
+pub const LONG: &str = r#"echo "$0" >> "$1/ran"; for n in $(seq 660); do sleep 1; done"#;
 const SHORT: &str = r#"echo "$0" >> "$1/ran""#;
 
 impl<'a> Played<'a> {
-    fn new(rig: &'a Rig) -> Self {
+    pub fn new(rig: &'a Rig) -> Self {
         Self::with(rig, None)
     }
     fn with(rig: &'a Rig, secret: Option<&[u8; 32]>) -> Self {
@@ -214,7 +225,7 @@ impl<'a> Played<'a> {
         }
     }
     /// All of these in one commit. Without a row it goes.
-    fn stores(&mut self, rows: &[(&'static str, Value, Option<Value>)]) {
+    pub fn stores(&mut self, rows: &[(&'static str, Value, Option<Value>)]) {
         let mut store = Store::of(&self.rig.data);
         store.load().unwrap();
         let changes: Vec<_> = rows.iter().map(|(table, key, row)| Change { table, key: key.to_string(), row: row.as_ref().map(Value::to_string) }).collect();
@@ -242,7 +253,7 @@ impl<'a> Played<'a> {
         self.stores(&[("settings", json!("keep_sessions"), Some(json!({ "name": "keep_sessions", "value": sessions })))]);
         self.says(&ToHolder::Keep { sessions });
     }
-    fn begins(&mut self, child: u64, script: &str) {
+    pub fn begins(&mut self, child: u64, script: &str) {
         self.writes_down(child);
         self.starts(child, script);
     }
@@ -250,7 +261,7 @@ impl<'a> Played<'a> {
         self.stores(&[("starts", json!(child), None), ("probe", json!(format!("child.{child}")), None)]);
         self.says(&ToHolder::Release { key: key(child) });
     }
-    fn leaves(mut self, how: Leave) -> Option<[u8; 32]> {
+    pub fn leaves(mut self, how: Leave) -> Option<[u8; 32]> {
         self.says(&ToHolder::Goodbye(how));
         self.until(|said| if let ToCore::Bye { secret } = said { Some(secret.copied()) } else { None })
     }
@@ -275,13 +286,13 @@ fn running(rig: &Rig) -> BTreeSet<u64> {
     rig.processes().iter().filter_map(|(_, arguments)| arguments.split_once(" child ")?.1.split(' ').next()?.parse().ok()).collect()
 }
 /// Each one that ever ran, as often as it did.
-fn ran(rig: &Rig) -> Vec<u64> {
+pub fn ran(rig: &Rig) -> Vec<u64> {
     let mut all: Vec<u64> = fs::read_to_string(rig.root.path().join("ran")).unwrap_or_default().lines().map(|line| line.trim_start_matches("child ").parse().unwrap()).collect();
     all.sort_unstable();
     all
 }
 /// A core that serves, one holder, and these programs, which the core knows.
-fn all_is_well(rig: &Rig, children: &[u64]) {
+pub fn all_is_well(rig: &Rig, children: &[u64]) {
     rig.wait_until("a core serves", || rig.running("launch").is_empty() && rig.running("serve").len() == 1 && answers(rig));
     rig.holder();
     assert_eq!(running(rig), children.iter().copied().collect(), "{}", rig.log("holder.log"));
@@ -1094,7 +1105,7 @@ fn a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing() {
 /// Those of a holder that the core has started, too.
 fn programs_may_open_as_many_files_as_before() {
     let rig = installed();
-    rig.play(json!({ "core": "serves, and may open 777 files" }));
+    rig.play(json!({ "files": 777 }));
     rig.launch().unwrap();
     rig.wait_until("it is attached", || attachments(&rig) == 1);
     // (this one was started by the launcher. The next one is the core's)

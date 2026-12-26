@@ -30,10 +30,11 @@ impl Watch {
     pub fn is_attached(&self) -> bool {
         self.attached.is_some()
     }
-    /// The attached core says which program it is.
+    /// The attached core says which program it is, or is about to become. What another one did counts no more: somebody may have
+    /// chosen this one because of it.
     pub fn names(&mut self, program: &str) {
-        if !self.off {
-            self.known.program = program.to_owned();
+        if !self.off && self.known.program != program {
+            (self.known.program, self.known.failures, self.known.gave_up) = (program.to_owned(), 0, false);
         }
     }
     pub fn attached(&mut self, now: Moment) {

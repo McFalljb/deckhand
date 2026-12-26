@@ -14,7 +14,7 @@
 //! - [`log`] - lines at the end of a file, which never grows too long.
 //! - [`machine`] - the time that all programs share, which start of the machine this is, and chance.
 //!
-//! **Nothing but [`poll::wait`] waits.** Sockets and terminals made here don't block, and an operation that can't go on
+//! **Nothing but [`poll::wait`] waits** (and [`sock::is_answered`] on macOS, for a moment). Sockets and terminals made here don't block, and an operation that can't go on
 //! now says `WouldBlock`.
 //!
 //! **Every descriptor made or received here is closed when another program is started,** so no child gets one by

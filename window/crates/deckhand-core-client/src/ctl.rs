@@ -10,8 +10,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use deckhand_os::places::Folders;
+
 use crate::env::{Env, Hook};
-use crate::paths::{CORE_SOCK, data_dir, runtime_dir, window_token_read};
+use crate::paths::{CORE_SOCK, folders, runtime_dir_make, window_token_read};
 
 use deckhand_wire::msg::PROTOCOL_VERSION;
 
@@ -133,24 +135,24 @@ pub fn ctl_core_ensure(env: &Env, socket: &str, err: &mut dyn Write, launch: &mu
     if socket.is_empty() {
         return Ensure::NotOurs;
     }
-    let Some(data) = data_dir(env) else { return Ensure::NotOurs };
-    if !separate_core_wanted(env, &data) {
+    let Ok(at) = folders(env) else { return Ensure::NotOurs };
+    let Folders { data, run } = &at;
+    if !separate_core_wanted(env, data) || runtime_dir_make(&at).is_err() {
         return Ensure::NotOurs;
     }
-    let Ok(run) = runtime_dir(env, &data) else { return Ensure::NotOurs };
     if Path::new(socket) != run.join(CORE_SOCK) {
         return Ensure::NotOurs;
     }
     if UnixStream::connect(socket).is_ok() {
         return Ensure::Up;
     }
-    if let Err(why) = launch(&run, &data) {
+    if let Err(why) = launch(run, data) {
         let _ = writeln!(err, "deckhand --ctl: cannot start Deckhand's background core: {why}");
         return Ensure::Failed(why);
     }
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
-        if UnixStream::connect(socket).is_ok() && window_token_read(&run).is_some() {
+        if UnixStream::connect(socket).is_ok() && window_token_read(run).is_some() {
             return Ensure::Launched;
         }
         std::thread::sleep(Duration::from_millis(50));

@@ -36,6 +36,7 @@ use deckhand_holder_wire::{
 use deckhand_protocol::{
     activity::Exit,
     caller::{Caller, Placement},
+    environment,
     error::{ErrorCode, Refusal},
     id::{AgentId, ExecId, RunId, ServiceId, StoreEpoch, TabId},
     text::Sha256,
@@ -256,7 +257,7 @@ fn prepares(cx: &Cx<'_>, plan: LaunchPlan, token: Option<String>) -> Result<(Ins
     }
     let holder = cx.model.terminal.holder().filter(|_| cx.holder_has_room());
     let holder = holder.ok_or_else(|| why::not_now("The part of Deckhand that holds the programs can't start one just now."))?;
-    let own = token.map_or(BTreeMap::new(), |token| [(tokens::SOCKET, cx.socket()), (tokens::TOKEN, token)].into());
+    let own = token.map_or(BTreeMap::new(), |token| [(environment::SOCKET, cx.socket()), (environment::TOKEN, token)].into());
     Ok((holder, plan.spec.launch(&*users(cx)?, own, plan.role, cx.installed())?))
 }
 /// Whether there can still be a program of this start, whoever wants it: what it wrote to can be somebody else's only at `No`.

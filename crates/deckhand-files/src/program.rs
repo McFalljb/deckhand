@@ -179,7 +179,9 @@ struct Running {
 
 impl Running {
     fn has_ended(&self) -> io::Result<bool> {
-        Ok(waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?.is_some())
+        let is = waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?;
+        // (macOS tells of one that is only stopped, too, though it isn't asked)
+        Ok(is.is_some_and(|is| is.exited() || is.killed() || is.dumped()))
     }
 
     fn signal(&self, signal: Signal) {

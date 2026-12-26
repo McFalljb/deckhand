@@ -287,6 +287,7 @@ fn as_checked(command: &mut Value) {
         "browser.type" if command["text"] == "" => command["clear"] = json!(true),
         "browser.scroll" if missing(command, &["at", "dx", "dy"]) => command["dy"] = json!(-300),
         "browser.screenshot" | "app.screenshot" if command["rect"].is_object() => command["rect"]["w"] = json!(0.5),
+        "file.search" => command["text"] = json!(command["text"].as_str().unwrap().replace(['\n', '\r'], " ")),
         "file.show" if !command["line"].is_null() => command["anchor"] = Value::Null,
         "app.call" if command["params"].is_null() => command["params"] = json!({}),
         "app.input" => command["events"] = json!([{ "event": "key" }]),

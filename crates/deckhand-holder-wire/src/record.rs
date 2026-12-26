@@ -154,7 +154,7 @@ pub struct HolderRecord {
     pub pid: i32,
     /// Rises with every change of the holder's code. A core offers an older one an upgrade, never a newer one.
     pub revision: u32,
-    /// How the last core left.
+    /// How the last core left. (One that became a newer version left no word, so that one reads [`After::Crash`] here.)
     pub after: After,
     /// Why the last upgrade ended with the old holder's copy taking over. It is never upgraded again, and ends with
     /// its children.

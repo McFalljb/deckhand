@@ -19,7 +19,7 @@ use deckhand_files::credentials::Places;
 use deckhand_holder_wire::{Moment, message::Leave};
 use deckhand_os::{
     fd, machine,
-    places::{CORE_SOCKET, Cores, is_version, run_v2},
+    places::{CORE, CORE_SOCKET, Choice, Cores, run_v2},
     process,
     wake::Waker,
 };
@@ -30,14 +30,15 @@ use deckhand_protocol::{
 use deckhand_release::Target;
 
 use crate::{
+    handover::{self, TO_END, Trial},
     holder::{self, First},
-    io::{World, files::users_trash, logs, logs::Logs, store::Store, workers::Workers},
+    io::{World, files::users_trash, logs, logs::Logs, store::Store, watch::Eyes, workers::Workers},
     launch::{
         system::{Manager, System},
         systemd::{self, Linger},
     },
-    link::{Around, End, Instead, Parts},
-    versions::VERSION,
+    link::{self, Around, End, Instead, Parts},
+    versions::{VERSION, that_is_this},
 };
 
 /// So long the beginning of a core waits for systemd's word on what a logout ends.
@@ -48,25 +49,43 @@ const FILES: u64 = 10_240;
 
 /// One life of a core, in this process.
 ///
-/// **It begins in this order:** the lock · the store is read, and nothing is written · the holder is looked for, and says what it
-/// has · whether the store is the one that the holder was told of last · the core, whose first commit is the first thing that it
-/// changes · `core.sock` · the holder's watch. Killed anywhere on the way, it leaves everything as the next one needs it.
-pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
-    process::reset_signals();
+/// **It begins in this order:** the lock · if another version is on trial, this process becomes that one
+/// ([`handover::gives_its_place`]) · the store is read, and nothing is written · the holder is looked for, and says what it has ·
+/// whether the store is the one that the holder was told of last · the core, whose first commit is the first thing that it changes ·
+/// `core.sock` · the holder's watch. Killed anywhere on the way, it leaves everything as the next one needs it.
+///
+/// `goes_on`: this process was the core before this one until now, and handed on its lock ([`handover::handed_on`]).
+pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<End, String> {
+    // (whoever was told to end while it became this one has left that to this one)
+    process::reset_signals_but(if goes_on { &TO_END } else { &[] });
+    process::ignore_broken_pipes();
+    // (its link to the holder stays open for as long as this process lives: only a newer link ends it without a crash)
+    let (lock, _link) = if goes_on {
+        handover::handed_on(data).ok_or("nobody has handed on a core's lock to this one")?
+    } else {
+        let Some(lock) = link::the_lock(data)? else { return Ok(End::ThereIsOne) };
+        (lock, None)
+    };
     let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
-    let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
     logs::mistakes_say_where();
-    crate::link::serve(run, data, |links| {
+    let waits = if goes_on { holder::FIRST } else { handover::gives_its_place(system, run, data, &lock)? };
+    let trial = Trial::begins(system, run, data, goes_on)?;
+    let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
+    link::serve(run, lock, |links| {
         tell_the_loop_of_signals(links.waker());
+        let ends_well = move || trial.iter().for_each(Trial::ends_well);
         let about = about(system, run, data)?;
         let mut store = Store::of(data);
         let found = store.load()?;
-        let program = std::env::current_exe().ok().and_then(|program| program.into_os_string().into_string().ok());
-        let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), files), links, program);
-        let marked = match holder.first(holder::FIRST, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
+        let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), files), links, to_watch(data));
+        let marked = match holder.first(waits, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
             First::Goes(marked) => marked,
-            First::Reserved => return Err(Instead::Leaves(holder)),
+            First::Reserved => {
+                ends_well();
+                return Err(Instead::Leaves(holder));
+            }
             First::ToldToEnd => {
+                ends_well();
                 holder.leave(Leave::Stay, None);
                 return Err(Instead::Leaves(holder));
             }
@@ -75,23 +94,36 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
         // (where else a harness keeps its sign-in, only the user's shell knows, which nobody has asked yet)
         let trash = users_trash(home.as_deref());
         let workers = Workers::new(Places { home, data: data.into(), ..Places::default() }, trash, links.waker());
+        let eyes = Eyes::new(links.waker(), logs::say);
         let found = Some(Found { marked, ..found });
-        let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), bus: links.clone(), holder: holder.clone() };
-        let ends = workers.clone();
+        let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), eyes: eyes.clone(), bus: links.clone(), holder: holder.clone() };
+        let (ends, closes) = (workers.clone(), eyes.clone());
         Ok(Parts {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
-            around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take()), is_told_to_end: Box::new(was_told_to_end), holder: Some(holder) },
-            last: Box::new(move |within| ends.end(within)),
+            around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take().or_else(|| eyes.take())), is_told_to_end: Box::new(was_told_to_end), holder: Some(holder) },
+            last: Box::new(move |within| {
+                closes.close();
+                ends.end(within)
+            }),
+            ends_well: Box::new(ends_well),
         })
     })
+}
+
+/// The program that the holder is told to watch. If this core serves though another version has a chance left, it goes on being that
+/// one: with two names in turn the holder would begin to count anew each time, and never give up.
+fn to_watch(data: &Path) -> Option<String> {
+    let cores = Cores::of(data);
+    let on_trial = cores.choice().ok().flatten().and_then(|choice| choice.on_trial().map(|version| cores.program(version, CORE)));
+    on_trial.or(std::env::current_exe().ok()).and_then(|program| program.into_os_string().into_string().ok())
 }
 
 static IS_TOLD_TO_END: AtomicBool = AtomicBool::new(false);
 static WAKER: AtomicPtr<Waker> = AtomicPtr::new(ptr::null_mut());
 
 /// The system wants this process to end, or somebody who runs `kill`. Before this is called it ends right there, and nobody has
-/// heard of it yet.
+/// heard of it yet; or, if it took the place of another core, that waits until now.
 fn tell_the_loop_of_signals(waker: Waker) {
     extern "C" fn told(_: libc::c_int) {
         IS_TOLD_TO_END.store(true, Ordering::SeqCst);
@@ -102,21 +134,21 @@ fn tell_the_loop_of_signals(waker: Waker) {
     }
     WAKER.store(Box::into_raw(Box::new(waker)), Ordering::SeqCst);
     let told: extern "C" fn(libc::c_int) = told;
-    for signal in [libc::SIGTERM, libc::SIGINT] {
+    for signal in TO_END {
         // SAFETY: the handler only does what a handler may.
         unsafe { libc::signal(signal, told as libc::sighandler_t) };
+        process::let_through(signal);
     }
 }
 fn was_told_to_end() -> bool {
     IS_TOLD_TO_END.load(Ordering::SeqCst)
 }
 
-/// The folder of the installed version that this program is in. (A core is started through the links of the choice, and macOS
-/// says that path.)
-fn installed(program: &Path, data: &Path) -> Option<Line> {
-    let (cores, program) = (Cores::of(data).folder().canonicalize().ok()?, program.canonicalize().ok()?);
-    let version = program.strip_prefix(cores).ok()?.components().next()?.as_os_str().to_str()?;
-    is_version(version).then(|| Line::cleaned(version))
+/// The version that didn't work here, as a person knows it: without the hash that its folder has. `this`: the one that serves.
+/// (From its last start on it looks like one that didn't work.)
+fn failed_version(choice: &Choice, this: Option<&str>) -> Option<Line> {
+    let (version, _) = choice.has_failed().filter(|version| Some(*version) != this)?.rsplit_once('-')?;
+    Some(Line::cleaned(version))
 }
 /// `TMPDIR`, as it is said and as it is.
 fn temporary(said: PathBuf) -> Vec<Place> {
@@ -137,8 +169,7 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let own = data.to_str().and_then(|data| Place::new(data).ok()).ok_or_else(|| format!("{} can't hold Deckhand's data", data.display()))?;
     let target = Target::HERE.map(|target| target.to_string()).unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
     let (os, arch) = target.split_once('-').expect("each has both");
-    let program = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?;
-    let installed = installed(&program, data);
+    let version = that_is_this(data);
     let socket = run_v2(run).join(CORE_SOCKET);
     let socket = socket.to_str().ok_or_else(|| format!("{} isn't text", socket.display()))?;
     let lingers = |loginctl: &Path| matches!(systemd::linger(system, loginctl, Instant::now() + LINGER_WAIT), Linger::On);
@@ -150,8 +181,9 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
         os: Line::cleaned(os),
         arch: Line::cleaned(arch),
         version: Some(Line::cleaned(VERSION)),
-        managed: installed.is_some(),
-        installed,
+        managed: version.is_some(),
+        failed_version: Cores::of(data).choice().ok().flatten().and_then(|choice| failed_version(&choice, version.as_deref())),
+        installed: version.map(|version| Line::cleaned(&version)),
         temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         boot: machine::this_start().map_err(|e| e.to_string())?,
@@ -163,8 +195,19 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
 
 #[cfg(test)]
 mod tests {
+    use deckhand_os::places::{CHANCES, Trial as Tried};
+
     use super::*;
 
+    #[test]
+    fn a_version_that_failed_is_named_as_a_person_knows_it() {
+        let [one, two] = ["1.0.0-0123456789ab", "2.0.0-beta.1-ba9876543210"].map(String::from);
+        let failed = Choice { current: one.clone(), previous: None, turned_away: None, trial: Some(Tried { version: two.clone(), tries: CHANCES }) };
+        assert_eq!(failed_version(&failed, Some(&one)), Some(Line::cleaned("2.0.0-beta.1")));
+        assert_eq!(failed_version(&failed, Some(&two)), None, "it runs just now, and nobody knows yet");
+        assert_eq!(failed_version(&Choice { turned_away: Some(two.clone()), ..failed.clone() }, Some(&one)), None, "the user turned away from it");
+        assert_eq!(failed_version(&Choice { trial: Some(Tried { version: two, tries: 1 }), ..failed }, Some(&one)), None, "it has a chance left");
+    }
     /// v1's `wt_homes`: what is above either of them is above the home folder.
     #[test]
     fn a_home_folder_that_is_a_link_is_known_by_both_its_names() {

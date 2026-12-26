@@ -27,7 +27,7 @@ use crate::{
         agents::{ActionItem, AskOption, HarnessRow, MailRow, OfferKind, PanelRow},
         automation::{BrokenNote, JobRow, JobSetLimits, PluginRow, ServiceRow},
         desk::{DetailPage, FolderKind, LeftTab, ListenAt, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
-        files::{ChangeRow, CompareWith, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
+        files::{ChangeRow, CompareWith, DiskState, DockRow, EntryKind, GitState, LineEnd, RecipeRow, SelectedChange},
         library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
     },
@@ -670,14 +670,22 @@ wire! {
     /// changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
     /// git doesn't say what changed, and `loading`: it is being asked. `outline`: of the file in the active tab, if it is one of this machine's.
     pub struct FileTreeView {
-        root: FileArg, checkouts: Vec<WorktreeRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool, outline: Vec<Symbol>
+        root: FileArg, checkouts: Vec<WorktreeRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, tree: FileRows, changes: Vec<ChangeRow>, loading: bool, outline: Vec<Symbol>
         ; default_branch: Line, problem: Line, selected: SelectedChange, diff: DiffView, search: SearchView
     }
+    /// What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
+    /// fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
+    pub struct FileRows { rows: Vec<FileRow>, pages: u32, loading: bool ; more: Count, problem: Line }
+    /// `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its
+    /// name isn't text, so nobody can name it: it is only shown.
+    pub struct FileRow { name: String, kind: EntryKind, depth: u32, expanded: bool ; path: FileArg, git: GitState, more: Count, problem: Line }
     /// `line`: where it begins, from 1. `depth`: how deep it is inside others; 0 is the top.
     pub struct Symbol { name: Line, kind: SymbolKind, line: u32, depth: u32 }
     /// `note`: why it isn't all of it.
     pub struct DiffView { text: String, loading: bool ; note: Line }
-    pub struct SearchView { text: Line, loading: bool, hits: Vec<SearchHit>, more: Count }
+    /// The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
+    /// `loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.
+    pub struct SearchView { text: Text, loading: bool, hits: Vec<SearchHit>, more: Count ; problem: Line }
     pub struct SearchHit { path: String, line: u32, text: String }
 
     pub struct JobsView { jobs: Vec<JobRow>, broken: Vec<BrokenNote>, paused: bool, unread: Count, limits: JobSetLimits ; no_folder: bool, limit_reached: bool }
@@ -758,8 +766,9 @@ wire! {
     /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
     /// sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
     /// folders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with
-    /// `files`).
-    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView, offers: Vec<HarnessOffer> ; holder_sessions: Count, not_saved: Line, shell_env_problem: Line, watch: OnlyHere<Vec<HostPath>> }
+    /// `files`). `failed_version`: the one of Deckhand that was chosen last. It didn't work here, so `version`, the one before
+    /// it, serves again, until the user tries that one once more or another one is installed.
+    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView, offers: Vec<HarnessOffer> ; holder_sessions: Count, not_saved: Line, failed_version: Line, shell_env_problem: Line, watch: OnlyHere<Vec<HostPath>> }
     /// Something of a harness changed since its agents started: at most one of each kind. It is there also when none of its
     /// agents runs, since new ones have it. Which agents need it, and whether they have to start again for it, each
     /// `AgentTab` says. `later`: the user put it off (`agent.reload_later`), until the next change. `files`: those

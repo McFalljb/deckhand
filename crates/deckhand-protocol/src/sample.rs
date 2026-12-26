@@ -8,14 +8,14 @@ use crate::{
     agent::TaskOutputFact,
     command::{
         automation::{PluginPropose, ServiceSave, StyleMatch},
-        files::{DocEdit, DocImage, FileShow},
+        files::{DocEdit, DocImage, FileSearch, FileShow},
         library::{AgentProfileCreate, SkillGraduate, SkillOp, SkillScope, SkillWrite, ToolScope},
         pages::{AppCall, AppInput, BrowserPress, BrowserScroll, BrowserType, OneOffApp, Point, Rect},
     },
     frame::Grid,
     id::{ClientId, Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
     json::{Json, Typed},
-    limits::{COLUMNS_MAX, ROWS_MAX},
+    limits::{COLUMNS_MAX, ROWS_MAX, SEARCH_BYTES_MAX},
     message::PaneRoom,
     number::{Count, Positive, Serial, TimerMs},
     plugin::{ServiceSpec, StyledKind},
@@ -104,6 +104,11 @@ impl Rect {
 impl Point {
     pub fn mended(self) -> Self {
         self
+    }
+}
+impl FileSearch {
+    pub fn mended(self) -> Self {
+        Self { text: Text::new(self.text.as_str().replace(['\n', '\r'], " ")).expect("a text").cut(SEARCH_BYTES_MAX) }
     }
 }
 impl FileShow {

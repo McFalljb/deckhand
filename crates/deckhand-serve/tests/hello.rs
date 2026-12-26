@@ -5,7 +5,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::{
@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         Setup,
-        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored},
+        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -55,7 +55,7 @@ use deckhand_protocol::{
 };
 use deckhand_serve::{
     holder::{self, Looks, There},
-    link::{Around, ByteStream, Door, End, Links, Parts, serve},
+    link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock},
 };
 use serde_json::{Value, json};
 
@@ -157,6 +157,9 @@ impl Process for World {
         rustix::process::Pid::from_raw(it.pid as i32).and_then(process::born) == Some(it.started)
     }
 }
+impl Watch for World {
+    fn watches(&mut self, _: &BTreeSet<Place>) {}
+}
 impl Log for World {
     fn note(&mut self, line: &str) {
         self.notes.lock().unwrap().push(line.into());
@@ -234,7 +237,8 @@ impl Home {
 
     /// A life of a core, on this thread.
     fn lives(&self, begun: impl FnOnce(&Links), is_over: Box<dyn Fn() -> bool>) -> Result<End, String> {
-        serve(&self.run, &self.data, |links| {
+        let Some(lock) = the_lock(&self.data)? else { return Ok(End::ThereIsOne) };
+        serve(&self.run, lock, |links| {
             begun(links);
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
@@ -251,6 +255,7 @@ impl Home {
                     arch: text("x86_64"),
                     version: None,
                     installed: None,
+                    failed_version: None,
                     temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
                     boot: "one".into(),
@@ -264,6 +269,7 @@ impl Home {
                     lasts.lock().unwrap().push(within);
                     true
                 }),
+                ends_well: Box::new(|| {}),
             })
         })
     }

@@ -11,6 +11,8 @@
 //! | what a client is shown | [`view`], [`table`] |
 //! | who asks, what they may, and who decides | [`caller`], [`policy`], [`authority`] |
 //! | what confines a program | [`sandbox`] |
+//! | which names in its environment say who it is | [`environment`] |
+//! | whether something of an earlier Deckhand's is here | [`earlier`] |
 //! | what agents do and report, and what they are told | [`activity`], [`agent`], [`news`] |
 //! | what agents get of the commands, and how they give them | [`catalogue`] |
 //!
@@ -27,6 +29,8 @@ pub mod bridge;
 pub mod caller;
 pub mod catalogue;
 pub mod command;
+pub mod earlier;
+pub mod environment;
 pub mod error;
 pub mod frame;
 #[cfg(feature = "export")]

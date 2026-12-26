@@ -1,28 +1,73 @@
 //! What the agents write down of a chat: Claude Code, Codex, Copilot and Pi, each a JSON object on a line.
 //!
-//! [`Lines`] reads the lines, and a module per agent says what one means. All of it is another program's: a line
-//! that is too long, broken or of an unknown kind is passed over, never an error of the file.
+//! A module per agent says what a line means. All of it is another program's: a line that is too long, broken or of
+//! an unknown kind is passed over, never an error of the file.
+//!
+//! Whoever wants a chat and not a line has it alike from all of them: [`Harness::chat_at`] says which file is which chat, [`Reader`]
+//! what was said and done in it, and [`Indexer`] what of that is worth finding again.
 
+pub mod antigravity;
+mod calls;
 pub mod claude;
+mod clean;
 pub mod codex;
 pub mod copilot;
-mod lines;
+mod find;
+mod indexer;
 pub mod pi;
+mod reader;
+#[cfg(feature = "zstd")]
+mod unpacker;
 
-pub use lines::{Limits, Line, Lines, LinesError, Place};
+pub use clean::Clean;
+pub use find::{Helper, Named};
+pub use indexer::{Indexer, PIECE, Piece, Said};
+pub use reader::{About, Part, Reader, What, Work, is_notice};
+#[cfg(feature = "zstd")]
+pub use unpacker::{Damaged, Unpacker};
 
+use clean::key;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 pub type Object = Map<String, Value>;
 
-/// The object on a line. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text
-/// within an emoji writes half of it down.
+/// Who writes chats.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Harness {
+    Claude,
+    Codex,
+    Copilot,
+    Pi,
+    Antigravity,
+}
+impl Harness {
+    pub const ALL: [Self; 5] = [Self::Claude, Self::Codex, Self::Copilot, Self::Pi, Self::Antigravity];
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Copilot => "copilot",
+            Self::Pi => "pi",
+            Self::Antigravity => "antigravity",
+        }
+    }
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.name() == name)
+    }
+}
+
+/// The object on a line.
 pub fn parse(line: &[u8]) -> Option<Object> {
-    let object = serde_json::from_slice(line).or_else(|_| serde_json::from_str(&with_whole_characters(&String::from_utf8_lossy(line))));
-    match object {
-        Ok(Value::Object(object)) => Some(object),
+    match value(line)? {
+        Value::Object(object) => Some(object),
         _ => None,
     }
+}
+/// What is in JSON. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text
+/// within an emoji writes half of it down.
+fn value(json: &[u8]) -> Option<Value> {
+    serde_json::from_slice(json).or_else(|_| serde_json::from_str(&with_whole_characters(&String::from_utf8_lossy(json)))).ok()
 }
 
 /// `json` with `\ufffd` for each half of a character pair that stands alone.
@@ -68,9 +113,9 @@ fn is_set(object: &Object, key: &str) -> bool {
     object.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-/// A count: one that is negative, absurd or no number is 0.
-fn count(object: &Object, key: &str) -> u64 {
-    object.get(key).and_then(as_count).unwrap_or(0)
+/// A count, if there is one: 0 if it is negative or absurd.
+fn count(object: &Object, key: &str) -> Option<u64> {
+    object.get(key).and_then(as_count)
 }
 
 fn as_count(value: &Value) -> Option<u64> {
@@ -81,6 +126,19 @@ fn as_count(value: &Value) -> Option<u64> {
 /// A sum of money. What is negative or no number is 0.
 fn cost(object: &Object, key: &str) -> f64 {
     object.get(key).and_then(Value::as_f64).unwrap_or(0.0).max(0.0)
+}
+
+/// A time in seconds or milliseconds since 1970, in milliseconds. (Nothing here is of a year that could be both.)
+fn milliseconds(object: &Object, key: &str) -> Option<u64> {
+    const MILLISECONDS: u64 = 1_000_000_000_000;
+    let time = object.get(key).and_then(as_count)?;
+    Some(if time < MILLISECONDS { time * 1000 } else { time })
+}
+
+/// What stands for an id where the id itself may not be stored.
+fn hash(id: &str) -> u64 {
+    let hash: [u8; 32] = Sha256::digest(id).into();
+    u64::from_le_bytes(*hash.first_chunk().expect("it is longer"))
 }
 
 /// The objects in a list.
@@ -111,6 +169,11 @@ fn output(content: Option<&Value>) -> String {
     out
 }
 
+/// A model as `provider/model`, or the part that there is.
+fn full_model(provider: Option<&str>, model: &str) -> String {
+    provider.map_or_else(|| model.to_owned(), |provider| format!("{provider}/{model}"))
+}
+
 /// A program that an agent started.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Call<'a> {
@@ -128,13 +191,12 @@ pub struct Outcome<'a> {
     pub text: String,
 }
 
-/// The tokens and the cost of an answer, or of all so far.
+/// The tokens and the cost of an answer, or of all so far. `None`: it isn't said.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Usage {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
     /// In US dollars, 0 if it isn't said.
     pub cost: f64,
 }

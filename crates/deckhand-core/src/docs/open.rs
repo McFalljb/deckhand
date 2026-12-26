@@ -9,7 +9,7 @@
 
 use std::{borrow::Cow, time::Duration};
 
-use deckhand_files::acts::Over;
+use deckhand_files::{acts::Over, read::is_text};
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
@@ -75,14 +75,6 @@ impl Work for Reads {
         let hash = Sha256(sha2::Sha256::digest(&bytes).into());
         Ok(Read { place: self.0, opened, text: Text::new(&text), line_end: line_end(&text), lossy: matches!(text, Cow::Owned(_)), hash })
     }
-}
-/// v1's rule (`looks_binary`): by its beginning, no zero, and few other bytes that no text has. (A letter that is cut in two
-/// there counts, too: up to three bytes, of over 800 that it takes.)
-fn is_text(bytes: &[u8]) -> bool {
-    let head = &bytes[..bytes.len().min(8192)];
-    let odd = head.iter().filter(|byte| **byte < b' ' && !matches!(byte, b'\n' | b'\r' | b'\t' | 0x1b | 0x0c | 0x08)).count();
-    let invalid = head.utf8_chunks().map(|chunk| chunk.invalid().len()).sum::<usize>();
-    !head.contains(&0) && (odd + invalid) * 10 <= head.len()
 }
 /// Its first line says it for all of them.
 fn line_end(text: &str) -> LineEnd {

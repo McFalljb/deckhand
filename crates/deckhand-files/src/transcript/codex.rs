@@ -1,7 +1,9 @@
 //! Codex: `~/.codex/sessions/<year>/<month>/<day>/rollout-….jsonl`, which it compresses with zstd when it is old.
 
 use super::{Call, Object, Outcome, Usage, count, joined, object, text, texts};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// What a line is.
 #[derive(Clone, PartialEq, Debug)]
@@ -101,18 +103,19 @@ fn response(payload: &Object) -> Option<Line<'_>> {
 
 /// Finds the second one of the two lines that Codex writes for a message. Everything that counts turns uses it,
 /// so that turn 5 is the same one everywhere.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Turns {
-    /// The last message, if its twin hasn't come yet.
-    last: Option<(bool, bool, String)>,
+    /// The last message, if its twin hasn't come yet: by the SHA-256 of its text, since this is stored.
+    last: Option<(bool, bool, [u8; 32])>,
 }
 
 impl Turns {
     /// Whether `message` is one of its own, and not the last one again.
     pub fn is_new(&mut self, message: &Message<'_>) -> bool {
-        let twin = self.last.take().is_some_and(|(is_user, is_shown, text)| is_user == message.is_user && is_shown != message.is_shown && text == message.text);
+        let hash = Sha256::digest(&message.text).into();
+        let twin = self.last.take().is_some_and(|(is_user, is_shown, text)| is_user == message.is_user && is_shown != message.is_shown && text == hash);
         if !twin {
-            self.last = Some((message.is_user, message.is_shown, message.text.clone()));
+            self.last = Some((message.is_user, message.is_shown, hash));
         }
         !twin
     }

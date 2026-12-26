@@ -48,6 +48,7 @@ deckhand-shell = { path = "crates/deckhand-shell" }
 deckhand-find = { path = "crates/deckhand-find" }
 
 # of the root workspace, shared with the core
+deckhand-os = { path = "../crates/deckhand-os" }
 deckhand-protocol = { path = "../crates/deckhand-protocol" }
 deckhand-trust = { path = "../crates/deckhand-trust" }
 ghostty-sys = { path = "../crates/ghostty-sys" }
@@ -59,6 +60,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 libc = "0.2"
+rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 
 # Minimal pinned patches (every change marked `// DECKHAND:`):

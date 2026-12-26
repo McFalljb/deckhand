@@ -3,6 +3,8 @@
 //! also if the test is killed with all that it had started.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::io::Write as _;
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant};
 use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
 use deckhand_os::sock;
+use deckhand_serve::versions::trial::{Step, does};
 use rustix::process::Pid;
 use serde_json::{Value, json};
 
@@ -47,8 +50,8 @@ impl Rig {
     pub fn at_home() -> Self {
         Self::with(|root| {
             let home = root.join("home");
-            let data = places::data_folder(&home);
-            (data.clone(), places::run_folder(&data, &home))
+            let own = places::folders(&home).unwrap();
+            (own.data, own.run)
         })
     }
     pub fn with(place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {
@@ -150,16 +153,39 @@ impl Rig {
     pub fn cores(&self) -> Cores {
         Cores::of(&self.data)
     }
+    /// The same, and it has worked here by now. (Before that it isn't the current one, unless there was none.)
+    pub fn update(&self, package: &Path) -> String {
+        let version = self.install(package);
+        self.works();
+        assert_eq!(self.links()[0].as_ref(), Some(&version));
+        version
+    }
     /// `current`, `previous` and `turned-away`.
     pub fn links(&self) -> [Option<String>; 3] {
-        self.cores().choice().unwrap().map_or([None, None, None], |choice| choice.links().map(|(_, version)| version.map(str::to_owned)))
+        self.cores().choice().unwrap().map_or([None, None, None], |choice| [Some(choice.current), choice.previous, choice.turned_away])
     }
-    /// Asks for the core before the current one, and gets the version that is current now.
+    /// The version that is on trial, or didn't work, and how often it was tried.
+    pub fn trial(&self) -> Option<(String, u8)> {
+        self.cores().choice().unwrap()?.trial.map(|trial| (trial.version, trial.tries))
+    }
+    /// As if the one on trial, if there is one, had answered for long enough.
+    pub fn works(&self) {
+        if let Some((version, _)) = self.trial() {
+            assert!(does(&self.data, &version, Step::Works).unwrap());
+        }
+        assert_eq!(self.trial(), None);
+    }
+    /// Asks for the way back, and gets the version that is started then.
     pub fn use_previous(&self) -> Result<String, String> {
-        let path = crate::installs::said(self.ask(&std::env::current_exe().unwrap(), &["use-previous"]))?;
-        let version = self.links()[0].clone().unwrap();
-        assert_eq!(Path::new(&path), self.cores().program(&version, places::CORE));
-        Ok(version)
+        self.use_previous_from(&[])
+    }
+    pub fn use_previous_from(&self, from: &[&str]) -> Result<String, String> {
+        let mut command = self.command(&std::env::current_exe().unwrap(), &["use-previous"]);
+        let path = PathBuf::from(crate::installs::said(command.args(from).output().unwrap())?);
+        let choice = self.cores().choice().unwrap().unwrap();
+        let version = choice.on_trial().unwrap_or(&choice.current);
+        assert_eq!(path, self.cores().program(version, places::CORE));
+        Ok(version.to_owned())
     }
     /// What is in the folder of the versions, but for what says which are chosen.
     pub fn versions(&self) -> Vec<String> {
@@ -221,8 +247,12 @@ impl Rig {
     #[cfg(target_os = "linux")]
     pub fn never_two<T>(&self, what: impl FnOnce() -> T) -> T {
         let listeners = ["holder-", places::CORE_SOCKET].map(|name| places::run_v2(&self.run).join(name).into_os_string().into_string().unwrap());
-        // (`00010000`: it listens)
-        let count = |all: &str, name: &str| all.lines().filter(|line| line.contains(" 00010000 ") && line.contains(name)).count();
+        // (`00010000`: it listens. The kernel gives the list in pieces, and names a socket twice if others come and go meanwhile: so
+        // they are told apart by their number, the seventh word)
+        let count = |all: &str, name: &str| {
+            let listens = all.lines().filter(|line| line.contains(" 00010000 ") && line.contains(name));
+            listens.filter_map(|line| line.split_whitespace().nth(6)).collect::<BTreeSet<_>>().len()
+        };
         let is_over = AtomicBool::new(false);
         // (also if `what` fails: a scope waits for all that it began)
         struct Over<'a>(&'a AtomicBool);
@@ -235,13 +265,17 @@ impl Rig {
             let over = Over(&is_over);
             let looks = scope.spawn(|| {
                 let (mut most, mut looks) = ([0; 2], 0);
-                while !is_over.load(Ordering::Relaxed) {
+                loop {
+                    // (one more look when it is over, at what is there then)
+                    let is_last = is_over.load(Ordering::Relaxed);
                     let all = fs::read_to_string("/proc/net/unix").unwrap();
                     most = std::array::from_fn(|n| count(&all, &listeners[n]).max(most[n]));
                     looks += 1;
+                    if is_last {
+                        return (most, looks);
+                    }
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                (most, looks)
             });
             let done = what();
             drop(over);
@@ -280,6 +314,14 @@ impl Drop for Rig {
         let _ = fs::set_permissions(self.root.path(), fs::Permissions::from_mode(0o700));
         let _ = self.guard.kill();
         let _ = self.guard.wait();
+    }
+}
+
+/// For a program that is played, until the test has written this. (It doesn't outlive a test that failed.)
+pub fn wait_for(path: &Path) {
+    let begin = Instant::now();
+    while !path.exists() && begin.elapsed() < SOON {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

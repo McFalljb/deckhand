@@ -41,6 +41,8 @@ use std::{
 /// `core.db`. **There is never a second step:** a core that came before this one opens the same store, and it knows only the
 /// steps of its own time. What is in a row can grow.
 const SCHEMA: Schema = Schema { id: 0x4468_636f, steps: &[STEP] };
+/// The newest step that this program knows. A core that knows another one can't be gone back to.
+pub const STEPS: usize = SCHEMA.steps.len();
 
 const STEP: &str = r#"
 CREATE TABLE rows (

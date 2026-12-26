@@ -767,7 +767,8 @@ fn many_words_that_came_too_late_still_say_how_to_go_on() {
 #[test]
 fn a_word_to_a_child_goes_in_or_waits_or_is_refused() {
     let until_it_says = "It waits until that agent says how it is.";
-    let cases: [(&str, fn(&mut Team), Result<Option<&str>, ErrorCode>); 7] = [
+    type Case = (&'static str, fn(&mut Team), Result<Option<&'static str>, ErrorCode>);
+    let cases: [Case; 7] = [
         ("its first prompt is on its way, and it hasn't said anything", |team| team.desk.does(|cx| prompted(cx, agent(1))), Ok(Some(until_it_says))),
         (
             "its first prompt is on its way",

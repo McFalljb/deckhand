@@ -258,9 +258,9 @@ fn take(store: &mut Connection, change: &Connection, step: &Step, since: i64) ->
     if is_wanted && !had_text {
         return Ok(false);
     }
-    // (that of a chat that turns out to be too old, or none, goes at its end)
+    // (that of a chat that turns out to be too old, or none, goes at its end. How many it had only counts for the ceiling)
     let has_text = had_text && (is_wanted || !is_end);
-    let so_many = if has_text { puts(change, id, before, chat, pieces)? } else { before + pieces.iter().filter(|it| *begins || !it.is_open).count() as i64 };
+    let so_many = if has_text { puts(change, id, before, chat, pieces)? } else { before + pieces.len() as i64 };
     let tag = chat.map(|chat| tag_of(store, &sign_in_of(change, *root)?, chat)).transpose()?;
     writes(change, id, step, chat.zip(tag), (has_text, so_many))?;
     Ok(true)

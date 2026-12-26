@@ -37,7 +37,7 @@ pub use close::{Closes, InTabs};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
 pub use sight::{Sight, Viewer};
-pub use start::{Going, opens_again};
+pub use start::opens_again;
 
 use std::borrow::Cow;
 
@@ -77,8 +77,8 @@ state! {
         covers: Live<SessionId, Covers>,
         /// What the others have in front of them, since they did something there. It goes with their client.
         sights: Live<(SessionId, ClientId), Sight>,
-        /// The agents whose program is being looked for, or ends before the next one. No two do it for the same.
-        going: Live<AgentId, Going>,
+        /// Which start is at it for an agent, from its first moment until the holder is told. No two are for the same.
+        going: Live<AgentId, UnitNo>,
         /// Those that ran until this core began, and don't any more: whether the user has looked at them since. Then they go on.
         resting: Live<TabId, bool>,
         /// Why it couldn't go on.
@@ -87,8 +87,6 @@ state! {
         typed: Live<TabId, ()>,
         /// What waits until an agent is idle.
         later: Kept<AgentId, Later> = "agents_later",
-        /// Which of these its harness is being told of just now.
-        told: Live<AgentId, UnitNo>,
         /// When that is tried again, if it wasn't to be.
         tries: Live<AgentId, Moment>,
         /// What an agent is to do first, and couldn't be given with its start.
@@ -108,6 +106,9 @@ pub struct Session {
     /// Where it works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     works_in: Option<OpenIn>,
+    /// It is there only for an agent that is yet to run: if none ever does, it goes with the last of their tabs.
+    #[serde(default)]
+    unkept: bool,
     layout: Layout,
     /// What the window here shows of it: the pane that was used last comes last.
     #[serde(default)]
@@ -115,7 +116,7 @@ pub struct Session {
 }
 impl Session {
     fn empty(atlas: bool, pane: PaneId) -> Self {
-        Self { atlas, works_in: None, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
+        Self { atlas, works_in: None, unkept: false, layout: Layout::empty(pane), shown: vec![Shown { pane, tab: None }] }
     }
     pub fn is_atlas(&self) -> bool {
         self.atlas
@@ -242,6 +243,7 @@ impl Domain for Sessions {
     fn start(cx: &mut Cx<'_>) {
         repair::repair(cx);
         start::begins(cx);
+        again::begins(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         again::next(model, now)

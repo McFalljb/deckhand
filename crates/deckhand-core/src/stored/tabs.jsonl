@@ -2,3 +2,4 @@
 ["tab_4",{"session":"ses_1","title":"notes.md","child":null,"kind":"doc","stays":false}]
 ["tab_5",{"session":"ses_3","title":"Build the site","child":7,"kind":"agent","stays":true,"agent":{"agent":"agt_1","next":8,"talked":true,"key":"reviewer"}}]
 ["tab_6",{"session":"ses_3","title":"pi","child":null,"kind":"agent","agent":{"agent":"agt_2"}}]
+["tab_7",{"session":"ses_3","title":"pi","child":null,"kind":"agent","agent":{"agent":"agt_3","key":"mine","whose":{"kind":"user_here"}}}]

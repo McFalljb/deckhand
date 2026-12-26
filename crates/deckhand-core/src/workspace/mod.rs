@@ -26,7 +26,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
     command::desk::{WorktreeGit, WorktreeWork},
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{DeviceId, ProjectId, SessionId},
     number::Count,
     table::Table,
@@ -306,6 +306,15 @@ pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<Proje
 /// The real folder of a project.
 pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
     model.workspace.project(project).map(|it| &it.folder)
+}
+/// Whether an agent may work here (a real place) for a session that works there: in its folder, or in its project. One that begins a
+/// session also in another checkout of that.
+pub fn is_part_of(model: &Model, of: &OpenIn, place: &Place, begins: bool) -> Result<(), Refusal> {
+    let it = &model.workspace;
+    let project = of.project.and_then(|project| folder_of(model, project).ok());
+    let checkouts = project.filter(|_| begins).into_iter().flat_map(|project| it.others_of(model.engine.homes(), project)).map(|it| &it.folder);
+    let is_in = [Some(&of.folder), project].into_iter().flatten().chain(checkouts).any(|folder| it.real_name(folder).way_to(place).is_some());
+    if is_in { Ok(()) } else { Err(Refusal::new(ErrorCode::OutsideProject, "An agent works in the project of its session, or in a checkout of that. Start it there.")) }
 }
 /// Whether it is in the list of projects, which is all that anybody is shown of them. If not, it is refused like one that isn't there.
 pub fn is_listed(model: &Model, project: ProjectId) -> Result<(), Refusal> {

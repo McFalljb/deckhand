@@ -4,6 +4,8 @@
 //! **Not shown is not there:** whoever names an agent or a tab gets it by `find` or `tab`, and hears of one that they aren't shown only
 //! that there is none, before anything else is looked at.
 
+use std::time::Duration;
+
 use deckhand_files::secrets;
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
@@ -25,22 +27,32 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Change, Front, Kind, Side, Tab, To, begin, change,
+    Change, Front, Kind, Later, Side, Tab, To, again, begin, change,
     membership::not_now,
     no_session, no_tab,
     panes::{meant, own_session},
-    start::{Go, drops, is_at_it, is_there, may_tell, plain},
+    start::{Start, drops, fell, is_at_it, is_starting, is_there, may_tell, plain},
     works_in,
 };
 use crate::{
     activity::{self, Title},
-    engine::{Cx, Handle, Outcome, Warning},
+    engine::{
+        Cx, Handle, Outcome, Step, Warning,
+        io::{
+            Effect, Outside, Pool, Work,
+            files::{self as file, SignIn},
+        },
+        on,
+    },
     harness::{self, Chosen, Wish},
     launch::{self, MayRun},
-    model::{Model, place::Words},
+    model::{
+        Model,
+        place::{Place, Words},
+    },
     policy::{self, StartedBy},
     views::See,
-    workspace::{self, For, OpenIn},
+    workspace::{self, Bounds, For, OpenIn},
 };
 
 /// So much of a prompt stands in its tab's title, in bytes.
@@ -59,6 +71,9 @@ pub struct Its {
     /// The name that whoever started it gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<Line>,
+    /// Who that is: for anybody else it is no name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    whose: Option<Caller>,
 }
 pub(super) fn its(model: &Model, tab: TabId) -> Option<&Its> {
     model.sessions.tab(tab).ok()?.agent.as_ref()
@@ -94,8 +109,8 @@ struct Where {
     session: Option<SessionId>,
     open: OpenIn,
     at: Reach,
-    /// Somebody named the folder.
-    is_named: bool,
+    /// Somebody named another folder.
+    named: Option<Place>,
 }
 impl Where {
     fn of(cx: &Cx<'_>, session: Option<SessionId>, project: Option<ProjectId>) -> Result<Self, Refusal> {
@@ -111,9 +126,9 @@ impl Where {
         let is_own = session.is_some() && session == own_session(cx);
         let own = if let Caller::Agent { agent, .. } = cx.caller { policy::origin(cx.model, agent).and_then(|origin| origin.project) } else { None };
         let at = if is_own { Reach::OwnSession } else { policy::between(cx.model, own, open.project) };
-        Ok(Self { session, open, at, is_named: false })
+        Ok(Self { session, open, at, named: None })
     }
-    /// The folder that somebody names there, by its path alone. Where that leads the worker sees (`Go::folder`).
+    /// The folder that somebody names there, by its path alone. Where that leads a worker sees (`LooksIn`).
     fn within(mut self, cx: &Cx<'_>, folder: Option<&FileArg>) -> Result<Self, Refusal> {
         let folder = folder.map(|folder| cx.place(folder, Some(&self.open.folder))).transpose()?;
         if let Some(folder) = folder.filter(|folder| *folder != self.open.folder) {
@@ -121,7 +136,7 @@ impl Where {
             if self.open.folder.way_to(&folder).is_none() {
                 self.at = self.at.max(reached.at);
             }
-            (self.open.folder, self.is_named) = (folder, true);
+            self.named = Some(folder);
         }
         Ok(self)
     }
@@ -129,6 +144,7 @@ impl Where {
     fn makes(&self, cx: &mut Cx<'_>, title: Words, its: Its) -> Result<TabId, Refusal> {
         let session = self.session.unwrap_or_else(|| {
             let session = begin(cx, false);
+            cx.model.sessions.sessions.change(&session).expect("just begun").unkept = true;
             works_in(cx, session, self.open.clone());
             session
         });
@@ -159,20 +175,77 @@ fn whereto(it: &AgentStart, cx: &Cx<'_>) -> Result<Where, Refusal> {
     };
     at?.within(cx, it.folder.as_ref())
 }
-/// The one that whoever asks calls so.
+/// The one that whoever asks calls so, if they are shown it. (One that they have just had start is theirs before anybody is.)
 fn there(it: &AgentStart, cx: &Cx<'_>) -> Option<(TabId, AgentId)> {
-    let key = it.key.as_ref()?;
-    let own = if let Caller::Agent { agent, .. } = cx.caller { Some(agent) } else { None };
-    let is_mine = |agent: &AgentId, go: Option<&Wish>| {
-        let by = go.map(|new| &new.by).or(policy::origin(cx.model, agent).map(|origin| &origin.by));
-        by.is_some_and(|by| if let StartedBy::Agent { agent, .. } = by { Some(agent) == own } else { own.is_none() })
+    let is_it = |its: &Its| {
+        let is_theirs = it.key.is_some() && its.key == it.key && its.whose.as_ref() == Some(cx.caller);
+        let is_shown = || activity::is_shown(&cx.see(), its.agent) || !activity::is_there(cx.model, its.agent);
+        is_theirs && is_shown() && is_at_it(cx.model, its.agent).is_err()
     };
-    let mut all = cx.model.sessions.tabs.iter().filter_map(|(tab, row)| Some((*tab, row.agent.as_ref()?)));
-    let found = all.find(|(_, its)| {
-        let new = cx.model.sessions.going.get(&its.agent).and_then(|going| going.go.new.as_deref());
-        its.key.as_ref() == Some(key) && is_mine(&its.agent, new) && is_at_it(cx.model, its.agent).is_err()
-    });
-    found.map(|(tab, its)| (tab, its.agent))
+    cx.model.sessions.tabs.iter().find_map(|(tab, row)| row.agent.as_ref().filter(|its| is_it(its)).map(|its| (*tab, its.agent)))
+}
+/// Looks where the folder leads in which somebody wants an agent to work, and whether they may have it there.
+#[derive(Debug, Clone, PartialEq)]
+struct LooksIn {
+    within: Bounds,
+    is_here: bool,
+}
+impl Work for LooksIn {
+    type Made = Place;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(20);
+    fn work(self, outside: &mut dyn Outside) -> Result<Place, Refusal> {
+        let found = self.within.look(outside.files())?;
+        let it = found.is.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such folder."))?;
+        if it.kind != file::Kind::Folder {
+            return Err(Refusal::new(ErrorCode::WrongKind, "An agent works in a folder, and this isn't one."));
+        }
+        if !self.is_here && matches!(it.sign_in, SignIn::Is | SignIn::Private) {
+            return Err(Refusal::new(ErrorCode::CredentialsFile, "This folder is for keys and passwords, so no agent starts there."));
+        }
+        Ok(found.real)
+    }
+}
+/// It works where the name really leads, and that is what is written down: whoever has it go on doesn't follow the name again.
+#[derive(Debug, Clone, PartialEq)]
+struct InFolder(AgentStart);
+impl Step for InFolder {
+    type Came = Place;
+    type Reply = AgentStarted;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<AgentStarted> {
+        let (Self(it), folder) = (self, came?);
+        if let Some((tab, agent)) = there(&it, cx) {
+            return Ok(is_there(cx, tab, agent)?.into());
+        }
+        let mut at = whereto(&it, cx)?;
+        workspace::is_part_of(cx.model, &at.open, &folder, at.session.is_none())?;
+        at.open.folder = folder;
+        begins(it, at, cx)
+    }
+}
+/// Its tab, and its program.
+fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
+    let by = started_by(cx, at.at, it.rights)?;
+    // (what is secret is hidden before anything is cut)
+    let by_user = it.title.is_some() && cx.caller.is_user();
+    let title = match (&it.title, &it.prompt) {
+        (Some(title), _) if by_user => Some(Line::cleaned(&secrets::hidden(title.as_str()))),
+        (Some(title), _) => Some(Line::cleaned(&secrets::hidden_in_a_prompt(title.as_str()))),
+        (None, prompt) => prompt.as_ref().map(|prompt| Line::cleaned(&secrets::hidden_in_a_prompt(prompt.as_str())).cut(TITLE_MAX)),
+    };
+    let title = title.filter(|title| !title.as_str().is_empty()).map(|title| Title { text: Words::new(title.as_str()), by_user });
+    let agent = cx.new_id();
+    let shown = title.as_ref().map_or_else(|| Words::new(it.harness.as_str()), |title| title.text.clone());
+    let whose = it.key.is_some().then(|| cx.caller.clone());
+    let tab = at.makes(cx, shown, Its { agent, next: None, talked: false, key: it.key, whose })?;
+    let (by_hand, placement) = (cx.caller.is_user(), it.placement.unwrap_or(Placement::Host));
+    // (`about` has refused flags from anybody else)
+    let gives_flags = by_hand || *cx.caller == (Caller::Script {});
+    let chosen = Chosen { profile: it.profile, model: it.model, thinking: it.thinking, account: it.account, flags: it.flags.unwrap_or_default() };
+    let tools = it.required_tools.unwrap_or_default();
+    let new = Wish { by_hand, gives_flags, placement, title, chosen, prompt: it.prompt, tools, ..plain(tab, agent, it.harness, by, (at.open.folder, at.open.project)) };
+    Start { new: Some(Box::new(new)), size: it.size, ..Start::on(cx, tab, agent) }.for_them(cx)
 }
 impl Handle for AgentStart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -185,26 +258,9 @@ impl Handle for AgentStart {
             return Ok(is_there(cx, tab, agent)?.into());
         }
         let at = whereto(&self, cx)?;
-        let by = started_by(cx, at.at, self.rights)?;
-        // (what is secret is hidden before anything is cut)
-        let by_user = self.title.is_some() && cx.caller.is_user();
-        let title = match (&self.title, &self.prompt) {
-            (Some(title), _) if by_user => Some(Line::cleaned(&secrets::hidden(title.as_str()))),
-            (Some(title), _) => Some(Line::cleaned(&secrets::hidden_in_a_prompt(title.as_str()))),
-            (None, prompt) => prompt.as_ref().map(|prompt| Line::cleaned(&secrets::hidden_in_a_prompt(prompt.as_str())).cut(TITLE_MAX)),
-        };
-        let title = title.filter(|title| !title.as_str().is_empty()).map(|title| Title { text: Words::new(title.as_str()), by_user });
-        let agent = cx.new_id();
-        let shown = title.as_ref().map_or_else(|| Words::new(self.harness.as_str()), |title| title.text.clone());
-        let tab = at.makes(cx, shown, Its { agent, next: None, talked: false, key: self.key })?;
-        let folder = at.is_named.then(|| workspace::bounds(cx.model, cx.caller, &at.open.folder, For::List)).transpose()?;
-        let (by_hand, placement) = (cx.caller.is_user(), self.placement.unwrap_or(Placement::Host));
-        // (`about` has refused flags from anybody else)
-        let gives_flags = by_hand || *cx.caller == (Caller::Script {});
-        let chosen = Chosen { profile: self.profile, model: self.model, thinking: self.thinking, account: self.account, flags: self.flags.unwrap_or_default() };
-        let tools = self.required_tools.unwrap_or_default();
-        let new = Wish { by_hand, gives_flags, placement, title, chosen, prompt: self.prompt, tools, ..plain(tab, agent, self.harness, by, (at.open.folder, at.open.project)) };
-        Go { new: Some(Box::new(new)), folder, size: self.size, ..Go::on(cx, tab, agent) }.begins(cx)
+        let Some(folder) = &at.named else { return begins(self, at, cx) };
+        let within = workspace::bounds(cx.model, cx.caller, folder, For::List)?;
+        cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), InFolder(self))
     }
 }
 
@@ -222,9 +278,9 @@ fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<(TabId, AgentId), Refusal> {
     let none = || Refusal::new(ErrorCode::Unsupported, "No agent in a tab has this conversation, and this Deckhand can't look for it on the disk yet.");
     cx.model.sessions.tabs.iter().find_map(has_it).ok_or_else(none)
 }
-fn go_of(it: &AgentResume, cx: &Cx<'_>) -> Result<Go, Refusal> {
+fn start_of(it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refusal> {
     let (tab, agent) = which(it, cx)?;
-    Ok(Go { prompt: it.prompt.clone(), model: it.model.clone(), size: it.size, ..Go::on(cx, tab, agent) })
+    Ok(Start { prompt: it.prompt.clone(), model: it.model.clone(), size: it.size, ..Start::on(cx, tab, agent) })
 }
 impl Handle for AgentResume {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -239,7 +295,7 @@ impl Handle for AgentResume {
         Ok(Target { harmless: self.prompt.is_none(), ..activity::goes_on(&cx.see(), agent, false) })
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
-        harness::warns(cx.model, &go_of(self, cx).ok()?.wish(cx).ok()?)
+        harness::warns(cx.model, &start_of(self, cx).ok()?.wish(cx).ok()?)
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
         let Ok((_, who)) = which(self, cx) else { return CommandName::AgentResume.about().into() };
@@ -249,10 +305,9 @@ impl Handle for AgentResume {
         if self.pick_model == Some(true) {
             return Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't open its model chooser yet. Name the `model`."));
         }
-        let go = go_of(&self, cx)?;
-        is_at_it(cx.model, go.agent)?;
-        let warned = harness::agreed(cx.model, &go.wish(cx)?);
-        Go { warned, ..go }.begins(cx)
+        let start = start_of(&self, cx)?;
+        is_at_it(cx.model, start.agent)?;
+        start.for_them(cx)
     }
 }
 pub(super) fn is_atlas(model: &Model, tab: TabId) -> bool {
@@ -302,14 +357,17 @@ impl Handle for AgentStop {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let agent = find(cx, self.agent)?;
-        let was_starting = drops(cx, agent, &Refusal::new(ErrorCode::Cancelled, "It was ended before it ran."));
+        let (was_starting, tab) = (is_starting(cx.model, agent), tab_of(cx.model, agent));
+        let why = Refusal::new(ErrorCode::Cancelled, "It was ended before it ran.");
+        drops(cx, agent, &why);
         let sessions = &mut cx.model.sessions;
         sessions.later.remove(&agent);
         sessions.first.remove(&agent);
         let its = [harness::started(cx.model, agent).map(|its| its.child), harness::begins(cx.model, agent)];
         let all: Vec<_> = its.into_iter().flatten().filter(|child| launch::may_run(cx.model, *child) != MayRun::No).collect();
-        if all.is_empty() && !was_starting {
-            return Err(Refusal::new(ErrorCode::AlreadyDone, "It has ended already."));
+        if all.is_empty() {
+            let tab = tab.filter(|_| was_starting).ok_or_else(|| Refusal::new(ErrorCode::AlreadyDone, "It has ended already."))?;
+            fell(cx, tab, &why);
         }
         activity::stops(cx, agent, cx.caller.clone());
         all.into_iter().for_each(|child| launch::end(cx, child));
@@ -320,7 +378,7 @@ impl Handle for AgentStop {
 pub(super) fn shown(see: &See<'_>, tab: TabId, its: &Its) -> AgentTab {
     let sessions = &see.model.sessions;
     let banner = sessions.why.get(&tab).map(|why| Banner { kind: BannerKind::NotStarted, text: see.line(why), until: None });
-    let needs = sessions.later.get(&its.agent).map(|later| vec![AgentNeed { offer: later.offer, restart: later.restarts, state: NeedState::Queued, runs: None }]);
+    let needs = sessions.later.get(&its.agent).map(|later| vec![AgentNeed { offer: later.offer(), restart: later.restarts, state: NeedState::Queued, runs: None }]);
     AgentTab { agent: its.agent, needs, held: None, held_why: None, panels: None, action_items: None, todos: None, banner, waiting_mail: None }
 }
 pub(super) fn check(model: &Model) {
@@ -334,6 +392,8 @@ pub(super) fn check(model: &Model) {
         let is_starting = sessions.going.get(&its.agent).is_some();
         assert!(!is_starting || its.next.is_none(), "{} starts twice", its.agent);
         assert!(activity::is_there(model, its.agent) || is_starting || sessions.sessions.get(&row.session).is_none(), "nobody knows the agent of {tab}, and nobody starts it");
+        let is_kept = |row: &Later| row.is_between() || again::still_runs(model, its.agent);
+        assert!(sessions.later.get(&its.agent).is_none_or(is_kept), "something waits for the agent of {tab}, and nothing ends that");
     }
-    assert!(sessions.going.iter().all(|(agent, going)| all.contains(agent) && going.go.agent == *agent), "an agent starts without a tab");
+    assert!(sessions.going.iter().map(|it| it.0).chain(sessions.later.iter().map(|it| it.0)).all(|agent| all.contains(agent)), "an agent without a tab starts, or waits");
 }

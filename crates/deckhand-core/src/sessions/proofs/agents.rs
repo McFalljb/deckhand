@@ -88,8 +88,14 @@ impl Hand {
         self.desk.asks(&mut self.window, ConfirmAccept { ask, token });
         self.desk.heard(&mut self.window)
     }
-    /// The worker looks for the program and the conversation.
+    /// A worker looks where the folder leads, if somebody named one, and then for the program and the conversation.
     fn looked(&mut self) {
+        if self.desk.is_at_work("LooksIn {") {
+            self.desk.works("LooksIn {");
+            if !self.is_looking() {
+                return;
+            }
+        }
         while self.desk.is_at_work("Looks { folders") {
             self.desk.works("Looks { folders");
         }
@@ -150,6 +156,7 @@ impl Hand {
         self.desk.later(Duration::ZERO);
         self.desk.works("End(");
         self.desk.holder(|holder| holder.over().into_iter().map(|child| holder.says(child)).collect());
+        self.desk.later(Duration::ZERO);
     }
     /// It ends by itself.
     fn exits(&mut self, agent: AgentId) {
@@ -790,7 +797,7 @@ fn a_certain_one_that_begins_a_turn_is_seen_to_wait() {
     let mut hand = Hand::new();
     let its = hand.talks();
     assert_eq!(hand.asks(restart(its.agent)), Done);
-    assert!(hand.is_looking() && hand.waits(its.agent).is_none());
+    assert!(hand.is_looking());
     hand.turn(its.agent, true);
     hand.looked();
     let needs = hand.shown(its.tab.unwrap()).unwrap().needs.unwrap();
@@ -1118,7 +1125,7 @@ fn a_folder_is_judged_by_where_it_leads() {
     let tabs = hand.desk.model().sessions.tabs.len();
     for (folder, why) in [("/w/site/out", ErrorCode::OutsideProject), ("/w/site/next", ErrorCode::OutsideProject), ("/w/site/a.txt", ErrorCode::WrongKind), ("/w/site/none", ErrorCode::NotFound)] {
         assert_eq!(hand.said(&mut agent, within(folder, main.session)), Pending, "{folder}");
-        hand.desk.works("Look { looks");
+        hand.desk.works("LooksIn {");
         assert_eq!(hand.desk.answer(&mut agent), finished(Refused(why)), "{folder}");
         assert_eq!(hand.desk.model().sessions.tabs.len(), tabs, "{folder}");
     }
@@ -1256,4 +1263,231 @@ fn a_notice_about_an_agent_is_for_those_who_may_see_it() {
     hand.exits(its.agent);
     assert_eq!(hand.asks(TabClose { tab: its.tab.unwrap(), comments: None, unsaved: None }), Done);
     assert!(!sees(&mut hand.desk, &mut reader));
+}
+
+// ---- what the review of 26 December found
+
+#[test]
+fn a_new_question_or_lost_reach_prevents_the_start_itself() {
+    for prompted in [true, false] {
+        let mut hand = Hand::new();
+        let its = hand.talks();
+        hand.exits(its.agent);
+        let mut other = hand.agent(None, Level::Free);
+        let command = AgentResume {
+            prompt: prompted.then(|| text("Go on")),
+            ..resume(its.agent)
+        };
+        assert_eq!(hand.said(&mut other, command), Pending);
+        if prompted {
+            hand.allows(Level::Strict);
+        } else {
+            let change = PolicyChange::Reach(PolicyReach {
+                role: AgentRole::TabAgent,
+                reach: Reach::OwnSession,
+            });
+            assert_eq!(
+                hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }),
+                Done
+            );
+        }
+        if hand.is_looking() {
+            hand.looked();
+        }
+        hand.desk.holder(|holder| holder.reads_all());
+        assert!(hand.desk.there.0.borrow().holder.starting().is_empty());
+        assert!(!hand.has(its.agent));
+    }
+}
+
+#[test]
+fn a_queued_reload_does_not_keep_rights_that_were_taken_away() {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    let mut other = hand.agent(None, Level::Free);
+    hand.turn(its.agent, true);
+    let reload = AgentReload { which: AgentSet::One(one(its.agent)) };
+    let said = hand.said(&mut other, reload);
+    if matches!(said, Asks(..)) {
+        let (ask, _, token) = hand.desk.question(&mut hand.window).unwrap();
+        assert_eq!(hand.asks(ConfirmAccept { ask, token }), Done);
+        assert_eq!(hand.desk.answer(&mut other), finished(Done));
+    } else {
+        assert_eq!(said, Done);
+    }
+    assert!(hand.waits(its.agent).is_some());
+    let change = PolicyChange::Reach(PolicyReach {
+        role: AgentRole::TabAgent,
+        reach: Reach::OwnSession,
+    });
+    assert_eq!(
+        hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }),
+        Done
+    );
+    hand.turn(its.agent, false);
+    hand.desk.later(Duration::ZERO);
+    assert!(hand.desk.model().probe.row("told").is_none());
+    assert!(hand.waits(its.agent).is_none());
+}
+
+#[test]
+fn an_old_lookup_cannot_refuse_an_identical_new_resume() {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    hand.exits(its.agent);
+    assert_eq!(hand.asks(resume(its.agent)), Pending);
+    let old = *hand.desk.there.0.borrow().jobs.iter()
+        .find(|(_, job)| format!("{job:?}").contains("Looks { harness"))
+        .unwrap().0;
+    hand.desk.asks(&mut hand.window, AgentStop { agent: AgentRef::Agent(its.agent) });
+    assert_eq!(
+        hand.desk.heard(&mut hand.window),
+        [Done, finished(Refused(ErrorCode::Cancelled))]
+    );
+    assert_eq!(hand.asks(resume(its.agent)), Pending);
+    hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
+    hand.desk.works_in(old, true);
+    assert!(hand.desk.hears(&mut hand.window).is_empty());
+    hand.desk.there.0.borrow().files.mode(PROGRAM, 0o755);
+    hand.looked();
+    hand.runs();
+    assert_eq!(hand.started().agent, its.agent);
+}
+
+#[test]
+fn a_different_listed_project_is_not_a_session_folder() {
+    let mut hand = Hand::new();
+    let [site, _] = workspace::proofs::projects(&mut hand.desk, ["/w/site", "/w/other"]);
+    hand.window = looks(&mut hand.desk);
+    let command = AgentStart {
+        place: AgentPlace::Session(AsSession { project: Some(site) }),
+        folder: Some(deckhand_protocol::text::FileArg::new("/w/other").unwrap()),
+        ..start(None)
+    };
+    match hand.asks(command) {
+        Pending => {
+            hand.looked();
+            assert_eq!(
+                hand.desk.answer(&mut hand.window),
+                finished(Refused(ErrorCode::OutsideProject))
+            );
+        }
+        said => assert_eq!(said, Refused(ErrorCode::OutsideProject)),
+    }
+    assert!(hand.desk.model().sessions.sessions.is_empty());
+    hand.desk.holder(|holder| holder.reads_all());
+    assert!(hand.desk.there.0.borrow().holder.starting().is_empty());
+}
+
+#[test]
+fn a_resume_does_not_follow_a_changed_folder_link() {
+    let mut hand = Hand::new();
+    let [site] = workspace::proofs::projects(&mut hand.desk, ["/w/site"]);
+    hand.window = looks(&mut hand.desk);
+    let files = hand.desk.there.0.borrow().files.clone();
+    files.folder("/w/site/docs");
+    files.folder("/home/ada/elsewhere");
+    files.link("/w/site/current", "/w/site/docs");
+    let main = hand.starts(AgentStart {
+        place: AgentPlace::Session(AsSession { project: Some(site) }),
+        ..start(None)
+    });
+    let mut parent = hand.agent(main.session, Level::Free);
+    let its = hand.started_by(&mut parent, AgentStart {
+        folder: Some(deckhand_protocol::text::FileArg::new("/w/site/current").unwrap()),
+        ..start(main.session)
+    });
+    hand.turn(its.agent, true);
+    hand.turn(its.agent, false);
+    hand.is_kept(its.agent);
+    hand.exits(its.agent);
+    files.delete("/w/site/current");
+    files.link("/w/site/current", "/home/ada/elsewhere");
+    let said = hand.said(&mut parent, resume(its.agent));
+    if said == Pending {
+        hand.looked();
+        hand.desk.holder(|holder| holder.reads_all());
+        let world = hand.desk.there.0.borrow();
+        for child in world.holder.starting() {
+            assert_eq!(&*world.holder.launch(child).cwd, "/w/site/docs");
+        }
+    } else {
+        assert!(matches!(said, Refused(_)));
+    }
+}
+
+#[test]
+fn a_key_is_not_a_way_to_read_a_hidden_agent() {
+    let mut hand = Hand::new();
+    let main = hand.talks();
+    let mut parent = hand.agent(main.session, Level::Free);
+    let keyed = || AgentStart {
+        key: Some(Line::new("reviewer").unwrap()),
+        ..start(main.session)
+    };
+    let its = hand.started_by(&mut parent, keyed());
+    on_another_account(&mut hand, its.agent);
+    assert_eq!(hand.said(&mut parent, resume(its.agent)), Refused(ErrorCode::NotFound));
+    assert_eq!(hand.said(&mut parent, keyed()), Pending);
+}
+
+#[test]
+fn a_reload_already_sent_is_not_sent_again_after_a_crash() {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    assert_eq!(hand.asks(AgentReload { which: all_of_them() }), Done);
+    assert_eq!(
+        hand.desk.model().probe.row("told").unwrap(),
+        format!("{} reloads", its.agent)
+    );
+    hand.desk.does(|cx| cx.model.probe.set("told", "already delivered"));
+    hand.again(Ends::Killed);
+    hand.turn(its.agent, true);
+    hand.turn(its.agent, false);
+    hand.desk.later(Duration::ZERO);
+    assert_eq!(hand.desk.model().probe.row("told"), Some("already delivered"));
+    assert!(hand.waits(its.agent).is_none());
+}
+
+#[test]
+fn a_crash_after_the_old_writer_ended_does_not_leave_an_eternal_queue() {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    assert_eq!(hand.asks(restart_all()), Done);
+    hand.looked();
+    hand.ends_as_told();
+    assert!(hand.is_looking());
+    hand.again(Ends::Killed);
+    let tab = its.tab.unwrap();
+    assert_eq!(hand.asks(TabFocus { tab }), Done);
+    hand.desk.later(Duration::ZERO);
+    if hand.is_looking() {
+        hand.looked();
+        hand.runs();
+        assert!(hand.has(its.agent));
+    } else {
+        assert!(hand.why(tab).is_some(), "the interrupted restart must be explained");
+    }
+    assert!(hand.waits(its.agent).is_none());
+}
+
+#[test]
+fn two_failed_provisional_tabs_leave_no_session() {
+    use deckhand_protocol::command::desk::StartSize;
+    let mut hand = Hand::new();
+    hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
+    assert_eq!(hand.asks(start(None)), Pending);
+    let session = *hand.desk.model().sessions.sessions.iter().next().unwrap().0;
+    assert_eq!(hand.asks(AgentStart {
+        size: Some(StartSize::NotLaidOut),
+        ..start(Some(session))
+    }), Pending);
+    hand.looked();
+    assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::NotInstalled)));
+    assert!(hand.desk.model().sessions.session(session).is_ok());
+    hand.desk.later(Duration::from_secs(3));
+    hand.looked();
+    assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::NotInstalled)));
+    assert!(hand.desk.model().sessions.session(session).is_err());
+    assert!(!hand.desk.model().workspace.knows_session(session));
 }

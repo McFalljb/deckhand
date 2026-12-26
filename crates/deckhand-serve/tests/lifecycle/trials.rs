@@ -312,7 +312,9 @@ fn another_cores_answer_says_nothing_of_this_one() {
         rig.running("serve").is_empty()
     });
     // (the next one can't begin while somebody listens there)
-    assert_eq!((core.waited(SOON).code(), asked.is_empty(), is_tried_once()), (Some(1), false, true), "{}", rig.log("core.log"));
+    assert_eq!((core.waited(SOON).code(), is_tried_once()), (Some(1), true), "{}", rig.log("core.log"));
+    // (macOS doesn't show whoever has hung up before they were let in)
+    assert!(!asked.is_empty() || cfg!(target_os = "macos"), "it asks there");
     assert!(rig.log("core.log").contains("hasn't answered for 3s, so it is ended"), "{}", rig.log("core.log"));
 }
 

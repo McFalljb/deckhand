@@ -18,9 +18,7 @@ use deckhand_protocol::{
 
 use crate::Why;
 
-/// What Deckhand sets for each program that it starts (`launch::env` in the core).
-pub const SOCKET: &str = "DECKHAND_SOCKET";
-pub const TOKEN: &str = "DECKHAND_TOKEN";
+pub use deckhand_protocol::environment::{SOCKET, TOKEN};
 
 #[derive(Debug, Clone)]
 pub struct Place {

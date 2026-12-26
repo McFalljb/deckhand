@@ -68,7 +68,9 @@ pub const TESTS: &[(&str, fn())] = &[
 pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[
     ("killed_at_any_step_beside_a_holder", || killed_at_any_step(true)),
     ("killed_at_any_step_without_a_holder", || killed_at_any_step(false)),
-    ("killed_at_any_step_on_trial", crate::trials::killed_at_any_step_on_trial),
+    ("killed_at_any_step_of_the_first_chance", || crate::trials::killed_at_any_step_on_trial(0)),
+    ("killed_at_any_step_of_the_last_chance", || crate::trials::killed_at_any_step_on_trial(1)),
+    ("killed_at_any_step_of_giving_way", crate::gives_way::killed_at_any_step_of_giving_way),
 ];
 
 /// How many holders a test takes that does the same again and again. Fewer on macOS: there each commit that has to survive a power
@@ -265,6 +267,19 @@ impl<'a> Played<'a> {
         self.says(&ToHolder::Goodbye(how));
         self.until(|said| if let ToCore::Bye { secret } = said { Some(secret.copied()) } else { None })
     }
+    /// The numbers that a program has printed until now, from its first one on.
+    pub fn printed(&mut self, child: u64) -> Vec<u64> {
+        self.says(&ToHolder::Confirm { key: key(child), offset: 0 });
+        let mut all = vec![];
+        self.until(|said| {
+            if let ToCore::Output { key: its, piece } = said {
+                assert_eq!((its, piece.offset), (key(child), all.len() as u64), "what comes goes on where the last piece ended");
+                all.extend_from_slice(piece.bytes);
+            }
+            (all.len() > 2000).then_some(())
+        });
+        String::from_utf8(all).unwrap().rsplit_once('\n').unwrap().0.lines().map(|line| line.parse().unwrap()).collect()
+    }
     /// All that it said was heard.
     fn is_heard(&mut self) {
         self.says(&ToHolder::Ping { ask: 1 });
@@ -284,6 +299,9 @@ fn key(child: u64) -> ChildKey {
 /// The programs that run just now.
 fn running(rig: &Rig) -> BTreeSet<u64> {
     rig.processes().iter().filter_map(|(_, arguments)| arguments.split_once(" child ")?.1.split(' ').next()?.parse().ok()).collect()
+}
+pub fn nothing_runs(rig: &Rig) -> bool {
+    running(rig).is_empty()
 }
 /// Each one that ever ran, as often as it did.
 pub fn ran(rig: &Rig) -> Vec<u64> {

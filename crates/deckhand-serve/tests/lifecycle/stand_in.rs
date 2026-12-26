@@ -139,7 +139,8 @@ pub fn system(data: &Path) -> System {
     let account = orders["home"].as_str().map(|home| Account { home: home.into(), name: "somebody".into(), shell: "/bin/sh".into() });
     let [answers_within, goes_on, asks_every] =
         serde_json::from_value(orders["trial"].clone()).map_or([LIMITS.answers_within, LIMITS.goes_on, LIMITS.asks_every], |all: [u64; 3]| all.map(Duration::from_millis));
-    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every } }
+    let works_most = orders["works_most"].as_u64().map_or(LIMITS.works_most, Duration::from_millis);
+    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every, works_most, ..LIMITS } }
 }
 
 /// The test says whose login has ended.

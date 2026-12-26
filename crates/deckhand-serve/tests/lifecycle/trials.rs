@@ -61,30 +61,30 @@ pub const TESTS: &[(&str, fn())] = &[
 
 /// How long a new version may be silent, and has to go on, and how often it is asked, in milliseconds. (A good one is given
 /// longer: a busy machine is no fault of its own.)
-const SHORT: [u64; 3] = [3000, 3000, 200];
-const PATIENT: [u64; 3] = [30_000, 3000, 200];
+pub const SHORT: [u64; 3] = [3000, 3000, 200];
+pub const PATIENT: [u64; 3] = [30_000, 3000, 200];
 /// It never comes to its minute in a test.
-const LONG_TRIAL: [u64; 3] = [30_000, 600_000, 200];
+pub const LONG_TRIAL: [u64; 3] = [30_000, 600_000, 200];
 
 /// How many files a core is given at its beginning, right after it has noted down how it was started. It has that raised for itself,
 /// and not for the one that it becomes.
-const FILES: u64 = 300;
+pub const FILES: u64 = 300;
 
 // ---- who watches
 
 /// The version that lets somebody in, by the kernel's word.
-fn serves(rig: &Rig) -> Option<String> {
+pub fn serves(rig: &Rig) -> Option<String> {
     let link = sock::connect(&places::run_v2(&rig.run).join(places::CORE_SOCKET)).ok()?;
     let runs = process::program(Pid::from_raw(deckhand_trust::peer_read_token(link.as_raw_fd()).0.pid)?)?;
     rig.versions().into_iter().find(|version| rig.cores().program(version, places::CORE).metadata().is_ok_and(|it| (it.dev(), it.ino()) == runs))
 }
-fn waits_for(rig: &Rig, version: &str) {
+pub fn waits_for(rig: &Rig, version: &str) {
     rig.wait_until("that version serves", || serves(rig).as_deref() == Some(version));
 }
 
 /// Does it, and looks meanwhile. Nobody of the user's chooses anything in there, so only cores and launches may have changed the
 /// choice: how often the one on trial was tried, or that it works.
-fn watches<T>(rig: &Rig, what: impl FnOnce() -> T) -> T {
+pub fn watches<T>(rig: &Rig, what: impl FnOnce() -> T) -> T {
     let is_over = AtomicBool::new(false);
     struct Over<'a>(&'a AtomicBool);
     impl Drop for Over<'_> {
@@ -128,15 +128,15 @@ fn may_follow(before: &Choice, after: &Choice) -> bool {
 }
 
 /// How each core was started: its version and its process.
-fn starts(rig: &Rig) -> Vec<(String, i64)> {
+pub fn starts(rig: &Rig) -> Vec<(String, i64)> {
     let versions = rig.versions();
     let version = |start: &Value| versions.iter().find(|version| start["program"].as_str().unwrap().contains(version.as_str())).unwrap().clone();
     rig.starts().iter().map(|start| (version(start), start["pid"].as_i64().unwrap())).collect()
 }
-fn some(version: &str) -> Option<String> {
+pub fn some(version: &str) -> Option<String> {
     Some(version.to_owned())
 }
-fn tried(version: &str, tries: u8) -> Option<(String, u8)> {
+pub fn tried(version: &str, tries: u8) -> Option<(String, u8)> {
     Some((version.to_owned(), tries))
 }
 
@@ -210,14 +210,14 @@ fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
     assert!(last.contains(&sentence), "{how}: {launched}");
     // nothing of a core is left in the next one but its lock and its link, and it is as if somebody had launched it
     let all = rig.starts();
-    let plain = |start: &Value| ["folder", "ignored", "leads", "run"].map(|what| start[what].clone());
-    let environment = |start: &Value| start["environment"].clone();
-    for start in &all[2..] {
-        let goes_on = start["goes_on"] == json!(true);
-        assert_eq!(start["open"], if goes_on { json!([0, 1, 2, 3, 4]) } else { json!([0, 1, 2]) }, "{how}: {start}");
-        assert_eq!((plain(start), environment(start)), (plain(&all[1]), environment(&all[1])), "{how}");
-        assert_eq!(start["files"], if goes_on { json!(FILES) } else { all[1]["files"].clone() }, "{how}: as many as the one before it was given");
-    }
+    all[2..].iter().for_each(|start| is_as_launched(how, &all[1], start));
+}
+pub fn is_as_launched(how: &str, launched: &Value, start: &Value) {
+    let plain = |start: &Value| ["folder", "ignored", "leads", "run", "environment"].map(|what| start[what].clone());
+    let goes_on = start["goes_on"] == json!(true);
+    assert_eq!(start["open"], if goes_on { json!([0, 1, 2, 3, 4]) } else { json!([0, 1, 2]) }, "{how}: {start}");
+    assert_eq!(plain(start), plain(launched), "{how}");
+    assert_eq!(start["files"], if goes_on { json!(FILES) } else { launched["files"].clone() }, "{how}: as many as the one before it was given");
 }
 
 /// Whatever becomes of the current one meanwhile, and no install changes that. What the other one has stored by then is kept, unread.
@@ -536,43 +536,40 @@ fn a_holder_started_by_the_core_before_is_still_reaped() {
     assert_eq!((rig.core(), serves(&rig)), (core, some(&two)));
 }
 
-/// Before each step from the first one of the current core until the other one serves and has ended, with the first chance and with the
-/// last one.
+/// Before each step from the first one of the current core until the other one serves and has ended, when it was tried so often before.
 #[cfg(target_os = "linux")]
-pub fn killed_at_any_step_on_trial() {
+pub fn killed_at_any_step_on_trial(tries: u8) {
     let (rig, one, two) = with_two();
     let program = rig.cores().program(places::CURRENT, places::CORE);
     let choice = |tries| Choice { current: one.clone(), previous: None, turned_away: None, trial: Some(Trial { version: two.clone(), tries }) };
-    for tries in 0..CHANCES {
-        let (mut kills, mut counted) = (0, 0);
-        loop {
-            assert!(kills < 400, "it never comes to its end");
-            while rig.trial() != tried(&two, 0) {
-                rig.use_previous().unwrap();
-            }
-            (0..tries).for_each(|_| crate::steps::trial(&rig.data, deckhand_serve::versions::trial::Step::Starts));
-            rig.play(json!({ "cores": { &two: "serves once" }, "trial": LONG_TRIAL }));
-            let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), kills).is_some();
-            rig.play(json!({ "cores": {} }));
-            let now = rig.cores().choice().unwrap().unwrap();
-            assert!([choice(tries), choice(tries + 1)].contains(&now), "killed before step {kills}: {now:?}");
-            let is_counted = now == choice(tries + 1);
-            counted += usize::from(is_counted);
-            // whoever starts a core has one that works: the other one as long as it has a chance, and then the current one
-            rig.launch().unwrap_or_else(|why| panic!("killed before step {kills}: {why}"));
-            rig.wait_until("a core serves", || rig.running("launch").is_empty() && rig.running("serve").len() == 1 && answers(&rig));
-            let wanted = if tries + u8::from(is_counted) < CHANCES { &two } else { &one };
-            assert_eq!(serves(&rig).as_ref(), Some(wanted), "killed before step {kills}");
-            rig.holder();
-            end(&rig);
-            if is_through {
-                assert!(!is_counted, "it has ended as it was told to");
-                break;
-            }
-            kills += 1;
+    let (mut kills, mut counted) = (0, 0);
+    loop {
+        assert!(kills < 400, "it never comes to its end");
+        while rig.trial() != tried(&two, 0) {
+            deckhand_serve::versions::use_previous(&rig.data, None).unwrap();
         }
-        println!("{kills} kills from {tries} tries on, {counted} after it was counted");
-        assert!(counted > 10 && kills - counted > 10, "{kills} {counted}");
+        (0..tries).for_each(|_| crate::steps::trial(&rig.data, deckhand_serve::versions::trial::Step::Starts));
+        rig.play(json!({ "cores": { &two: "serves once" }, "trial": LONG_TRIAL }));
+        let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), kills).is_some();
+        rig.play(json!({ "cores": {} }));
+        let now = rig.cores().choice().unwrap().unwrap();
+        assert!([choice(tries), choice(tries + 1)].contains(&now), "killed before step {kills}: {now:?}");
+        let is_counted = now == choice(tries + 1);
+        counted += usize::from(is_counted);
+        // whoever starts a core has one that works: the other one as long as it has a chance, and then the current one
+        rig.launch().unwrap_or_else(|why| panic!("killed before step {kills}: {why}"));
+        rig.wait_until("a core serves", || rig.running("launch").is_empty() && rig.running("serve").len() == 1 && answers(&rig));
+        let wanted = if tries + u8::from(is_counted) < CHANCES { &two } else { &one };
+        assert_eq!(serves(&rig).as_ref(), Some(wanted), "killed before step {kills}");
+        rig.holder();
+        end(&rig);
+        if is_through {
+            assert!(!is_counted, "it has ended as it was told to");
+            break;
+        }
+        kills += 1;
     }
+    println!("states: {kills} kills from {tries} tries on, {counted} after it was counted");
+    assert!(counted > 10 && kills - counted > 10, "{kills} {counted}");
     assert_eq!(crate::core::ran(&rig), [1]);
 }

@@ -359,18 +359,34 @@ fn end_all(place: &Path) {
 pub fn processes(place: &Path) -> Vec<(Pid, String)> {
     let name = place.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     assert!(place.is_absolute() && name.starts_with("dh") && name.len() > 7, "never anybody else's: {place:?}");
+    let mut all = listed();
+    // (a list that failed says that nothing runs, and whoever waits for that would believe it)
+    let (me, seen) = (rustix::process::getpid(), all.len());
+    all.retain(|(pid, _)| *pid != me);
+    assert!(all.len() < seen, "no list of what runs: {seen} lines");
+    all.into_iter().filter(|(_, arguments)| arguments.contains(place.to_str().unwrap())).collect()
+}
+/// Whatever runs on this machine. (Not by `ps`: that takes a tenth of a second there, and a test asks hundreds of times. One that only
+/// waits to be reaped has no arguments.)
+#[cfg(target_os = "linux")]
+fn listed() -> Vec<(Pid, String)> {
+    let of_one = |entry: std::io::Result<fs::DirEntry>| {
+        let pid = Pid::from_raw(entry.ok()?.file_name().to_str()?.parse().ok()?)?;
+        let arguments = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        Some((pid, String::from_utf8_lossy(&arguments).replace('\0', " ").trim().to_owned()))
+    };
+    fs::read_dir("/proc").unwrap().filter_map(of_one).collect()
+}
+#[cfg(not(target_os = "linux"))]
+fn listed() -> Vec<(Pid, String)> {
     let listed = Command::new("/bin/ps").args(["-A", "-ww", "-o", "pid=,stat=,args="]).output().unwrap();
+    assert!(listed.status.success(), "{}, {}", listed.status, String::from_utf8_lossy(&listed.stderr));
     let of_a_line = |line: &str| {
         let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
         let (state, arguments) = rest.trim_start().split_once(char::is_whitespace)?;
-        Some((Pid::from_raw(pid.parse().ok()?)?, state.to_owned(), arguments.trim().to_owned()))
+        (!state.starts_with('Z')).then_some((Pid::from_raw(pid.parse().ok()?)?, arguments.trim().to_owned()))
     };
-    let mut all: Vec<_> = String::from_utf8_lossy(&listed.stdout).lines().filter_map(of_a_line).collect();
-    // (a list that failed says that nothing runs, and whoever waits for that would believe it)
-    let (me, seen) = (rustix::process::getpid(), all.len());
-    all.retain(|(pid, ..)| *pid != me);
-    assert!(listed.status.success() && all.len() < seen, "no list of what runs: {}, {seen} lines, {}", listed.status, String::from_utf8_lossy(&listed.stderr));
-    all.into_iter().filter(|(_, state, arguments)| arguments.contains(place.to_str().unwrap()) && !state.starts_with('Z')).map(|(pid, _, arguments)| (pid, arguments)).collect()
+    String::from_utf8_lossy(&listed.stdout).lines().filter_map(of_a_line).collect()
 }
 
 /// The real session holder, built beside this program.

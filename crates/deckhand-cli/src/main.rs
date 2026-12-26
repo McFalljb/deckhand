@@ -3,14 +3,20 @@
 //! | To find | Look in |
 //! |---|---|
 //! | one command, from its words to its exit code | [`run`] |
+//! | the same command asked of the core, and a page of its answer | [`ask`] |
 //! | files, the input, and the one way out | [`edge`] |
 //! | `deckhand help` | [`help`] |
 //! | what an answer looks like, a page at a time | [`show`] |
+//! | a picture that the core has put into a file | [`pictures`] |
+//! | `deckhand mcp`, which a harness runs | [`mcp`] |
 //!
 //! Which commands there are is said in `deckhand_protocol::catalogue`, and nowhere here.
 
+mod ask;
 mod edge;
 mod help;
+mod mcp;
+mod pictures;
 mod run;
 mod show;
 

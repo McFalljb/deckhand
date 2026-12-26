@@ -171,6 +171,26 @@ fn all_are_written_or_none() {
     assert_eq!((read().0.len(), read().2.as_str()), (4, "after"));
 }
 
+/// What Z3 proves of an app that is started again is held to the program where it matters: without a shell, and confined.
+#[test]
+fn the_model_is_held_to_each_answer_about_an_app_that_runs_again() {
+    let smt = make().unwrap().into_iter().find(|(folder, _)| *folder == deckhand_protocol::r#gen::smt::FOLDER).unwrap().1;
+    let table: serde_json::Value = serde_json::from_str(&smt["authority.json"]).unwrap();
+    let there = |confinement: &str, shell: bool, listed: bool| {
+        let to = serde_json::json!(["tab_agent", "free", "deckhand", "all_local", "allow", "allow", confinement, "own_session"]);
+        let has = |row: &&serde_json::Value, flag: &str| row[2].as_array().unwrap().iter().any(|it| it == flag);
+        let mut rows = table["examples"].as_array().unwrap().iter().filter(|row| row[0] == "app.restart" && row[1] == to);
+        rows.find(|row| has(row, "shell") == shell && has(row, "listed") == listed).map(|row| row[3].clone())
+    };
+    for shell in [false, true] {
+        for (confinement, listed, answer) in
+            [("none", false, "allow"), ("none", true, "allow"), ("sandboxed", true, "allow"), ("sandboxed", false, "refuse"), ("read_only", true, "refuse"), ("not_known", true, "refuse")]
+        {
+            assert_eq!(there(confinement, shell, listed), Some(answer.into()), "{confinement}, a shell: {shell}, listed: {listed}");
+        }
+    }
+}
+
 /// The plugin SDK has everything a plugin can meet, and nothing it isn't shown.
 #[test]
 fn the_plugin_sdk_is_made_of_the_types_themselves() {

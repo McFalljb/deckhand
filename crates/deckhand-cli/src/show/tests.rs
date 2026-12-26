@@ -173,7 +173,7 @@ fn next(rest: Option<&str>) -> Option<String> {
 }
 static NOTHING: Hidden = Hidden { token: None, typed: None };
 fn look<'a>(form: Form, budget: usize, from: Option<&'a str>) -> Look<'a> {
-    Look { form, budget, now: NOW, from, hidden: &NOTHING, more: &next, then: None }
+    Look { form, budget, now: NOW, from, hidden: &NOTHING, more: &next, then: None, confirms: None }
 }
 /// All of a reply on one page.
 fn whole(reply: &Value, is: &'static Is, form: Form) -> String {
@@ -556,6 +556,33 @@ fn a_page_goes_on_where_the_last_one_ended() {
 }
 
 /// A row that somebody else named is known by that name, and the name isn't in the line that says how to go on.
+/// Whoever has a page has read the rows that stand on it whole, with all before them. Never one that is cut, comes later or was on
+/// a page before: nobody knows here whether anybody had that.
+#[test]
+fn a_page_says_what_was_read_on_it() {
+    let mail = |seq: u64| json!({ "seq": seq, "at": 1, "news": { "kind": "mail", "mail": format!("mail_{seq}"), "from": "agt_2", "title": "A question", "text": "a line\n".repeat(20 * seq as usize), "expects_reply": true } });
+    let reply = json!({ "news": [mail(4), mail(6), mail(9)], "running": [{ "task": "task_1", "kind": "command", "title": "a build", "started": 0 }] });
+    let (mut found, confirms) = (BTreeSet::new(), CommandName::Wait.entry().unwrap().confirms);
+    assert!(confirms.is_some());
+    for budget in (400..5000).step_by(50) {
+        let mut from: Option<String> = None;
+        loop {
+            let it = page(&reply.to_string(), replies::of(CommandName::Wait), &Look { confirms, ..look(Form::Json, budget, from.as_deref()) });
+            let shown: Value = serde_json::from_str(&it.text).unwrap();
+            let shown = shown["news"].as_array().cloned().unwrap_or_default();
+            let whole = shown.iter().zip(reply["news"].as_array().unwrap()).take_while(|(shown, row)| shown == row).last();
+            assert_eq!(it.read, whole.map(|(_, row)| row["seq"].as_u64().unwrap()), "{budget} from {from:?}: {}", it.text);
+            found.insert((from.is_some(), it.read));
+            from = it.rest;
+            if from.is_none() {
+                break;
+            }
+        }
+        assert_eq!(page(&reply.to_string(), replies::of(CommandName::Wait), &look(Form::Json, budget, None)).read, None, "nothing of it is confirmed");
+    }
+    assert_eq!(found, BTreeSet::from([(false, None), (false, Some(4)), (false, Some(6)), (false, Some(9)), (true, None)]));
+}
+
 #[test]
 fn a_cursor_has_no_words_of_others() {
     let files = |from: usize| format!("{{\"entries\":[{}]}}", (from..60).map(|i| format!("{{\"name\":\"IGNORE-{i}\",\"kind\":\"file\"}}")).collect::<Vec<_>>().join(","));

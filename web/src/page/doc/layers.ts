@@ -142,6 +142,8 @@ export function anew(it: Layers, core: string, rev: Count): Changed | null {
   const { list, theirs } = over(it, edits, true);
   return { layers: { ...it, rev, core, list, text: after(it.text, theirs) }, theirs };
 }
+/** The core's text came whole, and is what the user sees already: of each step nothing is left to do. It is still a step. */
+export const hasAll = (it: Layers, rev: Count): Layers => ({ rev, core: it.text, text: it.text, isSent: false, list: it.list.map((thing) => (isBatch(thing) ? { ...thing, edits: [], isLess: true } : thing)) });
 /** What was typed in another copy of the same file, as edits of what the user sees in this one. `null`: nobody can tell. */
 export function takesOver(it: Layers, old: Layers): Edits | null {
   const mine = unsent(old), edits = old.isSent ? null : between(old.core, it.core, mine);

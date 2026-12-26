@@ -15,12 +15,14 @@ import { connected, large, LATER, refuse, type StandInCore } from "./core.ts";
 import type { DocEdit, DocOpenReply, DocRow, Views } from "../src/net/protocol.ts";
 import { isDraft } from "../src/page/doc/document.ts";
 import { Documents } from "../src/page/doc/documents.ts";
+import { seeded } from "./seeds.ts";
 import { DOC, FILE, letter, isLetter, shows, TAB, tab, tabs, textAt, Writer, writers } from "./writers.ts";
 
 fc.configureGlobal({ includeErrorInReport: true });
 const BACK = 20_000; // however long the page waits before it dials again
 
 type Step = { who: number; does: "types" | "erases" | "goes" | "enter" | "same" | "waits" | "waitsLong" | "cut" | "cutSilently" | "slow" | "anew" | "restarts" | "undoes" | "redoes"; n: number };
+const at = (who: number, does: Step["does"], n = 0): Step => ({ who, does, n });
 const step = (...does: [number, Step["does"]][]) => fc.record({ who: fc.nat(1), does: fc.oneof(...does.map(([weight, it]) => ({ weight, arbitrary: fc.constant(it) }))), n: fc.nat(30) });
 const TYPING: [number, Step["does"]][] = [[8, "types"], [3, "erases"], [4, "goes"], [1, "enter"], [8, "waits"], [1, "waitsLong"]];
 const TROUBLE: [number, Step["does"]][] = [[2, "cut"], [1, "cutSilently"], [1, "slow"], [2, "anew"]];
@@ -42,7 +44,7 @@ class Gone {
     const { mine, layers } = it.state;
     if (mine === null) return;
     seen.asked++;
-    it.file.chooses(false);
+    it.chooses();
     this.takes(ELSE, lettersIn(mine).filter((one) => !layers!.text.includes(one)));
     for (const one of lettersIn(layers!.text)) if (!mine.includes(one)) this.by.get(one)?.delete(who);
   }
@@ -53,9 +55,9 @@ const ELSE = 2;
 async function play(steps: readonly Step[], text: string, seen: ReturnType<typeof newSeen>, watches: (core: StandInCore, all: Writer[]) => Promise<void> = async () => {}) {
   const { core, all } = await writers(2, text);
   await watches(core, all);
-  const typed = new Set<string>(), gone = new Gone(), undoes = steps.some(({ does }) => does === "undoes" || does === "redoes");
-  // which letter stood before which, in any text at any time
-  const order: [string, string][] = [];
+  const typed = new Set<string>(), gone = new Gone(), were: string[][] = [[], []], undoes = steps.some(({ does }) => does === "undoes" || does === "redoes");
+  // which letter stood before which, in any text at any time. (One that comes back stands behind what was typed there meanwhile.)
+  const order: [string, string][] = [], went = new Set<string>();
   let next = 0;
   for (const { who, does, n } of steps) {
     const it = all[who], { browser, file } = it, last = it.text.length;
@@ -91,6 +93,8 @@ async function play(steps: readonly Step[], text: string, seen: ReturnType<typeo
       gone.answers(one, n, seen);
       const there = lettersIn(one.text);
       there.forEach((it, n) => n && order.push([there[n - 1], it]));
+      were[n].forEach((it) => there.includes(it) || went.add(it));
+      were[n] = there;
     }
   }
   all.forEach((it) => it.browser.stall(0));
@@ -107,7 +111,7 @@ async function play(steps: readonly Step[], text: string, seen: ReturnType<typeo
     if (!undoes) it.check();
   }
   assert.equal(places.size, lettersIn(end).length, "no letter twice");
-  for (const [one, other] of order) if (places.has(one) && places.has(other)) assert.ok(places.get(one)! < places.get(other)!, `${one} stood before ${other}`);
+  for (const [one, other] of order) if (places.has(one) && places.has(other) && !went.has(one) && !went.has(other)) assert.ok(places.get(one)! < places.get(other)!, `${one} stood before ${other}`);
   core.check();
   return { end, typed, gone, all, core };
 }
@@ -115,12 +119,12 @@ const TEXTS = ["", "ab\ncd\n", "ab\r\n👩\r\n", "a\rb\r\nc\n\r"];
 
 test("two pages and the core come to one text through lost links, and no letter is missing or there twice", async () => {
   const seen = newSeen();
-  await fc.assert(
+  for (const how of seeded(150)) await fc.assert(
     fc.asyncProperty(histories(40, ...TYPING, ...TROUBLE), fc.constantFrom(...TEXTS), async (steps, text) => {
       const { end, typed, gone } = await play(steps, text, seen);
       assert.deepEqual(lettersIn(end).sort(), [...typed].filter((it) => !gone.has(it)).sort());
     }),
-    { seed: 3, numRuns: 150 },
+    how,
   );
   assert.ok(seen.lostWithABatch > 20 && seen.anewWhileTyping > 20 && seen.typedOnTop > 100, JSON.stringify(seen));
   // (in two or three short lines both are often in the same one)
@@ -129,12 +133,12 @@ test("two pages and the core come to one text through lost links, and no letter 
 
 test("the same with letters and lines that are there more than once: each is in its place, or the user is asked", async () => {
   const seen = newSeen();
-  await fc.assert(
+  for (const how of seeded(100)) await fc.assert(
     fc.asyncProperty(histories(40, ...TYPING, ...TROUBLE, [8, "same"]), fc.constantFrom("aaaa", "a\na\na\n"), async (steps, text) => {
       const { end, typed, gone } = await play(steps, text, seen);
       assert.deepEqual(lettersIn(end).sort(), [...typed].filter((it) => !gone.has(it)).sort());
     }),
-    { seed: 5, numRuns: 100 },
+    { ...how, examples: [[[at(0, "types"), at(0, "waits", 3), at(0, "same"), at(1, "cut"), at(1, "same")], "aaaa"]] },
   );
   assert.ok(seen.lostWithABatch > 20 && seen.anewWhileTyping > 20 && seen.asked > 5, JSON.stringify(seen));
 });
@@ -142,13 +146,13 @@ test("the same with letters and lines that are there more than once: each is in 
 test("the same with a core that is started anew at any time: what it hadn't taken yet goes into the new document of that file", async () => {
   const seen = newSeen();
   let kept = 0;
-  await fc.assert(
+  for (const how of seeded(150)) await fc.assert(
     fc.asyncProperty(histories(30, ...TYPING, ...TROUBLE, [3, "restarts"]), fc.constantFrom(...TEXTS), async (steps, text) => {
       const { end, typed, gone, all } = await play(steps, text, seen);
       assert.deepEqual(lettersIn(end).sort(), [...typed].filter((it) => !gone.has(it)).sort());
       if (steps.some(({ does }) => does === "restarts")) (kept += lettersIn(end).length), assert.notEqual(all[0].file.doc, DOC);
     }),
-    { seed: 6, numRuns: 150 },
+    how,
   );
   assert.ok(seen.asked > 2 && kept > 100, JSON.stringify([seen, kept]));
 });
@@ -156,13 +160,13 @@ test("the same with a core that is started anew at any time: what it hadn't take
 test("the same with undo and redo: exactly the letters of its step go and come back, and a step is all that was typed before it", async () => {
   const seen = newSeen();
   const typing = TYPING.map(([weight, it]): [number, Step["does"]] => (it === "enter" ? [4, "erases"] : [weight, it]));
-  await fc.assert(
+  for (const how of seeded(150)) await fc.assert(
     fc.asyncProperty(histories(40, ...typing, ...TROUBLE, [6, "undoes"], [3, "redoes"]), fc.constantFrom("", "ab\r\n👩\r\n"), async (steps, text) => {
       const record: Record = { texts: new Map(), typed: [[], []], did: [] };
       const { end } = await play(steps, text, seen, (core, all) => recorded(record, core, all));
       judged(record, end, seen);
     }),
-    { seed: 4, numRuns: 150 },
+    { ...how, examples: [[[at(1, "types"), at(0, "waitsLong"), at(1, "erases"), at(1, "undoes"), at(0, "goes", 1), at(0, "types")], ""]] },
   );
   assert.ok(seen.lostWithABatch > 20 && seen.typedOnTop > 50 && seen.takenAway > 50 && seen.broughtBack > 20 && seen.nothingLeft > 5, JSON.stringify(seen));
 });
@@ -460,8 +464,8 @@ test("a batch that nobody can tell of: the history says whether it was taken, an
     { opens: { rev: 9, oldest_base: 5 }, text: "0ab\n", is: "0ab\n", mine: "ab\nxy", then: [[1, "3-0+x"]] },
     // another run of this page has another serial, and knows nothing of this one's
     { opens: { rev: 2, mine: 2, serial: "6" }, text: "0ab\n", is: "0ab\n", mine: "ab\nxy", then: [[1, "3-0+x"]] },
-    // the same text is no question
-    { opens: { rev: 9, oldest_base: 5 }, text: "ab\nxy", is: "ab\nxy", mine: null, then: [[1, "3-0+x"]] },
+    // the same text is no question, and each step is one all the same
+    { opens: { rev: 9, oldest_base: 5 }, text: "ab\nxy", is: "ab\nxy", mine: null, then: [[1, "3-0+x"], [9], [10]] },
   ];
   for (const { opens, text, is, mine, then } of cases) {
     const it = await opened();
@@ -952,7 +956,8 @@ async function startedAnew(path: string, now: Pick<DocRow, "doc" | "path">[], te
   core.show({ ...tabs(tab({ ...shows, ...now[0] })), docs: Object.fromEntries(now.map((it) => [it.doc, { ...ROW, ...it }])) });
   core.on("doc.open", ({ target }) => {
     const row = now.find((it) => (target.kind === "doc" ? it.doc === target.doc : target.kind === "path" ? it.path === target.path : it === now[0]));
-    return row ? reply(texts[row.doc], { doc: row.doc }) : refuse("not_found", "It isn't open.");
+    if (!row) return refuse("not_found", "It isn't open.");
+    return row.doc in texts ? reply(texts[row.doc], { doc: row.doc }) : refuse("not_now", "Not now.");
   });
   core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
   core.on("doc.close", () => ({ closed: true }));
@@ -1159,6 +1164,10 @@ test("the bound on waiting patches counts UTF-8 bytes, not JavaScript character 
   await it.core.clock.pass(500);
   assert.equal(it.heard("doc.open") - before, 2);
   assert.equal(it.text(), insert.repeat(9) + "ab");
+  // and what was taken in counts no more
+  for (let rev = 12; rev <= 20; rev++) it.core.say({ type: "doc.patch", doc: DOC, rev, by: "9", changes: [{ at: 0, delete: Buffer.byteLength(insert), insert }] });
+  await it.core.clock.pass(100);
+  assert.deepEqual([it.heard("doc.open") - before, it.state().layers?.rev], [2, 20]);
   it.core.check();
 });
 
@@ -1198,4 +1207,50 @@ test("a page lets go of a document only on the link that had it", async () => {
   await core.clock.pass(50);
   assert.equal(closes(), 1);
   core.check();
+});
+
+test("a step that the whole text has already is a step all the same: an undo behind it takes back no other one", async () => {
+  const { core, all: [a, b] } = await writers(2, "ab");
+  a.types("x");
+  await core.clock.pass(1500);
+  a.browser.cut();
+  a.goes(3);
+  a.types("", 1);
+  b.goes(3);
+  b.types("", 1);
+  await core.clock.pass(BACK);
+  for (const text of ["xa", "a"]) {
+    a.file.undo();
+    await core.clock.pass(50);
+    assert.deepEqual([a.text, await textAt(core)], [text, text]);
+  }
+});
+
+test("behind a word that isn't finished nothing is noted, and a core that was started anew gets it only when the user says so", async () => {
+  const { core, all: [a] } = await writers(1, "ab\ncd\n");
+  a.file.keeps([{ at: 1, delete: 0, insert: "日" }], { from: 2, to: 2 });
+  a.file.save();
+  assert.equal(a.state.layers?.list.length, 1);
+  core.restart();
+  await core.clock.pass(BACK);
+  assert.deepEqual([a.text, a.state.isParked, await textAt(core)], ["a日b\ncd\n", true, "ab\ncd\n"]);
+  a.file.retry();
+  await core.clock.pass(50);
+  assert.equal(await textAt(core), "a日b\ncd\n");
+});
+
+test("two texts of one file whose core lost its store go into its new document, each once, also one that couldn't before", async () => {
+  const path = whole("a.txt"), it = await startedAnew(path, [{ doc: "doc_2", path }], {}), { core, file: draft } = it;
+  assert.ok(isDraft(draft));
+  core.on("doc.open", () => reply("one\ntwo\n", { doc: "doc_2" }));
+  const shown = it.docs.open("doc_2", TAB);
+  shown.enters(TAB, true);
+  await core.clock.pass(50);
+  core.restart({ store: false });
+  shown.types([{ at: 7, delete: 0, insert: "x" }], { from: 8, to: 8 }, core.clock.now);
+  core.show({ ...tabs(tab({ ...shows, path, doc: undefined })), docs: {} });
+  core.on("doc.open", () => reply("one\ntwo\n", { doc: "doc_3" }));
+  await core.clock.pass(BACK);
+  assert.deepEqual([it.docs.all.getState().length, shown.now.state.getState().layers?.text, it.page.hasUnsent()], [1, "onemine\ntwox\n", false]);
+  assert.equal(draft.now, shown.now);
 });

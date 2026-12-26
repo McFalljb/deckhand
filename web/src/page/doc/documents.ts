@@ -59,7 +59,8 @@ export class Documents {
   private next(it: Document): Document | null {
     const { path, tab, isEditor } = it, doc = this.at(path);
     if (!isWhole(path)) return null;
-    const known = this.find((other) => other !== it && !isDraft(other) && (doc ? other.doc === doc : other.path === path));
+    // (one that is over itself could take this one for the same)
+    const known = this.find((other) => !other.state.getState().isOver && (doc ? other.doc === doc : other.path === path));
     return known ?? Object.assign(this.makes(doc, tab && this.shownIn(tab) === path ? tab : null, path), { isEditor });
   }
   private find(is: (it: Document) => boolean): Document | undefined {

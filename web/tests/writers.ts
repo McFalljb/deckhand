@@ -71,6 +71,11 @@ export class Writer {
     this.looks();
     return gone;
   }
+  /** The user has the core's text in place of theirs: from here on the caret stands where it is. */
+  chooses(): void {
+    this.file.chooses(false);
+    this.looks();
+  }
   private looks(): void {
     this.beside = [this.text[this.caret - 1], this.text[this.caret]];
   }
@@ -80,6 +85,7 @@ export class Writer {
     if (!layers) return;
     check(layers);
     assert.ok(mine === null || !layers.list.length, "nothing is typed or wanted while the user has to choose");
+    if (mine !== null) return; // (that text isn't the one they were in)
     const [before, behind] = this.beside.map((letter) => (letter && isLetter(letter) ? this.text.indexOf(letter) : -1));
     assert.ok(before < this.caret, `the caret left the letter before it: ${this.caret} in ${JSON.stringify(this.text)}`);
     assert.ok(behind < 0 || this.caret <= behind, `the caret left the letter behind it: ${this.caret} in ${JSON.stringify(this.text)}`);

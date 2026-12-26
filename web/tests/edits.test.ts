@@ -11,6 +11,7 @@ import type { DocChange, LineEnd, Serial } from "../src/net/protocol.ts";
 import { difference, lineDifference, TOLD_MAX, typedIn } from "../src/page/doc/difference.ts";
 import { after, composed, isFirst, moved, transform, type Edit } from "../src/page/doc/edits.ts";
 import { anew, fresh, types } from "../src/page/doc/layers.ts";
+import { seeded } from "./seeds.ts";
 import { bytesIn, CRLF, given, heard, isBorder, shown, taken, told, typed } from "../src/page/doc/text.ts";
 
 const UNITS = ["a", "b", " ", "\n", "\r\n", "\r", "é", "€", "𝄞", "👩", "\u0301", "\u200d", "🐍"];
@@ -29,7 +30,7 @@ const batch = (of: string) =>
     return edits;
   });
 const withBatch = text.chain((of) => fc.record({ of: fc.constant(of), a: batch(of), b: batch(of) }));
-const holds = <T>(what: fc.Arbitrary<T>, law: (it: T) => void) => fc.assert(fc.property(what, law), { seed: 7, numRuns: 3000 });
+const holds = <T>(what: fc.Arbitrary<T>, law: (it: T) => void) => seeded(3000).forEach((how) => fc.assert(fc.property(what, law), how));
 /** In order, without overlaps, and at no place inside a letter. */
 function isBatch(edits: readonly Edit[], of: string): void {
   let from = 0;
@@ -108,6 +109,7 @@ test("a \\r that stands alone never takes a line end that is typed, or comes, ri
     if (taken(of) === of) assert.equal(taken(to), to, "and all of it is still there when the text comes back");
   });
   assert.deepEqual(typed({ at: 2, delete: 0, insert: "\n" }, "a\rb", "lf"), { at: 1, delete: 1, insert: "\n\n" });
+  assert.deepEqual(typed({ at: 2, delete: 0, insert: "\n" }, "\r\r", "lf"), { at: 0, delete: 2, insert: "\n\n\n" });
   assert.deepEqual(typed({ at: 2, delete: 1, insert: "" }, "a\rb\n", "lf"), { at: 1, delete: 2, insert: "\n" });
 });
 
@@ -158,7 +160,7 @@ test("over a text that comes whole, what was typed is where the changes themselv
   const begin = (of: string, at: number) => (at > 1 ? of.lastIndexOf("\n", at - 2) + 1 : 0), end = (of: string, at: number) => (of.indexOf("\n", at) + 1 || of.length + 1) - 1;
   const play = (texts: fc.Arbitrary<string>, put: fc.Arbitrary<string>, isEachPlaced: boolean) => {
     const seen = { placed: 0, asked: 0, again: 0, alone: 0 };
-    fc.assert(
+    for (const how of seeded(5000)) fc.assert(
       fc.property(texts.chain((of) => fc.tuple(fc.constant(of), some(of, put, 3), some(of, joined(["M"], 2), 2))), ([of, theirs, typed]) => {
         // (each letter another one, and none that others have)
         let n = 0;
@@ -171,15 +173,19 @@ test("over a text that comes whole, what was typed is where the changes themselv
         if (is === undefined) return assert.ok(!isEachPlaced || !areLinesAlone, says);
         assert.equal(is.replace(/[^K-N]/g, ""), mine.map((it) => it.insert).join(""), `all that was typed, in its order: ${says}`);
         if (is === after(next, transform(mine, theirs, true))) return;
-        // Others changed something right beside it, or on both sides, and the same stands there again. The text doesn't say so.
+        // Others changed something right beside it, or on both sides, and the same stands there again. The text doesn't say so. If they
+        // left its lines alone, it stands between the same ones as before.
         const isOnOneSide = mine.every((it) => {
           const from = it.delete && it.at ? of.lastIndexOf("\n", it.at - 1) + 1 : begin(of, it.at), to = of.indexOf("\n", it.at + Math.max(it.delete - 1, 0)) + 1 || Infinity;
           return theirs.every(({ at, delete: gone }) => at + gone <= from && at + gone < it.at) || theirs.every(({ at }) => at >= to && at > it.at + it.delete);
         });
-        assert.ok(!isOnOneSide && !areLinesAlone, `the lines on its other side say where it is: ${says}`);
+        assert.ok(!isOnOneSide, `the lines on its other side say where it is: ${says}`);
+        const mines = after(of, mine), areBeside = (at: number, to: number) => is.includes(mines.slice(begin(mines, begin(mines, at)), end(mines, Math.min(end(mines, to) + 1, mines.length))));
+        let by = 0;
+        for (const it of areLinesAlone ? mine : []) assert.ok(areBeside(it.at + by, it.at + (by += it.insert.length - it.delete) + it.delete), `it stands between other lines: ${says}`);
         seen.again++;
       }),
-      { seed: 1, numRuns: 5000 },
+      { ...how, examples: isEachPlaced ? [] : [[["a\nb\n\nb\n\na\na\n", [{ at: 8, delete: 1, insert: "" }, { at: 12, delete: 0, insert: "a\n" }], [{ at: 11, delete: 0, insert: "M" }]]]] },
     );
     return seen;
   };
@@ -187,7 +193,7 @@ test("over a text that comes whole, what was typed is where the changes themselv
   const differ = play(fc.shuffledSubarray(["ab\n", "cd\n", "ef\n", "gh\n", "ij\n", "kl\n", "mn\n"], { minLength: 5 }).map((it) => it.join("")), joined(["a", "c", "\n", "X"], 3), true);
   const says = JSON.stringify({ letters, lines, differ });
   assert.ok(letters.placed > 300 && lines.placed > 500 && differ.placed > 1500, says);
-  assert.ok(differ.alone > 1500 && differ.again < 20 && [letters, lines].every((it) => it.again < it.placed / 5), says);
+  assert.ok(differ.alone > 1500 && differ.again < differ.placed / 100 && [letters, lines].every((it) => it.again < it.placed / 5), says);
   // in another line it doesn't matter that a line is there twice, or that a line is another one
   const far = (from: string, to: string) => anew(types(fresh(from, 1), [{ at: 1, delete: 1, insert: "M" }], 1), to, 2)?.layers.text;
   assert.equal(far("abc\n\n\n", "abc\n\n\n\n"), "aMc\n\n\n\n");
@@ -255,6 +261,11 @@ test("of equal lines, or of the same few again, nobody can tell which are the ne
     const [from, next] = [of, to].map((it) => [...it].map((letter) => `${letter}\n`).join(""));
     assert.equal(anew(types(fresh(from, 1), [{ at: 2 * line + 1, delete: 0, insert: "!" }], 1), next, 2), null, `${of} ${to}`);
   }
+});
+
+test("others moved one of two blocks over the other: what was typed in both isn't put into one of them, or beside them", () => {
+  const mine = [{ at: 1, delete: 0, insert: "K" }, { at: 5, delete: 0, insert: "L" }];
+  assert.equal(anew(types(fresh("a\nb\nc\nd\n", 1), mine, 1), "c\nd\na\nb\n", 2), null);
 });
 
 test("two identical readings of a difference do not prove where a surviving letter was", () => {

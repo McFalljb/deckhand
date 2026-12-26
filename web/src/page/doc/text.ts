@@ -64,11 +64,12 @@ export function sameText(one: string, from: number, to: number, two: string, its
 }
 /** An edit as a field gives it, for this text of a file with these line ends. (Half a letter can't be sent.) A `\r` that stands
  *  alone in the file would become one line end with a `\n` that comes right behind it, and one of the two would vanish before the
- *  user's eyes. So it becomes a line end of the file. */
+ *  user's eyes. So it becomes a line end of the file, with all of its kind right before it. */
 export function typed(edit: Edit, text: string, end: LineEnd): Edit {
   const insert = edit.insert.replace(/[\ud800-\udfff]/gu, "\ufffd").replace(/\r\n?|\n/g, lineEnd(end)), behind = edit.at + edit.delete;
-  if (text[edit.at - 1] !== "\r" || (insert[0] ?? text[behind]) !== "\n") return { ...edit, insert };
-  return { at: edit.at - 1, delete: edit.delete + 1, insert: lineEnd(end) + insert };
+  let at = edit.at;
+  if ((insert[0] ?? text[behind]) === "\n") while (text[at - 1] === "\r") at--;
+  return { at, delete: behind - at, insert: lineEnd(end).repeat(edit.at - at) + insert };
 }
 
 /** How many bytes of UTF-8 the letter that begins here takes. It has two units if those are four. */

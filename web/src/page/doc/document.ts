@@ -271,8 +271,6 @@ export class Document {
   /** A new link: whatever was said since the last one is missed. */
   comes(): void {
     const { isStuck, problem } = this.state.getState();
-    // (no other link knows more of a draft)
-    if (isDraft(this)) return;
     [this.needsText, this.tries, this.isAttached] = [true, 0, false];
     if (isStuck || problem === NO_LINK) this.state.setState({ isStuck: false, problem: null });
     void this.work();
@@ -395,7 +393,7 @@ export class Document {
     this.takesIn();
   }
   private opened(reply: DocOpenReply, text: string): void {
-    const { layers: before, mine, problem } = this.state.getState(), rev = reply.rev;
+    const { layers: before, problem } = this.state.getState(), rev = reply.rev;
     let now = before ?? layered.fresh(text, rev), changed: layered.Changed | null = null;
     const fate = now.isSent ? fateOf(reply, this.sent!) : "none";
     if (fate === "taken") now = layered.wasTaken(now, reply.mine ?? rev);
@@ -403,9 +401,10 @@ export class Document {
     if (fate !== "unknown") changed = layered.anew(now, text, rev);
     [this.serial, this.lineEnd, this.sent] = [reply.serial, reply.line_end, null];
     if (changed) return this.show(changed.layers, changed.theirs);
+    if (now.text === text) return this.show(layered.hasAll(now, rev), []);
     // Nobody can tell. (What the user wanted done with that text isn't done with another one.)
     const { since } = this;
-    this.show(layered.fresh(text, rev), difference(now.text, text), { mine: now.text === text ? mine : now.text, isParked: false, problem: whyEnds(problem, now) });
+    this.show(layered.fresh(text, rev), difference(now.text, text), { mine: now.text, isParked: false, problem: whyEnds(problem, now) });
     this.since = since; // (the field still has that text, and no other from here on)
   }
 

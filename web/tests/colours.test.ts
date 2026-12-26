@@ -8,6 +8,7 @@ import type { DocSyntax } from "../src/net/protocol.ts";
 import { after as moved, COLOURED_MAX, over, said, type Colours } from "../src/page/doc/colours.ts";
 import { fresh, hears, sends, types, wasTaken, type Layers } from "../src/page/doc/layers.ts";
 import type { Edit } from "../src/page/doc/edits.ts";
+import { seeded } from "./seeds.ts";
 import { DOC, letter, writers } from "./writers.ts";
 
 const syntax = (rev: number, more: Partial<DocSyntax>): DocSyntax => ({ doc: DOC, rev, ...more });
@@ -39,7 +40,7 @@ test("colours come whole or as a part of those before, and one that isn't of tho
 test("whatever is typed and comes in between, no letter has the colour of another one", () => {
   const step = fc.record({ does: fc.constantFrom("type", "type", "send", "taken", "theirs", "colours", "colours", "part"), at: fc.nat(20), gone: fc.nat(2) });
   let painted = 0, moves = 0;
-  fc.assert(
+  for (const how of seeded(1000)) fc.assert(
     fc.property(fc.array(step, { maxLength: 30, size: "max" }), (steps) => {
       let layers: Layers = fresh([0, 1, 2, 3].map(letter).join(""), 1), next = 4, base: Colours | null = null, before = layers.core;
       for (const { does, at, gone } of steps) {
@@ -59,7 +60,7 @@ test("whatever is typed and comes in between, no letter has the colour of anothe
         if (base && layers.list.length > (layers.isSent ? 1 : 0)) moves++;
       }
     }),
-    { seed: 2, numRuns: 1000 },
+    how,
   );
   assert.ok(painted > 1000 && moves > 1000, `${painted}, ${moves}`);
 });

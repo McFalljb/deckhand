@@ -375,17 +375,30 @@ struct About {
     ended: bool,
 }
 
+/// One that lives, as [`all`] finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    /// See [`born`]. 0: it can't be told.
+    pub born: u64,
+    pub parent: u32,
+    pub group: u32,
+    /// `None`: it can't be told, like that of another user's.
+    pub cpu: Option<Duration>,
+}
+
 /// The processor time that the living processes of a group have used so far. A look at who is in it, not a snapshot:
 /// what a process used is gone from the sum when it ends, reaped or not, so it can also fall. `None`: nobody lives in it.
 pub fn group_cpu(group: Pid) -> Option<Duration> {
-    let used = cpu_of_the_living(group);
+    let its = all().ok()?.into_iter().filter(|it| it.group == group.as_raw_nonzero().get().unsigned_abs());
+    let used: Vec<_> = its.filter_map(|it| it.cpu).collect();
     (!used.is_empty()).then(|| used.iter().sum())
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::threads;
-#[cfg(target_os = "linux")]
 use linux::*;
+#[cfg(target_os = "linux")]
+pub use linux::{all, threads};
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
@@ -405,6 +418,7 @@ mod linux {
     }
 
     pub(super) struct Stat {
+        pub pid: u32,
         pub about: About,
         pub group: i32,
         pub cpu: Duration,
@@ -426,7 +440,8 @@ mod linux {
         let used = number(14)?.checked_add(number(15)?)?;
         let cpu = Duration::from_millis(used.checked_mul(1000)? / ticks);
         let about = About { born: number(22)?, parent: field(4)?.parse().ok()?, ended: matches!(field(3)?, "Z" | "X") };
-        Some(Stat { about, group: field(5)?.parse().ok()?, cpu })
+        let pid = str::from_utf8(&stat[..stat.iter().position(|b| *b == b' ')?]).ok()?.parse().ok()?;
+        Some(Stat { pid, about, group: field(5)?.parse().ok()?, cpu })
     }
 
     fn stat(process: &str) -> io::Result<Stat> {
@@ -444,9 +459,16 @@ mod linux {
         });
         stats.collect()
     }
-    pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
-        let group = group.as_raw_nonzero().get();
-        stats().into_iter().flatten().filter(|it| it.group == group && !it.about.ended).map(|it| it.cpu).collect()
+    /// Every process that lives, in one look. An error: one of them can't be looked at, so nobody knows whose it is.
+    pub fn all() -> io::Result<Vec<Process>> {
+        // (as in `lives`)
+        std::fs::read("/proc/1/stat")?;
+        let is_there = |it: &io::Result<Stat>| !it.as_ref().is_err_and(is_gone) && !it.as_ref().is_ok_and(|it| it.about.ended);
+        let process = |it: Stat| Process { pid: it.pid, born: it.about.born, parent: it.about.parent.unsigned_abs(), group: it.group.unsigned_abs(), cpu: Some(it.cpu) };
+        stats().into_iter().filter(is_there).map(|it| it.map(process)).collect()
+    }
+    fn is_gone(why: &io::Error) -> bool {
+        why.kind() == io::ErrorKind::NotFound || why.raw_os_error() == Some(libc::ESRCH)
     }
     pub fn lives(group: Pid) -> Vec<Life> {
         // (a system can hide the processes of other users, and then the first one of all, too)
@@ -458,19 +480,19 @@ mod linux {
         match stat {
             Ok(it) if it.group != group.as_raw_nonzero().get() => None,
             Ok(it) => Some(if it.about.ended { Life::Ended } else { Life::Runs }),
-            Err(why) if why.kind() == io::ErrorKind::NotFound || why.raw_os_error() == Some(libc::ESRCH) => None,
+            Err(why) if is_gone(&why) => None,
             Err(_) => Some(Life::Unknown),
         }
     }
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::threads;
-#[cfg(target_os = "macos")]
 use macos::*;
 #[cfg(target_os = "macos")]
+pub use macos::{all, threads};
+#[cfg(target_os = "macos")]
 mod macos {
-    use std::ffi::c_int;
+    use std::ffi::{c_int, c_void};
 
     use super::*;
 
@@ -514,19 +536,41 @@ mod macos {
         Ok(About { born, parent: it.pbi_ppid as i32, ended: it.pbi_status == libc::SZOMB })
     }
 
-    pub fn cpu_of_the_living(group: Pid) -> Vec<Duration> {
-        members(group).into_iter().filter_map(|process| cpu(process, group)).collect()
-    }
     pub fn lives(group: Pid) -> Vec<Life> {
         members(group).into_iter().map(|process| life(process, 0)).collect()
     }
 
+    /// Every process that lives, in one look. An error: one of them can't be looked at, so nobody knows whose it is.
+    pub fn all() -> io::Result<Vec<Process>> {
+        // SAFETY: it writes no more than it is told.
+        let pids = pids(|to, size| unsafe { libc::proc_listallpids(to, size) });
+        pids.into_iter().filter_map(|process| one(process.as_raw_nonzero().get()).transpose()).collect()
+    }
+    /// `None`: it has ended.
+    fn one(process: c_int) -> io::Result<Option<Process>> {
+        // SAFETY: that is this kind's struct, of numbers only.
+        if let Ok(it) = unsafe { ask::<libc::proc_taskallinfo>(process, libc::PROC_PIDTASKALLINFO, 0) } {
+            let born = it.pbsd.pbi_start_tvsec * 1_000_000 + it.pbsd.pbi_start_tvusec;
+            return Ok(Some(Process { pid: it.pbsd.pbi_pid, born, parent: it.pbsd.pbi_ppid, group: it.pbsd.pbi_pgid, cpu: Some(time(&it.ptinfo)) }));
+        }
+        // (of another user's it says no more than this)
+        // SAFETY: that is this kind's struct, of numbers only.
+        match unsafe { ask::<libc::proc_bsdshortinfo>(process, libc::PROC_PIDT_SHORTBSDINFO, 0) } {
+            Ok(it) if it.pbsi_status == libc::SZOMB => Ok(None),
+            Ok(it) => Ok(Some(Process { pid: it.pbsi_pid, born: 0, parent: it.pbsi_ppid, group: it.pbsi_pgid, cpu: None })),
+            Err(why) if why.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+            Err(why) => Err(why),
+        }
+    }
+
     fn members(group: Pid) -> Vec<Pid> {
-        let group = group.as_raw_nonzero().get();
+        // SAFETY: it writes no more than it is told.
+        pids(|to, size| unsafe { libc::proc_listpgrppids(group.as_raw_nonzero().get(), to, size) })
+    }
+    fn pids(list: impl Fn(*mut c_void, c_int) -> c_int) -> Vec<Pid> {
         let mut pids = vec![0 as c_int; 64];
         loop {
-            // SAFETY: `pids` is writable for the bytes that are said.
-            let n = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size_of_val(&pids[..]) as c_int) };
+            let n = list(pids.as_mut_ptr().cast(), size_of_val(&pids[..]) as c_int);
             let n = usize::try_from(n).unwrap_or(0);
             if n < pids.len() {
                 return pids[..n].iter().filter_map(|p| Pid::from_raw(*p)).collect();
@@ -535,20 +579,13 @@ mod macos {
         }
     }
 
-    /// If it is in the group still, and lives: of one that has ended the kernel doesn't tell this, reaped or not.
-    fn cpu(process: Pid, group: Pid) -> Option<Duration> {
-        // SAFETY: that is this kind's struct, of numbers only.
-        let all: libc::proc_taskallinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTASKALLINFO, 0) }.ok()?;
-        if all.pbsd.pbi_pgid as i32 != group.as_raw_nonzero().get() {
-            return None;
-        }
-        let task = all.ptinfo;
+    fn time(task: &libc::proc_taskinfo) -> Duration {
         // It counts in the clock's own ticks, each of `tick[0] / tick[1]` nanoseconds
         let mut tick = [0_u32; 2];
         // SAFETY: `tick` is writable, and like the C struct: two u32, first the numerator.
         unsafe { mach_timebase_info(&mut tick) };
         let ticks = u128::from(task.pti_total_user) + u128::from(task.pti_total_system);
-        Some(Duration::from_nanos((ticks * u128::from(tick[0]) / u128::from(tick[1].max(1))) as u64))
+        Duration::from_nanos((ticks * u128::from(tick[0]) / u128::from(tick[1].max(1))) as u64)
     }
 }
 

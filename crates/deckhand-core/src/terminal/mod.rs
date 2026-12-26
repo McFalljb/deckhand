@@ -5,7 +5,7 @@
 //! - `shows`: which child a tab shows, whenever that changes. Whoever looks at the tab is told, and moves on with it.
 //! - `size_for`: what a new terminal starts with. If the command said that its pane isn't laid out yet, wait for `News::Panes`.
 //! - `room_for`: how much room all panes together have, chosen the same way.
-//! - `stands`, `types`: only for `harness::composer`, which types for somebody.
+//! - `stands`, `is_all_told`, `types`: only for `harness::composer`, which types for somebody.
 //!
 //! **For the child behind a terminal** (`child`, which comes next): `begins` with an emulator, and once more if that is made anew;
 //! `prints` for every slice of its output, `shows_new` after so many of them, and `ends`. How the holder stands with its input is
@@ -41,7 +41,7 @@ use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
 use tail::Tail;
 use typing::Typing;
-pub use typing::{Stands, stands, types};
+pub use typing::{Stands, is_all_told, stands, types};
 use viewers::{At, Shown, Viewer};
 pub use viewers::{attach, detach, flows, goes_on, said_on, scrolls_down};
 use vt::{Read, Vt};

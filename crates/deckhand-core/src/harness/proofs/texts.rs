@@ -864,3 +864,19 @@ fn any_part_of_it_that_works_or_asks_holds_a_text() {
         assert!(it.got().is_empty(), "{state}");
     }
 }
+/// The user's own Enter waits here, for the holder has no room, and a turn begins by itself. The core ends, and that Enter with it.
+#[test]
+fn an_enter_that_the_holder_was_never_told_of_sent_nothing_off() {
+    let mut it = Seat::new();
+    it.types("draft");
+    it.reads();
+    it.desk.there.0.borrow_mut().holder.full = true;
+    it.types("\r");
+    it.turn_begins("a loop");
+    it.turn_ends();
+    it.gives("one").unwrap();
+    it.next_core(false, "\x1b[?2004h");
+    it.turn_ends();
+    it.later(RESTS);
+    assert_eq!((it.line.as_str(), it.sent.len(), it.may()), ("draft", 0, Some(HeldWhy::UserTyping)));
+}

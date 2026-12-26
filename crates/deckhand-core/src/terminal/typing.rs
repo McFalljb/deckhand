@@ -299,6 +299,10 @@ pub fn stands(model: &Model, child: ChildKey) -> Option<Stands> {
     let (works, waits, is_idle) = (says(ReportedState::Working), says(ReportedState::Waiting), says(ReportedState::Idle));
     Some(Stands { accepted: it.accepted, is_read, breaks: it.breaks, takes_pastes: vt.terminal().dec_mode(2004) == Some(true), works, waits, is_idle })
 }
+/// Whether the holder was told of all that a user has typed, as far as this core knows of any.
+pub fn is_all_told(model: &Model, child: ChildKey) -> bool {
+    model.terminal.screens.get(&child).is_none_or(|Screen { typing: it, .. }| it.told == it.accepted + it.waits.len() as u64)
+}
 /// **It leaves with this unit, once that is on the drive, or not at all:** `false`, and nothing of it stays here. If its link goes before the
 /// holder has it, nobody sends it again: `Stands::breaks`.
 pub fn types(cx: &mut Cx<'_>, child: ChildKey, text: &str) -> bool {

@@ -529,9 +529,10 @@ fn user_types(cx: &mut Cx<'_>, child: ChildKey, sent_off: bool) {
 }
 /// Its hooks say something: whether a turn began with what was typed, and whether its line is empty again.
 fn saw(cx: &mut Cx<'_>, agent: AgentId, seen: &Seen) {
-    let Some(draft) = cx.model.harness.lines.get(&agent).filter(|_| !is_unread(cx.model, agent)).map(|line| line.draft) else { return };
+    let Some((draft, child)) = cx.model.harness.lines.get(&agent).filter(|_| !is_unread(cx.model, agent)).map(|line| (line.draft, line.child)) else { return };
     let begins = seen.facts.iter().any(|fact| matches!(fact, Fact::TurnBegan(_)));
-    if draft == Draft::SentOff && (begins || seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some())) {
+    // (while their Enter is still here, that is another turn)
+    if draft == Draft::SentOff && terminal::is_all_told(cx.model, child) && (begins || seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some())) {
         line(cx, agent).draft = Draft::None;
     }
     let Some((id, held)) = first(&cx.model.harness, agent) else { return };

@@ -1139,6 +1139,9 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
     let mut home = Home::new();
     let key = |n| ChildKey::new(n).unwrap();
     let (here, there) = sock::pair().unwrap();
+    // (a Mac's socket holds 8 KiB, and what the holder says at once here is more)
+    rustix::net::sockopt::set_socket_recv_buffer_size(&here, 64 << 10).unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(&there, 64 << 10).unwrap();
     let (unread, here, mut there) = (here.try_clone().unwrap(), Mutex::new(Some(here)), File::from(there));
     home.holder = Some(Arc::new(move |_, _| Ok(here.lock().unwrap().take().map(|link| There { link, who: ProcessId { pid: 1, started: 1 }, child: None }))));
     let (mut list, mut out, mut more) = (vec![], vec![], vec![]);

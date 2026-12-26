@@ -129,12 +129,13 @@ export class Terminal<S extends Draws = Screen> implements Listener {
     this.leaves();
     const channel = this.around.core.channel(it, this);
     this.on = { ...channel, no: it.channel, gives: givesBack(channel, this.around) };
-    if (it.run !== this.run) {
+    const isAnother = it.run !== this.run;
+    if (isAnother) {
       this.drops("Another program runs in this terminal now. It got nothing of what you typed for the one before, and that may not have got all of it.");
-      this.screen.lacksRun();
       [this.run, this.read, this.refused] = [it.run, null, it.refused];
     }
     this.shown();
+    if (isAnother) this.screen.lacksRun(); // (only now: what the keyboard still says with that goes nowhere)
     this.takes = it.takes;
     this.taken(it.input);
     if (!it.takes) this.drops("This terminal takes nothing any more. The end of what you typed didn't get there.");

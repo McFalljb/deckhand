@@ -194,12 +194,14 @@ fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
 const ONE: &str = "1.0-00000000000a";
 const TWO: &str = "2.0-beta-00000000000b";
 
-/// Has these three chosen: links in a folder of their own, and one that leads there.
-fn choose(cores: &Cores, choice: &str, links: [&str; 3]) {
+const NAMES: [&str; 6] = ["current", "previous", "turned-away", "trial-0", "trial-1", "trial-2"];
+
+/// Has these chosen: links in a folder of their own, and one that leads there.
+fn choose(cores: &Cores, choice: &str, links: &[&str]) {
     let folder = cores.folder().join(choice);
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir(&folder).unwrap();
-    for (name, to) in ["current", "previous", "turned-away"].into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
+    for (name, to) in NAMES.into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
         symlink(to, folder.join(name)).unwrap();
     }
     let _ = fs::remove_file(cores.folder().join("chosen"));
@@ -217,10 +219,24 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
     assert_eq!((cores.choice(), cores.has_previous()), (Ok(None), false));
     let to = |version: &str| format!("../{version}");
     let some = |version: &str| Some(version.to_owned());
-    choose(&cores, FIRST, [&to(ONE), "", ""]);
-    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: None, turned_away: None })), "its folder can be gone");
-    choose(&cores, FIRST, [&to(ONE), &to(TWO), &to(TWO)]);
-    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: some(TWO), turned_away: some(TWO) })));
+    choose(&cores, FIRST, &[&to(ONE)]);
+    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: None, turned_away: None, trial: None })), "its folder can be gone");
+    choose(&cores, FIRST, &[&to(ONE), &to(TWO), &to(TWO)]);
+    let choice = Choice { current: ONE.into(), previous: some(TWO), turned_away: some(TWO), trial: None };
+    assert_eq!(cores.choice(), Ok(Some(choice.clone())));
+    assert!(!choice.is_on_trial() && choice.has_failed().is_none());
+    // how often the one that was chosen last was tried
+    for (tries, version, is_on_trial, has_failed) in [(0, ONE, true, None), (1, ONE, true, None), (2, ONE, true, None), (2, TWO, false, Some(TWO))] {
+        let mut links = [&to(ONE), &to(TWO), &to(TWO), "", "", ""];
+        let trial = to(version);
+        links[3 + usize::from(tries)] = &trial;
+        choose(&cores, FIRST, &links);
+        let read = cores.choice().unwrap().unwrap();
+        assert_eq!(read, Choice { trial: Some(Trial { version: version.into(), tries }), ..choice.clone() });
+        assert_eq!((read.is_on_trial(), read.has_failed()), (is_on_trial, has_failed));
+        assert_eq!(read.links()[3], (NAMES[3 + usize::from(tries)], Some(version)), "and it is written as it was read");
+        read.check();
+    }
     // systemd's unit goes the same way, through the links
     fs::create_dir_all(cores.program(ONE, "x").parent().unwrap()).unwrap();
     fs::write(cores.program(ONE, "x"), "one").unwrap();
@@ -241,16 +257,16 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
         "../1.0-00000000000",
         "../1.0",
     ];
-    for n in 0..3 {
+    for (n, name) in NAMES.into_iter().enumerate() {
         for elsewhere in odd {
-            let mut links = [to(ONE), to(TWO), to(TWO)];
-            links[n] = elsewhere.into();
-            choose(&cores, FIRST, links.each_ref().map(String::as_str));
-            let path = cores.folder().join(FIRST).join(["current", "previous", "turned-away"][n]);
+            let mut links = [&to(ONE), &to(TWO), &to(TWO), "", "", ""];
+            links[n] = elsewhere;
+            choose(&cores, FIRST, &links);
+            let path = cores.folder().join(FIRST).join(name);
             assert!(cores.choice().unwrap_err().contains(path.to_str().unwrap()) && !cores.has_previous(), "{elsewhere}");
         }
     }
-    choose(&cores, FIRST, ["", &to(TWO), ""]);
+    choose(&cores, FIRST, &["", &to(TWO)]);
     assert!(cores.choice().unwrap_err().contains("chosen/current leads to no version"));
 
     // the link to the choice, and what else can be there
@@ -279,7 +295,7 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
         fs::write(program, "").unwrap();
     }
     for (current, previous, has) in [(TWO, ONE, true), (TWO, "3.0-00000000000c", false)] {
-        choose(&cores, FIRST, [&to(current), &to(previous), ""]);
+        choose(&cores, FIRST, &[&to(current), &to(previous)]);
         assert_eq!(cores.has_previous(), has, "{current} {previous}");
     }
 

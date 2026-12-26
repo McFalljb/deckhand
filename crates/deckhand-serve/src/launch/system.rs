@@ -12,6 +12,7 @@ use deckhand_os::places::{self, Account};
 use deckhand_trust::AuditToken;
 
 use super::login;
+use crate::handover;
 
 /// Neither version may start, stop or overwrite what is the other's, so none of these may begin with one of v1's:
 /// `dev.deckhand.core.`, `dev.deckhand.hold.`, `deckhand-core.service`, `deckhand-core-` and `deckhand-holder-`.
@@ -48,6 +49,8 @@ pub struct System {
     pub is_left_over: fn(&System, &AuditToken) -> bool,
     /// The longest that a launch may take.
     pub limit: Duration,
+    /// What a version that was just chosen has to do to stay.
+    pub trial: handover::Limits,
 }
 
 /// What the system's programs may take, each time.
@@ -61,7 +64,7 @@ impl System {
         } else {
             Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") }
         };
-        Self { names: V2, account: places::account(), manager, is_left_over: login::is_left_over, limit: super::LIMIT }
+        Self { names: V2, account: places::account(), manager, is_left_over: login::is_left_over, limit: super::LIMIT, trial: handover::LIMITS }
     }
 
     /// The account's home, if this is its own data folder.

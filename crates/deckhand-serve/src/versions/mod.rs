@@ -4,6 +4,7 @@
 //! The hash is of every file in the folder. So a folder's name tells whether it is still what was installed, and the same core
 //! is never installed twice.
 
+pub mod trial;
 mod unused;
 
 use std::collections::BTreeSet;
@@ -84,7 +85,7 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
     let mut notes = vec![];
     cores.is_there()?; // (all that took its time)
     let before = cores.choice().unwrap_or(None); // one that nobody can read is made anew
-    let after = after_install(&cores, before.as_ref(), &version, &mut notes);
+    let after = after_install(&|version| check(&cores, version).is_ok(), before.as_ref(), &version, &mut notes);
     if before.as_ref() != Some(&after) {
         choose(&cores, &after).map_err(in_folder)?;
     } else if !is_there {
@@ -148,7 +149,9 @@ fn alone(cores: &Cores, until: Instant) -> Result<Option<File>, String> {
 /// Makes this the choice, in one step: before it, and after a crash or a power cut, all of the old one counts. When this comes
 /// back, the disk has the new one.
 fn choose(cores: &Cores, choice: &Choice) -> std::io::Result<()> {
-    debug_assert!(choice.previous.as_ref() != Some(&choice.current), "nobody can go back to the same one");
+    if cfg!(debug_assertions) {
+        choice.check(); // (what somebody else has written there by hand is no reason to end)
+    }
     let links: Vec<_> = choice.links().into_iter().filter_map(|(name, version)| Some((name, format!("../{}", version?)))).collect();
     let new = programs::links(cores.folder(), places::CHOICE, &links)?;
     programs::switch(&cores.folder().join(places::CHOSEN), new.as_ref())?;
@@ -157,23 +160,30 @@ fn choose(cores: &Cores, choice: &Choice) -> std::io::Result<()> {
 
 /// What is chosen once this version was installed: it is the current one, and what was current is the one before, if that is
 /// still whole. But the user's own choice stays: a version that they turned away from isn't made current, for as long as the one
-/// that they chose can be started.
-fn after_install(cores: &Cores, before: Option<&Choice>, version: &str, notes: &mut Vec<String>) -> Choice {
-    let new = |previous| Choice { current: version.into(), previous, turned_away: None };
-    let Some(before) = before else { return new(None) };
+/// that they chose can be started. Nor is one that didn't work here.
+///
+/// A new one is on trial, and then the one before it is the last that worked: not one that was on trial itself until now.
+fn after_install(is_whole: &dyn Fn(&str) -> bool, before: Option<&Choice>, version: &str, notes: &mut Vec<String>) -> Choice {
+    let new = |previous, trial| Choice { current: version.into(), previous, turned_away: None, trial };
+    let Some(before) = before else { return new(None, None) };
     let (current, previous) = (&before.current, &before.previous);
     if current == version {
-        return new(previous.clone());
+        // (Deckhand installs its core at every start, and that says nothing of how it went)
+        return new(previous.clone(), before.trial.clone().filter(|_| before.is_on_trial()));
     }
-    let is_whole = check(cores, current).is_ok();
+    let is_whole = is_whole(current);
     if before.turned_away.as_deref() == Some(version) {
         if is_whole {
-            notes.push(format!("version {current} stays the current one, since you turned away from {version}: `use-previous` changes back"));
+            let why = if before.has_failed() == Some(version) { format!("{version} didn't work here") } else { format!("you turned away from {version}") };
+            notes.push(format!("version {current} stays the current one, since {why}: `use-previous` changes back"));
             return before.clone();
         }
         notes.push(format!("version {version} is the current one again, since {current} was damaged"));
     }
-    new(if is_whole { Some(current.clone()) } else { previous.clone().filter(|previous| previous != version) })
+    let (last, one_before) = (is_whole.then(|| current.clone()), previous.clone().filter(|previous| previous != version));
+    let previous = if before.is_on_trial() { one_before.or(last) } else { last.or(one_before) };
+    let trial = trial::of_a_new_one(before, version, previous.as_deref());
+    new(previous, trial)
 }
 
 /// Changes the current core and the one before it around: from the next start on the other one runs, and an install of the one
@@ -184,13 +194,20 @@ pub fn use_previous(data: &Path) -> Result<Installed, String> {
         return Err("no core is installed".into());
     }
     let _alone = alone(&cores, Instant::now() + LOCK_WAIT)?.ok_or(STILL_AT_IT)?;
-    let Choice { current: before, previous, .. } = cores.choice()?.ok_or("no core is installed")?;
-    let current = previous.ok_or_else(|| format!("there is no other core than {before} to go back to"))?;
+    let choice = cores.choice()?.ok_or("no core is installed")?;
+    let before = &choice.current;
+    let current = choice.previous.clone().ok_or_else(|| format!("there is no other core than {before} to go back to"))?;
     check(&cores, &current).map_err(|why| format!("version {current} can't be used: {why}. Version {before} stays the current one"))?;
-    let choice = Choice { current: current.clone(), previous: Some(before.clone()), turned_away: Some(before.clone()) };
-    choose(&cores, &choice).map_err(|e| format!("{}: {e}", cores.folder().display()))?;
+    choose(&cores, &after_use_previous(&choice, &current)).map_err(|e| format!("{}: {e}", cores.folder().display()))?;
     let notes = vec![format!("version {current} is the current one now, and runs from the next start on. Version {before} is kept")];
     Ok(Installed { core: cores.program(&current, places::CORE), version: current, notes })
+}
+
+/// `previous`: the one before the current one. It is on trial as any other new choice, unless it is the last that worked.
+fn after_use_previous(before: &Choice, previous: &str) -> Choice {
+    let current = Some(before.current.clone());
+    let trial = trial::of_a_new_one(before, previous, current.as_deref());
+    Choice { current: previous.into(), previous: current.clone(), turned_away: current, trial }
 }
 
 /// Whether an installed version is there as it was installed. An error: what is wrong with it.
@@ -228,6 +245,14 @@ pub(crate) fn to_start(data: &Path, name: &str) -> Result<PathBuf, String> {
     };
     check(&cores, &current).map_err(|why| format!("version {current} can't be started: {why}. Install Deckhand again"))?;
     Ok(cores.program(&current, name))
+}
+
+/// The folder of the installed version that this program is in. (A core is started through the links of the choice, and macOS
+/// says that path.)
+pub(crate) fn that_has(program: &Path, data: &Path) -> Option<String> {
+    let (cores, program) = (Cores::of(data).folder().canonicalize().ok()?, program.canonicalize().ok()?);
+    let version = program.strip_prefix(cores).ok()?.components().next()?.as_os_str().to_str()?;
+    places::is_version(version).then(|| version.to_owned())
 }
 
 /// The versions that are installed. What isn't named as one isn't ours.

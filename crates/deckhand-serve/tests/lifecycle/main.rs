@@ -19,6 +19,7 @@ mod rig;
 mod stand_in;
 #[cfg(target_os = "linux")]
 mod steps;
+mod trials;
 #[cfg(target_os = "linux")]
 mod units;
 
@@ -31,6 +32,7 @@ const TESTS: &[Tests] = &[
     installs::TESTS,
     launches::TESTS,
     logs::TESTS,
+    trials::TESTS,
     #[cfg(target_os = "linux")]
     steps::TESTS,
     #[cfg(target_os = "linux")]
@@ -42,7 +44,7 @@ const TESTS: &[Tests] = &[
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
-    if let ["serve" | "hold" | "install" | "use-previous" | "launch" | "check" | "linger" | "tool" | "copy" | "remove" | "store" | "log" | "is-killed" | "guard", ..] = &words[..] {
+    if let ["serve" | "hold" | "install" | "use-previous" | "launch" | "check" | "linger" | "tool" | "copy" | "remove" | "store" | "trial" | "log" | "is-killed" | "guard", ..] = &words[..] {
         stand_in::play(&words);
     }
     // as every test program is asked: `--list`, or for the tests with these words in their names, `--exact` for the names

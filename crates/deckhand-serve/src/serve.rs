@@ -19,7 +19,7 @@ use deckhand_files::credentials::Places;
 use deckhand_holder_wire::{Moment, message::Leave};
 use deckhand_os::{
     fd, machine,
-    places::{CORE_SOCKET, Cores, is_version, run_v2},
+    places::{CORE_SOCKET, Choice, Cores, run_v2},
     process,
     wake::Waker,
 };
@@ -30,6 +30,7 @@ use deckhand_protocol::{
 use deckhand_release::Target;
 
 use crate::{
+    handover::{Next, Trial},
     holder::{self, First},
     io::{World, files::users_trash, logs, logs::Logs, store::Store, workers::Workers},
     launch::{
@@ -37,7 +38,7 @@ use crate::{
         systemd::{self, Linger},
     },
     link::{Around, End, Instead, Parts},
-    versions::VERSION,
+    versions::{VERSION, that_has},
 };
 
 /// So long the beginning of a core waits for systemd's word on what a logout ends.
@@ -48,16 +49,21 @@ const FILES: u64 = 10_240;
 
 /// One life of a core, in this process.
 ///
-/// **It begins in this order:** the lock · the store is read, and nothing is written · the holder is looked for, and says what it
-/// has · whether the store is the one that the holder was told of last · the core, whose first commit is the first thing that it
-/// changes · `core.sock` · the holder's watch. Killed anywhere on the way, it leaves everything as the next one needs it.
+/// **It begins in this order:** the lock · whether its version is on trial ([`Trial`]) · the store is read, and nothing is
+/// written · the holder is looked for, and says what it has · whether the store is the one that the holder was told of last · the
+/// core, whose first commit is the first thing that it changes · `core.sock` · the holder's watch. Killed anywhere on the way, it
+/// leaves everything as the next one needs it.
 pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
     process::reset_signals();
     let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
     let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
     logs::mistakes_say_where();
-    crate::link::serve(run, data, |links| {
+    let mut trial = None;
+    let ended = crate::link::serve(run, data, |links| {
         tell_the_loop_of_signals(links.waker());
+        trial = Trial::begins(Next { system: system.clone(), run: run.into(), data: data.into(), files })?;
+        let (its, that) = (trial.clone(), trial.clone());
+        let ends_well = move || its.iter().for_each(Trial::ends_well);
         let about = about(system, run, data)?;
         let mut store = Store::of(data);
         let found = store.load()?;
@@ -65,8 +71,12 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
         let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), files), links, program);
         let marked = match holder.first(holder::FIRST, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
             First::Goes(marked) => marked,
-            First::Reserved => return Err(Instead::Leaves(holder)),
+            First::Reserved => {
+                ends_well();
+                return Err(Instead::Leaves(holder));
+            }
             First::ToldToEnd => {
+                ends_well();
                 holder.leave(Leave::Stay, None);
                 return Err(Instead::Leaves(holder));
             }
@@ -82,9 +92,17 @@ pub fn serve(system: &System, run: &Path, data: &Path) -> Result<End, String> {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
             around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take()), is_told_to_end: Box::new(was_told_to_end), holder: Some(holder) },
-            last: Box::new(move |within| ends.end(within)),
+            last: Box::new(move |within| {
+                that.iter().for_each(Trial::is_ending);
+                ends.end(within)
+            }),
+            ends_well: Box::new(ends_well),
         })
-    })
+    });
+    if let (Err(why), Some(trial)) = (&ended, trial) {
+        trial.fails(why);
+    }
+    ended
 }
 
 static IS_TOLD_TO_END: AtomicBool = AtomicBool::new(false);
@@ -107,16 +125,14 @@ fn tell_the_loop_of_signals(waker: Waker) {
         unsafe { libc::signal(signal, told as libc::sighandler_t) };
     }
 }
-fn was_told_to_end() -> bool {
+pub(crate) fn was_told_to_end() -> bool {
     IS_TOLD_TO_END.load(Ordering::SeqCst)
 }
 
-/// The folder of the installed version that this program is in. (A core is started through the links of the choice, and macOS
-/// says that path.)
-fn installed(program: &Path, data: &Path) -> Option<Line> {
-    let (cores, program) = (Cores::of(data).folder().canonicalize().ok()?, program.canonicalize().ok()?);
-    let version = program.strip_prefix(cores).ok()?.components().next()?.as_os_str().to_str()?;
-    is_version(version).then(|| Line::cleaned(version))
+/// The version that didn't work here, as a person knows it: without the hash that its folder has.
+fn failed_version(choice: &Choice) -> Option<Line> {
+    let (version, _) = choice.has_failed()?.rsplit_once('-')?;
+    Some(Line::cleaned(version))
 }
 /// `TMPDIR`, as it is said and as it is.
 fn temporary(said: PathBuf) -> Vec<Place> {
@@ -137,7 +153,7 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let target = Target::HERE.map(|target| target.to_string()).unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
     let (os, arch) = target.split_once('-').expect("each has both");
     let program = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?;
-    let installed = installed(&program, data);
+    let installed = that_has(&program, data).map(|version| Line::cleaned(&version));
     let socket = run_v2(run).join(CORE_SOCKET);
     let socket = socket.to_str().ok_or_else(|| format!("{} isn't text", socket.display()))?;
     let lingers = |loginctl: &Path| matches!(systemd::linger(system, loginctl, Instant::now() + LINGER_WAIT), Linger::On);
@@ -150,6 +166,7 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
         version: Some(Line::cleaned(VERSION)),
         managed: installed.is_some(),
         installed,
+        failed_version: Cores::of(data).choice().ok().flatten().as_ref().and_then(failed_version),
         temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
@@ -160,8 +177,19 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
 
 #[cfg(test)]
 mod tests {
+    use deckhand_os::places::{CHANCES, Trial as Tried};
+
     use super::*;
 
+    #[test]
+    fn a_version_that_failed_is_named_as_a_person_knows_it() {
+        let [one, two] = ["1.0.0-0123456789ab", "2.0.0-beta.1-ba9876543210"].map(String::from);
+        let trial = Some(Tried { version: two.clone(), tries: CHANCES });
+        let went_back = Choice { current: one.clone(), previous: Some(two.clone()), turned_away: Some(two.clone()), trial: trial.clone() };
+        assert_eq!(failed_version(&went_back), Some(Line::cleaned("2.0.0-beta.1")));
+        assert_eq!(failed_version(&Choice { trial: None, ..went_back }), None, "the user only turned away from it");
+        assert_eq!(failed_version(&Choice { current: two, previous: Some(one), turned_away: None, trial }), None, "nobody knows yet");
+    }
     /// v1's `wt_homes`: what is above either of them is above the home folder.
     #[test]
     fn a_home_folder_that_is_a_link_is_known_by_both_its_names() {

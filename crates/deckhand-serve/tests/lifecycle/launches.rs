@@ -426,6 +426,7 @@ fn the_first_version_of_deckhand_stays_as_it_is() {
     rig.check_one_of_each();
     assert_eq!(rig.use_previous().unwrap(), one);
     assert_eq!(rig.use_previous().unwrap(), two);
+    rig.works();
     rig.install(&rig.package("three"));
     deckhand_serve::versions::remove_unused(&rig.data, &deckhand_serve::versions::Users { processes: &[rig.holder(), rig.core()], children: &[] }).unwrap();
     assert_eq!(rig.links()[1], Some(two));

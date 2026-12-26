@@ -239,6 +239,7 @@ impl Home {
                     arch: text("x86_64"),
                     version: None,
                     installed: None,
+                    failed_version: None,
                     temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
                     managed: false,
@@ -251,6 +252,7 @@ impl Home {
                     lasts.lock().unwrap().push(within);
                     true
                 }),
+                ends_well: Box::new(|| {}),
             })
         })
     }

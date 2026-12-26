@@ -46470,8 +46470,18 @@
       "type": "object"
     },
     "StatusView": {
-      "description": "`not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many\nsessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and\nfolders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with\n`files`).",
+      "description": "`not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many\nsessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and\nfolders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with\n`files`). `failed_version`: the one of Deckhand that was chosen last. It didn't work here, so `version`, the one before\nit, serves again, until the user tries that one once more or another one is installed.",
       "properties": {
+        "failed_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "holder": {
           "$ref": "#/$defs/HolderState"
         },

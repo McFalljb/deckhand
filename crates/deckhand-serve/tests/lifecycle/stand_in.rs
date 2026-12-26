@@ -18,10 +18,12 @@ use deckhand_os::framed::{Framed, Unreadable};
 use deckhand_os::places::{self, Account, Cores};
 use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
+use deckhand_serve::handover::{LIMITS, Limits};
 use deckhand_serve::launch;
 use deckhand_serve::launch::system::{Manager, Names, System};
 use deckhand_serve::versions::Users;
 use deckhand_trust::AuditToken;
+use rustix::process::{Resource, getrlimit, setrlimit};
 use serde_json::{Value, json};
 
 /// Longer than any test takes. Before that, all of this ends with the test (`rig.rs`).
@@ -60,6 +62,12 @@ pub fn play(words: &[&str]) -> ! {
         #[cfg(target_os = "linux")]
         ["store", ..] => {
             crate::steps::store(&after("--data").unwrap());
+            ExitCode::SUCCESS
+        }
+        // `trial starts|works --data DIR`
+        #[cfg(target_os = "linux")]
+        ["trial", how, ..] => {
+            crate::steps::trial(&after("--data").unwrap(), *how == "works");
             ExitCode::SUCCESS
         }
         // `copy --data DIR --from PROGRAM`: an install of somebody else's folder
@@ -122,7 +130,9 @@ pub fn system(data: &Path) -> System {
         _ => Manager::Systemd { systemctl: tool("systemctl"), systemd_run: tool("systemd-run"), loginctl: tool("loginctl") },
     };
     let account = orders["home"].as_str().map(|home| Account { home: home.into(), name: "somebody".into(), shell: "/bin/sh".into() });
-    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()) }
+    let [answers_within, goes_on, asks_every] =
+        serde_json::from_value(orders["trial"].clone()).map_or([LIMITS.answers_within, LIMITS.goes_on, LIMITS.asks_every], |all: [u64; 3]| all.map(Duration::from_millis));
+    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every } }
 }
 
 /// The test says whose login has ended.
@@ -141,10 +151,17 @@ extern "C" fn told_to_end(_: libc::c_int) {
     TOLD_TO_END.store(true, Ordering::Relaxed);
 }
 
+/// What the orders say of cores of this version (`cores`), or else of all (`core`).
+fn how(data: &Path) -> String {
+    let (orders, program) = (orders(data), std::env::current_exe().unwrap().canonicalize().unwrap());
+    let its = orders["cores"].as_object().and_then(|cores| cores.iter().find(|(version, _)| program.iter().any(|part| part == version.as_str())));
+    its.map_or(&orders["core"], |(_, how)| how).as_str().unwrap().to_owned()
+}
+
 /// Notes down how it was started, has a holder as the real one does, listens, and has that watch over this program.
 fn serve(run: &Path, data: &Path) -> ExitCode {
     note_down(run, data);
-    let how = orders(data)["core"].as_str().unwrap().to_owned();
+    let how = how(data);
     if how.starts_with("serves") {
         return serve_really(run, data);
     }
@@ -192,25 +209,69 @@ fn serve(run: &Path, data: &Path) -> ExitCode {
     }
 }
 
-/// The real core. With `serves once` it is told to end as soon as it answers, and `serves, and may open N files` says how many it
-/// has at first.
+/// The real core, and what goes wrong with it (`crate::trials`):
+/// - `serves once`: it is told to end as soon as it answers.
+/// - `serves without an account`: it says itself why it can't go on.
+/// - `serves until it is counted`: then it breaks off.
+/// - `serves until it is counted, and hangs`, and `serves, and hangs`, once somebody can come in.
+/// - `serves for N ms`: then it is killed.
 fn serve_really(run: &Path, data: &Path) -> ExitCode {
-    let how = orders(data)["core"].as_str().unwrap().to_owned();
-    if let Some(files) = how.strip_prefix("serves, and may open ").and_then(|how| how.strip_suffix(" files")) {
-        use rustix::process::{Resource, getrlimit, setrlimit};
-        setrlimit(Resource::Nofile, rustix::process::Rlimit { current: Some(files.parse().unwrap()), ..getrlimit(Resource::Nofile) }).unwrap();
+    let how = how(data);
+    // so many it may open at its beginning, and the core has that raised
+    if let Some(files) = orders(data)["files"].as_u64() {
+        setrlimit(Resource::Nofile, rustix::process::Rlimit { current: Some(files), ..getrlimit(Resource::Nofile) }).unwrap();
     }
-    if how == "serves once" {
-        let socket = places::run_v2(run).join(places::CORE_SOCKET);
+    let system = system(data);
+    let system = if how == "serves without an account" { System { account: None, ..system } } else { system };
+    let (socket, cores) = (places::run_v2(run).join(places::CORE_SOCKET), Cores::of(data));
+    let before = tries(&cores);
+    // SAFETY: a system call without conditions.
+    let first = unsafe { libc::pthread_self() } as usize;
+    let waits_until = |is_so: &dyn Fn() -> bool| {
+        while !is_so() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    if how != "serves" && !how.contains("account") {
         std::thread::spawn(move || {
-            while sock::connect(&socket).is_err() {
-                std::thread::sleep(Duration::from_millis(5));
+            if how.starts_with("serves until it is counted") {
+                waits_until(&|| tries(&cores) > before);
+            } else {
+                waits_until(&|| sock::connect(&socket).is_ok());
             }
-            // SAFETY: a system call without conditions.
-            unsafe { libc::raise(libc::SIGTERM) };
+            if let Some(time) = how.strip_prefix("serves for ").and_then(|how| how.strip_suffix(" ms")) {
+                std::thread::sleep(Duration::from_millis(time.parse().unwrap()));
+            }
+            // SAFETY: system calls without conditions; the first thread is there for as long as the process is.
+            unsafe {
+                match &*how {
+                    "serves once" => libc::kill(libc::getpid(), libc::SIGTERM),
+                    "serves until it is counted" => libc::_exit(7),
+                    how if how.ends_with("hangs") => {
+                        let hangs: extern "C" fn(libc::c_int) = hangs;
+                        libc::signal(libc::SIGUSR1, hangs as libc::sighandler_t);
+                        libc::pthread_kill(first as libc::pthread_t, libc::SIGUSR1)
+                    }
+                    how if how.starts_with("serves for ") => libc::kill(libc::getpid(), libc::SIGKILL),
+                    how => {
+                        eprintln!("no core does {how:?}");
+                        libc::_exit(9)
+                    }
+                };
+            }
         });
     }
-    obey(&Wish::Serve { run: run.into(), data: data.into() }, &system(data))
+    obey(&Wish::Serve { run: run.into(), data: data.into() }, &system)
+}
+fn tries(cores: &Cores) -> u8 {
+    cores.choice().ok().flatten().and_then(|choice| choice.trial).map_or(0, |trial| trial.tries)
+}
+/// The core's loop stands still in here, for longer than any test.
+extern "C" fn hangs(_: libc::c_int) {
+    loop {
+        // SAFETY: a signal's handler may say this.
+        unsafe { libc::sleep(1) };
+    }
 }
 
 /// A session holder that does no more than a test says. (Without the real one, only so can a core be left in the middle of
@@ -279,6 +340,7 @@ fn note_down(run: &Path, data: &Path) {
         "leads": rustix::process::getsid(None) == Ok(rustix::process::getpid()),
         "parent": rustix::process::getppid().unwrap().as_raw_nonzero().get(),
         "open": open,
+        "files": getrlimit(Resource::Nofile).current,
         "ignored": ignored,
         "run": run,
     });

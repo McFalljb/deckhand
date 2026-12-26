@@ -141,6 +141,8 @@ pub struct Parts {
     /// However this core ended: from here on nothing of it begins anything, and what is in the middle of something has so long.
     /// Whether nothing of it does anything any more: then there can be another one, else only once this process has ended.
     pub last: Box<dyn Fn(Duration) -> bool>,
+    /// This core ended as it should, and still has its lock.
+    pub ends_well: Box<dyn FnOnce()>,
 }
 
 /// How a core ended that did nothing wrong.
@@ -181,7 +183,7 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
     let Some(starts) = lock::be_the_one(run)? else { return Err(format!("another core has been starting in {} for a while. Try again", run.display())) };
     let ours = Ours::new(&place)?;
     let links = Links::new().map_err(|e| format!("there are no descriptors left: {e}"))?;
-    let Parts { mut io, setup, mut around, last } = match make(&links) {
+    let Parts { mut io, setup, mut around, last, ends_well } = match make(&links) {
         Ok(parts) => parts,
         Err(Instead::Leaves(holder)) => return leaves(&links, Some(&holder), Instant::now()),
         Err(Instead::Fails(why)) => return Err(why),
@@ -217,6 +219,9 @@ pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts,
     let began = Instant::now();
     last(Duration::ZERO);
     let ended = leaves(&links, holder.as_ref().filter(|_| lived.is_ok()), began);
+    if lived.is_ok() {
+        ends_well();
+    }
     if !last(LAST_WORDS.saturating_sub(began.elapsed())) {
         std::mem::forget(lock); // (somebody still writes, so it goes with this process)
     }

@@ -155,7 +155,7 @@ impl Launch<'_> {
         let begins = log.metadata().map_or(0, |about| about.len());
         let locked = part.pick(self.place.clone(), places::data_v2(self.data));
         let mut started = self.begin(part, &log)?;
-        let (mut there_is_one, mut is_reaped) = (false, false);
+        let (mut there_is_one, mut is_reaped, mut chances) = (false, false, places::CHANCES);
         let mut ask_at = Instant::now() + Duration::from_millis(300);
         loop {
             let now = Instant::now();
@@ -180,7 +180,17 @@ impl Launch<'_> {
                     // To systemd the core before this one still ran when it was asked to start it: then it did nothing, and says so
                     // to nobody
                     (Now::Ended { code: Some(0), .. }, None) if matches!(started, Started::Unit) && !is_over => there_is_one = true,
-                    (Now::Ended { how, .. }, None) => return Err(format!("{name} was started ({}), but it ended at once ({how}). {}", self.by(&started), self.said(&started, &log, begins))),
+                    (Now::Ended { how, .. }, None) => {
+                        let ended = format!("{name} was started ({}), but it ended at once ({how}). {}", self.by(&started), self.said(&started, &log, begins));
+                        if part == Part::Holder || chances == 0 || is_over || !self.is_on_trial() {
+                            return Err(ended);
+                        }
+                        // It has counted itself. Nobody else may start the next one, and after the last try that brings the version
+                        // before it back
+                        (self.say)(format!("{ended}. Its version is new here, so it is started again"));
+                        chances -= 1;
+                        (started, is_reaped) = (self.begin(part, &log)?, false);
+                    }
                     _ => {}
                 }
             }
@@ -208,6 +218,10 @@ impl Launch<'_> {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn is_on_trial(&self) -> bool {
+        Cores::of(self.data).choice().is_ok_and(|choice| choice.is_some_and(|choice| choice.is_on_trial()))
     }
 
     fn by(&self, started: &Started) -> String {

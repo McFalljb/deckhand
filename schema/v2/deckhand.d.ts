@@ -824,9 +824,10 @@ declare module "deckhand" {
    * `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
    * sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
    * folders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with
-   * `files`).
+   * `files`). `failed_version`: the one of Deckhand that was chosen last. It didn't work here, so `version`, the one before
+   * it, serves again, until the user tries that one once more or another one is installed.
    */
-  export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
+  export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, failed_version?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
   export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
   /**
    * Without `by` it was somebody whom the caller may not see.

@@ -134,6 +134,8 @@ pub struct Setup {
     /// The folder that it was installed in, `<version>-<hash>`. Each program that it starts says so (`Launch::label`): that
     /// version isn't removed as long as one of them runs.
     pub installed: Option<Line>,
+    /// The version that was chosen last and didn't work here, for which this one serves again.
+    pub failed_version: Option<Line>,
     /// Where this user's programs put what is thrown away (`TMPDIR`), as it is said and as it is.
     pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.

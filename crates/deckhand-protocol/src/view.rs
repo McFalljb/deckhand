@@ -758,8 +758,9 @@ wire! {
     /// `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
     /// sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
     /// folders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with
-    /// `files`).
-    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView, offers: Vec<HarnessOffer> ; holder_sessions: Count, not_saved: Line, shell_env_problem: Line, watch: OnlyHere<Vec<HostPath>> }
+    /// `files`). `failed_version`: the one of Deckhand that was chosen last. It didn't work here, so `version`, the one before
+    /// it, serves again, until the user tries that one once more or another one is installed.
+    pub struct StatusView { version: Line, holder: HolderState, update: UpdateView, offers: Vec<HarnessOffer> ; holder_sessions: Count, not_saved: Line, failed_version: Line, shell_env_problem: Line, watch: OnlyHere<Vec<HostPath>> }
     /// Something of a harness changed since its agents started: at most one of each kind. It is there also when none of its
     /// agents runs, since new ones have it. Which agents need it, and whether they have to start again for it, each
     /// `AgentTab` says. `later`: the user put it off (`agent.reload_later`), until the next change. `files`: those

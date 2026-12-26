@@ -232,15 +232,48 @@ pub struct Choice {
     pub current: String,
     /// The other one that is kept.
     pub previous: Option<String>,
-    /// The one that the user turned away from: an install of it leaves the current one alone.
+    /// The one that the user turned away from, or that didn't work here: an install of it leaves the current one alone.
     pub turned_away: Option<String>,
+    pub trial: Option<Trial>,
 }
+
+/// The version that was chosen last, until it is known whether it works here. It stands in the choice itself, so whoever starts
+/// a core after another one has ended takes part in the way back, and nobody has to watch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trial {
+    /// The current one. If it is another one, this one has used up its [`CHANCES`], and the one before it was taken again.
+    pub version: String,
+    /// So often it was started, and none of these has gone well yet.
+    pub tries: u8,
+}
+
+/// So often a version may fail. Not once: it can have been killed by somebody, or by a machine that went off.
+pub const CHANCES: u8 = 2;
+/// The names of the trial's link, by how often it was tried. **They never change:** an older core reads what a newer one has
+/// chosen, and the other way round.
+const TRIALS: [&str; CHANCES as usize + 1] = ["trial-0", "trial-1", "trial-2"];
 
 impl Choice {
     /// Its links by their names, and the version that each leads to.
-    pub fn links(&self) -> [(&'static str, Option<&str>); 3] {
+    pub fn links(&self) -> [(&'static str, Option<&str>); 4] {
         let [current, previous, turned_away] = LINKS;
-        [(current, Some(&self.current)), (previous, self.previous.as_deref()), (turned_away, self.turned_away.as_deref())]
+        let trial = self.trial.as_ref().map_or((TRIALS[0], None), |trial| (TRIALS[usize::from(trial.tries)], Some(&*trial.version)));
+        [(current, Some(&self.current)), (previous, self.previous.as_deref()), (turned_away, self.turned_away.as_deref()), trial]
+    }
+    /// Nobody knows yet whether the current one works.
+    pub fn is_on_trial(&self) -> bool {
+        self.trial.as_ref().is_some_and(|trial| trial.version == self.current)
+    }
+    /// The version that didn't work here, for which the current one was taken again.
+    pub fn has_failed(&self) -> Option<&str> {
+        self.trial.as_ref().map(|trial| &*trial.version).filter(|version| *version != self.current)
+    }
+    /// Every invariant of one that Deckhand writes.
+    pub fn check(&self) {
+        assert!(self.previous.as_ref() != Some(&self.current), "nobody can go back to the same one");
+        let Some(trial) = &self.trial else { return };
+        assert!(trial.tries <= CHANCES && self.previous.is_some(), "it is on trial only if there is one to go back to");
+        assert!(self.is_on_trial() || trial.tries == CHANCES && self.turned_away.as_ref() == Some(&trial.version), "one that failed has used up its chances, and stays away");
     }
 }
 const LINKS: [&str; 3] = ["current", "previous", "turned-away"];
@@ -325,12 +358,17 @@ impl Cores {
         };
         loop {
             let Some(followed) = self.followed()? else { return Ok(None) };
-            let [current, previous, turned_away] = LINKS.map(|name| version(self.folder.join(&followed).join(name)));
+            let read = |name: &str| version(self.folder.join(&followed).join(name));
+            let ([current, previous, turned_away], trials) = (LINKS.map(read), TRIALS.map(read));
             if self.followed()?.as_ref() != Some(&followed) {
                 continue; // something else is chosen by now, and what was read may have been about to go
             }
             let current = current?.ok_or_else(|| format!("{} leads to no version. Install Deckhand again", self.folder.join(CURRENT).display()))?;
-            return Ok(Some(Choice { current, previous: previous?, turned_away: turned_away? }));
+            let mut trial = None;
+            for (tries, version) in (0..).zip(trials) {
+                trial = version?.map(|version| Trial { version, tries }).or(trial);
+            }
+            return Ok(Some(Choice { current, previous: previous?, turned_away: turned_away?, trial }));
         }
     }
 

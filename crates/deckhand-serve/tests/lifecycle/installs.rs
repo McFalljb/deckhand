@@ -142,6 +142,10 @@ fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
     let three = &put(&rig, &packages[2]).unwrap();
     assert_eq!(rig.links(), some([three, one, ""]), "another version ends it, and what was current is the one before");
     assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
+    assert_eq!(rig.links(), some([two, one, ""]), "nobody goes back to one that was never seen to work");
+    put(&rig, &packages[2]).unwrap();
+    rig.works();
+    assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
     assert_eq!(rig.links(), some([two, three, ""]), "what was said of it long ago is over");
     assert_eq!(rig.versions().len(), 3, "an install removes nothing");
 
@@ -362,6 +366,7 @@ fn an_install_that_is_killed_leaves_the_old_state_or_the_new_one() {
     put(&rig, &small(&rig, "one")).unwrap();
     let whole = begin.elapsed();
     for round in 0..3 {
+        rig.works();
         let (old, package) = (rig.links(), small(&rig, &round.to_string()));
         let mut install = copy(&rig, &package).stdout(std::process::Stdio::null()).spawn().unwrap();
         let mut random = [0u8];
@@ -403,7 +408,9 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     let rig = Rig::new();
     let versions = [1, 2, 3, 4].map(|n| {
         let folder = rig.root.path().join(format!("version {n}"));
-        put(&rig, &package(&folder, &n.to_string(), Path::new("/usr/bin/true"), &holder())).unwrap()
+        let version = put(&rig, &package(&folder, &n.to_string(), Path::new("/usr/bin/true"), &holder())).unwrap();
+        rig.works();
+        version
     });
     fs::create_dir(rig.cores().folder().join("notes")).unwrap();
     fs::write(rig.cores().folder().join("0.0.1-0123456789ab"), "a file").unwrap();
@@ -443,19 +450,19 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     assert_eq!(rig.versions(), left);
     assert!(elsewhere.is_dir());
 
-    // Each of the three keeps what it leads to. If one can't be read, or nothing is chosen, nobody knows what is meant
+    // Each of the links keeps what it leads to. If one can't be read, or nothing is chosen, nobody knows what is meant
     let folder = rig.cores().folder().to_owned();
     let [three, four] = [2, 3].map(|n| format!("../{}", versions[n]));
-    let choose = |links: [&str; 3]| {
+    let choose = |links: [&str; 4]| {
         fs::remove_dir_all(folder.join("choice-0123456789abcdef")).unwrap_or_default();
         fs::create_dir(folder.join("choice-0123456789abcdef")).unwrap();
-        for (name, to) in ["current", "previous", "turned-away"].into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
+        for (name, to) in ["current", "previous", "turned-away", "trial-1"].into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
             symlink(to, folder.join("choice-0123456789abcdef").join(name)).unwrap();
         }
         fs::remove_file(folder.join("chosen")).unwrap_or_default();
         symlink("choice-0123456789abcdef", folder.join("chosen")).unwrap();
     };
-    for n in 0..3 {
+    for n in 0..4 {
         let links = |to| std::array::from_fn(|at| if at == n { to } else { four.as_str() });
         choose(links(&three));
         assert_eq!(removed(&[], &[]), <[String; 0]>::default());
@@ -465,7 +472,7 @@ fn an_old_version_goes_only_when_nobody_uses_it() {
     }
     fs::remove_file(folder.join("chosen")).unwrap();
     assert_eq!(removed(&[], &[]), <[String; 0]>::default());
-    choose([&four, "", ""]);
+    choose([&four, "", "", ""]);
     assert_eq!(removed(&[], &[]), versions[2..3]);
 }
 

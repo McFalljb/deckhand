@@ -90,6 +90,9 @@ struct All {
     serves: bool,
     /// The holder has said on this link that it does that, for this program.
     is_watched: bool,
+    /// What it was asked on this link that somebody waits for ([`Link::handed_on`]), and whether it has answered that.
+    question: Option<u64>,
+    has_heard: bool,
     /// The last commit that the store has.
     mark: Option<Mark>,
     /// How the core has left, or is about to, and whether its programs go on without it. `None`: it becomes `program`.
@@ -172,6 +175,8 @@ impl Link {
             program,
             serves: false,
             is_watched: false,
+            question: None,
+            has_heard: false,
             mark: None,
             leaves: None,
             state: State::Apart { until: Moment(0) },
@@ -241,14 +246,22 @@ impl Link {
         }
     }
 
-    /// Whether this can go on to another program now: as with [`Self::watches_the_next`].
+    /// Whether this can go on to another program now, as with [`Self::watches_the_next`]: nothing waits to be sent, and the holder has
+    /// answered a question that was put behind all that it was told before the first of these calls.
     pub fn handed_on(&self) -> Result<Option<u32>, String> {
-        let all = self.0.borrow();
-        match &all.state {
-            State::Attached(it) if all.is_watched => Ok(Some(it.wire)),
-            State::Apart { .. } if !all.is_away => Ok(None),
-            _ => Err("the session holder can't watch over it now".into()),
+        let all = &mut *self.0.borrow_mut();
+        all.write();
+        match &mut all.state {
+            State::Attached(it) if all.question.is_none() && all.is_told => (all.question, all.has_heard, it.asked) = (Some(it.asks + 1), false, Moment(0)), // (so it is due)
+            State::Attached(it) if all.is_watched && all.has_heard && !all.is_deaf && it.link.outgoing.waiting().is_empty() => return Ok(Some(it.wire)),
+            State::Apart { .. } if !all.is_away => return Ok(None),
+            _ => {}
         }
+        Err("the session holder doesn't answer".into())
+    }
+    /// It doesn't go on to another program for now, and what it is told from here on needs another question.
+    pub fn forgets(&self) {
+        self.0.borrow_mut().question = None;
     }
     /// What goes on to that program at the very end, whatever the holder has said to it by then: it reads what it was told, and with
     /// nothing handed on it would take this for a crash. `None`: there is no holder.
@@ -481,7 +494,7 @@ impl All {
     fn attached(&mut self, it: Attached, now: Moment) {
         let State::Greeting { link, .. } = mem::replace(&mut self.state, State::Apart { until: now }) else { unreachable!("it was said there") };
         self.state = State::Attached(Talk { link, wire: it.wire, since: now, heard: now, asked: now, asks: 0 });
-        self.is_watched = false;
+        (self.is_watched, self.question, self.has_heard) = (false, None, false);
         self.says_mark();
         if self.leaves.is_some() {
             return self.says_goodbye();
@@ -557,8 +570,8 @@ impl All {
             };
         }
         match said {
-            // (that something came is all that was asked)
-            Some(ToCore::Pong { .. }) => return,
+            // (else that something came is all that was asked)
+            Some(ToCore::Pong { ask }) => return self.has_heard |= self.question == Some(ask),
             Some(ToCore::Supervision(_)) => return self.is_watched = true,
             Some(ToCore::Bye { .. }) if self.leaves.is_some() => return self.state = State::Over { reserved: false },
             Some(ToCore::Refused { key: None, text, .. }) => self.notes.push(format!("the session holder refuses something: {text}")),

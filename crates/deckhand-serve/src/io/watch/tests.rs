@@ -91,8 +91,29 @@ impl Looks {
 }
 impl Drop for Looks {
     fn drop(&mut self) {
-        self.eyes.close();
+        assert!(self.eyes.end(SOON) || thread::panicking());
     }
+}
+
+/// Neither its own thread nor `notify`'s, so this process can become another program. If a disk holds one of them up, it says so.
+#[test]
+#[cfg(target_os = "linux")]
+fn nothing_of_it_is_left_once_it_has_ended() {
+    static IS_HELD_UP: Mutex<()> = Mutex::new(());
+    let is_its = |name: std::io::Result<String>| name.is_ok_and(|name| name.starts_with("watch") || name.starts_with("notify"));
+    let threads = || fs::read_dir("/proc/self/task").unwrap().filter(|it| is_its(fs::read_to_string(it.as_ref().unwrap().path().join("comm")))).count();
+    let (_folder, at) = folder();
+    // (this one can't be watched, and saying that takes as long as the test wants)
+    fs::create_dir(at.join("closed")).unwrap();
+    fs::set_permissions(at.join("closed"), std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+    let (is_held_up, mut eyes) = (IS_HELD_UP.lock().unwrap(), Eyes::new(wake::pair().unwrap().0, |_| drop(IS_HELD_UP.lock().unwrap())));
+    eyes.watches(&BTreeSet::from([place(&at), place(&at.join("closed"))]));
+    while threads() < 2 {}
+    assert!(!eyes.end(Duration::ZERO) && !eyes.end(A_WHILE) && threads() == 2, "it is in the middle of something");
+    drop(is_held_up);
+    assert!(eyes.end(SOON) && eyes.end(Duration::ZERO));
+    while threads() > 0 {} // (the system's word for that can come a moment later)
+    fs::remove_dir(at.join("closed")).unwrap(); // (nobody can look into it to remove it later)
 }
 
 /// Only what lies right in a folder that somebody shows. It is told as they know that folder, whatever leads there, and also after it was
@@ -284,6 +305,7 @@ impl Lives {
             boot: "one".into(),
             failed_version: None,
             is_tried: false,
+            gives_way: false,
         };
         let mut core = Core::start(Box::new(world), setup).unwrap();
         let me = rustix::process::getpid();
@@ -333,7 +355,7 @@ impl Lives {
 }
 impl Drop for Lives {
     fn drop(&mut self) {
-        self.eyes.close();
+        let _ = self.eyes.end(SOON);
         assert!(self.workers.end(Duration::from_secs(5)) || thread::panicking());
     }
 }
@@ -416,7 +438,7 @@ fn loss_repairs_the_binding_not_only_the_list() {
     let mut looks = Looks::at(&[&link]);
     symlink(&two, at.join("replacement")).unwrap();
     fs::rename(at.join("replacement"), &link).unwrap();
-    looks.eyes.0.hears(Ok(notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)));
+    looks.eyes.0.hears(Ok(notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)), &mpsc::channel().0);
     assert_eq!(looks.next(SOON), Some(Where::Anywhere));
     looks.rests();
     fs::write(two.join("new"), "x").unwrap();

@@ -173,7 +173,8 @@ impl Sole {
 /// Whether the children go on once this core is gone. The holder hears it when the store has it, and first of all on each link:
 /// what it was told on another one may be from before.
 pub fn says_whether_to_keep(cx: &mut Cx<'_>) {
-    let sessions = cx.model.settings.keeps_sessions() || cx.model.engine.setup().is_tried;
+    let setup = cx.model.engine.setup();
+    let sessions = cx.model.settings.keeps_sessions() || setup.is_tried || setup.gives_way;
     if cx.model.terminal.holder().is_some() {
         cx.tell_holder(Sole(()), &ToHolder::Keep { sessions }, Effect::Writes).expect("it always fits");
     }

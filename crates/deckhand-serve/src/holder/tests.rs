@@ -735,22 +735,30 @@ fn a_goodbye_is_heard() {
     assert!(desk.link.has_left());
 }
 
-/// It becomes another version: nobody says goodbye. The link can be handed on once the holder has read all, and watches over that
-/// one. What it had said of this one doesn't count for that. At the very end it goes on in any case: a holder that hears nothing more takes
-/// that for a crash, and may end what runs.
+/// It becomes another version: nobody says goodbye. Before there is no way back the holder has to have answered, on this very link, what it was
+/// asked behind all else. And then it is to watch over the next one: what it had said of this one doesn't count for that. At the very end the
+/// link goes on in any case: a holder that hears nothing more takes that for a crash, and may end what runs.
 #[test]
 fn a_link_is_handed_on_when_all_is_read() {
     let mut desk = Desk::new();
     let mut holder = desk.attached();
-    assert!(desk.link.handed_on().is_err(), "it doesn't watch over it yet");
     desk.link.serves();
     let watches = |desk: &mut Desk, holder: &mut Played| {
         holder.says(&ToCore::Supervision(Supervision { attached: true, failures: 0, gave_up: false, previous: false }));
         desk.rounds(holder);
     };
+    // (an answer to what it was asked before doesn't count, and nor does one from before the core thought better of it)
+    let answers = |desk: &mut Desk, holder: &mut Played, ask| {
+        holder.says(&ToCore::Pong { ask });
+        desk.rounds(holder);
+        desk.link.handed_on()
+    };
+    assert!(desk.link.handed_on().is_err() && answers(&mut desk, &mut holder, 1).is_err(), "it doesn't watch over it yet");
     watches(&mut desk, &mut holder);
     assert_eq!(desk.link.handed_on(), Ok(Some(1)));
-    holder.takes();
+    desk.link.forgets();
+    assert!(desk.link.handed_on().is_err() && answers(&mut desk, &mut holder, 1).is_err());
+    assert_eq!((answers(&mut desk, &mut holder, 2), holder.takes()), (Ok(Some(1)), ["hello", "watch /x/deckhand-core-serve", "ping", "ping"].map(String::from).to_vec()));
     desk.tells(1, 5);
     desk.link.becomes("/x/next".into());
     desk.link.leave(None, Some(true));

@@ -106,11 +106,11 @@ pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Fo
 }
 /// For a core that found none: starts one of the core's own version, as a launch starts a core, and waits until it answers.
 /// Whoever launches this core just now waits for it, so their lock isn't asked for: of two holders one ends by itself. The number:
-/// it is this process's child, which has to reap it. `files`: how many it may have open at first, if this process may have more
-/// than it was given.
-pub fn start_holder(system: &System, run: &Path, data: &Path, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<(Found, Option<Pid>), String> {
+/// it is this process's child, which has to reap it. `version`: the core's. `files`: how many it may have open at first, if this process
+/// may have more than it was given.
+pub fn start_holder(system: &System, run: &Path, data: &Path, version: Option<String>, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<(Found, Option<Pid>), String> {
     let place = places::prepare_run(run)?;
-    Launch { system, run, data, place, proof: proof()?, until, again: false, version: versions::that_is_this(data), files, say }.start(Part::Holder)
+    Launch { system, run, data, place, proof: proof()?, until, again: false, version, files, say }.start(Part::Holder)
 }
 fn proof() -> Result<NotForked, String> {
     NotForked::proof().ok_or_else(|| "this process is a copy of another one, and can't tell who is Deckhand's".into())
@@ -125,15 +125,12 @@ pub fn launch(system: &System, run: &Path, data: &Path, again: bool, until: Inst
     let path = place.join("launch.lock");
     let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
     let one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
-    let mut launch = Launch { system, run, data, place, proof, until, again, version: None, files: None, say };
-    let Some(core) = launch.everything()? else { return Ok(()) };
-    drop(one); // (this one starts nobody any more, and whoever does isn't kept waiting: the holder, if this core crashes)
-    launch.has_it_look(&core)
+    Launch { system, run, data, place, proof, until, again, version: None, files: None, say }.everything(one)
 }
 
 impl Launch<'_> {
-    /// The core that runs already. `None`: it was started.
-    fn everything(&mut self) -> Result<Option<Found>, String> {
+    /// `one`: the lock of a launch.
+    fn everything(&mut self, one: File) -> Result<(), String> {
         if let Manager::Launchd { launchctl } = &self.system.manager {
             launchd::clean_up(self.system, launchctl, self.run, &self.place, self.until);
         }
@@ -144,34 +141,38 @@ impl Launch<'_> {
         if let Err(why) = self.ends_what_is_left(Part::Holder, holder) {
             (self.say)(why);
         }
-        let core = answers::core(&self.proof, &self.place)?;
-        if core.is_none() {
-            self.start(Part::Core)?;
+        match answers::core(&self.proof, &self.place)? {
+            Some(core) => self.has_it_look(&core, one),
+            None => self.start(Part::Core).map(drop),
         }
-        Ok(core)
     }
 
     /// Tells the core that answers to look at what is chosen, and says what comes of it. It knows best which version it is and what is in
     /// the way ([`NOT_YET`]), and if it stays, that is no error, and nobody ends it. **From here on nobody is started, either:** the holder
     /// does that for one that crashed, and a stop stays a stop.
-    fn has_it_look(&mut self, core: &Found) -> Result<(), String> {
+    fn has_it_look(&mut self, core: &Found, one: File) -> Result<(), String> {
         let (path, cores) = (self.place.join(NOT_YET), Cores::of(self.data));
-        let who = |it: &Found| (it.pid, it.born, versions::that_runs(&cores, it.pid));
-        let (before, mut since) = (who(core), None);
-        let _ = std::fs::remove_file(&path); // (it is about an earlier look)
+        let runs = |it: &Found| versions::that_runs(&cores, it.pid);
+        let (before, mut since) = (runs(core), None);
+        // (it can't always be told which version a process runs, and that is no change)
+        let is_another = |it: &Found| (it.pid, it.born) != (core.pid, core.born) || runs(it).is_some_and(|runs| before.as_ref() != Some(&runs));
+        let new = path.with_extension("new");
+        let made = own_file(&new).and_then(|_| std::fs::rename(&new, &path));
+        let cant = made.err().map(|e| format!("It doesn't say yet whether another version is to run, since {} can't be made: {e}\n", path.display()));
+        drop(one); // (this one starts nobody any more, and whoever does isn't kept waiting: the holder, if this core crashes)
         let until = if answers::tell(core, libc::SIGHUP) { self.until } else { Instant::now() };
         loop {
             let now = Instant::now();
             // (a line, so one without an end is still being written. What is in the way is gone in no time mostly, and the word of one that
             // has just gone can be there still: so whoever answers counts more)
-            let said = std::fs::read_to_string(&path).ok().filter(|said| said == "\n" || said.ends_with('\n') && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
+            let said = cant.clone().or_else(|| std::fs::read_to_string(&path).ok()).filter(|said| said == "\n" || said.ends_with('\n') && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
             // (nobody knocks as long as nothing has changed: one that stands still would soon let nobody in any more, and that isn't said here)
-            let is_as_before = said.is_none() && now < until && process::life(core.pid, core.born) == process::Life::Runs && who(core) == before;
-            match if is_as_before { None } else { answers::core(&self.proof, &self.place)?.as_ref().map(who) } {
-                Some(now) if now != before => {
-                    let (pid, _, runs) = now;
-                    let which = runs.as_ref().map_or("one that isn't installed".into(), |runs| format!("version {runs}"));
-                    (self.say)(format!("the core gave its place to {which} (process {pid})"));
+            let is_as_before = said.is_none() && now < until && process::life(core.pid, core.born) == process::Life::Runs && !is_another(core);
+            match if is_as_before { None } else { answers::core(&self.proof, &self.place)? } {
+                Some(now) if is_another(&now) => {
+                    let (pid, runs) = (now.pid, runs(&now));
+                    let new = runs.as_ref().filter(|_| runs != before).map(|runs| format!("the core gave its place to version {runs}"));
+                    (self.say)(format!("{} (process {pid})", new.unwrap_or("another core runs by now".into())));
                     runs.iter().for_each(|runs| self.says_what_is_on_trial(runs, &Started::Child(pid), &self.place.join("core.log")));
                     return Ok(());
                 }

@@ -153,11 +153,15 @@ fn with_two() -> (Rig, String, String) {
     assert_eq!((rig.links(), rig.trial()), ([some(&one), None, None], tried(&two, 0)));
     (rig, one, two)
 }
-/// (Not on several threads: whoever forks while another one copies a program has that open for a moment.)
 fn each_with_two<T: Send, const N: usize>(all: [T; N], test: impl Fn(T, &Rig, &str, &str) + Sync) {
-    let (rigs, test) = (all.map(|it| (it, with_two())), &test);
+    each(all, |_| with_two(), test);
+}
+/// All at once, each with a place of its own. (Those aren't made on several threads: whoever forks while another one copies a program has
+/// that open for a moment.)
+pub fn each<T: Send, const N: usize>(all: [T; N], makes: impl Fn(&T) -> (Rig, String, String), test: impl Fn(T, &Rig, &str, &str) + Sync) {
+    let (rigs, test) = (all.map(|it| (makes(&it), it)), &test);
     std::thread::scope(|scope| {
-        let all = rigs.map(|(it, (rig, one, two))| {
+        let all = rigs.map(|((rig, one, two), it)| {
             scope.spawn(move || {
                 test(it, &rig, &one, &two);
                 rig
@@ -342,8 +346,8 @@ fn one_that_cant_work_here_is_never_started() {
             end(rig);
         }
         let log = rig.log("core.log");
-        let why = log.lines().filter(|line| line.contains("is on trial, but")).collect::<Vec<_>>();
-        assert!(why.len() == if tries[0] == CHANCES { 1 } else { 2 } && why.iter().all(|line| line.contains(sentence)), "{sentence}: {log}");
+        let why = log.lines().filter(|line| line.contains(two)).collect::<Vec<_>>();
+        assert!(why.len() == if tries[0] == CHANCES { 1 } else { 2 } && why.iter().all(|line| line.contains(sentence)), "one line each time, {sentence}: {log}");
         assert!(starts(rig).iter().all(|(version, _)| version == one), "{sentence}");
     });
 }
@@ -371,19 +375,25 @@ fn while_nobody_can_count_the_current_one_serves() {
     });
 }
 
-/// It has asked one version what it is, and nobody could tell it anything meanwhile. (The one that is chosen then is there already: whoever
-/// copies one now may be too late.)
+/// It has asked one version what it is, and nobody could tell it anything meanwhile. It was repaired, too: so it has a new folder of the same
+/// name, and from then on nobody can tell any more from its program which version it is. (The one that is chosen then is there already:
+/// whoever copies one now may be too late.)
 fn what_is_chosen_while_a_core_begins_is_seen_when_it_serves() {
-    let (rig, _, two) = with_two();
-    let (three, package) = (rig.install(&rig.package("three")), rig.package("two"));
+    let (rig, one, two) = with_two();
+    let (three, packages) = (rig.install(&rig.package("three")), ["one", "two"].map(|name| rig.package(name)));
     rig.play(json!({ "checks": { &three: "waits" }, "trial": LONG_TRIAL }));
     let _core = Core::new(&rig);
     rig.wait_until("its check runs", || rig.processes().iter().any(|(_, arguments)| arguments.ends_with(" check")));
-    rig.install(&package);
+    if cfg!(target_os = "linux") {
+        damage(&rig, &one);
+        assert_eq!((rig.install(&packages[0]), rig.trial()), (one, tried(&three, 0)));
+    }
+    rig.install(&packages[1]);
     fs::write(rig.data.join("go-on"), "").unwrap();
     waits_for(&rig, &two);
     assert_eq!((rig.trial(), rig.starts().len()), (tried(&two, 1), 3));
     all_is_well(&rig, &[1]);
+    assert!(!rig.log("holder.log").contains("(deleted)"), "nobody could start that: {}", rig.log("holder.log"));
 }
 
 /// If there is none and none can be started, that may be what the new version mends.

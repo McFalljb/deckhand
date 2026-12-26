@@ -4,7 +4,7 @@ use deckhand_holder_wire::{ChildKey, message::Leave};
 use deckhand_protocol::{
     caller::Caller,
     command::{
-        desk::{DocDecision, SettingSet, UnsavedFate},
+        desk::{DocDecision, RequestCancel, SettingSet, UnsavedFate},
         files::{DiskHasNothing, OnDisk},
     },
     id::{DocId, TabId},
@@ -241,7 +241,7 @@ fn another_version_waits_for_text_and_work() {
     desk.heard(&mut window);
     // (as many as run at once, and one that waits for its turn)
     let places = crate::limits::workers(crate::engine::io::Pool::Programs).0;
-    (0..=places).for_each(|n| _ = desk.runs(&mut window, &format!("act x{n}; set a{n} 1")));
+    let ids: Vec<_> = (0..=places).map(|n| desk.runs(&mut window, &format!("act x{n}; set a{n} 1"))).collect();
     desk.heard(&mut window);
     assert_eq!(stands(&desk), (true, true));
     // (in every round from then on, and whoever has heard it once keeps their time to say how far they were)
@@ -249,7 +249,10 @@ fn another_version_waits_for_text_and_work() {
     desk.turn(Event::Deadline);
     assert_eq!(desk.heard(&mut window), [finished(Refused(ErrorCode::Interrupted))], "that one never began");
     assert_eq!(stands(&desk), (true, true));
-    // One had done it in time. The others only say that they were cancelled, as jobs do that heard it
+    // One had done it in time, also if whoever asked for it gives it up by then. The others only say that they were cancelled, as jobs do
+    // that heard it
+    desk.asks(&mut window, RequestCancel { request: ids[0] });
+    assert_eq!(desk.heard(&mut window), [Pending, Done]);
     desk.works_in(slot(&desk, "x0"), true);
     assert_eq!((desk.heard(&mut window), row(&desk, "a0").as_deref()), (vec![finished(Done)], Some("1")));
     for n in 1..places {
@@ -272,18 +275,21 @@ fn what_runs_is_kept_while_a_version_is_on_trial() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     desk.asks(&mut window, SettingSet { setting: Setting::KeepSessions(false) });
-    desk.core.knows_of_versions(true, None);
+    desk.core.learns(|setup| setup.is_tried = true);
     let told = |desk: &Desk| desk.there.0.borrow().holder.keeps.clone();
     desk.attaches();
     for keeps in [true, false] {
         desk.asks(&mut window, SettingSet { setting: Setting::KeepSessions(keeps) });
     }
     assert_eq!(told(&desk), [true; 3]);
-    desk.core.knows_of_versions(true, None);
+    desk.core.learns(|setup| setup.is_tried = true);
     assert_eq!(told(&desk), [true; 3], "it knows that");
     let failed = Some(Line::cleaned("2.0.0"));
-    desk.core.knows_of_versions(false, failed.clone());
+    desk.core.learns(|setup| (setup.is_tried, setup.failed_version) = (false, failed.clone()));
     assert_eq!((told(&desk), &desk.model().engine.setup().failed_version), (vec![true, true, true, false], &failed));
+    // The same while another version is about to take over
+    [true, false].into_iter().for_each(|does| desk.core.learns(|setup| setup.gives_way = does));
+    assert_eq!(told(&desk)[4..], [true, false]);
 }
 
 /// The user's choice is stored, shown, and said to the holder: when it changes, and first of all on each link.

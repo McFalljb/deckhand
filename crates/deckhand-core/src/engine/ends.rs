@@ -24,7 +24,7 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Core, Cx, io::Lasts, links::Closes, on};
+use super::{Core, Cx, Setup, io::Lasts, links::Closes, on};
 use crate::{docs, limits::REST, terminal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,21 +103,20 @@ impl Core {
     pub fn is_at_work(&self) -> bool {
         self.life.acting().next().is_some() || self.is_owed_something()
     }
-    /// All that isn't cancelled yet is, and whoever asked for it hears so. (To cancel something twice takes away its time to say how far it
-    /// was.)
+    /// All of that is cancelled that isn't yet, and whoever asked for it hears so.
     pub fn interrupts_work(&mut self) {
-        for (wait, _) in self.life.acting().filter(|(_, is_told)| !is_told).collect::<Vec<_>>() {
+        for wait in self.life.acting().collect::<Vec<_>>() {
             self.stop(wait, Refusal::new(ErrorCode::Interrupted, "Another version of Deckhand takes over, and this took too long."));
         }
     }
-    /// What is chosen may have changed. `is_tried`: this version is on trial.
-    pub fn knows_of_versions(&mut self, is_tried: bool, failed: Option<Line>) {
-        let setup = self.model.engine.setup();
-        if (setup.is_tried, &setup.failed_version) != (is_tried, &failed) {
+    /// What it knows of the versions can change while it serves.
+    pub fn learns(&mut self, changes: impl FnOnce(&mut Setup)) {
+        let mut setup = self.model.engine.setup().clone();
+        changes(&mut setup);
+        if setup != *self.model.engine.setup() {
             // (an error is a mistake in there, and the next turn says so again)
             let _ = self.news(None, |cx| {
-                let setup = cx.model.engine.setup.change(&()).expect("a core was set up");
-                (setup.is_tried, setup.failed_version) = (is_tried, failed);
+                *cx.model.engine.setup.change(&()).expect("a core was set up") = setup;
                 terminal::says_whether_to_keep(cx);
             });
         }

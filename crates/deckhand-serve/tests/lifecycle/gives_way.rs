@@ -4,8 +4,8 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{BufRead, BufReader, Write},
-    os::unix::{net::UnixStream, process::CommandExt},
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -30,7 +30,7 @@ use deckhand_protocol::{
     hello::{Client as Kind, ClientRun, Hello, ProgramHello, write_hello},
     id::{ClientId, RequestId, StoreEpoch},
     message::{ClientMessage, CoreMessage, FromCore, Ping, Request, Said, read_core, write},
-    number::{Count, Positive},
+    number::Count,
     text::{FileArg, Line, Secret},
     version::PROTOCOL,
     which::OrAll,
@@ -43,16 +43,18 @@ use crate::{
     core::{Played, all_is_well, end, installed, nothing_runs},
     installs::damage,
     rig::{Rig, SOON},
-    trials::{FILES, LONG_TRIAL, PATIENT, SHORT, is_as_launched, serves, some, starts, tried, waits_for, watches},
+    trials::{FILES, LONG_TRIAL, PATIENT, SHORT, each, is_as_launched, serves, some, starts, tried, waits_for, watches},
 };
 
 pub const TESTS: &[(&str, fn())] = &[
-    ("a_core_that_serves_becomes_the_version_that_was_chosen", || each(["all is kept", NOTHING_IS_KEPT], becomes_it)),
-    ("one_that_fails_after_it_took_over_leaves_the_one_before", || each(["ends, and nothing is kept", "serves, and hangs"], leaves_the_one_before)),
+    ("a_core_that_serves_becomes_the_version_that_was_chosen", || each_that_serves(["all is kept", NOTHING_IS_KEPT], becomes_it)),
+    ("one_that_fails_after_it_took_over_leaves_the_one_before", || each_that_serves(["ends, and nothing is kept", "serves, and hangs"], leaves_the_one_before)),
+    ("a_holder_that_stands_still_ends_nothing", a_holder_that_stands_still_ends_nothing),
     ("one_that_cant_take_over_leaves_the_core_alone", one_that_cant_take_over_leaves_the_core_alone),
     ("nobody_takes_over_while_text_isnt_saved", nobody_takes_over_while_text_isnt_saved),
     ("what_a_worker_does_is_waited_for_and_the_rest_isnt", what_a_worker_does_is_waited_for_and_the_rest_isnt),
     ("whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts", whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts),
+    ("an_answer_belongs_to_its_question", an_answer_belongs_to_its_question),
     ("a_launch_doesnt_undo_a_stop", a_launch_doesnt_undo_a_stop),
 ];
 
@@ -155,10 +157,8 @@ fn serving(keeps: bool, orders: Value, rows: &dyn Fn(&Rig) -> Vec<Row>) -> (Rig,
     assert_eq!((rig.links(), rig.trial(), serves(&rig)), ([some(&one), None, None], tried(&two, 0), some(&one)));
     (rig, one, two)
 }
-/// (Not on several threads: whoever forks while another one copies a program has that open for a moment.)
-fn each<const N: usize>(all: [&'static str; N], test: fn(&str, &Rig, &str, &str)) {
-    let rigs = all.map(|what| (what, serving(!what.ends_with(NOTHING_IS_KEPT), json!({}), &no_rows)));
-    std::thread::scope(|scope| rigs.map(|(what, (rig, one, two))| scope.spawn(move || test(what, &rig, &one, &two))).into_iter().for_each(|one| one.join().unwrap()));
+fn each_that_serves<const N: usize>(all: [&str; N], test: fn(&str, &Rig, &str, &str)) {
+    each(all, |what| serving(!what.ends_with(NOTHING_IS_KEPT), json!({}), &no_rows), test);
 }
 const NOTHING_IS_KEPT: &str = "nothing is kept";
 
@@ -187,23 +187,13 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
     let post = NoticePost { title: Line::new("Hello").unwrap(), summary: None, kind: None, session: None };
     let done = client.begins(post);
     client.is_there();
-    let waits = client.begins(Wait { any: None, timeout_ms: Positive::new(600_000), seen: None });
-    rig.wait_until("the holder watches over it", || rig.log("holder.log").matches("without a word, this is started").count() >= 2);
-    client.is_there(); // (so all of that was taken in before)
-    if what == NOTHING_IS_KEPT {
-        // (it says nothing at the last step, and has to have the link all the same: else it takes that for a crash. On a Mac it has to have
-        // read it by then, too, so there it is waited for)
-        process::signal(holder, libc::SIGSTOP).unwrap();
-    }
-    let begin = Instant::now();
+    let waits = client.begins(serde_json::from_value::<Wait>(json!({ "any": [{ "kind": "time", "ms": 600_000 }], "timeout_ms": 600_000 })).unwrap());
+    while !matches!(client.hears().unwrap(), CoreMessage::Result(it) if it.id == waits && matches!(it.result, Said::Pending(_))) {}
     let said = watches(rig, || {
         std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());
             while !launch.is_finished() {
                 assert!(lock::take(&places::data_v2(&rig.data), Instant::now()).unwrap().is_none(), "somebody else could have become the core");
-                if rig.starts().len() == 3 || cfg!(target_os = "macos") && begin.elapsed() > Duration::from_secs(8) {
-                    process::signal(holder, libc::SIGCONT).unwrap();
-                }
             }
             launch.join().unwrap()
         })
@@ -217,8 +207,7 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
     }
     let mut client = Client::new(rig, client.seq);
     assert!(matches!(client.became_of(done), RequestOutcomeReply::Done(_)));
-    let waited = client.became_of(waits);
-    assert!(matches!(waited, RequestOutcomeReply::Unknown(_) | RequestOutcomeReply::NotRun(_) | RequestOutcomeReply::Refused(_)), "{waited:?}");
+    assert!(matches!(client.became_of(waits), RequestOutcomeReply::NotRun(_)));
     let all = rig.starts();
     let last = all.last().unwrap();
     assert_eq!((last["goes_on"].clone(), last["pid"].as_i64()), (json!(true), Some(pid(core).into())));
@@ -244,10 +233,14 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
         // (and from then on it counts again: the core looks once more when that is written down, and then the holder hears it)
         rig.wait_until("it has looked", || not_yet(rig).as_deref() == Some("\n"));
         Client::new(rig, 0).is_there();
-        if cfg!(target_os = "macos") {
-            std::thread::sleep(Duration::from_secs(1)); // (there it counts only once the holder has read it, and nobody sees that)
+        // (on a Mac what a core said counts only if it was read before its death. Then the next one says it again)
+        while !rig.log("holder.log").contains("nothing is to be kept") {
+            let gone = || rig.log("holder.log").matches("the core is gone").count();
+            let before = gone();
+            waits_for(rig, two);
+            rig.kill(rig.core());
+            rig.wait_until("the holder has seen that", || gone() > before);
         }
-        rig.kill(rig.core());
         rig.wait_until("nothing is kept", || nothing_runs(rig));
     }
 }
@@ -272,29 +265,66 @@ fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
     assert!(said.contains(&format!("version {two} didn't work here, so {one} serves")) || how == "serves, and hangs" && said.contains(&format!("version {two} is on trial")), "{how}: {said}");
 }
 
+/// The user wants nothing kept, and the holder stands still. Before it has said that it keeps all the same, the core serves on. After that
+/// the next one comes, whatever the holder has heard by then. (On a Mac it passes over what it reads only now, since whoever wrote that is
+/// another program: so it takes that for a crash, and has a core started, which finds the lock taken.)
+fn a_holder_that_stands_still_ends_nothing() {
+    let (rig, one, two) = serving(false, json!({}), &no_rows);
+    let (core, holder) = (rig.core(), rig.holder());
+    let named = || rig.log("holder.log").matches("without a word, this is started").count();
+    rig.wait_until("the holder watches over it", || named() >= 2);
+    for starts in (2..20).step_by(2) {
+        let heard = named();
+        process::signal(holder, libc::SIGSTOP).unwrap();
+        let said = rig.launch().unwrap();
+        assert!(said.contains(&format!("version {two} hasn't taken over yet: the session holder doesn't answer yet")), "{said}");
+        assert_eq!((rig.core(), rig.trial(), rig.starts().len()), (core, tried(&two, 0), starts));
+        process::signal(holder, libc::SIGCONT).unwrap();
+        while rig.trial() == tried(&two, 0) {}
+        process::signal(holder, libc::SIGSTOP).unwrap();
+        // (whether it has still to read which program comes)
+        let is_in_time = named() == heard;
+        rig.wait_for_starts(starts + 1);
+        process::signal(core, libc::SIGSTOP).unwrap();
+        process::signal(holder, libc::SIGCONT).unwrap();
+        let sees = || ["started the core again", "a core attached"].iter().any(|what| rig.log("holder.log").rsplit("this is started").next().unwrap().contains(what));
+        rig.wait_until("the holder has seen it", || cfg!(target_os = "linux") || !is_in_time || sees());
+        process::signal(core, libc::SIGCONT).unwrap();
+        waits_for(&rig, &two);
+        all_is_well(&rig, &[1]);
+        assert_eq!((rig.core(), rig.holder(), rig.trial()), (core, holder, tried(&two, 1)));
+        if is_in_time {
+            return assert_eq!(crate::core::ran(&rig), [1]);
+        }
+        rig.use_previous_from(&["--from", &two]).unwrap();
+        rig.launch().unwrap();
+        assert_eq!((serves(&rig), rig.use_previous().unwrap()), (some(&one), two.clone()));
+    }
+    panic!("it always hears in time which program comes");
+}
+
 /// Nobody who is connected notices. What it costs is what it costs at a start.
 fn one_that_cant_take_over_leaves_the_core_alone() {
     let all =
         [(json!("no such library"), [1, 2], "`check` fails (1): no such library"), (json!({ "holder_wire": { "oldest": 900, "newest": 900 } }), [2, 2], "it can't speak with the session holder")];
-    let rigs = all.map(|it| (it, serving(true, json!({}), &no_rows)));
-    std::thread::scope(|scope| {
-        for ((check, tries, sentence), (rig, _, two)) in &rigs {
-            scope.spawn(move || {
-                rig.play(json!({ "checks": { two: check } }));
-                let (core, mut client) = (rig.core(), Client::new(rig, 0));
-                for (n, tried_by_then) in tries.iter().enumerate() {
-                    let said = rig.launch().unwrap();
-                    assert_eq!((rig.core(), rig.trial()), (core, tried(two, *tried_by_then)), "{sentence}: {said}");
-                    // (once it has no chance any more it isn't asked)
-                    let runs = format!("the core runs already (process {core})");
-                    let is_told = said.starts_with(&format!("{runs}. version {two} can't take over: ")) && said.contains(sentence);
-                    assert!(if n == 0 || tries[0] < CHANCES { is_told } else { said.trim_end() == runs }, "{sentence}: {said}");
-                }
-                client.is_there();
-                assert_eq!(rig.starts().len(), 2, "{sentence}");
-            });
-        }
-    });
+    each(
+        all,
+        |_| serving(true, json!({}), &no_rows),
+        |(check, tries, sentence), rig, _, two| {
+            rig.play(json!({ "checks": { two: check } }));
+            let (core, mut client) = (rig.core(), Client::new(rig, 0));
+            for (n, tried_by_then) in tries.into_iter().enumerate() {
+                let said = rig.launch().unwrap();
+                assert_eq!((rig.core(), rig.trial()), (core, tried(two, tried_by_then)), "{sentence}: {said}");
+                // (once it has no chance any more it isn't asked)
+                let runs = format!("the core runs already (process {core})");
+                let is_told = said.starts_with(&format!("{runs}. version {two} can't take over: ")) && said.contains(sentence);
+                assert!(if n == 0 || tries[0] < CHANCES { is_told } else { said.trim_end() == runs }, "{sentence}: {said}");
+            }
+            client.is_there();
+            assert_eq!(rig.starts().len(), 2, "{sentence}");
+        },
+    );
 }
 /// For however long. Then the version comes, without anybody asking for it; but not if the user has turned away from it meanwhile.
 fn nobody_takes_over_while_text_isnt_saved() {
@@ -369,26 +399,30 @@ fn what_a_worker_does_is_waited_for_and_the_rest_isnt() {
 }
 
 /// While the core asks one version what it is, another one is chosen. That is asked once the first one has answered, and never beside it:
-/// what still runs when the core becomes another program would be nobody's. (And its own version was repaired since it began. So its folder
-/// has other files, and only the core itself knows which one it is.) Several launch at once. Later the user goes back to the one before:
+/// what still runs when the core becomes another program would be nobody's. (And its own version is repaired meanwhile. Then its folder has
+/// other files, and only the core itself knows which one it is: that is no change.) Several launch at once. Later the user goes back to the one before:
 /// that isn't on trial, since it has worked.
 fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     let (rig, one, two) = serving(true, json!({}), &no_rows);
     rig.play(json!({ "checks": { &two: "waits" } }));
-    if cfg!(target_os = "linux") {
-        damage(&rig, &one);
-        assert_eq!((rig.install(&rig.package("one")), rig.trial()), (one.clone(), tried(&two, 0)));
-    }
-    let core = rig.core();
-    let asks_only_two = || {
-        let said = rig.launch_within(Duration::from_secs(3)).unwrap();
+    let (core, package) = (rig.core(), rig.package("one"));
+    let asks_only_two = |is_repaired: bool| {
+        let said = std::thread::scope(|scope| {
+            let launch = scope.spawn(|| rig.launch_within(Duration::from_secs(5)).unwrap());
+            rig.wait_until("its check runs", || !asked(&rig).is_empty());
+            if is_repaired {
+                damage(&rig, &one);
+                assert_eq!(rig.install(&package), one);
+            }
+            launch.join().unwrap()
+        });
         assert!(said.starts_with(&format!("the core runs already (process {core}). It doesn't say yet")), "{said}");
         let asked = asked(&rig);
         assert!(asked.len() == 1 && asked[0].contains(&two), "{asked:?}");
     };
-    asks_only_two();
+    asks_only_two(cfg!(target_os = "linux"));
     let three = rig.install(&rig.package("three"));
-    asks_only_two();
+    asks_only_two(false);
     assert_eq!((rig.core(), rig.trial()), (core, tried(&three, 0)));
     let said = watches(&rig, || {
         std::thread::scope(|scope| {
@@ -413,6 +447,30 @@ fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     assert!(said.contains(&format!("gave its place to version {one} (process {core})")) && !said.contains("on trial"), "{said}");
     assert_eq!((rig.core(), serves(&rig), rig.links()), (core, some(&one), [some(&one), some(&three), some(&three)]));
     all_is_well(&rig, &[1]);
+}
+
+/// Whoever asks puts a new file there, and an answer goes into the one that was there when the core looked. If that can't be done, no older
+/// answer is taken for one, and it is said.
+fn an_answer_belongs_to_its_question() {
+    let (rig, one, two) = serving(true, json!({}), &no_rows);
+    rig.play(json!({ "checks": { &two: "waits" } }));
+    let place = places::run_v2(&rig.run);
+    Client::new(&rig, 0).is_there();
+    fs::write(place.join(NOT_YET), "\n").unwrap();
+    fs::set_permissions(&place, PermissionsExt::from_mode(0o500)).unwrap();
+    let said = rig.launch_within(Duration::from_secs(4));
+    fs::set_permissions(&place, PermissionsExt::from_mode(0o700)).unwrap();
+    assert!(said.as_ref().is_ok_and(|said| said.contains("It doesn't say yet") && said.contains(NOT_YET)), "{said:?}");
+
+    rig.launch_within(Duration::from_secs(1)).unwrap();
+    assert_eq!(not_yet(&rig).as_deref(), Some(""), "nobody knows yet");
+    let (mut first, mut said) = (fs::File::open(place.join(NOT_YET)).unwrap(), String::new());
+    fs::write(place.join("another"), "").unwrap();
+    fs::rename(place.join("another"), place.join(NOT_YET)).unwrap();
+    assert_eq!(rig.use_previous_from(&["--from", &two]).unwrap(), one);
+    fs::write(rig.data.join("go-on"), "").unwrap();
+    rig.wait_until("the first one is answered", || first.read_to_string(&mut said).unwrap() > 0);
+    assert_eq!((&*said, not_yet(&rig).as_deref()), ("\n", Some("")));
 }
 
 /// The core is told to end: when it was just launched, while it asks the other version what it is, or when that was just counted. Nobody

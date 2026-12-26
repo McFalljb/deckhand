@@ -143,6 +143,8 @@ pub struct Setup {
     pub failed_version: Option<Line>,
     /// This one is on trial. What runs is kept until it has worked, whatever the user has set: it can crash.
     pub is_tried: bool,
+    /// Another one is about to take over, and the same counts until then: nobody knows what the holder still hears of this one.
+    pub gives_way: bool,
     /// Where this user's programs put what is thrown away (`TMPDIR`), as it is said and as it is.
     pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.

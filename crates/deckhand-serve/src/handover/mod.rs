@@ -23,7 +23,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc::channel},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -40,11 +40,8 @@ use crate::{
     io::logs,
     launch::system::System,
     link::Links,
-    serve::look_again,
-    versions::{
-        self,
-        trial::{self, About, Not, Step, ask},
-    },
+    serve::{IS_TO_LOOK, tells},
+    versions::trial::{self, About, Not, Step, ask},
 };
 pub use judge::{LIMITS, Limits};
 use judge::{Verdict, judge};
@@ -78,9 +75,9 @@ pub fn handed_on(data: &Path) -> Option<(File, Option<OwnedFd>)> {
 /// For a core that has its lock and has begun nothing else. If another version is on trial, this process becomes that, and this
 /// never comes back. If it does, this core serves. An error: it was counted, and this process couldn't become it. That is a death
 /// like any other, so this one ends. What is left of the time to wait for a holder ([`FIRST`]), and what it knows of the next one.
-pub(crate) fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) -> Result<(Duration, At), String> {
+pub(crate) fn gives_its_place(system: &System, run: &Path, data: &Path, this: Option<&String>, lock: &File) -> Result<(Duration, At), String> {
     let mut left = FIRST;
-    let choice = Cores::of(data).choice().ok().flatten().filter(|choice| versions::that_is_this(data).as_ref() == Some(&choice.current));
+    let choice = Cores::of(data).choice().ok().flatten().filter(|choice| this == Some(&choice.current));
     let Some((choice, version)) = choice.as_ref().and_then(|choice| Some((choice, choice.on_trial()?))) else { return Ok((left, At::Rests(String::new()))) };
     let not = match comes(system, run, data, version, &mut left) {
         Ok((words, link)) => {
@@ -90,11 +87,9 @@ pub(crate) fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &F
         Err(not) => not,
     };
     HEARS.into_iter().for_each(process::let_through);
-    logs::say(&format!("version {version} is on trial, but {} serves: {}", choice.current, turns_down(data, version, not)));
-    // (as if it was asked just now, so that isn't done again if it is still the one that was chosen)
-    let (tell, answer) = channel();
-    let _ = tell.send(Err("it couldn't when this core began".to_string().into()));
-    Ok((left, At::Asks(version.into(), answer)))
+    let why = turns_down(data, version, not);
+    logs::say(&format!("version {version} is on trial, but {} serves: {why}", choice.current));
+    Ok((left, At::Refused(version.into(), format!("version {version} can't take over: {why}"))))
 }
 
 /// Writes down what it costs that version that it can't come. Why, for the log.
@@ -128,7 +123,7 @@ fn comes(system: &System, run: &Path, data: &Path, version: &str, left: &mut Dur
     HEARS.into_iter().for_each(process::hold_back);
     // The holder is told the name of the program that comes, so what another one did doesn't count against it
     let links = Links::new().map_err(|e| e.to_string())?;
-    let link = holder::Link::new(looks(system.clone(), run.into(), data.into(), None), &links, cores.program(version, places::CORE).to_str().map(str::to_owned));
+    let link = holder::Link::new(looks(system.clone(), run.into(), data.into(), None, None), &links, cores.program(version, places::CORE).to_str().map(str::to_owned));
     let begins = Instant::now();
     let there = link.watches_the_next(*left);
     *left = left.saturating_sub(begins.elapsed());
@@ -155,9 +150,7 @@ fn becomes(words: &[CString], lock: &File, link: Option<RawFd>, within: Duration
         libc::alarm(within.as_secs().max(1) as libc::c_uint);
         let above = |fd: RawFd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, LINK_AT + 1);
         let (lock, link) = (above(lock.as_raw_fd()), link.map(above));
-        if link.is_none() {
-            libc::close(LINK_AT); // (whatever has that number would be taken for a link)
-        }
+        libc::close(LINK_AT); // (without a link whatever has that number would be taken for one)
         if libc::dup2(lock, LOCK_AT) != -1 && link.is_none_or(|link| libc::dup2(link, LINK_AT) != -1) {
             let _ = files.map(fd::may_open_only); // (last of all: these numbers can be above that)
             libc::execv(pointers[0], pointers.as_ptr());
@@ -178,11 +171,11 @@ struct Its {
 }
 
 impl Trial {
-    /// If this core's version is on trial, this watches over it from now on. `goes_on`: the current one gave it its place, and an
+    /// If this core's version, which is `this`, is on trial, this watches over it from now on. `goes_on`: the current one gave it its place, and an
     /// alarm goes with that, which ends as soon as somebody is there to judge.
-    pub fn begins(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<Option<Self>, String> {
+    pub fn begins(system: &System, run: &Path, data: &Path, this: Option<String>, goes_on: bool) -> Result<Option<Self>, String> {
         let on_trial = || Cores::of(data).choice().ok()??.trial.map(|trial| trial.version);
-        let Some(version) = versions::that_is_this(data).filter(|version| goes_on || on_trial().as_ref() == Some(version)) else {
+        let Some(version) = this.filter(|version| goes_on || on_trial().as_ref() == Some(version)) else {
             return if goes_on { Err("nobody can say whether this version works: it isn't installed".into()) } else { Ok(None) };
         };
         let trial = Self(Arc::new(Its { data: data.into(), version, is_over: Mutex::default() }));
@@ -208,13 +201,11 @@ impl Trial {
             if *is_over {
                 return;
             }
-            match trial::does(data, version, Step::Works) {
-                Ok(_) => {
-                    *is_over = true; // (or something else was chosen by now)
-                    return look_again();
-                }
-                Err(why) => logs::say(&format!("version {version} works, but that can't be written down yet: {why}")),
-            }
+            let Err(why) = trial::does(data, version, Step::Works) else {
+                *is_over = true; // (or something else was chosen by now)
+                return tells(&IS_TO_LOOK);
+            };
+            logs::say(&format!("version {version} works, but that can't be written down yet: {why}"));
             drop(is_over);
             thread::sleep(pause);
             pause = (pause * 2).min(PAUSE_MOST);

@@ -682,6 +682,32 @@ fn age_belongs_to_the_chat_not_its_file_and_holds_for_every_word_of_it() {
     reads(5 * DAY);
 }
 
+/// It wasn't there for one look, and is for the next, before anybody has deleted its text.
+#[test]
+fn a_new_complete_look_supersedes_a_pending_removal() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    let one = [file(&pi, "one", 10)];
+    let with = |name: &str, _: &SignIn| (chat(name, None, 10), vec![piece(Said::ByUser, 1, 10, "alpha")]);
+    round(&mut index, &[(&pi, &one)], ALL, with);
+    let id = index.root(&pi, &pi.folder).unwrap().unwrap();
+    assert!(!index.lets_go(id, &BTreeSet::new()).unwrap());
+    assert_eq!(finds(&index, &Sees::everything(), "alpha"), 0);
+    assert_eq!(round(&mut index, &[(&pi, &one)], ALL, with).len(), 1);
+    assert_eq!(found(&index, &Sees::everything(), &["alpha"], &Filter::default()), [("one".into(), 1)]);
+}
+
+/// Its file is new, and its last word isn't. (Whoever sees everything finds nothing either: its text was never kept.)
+#[test]
+fn a_known_expired_chat_is_never_published_by_a_recent_copy() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    round(&mut index, &[(&pi, &[file(&pi, "old", 10 * DAY)])], Keeps { since: 5 * DAY, ..ALL }, |name, _| (chat(name, None, DAY), vec![piece(Said::ByUser, 1, DAY, "expiredmarker")]));
+    let all = Sees::everything();
+    assert_eq!((all_listed(&index, &all), finds(&index, &all, "expiredmarker")), (vec!["old".to_owned()], 0));
+    assert_eq!(index.nowhere(&all, &["expiredmarker"]).unwrap(), ["expiredmarker"]);
+}
+
 /// The oldest go first, and what isn't at the end of its line yet counts like anything else.
 #[test]
 fn no_more_pieces_are_kept_than_the_ceiling_says() {

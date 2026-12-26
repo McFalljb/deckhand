@@ -92,7 +92,7 @@ domains! {
     policy: Policy [];
     terminal: Terminals [Settings];
     launch: Launches [Policy Terminals];
-    workspace: Workspace [Settings Policy];
+    workspace: Workspace [Settings Policy Launches];
     ledger: Ledger [Policy Workspace];
     docs: Docs [Workspace];
     activity: Activity [Settings Policy Terminals Launches];

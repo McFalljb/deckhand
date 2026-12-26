@@ -8,26 +8,40 @@
 //!   `Above::reads_again` asks (`seen_all`).
 //! - **What `harness` knows, too:** which folders are Deckhand's own or an account's (`holds`).
 //! - **What git says of a checkout** is of that very one: `one_checkout` before it runs, and `git_says` with that.
+//! - **What is changed in a checkout,** and what the user does with it, is in `changes`, `diff` and `stage`. Whoever has a tab for that keeps
+//!   an `InCheckout`, which a worker finds for a folder (`Finds`), and hands it to `list_changes`, `looks_at_changes`, `select_change`,
+//!   `stage`, `discard` and `commit`. What of it a client is shown is `changes_in_file_tree`.
 //! - What stands above this domain and is asked by it: `Above`.
 //!
 //! `projects` has the list, `tidy` how it is nested, `folders` what a worker finds of a folder, `git` which repository that belongs
-//! to, `checkouts` a repository's other folders, and `roots` who gets where.
+//! to, `checkouts` a repository's other folders, `says` what git itself says of these, and `roots` who gets where.
 
+mod changes;
 mod checkouts;
+mod diff;
 mod folders;
 mod git;
 mod projects;
 #[cfg(test)]
 pub(crate) mod proofs;
 mod roots;
+mod rounds;
+mod says;
+mod stage;
 mod tidy;
+
+pub use self::{
+    changes::{Finds, InCheckout, IsIn, in_file_tree as changes_in_file_tree, list as list_changes},
+    diff::{let_go as closes_changes, looks_at as looks_at_changes, select as select_change},
+    stage::{Does, commit, discard, discard_loses, may_discard, stage},
+};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
     command::desk::{WorktreeGit, WorktreeWork},
     error::Refusal,
-    id::{DeviceId, ProjectId, SessionId},
+    id::{ClientId, DeviceId, ProjectId, SessionId},
     number::Count,
     table::Table,
     text::Wall,
@@ -76,6 +90,10 @@ state! {
         repositories: Live<Place, checkouts::Known>,
         /// The checkout that a viewer wants to see for a folder, until it is known whether it is one: their last wish.
         wishes: Live<(Option<DeviceId>, Place), UnitNo>,
+        /// What is changed in a checkout, by its top folder.
+        changes: Live<Place, changes::Known>,
+        /// The change that each client looks at.
+        chosen: Live<ClientId, diff::Chosen>,
         /// The last time that all folders were looked at.
         scan: Live<(), folders::Scan>,
     }
@@ -188,6 +206,9 @@ impl Domain for Workspace {
     }
     /// Somebody comes to look, who may have worked in a terminal meanwhile.
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let model::News::Links(links::News::Left(client)) = news {
+            cx.model.workspace.chosen.remove(client);
+        }
         let model::News::Links(links::News::Came(link)) = news else { return };
         let who = cx.model.engine.links().find(|(id, _)| *id == link).and_then(|(_, link)| link.caller.clone());
         if matches!(who, Some(Caller::UserHere {} | Caller::UserInBrowser { .. })) {
@@ -196,10 +217,14 @@ impl Domain for Workspace {
     }
     /// A repository that somebody wants to have looked at again so soon has to wait.
     fn next(&self, _: Now) -> Option<Moment> {
-        checkouts::next(self)
+        checkouts::next(self).into_iter().chain(self.changes_next()).min()
     }
     fn due(cx: &mut Cx<'_>) {
         checkouts::begin(cx);
+        changes::begin(cx);
+    }
+    fn keeps_for(&self, client: ClientId) -> bool {
+        self.chosen.get(&client).is_some()
     }
     fn check(model: &Model) {
         model.workspace.check();
@@ -276,6 +301,7 @@ pub fn glance(cx: &mut Cx<'_>) {
 /// Something changed at this place on the disk. It is only a hint: what is said of it is looked at again when somebody asks.
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     checkouts::changed(cx, place);
+    changes::changed(cx, place);
 }
 /// What git said of this checkout, and of no other one that has its place meanwhile. It counts for as long as it is that one.
 pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {
@@ -306,6 +332,10 @@ pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<Proje
 /// The real folder of a project.
 pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
     model.workspace.project(project).map(|it| &it.folder)
+}
+/// The folder of an open session.
+pub fn worked_in(model: &Model, session: SessionId) -> Option<&Place> {
+    model.workspace.open.get(&session).map(|it| &it.folder)
 }
 /// Whether it is in the list of projects, which is all that anybody is shown of them. If not, it is refused like one that isn't there.
 pub fn is_listed(model: &Model, project: ProjectId) -> Result<(), Refusal> {
@@ -392,6 +422,7 @@ impl Workspace {
         assert!(self.used.iter().all(|(id, _)| is_one(id)) && self.talked.iter().all(|(id, _)| is_one(id)), "something is known of a project that isn't there");
         assert!(self.trees.iter().all(|((_, base), it)| *base != it.folder), "a tree shows its own folder instead of itself");
         assert!(self.recent.len() <= crate::limits::RECENT_FOLDERS_MAX, "too many recent folders");
+        assert!(self.changes.iter().all(|(top, known)| known.is_of(top)), "the changes of one checkout stand under another one's folder");
         for (common, known) in self.repositories.iter() {
             assert!(known.checkouts.len() <= crate::limits::CHECKOUTS_MAX, "too many checkouts of {common:?}");
             assert!(known.is.is_some() || known.checkouts.is_empty(), "{common:?} has checkouts, and nobody has read it");

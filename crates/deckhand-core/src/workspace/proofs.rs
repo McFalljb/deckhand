@@ -3,6 +3,8 @@
 //! `within` has who gets where, by every way to write a path. `orders` has every short history of a project, and how long a list of
 //! many takes. `real` has what git itself makes, on this machine's disk.
 
+mod changes;
+mod discard;
 mod looks;
 mod orders;
 mod real;

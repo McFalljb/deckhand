@@ -1,5 +1,5 @@
 //! Which repository a folder belongs to, by git's own files. Git itself doesn't run here, and what is shown of a checkout is what git
-//! says (`super::git_says`).
+//! says (`super::says`).
 //!
 //! **A folder can say anything of itself.** Whoever can write a `.git` file can name another repository in it. So a checkout
 //! is one only if its repository says so, too ([`checkout_of`]): it has the `.git` folder itself, or the repository has a record of
@@ -63,6 +63,10 @@ pub struct Checkout {
 impl Checkout {
     pub fn is_main(&self) -> bool {
         self.record.is_none()
+    }
+    /// A bare repository itself, for a list: it is no checkout, and nobody works there.
+    pub fn bare(folder: Place, git: WorktreeGit) -> Self {
+        Self { folder, record: None, is: None, guarded: false, sure: true, git: Some(git), work: None }
     }
 }
 impl Repository {

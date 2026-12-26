@@ -1,0 +1,627 @@
+//! What git says, by the real one in a temporary folder with a home of its own: of a repository's checkouts, and of what is changed in one.
+//! What a late or failing worker does to it is shown with answers that the test writes.
+
+use std::{fs, path::PathBuf, time::Duration};
+
+use deckhand_protocol::{
+    command::{
+        CommandArgs,
+        desk::Done,
+        files::{
+            ChangeRow, ChangeScope, ChangedFile, ChangesCommit, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage, GitState, SelectedChange,
+            Staged,
+        },
+    },
+    id::ClientId,
+    view::{DiffView, FileTreeView},
+};
+
+use super::*;
+use crate::engine::testing::{answers, disk::Steps, users_git};
+
+/// The user's machine: `/w/site` is a repository and a project, and session 1 is there.
+pub struct Machine {
+    pub desk: Desk,
+    window: Option<Someone>,
+    pub root: PathBuf,
+    _folder: tempfile::TempDir,
+}
+impl Machine {
+    pub fn new(sets_up: impl FnOnce(&Self)) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(&HOME[1..])).unwrap();
+        fs::create_dir_all(root.join("w/site")).unwrap();
+        let home = root.join(&HOME[1..]);
+        fs::write(
+            home.join(".gitconfig"),
+            "[user]\nname = t\nemail = t@example.invalid\n[commit]\ngpgsign = false\n[init]\ndefaultBranch = main\n[diff]\nnoprefix = true\ncontext = 0\n[core]\nquotePath = true\n",
+        )
+        .unwrap();
+        let desk = Desk::on_this_machine(&root);
+        let mut it = Self { desk, window: None, root, _folder: folder };
+        it.is_there_again();
+        it.git("w/site", &["init", "-q"]);
+        sets_up(&it);
+        it.project("w/site");
+        it
+    }
+    /// A core that has just begun knows the user's shell, and has a window.
+    pub fn is_there_again(&mut self) {
+        let git = users_git(&self.root.join(&HOME[1..]), &std::env::var("PATH").unwrap(), &[]);
+        self.desk.does(|cx| crate::launch::users_environment(cx, (**git.env()).clone()));
+        self.window = Some(self.desk.window());
+    }
+    /// It is one, and so is a session's folder.
+    pub fn project(&mut self, folder: &str) {
+        let folder = self.at(folder);
+        let mut window = self.window();
+        adds(&mut self.desk, &mut window, folder.path().to_str().unwrap()).unwrap();
+        self.window = Some(window);
+        self.desk.does(|cx| {
+            crate::sessions::put(cx, TabId::here(90), SessionId::here(1), "sh", None);
+            super::super::works_in(cx, SessionId::here(1), Some(OpenIn { folder, project: None, alone: false }));
+        });
+        self.works();
+    }
+    pub fn at(&self, path: &str) -> Place {
+        place(self.root.join(path).to_str().unwrap())
+    }
+    pub fn git(&self, folder: &str, args: &[&str]) -> String {
+        super::real::git(&self.root.join(&HOME[1..]), &self.root.join(folder), args)
+    }
+    pub fn put(&self, path: &str, text: impl AsRef<[u8]>) {
+        let path = self.root.join("w/site").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    pub fn commits(&self, message: &str) {
+        self.git("w/site", &["add", "-A"]);
+        self.git("w/site", &["commit", "-qm", message]);
+    }
+    pub fn steps(&self) -> Steps {
+        self.desk.there.0.borrow().machine.as_ref().unwrap().1.clone()
+    }
+    /// All that workers do now.
+    pub fn works(&mut self) {
+        for _ in 0..200 {
+            let slot = self.desk.there.0.borrow().jobs.keys().next().copied();
+            let Some(slot) = slot else { return };
+            self.desk.works_in(slot, false);
+        }
+        panic!("it never ends");
+    }
+    /// What a command comes to. A question is agreed to if `agrees`, and else its words are the answer.
+    pub fn asks<C: CommandArgs + Into<Command>>(&mut self, who: &mut Someone, command: C, agrees: bool) -> Result<C::Reply, Refusal> {
+        self.desk.hears(who);
+        self.desk.asks(who, command);
+        let mut has_agreed = false;
+        for _ in 0..20 {
+            for message in self.desk.hears(who) {
+                match message {
+                    CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) if !has_agreed => return answer.read::<C>(),
+                    CoreMessage::Finished(Finished { answer, .. }) => return answer.read::<C>(),
+                    CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(it), .. }) => {
+                        if !agrees {
+                            return Err(Refusal::new(ErrorCode::Declined, it.summary.as_str()));
+                        }
+                        self.desk.asks(who, ConfirmAccept { ask: it.ask, token: it.token.expect("they are the user") });
+                        has_agreed = true;
+                    }
+                    _ => {}
+                }
+            }
+            self.works();
+            self.desk.later(Duration::from_millis(500));
+        }
+        panic!("no answer");
+    }
+    pub fn does<C: CommandArgs + Into<Command>>(&mut self, command: C) -> Result<C::Reply, Refusal> {
+        let mut window = self.window();
+        let did = self.asks(&mut window, command, true);
+        self.window = Some(window);
+        // (what is to be read again after it)
+        self.settles();
+        did
+    }
+    /// The window asks, and nobody has said yes.
+    pub fn asks_only(&mut self, command: impl Into<Command>) {
+        let mut window = self.window();
+        self.desk.hears(&mut window);
+        self.desk.asks(&mut window, command);
+        self.window = Some(window);
+    }
+    /// To the only question that there is. What comes of it is only begun.
+    fn agree(&mut self, window: &mut Someone) {
+        let (ask, _, token) = self.desk.question(window).expect("it asks");
+        self.desk.asks(window, ConfirmAccept { ask, token });
+    }
+    pub fn agrees(&mut self, command: impl Into<Command>) {
+        self.asks_only(command);
+        let mut window = self.window();
+        self.agree(&mut window);
+        self.window = Some(window);
+    }
+    pub fn says_yes(&mut self) -> Result<Done, Refusal> {
+        let mut window = self.window();
+        self.agree(&mut window);
+        self.works();
+        let said = self.desk.hears(&mut window);
+        self.window = Some(window);
+        let finished = said.into_iter().find_map(|message| if let CoreMessage::Finished(Finished { answer, .. }) = message { Some(answer) } else { None });
+        finished.expect("it is over").read::<ChangesDiscard>()
+    }
+    fn window(&mut self) -> Someone {
+        self.window.take().unwrap_or_else(|| self.desk.window())
+    }
+    fn settles(&mut self) {
+        self.works();
+        self.desk.later(Duration::from_secs(2));
+        self.works();
+    }
+    /// A Changes tab of session 1, for its folder or for this path.
+    pub fn opens(&mut self, path: Option<&str>) -> TabId {
+        let path = path.map(|path| arg(self.root.join(path).to_str().unwrap()));
+        self.does(ChangesOpen { session: Some(SessionId::here(1)), path }).unwrap().tab
+    }
+    pub fn list(&mut self, tab: TabId) -> ChangesListReply {
+        self.settles();
+        self.does(ChangesList { tab: Some(tab), path: None }).unwrap()
+    }
+    pub fn rows(&mut self, tab: TabId) -> Vec<String> {
+        self.list(tab).files.iter().map(told).collect()
+    }
+    /// The view's part of it, for this one, or for the window.
+    pub fn sees(&mut self, who: Option<&Someone>) -> (Vec<String>, Option<SelectedChange>, DiffView) {
+        let mut window = None;
+        if who.is_none() {
+            window = Some(self.window());
+        }
+        let it = who.or(window.as_ref()).unwrap();
+        let caller = self.desk.caller(it).unwrap();
+        let see = See { model: self.desk.model(), who: &caller, client: Some(ClientId(it.run)) };
+        let mut view: FileTreeView = serde_json::from_value(serde_json::json!({
+            "root": "/", "checkouts": [], "expanded": [], "hide_ignored": false, "filter": "", "page": 0, "changes": [], "loading": false, "outline": []
+        }))
+        .unwrap();
+        super::super::changes::in_file_tree(&see, &mut view);
+        if window.is_some() {
+            self.window = window;
+        }
+        (view.changes.iter().map(told).collect(), view.selected, view.diff.unwrap_or(DiffView { text: String::new(), loading: false, note: None }))
+    }
+    /// Its text, once the window has chosen it.
+    pub fn diff(&mut self, tab: TabId, file: &ChangedFile, staged: bool) -> String {
+        let change = SelectedChange { file: file.clone(), scope: ChangeScope::Uncommitted, staged };
+        self.does(ChangesSelect { tab, change }).unwrap();
+        self.sees(None).2.text
+    }
+}
+pub fn is(path: &str, state: GitState) -> ChangedFile {
+    ChangedFile { path: path.into(), state }
+}
+fn told(it: &ChangeRow) -> String {
+    let number = |sign, it: Option<deckhand_protocol::number::Count>| it.map_or(String::new(), |it| format!(" {sign}{}", it.get()));
+    let staged = match it.staged {
+        Staged::None => "",
+        Staged::Partly => " staged in part",
+        Staged::All => " staged",
+    };
+    let from = it.from.as_ref().map_or(String::new(), |from| format!(" from {from}"));
+    let more = [(it.scope == ChangeScope::Committed, " committed"), (it.binary, " binary"), (it.credential, " secret")];
+    let more: String = more.iter().filter(|(is, _)| *is).map(|(_, word)| *word).collect();
+    format!("{:?} {}{from}{staged}{}{}{more}", it.file.state, it.file.path, number('+', it.added), number('-', it.removed))
+}
+/// `one`, `two`, … each on a line of its own, and these in other words.
+pub fn lines(changed: &[(usize, &str)]) -> String {
+    (1..=20).map(|n| changed.iter().find(|(at, _)| *at == n).map_or(format!("line {n}\n"), |(_, text)| format!("{text}\n"))).collect()
+}
+
+/// T16 and T17 of P1's review, and what else v1's `wt_scan_lists_checkouts_and_branches` had from git.
+#[test]
+fn git_says_the_branch_the_commit_and_the_bare_repository_of_each_checkout() {
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.commits("first");
+        it.git("w", &["clone", "-q", "--bare", "site", "store.git"]);
+        it.git("w/store.git", &["worktree", "add", "-q", "-b", "topic", "../linked", "main"]);
+        it.git("w/store.git", &["branch", "behind", "main"]);
+        fs::write(it.root.join("w/linked/b.txt"), "b\n").unwrap();
+        it.git("w/linked", &["add", "."]);
+        it.git("w/linked", &["commit", "-qm", "second"]);
+        fs::write(it.root.join("w/linked/new.txt"), "new\n").unwrap();
+    });
+    it.project("w/linked");
+    let head = it.git("w/linked", &["rev-parse", "HEAD"]);
+    let path = arg(it.root.join("w/linked").to_str().unwrap());
+    let reply = it.does(WorktreeList { path: Some(path) }).unwrap();
+    assert_eq!((reply.default_branch.as_ref().map(Line::as_str), &reply.problem), (Some("main"), &None));
+    let row = |name: &str| reply.worktrees.iter().find(|row| row.path.as_str().ends_with(name)).unwrap_or_else(|| panic!("{name}: {:?}", reply.worktrees));
+    let (main, linked) = (row("store.git"), row("linked"));
+    assert!(main.main && main.git.as_ref().unwrap().bare && main.work.is_none(), "{main:?}");
+    let git = linked.git.as_ref().unwrap();
+    assert_eq!((git.branch.as_ref().map(Line::as_str), git.commit.as_ref().map(Line::as_str)), (Some("topic"), Some(head.trim())));
+    let work = linked.work.as_ref().unwrap();
+    assert_eq!((work.changed.get(), work.merged, work.ahead.map(|it| it.get()), work.behind.map(|it| it.get())), (1, false, Some(1), Some(0)));
+    let behind = reply.branches.iter().find(|it| it.name.as_str() == "behind").unwrap();
+    assert_eq!((behind.merged, behind.subject.as_ref().map(Line::as_str)), (Some(true), Some("first")));
+}
+
+/// v1's `changes_scan…` and `committed…` tests: every kind of change, by names that git writes in quotes, with a user's settings that
+/// change how it tells a diff.
+#[test]
+fn a_list_has_every_change_and_the_view_has_the_chosen_one() {
+    let odd = "ü \"q\"\tname.txt";
+    let mut it = Machine::new(|it| {
+        for (path, text) in [
+            ("edit.txt", lines(&[])),
+            ("part.txt", lines(&[])),
+            ("gone.txt", "gone\n".into()),
+            ("old.txt", lines(&[(1, "of the renamed")])),
+            (odd, "a\n".into()),
+            (".env", "KEY=hunter2hunter2\n".into()),
+        ] {
+            it.put(path, text);
+        }
+        it.put("bin", b"\0\x01");
+        it.commits("first");
+        it.git("w/site", &["switch", "-qc", "topic"]);
+        it.put("committed.txt", "one\ntwo\n");
+        it.commits("second");
+        it.put("part.txt", lines(&[(2, "TWO")]));
+        fs::rename(it.root.join("w/site/old.txt"), it.root.join("w/site/new name.txt")).unwrap();
+        it.put("added.txt", "added\n");
+        it.git("w/site", &["add", "-A"]);
+        it.put("part.txt", lines(&[(2, "TWO"), (18, "EIGHTEEN")]));
+        it.put("edit.txt", lines(&[(5, "FIVE")]));
+        fs::remove_file(it.root.join("w/site/gone.txt")).unwrap();
+        it.put(odd, "a\nb\n");
+        it.put("bin", b"\0\x02\x03");
+        it.put(".env", "KEY=other0other0\n");
+        it.put("deep/untracked.txt", "1\n2\n3");
+    });
+    let tab = it.opens(None);
+    let odd_row = format!("Modified {odd} +1 -0");
+    let all = [
+        "Modified .env +1 -1 secret",
+        "Modified bin binary",
+        "Modified edit.txt +1 -1",
+        "Modified part.txt staged in part +2 -2",
+        &odd_row,
+        "Added added.txt staged +1 -0",
+        "Deleted gone.txt +0 -1",
+        "Renamed new name.txt from old.txt staged +0 -0",
+        "Untracked deep/untracked.txt +3 -0",
+        "Added committed.txt +2 -0 committed",
+    ];
+    let list = it.list(tab);
+    assert_eq!(list.files.iter().map(told).collect::<Vec<_>>(), all);
+    assert_eq!((list.branch.unwrap().as_str(), list.default_branch.unwrap().as_str(), list.ahead.unwrap().get(), list.problem, list.truncated), ("topic", "main", 1, None, false));
+    // Another way to the same checkout is the same tab, and a file that is named is the one that is chosen
+    assert_eq!(it.opens(Some("w/site/deep/untracked.txt")), tab);
+    let (rows, selected, diff) = it.sees(None);
+    assert_eq!((rows.len(), selected.unwrap().file, diff.text.as_str(), diff.loading), (10, is("deep/untracked.txt", GitState::Untracked), "@@ -0,0 +1,3 @@ new file\n+1\n+2\n+3\n", false));
+    for (file, staged, has, hasnt) in [("part.txt", true, "+TWO", "EIGHTEEN"), ("part.txt", false, "+EIGHTEEN", "+TWO"), (odd, false, "+b", "+++")] {
+        let text = it.diff(tab, &is(file, GitState::Modified), staged);
+        assert!(text.starts_with("@@ ") && text.contains(has) && !text.contains(hasnt), "{file}: {text}");
+    }
+    for (file, note) in [(".env", "key or a password"), ("bin", "binary")] {
+        assert_eq!(it.diff(tab, &is(file, GitState::Modified), false), "");
+        let note_is = it.sees(None).2.note.unwrap();
+        assert!(note_is.as_str().contains(note), "{note_is:?}");
+    }
+
+    // A browser has a choice of its own, isn't told that there is a secret, and can't choose that: then all stays as it was.
+    let mut page = it.desk.browser();
+    let choice = |path: &str| ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Modified), scope: ChangeScope::Uncommitted, staged: false } };
+    it.asks(&mut page, choice("edit.txt"), false).unwrap();
+    assert_eq!(it.asks(&mut page, choice(".env"), false).unwrap_err().code(), ErrorCode::Stale);
+    it.settles();
+    let (rows, selected, diff) = it.sees(Some(&page));
+    assert_eq!((rows.len(), selected.unwrap().file.path.as_str()), (9, "edit.txt"));
+    assert!(diff.text.contains("+FIVE"));
+    assert_eq!(it.sees(None).1.unwrap().file.path, "bin");
+    let listed = it.asks(&mut page, ChangesList { tab: Some(tab), path: None }, false).unwrap();
+    assert!(!listed.root.as_str().starts_with(it.root.to_str().unwrap()), "{:?}", listed.root);
+
+    // What is chosen goes, and the next one is chosen
+    it.git("w/site", &["checkout", "-q", "--", "bin"]);
+    it.list(tab);
+    assert_eq!(it.sees(None).1.unwrap().file.path, ".env");
+}
+
+/// An answer counts only for what is looked at now, and what can't be read is told, beside what was known.
+#[test]
+fn what_comes_late_or_not_at_all_is_never_shown_as_what_is_there() {
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.put("b.txt", "b\n");
+        it.commits("first");
+        it.put("a.txt", "AAA\n");
+        it.put("b.txt", "BBB\n");
+    });
+    let tab = it.opens(None);
+    let mut window = it.window();
+    let choice = |path: &str| ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Modified), scope: ChangeScope::Uncommitted, staged: false } };
+    it.desk.asks(&mut window, choice("b.txt"));
+    let first = *it.desk.there.0.borrow().jobs.keys().next().unwrap();
+    assert_eq!(it.sees(Some(&window)).2, DiffView { text: String::new(), loading: true, note: None });
+    it.desk.asks(&mut window, choice("a.txt"));
+    if it.desk.there.0.borrow().jobs.contains_key(&first) {
+        it.desk.works_in(first, true);
+    }
+    assert_eq!(it.sees(Some(&window)).2.text, "");
+    it.works();
+    assert!(it.sees(Some(&window)).2.text.contains("+AAA"));
+    it.window = Some(window);
+
+    // Git says nothing any more
+    fs::rename(it.root.join("w/site/.git/objects"), it.root.join("w/objects")).unwrap();
+    let list = it.list(tab);
+    assert!(list.files.len() == 2 && list.problem.is_some(), "{list:?}");
+    fs::rename(it.root.join("w/objects"), it.root.join("w/site/.git/objects")).unwrap();
+    assert_eq!(it.list(tab).problem, None);
+    // Where nothing was known there is no list
+    fs::create_dir(it.root.join("w/plain")).unwrap();
+    it.project("w/plain");
+    assert_eq!(it.does(ChangesOpen { session: Some(SessionId::here(1)), path: None }).unwrap_err().code(), ErrorCode::NotFound);
+}
+
+// ---- what the user does with it
+
+fn stage(tab: TabId, file: &str, state: GitState) -> ChangesStage {
+    ChangesStage { tab, file: is(file, state), hunk: None }
+}
+fn unstage(tab: TabId, file: &str, state: GitState) -> ChangesUnstage {
+    ChangesUnstage { tab, file: is(file, state), hunk: None }
+}
+fn hunk_of(text: &str, with: &str) -> Line {
+    let mut head = "";
+    for line in text.lines() {
+        if line.starts_with("@@ ") {
+            head = line;
+        }
+        if line.contains(with) {
+            return Line::cleaned(head);
+        }
+    }
+    panic!("{with} isn't in {text}");
+}
+
+/// v1's `changes_stage…`: a whole file of each kind goes into the index and out of it again, and nothing else of the index changes.
+#[test]
+fn staging_and_unstaging_take_all_of_one_file_and_nothing_else() {
+    for has_commit in [true, false] {
+        let mut it = Machine::new(|it| {
+            if has_commit {
+                for path in ["edit.txt", "gone.txt", "old.txt", "was-a-file"] {
+                    it.put(path, lines(&[(1, path)]));
+                }
+                it.commits("first");
+                it.put("edit.txt", "other\n");
+                fs::remove_file(it.root.join("w/site/gone.txt")).unwrap();
+                fs::remove_file(it.root.join("w/site/was-a-file")).unwrap();
+                it.put("was-a-file/in it.txt", "in a folder\n");
+            }
+            it.put("new *.txt", "new\n");
+            it.put("new b.txt", "also\n");
+            it.put("staged.txt", "staged\n");
+            it.git("w/site", &["add", "staged.txt"]);
+        });
+        let tab = it.opens(None);
+        let index = |it: &Machine| it.git("w/site", &["ls-files", "--stage"]);
+        let before = index(&it);
+        let mut all = vec![("new *.txt", GitState::Untracked)];
+        if has_commit {
+            all.extend([("edit.txt", GitState::Modified), ("gone.txt", GitState::Deleted), ("was-a-file", GitState::Deleted)]);
+        }
+        for (path, state) in all {
+            let now = if state == GitState::Untracked { GitState::Added } else { state };
+            assert_eq!(it.does(unstage(tab, path, state)).unwrap_err().code(), ErrorCode::AlreadyDone);
+            it.does(stage(tab, path, state)).unwrap();
+            let rows = it.rows(tab);
+            assert!(rows.iter().any(|row| row.starts_with(&format!("{now:?} {path} staged"))), "{path}: {rows:?}");
+            assert_eq!(it.git("w/site", &["diff", "--cached", "--name-only", "--no-renames"]).lines().count(), 2, "{path}");
+            assert_eq!(it.does(stage(tab, path, now)).unwrap_err().code(), ErrorCode::AlreadyDone);
+            it.does(unstage(tab, path, now)).unwrap();
+            assert_eq!(index(&it), before, "{path}");
+        }
+        if has_commit {
+            // both names of one that was renamed
+            it.git("w/site", &["mv", "old.txt", "renamed.txt"]);
+            it.list(tab);
+            it.does(unstage(tab, "renamed.txt", GitState::Renamed)).unwrap();
+            assert_eq!(index(&it), before);
+        }
+        assert_eq!(it.does(stage(tab, "nothing.txt", GitState::Modified)).unwrap_err().code(), ErrorCode::Stale);
+    }
+}
+
+/// v1's cases of `diff_view_test`: one hunk goes into the index and comes out again, in a file whose name git writes in quotes; and what
+/// isn't as it was shown is refused, also if its `@@` line is the same.
+#[test]
+fn a_part_of_a_file_is_staged_only_as_it_was_shown() {
+    for path in ["a.txt", "deep/ü \"q\"\t\\ name.txt"] {
+        let mut it = Machine::new(|it| {
+            it.put(path, lines(&[]).trim_end());
+            it.put("old.txt", lines(&[(1, "of the renamed")]));
+            it.put("empty.txt", "");
+            it.commits("first");
+            it.put(path, lines(&[(2, "TWO"), (20, "TWENTY")]).trim_end());
+            it.git("w/site", &["mv", "old.txt", "renamed.txt"]);
+            it.put("renamed.txt", lines(&[(1, "of the renamed"), (3, "THREE"), (15, "FIFTEEN")]));
+            it.git("w/site", &["add", "renamed.txt"]);
+            it.put("empty.txt", "text\n");
+        });
+        let tab = it.opens(None);
+        let cached = |it: &Machine, path: &str| it.git("w/site", &["-c", "diff.noprefix=false", "diff", "--cached", "-U0", "--", path]);
+        let part = |path: &str, state, hunk: &Line| (ChangesStage { tab, file: is(path, state), hunk: Some(hunk.clone()) }, ChangesUnstage { tab, file: is(path, state), hunk: Some(hunk.clone()) });
+        let file = is(path, GitState::Modified);
+
+        let text = it.diff(tab, &file, false);
+        let (two, twenty) = (hunk_of(&text, "+TWO"), hunk_of(&text, "+TWENTY"));
+        it.does(part(path, GitState::Modified, &twenty).0).unwrap();
+        assert!(cached(&it, path).contains("+TWENTY") && !cached(&it, path).contains("+TWO\n"));
+        let text = it.diff(tab, &file, true);
+        assert!(text.contains("+TWENTY") && !text.contains("+TWO\n"), "{text}");
+        it.does(part(path, GitState::Modified, &hunk_of(&text, "+TWENTY")).1).unwrap();
+        assert_eq!(cached(&it, path), "");
+
+        // Of the user's file nothing changes, and what changed since it was shown isn't staged
+        it.diff(tab, &file, false);
+        let other = lines(&[(2, "OTHER"), (20, "TWENTY")]);
+        it.put(path, other.trim_end());
+        assert_eq!(it.does(part(path, GitState::Modified, &two).0).unwrap_err().code(), ErrorCode::Stale);
+        assert_eq!(cached(&it, path), "");
+        assert_eq!(fs::read_to_string(it.root.join("w/site").join(path)).unwrap(), other.trim_end());
+
+        // Of one that was renamed the name stays staged
+        let text = it.diff(tab, &is("renamed.txt", GitState::Renamed), true);
+        it.does(part("renamed.txt", GitState::Renamed, &hunk_of(&text, "+THREE")).1).unwrap();
+        let left = it.git("w/site", &["diff", "--cached", "-M", "-U0", "--", "old.txt", "renamed.txt"]);
+        assert!(left.contains("rename to renamed.txt") && left.contains("+FIFTEEN") && !left.contains("+THREE"), "{left}");
+        // One that was empty
+        let text = it.diff(tab, &is("empty.txt", GitState::Modified), false);
+        it.does(part("empty.txt", GitState::Modified, &hunk_of(&text, "+text")).0).unwrap();
+        assert!(cached(&it, "empty.txt").contains("+text"));
+    }
+}
+
+/// v1's `changes_commit…`: hooks run as in a terminal, and what they refuse isn't committed. Meanwhile nothing else is done there, in
+/// whichever tab, and it is done also if whoever asked has gone.
+#[test]
+fn one_thing_is_done_at_a_time_and_a_commit_runs_the_users_hooks() {
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.commits("first");
+        it.put("a.txt", "AAA\n");
+        it.put("b.txt", "b\n");
+        let hook = it.root.join("w/site/.git/hooks/commit-msg");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\ngrep -q good \"$1\" || { echo 'the hook says no' >&2; exit 1; }\n").unwrap();
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    });
+    let tab = it.opens(None);
+    let commit = |message: &str| ChangesCommit { tab, message: deckhand_protocol::text::Text::new(message).unwrap() };
+    assert_eq!(it.does(commit("good")).unwrap_err().code(), ErrorCode::NotNow);
+
+    let mut page = it.desk.browser();
+    let mut window = it.window();
+    it.desk.asks(&mut window, stage(tab, "a.txt", GitState::Modified));
+    it.desk.hangs_up(&window);
+    it.desk.hears(&mut page);
+    it.desk.asks(&mut page, stage(tab, "b.txt", GitState::Untracked));
+    assert_eq!(it.desk.answer(&mut page), Heard::Refused(ErrorCode::Busy));
+    it.settles();
+    assert_eq!(it.rows(tab), ["Modified a.txt staged +1 -1", "Untracked b.txt +1 -0"]);
+
+    let head = |it: &Machine| it.git("w/site", &["log", "-1", "--format=%s"]);
+    let refused = it.does(commit("bad")).unwrap_err();
+    assert!(refused.code() == ErrorCode::ProgramFailed && refused.message().contains("the hook says no"), "{refused:?}");
+    assert_eq!((head(&it).trim(), it.does(commit("  \n")).unwrap_err().code()), ("first", ErrorCode::BadArguments));
+    it.does(commit("good\n\nwith more")).unwrap();
+    assert_eq!((head(&it).trim(), it.rows(tab)), ("good", vec!["Untracked b.txt +1 -0".to_string()]));
+}
+/// v1's `changes_commit_timeout…`. (That the hooks end with it, and that the lock stays, is in `deckhand-files`.)
+#[test]
+fn a_commit_that_was_ended_says_what_is_there_now() {
+    use crate::engine::io::git::{Committed, Did, End, Head};
+    let lock = || Some(place("/w/site/.git/index.lock"));
+    let says = |head, end| {
+        let did = Did { ran: answers::ran(end, "running the tests\n"), left: lock() };
+        super::super::stage::came_of(Committed { head, did }).map_err(|why| (why.code(), why.message().to_owned()))
+    };
+    assert_eq!(says(Head::New("c".into()), End::TimeUp), Ok(()));
+    let (code, words) = says(Head::AsBefore, End::TimeUp).unwrap_err();
+    assert!(code == ErrorCode::Timeout && words.contains("Nothing was committed") && words.contains("running the tests") && words.contains("index.lock"), "{words}");
+    assert_eq!(says(Head::AsBefore, End::Code(0)).unwrap_err().0, ErrorCode::ProgramFailed);
+}
+
+/// What is easily taken for something else: a name that is in the list twice, a secret under a new name, a program that was deleted, a
+/// repository in this one.
+#[test]
+fn a_change_is_known_by_what_it_is_and_not_by_its_name_alone() {
+    let mut it = Machine::new(|it| {
+        it.put(".env.prod", "PROD=hunter2hunter2\n");
+        it.put(".env", "KEY=hunter2hunter2\n");
+        it.put("run.sh", "#!/bin/sh\n");
+        it.put("twice.txt", "committed\n");
+        fs::set_permissions(it.root.join("w/site/run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        it.commits("first");
+        it.git("w/site", &["switch", "-qc", "topic"]);
+        it.git("w/site", &["mv", ".env.prod", "plain prod.txt"]);
+        it.commits("renamed");
+        it.git("w/site", &["mv", ".env", "plain.txt"]);
+        it.git("w/site", &["rm", "-q", "run.sh"]);
+        it.git("w/site", &["rm", "-q", "--cached", "twice.txt"]);
+        it.put("twice.txt", "mine\n");
+        it.put("inner/x.txt", "x\n");
+        it.git("w/site/inner", &["init", "-q"]);
+    });
+    let tab = it.opens(None);
+    let all = [
+        "Deleted run.sh staged +0 -1",
+        "Deleted twice.txt staged +0 -1",
+        "Renamed plain.txt from .env staged +0 -0 secret",
+        "Untracked inner/",
+        "Untracked twice.txt +1 -0",
+        "Renamed plain prod.txt from .env.prod +0 -0 committed secret",
+    ];
+    assert_eq!(it.rows(tab), all);
+    for (scope, path) in [(ChangeScope::Uncommitted, "plain.txt"), (ChangeScope::Committed, "plain prod.txt")] {
+        it.does(ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Renamed), scope, staged: false } }).unwrap();
+        let DiffView { text, note, .. } = it.sees(None).2;
+        assert!(text.is_empty() && note.unwrap().as_str().contains("a key or a password"), "{path}");
+    }
+    let discard = |path: &str, state| ChangesDiscard { tab, file: is(path, state), trash: Some(true) };
+    assert_eq!(it.does(discard("inner/", GitState::Untracked)).unwrap_err().code(), ErrorCode::NotNow);
+    // The deleted one can't come back over the new one, so that goes first
+    assert_eq!(it.does(discard("twice.txt", GitState::Deleted)).unwrap_err().code(), ErrorCode::AlreadyExists);
+    it.does(discard("twice.txt", GitState::Untracked)).unwrap();
+    it.does(discard("twice.txt", GitState::Deleted)).unwrap();
+    assert_eq!(fs::read_to_string(it.root.join("w/site/twice.txt")).unwrap(), "committed\n");
+    // A hunk of a file that is gone is all of it, and it comes back as the program that it was
+    let text = it.diff(tab, &is("run.sh", GitState::Deleted), true);
+    it.does(ChangesUnstage { hunk: Some(hunk_of(&text, "-#!/bin/sh")), ..unstage(tab, "run.sh", GitState::Deleted) }).unwrap();
+    assert!(it.git("w/site", &["ls-files", "--stage", "run.sh"]).starts_with("100755"));
+}
+
+/// v1's `changes_refresh_is_debounced`: of many changes on the disk one look comes, and none if nobody has it in front of them.
+#[test]
+fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.commits("first");
+    });
+    let tab = it.opens(None);
+    it.settles();
+    it.put("a.txt", "b\n");
+    let at = it.at("w/site/a.txt");
+    let reads = |it: &mut Machine| {
+        let mut times = 0;
+        for _ in 0..30 {
+            it.desk.does(|cx| super::super::changed(cx, &at));
+            it.desk.later(Duration::from_millis(100));
+            times += usize::from(it.desk.is_at_work("changes") || it.desk.is_at_work("Reads"));
+            it.works();
+        }
+        it.settles();
+        times
+    };
+    let times = reads(&mut it);
+    assert!((1..=4).contains(&times), "{times} (3 s, at most one look in 1.5 s, each with a diff)");
+    assert_eq!(it.sees(None).0, ["Modified a.txt +1 -1"]);
+    // Whoever is gone for good looks at nothing, nor does whoever closed the tab
+    let window = it.window();
+    it.desk.is_needed();
+    it.desk.hangs_up(&window);
+    it.desk.later(Duration::from_secs(2 * 60 * 60));
+    assert_eq!((reads(&mut it), it.desk.model().workspace.chosen.len()), (0, 0));
+    assert_eq!(it.opens(None), tab);
+    assert_ne!(reads(&mut it), 0);
+    it.does(deckhand_protocol::command::desk::TabClose { tab, comments: None, unsaved: None }).unwrap();
+    assert_eq!(reads(&mut it), 0);
+    it.put("a.txt", "a\n");
+    let tab = it.opens(None);
+    assert_eq!(it.rows(tab), Vec::<String>::new());
+}

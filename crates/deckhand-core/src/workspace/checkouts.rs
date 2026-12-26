@@ -1,5 +1,5 @@
 //! The checkouts of a repository, as its own files have them: which folders those are, and who gets at them. What is shown of each, git
-//! says itself (`super::git_says`); until then it is left out.
+//! says itself (`says`), once after each look that a list is wanted of; until then it is left out.
 //!
 //! **Each repository is looked at once at a time,** whoever asks and for whichever of its folders, and only when somebody does. Between two
 //! looks are two seconds: what is wanted sooner is put off, and never lost. Whoever asks gets what a look saw that began after they
@@ -11,7 +11,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     authority::{Is, Target},
     command::{
-        desk::{Done, WorktreeList, WorktreeListReply, WorktreeRow},
+        desk::{BranchRow, Done, WorktreeGit, WorktreeList, WorktreeListReply, WorktreeRow},
         files::FileTreeSetRoot,
     },
     error::{ErrorCode, Refusal},
@@ -24,9 +24,12 @@ use super::{
     git::{Checkout, Lacks, Repository},
     reach,
     roots::viewer,
+    rounds::Rounds,
+    says::{Asks, Said},
 };
 use crate::{
     engine::{Cx, Handle, Outcome, Step, UnitNo, io::files::Id, on},
+    launch,
     limits::TREE_ROOTS_MAX,
     model::place::Place,
     views::See,
@@ -39,19 +42,19 @@ pub struct Known {
     pub is: Option<Id>,
     pub checkouts: Vec<Checkout>,
     pub lacks: Option<Lacks>,
-    /// The last look that is over, whatever it saw. How old an answer is, it alone says.
-    over: Option<Sent>,
-    /// The one that is under way.
-    looks: Option<Sent>,
-    /// The next one begins no sooner, whether the last found room or not.
-    next: Moment,
-    /// When somebody last said that something in it changed.
-    changed: Option<UnitNo>,
-    /// Somebody waits for a look that hasn't begun.
-    wanted: bool,
+    rounds: Rounds,
+    says: Says,
 }
-/// When a look began, by both clocks.
-type Sent = (UnitNo, Moment);
+/// What git said of all of it, right after a look.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Says {
+    /// When that look began.
+    after: Option<UnitNo>,
+    /// The repository itself, if it is bare: then no folder is its main checkout.
+    bare: Option<WorktreeGit>,
+    branches: Vec<BranchRow>,
+    default_branch: Option<Line>,
+}
 /// Between two looks at one repository. (v1: `WT_GAP`)
 const GAP: Duration = Duration::from_secs(2);
 const LIST_WAIT: Duration = Duration::from_secs(60);
@@ -59,31 +62,26 @@ const LIST_WAIT: Duration = Duration::from_secs(60);
 impl Known {
     /// One that nobody has read yet.
     pub fn wanted() -> Self {
-        Self { wanted: true, ..Self::default() }
+        Self { rounds: Rounds { wanted: true, ..Rounds::default() }, ..Self::default() }
     }
     pub fn sees(&mut self, saw: &Result<Option<Repository>, Refusal>) {
-        self.over = self.looks.take();
+        self.rounds.end();
         match saw {
             Ok(Some(now)) => {
                 let before = std::mem::take(&mut self.checkouts);
                 // (another repository can have been put in its place)
                 let before = if self.is == Some(now.is) { before } else { vec![] };
+                if self.is != Some(now.is) {
+                    self.says = Says::default();
+                }
                 (self.is, self.lacks, self.checkouts) = (Some(now.is), now.lacks(), now.clone().after(before).checkouts);
             }
-            Ok(None) => (self.is, self.lacks, self.checkouts) = (None, None, vec![]),
+            Ok(None) => (self.is, self.lacks, self.checkouts, self.says) = (None, None, vec![], Says::default()),
             Err(_) => {
                 self.lacks = Some(Lacks::Unread);
                 self.checkouts.iter_mut().for_each(|it| it.sure = false);
             }
         }
-    }
-    /// This look, if nobody said that something changed after it began.
-    fn still(&self, look: Option<Sent>) -> Option<Sent> {
-        look.filter(|(began, _)| self.changed.is_none_or(|changed| changed < *began))
-    }
-    /// When the look may begin that somebody wants.
-    fn next(&self) -> Option<Moment> {
-        (self.wanted && self.looks.is_none()).then_some(self.next)
     }
 }
 
@@ -91,7 +89,7 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     let now = cx.unit();
     cx.model.workspace.repositories.change_each(|common, known| {
         if common.way_to(place).is_some() || known.checkouts.iter().any(|it| it.folder.way_to(place).is_some()) {
-            known.changed = Some(now);
+            known.rounds.changed = Some(now);
         }
     });
 }
@@ -101,7 +99,7 @@ pub fn drop_lost(cx: &mut Cx<'_>) {
     let is_lost = |base: &Place, shown: &Shown| {
         let Some(looked) = it.looked(base).filter(|looked| it.is_git_sure(base) && looked.is.is_some()) else { return false };
         let Some((_, common)) = &looked.git.of else { return true };
-        let known = it.repositories.get(common).filter(|known| known.over.is_some() && known.lacks.is_none());
+        let known = it.repositories.get(common).filter(|known| known.rounds.over.is_some() && known.lacks.is_none());
         known.is_some() && !it.on_record(homes, base).any(|it| it.folder == shown.folder)
     };
     let lost: Vec<_> = it.trees.iter().filter(|((_, base), shown)| is_lost(base, shown)).map(|(key, _)| key.clone()).collect();
@@ -111,14 +109,14 @@ pub fn drop_lost(cx: &mut Cx<'_>) {
 // ---- looking
 
 pub fn next(it: &super::Workspace) -> Option<Moment> {
-    it.repositories.iter().filter_map(|(_, known)| known.next()).min()
+    it.repositories.iter().filter_map(|(_, known)| known.rounds.next()).min()
 }
 /// Begins to look at each repository that somebody wants, if its time has come. Its folders are looked at, too: whether they still belong
 /// to it.
 pub fn begin(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
     let it = &cx.model.workspace;
-    let repositories: BTreeSet<Place> = it.repositories.iter().filter(|(_, known)| known.next().is_some_and(|at| at <= now)).map(|(common, _)| common.clone()).collect();
+    let repositories: BTreeSet<Place> = it.repositories.iter().filter(|(_, known)| known.rounds.next().is_some_and(|at| at <= now)).map(|(common, _)| common.clone()).collect();
     if repositories.is_empty() {
         return;
     }
@@ -128,13 +126,16 @@ pub fn begin(cx: &mut Cx<'_>) {
     let sent = folders::begin(cx, looks).is_ok().then(|| (cx.unit(), now));
     for common in &repositories {
         let known = cx.model.workspace.repositories.change(common).expect("just seen");
-        // (without room it is wanted still)
-        (known.looks, known.wanted, known.next) = (sent, sent.is_none(), now.after(GAP));
+        known.rounds.begin(sent, now.after(GAP));
     }
 }
 /// Somebody wants to know what these repositories have now. A look that is under way says it, if nothing changed since it began.
 pub fn want(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
-    cx.model.workspace.repositories.change_each(|common, known| known.wanted |= which(common) && known.still(known.looks).is_none());
+    cx.model.workspace.repositories.change_each(|common, known| {
+        if which(common) {
+            known.rounds.want();
+        }
+    });
     begin(cx);
 }
 fn repository_of<'a>(cx: &'a Cx<'_>, base: &Place) -> Option<(&'a Place, &'a Known)> {
@@ -143,7 +144,7 @@ fn repository_of<'a>(cx: &'a Cx<'_>, base: &Place) -> Option<(&'a Place, &'a Kno
 }
 /// What is known of the repository of this folder is only moments old.
 fn is_new(cx: &Cx<'_>, base: &Place) -> bool {
-    let is_new = |known: &Known| known.lacks != Some(Lacks::Unread) && known.still(known.over).is_some_and(|(_, sent)| cx.now().mono.since(sent) < GAP);
+    let is_new = |known: &Known| known.lacks != Some(Lacks::Unread) && known.rounds.is_new(cx.now().mono, GAP);
     cx.model.workspace.is_git_sure(base) && repository_of(cx, base).is_some_and(|(_, known)| is_new(known))
 }
 
@@ -170,7 +171,7 @@ impl Wants {
         self.base = cx.model.workspace.real_name(&self.base);
         let Some(common) = repository_of(cx, &self.base).map(|(common, _)| common.clone()).filter(|now| self.of.as_ref() != Some(now)) else { return false };
         want(cx, |it| *it == common);
-        let looks = cx.model.workspace.repositories.get(&common).and_then(|known| known.still(known.looks));
+        let looks = cx.model.workspace.repositories.get(&common).and_then(|known| known.rounds.still(known.rounds.looks));
         (self.from, self.of) = (looks.map_or(cx.unit(), |(began, _)| began), Some(common));
         true
     }
@@ -212,7 +213,7 @@ impl Handle for WorktreeList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<WorktreeListReply> {
         let base = base_of(cx, self.path.as_ref())?;
         if is_new(cx, &base) {
-            return reply(cx, &base).map(Into::into);
+            return asks_git(cx, base);
         }
         let wants = Wants::new(cx, base)?;
         cx.wait(on::word(wants.left(cx)), Lists(wants))
@@ -230,19 +231,73 @@ impl Step for Lists {
             return cx.wait(on::word(self.0.left(cx)), self);
         }
         reach(cx.model, cx.caller, &self.0.base, For::List)?;
-        reply(cx, &self.0.base).map(Into::into)
+        asks_git(cx, self.0.base)
     }
 }
-fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
+/// Answers with what git says, too: it is asked once after each look. As long as nobody knows the user's own environment, it can't be.
+fn asks_git(cx: &mut Cx<'_>, base: Place) -> Outcome<WorktreeListReply> {
+    let asks = repository_of(cx, &base).filter(|(_, known)| known.says.after != known.rounds.over.map(|(began, _)| began));
+    let asks = asks.and_then(|(common, known)| {
+        let checkouts: Vec<_> = known.checkouts.iter().filter(|it| it.sure).filter_map(|it| Some((it.folder.clone(), it.is?))).collect();
+        Some((Asks { git: launch::git(cx).ok()?, common: common.clone(), checkouts }, known.is?, known.rounds.over?.0))
+    });
+    match asks {
+        Some((asks, is, after)) if !asks.checkouts.is_empty() => {
+            let common = asks.common.clone();
+            cx.wait(on::work(asks), HasSaid { base, common, is, after })
+        }
+        _ => reply(cx, &base, None).map(Into::into),
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct HasSaid {
+    base: Place,
+    common: Place,
+    /// The very repository, and when the look at it began.
+    is: Id,
+    after: UnitNo,
+}
+impl Step for HasSaid {
+    type Came = Said;
+    type Reply = WorktreeListReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Said, Refusal>) -> Outcome<WorktreeListReply> {
+        reach(cx.model, cx.caller, &self.base, For::List)?;
+        let why = came.as_ref().err().cloned();
+        if let Ok(said) = came
+            && let Some(known) = cx.model.workspace.repositories.change(&self.common).filter(|known| known.is == Some(self.is))
+        {
+            known.said(said, self.after);
+        }
+        reply(cx, &self.base, why.as_ref()).map(Into::into)
+    }
+}
+impl Known {
+    /// Of a checkout it counts only if that is still the very one.
+    fn said(&mut self, said: Said, after: UnitNo) {
+        let Said { records, work, branches, default_branch } = said;
+        let bare = records.first().filter(|it| it.git.bare).map(|it| it.git.clone());
+        for it in &mut self.checkouts {
+            if let Some(record) = records.iter().find(|record| record.folder.as_ref() == Some(&it.folder)) {
+                it.git = Some(WorktreeGit { missing: it.is.is_none(), ..record.git.clone() });
+            }
+            it.work = work.iter().find(|((folder, is), _)| *folder == it.folder && Some(*is) == it.is).map(|(_, work)| work.clone());
+        }
+        self.says = Says { after: Some(after), bare, branches, default_branch };
+    }
+}
+/// `why`: git was asked, and said nothing.
+fn reply(cx: &mut Cx<'_>, base: &Place, why: Option<&Refusal>) -> Result<WorktreeListReply, Refusal> {
     let is_sure = cx.model.workspace.is_git_sure(base);
-    let Some((_, known)) = repository_of(cx, base) else {
+    let Some((common, known)) = repository_of(cx, base) else {
         let named = cx.see().named(base);
         return Err(match is_sure {
             true => Refusal::new(ErrorCode::NotFound, format!("{named} is in no git repository.")),
             false => Refusal::new(ErrorCode::NotReadable, format!("Nobody could look at {named} just now.")),
         });
     };
-    let (known, lacks) = (known.checkouts.clone(), if is_sure { known.lacks } else { Some(Lacks::Unread) });
+    let (says, lacks) = (known.says.clone(), if is_sure { known.lacks } else { Some(Lacks::Unread) });
+    let bare = says.bare.map(|git| Checkout::bare(common.clone(), git));
+    let known: Vec<_> = bare.into_iter().chain(known.checkouts.iter().cloned()).collect();
     let is_elsewhere = cx.see().is_elsewhere();
     // (a browser can name one of those that a project may show, and gets no others)
     let others: Vec<Place> = cx.model.workspace.others_of(cx.model.engine.homes(), base).filter(|it| !it.guarded).map(|it| it.folder.clone()).collect();
@@ -256,16 +311,14 @@ fn reply(cx: &mut Cx<'_>, base: &Place) -> Result<WorktreeListReply, Refusal> {
         root: see.file(root),
         loading: false,
         worktrees: known.iter().filter(is_told).map(|it| row(&see, it)).collect(),
-        // (P4: only git tells them)
-        branches: vec![],
+        branches: says.branches,
         base: Some(see.file(base)),
-        default_branch: None,
-        problem: lacks.map(|lacks| {
-            Line::cleaned(match lacks {
-                Lacks::More => "This repository has more checkouts than are shown.",
-                Lacks::Unread => "Not all of it could be read just now, so this can be out of date.",
-            })
-        }),
+        default_branch: says.default_branch,
+        problem: match lacks {
+            Some(Lacks::More) => Some(Line::cleaned("This repository has more checkouts than are shown.")),
+            Some(Lacks::Unread) => Some(Line::cleaned("Not all of it could be read just now, so this can be out of date.")),
+            None => why.map(|why| Line::cleaned(see.refusal(why.clone()).message())),
+        },
     })
 }
 fn row(see: &See<'_>, it: &Checkout) -> WorktreeRow {

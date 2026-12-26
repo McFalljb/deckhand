@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// In a folder of its own, with nothing of this user's settings.
-fn git(home: &Path, folder: &Path, args: &[&str]) -> String {
+pub(super) fn git(home: &Path, folder: &Path, args: &[&str]) -> String {
     let mut git = Program::new("git");
     git.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).env("HOME", home).env("GIT_CONFIG_NOSYSTEM", "1").current_dir(folder);
     git.args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]).args(args);

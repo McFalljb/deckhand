@@ -808,10 +808,12 @@ fn an_escaped_field_name_still_identifies_its_value() {
             ("shell", json!({"command": ["psql", "-c", "UPDATE invoices SET settled = true"]}), false, "1 row changed"),
         ] {
             let answer = found(name, &arguments, Some(failed), &output).unwrap();
-            assert!(answer.contains(kept) && !answer.contains("orchid"), "{output}: {answer}");
+            assert!(answer.contains(kept) && !answer.contains("orchid") && !answer.contains("canary"), "{output}: {answer}");
         }
-        let answer = found("fetch", &json!(output), Some(true), "Error: 500").unwrap();
-        assert!(answer.starts_with("fetch: ") && !answer.contains("orchid"), "{output}: {answer}");
+        for arguments in [json!(output), json!({"body": output})] {
+            let answer = found("fetch", &arguments, Some(true), "Error: 500").unwrap();
+            assert!(answer.starts_with("fetch: ") && !answer.contains("orchid") && !answer.contains("canary"), "{output}: {answer}");
+        }
     }
 }
 

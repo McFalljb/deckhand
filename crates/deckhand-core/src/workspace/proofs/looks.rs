@@ -17,10 +17,10 @@ use crate::engine::{
 };
 
 /// Those that have looked and haven't said it yet.
-type Looked = Vec<(Slot, Result<Box<dyn Any + Send>, Refusal>)>;
+pub(super) type Looked = Vec<(Slot, Result<Box<dyn Any + Send>, Refusal>)>;
 
 /// One of the jobs that run looks at the disk as it is now.
-fn runs(desk: &Desk, disk: &Disk, looked: &mut Looked, which: usize) {
+pub(super) fn runs(desk: &Desk, disk: &Disk, looked: &mut Looked, which: usize) {
     let mut world = desk.there.0.borrow_mut();
     let slots: Vec<_> = world.jobs.keys().copied().collect();
     if slots.is_empty() {
@@ -32,7 +32,7 @@ fn runs(desk: &Desk, disk: &Disk, looked: &mut Looked, which: usize) {
     drop(world);
     looked.push((slot, job.run(&mut a_worker(disk.files()))));
 }
-fn comes(desk: &mut Desk, looked: &mut Looked, which: usize) {
+pub(super) fn comes(desk: &mut Desk, looked: &mut Looked, which: usize) {
     if !looked.is_empty() {
         let (slot, made) = looked.remove(which % looked.len());
         desk.turn(Event::Done { slot, made });
@@ -847,4 +847,25 @@ fn a_project_that_returns_takes_its_recent_folder_back() {
     assert!(desk.model().workspace.recent.get(&place("/w/site")).is_none());
     assert_eq!(super::super::tree_root(desk.model(), &Caller::UserHere {}, &place("/w/site")), &place("/w/fix"));
     assert!(result.is_err(), "the folder belongs to its project again");
+}
+
+#[test]
+fn even_a_lost_hint_after_the_first_read_is_settled() {
+    use crate::engine::io::Where;
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    disk.put("/w/site/before", "");
+    projects(&mut desk, ["/w/site"]);
+    looks(&mut desk);
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::FileTree]);
+    let mut held = vec![];
+    runs(&desk, &disk, &mut held, 0);
+    assert_eq!(held.len(), 1);
+    disk.rename("/w/site/before", "/w/site/after");
+    desk.turn(Event::OnDisk(Where::Anywhere));
+    comes(&mut desk, &mut held, 0);
+    super::trees::lists(&mut desk);
+    let seen = super::trees::view(&mut desk, &mut window);
+    assert_eq!(seen.tree.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["after"]);
 }

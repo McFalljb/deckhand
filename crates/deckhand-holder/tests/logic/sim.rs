@@ -930,6 +930,9 @@ impl Sim {
     }
 
     fn child(&mut self, c: usize, key: u64, of: Kind, record: ChildRecord) {
+        // (a core that came later may have read more by now)
+        let heard = self.cores[..=c].iter().filter_map(|core| core.seen.get(&key)?.output).max();
+        assert!(heard.unwrap_or(0) <= record.told, "a core has read {heard:?}, and the next one would answer it again: {record:?}");
         let (stored, did, core) = (&self.store[&key], &self.did[&key], &mut self.cores[c]);
         assert_eq!(of, kind(&self.scope, key));
         let seen = core.seen.entry(key).or_insert(Seen { record: None, output: None, flows: false, errors: 0, sent: 0, refused: false, was_full: false });

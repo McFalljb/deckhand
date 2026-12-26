@@ -1,6 +1,7 @@
 // What the work area shows of the store: the session on screen, its panes and its tabs. Nothing here
 // draws or sends.
 
+import { HARNESS_ICONS } from "../../lib/words.js";
 import { messageTo } from "../modals/agents.js";
 
 /** @typedef {import("../../lib/store.js").DeckhandState} State */
@@ -8,7 +9,6 @@ import { messageTo } from "../modals/agents.js";
 /** @typedef {"neutral" | "accent" | "success" | "warning" | "danger" | "info"} Tone */
 
 export const HARNESSES = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot" };
-const HARNESS_ICONS = { pi: "pi", claude: "claude", codex: "codex", agy: "antigravity", copilot: "copilot" };
 const KIND_ICONS = { shell: "terminal", terminal: "terminal", editor: "file", diff: "replace", changes: "replace", markdown: "book-open", image: "eye", browser: "browser", app: "app-tab", mod: "layout-dashboard", gpui: "layout-dashboard" };
 const KIND_NAMES = { shell: "Shell", editor: "Editor", changes: "Changes", markdown: "Markdown", browser: "Browser", app: "App" };
 
@@ -61,8 +61,6 @@ export const describe = (tab) =>
 /** What the pointer on a tab says: why it ended, its agent's model, else its whole name, which the strip cuts off. */
 export const tipOf = (tab) =>
   [tab.exit_message || (tab.model ? `${HARNESSES[tab.harness] ?? titleOf(tab)} · model ${tab.model}` : titleOf(tab)), tab.opened_by_mod && `Opened by mod ${tab.opened_by_mod}`].filter(Boolean).join(" · ");
-
-export const bytesText = (n = 0) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
 
 // ---- the session on screen ----
 

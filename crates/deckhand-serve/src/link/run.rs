@@ -20,6 +20,8 @@ use crate::{handover::GivesWay, holder, io::logs};
 
 /// So many ends of jobs are told in one round.
 const JOBS_A_ROUND: usize = 32;
+/// So long what the session holder said is carried out in one round. What is left then is the first of the next.
+const HOLDER_A_ROUND: Duration = Duration::from_millis(4);
 /// So long the end of a core waits for the session holder in all. That can stand still for twice two seconds itself, while it
 /// starts a core and while it asks the system who a window is; and on macOS a goodbye counts for nothing that nobody has read
 /// when the process is gone.
@@ -29,7 +31,7 @@ const GOODBYE: Duration = Duration::from_secs(5);
 pub struct Around {
     /// The clock that the core has, too.
     pub now: fn() -> Moment,
-    /// The next end of a job. Whoever has one wakes the loop ([`Links::waker`]).
+    /// The next end of a job, or what the watch saw. Whoever has one wakes the loop ([`Links::waker`]).
     pub ended: Box<dyn FnMut() -> Option<Event>>,
     /// Whether this core was told to end from outside. Whoever does that wakes the loop, too.
     pub is_told_to_end: Box<dyn Fn() -> bool>,
@@ -51,8 +53,7 @@ fn wait(links: &Links, holder: Option<&holder::Link>, most: Option<Duration>) ->
 /// One round after the other, until something ends it: what that is. An error: this core can't go on, and the next one goes on
 /// from its last commit.
 ///
-/// In each round everybody has a share: each client a message, the workers' jobs their ends, the session holder what a socket
-/// holds.
+/// In each round everybody has a share: each client a message, the workers' jobs their ends, the session holder its time.
 pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Ending, String> {
     let turn = |core: &mut Core, event| core.turn(event).map_err(|Broken| "a part of Deckhand broke off, and the next core goes on from what is stored".to_string());
     let holder = around.holder.as_ref();
@@ -77,8 +78,12 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         }
         if let Some(holder) = holder {
             holder.hear(was_due);
+            let until = (around.now)().after(HOLDER_A_ROUND);
             while let Some(said) = holder.next() {
                 turn(core, Event::Holder(said))?;
+                if (around.now)() >= until {
+                    break;
+                }
             }
         }
         let mut jobs = 0;

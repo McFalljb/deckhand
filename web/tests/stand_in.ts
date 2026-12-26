@@ -93,7 +93,7 @@ export class Program {
     this.child.on("close", () => ((this.hasEnded = true), this.wakes()));
     // Nothing of it keeps the tests from ending. While one waits for a line, its time limit does.
     this.child.unref();
-    for (const pipe of this.child.stdio) (pipe as Socket | null)?.unref();
+    for (const pipe of this.child.stdio) (pipe as Socket | null)?.unref?.(); // (bun's have none, and it doesn't wait for them)
   }
   /** The one of this file. */
   static get(): Program {

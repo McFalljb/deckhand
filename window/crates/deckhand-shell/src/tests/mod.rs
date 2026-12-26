@@ -130,7 +130,7 @@ impl Rig {
 
     fn on(mut cx: HeadlessAppContext, defaults: &[(String, String)], user: &[(String, String)], watch: Watch) -> Self {
         let (own, theirs) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-        for name in ["lib/store.js", "lib/zustand.js", "layouts/main.json", "keys.json"] {
+        for name in ["lib/store.js", "lib/words.js", "lib/zustand.js", "layouts/main.json", "keys.json"] {
             write(own.path(), &[(name, &fs::read_to_string(format!("{DEFAULTS}/{name}")).unwrap())]);
         }
         for (root, files) in [(&own, defaults), (&theirs, user)] {

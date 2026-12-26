@@ -1,425 +1,11 @@
-// The IDE drawer and the overlays, over the window's own store and a `deckhand-ui` that writes down
-// what it is told. Every command they send is held to the core's own list as it is sent. The real runtime
-// loads them in `cargo test -p deckhand-shell -- check` and `deckhand check`.
-
+// The IDE drawer. (What draws them: ide.ts.)
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
-
-const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-const { applyViewDelta, applyViewFull, store } = lib;
-const ROOT = new URL("..", import.meta.url).pathname;
-const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
-const KIT = read("types/deckhand-ui.d.ts");
-const DECKHAND = read("types/deckhand.d.ts");
-const PROTOCOL = read("../../docs/PROTOCOL.md");
-const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js", "overlays/recent.js"];
-const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
-
-// ---- the core's commands ----
-
-const COMMANDS = new Map(
-  [...DECKHAND.matchAll(/^    "([\w.]+)": \{(.*)\};$/gm)].map(([, type, fields]) => [type, [...fields.matchAll(/"(\w+)"(\??):/g)].map(([, name, optional]) => ({ name, optional: optional === "?" }))]),
-);
-/** What the core has beyond the released schema the types are made from; docs/PROTOCOL.md has to say so. */
-const SINCE: Record<string, string[]> = {
-  changes_stage: ["status"],
-  changes_unstage: ["status"],
-  changes_discard: ["status"],
-  new_claude_session: ["harness"],
-};
-
-/** The window's own (provider.rs), which are no commands of the core's. */
-const OWN: Record<string, string[]> = { save_and_rename: ["from", "to"], harness_install: ["item", "command"] };
-
-function assertCommand({ type, ...args }: any) {
-  if (OWN[type]) return expect(Object.keys(args)).toEqual(OWN[type]);
-  const known = COMMANDS.get(type);
-  if (!known && !SINCE[type]) throw new Error(`the core has no command ${type}`);
-  const fields = [...(known ?? []).map((one) => one.name), ...(SINCE[type] ?? [])];
-  for (const [name, value] of Object.entries(args)) {
-    if (!fields.includes(name)) throw new Error(`${type} takes no ${name}`);
-    if (value === undefined || Number.isNaN(value)) throw new Error(`${type} was sent ${name}: ${value}`);
-  }
-  for (const { name, optional } of known ?? []) if (!optional && !(name in args)) throw new Error(`${type} needs ${name}`);
-}
-
-// ---- the window ----
-
-/** The icons in the window: its own, and the library's. Another name draws nothing. */
-const ICONS = new Set([...read("tests/library-icons.txt").split("\n"), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
-
-function assertIcon(name: unknown) {
-  if (!ICONS.has(name as string)) throw new Error(`no icon ${name} is built in`);
-}
-
-/** A handler as the window calls it: it may answer with a plain value alone, so not with a promise. */
-const handler = (name: string, given: any) => (...args: any[]) => {
-  const answer = given(...args);
-  if (answer !== null && ["object", "function"].includes(typeof answer)) throw new Error(`${name} answers ${answer}`);
-  return answer;
-};
-
-type Call = { name: string; args: any[] };
-type Drawn = { component: string; args: any[]; calls: Call[] };
-
-/** An element: every method is written down and gives it back; `when` runs its branch, as the real one. */
-function element(component: string, args: any[]): any {
-  const drawn: Drawn = { component, args, calls: [] };
-  const icon = { Icon: 0, IconButton: 1, TreeRow: 2 }[component];
-  if (icon !== undefined) assertIcon(args[icon]);
-  const self: any = new Proxy({}, {
-    get: (_, name) =>
-      name === "drawn" ? drawn : (...given: any[]) => {
-        if (name === "icon") assertIcon(given[0]);
-        drawn.calls.push({ name: String(name), args: given.map((one) => (String(name).startsWith("on_") ? handler(String(name), one) : one)) });
-        if (name === "when" && given[0]) given[1](self);
-        return self;
-      },
-  });
-  return self;
-}
-
-/** What was opened, in that order. */
-let layers: any[] = [];
-
-/** A state. One of a layer closes as the real one: its panel is drawn again, and hears of it after. */
-function state(kind: string, args: any[]) {
-  const heard: Record<string, ((event: any, cx: any) => void)[]> = {};
-  const self: any = {
-    kind, args, shown: false, dirty: false, items: [] as any[], options: [] as any[], focused: 0, on_close: undefined,
-    current: kind === "SelectState" ? null : (args[1] ?? ""),
-    value: () => self.current,
-    set_value(value: string) {
-      self.current = value;
-      self.fire("change");
-    },
-    fire: (event: string) => (heard[event] ?? []).forEach((one) => one({}, cx)),
-    focus: () => void self.focused++,
-    select_all() {},
-    on: (event: string, given: (event: any, cx: any) => void) => (heard[event] ??= []).push(handler(event, given)) > 0,
-    set_items: (items: any[]) => void (self.items = items),
-    set_options: (options: any[]) => void (self.options = options),
-    open: () => void ((self.shown = true), (layers = [...layers.filter((one) => one !== self), self])),
-    is_open: () => self.shown,
-    set_dirty: (dirty: boolean) => void (self.dirty = dirty),
-    leave(committed = false) {
-      self.shown = self.dirty = false;
-      last(named("FormModal", self)[0], "on_close")?.(committed, cx);
-    },
-    // with all that is over it, and not while one of those holds a draft: the user is asked about that
-    close() {
-      const over = layers.slice(layers.indexOf(self)).filter((one) => one.shown);
-      if (over.every((one) => !one.dirty)) for (const one of over.reverse()) one.dismiss();
-    },
-    dismiss: () => queueMicrotask(() => self.shown && self.leave()),
-    commit: () => (self.leave(true), true),
-  };
-  if (kind === "InputState") self.select_start = (length: number) => void (self.selected = self.current.slice(0, length));
-  if (kind === "TreeState") {
-    Object.assign(self, { is_focused: () => keyboard === self, focus: () => void (keyboard = self), leave: () => void (keyboard = null), bounds: () => ({ x: 10, y: 100, width: 300, height: 480, scrolled: 0 }) });
-    Object.assign(self, { reveal: (row: number) => void (self.revealed = row), set_dragged: (paths: string[]) => void (self.dragged = paths) });
-  }
-  if (kind === "MenuState") {
-    self.open = (items: any[], x: number, y: number) => {
-      for (const { icon } of items) if (icon) assertIcon(icon);
-      Object.assign(self, { shown: true, items, at: [x, y] });
-    };
-  }
-  if (kind === "RowListState") rowList(self);
-  if (kind === "PaletteState") {
-    // (gpui-shell's own limit)
-    const taken = (items: any[]) => {
-      if (items.reduce((sum, one) => sum + Object.keys(one).length, 0) > 1024) throw new RangeError("component delegate objects contain too many keys");
-      return items;
-    };
-    Object.assign(self, { query: "", settled: 0, settle: () => void self.settled++, set_query: (text: string) => void (self.query = text) });
-    self.set_items = (items: any[]) => void (self.items = taken(items));
-    self.append = (items: any[]) => void (self.items = [...self.items, ...taken(items)]);
-  }
-  // the palette has no way to be closed from a script
-  if (kind === "PaletteState") for (const name of ["close", "dismiss"]) delete self[name];
-  return self;
-}
-
-/** Its rows, which of them is selected, and what opening one tells the panel. */
-function rowList(self: any) {
-  Object.assign(self, { rows: [], chosen: null, folded: new Set() });
-  self.selected = () => self.chosen;
-  self.select = (id: string | null) => void (self.chosen = self.rows.some((one: any) => one.id === id) ? id : null);
-  // (gpui-shell's own limit)
-  const taken = (rows: any[]) => {
-    if (rows.reduce((sum, one) => sum + Object.keys(one).length, 0) > 1024) throw new RangeError("component delegate objects contain too many keys");
-    return rows;
-  };
-  self.set_rows = (rows: any[]) => void ((self.rows = taken(rows)), rows.some((one) => one.id === self.chosen) || (self.chosen = null));
-  self.append = (rows: any[]) => void (self.rows = [...self.rows, ...taken(rows)]);
-  self.step = (by: number, headings = false) => {
-    let heading = "";
-    const shown = self.rows.filter((one: any) => (one.heading && (heading = one.id), one.heading || !self.folded.has(heading)));
-    let at = shown.findIndex((one: any) => one.id === self.chosen);
-    if (at < 0 && by < 0) at = 0;
-    for (let i = 0; i < shown.length; i++) {
-      at = (at + by + shown.length) % shown.length;
-      if (headings || !shown[at].heading) return (self.chosen = shown[at].id);
-    }
-    return null;
-  };
-  self.open_selected = (aside = false) => last(named("RowList", self)[0], "on_open")(self.chosen ?? self.step(1), aside, cx);
-  self.fold_all = (folded: boolean) => void (self.folded = new Set(folded ? self.rows.filter((one: any) => one.heading).map((one: any) => one.id) : []));
-  self.set_buttons = (buttons: any[]) => void (self.buttons = buttons);
-  const under = (id: string) => {
-    const at = self.rows.findIndex((one: any) => one.id === id);
-    const next = self.rows.findIndex((one: any, i: number) => i > at && one.heading);
-    return self.rows[at]?.heading ? self.rows.slice(at, next < 0 ? undefined : next) : self.rows.slice(at, at + 1);
-  };
-  self.set_off = (id: string, off: boolean) => under(id).forEach((one: any) => one.acts && (one.off = off));
-  self.remove = (id: string) => {
-    const gone = under(id);
-    self.rows = self.rows.filter((one: any) => !gone.includes(one));
-    self.rows = self.rows.filter((one: any, i: number, rows: any[]) => !one.heading || (rows[i + 1] && !rows[i + 1].heading));
-  };
-}
-
-const timers = new Set<() => void>();
-/** When each of them is due, by the clock the panels read. */
-const dues = new Map<() => void, number>();
-let now = 0;
-const clock = Date.now;
-beforeAll(() => void (Date.now = () => now));
-afterAll(() => void (Date.now = clock));
-/** Lets the time go by: what is due in it runs then. */
-async function pass(ms: number) {
-  for (const until = now + ms; ; ) {
-    const [next] = [...timers].filter((run) => dues.get(run)! <= until).sort((a, b) => dues.get(a)! - dues.get(b)!);
-    now = next ? Math.max(now, dues.get(next)!) : until;
-    if (!next) return settle();
-    if (timers.delete(next)) next();
-    await settle();
-  }
-}
-/** What the view does again and again. */
-let ticks: (() => void)[] = [];
-/** The next time it does. */
-const poll = () => {
-  now += 4000;
-  for (const run of ticks) run();
-};
-/** How often it asked to be drawn. */
-let notified = 0;
-let copied = "";
-let keyboard: any = null;
-const cx = {
-  notify: () => void notified++,
-  write_to_clipboard: (text: string) => void (copied = text),
-  stop_propagation() {},
-  spawn: (body: any) => body(cx),
-  /** The one that took the keyboard last has it. */
-  focus_handle() {
-    const own = { focus: () => void (keyboard = own), is_focused: () => keyboard === own };
-    return own;
-  },
-  timer: {
-    every: (_: number, run: any) => (ticks.push(() => void run(cx)), { cancel() {} }),
-    after(ms: number, handler: any) {
-      const run = () => handler(cx);
-      if (ms === 0) {
-        const mine = view; // the next turn, unless its view went by then
-        return void setImmediate(() => view === mine && run());
-      }
-      timers.add(run);
-      dues.set(run, now + ms);
-      return { cancel: () => timers.delete(run) };
-    },
-  },
-};
-
-const sent: any[] = [];
-const ran: string[] = [];
-const toasts: any[][] = [];
-let answers: Record<string, (request: any) => any> = {};
-const setUi = (partial: any) => store.setState((s: any) => ({ ui: Object.fromEntries(Object.entries({ ...s.ui, ...partial }).filter(([, value]) => value != null)) }));
-
-/** Every `watch()` of the view on test. As the window's, each keeps its value and hears of every change, on screen or not. */
-let watching: { select: (state: any) => any; equality: (a: any, b: any) => boolean; value: any }[] = [];
-let redraws = 0;
-let telling = false;
-store.subscribe((state) => {
-  // the watches after it would hear of the changes in the wrong order
-  if (telling) throw new Error("the store is changed from within a watch");
-  telling = true;
-  try {
-    for (const one of watching) {
-      const next = one.select(state);
-      if (one.equality(one.value, next)) continue;
-      one.value = next;
-      redraws++;
-    }
-  } finally {
-    telling = false;
-  }
-});
-function watch(select: any, equality = Object.is) {
-  const one = { select, equality, value: select(store.getState()) };
-  watching.push(one);
-  return { get value() { return one.value; } };
-}
-
-const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-/** What the Mac's folder chooser is answered with. */
-let chosen: string | null = null;
-/** The files on the clipboard. */
-let board: string[] = [];
-let stamps: (path: string) => any = () => null;
-/** What the panels looked up in the files, and what each is told: `null` is its end. */
-type Look = { request: any; stopped: boolean; say: (said: any) => void };
-let looks: Look[] = [];
-/** What git says of a checkout, by the kind of the question; nothing, where a test does not say. */
-let gitSays: Record<string, (request: any) => any> = {};
-let gitLooks: Look[] = [];
-/** What the user had git do, and what each is told. */
-let gits: Look[] = [];
-const ofGit = (request: any) => {
-  const own: Look = { request, stopped: false, say() {} };
-  gitLooks.push(own);
-  const said = gitSays[request.type]?.(request);
-  return { next: async () => said ?? null, stop: () => void (own.stopped = true) };
-};
-const look = (request: any) => (String(request.type).startsWith("git_") ? ofGit(request) : follow(looks, request));
-function follow(all: Look[], request: any) {
-  const [told, heard]: [any[], ((said: any) => void)[]] = [[], []];
-  const say = (said: any) => void (heard.shift() ?? ((one: any) => told.push(one)))(said);
-  const own: Look = { request, stopped: false, say };
-  all.push(own);
-  return { next: () => new Promise((done) => (own.stopped ? done(null) : told.length > 0 ? done(told.shift()) : heard.push(done))), stop: () => void ((own.stopped = true), heard.splice(0).forEach((one) => one(null))) };
-}
-/** What was asked to be replaced, and what the panel is told of it. */
-let replaces: Look[] = [];
-const WINDOW = {
-  replace: (request: any) => follow(replaces, request),
-  store,
-  copyFiles: (paths: string[]) => void (board = [...paths]),
-  copiedFiles: async () => board,
-  fileStamps: async (paths: string[]) => paths.map((path) => stamps(path)),
-  setUi,
-  look,
-  git: (request: any) => follow(gits, request),
-  pickFolder: async () => chosen,
-  Surface: { new: (...args: any[]) => element("Surface", args) },
-  watch,
-  run: (id: string) => void ran.push(id),
-  toast: (...args: any[]) => void toasts.push(args),
-  async command(request: any) {
-    assertCommand(request);
-    sent.push(request);
-    return answers[request.type]?.(request) ?? { ok: true };
-  },
-};
-
-const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }, model, { machineRows }, { EDITOR_KEYS }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
-  "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/overlays/machines.js", "panels/settings/shortcuts.js",
-);
-
-
-let view: any;
-const draw = () => all(view.render(cx));
-const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
-const last = (one: Drawn | undefined, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
-const button = (id: string) => [...named("Button", id), ...named("IconButton", id)][0];
-const press = (id: string) => last(button(id), "on_click")({}, cx);
-const row = (label: string) => named("Row").find((one) => last(one, "label") === label)!;
-const titles = () => named("EmptyState").map((one) => one.args[0]);
-/** Lets everything that was sent be answered, and what follows from it be drawn. */
-async function settle() {
-  for (let i = 0; i < 6; i++) {
-    view.render(cx);
-    await new Promise((done) => setImmediate(done));
-  }
-}
-async function typed() {
-  for (const run of [...timers]) timers.delete(run) && run();
-  await settle();
-}
-const of = (type: string) => sent.filter((one) => one.type === type);
-
-/** Nothing on screen may share a state: two controls would write one text. */
-function mountedOnce() {
-  const states = draw().flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((given) => STATES.includes(given?.kind));
-  expect(states.filter((one, i) => states.indexOf(one) !== i).map(({ kind, args }) => [kind, ...args])).toEqual([]);
-}
-
-// ---- a desk ----
-
-const REPO = "/work/deckhand";
-const PROJECT = { id: 1, display: "deckhand", machine: 0, missing: false, hidden: false, group: "projects", cwd: REPO };
-const HARNESSES = [
-  { id: "pi", name: "pi", installed: true, pending: false, state: "ok", version: "1.2.0" },
-  { id: "claude", name: "Claude Code", installed: true, pending: false, state: "too_old", version: "2.0" },
-  { id: "codex", name: "Codex", installed: false, pending: false, state: "missing", version: "" },
-  { id: "agy", name: "Antigravity", installed: true, pending: false, state: "ok", version: "1.5.25" },
-  { id: "copilot", name: "Copilot", installed: false, pending: true, state: "unchecked", version: "" },
-];
-const SESSIONS = [
-  { id: 7, project: 1, title: "Port the renderer", agent: "pi", home: false, shown_at: 9, active_tab: 70, pi_session_id: "pi-7" },
-  { id: 8, project: 1, title: "Fix the handshake", agent: "claude", harness: "codex", home: false, shown_at: 5, active_tab: 80, pi_session_id: "cl-8" },
-  { id: 2, project: 0, title: "Atlas", agent: "pi", home: true, shown_at: 99, active_tab: 20 },
-];
-const VISIBLE = [
-  { path: REPO, rel: "", name: "deckhand", dir: true, expanded: true },
-  { path: `${REPO}/src`, rel: "src", name: "src", dir: true, expanded: false },
-  { path: `${REPO}/README.md`, rel: "README.md", name: "README.md" },
-  { path: `${REPO}/out.log`, rel: "out.log", name: "out.log", ignored: true },
-];
-const CHANGED = [
-  { path: "src/a.rs", status: "M", scope: "uncommitted", staged: true, unstaged: true, binary: false, additions: 3, deletions: 1 },
-  { path: "src/gone.rs", status: "D", scope: "uncommitted", staged: false, unstaged: true, binary: false, additions: 0, deletions: 8 },
-  { path: "new.md", status: "untracked", scope: "uncommitted", staged: false, unstaged: true, untracked: true, binary: false, additions: 9, deletions: 0 },
-  { path: "old.rs", status: "A", scope: "committed", staged: false, unstaged: false, binary: false, additions: 1, deletions: 0 },
-];
-const FILES = {
-  filter: "", hide_ignored: false, root: REPO, page: 0, pages: 1, visible: VISIBLE, entries: [], search_results: [],
-  worktrees: [{ path: REPO, branch: "main", current: true }],
-  changes: { repos: [{ tab_id: 30, root: REPO }], selected: 30, root: REPO, loading: false, error: "", files: CHANGED },
-};
-const VIEWS = {
-  workspaces: { selected: 1, items: [PROJECT], recent_folders: [] },
-  sessions: { current: 7, open: SESSIONS },
-  desk: { left_tab: "files", session_project: 1, current_session: 7 },
-  navigation: { focus_widget: "" },
-  settings: { last_harness: "claude", harnesses: HARNESSES },
-  files: FILES,
-  docs: { items: [{ tab: 41, kind: "editor", name: "lib.rs", dirty: true }, { tab: 30, kind: "changes", name: "" }] },
-};
-const NOTHING = { workspaces: { items: [], recent_folders: [] }, files: { worktrees: [], changes: { repos: [], selected: 0, files: [] } }, desk: { left_tab: "files" }, sessions: { open: [] } };
-
-let rev = 1;
-const show = (views: any) => applyViewDelta({ type: "view.delta", rev: ++rev, views } as any);
-const start = (View: any, ui: any = {}, views: any = VIEWS) => {
-  [watching, layers, ticks] = [[], [], []];
-  store.setState({ rev: null, ui: {} } as any);
-  if (views) applyViewFull({ type: "view.full", rev: ++rev, views } as any);
-  setUi(ui);
-  view = new View();
-  view.init(undefined, cx);
-};
-
-beforeEach(() => {
-  sent.length = ran.length = toasts.length = 0;
-  timers.clear();
-  now += 60_000;
-  answers = {};
-  board = [];
-  stamps = () => null;
-  keyboard = null;
-  looks = [];
-  replaces = [];
-  gits = [];
-  gitSays = {};
-  gitLooks = [];
-});
+import { all, type Drawn, last, made } from "./load";
+import { answers, assertCommand, begin, board, button, CHANGED, changeGroups, chosen, COMMANDS, copied, cx, draw, FILES, folderOf, follow, gitLooks, gits, gitSays, goOnClock, Ide, keyboard, lib, look, type Look, looks, mountedOnce, named, NOTHING, notified, now, of, Ops, OWN, pass, pathsToType, poll, press, PROJECT, PROTOCOL, ran, read, replaces, REPO, repoRoot, rig, row, SCRIPTS, sent, SESSIONS, settle, setUi, show, SINCE, start, state, stopClock, store, telling, ticks, timers, titles, toasts, typed, uncommitted, view, VIEWS } from "./ide";
+beforeAll(stopClock);
+afterAll(goOnClock);
+beforeEach(begin);
 
 describe("the panels' files", () => {
   test("each names its slot, which the layout has", () => {
@@ -701,7 +287,7 @@ describe("the explorer's tree", () => {
     await open();
     for (const [n, ide_open, read] of [[1, true, true], [1, true, false], [2, false, false]] as const) {
       sent.length = 0;
-      now += 4000;
+      rig.now = now + 4000;
       setUi({ files_touched: n, ide_open });
       await settle();
       expect([n, of("list_dir").length > 0]).toEqual([n, read]);
@@ -755,8 +341,8 @@ describe("the explorer's tree", () => {
   test("the branch is read again where git's own folder changed, not for every file", async () => {
     await open();
     const read = async (ui: any) => {
-      now += 4000;
-      gitLooks = [];
+      rig.now = now + 4000;
+      rig.gitLooks = [];
       setUi(ui);
       await settle();
       return gitLooks.filter((one) => one.request.type === "git_state").length;
@@ -767,7 +353,7 @@ describe("the explorer's tree", () => {
   test("what is found or listed again as it was draws nothing", async () => {
     const again = async () => {
       await settle();
-      notified = 0;
+      rig.notified = 0;
       sent.length = 0;
       poll();
       await settle();
@@ -1068,7 +654,7 @@ describe("the branch, and the other side", () => {
       if (!next) return null;
       press("git-next");
       const [request] = asked();
-      gits = [];
+      rig.gits = [];
       return [next.component === "Button" ? last(next, "label") : next.args[2], request.do];
     };
     expect(await step({})).toEqual(["Fetch: see what is new on origin, and change nothing here", "fetch"]);
@@ -1108,7 +694,7 @@ describe("the branch, and the other side", () => {
     press("git-next");
     expect(asked().at(-1)).toEqual({ do: "push", root: REPO, seen });
     await open({ behind: 1 }, { ...AT_WORK, files: { ...FILES, worktrees: [{ path: REPO, current: true }, { path: `${REPO}/src` }] } });
-    gits = [];
+    rig.gits = [];
     press("git-next");
     expect(asked()).toEqual([{ do: "pull", root: REPO, seen }]);
   });
@@ -1119,7 +705,7 @@ describe("the branch, and the other side", () => {
       await open({ behind: 2, ahead: 1 });
       press("git-next");
       await end({ ok: false, kind: "apart", why: "Both sides have commits of their own", state: { ...STATE, behind: 2, ahead: 1, seen: fetched } });
-      gits = [];
+      rig.gits = [];
     };
     await apart();
     expect(words(told()).join()).toContain("main has 1 commit of its own, and origin/main has 2");
@@ -1184,7 +770,7 @@ describe("the branch, and the other side", () => {
     gitSays.git_branches = () => ({ branches: BRANCHES });
     const ask = async () => {
       await open({}, { files: { ...FILES, worktrees: [{ path: REPO, branch: "main", current: true }, { path: "/work/fix", branch: "fix/parser" }] } });
-      gits = [];
+      rig.gits = [];
       sent.length = 0;
       press("ide-checkout");
       await settle();
@@ -1585,11 +1171,11 @@ describe("the explorer's files", () => {
   let disk: Disk;
   const open = async (paths = ["src/", "src/a.rs", "src/deep/", "src/deep/b.rs", "docs/", "README.md", "zoo.txt"], views: any = {}) => {
     disk = new Disk(paths.map((path) => `${REPO}/${path}`));
-    answers = disk.answers();
-    stamps = disk.stamp;
+    rig.answers = disk.answers();
+    rig.stamps = disk.stamp;
     start(Ide, { ide_open: true, ide_tab: "tree" }, { ...VIEWS, desk: DESK, tabs: TABS, ...views });
     await settle();
-    keyboard = view.explorer.list;
+    rig.keyboard = view.explorer.list;
     sent.length = 0;
   };
   const rows = () => named("TreeRow");
@@ -1649,12 +1235,12 @@ describe("the explorer's files", () => {
 
     test("is the tree's when the files are asked for, before they are read too", async () => {
       await open();
-      keyboard = null;
+      rig.keyboard = null;
       setUi({ explorer_ask: { what: "focus" } });
       await settle();
       expect([keyboard, cursor()]).toEqual([view.explorer.list, "docs"]);
       await key("end");
-      keyboard = null;
+      rig.keyboard = null;
       setUi({ explorer_ask: { what: "focus" } });
       await settle();
       expect([keyboard, cursor()]).toEqual([view.explorer.list, "zoo.txt"]);
@@ -1933,7 +1519,7 @@ describe("the explorer's files", () => {
       expect(changes()).toEqual([{ type: "rename_path", from: `${REPO}/README.md`, to: `${REPO}/docs/README.md` }]);
       expect([board, view.explorer.cut]).toEqual([[`${REPO}/docs/README.md`], []]);
       await key("z", "cmd-x");
-      board = ["/Users/me/Desktop/pic.png"]; // in the Finder
+      rig.board = ["/Users/me/Desktop/pic.png"]; // in the Finder
       sent.length = 0;
       await key("home", "cmd-v");
       expect(changes()).toEqual([{ type: "fs_copy", from: "/Users/me/Desktop/pic.png", to: `${REPO}/docs/pic.png` }]);
@@ -1975,7 +1561,7 @@ describe("the explorer's files", () => {
       // the folder was a link, and leads elsewhere since
       const { restore_path: restore } = answers;
       answers.restore_path = (one) => ({ ...restore(one), data: { path: "/real/README.md" } });
-      stamps = (path) => disk.stamp(path.replace("/real", REPO));
+      rig.stamps = (path) => disk.stamp(path.replace("/real", REPO));
       await key("cmd-z");
       sent.length = 0;
       await key("shift-cmd-z");
@@ -2057,8 +1643,8 @@ describe("the explorer's files", () => {
       const kinds = new Set<string>();
       for (let round = 0; round < 60; round++) {
         disk = new Disk(["src/", "src/a", "src/deep/b", "docs/", "c", "d"].map((path) => `${REPO}/${path}`));
-        answers = disk.answers();
-        stamps = disk.stamp;
+        rig.answers = disk.answers();
+        rig.stamps = disk.stamp;
         const ops = new Ops(async (request: any) => (assertCommand(request), answers[request.type](request)), () => {});
         const shots = [disk.shot()];
         for (let i = 0; i < 8; i++) {
@@ -2104,12 +1690,12 @@ describe("the explorer's files", () => {
       await refuses(() => disk.make(`${REPO}/zoo.txt`), "its place is taken");
       disk.files.delete(`${REPO}/zoo.txt`);
       // where the system does not say which file one is
-      stamps = (path) => disk.stamp(path) && { ...disk.stamp(path), file: null };
+      rig.stamps = (path) => disk.stamp(path) && { ...disk.stamp(path), file: null };
       press("files-new-file");
       await settle();
       await enter("untold.md");
       await refuses(() => {}, "files cannot be told apart");
-      [stamps] = [disk.stamp, view.explorer.ops.of(REPO).undo.pop()];
+      [rig.stamps] = [disk.stamp, view.explorer.ops.of(REPO).undo.pop()];
       await key("cmd-z"); // and can be tried again
       expect(disk.has(`${REPO}/zoo.txt`)).toBe(true);
     });
@@ -2252,7 +1838,7 @@ describe("the changes", () => {
     show({ files: { ...FILES, changes: { ...FILES.changes, files: CHANGED.filter((file) => file.path !== "src/gone.rs") } } });
     expect(await went("down")).toEqual([["new.md", false]]);
     // on a button of a row, Enter is the button's
-    keyboard = null;
+    rig.keyboard = null;
     sent.length = 0;
     key("enter");
     await settle();
@@ -2376,7 +1962,7 @@ describe("the changes", () => {
 
     test("a changed file is opened when there is none, once, and stays: no tab is closed or replaced", async () => {
       let opened: any;
-      answers.open_file = () => new Promise((done) => (opened = () => ((keyboard = null), show({ desk: { ...DECK, current_session: 12 } }), done({ ok: true, created_id: 55 }))));
+      answers.open_file = () => new Promise((done) => (opened = () => ((rig.keyboard = null), show({ desk: { ...DECK, current_session: 12 } }), done({ ok: true, created_id: 55 }))));
       for (const [path, file] of [["new.md", "new.md"], ["src/gone.rs", "src/a.rs"]]) {
         await without(CHANGED);
         click(path);
@@ -2558,7 +2144,7 @@ describe("the changes", () => {
     press("commit");
     await settle();
     expect([view.message.value(), toasts]).toEqual(["Fix it ", [["the hook said no", "danger"]]]);
-    answers = {};
+    rig.answers = {};
     // ⌘Return commits from the message and from the list
     key("cmd-enter");
     await settle();
@@ -2997,801 +2583,10 @@ describe("replacing what the search found", () => {
   });
 });
 
-test("the palette has each machine by name, with what it needs now, and asks for a port or a folder there", async () => {
-  const machines = [{ no: 7, name: "box", status: "offline", action: "Connect" }, { no: 8, name: "mini", status: "online", action: "", hub_add_project: true }, { no: 9, name: "far", status: "needs_login", action: "Log in…" }, { no: 10, name: "raw", status: "not_installed", action: "Install…" }];
-  const views = { ...VIEWS, workspaces: { ...VIEWS.workspaces, machines } };
-  const rows = (allowed = {}) => machineRows({ workspaces: { machines, allowed } }).map((one: any) => one.label);
-  expect(rows()).toEqual(["Connect to box", "Remove machine box", "Open web page on mini", "Add folder on mini", "Remove machine mini", "Log in to far", "Remove machine far", "Remove machine raw"]);
-  expect(rows({ machine_remove: false, machine_login: false })).toEqual(["Connect to box", "Open web page on mini", "Add folder on mini"]);
-  start(Overlays, { palette_open: true }, views);
-  await settle();
-  const choose = async (id: string) => (last(named("CommandPalette")[0], "on_run")(id, cx), await settle());
-  await choose("machine-back:7");
-  await choose("machine-remove:8");
-  expect(sent).toEqual([{ type: "machine_connect", no: 7 }, { type: "machine_remove", no: 8 }]);
-  await choose("machine-folder:8");
-  view.asking.field.set_value("~/work");
-  answers.add_project = () => ({ ok: false, error: "no such folder" });
-  view.asking.submit(cx);
-  await settle();
-  // the core says it in a toast of its own (`route_toast`): here it is only at the field
-  expect([sent.at(-1), view.asking.problem, toasts]).toEqual([{ type: "add_project", cwd: "~/work", machine: 8 }, "no such folder", []]);
-});
-
-test("the palette's way to an open question shows the Inspector, which has it", async () => {
-  start(Overlays, { palette_open: true });
-  await settle();
-  last(named("CommandPalette")[0], "on_run")("answer_action_item", cx);
-  await settle();
-  expect([store.getState().ui.answer_open, sent.at(-1)]).toEqual([true, { type: "set_layout", right_open: true }]);
-});
-
-test.each(["undo_replace", "take_back", "restart_session_holder"])("the palette does %s by the press itself, before anything is waited for", async (id) => {
-  start(Overlays, { palette_open: true });
-  await settle();
-  last(named("CommandPalette")[0], "on_run")(id, cx);
-  expect(ran).toEqual([id]);
-  await settle();
-  expect(ran).toEqual([id]);
-});
-
-test.each([
-  ["take_back", { core: { state: "viewed_elsewhere" } }, { core: { state: "connected" } }],
-  ["restart_session_holder", { holder_restart: true }, {}],
-  ["use_previous_core", { core: { state: "connected" } }, { core: { state: "offline" } }],
-])("the palette has %s only while it can be done", (id, can, cannot) => {
-  const has = (ui: any) => model.paletteItems({ ui, sessions: { open: [] }, workspaces: { items: [] } }).some((one: any) => one.id === id);
-  expect([has(can), has(cannot)]).toEqual([true, false]);
-});
-
 test("no state is in two places, whichever tab the IDE shows", async () => {
   for (const ide_tab of ["explorer", "changes", "search"]) {
     start(Ide, { ide_open: true, ide_tab });
     await settle();
     mountedOnce();
   }
-});
-
-describe("the overlays", () => {
-  const open = async (ui: any = {}, views: any = VIEWS) => {
-    start(Overlays, ui, views);
-    await settle();
-  };
-  const layer = (name: string) => view.layers[name];
-  const opened = () => Object.keys(view.layers).filter((name) => layer(name).is_open());
-  const ui = () => store.getState().ui as any;
-  const choose = async (name: string, id: string) => {
-    layer(name).shown = false; // it has closed when it says what was chosen
-    last(named("CommandPalette", layer(name))[0], "on_run")(id, cx);
-    await settle();
-  };
-
-  test("take no room and send nothing while nothing is open", async () => {
-    await open();
-    expect(opened()).toEqual([]);
-    const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette", "FormModal"]);
-    expect(sent).toEqual([]);
-    mountedOnce();
-  });
-
-  test("⌃Tab's list is there while the window says so, at the tab it says, and draws again for nothing else", async () => {
-    const tab = (id: number, more: any = {}) => ({ id, title: `Tab ${id}`, session: 1, kind: "shell", ...more });
-    const items = [...Array(30)].map((_, i) => tab(i + 1, i === 1 ? { kind: "editor", title: "a.rs", dirty: true } : i === 2 ? { waiting: true } : {}));
-    await open({}, { ...VIEWS, tabs: { ...VIEWS.tabs, items } });
-    const rows = () => named("HeldList").flatMap(({ calls }) => calls.filter(({ name }) => name === "option").map(({ args }) => [args[0], args[2]]));
-    expect(rows()).toEqual([]);
-    setUi({ tab_switcher: { tabs: [3, 2, 99, 1], at: 1 } });
-    // (99 has closed, and the core's list has it no more)
-    expect(rows()).toEqual([["Tab 3, waiting for you", false], ["a.rs, unsaved changes", true], ["Tab 1", false]]);
-    const was = redraws;
-    applyViewDelta({ type: "view.delta", rev: 1000, views: { status: { ...(VIEWS as any).status, left_width: 301 } } } as any);
-    expect(redraws).toBe(was);
-    // of many, those around the one it is at
-    for (const [at, first, end] of [[0, 1, 12], [15, 10, 21], [29, 19, 30]]) {
-      setUi({ tab_switcher: { tabs: items.map(({ id }) => id), at } });
-      expect([rows().length, rows()[0][0], rows().at(-1)![0], rows().filter(([, chosen]) => chosen)]).toEqual([12, `Tab ${first}`, `Tab ${end}`, [[`Tab ${at + 1}`, true]]]);
-    }
-    setUi({ tab_switcher: null });
-    expect([rows(), sent]).toEqual([[], []]);
-  });
-
-  test("the palette opens with its field, and its field goes with it", async () => {
-    await open({ palette_open: true });
-    expect(opened()).toEqual(["palette_open"]);
-    layer("palette_open").shown = false; // Escape
-    await settle();
-    expect([opened(), "palette_open" in ui()]).toEqual([[], false]);
-    setUi({ palette_open: true });
-    await settle();
-    expect(opened()).toEqual(["palette_open"]);
-  });
-
-  test("one closed and asked for again before it is drawn opens again", async () => {
-    const at = (focus_widget: string, focus_target = "") => show({ navigation: { focus_widget, focus_target } });
-    await open();
-    for (const target of ["new_session", "new_chat"]) {
-      at("");
-      at("picker", target);
-      await settle();
-      expect([target, opened()]).toEqual([target, ["new_menu_open"]]);
-      layer("new_menu_open").shown = false; // Escape
-      await settle();
-      expect([opened(), sent.at(-1)]).toEqual([[], { type: "set_focus", widget: "" }]);
-    }
-    at("");
-    at("palette");
-    at(""); // and one that is over before it is drawn does not
-    await settle();
-    expect(opened()).toEqual([]);
-  });
-
-  test("one that opened before the core knew takes its focus back, however early it closes", async () => {
-    const at = (focus_widget: string, focus_target = "") => show({ navigation: { focus_widget, focus_target } });
-    for (const [name, target] of [["palette_open", ""], ["quick_open", "open_file"]]) {
-      await open();
-      at("");
-      sent.length = 0;
-      setUi({ [name]: true, [`${name}_pending`]: true });
-      await settle();
-      expect([opened(), sent]).toEqual([[name], []]);
-      let answer: any;
-      answers.set_focus = () => new Promise((done) => (answer = done));
-      layer(name).shown = false; // Escape, before the core said anything
-      await settle();
-      expect([opened(), sent]).toEqual([[], [{ type: "set_focus", widget: "" }]]);
-      at("palette", target); // it says what was asked first
-      await settle();
-      expect(opened()).toEqual([]);
-      at("");
-      answer({ ok: true });
-      delete answers.set_focus;
-      await settle();
-      expect([opened(), name in ui(), `${name}_pending` in ui()]).toEqual([[], false, false]);
-      at("palette", target); // and later it opens as ever
-      await settle();
-      expect(opened()).toEqual([name]);
-    }
-  });
-
-  test("a file the core opens shows the Explorer beside it, which leaves the keyboard to the file", async () => {
-    await open({}, { ...VIEWS, desk: { ...VIEWS.desk, left_tab: "sessions" } });
-    show({ desk: { ...VIEWS.desk, left_tab: "files" } });
-    await settle();
-    expect(ui()).toMatchObject({ ide_open: true, ide_tab: "explorer" });
-    expect("explorer_ask" in ui()).toBe(false);
-  });
-
-  test("the palette has every section, real actions and the shortcuts of keys.json", async () => {
-    await open({ palette_open: true });
-    const items = layer("palette_open").items;
-    expect([...new Set(items.map((item: any) => item.section))]).toEqual(["Navigation", "Sessions", "Tabs", "IDE and files", "Editor", "Git and changes", "Layout", "Themes", "Settings", "Developer", "Open sessions"]);
-    expect(items.filter((item: any, i: number) => items.findIndex((one: any) => one.id === item.id) !== i)).toEqual([]);
-    const actions = DECKHAND.slice(DECKHAND.indexOf("type ActionId ="), DECKHAND.indexOf("export interface Commands"));
-    const own = items.filter((item: any) => !model.jump(item.id));
-    expect(own.filter((item: any) => !(item.id in model.OPENS) && !actions.includes(`"${item.id}"`))).toEqual([]);
-    // an editor's own keys are in no keys.json
-    const keys = { ...JSON.parse(read("keys.json")), ...Object.fromEntries(EDITOR_KEYS.map(([id, , shortcut]: string[]) => [id, shortcut])) };
-    expect(own.filter((item: any) => item.shortcut !== keys[item.id]).map((item: any) => [item.id, item.shortcut, keys[item.id]])).toEqual([]);
-    expect(items.filter((item: any) => item.section === "Open sessions").map((item: any) => [item.label, item.detail])).toEqual([["Fix the handshake", "deckhand · Codex"]]);
-  });
-
-  describe("⌘K starts and stops as the buttons do", () => {
-    const CHATS = { id: 4, label: "Chats", machine: 0, group: "chats", cwd: "/me/Chats" };
-    const FAR = { ...PROJECT, id: 6, display: "far", machine: 8, launch_revision: "r" };
-    const run = async (id: string, views: any = {}) => {
-      sent.length = ran.length = 0;
-      await open({ palette_open: true }, { ...VIEWS, workspaces: { ...VIEWS.workspaces, items: [PROJECT, CHATS, FAR] }, ...views });
-      await choose("palette_open", id);
-    };
-    const on = (selected: number) => ({ workspaces: { selected, items: [PROJECT, CHATS, FAR], machines: [{ no: 8, name: "box" }] } });
-    const question = () => named("ConfirmModal").find((one) => one.args[0].is_open());
-    const waiting = (count: number, more: any = {}) => ({ status: { active_tab: 80 }, tabs: { items: [{ id: 80, session: 8, kind: "claude", machine: 0, held_texts: { count }, ...more }] } });
-
-    test("a new chat is outside the projects, with the last agent", async () => {
-      await run("new_chat");
-      expect([sent, opened()]).toEqual([[{ type: "new_claude_session", project_id: 4 }], []]);
-      await run("new_chat", { workspaces: { selected: 1, items: [PROJECT] } });
-      expect([sent, toasts]).toEqual([[], [["The Chats folder is not available", "danger"]]]);
-    });
-
-    test("a new session is on the selected project, on its own machine", async () => {
-      await run("new_session", on(1));
-      expect([sent, opened(), view.project.value()]).toEqual([[], ["new_menu_open"], "1"]);
-      await run("new_session", on(6));
-      expect([sent, opened()]).toEqual([[{ type: "new_chat", project_id: 6, launch_revision: "r" }], []]);
-    });
-
-    test("the form says it when the selected project is not one of its own; a new chat's is on Chats", async () => {
-      const says = () => named("Text").some((one) => String(one.args[0]).includes("“far” is on another machine"));
-      for (const [focus_target, selected, project, said] of [["new_session", 6, "1", true], ["new_session", 1, "1", false], ["new_chat", 6, "4", false]] as const) {
-        await open({}, { ...VIEWS, ...on(selected), navigation: { focus_widget: "picker", focus_target } });
-        expect([focus_target, opened(), view.project.value(), says()]).toEqual([focus_target, ["new_menu_open"], project, said]);
-      }
-    });
-
-    test("what cannot be taken back is always asked about, in words that hold for whatever is there at the yes", async () => {
-      const jobs = (...running: boolean[]) => ({ jobs: { items: running.map((on, i) => ({ id: `${i}`, running: on })) } });
-      const STOP = [["Stop all running jobs?", "Every job that runs now will be stopped, whatever it is at."], { type: "job_stop" }] as const;
-      const DROP = [["Drop the waiting messages?", "Every message that waits for Claude in this tab will be dropped, and not sent."], { type: "claude_held", tab_id: 80, op: "drop" }] as const;
-      for (const [id, views, [words, command], later] of [
-        ["jobs_stop_all", jobs(true, false), STOP, jobs(true, true)],
-        ["jobs_stop_all", jobs(true), STOP, jobs(false)],
-        ["claude_held_drop", waiting(1), DROP, waiting(2)],
-        ["claude_held_drop", waiting(0, { machine: 8 }), DROP, waiting(0)], // how many wait there is not known here
-        ["claude_held_drop", waiting(1), DROP, { status: { active_tab: 81 }, tabs: { items: [{ id: 81, kind: "claude" }] } }], // its own tab, gone or not
-      ] as const) {
-        await run(id, views);
-        expect([id, question()!.args.slice(1), sent, ran]).toEqual([id, [...words], [], []]);
-        show(later);
-        await settle();
-        expect([id, question()!.args.slice(1), sent, ran]).toEqual([id, [...words], [], []]);
-        const yes = last(question(), "on_confirm");
-        question()!.args[0].dismiss();
-        await settle();
-        expect([id, question(), sent]).toEqual([id, undefined, []]); // no
-        yes(cx);
-        await settle();
-        expect([id, sent, ran]).toEqual([id, [command], []]);
-      }
-    });
-
-    test("it is about the tab that was in front when it was chosen, not one that came there since", async () => {
-      let answer: any;
-      answers.set_focus = () => new Promise((done) => (answer = done));
-      await run("claude_held_drop", { ...waiting(1), navigation: { focus_widget: "palette" } });
-      show({ status: { active_tab: 81 }, tabs: { items: [...waiting(1).tabs.items, { id: 81, kind: "claude", held_texts: { count: 5 } }] } });
-      answer({ ok: true });
-      delete answers.set_focus;
-      await settle();
-      last(question(), "on_confirm")(cx);
-      await settle();
-      expect(sent.at(-1)).toEqual({ type: "claude_held", tab_id: 80, op: "drop" });
-    });
-
-    test("with nothing to stop or drop it says so, and sends nothing", async () => {
-      for (const [id, views, said] of [
-        ["jobs_stop_all", { jobs: { items: [{ id: "a", running: false }] } }, "No job runs"],
-        ["jobs_stop_all", { jobs: { items: [] } }, "No job runs"],
-        ["claude_held_drop", waiting(0), "No message waits for Claude"],
-        ["claude_held_drop", waiting(0, { kind: "shell" }), "“Claude: drop the waiting messages” cannot be done here now"],
-      ] as const) {
-        toasts.length = 0;
-        await run(id, views);
-        expect([id, sent, ran, question(), toasts]).toEqual([id, [], [], undefined, [[said, "info"]]]);
-      }
-    });
-
-    test("the form is on the project it was opened for, also one that is hidden", async () => {
-      const HIDDEN = { ...PROJECT, id: 9, display: "tidied", hidden: true };
-      const items = [PROJECT, HIDDEN, { ...HIDDEN, id: 10 }];
-      const shown = () => [view.project.value(), view.project.options.map((one: any) => one.value)];
-      await open({ new_menu_open: true }, { ...VIEWS, workspaces: { selected: 9, items } });
-      expect(shown()).toEqual(["9", ["1", "9"]]);
-      show({ workspaces: { selected: 1, items } }); // something else selects another meanwhile
-      await settle();
-      expect(shown()).toEqual(["9", ["1", "9"]]);
-    });
-
-    test("whatever is typed, there is the way to ⌘P, which has the projects by name", async () => {
-      await run("open_file");
-      const { items } = layer("palette_open");
-      expect(items.filter((one: any) => one.always).map((one: any) => [one.id, one.detail])).toEqual([["open_file", "By its name, with a line of it; or a session or a project"]]);
-      expect(model.foundItems({ ...VIEWS, ...on(1) }, "deck", []).map((one: any) => one.id)).toContain("project:1");
-    });
-  });
-
-  describe("Go to file", () => {
-    const tabs = { items: [{ id: 41, kind: "editor", title: "lib.rs", set: "ide", session: 7 }, { id: 42, kind: "markdown", title: "a.md", set: "ide", session: 7 }, { id: 70, kind: "pi", title: "pi", session: 7 }] };
-    const start = (active_tab = 41, ui: any = {}) => open({ quick_open: true, ...ui }, { ...VIEWS, tabs, desk: { ...VIEWS.desk, active_tab } });
-    const palette = () => layer("quick_open");
-    const type = async (text: string) => (last(named("CommandPalette", palette())[0], "on_type")(text, cx), await settle());
-    const file = (rel: string, more: any = {}) => ({ path: `${REPO}/${rel}`, name: rel.split("/").at(-1), folder: rel.split("/").slice(0, -1).join("/"), at: [], recent: false, ...more });
-    const answer = async (said: any) => (looks.at(-1)!.say(said), await settle());
-    const listed = () => palette().items.map((one: any) => [one.section, one.label]);
-
-    test("closing it stops what is looked up, and opened again it looks anew", async () => {
-      await start();
-      const [first] = looks;
-      palette().shown = false;
-      await settle();
-      expect(first.stopped).toBe(true);
-      setUi({ quick_open: true });
-      await settle();
-      first.say(null); // what was stopped ends, and says nothing
-      await settle();
-      expect([looks.length, looks[1]?.stopped]).toEqual([2, false]);
-      await answer({ files: [file("src/a.rs")] });
-      expect(listed()).toContainEqual(["Files", "a.rs"]);
-    });
-    const beside = async (id: string) => {
-      palette().shown = false;
-      last(named("CommandPalette", palette())[0], "on_aside")(id, cx);
-      await settle();
-    };
-
-    test("with nothing typed: the files the user was in, sessions, projects, and the other files", async () => {
-      await start();
-      expect(looks.map((one) => one.request)).toEqual([{ type: "files", root: REPO, text: "", most: 50 }]);
-      expect([sent, palette().settled]).toEqual([[], 0]); // the core is asked for nothing
-      await answer({ files: [file("src/a.rs", { recent: true }), file("README.md")] });
-      expect(listed()).toEqual([["Recent files", "a.rs"], ["Open sessions", "Fix the handshake"], ["Projects", "deckhand"], ["Files", "README.md"]]);
-      expect([palette().settled, palette().items.some((one: any) => "at" in one)]).toEqual([1, false]);
-      for (const [id, command] of [["session:8", { type: "focus_session", session: 8 }], ["project:1", { type: "select_project", project_id: 1 }]] as const) {
-        await start();
-        await choose("quick_open", id);
-        expect(sent.at(-1)).toEqual(command);
-      }
-    });
-
-    test("why no files are listed is said among the rest, and is nothing to choose", async () => {
-      await start();
-      await answer({ files: [], error: "Files are not listed here" });
-      expect(palette().items[0]).toEqual({ id: "none", label: "Files are not listed here", section: "Files", disabled: true });
-      expect(listed()).toContainEqual(["Open sessions", "Fix the handshake"]);
-    });
-
-    test("what is typed is looked up one at a time, and only the last of it is shown", async () => {
-      await start();
-      for (const text of ["m", "ma", "main"]) await type(text);
-      expect(looks).toHaveLength(1);
-      await answer({ files: [file("old.rs")] });
-      expect([looks.map((one) => one.request.text), palette().items, palette().settled]).toEqual([["", "main"], [], 0]);
-      await answer({ files: [file("src/main.rs", { at: [[0, 4]] }), file("main/b.rs")] });
-      expect(palette().items.slice(0, 2)).toEqual([
-        { id: `file:${REPO}/src/main.rs`, label: "main.rs", section: "Files", detail: "src", at: [0, 4] },
-        { id: `file:${REPO}/main/b.rs`, label: "b.rs", section: "Files", detail: "main", at: [] }, // its folder matched
-      ]);
-      // the sessions and projects are still there, for the palette to find
-      expect(listed().slice(2)).toEqual([["Open sessions", "Fix the handshake"], ["Projects", "deckhand"]]);
-    });
-
-    test("a file opens at its line and column, and with ⌘ beside the one there", async () => {
-      await start();
-      await answer({ files: [] });
-      await type("main:12:5");
-      expect(looks.at(-1)!.request.text).toBe("main");
-      await answer({ files: [file("a:b.rs")] });
-      answers.open_file = () => ({ ok: true, created_id: 50 });
-      await choose("quick_open", `file:${REPO}/a:b.rs`);
-      expect([of("open_file"), of("split_pane"), opened()]).toEqual([[{ type: "open_file", path: `${REPO}/a:b.rs`, line: 12, col: 5 }], [], []]);
-      await start();
-      await answer({ files: [file("b.rs")] });
-      await beside(`file:${REPO}/b.rs`);
-      expect([of("open_file").at(-1), of("split_pane")]).toEqual([{ type: "open_file", path: `${REPO}/b.rs` }, [{ type: "split_pane", direction: "right", tab_id: 50 }]]);
-    });
-
-    test("a line alone is one of the file on screen", async () => {
-      for (const [tab, command] of [[41, { type: "goto", tab_id: 41, line: 120, col: 3 }], [42, { type: "markdown_scroll", tab_id: 42, line: 120 }]] as const) {
-        await start(tab);
-        await answer({ files: [] });
-        await type(":120:3");
-        await answer({ files: [] });
-        expect(palette().items.map((one: any) => [one.label, one.disabled])).toEqual([["Go to line 120, column 3", false]]);
-        await choose("quick_open", "line:");
-        expect(sent.splice(0)).toEqual([command]);
-      }
-      await start(70); // an agent's tab
-      await answer({ files: [] });
-      await type(":7");
-      await answer({ files: [] });
-      expect(palette().items.map((one: any) => [one.label, one.detail, one.disabled])).toEqual([["Go to line 7", "No file is on screen", true]]);
-    });
-
-    test("@ is a symbol of the file on screen, from ⇧⌘O too", async () => {
-      const symbols = [{ name: "Thing", kind: "struct", line: 3, column: 8, depth: 0 }, { name: "new", kind: "method", line: 9, column: 5, depth: 1, detail: "Thing" }];
-      await start(41, { quick_open_text: "@" });
-      expect([palette().query, looks.at(-1)!.request, "quick_open_text" in ui()]).toEqual(["@", { type: "symbols", tab: 41 }, false]);
-      await answer({ symbols });
-      expect(palette().items.map((one: any) => [one.label, one.detail])).toEqual([["Thing", "struct · line 3"], ["new", "method · Thing · line 9"]]);
-      expect(looks.at(-1)!.stopped).toBe(true);
-      const { settled } = palette();
-      await type("@ne"); // the palette finds it itself
-      expect([looks.length, palette().settled]).toEqual([1, settled + 1]);
-      await choose("quick_open", "symbol:1");
-      expect(sent.splice(0)).toEqual([{ type: "goto", tab_id: 41, line: 9, col: 5 }]);
-      await start(42, { quick_open_text: "@" });
-      await answer({ symbols: Array.from({ length: 2000 }, (_, i) => ({ name: `h${i}`, kind: "heading", line: i + 1, column: 1, depth: 0 })) });
-      expect(palette().items).toHaveLength(2000);
-      await choose("quick_open", "symbol:1999");
-      expect(sent).toEqual([{ type: "markdown_scroll", tab_id: 42, line: 2000 }]);
-      await start(70, { quick_open_text: "@" });
-      expect([looks.filter((one) => one.request.type === "symbols").length, palette().items]).toEqual([2, []]);
-    });
-
-    test("an answer after it closed is dropped, and it opens empty", async () => {
-      await start();
-      palette().shown = false; // Escape
-      await settle();
-      await answer({ files: [file("late.rs")] });
-      expect([palette().items, opened()]).toEqual([[], []]);
-      setUi({ quick_open: true });
-      await settle();
-      expect(looks.at(-1)!.request.text).toBe("");
-    });
-
-    test("what is typed is words, a line and a column", () => {
-      const plan = (text: string, line = 0, col = 0) => ({ text, line, col });
-      expect(["main.rs:120", "main.rs:", "main.rs:12:5", ":7", "a b", " x: ", "a:b:3", ""].map(model.findPlan)).toEqual([
-        plan("main.rs", 120), plan("main.rs"), plan("main.rs", 12, 5), plan("", 7), plan("a b"), plan("x"), plan("a:b", 3), plan(""),
-      ]);
-    });
-  });
-
-  test("an item runs its action, opens its part of the window, or shows its session", async () => {
-    await open({ palette_open: true });
-    await choose("palette_open", "split_right");
-    expect([ran, sent, "palette_open" in ui()]).toEqual([["split_right"], [], false]);
-    for (const [id, fields] of Object.entries<any>(model.OPENS)) {
-      setUi({ palette_open: true });
-      await settle();
-      await choose("palette_open", id);
-      expect([id, Object.fromEntries(Object.keys(fields).map((field) => [field, ui()[field]]))]).toEqual([id, fields]);
-      setUi({ quick_open: null, new_menu_open: null, folder_open: null });
-      layer("quick_open").shown = layer("folder_open").shown = false;
-      await settle();
-    }
-    expect(ran).toEqual(["split_right"]);
-    await choose("palette_open", "session:8");
-    expect(sent.at(-1)).toEqual({ type: "focus_session", session: 8 });
-  });
-
-  test("one that goes leaves what is over it, and what is typed there", async () => {
-    await open({ welcome_open: true });
-    setUi({ new_menu_open: true });
-    await settle();
-    view.title.set_value("Audit");
-    setUi({ welcome_open: false });
-    await settle();
-    expect([opened(), view.title.value(), ui().new_menu_open]).toEqual([["new_menu_open"], "Audit", true]);
-  });
-
-  test("the core's picker of projects is not the new session's form", async () => {
-    await open({}, { ...VIEWS, navigation: { focus_widget: "picker", focus_target: "projects" } });
-    expect([opened(), sent, model.opensFor("picker", "projects")]).toEqual([[], [], ""]);
-    for (const target of ["", "new", "choose", "new_session", "new_chat", "add_project"]) expect([target, model.opensFor("picker", target)]).toEqual([target, "new_menu_open"]);
-  });
-
-  test("Open in IDE… opens a project's files, a folder's, or one the Mac's chooser gives", async () => {
-    const workspaces = { ...VIEWS.workspaces, recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/gone", missing: true }, { id: "@3", label: "deckhand", path: REPO }] };
-    const start = async () => {
-      await open({}, { ...VIEWS, workspaces, desk: { ...VIEWS.desk, left_tab: "sessions" }, navigation: { focus_widget: "picker", focus_target: "open_folder" } });
-      sent.length = 0;
-    };
-    await start();
-    expect(opened()).toEqual(["folder_open"]);
-    expect(layer("folder_open").items.map((item: any) => [item.section, item.label, item.always ?? false])).toEqual([["Projects", "deckhand", false], ["Recent folders", "site", false], ["Another folder", "Browse…", true]]);
-    await choose("folder_open", `browse:${REPO}`);
-    expect([sent, ui()]).toEqual([[{ type: "set_focus", widget: "" }], { ide_open: true, ide_tab: "explorer", ide_root: REPO }]);
-    for (const [picked, id, path] of [[null, "folder:/work/site", "/work/site"], ["/me/new", "browse", "/me/new"], [null, "browse", ""]] as const) {
-      chosen = picked;
-      await start();
-      await choose("folder_open", id);
-      expect([id, of("open_workspace"), ui().ide_open === true]).toEqual([id, path ? [{ type: "open_workspace", path }] : [], path !== ""]);
-    }
-    await start();
-    answers.open_workspace = () => ({ ok: false, error: "Your home folder is no workspace" });
-    await choose("folder_open", "folder:/work/site");
-    expect([ui().ide_open, toasts.at(-1)]).toEqual([undefined, ["Your home folder is no workspace", "danger"]]);
-  });
-
-  test("a shortcut's focus opens its layer, and is given back before what was chosen runs", async () => {
-    await open();
-    for (const [focus, name] of [[{ focus_widget: "palette" }, "palette_open"], [{ focus_widget: "palette", focus_target: "open_file" }, "quick_open"], [{ focus_widget: "picker", focus_target: "new" }, "new_menu_open"]] as [any, string][]) {
-      show({ navigation: focus });
-      await settle();
-      expect([name, opened(), ui()[name]]).toEqual([name, [name], true]);
-      if (name === "new_menu_open") layer(name).leave();
-      else await choose(name, "settings");
-      await settle();
-      expect(sent).toEqual([{ type: "set_focus", widget: "" }]);
-      show({ navigation: { focus_widget: "" } });
-      await settle();
-      expect(opened()).toEqual([]);
-      sent.length = 0;
-    }
-    show({ navigation: { focus_widget: "project_search" } });
-    await settle();
-    expect(ui()).toMatchObject({ ide_open: true, ide_tab: "search" });
-  });
-
-  test("the project's search has the keyboard every time it is asked for", async () => {
-    await open();
-    answers.set_focus = ({ widget }) => (show({ navigation: { focus_widget: widget } }), { ok: true });
-    const ide = new Ide();
-    ide.init(undefined, cx);
-    const after = async () => {
-      await settle();
-      if (ui().ide_open) ide.render(cx); // as the layout has it: closed, it is not drawn
-      await settle();
-      return ide.search.words.focused;
-    };
-    const shortcut = () => (show({ navigation: { focus_widget: "project_search" } }), after());
-    expect(await shortcut()).toBe(1);
-    expect(await shortcut()).toBe(2); // the keyboard was in another pane
-    setUi({ ide_open: false });
-    expect(await after()).toBe(2);
-    expect(await shortcut()).toBe(3);
-    await choose("palette_open", "search_project");
-    expect(await after()).toBe(4);
-  });
-
-  test("while all are closed nothing the core says draws them again", async () => {
-    await open();
-    const values = () => watching.map((one) => one.select(store.getState()));
-    const news = [
-      { sessions: { ...VIEWS.sessions, open: SESSIONS.map((one) => ({ ...one, shown_at: 100 })) } },
-      { workspaces: { selected: 2, items: [PROJECT, { ...PROJECT, id: 2 }], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }] } },
-      { settings: { last_harness: "pi", harnesses: HARNESSES.slice(1) } },
-      { files: { ...FILES, root: "/other", visible: [] }, docs: { items: [] } },
-    ];
-    expect(watching.length).toBeGreaterThan(8);
-    for (const [name, drawn] of [["", false], ["new_menu_open", true]] as const) {
-      show(VIEWS);
-      if (name) setUi({ [name]: true });
-      await settle();
-      redraws = 0;
-      for (const views of news.slice(0, 3)) {
-        const before = values();
-        const count = redraws;
-        show(views);
-        if (!drawn) expect(values().map((value, i) => [i, value === before[i]])).toEqual(before.map((_, i) => [i, true]));
-        expect([Object.keys(views), redraws > count]).toEqual([Object.keys(views), drawn]);
-      }
-      const count = redraws;
-      show(news[3]);
-      expect(redraws).toBe(count);
-    }
-  });
-
-  test("opening the Explorer leaves the core on sessions, and turning Files on shows the Explorer", async () => {
-    const left = (left_tab: string) => show({ desk: { ...VIEWS.desk, left_tab } });
-    await open({}, { ...VIEWS, desk: { ...VIEWS.desk, left_tab: "sessions" } });
-    setUi({ ide_open: true });
-    await settle();
-    expect(sent).toEqual([]);
-    setUi({ ide_open: false });
-    await settle();
-    expect(sent).toEqual([]);
-    left("files"); // shift-cmd-e
-    await settle();
-    expect([ui().ide_open, ui().ide_tab, sent.length]).toEqual([true, "explorer", 0]);
-    setUi({ ide_open: false });
-    await settle();
-    expect(sent.map((one) => one.tab)).toEqual(["sessions"]);
-    // another page of the core's is left as it is
-    left("jobs");
-    await settle();
-    expect(sent).toHaveLength(1);
-  });
-
-  describe("a new session", () => {
-    const submit = async () => {
-      last(named("FormModal", layer("new_menu_open"))[0], "on_submit")(cx);
-      await settle();
-    };
-    const pick = (name: string) => last(row(name), "on_click")({}, cx);
-    const disabled = () => last(named("FormModal", layer("new_menu_open"))[0], "submit_disabled");
-
-    test("starts each harness with its own command, in the project picked", async () => {
-      const starts = {
-        pi: { type: "new_chat", project_id: 1 },
-        "Claude Code": { type: "new_claude_session", project_id: 1 },
-        Copilot: { type: "new_claude_session", project_id: 1, harness: "copilot" },
-        Shell: { type: "new_shell_tab", session: 7 },
-        Browser: { type: "browser_open", session: 7, url: "localhost:3000" },
-      };
-      const ready = { ...VIEWS, settings: { ...VIEWS.settings, harnesses: HARNESSES.map((one) => ({ ...one, installed: one.id !== "codex" })) } };
-      for (const [name, command] of Object.entries(starts)) {
-        sent.length = 0;
-        await open({ new_menu_open: true }, ready);
-        expect(view.project.options).toEqual([{ value: "1", label: `deckhand · ${REPO}` }]);
-        expect(view.project.value()).toBe("1");
-        pick(name);
-        view.address.set_value("localhost:3000");
-        mountedOnce();
-        await submit();
-        expect([name, sent[0]]).toEqual([name, command]);
-        expect([opened(), "new_menu_open" in ui()]).toEqual([[], false]);
-      }
-    });
-
-    test("offers what is installed, and starts with the last one used", async () => {
-      await open({ new_menu_open: true });
-      const form = all(view.newSession()).filter((one) => one.component === "StatusPill");
-      expect(form.map((one) => one.args)).toEqual([["success", "Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["success", "Installed 1.5.25"], ["info", "Checking"], ["success", "Built in"], ["success", "Built in"]]);
-      expect(["pi", "Claude Code", "Codex"].map((name) => last(row(name), "selected"))).toEqual([false, true, false]);
-      expect(last(row("Codex"), "disabled")).toBe(true);
-      expect(model.defaultHarness({ last_harness: "codex", harnesses: HARNESSES })).toBe("pi");
-    });
-
-    test("Antigravity is given no title and no prompt, as nothing is typed into it", async () => {
-      await open({ new_menu_open: true });
-      const asked = () => [...named("TextArea", view.prompt), ...named("Input", view.title)].length;
-      expect(asked()).toBe(2);
-      view.title.set_value("Audit");
-      view.prompt.set_value("Go");
-      pick("Antigravity");
-      expect(asked()).toBe(0);
-      answers.new_claude_session = () => ({ ok: true, created_id: 9 });
-      await submit();
-      expect([sent, view.starting]).toEqual([[{ type: "new_claude_session", project_id: 1, harness: "agy" }], []]);
-    });
-
-    test("a folder from the Mac's chooser becomes a project at once", async () => {
-      await open({ new_menu_open: true });
-      answers.add_project = () => ({ ok: true, created_id: 5 });
-      chosen = "/work/site";
-      press("new-browse");
-      await settle();
-      expect(of("add_project")).toEqual([{ type: "add_project", cwd: "/work/site" }]);
-    });
-
-    test("a shell needs a session to open in", async () => {
-      await open({ new_menu_open: true }, { ...VIEWS, sessions: { open: [SESSIONS[2]] } });
-      expect(disabled()).toBe(false);
-      pick("Shell");
-      expect(disabled()).toBe(true);
-      await submit();
-      expect(sent).toEqual([]);
-    });
-
-    test("a folder becomes a project, and is the one picked", async () => {
-      await open({ new_menu_open: true });
-      answers.add_project = () => (show({ workspaces: { ...VIEWS.workspaces, items: [PROJECT, { ...PROJECT, id: 5, display: "site", cwd: "/work/site" }] } }), { ok: true, created_id: 5 });
-      chosen = null;
-      press("new-browse");
-      await settle();
-      expect(sent).toEqual([]);
-      view.folder.set_value(" /work/site ");
-      press("new-add");
-      await settle();
-      expect(sent).toEqual([{ type: "add_project", cwd: "/work/site" }]);
-      expect([view.project.value(), view.folder.value()]).toEqual(["5", ""]);
-      await submit();
-      expect(sent.at(-1)).toEqual({ type: "new_claude_session", project_id: 5 });
-    });
-
-    test("pi hears its name and prompt when it is up, once", async () => {
-      await open({ new_menu_open: true });
-      const session = { id: 9, project: 1, title: "", agent: "pi", home: false, active_tab: 90, pi_session_id: "pi-9", pi_rename: false };
-      answers.new_chat = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
-      pick("pi");
-      view.title.set_value("Audit");
-      view.prompt.set_value("Check the lockfiles");
-      await submit();
-      expect(sent.map((one) => one.type)).toEqual(["new_chat"]);
-      for (let i = 0; i < 2; i++) {
-        show({ sessions: { open: [...SESSIONS, { ...session, pi_rename: true, shown_at: i }] } });
-        await settle();
-      }
-      expect(sent.slice(1)).toEqual([{ type: "pi_rename", pi_session_id: "pi-9", name: "Audit" }, { type: "pi_prompt", tab_id: 90, text: "Check the lockfiles" }]);
-    });
-
-    test("another agent gets its prompt at once, which the core holds, and its name when the core knows its conversation, once", async () => {
-      const ready = { ...VIEWS, settings: { ...VIEWS.settings, harnesses: HARNESSES.map((one) => ({ ...one, installed: true })) } };
-      for (const [name, harness] of [["Claude Code", "claude"], ["Codex", "codex"], ["Copilot", "copilot"]]) {
-        await open({ new_menu_open: true }, ready);
-        sent.length = 0;
-        const session = { id: 9, project: 1, title: "", agent: "claude", harness, home: false, active_tab: 90, pi_session_id: "" };
-        const now = async (fields: any) => (show({ sessions: { open: [...SESSIONS, { ...session, ...fields }] } }), await settle());
-        answers.new_claude_session = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
-        pick(name);
-        view.title.set_value("Audit");
-        view.prompt.set_value("Go");
-        await submit();
-        redraws = 0;
-        await now({ shown_at: 1 });
-        expect([name, sent.slice(1)]).toEqual([name, [{ type: "claude_prompt", tab_id: 90, text: "Go" }]]);
-        if (harness === "copilot") {
-          await now({ pi_session_id: "cl-new" }); // its id is there before its conversation is in the history
-          expect(of("claude_rename")).toEqual([]);
-        }
-        for (const shown_at of [2, 3]) await now({ pi_session_id: "cl-new", transcript: false, shown_at });
-        expect([name, sent.slice(2)]).toEqual([name, [{ type: "claude_rename", claude_session_id: "cl-new", title: "Audit" }]]);
-        expect([view.starting, view.unfollow, redraws]).toEqual([[], undefined, 0]);
-      }
-    });
-
-    test("a session that is closed before it has its conversation is not waited for", async () => {
-      await open({ new_menu_open: true });
-      const session = { id: 9, project: 1, agent: "claude", active_tab: 90, pi_session_id: "" };
-      answers.new_claude_session = () => (show({ sessions: { open: [...SESSIONS, session] } }), { ok: true, created_id: 9 });
-      view.title.set_value("Audit");
-      await submit();
-      expect([view.starting.length, typeof view.unfollow]).toEqual([1, "function"]);
-      show({ sessions: { open: SESSIONS } });
-      expect([view.starting, view.unfollow, of("claude_rename")]).toEqual([[], undefined, []]);
-    });
-
-    test("opens on the project the sidebar is on, each time, and keeps what is picked while it is open", async () => {
-      const items = [PROJECT, { ...PROJECT, id: 5, display: "site", cwd: "/work/site" }];
-      const on = (selected: number, more: any[] = []) => show({ workspaces: { ...VIEWS.workspaces, selected, items: [...items, ...more] } });
-      const reopen = async () => (setUi({ new_menu_open: true }), await settle(), view.project.value());
-      await open();
-      on(1);
-      const { focused } = view.title;
-      expect(await reopen()).toBe("1");
-      expect(view.title.focused).toBe(focused + 1); // Enter starts it
-      setUi({ new_menu_open: false });
-      await settle();
-      on(5);
-      expect(await reopen()).toBe("5");
-      view.project.set_value("1");
-      on(5, [{ ...PROJECT, id: 6, display: "new" }]);
-      await settle();
-      expect([view.project.options.length, view.project.value()]).toEqual([3, "1"]);
-      layer("new_menu_open").leave();
-      await settle();
-      expect(await reopen()).toBe("5");
-      await submit();
-      expect(of("new_claude_session")).toEqual([{ type: "new_claude_session", project_id: 5 }]);
-    });
-
-    test("a refusal is said and keeps the form; a draft is not dropped unasked", async () => {
-      await open({ new_menu_open: true });
-      answers.new_claude_session = () => ({ ok: false, error: "the folder is gone" });
-      view.title.set_value("Audit");
-      await submit();
-      expect([toasts, opened(), view.title.value()]).toEqual([[["the folder is gone", "danger"]], ["new_menu_open"], "Audit"]);
-      setUi({ new_menu_open: false });
-      await settle();
-      expect([opened(), ui().new_menu_open]).toEqual([["new_menu_open"], true]);
-      view.title.set_value("");
-      setUi({ new_menu_open: false });
-      await settle();
-      expect([opened(), "new_menu_open" in ui()]).toEqual([[], false]);
-    });
-  });
-
-  describe("the welcome", () => {
-    const EMPTY = { ...VIEWS, ...NOTHING, desk: { left_tab: "sessions" }, workspaces: { items: [], recent_folders: [{ id: "@1", label: "site", path: "/work/site" }, { id: "@2", label: "gone", path: "/work/gone", missing: true }] } };
-
-    /** What was sent that does something: it reads what the core would install, too. */
-    const told = () => sent.filter(({ type }) => type !== "get_state");
-
-    test("the core opens it, whatever there is or is not on the desk", async () => {
-      for (const views of [EMPTY, VIEWS]) {
-        await open({}, views);
-        expect(opened()).toEqual([]);
-        await open({ welcome_open: true }, views);
-        expect(opened()).toEqual(["welcome"]);
-      }
-    });
-
-    test("the core hears that it closed, wherever its focus is by then: it opens it by itself no more", async () => {
-      await open({}, { ...VIEWS, desk: { left_tab: "sessions" } });
-      for (const focus_widget of ["setup", ""]) {
-        sent.length = 0;
-        show({ navigation: { focus_widget } });
-        setUi({ welcome_open: true });
-        await settle();
-        expect(opened()).toEqual(["welcome"]);
-        view.layers.welcome.close();
-        await settle();
-        expect([opened(), ui(), told()]).toEqual([[], {}, [{ type: "setup_sheet", open: false }]]);
-        show({ navigation: { focus_widget: "" } });
-      }
-    });
-
-    test("a recent folder or a typed one becomes a project", async () => {
-      for (const add of [() => last(row("Add site"), "on_click")({}, cx), () => (view.welcomeFolder.set_value("/work/site"), last(named("FormModal", layer("welcome"))[0], "on_submit")(cx))]) {
-        sent.length = 0;
-        answers.add_project = () => ({ ok: true, created_id: 5 });
-        await open({ welcome_open: true }, EMPTY);
-        expect(row("Add gone")).toBeUndefined();
-        add();
-        await settle();
-        expect([told(), opened()]).toEqual([[{ type: "add_project", cwd: "/work/site" }, { type: "setup_sheet", open: false }], []]);
-      }
-      await open({ welcome_open: true }, EMPTY);
-      chosen = "/work/site";
-      press("welcome-browse");
-      await settle();
-      press("welcome-open");
-      await settle();
-      expect(sent.at(-2)).toEqual({ type: "open_workspace", path: "/work/site" });
-    });
-  });
 });

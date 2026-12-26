@@ -373,14 +373,16 @@ fn a_core_in_a_scope_may_have_become_the_one_on_trial() {
 }
 
 /// It says that the unit is started when the last try is counted already: that wasn't the current one, which serves then. And before it
-/// says that the unit has failed, it has started it again and again: that is often enough, since `launch` has 15 s.
+/// says that the unit has failed, it has started it again and again, and that takes most of a launch's 15 s: it isn't asked for it twice.
 fn what_systemd_says_late_misleads_no_launch() {
     for (how, [first, second], sentence, tries) in [("is slow", ["serves", "ends"], "didn't work here, so", places::CHANCES), ("tries again", ["ends", "serves"], "is started without it", 1)] {
         let rig = with_tools(Rig::at_home());
         let [one, two] = ["one", "two"].map(|name| rig.install(&rig.package(name)));
         rig.play(json!({ "cores": { &one: first, &two: second }, "unit": how }));
-        let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap();
+        let said = rig.launch().unwrap();
         assert!(said.contains(sentence) && rig.trial() == Some((two, tries)), "{how}: {said}");
+        let asked = calls(&rig).iter().filter(|call| call.contains(" start ")).count();
+        assert!(how == "is slow" || asked == 1, "{how}: it was asked {asked} times: {said}");
     }
 }
 

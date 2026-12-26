@@ -248,7 +248,7 @@ export const stepText = (pt, by) => (by < 0 ? (pt <= 9 ? 0 : Math.min(pt - 1, 28
 /** `needs_login` as `Needs login`. */
 export const titled = (name) => (name ? (name[0].toUpperCase() + name.slice(1)).replaceAll("_", " ") : "");
 
-export const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+export { plural } from "../../lib/words.js";
 
 /** Unix seconds as a day and a time here; "never" for 0. */
 export const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : "never");

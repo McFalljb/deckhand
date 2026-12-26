@@ -32,7 +32,7 @@ use deckhand_release::Target;
 use crate::{
     handover::{self, At, GivesWay, HEARS, Trial},
     holder::{self, First},
-    io::{World, files::users_trash, logs, logs::Logs, store::Store, workers::Workers},
+    io::{World, files::users_trash, logs, logs::Logs, store::Store, watch::Eyes, workers::Workers},
     launch::{
         system::{Manager, System},
         systemd::{self, Linger},
@@ -94,16 +94,21 @@ pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<
         // (where else a harness keeps its sign-in, only the user's shell knows, which nobody has asked yet)
         let trash = users_trash(home.as_deref());
         let workers = Workers::new(Places { home, data: data.into(), ..Places::default() }, trash, links.waker());
+        let eyes = Eyes::new(links.waker(), logs::say);
         let found = Some(Found { marked, ..found });
-        let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), bus: links.clone(), holder: holder.clone() };
-        let ends = workers.clone();
+        let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), eyes: eyes.clone(), bus: links.clone(), holder: holder.clone() };
+        let (ends, closes) = (workers.clone(), eyes.clone());
         let (limits, waker, this) = (system.trial, links.waker(), that_is_this(data));
         let gives_way = Some(GivesWay { limits, run: run.into(), data: data.into(), this, holder: holder.clone(), workers: workers.clone(), waker, files, trial, at });
+        let ended = move || workers.take().or_else(|| eyes.take());
         Ok(Parts {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
-            around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take()), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder) },
-            last: Box::new(move |within| ends.end(within)),
+            around: Around { now: || Moment(machine::awake()), ended: Box::new(ended), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder) },
+            last: Box::new(move |within| {
+                closes.close();
+                ends.end(within)
+            }),
         })
     })
 }

@@ -121,7 +121,7 @@ export class StandInCore implements Edge {
   }
   /** The user is asked before it. `words`: what would be lost. */
   asksFirst(command: CommandName, words: string): void {
-    if (!this.window) this.opensWindow();
+    if (!this.window && !this.browsers.some((it) => it.isWindow)) this.opensWindow(); // (a second one would take its place)
     this.tell({ do: "ask_first", command, words });
   }
   /** These views look like this now. The others stay, and `null` takes one away. */
@@ -215,7 +215,7 @@ export class StandInCore implements Edge {
     const link = ++this.lastLink;
     this.wires.set(link, wire);
     this.links.set(wire, link);
-    this.tell({ do: "open", link, peer: { kind: "browser", device: wire.browser.device, key: wire.browser.paired } });
+    this.tell({ do: "open", link, peer: wire.browser.isWindow ? { kind: "window" } : { kind: "browser", device: wire.browser.device, key: wire.browser.paired } });
   }
   came(wire: Wire, bytes: Uint8Array): void {
     const link = this.links.get(wire), frame = readFrame(bytes);
@@ -224,7 +224,8 @@ export class StandInCore implements Edge {
     let text = textOf(frame.bytes);
     const message = JSON.parse(text);
     if (message.type === "hello") {
-      if (wire.browser.protocol) text = JSON.stringify({ ...message, protocol: wire.browser.protocol });
+      const { protocol, isWindow } = wire.browser;
+      if (protocol || isWindow) text = JSON.stringify({ ...message, protocol: protocol ?? message.protocol, client: isWindow ? { kind: "window", token: "window" } : message.client });
       this.hellos.push(message);
     } else this.heard.push(message);
     this.tell({ do: "say", link, text });

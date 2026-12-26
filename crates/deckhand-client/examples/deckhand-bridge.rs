@@ -9,7 +9,7 @@
 //! `crates/deckhand-sim/src/stand_in/lines.rs` says which there are. These come beside them:
 //!
 //! ```text
-//! > {"do":"comes","peer":{"kind":"script","token":"t"}}        who connects from now on
+//! > {"do":"comes","peer":{"kind":"script","token":…}}          who connects from now on
 //! > {"do":"plans","command":"tab.close","does":{"then":…}}      what each such command does from now on: the test isn't asked
 //! > {"do":"cuts"}                                              the link is lost now, and no side is told
 //! > {"do":"cuts","to_client":9}                                the same once so many more bytes went that way. Or `from_client`
@@ -166,7 +166,10 @@ impl Bridge {
             }
             Came::Said(link, _) if self.stopped.as_ref().is_some_and(|(of, _)| *of == link) => self.stopped.as_mut().expect("just seen").1.push(came),
             Came::Said(link, message) if self.links.contains_key(&link) => {
-                let text = String::from_utf8(message).expect("a client sends text");
+                let mut text = String::from_utf8(message).expect("a client sends text");
+                if self.peer["kind"] == "window" && text.starts_with(r#"{"type":"hello""#) {
+                    text = text.replace(&"0".repeat(64), "window"); // (a real token has 64 digits, and the stand-in's is this)
+                }
                 if self.stops.is_some() && self.stops == serde_json::from_str::<Value>(&text).ok().map(|it| it["type"].clone()) {
                     self.stops = None;
                     self.stopped = Some((link, vec![Came::Said(link, text.into())]));

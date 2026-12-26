@@ -550,6 +550,32 @@ fn the_chats_of_a_project_go_where_it_goes() {
     }
 }
 
+/// Also one that goes while somebody is at work with the one before.
+#[test]
+fn no_project_that_went_is_forgotten() {
+    let mut desk = a_world();
+    projects(&mut desk, ["/w/site", "/w/shop", "/w/other"]);
+    disk(&desk).put("/a/projects/1/c1.jsonl", lines(&[claude_in("/w/site", true, "alpha")]));
+    disk(&desk).put("/a/projects/2/c2.jsonl", lines(&[claude_in("/w/shop", true, "alpha")]));
+    builds_more(&mut desk);
+    for (from, to) in [("/w/site", "/w/store"), ("/w/shop", "/w/mall")] {
+        desk.does(|cx| go_along(cx, &[(at(from), at(to))]));
+        assert!(desk.is_at_work("Build"));
+    }
+    builds(&mut desk);
+    let owners: BTreeMap<_, _> = look(&desk, |index| listed(index, &Sees::everything()).into_iter().map(|it| (it.conversation, it.owner)).collect());
+    assert_eq!(owners, [("c1".into(), project("/w/store")), ("c2".into(), project("/w/mall"))].into());
+
+    // Nor is a rebuild that somebody asks for while a step takes the chats of one along. (nobody can read the first chat any more, so
+    // it is only there if the old index is)
+    disk(&desk).mode("/a/projects/1", 0);
+    desk.does(|cx| go_along(cx, &[(at("/w/mall"), at("/w/shop"))]));
+    assert!(desk.is_at_work("Build"));
+    desk.does(|cx| looks(cx, true));
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), ["c2"]);
+}
+
 #[test]
 fn two_accounts_with_other_chats_under_one_name_never_see_each_others() {
     let mut desk = a_world();

@@ -1,25 +1,37 @@
 //! What a file, a change or a link opens: it finds the document and the tab for it.
+//!
+//! `changes` has the tabs that show what is changed in a checkout. What git says of that, and all that is done with it, is `workspace`'s.
 
-use deckhand_protocol::view::FileTreeView;
+mod changes;
+
+use deckhand_protocol::id::TabId;
 
 use crate::{
-    engine::command::stubs,
-    model::{Domain, rows::state},
-    views::See,
+    engine::{Cx, command::stubs},
+    model::{self, Domain, rows::state},
+    sessions, workspace,
 };
 
 state! {
-    pub struct Viewer {}
+    pub struct Viewer {
+        /// The checkout of each Changes tab.
+        changes: Kept<TabId, workspace::InCheckout> = "changes_tabs",
+    }
 }
 #[derive(Debug)]
 pub enum News {}
-impl Domain for Viewer {}
-
-/// The change that is looked at.
-pub fn in_file_tree(_: &See<'_>, _: &mut FileTreeView) {}
+impl Domain for Viewer {
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let model::News::Sessions(sessions::News::TabClosed(tab)) = news {
+            let of = cx.model.viewer.changes.remove(tab);
+            if let Some(of) = of.filter(|of| !cx.model.viewer.changes.iter().any(|(_, it)| it.top == of.top)) {
+                workspace::closes_changes(cx, &of.top);
+            }
+        }
+    }
+}
 
 stubs! {
-    files: FileOpen FileShow ChangesOpen DocOpenMarkdown DocFollowLink ChangesList ChangesSelect ChangesStage ChangesUnstage ChangesDiscard ChangesCommit
-        ChangesDiffFile FileTreeReveal DocGoto DocWrap DocViewSource DocScroll;
+    files: FileOpen FileShow DocOpenMarkdown DocFollowLink ChangesDiffFile FileTreeReveal DocGoto DocWrap DocViewSource DocScroll;
     desk: WorkspaceOpen;
 }

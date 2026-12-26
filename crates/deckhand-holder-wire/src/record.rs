@@ -21,6 +21,10 @@ pub struct ChildRecord {
     pub input: Input,
     /// Where the output that is still held begins.
     pub output_base: u64,
+    /// So far any core was sent its output. What it asked in that is answered already, or never will be: a terminal that is
+    /// drawn from it once more doesn't answer it again.
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub told: u64,
     /// How long ago it was started, so that a new core doesn't start the clock again.
     pub age_ms: u64,
     /// A terminal's size.
@@ -35,7 +39,7 @@ impl ChildRecord {
     /// Whether a child of this kind can be so. What a holder says of a child is asked this at both ends of the wire, and
     /// what it hands over too.
     pub fn check(&self, kind: Kind) -> Result<(), &'static str> {
-        let Self { process, input, output_base, .. } = self;
+        let Self { process, input, output_base, told, .. } = self;
         if self.label.len() > LABEL_MAX {
             return Err("a label that is too long");
         }
@@ -51,6 +55,9 @@ impl ChildRecord {
         if out_end < output_base || end_of(*out_end, 0).is_none() {
             return Err("output that ends before it begins, or beyond any stream");
         }
+        if end_of(*told, 0).is_none() || matches!(process, Process::Ended { out_end, .. } if told > out_end) {
+            return Err("more was sent of its output than there is");
+        }
         let right = match input.state {
             InputState::Open => matches!(process, Process::Starting | Process::Running) && input.written <= input.accepted,
             InputState::Closed => input.written == input.accepted,
@@ -59,7 +66,7 @@ impl ChildRecord {
         if !right || end_of(input.accepted, 0).is_none() {
             return Err("input that doesn't add up");
         }
-        if kind == Kind::Service && (input.state, input.accepted, *out_end) != (InputState::Broken, 0, 0) {
+        if kind == Kind::Service && (input.state, input.accepted, *out_end, *told) != (InputState::Broken, 0, 0, 0) {
             return Err("a stream that a service doesn't have");
         }
         Ok(())
@@ -164,6 +171,9 @@ pub(crate) fn yes() -> bool {
 }
 pub(crate) fn is_yes(it: &bool) -> bool {
     *it
+}
+pub(crate) fn is_none_yet(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

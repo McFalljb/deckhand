@@ -23,7 +23,7 @@ use super::{
     Held, Looked, News, Reading, Seen, Talked, Workspace,
     folders::{self, Found},
     roots::viewer,
-    tidy,
+    tidy, tree,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, Step, io::files::Id, on},
@@ -202,6 +202,9 @@ fn counts(cx: &mut Cx<'_>) -> bool {
             None => drop(talked.remove(id)),
         }
     }
+    if !new.is_empty() {
+        tree::settle(cx);
+    }
     is_all_sure
 }
 /// A project goes with its folder, and not with the place, if both that folder and another one in its place were seen in one look. Without
@@ -358,6 +361,7 @@ fn selects(cx: &mut Cx<'_>, project: ProjectId) {
     if !matches!(cx.caller, Caller::UserElsewhere { .. }) {
         cx.model.workspace.selected.insert(viewer(cx.caller), project);
     }
+    tree::settle(cx);
 }
 impl Handle for ProjectSelect {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {

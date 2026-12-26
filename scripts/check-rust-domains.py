@@ -28,7 +28,8 @@ PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """
     Chat ChatRef Error File Filter Hit Keeps Listed Listing Own Owner Root Sees SignIn SoFar Stamp Step Those Unpacked Unpacks What""".split()]
 # Only its name may be used, and no function of it such as `open`: whoever has one got it from their `Outside`.
 GIVEN = ["deckhand_files::sqlite::memory::Index"]
-PURE += ["deckhand_files::secrets::hidden", "deckhand_files::tree::is_unfinished"]  # they look at a text and at a name
+PURE += [f"deckhand_files::secrets::{it}" for it in ("hidden", "last_lines", "Begins", "MOST")]  # they look at a text
+PURE += [f"deckhand_files::{it}" for it in ("read::is_text", "credentials::is_secret_name", "tree::is_unfinished")]  # they look at a text or a name
 PURE += ["deckhand_files::credentials::SIGN_INS"]  # five names of files
 PURE += ["deckhand_files::git"]  # the same with the git that somebody gives them: only `system` makes one
 PURE += [f"deckhand_files::program::{it}" for it in ("AFTER", "Answer", "End", "Ran", "Run", "RunError")]

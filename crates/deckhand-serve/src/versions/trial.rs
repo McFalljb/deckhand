@@ -68,6 +68,13 @@ pub struct About {
     #[serde(default)]
     goes_on: bool,
 }
+impl About {
+    /// Whether it can go on with a holder that speaks this version of the wire.
+    pub fn speaks(&self, wire: u32) -> Result<(), Not> {
+        let is_shared = self.holder_wire.shared(Versions { oldest: wire, newest: wire }).is_some();
+        if is_shared { Ok(()) } else { Err(Not::ever(format!("it can't speak with the session holder that is there (version {wire} of its language)"))) }
+    }
+}
 /// Why a version isn't started now, and what that costs it. `None`: nothing, since it can't be known now whether it could be.
 #[derive(Debug)]
 pub struct Not {

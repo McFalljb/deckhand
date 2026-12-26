@@ -32,8 +32,18 @@ pub struct Around {
     pub ended: Box<dyn FnMut() -> Option<Event>>,
     /// Whether this core was told to end from outside. Whoever does that wakes the loop, too.
     pub is_told_to_end: Box<dyn Fn() -> bool>,
+    /// Asked in each round: whether this core gives its place to another version now.
+    pub gives_way: Box<dyn FnMut(&mut Core) -> Way>,
     /// `None`: this core never has a session holder, and can start nothing.
     pub holder: Option<holder::Link>,
+}
+
+/// What [`Around::gives_way`] says.
+pub enum Way {
+    /// Not in this round. When it is to be asked again at the latest.
+    Stays(Option<Moment>),
+    /// There is no way back from this: it was counted.
+    Goes,
 }
 
 /// Sends what waits, sleeps until something happens, and takes it in.
@@ -62,7 +72,11 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         if let Some(how) = core.ending().or((around.is_told_to_end)().then_some(Ending::Signal)) {
             return Ok(how);
         }
-        let due = core.next_deadline().map(|at| at.since((around.now)()));
+        let next = match (around.gives_way)(core) {
+            Way::Stays(next) => next,
+            Way::Goes => return Ok(Ending::Successor),
+        };
+        let due = core.next_deadline().into_iter().chain(next).min().map(|at| at.since((around.now)()));
         wait(links, holder, if has_more { Some(Duration::ZERO) } else { due })?;
         // (what is there now came before it, so it is heard before it)
         let is_due = |core: &Core| core.next_deadline().is_some_and(|at| at <= (around.now)());
@@ -131,6 +145,10 @@ fn leaves(links: &Links, holder: Option<&holder::Link>, began: Instant) -> Resul
     Ok(End::Over)
 }
 
+/// The core still has its lock. If it gives its place to another version, it becomes that one in here, and this never comes back.
+/// `bool`: nothing of it does anything any more.
+pub type Ends = Box<dyn FnOnce(&File, bool) -> Result<(), String>>;
+
 /// What a core is made of, but for its links.
 pub struct Parts {
     /// With [`Links`] for its messages.
@@ -141,8 +159,8 @@ pub struct Parts {
     /// However this core ended: from here on nothing of it begins anything, and what is in the middle of something has so long.
     /// Whether nothing of it does anything any more: then there can be another one, else only once this process has ended.
     pub last: Box<dyn Fn(Duration) -> bool>,
-    /// This core ended as it should, and still has its lock.
-    pub ends_well: Box<dyn FnOnce()>,
+    /// This core ended as it should.
+    pub ends: Ends,
 }
 
 /// How a core ended that did nothing wrong.
@@ -176,16 +194,16 @@ pub fn the_lock(data: &Path) -> Result<Option<File>, String> {
 ///
 /// **How it ends:** nobody comes in any more · its last turn, which stores what is owed ([`Core::end`]) · everybody reads their
 /// last words and workers finish what they are in the middle of, both in the same [`LAST_WORDS`], and the session holder hears the
-/// goodbye, in [`GOODBYE`] · its lock goes, last of all. **So nothing of a core outlives its lock:** whoever has it knows that
-/// nobody else says anything as the core. Whoever goes on an error says no goodbye: that is a crash, and the holder starts the
-/// next one.
+/// goodbye, in [`GOODBYE`] · its lock goes, last of all, or this process becomes another version with it ([`Parts::ends`]). **So nothing
+/// of a core outlives its lock:** whoever has it knows that nobody else says anything as the core. Whoever goes on an error says no
+/// goodbye: that is a crash, and the holder starts the next one.
 pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, Instead>) -> Result<End, String> {
     let place = places::prepare_run(run)?;
     // Another core can have this runtime folder, too. From here until this one listens nobody else begins in it.
     let Some(starts) = lock::be_the_one(run)? else { return Err(format!("another core has been starting in {} for a while. Try again", run.display())) };
     let ours = Ours::new(&place)?;
     let links = Links::new().map_err(|e| format!("there are no descriptors left: {e}"))?;
-    let Parts { mut io, setup, mut around, last, ends_well } = match make(&links) {
+    let Parts { mut io, setup, mut around, last, ends } = match make(&links) {
         Ok(parts) => parts,
         Err(Instead::Leaves(holder)) => return leaves(&links, Some(&holder), Instant::now()),
         Err(Instead::Fails(why)) => return Err(why),
@@ -211,7 +229,7 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
         if let Ok(how) = lived {
             core.end(how);
             if let Some(holder) = &around.holder {
-                holder.leave(how.leave(), Some(core.keeps_sessions()));
+                holder.leave(how.leave(), Some(how == Ending::Successor || core.keeps_sessions()));
             }
         }
         lived
@@ -221,10 +239,9 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
     let began = Instant::now();
     last(Duration::ZERO);
     let ended = leaves(&links, holder.as_ref().filter(|_| lived.is_ok()), began);
-    if lived.is_ok() {
-        ends_well();
-    }
-    if !last(LAST_WORDS.saturating_sub(began.elapsed())) {
+    let is_through = last(LAST_WORDS.saturating_sub(began.elapsed()));
+    let ended = if lived.is_ok() { ends(&lock, is_through).and(ended) } else { ended };
+    if !is_through {
         std::mem::forget(lock); // (somebody still writes, so it goes with this process)
     }
     lived.and(ended)

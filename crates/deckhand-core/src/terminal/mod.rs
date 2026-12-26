@@ -130,7 +130,7 @@ impl Domain for Terminals {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         match news {
             model::News::Links(links::News::Went(link)) => viewers::went(cx, *link),
-            model::News::Settings(settings::News::Set(SettingName::KeepSessions)) if cx.model.terminal.holder().is_some() => says_whether_to_keep(cx),
+            model::News::Settings(settings::News::Set(SettingName::KeepSessions)) => says_whether_to_keep(cx),
             _ => {}
         }
     }
@@ -156,9 +156,11 @@ impl Sole {
 
 /// Whether the children go on once this core is gone. The holder hears it when the store has it, and first of all on each link:
 /// what it was told on another one may be from before.
-fn says_whether_to_keep(cx: &mut Cx<'_>) {
-    let sessions = cx.model.settings.keeps_sessions();
-    cx.tell_holder(Sole(()), &ToHolder::Keep { sessions }, Effect::Writes).expect("it always fits");
+pub fn says_whether_to_keep(cx: &mut Cx<'_>) {
+    let sessions = cx.model.settings.keeps_sessions() || cx.model.engine.setup().is_tried;
+    if cx.model.terminal.holder().is_some() {
+        cx.tell_holder(Sole(()), &ToHolder::Keep { sessions }, Effect::Writes).expect("it always fits");
+    }
 }
 
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {

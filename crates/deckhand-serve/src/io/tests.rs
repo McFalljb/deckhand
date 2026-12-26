@@ -88,6 +88,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             large_view: FRAME_BYTES_MAX as usize,
             installed: None,
             failed_version: None,
+            is_tried: false,
             temporary: vec![],
             socket: Place::new("/run/core.sock").unwrap(),
             boot: "one".into(),

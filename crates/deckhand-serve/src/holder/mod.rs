@@ -83,16 +83,16 @@ struct All {
     waker: Waker,
     /// They are told who the holder is.
     clients: Links,
-    /// This program, for the holder's watch over it.
+    /// This program, or the one that it becomes, for the holder's watch over it.
     program: Option<String>,
     /// The core serves, so another one is to be started if it goes without a word.
     serves: bool,
-    /// The holder has said that it does that.
+    /// The holder has said on this link that it does that, for this program.
     is_watched: bool,
     /// The last commit that the store has.
     mark: Option<Mark>,
-    /// How the core has left, or is about to, and whether its programs go on without it.
-    leaves: Option<(Leave, Option<bool>)>,
+    /// How the core has left, or is about to, and whether its programs go on without it. `None`: it becomes `program`.
+    leaves: Option<(Option<Leave>, Option<bool>)>,
 
     state: State,
     /// How long after the next loss a link is looked for again.
@@ -140,6 +140,7 @@ enum State {
 }
 struct Talk {
     link: Framed,
+    wire: u32,
     since: Moment,
     heard: Moment,
     /// When it was asked last whether it is there, and how often.
@@ -221,27 +222,36 @@ impl Link {
     /// from now on. Its link, which goes on to that program, and the version of the wire. `None`: there is no holder, and none can be
     /// started. An error: one is there, or may be, and can't be used now.
     pub fn watches_the_next(&self, most: Duration) -> Result<Option<(RawFd, u32)>, String> {
-        let (late, clients, mut wire) = (now().after(most), self.0.borrow().clients.clone(), None);
+        let (late, clients) = (now().after(most), self.0.borrow().clients.clone());
         let sleeps = |most, want: Option<Want<'_, ()>>| clients.wait(most, want);
         let cant = |e: io::Error| format!("nothing can be waited for: {e}");
         self.first(most, || false, sleeps).map_err(cant)?;
         self.serves();
         loop {
-            if let Some(FromHolder::Attached(it)) = self.next() {
-                wire = Some(it.wire);
+            if let Some(FromHolder::Attached(_)) = self.next() {
                 mem::forget(self.0.clone()); // (it stays open while this process lives, whoever serves: its end would be a crash)
             }
-            let all = self.0.borrow();
-            match &all.state {
-                State::Attached(it) if all.is_watched => return Ok(wire.map(|wire| (it.link.as_fd().as_raw_fd(), wire))),
-                State::Attached(_) if late > now() => {}
-                State::Apart { .. } if !all.is_away => return Ok(None),
-                _ => return Err("the session holder can't watch over it now".into()),
+            let (handed, is_attached) = (self.handed_on(), matches!(self.0.borrow().state, State::Attached(_)));
+            if handed.is_ok() || !is_attached || late <= now() {
+                return handed;
             }
-            drop(all);
             self.wait(Some(late.since(now())), sleeps).map_err(cant)?;
             self.hear(true);
         }
+    }
+
+    /// What a core that becomes another program gives that one of this: as with [`Self::watches_the_next`].
+    pub fn handed_on(&self) -> Result<Option<(RawFd, u32)>, String> {
+        let all = self.0.borrow();
+        match &all.state {
+            State::Attached(it) if all.is_watched => Ok(Some((it.link.as_fd().as_raw_fd(), it.wire))),
+            State::Apart { .. } if !all.is_away => Ok(None),
+            _ => Err("the session holder can't watch over it now".into()),
+        }
+    }
+    /// The core is about to become this program.
+    pub fn becomes(&self, program: String) {
+        self.0.borrow_mut().program = Some(program);
     }
 
     /// Sends what waits, then `sleeps` until something happens, here or there, but no longer than this, and does nothing else. After
@@ -277,23 +287,26 @@ impl Link {
     }
 
     /// The core has ended like this, and has said all. If there is no link just now, one is looked for: whoever goes without a
-    /// goodbye has crashed, and is started again. Nothing is heard any more but [`Self::has_left`].
+    /// goodbye has crashed, and is started again. Nothing is heard any more but [`Self::has_left`]. `how`: if none, the core becomes
+    /// another program ([`Self::becomes`]), and the holder is to watch over that one.
     ///
     /// `keeps`: whether programs go on without a core, which this holder may not have been told yet. `None`: this core never knew.
-    pub fn leave(&self, how: Leave, keeps: Option<bool>) {
+    pub fn leave(&self, how: Option<Leave>, keeps: Option<bool>) {
         let all = &mut *self.0.borrow_mut();
         assert!(all.leaves.replace((how, keeps)).is_none(), "a core leaves once");
         (all.is_told, all.wants_room, all.pause) = (false, false, Duration::ZERO);
         all.events.clear();
+        all.is_watched = false;
         match &mut all.state {
             State::Attached(_) => all.says_goodbye(),
             State::Apart { until } => *until = Moment(0),
             State::Looking { .. } | State::Greeting { .. } | State::Over { .. } => {}
         }
     }
-    /// The goodbye was heard, or there is nobody who could hear it.
+    /// The goodbye was heard, or there is nobody who could hear it. Or the holder has read all, and watches over the next program.
     pub fn has_left(&self) -> bool {
-        matches!(self.0.borrow().state, State::Over { .. })
+        let all = self.0.borrow();
+        matches!(all.state, State::Over { .. }) || matches!((&all.leaves, &all.state), (Some((None, _)), State::Attached(_)) if all.is_watched)
     }
     /// The holder keeps the place for another core, so this one has to go.
     pub fn is_reserved(&self) -> bool {
@@ -356,7 +369,10 @@ impl All {
     fn says_goodbye(&mut self) {
         let Some((how, keeps)) = self.leaves else { return };
         keeps.into_iter().for_each(|sessions| self.put(&ToHolder::Keep { sessions }));
-        self.put(&ToHolder::Goodbye(how));
+        match how {
+            Some(how) => self.put(&ToHolder::Goodbye(how)),
+            None => self.asks_for_the_watch(),
+        }
     }
     fn asks_for_the_watch(&mut self) {
         let Some(program) = self.program.take() else { return };
@@ -459,7 +475,8 @@ impl All {
     }
     fn attached(&mut self, it: Attached, now: Moment) {
         let State::Greeting { link, .. } = mem::replace(&mut self.state, State::Apart { until: now }) else { unreachable!("it was said there") };
-        self.state = State::Attached(Talk { link, since: now, heard: now, asked: now, asks: 0 });
+        self.state = State::Attached(Talk { link, wire: it.wire, since: now, heard: now, asked: now, asks: 0 });
+        self.is_watched = false;
         self.says_mark();
         if self.leaves.is_some() {
             return self.says_goodbye();

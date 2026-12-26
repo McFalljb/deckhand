@@ -30,9 +30,20 @@ pub struct Limits {
     pub goes_on: Duration,
     /// From one question to the next.
     pub asks_every: Duration,
+    /// It says what it is within this time, while the core before it serves on. Nobody waits for that. On a Mac the system looks through a
+    /// program at its first start, and this machine can have a lot to do. (At a cold start somebody waits: `SAYS_WITHIN`.)
+    pub says_within: Duration,
+    /// So long the core before it lets its workers go on, such as with a clone or a push. As in v1.
+    pub works_most: Duration,
 }
 
-pub const LIMITS: Limits = Limits { answers_within: Duration::from_secs(30), goes_on: Duration::from_secs(60), asks_every: Duration::from_secs(5) };
+pub const LIMITS: Limits = Limits {
+    answers_within: Duration::from_secs(30),
+    goes_on: Duration::from_secs(60),
+    asks_every: Duration::from_secs(5),
+    says_within: Duration::from_secs(30),
+    works_most: Duration::from_secs(120),
+};
 
 /// It looks at the clock this often, or whenever there is an answer.
 const LOOKS_EVERY: Duration = Duration::from_secs(1);

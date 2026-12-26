@@ -626,6 +626,7 @@ pub fn setup() -> Setup {
         version: None,
         installed: Some(text("1.0-0123456789ab")),
         failed_version: None,
+        is_tried: false,
         temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
         boot: "the first".into(),

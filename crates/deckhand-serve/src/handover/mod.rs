@@ -6,10 +6,13 @@
 //! are never two, and nobody has given up anything yet. However the new one ends then, whoever starts a core starts the current
 //! one, and that sees how often it was tried.
 //!
+//! A core that serves already does the same, once nothing is in the way ([`way`]).
+//!
 //! The new one is watched by a thread of its own ([`judge()`]). It becomes the current one by having answered for a minute. If
 //! it hangs, that ends it, and nothing else.
 
 mod judge;
+mod way;
 
 use std::{
     ffi::{CString, OsStr},
@@ -26,9 +29,8 @@ use std::{
 };
 
 use deckhand_files::sqlite::rows;
-use deckhand_holder_wire::Versions;
 use deckhand_os::{
-    lock,
+    fd, lock,
     places::{self, CORE_SOCKET, Cores, run_v2},
     process,
 };
@@ -38,19 +40,22 @@ use crate::{
     io::logs,
     launch::system::System,
     link::Links,
+    serve::{is_to_look, look_again},
     versions::{
         self,
-        trial::{self, Not, Step, ask},
+        trial::{self, About, Not, Step, ask},
     },
 };
 pub use judge::{LIMITS, Limits};
 use judge::{Verdict, judge};
+pub use way::{At, GivesWay, NOT_YET};
 
 /// Where the new core finds what it is handed. **This never changes:** each is another version than the one before it.
 const LOCK_AT: RawFd = 3;
 const LINK_AT: RawFd = 4;
-/// By these the system, or somebody who runs `kill`, wants a core to end.
-pub const TO_END: [i32; 2] = [libc::SIGTERM, libc::SIGINT];
+/// What a core hears: by the first two the system, or somebody who runs `kill`, wants it to end. By the last one a launch says that
+/// another version may have been chosen.
+pub const HEARS: [i32; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 /// So long a version may take to say what it is. Somebody waits for a core, so one that is slower is tried another time.
 const SAYS_WITHIN: Duration = Duration::from_secs(10);
 /// How long until it is tried again to write down that a version works. It works all the same.
@@ -76,57 +81,68 @@ pub fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) ->
     let mut left = FIRST;
     let choice = Cores::of(data).choice().ok().flatten().filter(|choice| versions::that_is_this(data).as_ref() == Some(&choice.current));
     let Some((choice, version)) = choice.as_ref().and_then(|choice| Some((choice, choice.on_trial()?))) else { return Ok(left) };
-    let Not { why, costs } = match comes(system, run, data, version, &mut left) {
+    let not = match comes(system, run, data, version, &mut left) {
         Ok((words, link)) => {
-            let error = becomes(&words, lock, link, system.trial.answers_within);
+            let error = becomes(&words, lock, link, system.trial.answers_within, None);
             return Err(format!("version {version} is on trial, but can't be started: {error}"));
         }
         Err(not) => not,
     };
-    TO_END.into_iter().for_each(process::let_through);
-    logs::say(&format!("version {version} is on trial, but {} serves: {why}", choice.current));
-    if let Some(Err(why)) = costs.map(|step| trial::does(data, version, step)) {
-        logs::say(&format!("that can't be written down, so it is tried again: {why}"));
-    }
+    HEARS.into_iter().for_each(process::let_through);
+    logs::say(&format!("version {version} is on trial, but {} serves: {}", choice.current, turns_down(data, version, not)));
+    is_to_look(); // (it was asked just now, so not once more when this core begins)
     Ok(left)
+}
+
+/// Writes down what it costs that version that it can't come. Why, for the log.
+fn turns_down(data: &Path, version: &str, Not { why, costs }: Not) -> String {
+    match costs.map(|step| trial::does(data, version, step)) {
+        Some(Err(e)) => format!("{why} (that can't be written down, so it is tried again: {e})"),
+        _ => why,
+    }
+}
+
+/// Whether that version can take the place of a core of this one at all, as far as it can say so itself within this time.
+fn can_come(cores: &Cores, version: &str, within: Duration) -> Result<About, Not> {
+    let about = ask(cores, version, within)?;
+    if about.store == rows::STEPS { Ok(about) } else { Err(Not::ever("it stores things in another way, and this version couldn't read them after it".into())) }
+}
+/// The program of that version, and what it is told.
+fn words(run: &Path, data: &Path, version: &str) -> Result<Vec<CString>, String> {
+    let program = Cores::of(data).program(version, places::CORE);
+    let words: [&OsStr; 7] = [program.as_ref(), "serve".as_ref(), "--run".as_ref(), run.as_ref(), "--data".as_ref(), data.as_ref(), "--goes-on".as_ref()];
+    words.into_iter().map(|word| CString::new(word.as_bytes()).map_err(|e| e.to_string())).collect()
 }
 
 /// Whether that version can take this one's place. If so, the holder watches and it is counted, and there is no way back from
 /// that: its program and what that is told, and the link to the holder.
 fn comes(system: &System, run: &Path, data: &Path, version: &str, left: &mut Duration) -> Result<(Vec<CString>, Option<RawFd>), Not> {
     let cores = Cores::of(data);
-    let about = ask(&cores, version, SAYS_WITHIN)?;
-    if about.store != rows::STEPS {
-        return Err(Not::ever("it stores things in another way, and this version couldn't read them after it".into()));
-    }
-    let program = cores.program(version, places::CORE);
-    let words: [&OsStr; 7] = [program.as_ref(), "serve".as_ref(), "--run".as_ref(), run.as_ref(), "--data".as_ref(), data.as_ref(), "--goes-on".as_ref()];
-    let words = words.into_iter().map(|word| CString::new(word.as_bytes())).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    let about = can_come(&cores, version, SAYS_WITHIN)?;
+    let words = words(run, data, version)?;
 
     // From here on a word to end waits: for the one that comes, which gives its chance back, or until it is clear that none does
-    TO_END.into_iter().for_each(process::hold_back);
+    HEARS.into_iter().for_each(process::hold_back);
     // The holder is told the name of the program that comes, so what another one did doesn't count against it
     let links = Links::new().map_err(|e| e.to_string())?;
-    let link = holder::Link::new(looks(system.clone(), run.into(), data.into(), None), &links, program.to_str().map(str::to_owned));
+    let link = holder::Link::new(looks(system.clone(), run.into(), data.into(), None), &links, cores.program(version, places::CORE).to_str().map(str::to_owned));
     let begins = Instant::now();
     let there = link.watches_the_next(*left);
     *left = left.saturating_sub(begins.elapsed());
     link.notes().iter().for_each(|line| logs::say(line));
     let there = there?;
     match there {
-        Some((_, wire)) if about.holder_wire.shared(Versions { oldest: wire, newest: wire }).is_none() => {
-            return Err(Not::ever(format!("it can't speak with the session holder that is there (version {wire} of its language)")));
-        }
+        Some((_, wire)) => about.speaks(wire)?,
         // (that may be what the new version mends)
         None => logs::say("there is no session holder that could watch over the next core"),
-        Some(_) => {}
     }
     trial::counts(data, version)?;
     Ok((words, there.map(|(link, _)| link)))
 }
 
 /// If this comes back, that went wrong, and nothing that this process has open is what it was.
-fn becomes(words: &[CString], lock: &File, link: Option<RawFd>, within: Duration) -> io::Error {
+/// `files`: how many it may have open at first, if this one may have more than it was given.
+fn becomes(words: &[CString], lock: &File, link: Option<RawFd>, within: Duration, files: Option<u64>) -> io::Error {
     let pointers: Vec<_> = words.iter().map(|word| word.as_ptr()).chain([std::ptr::null()]).collect();
     // SAFETY: system calls without conditions, but for `execv`: its list ends with a null, and all that it points to lives here.
     // Everything that this process has open closes then, but for the two that get a number here: whatever had that is closed by it,
@@ -137,6 +153,7 @@ fn becomes(words: &[CString], lock: &File, link: Option<RawFd>, within: Duration
         let above = |fd: RawFd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, LINK_AT + 1);
         let (lock, link) = (above(lock.as_raw_fd()), link.map(above));
         if libc::dup2(lock, LOCK_AT) != -1 && link.is_none_or(|link| libc::dup2(link, LINK_AT) != -1) {
+            let _ = files.map(fd::may_open_only); // (last of all: these numbers can be above that)
             libc::execv(pointers[0], pointers.as_ptr());
         }
         io::Error::last_os_error()
@@ -186,7 +203,10 @@ impl Trial {
                 return;
             }
             match trial::does(data, version, Step::Works) {
-                Ok(_) => return *is_over = true, // (or something else was chosen by now)
+                Ok(_) => {
+                    *is_over = true; // (or something else was chosen by now)
+                    return look_again();
+                }
                 Err(why) => logs::say(&format!("version {version} works, but that can't be written down yet: {why}")),
             }
             drop(is_over);

@@ -120,6 +120,13 @@ impl Workers {
         }
     }
 
+    /// Somebody is in the middle of something, or was told to end and hasn't: it may be stuck in the system, and then nobody knows whether
+    /// this process could become another one.
+    pub fn are_in_the_way(&self) -> bool {
+        let state = self.0.state();
+        state.busy > 0 || state.running.values().any(|cancelled| cancelled.load(Relaxed))
+    }
+
     /// The next end of a job, for the core. After a wake: until there is none.
     pub fn take(&self) -> Option<Event> {
         self.0.state().ended.pop_front()

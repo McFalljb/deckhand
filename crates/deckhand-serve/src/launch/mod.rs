@@ -30,12 +30,17 @@ use deckhand_os::{lock, machine, places, process};
 use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
-use crate::versions::{self, trial};
+use crate::{
+    handover::NOT_YET,
+    versions::{self, trial},
+};
 pub use answers::Found;
 use system::{Manager, System};
 
 /// So often the current core may end by itself while another version is on trial. Then that one is started without it.
 const OWN_ENDS: u8 = 3;
+/// What keeps a core from giving its place to another version for so long is told to whoever launches.
+const IS_IN_THE_WAY: Duration = Duration::from_secs(2);
 /// The longest launch. A holder waits a bit longer than that for the core that it had started, and tries again then.
 pub const LIMIT: Duration = Duration::from_secs(15);
 /// How long the system's programs may take to start something, all of them together. Then it is started directly.
@@ -136,11 +141,48 @@ impl Launch<'_> {
             (self.say)(why);
         }
         // (nothing that takes time comes between this look and what is said of it)
-        if let Some(core) = answers::core(&self.proof, &self.place)? {
+        let Some(core) = answers::core(&self.proof, &self.place)? else { return self.start(Part::Core).map(drop) };
+        // (`None`: it is the one that is to run, or it isn't installed, and somebody has started it by hand)
+        let cores = Cores::of(self.data);
+        let next = versions::that_runs(&cores, core.pid).and_then(|runs| Some((cores.choice().ok().flatten()?.comes_after(&runs)?.to_owned(), runs)));
+        let Some((next, runs)) = next else {
             (self.say)(format!("the core runs already (process {})", core.pid));
             return Ok(());
+        };
+        self.has_it_give_way(&core, &runs, &next)
+    }
+
+    /// Tells the core that serves to look at what is chosen, and says what comes of it. It decides by itself ([`crate::handover`]), and if
+    /// it stays, that is no error, and nobody ends it.
+    fn has_it_give_way(&mut self, core: &Found, before: &str, next: &str) -> Result<(), String> {
+        let why = self.place.join(NOT_YET);
+        let _ = std::fs::remove_file(&why); // (it can be about another version)
+        let (is_told, mut since) = (answers::tell(core, libc::SIGHUP), None);
+        loop {
+            let now = Instant::now();
+            let is_over = !is_told || now >= self.until;
+            // (the word of the one that has just gone can be there still, so whoever answers counts more. And most of what is in the way
+            // is gone in no time)
+            let said = std::fs::read_to_string(&why).ok().filter(|said| !said.is_empty() && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
+            let found = answers::core(&self.proof, &self.place)?;
+            match (found.as_ref().and_then(|core| versions::that_runs(&Cores::of(self.data), core.pid)), found) {
+                (Some(runs), Some(now)) if runs != before => {
+                    (self.say)(format!("the core gave its place to version {runs} (process {})", now.pid));
+                    self.says_what_is_on_trial(&runs, &Started::Child(now.pid), &self.place.join("core.log"));
+                    return Ok(());
+                }
+                // What it says is about this one, or it says nothing in time
+                (_, Some(_)) if said.is_some() || is_over => {
+                    let said = said.unwrap_or_else(|| format!("version {next} hasn't taken over yet, and may only need more time"));
+                    (self.say)(format!("the core runs already (process {}), of version {before}. {said}", core.pid));
+                    return Ok(());
+                }
+                // It was counted, and then it ended all the same: whoever starts a core has one that works
+                (_, None) if process::life(core.pid, core.born) == process::Life::Ended => return self.start(Part::Core).map(drop),
+                (_, None) if is_over => return Err(format!("the core (process {}) gives its place to version {next}, but that doesn't answer yet. It goes on, and may only need more time", core.pid)),
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
         }
-        self.start(Part::Core).map(drop)
     }
 
     /// If it is from a login that has ended.

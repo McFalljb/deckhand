@@ -100,6 +100,15 @@ pub(super) fn holder(proof: &NotForked, run: &Path, strangers: &mut Vec<String>)
     Ok(None)
 }
 
+/// Sends a signal to exactly this process. Whether that is done, or it has ended.
+pub(super) fn tell(found: &Found, signal: i32) -> bool {
+    match process::life(found.pid, found.born) {
+        process::Life::Runs => process::signal(found.pid, signal).is_ok(),
+        process::Life::Ended => true,
+        process::Life::Unknown => false, // its number may be another one's by now
+    }
+}
+
 /// Ends a process that is of no use to anybody, first by asking.
 pub(super) fn end(found: &Found, until: Instant) -> Result<(), String> {
     let is_gone = |most: Duration| {
@@ -112,12 +121,7 @@ pub(super) fn end(found: &Found, until: Instant) -> Result<(), String> {
         }
         true
     };
-    let tell = |signal| match process::life(found.pid, found.born) {
-        process::Life::Runs => process::signal(found.pid, signal).is_ok(),
-        process::Life::Ended => true,
-        process::Life::Unknown => false, // its number may be another one's by now
-    };
-    let ended = tell(libc::SIGTERM) && is_gone(Duration::from_secs(4)) || tell(libc::SIGKILL) && is_gone(Duration::from_secs(1));
+    let ended = tell(found, libc::SIGTERM) && is_gone(Duration::from_secs(4)) || tell(found, libc::SIGKILL) && is_gone(Duration::from_secs(1));
     if ended { Ok(()) } else { Err(format!("process {} is from a login that has ended, and can't be ended", found.pid)) }
 }
 

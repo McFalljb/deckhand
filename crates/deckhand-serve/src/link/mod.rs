@@ -50,7 +50,7 @@ use deckhand_protocol::{
     version::PROTOCOL,
 };
 
-pub use run::{Around, End, Instead, Parts, live, part, serve, the_lock};
+pub use run::{Around, End, Instead, Parts, Way, live, part, serve, the_lock};
 pub use stream::ByteStream;
 use who::Opener;
 use wire::{Reading, Writing};

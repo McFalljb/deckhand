@@ -13,7 +13,7 @@ use deckhand_core::engine::io::{Peer, ProcessId};
 use deckhand_holder_wire::{
     ChildKey, Instance,
     message::Piece,
-    record::{After, HolderRecord},
+    record::{After, HolderRecord, Supervision},
 };
 use deckhand_os::poll;
 use deckhand_protocol::id::StoreEpoch;
@@ -704,13 +704,13 @@ fn a_goodbye_is_heard() {
     holder.takes();
     desk.tells(1, 5);
     desk.link.stored(mark(2));
-    desk.link.leave(Leave::EndAll, Some(true));
+    desk.link.leave(Some(Leave::EndAll), Some(true));
     assert_eq!(leaves(&mut desk, &mut holder), ["said 1", "stored 2", "keep true", "goodbye EndAll"]);
     // before its list was whole
     let mut desk = Desk::new();
     let mut holder = desk.holder();
     desk.rounds(&mut holder);
-    desk.link.leave(Leave::Stay, None);
+    desk.link.leave(Some(Leave::Stay), None);
     holder.lets_in(b"");
     assert_eq!(leaves(&mut desk, &mut holder), ["hello", "goodbye Stay"]);
     // when it was lost just before, and the next look would be much later
@@ -719,7 +719,7 @@ fn a_goodbye_is_heard() {
     drop(desk.attached());
     desk.round();
     desk.heard.clear();
-    desk.link.leave(Leave::Stay, Some(false));
+    desk.link.leave(Some(Leave::Stay), Some(false));
     let mut holder = desk.holder();
     desk.rounds(&mut holder);
     holder.lets_in(b"");
@@ -728,11 +728,51 @@ fn a_goodbye_is_heard() {
     // when it goes with the goodbye on its way, and nobody is there any more
     let mut desk = Desk::new();
     let holder = desk.attached();
-    desk.link.leave(Leave::Stay, None);
+    desk.link.leave(Some(Leave::Stay), None);
     desk.finds.lock().unwrap().push_back(Ok(None));
     drop(holder);
     (0..4).for_each(|_| desk.round());
     assert!(desk.link.has_left());
+}
+
+/// It becomes another version: nobody says goodbye. The link can be handed on once the holder has read all, and watches over that
+/// one. What it had said of this one doesn't count for that.
+#[test]
+fn a_link_is_handed_on_when_all_is_read() {
+    let mut desk = Desk::new();
+    let mut holder = desk.attached();
+    assert!(desk.link.handed_on().is_err(), "it doesn't watch over it yet");
+    desk.link.serves();
+    let watches = |desk: &mut Desk, holder: &mut Played| {
+        holder.says(&ToCore::Supervision(Supervision { attached: true, failures: 0, gave_up: false, previous: false }));
+        desk.rounds(holder);
+    };
+    watches(&mut desk, &mut holder);
+    assert_eq!(desk.link.handed_on().unwrap().unwrap().1, 1);
+    holder.takes();
+    desk.tells(1, 5);
+    desk.link.becomes("/x/next".into());
+    desk.link.leave(None, Some(true));
+    desk.rounds(&mut holder);
+    assert_eq!(holder.takes(), ["said 1", "keep true", "watch /x/next"]);
+    assert!(!desk.link.has_left() && desk.link.handed_on().is_err());
+    watches(&mut desk, &mut holder);
+    assert!(desk.link.has_left() && desk.link.handed_on().unwrap().is_some());
+    // Another holder has said nothing of it. Without any there is nothing to hand on
+    let mut desk = Desk::new();
+    let mut holder = desk.attached();
+    desk.link.serves();
+    watches(&mut desk, &mut holder);
+    drop(holder);
+    (0..4).for_each(|_| desk.round());
+    assert!(matches!(desk.link.handed_on(), Ok(None) | Err(_)));
+    let mut holder = desk.holder();
+    desk.link.0.borrow_mut().pause = Duration::ZERO;
+    desk.now = desk.now.after(PAUSE_MOST);
+    desk.rounds(&mut holder);
+    holder.lets_in(b"");
+    desk.rounds(&mut holder);
+    assert!(matches!(desk.link.0.borrow().state, State::Attached(_)) && desk.link.handed_on().is_err());
 }
 
 /// A round takes in no more than its share, however much there is. If something was due, that is all that was there when it began,

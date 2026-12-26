@@ -308,6 +308,23 @@ fn two_crashes_keep_both_copies() {
     assert_eq!((texts(&desk), file(&desk).as_deref()), (set(&["my text", "other text"]), Some("third text")));
 }
 
+/// Whatever a drive makes of a file in a power cut: what is broken isn't offered, and takes nothing else with it.
+#[test]
+fn a_broken_copy_leaves_the_others_alone() {
+    let (mut desk, _) = after_a_crash();
+    let files = desk.there.0.borrow().files.clone();
+    let at = folder(desk.model());
+    let (whole, _, text) = files.all().into_iter().find(|(path, ..)| path.parent() == Some(at.path()) && path.extension().is_some()).unwrap();
+    let name = whole.file_stem().unwrap().to_str().unwrap().to_owned();
+    let next = String::from_utf8(text).unwrap().replace("\"instead_of\":null", &format!("\"instead_of\":\"{name}\""));
+    for cut in [0, 1, next.len() / 2, next.len() - 1] {
+        files.put(at.path().join(format!("{cut}.txt")), &next[..cut]);
+    }
+    desk.restart(Ends::PowerCut);
+    let mut who = begins(&mut desk);
+    assert_eq!(offered(&mut desk, &mut who).into_iter().map(|(copy, _)| copy).collect::<Vec<_>>(), [name]);
+}
+
 /// The next one is there, and the one before isn't gone yet: that is one text, and not two.
 #[test]
 fn a_core_that_ends_between_two_copies_offers_the_last() {
@@ -358,18 +375,23 @@ pub(crate) fn what_becomes_of_a_copy_says_its_file() {
 
 #[test]
 fn to_bring_a_text_back_is_no_permission_to_write_over_the_file() {
-    let (mut desk, mut who) = after_a_crash();
-    put(&desk, "theirs");
-    let copy = offered(&mut desk, &mut who)[0].0.clone();
-    let both = recovers(&mut desk, &mut who, &copy, RecoverAction::Compare).unwrap();
-    assert_eq!((both.diverged, both.missing, both.doc), (Some(true), Some(false), None));
-    assert_eq!((said(&mut desk, &who, both.text.as_ref()).as_deref(), said(&mut desk, &who, both.disk.as_ref()).as_deref()), (Some("my text"), Some("theirs")));
-    let reply = recovers(&mut desk, &mut who, &copy, RecoverAction::Restore).unwrap();
-    assert_eq!((reply.diverged, on_disk_now(&desk, reply.doc.unwrap())), (Some(true), DiskState::Changed));
-    let mut page = Page::of(&mut desk, who, DocTarget::Doc(DocOfId { doc: reply.doc.unwrap(), for_tab: None }));
-    assert_eq!((saves(&mut desk, &mut page, None), page.copy.as_str(), file(&desk).as_deref()), (Err(ErrorCode::Conflict), "my text", Some("theirs")));
-    let undone = comes_to(&mut desk, &mut page.who, DocUndo { doc: page.doc }).unwrap();
-    assert_eq!((undone.read::<DocUndo>().unwrap().rev, text(&desk, page.doc).as_str()), (count(2), "theirs"));
+    for is_open_already in [false, true] {
+        let (mut desk, mut who) = after_a_crash();
+        put(&desk, "theirs");
+        if is_open_already {
+            assert_eq!(Page::browser(&mut desk, "a.md").copy, "theirs");
+        }
+        let copy = offered(&mut desk, &mut who)[0].0.clone();
+        let both = recovers(&mut desk, &mut who, &copy, RecoverAction::Compare).unwrap();
+        assert_eq!((both.diverged, both.missing, both.doc), (Some(true), Some(false), None));
+        assert_eq!((said(&mut desk, &who, both.text.as_ref()).as_deref(), said(&mut desk, &who, both.disk.as_ref()).as_deref()), (Some("my text"), Some("theirs")));
+        let reply = recovers(&mut desk, &mut who, &copy, RecoverAction::Restore).unwrap();
+        assert_eq!((reply.diverged, on_disk_now(&desk, reply.doc.unwrap())), (Some(true), DiskState::Changed));
+        let mut page = Page::of(&mut desk, who, DocTarget::Doc(DocOfId { doc: reply.doc.unwrap(), for_tab: None }));
+        assert_eq!((saves(&mut desk, &mut page, None), page.copy.as_str(), file(&desk).as_deref()), (Err(ErrorCode::Conflict), "my text", Some("theirs")));
+        let undone = comes_to(&mut desk, &mut page.who, DocUndo { doc: page.doc }).unwrap();
+        assert_eq!((undone.read::<DocUndo>().unwrap().rev, text(&desk, page.doc).as_str()), (count(2), "theirs"));
+    }
 }
 
 #[test]
@@ -537,6 +559,43 @@ fn what_a_power_cut_could_still_take_keeps_its_copy() {
         begins(&mut desk);
         assert_eq!(texts(&desk).len(), 0);
     }
+}
+
+/// Of v1's `doc_credentials_never_journaled_nor_written`: the file is a link to somewhere else by now.
+#[test]
+fn a_save_goes_through_no_link_that_wasnt_there() {
+    let mut desk = desk_with("a.md", "text");
+    let mut page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "my ");
+    let files = desk.there.0.borrow().files.clone();
+    let sign_in = format!("{HOME}/.codex/auth.json");
+    files.put(&sign_in, "text");
+    files.delete(path("a.md"));
+    files.link(path("a.md"), &sign_in);
+    for replacing in [None, Some(NOTHING), Some(has(hash_of(b"text")))] {
+        assert!(saves(&mut desk, &mut page, replacing).is_err());
+        assert_eq!((files.get(&sign_in).as_deref(), is_unsaved(&desk)), (Some(&b"text"[..]), true));
+    }
+    // The same for a file that anybody may write: the first time nobody knew.
+    files.delete(path("a.md"));
+    files.put("/w/other.md", "text");
+    files.link(path("a.md"), "/w/other.md");
+    assert_eq!((saves(&mut desk, &mut page, Some(has(hash_of(b"text")))), files.get("/w/other.md").as_deref()), (Err(ErrorCode::Conflict), Some(&b"text"[..])));
+}
+
+/// Of v1's `doc_save_is_atomic` and `doc_save_refuses_newer_and_read_only_files`.
+#[test]
+fn a_save_keeps_the_files_permissions_and_refuses_one_that_is_read_only() {
+    let mut desk = desk_with("a.md", "text");
+    let files = desk.there.0.borrow().files.clone();
+    files.mode(path("a.md"), 0o751);
+    let mut page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "my ");
+    saves(&mut desk, &mut page, None).unwrap();
+    assert_eq!(files.tree(path("")), ["a.md 751: my text"]);
+    files.mode(path("a.md"), 0o444);
+    types(&mut desk, page.doc, "x");
+    assert_eq!((saves(&mut desk, &mut page, None), file(&desk).as_deref(), is_unsaved(&desk)), (Err(ErrorCode::NoAccess), Some("my text"), true));
 }
 
 #[test]

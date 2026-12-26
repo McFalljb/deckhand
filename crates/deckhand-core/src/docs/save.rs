@@ -26,7 +26,11 @@ use super::{
     gone_since, journal, open, recover,
 };
 use crate::{
-    engine::{Cx, Handle, Outcome, Step, Unasked, io::Save, on},
+    engine::{
+        Cx, Handle, Outcome, Step, Unasked,
+        io::{Effect, Outside, Pool, Save, Work, files::Last},
+        on,
+    },
     tables::RULES_FOR_FILES,
     workspace::For,
 };
@@ -56,10 +60,29 @@ fn begin(cx: &mut Cx<'_>, id: DocId, replacing: Option<OnDisk>) -> Result<(), Re
     }
     let hash = hash_of(&text);
     let work = Save { to: doc.opened.real.clone(), text, instead_of: replacing.unwrap_or_else(|| doc.disk.clone()), within: None };
-    cx.begin(on::work(work), Saving { doc: id, rev, hash })?;
+    cx.begin(on::work(Writes(work)), Saving { doc: id, rev, hash })?;
     let doc = cx.model.docs.open.change(&id).expect("just seen");
     (doc.saving, doc.tried) = (Some(rev), Some((rev, hash)));
     Ok(())
+}
+/// Only the very place that whoever saves may write to: something there, or a folder above it, can have become a link to somewhere else since
+/// it was opened. The next look says where it leads, and who may write there is asked anew.
+#[derive(Debug, Clone, PartialEq)]
+struct Writes(Save);
+impl Work for Writes {
+    type Made = Saved;
+    const POOL: Pool = <Save as Work>::POOL;
+    const EFFECT: Effect = <Save as Work>::EFFECT;
+    const AT_MOST: Duration = <Save as Work>::AT_MOST;
+    fn work(self, outside: &mut dyn Outside) -> Result<Saved, Refusal> {
+        let (files, to) = (outside.files(), &self.0.to);
+        if files.at(to, Last::Followed)?.real != *to {
+            return Ok(Saved::Untouched(Why::Changed));
+        }
+        let folder = to.folder().map(|folder| files.at(&folder, Last::Itself)).transpose()?;
+        let within = folder.and_then(|it| it.is).map(|is| is.id);
+        Ok(files.save(&Save { within, ..self.0 }))
+    }
 }
 /// Its text isn't wanted any more. A save that waits for its place is taken back, and whoever waits for it is told. Whether
 /// there is one that has begun: `News::Saved` follows then.

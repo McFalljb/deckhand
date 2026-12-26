@@ -99,6 +99,8 @@ limits! {
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
     /// Rules for closing that the user has for the agents of a single harness.
     CLOSE_RULES_MAX: usize = 32, Wire Refuse;
+    /// Tokens that the user has copied and that are still good. Each one is until Deckhand ends.
+    CONTROL_TOKENS_MAX: usize = 32, Wire Refuse;
     /// Entries of the bell.
     NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.

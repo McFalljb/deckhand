@@ -1,5 +1,7 @@
 //! What this domain holds, seen from outside: by the command, the view, and the front door that others use.
 
+pub(crate) mod control;
+
 use std::collections::BTreeSet;
 
 use deckhand_protocol::{

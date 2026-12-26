@@ -13,6 +13,9 @@
 //!
 //! From the commit on that says so, this core takes no message any more ([`Core::turn`]), whatever comes in the same round.
 //!
+//! **A token that the user copied is good until then** ([`tokens::Good::Anywhere`]): the next core knows it only after `Successor`, or
+//! if this one didn't end but broke.
+//!
 //! **Whether something is to be kept, the holder knows** (`terminal::says_whether_to_keep`), and that is all that it goes by. That
 //! something couldn't be stored lets go of no program.
 
@@ -24,7 +27,7 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Core, Cx, io::Lasts, links::Closes, on};
+use super::{Core, Cx, io::Lasts, links::Closes, on, tokens};
 use crate::{docs, limits::REST};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +104,10 @@ impl Core {
         let unsaved = self.model.docs.unsaved().count();
         let window = if self.model.engine.window().is_some() { ", but for what its window hasn't sent yet" } else { "" };
         self.io.note(&format!("this core ends, since {}. {unsaved} documents have text that isn't in their files{window}", how.why()));
+        if how != Ending::Successor {
+            // (after an error of this one's own there is nothing more to do here)
+            let _ = self.news(None, tokens::end);
+        }
         if self.is_owed_something() && self.pay(Lasts::PowerCut).is_err() {
             self.io.note("what has happened last can't be stored, and the next core doesn't know of it");
         }

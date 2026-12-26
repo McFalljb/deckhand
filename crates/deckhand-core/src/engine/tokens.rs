@@ -43,6 +43,7 @@ pub enum Gets {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Good {
+    /// Until Deckhand ends (`until_the_end`), whoever comes with it.
     Anywhere,
     /// While one of them runs. None yet: it isn't good for anything.
     While(Vec<ProcessId>),
@@ -83,8 +84,12 @@ pub fn hash(secret: &Secret) -> Sha256 {
 /// Makes a token. Nobody can read it again.
 pub fn give(cx: &mut Cx<'_>, token: Token) -> Secret {
     let secret = cx.random_secret();
-    cx.model.engine.tokens.insert(hash(&secret), token);
+    accept(cx, hash(&secret), token);
     secret
+}
+/// From now on the secret with this hash is one. For whoever makes the secret first, and sees whether it arrives.
+pub fn accept(cx: &mut Cx<'_>, secret: Sha256, token: Token) {
+    cx.model.engine.tokens.insert(secret, token);
 }
 /// This program runs with the token that was made for it. An agent with two programs has a token for each: so no program gets
 /// what was made for another one.
@@ -125,6 +130,15 @@ fn end_links(cx: &mut Cx<'_>, gone: &[Sha256]) {
 pub(super) fn sort_out(cx: &mut Cx<'_>) {
     let io = &*cx.io;
     cx.model.engine.tokens.remove_each(|_, token| token.good.is_over(io));
+}
+
+/// Those that are good for no program of their own, but until Deckhand ends.
+pub fn until_the_end(model: &Model) -> impl Iterator<Item = &Token> {
+    model.engine.tokens.iter().map(|(_, token)| token).filter(|token| token.good == Good::Anywhere)
+}
+/// This is the end. (Their links go with this core, and are told nothing, like all the others.)
+pub(super) fn end(cx: &mut Cx<'_>) {
+    cx.model.engine.tokens.remove_each(|_, token| token.good == Good::Anywhere);
 }
 
 pub fn get<'a>(model: &'a Model, token: &Sha256) -> Option<&'a Token> {

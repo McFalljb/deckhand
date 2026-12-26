@@ -11,6 +11,7 @@
 //!
 //! What this core can't read, or wouldn't take, counts as not set. Only a rule for closing asks then: it was there for something.
 
+mod control;
 #[cfg(test)]
 pub(crate) mod proofs;
 
@@ -27,10 +28,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::{
-        Cx, Outcome,
-        command::{Handle, stubs},
-    },
+    engine::{Cx, Handle, Outcome},
     limits::CLOSE_RULES_MAX,
     model::{Domain, Model, rows::state},
     views::See,
@@ -281,8 +279,4 @@ pub fn settings(see: &See<'_>) -> SettingsView {
         job_pi: None,
         choices_problem: None,
     }
-}
-
-stubs! {
-    desk: TokenCopyControl;
 }

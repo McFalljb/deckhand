@@ -45,8 +45,10 @@ RULES = [
 2 crates/deckhand-protocol/src/gen/mod.rs
 1 crates/deckhand-release/src/archive.rs
 1 crates/deckhand-release/src/bin/update-sign.rs
+1 crates/deckhand-serve/src/handover/way.rs
 2 crates/deckhand-serve/src/import_v1/read/database.rs
 2 crates/deckhand-serve/src/launch/launchd.rs
+1 crates/deckhand-serve/src/launch/mod.rs
 4 crates/deckhand-serve/src/link/token.rs"""),
     ("waitid", ALL, r"\bwaitid\b",
      "On a Mac it also tells of a child that was only stopped, whatever was asked. Use `deckhand_os::process::ended`.", """

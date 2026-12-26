@@ -39,7 +39,7 @@ impl ChildRecord {
     /// Whether a child of this kind can be so. What a holder says of a child is asked this at both ends of the wire, and
     /// what it hands over too.
     pub fn check(&self, kind: Kind) -> Result<(), &'static str> {
-        let Self { process, input, output_base, .. } = self;
+        let Self { process, input, output_base, told, .. } = self;
         if self.label.len() > LABEL_MAX {
             return Err("a label that is too long");
         }
@@ -55,7 +55,7 @@ impl ChildRecord {
         if out_end < output_base || end_of(*out_end, 0).is_none() {
             return Err("output that ends before it begins, or beyond any stream");
         }
-        if matches!(process, Process::Ended { out_end, .. } if self.told > *out_end) {
+        if end_of(*told, 0).is_none() || matches!(process, Process::Ended { out_end, .. } if told > out_end) {
             return Err("more was sent of its output than there is");
         }
         let right = match input.state {
@@ -66,7 +66,7 @@ impl ChildRecord {
         if !right || end_of(input.accepted, 0).is_none() {
             return Err("input that doesn't add up");
         }
-        if kind == Kind::Service && (input.state, input.accepted, *out_end) != (InputState::Broken, 0, 0) {
+        if kind == Kind::Service && (input.state, input.accepted, *out_end, *told) != (InputState::Broken, 0, 0, 0) {
             return Err("a stream that a service doesn't have");
         }
         Ok(())

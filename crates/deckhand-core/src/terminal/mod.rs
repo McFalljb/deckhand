@@ -64,8 +64,7 @@ state! {
     pub struct Terminals {
         /// The holder that there is a link to.
         holder: Live<(), Instance>,
-        /// The terminals that the holder was asked to start, and hasn't said a word of. (Nor will it of one that it refused: that is
-        /// here until its next list.)
+        /// The terminals that the holder was asked to start, and hasn't said a word of.
         starts: Live<ChildKey, Option<StartsWith>>,
         /// Those that it has, and that somebody wants.
         children: Live<ChildKey, Child>,
@@ -111,8 +110,8 @@ impl Screen {
 }
 #[derive(Debug, Clone)]
 pub enum News {
-    /// There is a link to this holder, and these are all the children that it has.
-    Attached { holder: Instance, children: Vec<(ChildKey, Kind, Fate)> },
+    /// There is a link to this holder, and these are all the children that it has. `launch` says what becomes of them: `settled`.
+    Attached { holder: Instance, children: Vec<(ChildKey, Kind, ChildRecord)> },
     /// The link is gone. The children may live on.
     HolderGone,
     /// It can be told something large again.
@@ -182,16 +181,20 @@ fn says_whether_to_keep(cx: &mut Cx<'_>) {
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model.terminal.holder.insert((), it.instance);
     says_whether_to_keep(cx);
-    cx.model.terminal.starts.remove_each(|key, _| !it.children.iter().any(|(listed, ..)| listed == key));
-    let gone = cx.model.terminal.children.iter().filter(|(key, _)| !it.children.iter().any(|(listed, ..)| listed == *key));
-    let gone: Vec<_> = gone.map(|(key, child)| (*key, child.clone())).collect();
-    gone.into_iter().for_each(|(key, child)| child::is_gone(cx, key, &child));
-    let children = it.children.iter().map(|(key, kind, record)| (*key, *kind, fate(record))).collect();
-    cx.tell(News::Attached { holder: it.instance, children });
-    for (key, _, record) in &it.children {
-        child::listed(cx, *key, record);
-        size::stands(cx, *key, record.size);
-        input_stands(cx, *key, record);
+    cx.tell(News::Attached { holder: it.instance, children: it.children });
+}
+/// `launch` has decided over each child on the holder's list. Those that somebody `wants` go on. Of any other nothing is asked, and
+/// nothing is typed there: it is only news that it has ended. Whatever isn't on the list is gone.
+pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: impl Fn(&Model, ChildKey) -> bool) {
+    let is_gone = |key: &ChildKey| !all.iter().any(|(listed, ..)| listed == key);
+    cx.model.terminal.starts.remove_each(|key, _| is_gone(key));
+    cx.model.terminal.children.remove_each(|key, _| is_gone(key));
+    for (key, _, record) in all {
+        if wants(cx.model, *key) {
+            child::listed(cx, *key, record);
+            size::stands(cx, *key, record.size);
+            input_stands(cx, *key, record);
+        }
         tell_end(cx, *key, record);
     }
 }
@@ -233,7 +236,7 @@ fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
 fn has_ended(record: &ChildRecord) -> bool {
     matches!(record.process, Process::Ended { .. } | Process::Failed { .. })
 }
-fn fate(record: &ChildRecord) -> Fate {
+pub fn fate(record: &ChildRecord) -> Fate {
     match record.process {
         Process::Starting => Fate::Starting,
         Process::Failed { step, errno } => Fate::Failed { step, errno },
@@ -244,12 +247,14 @@ fn fate(record: &ChildRecord) -> Fate {
         }
     }
 }
+/// If it has ended: how, as far as anybody knows.
+fn exit(record: &ChildRecord) -> Option<Option<Exit>> {
+    let Process::Ended { code, signal, .. } = record.process else { return None };
+    Some(code.map(Exit::Code).or(signal.map(Exit::Signal)))
+}
 /// If it has ended, and all that it printed is read.
 fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
-    if let Process::Ended { code, signal, .. } = record.process
-        && cx.model.terminal.is_over(child)
-    {
-        let exit = code.map(Exit::Code).or(signal.map(Exit::Signal));
+    if let Some(exit) = exit(record).filter(|_| cx.model.terminal.is_over(child)) {
         child::says_its_end(cx, child, exit);
         cx.tell(News::Exited { child, exit });
     }
@@ -328,12 +333,8 @@ pub fn starts_with(cx: &mut Cx<'_>, child: ChildKey, it: StartsWith) {
 }
 /// Nobody wants it any more. (This can still be refused, so its terminal goes in the next turn: `goes_on`.)
 pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
-    if cx.model.terminal.starts.get(&child).is_some() {
-        cx.model.terminal.starts.remove(&child);
-    }
-    if cx.model.terminal.children.get(&child).is_some() {
-        cx.model.terminal.children.remove(&child);
-    }
+    cx.model.terminal.starts.remove(&child);
+    cx.model.terminal.children.remove(&child);
 }
 /// What is left to do, a part of it each turn.
 pub fn goes_on(cx: &mut Cx<'_>) {

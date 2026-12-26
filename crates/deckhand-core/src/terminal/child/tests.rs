@@ -1,6 +1,7 @@
 //! A program that prints, a holder that can lose its link, and cores that come and go: what a terminal shows then, what its
 //! program is answered, and who has to wait.
 
+use deckhand_holder_wire::{message::Code, record::Step};
 use deckhand_protocol::{
     activity::Exit,
     command::desk::SettingSet,
@@ -10,7 +11,11 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::{
-    engine::{Handle, io::Event, testing::Ends},
+    engine::{
+        Handle,
+        io::Event,
+        testing::{Ends, holder::Asked},
+    },
     launch::How,
     terminal::viewers::tests::{Page, SIZE, Stage, TAB, assert_same, settle, tab},
 };
@@ -19,23 +24,7 @@ mod model;
 
 /// Its rows, from the top, without what is empty at their ends.
 fn rows(vt: &Vt) -> Vec<String> {
-    let it = vt.terminal();
-    let row = |y| {
-        let mut row = String::new();
-        for x in 0..it.cols() {
-            let before = row.len();
-            it.cell(ghostty_sys::PointSpace::Screen, ghostty_sys::Point::new(x, y)).unwrap().push_grapheme(&mut row);
-            if row.len() == before {
-                row.push(' ');
-            }
-        }
-        row.trim_end().to_string()
-    };
-    let mut rows: Vec<_> = (0..it.total_rows() as u32).map(row).collect();
-    while rows.last().is_some_and(String::is_empty) {
-        rows.pop();
-    }
-    rows
+    String::from_utf8(vt.terminal().plain_text().unwrap()).unwrap().trim_end().lines().map(|row| row.trim_end().to_string()).collect()
 }
 fn waits(stage: &Stage, n: u64) -> usize {
     stage.desk.model().terminal.waits.get(&stage.key(n)).map_or(0, VecDeque::len)
@@ -101,16 +90,9 @@ fn a_line_stands_where_something_is_missing_and_nothing_is_shown_twice() {
     assert_eq!(rows(&stage.screen(1).vt), ["red:", "[Deckhand: 10 B of the output are missin", "g here]", "1234567890"]);
     assert_eq!(stage.screen(1).vt.title().as_str(), "");
     assert_same(&stage.screen(1).vt, &page, "with a line in it");
-    // More goes between the list and the core's word, and there is nothing else to hear.
-    stage.desk.cuts(0);
-    stage.desk.attaches();
-    stage.desk.there.0.borrow_mut().holder.prints(child, b"\r\n234567890\r\nthe end.");
-    stage.desk.holder(|holder| holder.reads_all());
-    assert_eq!(rows(&stage.screen(1).vt)[4..], ["[Deckhand: 11 B of the output are missin", "g here]", "", "the end."]);
-
     let offset = stage.desk.there.0.borrow().holder.printed(child).len() as u64 - 4;
-    stage.desk.happens(|cx| printed(cx, child, Piece { offset, bytes: b"end. And more" }));
-    assert_eq!(rows(&stage.screen(1).vt).last().unwrap(), "the end. And more");
+    stage.desk.happens(|cx| printed(cx, child, Piece { offset, bytes: b"7890. And more" }));
+    assert_eq!(rows(&stage.screen(1).vt).last().unwrap(), "1234567890. And more");
 }
 /// What had come before the link was lost is still read, also if much is missing behind it: a question in it has its answer, and
 /// the line stands where something is missing.
@@ -180,33 +162,35 @@ fn a_flood_lets_an_echo_through_and_floods_take_turns() {
     assert_eq!(read(&stage), [a_turn * 5; 3], "each had every third one");
 }
 
+/// The clock is looked at behind each sequence that can take long.
+#[test]
+fn two_slow_sequences_are_never_read_in_one_go() {
+    for slow in ["\x1b[65535b", "\x1b[?3h", "\x1b[?3l"] {
+        let mut stage = Stage::new();
+        takes(&stage, 4);
+        stage.prints(1, format!("x{slow}{slow}and more").as_bytes());
+        assert_eq!(waits(&stage, 1), slow.len() + "and more".len());
+    }
+}
+
 // ---- its end
 
-/// It has ended, and that is said only when all is read that it printed: also if that is long after, or was never sent, or if its
-/// holder is gone before that.
+/// It has ended, and its owner hears that once, though its holder is gone before all of its last output came.
 #[test]
-fn an_end_is_told_once_all_was_read() {
-    for holder_dies in [false, true] {
-        let mut stage = Stage::new();
-        stage.keeps_tabs();
-        let child = stage.key(1);
-        stage.prints(1, b"first ");
-        takes(&stage, 4);
-        stage.desk.there.0.borrow_mut().holder.prints(child, &[b'.'; 2 * SLICE]);
-        stage.desk.holder(|holder| vec![holder.ends(child, Some(3))]);
-        assert!(matches!(how(&stage, 1), How::Runs(_)), "its last output is still to come");
-        stage.desk.holder(|holder| holder.sends(child));
-        assert!(matches!(how(&stage, 1), How::Runs(_)), "half of that waits");
-        if holder_dies {
-            stage.desk.holder_dies();
-            assert!(matches!(how(&stage, 1), How::Runs(_)));
-            stage.desk.attaches();
-        } else {
-            turn(&mut stage);
-            assert_eq!(rows(&stage.screen(1).vt).concat().len(), 6 + 2 * SLICE + "[process exited: code 3]".len(), "the screen stays");
-        }
-        assert_eq!(how(&stage, 1), How::Over(Some(Exit::Code(3))));
-    }
+fn an_end_is_told_once_also_if_its_last_output_never_comes() {
+    let mut stage = Stage::new();
+    stage.keeps_tabs();
+    let child = stage.key(1);
+    takes(&stage, 4);
+    stage.desk.there.0.borrow_mut().holder.prints(child, &[b'.'; 2 * SLICE]);
+    stage.desk.holder(|holder| vec![holder.ends(child, Some(3))]);
+    stage.desk.holder(|holder| holder.sends(child));
+    stage.desk.holder_dies();
+    assert!(matches!(how(&stage, 1), How::Runs(_)), "half of it waits");
+    stage.desk.attaches();
+    let news = stage.desk.model().probe.live("launched").unwrap();
+    assert_eq!((how(&stage, 1), news.matches(" over ").count()), (How::Over(Some(Exit::Code(3))), 1), "{news}");
+
     // One that ended with no core there, and of whose output nothing is left, is over at once.
     let mut stage = Stage::new();
     stage.keeps_tabs();
@@ -225,7 +209,7 @@ fn an_end_is_told_once_all_was_read() {
 /// from nowhere but the holder's word on the end.
 #[test]
 fn how_it_ended_stands_there_once() {
-    for (code, signal, says) in [(Some(4), None, ": code 4"), (None, Some(9), ": signal 9 (SIGKILL)"), (None, Some(40), ": signal 40"), (None, None, "")] {
+    for (code, signal, says) in [(Some(4), None, ": code 4"), (None, Some(9), ": signal 9 (SIGKILL)"), (None, Some(ITS_OWN[0]), &format!(": signal {} (SIGBUS)", ITS_OWN[0])), (None, Some(40), ": signal 40"), (None, None, "")] {
         let mut stage = Stage::new();
         stage.keeps_tabs();
         let child = stage.key(1);
@@ -249,33 +233,77 @@ fn how_it_ended_stands_there_once() {
         assert_eq!(rows(&stage.screen(1).vt), all, "and another core");
     }
 }
-/// Once nobody wants it, its terminal goes, whoever looks is told, and what is still on its way of it begins nothing anew.
+/// That it was at work is over then, and that it was done isn't.
+#[test]
+fn a_program_that_has_ended_is_at_nothing() {
+    let mut stage = Stage::new();
+    stage.keeps_tabs();
+    let child = stage.key(1);
+    stage.prints(1, b"\x1b]7501;state=done:id=a\x07\x1b]7501;state=working:id=b\x07");
+    stage.desk.holder(|holder| vec![holder.ends(child, Some(4))]);
+    for _ in 0..2 {
+        let marks = stage.screen(1).vt.marks();
+        assert_eq!((marks.count(), marks.loudest().unwrap().id.as_str()), (1, "a"));
+        begins_again(&mut stage);
+    }
+}
+/// Its tab closes, with a link to the holder or without one: its terminal goes in the same moment, with all that was typed for it.
+/// What is on its way of it begins nothing anew. The next list has it once more, and nobody asks for its output or types there: it
+/// is let go of, and that is all.
 #[test]
 fn a_terminal_that_was_let_go_of_stays_away() {
-    let mut stage = Stage::new();
-    let child = stage.key(1);
-    let mut page = Page::window(&mut stage, TAB);
-    page.attaches();
-    page.settles(&mut stage);
-    takes(&stage, 4);
-    stage.prints(1, &[b'.'; 3 * SLICE]);
-    takes(&stage, 0);
-    stage.closes(1);
-    settle(&mut stage, &mut [&mut page]);
-    let is_gone = |stage: &Stage| {
-        let it = &stage.desk.model().terminal;
-        it.screens.is_empty() && it.waits.is_empty() && it.children.is_empty() && it.shown.get(&tab(TAB)).is_none() && it.work_at().is_none()
-    };
-    assert!(is_gone(&stage) && page.channel.is_none());
-    stage.desk.there.0.borrow_mut().holder.prints(child, b"more");
-    stage.desk.holder(|holder| [vec![holder.says(child)], holder.sends(child)].concat());
-    assert!(is_gone(&stage), "it was on its way");
-    // The holder's link goes before it has heard that, so it is on the next list, and is let go of once more.
-    stage.desk.cuts(0);
-    stage.desk.attaches();
-    stage.desk.holder(|holder| holder.reads_all());
-    stage.desk.later(Duration::ZERO);
-    assert!(is_gone(&stage) && stage.desk.there.0.borrow().holder.forgot == [child]);
+    for is_linked in [true, false] {
+        let mut stage = Stage::new();
+        let child = stage.key(1);
+        let mut page = Page::window(&mut stage, TAB);
+        page.attaches();
+        page.settles(&mut stage);
+        takes(&stage, 4);
+        stage.prints(1, &[b'.'; 3 * SLICE]);
+        takes(&stage, 0);
+        if !is_linked {
+            stage.desk.cuts(0);
+        }
+        page.types(b"late\r");
+        page.arrives(&mut stage, 1);
+        stage.closes(1);
+        settle(&mut stage, &mut [&mut page]);
+        let is_gone = |stage: &Stage| {
+            let it = &stage.desk.model().terminal;
+            it.screens.is_empty() && it.waits.is_empty() && it.children.is_empty() && it.shown.get(&tab(TAB)).is_none() && it.work_at().is_none()
+        };
+        assert!(is_gone(&stage) && page.channel.is_none());
+        if is_linked {
+            stage.desk.there.0.borrow_mut().holder.prints(child, b"more");
+            stage.desk.holder(|holder| [vec![holder.says(child)], holder.sends(child)].concat());
+            assert!(is_gone(&stage), "it was on its way");
+            stage.desk.cuts(0);
+        }
+        stage.desk.attaches();
+        assert_eq!(stage.desk.there.0.borrow().holder.on_its_way(), [Asked::Release(child)]);
+        assert!(is_gone(&stage) && stage.desk.there.0.borrow_mut().holder.reads_confirms().is_empty());
+        stage.desk.holder(|holder| holder.reads_all());
+        assert!(is_gone(&stage) && stage.desk.there.0.borrow().holder.forgot == [child]);
+    }
+}
+/// Nor does one get a terminal that never ran: it was refused, or its start failed.
+#[test]
+fn a_start_that_came_to_nothing_leaves_no_terminal() {
+    for is_refused in [true, false] {
+        let mut stage = Stage::new();
+        stage.launches(2, SIZE);
+        let child = stage.key(2);
+        stage.desk.holder(|holder| {
+            if is_refused {
+                return vec![holder.turns_away(Code::NoRoom)];
+            }
+            holder.reads();
+            vec![holder.fails(child, Step::Program, 2)]
+        });
+        let it = stage.desk.model();
+        assert!(it.launch.get(child).is_none() && it.terminal.starts.get(&child).is_none() && it.terminal.screens.len() == 1);
+        assert!(stage.desk.there.0.borrow_mut().holder.reads_confirms().is_empty());
+    }
 }
 
 // ---- colours
@@ -307,4 +335,13 @@ fn a_program_that_asks_for_its_background_gets_that_of_now() {
     let (last, now) = ask(&mut stage);
     assert_ne!(is, now);
     assert_eq!(last, format!("{all}{now}"));
+}
+/// Also if it asks before the core had a turn of its own since then.
+#[test]
+fn no_output_is_read_with_the_colours_from_before() {
+    let mut stage = Stage::new();
+    stage.desk.does(|cx| _ = SettingSet { setting: Setting::Appearance(Appearance::Light) }.run(cx).unwrap());
+    stage.prints(1, b"\x1b[?996n");
+    stage.reads_input(1, usize::MAX);
+    assert_eq!(stage.got(1), b"\x1b[?997;2n");
 }

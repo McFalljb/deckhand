@@ -63,7 +63,7 @@ fn record() -> impl Strategy<Value = (Kind, ChildRecord)> {
                 _ => {}
             }
             if kind == Kind::Service {
-                (input, output_base) = (Input { state: InputState::Broken, accepted: 0, written: 0 }, 0);
+                (input, output_base, told) = (Input { state: InputState::Broken, accepted: 0, written: 0 }, 0, 0);
             }
             if let Process::Ended { out_end, .. } = &mut process {
                 *out_end = if kind == Kind::Service { 0 } else { *out_end };

@@ -219,9 +219,18 @@ fn is_gone(cx: &mut Cx<'_>, at: At) {
     let refusal = Refusal::new(ErrorCode::Gone, format!("The terminal in {tab} is gone."));
     cx.send(at.0, CoreMessage::TerminalGone(TerminalGone { tab, to: asked.map_or(TerminalTo::Channel(at.1), TerminalTo::Attach), refusal }));
 }
-/// There is nothing of this child any more, so nobody looks at it.
+/// There is nothing of this child any more, so nobody looks at it. Whoever has a tab that shows another one by now waits for that.
 pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
-    cx.model.terminal.of(child).into_iter().for_each(|at| is_gone(cx, at));
+    for at in cx.model.terminal.of(child) {
+        let terminals = &cx.model.terminal;
+        let shown = terminals.viewers.get(&at).and_then(|it| terminals.shown.get(&it.tab));
+        if shown.is_none_or(|shown| shown.child == child) {
+            is_gone(cx, at);
+        } else {
+            let viewer = leaves(cx, at);
+            cx.model.terminal.viewers.insert(at, Viewer { of: None, ..viewer });
+        }
+    }
     cx.model.terminal.shown.remove_each(|_, shown| shown.child == child);
 }
 
@@ -527,7 +536,7 @@ impl Terminals {
         for ((link, _), it) in self.viewers.iter() {
             let on_link = self.viewers.iter().filter(|((other, _), other_it)| other == link && other_it.tab == it.tab).count();
             assert_eq!(on_link, 1, "a tab is on a link once");
-            assert_ne!(it.of.is_some(), it.asked.is_some(), "who asked is told once");
+            assert!(it.of.is_none() || it.asked.is_none(), "who asked is told once");
             let Some(told) = &it.of else { continue };
             let its_run = self.viewers.iter().filter(|(_, other)| other.of.as_ref().is_some_and(|other| other.run == told.run)).count();
             assert_eq!(its_run, 1, "one counts under a name");

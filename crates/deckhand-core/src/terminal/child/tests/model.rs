@@ -71,7 +71,7 @@ const HAS_TO_HAPPEN: [&str; 12] = [
     "a core was killed with something unread",
     "closed with something on its way",
     "the holder was gone",
-    "one ended with nobody there",
+    "it was on a new list that one had ended, and with some output",
     "all that was printed was there again",
 ];
 
@@ -156,6 +156,10 @@ impl Run<'_> {
             if self.programs[of].heard.as_ref().unwrap().read < record.output_base {
                 self.misses(of, record.output_base);
             }
+            let heard = self.programs[of].heard.as_ref().expect("just there");
+            if matches!(record.process, Process::Ended { out_end, .. } if out_end > heard.read) && !heard.knows_end {
+                (self.saw)(10);
+            }
             self.says_its_end(of, &record.process);
         }
     }
@@ -221,7 +225,7 @@ impl Run<'_> {
             let terminals = &self.stage.desk.model().terminal;
             let program = &mut self.programs[of];
             let Some(start) = self.stage.desk.model().launch.get(key) else {
-                assert!(program.is_closed);
+                assert!(program.is_closed && terminals.children.get(&key).is_none(), "a terminal that nobody wants any more");
                 continue;
             };
             let nothing_waits = !terminals.waits.contains_key(&key);
@@ -266,7 +270,7 @@ impl Run<'_> {
                 self.stage.desk.there.0.borrow_mut().holder.stops(key, Some(3));
                 self.programs[of].ended = Some(self.printed(of));
                 if !self.is_linked() {
-                    (self.saw)(10);
+                    self.stage.desk.there.0.borrow_mut().holder.record(key); // (so it is on the next list)
                 }
             }
             Sends(of) if self.has(of) => {

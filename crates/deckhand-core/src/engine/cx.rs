@@ -435,7 +435,6 @@ impl Cx<'_> {
     }
     /// The holder forgets this child, and ends it if it runs: once it is stored that nobody wants it. Only `launch` can call this.
     pub fn release_child(&mut self, _: launch::Sole, child: ChildKey) {
-        terminal::is_let_go(self, child);
         self.say_to_holder(Some(child), &ToHolder::Release { key: child }, Effect::Writes).expect("a frame without anything in it");
     }
     fn say_to_holder(&mut self, child: Option<ChildKey>, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {

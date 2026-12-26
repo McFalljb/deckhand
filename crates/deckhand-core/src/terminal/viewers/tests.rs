@@ -1030,11 +1030,17 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     stage.reads_input(2, usize::MAX);
     assert_eq!((stage.got(2), pages[0].heard.len()), (b"\x1b[Itwo\x1b[O\x1b[Ithree".to_vec(), 0));
 
-    // One that isn't there yet: they wait for it. And then the tab has none.
+    // One that isn't there yet: they wait for it, also if the one before is let go of in the same unit, as in a restart. And then the
+    // tab has none.
     stage.launches(3, SIZE);
-    stage.shows(TAB, Some(3), false);
+    let third = stage.key(3);
+    stage.desk.does(|cx| {
+        terminal::shows(cx, tab(TAB), Some(third), false);
+        cx.model.probe.unset("child.2");
+        launch::let_go(cx, second);
+    });
     settle(&mut stage, &mut pages.each_mut());
-    assert!(pages[0].heard.is_empty());
+    assert!(pages[0].heard.is_empty() && !stage.desk.model().terminal.screens.contains_key(&second));
     stage.begins(3, None);
     stage.prints(3, b"the third");
     settle(&mut stage, &mut pages.each_mut());

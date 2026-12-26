@@ -31,6 +31,7 @@ use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
     launch::{Kind, Launch, Role},
     message::{Code, Fault, ToHolder},
+    record::ChildRecord,
 };
 use deckhand_protocol::{
     activity::Exit,
@@ -322,6 +323,9 @@ pub fn given_up(cx: &mut Cx<'_>, child: ChildKey) {
             let is_it = |key: Option<&ChildKey>| key == Some(&child);
             cx.model.launch.to_end.let_go_of(is_it);
             cx.model.launch.starts.let_go_of(is_it);
+            if cx.model.launch.get(child).is_none() {
+                terminal::is_let_go(cx, child);
+            }
             to_end::forget(cx, child);
         });
         end(cx, child);
@@ -365,10 +369,11 @@ fn speaks_as(model: &Model, speaker: Speaker) -> Result<Caller, Refusal> {
         }
     }
 }
-/// Its record and its token are gone.
+/// Its record and its token are gone, and so is its terminal.
 fn forget(cx: &mut Cx<'_>, child: ChildKey) -> Option<Start> {
     cx.model.launch.starts.get(&child)?;
     let start = cx.model.launch.starts.remove(&child)?;
+    terminal::is_let_go(cx, child);
     start.token.iter().for_each(|token| tokens::take_back(cx, token));
     Some(start)
 }
@@ -404,11 +409,7 @@ impl Domain for Launches {
                 failed(cx, *child, why::refused(*code));
             }
             T::Refused { child, code: Code::NoChild } => to_end::has_none(cx, *child),
-            T::Exited { child, exit } => {
-                over(cx, *child, *exit);
-                to_end::gone(cx, *child);
-                is_over(cx, *child);
-            }
+            T::Exited { child, exit } => ended(cx, *child, *exit),
             T::HolderGone => to_end::holder_gone(cx),
             T::Refused { .. } | T::HolderHasRoom | T::Typed { .. } | T::Panes(_) => {}
         }
@@ -425,13 +426,20 @@ impl Domain for Launches {
 }
 
 /// The holder's list, whole: it has done by now whatever it will ever do of what it was sent before.
-fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, terminal::Fate)]) {
-    let children: BTreeMap<_, _> = all.iter().map(|(child, _, fate)| (*child, *fate)).collect();
-    let starts: BTreeMap<_, _> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
+///
+/// **Only here is decided what becomes of each.** Then `terminal` goes on with those that somebody wants, and with no other.
+fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, ChildRecord)]) {
+    let children: BTreeMap<_, _> = all.iter().map(|(child, _, record)| (*child, terminal::fate(record))).collect();
+    // (the holder before this one, or this one, had said how these ended, and has them no more: so they aren't lost)
+    let known: BTreeMap<_, _> = cx.model.terminal.ended().filter(|(child, _)| !children.contains_key(child)).collect();
+    known.iter().for_each(|(child, exit)| ended(cx, *child, *exit));
+    let starts = cx.model.launch.starts.iter().filter(|(child, _)| !known.contains_key(child));
+    let starts: BTreeMap<_, _> = starts.map(|(child, start)| (*child, start.clone())).collect();
     let epoch = Some(cx.model.engine.epoch());
     let held = children.keys().copied().filter(|child| matches!(written(cx.model, *child).0, Some(Err(Unread)))).collect();
     cx.model.launch.held.insert((), held);
-    for (child, kind, fate) in all {
+    for (child, kind, record) in all {
+        let fate = terminal::fate(record);
         // (nobody here knows of it: its tab has closed, or an older store was put back)
         if written(cx.model, *child).0.is_none() {
             cx.release_child(Sole(()), *child);
@@ -466,6 +474,7 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, terminal::F
         }
     }
     to_end::listed(cx, holder, &children);
+    terminal::settled(cx, all, |model, child| written(model, child).0.is_some());
 }
 fn answered(cx: &mut Cx<'_>, child: ChildKey, fate: terminal::Fate) {
     use terminal::Fate;
@@ -509,6 +518,12 @@ fn over(cx: &mut Cx<'_>, child: ChildKey, exit: Option<Exit>) {
         token.iter().for_each(|token| tokens::take_back(cx, token));
         cx.tell(News::Over { child, owner, exit });
     });
+}
+/// Its holder has said how it ended.
+fn ended(cx: &mut Cx<'_>, child: ChildKey, exit: Option<Exit>) {
+    over(cx, child, exit);
+    to_end::gone(cx, child);
+    is_over(cx, child);
 }
 /// Its holder says that there is no program of it any more. That holds whatever can't be read.
 fn is_over(cx: &mut Cx<'_>, child: ChildKey) {

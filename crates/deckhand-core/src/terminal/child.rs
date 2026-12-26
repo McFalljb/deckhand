@@ -38,11 +38,12 @@ use crate::{
 const SLICE: usize = 256;
 /// How long one turn reads.
 const TURN: Duration = Duration::from_millis(4);
-/// Those that have the same number on macOS and Linux.
+/// The numbers of SIGBUS, SIGUSR1 and SIGUSR2. The others are the same on macOS and Linux.
+const ITS_OWN: [i32; 3] = if cfg!(target_os = "macos") { [10, 30, 31] } else { [7, 10, 12] };
 #[rustfmt::skip]
 const SIGNALS: &[(i32, &str)] = &[
     (1, "HUP"), (2, "INT"), (3, "QUIT"), (4, "ILL"), (5, "TRAP"), (6, "ABRT"), (8, "FPE"), (9, "KILL"), (11, "SEGV"), (13, "PIPE"),
-    (14, "ALRM"), (15, "TERM"), (24, "XCPU"), (25, "XFSZ"),
+    (14, "ALRM"), (15, "TERM"), (24, "XCPU"), (25, "XFSZ"), (ITS_OWN[0], "BUS"), (ITS_OWN[1], "USR1"), (ITS_OWN[2], "USR2"),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +72,10 @@ impl Terminals {
     pub(super) fn is_over(&self, child: ChildKey) -> bool {
         self.children.get(&child).is_none_or(Child::is_over)
     }
+    /// Those that have ended, as the holder said it last, and how: also if some of the output never came.
+    pub fn ended(&self) -> impl Iterator<Item = (ChildKey, Option<Exit>)> {
+        self.children.iter().filter_map(|(key, child)| Some((*key, super::exit(&child.record)?)))
+    }
     fn child(&self, key: ChildKey) -> &Child {
         self.children.get(&key).expect("whoever asks has looked")
     }
@@ -97,9 +102,10 @@ impl Terminals {
 
 // ---- what the holder says
 
-/// It is on the holder's list, or the holder has just begun with it. Its output comes from where it was read last.
+/// It is on the holder's list, or the holder has just begun with it. Its output comes from where it was read last. (One that never
+/// ran has none.)
 pub(super) fn listed(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
-    let Some(size) = record.size else { return };
+    let Some(size) = record.size.filter(|_| !matches!(record.process, Process::Failed { .. })) else { return };
     let starts = cx.model.terminal.starts.remove(&key).flatten();
     if let Some(child) = cx.model.terminal.children.change(&key) {
         child.record = record.clone();
@@ -129,13 +135,6 @@ pub(super) fn said(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
         child.record = record.clone();
     } else if cx.model.terminal.starts.get(&key).is_some() {
         listed(cx, key, record);
-    }
-}
-/// The holder has it no more. If it had said how it ended, that is still so, whatever came of its output.
-pub(super) fn is_gone(cx: &mut Cx<'_>, key: ChildKey, child: &Child) {
-    cx.model.terminal.children.remove(&key);
-    if !child.is_over() {
-        super::tell_end(cx, key, &child.record);
     }
 }
 pub(super) fn printed(cx: &mut Cx<'_>, key: ChildKey, piece: Piece<'_>) {
@@ -200,6 +199,7 @@ pub(super) fn says_its_end(cx: &mut Cx<'_>, key: ChildKey, exit: Option<Exit>) {
         },
     };
     writes(cx, key, &format!("\r\n\x1b[2m[process exited{how}]\x1b[0m"), read);
+    cx.model.terminal.screens.get_mut(&key).expect("a child has its terminal").vt.marks_mut().ended();
 }
 /// Something of our own, also in the middle of a sequence. It isn't in the output, so whoever looks gets a picture.
 fn writes(cx: &mut Cx<'_>, key: ChildKey, text: &str, read: u64) {
@@ -208,13 +208,32 @@ fn writes(cx: &mut Cx<'_>, key: ChildKey, text: &str, read: u64) {
     let _ = screen.vt.feed(format!("\x18{text}").as_bytes(), Read::Again, now);
     super::is_anew(cx, key, read);
 }
+/// So much is read before the next look at the clock, with at most one sequence in it that takes long, however short it is. That is
+/// `CSI 65535 b`, which repeats a character (up to 50 ms), and `CSI ? 3 h`, another width for all that is there (up to 20 ms). No
+/// other takes 1 ms: `what_a_piece_can_cost`.
+fn a_slice(waits: &VecDeque<u8>) -> usize {
+    let next = waits.as_slices().0;
+    let next = &next[..next.len().min(SLICE)];
+    let (mut from, mut has_one) = (0, false);
+    for sequence in next.split(|byte| matches!(byte, 0x1b | 0x9b)) {
+        let last = sequence.iter().position(|byte| !matches!(byte, ..0x40 | b'[' | 0x7f..));
+        // (the first can be the end of one that began before)
+        let is_slow = last.is_some_and(|at| sequence[at] == b'b' || matches!(sequence[at], b'h' | b'l') && (from == 0 || sequence[..at].contains(&b'3')));
+        if is_slow && std::mem::replace(&mut has_one, true) {
+            return from - 1;
+        }
+        from += sequence.len() + 1;
+    }
+    next.len()
+}
 /// Reads what waits for one turn's time, and then shows what is new.
 fn reads(cx: &mut Cx<'_>, key: ChildKey) {
+    wears(cx);
     let now = cx.now().wall;
     let Child { mut read, told, record, .. } = cx.model.terminal.child(key).clone();
     while let Some(waits) = cx.model.terminal.waits.get_mut(&key) {
         let (how, most) = if read < told { (Read::Again, told - read) } else { (Read::First, u64::MAX) };
-        let slice: Vec<u8> = waits.drain(..waits.len().min(SLICE).min(most as usize)).collect();
+        let slice: Vec<u8> = waits.drain(..a_slice(waits).min(most as usize)).collect();
         if waits.is_empty() {
             cx.model.terminal.waits.remove(&key);
         }
@@ -237,10 +256,7 @@ pub(super) fn goes_on(cx: &mut Cx<'_>) {
         cx.model.terminal.waits.remove(&key);
         super::ends(cx, key);
     }
-    if cx.model.terminal.repaints.get(&()).is_some() {
-        cx.model.terminal.repaints.remove(&());
-        wears(cx);
-    }
+    wears(cx);
     let terminals = &mut cx.model.terminal;
     let after = terminals.read_last.get(&()).map_or(Bound::Unbounded, |last| Bound::Excluded(*last));
     let next = terminals.waits.range((after, Bound::Unbounded)).next().or(terminals.waits.first_key_value()).map(|(key, _)| *key);
@@ -249,8 +265,11 @@ pub(super) fn goes_on(cx: &mut Cx<'_>) {
         reads(cx, key);
     }
 }
-/// All terminals have the colours of now, and whichever program asked for that hears of it.
+/// All terminals have the colours of now, before any of them reads on, and whichever program asked for that hears of it.
 fn wears(cx: &mut Cx<'_>) {
+    if cx.model.terminal.repaints.remove(&()).is_none() {
+        return;
+    }
     let look = Look::now(cx.model);
     let all: Vec<_> = cx.model.terminal.screens.keys().copied().collect();
     for key in all {

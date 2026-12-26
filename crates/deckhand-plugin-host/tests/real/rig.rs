@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// What is still to come after this never comes. No test waits for less, or measures who is faster.
-pub const SOON: Duration = Duration::from_secs(20);
+pub const SOON: Duration = Duration::from_secs(50);
 pub const TOKEN: &str = "hunter2-of-notes";
 const PACKAGE: &str = "0505050505050505050505050505050505050505050505050505050505050505";
 

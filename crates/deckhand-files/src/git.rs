@@ -442,7 +442,8 @@ impl Kind for Look {
             Self::Diff => Rule {
                 typed: &["diff"],
                 always: &["--ignore-submodules=dirty", "--submodule=short", "--no-ext-diff", "--no-textconv"],
-                options: &["--cached", "--name-status", "--no-color", "--numstat", "-M", "-z"],
+                // (`--unified` is a number of lines, in place of the one that the user's settings have)
+                options: &["--cached", "--name-status", "--no-color", "--numstat", "--unified=", "-M", "-z"],
             },
             Self::ForEachRef => Rule::of(&["for-each-ref"], &["--format=", "--merged="]),
             Self::LsFiles => Rule::of(&["ls-files"], &["--cached", "--deleted", "--exclude-standard", "--others", "--stage", "-z"]),
@@ -467,7 +468,9 @@ impl Kind for Change {
             Self::Branch => Rule::of(&["branch"], &["-d", "-D"]),
             Self::Restore => Rule::of(&["restore"], &["--source=HEAD", "--staged", "--worktree"]),
             Self::Rm => Rule::of(&["rm"], &["--cached", "--ignore-unmatch", "-q"]),
-            Self::UpdateIndex => Rule::of(&["update-index"], &["--add", "--remove", "--stdin", "-z"]),
+            // (two that change the index alone, and no file: `--force-remove` takes a name out of it, whatever the file has, and
+            // `--replace` one that is a folder now, or was one, as `git add` does)
+            Self::UpdateIndex => Rule::of(&["update-index"], &["--add", "--force-remove", "--remove", "--replace", "--stdin", "-z"]),
             Self::WorktreeAdd => Rule::of(&["worktree", "add"], &["--detach", "--quiet", "-b", "-q"]),
             Self::WorktreeMove => Rule::of(&["worktree", "move"], &[]),
             Self::WorktreePrune => Rule::of(&["worktree", "prune"], &[]),

@@ -194,7 +194,9 @@ def describe(root, now):
         "recall/lesson.md": [
             ("lesson", "Check the tide table before a release.", {"src": "agent", "project": "Harbor", "owner": harbor, "trigger": "err_sig=bash:tide:exit_1", "refs": ["sess_0123456789abcdef#12", "sess_fedcba9876543210#3-5"]}),
             ("lesson", f"Small models forget the tide. [scope: projects={harbor}; models=haiku]", {"src": "job", "owner": harbor}),
-            ("lesson", "Said by the old memory.", {**lesson, "src": "atlas_auto"})]}
+            ("lesson", "Said by the old memory.", {**lesson, "src": "atlas_auto"}),
+            # a project's name loses letters before it is cut (src/core/memory_write.odin, memory_sanitize_tag)
+            ("lesson", "The wick is linen.", {**lesson, "project": "AverylongnamethatgoesonAverylongnamethatgoesonAv", "owner": lantern}), ("lesson", "Low water is at six.", {**lesson, "project": "mte--", "owner": uni})]}
     d["archive"] = [("fact", "The lantern used whale oil.", {"src": "user", "end": "archived"}), ("fact", "The harbour build needs a thermometer.", {"src": "user", "end": "superseded"}),
                     ("fact", "The password is on the door.", {"src": "user", "end": "forgotten", "fingerprint": True}),
                     # archived by the user: v1 says only `archived` on the line, and writes the fingerprint all the same (memory_write.odin, "archive")

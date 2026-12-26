@@ -425,6 +425,7 @@ VARIANTS["memory-folder-set"] = Variant(memory_elsewhere, "the settings name ano
 
 def no_main_folder(d):
     del d["settings"]["home_dir"]
+    d["settings"]["folders"]["chats"] = d["chats"]  # chats_dir, an older v1's word, counts where no main folder has them
     d.update(notes={}, archive=[], skills=[], memory_dir="")
 
 

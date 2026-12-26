@@ -42,9 +42,11 @@ pub(super) fn in_effect(model: &Model) -> BTreeSet<Part> {
 pub(super) fn takes_effect(cx: &mut Cx<'_>, id: ChangeId) {
     let changes = &mut cx.model.ledger.changes;
     let Some(of) = changes.get(&id).expect("it is done").undoes else { return sets_right(cx) };
-    if changes.get(&of).is_some_and(|of| of.as_before.is_none()) {
-        changes.change(&id).expect("just found").as_before = Some(of);
-    }
+    // (what an undo of an undo left is what the first of the two had undone: whoever undoes that is back before it, however long the chain is.
+    // If one of them is forgotten, nobody knows how far back that is, and it lies over all)
+    let first = |undo: &Row| undo.undoes.map_or(Some(of), |it| changes.get(&it)?.as_before);
+    let before = changes.get(&of).filter(|of| of.as_before.is_none()).and_then(first);
+    changes.change(&id).expect("just found").as_before = before;
     is_undone(cx, of, Some(id));
 }
 /// **What lies over what,** written anew wherever that isn't so any more: once something has taken effect, or was undone. Also at each start:

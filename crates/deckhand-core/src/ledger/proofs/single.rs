@@ -1356,6 +1356,26 @@ fn a_choice_is_undone_by_its_command() {
     assert_eq!(undoes(&mut desk, &mut user, one(by)).unwrap().undone, [by]);
     assert_eq!(value(&desk).as_deref(), Some("1"));
 }
+/// An undo of an undo of an undo leaves what was there before the first of them, however long the chain is: so what is older than that isn't
+/// covered by it, and what is newer is.
+#[test]
+fn a_chain_of_undos_lies_over_what_its_first_one_does() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let value = |desk: &Desk| desk.model().probe.row("x").map(String::from);
+    let [first, second] = ["choose x 1", "choose x 2"].map(|script| {
+        runs(&mut desk, &mut user, script).unwrap();
+        last(&desk)
+    });
+    undoes(&mut desk, &mut user, one(second)).unwrap();
+    let (undo, mut chain) = (last(&desk), first);
+    for n in 0..6 {
+        assert_eq!(undoes(&mut desk, &mut user, one(chain)).unwrap().undone, [chain]);
+        chain = last(&desk);
+        assert_eq!(value(&desk).as_deref(), Some(if n % 2 == 0 { "-" } else { "1" }), "{n}");
+        assert_eq!(undoes(&mut desk, &mut user, one(undo)).unwrap_err(), ErrorCode::Stale, "{n}");
+    }
+}
 /// Whatever ends the core, a choice that was undone is told as undone.
 #[test]
 fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {

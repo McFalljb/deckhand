@@ -1,6 +1,6 @@
 //! Every short run, and everything that can break in the middle of it: complete, and small enough for that.
 //!
-//! Two changes share a file: [`A`](Does::A) and [`B`](Does::B). Between them are all kinds of parts. A run is up to three of them, of undos and of
+//! Two changes share a file: [`A`](Does::A) and [`B`](Does::B). Between them are all kinds of parts. A run is a few of them, of undos and of
 //! somebody else's edits. In each of its steps the core can be killed after anything that left it, or between any two changes of the disk.
 //! The disk can fail for one call or from there on, and the store can't be written for a while.
 //!
@@ -69,6 +69,8 @@ enum Does {
 }
 impl Does {
     const ALL: [Self; 5] = [Self::A, Self::B, Self::UndoLast, Self::UndoBefore, Self::Edit];
+    /// Enough for every chain of undos.
+    const UNDOS: [Self; 3] = [Self::A, Self::UndoLast, Self::UndoBefore];
 
     /// What it asks for, and what comes of it if that is done.
     fn on(self, now: &State) -> Option<(String, State)> {
@@ -306,14 +308,14 @@ fn it_is_as_it_left_it(made: &Option<Made>, now: &State) -> bool {
         && (before.is_moved == after.is_moved || now.is_moved == after.is_moved)
 }
 
-/// Every run of up to so many steps.
-fn all_runs(steps: usize) -> Vec<Vec<Does>> {
+/// Every run of up to so many of these steps.
+fn all_runs(of: &[Does], steps: usize) -> Vec<Vec<Does>> {
     let mut all: Vec<Vec<Does>> = vec![vec![]];
     let mut from = 0;
     for _ in 0..steps {
         let to = all.len();
         for n in from..to {
-            all.extend(Does::ALL.map(|does| [&*all[n], &[does]].concat()));
+            all.extend(of.iter().map(|does| [&*all[n], &[*does]].concat()).collect::<Vec<_>>());
         }
         from = to;
     }
@@ -335,16 +337,18 @@ pub(super) fn each<T: Sync>(all: &[T], does: impl Fn(&T) -> usize + Sync) -> usi
     count.into_inner()
 }
 
-/// Without anything that breaks: all runs of up to four steps.
+/// Without anything that breaks: all runs of up to four steps. Those of one kind of change and its undos are longer: how far back a chain
+/// of undos reaches shows only in what was undone before it began, and so not in less than six.
 #[test]
 fn every_short_run_is_a_run_of_whole_changes() {
-    let all = all_runs(4);
+    let undos = all_runs(&Does::UNDOS, 6);
+    let all = [all_runs(&Does::ALL, 4), undos.into_iter().filter(|run| run.len() > 4).collect()].concat();
     let count = each(&all, |run| {
         let mut it = Run::new();
         run.iter().for_each(|does| _ = it.step(*does, Breaks::Nothing));
         1
     });
-    assert_eq!(count, 5 + 25 + 125 + 625);
+    assert_eq!(count, 5 + 25 + 125 + 625 + 243 + 729);
 }
 
 /// The same with one thing that breaks, at every point of the last step.
@@ -360,7 +364,7 @@ fn whatever_breaks_a_change_is_whole_or_not_there_for_long() {
 /// How many runs of up to so many steps there were. `every`: of all calls of the disk every so many one fails.
 fn breaks_everywhere(steps: usize, every: usize) -> usize {
     // (what comes before the last step has its own runs. An edit has nothing that could break)
-    let mut all: Vec<_> = all_runs(steps).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
+    let mut all: Vec<_> = all_runs(&Does::ALL, steps).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
     // (the first of the undos only finds that somebody else was there)
     all.push(vec![Does::A, Does::Edit, Does::UndoLast, Does::UndoLast]);
     let all: Vec<_> = (0..).zip(all).collect();
@@ -398,7 +402,7 @@ fn breaks_everywhere(steps: usize, every: usize) -> usize {
 /// drive for each place that isn't as it was, and it says that the part has begun. Of at most one it says no more than that.
 #[test]
 fn nothing_is_touched_that_the_drive_doesnt_know_of() {
-    let all: Vec<_> = all_runs(3).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
+    let all: Vec<_> = all_runs(&Does::ALL, 3).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
     let count = each(&all, |run| {
         let (last, before) = run.split_last().unwrap();
         let mut count = 0;
@@ -468,7 +472,7 @@ fn watches(files: &Disk, there: &There, before: &Rc<Texts>, seen: &Rc<Cell<usize
 #[test]
 #[cfg_attr(target_os = "macos", ignore = "on a RAM disk: before a report")]
 fn a_killed_core_leaves_whole_changes_on_this_machines_disk() {
-    let all: Vec<_> = all_runs(2).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
+    let all: Vec<_> = all_runs(&Does::ALL, 2).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
     let count = each(&all, |run| {
         let (last, before) = run.split_last().unwrap();
         let mut count = 0;

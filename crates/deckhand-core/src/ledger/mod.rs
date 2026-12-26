@@ -124,8 +124,9 @@ struct Row {
     /// that waits is refused. (None waits any more once the core has ended.)
     #[serde(skip)]
     undone_for: Option<UnitNo>,
-    /// What it left is what was there before that change: the one that it undid, or, if that was such an undo itself, none. So it lies over
-    /// nothing that was there before that one. (The other one can be forgotten by now.)
+    /// What it left is what was there before that change: the one that it undid. So it lies over nothing that was there before that one. An
+    /// undo of an undo has none, for it is as the first one was, and whatever undoes that has the first one's: `undo::takes_effect`. (The
+    /// other one can be forgotten by now.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<ChangeId>,
     /// Which later change lies over which part, so that what is there now is what that one left. It is written once that one is done, and

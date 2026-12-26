@@ -113,7 +113,7 @@ mod tests {
     fn a_packed_file_that_swells_beyond_reason_is_broken() {
         let swells = |blocks: usize| {
             let header = |n: usize| ((1u32 << 17) << 3 | 1 << 1 | u32::from(n + 1 == blocks)).to_le_bytes();
-            let bytes: Vec<u8> = [0x28, 0xb5, 0x2f, 0xfd, 0, 11 << 3].into_iter().chain((0..blocks).flat_map(|n| header(n)[..3].iter().copied().chain([b'a']).collect::<Vec<_>>())).collect();
+            let bytes: Vec<u8> = [0x28, 0xb5, 0x2f, 0xfd, 0, 11 << 3].into_iter().chain((0..blocks).flat_map(|n| header(n)[..3].iter().copied().chain(*b"a").collect::<Vec<_>>())).collect();
             let reads = |at: u64, most: usize| Ok::<_, ()>(bytes.iter().skip(at as usize).take(most).copied().collect());
             let (mut by, mut from) = (Unpacks::new(Stamp { disk: 1, file: 2, size: 3, written: 4 }).unwrap(), 0);
             loop {

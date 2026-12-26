@@ -18,7 +18,7 @@ describe("the panel's files", () => {
       const source = readFileSync(`${PANEL}/${file}`, "utf8");
       expect([file, lint(source, file)]).toEqual([file, []]);
       expect(source).not.toContain("kit-lint-allow");
-      for (const [, module] of source.matchAll(/from "([^"]+)"/g)) expect(["deckhand", "deckhand-ui", "gpui-kit", "../modals/chrome.js", "../modals/folder.js", ...FILES.map((name) => `./${name}`)]).toContain(module);
+      for (const [, module] of source.matchAll(/from "([^"]+)"/g)) expect(["deckhand", "deckhand-ui", "gpui-kit", "../../lib/words.js", "../modals/chrome.js", "../modals/folder.js", ...FILES.map((name) => `./${name}`)]).toContain(module);
     }
   });
 

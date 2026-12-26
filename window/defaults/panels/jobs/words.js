@@ -65,8 +65,7 @@ export function firstLine(text, script = false) {
   return (script ? line.replace(/\s*\\$/, "") : line.replace(/^#+\s+/, "")).slice(0, 200);
 }
 
-export const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+export { amount as count, plural } from "../../lib/words.js";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const two = (n) => String(n).padStart(2, "0");

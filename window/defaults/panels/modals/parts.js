@@ -13,8 +13,7 @@ export const note = (text) => Text.new(text).size("sm").ink("muted");
 /** What there is of these, in one line. */
 export const words = (...parts) => parts.filter(Boolean).join(" · ");
 
-/** `950`, `12.3k`, `4.0M`. */
-export const amount = (n = 0) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+export { amount } from "../../lib/words.js";
 export const money = (n = 0) => `$${n.toFixed(2)}`;
 
 /** What the user opened, so one whose agent has exited starts again. `reopen` is the window's own (Focus_Session, commands.odin). */

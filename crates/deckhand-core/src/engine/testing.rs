@@ -692,7 +692,6 @@ impl Desk {
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
             (world.jobs, world.cancelled, world.links) = Default::default();
-            world.index = world.index.take().map(Index::opened_anew);
             world.was_killed = true;
             (world.lives, world.is_dead) = (None, false);
             world.marked = world.revision;

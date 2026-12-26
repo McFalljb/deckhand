@@ -1,12 +1,16 @@
-//! A packed chat, which can only be read from its start on. So the worker keeps this from one step to the next: else each step would
-//! unpack all of it up to where the last one came.
+//! A packed chat, which can only be read from its start on. So a round keeps this from one step to the next: else each step would unpack
+//! all of it up to where the last one came.
 
+use super::Stamp;
 use crate::transcript::{LinesError, Unpacker};
+use std::fmt;
 
 /// Bytes of the file that it takes at once.
 const INPUT: usize = 128 << 10;
 
 pub struct Unpacks {
+    /// The state of the file that it unpacks.
+    of: Stamp,
     unpacker: Unpacker,
     /// So many bytes of the file it has used.
     used: u64,
@@ -24,17 +28,16 @@ pub enum Unpacked {
     Broken,
 }
 impl Unpacks {
-    pub fn new() -> Result<Self, LinesError> {
-        Ok(Self { unpacker: Unpacker::new()?, used: 0, text: vec![], from: 0 })
+    pub fn new(of: Stamp) -> Result<Self, LinesError> {
+        Ok(Self { of, unpacker: Unpacker::new()?, used: 0, text: vec![], from: 0 })
     }
-    /// At most `most` bytes of the text from this place on, or from a later one than before. It takes about `room` bytes of the file, and
+    /// At most `most` bytes of the text from this place on, up to which it has to have come. It takes about `room` bytes of the file, and
     /// makes as many, and no more. `read` gives some of the file: so many bytes from a place on, and fewer only at its end.
     pub fn part<E>(&mut self, from: u64, most: usize, mut room: usize, mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, E>) -> Result<Unpacked, E> {
-        assert!(from >= self.from, "it can't go back");
+        assert!(self.has(self.of, from), "it can't go back, nor pass anything over");
+        self.text.drain(..(from - self.from) as usize);
+        self.from = from;
         loop {
-            let passed = usize::try_from(from - self.from).unwrap_or(usize::MAX).min(self.text.len());
-            self.text.drain(..passed);
-            self.from += passed as u64;
             if self.text.len() >= most {
                 return Ok(Unpacked::Text(self.text[..most].to_vec()));
             }
@@ -52,9 +55,19 @@ impl Unpacks {
             room = room.saturating_sub(used.max(made));
         }
     }
-    /// Whether it can still give the text from this place on.
-    pub fn has(&self, from: u64) -> bool {
-        from >= self.from
+    /// Whether it can still give the text of this state from this place on, and has come that far.
+    pub fn has(&self, of: Stamp, from: u64) -> bool {
+        self.of == of && (self.from..=self.from + self.text.len() as u64).contains(&from)
+    }
+}
+impl PartialEq for Unpacks {
+    fn eq(&self, other: &Self) -> bool {
+        (self.of, self.used, self.from) == (other.of, other.used, other.from)
+    }
+}
+impl fmt::Debug for Unpacks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Unpacks({:?} from {})", self.of, self.from)
     }
 }
 
@@ -67,13 +80,14 @@ mod tests {
         let text: Vec<u8> = (0..700_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) >> 20).to_le_bytes()).collect();
         let packed = zstd::encode_all(&*text, 3).unwrap();
         let reads = |file: &[u8], at: u64, most: usize| Ok::<_, ()>(file.iter().skip(at as usize).take(most).copied().collect());
-        // all of it from a place on, in steps with so much room
-        let all = |file: &[u8], start: u64, most: usize, room: usize| -> Option<(Vec<u8>, usize)> {
-            let (mut by, mut found, mut steps) = (Unpacks::new().unwrap(), vec![], 0);
+        let of = Stamp { disk: 1, file: 2, size: 3, written: 4 };
+        // all of it, in steps with so much room
+        let all = |file: &[u8], most: usize, room: usize| -> Option<(Vec<u8>, usize)> {
+            let (mut by, mut found, mut steps) = (Unpacks::new(of).unwrap(), vec![], 0);
             loop {
                 steps += 1;
-                let from = start + found.len() as u64;
-                assert!(by.has(from));
+                let from = found.len() as u64;
+                assert!(by.has(of, from) && !by.has(Stamp { written: 5, ..of }, from) && !by.has(of, u64::MAX));
                 match by.part(from, most, room, |at, most| reads(file, at, most)).unwrap() {
                     Unpacked::Text(part) if part.len() < most => return Some(([found, part].concat(), steps)),
                     Unpacked::Text(part) => found.extend(part),
@@ -82,22 +96,14 @@ mod tests {
                 }
             }
         };
-        for (start, most, room) in [(0, 100_000, 1 << 20), (0, 1 << 20, 1 << 14), (1_500_000, 70_000, 1 << 16), (0, 1 << 23, 1 << 17)] {
-            let (found, steps) = all(&packed, start, most, room).unwrap();
-            assert!(found == text[start as usize..], "{start} {most} {room}");
-            assert!(steps >= found.len() / most, "{steps}");
+        for (most, room) in [(100_000, 1 << 20), (1 << 20, 1 << 14), (1 << 23, 1 << 17)] {
+            let (found, steps) = all(&packed, most, room).unwrap();
+            assert!(found == text, "{most} {room}");
+            assert!(steps >= found.len() / most.min(4 * room), "{steps}");
         }
-        // (nobody wants anything of it but whether it is whole: many steps, and none of them keeps any text)
-        let mut by = Unpacks::new().unwrap();
-        let mut steps = 0;
-        while let Unpacked::NotYet = by.part(u64::MAX, 1, 1 << 17, |at, most| reads(&packed, at, most)).unwrap() {
-            assert!(by.text.capacity() <= 1 << 18);
-            steps += 1;
-        }
-        assert!((15..40).contains(&steps), "{steps}");
         for file in [&packed[..packed.len() - 1], &packed[..packed.len() / 2], &[&packed[..], b"more"].concat(), b"no such file"] {
-            assert!(all(file, 0, 1 << 20, 1 << 20).is_none());
+            assert!(all(file, 1 << 20, 1 << 20).is_none());
         }
-        assert_eq!(all(&[], 0, 10, 10).map(|it| it.0), Some(vec![]));
+        assert_eq!(all(&[], 10, 10).map(|it| it.0), Some(vec![]));
     }
 }

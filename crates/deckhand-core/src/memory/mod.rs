@@ -14,7 +14,7 @@ use crate::{
     model::{Domain, rows::state},
     views::See,
 };
-pub use index::{SignIn, chats_are_in, has_more, indexed, keeps_otherwise};
+pub use index::{SignIn, chats_are_in, has_more, indexed, keeps_otherwise, searched, since};
 
 state! {
     pub struct Memory {

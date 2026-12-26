@@ -5,6 +5,17 @@
 //!   a chat belongs to, and v1's history. It survives the end of the program, and a power cut if whoever writes asks for that.
 //! - [`INDEX`] is a cache of the notes, chats and skills, built from their files. Losing it loses nothing.
 //!
+//! **The index holds readings:** what was read of one state of one file, and what that very text proved (whose, called what, how old).
+//! 1. A file that has only grown goes on in its reading. Any other change begins a new one, and the old one goes in the same transaction.
+//! 2. *Only grown*: the same file, longer, and its first 64 KiB and the last 64 KiB before the place are as they were. That is compared by
+//!    the same handle after the new text was read. (A change between them that moves nothing isn't seen if the file has grown, too.)
+//! 3. What isn't proved, nobody finds: a program's chat so far, or a packed file whose end nobody has seen, has pieces and no tag.
+//! 4. Who finds what is one condition in every query: the view `chat` (its root is there; of two copies the one with more) and `texts`
+//!    (owner, account, age, all of its text is here). It holds from the next question on. Deleting only makes room, and may be late.
+//! 5. What is to be done is found out and never noted: a round looks into every folder, reads the newest first, and sweeps. Whoever loses a
+//!    round begins another. News only says: begin again.
+//! 6. If more than 50,000 pieces would go, and more than stay, the file goes, and all is read again. Asked once, as a round begins.
+//!
 //! An `owner` or a `chat` of the index is the `tag` of one in the store: a random one that the table makes, so that none
 //! is ever given twice, not even if an older copy of the store is put back. **The store alone says whose a chat is,** and the
 //! index is never asked: one that the store doesn't know belongs to nobody, and only the user and Atlas see it. Times are seconds
@@ -12,6 +23,7 @@
 
 mod ask;
 mod chats;
+mod number;
 #[cfg(feature = "zstd")]
 mod unpacks;
 
@@ -19,14 +31,13 @@ use super::{OpenError, Schema};
 use crate::write::Lasts;
 use rusqlite::Connection;
 use std::{
-    collections::BTreeSet,
     fmt,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 pub use ask::{Filter, Hit, Listing, Own, Sees, SignIn, Those, What};
-pub use chats::{Behind, Chat, ChatRef, File, Keeps, Listed, Midst, Progress, Root, SoFar, Stamp, Step, Within};
+pub use chats::{Chat, ChatRef, File, Keeps, Listed, Root, SoFar, Stamp, Step};
 #[cfg(feature = "zstd")]
 pub use unpacks::{Unpacked, Unpacks};
 
@@ -74,18 +85,6 @@ pub struct Index {
     at: Option<(PathBuf, Duration)>,
     /// It couldn't be made anew, so there is none: [`Index::is_lost`].
     is_lost: bool,
-
-    // ---- what the worker is in the middle of. It isn't stored: whoever doesn't have it any more begins that anew
-    /// For whoever reads.
-    pub within: Option<Within>,
-    /// The folder that somebody looks into, and what of it they have seen so far.
-    look: Option<(i64, BTreeSet<i64>)>,
-    /// Files that weren't there, and still are in the tables.
-    gone: Vec<i64>,
-    /// The lists of the words are being written anew, without those of pieces that went.
-    purges: bool,
-    /// Something went that the log can still have.
-    has_let_go: bool,
 }
 impl Index {
     /// `memory.db` and `memory-index.db` in this folder. They are made if they aren't there, and an index that is damaged or another
@@ -95,23 +94,21 @@ impl Index {
     /// chat's project can be told again from its file, and a sync for each chat would keep the whole machine waiting.
     pub fn open(folder: &Path, wait: Duration) -> Result<Self, OpenError> {
         let store = super::open(&folder.join("memory.db"), &STORE, Lasts::Crash, wait)?;
-        // (whoever was killed can have left something in its log)
-        let mut all = Self { at: Some((folder.into(), wait)), has_let_go: true, ..Self::of(store, open_index(folder, wait)?) };
-        all.read_what_the_store_lacks()?;
-        Ok(all)
+        Ok(Self { at: Some((folder.into(), wait)), ..Self::of(store, open_index(folder, wait)?) })
     }
     /// Both in memory only: for tests, which have the real one so.
     pub fn in_memory() -> Self {
         Self::of(super::open_in_memory(&STORE).expect("tables of ours"), index_in_memory().expect("tables of ours"))
     }
     fn of(store: Connection, index: Connection) -> Self {
-        Self { store, index, at: None, is_lost: false, within: None, look: None, gone: vec![], purges: false, has_let_go: false }
+        Self { store, index, at: None, is_lost: false }
     }
-    /// The index is empty then, and is built anew. Whose each chat is stays: that is in the store.
+    /// The index is empty then, and is built anew. Whose each chat is stays: that is in the store. The old file is gone with all that
+    /// stood in it, and its log too, before there is a new one: also if the core is killed in between, as what is left of it goes first
+    /// when the next one opens it.
     ///
     /// If this fails there is no index: [`Index::is_lost`].
     pub fn begin_again(&mut self) -> Result<(), OpenError> {
-        (self.within, self.look, self.gone, self.purges, self.has_let_go) = (None, None, vec![], false, false);
         self.index = if let Some((folder, wait)) = &self.at {
             // (its file can only go when it is closed. What is there meanwhile has no tables, so nobody takes it for one)
             (self.index, self.is_lost) = (Connection::open_in_memory()?, true);
@@ -135,25 +132,14 @@ fn open_index(folder: &Path, wait: Duration) -> Result<Connection, OpenError> {
     let index = super::open_cache(&index_file(folder), &INDEX, wait)?;
     // (its log is moved into the file, with a sync, after so many pages: that is what takes longest in a step)
     index.pragma_update(None, "wal_autocheckpoint", 4000)?;
-    ours(index)
+    Ok(index)
 }
 fn index_in_memory() -> Result<Connection, OpenError> {
-    ours(super::open_in_memory(&INDEX)?)
-}
-/// What is deleted is overwritten with zeros. (The lists of the words only mark it as gone: see the table `purge`.)
-fn ours(index: Connection) -> Result<Connection, OpenError> {
-    index.pragma_update_and_check(None, "secure_delete", "on", |_| Ok(()))?;
-    Ok(index)
+    super::open_in_memory(&INDEX)
 }
 
 /// For tests, which want one that fails as a real one does, or whose worker is gone.
 impl Index {
-    /// The same databases, by a program that begins now.
-    pub fn opened_anew(self) -> Self {
-        let mut all = Self { at: self.at, is_lost: self.is_lost, has_let_go: true, ..Self::of(self.store, self.index) };
-        all.read_what_the_store_lacks().expect("it is whole");
-        all
-    }
     /// No more fits, whatever is written.
     pub fn is_full(&self, is_full: bool) {
         let pages = if is_full { 1 } else { 1 << 30 };
@@ -165,7 +151,7 @@ impl Index {
         let defensive = rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE;
         self.index.set_db_config(defensive, false).expect("a test may");
         self.index
-            .execute_batch("PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'CREATE' WHERE name = 'chat'; PRAGMA schema_version = 7; PRAGMA writable_schema = OFF")
+            .execute_batch("PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = 'CREATE' WHERE name = 'reading'; PRAGMA schema_version = 7; PRAGMA writable_schema = OFF")
             .expect("it has a schema");
         self.index.set_db_config(defensive, true).expect("as before");
     }
@@ -178,6 +164,17 @@ pub enum Error {
     /// The index is broken: close it, and open it again.
     Damaged,
     Sql(rusqlite::Error),
+    /// It couldn't be made anew.
+    Open(OpenError),
+}
+impl From<OpenError> for Error {
+    fn from(error: OpenError) -> Self {
+        match error {
+            OpenError::Damaged => Self::Damaged,
+            OpenError::Sql(error) => error.into(),
+            other => Self::Open(other),
+        }
+    }
 }
 impl From<rusqlite::Error> for Error {
     fn from(error: rusqlite::Error) -> Self {
@@ -194,6 +191,7 @@ impl fmt::Display for Error {
             Self::Full => f.write_str("the disk is full"),
             Self::Damaged => f.write_str("the index is damaged"),
             Self::Sql(error) => error.fmt(f),
+            Self::Open(error) => error.fmt(f),
         }
     }
 }
@@ -273,7 +271,7 @@ CREATE INDEX history_owner ON history (owner);
 const TABLES: &str = "
 -- A folder with chats as somebody has configured it, and by which sign-in they are.
 CREATE TABLE root (
-  id      INTEGER PRIMARY KEY,
+  id      INTEGER PRIMARY KEY AUTOINCREMENT, -- what hung below one that is gone hangs nowhere, for good
   harness TEXT NOT NULL,
   account TEXT NOT NULL, -- empty: the harness's own
   folder  TEXT NOT NULL,
@@ -281,53 +279,33 @@ CREATE TABLE root (
   UNIQUE (harness, account, folder)
 ) STRICT;
 
--- A file that is read, and how far. Files of one sign-in with one conversation are one chat: the one with more of it is read.
-CREATE TABLE source (
-  id           INTEGER PRIMARY KEY,
-  root         INTEGER REFERENCES root (id) ON DELETE CASCADE, -- of a chat's. NULL: somebody's notes or skills
+-- What was read of one state of one file: of a chat's, or of somebody's notes or skills.
+CREATE TABLE reading (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT, -- none is given twice: its pieces go later than it does
+  root         INTEGER, -- of a chat's. One that isn't there any more: nobody finds it
+  owner        BLOB, -- whose notes or skills these are: their tag in the store
   path         TEXT NOT NULL,
-  -- as it was on the last list
+  parent       TEXT, -- of a helper's: the file with the chat that started it
+  v1_name      TEXT, -- what v1 called it, after `sess_`
+  -- the state that was read
   disk         INTEGER NOT NULL,
   file         INTEGER NOT NULL, -- its inode
   size         INTEGER NOT NULL,
   modified     INTEGER NOT NULL, -- in nanoseconds
-  -- of a chat's
-  conversation TEXT, -- as its file is called, until that says another name itself
-  parent       TEXT, -- of a helper's: the file with the chat that started it
-  v1_name      TEXT, -- what v1 called it, after `sess_`
-  -- behind: it is to be read as far as it goes. follows: another file has more of the same chat. unread: nobody could, and it is to be
-  -- tried again when it is on the next list
-  state        TEXT NOT NULL DEFAULT 'behind' CHECK (state IN ('behind', 'done', 'follows', 'unread')),
-  is_chat      INTEGER CHECK (is_chat IN (0, 1)), -- whether a person has a chat in it. NULL: nobody has looked
-  has_text     INTEGER NOT NULL DEFAULT 0 CHECK (has_text IN (0, 1)), -- what is said in it is kept, as far as it was read
-  -- how much of the file was read, how it was then, hashes of what stood before that place, and what the reader knew
-  read_to       INTEGER NOT NULL DEFAULT 0 CHECK (read_to >= 0),
-  read_disk     INTEGER,
-  read_file     INTEGER,
-  read_size     INTEGER,
-  read_modified INTEGER,
-  before        BLOB,
-  reader        TEXT,
-  CHECK ((root IS NULL) = (conversation IS NULL)),
-  CHECK (read_to = 0 OR reader IS NOT NULL),
-  CHECK (reader IS NULL OR (read_disk IS NOT NULL AND read_file IS NOT NULL AND read_size IS NOT NULL AND read_modified IS NOT NULL AND before IS NOT NULL))
-) STRICT;
-CREATE UNIQUE INDEX source_path ON source (path, ifnull(root, 0));
-CREATE INDEX source_root ON source (root);
-CREATE INDEX source_behind ON source (modified) WHERE state = 'behind';
-CREATE INDEX source_follows ON source (id) WHERE state = 'follows';
-CREATE INDEX source_conversation ON source (conversation);
-CREATE INDEX source_v1 ON source (v1_name);
-
-CREATE TABLE chat (
-  tag          BLOB PRIMARY KEY, -- in the store, which alone knows whose it is
-  source       INTEGER NOT NULL UNIQUE REFERENCES source (id) ON DELETE CASCADE, -- the file that is read
-  model        TEXT NOT NULL DEFAULT '',
-  role         TEXT NOT NULL DEFAULT '', -- a helper's
-  title        TEXT CHECK (title <> ''), -- NULL: it has none
-  started      INTEGER NOT NULL,
-  ended        INTEGER NOT NULL,
-  turns        INTEGER NOT NULL DEFAULT 0,
+  -- how much of it was read, hashes of its first block and of the last one before that place, and whether that was all
+  at           INTEGER NOT NULL,
+  ends         BLOB NOT NULL,
+  is_end       INTEGER NOT NULL CHECK (is_end IN (0, 1)),
+  has_text     INTEGER NOT NULL CHECK (has_text IN (0, 1)), -- all its pieces up to `at` are here. It goes from 1 to 0 and never back
+  -- of a chat's, as soon as one is proved
+  tag          BLOB, -- its name in the store, which alone knows whose it is: one for each sign-in that has a chat of that name
+  conversation TEXT,
+  title        TEXT CHECK (title <> ''),
+  model        TEXT,
+  role         TEXT, -- a helper's
+  started      INTEGER,
+  ended        INTEGER,
+  turns        INTEGER,
   -- what was done in it, and what that took. NULL: its harness doesn't write it down
   calls        INTEGER,
   failed_calls INTEGER,
@@ -337,46 +315,44 @@ CREATE TABLE chat (
   tokens_out        INTEGER,
   tokens_from_cache INTEGER,
   cost              INTEGER, -- in millionths of a US dollar
-  pieces       INTEGER NOT NULL DEFAULT 0 -- so many it has, or would have if they were kept
+  pieces       INTEGER NOT NULL, -- so many places it takes, or took: the first is its title's, also if it has none
+  reader       TEXT NOT NULL, -- what the reader knew at that place
+  CHECK ((root IS NULL) = (owner IS NOT NULL)),
+  CHECK (tag IS NULL OR (root IS NOT NULL AND conversation IS NOT NULL AND model IS NOT NULL AND role IS NOT NULL AND started IS NOT NULL AND ended IS NOT NULL AND turns IS NOT NULL)),
+  CHECK (tag IS NOT NULL OR (conversation IS NULL AND title IS NULL)),
+  CHECK (NOT has_text OR parent IS NULL) -- a helper's is only on the lists
 ) STRICT;
-CREATE INDEX chat_newest ON chat (ended);
--- its file was read for it alone
-CREATE TRIGGER chat_removed AFTER DELETE ON chat BEGIN
-  UPDATE source SET read_to = 0, reader = NULL, before = NULL WHERE id = old.source;
+CREATE UNIQUE INDEX reading_file ON reading (path, ifnull(root, 0));
+CREATE INDEX reading_tag ON reading (tag);
+CREATE INDEX reading_age ON reading (ended, pieces) WHERE tag IS NOT NULL AND parent IS NULL;
+CREATE INDEX reading_text ON reading (ended) WHERE has_text;
+
+-- Whose pieces are still to be deleted, and about how many. Only these two write it.
+CREATE TABLE gone (reading INTEGER PRIMARY KEY, pieces INTEGER NOT NULL) STRICT;
+CREATE TRIGGER reading_deleted AFTER DELETE ON reading WHEN old.has_text BEGIN
+  INSERT INTO gone VALUES (old.id, old.pieces);
+END;
+CREATE TRIGGER reading_dropped AFTER UPDATE OF has_text ON reading WHEN old.has_text AND NOT new.has_text BEGIN
+  INSERT INTO gone VALUES (old.id, old.pieces);
 END;
 
--- All that a search finds of one chat, or of a file of somebody's notes or skills. **What is neither's any more is seen by nobody from
--- that moment on,** and its pieces go by and by.
-CREATE TABLE text (
-  id     INTEGER PRIMARY KEY,
-  chat   BLOB UNIQUE REFERENCES chat (tag) ON DELETE SET NULL,
-  source INTEGER REFERENCES source (id) ON DELETE SET NULL,
-  owner  BLOB, -- whose the notes or skills are: its tag in the store
-  CHECK (chat IS NULL OR (source IS NULL AND owner IS NULL)),
-  CHECK (source IS NULL OR owner IS NOT NULL)
-) STRICT;
-CREATE INDEX text_source ON text (source);
-CREATE INDEX text_gone ON text (id) WHERE chat IS NULL AND source IS NULL;
+-- The chats, each once: its folder is still one of somebody's, and of its files this is the one with more of it. (Codex packs an old one,
+-- and has both for a moment. `tag` has the sign-in in it, so nothing here joins what two accounts have.)
+CREATE VIEW chat AS SELECT reading.*, harness, account, real FROM reading JOIN root ON root.id = reading.root WHERE tag IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM reading AS o JOIN root AS its ON its.id = o.root WHERE o.tag = reading.tag AND
+    (o.is_end, o.path NOT LIKE '%.zst', o.size, o.modified, o.id) > (reading.is_end, reading.path NOT LIKE '%.zst', reading.size, reading.modified, reading.id));
 
--- Whether pieces went whose words are still in the lists, only marked as gone, until somebody writes these anew. (FTS5's `secure-delete`
--- takes them out at once, and goes through the whole list of each word for that: milliseconds for one piece, more with each other one.)
-CREATE TABLE purge (is_owed INTEGER NOT NULL CHECK (is_owed IN (0, 1))) STRICT;
-INSERT INTO purge VALUES (0);
-
+-- What a search finds. `id` says of which reading a piece is and of which kind: see `number.rs`, which alone makes one.
 CREATE TABLE piece (
   id      INTEGER PRIMARY KEY,
-  text    INTEGER NOT NULL REFERENCES text (id) ON DELETE CASCADE,
-  kind    TEXT NOT NULL CHECK (kind IN ('note', 'skill', 'speech', 'tool')),
   turn    INTEGER, -- of a chat's. 0: before the first one, or its title
   author  TEXT NOT NULL DEFAULT '',
   at      INTEGER NOT NULL,
   title   TEXT NOT NULL DEFAULT '',
   body    TEXT NOT NULL,
-  is_open INTEGER NOT NULL DEFAULT 0 CHECK (is_open IN (0, 1)), -- of a last line without its end: it goes when somebody reads on
-  CHECK ((kind IN ('speech', 'tool')) = (turn IS NOT NULL))
+  is_open INTEGER NOT NULL DEFAULT 0 CHECK (is_open IN (0, 1)) -- of a last line without its end: it goes when somebody reads on
 ) STRICT;
-CREATE INDEX piece_text ON piece (text, turn);
-CREATE INDEX piece_open ON piece (text) WHERE is_open;
+CREATE INDEX piece_open ON piece (id) WHERE is_open;
 
 -- What a note has besides. Its id is what the user's file says, so two may have the same.
 CREATE TABLE note (

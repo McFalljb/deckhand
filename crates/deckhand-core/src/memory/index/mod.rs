@@ -4,13 +4,16 @@
 //! - [`has_more`]: whoever hears that something was said in a chat says so, and it can be found half a minute later. Without that all
 //!   folders are looked at every quarter of an hour.
 //! - [`keeps_otherwise`]: `MemorySetRetention` calls it, once it has set for how long chats are kept.
-//! - [`indexed`]: how much of everything can be found, while it is being built.
+//! - [`indexed`]: how much of everything can be found, while it is being built, and [`searched`] the same in words, for the answer to a
+//!   search.
+//! - [`since`]: older chats aren't searched. Whoever asks the index says so in their `Sees`, so it holds from the next question on.
 //!
 //! What is asked of the index is `deckhand_files::sqlite::memory::Index`, by work in `Pool::Index`. Only one such job runs at a time, and
 //! each step of building is one of its own: so a search waits for one step at most.
 //!
-//! The index itself knows which file isn't read as far as it goes. So nothing is stored here: the next core begins by looking into the
-//! folders, and then takes one step after the other until there is nothing left.
+//! **What is to be done is found out and never noted.** A [`Round`] looks into all folders, reads what isn't read as far as it goes, and
+//! makes room. It goes from one step to the next with the job itself; if one is lost, with a core that is killed or a full disk, the next
+//! one finds the same out again. And whatever news there is, it only says: begin again.
 
 mod chat;
 mod joins;
@@ -18,10 +21,15 @@ mod look;
 #[cfg(test)]
 mod proofs;
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    time::Duration,
+};
 
 use deckhand_files::{
-    sqlite::memory::{Error, Keeps, Progress, Root},
+    sqlite::memory::{Error, Keeps, Listed, Root, Unpacks},
     transcript::Harness,
 };
 use deckhand_holder_wire::Moment;
@@ -32,13 +40,13 @@ use deckhand_protocol::{
 
 use crate::{
     engine::{
-        Cx, Handle, Outcome, Step, Unasked,
+        Cx, Handle, Now, Outcome, Step, Unasked,
         io::{Effect, Outside, Pool, Work},
         on,
     },
     model::{Model, place::Place},
 };
-use chat::Homes;
+use chat::{Homes, InFolder};
 pub use joins::SignIn;
 use look::{ChatsIn, Look};
 
@@ -51,6 +59,8 @@ const REGULARLY: Duration = Duration::from_secs(15 * 60);
 /// Pieces that can be searched in all: a file of about 800 MB, from some 6 GB of chats. Of more than that those of the oldest chats go, as
 /// if they were too old. (v1 had 250,000, and cut each chat besides.)
 const PIECES_MAX: u64 = 1_000_000;
+/// After so many files a round looks again how far back that goes.
+const FILES: usize = 100;
 const SECOND: i64 = 1_000_000_000;
 const DAY: i64 = 86_400;
 
@@ -58,8 +68,11 @@ const DAY: i64 = 86_400;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Builds {
     folders: Arc<[ChatsIn]>,
-    owed: Owed,
     does: Does,
+    /// The round that is on has begun with something else than what is so now.
+    again: bool,
+    /// The next one throws the index away.
+    anew: bool,
     /// Somebody has to look into all the folders once more.
     has_more: bool,
     progress: Progress,
@@ -71,61 +84,20 @@ enum Does {
         since: Moment,
         until: Moment,
     },
-    /// A worker is at it, or it is in the queue for one. `anew`: since it last rested the index was found damaged, and thrown away.
+    /// A worker is at it, or it is in the queue for one. `was_broken`: since it last rested the index was found damaged, and thrown away.
     Works {
-        anew: bool,
+        was_broken: bool,
     },
 }
-/// What is still to be done, in this order. **News only adds to it, and a part goes when it is done:** so whatever comes in between, and
-/// however often, nothing is left out.
-#[derive(Debug, Clone, PartialEq, Default)]
-struct Owed {
-    /// Throw the index away.
-    empties: bool,
-    looks: VecDeque<Look>,
-    /// Let go of what isn't to be there.
-    lets_go: bool,
-    reads: bool,
-    /// Something was read since the last time that it let go. (Only then somebody knows how old that is.)
-    has_read: bool,
-}
-/// Some of it, for one step of a worker.
-#[derive(Debug, Clone, PartialEq)]
-enum Part {
-    Empty,
-    Look(Box<Look>),
-    LetGo,
-    Read,
-}
-impl Owed {
-    fn looks_into(&mut self, folders: &[ChatsIn]) {
-        (self.looks, self.lets_go) = (folders.iter().map(Look::at).collect(), true);
-    }
-    /// The next one, which isn't owed from here on.
-    fn next(&mut self) -> Option<Part> {
-        use std::mem::take;
-        if take(&mut self.empties) {
-            return Some(Part::Empty);
-        }
-        if let Some(look) = self.looks.pop_front() {
-            return Some(Part::Look(Box::new(look)));
-        }
-        if take(&mut self.lets_go) {
-            return Some(Part::LetGo);
-        }
-        take(&mut self.reads).then_some(Part::Read)
-    }
-    /// It isn't done yet, or what is left of it isn't.
-    fn again(&mut self, part: Part, folders: &[ChatsIn]) {
-        match part {
-            Part::Empty => self.empties = true,
-            // (unless it is to be looked into from its start by now, or not at all)
-            Part::Look(look) if folders.contains(&look.of) && !self.looks.iter().any(|it| it.of == look.of) => self.looks.push_front(*look),
-            Part::Look(_) => {}
-            Part::LetGo => self.lets_go = true,
-            Part::Read => self.reads = true,
-        }
-    }
+/// In files.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Progress {
+    left: usize,
+    all: usize,
+    /// So much of the one that is being read, in thousandths.
+    of_one: usize,
+    /// All that are read are newer than any that isn't.
+    are_newest: bool,
 }
 
 // ---- what others tell and ask
@@ -136,16 +108,16 @@ pub fn chats_are_in(cx: &mut Cx<'_>, folders: impl IntoIterator<Item = (SignIn, 
     let known = |(it, folder): (SignIn, Place)| Some(ChatsIn { harness: Harness::named(it.harness.as_str())?, account: it.folder, folder });
     let folders: Arc<[ChatsIn]> = folders.into_iter().filter_map(known).collect();
     let now = cx.now().mono;
-    let builds = Builds { folders: folders.clone(), owed: Owed::default(), does: Does::Rests { since: now, until: now }, has_more: false, progress: Progress::default(), told: joins::Told::default() };
     match cx.model.memory.index.get(&()) {
         Some(builds) if builds.folders == folders => return,
         Some(_) => {}
-        None => drop(cx.model.memory.index.insert((), builds)),
+        None => {
+            let does = Does::Rests { since: now, until: now };
+            let builds = Builds { folders: folders.clone(), does, again: false, anew: false, has_more: false, progress: Progress::default(), told: joins::Told::default() };
+            drop(cx.model.memory.index.insert((), builds));
+        }
     }
-    owes(cx, |builds| {
-        builds.folders = folders;
-        builds.owed.looks_into(&builds.folders);
-    });
+    begins_again(cx, |builds| builds.folders = folders);
 }
 /// Something was said in a chat.
 pub fn has_more(cx: &mut Cx<'_>) {
@@ -156,15 +128,27 @@ pub fn has_more(cx: &mut Cx<'_>) {
         *until = (*until).min(soon.max(since.after(APART)));
     }
 }
-/// Chats are kept for another time than before: what is too old goes now, and what isn't any more is read. If the core is killed before
-/// that, the next one does it, since the index knows of each file whether its text is there.
+/// Chats are kept for another time than before: what isn't too old any more is read, and what is now goes. (No search finds it from the
+/// next one on: [`since`].)
 pub fn keeps_otherwise(cx: &mut Cx<'_>) {
-    owes(cx, |builds| builds.owed.lets_go = true);
+    begins_again(cx, |_| {});
+}
+/// Chats in which something was said since then are searched, in seconds since 1970. It moves with the clock.
+pub fn since(model: &Model, now: Now) -> i64 {
+    match joins::told(model).days {
+        0 => i64::MIN,
+        days => now.wall.ms() / 1000 - i64::from(days) * DAY,
+    }
 }
 /// In thousandths, while there is something left to read.
 pub fn indexed(model: &Model) -> Option<u16> {
-    let Progress { left, all } = model.memory.index.get(&())?.progress;
-    (left > 0).then(|| (all.saturating_sub(left).saturating_mul(1000) / all.max(1)) as u16)
+    let Progress { left, all, of_one, .. } = model.memory.index.get(&())?.progress;
+    (left > 0).then(|| (((all - left) * 1000 + of_one) / all) as u16)
+}
+/// The same for whoever has searched meanwhile.
+pub fn searched(model: &Model) -> Option<String> {
+    let Progress { left, all, are_newest, .. } = model.memory.index.get(&())?.progress;
+    (left > 0).then(|| format!("Searched so far: {}{} of {all} chats.", if are_newest { "the newest " } else { "" }, all - left))
 }
 
 impl Handle for MemoryRebuild {
@@ -173,53 +157,53 @@ impl Handle for MemoryRebuild {
         if cx.model.memory.index.get(&()).is_none() {
             return Err(Refusal::new(ErrorCode::Busy, "Deckhand is still finding out where the chats are."));
         }
-        owes(cx, |builds| {
-            builds.owed.empties |= self.from_scratch == Some(true);
-            builds.owed.looks_into(&builds.folders);
-        });
+        begins_again(cx, |builds| builds.anew |= self.from_scratch == Some(true));
         Ok(Done {}.into())
     }
 }
 
-// ---- one step after the other
+// ---- one round after the other, one step after the other
 
 pub(super) fn next(model: &super::Memory) -> Option<Moment> {
     model.index.get(&()).and_then(|builds| if let Does::Rests { until, .. } = builds.does { Some(until) } else { None })
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
     if next(&cx.model.memory).is_some_and(|until| until <= cx.now().mono) {
-        owes(cx, |builds| {
-            // (else it goes on with what it couldn't do)
-            if builds.has_more || builds.owed == Owed::default() {
-                builds.has_more = false;
-                builds.owed.looks_into(&builds.folders);
-            }
-        });
+        begins_again(cx, |_| {});
     }
 }
-/// There is more to do, and somebody does it from now on. Not before it is known where there are chats.
-fn owes(cx: &mut Cx<'_>, what: impl FnOnce(&mut Builds)) {
+/// Something is another way than before, so all is looked at from the beginning. Not before it is known where there are chats.
+fn begins_again(cx: &mut Cx<'_>, what: impl FnOnce(&mut Builds)) {
     let Some(builds) = cx.model.memory.index.change(&()) else { return };
     what(builds);
+    builds.again = true;
     if let Does::Rests { .. } = builds.does {
-        builds.does = Does::Works { anew: false };
-        goes_on(cx);
+        builds.does = Does::Works { was_broken: false };
+        goes_on(cx, None);
     }
 }
-fn goes_on(cx: &mut Cx<'_>) {
-    let joins::Told { days, homes } = joins::told(cx.model);
-    let since = if days == 0 { 0 } else { cx.now().wall.ms() / 1000 - i64::from(days) * DAY };
+/// The next step of this round, or the first of a new one.
+fn goes_on(cx: &mut Cx<'_>, round: Option<Box<Round>>) {
+    let joins::Told { homes, .. } = joins::told(cx.model);
+    let keeps = Keeps { since: since(cx.model, cx.now()), pieces: PIECES_MAX };
     let builds = cx.model.memory.index.change(&()).expect("somebody is at it");
-    let Some(part) = builds.owed.next() else {
-        let so_long = if builds.has_more { APART } else { REGULARLY };
-        return rests(cx, so_long);
+    let does = match round.filter(|_| !builds.again) {
+        Some(round) => Part::GoesOn(round),
+        None => {
+            (builds.again, builds.has_more) = (false, false);
+            Part::Begins { anew: std::mem::take(&mut builds.anew), folders: builds.folders.clone(), keeps }
+        }
     };
-    let folders = builds.folders.clone();
-    let work = Build { part: part.clone(), folders: folders.clone(), homes, keeps: Keeps { since, pieces: PIECES_MAX } };
-    if cx.begin(on::work(work), Built { part: part.clone() }).is_err() {
-        cx.model.memory.index.change(&()).expect("as before").owed.again(part, &folders);
-        rests(cx, SOON);
+    let anew = matches!(does, Part::Begins { anew: true, .. });
+    if cx.begin(on::work(Build { does, homes }), Built { anew }).is_err() {
+        is_lost(cx, anew, SOON);
     }
+}
+/// The round is lost, and there is a new one after so long.
+fn is_lost(cx: &mut Cx<'_>, anew: bool, so_long: Duration) {
+    let builds = cx.model.memory.index.change(&()).expect("somebody was at it");
+    builds.anew |= anew;
+    rests(cx, so_long);
 }
 fn rests(cx: &mut Cx<'_>, so_long: Duration) {
     let since = cx.now().mono;
@@ -227,46 +211,35 @@ fn rests(cx: &mut Cx<'_>, so_long: Duration) {
     builds.does = Does::Rests { since, until: since.after(so_long) };
 }
 
+/// `anew`: this step was to throw the index away.
 #[derive(Debug, Clone, PartialEq)]
 struct Built {
-    part: Part,
+    anew: bool,
 }
 impl Step for Built {
     type Came = Came;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Came, Refusal>) -> Outcome<Done> {
         let Some(builds) = cx.model.memory.index.change(&()) else { return Ok(Done {}.into()) };
-        let Builds { folders, owed, does, progress, .. } = builds;
         match came {
-            Ok(Came::Done) => {}
-            Ok(Came::Left(part)) => owed.again(part, folders),
-            Ok(Came::ToRead(now)) => (*progress, owed.reads) = (now, true),
-            Ok(Came::Read(bytes)) => {
-                (owed.reads, owed.has_read) = (true, true);
-                progress.left = progress.left.saturating_sub(bytes);
+            Ok(Came::Goes(round)) => {
+                builds.progress = round.progress();
+                goes_on(cx, Some(round));
             }
-            Ok(Came::AllRead) => {
-                progress.left = 0;
-                owed.lets_go |= std::mem::take(&mut owed.has_read);
+            Ok(Came::Rests) => {
+                builds.progress = Progress::default();
+                let so_long = if builds.has_more { APART } else { REGULARLY };
+                if builds.again { goes_on(cx, None) } else { rests(cx, so_long) }
             }
+            // (once: a disk that breaks it each time isn't helped by one more)
+            Ok(Came::Broken) if builds.does == (Does::Works { was_broken: true }) => is_lost(cx, true, REGULARLY),
             Ok(Came::Broken) => {
-                owed.empties = true;
-                owed.looks_into(folders);
-                // (once: a disk that breaks it each time isn't helped by one more)
-                if std::mem::replace(does, Does::Works { anew: true }) == (Does::Works { anew: true }) {
-                    rests(cx, REGULARLY);
-                    return Ok(Done {}.into());
-                }
+                (builds.anew, builds.does) = (true, Does::Works { was_broken: true });
+                goes_on(cx, None);
             }
             // The disk is full, for example.
-            Err(_) => {
-                owed.again(self.part, folders);
-                builds.has_more = true;
-                rests(cx, REGULARLY);
-                return Ok(Done {}.into());
-            }
+            Err(_) => is_lost(cx, self.anew, REGULARLY),
         }
-        goes_on(cx);
         Ok(Done {}.into())
     }
 }
@@ -278,22 +251,39 @@ impl Unasked for Built {
 
 // ---- a worker's part
 
+/// From one look at all folders to the last file that is read.
+#[derive(Debug, PartialEq)]
+struct Round {
+    keeps: Keeps,
+    /// What is older isn't kept: [`Index::since`](deckhand_files::sqlite::memory::Index).
+    since: i64,
+    looks: VecDeque<Look>,
+    /// The folders that it has looked into, by their numbers in the index.
+    folders: BTreeMap<i64, InFolder>,
+    /// What is to be read, the newest first.
+    reads: BTreeMap<(Reverse<i64>, i64, String), Listed>,
+    /// Of the first of these, if it is packed.
+    unpacks: Option<Unpacks>,
+    of_one: usize,
+    all: usize,
+    /// When somebody has last written to the oldest that needn't be read.
+    oldest: i64,
+}
 #[derive(Debug, PartialEq)]
 struct Build {
-    part: Part,
-    folders: Arc<[ChatsIn]>,
+    does: Part,
     homes: Arc<Homes>,
-    keeps: Keeps,
+}
+#[derive(Debug, PartialEq)]
+enum Part {
+    Begins { anew: bool, folders: Arc<[ChatsIn]>, keeps: Keeps },
+    GoesOn(Box<Round>),
 }
 #[derive(Debug)]
 enum Came {
-    Done,
-    Left(Part),
-    /// Nothing is there that isn't to be. So much isn't read.
-    ToRead(Progress),
-    /// So many bytes more are.
-    Read(u64),
-    AllRead,
+    Goes(Box<Round>),
+    /// There is nothing left to do.
+    Rests,
     /// The index is damaged.
     Broken,
 }
@@ -304,27 +294,61 @@ impl Work for Build {
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(120);
     fn work(self, outside: &mut dyn Outside) -> Result<Came, Refusal> {
-        self.does(outside).or_else(|why| match why {
+        let came = match self.does {
+            Part::Begins { anew, folders, keeps } => Round::begins(outside, &folders, keeps, anew),
+            Part::GoesOn(round) => round.step(outside, &self.homes),
+        };
+        came.or_else(|why| match why {
             Failed::Broken => Ok(Came::Broken),
             Failed::Refused(why) => Err(why),
         })
     }
 }
-impl Build {
-    fn does(self, outside: &mut dyn Outside) -> Result<Came, Failed> {
-        let Self { part, folders, homes, keeps } = self;
-        Ok(match part {
-            Part::Empty => {
-                outside.index()?.begin_again().map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("The memory's index can't be made anew: {why}.")))?;
-                Came::Done
+impl Round {
+    fn begins(outside: &mut dyn Outside, folders: &[ChatsIn], keeps: Keeps, anew: bool) -> Result<Came, Failed> {
+        let named: Vec<Root> = folders.iter().map(ChatsIn::root).collect();
+        let index = outside.index()?;
+        let nobodys = index.begins(&named, &keeps, anew)?;
+        let looks = nobodys.into_iter().map(Look::nobodys).chain(folders.iter().map(Look::at)).collect();
+        let round = Self { keeps, since: index.since(&keeps)?, looks, folders: BTreeMap::new(), reads: BTreeMap::new(), unpacks: None, of_one: 0, all: 0, oldest: i64::MAX };
+        Ok(Came::Goes(Box::new(round)))
+    }
+    fn step(mut self: Box<Self>, outside: &mut dyn Outside, homes: &Homes) -> Result<Came, Failed> {
+        if let Some(look) = self.looks.pop_front() {
+            if let Some(left) = look.step(outside, &mut self, homes)? {
+                self.looks.push_front(left);
             }
-            Part::Look(look) => look.step(outside, keeps.since, &homes)?.map_or(Came::Done, |left| Came::Left(Part::Look(Box::new(left)))),
-            Part::LetGo => {
-                let named: Vec<Root> = folders.iter().map(ChatsIn::root).collect();
-                outside.index()?.let_go(&named, &keeps)?.map_or(Came::Left(Part::LetGo), Came::ToRead)
+            return Ok(Came::Goes(self));
+        }
+        let is_more = outside.index()?.sweeps(self.since)?;
+        let is_through = self.reads.is_empty();
+        if !is_through {
+            self.reads_on(outside, homes)?;
+        }
+        // (what was read says how old it is, and how much)
+        let is_due = if self.reads.is_empty() { !is_more } else { self.of_one == 0 && self.reads.len().is_multiple_of(FILES) };
+        if is_due {
+            let before = std::mem::replace(&mut self.since, outside.index()?.since(&self.keeps)?);
+            if is_through && before == self.since {
+                return Ok(Came::Rests);
             }
-            Part::Read => chat::step(outside, keeps.since, &homes)?.map_or(Came::AllRead, Came::Read),
-        })
+        }
+        Ok(Came::Goes(self))
+    }
+    /// A part of the newest file.
+    fn reads_on(&mut self, outside: &mut dyn Outside, homes: &Homes) -> Result<(), Failed> {
+        let ((_, root, _), file) = self.reads.first_key_value().expect("there is one");
+        let came = chat::step(outside, &self.folders[root], (*root, file), &mut self.unpacks, self.since, homes)?;
+        self.of_one = came.unwrap_or_default();
+        if came.is_none() {
+            self.unpacks = None;
+            self.reads.pop_first();
+        }
+        Ok(())
+    }
+    fn progress(&self) -> Progress {
+        let are_newest = self.reads.first_key_value().is_none_or(|((written, ..), _)| written.0 <= self.oldest);
+        Progress { left: self.reads.len(), all: self.all, of_one: self.of_one, are_newest }
     }
 }
 
@@ -344,7 +368,7 @@ impl From<Error> for Failed {
         let code = match error {
             Error::Damaged => return Self::Broken,
             Error::Full => ErrorCode::DiskFull,
-            Error::Sql(_) => ErrorCode::NotReadable,
+            Error::Sql(_) | Error::Open(_) => ErrorCode::NotReadable,
         };
         Self::Refused(Refusal::new(code, format!("The memory's index can't be used: {error}.")))
     }

@@ -24,8 +24,7 @@ PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_file
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
 # What goes into the memory's index and comes out of it. (Not the module: that opens files.)
 PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """
-    Behind Chat ChatRef Error File Filter Hit Keeps Listed Listing Midst Own Owner Progress Root Sees SignIn SoFar Stamp Step Those Unpacked Unpacks
-    What Within""".split()]
+    Chat ChatRef Error File Filter Hit Keeps Listed Listing Own Owner Root Sees SignIn SoFar Stamp Step Those Unpacked Unpacks What""".split()]
 # Only its name may be used, and no function of it such as `open`: whoever has one got it from their `Outside`.
 GIVEN = ["deckhand_files::sqlite::memory::Index"]
 PURE += ["deckhand_files::credentials::SIGN_INS"]  # five names of files

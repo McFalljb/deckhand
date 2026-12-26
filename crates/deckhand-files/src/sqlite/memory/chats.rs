@@ -1,14 +1,14 @@
-//! Taking in the chats, a step at a time: what a list found, what is to be read next, and what was read. **A chat is one account's:** all
-//! files with it in the folders of one sign-in are that chat, and a copy under another is another.
+//! Taking in the chats, a step at a time: what a round finds out about the files that there are, and what it read of one. **A chat is one
+//! account's:** all files with it in the folders of one sign-in are that chat, and a copy under another is another.
 //!
-//! Each step here is a small one, and says itself how much it did at most. What goes is seen by nobody from the first of them on.
+//! Each step here is a small one. What is to go is found by nobody before any of it is deleted.
 
-use super::{Error, Index, Owner, SignIn, Tag};
+use super::{Error, Index, Owner, SignIn, Tag, What, number::Number};
 use crate::{
     secrets::hidden,
-    transcript::{Before, Clean, Harness, Piece, Said, Work},
+    transcript::{Clean, Harness, Piece, Said, Work},
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -31,7 +31,7 @@ pub struct Stamp {
 impl Stamp {
     /// Whether this one can have come from the other by writing at its end. It is no more than that: what stands before can have changed.
     pub fn may_go_on_from(&self, before: &Self) -> bool {
-        (self.disk, self.file) == (before.disk, before.file) && self.size >= before.size
+        (self.disk, self.file) == (before.disk, before.file) && self.size > before.size
     }
 }
 
@@ -41,7 +41,7 @@ pub struct Listed {
     /// Its real path.
     pub path: String,
     pub stamp: Stamp,
-    /// By its name. The chat itself can say another one.
+    /// By its name, which is a guess. The chat itself can say another one.
     pub conversation: String,
     /// A helper's: the path of the file with the chat that started it.
     pub parent: Option<String>,
@@ -55,58 +55,31 @@ pub struct File {
     pub is: Listed,
 }
 
-/// A file that isn't read as far as it goes.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Behind {
-    pub id: i64,
-    pub file: File,
-    /// `None`: from its start.
-    pub so_far: Option<SoFar>,
-    /// Somebody has read on in this text, and it is a chat with that name. Nothing of it is kept yet.
-    pub is_found: bool,
-}
 /// How far a file was read, and what the reader knew by then.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SoFar {
     /// As the file was before the first byte of it was read that this speaks of.
     pub stamp: Stamp,
-    /// Bytes of the file.
+    /// Bytes of its text.
     pub at: u64,
-    /// Hashes of all that stands before that. Whoever reads knows how they are made.
-    pub before: Vec<u8>,
-    /// Whoever reads knows what is in here.
+    /// Hashes of what stands before that. Whoever reads knows how they are made, and what is in the next one.
+    pub ends: Vec<u8>,
     pub reader: String,
-}
-/// What the one worker is in the middle of with a file, and would have to begin anew without this.
-pub struct Within {
-    pub id: i64,
-    /// As the file was when that began.
-    pub stamp: Stamp,
-    pub is: Midst,
-}
-pub enum Midst {
-    /// It looks whether what it has read is still there. So far it is the same up to here.
-    Checks(Before),
-    /// It looks whether a packed one is whole.
-    #[cfg(feature = "zstd")]
-    Proves(super::Unpacks),
-    /// It is, and is being read.
-    #[cfg(feature = "zstd")]
-    Unpacks(super::Unpacks),
 }
 
 /// What a step read. All of it goes in, with how far it came, or nothing.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Step {
-    pub id: i64,
-    pub so_far: Option<SoFar>,
+    /// The folder that the file is in ([`Index::root`]).
+    pub root: i64,
+    pub file: Listed,
+    /// It is the first of this state of the file: what was read of another one goes.
+    pub begins: bool,
     /// It was read as far as it goes.
     pub is_end: bool,
-    /// It is the first of this file: whatever the chat had from there, or from another file, goes.
-    pub begins: bool,
-    /// Whether there is a chat of a person's in it, or of a helper's, as far as anybody can tell by now.
-    pub is_chat: bool,
-    pub chat: Chat,
+    pub so_far: SoFar,
+    /// `None`: so far nobody has proved that there is a chat of a person's in it, or of a helper's, and which.
+    pub chat: Option<Chat>,
     pub pieces: Vec<Piece>,
 }
 /// What is known of a chat by now. Times are seconds since 1970.
@@ -132,361 +105,219 @@ pub struct Keeps {
     /// So many pieces in all, those of the newest chats.
     pub pieces: u64,
 }
-/// How much there still is to be read, and how much there is, in bytes of files.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub struct Progress {
-    pub left: u64,
-    pub all: u64,
-}
 
-/// What a step writes or deletes at most, in rows of ours: files of a list, chats whose text goes, and pieces.
-const FILES: usize = 500;
-const CHATS: i64 = 200;
-const PIECES: usize = 500;
-/// And pages of the words' lists that it writes anew. (It reads as many more as have gone in between, so these are few.)
-const PAGES: i64 = 50;
+/// What a step writes or deletes at most: readings and pieces.
+const READINGS: usize = 250;
+const PIECES: i64 = 250;
+/// If more pieces go than this, and more than stay, it is faster to begin with a new file.
+const GO: i64 = 50_000;
+
+/// Of a `reading`: its text is to be here, if what is searched begins then.
+const IS_WANTED: &str = "tag IS NOT NULL AND parent IS NULL AND ended >= ?";
 
 // ---- what there is
 
 impl Index {
-    /// Somebody begins to look into a folder with chats. It is there, and really at `real`.
-    pub fn looks_into(&mut self, root: &Root, real: &str) -> Result<(), Error> {
-        let its = params![root.sign_in.harness.name(), root.sign_in.account(), root.folder, real];
-        self.index.execute("INSERT INTO root (harness, account, folder, real) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO UPDATE SET real = ?4 WHERE real <> ?4", its)?;
-        let id = self.root(root)?.expect("just now");
-        self.look = Some((id, BTreeSet::new()));
-        Ok(())
-    }
-    fn root(&self, root: &Root) -> Result<Option<i64>, Error> {
-        let sql = "SELECT id FROM root WHERE harness = ?1 AND account = ?2 AND folder = ?3";
-        Ok(self.index.prepare_cached(sql)?.query_row(params![root.sign_in.harness.name(), root.sign_in.account(), root.folder], |row| row.get(0)).optional()?)
-    }
-
-    /// Some of the files with chats that are there. Which of them have to be read: by their places in `files`, and their numbers from now
-    /// on. `None`: nobody looks into this folder any more, as the index was opened anew meanwhile. Then that has to begin anew.
-    pub fn listed(&mut self, root: &Root, files: &[Listed]) -> Result<Option<Vec<(usize, i64)>>, Error> {
-        let id = self.root(root)?;
-        let Some((_, seen)) = self.look.as_mut().filter(|(of, _)| Some(*of) == id) else { return Ok(None) };
+    /// Somebody begins a round. The folders that aren't `named` any more are nobody's from now on, and so is what is in them. The numbers of
+    /// those of which there is something left are for [`Index::lets_go`]. `anew`: the user wants a new file.
+    pub fn begins(&mut self, named: &[Root], keeps: &Keeps, anew: bool) -> Result<Vec<i64>, Error> {
+        // (first: what is there can be damaged)
+        if anew {
+            self.begin_again()?;
+        }
+        let since = self.since(keeps)?;
         let change = self.index.transaction()?;
-        let mut behind = vec![];
-        {
-            let mut known = change.prepare_cached("SELECT id, state, disk, file, size, modified FROM source WHERE path = ?1 AND ifnull(root, 0) = ?2")?;
-            for (n, it) in files.iter().enumerate().filter(|(_, it)| is_key(&it.path) && it.parent.as_deref().is_none_or(is_key)) {
-                let before = known.query_row(params![it.path, id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, stamp(row, 2)?))).optional()?;
-                let (file, is_to_be_read) = match before {
-                    Some((file, state, stamp)) if stamp == it.stamp && state != "unread" => (file, state == "behind"),
-                    Some((file, _, stamp)) => {
-                        is_behind(&change, file, it, it.stamp.may_go_on_from(&stamp))?;
-                        (file, true)
-                    }
-                    None => (is_new(&change, id.expect("somebody looks into it"), it)?, true),
-                };
-                seen.insert(file);
-                behind.extend(is_to_be_read.then_some((n, file)));
-            }
-        }
-        change.commit()?;
-        Ok(Some(behind))
-    }
-    /// Nobody looks into it any more. `whole`: all that is there was listed, so whatever else was known is gone.
-    pub fn has_looked(&mut self, root: &Root, whole: bool) -> Result<(), Error> {
-        let id = self.root(root)?;
-        if let Some((_, seen)) = self.look.take_if(|(of, _)| Some(*of) == id).filter(|_| whole) {
-            let known: BTreeSet<i64> = self.index.prepare_cached("SELECT id FROM source WHERE root = ?1")?.query_map([id], |row| row.get(0))?.collect::<Result<_, _>>()?;
-            self.gone.extend(known.difference(&seen));
-        }
-        Ok(())
-    }
-
-    /// Lets go of what isn't to be there: of what somebody looked for and didn't find, of all in folders that aren't `named` any more, and
-    /// of what is said in chats that aren't kept; and has read what is to be kept and isn't there. A small part of it at a time.
-    /// `None`: there is more. Else it says how much there is to read.
-    ///
-    /// Each file knows whether its text is here. So nobody has to remember for how long the index was built: whatever the user has set
-    /// meanwhile, also right before a core was killed, holds with the next call.
-    pub fn let_go(&mut self, named: &[Root], keeps: &Keeps) -> Result<Option<Progress>, Error> {
-        if self.drops_files(named)? || self.keeps(keeps)? || self.drops_pieces()? || self.purges()? {
-            self.has_let_go = true;
-            return Ok(None);
-        }
-        if std::mem::take(&mut self.has_let_go) {
-            self.index.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-            return Ok(None);
-        }
-        let mut sums = self.index.prepare_cached("SELECT ifnull(sum(iif(state = 'behind', max(size - read_to, 0), 0)), 0), ifnull(sum(size), 0) FROM source WHERE root IS NOT NULL")?;
-        Ok(Some(sums.query_row([], |row| Ok(Progress { left: row.get::<_, i64>(0)? as u64, all: row.get::<_, i64>(1)? as u64 }))?))
-    }
-    fn drops_files(&mut self, named: &[Root]) -> Result<bool, Error> {
         let roots: Vec<(i64, Root)> = {
-            let mut roots = self.index.prepare_cached("SELECT id, harness, account, folder FROM root")?;
+            let mut roots = change.prepare_cached("SELECT id, harness, account, folder FROM root")?;
             let root = |row: &Row<'_>| Ok((row.get(0)?, Root { sign_in: sign_in(row, 1)?, folder: row.get(3)? }));
             roots.query_map([], root)?.collect::<Result<_, _>>()?
         };
-        let mut gone = self.gone.split_off(self.gone.len().saturating_sub(FILES));
-        let mut dropped = 0;
-        let change = self.index.transaction()?;
         for (id, _) in roots.iter().filter(|(_, root)| !named.contains(root)) {
-            let mut its = change.prepare_cached("SELECT id FROM source WHERE root = ?1 LIMIT ?2")?;
-            gone.extend(its.query_map(params![id, FILES.saturating_sub(gone.len()) as i64], |row| row.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()?);
-            if gone.len() < FILES {
-                gone.iter().try_for_each(|id| drop_file(&change, *id))?;
-                dropped += change.execute("DELETE FROM root WHERE id = ?1", [id])?;
-            }
-        }
-        gone.iter().try_for_each(|id| drop_file(&change, *id))?;
-        change.commit()?;
-        Ok(!gone.is_empty() || dropped > 0)
-    }
-    /// The text of a chat is there if it is to be kept, and only then. What was read whole says how old it is, and how much.
-    fn keeps(&mut self, keeps: &Keeps) -> Result<bool, Error> {
-        let sql = "
-            SELECT source, tag, title, ended, is_kept, harness = 'antigravity' FROM (
-              SELECT chat.*, state, has_text, harness,
-                ended >= ?1 AND sum(pieces + (title IS NOT NULL)) OVER (ORDER BY ended DESC, tag) <= ?2 AS is_kept
-              FROM chat JOIN source ON source.id = chat.source JOIN root ON root.id = source.root WHERE source.parent IS NULL)
-            WHERE has_text <> is_kept AND (state = 'done' OR (state = 'unread' AND NOT is_kept)) LIMIT ?3";
-        type Its = (i64, Tag, Option<String>, i64, bool, bool);
-        let most = i64::try_from(keeps.pieces).unwrap_or(i64::MAX);
-        let others: Vec<Its> = {
-            let its = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?));
-            self.index.prepare_cached(sql)?.query_map(params![keeps.since, most, CHATS], its)?.collect::<Result<_, _>>()?
-        };
-        let change = self.index.transaction()?;
-        for (id, tag, title, ended, is_kept, is_only_listed) in &others {
-            change.prepare_cached("UPDATE text SET chat = NULL WHERE chat = ?1")?.execute([tag])?;
-            if *is_kept && *is_only_listed {
-                // (nothing of it is read but its title)
-                put_title(&change, new_text(&change, *tag)?, title.as_deref(), *ended)?;
-            }
-            let state = if *is_kept && !is_only_listed { "behind" } else { "done" };
-            change
-                .prepare_cached("UPDATE source SET has_text = ?2, state = iif(state = 'unread', state, ?3), read_to = 0, reader = NULL, before = NULL WHERE id = ?1")?
-                .execute(params![id, is_kept, state])?;
+            change.execute("DELETE FROM root WHERE id = ?1", [id])?;
         }
         change.commit()?;
-        Ok(!others.is_empty())
+        if self.is_mostly_to_go(since)? {
+            self.begin_again()?;
+        }
+        let mut left = self.index.prepare_cached("SELECT DISTINCT root FROM reading WHERE root NOT IN (SELECT id FROM root)")?;
+        Ok(left.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
     }
-    fn drops_pieces(&mut self) -> Result<bool, Error> {
-        let change = self.index.transaction()?;
-        let nobodys = "FROM text WHERE chat IS NULL AND source IS NULL";
-        let pieces = change.prepare_cached(&format!("DELETE FROM piece WHERE id IN (SELECT piece.id FROM piece WHERE text IN (SELECT id {nobodys}) LIMIT ?1)"))?.execute([PIECES as i64])?;
-        let texts = if pieces < PIECES { change.prepare_cached(&format!("DELETE {nobodys}"))?.execute([])? } else { 0 };
-        if pieces > 0 {
-            change.execute("UPDATE purge SET is_owed = 1", [])?;
-        }
-        change.commit()?;
-        Ok(pieces + texts > 0)
-    }
-    /// Writes the lists of the words anew, a part at a time: then no word of what went is in them.
-    fn purges(&mut self) -> Result<bool, Error> {
-        if !self.index.query_row("SELECT is_owed FROM purge", [], |row| row.get(0))? {
-            return Ok(false);
-        }
-        // (a number below 0 begins that, as SQLite's manual has it, and once it changes no more than its own row it is done)
-        let (pages, before) = (if self.purges { PAGES } else { -PAGES }, self.index.total_changes());
-        self.index.prepare_cached("INSERT INTO words (words, rank) VALUES ('merge', ?1)")?.execute([pages])?;
-        self.purges = self.index.total_changes() - before >= 2;
-        if !self.purges {
-            self.index.execute("UPDATE purge SET is_owed = 0", [])?;
-        }
-        Ok(true)
+    fn is_mostly_to_go(&self, since: i64) -> Result<bool, Error> {
+        let goes = "tag IS NOT NULL AND is_end AND ended < ?1 OR root NOT IN (SELECT id FROM root)";
+        let sql = format!("SELECT ifnull(sum(iif({goes}, pieces, 0)), 0) + (SELECT ifnull(sum(pieces), 0) FROM gone), ifnull(sum(iif({goes}, 0, pieces)), 0) FROM reading WHERE has_text");
+        let (go, stay): (i64, i64) = self.index.query_row(&sql, [since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(go > GO && go > stay)
     }
 
-    /// An older copy of the store can have been put back, and a power cut can have taken its end. What it doesn't know is nobody's from the
-    /// first question on ([`super::ask`]). It is read anew, since only its file says whose it is.
-    pub(super) fn read_what_the_store_lacks(&mut self) -> rusqlite::Result<()> {
-        let known = self.store.prepare("SELECT tag FROM chat")?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<BTreeSet<Tag>>>()?;
-        let all = self.index.prepare("SELECT tag, source FROM chat")?.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<(Tag, i64)>>>()?;
-        let change = self.index.transaction()?;
-        for (_, source) in all.iter().filter(|(tag, _)| !known.contains(tag)) {
-            change.execute("UPDATE source SET state = 'behind', read_to = 0, reader = NULL, before = NULL WHERE id = ?1", [source])?;
+    /// The number of a folder with chats. It is there, and really at `real`. `None`: there is a secret in one of its names, so nothing of
+    /// it is kept.
+    pub fn root(&mut self, root: &Root, real: &str) -> Result<Option<i64>, Error> {
+        if ![root.sign_in.account(), &root.folder, real].into_iter().all(is_key) {
+            return Ok(None);
         }
-        change.commit()
+        let sql = "INSERT INTO root (harness, account, folder, real) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO UPDATE SET real = ?4 RETURNING id";
+        Ok(Some(self.index.prepare_cached(sql)?.query_row(params![root.sign_in.harness.name(), root.sign_in.account(), root.folder, real], |row| row.get(0))?))
+    }
+    /// A file with a chat that is there: its reading, and whether there is something to read. That is so as well if its text is to be here
+    /// and isn't, and if the store doesn't know the chat: an older copy of it can have been put back, a power cut can have taken its end, and
+    /// only the file says whose the chat is.
+    pub fn listed(&self, root: i64, file: &Listed, since: i64) -> Result<(Option<i64>, bool), Error> {
+        if !is_key(&file.path) || !file.parent.as_deref().is_none_or(is_key) {
+            return Ok((None, false));
+        }
+        let sql = format!("SELECT id, disk, file, size, modified, NOT is_end OR (NOT has_text AND {IS_WANTED}), tag FROM reading WHERE path = ? AND ifnull(root, 0) = ?");
+        let known = self.index.prepare_cached(&sql)?.query_row(params![since, file.path, root], |row| Ok((row.get(0)?, stamp(row, 1)?, row.get(5)?, row.get(6)?))).optional()?;
+        let Some((id, stamp, is_behind, tag)) = known else { return Ok((None, true)) };
+        Ok((Some(id), stamp != file.stamp || is_behind || !self.is_known(tag)?))
+    }
+    fn is_known(&self, tag: Option<Tag>) -> Result<bool, Error> {
+        let Some(tag) = tag else { return Ok(true) };
+        Ok(self.store.prepare_cached("SELECT 1 FROM chat WHERE tag = ?1")?.exists([tag])?)
+    }
+    /// Somebody has seen all of a folder: what they haven't `seen` in it isn't there. A part of that goes. Whether there is more.
+    pub fn lets_go(&mut self, root: i64, seen: &BTreeSet<i64>) -> Result<bool, Error> {
+        let change = self.index.transaction()?;
+        let known: Vec<i64> = change.prepare_cached("SELECT id FROM reading WHERE root = ?1")?.query_map([root], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let mut gone = known.iter().filter(|id| !seen.contains(id));
+        for id in gone.by_ref().take(READINGS) {
+            change.prepare_cached("DELETE FROM reading WHERE id = ?1")?.execute([id])?;
+        }
+        let is_more = gone.next().is_some();
+        change.commit()?;
+        Ok(is_more)
+    }
+
+    /// Since when somebody has to have said something in a chat, for it to be searched: that is what the user has set, or as far back as so
+    /// many pieces go.
+    pub fn since(&self, keeps: &Keeps) -> Result<i64, Error> {
+        let sql = "SELECT ended + 1 FROM (SELECT ended, sum(pieces) OVER (ORDER BY ended DESC, id) AS so_many FROM reading WHERE tag IS NOT NULL AND parent IS NULL)
+            WHERE so_many > ?1 ORDER BY ended DESC LIMIT 1";
+        let end: Option<i64> = self.index.prepare_cached(sql)?.query_row([i64::try_from(keeps.pieces).unwrap_or(i64::MAX)], |row| row.get(0)).optional()?;
+        Ok(end.unwrap_or(keeps.since).max(keeps.since))
+    }
+    /// Makes room: some of the texts that nobody finds any more go. Whether there may be more.
+    pub fn sweeps(&mut self, since: i64) -> Result<bool, Error> {
+        let change = self.index.transaction()?;
+        let old = "SELECT id FROM reading WHERE has_text AND tag IS NOT NULL AND is_end AND ended < ?1 LIMIT ?2";
+        let dropped = change.prepare_cached(&format!("UPDATE reading SET has_text = 0 WHERE id IN ({old})"))?.execute(params![since, READINGS as i64])?;
+        let (mut room, mut is_more) = (PIECES, dropped > 0);
+        for _ in 0..READINGS {
+            let next: Option<i64> = change.prepare_cached("SELECT min(reading) FROM gone")?.query_row([], |row| row.get(0))?;
+            is_more |= next.is_some();
+            let Some(reading) = next.filter(|_| room > 0) else { break };
+            let [first, last] = Number::all_of(reading);
+            let most = room;
+            room -= change.prepare_cached("DELETE FROM piece WHERE id IN (SELECT id FROM piece WHERE id BETWEEN ?1 AND ?2 LIMIT ?3)")?.execute([first, last, most])? as i64;
+            if room > 0 {
+                change.prepare_cached("DELETE FROM gone WHERE reading = ?1")?.execute([reading])?;
+            } else {
+                change.prepare_cached("UPDATE gone SET pieces = max(pieces - ?2, 0) WHERE reading = ?1")?.execute([reading, most])?;
+            }
+        }
+        change.commit()?;
+        Ok(is_more)
     }
 }
 
 // ---- one file after the other
 
 impl Index {
-    /// The newest file that is to be read. If there is none: one that follows another which hasn't more of their chat any longer.
-    pub fn next(&self) -> Result<Option<Behind>, Error> {
-        // (Antigravity's are read with their list)
-        let sql = format!(
-            "SELECT {FILE}, source.id, read_disk, read_file, read_size, read_modified, read_to, before, reader, {IS_FOUND} FROM source JOIN root ON root.id = source.root
-             WHERE state = ?1 AND harness <> 'antigravity' AND (state = 'behind' OR NOT {THERE_IS_MORE}) ORDER BY modified DESC, source.id LIMIT 1"
-        );
-        let behind = |row: &Row<'_>| {
-            let reader: Option<String> = row.get(FILE_LEN + 7)?;
-            let so_far = |reader| Ok::<_, rusqlite::Error>(SoFar { stamp: stamp(row, FILE_LEN + 1)?, at: row.get::<_, i64>(FILE_LEN + 5)? as u64, before: row.get(FILE_LEN + 6)?, reader });
-            Ok(Behind { id: row.get(FILE_LEN)?, file: file(row)?, so_far: reader.map(so_far).transpose()?, is_found: row.get(FILE_LEN + 8)? })
-        };
-        for state in ["behind", "follows"] {
-            if let Some(next) = self.index.prepare_cached(&sql)?.query_row([state], behind).optional()? {
-                return Ok(Some(next));
-            }
-        }
-        Ok(None)
+    /// How far this file was read. `None`: it is to be read from its start.
+    pub fn so_far(&self, root: i64, path: &str) -> Result<Option<SoFar>, Error> {
+        let sql = "SELECT disk, file, size, modified, at, ends, reader, tag FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2";
+        let so_far = |row: &Row<'_>| Ok((SoFar { stamp: stamp(row, 0)?, at: row.get::<_, i64>(4)? as u64, ends: row.get(5)?, reader: row.get(6)? }, row.get(7)?));
+        let Some((so_far, tag)) = self.index.prepare_cached(sql)?.query_row(params![path, root], so_far).optional()? else { return Ok(None) };
+        Ok(self.is_known(tag)?.then_some(so_far))
     }
-
-    /// It can't be read now. What was read of it before stays, and it is tried again when it is on the next list.
-    pub fn leave(&mut self, id: i64) -> Result<(), Error> {
-        self.index.execute("UPDATE source SET state = 'unread' WHERE id = ?1", [id])?;
-        Ok(())
-    }
-    /// What was read of it isn't there any more: it is another text, and is read from its start.
-    pub fn is_another(&mut self, id: i64) -> Result<(), Error> {
-        self.index.execute(&format!("UPDATE source SET is_chat = iif({HAS_CHAT}, 1, NULL), read_to = 0, reader = NULL, before = NULL WHERE id = ?1"), [id])?;
-        Ok(())
-    }
-
-    /// `since`: what is said in a file that nobody has written to since then is only kept once it has said itself how old it is
-    /// ([`Index::let_go`]).
-    pub fn take_in(&mut self, steps: &[Step], since: i64) -> Result<(), Error> {
+    /// `false`: nothing went in. The text of a file is to be here that went before, as it was too old, so it is to be read from its start.
+    pub fn takes(&mut self, steps: &[Step], since: i64) -> Result<bool, Error> {
         let Self { store, index, .. } = self;
         let change = index.transaction()?;
-        steps.iter().try_for_each(|step| take(store, &change, step, since))?;
-        Ok(change.commit()?)
-    }
-}
-
-/// What the tables have of a file that somebody has read.
-struct Its {
-    sign_in: SignIn,
-    conversation: String,
-    is_chat: Option<bool>,
-    /// Something of a chat that was read there is kept.
-    has_chat: bool,
-    is_helper: bool,
-    has_text: bool,
-    modified: i64,
-}
-
-/// **Which file has which chat is decided here,** from what each says of itself.
-fn take(store: &mut Connection, change: &Connection, step: &Step, since: i64) -> Result<(), Error> {
-    let Step { id, chat, begins, is_end, .. } = step;
-    let its = change
-        .prepare_cached(&format!(
-            "SELECT harness, account, conversation, is_chat, parent IS NOT NULL, has_text, modified, {HAS_CHAT} FROM source JOIN root ON root.id = source.root WHERE source.id = ?1"
-        ))?
-        .query_row([id], |row| {
-            Ok(Its { sign_in: sign_in(row, 0)?, conversation: row.get(2)?, is_chat: row.get(3)?, is_helper: row.get(4)?, has_text: row.get(5)?, modified: row.get(6)?, has_chat: row.get(7)? })
-        })?;
-    // (what is known of the text that was read before says nothing of one that begins)
-    let is_known = its.is_chat == Some(true) && !(*begins && its.has_chat);
-    let is_nobodys = !step.is_chat && (*is_end || !is_known);
-    if is_nobodys || !is_key(&chat.conversation) {
-        change.prepare_cached("DELETE FROM chat WHERE source = ?1")?.execute([id])?;
-        change.prepare_cached("UPDATE source SET is_chat = 0 WHERE id = ?1")?.execute([id])?;
-        // (somebody can go on with it, and then it is read once more)
-        return has_read(change, step, step.so_far.as_ref().filter(|_| is_nobodys), is_nobodys && !is_end);
-    }
-    change.prepare_cached("UPDATE source SET (conversation, is_chat) = (?2, 1) WHERE id = ?1")?.execute(params![id, chat.conversation])?;
-    if !begins && (its.is_chat != Some(true) || its.conversation != chat.conversation) {
-        // so far nobody kept anything of it, or kept it for another chat
-        change.prepare_cached("DELETE FROM chat WHERE source = ?1")?.execute([id])?;
-        return has_read(change, step, None, true);
-    }
-    let sql = format!("SELECT {THERE_IS_MORE} FROM source JOIN root ON root.id = source.root WHERE source.id = ?1");
-    if change.prepare_cached(&sql)?.query_row([id], |row| row.get(0))? {
-        change.prepare_cached("DELETE FROM chat WHERE source = ?1")?.execute([id])?;
-        change.prepare_cached("UPDATE source SET state = 'follows', read_to = 0, reader = NULL, before = NULL WHERE id = ?1")?.execute([id])?;
-        return Ok(());
-    }
-
-    // (first the store: a chat that it knows and the index doesn't harms nothing)
-    let tag = tag_of(store, &its.sign_in, chat)?;
-    let has_text = !its.is_helper && (its.has_text || *begins && its.modified >= since.saturating_mul(NANOS));
-    if *begins {
-        change.prepare_cached("UPDATE source SET state = 'follows' WHERE id IN (SELECT source FROM chat WHERE tag = ?1) AND id <> ?2 AND state <> 'behind'")?.execute(params![tag, id])?;
-        change.prepare_cached("DELETE FROM chat WHERE tag = ?1 OR source = ?2")?.execute(params![tag, id])?;
-        change.prepare_cached("INSERT INTO chat (tag, source, started, ended) VALUES (?1, ?2, ?3, ?4)")?.execute(params![tag, id, chat.started, chat.ended])?;
-        change.prepare_cached("UPDATE source SET has_text = ?2 WHERE id = ?1")?.execute(params![id, has_text])?;
-        if has_text {
-            new_text(change, tag)?;
+        for step in steps {
+            if !take(store, &change, step, since)? {
+                return Ok(false);
+            }
         }
+        change.commit()?;
+        Ok(true)
     }
-    // (those of an open end are counted once they stay)
-    let pieces = step.pieces.iter().filter(|it| !it.is_open).count() as i64;
-    let changed = change
-        .prepare_cached("UPDATE chat SET (model, role, title, started, ended, turns, pieces) = (?3, ?4, ?5, ?6, ?7, ?8, pieces + ?9) WHERE tag = ?1 AND source = ?2")?
-        .execute(params![tag, id, &*chat.model, &*chat.role, chat.title.as_deref(), chat.started, chat.ended, chat.turns, pieces])?;
-    assert_eq!(changed, 1, "a chat goes on that hasn't begun");
-    change.prepare_cached(&format!("UPDATE chat SET ({WORK}) = (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) WHERE tag = ?1"))?.execute(work_with(&chat.work, tag))?;
-    if has_text {
-        let text = change.prepare_cached("SELECT id FROM text WHERE chat = ?1")?.query_row([tag], |row| row.get(0))?;
-        put_title(change, text, chat.title.as_deref(), chat.ended)?;
-        put_pieces(change, text, &step.pieces)?;
+}
+
+fn take(store: &mut Connection, change: &Connection, step: &Step, since: i64) -> Result<bool, Error> {
+    let Step { root, file, begins, is_end, chat, pieces, .. } = step;
+    let chat = chat.as_ref().filter(|it| is_key(&it.conversation));
+    let is_wanted = file.parent.is_none() && chat.is_some_and(|it| it.ended >= since);
+    if *begins {
+        change.prepare_cached("DELETE FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2")?.execute(params![file.path, root])?;
+        let has_text = file.parent.is_none() && (is_wanted || !is_end);
+        let sql = "INSERT INTO reading (root, path, parent, v1_name, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 0, x'', 0, ?5, 1, '')";
+        change.prepare_cached(sql)?.execute(params![root, file.path, file.parent, v1_name(&file.path), has_text])?;
     }
-    has_read(change, step, step.so_far.as_ref().filter(|_| has_text || !is_end), !is_end)
+    let mut its = change.prepare_cached("SELECT id, has_text, pieces FROM reading WHERE path = ?1 AND ifnull(root, 0) = ?2")?;
+    let (id, had_text, before): (i64, bool, i64) = its.query_row(params![file.path, root], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    if is_wanted && !had_text {
+        return Ok(false);
+    }
+    // (that of a chat that turns out to be too old, or none, goes at its end)
+    let has_text = had_text && (is_wanted || !is_end);
+    let so_many = if has_text { puts(change, id, before, chat, pieces)? } else { before + pieces.iter().filter(|it| *begins || !it.is_open).count() as i64 };
+    let tag = chat.map(|chat| tag_of(store, &sign_in_of(change, *root)?, chat)).transpose()?;
+    writes(change, id, step, chat.zip(tag), (has_text, so_many))?;
+    Ok(true)
 }
-/// So far it was read, and whether there is more to do.
-fn has_read(change: &Connection, step: &Step, so_far: Option<&SoFar>, is_behind: bool) -> Result<(), Error> {
-    let stamp = so_far.map(|it| it.stamp);
-    let number = |of: fn(Stamp) -> u64| stamp.map(|it| of(it) as i64);
-    let state = if is_behind { "behind" } else { "done" };
-    change.prepare_cached("UPDATE source SET (state, read_disk, read_file, read_size, read_modified, read_to, before, reader) = (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) WHERE id = ?1")?.execute(params![
-        step.id,
-        state,
-        number(|it| it.disk),
-        number(|it| it.file),
-        number(|it| it.size),
-        stamp.map(|it| it.written),
-        so_far.map_or(0, |it| it.at as i64),
-        so_far.map(|it| &it.before),
-        so_far.map(|it| &it.reader)
-    ])?;
-    Ok(())
-}
-fn drop_file(change: &Connection, id: i64) -> Result<(), Error> {
-    change.prepare_cached("DELETE FROM source WHERE id = ?1")?.execute([id])?;
-    Ok(())
-}
-fn is_new(change: &Connection, root: i64, it: &Listed) -> Result<i64, Error> {
-    let Stamp { disk, file, size, written } = it.stamp;
-    let sql = "INSERT INTO source (root, path, disk, file, size, modified, conversation, parent, v1_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id";
-    let its = params![root, it.path, disk as i64, file as i64, size as i64, written, it.conversation, it.parent, v1_name(&it.path)];
-    Ok(change.prepare_cached(sql)?.query_row(its, |row| row.get(0))?)
-}
-/// `goes_on`: it can be the same with more at its end. Else nothing is known of it any more, but for the chat that was read there: that stays
-/// what it is until somebody has read what is there now.
-fn is_behind(change: &Connection, id: i64, it: &Listed, goes_on: bool) -> Result<(), Error> {
-    let Stamp { disk, file, size, written } = it.stamp;
+/// All that is known of a reading after a step.
+fn writes(change: &Connection, id: i64, step: &Step, chat: Option<(&Chat, Tag)>, (has_text, pieces): (bool, i64)) -> Result<(), Error> {
+    let SoFar { stamp, at, ends, reader } = &step.so_far;
+    let text = |text: &str| Value::from(text.to_owned());
+    let mut its: Vec<Value> = [stamp.disk, stamp.file, stamp.size].map(|it| (it as i64).into()).into();
+    its.extend([stamp.written.into(), (*at as i64).into(), ends.clone().into(), step.is_end.into(), has_text.into(), pieces.into(), text(reader)]);
+    if let Some((chat, tag)) = chat {
+        its.extend([Value::Blob(tag.into()), text(&chat.conversation), chat.title.as_deref().map(text).into(), text(&chat.model), text(&chat.role)]);
+        its.extend([chat.started.into(), chat.ended.into(), i64::from(chat.turns).into()]);
+        its.extend(numbers(&chat.work).map(Value::from));
+    } else {
+        its.resize(its.len() + 16, Value::Null);
+    }
+    its.push(id.into());
     let sql = format!(
-        "UPDATE source SET (state, disk, file, size, modified, is_chat, conversation) = ('behind', ?2, ?3, ?4, ?5, iif(?6 OR {HAS_CHAT}, is_chat, NULL), iif(?6 OR {HAS_CHAT}, conversation, ?7)) WHERE id = ?1"
+        "UPDATE reading SET (disk, file, size, modified, at, ends, is_end, has_text, pieces, reader, tag, conversation, title, model, role, started, ended, turns, {WORK}) =
+         ({}?) WHERE id = ?",
+        "?, ".repeat(its.len() - 2)
     );
-    change.prepare_cached(&sql)?.execute(params![id, disk as i64, file as i64, size as i64, written, goes_on, it.conversation])?;
+    change.prepare_cached(&sql)?.execute(params_from_iter(its))?;
     Ok(())
+}
+fn sign_in_of(change: &Connection, root: i64) -> Result<SignIn, Error> {
+    Ok(change.prepare_cached("SELECT harness, account FROM root WHERE id = ?1")?.query_row([root], |row| sign_in(row, 0))?)
 }
 
 // ---- texts
 
-fn new_text(change: &Connection, chat: Tag) -> Result<i64, Error> {
-    Ok(change.prepare_cached("INSERT INTO text (chat) VALUES (?1) RETURNING id")?.query_row([chat], |row| row.get(0))?)
-}
-/// (Its title is found by its words, too.)
-fn put_title(change: &Connection, text: i64, title: Option<&str>, at: i64) -> Result<(), Error> {
-    let is_there = change.prepare_cached("UPDATE piece SET at = ?3 WHERE text = ?1 AND turn = 0 AND kind = 'speech' AND title = ?2")?.execute(params![text, title, at])?;
-    if is_there == 0 {
-        change.prepare_cached("DELETE FROM piece WHERE text = ?1 AND turn = 0 AND kind = 'speech'")?.execute([text])?;
-        if let Some(title) = title {
-            change.prepare_cached("INSERT INTO piece (text, kind, turn, at, title, body) VALUES (?1, 'speech', 0, ?2, ?3, '')")?.execute(params![text, at, title])?;
+/// Puts in the title and the pieces, behind the `before` places that there are. So many are there then. What was of an open end until now
+/// comes once more with these, as far as it is still there.
+fn puts(change: &Connection, reading: i64, before: i64, chat: Option<&Chat>, pieces: &[Piece]) -> Result<i64, Error> {
+    let [first, last] = Number::all_of(reading);
+    // (its title is found by its words, too)
+    match chat.and_then(|it| Some((it.title.as_deref()?, it.ended))) {
+        None => change.prepare_cached("DELETE FROM piece WHERE id = ?1")?.execute([first])?,
+        Some((title, at)) => {
+            let sql = "INSERT INTO piece (id, turn, at, title, body) VALUES (?1, 0, ?2, ?3, '') ON CONFLICT DO UPDATE SET at = ?2, title = ?3 WHERE title <> ?3 OR at <> ?2";
+            change.prepare_cached(sql)?.execute(params![first, at, title])?
         }
-    }
-    Ok(())
-}
-/// What was of an open end until now comes once more with them, as far as it is still there.
-fn put_pieces(change: &Connection, text: i64, pieces: &[Piece]) -> Result<(), Error> {
-    change.prepare_cached("DELETE FROM piece WHERE text = ?1 AND is_open")?.execute([text])?;
-    let mut put = change.prepare_cached("INSERT INTO piece (text, kind, turn, author, at, body, is_open) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
-    for it in pieces {
-        let (kind, author) = match it.what {
-            Said::ByUser => ("speech", "user"),
-            Said::ByAgent => ("speech", "agent"),
-            Said::Call => ("tool", ""),
+    };
+    let open = change.prepare_cached("DELETE FROM piece WHERE id BETWEEN ?1 AND ?2 AND is_open")?.execute([first, last])?;
+    let mut put = change.prepare_cached("INSERT INTO piece (id, turn, author, at, body, is_open) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+    let mut place = before - open as i64;
+    for it in pieces.iter().take((Number::PLACES - place) as usize) {
+        let (what, author) = match it.what {
+            Said::ByUser => (What::Speech, "user"),
+            Said::ByAgent => (What::Speech, "agent"),
+            Said::Call => (What::Call, ""),
         };
-        put.execute(params![text, kind, it.turn, author, it.at, &*it.text, it.is_open])?;
+        put.execute(params![Number { reading, place, what }.id(), it.turn, author, it.at, &*it.text, it.is_open])?;
+        place += 1;
     }
-    Ok(())
+    Ok(place)
 }
 
 // ---- names
@@ -527,19 +358,6 @@ fn v1_name(path: &str) -> String {
 
 // ---- rows
 
-const NANOS: i64 = 1_000_000_000;
-
-/// Of a `source`: a chat that was read there is kept.
-const HAS_CHAT: &str = "source.id IN (SELECT source FROM chat)";
-/// The same: somebody has read on in it until it was clear that it is a chat, and which. Now it is read from its start.
-const IS_FOUND: &str = "ifnull(is_chat, 0) AND source.id NOT IN (SELECT source FROM chat)";
-/// Of a `source` with its `root`: another file of the same account has more of the same chat. One that nobody has read yet counts, too, but
-/// not one that nobody can, unless the chat is from there. The last two make it the same one each time.
-const THERE_IS_MORE: &str = "EXISTS (SELECT 1 FROM source AS other JOIN root AS its ON its.id = other.root
-    WHERE other.conversation = source.conversation AND its.harness = root.harness AND its.account = root.account AND other.id <> source.id
-      AND other.is_chat IS NOT 0 AND (other.state <> 'unread' OR other.id IN (SELECT source FROM chat))
-      AND (other.path NOT LIKE '%.zst', other.size, other.modified, other.path, other.id) > (source.path NOT LIKE '%.zst', source.size, source.modified, source.path, source.id))";
-
 /// The columns of a `chat` with its [`Work`]. **Only who sees its calls may have any of them.**
 pub(super) const WORK: &str = "calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost";
 pub(super) fn work(row: &Row<'_>, at: usize) -> rusqlite::Result<Work> {
@@ -555,16 +373,13 @@ pub(super) fn work(row: &Row<'_>, at: usize) -> rusqlite::Result<Work> {
         cost: number(7)?,
     })
 }
-fn work_with(work: &Work, tag: Tag) -> impl rusqlite::Params {
+fn numbers(work: &Work) -> [Option<i64>; 8] {
     let Work { calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost } = *work;
-    let number = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
-    let [a, b, c, d, e, f, g, h] = [calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost].map(number);
-    (tag, a, b, c, d, e, f, g, h)
+    [calls, failed_calls, failed_in_a_row, interrupted, tokens_in, tokens_out, tokens_from_cache, cost].map(|n| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
 }
 
-/// The columns that [`file`] reads, of a `source` with its `root`.
-pub(super) const FILE: &str = "root.harness, root.account, root.real, source.path, source.disk, source.file, source.size, source.modified, source.conversation, source.parent";
-const FILE_LEN: usize = 10;
+/// The columns that [`file`] reads, of a `reading` with its `root`.
+pub(super) const FILE: &str = "root.harness, root.account, root.real, reading.path, reading.disk, reading.file, reading.size, reading.modified, reading.conversation, reading.parent";
 pub(super) fn file(row: &Row<'_>) -> rusqlite::Result<File> {
     let is = Listed { path: row.get(3)?, stamp: stamp(row, 4)?, conversation: row.get(8)?, parent: row.get(9)? };
     Ok(File { sign_in: sign_in(row, 0)?, folder: row.get(2)?, is })
@@ -581,22 +396,29 @@ pub(super) fn sign_in(row: &Row<'_>, at: usize) -> rusqlite::Result<SignIn> {
 impl Index {
     /// What always holds, for tests: they ask after every change.
     pub fn check(&self) -> Result<(), Error> {
-        let all = "FROM chat JOIN source ON source.id = chat.source LEFT JOIN text ON text.chat = chat.tag";
-        for (what, sql) in [
-            ("a chat is in a file that has none", format!("SELECT 1 {all} WHERE is_chat IS NOT 1 OR state = 'follows' OR root IS NULL")),
-            ("two chats are one", "SELECT 1 FROM chat JOIN source ON source.id = chat.source JOIN root ON root.id = source.root GROUP BY harness, account, conversation HAVING count(*) > 1".into()),
-            ("a file is read for no chat", "SELECT 1 FROM source WHERE is_chat = 1 AND reader IS NOT NULL AND id NOT IN (SELECT source FROM chat)".into()),
-            ("nobody is to keep this text", format!("SELECT 1 {all} WHERE text.id IS NOT NULL AND (NOT has_text OR parent IS NOT NULL)")),
-            ("the text of a chat isn't there", format!("SELECT 1 {all} WHERE text.id IS NULL AND has_text AND state = 'done'")),
-            ("somebody remembers what was said in a chat that isn't kept", format!("SELECT 1 {all} WHERE NOT has_text AND state = 'done' AND (reader IS NOT NULL OR before IS NOT NULL)")),
-            ("a piece is in another kind of text", "SELECT 1 FROM piece JOIN text ON text.id = piece.text WHERE iif(turn IS NULL, chat IS NOT NULL, source IS NOT NULL)".into()),
-            ("a chat has two titles", "SELECT 1 FROM piece WHERE turn = 0 AND kind = 'speech' GROUP BY text HAVING count(*) > 1".into()),
+        let (reading, what) = (format!("piece.id {}", Number::READING), format!("piece.id {}", Number::WHAT));
+        for (is_wrong, sql) in [
+            (
+                "two chats have one name",
+                "SELECT 1 FROM reading JOIN root ON root.id = reading.root WHERE tag IS NOT NULL GROUP BY tag HAVING count(DISTINCT harness || account || '/' || conversation) > 1".into(),
+            ),
+            ("a chat is there twice", "SELECT 1 FROM chat GROUP BY tag HAVING count(*) > 1".into()),
+            ("a piece is of no reading", format!("SELECT 1 FROM piece WHERE {reading} NOT IN (SELECT id FROM reading WHERE has_text UNION ALL SELECT reading FROM gone)")),
+            ("a text is there and goes", "SELECT 1 FROM gone JOIN reading ON reading.id = gone.reading WHERE has_text".into()),
+            (
+                "a piece is of another kind than its reading",
+                format!("SELECT 1 FROM piece JOIN reading ON reading.id = {reading} WHERE ({what} < 2) <> (root IS NOT NULL) OR ({what} < 2) <> (turn IS NOT NULL)"),
+            ),
+            (
+                "a piece is missing",
+                format!("SELECT 1 FROM reading LEFT JOIN piece ON {reading} = reading.id WHERE has_text GROUP BY reading.id HAVING count(piece.id) <> reading.pieces - (reading.title IS NULL)"),
+            ),
         ] {
-            assert!(!self.index.prepare(&sql)?.exists([])?, "{what}");
+            assert!(!self.index.prepare(&sql)?.exists([])?, "{is_wrong}");
         }
         // what the store calls a chat is that chat
         let mut key = self.store.prepare("SELECT harness, account, conversation FROM chat WHERE tag = ?1")?;
-        let mut chats = self.index.prepare("SELECT tag, harness, account, conversation FROM chat JOIN source ON source.id = chat.source JOIN root ON root.id = source.root")?;
+        let mut chats = self.index.prepare("SELECT tag, harness, account, conversation FROM chat")?;
         let mut chats = chats.query([])?;
         while let Some(row) = chats.next()? {
             let its = |row: &Row<'_>, at| Ok::<[String; 3], rusqlite::Error>([row.get(at)?, row.get(at + 1)?, row.get(at + 2)?]);

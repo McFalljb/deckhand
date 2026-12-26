@@ -7,7 +7,6 @@
 //! what was said and done in it, and [`Indexer`] what of that is worth finding again.
 
 pub mod antigravity;
-mod before;
 mod calls;
 pub mod claude;
 mod clean;
@@ -19,7 +18,6 @@ mod lines;
 pub mod pi;
 mod reader;
 
-pub use before::Before;
 pub use clean::Clean;
 pub use find::{Helper, Named};
 pub use indexer::{Indexer, PIECE, Piece, Said};

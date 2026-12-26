@@ -8,20 +8,24 @@
 // what they typed, it says as `theirs` what was done to it: carets, colours and what an input method still holds go along.
 
 import type { Count, OnDisk, Serial } from "../../net/protocol.ts";
-import { changes } from "./difference.ts";
+import { difference } from "./difference.ts";
 import { after, composed, isFirst, transform, type Edit, type Edits } from "./edits.ts";
-import { bytesIn, fitting, isBorder } from "./text.ts";
+import { bytesIn, fitting, isBorder, Lines, shown } from "./text.ts";
 
-/** Of the text that has every batch before it. `step`: the undo step that it belongs to. */
+/** Of the text that has every batch before it. `step`: the undo step that it belongs to. It goes to the core also if others left
+ *  nothing of it: an undo behind it is of this step. `isLess`: others took something of it. Without that mark this step would vanish if
+ *  the user deletes the rest of it themselves before it goes, and the undo would take back the step before it. */
 export interface Batch {
   readonly edits: Edits;
   readonly step: number;
+  readonly isLess?: boolean;
 }
-/** `save`: the revision that the user saw, or that what they did before it came to. */
+/** `save`: the revision that the user saw, or that what they did before it came to. What it writes over (`replacing`) they saw beside one
+ *  text of theirs (`seen`), and it writes no other. */
 export type Act =
   | { readonly does: "undo" | "redo" | "keep" }
   | { readonly does: "reload"; readonly losing?: Count }
-  | { readonly does: "save"; readonly rev: Count; readonly replacing?: OnDisk };
+  | { readonly does: "save"; readonly rev: Count; readonly replacing?: OnDisk; readonly seen?: string };
 export type Thing = Batch | Act;
 export const isBatch = (it: Thing | undefined): it is Batch => it !== undefined && "edits" in it;
 
@@ -55,7 +59,8 @@ export const isOpen = ({ list, isSent }: Layers): boolean => isBatch(list[list.l
 export function types(it: Layers, edits: Edits, step: number): Layers {
   const last = isOpen(it) ? (it.list[it.list.length - 1] as Batch) : null, before = last ? it.list.slice(0, -1) : it.list;
   const all = composed(last?.edits ?? [], edits);
-  return { ...it, list: all.length ? [...before, { edits: all, step: last?.step ?? step }] : before, text: after(it.text, edits) };
+  // (what was typed and deleted again before it went is no step)
+  return { ...it, list: all.length || last?.isLess ? [...before, { step, ...last, edits: all }] : before, text: after(it.text, edits) };
 }
 /** The user wants something done, once all that they did before it is. */
 export const wants = (it: Layers, act: Act): Layers => ({ ...it, list: [...it.list, act] });
@@ -108,9 +113,7 @@ export function wasTaken(it: Layers, rev: Count): Layers {
   return { ...it, rev, core: after(it.core, (it.list[0] as Batch).edits), isSent: false, list: named(it.list.slice(1), rev) };
 }
 /** It isn't, and never will be. */
-export const wasNotTaken = (it: Layers): Layers => ({ ...it, isSent: false, list: tidy(it.list, false) });
-/** Without the batches of which nothing is left. The one that was sent still has an answer to come. */
-const tidy = (list: readonly Thing[], isSent: boolean): readonly Thing[] => list.filter((it, n) => !isBatch(it) || it.edits.length > 0 || (isSent && n === 0));
+export const wasNotTaken = (it: Layers): Layers => ({ ...it, isSent: false });
 
 /** Moves every batch over what was done to the text that they are of. `isMineFirst`: at one place, what was typed here. */
 function over(it: Layers, theirs: Edits, isMineFirst: boolean): { list: readonly Thing[]; theirs: Edits } {
@@ -118,10 +121,11 @@ function over(it: Layers, theirs: Edits, isMineFirst: boolean): { list: readonly
     if (!isBatch(thing)) return thing;
     const edits = transform(thing.edits, theirs, isMineFirst);
     theirs = transform(theirs, thing.edits, !isMineFirst);
-    return { ...thing, edits };
+    return { ...thing, edits, isLess: thing.isLess || deletes(edits) < deletes(thing.edits) };
   });
-  return { list: tidy(list, it.isSent), theirs };
+  return { list, theirs };
 }
+const deletes = (edits: Edits): number => edits.reduce((n, edit) => n + edit.delete, 0);
 /** The next batch of the core's text is somebody else's, or an undo of our own. `mine`: this client. */
 export function hears(it: Layers, edits: Edits, by: Serial, mine: Serial): Changed {
   const { list, theirs } = over(it, edits, isFirst(mine, by));
@@ -129,7 +133,8 @@ export function hears(it: Layers, edits: Edits, by: Serial, mine: Serial): Chang
 }
 
 /** The core's text came whole. By then it has to be known what became of the batch that was sent. `null`: nobody can tell where
- *  what was typed belongs in that text. */
+ *  what was typed belongs in that text. (The core could say what was done since a revision, and then nobody would have to ask. That is
+ *  more protocol than it is worth.) */
 export function anew(it: Layers, core: string, rev: Count): Changed | null {
   if (it.isSent) throw new Error("nobody knows whether that text has the batch that was sent");
   const edits = between(it.core, core, unsent(it));
@@ -142,21 +147,48 @@ export function takesOver(it: Layers, old: Layers): Edits | null {
   const mine = unsent(old), edits = old.isSent ? null : between(old.core, it.core, mine);
   return edits && transform(transform(mine, edits, true), unsent(it), false);
 }
-/** What made `to` of `from`. `null`: that isn't known well enough for `mine`, which is of `from` and belongs in both. Either it was
- *  typed where so much differs that nobody looked closer, or there are two ways to tell the difference (one more of the same
- *  lines: which of them is the new one?), and what was typed would stand in another place by each. */
+/** Both texts begin and end with this. So whatever stands at an end stands beside something, as in the middle. */
+const EDGE = "\0\n";
+/** So many letters are looked through at most, each time that a place is looked for: about a second. */
+const LOOKED_AT_MAX = 1 << 30;
+/** What others did to make `to` of `from`, if nothing of that touches `mine`, which is of `from`: the lines that stand around each edit are
+ *  there once in both, and in the same order. `null`: nobody can tell where it belongs. */
 function between(from: string, to: string, mine: Edits): Edits | null {
-  const one = changes(from, to, false);
-  if (!mine.length) return one.edits;
-  const other = changes(from, to, true), touches = (edits: Edits) => edits.some((edit) => mine.some((it) => it.at <= edit.at + edit.delete && edit.at <= it.at + it.delete));
-  if (touches(one.coarse) || touches(other.coarse)) return null;
-  const [a, b] = [one, other].map(({ edits }) => transform(mine, edits, true)), gone = (edits: Edits) => edits.flatMap((it) => (it.delete ? [`${it.at}-${it.delete}`] : [])).join();
-  return gone(a) === gone(b) && after(to, a) === after(to, b) ? one.edits : null;
+  if (from === to || !mine.length) return difference(from, to);
+  const [old, now] = [from, to].map((text) => EDGE + text + EDGE), [lines, there] = [old, now].map((text) => new Lines(shown(text))), theirs: Edit[] = [];
+  if (mine.length * (old.length + now.length) > LOOKED_AT_MAX) return null;
+  // both are known up to here
+  let at = EDGE.length, atNow = at;
+  const others = (end: number, endNow: number) => theirs.push(...difference(old.slice(at, end), now.slice(atNow, endNow)).map((it) => ({ ...it, at: it.at + at - EDGE.length })));
+  for (const edit of mine) {
+    const [begins, ends] = around(edit, old, lines), is = onlyPlaceOf(old.slice(begins, ends), now), endsNow = is + ends - begins;
+    // (what overlaps the piece before has to stand there as that does)
+    if (is < 0 || !there.isByItself(is, endsNow) || (begins < at ? is - begins !== atNow - at : is < atNow)) return null;
+    others(begins, is);
+    if (ends > at) [at, atNow] = [ends, endsNow];
+  }
+  others(old.length - EDGE.length, now.length - EDGE.length);
+  return theirs;
+}
+/** The lines that an edit touches, with as many more on both sides as it takes until there is no other such piece. A place between two
+ *  lines touches both. */
+function around(edit: Edit, text: string, lines: Lines): [number, number] {
+  const at = edit.at + EDGE.length, line = lines.of(at);
+  let first = lines.from(line) === at ? line - 1 : line, last = lines.of(at + edit.delete);
+  for (let more = 1; ; more *= 2) {
+    const [from, to] = [lines.from(first), lines.from(last + 1)];
+    if (onlyPlaceOf(text.slice(from, to), text) >= 0 && lines.isByItself(from, to)) return [from, to];
+    [first, last] = [Math.max(first - more, 0), Math.min(last + more, lines.count - 2)];
+  }
+}
+/** Below 0: it isn't there, or more than once. */
+function onlyPlaceOf(piece: string, text: string): number {
+  const at = text.indexOf(piece);
+  return text.indexOf(piece, at + 1) < 0 ? at : -1;
 }
 
 /** For the tests: what must be true of them, whatever happened. */
 export function check({ core, list, isSent, text }: Layers): void {
   if (list.filter(isBatch).reduce((text, { edits }) => after(text, edits), core) !== text) throw new Error("what the user sees isn't the core's text with every batch");
   if (isSent && !isBatch(list[0])) throw new Error("something was sent that isn't a batch");
-  if (tidy(list, isSent).length < list.length) throw new Error("an empty batch waits to be sent");
 }

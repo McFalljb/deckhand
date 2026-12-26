@@ -735,20 +735,20 @@ test("a core that is started anew changes nothing for whoever is typing: the sam
   await editing("one\ntwo", async ({ root, area, pass, types, core, page, other }) => {
     const field = area(), path = other.file.path;
     field.focus();
-    await types("one!\ntwo", 4);
+    await types("one\ntwo!", 8);
     await pass();
     core.isDown = true;
     core.restart();
     await pass(5);
-    await types("one!?\ntwo", 5);
+    await types("one?\ntwo!", 4);
     area().dispatchEvent(new FakeEvent("compositionstart"));
-    await types("one!?日\ntwo", 6);
+    await types("one?日\ntwo!", 5);
     // (the tab says it first without a document, and then with the one that this page has opened)
     core.show(tabs(tab({ ...shows, path, doc: undefined })));
     core.isDown = false;
     for (let n = 0; n < 40; n++) await pass(100);
     assert.equal(area(), field);
-    assert.equal(area().value, "one!?日\ntwo", "and nobody writes into it while something is marked");
+    assert.equal(area().value, "one?日\ntwo!", "and nobody writes into it while something is marked");
     area().dispatchEvent(new FakeEvent("compositionend"));
     await pass();
     const { doc } = Object.values(page.shown.getState().views.docs!)[0]!;
@@ -819,6 +819,8 @@ test("nobody writes over a file by a comparison that is older than the text, not
     root.button("Write mine over it")!.click();
     await pass();
     assert.equal(sent(core, "doc.save").length, 0);
+    assert.match(root.one("ed-editor-error")!.textContent, /nothing was written: compare again/);
+    await press("Compare");
     assert.match(root.one("ed-compare")!.textContent, /\+new/);
     await press("Write mine over it");
     assert.equal(sent(core, "doc.save")[0].rev, 2);
@@ -900,4 +902,46 @@ test("a path reader does not hide the editor's unresolved draft from the frame",
         "one of the mounted screens must show the unresolved typing");
       assert.equal(sent(core, "doc.edit").length, 0);
     });
+});
+
+test("a core that lost its store counts anew: the tab shows the file that has the number now, and what was typed in the other is beside it", async () => {
+  await editing("one\ntwo", async ({ root, core, page, pass, types }) => {
+    core.restart({ store: false });
+    await pass(5);
+    await types("one mine\ntwo", 8);
+    // (somebody else is there before this page comes back)
+    core.files([{ tab: TAB, path: "/home/ada/b.txt", text: "other" }]);
+    core.show(tabs(tab({ ...shows, path: "b.txt", doc: undefined })));
+    const other = await Writer.on(core, 3);
+    await pass(50);
+    assert.equal(other.file.doc, DOC);
+    core.show(tabs(tab({ ...shows, path: other.file.path })));
+    await pass(20_000);
+    await pass();
+    assert.deepEqual(root.all("ed-code").map((it) => [it.getAttribute("aria-label"), it.value, it.readOnly]), [["Your text of a.txt", "one mine\ntwo", true], ["b.txt", "other", false]]);
+    assert.deepEqual([await textAt(core), page.hasUnsent()], ["other", true]);
+    // what is typed now goes into the file that is shown
+    const field = root.all("ed-code")[1];
+    field.value = "other!";
+    field.setSelectionRange(6, 6);
+    field.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    await pass();
+    assert.equal(await textAt(core), "other!");
+  });
+});
+
+test("a word that wasn't finished when its field went is sent when the user says so, and not before", async () => {
+  await madeUp({ text: "ab" }, async ({ root, area, draw, core, browser, types, pass, press }) => {
+    core.on("doc.edit", ({ base_rev }) => ({ rev: base_rev + 1, rebased: false }));
+    area().dispatchEvent(new FakeEvent("compositionstart"));
+    await types("a日b", 2);
+    await draw({ isPhone: true });
+    await pass();
+    browser.cut();
+    await pass(3000);
+    assert.match(root.one("ed-editor-error")!.textContent, /wasn't finished.*isn't in Deckhand yet/);
+    assert.equal(root.button("Try again"), null);
+    await press("Send it");
+    assert.deepEqual([sent(core, "doc.edit").length, root.one("ed-editor-error")], [1, null]);
+  });
 });

@@ -6,7 +6,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Core } from "../../net/core.ts";
 import type { DocId, FileArg, TabId } from "../../net/protocol.ts";
-import { Document, type Act, type Others } from "./document.ts";
+import { Document, isDraft, type Act, type Others } from "./document.ts";
 
 /** A browser gets a handle for each file in a folder that it may be shown, and that is always the same file. Of all others it gets
  *  no more than the name. */
@@ -27,6 +27,8 @@ export class Documents {
     core.onLive(() => each((it) => it.comes()));
     core.holdsUnsent(() => this.all.getState().some((it) => it.holds));
     core.shown.subscribe(({ welcome, views }, before) => {
+      // (an id is counted by the core's store. This comes before the views of another one, and before anything is sent there)
+      if (welcome && before.welcome && welcome.store_epoch !== before.welcome.store_epoch) each((it) => it.ends());
       if (views !== before.views) each((it) => it.looks());
       if (welcome || !before.welcome) return;
       const all = this.all.getState();
@@ -45,8 +47,9 @@ export class Documents {
   open(doc: DocId | undefined, tab: TabId): Document {
     const path = this.shownIn(tab) ?? "", rows = this.core.shown.getState().views.docs;
     // (once the core was started anew, the one that was here goes on as another one, by itself and with its text)
-    const goesOn = (it: Document) => it.tab === tab && it.path === path && !rows?.[it.doc!] && (it.doc === null || (isWhole(path) && !isDraft(it)));
-    return this.find(goesOn) ?? this.find((it) => it.doc === doc && !isDraft(it)) ?? this.makes(doc ?? null, tab, rows?.[doc!]?.path ?? path);
+    const isNew = (it: Document) => it.doc === null && !it.state.getState().isOver;
+    const goesOn = (it: Document) => it.tab === tab && it.path === path && !rows?.[it.doc!] && (isNew(it) || (isWhole(path) && !isDraft(it)));
+    return this.find(goesOn) ?? this.find((it) => it.doc !== null && it.doc === doc) ?? this.makes(doc ?? null, tab, rows?.[doc!]?.path ?? path);
   }
   /** One to read that no tab has to show: among the files, or beside its changes. `path`: as the core named it there. */
   reads(path: FileArg): Document {
@@ -79,7 +82,7 @@ export class Documents {
     const others = this.all.getState().filter((other) => other !== it);
     this.all.setState(others, true);
     if (!closes) return;
-    void this.core.run("doc.close", { doc: it.doc!, which: { all: true } });
+    void this.core.run("doc.close", { doc: it.doc!, which: { all: true } }, { link: this.core.shown.getState().link.no });
     // (that ends it for the whole page. One of which the core hasn't said yet which it is could be the same)
     others.forEach((other) => other.doc === null && other.comes());
   }
@@ -95,10 +98,4 @@ export class Documents {
   does(tab: TabId, act: Act): boolean {
     return this.find((it) => it.tab === tab && it.editor !== null)?.editor!(act) ?? false;
   }
-}
-
-/** What was typed in one that the core doesn't have any more, and that nobody can tell where it belongs. It is only here. */
-export function isDraft(it: Document): boolean {
-  const { isOver, isStuck } = it.state.getState();
-  return isOver && isStuck;
 }

@@ -34,12 +34,13 @@ export class Lines {
     }
     [this.text, this.count, this.starts] = [text, count, starts];
   }
+  /** (Of one behind the last: the end of the text.) */
   from(line: number): number {
-    return this.starts[line];
+    return line < this.count ? this.starts[line] : this.text.length;
   }
   /** Its end, before the `\n`. */
   to(line: number): number {
-    return line + 1 < this.count ? this.starts[line + 1] - 1 : this.text.length;
+    return this.from(line + 1) - (line + 1 < this.count ? 1 : 0);
   }
   line(line: number): string {
     return this.text.slice(this.from(line), this.to(line));
@@ -54,12 +55,19 @@ export class Lines {
     }
     return from;
   }
-  isSame(line: number, other: Lines, its: number): boolean {
-    const from = this.from(line), there = other.from(its), size = this.to(line) - from;
-    if (size !== other.to(its) - there) return false;
-    for (let n = 0; n < size; n++) if (this.text.charCodeAt(from + n) !== other.text.charCodeAt(there + n)) return false;
-    return true;
+  /** Whether a line begins here, and those beside this piece are others than its first and its last. In a row of equal lines a piece that is
+   *  there once can still have moved: of `a a a` somebody deletes the first and writes `a` behind the last, and which one is the middle one
+   *  now nobody can tell. */
+  isByItself(from: number, to: number): boolean {
+    const first = this.of(from), isRow = (line: number) => line >= 0 && sameText(this.text, this.from(line), this.to(line), this.text, this.from(line + 1), this.to(line + 1));
+    return this.from(first) === from && !isRow(first - 1) && !isRow(this.of(to - 1));
   }
+}
+/** Whether two texts have the same from here to there. */
+export function sameText(one: string, from: number, to: number, two: string, its: number, end: number): boolean {
+  if (to - from !== end - its) return false;
+  for (let at = from; at < to; at++) if (one.charCodeAt(at) !== two.charCodeAt(at - from + its)) return false;
+  return true;
 }
 /** An edit as a field gives it, for this text of a file with these line ends. (Half a letter can't be sent.) A `\r` that stands
  *  alone in the file would become one line end with a `\n` that comes right behind it, and one of the two would vanish before the

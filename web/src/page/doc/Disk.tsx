@@ -45,7 +45,7 @@ export function OtherOnDisk({ core, file, row, isLive }: { core: Core; file: Doc
     if (!unsaved) return file.reload(undefined);
     if (await file.settled()) asks(file.state.getState().layers?.rev ?? null);
   };
-  const over = (there: OnDisk) => (closes(), file.save(there));
+  const over = (there: OnDisk, seen?: string) => (closes(), file.save(there, seen));
   const button = (name: string, does: () => void, look = "") => <button type="button" class={`ed-btn ${look}`} disabled={!isLive} onClick={does}>{name}</button>;
   return (
     <>
@@ -66,10 +66,10 @@ export function OtherOnDisk({ core, file, row, isLive }: { core: Core; file: Doc
       {disk ? (
         <div class="ed-compare">
           <Beside file={file} other={disk}>
-            {(isNow) => (
+            {(text) => (
               <div class="ed-editor-bar">
                 <span class="ed-grow">Disk (−) and your version (+)</span>
-                {disk.is === "text" && maySave ? button("Write mine over it", () => isNow() && over(disk.there), "danger") : null}
+                {disk.is === "text" && maySave ? button("Write mine over it", () => over(disk.there, text), "danger") : null}
                 <button type="button" class="ed-btn" onClick={closes}>Close compare</button>
               </div>
             )}
@@ -79,12 +79,12 @@ export function OtherOnDisk({ core, file, row, isLive }: { core: Core; file: Doc
     </>
   );
 }
-/** The two, line by line, and always the text that the document has now. `isNow`: nothing was written since this was drawn. */
-function Beside({ file, other, children }: { file: Document; other: Other; children?: (isNow: () => boolean) => preact.ComponentChildren }) {
+/** The two, line by line, and always the text that the document has now. */
+function Beside({ file, other, children }: { file: Document; other: Other; children?: (text: string) => preact.ComponentChildren }) {
   const text = useStore(file.state, (it) => it.layers?.text ?? "");
   return (
     <>
-      {children?.(() => file.state.getState().layers?.text === text)}
+      {children?.(text)}
       {other.is === "text" ? <TwoTexts one={other.text} two={text} path={file.path} /> : <p class="ed-editor-error">{other.words}</p>}
     </>
   );

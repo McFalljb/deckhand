@@ -7,8 +7,8 @@ import type { Core } from "../../net/core.ts";
 import type { FileArg } from "../../net/protocol.ts";
 import type { Parts } from "../parts.ts";
 import { BothTexts, Comparison } from "./Disk.tsx";
-import type { Document as File } from "./document.ts";
-import { Documents, isDraft } from "./documents.ts";
+import { isDraft, says, type Document as File } from "./document.ts";
+import { Documents } from "./documents.ts";
 import { Editor } from "./Editor.tsx";
 import { Reader } from "./Reader.tsx";
 import { shown } from "./text.ts";
@@ -16,20 +16,20 @@ import { useMayEver, useStore } from "./use.ts";
 import { named } from "./words.ts";
 
 /** The document that is shown, as this tab does or to read it, and what it has. It can go on as another one. */
-function useFile(opened: File, tab: Parameters<File["enters"]>[0], isEditor: boolean) {
-  const layers = useStore(opened.state, (it) => it.layers), mine = useStore(opened.state, (it) => it.mine), problem = useStore(opened.state, (it) => it.problem);
-  const file = opened.now;
+function useFile(docs: Documents, opened: File, tab: Parameters<File["enters"]>[0], isEditor: boolean) {
+  const all = useStore(docs.all, (it) => it), file = opened.now, { state } = file;
+  const layers = useStore(state, (it) => it.layers), mine = useStore(state, (it) => it.mine), problem = useStore(state, says);
   useLayoutEffect(() => file.enters(tab, isEditor), [file, tab, isEditor]);
-  return { file, layers, mine, problem };
+  return { all, file, layers, mine, problem };
 }
 
 export const Document: Parts["Document"] = ({ core, tab, doc, isPhone }) => {
-  const isPaired = useStore(core.shown, (it) => it.welcome !== null), isLive = useStore(core.shown, (it) => it.link.is === "live");
-  const shows = useStore(core.shown, (it) => it.views.tabs?.[tab]?.shows), docs = Documents.get(core), all = useStore(docs.all, (it) => it);
+  const store = useStore(core.shown, (it) => it.welcome?.store_epoch), isLive = useStore(core.shown, (it) => it.link.is === "live");
+  const shows = useStore(core.shown, (it) => it.views.tabs?.[tab]?.shows), path = shows?.kind === "doc" ? shows.path : null, docs = Documents.get(core);
   const other = shows?.kind === "doc" && shows.view === "diff" ? (shows.compared_with ?? "head") : null;
   const isEditor = !isPhone && !other && !(shows?.kind === "doc" && shows.view !== "editor");
-  // (after another pairing it is another one)
-  const { file, layers, mine, problem } = useFile(useMemo(() => docs.open(doc, tab), [docs, doc, tab, isPaired]), tab, isEditor);
+  // (after another pairing it is another one, and with another store the same id can be another file's)
+  const { all, file, layers, mine, problem } = useFile(docs, useMemo(() => docs.open(doc, tab), [docs, doc, tab, path, store]), tab, isEditor);
   useStore(core.shown, (it) => it.views.docs?.[file.doc!]);
   const { row } = file;
   return (
@@ -47,7 +47,7 @@ export const Document: Parts["Document"] = ({ core, tab, doc, isPhone }) => {
 /** A file to read that no tab has to show: among the files. */
 export function FileToRead({ core, path }: { core: Core; path: FileArg }) {
   const isPaired = useStore(core.shown, (it) => it.welcome !== null), isLive = useStore(core.shown, (it) => it.link.is === "live");
-  const { file, layers, problem } = useFile(useMemo(() => Documents.get(core).reads(path), [core, path, isPaired]), null, false);
+  const docs = Documents.get(core), { file, layers, problem } = useFile(docs, useMemo(() => docs.reads(path), [docs, path, isPaired]), null, false);
   return (
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
       {problem ? <Problem file={file} words={problem} isLive={isLive} /> : null}
@@ -56,11 +56,11 @@ export function FileToRead({ core, path }: { core: Core; path: FileArg }) {
   );
 }
 function Problem({ file, words, isLive }: { file: File; words: string; isLive: boolean }) {
-  const isStuck = useStore(file.state, (it) => it.isStuck), holds = useStore(file.state, () => file.holds);
+  const { isStuck, isParked } = useStore(file.state, (it) => it), holds = useStore(file.state, () => file.holds);
   return (
     <div class="ed-editor-error flex flex-wrap items-center gap-2" role="alert">
-      <span class="ed-grow">{words}{isStuck && holds ? " What you typed is still here, and isn't in Deckhand yet." : ""}</span>
-      {isStuck ? <button type="button" class="ed-btn" disabled={!isLive} onClick={() => file.retry()}>Try again</button> : null}
+      <span class="ed-grow">{words}{(isStuck || isParked) && holds ? " What you typed is still here, and isn't in Deckhand yet." : ""}</span>
+      {isStuck || isParked ? <button type="button" class="ed-btn" disabled={!isLive} onClick={() => file.retry()}>{isStuck ? "Try again" : "Send it"}</button> : null}
     </div>
   );
 }
@@ -69,7 +69,7 @@ function Problem({ file, words, isLive }: { file: File; words: string; isLive: b
 function Draft({ core, file, into, isLive }: { core: Core; file: File; into: File; isLive: boolean }) {
   const isIt = useStore(file.state, () => isDraft(file) && file.holds), mayEdit = useMayEver(core, "doc.edit") && !into.row?.readonly;
   const isReady = useStore(into.state, ({ layers }) => layers !== null && !into.holds);
-  useLayoutEffect(() => (isIt ? file.enters(null, false) : undefined), [file, isIt]);
+  useLayoutEffect(() => (isIt ? file.enters(file.tab, false) : undefined), [file, isIt]);
   if (!isIt) return null;
   return (
     <Kept file={file}>
@@ -84,14 +84,14 @@ export function Unsent({ core }: { core: Core }) {
   return <>{all.map((file) => <Left key={file.key} file={file} />)}</>;
 }
 function Left({ file }: { file: File }) {
-  const { isShown, isStuck, mine } = useStore(file.state, (it) => it);
-  return !isShown && file.holds && (isStuck || mine !== null) ? <Kept file={file} /> : null;
+  const { isShown, isStuck, isParked, mine } = useStore(file.state, (it) => it);
+  return !isShown && file.holds && (isStuck || isParked || mine !== null) ? <Kept file={file} /> : null;
 }
 function Kept({ file, children }: { file: File; children?: ComponentChildren }) {
-  const { problem, mine, layers } = useStore(file.state, (it) => it), text = mine ?? layers?.text ?? "", name = named(file.path);
+  const state = useStore(file.state, (it) => it), { mine, layers } = state, text = mine ?? layers?.text ?? "", name = named(file.path);
   return (
     <div class="flex flex-col gap-2 p-3" role="alertdialog" aria-label={`Unsent text of ${name}`}>
-      <p>{name}: {problem} {mine === null ? "Not all that you typed in it is in Deckhand." : "Nobody can tell whether all that you typed in it is in Deckhand."} Copy here what you need.</p>
+      <p>{name}: {says(state)} {mine === null ? "Not all that you typed in it is in Deckhand." : "Nobody can tell whether all that you typed in it is in Deckhand."} Copy here what you need.</p>
       <textarea class="ed-code min-h-32 border border-default" readOnly aria-label={`Your text of ${name}`} value={shown(text)} />
       <div class="flex flex-wrap gap-2">
         {children}

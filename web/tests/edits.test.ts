@@ -147,25 +147,55 @@ test("the difference of two texts makes one of the other, and no letter that sta
 });
 
 test("over a text that comes whole, what was typed is where the changes themselves would have put it, or nobody can tell", () => {
-  // (only of a change that puts back nothing of what it takes: else a smaller one has made that text, too)
-  const letters = (of: string, maxLength: number) => fc.array(fc.constantFrom(...of), { maxLength }).map((it) => it.join(""));
-  const one = (of: string, put: string) => fc.tuple(fc.nat(of.length), fc.nat(2), letters(put, 2)).map(([at, gone, insert]): Edit => ({ at, delete: Math.min(gone, of.length - at), insert }));
-  const seen = { asked: 0, placed: 0 };
-  fc.assert(
-    fc.property(letters("aab\n", 8).chain((of) => fc.tuple(fc.constant(of), one(of, "ab\nX"), one(of, "M"))), ([of, theirs, mine]) => {
-      if ([...of.slice(theirs.at, theirs.at + theirs.delete)].some((it) => theirs.insert.includes(it))) return;
-      const next = after(of, [theirs]), is = anew(types(fresh(of, 1), [mine], 1), next, 2);
-      if (is) assert.ok([true, false].some((isFirst) => is.layers.text === after(next, transform([mine], [theirs], isFirst))), JSON.stringify([of, theirs, mine, is.layers.text]));
-      seen[is ? "placed" : "asked"]++;
-    }),
-    { seed: 1, numRuns: 5000 },
-  );
-  assert.ok(seen.asked > 100 && seen.placed > 3000, JSON.stringify(seen));
+  const joined = (of: readonly string[], maxLength: number) => fc.array(fc.constantFrom(...of), { maxLength }).map((it) => it.join(""));
+  const some = (of: string, put: fc.Arbitrary<string>, maxLength: number) =>
+    fc.array(fc.tuple(fc.nat(of.length), fc.nat(3), put), { minLength: 1, maxLength }).map((all) => {
+      const edits: Edit[] = [];
+      for (const [at, gone, insert] of all.sort(([a], [b]) => a - b)) if (at > (edits.at(-1)?.at ?? -2) + (edits.at(-1)?.delete ?? 0) && (gone || insert)) edits.push({ at, delete: Math.min(gone, of.length - at), insert });
+      return edits;
+    });
+  // the lines that an edit touches: of a place between two, both
+  const begin = (of: string, at: number) => (at > 0 ? of.lastIndexOf("\n", at - 2) + 1 : 0), end = (of: string, at: number) => (of.indexOf("\n", at) + 1 || of.length + 1) - 1;
+  const play = (texts: fc.Arbitrary<string>, put: fc.Arbitrary<string>, isEachPlaced: boolean) => {
+    const seen = { placed: 0, asked: 0, again: 0, alone: 0 };
+    fc.assert(
+      fc.property(texts.chain((of) => fc.tuple(fc.constant(of), some(of, put, 3), some(of, joined(["M"], 2), 2))), ([of, theirs, mine]) => {
+        const next = after(of, theirs), is = anew(types(fresh(of, 1), mine, 1), next, 2)?.layers.text, says = JSON.stringify([of, theirs, mine, is]);
+        const isAlone = (from: number, to: number) => theirs.every((it) => it.at + it.delete < from || it.at > to);
+        const areLinesAlone = mine.every((it) => isAlone(begin(of, it.at), end(of, it.at + it.delete)));
+        seen.alone += Number(areLinesAlone);
+        seen[is === undefined ? "asked" : "placed"]++;
+        if (is === undefined) return assert.ok(!isEachPlaced || !areLinesAlone, says);
+        if (is === after(next, transform(mine, theirs, true))) return;
+        // They took apart what it stood in, and the same stands there again. By the texts alone nobody could know: it is where the
+        // user saw it.
+        seen.again++;
+        assert.ok(mine.some((it) => !isAlone(it.at - 1, it.at + it.delete + 1)), says);
+        const mines = after(of, mine);
+        let by = 0;
+        for (const it of mine) {
+          const at = it.at + by, line = mines.slice(begin(mines, at), end(mines, at + it.insert.length));
+          assert.ok(is.includes(line), says);
+          by += it.insert.length - it.delete;
+        }
+      }),
+      { seed: 1, numRuns: 5000 },
+    );
+    return seen;
+  };
+  const letters = play(joined(["a", "a", "b", "\n"], 9), joined(["a", "b", "\n", "X"], 3), false), lines = play(joined(["a\n", "b\n", "\n"], 7), joined(["a\n", "b\n", "\n", "X\n"], 2), false);
+  const differ = play(fc.shuffledSubarray(["ab\n", "cd\n", "ef\n", "gh\n", "ij\n", "kl\n", "mn\n"], { minLength: 5 }).map((it) => it.join("")), joined(["a", "c", "\n", "X"], 3), true);
+  const says = JSON.stringify({ letters, lines, differ });
+  assert.ok(letters.placed > 300 && lines.placed > 500 && differ.placed > 1500, says);
+  assert.ok(differ.alone > 1500 && differ.again < 20 && [letters, lines].every((it) => it.again < it.placed / 5), says);
   // in another line it doesn't matter that a line is there twice, or that a line is another one
   const far = (from: string, to: string) => anew(types(fresh(from, 1), [{ at: 1, delete: 1, insert: "M" }], 1), to, 2)?.layers.text;
   assert.equal(far("abc\n\n\n", "abc\n\n\n\n"), "aMc\n\n\n\n");
   assert.equal(far(`abc\n${"x".repeat(5000)}`, `abc\n${"y".repeat(5000)}`), `aMc\n${"y".repeat(5000)}`);
   assert.equal(far("x".repeat(5000), "y".repeat(5000)), undefined);
+  // and a text that has nothing says nothing of where it was
+  const inNone = (to: string) => anew(types(fresh("", 1), [{ at: 0, delete: 0, insert: "M" }], 1), to, 2)?.layers.text;
+  assert.deepEqual([inNone(""), inNone("a\n")], ["M", undefined]);
 });
 
 test("what was typed in a field is one edit, right where the caret is", () => {

@@ -605,9 +605,9 @@ impl Core {
             None => Err(not_wanted()),
         })?;
         if let Some(what) = self.life.wait(id).step.is_for() {
-            // (one of them is enough, but for whoever only watches. A request is asked as if it left by itself)
+            // (one of them is enough. A request is asked as if it left by itself)
             let mut may = Err(not_wanted());
-            for (wait, of) in self.life.stands_for(&what) {
+            for (wait, of) in self.life.waits_for_end(&what) {
                 may = may.or_else(|_| {
                     self.look(of, |cx| {
                         if cx.asked.is_some() {

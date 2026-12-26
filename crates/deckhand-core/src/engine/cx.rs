@@ -515,9 +515,9 @@ impl Cx<'_> {
     pub fn is_at_work<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
         self.life.at_work().any(|step| step.as_any().downcast_ref().is_some_and(&which))
     }
-    /// Whether somebody still waits for the end of this for whom it is done: `on::end_of`, and not `on::over`.
+    /// Whether somebody still waits for the end of this: `on::end_of`.
     pub fn is_awaited<C: 'static>(&self, what: &impl Display) -> bool {
-        !self.life.stands_for(&EndOf::of::<C>(what)).is_empty()
+        !self.life.waits_for_end(&EndOf::of::<C>(what)).is_empty()
     }
     /// Such steps of all requests that wait with one now.
     pub fn waiting<S: Step>(&self) -> impl Iterator<Item = &S> {
@@ -554,7 +554,7 @@ impl Cx<'_> {
             What::Command(_) if self.life.request(self.asked.expect("only a request does another command").id).part.is_some() => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "A command that was stored can't have another one done."));
             }
-            What::Command(_) | What::Word | What::EndOf { .. } => {}
+            What::Command(_) | What::Word | What::EndOf(_) => {}
         }
         Ok(Begun { what, at_most, step })
     }
@@ -578,7 +578,7 @@ impl Cx<'_> {
         let waits = self.life.with::<S>().filter(|(_, step)| which(step));
         self.turn.decided.extend(waits.map(|(wait, _)| Decided::Came(wait, Ok(Box::new(came.clone())))));
     }
-    /// The same for whoever waits for the end of this (`on::end_of`, `on::over`), or why there is nothing to come. `C` is what they wait for.
+    /// The same for whoever waits for the end of this (`on::end_of`), or why there is nothing to come. `C` is what they wait for.
     pub fn end_of<C: Clone + 'static>(&mut self, what: &impl Display, came: &Result<C, Refusal>) {
         let waits = self.life.waits_for_end(&EndOf::of::<C>(what));
         self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came.clone().map(|came| Box::new(came) as Box<dyn Any>))));

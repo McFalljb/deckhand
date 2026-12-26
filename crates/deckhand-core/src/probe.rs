@@ -503,8 +503,6 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 cx.begin(on::work(Acts(with.into())), Part(with.into()))?;
                 return go_on(cx, on::end_of::<String>(&with, Duration::from_secs(60)), rest);
             }
-            // (and for whoever only wants to know when it is over)
-            "watch" => return go_on(cx, on::over::<String>(&with, Duration::from_secs(60)), rest),
             // (`change /w/a:x>y & /w/n~old>new`: see `parts`. With `purge` nothing of it is kept)
             "change" | "purge" if with.contains("=>") => return cx.wait(on::work(Sees(with.into())), Changes { what: this.trim().into(), rest: rest.into() }),
             "change" | "purge" => return changes(cx, what == "change", with, vec![], rest),

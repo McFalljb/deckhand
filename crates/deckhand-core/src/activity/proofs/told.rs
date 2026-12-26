@@ -661,7 +661,12 @@ fn whoever_speaks_with_a_harness_hears_again_after_failure_and_after_a_prefix() 
     team.reports(1, &[turn_ends("finished"), end("a"), end("b")]);
     for (number, succeeds) in [(1, false), (1, true), (2, true)] {
         // (what failed isn't tried again at once)
-        team.waits(if (number, succeeds) == (1, true) { 5_000 } else { 0 });
+        if (number, succeeds) == (1, true) {
+            team.waits(4_900);
+            assert_eq!(team.desk.model().probe.live("untold"), None);
+            team.waits(100);
+        }
+        team.waits(0);
         assert_eq!(team.desk.model().probe.live("untold"), Some("agt_1"));
         team.desk.does(|cx| {
             cx.model.probe.forget("untold");
@@ -677,6 +682,14 @@ fn whoever_speaks_with_a_harness_hears_again_after_failure_and_after_a_prefix() 
     }
     team.waits(0);
     assert_eq!(team.desk.model().probe.live("untold"), None);
+    // (nor does anything go into the middle of a turn, whoever asks for it)
+    team.reports(1, &[turn_begins()]);
+    team.desk.does(|cx| {
+        tell(cx, agent(1), an_event(0), Voice::Wakes);
+        assert_eq!(takes(cx, agent(1)), []);
+    });
+    team.reports(1, &[turn_ends("finished")]);
+    team.desk.does(|cx| assert_eq!(takes(cx, agent(1)).len(), 1));
 }
 
 fn task_ended(name: &str, result: &str) -> Value {

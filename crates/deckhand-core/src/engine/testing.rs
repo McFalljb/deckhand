@@ -595,6 +595,7 @@ pub fn setup() -> Setup {
         installed: Some(text("1.0-0123456789ab")),
         temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
+        boot: "the first".into(),
         managed: false,
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
@@ -701,6 +702,9 @@ impl Desk {
         }
         (self.inbox, self.round) = Default::default();
         self.cores += 1;
+        if how == Ends::PowerCut {
+            self.setup.boot = format!("that of core {}", self.cores);
+        }
         self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
     }
@@ -747,6 +751,21 @@ impl Desk {
         self.core.go_on_with_all().unwrap();
         self.core.look_whether_it_rests();
         self.check();
+    }
+    /// The same for what can be refused. Then nothing of it was done.
+    pub fn tries<T>(&mut self, what: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let mut came = None;
+        let run = |cx: &mut Cx<'_>| {
+            let it = what(cx);
+            let told = it.as_ref().map(|_| Told::Later).map_err(Refusal::clone);
+            came = Some(it);
+            told
+        };
+        self.core.unit(None, run).unwrap();
+        self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
+        self.check();
+        came.expect("what the test does or claims in here is wrong")
     }
     /// The same for a program that is at this link, as in a command of its own. (Which page of a browser it is only a command says: `asks`.)
     pub fn does_as(&mut self, who: &Someone, what: impl FnOnce(&mut Cx<'_>)) {

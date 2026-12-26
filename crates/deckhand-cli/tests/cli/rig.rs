@@ -166,6 +166,13 @@ impl Core {
             self.hear();
         }
     }
+    /// To the command that no plan answers, and that waits. What the same client asks for next has no answer.
+    pub fn answers_and_falls_silent(&mut self, reply: &Value) {
+        self.owes += 1;
+        writeln!(self.to, "{}", json!({ "do": "stops_before", "message": "command" })).unwrap();
+        writeln!(self.to, "{}", json!({ "do": "does", "then": { "how": "done", "reply": reply } })).unwrap();
+        self.next("stops");
+    }
     /// The same for a line that the engine takes for a mistake, and why.
     pub fn is_wrong(&mut self, line: Value) -> String {
         writeln!(self.to, "{line}").unwrap();

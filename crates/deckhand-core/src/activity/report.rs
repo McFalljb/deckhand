@@ -6,7 +6,7 @@ use deckhand_files::secrets::{self, Begins};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::{Odd, Report, Seen},
-    agent::{Fact, TaskBeganFact},
+    agent::{Fact, TaskBeganFact, TaskKind},
     caller::Caller,
     command::agents::{AgentReport, AgentStart, ReportReply, TaskNamed},
     error::{ErrorCode, Refusal},
@@ -68,7 +68,8 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
     if cx.model.activity.agents.get(&agent).and_then(|row| row.child()) != Some(child) {
         return Err(Odd::Over);
     }
-    let seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };
+    let mut seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };
+    seen.conversation.iter_mut().filter_map(|it| it.permission_mode.as_mut()).for_each(line);
     let did = agents::hears(cx, agent, Report::Saw(seen.clone()))?;
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     cx.tell(News::Saw { agent, seen });
@@ -76,27 +77,38 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
 }
 
 /// **The one way in for every text of a conversation:** what a program printed, what somebody wrote or was asked, what came of it.
-/// None of its secrets stays, and of what is long only as much as is kept.
+/// None of its secrets stays, and of what is long only as much as is kept. Names are texts, too: somebody can type a key where one
+/// belongs. **Only ids and paths stay as they are:** something is found by them.
 pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
     let some_line = |it: &mut Option<Line>| it.iter_mut().for_each(line);
     let some_text = |it: &mut Option<Text>| it.iter_mut().for_each(text);
     let began = |it: &mut TaskBeganFact| {
-        line(&mut it.title);
-        some_text(&mut it.command);
+        // (both are what somebody typed for its agent)
+        let hides = if it.kind == TaskKind::Timer { secrets::hidden_in_a_prompt } else { secrets::hidden };
+        line_by(&mut it.title, hides);
+        it.command.iter_mut().for_each(|command| text_by(command, hides));
+        [&mut it.agent_type, &mut it.model, &mut it.schedule].into_iter().for_each(some_line);
     };
     match &mut fact {
         Fact::Now(it) => {
             it.running.iter_mut().for_each(began);
             it.dialogs.iter_mut().for_each(|dialog| line(&mut dialog.question));
         }
-        Fact::TurnBegan(it) => it.prompt.iter_mut().for_each(|prompt| *prompt = Line::cleaned(&secrets::hidden_in_a_prompt(prompt.as_str()))),
+        Fact::TurnBegan(it) => it.prompt.iter_mut().for_each(|prompt| line_by(prompt, secrets::hidden_in_a_prompt)),
         Fact::TurnEnded(it) => {
             some_line(&mut it.message);
             some_text(&mut it.result);
         }
-        Fact::SubagentAsked(it) => line(&mut it.title),
+        Fact::SubagentAsked(it) => {
+            line(&mut it.title);
+            line(&mut it.agent_type);
+            some_line(&mut it.model);
+        }
         Fact::TaskBegan(it) => began(it),
-        Fact::TaskOutput(it) => it.matched = it.matched.take().map(|lines| all_lines(&lines)),
+        Fact::TaskOutput(it) => {
+            some_line(&mut it.tool);
+            it.matched = it.matched.take().map(|lines| all_lines(&lines));
+        }
         Fact::TaskEnded(it) => {
             some_line(&mut it.message);
             it.warnings.iter_mut().flatten().for_each(line);
@@ -113,12 +125,20 @@ pub(super) fn as_it_is_kept(mut fact: Fact) -> Fact {
             some_line(&mut it.text);
             some_line(&mut it.doing);
         }
-        Fact::Model(_) | Fact::DialogClosed(_) | Fact::Context(_) | Fact::Compacted(_) | Fact::Usage(_) | Fact::QuotaExhausted(_) | Fact::CommentsTaken(_) => {}
+        Fact::Model(it) => {
+            line(&mut it.model);
+            [&mut it.provider, &mut it.thinking].into_iter().for_each(some_line);
+        }
+        Fact::DialogClosed(_) | Fact::Context(_) | Fact::Compacted(_) | Fact::Usage(_) | Fact::QuotaExhausted(_) | Fact::CommentsTaken(_) => {}
     }
     fact
 }
+type Hides = fn(&str) -> Cow<'_, str>;
 pub(super) fn line(it: &mut Line) {
-    if let Cow::Owned(hidden) = secrets::hidden(it.as_str()) {
+    line_by(it, secrets::hidden);
+}
+fn line_by(it: &mut Line, hides: Hides) {
+    if let Cow::Owned(hidden) = hides(it.as_str()) {
         *it = Line::cleaned(&hidden);
     }
 }
@@ -131,7 +151,10 @@ fn all_lines(lines: &[Line]) -> Vec<Line> {
     }
 }
 pub(super) fn text(it: &mut Text) {
-    if let Cow::Owned(hidden) = secrets::hidden(it.as_str()) {
+    text_by(it, secrets::hidden);
+}
+fn text_by(it: &mut Text, hides: Hides) {
+    if let Cow::Owned(hidden) = hides(it.as_str()) {
         // (what stands for a secret can be longer than that was)
         *it = both_ends(&hidden, TEXT_BYTES_MAX);
     }

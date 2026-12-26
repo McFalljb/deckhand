@@ -23,11 +23,12 @@ use deckhand_protocol::{
 use crate::{
     ask::{Asker, HELLO, connect, hidden, patience, reads},
     edge::{self, Here},
-    help, mcp,
+    help, hooks, mcp,
     show::{
         Form,
         failed::{self, Failed},
     },
+    statusline,
 };
 
 pub const DONE: u8 = 0;
@@ -35,6 +36,12 @@ pub const FAILED: u8 = 1;
 pub const USAGE: u8 = 2;
 
 pub fn run(typed: &[String]) -> u8 {
+    // (a harness runs these two. Neither ever complains, so they come before everything that does)
+    match typed.split_first() {
+        Some((word, rest)) if word == hooks::WORD => return hooks::run(rest),
+        Some((word, [])) if word == statusline::WORD => return statusline::run(),
+        _ => {}
+    }
     if let Some(why) = typed.iter().find_map(|word| edge::may_say(word).err()) {
         return refused(&Refusal::new(ErrorCode::BadArguments, why), "", form(typed));
     }

@@ -160,9 +160,12 @@ impl Domain for Probe {
         }
     }
 }
-/// Whose program the row `child.2` or `child.u/web` names: that of tab 2, or of a service.
+/// Whose program the row `child.2`, `child.agent-3` or `child.u/web` names: that of tab 2, of agent 3 without a tab, or of a service.
 pub fn owner(row: &str) -> launch::Owner {
     let (_, whose) = row.split_once('.').expect("a kind and an owner");
+    if let Some(agent) = whose.strip_prefix("agent-") {
+        return launch::Owner::Agent(AgentId::here(agent.parse::<u64>().unwrap()));
+    }
     whose.parse::<u64>().map_or_else(|_| launch::Owner::Service(ServiceId::named(whose).unwrap()), |tab| launch::Owner::Tab(TabId::here(tab)))
 }
 /// Whose agent a script starts.
@@ -181,9 +184,19 @@ pub fn launch(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, 
     cx.model.probe.set(row, &child.get().to_string());
     Ok(child)
 }
+/// Whoever has a program here doesn't want it any more: `child.2`. Whether there was one.
+pub fn closes(cx: &mut Cx<'_>, row: &str) -> bool {
+    let Some(child) = cx.model.probe.rows.remove(&row.into()) else { return false };
+    launch::let_go(cx, ChildKey::new(child.parse().unwrap()).unwrap());
+    true
+}
+/// Of whom this core has said that there is no program any more.
+pub fn gone(model: &Model) -> impl Iterator<Item = ChildKey> {
+    model.probe.live("gone").unwrap_or_default().lines().map(|child| ChildKey::new(child.parse().unwrap()).unwrap())
+}
 /// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs,
 /// and only then. With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is
-/// all that was heard.
+/// all that was heard, and `live["gone"]` of which there is no program any more.
 fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     use launch::News as L;
     let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
@@ -191,6 +204,11 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         L::Runs { child, owner, program } => (*child, owner, format!("runs {} {}", program.pid, program.started), Ok(())),
         L::Failed { child, owner, why } => (*child, owner, format!("failed {}", why.code()), Err(why.clone())),
         L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
+        L::Gone(child) => {
+            assert_eq!(launch::may_run(cx.model, *child), launch::MayRun::No, "it is gone, they say");
+            let before = cx.model.probe.live("gone").map_or(String::new(), |all| format!("{all}\n"));
+            return cx.model.probe.set_live("gone", &format!("{before}{}", child.get()));
+        }
     };
     let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
     cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
@@ -208,7 +226,7 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         (L::Runs { .. }, None) => return,
         (L::Over { .. }, None) if rows.get(&"keeps".into()).is_some() => return,
         (L::Over { .. }, _) => Some(child),
-        (L::Failed { .. }, _) => None,
+        (L::Failed { .. } | L::Gone(_), _) => None,
     };
     rows.remove(&name);
     goes.into_iter().for_each(|child| launch::let_go(cx, child));

@@ -25,12 +25,13 @@ type ButtonProps = Omit<JSX.HTMLAttributes<HTMLButtonElement>, "icon"> & {
   icon?: IconName;
   label?: string; // the accessible name of an icon alone
   busy?: string; // the command key it waits for (Client.run)
+  isBusy?: boolean; // the same, said by whoever draws it (page/)
   disabled?: boolean;
   type?: "button" | "submit";
   children?: ComponentChildren;
 };
-export function Button({ intent = "plain", icon, label, busy = "", disabled, children, class: cls, ...rest }: ButtonProps) {
-  const waiting = useApp(pending(busy));
+export function Button({ intent = "plain", icon, label, busy = "", isBusy, disabled, children, class: cls, ...rest }: ButtonProps) {
+  const waiting = useApp(pending(busy)) || !!isBusy;
   return (
     <button type="button" {...rest} class={cx(BASE, "text-md", INTENT[intent], waiting && "animate-pulse", cls as string)} aria-label={label} title={label} aria-busy={waiting || undefined} disabled={disabled || waiting}>
       {icon ? <Icon name={icon} size={18} /> : null}
@@ -39,15 +40,16 @@ export function Button({ intent = "plain", icon, label, busy = "", disabled, chi
   );
 }
 
-// A whole row to tap: what it is, a line under it, and what stands at its end.
-export function Row(props: { title: ComponentChildren; sub?: ComponentChildren; lead?: ComponentChildren; end?: ComponentChildren; on?: boolean; onClick: () => void; label?: string }) {
+// A whole row to tap: what it is, a line under it, and what stands at its end. Without `onClick` it is only to be read.
+export function Row(props: { title: ComponentChildren; sub?: ComponentChildren; lead?: ComponentChildren; end?: ComponentChildren; on?: boolean; onClick?: () => void; label?: string }) {
+  const Tag = (props.onClick ? "button" : "div") as "button";
   return (
-    <button
-      type="button"
+    <Tag
+      type={props.onClick && "button"}
       onClick={props.onClick}
       aria-label={props.label}
       aria-current={props.on ? "true" : undefined}
-      class={cx("flex min-h-11 w-full min-w-11 cursor-pointer touch-manipulation items-center gap-3 rounded-md px-3 py-1.5 text-left hover:bg-hover active:bg-active fine:min-h-8", props.on && "bg-selected")}
+      class={cx("flex min-h-11 w-full min-w-11 items-center gap-3 rounded-md px-3 py-1.5 text-left fine:min-h-8", props.onClick && "cursor-pointer touch-manipulation hover:bg-hover active:bg-active", props.on && "bg-selected")}
     >
       {props.lead}
       <span class="flex min-w-0 flex-1 flex-col">
@@ -55,7 +57,7 @@ export function Row(props: { title: ComponentChildren; sub?: ComponentChildren; 
         {props.sub ? <span class="truncate text-sm text-muted">{props.sub}</span> : null}
       </span>
       {props.end}
-    </button>
+    </Tag>
   );
 }
 
@@ -129,8 +131,8 @@ export function ago(at: number | undefined, now = Date.now()): string {
 
 // A panel over the page: up from the bottom on a phone, a dialog on a wide page. The keyboard goes
 // into it, Escape and the space around it close it, and the keyboard goes back.
-export function Sheet(props: { title: string; onClose: () => void; children: ComponentChildren; side?: boolean }) {
-  const compact = useApp((s) => s.ui.profile === "compact");
+export function Sheet(props: { title: string; onClose: () => void; children: ComponentChildren; side?: boolean; isPhone?: boolean }) {
+  const profile = useApp((s) => s.ui.profile), compact = props.isPhone ?? profile === "compact";
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const had = document.activeElement as HTMLElement | null;

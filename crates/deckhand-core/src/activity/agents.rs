@@ -463,6 +463,15 @@ pub fn does(model: &Model, agent: AgentId) -> Option<(ActivityState, Wall)> {
     model.activity.doing.get(&agent).map(|doing| (doing.is.clone(), doing.since))
 }
 
+/// Whether there is a record of it, also one that this core can't read.
+pub fn is_there(model: &Model, agent: AgentId) -> bool {
+    model.activity.agents.get(&agent).is_some() || model.activity.agents.unread().any(|it| it == agent)
+}
+/// Whether its integration has a link now, and has said over it how everything is.
+pub fn is_linked(model: &Model, agent: AgentId) -> bool {
+    model.activity.doing.get(&agent).is_some_and(|doing| doing.link.is_some())
+}
+
 // ---- what is said of it
 
 /// **Over a link only one speaks for an agent: the one that said last how everything is.** Another one can be of an integration that was

@@ -90,7 +90,9 @@ fn rows(it: &Terminal, count: usize, exact: bool, all: &mut String) {
             let cell = it.cell(PointSpace::Screen, ghostty_sys::Point::new(x, y)).unwrap();
             if x == 0 {
                 // (not `row_continues`: on a new size the library forgets that of some rows, and the row above says it, too)
-                let row = if exact { (cell.row_wraps() && is_full(it, y), cell.row_prompt()) } else { Default::default() };
+                // (nor is a program's own screen ever wrapped anew, and what a row there says of it depends on that room, too)
+                let wraps = cell.row_wraps() && it.active_screen() == Screen::Primary && is_full(it, y);
+                let row = if exact { (wraps, cell.row_prompt()) } else { Default::default() };
                 write!(all, "\n{up} {} {}: ", row.0, row.1).unwrap();
             }
             let before = all.len();

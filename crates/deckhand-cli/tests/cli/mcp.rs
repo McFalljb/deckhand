@@ -440,7 +440,7 @@ fn a_refusal_is_a_result_and_says_what_this_agent_can_do() {
 #[test]
 fn news_counts_as_read_once_the_harness_has_it() {
     let mut core = Core::of(agent("free"));
-    let news = |seq: u64| json!({ "seq": seq, "at": 1, "news": { "kind": "action_item", "item": { "asked": { "item": "colour", "question": "Which?" }, "rev": 1, "state": { "state": "answered", "chosen": [], "text": "Blue" } } } });
+    let news = |seq: u64| json!({ "seq": seq, "at": 1, "news": { "kind": "action_item", "item": { "asked": { "item": "colour", "question": "Which?" }, "rev": 1, "state": { "state": "answered", "chosen": [], "text": "Blue" }, "free_text": true } } });
     core.replies("wait", &json!({ "news": [news(4), news(5)], "running": [] }));
     let mut harness = Harness::new(&core.desk, "mcp --profile claude");
     harness.calls(1, "wait", &json!({}));

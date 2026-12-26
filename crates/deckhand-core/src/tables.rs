@@ -77,8 +77,8 @@ macro_rules! domains {
         pub(crate) const STARTS: &[fn(&mut Cx<'_>)] = &[$( $(#[$m])* <crate::$name::$state as Domain>::start ),*];
         type Next = fn(&Model, Now) -> Option<Moment>;
         pub(crate) const DUES: &[(Next, fn(&mut Cx<'_>))] = &[
-            (|model, now| model.engine.next(now), <crate::engine::Own as Domain>::due),
-            $( $(#[$m])* (|model, now| model.$name.next(now), <crate::$name::$state as Domain>::due) ),*
+            (<crate::engine::Own as Domain>::next, <crate::engine::Own as Domain>::due),
+            $( $(#[$m])* (<crate::$name::$state as Domain>::next, <crate::$name::$state as Domain>::due) ),*
         ];
         pub(crate) fn hear(cx: &mut Cx<'_>, news: &News) {
             $( $(#[$m])* if matches!(news, News::Links(_) $(| News::$uses(_))*) { <crate::$name::$state as Domain>::hear(cx, news) } )*
@@ -266,3 +266,15 @@ pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 /// Whoever stands above `activity` and has something to tell an agent at its start, in the order in which it is told it: first the
 /// instructions of a harness that reads them from no file (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D).
 pub(crate) const TOLD_AT_START: &[&dyn activity::AtItsStart] = &[];
+
+/// Whoever stands above `activity` and keeps what an agent asked somebody else, so that it can wait for the answer: `mail` (W4-E).
+pub(crate) const ANSWERED_ABOVE: &[&dyn activity::Answered] = &[
+    #[cfg(any(test, feature = "sim"))]
+    &crate::probe::Above,
+];
+
+/// Whoever stands above `activity` and has the tabs, so that it can watch one without an agent: `sessions`.
+pub(crate) const TABS: &[&dyn activity::Tabs] = &[
+    #[cfg(any(test, feature = "sim"))]
+    &crate::probe::Above,
+];

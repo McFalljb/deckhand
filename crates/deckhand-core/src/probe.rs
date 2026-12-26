@@ -12,6 +12,7 @@ use deckhand_files::save::Saved;
 use deckhand_holder_wire::{ChildKey, launch::Role};
 use deckhand_protocol::{
     activity::NonEmpty,
+    agent::{Reply, ReplyNews},
     authority::{Is, Target},
     caller::{Caller, Placement},
     command::{
@@ -23,7 +24,7 @@ use deckhand_protocol::{
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
-    id::{AgentId, AskId, ServiceId, SessionId, TabId},
+    id::{AgentId, AskId, MailId, ServiceId, SessionId, TabId},
     message::{CallWhat, CopySecret, CopyText, CoreMessage, OpenOutside, Toast},
     number::Positive,
     policy::Reach,
@@ -33,7 +34,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    activity,
+    activity::{self, Answer},
     engine::{
         self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
@@ -47,7 +48,7 @@ use crate::{
     launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
     ledger,
     model::{
-        Domain, News as AnyNews,
+        Domain, Model, News as AnyNews,
         place::{Place, Way, Words},
         rows::{Rows, state},
     },
@@ -112,8 +113,8 @@ impl Probe {
 }
 impl Domain for Probe {
     /// Work of its own: `live["due"]` is a job that it wants to begin.
-    fn next(&self, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
-        self.rows.get(&"due".into()).map(|_| now.mono)
+    fn next(model: &Model, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
+        model.probe.rows.get(&"due".into()).map(|_| now.mono)
     }
     fn keeps_awake(&self, _: crate::engine::Now) -> bool {
         self.row("awake").is_some()
@@ -154,6 +155,7 @@ impl Domain for Probe {
                 let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
             }
+            AnyNews::Activity(activity::News::Untold(agent)) => cx.model.probe.set_live("untold", &agent.to_string()),
             _ => {}
         }
     }
@@ -251,6 +253,36 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
     let Some(ask) = see.model.probe.row("question").map(|id| id.parse().unwrap()) else { return };
     let asked = Asked::Terminal(AskedInTerminal { question: Line::new("Go on?").unwrap() });
     all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
+}
+
+/// Each with its answer, if that has come.
+fn questions_of(model: &Model, agent: AgentId) -> impl Iterator<Item = (String, Option<String>)> {
+    let all = model.probe.live("owed").unwrap_or_default().to_string();
+    let its: Vec<_> =
+        all.lines().filter_map(|line| line.strip_prefix(&format!("{agent} "))).map(|line| line.split_once(' ').map_or((line.into(), None), |(mail, said)| (mail.into(), Some(said.into())))).collect();
+    its.into_iter()
+}
+/// The domains that stand above `activity`: `live["tab_9"]` is a tab without an agent, like `working The shell`, and a line `agt_1 mail_3`
+/// in `live["owed"]` is a question of agent 1 that is still to be answered. With an answer behind it, that has come: `agt_1 mail_3 Yes`.
+pub struct Above;
+impl activity::Tabs for Above {
+    fn look(&self, see: &See<'_>, tab: TabId) -> Option<activity::Tab> {
+        let (mark, title) = see.model.probe.live(&tab.to_string())?.split_once(' ').expect("a dot and a title");
+        let is = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
+        Some(activity::Tab { mark: serde_json::from_value(mark.into()).unwrap(), title: Line::new(title).unwrap(), target: Target::new(Reach::OwnSession, is) })
+    }
+}
+impl activity::Answered for Above {
+    fn answer(&self, model: &Model, agent: AgentId, to: &MailId) -> Answer {
+        let its = questions_of(model, agent).find(|(mail, _)| *mail == to.to_string());
+        its.map_or(Answer::NotYours, |(_, said)| match said {
+            None => Answer::ToCome,
+            Some(said) => Answer::Over(ReplyNews { mail: *to, from: agent, reply: Reply::Text(Text::new(said).unwrap()) }),
+        })
+    }
+    fn is_owed(&self, model: &Model, agent: AgentId) -> bool {
+        questions_of(model, agent).any(|(_, said)| said.is_none())
+    }
 }
 
 /// One view is there or isn't, as `recoverable` says, whoever makes it.

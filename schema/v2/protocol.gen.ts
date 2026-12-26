@@ -10,7 +10,8 @@ export const CHUNK_BYTES_MAX = 65536;
 export const VIEWS_BYTES_MAX = 268435456;
 export const DOC_BYTES_MAX = 20971520;
 export const IMAGE_BYTES_MAX = 20971520;
-export const GRID_MAX = 4096;
+export const COLUMNS_MAX = 2000;
+export const ROWS_MAX = 1000;
 export const DOC_EDIT_BYTES_MAX = 1048576;
 export const DOC_OPS_MAX = 1000;
 
@@ -755,13 +756,13 @@ export type AccountSetting = { account?: AccountName, };
  */
 export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
 /**
- * `rev`: the core counts it up with each change of what is `asked`.
+ * `rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.
  */
-export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, };
+export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: boolean, };
 /**
- * `rev`: of the item the user saw, so an answer to an older one is refused.
+ * `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.
  */
-export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: Count, chosen?: Array<Line>, text?: Text, };
+export type ActionItemAnswer = { agent: AgentRef, item: Line, rev?: Count, chosen?: Array<number>, text?: Text, };
 /**
  * The caller's own.
  */
@@ -772,10 +773,10 @@ export type ActionItemList = Record<symbol, never>;
 export type ActionItemListReply = { items: Array<ActionItem>, };
 /**
  * One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they
- * are. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything
+ * are. `item`: the agent's own name for it. `only_options`: as in `ask_user`. `otherwise`: what the agent does until there is an answer. If anything
  * is different from before, an answer that was there doesn't count any more, and the user is asked anew.
  */
-export type ActionItemSet = { item: Line, question: Line, context?: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, otherwise?: Text, };
+export type ActionItemSet = { item: Line, question: Line, context?: Text, options?: Array<AskOption>, several?: boolean, only_options?: boolean, otherwise?: Text, };
 export type ActionItemState = { "state": "open" } & ItemOpen | { "state": "answered" } & ItemAnswered | { "state": "withdrawn" } & ItemWithdrawn;
 /**
  * The user needn't answer it any more. It stays in the list as withdrawn.
@@ -842,9 +843,9 @@ export type AgentInboxReply = { mail: Array<MailRow>, };
 export type AgentInstall = { harness: HarnessId, action: InstallAction, command?: Line, };
 export type AgentList = { project?: ProjectId, };
 /**
- * `watching`: what the caller watches.
+ * `watching`: what the caller watches. `level`: how much an agent like the caller may do where it is.
  */
-export type AgentListReply = { agents: Array<AgentRow>, watching?: Array<WatchRow>, };
+export type AgentListReply = { agents: Array<AgentRow>, watching?: Array<WatchRow>, level?: Level, };
 export type AgentMailApprove = { mail: MailId, };
 export type AgentMailCancel = { mail: MailId, };
 export type AgentMailDrop = { mail: MailId, };
@@ -895,7 +896,8 @@ export type AgentReply = { mail: MailId, text: SomeText, };
  * can come after a later one. Of each thing the newest word counts, and a task whose end comes before its
  * beginning is never shown (`activity`).
  * `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
- * that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
+ * that can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can
+ * put a text: what is `quiet` begins no turn itself, and goes along with that one.
  * **Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over
  * another link is refused with `not_now`, and nothing of it counts.
  * **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
@@ -1002,7 +1004,7 @@ export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin:
 /**
  * Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
  * any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
- * ask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.
+ * ask for. `agent` can be a tab in which there is none, like a shell's: then it goes by its dot. Without `on`: all of it.
  */
 export type AgentWatch = { agent: AgentRef, on?: [WatchedFor, ...Array<WatchedFor>], };
 export type AllAgents = { harness: HarnessId, };
@@ -1010,7 +1012,12 @@ export type AllAgents = { harness: HarnessId, };
  * The answer to a `call`.
  */
 export type Answer = { call: Count, answer: Final, };
-export type AnswerNews = { ask: AskId, answer: Text, };
+/**
+ * The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want
+ * to answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each
+ * stands what was `chosen`. `text_gone`: they had written something, and Deckhand doesn't keep it once the agent was shown it.
+ */
+export type AnswerNews = { ask: AskId, question: Text, chosen: Array<Line>, text?: Text, part?: number, parts?: number, text_gone?: boolean, };
 export type AnsweredDetail = { mail: MailId, text: Text, };
 export type AnsweredRequest = { answer: Replied, };
 /**
@@ -1095,13 +1102,17 @@ export type AsSession = { project?: ProjectId, };
  */
 export type AsTab = { session?: SessionId, reason?: Line, };
 /**
- * What the user says to an agent's `ask_user`.
+ * What the user says to an agent's `ask_user`. `chosen`: the options by their places in the question, the first is 0. What they are
+ * called can be cut for whoever reads it here. With nothing of both they let the question go, and the agent is told so (`declined`).
  */
-export type AskAnswer = { ask: AskId, chosen?: Array<Line>, text?: Text, };
+export type AskAnswer = { ask: AskId, chosen?: Array<number>, text?: Text, };
 export type AskId = `ask_${number}` | `ask_${number}@${string}`;
 export type AskOption = { label: Line, about?: Line, };
 export type AskRow = { ask: AskId, by: Caller, at: Wall, asked: Asked, until?: Wall, project?: ProjectId, session?: SessionId, tab?: TabId, };
-export type AskUser = { question: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, timeout_ms?: Positive, };
+/**
+ * The user may always write an answer of their own, unless there are `options` and it is `only_options`.
+ */
+export type AskUser = { question: Text, options?: Array<AskOption>, several?: boolean, only_options?: boolean, timeout_ms?: Positive, };
 export type AskUserReply = { ask: AskId, chosen: Array<Line>, text?: Text, };
 export type Asked = { "kind": "confirm" } & AskedToConfirm | { "kind": "question" } & AskedByAgent | { "kind": "terminal" } & AskedInTerminal | { "kind": "plugin" } & AskedByPlugin;
 export type AskedByAgent = { question: Text, options: Array<AskOption>, several: boolean, free_text: boolean, };
@@ -1850,9 +1861,10 @@ export type GrantUndoGroup = { group: ChangeId, };
  */
 export type GrantsReply = { grants: Array<GrantRow>, groups: Array<GrantGroupRow>, propose_only?: Line, problem?: Line, };
 /**
- * A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.
+ * A terminal's size: columns and rows, 1 to `COLUMNS_MAX` and `ROWS_MAX`, and the pixels of the screen that all of
+ * them together take: a cell needn't be whole pixels. 0 pixels: nobody knows.
  */
-export type Grid = { cols: number, rows: number, cell_w: number, cell_h: number, };
+export type Grid = { cols: number, rows: number, width: number, height: number, };
 /**
  * One item handed to a session of its own. `key`: the job's own name for it.
  */
@@ -2078,6 +2090,11 @@ export type LedgerReply = { changes: Array<LedgerRow>, after?: ChangeId, unreada
 export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, at: Wall, undoable: boolean, by?: Caller, paths?: Array<Line>, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, undone_with?: Array<ChangeId>, };
 export type LedgerState = "active" | "pending" | "reverted" | "changed_outside";
 export type LedgerUndo = { what: UndoWhat, };
+/**
+ * Too much waited for this agent, so the oldest of it went: so many pieces of news. No answer and no message that expects one was
+ * among them.
+ */
+export type LeftOutNews = { count: Count, };
 export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
 /**
  * How careful Deckhand is. In order: a later one allows more. It holds beside a matrix that was changed
@@ -2179,8 +2196,14 @@ export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
 export type MachineState = "here" | "connecting" | "online" | "stale" | "reconnecting" | "offline" | "needs_login" | "needs_update" | "not_installed" | "refused" | "unsupported" | "updating";
 export type MachineUpdate = { machine: MachineId, cancel?: boolean, };
 export type MailId = `mail_${number}` | `mail_${number}@${string}`;
-export type MailNews = { mail: MailId, from: AgentId, title: Line, text: Text, expects_reply: boolean, };
-export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
+/**
+ * `images`: how many pictures there are. `agent.inbox` has them.
+ */
+export type MailNews = { mail: MailId, from: Sender, text: Text, expects_reply: boolean, images?: Count, };
+/**
+ * `text` and `images`: only of the one that was asked for.
+ */
+export type MailRow = { mail: MailId, from: Sender, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, images?: Array<ImageData>, expires?: Wall, };
 export type MailState = "queued" | "awaiting_approval" | "delivered" | "read" | "answered" | "expired" | "cancelled" | "dropped";
 export type ManagedOnly = { everywhere: boolean, here: Inherited, on: boolean, };
 /**
@@ -2202,6 +2225,10 @@ export type ManifestPane = { id: Line, title: Line, kind: PaneKind, entry?: Line
  * `unseen` stays beside it, since an error or a question can be unseen, too.
  */
 export type Mark = "waiting" | "error" | "unseen" | "question" | "working" | "exited" | "quiet";
+/**
+ * Lines of a task that runs, which its agent watches for. `more`: so many others there were.
+ */
+export type MatchedNews = { task: TaskRow, lines: Array<Line>, more?: Count, };
 export type MemoryForget = { note: NoteRef, };
 /**
  * `open`: what `memory.open` takes.
@@ -2294,13 +2321,14 @@ export type NewProject = { "kind": "folder" } & FolderProject | { "kind": "dock"
 export type NewShell = { size?: StartSize, };
 /**
  * `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
- * only with the same number.
+ * only with the same number. `quiet`: it begins no turn and ends no `wait` for something else. It goes along with the next one
+ * that isn't, with the agent's next prompt, or with the answer to its next `wait`.
  */
-export type News = { seq: Count, at: Wall, news: NewsItem, };
+export type News = { seq: Count, at: Wall, news: NewsItem, quiet?: boolean, };
 /**
  * Something an agent is told, by `wait` or as a notice, never both.
  */
-export type NewsItem = { "kind": "task" } & TaskNews | { "kind": "agent" } & AgentNews | { "kind": "reply" } & ReplyNews | { "kind": "mail" } & MailNews | { "kind": "answer" } & AnswerNews | { "kind": "action_item" } & ItemNews | { "kind": "time" } & TimeNews | { "kind": "stalled" } & StalledNews | { "kind": "watch" } & WatchNews;
+export type NewsItem = { "kind": "task" } & TaskNews | { "kind": "matched" } & MatchedNews | { "kind": "agent" } & AgentNews | { "kind": "reply" } & ReplyNews | { "kind": "mail" } & MailNews | { "kind": "answer" } & AnswerNews | { "kind": "action_item" } & ItemNews | { "kind": "time" } & TimeNews | { "kind": "stalled" } & StalledNews | { "kind": "watch" } & WatchNews | { "kind": "left_out" } & LeftOutNews;
 export type NewsMessage = { news: Array<News>, };
 /**
  * The agent was shown all news up to this one.
@@ -2308,6 +2336,10 @@ export type NewsMessage = { news: Array<News>, };
 export type NewsSeen = { seq: Count, };
 export type NoAnswer = Record<symbol, never>;
 export type NoPlanLimits = { paid_by: PaidBy, };
+/**
+ * Why nobody answers a question to another agent.
+ */
+export type NoReply = "expired" | "declined" | "gone";
 /**
  * Its tab is there again after a restart, and it starts when it is shown.
  */
@@ -2825,6 +2857,9 @@ export type ProjectSelect = { project: ProjectId, };
 export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
 export type PromptKind = "text" | "confirm" | "choice";
 export type PromptReply = { path: HostPath, change: ChangeId, };
+/**
+ * `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
+ */
 export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
 /**
  * `scope`: all of it, instead of the one it was proposed with. Without it, that one.
@@ -2900,14 +2935,18 @@ export type Removing = "checking" | "removing";
  * what it is, and its ids are seen like those of any other answer.
  */
 export type Replied = { "command": "state.get", "reply": StateGetReply } | { "command": "help", "reply": HelpReply } | { "command": "project.add", "reply": ProjectReply } | { "command": "project.select", "reply": Done } | { "command": "project.rename", "reply": Done } | { "command": "project.forget_missing", "reply": CountReply } | { "command": "project.rescan", "reply": Done } | { "command": "workspace.open", "reply": SessionReply } | { "command": "workspace.forget", "reply": Done } | { "command": "folder.set", "reply": Done } | { "command": "worktree.list", "reply": WorktreeListReply } | { "command": "worktree.remove", "reply": Done } | { "command": "worktree.session", "reply": SessionReply } | { "command": "session.open", "reply": SessionReply } | { "command": "session.focus", "reply": Done } | { "command": "session.show_none", "reply": Done } | { "command": "session.next_needing_you", "reply": NeedingYouReply } | { "command": "session.close", "reply": Done } | { "command": "session.hide", "reply": Done } | { "command": "session.pin", "reply": Done } | { "command": "session.mark_unread", "reply": Done } | { "command": "session.mark_all_read", "reply": CountReply } | { "command": "conversation.search", "reply": ConversationSearchReply } | { "command": "conversation.info", "reply": ConversationInfoReply } | { "command": "conversation.rename", "reply": Done } | { "command": "conversation.resume_copy", "reply": SessionReply } | { "command": "conversation.receive_copy", "reply": ConversationReceiveCopyReply } | { "command": "shell.open", "reply": TabReply } | { "command": "tab.close", "reply": Done } | { "command": "tab.focus", "reply": Done } | { "command": "tab.keep", "reply": Done } | { "command": "tab.move", "reply": Done } | { "command": "pane.split", "reply": PaneReply } | { "command": "pane.close", "reply": Done } | { "command": "pane.focus", "reply": Done } | { "command": "pane.resize", "reply": Done } | { "command": "pane.equalize", "reply": Done } | { "command": "pane.zoom", "reply": Done } | { "command": "terminal.copy_selection", "reply": Done } | { "command": "terminal.open_link", "reply": Done } | { "command": "terminal.send_text", "reply": Done } | { "command": "view.focus", "reply": Done } | { "command": "view.layout", "reply": Done } | { "command": "view.panel", "reply": Done } | { "command": "view.panel_collapse", "reply": Done } | { "command": "view.sidebar", "reply": Done } | { "command": "view.fold", "reply": Done } | { "command": "view.expand_row", "reply": Done } | { "command": "view.sort", "reply": Done } | { "command": "view.filter", "reply": Done } | { "command": "view.left_tab", "reply": Done } | { "command": "view.page_detail", "reply": Done } | { "command": "view.job_form", "reply": Done } | { "command": "atlas.show", "reply": Done } | { "command": "atlas.start", "reply": SessionReply } | { "command": "atlas.pick_model", "reply": Done } | { "command": "atlas.set_model", "reply": Done } | { "command": "atlas.set_name", "reply": Done } | { "command": "atlas.overview", "reply": AtlasOverviewReply } | { "command": "atlas.draft", "reply": AtlasDraftReply } | { "command": "notice.list", "reply": NoticeListReply } | { "command": "notice.mark_read", "reply": Done } | { "command": "notice.clear", "reply": Done } | { "command": "notice.post", "reply": Done } | { "command": "confirm.accept", "reply": Done } | { "command": "confirm.cancel", "reply": Done } | { "command": "ask.answer", "reply": Done } | { "command": "request.cancel", "reply": Done } | { "command": "request.outcome", "reply": RequestOutcomeReply } | { "command": "setting.set", "reply": Done } | { "command": "policy.set", "reply": Done } | { "command": "standing_approval.add", "reply": Done } | { "command": "standing_approval.revoke", "reply": Done } | { "command": "setup.open", "reply": Done } | { "command": "setup.refresh_shell_env", "reply": Done } | { "command": "quit", "reply": Done } | { "command": "token.copy_control", "reply": Done } | { "command": "update.check", "reply": Done } | { "command": "update.skip", "reply": Done } | { "command": "update.later", "reply": Done } | { "command": "update.download", "reply": Done } | { "command": "update.install", "reply": Done } | { "command": "update.set_check", "reply": Done } | { "command": "holder.replace", "reply": Done } | { "command": "holder.recover", "reply": Done } | { "command": "holder.restart", "reply": Done } | { "command": "usage.refresh", "reply": UsageReply } | { "command": "usage.set_sources", "reply": Done } | { "command": "web.set_access", "reply": Done } | { "command": "web.set_listen", "reply": Done } | { "command": "web.pair", "reply": WebPairReply } | { "command": "web.devices", "reply": WebDevicesReply } | { "command": "web.revoke", "reply": Done } | { "command": "machine.set_enabled", "reply": Done } | { "command": "machine.set_reachable", "reply": Done } | { "command": "machine.pair", "reply": MachineReply } | { "command": "machine.update", "reply": Done } | { "command": "machine.repair", "reply": Done } | { "command": "machine.remove", "reply": Done } | { "command": "machine.rename", "reply": Done } | { "command": "machine.connect", "reply": Done } | { "command": "machine.open_page", "reply": TabReply } | { "command": "agent.start", "reply": AgentStarted } | { "command": "agent.resume", "reply": AgentStarted } | { "command": "agent.stop", "reply": Done } | { "command": "agent.restart", "reply": AgentSetReply } | { "command": "agent.reload", "reply": AgentSetReply } | { "command": "agent.reload_later", "reply": Done } | { "command": "agent.dismiss_banner", "reply": Done } | { "command": "agent.send", "reply": AgentSendReply } | { "command": "agent.reply", "reply": Done } | { "command": "agent.status", "reply": AgentStatusReply } | { "command": "agent.list", "reply": AgentListReply } | { "command": "agent.watch", "reply": WatchReply } | { "command": "agent.unwatch", "reply": WatchReply } | { "command": "agent.inbox", "reply": AgentInboxReply } | { "command": "agent.mail_approve", "reply": Done } | { "command": "agent.mail_cancel", "reply": Done } | { "command": "agent.mail_drop", "reply": Done } | { "command": "agent.mute", "reply": Done } | { "command": "agent.held", "reply": Done } | { "command": "wait", "reply": WaitReply } | { "command": "ask_user", "reply": AskUserReply } | { "command": "agent.account.add", "reply": AccountReply } | { "command": "agent.account.remove", "reply": Done } | { "command": "agent.account.rename", "reply": Done } | { "command": "agent.account.set_default", "reply": Done } | { "command": "agent.install", "reply": OpenedReply } | { "command": "agent.configure", "reply": ChangeReply } | { "command": "agent.configure_reset", "reply": ChangeReply } | { "command": "agent.extension", "reply": Done } | { "command": "agent.capabilities", "reply": AgentCapabilitiesReply } | { "command": "agent.rule.list", "reply": AgentRuleListReply } | { "command": "agent.rule.set", "reply": AgentRuleReply } | { "command": "agent.rule.approve", "reply": Done } | { "command": "agent.rule.reject", "reply": Done } | { "command": "agent.rule.remove", "reply": Done } | { "command": "agent.report", "reply": ReportReply } | { "command": "panel.set", "reply": Done } | { "command": "panel.remove", "reply": Done } | { "command": "panel.action", "reply": PanelActionReply } | { "command": "action_item.set", "reply": Done } | { "command": "action_item.withdraw", "reply": Done } | { "command": "action_item.list", "reply": ActionItemListReply } | { "command": "action_item.answer", "reply": Done } | { "command": "comment.add", "reply": CommentReply } | { "command": "comment.edit", "reply": Done } | { "command": "comment.delete", "reply": Done } | { "command": "comment.resolve", "reply": Done } | { "command": "comment.clear", "reply": Done } | { "command": "comment.send", "reply": Done } | { "command": "comment.keep", "reply": Done } | { "command": "comment.list", "reply": CommentListReply } | { "command": "comment.take", "reply": CommentTakeReply } | { "command": "file.list", "reply": FileListReply } | { "command": "file.find", "reply": FileFindReply } | { "command": "file.search", "reply": Done } | { "command": "file.create", "reply": PathReply } | { "command": "file.create_folder", "reply": PathReply } | { "command": "file.move", "reply": PathReply } | { "command": "file.copy", "reply": FileCopyReply } | { "command": "file.trash", "reply": FileTrashReply } | { "command": "file.restore", "reply": PathReply } | { "command": "file.reveal_outside", "reply": Done } | { "command": "file.copy_path", "reply": Done } | { "command": "file.open", "reply": TabReply } | { "command": "file.show", "reply": FileShowReply } | { "command": "file_tree.expand", "reply": Done } | { "command": "file_tree.collapse_all", "reply": Done } | { "command": "file_tree.reveal", "reply": Done } | { "command": "file_tree.set_root", "reply": Done } | { "command": "file_tree.filter", "reply": Done } | { "command": "file_tree.hide_ignored", "reply": Done } | { "command": "file_tree.page", "reply": Done } | { "command": "doc.open", "reply": DocOpenReply } | { "command": "doc.edit", "reply": DocEditReply } | { "command": "doc.save", "reply": DocSaveReply } | { "command": "doc.reload", "reply": DocRevReply } | { "command": "doc.keep", "reply": Done } | { "command": "doc.compare", "reply": DocCompareReply } | { "command": "doc.undo", "reply": DocRevReply } | { "command": "doc.redo", "reply": DocRevReply } | { "command": "doc.close", "reply": DocCloseReply } | { "command": "doc.recover", "reply": DocRecoverReply } | { "command": "doc.image", "reply": DocImageReply } | { "command": "doc.state", "reply": DocStateReply } | { "command": "doc.goto", "reply": Done } | { "command": "doc.wrap", "reply": Done } | { "command": "doc.open_markdown", "reply": TabReply } | { "command": "doc.view_source", "reply": Done } | { "command": "doc.scroll", "reply": Done } | { "command": "doc.follow_link", "reply": OpenedReply } | { "command": "changes.open", "reply": TabReply } | { "command": "changes.list", "reply": ChangesListReply } | { "command": "changes.select", "reply": Done } | { "command": "changes.stage", "reply": Done } | { "command": "changes.unstage", "reply": Done } | { "command": "changes.discard", "reply": Done } | { "command": "changes.commit", "reply": Done } | { "command": "changes.diff_file", "reply": TabReply } | { "command": "dock.create", "reply": DockReply } | { "command": "dock.list", "reply": DockListReply } | { "command": "dock.add_resource", "reply": DockReply } | { "command": "dock.remove_resource", "reply": DockReply } | { "command": "dock.recipe_save", "reply": RecipeReply } | { "command": "dock.recipe_delete", "reply": Done } | { "command": "browser.open", "reply": TabReply } | { "command": "browser.navigate", "reply": Done } | { "command": "browser.back", "reply": Done } | { "command": "browser.forward", "reply": Done } | { "command": "browser.reload", "reply": Done } | { "command": "browser.stop", "reply": Done } | { "command": "browser.tabs", "reply": BrowserTabsReply } | { "command": "browser.read", "reply": BrowserReadReply } | { "command": "browser.screenshot", "reply": ScreenshotReply } | { "command": "browser.wait", "reply": BrowserWaitReply } | { "command": "browser.console", "reply": PageLogReply } | { "command": "browser.network", "reply": PageNetworkReply } | { "command": "browser.click", "reply": PointerReply } | { "command": "browser.hover", "reply": PointerReply } | { "command": "browser.type", "reply": TypeReply } | { "command": "browser.press", "reply": PressReply } | { "command": "browser.scroll", "reply": ScrollReply } | { "command": "browser.select", "reply": SelectReply } | { "command": "browser.upload", "reply": UploadReply } | { "command": "browser.zoom", "reply": Done } | { "command": "browser.find", "reply": Done } | { "command": "browser.find_close", "reply": Done } | { "command": "browser.edit", "reply": Done } | { "command": "browser.devtools", "reply": Done } | { "command": "browser.open_outside", "reply": Done } | { "command": "browser.download", "reply": Done } | { "command": "browser.answer_dialog", "reply": Done } | { "command": "browser.answer_permission", "reply": Done } | { "command": "browser.answer_popup", "reply": PopupReply } | { "command": "browser.answer_upload", "reply": Done } | { "command": "browser.stop_agent", "reply": Done } | { "command": "browser.take_over", "reply": Done } | { "command": "app.open", "reply": TabReply } | { "command": "app.list", "reply": AppListReply } | { "command": "app.restart", "reply": Done } | { "command": "app.input", "reply": CountReply } | { "command": "app.events", "reply": AppEventsReply } | { "command": "app.call", "reply": AppCallReply } | { "command": "app.screenshot", "reply": AppScreenshotReply } | { "command": "app.inspect", "reply": Done } | { "command": "memory.search", "reply": MemorySearchReply } | { "command": "memory.open", "reply": MemoryOpenReply } | { "command": "memory.note", "reply": NoteReply } | { "command": "memory.forget", "reply": ForgetReply } | { "command": "memory.pin", "reply": NoteReply } | { "command": "memory.lock", "reply": NoteReply } | { "command": "memory.move", "reply": NoteReply } | { "command": "memory.sql", "reply": SqlReply } | { "command": "memory.rebuild", "reply": Done } | { "command": "memory.set_enabled", "reply": Done } | { "command": "memory.set_retention", "reply": Done } | { "command": "memory.link_projects", "reply": Done } | { "command": "skill.list", "reply": SkillListReply } | { "command": "skill.write", "reply": SkillReply } | { "command": "skill.lint", "reply": LintReply } | { "command": "skill.graduate", "reply": SkillReply } | { "command": "skill.scope", "reply": SkillReply } | { "command": "skill.trust", "reply": SkillsTrusted } | { "command": "skill.verify", "reply": SkillVerifyReply } | { "command": "skill.remove", "reply": AdoptReply } | { "command": "skill.purge", "reply": Done } | { "command": "skill.record_use", "reply": Done } | { "command": "skill.adopt", "reply": AdoptReply } | { "command": "agent.profile.list", "reply": AgentProfileListReply } | { "command": "agent.profile.set", "reply": ProfileReply } | { "command": "agent.profile.create", "reply": ProfileReply } | { "command": "agent.profile.clone", "reply": ProfileReply } | { "command": "agent.profile.remove", "reply": ProfileReply } | { "command": "agent.profile.archive", "reply": ProfileReply } | { "command": "agent.profile.purge", "reply": Done } | { "command": "agent.profile.adopt", "reply": AdoptReply } | { "command": "library.instructions", "reply": InstructionsReply } | { "command": "library.instructions_set", "reply": InstructionReply } | { "command": "library.instructions_adopt", "reply": AdoptReply } | { "command": "library.instruction_plan", "reply": InstructionPlanReply } | { "command": "library.instruction_apply", "reply": InstructionPlanReply } | { "command": "library.tools", "reply": ToolsReply } | { "command": "library.tool_activate", "reply": ChangeReply } | { "command": "library.tool_policy", "reply": ChangeReply } | { "command": "library.prompt_create", "reply": PromptReply } | { "command": "library.template_save", "reply": TemplateReply } | { "command": "library.template_apply", "reply": TemplateReply } | { "command": "library.template_sync", "reply": TemplateReply } | { "command": "library.template_unlink", "reply": ChangeReply } | { "command": "library.adoptions", "reply": AdoptionsReply } | { "command": "library.adoption_restore", "reply": Done } | { "command": "library.adoption_purge", "reply": Done } | { "command": "ledger.list", "reply": LedgerReply } | { "command": "ledger.check", "reply": LedgerCheckReply } | { "command": "ledger.record", "reply": ChangeReply } | { "command": "ledger.undo", "reply": UndoReply } | { "command": "proposal.list", "reply": ProposalsReply } | { "command": "proposal.approve", "reply": ProposalReply } | { "command": "proposal.dismiss", "reply": ProposalReply } | { "command": "proposal.rejected", "reply": RejectedReply } | { "command": "proposal.restore", "reply": Done } | { "command": "grant.create", "reply": GrantReply } | { "command": "grant.list", "reply": GrantsReply } | { "command": "grant.pause", "reply": Done } | { "command": "grant.resume", "reply": Done } | { "command": "grant.revoke", "reply": Done } | { "command": "grant.narrow", "reply": Done } | { "command": "grant.undo_group", "reply": UndoReply } | { "command": "job.list", "reply": JobListReply } | { "command": "job.runs", "reply": JobRunsReply } | { "command": "job.report", "reply": JobReportReply } | { "command": "job.follow_up", "reply": Done } | { "command": "job.run", "reply": JobReply } | { "command": "job.stop", "reply": CountReply } | { "command": "job.pause", "reply": Done } | { "command": "job.resume", "reply": Done } | { "command": "job.save", "reply": JobReply } | { "command": "job.create", "reply": JobReply } | { "command": "job.mark_read", "reply": Done } | { "command": "job.set_enabled", "reply": Done } | { "command": "job.trash", "reply": Done } | { "command": "job.set_owner", "reply": Done } | { "command": "job.open", "reply": OpenedReply } | { "command": "job.set_pi_path", "reply": Done } | { "command": "job.set_limits", "reply": Done } | { "command": "service.list", "reply": ServiceListReply } | { "command": "service.logs", "reply": ServiceLogsReply } | { "command": "service.start", "reply": ServiceStateReply } | { "command": "service.stop", "reply": ServiceStateReply } | { "command": "service.restart", "reply": ServiceStateReply } | { "command": "service.save", "reply": ServiceReply } | { "command": "service.delete", "reply": Done } | { "command": "plugin.list", "reply": PluginListReply } | { "command": "plugin.check", "reply": PluginListReply } | { "command": "plugin.reload", "reply": PluginListReply } | { "command": "plugin.propose", "reply": PluginReply } | { "command": "plugin.approve", "reply": PluginReply } | { "command": "plugin.approve_remote_panel", "reply": Done } | { "command": "plugin.revoke_remote_panel", "reply": Done } | { "command": "plugin.disable", "reply": PluginDisableReply } | { "command": "plugin.revert", "reply": PluginRevertReply } | { "command": "plugin.open", "reply": PluginOpenReply } | { "command": "plugin.set_enabled", "reply": Done } | { "command": "plugin.pause_all", "reply": Done } | { "command": "plugin.allow_hide_rows", "reply": Done } | { "command": "plugin.action", "reply": Done } | { "command": "plugin.register_action", "reply": Done } | { "command": "plugin.report", "reply": Done } | { "command": "plugin.prompt", "reply": PluginPromptAnswer } | { "command": "plugin.prompt_reply", "reply": Done } | { "command": "plugin.exec", "reply": ExecReply } | { "command": "plugin.exec_status", "reply": ExecStatusReply } | { "command": "plugin.exec_cancel", "reply": Done } | { "command": "plugin.bar_set", "reply": Done } | { "command": "plugin.bar_remove", "reply": Done } | { "command": "plugin.style_set", "reply": Done } | { "command": "plugin.style_clear", "reply": Done } | { "command": "plugin.store", "reply": StoreReply } | { "command": string, "reply"?: undefined };
-export type ReplyNews = { mail: MailId, from: AgentId, text: Text, };
+/**
+ * What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.
+ */
+export type ReplyNews = { mail: MailId, from: AgentId, } & ({ "text": Text } | { "without": NoReply });
 /**
  * For the integration that told it: the title the user gave the conversation, and the status line of their
  * own that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook
  * has printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told
- * when its conversation begins or goes on and after each compaction, in the answer to the report that says so.
+ * when its conversation begins or goes on and after each compaction, in the answer to the report that says so. `tasks`: each that
+ * this report began, and with `now` each that runs: an agent that knows only `sh1` can say `wait` with `task_7`.
  */
-export type ReportReply = { title?: Line, status_line?: Text, news?: Array<News>, context?: Text, };
+export type ReportReply = { title?: Line, status_line?: Text, news?: Array<News>, context?: Text, tasks?: Array<TaskNamed>, };
 /**
  * What a program in a tab says it is at.
  */
@@ -3009,6 +3048,10 @@ export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: bo
  */
 export type Selector = { "kind": "view" } & OneView | { "kind": "mirror" } & TheMirror;
 export type SelectorEvent = { selector: SomeLine, };
+/**
+ * Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.
+ */
+export type Sender = { agent: AgentId, harness: HarnessId, title: Line, tab?: TabId, conversation?: ConversationId, };
 export type Serial = string;
 export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };
 export type ServiceDelete = { service: ServiceId, };
@@ -3377,11 +3420,16 @@ export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?:
 export type TaskEndedFact = { task: Line, exit?: Exit, failed?: boolean, stopped?: boolean, message?: Line, result?: Text, output?: Text, warnings?: Array<Line>, file?: HostPath, };
 export type TaskId = `task_${number}` | `task_${number}@${string}`;
 export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
+/**
+ * `name`: the harness's own.
+ */
+export type TaskNamed = { name: Line, task: TaskId, };
 export type TaskNews = { task: TaskRow, };
 /**
- * It did something. `tool`: what a subagent is using.
+ * It did something. `tool`: what a subagent is using. `matched`: the lines that its agent watches for, which it is told of
+ * (`MatchedNews`), at most 20 in one report. `more_matched`: so many others did, too.
  */
-export type TaskOutputFact = { task: Line, tool?: Line, };
+export type TaskOutputFact = { task: Line, tool?: Line, matched?: Array<Line>, more_matched?: Count, };
 /**
  * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
  */
@@ -3416,29 +3464,41 @@ export type TemplateReply = { template: TemplateId, rev: number, change?: Change
  */
 export type TemplateRow = { template: TemplateId, rev: number, name: Line, harness: HarnessId, choices: Array<ToolChoice>, model?: Line, };
 /**
- * Shows a terminal on this client. `have`: what it still has of it.
+ * Shows a terminal on this client. `attach`: a number of the client's own, another one each time on a link. The answer
+ * names it. `have`: what it still has of it.
  */
-export type TerminalAttach = { tab: TabId, formats: Array<PictureFormat>, have?: StreamPlace, };
+export type TerminalAttach = { tab: TabId, attach: Count, formats: Array<PictureFormat>, have?: TerminalPlace, };
 /**
- * The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user
- * types goes on at `input`, so nothing that had arrived is typed again.
+ * The terminal is on `channel` now. Its bytes go on at `output`, or a snapshot comes first. What was typed there was taken
+ * up to `input`, and something was refused so many times. `takes`: whether anything typed is taken from now on. If not, the
+ * program reads no more, or only the window of its own machine may type.
  */
-export type TerminalAttached = { tab: TabId, channel: number, run: string, output: Count, input: Count, grid: Grid, };
+export type TerminalAttached = { tab: TabId, to: TerminalTo, channel: number, run: string, output: Count, input: Count, refused: Count, takes: boolean, grid: Grid, };
 export type TerminalCopySelection = { tab: TabId, };
 export type TerminalDetach = { tab: TabId, };
 /**
  * It can't be shown, or not any more.
  */
-export type TerminalGone = { tab: TabId, refusal: Refusal, };
+export type TerminalGone = { tab: TabId, to: TerminalTo, refusal: Refusal, };
 /**
  * `outside`: in the default browser instead of a tab.
  */
 export type TerminalOpenLink = { tab: TabId, url: WebAddress, outside?: boolean, };
 /**
+ * The `run` that `terminal.attached` named, how far the client has read, and how often it has heard that something typed
+ * was refused.
+ */
+export type TerminalPlace = { run: string, offset: Count, refused: Count, };
+/**
  * `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
  * input takes it only while nothing else could be meant by it.
  */
 export type TerminalSendText = { tab: TabId, text: Text, submit?: boolean, generated?: boolean, };
+/**
+ * Whom this is for: whoever sent that `terminal.attach`, or, if nobody asked, whoever has the terminal on that channel,
+ * which is over with it.
+ */
+export type TerminalTo = { "attach": Count } | { "channel": number };
 export type Text = string;
 export type TextEvent = { text: SomeLine, };
 export type TextSize = "small" | "medium" | "default" | "large";
@@ -3449,6 +3509,7 @@ export type TheseStyles = { "match": StyleMatch };
 export type TheseTools = { tools: [Line, ...Array<Line>], };
 export type Tick = Record<symbol, never>;
 export type TimeNews = Record<symbol, never>;
+export type TimerMs = number;
 /**
  * A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.
  */
@@ -3868,16 +3929,18 @@ actions?: ActionsView, };
 export type Wait = { any?: Array<WaitFor>, timeout_ms?: Positive, seen?: Count, };
 export type WaitAgent = { agent: AgentRef, };
 /**
- * Something that ends a `wait`. Without any, everything the caller started does.
+ * Something that ends a `wait`. Without any, everything the caller started does. `Task`: one of the caller's own, or the
+ * agent that this line of theirs is (`TaskRow::agent`).
  */
 export type WaitFor = { "kind": "task" } & WaitTask | { "kind": "agent" } & WaitAgent | { "kind": "reply" } & WaitMail | { "kind": "time" } & WaitTime;
 export type WaitMail = { mail: MailId, };
 /**
- * With no news: what still runs, or the last results if nothing does.
+ * With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the
+ * news, and the next `wait` has the rest at once. `more_running`: nor for so many of what runs, which `agent.status` has.
  */
-export type WaitReply = { news: Array<News>, running: Array<TaskRow>, last?: Array<News>, timed_out?: boolean, };
+export type WaitReply = { news: Array<News>, running: Array<TaskRow>, last?: Array<News>, timed_out?: boolean, more?: boolean, more_running?: number, };
 export type WaitTask = { task: TaskId, };
-export type WaitTime = { ms: Count, };
+export type WaitTime = { ms: TimerMs, };
 /**
  * Its turn is over, and work it will be woken by still runs.
  */

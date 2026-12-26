@@ -166,7 +166,7 @@ pub fn patience(command: &Command) -> Duration {
 /// In seconds, for most commands.
 pub const WAITS: u32 = 30;
 /// For what the user is asked: they can be away for days.
-const FOR_USER: u32 = 7 * 24 * 60 * 60;
+pub const FOR_USER: u32 = 7 * 24 * 60 * 60;
 
 /// What any command can be refused with.
 pub const EVERYWHERE: &[ErrorCode] = {
@@ -244,6 +244,8 @@ pub enum Takes {
     /// A long one. On a command line `-` stands for what is on its standard input.
     Long,
     Number,
+    /// A whole number from this to that. Only for what isn't a command of the core: such a one has a type for it.
+    Between(u32, u32),
     /// A day (`2026-12-24`), or a time (`2026-12-24T09:30:00+01:00`). Without a zone it is UTC.
     Time,
     /// Yes or no: `--on`, `--on=false`.

@@ -60,15 +60,15 @@ declare module "deckhand" {
    */
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
   /**
-   * `rev`: the core counts it up with each change of what is `asked`.
+   * `rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.
    */
-  export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, };
+  export type ActionItem = { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: boolean, };
   /**
    * One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they
-   * are. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything
+   * are. `item`: the agent's own name for it. `only_options`: as in `ask_user`. `otherwise`: what the agent does until there is an answer. If anything
    * is different from before, an answer that was there doesn't count any more, and the user is asked anew.
    */
-  export type ActionItemSet = { item: Line, question: Line, context?: Text, options?: Array<AskOption>, several?: boolean, free_text?: boolean, otherwise?: Text, };
+  export type ActionItemSet = { item: Line, question: Line, context?: Text, options?: Array<AskOption>, several?: boolean, only_options?: boolean, otherwise?: Text, };
   export type ActionItemState = { "state": "open" } & ItemOpen | { "state": "answered" } & ItemAnswered | { "state": "withdrawn" } & ItemWithdrawn;
   export type ActionsView = { can: Array<(CommandName | (string & {}))>, };
   /**
@@ -345,6 +345,10 @@ declare module "deckhand" {
    * waits for them.
    */
   export type Idle = { after?: TurnEnd, };
+  /**
+   * The picture's bytes in base64.
+   */
+  export type ImageData = { mime: Line, data: string, };
   export type Inherited = "inherit" | "on" | "off";
   /**
    * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
@@ -425,7 +429,10 @@ declare module "deckhand" {
   export type MachineStart = { machine: MachineId, rows: Array<StartRow>, };
   export type MachineState = "here" | "connecting" | "online" | "stale" | "reconnecting" | "offline" | "needs_login" | "needs_update" | "not_installed" | "refused" | "unsupported" | "updating";
   export type MailId = `mail_${number}` | `mail_${number}@${string}`;
-  export type MailRow = { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, expires?: Wall, };
+  /**
+   * `text` and `images`: only of the one that was asked for.
+   */
+  export type MailRow = { mail: MailId, from: Sender, bytes: Count, state: MailState, expects_reply: boolean, text?: Text, images?: Array<ImageData>, expires?: Wall, };
   export type MailState = "queued" | "awaiting_approval" | "delivered" | "read" | "answered" | "expired" | "cancelled" | "dropped";
   export type ManagedOnly = { everywhere: boolean, here: Inherited, on: boolean, };
   /**
@@ -664,6 +671,9 @@ declare module "deckhand" {
    * Where a project chose otherwise.
    */
   export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
+  /**
+   * `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
+   */
   export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
   export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
   /**
@@ -732,6 +742,10 @@ declare module "deckhand" {
   export type SearchHit = { path: string, line: number, text: string, };
   export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
+  /**
+   * Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.
+   */
+  export type Sender = { agent: AgentId, harness: HarnessId, title: Line, tab?: TabId, conversation?: ConversationId, };
   export type Serial = string;
   export type ServiceChanged = { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: number, last_exit?: Outcome, exit?: Exit, };
   export type ServiceHealth = "none" | "unknown" | "ok" | "failing";

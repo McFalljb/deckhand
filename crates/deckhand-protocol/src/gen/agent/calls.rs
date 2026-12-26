@@ -121,7 +121,7 @@ fn without(call: &Args, name: &str) -> Args {
 }
 
 /// The numbers at which a type can end, and one that isn't whole.
-const NUMBERS: [&str; 12] = ["-1", "0", "1", "1.0", "0.5", "1.5", "255", "256", "4294967295", "4294967296", "9007199254740991", "9007199254740992"];
+const NUMBERS: [&str; 16] = ["-1", "0", "1", "1.0", "0.5", "1.5", "255", "256", "59999", "60000", "3600000", "3600001", "4294967295", "4294967296", "9007199254740991", "9007199254740992"];
 
 /// Texts at which some type ends: one line and the longest there is, and what looks like something else.
 fn texts() -> Vec<(&'static str, Value)> {
@@ -135,7 +135,7 @@ fn others(arg: &Arg, right: &Value) -> Vec<(&'static str, Value)> {
     let one = right.as_array().and_then(|several| several.first()).filter(|_| matches!(arg.many, Many::Commas | Many::Again)).unwrap_or(right);
     let mut of_one = vec![("nothing", Value::Null), ("something else", json!({ "no": [] }))];
     of_one.extend(match arg.takes {
-        Takes::Number => {
+        Takes::Number | Takes::Between(..) => {
             let numbers = NUMBERS.map(|number| ("another number", serde_json::from_str(number).expect("a number")));
             numbers.into_iter().chain([("a number as a text", json!(one.to_string())), ("a text", json!("soon")), ("a yes", json!(true))]).collect()
         }
@@ -269,7 +269,7 @@ fn example(entry: &Entry) -> Args {
         let value: Value = value.read().expect("it was written here");
         let value = match (of(&name).many, of(&name).takes, value.as_str()) {
             (Many::Commas, _, Some(several)) => several.split(',').collect(),
-            (_, Takes::Number, Some(number)) => serde_json::from_str(number).expect("a number"),
+            (_, Takes::Number | Takes::Between(..), Some(number)) => serde_json::from_str(number).expect("a number"),
             _ => value,
         };
         (name, value)
@@ -304,7 +304,9 @@ fn values(command: CommandName, arg: &Arg) -> Vec<Value> {
         Takes::Time => vec![json!("2026-12-24")],
         Takes::Numbers(names) => vec![json!(vec!["40"; names.len()].join(","))],
         Takes::TextOr(_) => vec![json!("Here"), json!({ "label": "There", "about": "as before" })],
-        Takes::Number => vec![json!(3), json!(400), json!(0.5)],
+        // (how long a timer lasts is a minute at least)
+        Takes::Number => vec![json!(3), json!(400), json!(0.5), json!(60_000)],
+        Takes::Between(least, most) => vec![json!(least), json!(most)],
         Takes::Truth => vec![json!(true), json!(false)],
         Takes::Mark(_) => vec![json!(true)],
         Takes::Word(words) => words.iter().map(|word| json!(word)).collect(),

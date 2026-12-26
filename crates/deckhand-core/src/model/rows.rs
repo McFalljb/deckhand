@@ -15,7 +15,7 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    ops::{Deref, DerefMut},
+    ops::{Deref, DerefMut, RangeBounds},
 };
 
 use deckhand_protocol::error::{ErrorCode, Refusal};
@@ -50,6 +50,10 @@ impl<K: Ord + Clone, V: Clone + PartialEq> Rows<K, V> {
     }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&K, &V)> {
         self.all().iter()
+    }
+    /// Those with such keys, and it looks at no others.
+    pub fn range(&self, keys: impl RangeBounds<K>) -> std::collections::btree_map::Range<'_, K, V> {
+        self.all().range(keys)
     }
     pub fn len(&self) -> usize {
         self.all().len()

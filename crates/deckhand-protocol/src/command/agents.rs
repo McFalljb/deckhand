@@ -5,15 +5,14 @@ use std::collections::BTreeMap;
 use super::{desk::StartSize, library::Speaker};
 use crate::{
     activity::{Exit, NonEmpty},
-    agent::{AgentRef, AgentRow, ConversationFact, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
+    agent::{AgentRef, AgentRow, ConversationFact, Fact, News, Sender, TaskRow, WaitFor, Watched, WatchedFor},
     caller::{Caller, Placement},
-    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, ProjectId, RuleId, SessionId, TabId},
+    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, ProjectId, RuleId, SessionId, TabId, TaskId},
     json::Json,
     macros::{args, choice, union, wire},
     number::{Count, Positive, Serial},
-    policy::Bounds,
+    policy::{Bounds, Level},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, SomeText, Text, Wall},
-    view::Mark,
     which::{OneTab, OrAll, Place},
 };
 
@@ -115,7 +114,7 @@ args! {
     pub struct AgentList { ; project: ProjectId }
     /// Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched
     /// any more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may
-    /// ask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.
+    /// ask for. `agent` can be a tab in which there is none, like a shell's: then it goes by its dot. Without `on`: all of it.
     pub struct AgentWatch { agent: AgentRef ; on: NonEmpty<WatchedFor> }
     pub struct AgentUnwatch { which: OrAll<OneAgent> }
     /// What was sent to the caller. With `mail`: that one, and it counts as read.
@@ -130,7 +129,8 @@ args! {
     /// `seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`
     /// of the same caller takes its place, and it ends with `cancelled`.
     pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: Positive, seen: Count }
-    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: Positive }
+    /// The user may always write an answer of their own, unless there are `options` and it is `only_options`.
+    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, only_options: bool, timeout_ms: Positive }
     pub struct AskOption { label: Line ; about: Line }
     /// The picture's bytes in base64.
     pub struct ImageData { mime: Line, data: String }
@@ -146,31 +146,26 @@ wire! {
     pub struct AgentStatusReply { agent: AgentRow ; result: Text, tail: Vec<SaidRow> }
     /// `turn`: as `memory.open` counts them, which has the rest. Of a tool: its call, and how what it gave back begins.
     pub struct SaidRow { turn: u32, speaker: Speaker, text: Text }
-    /// `watching`: what the caller watches.
-    pub struct AgentListReply { agents: Vec<AgentRow> ; watching: Vec<WatchRow> }
+    /// `watching`: what the caller watches. `level`: how much an agent like the caller may do where it is.
+    pub struct AgentListReply { agents: Vec<AgentRow> ; watching: Vec<WatchRow>, level: Level }
     /// What the caller watches now. `already`: what it asked for and is so at this moment, said here so that nothing happens
     /// unseen between a look and the watch. It isn't watched.
     pub struct WatchReply { watching: Vec<WatchRow> ; already: Vec<WatchedFor> }
     pub struct WatchRow { what: Watched, on: Vec<WatchedFor> }
     pub struct AgentInboxReply { mail: Vec<MailRow> }
-    pub struct MailRow { mail: MailId, from: AgentId, title: Line, bytes: Count, state: MailState, expects_reply: bool ; text: Text, expires: Wall }
-    /// With no news: what still runs, or the last results if nothing does.
-    pub struct WaitReply { news: Vec<News>, running: Vec<TaskRow> ; last: Vec<News>, timed_out: bool }
+    /// `text` and `images`: only of the one that was asked for.
+    pub struct MailRow { mail: MailId, from: Sender, bytes: Count, state: MailState, expects_reply: bool ; text: Text, images: Vec<ImageData>, expires: Wall }
+    /// With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the
+    /// news, and the next `wait` has the rest at once. `more_running`: nor for so many of what runs, which `agent.status` has.
+    pub struct WaitReply { news: Vec<News>, running: Vec<TaskRow> ; last: Vec<News>, timed_out: bool, more: bool, more_running: u32 }
     pub struct AskUserReply { ask: AskId, chosen: Vec<Line> ; text: Text }
 }
 
-impl WatchRow {
-    /// What the caller is told when the dot of a tab without an agent changes (`tab.changed`), if it is watched for that. When
-    /// several fit, what matters most: that it is gone, then that the user is needed.
-    pub fn told_by(&self, from: Mark, to: Mark) -> Option<WatchedFor> {
-        let fits = |wish: &WatchedFor| match wish {
-            WatchedFor::Exited => to == Mark::Exited,
-            WatchedFor::NeedsUser => matches!(to, Mark::Waiting | Mark::Question),
-            // (one that stopped with a question or an error, or is gone, is at work no longer)
-            WatchedFor::Finished => from == Mark::Working && !matches!(to, Mark::Working | Mark::Waiting),
-        };
-        [WatchedFor::Exited, WatchedFor::NeedsUser, WatchedFor::Finished].into_iter().find(|wish| self.on.contains(wish) && fits(wish))
-    }
+/// So many options has a question at most. More of them nobody reads.
+pub const OPTIONS_MAX: usize = 12;
+/// Whether the user may write an answer of their own to a question: always, unless an agent wants one of its options.
+pub fn may_write(options: Option<&[AskOption]>, only_options: Option<bool>) -> bool {
+    only_options != Some(true) || options.is_none_or(<[_]>::is_empty)
 }
 
 // ---- accounts, installing and configuring
@@ -256,7 +251,8 @@ args! {
     /// can come after a later one. Of each thing the newest word counts, and a task whose end comes before its
     /// beginning is never shown (`activity`).
     /// `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
-    /// that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
+    /// that can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can
+    /// put a text: what is `quiet` begins no turn itself, and goes along with that one.
     /// **Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over
     /// another link is refused with `not_now`, and nothing of it counts.
     /// **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
@@ -292,15 +288,15 @@ args! {
           tokens_in: Count, tokens_out: Count, tokens_cached: Count, context_used: Count, context_window: Count
     }
     /// One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they
-    /// are. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything
+    /// are. `item`: the agent's own name for it. `only_options`: as in `ask_user`. `otherwise`: what the agent does until there is an answer. If anything
     /// is different from before, an answer that was there doesn't count any more, and the user is asked anew.
-    pub struct ActionItemSet { item: Line, question: Line ; context: Text, options: Vec<AskOption>, several: bool, free_text: bool, otherwise: Text }
+    pub struct ActionItemSet { item: Line, question: Line ; context: Text, options: Vec<AskOption>, several: bool, only_options: bool, otherwise: Text }
     /// The user needn't answer it any more. It stays in the list as withdrawn.
     pub struct ActionItemWithdraw { item: Line }
     /// The caller's own.
     pub struct ActionItemList {}
-    /// `rev`: of the item the user saw, so an answer to an older one is refused.
-    pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<Line>, text: Text }
+    /// `rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.
+    pub struct ActionItemAnswer { agent: AgentRef, item: Line ; rev: Count, chosen: Vec<u32>, text: Text }
 }
 union! {
     "state"
@@ -311,8 +307,8 @@ union! {
     }
 }
 wire! {
-    /// `rev`: the core counts it up with each change of what is `asked`.
-    pub struct ActionItem { asked: ActionItemSet, rev: Count, state: ActionItemState }
+    /// `rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.
+    pub struct ActionItem { asked: ActionItemSet, rev: Count, state: ActionItemState, free_text: bool }
     pub struct ItemOpen {}
     /// A plugin is told that it was answered and not what: `chosen` is empty then, and there is no `text`. `shortened`:
     /// paths in `text` were cut for whoever reads it here, so it is nothing to edit.
@@ -323,8 +319,11 @@ wire! {
     /// For the integration that told it: the title the user gave the conversation, and the status line of their
     /// own that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook
     /// has printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told
-    /// when its conversation begins or goes on and after each compaction, in the answer to the report that says so.
-    pub struct ReportReply { ; title: Line, status_line: Text, news: Vec<News>, context: Text }
+    /// when its conversation begins or goes on and after each compaction, in the answer to the report that says so. `tasks`: each that
+    /// this report began, and with `now` each that runs: an agent that knows only `sh1` can say `wait` with `task_7`.
+    pub struct ReportReply { ; title: Line, status_line: Text, news: Vec<News>, context: Text, tasks: Vec<TaskNamed> }
+    /// `name`: the harness's own.
+    pub struct TaskNamed { name: Line, task: TaskId }
     /// `tab`: which one to show now.
     pub struct PanelActionReply { ; tab: TabId }
 }

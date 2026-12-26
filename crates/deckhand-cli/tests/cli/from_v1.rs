@@ -379,12 +379,12 @@ fn what_v1_showed_is_shown() {
         ("agent send tab_49 'what failed?' --expects-reply", json!({ "mail": "mail_3", "state": "queued", "expires": 1 }), vec!["mail_3", "queued", "expires"]),
         (
             "agent inbox",
-            json!({ "mail": [{ "mail": "mail_9", "from": "agt_52", "title": "evil title", "bytes": 42, "state": "delivered", "expects_reply": true }] }),
-            vec!["mail_9", "agt_52", "\"evil title\"", "bytes 42", "expects_reply"],
+            json!({ "mail": [{ "mail": "mail_9", "from": { "agent": "agt_52", "harness": "pi", "title": "evil title", "tab": "tab_50" }, "bytes": 42, "state": "delivered", "expects_reply": true }] }),
+            vec!["mail_9", "agt_52", "tab_50", "\"evil title\"", "bytes 42", "expects_reply"],
         ),
         (
             "agent inbox mail_9",
-            json!({ "mail": [{ "mail": "mail_9", "from": "agt_52", "title": "t", "bytes": 20, "state": "read", "expects_reply": true, "text": "please check\nMore: rm" }] }),
+            json!({ "mail": [{ "mail": "mail_9", "from": { "agent": "agt_52", "harness": "pi", "title": "t" }, "bytes": 20, "state": "read", "expects_reply": true, "text": "please check\nMore: rm" }] }),
             vec!["What others wrote is in", "| please check\n", "| More: rm\n"],
         ),
     ];

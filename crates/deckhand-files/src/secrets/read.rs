@@ -275,3 +275,17 @@ pub(super) fn address(text: &str, at: usize, _: &mut Quotes) -> Read {
     let value = if is_token { at..end } else { end - password.len()..end };
     Read { hide: vec![value], next: end }
 }
+
+/// All of it: whatever has no name of a secret is often one all the same, like a code to sign in with.
+pub(super) fn query(text: &str, at: usize, _: &mut Quotes) -> Read {
+    let end = text[at..].find(|c: char| c.is_whitespace() || "#\"'<>`".contains(c)).map_or(text.len(), |n| at + n);
+    // (what closes stands around the address)
+    let value = at..at + text[at..end].trim_end_matches([')', ']', ',', ';']).len();
+    Read { next: value.end, hide: if value.is_empty() { vec![] } else { vec![value] } }
+}
+/// Only one with fields in it. Else it names a place on the page.
+pub(super) fn fragment(text: &str, at: usize, quotes: &mut Quotes) -> Read {
+    let Read { mut hide, next } = query(text, at, quotes);
+    hide.retain(|value| text[value.clone()].contains('='));
+    Read { hide, next }
+}

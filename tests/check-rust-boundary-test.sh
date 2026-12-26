@@ -157,6 +157,7 @@ tokio: deckhand-core leads to it
 tokio: deckhand-fake-app leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-protocol leads to it
+tokio: deckhand-session leads to it
 tokio: deckhand-sim leads to it"
 
 copy
@@ -164,8 +165,10 @@ ours deckhand-trust deckhand-core
 relock
 says "a leaf crate that depends on the core" "\
 core: deckhand-holder leads to it
+core: deckhand-session leads to it
 core: deckhand-trust leads to it
 sqlite: deckhand-holder leads to it
+sqlite: deckhand-session leads to it
 sqlite: deckhand-trust leads to it"
 # (a leaf crate that the core itself uses would make a circle, which cargo refuses)
 copy

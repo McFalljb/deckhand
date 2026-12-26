@@ -12,7 +12,7 @@ use std::{
 
 use deckhand_holder_wire::{
     ChildKey,
-    launch::Launch,
+    launch::{Launch, Role},
     message::{Fault, ToHolder},
 };
 use deckhand_protocol::{
@@ -433,7 +433,12 @@ impl Cx<'_> {
     }
     /// Starts this child, once its key is on the drive. Only `launch` can call this.
     pub fn start_child(&mut self, _: launch::Sole, child: ChildKey, launch: Launch) -> Result<(), Fault> {
-        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)
+        let is_terminal = matches!(launch.role, Role::Terminal(_));
+        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)?;
+        if is_terminal {
+            terminal::starts_with(self, child, None);
+        }
+        Ok(())
     }
     /// The holder forgets this child, and ends it if it runs: once it is stored that nobody wants it. Only `launch` can call this.
     pub fn release_child(&mut self, _: launch::Sole, child: ChildKey) {

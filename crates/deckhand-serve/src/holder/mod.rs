@@ -260,11 +260,11 @@ impl Link {
         Ok(())
     }
     /// Takes in what has come: one round's share, or, with `all`, everything that was there when the round began. [`Self::next`]
-    /// says what the core is told of it.
+    /// says what the core is told of it. **Nothing more is read before the core has heard all of that:** so a core that is slow
+    /// makes the holder wait, and at last whoever prints so much.
     pub fn hear(&self, all: bool) {
         self.0.borrow_mut().hear(all);
     }
-    /// Until it says `None`: that is one round.
     pub fn next(&self) -> Option<FromHolder> {
         let mut all = self.0.borrow_mut();
         let event = all.events.pop_front()?;
@@ -305,7 +305,6 @@ impl Link {
         let all = self.0.borrow();
         assert!(!all.is_told || matches!(all.state, State::Attached(_)), "the core believes in a link that has ended");
         assert!(!all.wants_room || all.is_told, "room is wanted where there is no link");
-        assert!(all.events.is_empty(), "the core was told all");
         assert!(all.pause <= PAUSE_MOST);
     }
 }
@@ -474,6 +473,9 @@ impl All {
 
     // ---- what comes
     fn hear(&mut self, all: bool) {
+        if !self.events.is_empty() {
+            return;
+        }
         let now = self.looked;
         self.was_looked_for(now);
         let all = all || self.is_deaf;

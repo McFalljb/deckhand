@@ -23,6 +23,7 @@ deckhand-holder-wire = { path = "crates/deckhand-holder-wire" }
 deckhand-os = { path = "crates/deckhand-os" }
 deckhand-protocol = { path = "crates/deckhand-protocol" }
 deckhand-release = { path = "crates/deckhand-release" }
+deckhand-session = { path = "crates/deckhand-session" }
 deckhand-syntax = { path = "crates/deckhand-syntax" }
 deckhand-trust = { path = "crates/deckhand-trust" }
 ghostty-sys = { path = "crates/ghostty-sys" }

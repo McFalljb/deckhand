@@ -67,6 +67,8 @@ limits! {
     /// What terminals show, and waits for one link, in bytes. The frame that fills it still goes, however large its picture is:
     /// so there are never more than this and one frame. The rest waits in the core, where a picture can take its place.
     OUTBOX_FRAMES_BYTES_MAX: usize = 128 << 10, Wire Wait;
+    /// Output that a terminal hasn't read, since reading it takes long, in bytes. The oldest goes, and the terminal says so.
+    OUTPUT_WAITS_MAX: usize = 1 << 20, Wire DropOldest;
     /// Output of a terminal that a viewer was sent and hasn't said that it took, in bytes. The rest waits until it has.
     VIEWER_CREDIT: usize = 256 << 10, Wire Wait;
     /// Output that a viewer lacks, in bytes. If it is more, it gets a picture instead.

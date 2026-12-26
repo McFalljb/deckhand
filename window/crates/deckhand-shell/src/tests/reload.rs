@@ -207,6 +207,7 @@ fn the_guides_are_the_apps_and_the_rest_the_users() {
     assert!(read("deckhand.d.ts").contains("declare module \"deckhand\""));
     assert_eq!(read("keys.json"), "{}");
     assert_eq!(read("lib/store.d.ts"), fs::read_to_string(format!("{DEFAULTS}/lib/store.d.ts")).unwrap());
+    assert!(read("lib/protocol.gen.ts").contains("export type Views = {"), "all of the protocol's types");
     // the user's own settings of `tsc` stay
     write(&root, &[("tsconfig.json", "{ \"mine\": 1 }"), ("lib/store.d.ts", "old")]);
     install_guides(Path::new(DEFAULTS), &root).unwrap();
@@ -238,7 +239,7 @@ fn the_installed_types_import_nothing_that_is_not_there() {
                 let paths = config["compilerOptions"]["paths"].as_object().unwrap().iter();
                 let mapped = paths.filter_map(|(from, to)| Some(root.join(to[0].as_str()?.replace('*', name.strip_prefix(from.strip_suffix('*')?)?))));
                 let relative = name.starts_with('.').then(|| file.with_file_name(name));
-                let there = mapped.chain(relative).any(|path| path.with_extension("d.ts").is_file());
+                let there = mapped.chain(relative).any(|path| path.with_extension("d.ts").is_file() || path.with_extension("ts").is_file());
                 assert!(declared || there, "{}: {name}", file.display());
             }
         }
@@ -278,7 +279,7 @@ fn nothing_is_written_or_removed_through_a_link() {
     assert_eq!(mine("panels/work.error"), "mine", "nor removed");
 
     // the guides
-    for name in ["AGENTS.md", "deckhand.d.ts", "lib/store.d.ts"] {
+    for name in ["AGENTS.md", "deckhand.d.ts", "lib/store.d.ts", "lib/protocol.gen.ts"] {
         let user = TempDir::new().unwrap();
         fs::create_dir(user.path().join("lib")).unwrap();
         symlink(outside.path().join("notes"), user.path().join(name)).unwrap();

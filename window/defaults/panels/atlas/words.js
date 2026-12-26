@@ -4,7 +4,7 @@ import { Button, KeyValueRow, Row, Stack, Text } from "deckhand-ui";
 
 /** @typedef {"neutral" | "accent" | "info" | "success" | "warning" | "danger"} Tone */
 
-export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+export { plural } from "../../lib/words.js";
 export const sentence = (word) => (word ? word[0].toUpperCase() + word.slice(1).replaceAll("_", " ") : "");
 
 /** A moment in UTC, as the log and the limits write it: "2026-12-20 · 09:00 UTC". */

@@ -90,7 +90,7 @@ pub fn size_for(model: &Model, by: Option<LinkId>, said: Option<Grid>, pane: Opt
     if let Some((link, size)) = laid_out(model, by, |it| it.sizes.get(&pane?).copied()) {
         return StartsWith { size, shown_by: Some(link) };
     }
-    let beside = beside.and_then(|tab| terminals.shown.get(&tab)).and_then(|shown| terminals.screens.get(&shown.child));
+    let beside = beside.and_then(|tab| terminals.shown.get(&tab)).and_then(|shown| terminals.screen(shown.child));
     let size = beside.map(|screen| screen.vt.size()).or_else(|| terminals.last_size.get(&()).copied());
     StartsWith { size: size.unwrap_or(DEFAULT), shown_by: None }
 }
@@ -102,7 +102,7 @@ pub(super) fn takes_over(cx: &mut Cx<'_>, at: At) {
     let terminals = &mut cx.model.terminal;
     let Some((viewer, child)) = terminals.viewers.get(&at).and_then(|it| Some((it, it.child()?))) else { return };
     let (decides, fits) = (Decides { who: viewer.who.clone(), at: Some(at) }, viewer.fits);
-    let Some(screen) = terminals.screens.get_mut(&child) else { return };
+    let Some(screen) = terminals.screen_mut(child) else { return };
     screen.decides = Some(decides);
     if let Some(size) = fits {
         resize(cx, child, size);
@@ -112,7 +112,7 @@ pub(super) fn takes_over(cx: &mut Cx<'_>, at: At) {
 pub(super) fn lays_out(cx: &mut Cx<'_>, at: At) {
     let terminals = &cx.model.terminal;
     let Some((viewer, child)) = terminals.viewers.get(&at).and_then(|it| Some((it, it.child()?))) else { return };
-    let Some(screen) = terminals.screens.get(&child).filter(|_| terminals.may_touch(viewer)) else { return };
+    let Some(screen) = terminals.screen(child).filter(|_| terminals.may_touch(viewer)) else { return };
     let decides = match &screen.decides {
         None => matches!(viewer.who, Caller::UserHere {}),
         Some(it) if it.at == Some(at) => true,
@@ -126,7 +126,7 @@ pub(super) fn lays_out(cx: &mut Cx<'_>, at: At) {
 /// in its terminal itself. Then that is put right, and the program knows its size already.)
 fn resize(cx: &mut Cx<'_>, child: ChildKey, size: Size) {
     let terminals = &mut cx.model.terminal;
-    let Some(screen) = terminals.screens.get_mut(&child) else { return };
+    let Some(screen) = terminals.screen_mut(child) else { return };
     let is_new = screen.vt.size() != size;
     if !is_new && screen.vt.has(size) {
         return;
@@ -150,7 +150,7 @@ pub(super) fn was_given(terminals: &mut Terminals, size: Size) {
 }
 /// There is a link to the holder again, and the program has this size there. If it was given another one meanwhile, that is lost.
 pub(super) fn stands(cx: &mut Cx<'_>, child: ChildKey, has: Option<Size>) {
-    let Some(size) = cx.model.terminal.screens.get(&child).map(|screen| screen.vt.size()).filter(|size| has != Some(*size)) else { return };
+    let Some(size) = cx.model.terminal.screen(child).map(|screen| screen.vt.size()).filter(|size| has != Some(*size)) else { return };
     cx.tell_holder(Sole(()), &ToHolder::Resize { key: child, size }, Effect::Looks).expect("a size that was read");
 }
 

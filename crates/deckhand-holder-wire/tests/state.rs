@@ -30,6 +30,7 @@ fn child(n: u64, kind: Kind) -> Child {
         queued: vec![],
         queued_if_idle: 0,
         output_base: 0,
+        told: 0,
         output: vec![],
         errors_base: 0,
         errors: vec![],
@@ -62,7 +63,7 @@ fn owners(children: &[Child]) -> Vec<Owner> {
 }
 fn everything() -> (State, Vec<Owner>) {
     let mut children = vec![child(1, Kind::Terminal), child(2, Kind::Service), child(3, Kind::Stdio), child(4, Kind::Stdio), child(5, Kind::Stdio), child(6, Kind::Stdio)];
-    (children[0].output_base, children[0].output) = (1 << 40, b"the screen".to_vec());
+    (children[0].output_base, children[0].told, children[0].output) = (1 << 40, (1 << 40) + 4, b"the screen".to_vec());
     (children[0].queued, children[0].queued_if_idle) = (b"ls\n".to_vec(), 3);
     (children[2].input, children[2].closing) = (Input { state: InputState::Open, accepted: 10, written: 7 }, true);
     children[2].queued = b"abc".to_vec();
@@ -174,7 +175,7 @@ fn a_terminals_last_output_may_be_a_little_more() {
 #[test]
 fn what_cannot_be_is_refused_by_both_ends() {
     type Spoil = fn(&mut State);
-    let rows: [(&str, Spoil); 29] = [
+    let rows: [(&str, Spoil); 30] = [
         ("a child still starting", |s| s.children[0].process = Process::Starting),
         ("running without a process", |s| s.children[0].program = None),
         ("failed, and yet with a process", |s| s.children[4].program = Some(Program { pid: 9, born: 1, file: None })),
@@ -191,6 +192,7 @@ fn what_cannot_be_is_refused_by_both_ends() {
         ("closed with input left", |s| s.children[2].input.state = InputState::Closed),
         ("an end before the output's", |s| s.children[3].process = Process::Ended { code: None, signal: None, out_end: 8 }),
         ("an offset that overflows", |s| s.children[0].output_base = u64::MAX),
+        ("more said than there is", |s| s.children[0].told = s.children[0].output_base + 11),
         ("output that ends beyond any stream", |s| s.children[0].output_base = OFFSET_MAX - 9),
         ("error output that does", |s| s.children[2].errors_base = OFFSET_MAX - 6),
         ("input that does", |s| s.children[2].input = Input { state: InputState::Open, accepted: OFFSET_MAX + 3, written: OFFSET_MAX }),
@@ -291,6 +293,7 @@ fn any_child(n: u64) -> impl Strategy<Value = Child> {
             }
         }
         c.output = output;
+        c.told = base + c.output.len() as u64 / 2;
         match kind {
             Kind::Stdio => c.errors = errors,
             // some of what waits is text for an idle shell

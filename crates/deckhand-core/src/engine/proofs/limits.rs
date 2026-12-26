@@ -151,6 +151,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::VIEWER_BEHIND_MAX => full_terminals::a_picture_takes_the_place_of_too_much_that_waits,
         W::OUTPUT_KEPT_MAX => full_terminals::whoever_comes_back_in_time_goes_on_where_it_was,
         W::PICTURE_AGAIN | W::PICTURE_AGAIN_MAX => full_terminals::a_picture_that_cant_be_made_is_tried_again,
+        W::OUTPUT_WAITS_MAX => full_terminals::of_what_a_slow_terminal_hasnt_read_the_oldest_goes_and_it_says_so,
         W::PICTURE_FOR_BROWSER_MAX | W::PICTURE_FOR_MACHINE_MAX | W::PICTURE_FOR_WINDOW_MAX => full_terminals::a_picture_has_its_limit,
         W::INPUT_WAITS_MAX => full_terminals::a_program_that_doesnt_read_gets_no_paste_with_a_hole_in_it,
         W::INPUT_AHEAD_MAX => full_terminals::the_holder_is_told_no_more_than_the_program_is_about_to_read,

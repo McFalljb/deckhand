@@ -23,7 +23,7 @@ test("each load is its own: what is given to one, and the state of its scripts, 
 const SHARED = [/\bmock\s*\.\s*module\b/, /\bplugin\s*\(/, /\brequire\s*\.\s*cache\b/, /^import (?!type\b)[^;]*from "\.\.\/(?:panels|lib)\//m, /(?<!typeof )\bimport\((?=["'`]\.\.\/(?:panels|lib)\/)/];
 
 test("no test file shares a module with the others: the window's scripts come from load.ts", () => {
-  const files = readdirSync(HERE).filter((name) => name.endsWith(".test.ts") && name !== "load.test.ts");
+  const files = readdirSync(HERE).filter((name) => name.endsWith(".ts") && !["load.ts", "load.test.ts", "core.ts"].includes(name));
   const shares = (text: string) => SHARED.filter((one) => one.test(text)).map(String);
   expect(files.flatMap((name) => shares(readFileSync(HERE + name, "utf8")).map((what) => `${name}: ${what}`))).toEqual([]);
   // each of them is found

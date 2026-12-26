@@ -29,7 +29,7 @@ use deckhand_protocol::{
 use ghostty_sys::{CursorShape, Error, Point, PointSpace, Rgb, Screen, Terminal};
 
 use super::{
-    size,
+    Terminals, size,
     vt::{CONTINUATION_MAX, SCROLLBACK_MAX, Vt},
 };
 use crate::limits::{PICTURE_AGAIN, PICTURE_AGAIN_MAX, PICTURE_FOR_BROWSER_MAX, PICTURE_FOR_MACHINE_MAX, PICTURE_FOR_WINDOW_MAX};
@@ -92,15 +92,17 @@ pub(super) fn when(all: &Laters, child: ChildKey, whom: For) -> Moment {
     all.get(&(child, whom)).map_or(Moment(0), |later| later.at)
 }
 /// Makes one for whoever has this channel: its frame, and what the picture lacks. `None`: there is none now, but `when`.
-pub(super) fn make(all: &mut Laters, of: (ChildKey, For), channel: Channel, vt: &mut Vt, offset: u64, now: Moment) -> Option<(Vec<u8>, Lacks)> {
+pub(super) fn make(terminals: &mut Terminals, of: (ChildKey, For), channel: Channel, now: Moment) -> Option<(Vec<u8>, Lacks)> {
     let mut frame = vec![0; BEFORE_PICTURE];
-    let Ok(lacks) = draw(vt, of.1, &mut frame) else {
-        let pause = all.get(&of).map_or(PICTURE_AGAIN, |later| (2 * later.pause).min(PICTURE_AGAIN_MAX));
-        all.insert(of, Later { at: now.after(pause), pause });
+    let screen = terminals.screen_mut(of.0)?;
+    let (offset, drawn, grid) = (screen.tail.end().offset, draw(&mut screen.vt, of.1, &mut frame), size::grid(screen.vt.size()));
+    let Ok(lacks) = drawn else {
+        let pause = terminals.no_picture.get(&of).map_or(PICTURE_AGAIN, |later| (2 * later.pause).min(PICTURE_AGAIN_MAX));
+        terminals.no_picture.insert(of, Later { at: now.after(pause), pause });
         return None;
     };
-    all.remove(&of);
-    let (head, _) = Frame::Snapshot { channel, offset, grid: size::grid(vt.size()), format: of.1.format(), bytes: &frame[BEFORE_PICTURE..] }.head();
+    terminals.no_picture.remove(&of);
+    let (head, _) = Frame::Snapshot { channel, offset, grid, format: of.1.format(), bytes: &frame[BEFORE_PICTURE..] }.head();
     frame[..BEFORE_PICTURE].copy_from_slice(&head);
     Some((frame, lacks))
 }

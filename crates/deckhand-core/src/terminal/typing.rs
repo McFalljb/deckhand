@@ -235,7 +235,7 @@ impl Typing {
 /// Tells the holder what there is for this child, as far as it can be told now.
 pub(super) fn send(cx: &mut Cx<'_>, child: ChildKey) {
     while cx.holder_has_room()
-        && let Some((offset, bytes)) = cx.model.terminal.screens.get_mut(&child).and_then(|screen| screen.typing.next())
+        && let Some((offset, bytes)) = cx.model.terminal.screen_mut(child).and_then(|screen| screen.typing.next())
     {
         // (it follows from nothing that is stored, so it goes also while the disk is full)
         cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes: &bytes } }, Effect::Looks).expect("a piece fits");

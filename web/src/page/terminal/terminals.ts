@@ -4,19 +4,9 @@
 
 import type { Core } from "../../net/core.ts";
 import type { Grid, TabId, Views } from "../../net/protocol.ts";
-import { TERM_FONT_MAX, TERM_FONT_MIN } from "../../termtouch.ts";
-import { onLook } from "../../theme.ts";
-import { storageGet, storageSet } from "../../ui/dom.ts";
-import type { Page } from "../store/page.ts";
 import { agentOf } from "../store/select.ts";
-import { Screen } from "./screen.ts";
+import type { Screen } from "./screen.ts";
 import { Terminal, type Around, type Draws } from "./terminal.ts";
-
-/** Beside the one on the screen. */
-const KEPT = 6;
-const KEPT_ON_A_PHONE = 3;
-const FONT = "deckhand.termFont";
-const FONT_PX = 13;
 
 /** Whether something runs in this tab. If it has no terminal here, that is asked for again when this is another answer. */
 function running(views: Views, tab: TabId): string {
@@ -29,6 +19,7 @@ export class Terminals<S extends Draws = Screen> {
   readonly all = new Map<TabId, Terminal<S>>();
   private readonly around: Around;
   private readonly draws: (of: () => Terminal<S>) => S;
+  /** So many beside the one on the screen. */
   private readonly kept: () => number;
   private shown: Terminal<S> | null = null;
   private asks = 0;
@@ -90,36 +81,3 @@ export class Terminals<S extends Draws = Screen> {
     return ((tab && this.all.get(tab)) || this.shown)?.screen.room() ?? null;
   }
 }
-
-// ---- those of the page
-
-export function fontSize(): number {
-  const it = Number(storageGet(FONT));
-  return it >= TERM_FONT_MIN && it <= TERM_FONT_MAX ? it : FONT_PX;
-}
-
-const ofPages = new WeakMap<Page, Terminals>();
-let last: Terminals | null = null;
-
-export function terminalsOf(page: Page): Terminals {
-  let it = ofPages.get(page);
-  if (it) return it;
-  it = last = new Terminals<Screen>(
-    page.core,
-    { says: (words) => page.says(words, true), after: (ms, then) => void window.setTimeout(then, ms) },
-    () => (page.ui.getState().isPhone ? KEPT_ON_A_PHONE : KEPT),
-    (of) => new Screen({ types: (bytes) => of().types(bytes), reports: (bytes) => of().reports(bytes), link: (url) => page.asks({ is: "link", url }), pinch: setFontSize }, fontSize()),
-  );
-  onLook(() => it.all.forEach(({ screen }) => screen.retheme()));
-  ofPages.set(page, it);
-  return it;
-}
-/** Of all of them, and as this browser keeps it. 0: as it was at first. */
-export function setFontSize(px: number): void {
-  storageSet(FONT, px ? String(Math.max(TERM_FONT_MIN, Math.min(TERM_FONT_MAX, px))) : "");
-  last?.all.forEach((it) => {
-    it.screen.fontSize(fontSize());
-    it.resized();
-  });
-}
-export const gridOf = (tab: TabId | null): Grid | null => last?.gridOf(tab) ?? null;

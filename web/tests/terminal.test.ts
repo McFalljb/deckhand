@@ -362,7 +362,7 @@ test("whatever happens: what is drawn is what the program wrote, and the program
       again: () => shown.again(),
     };
     for (const { do: what, n } of steps) {
-      await does[what](n);
+      await (does[what] as (n: number) => unknown)(n);
       isRight();
     }
     // all that is under way comes to its end
@@ -378,7 +378,7 @@ test("whatever happens: what is drawn is what the program wrote, and the program
       assert.deepEqual(screen.size, program.grid);
     }
     for (const { number, got } of all) {
-      const its = got.match(/<\d+>|\(\d+\)/g) ?? [], meant = typed.filter(({ to }) => to === number).map(({ key }) => key);
+      const its: string[] = got.match(/<\d+>|\(\d+\)/g) ?? [], meant = typed.filter(({ to }) => to === number).map(({ key }) => key);
       assert.equal(its.join(""), got, "whole keys, and nothing else");
       assert.deepEqual(its, meant.filter((key) => its.includes(key)), `program ${number} reads only what was meant for it, once and in order`);
     }

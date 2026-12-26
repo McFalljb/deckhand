@@ -14,8 +14,8 @@ import { tabName } from "../screens/look.tsx";
 import { change } from "../store/drafts.ts";
 import { agentOf } from "../store/select.ts";
 import { useStore } from "../use.ts";
+import { fontSize, setFontSize, terminalsOf } from "./ofpage.ts";
 import type { Terminal as Its } from "./terminal.ts";
-import { fontSize, setFontSize, terminalsOf } from "./terminals.ts";
 
 const FINGER = "(pointer: coarse)";
 /** Drawn again when a mouse or a keyboard comes or goes. */

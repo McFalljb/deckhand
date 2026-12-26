@@ -11,7 +11,8 @@
 //! | it is over | nothing new | nothing new | nothing new |
 //! | there is none | nobody wants it: the holder lets it go | | |
 //!
-//! So a start is never sent twice, and no program is left without an owner: `to_end` has those that a holder left running.
+//! So a start is never sent twice, and no program is left without an owner: `to_end` has those that a holder left running, and
+//! those of which nobody can tell. `may_run` says of any start whether there can still be a program of it.
 
 mod env;
 mod plan;
@@ -20,9 +21,17 @@ pub(crate) mod proofs;
 mod to_end;
 mod why;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
-use deckhand_holder_wire::{ChildKey, Instance, Moment, launch::Role, message::Fault};
+use deckhand_holder_wire::{
+    ChildKey, Instance, Moment,
+    launch::{Kind, Launch, Role},
+    message::{Code, Fault, ToHolder},
+};
 use deckhand_protocol::{
     activity::Exit,
     caller::{Caller, Placement},
@@ -34,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 pub use env::{Env, For, UsersOwn};
 pub use plan::{LaunchPlan, Look, Looked, Program, Run, Speaker, Speaks, Spec, ToRun, UsersGit};
+pub use why::not_now;
 
 use crate::{
     engine::{
@@ -41,7 +51,10 @@ use crate::{
         io::ProcessId,
         tokens::{self, Gets, Good, Token},
     },
-    model::{self, Domain, Model, rows::state},
+    model::{
+        self, Domain, Model,
+        rows::{Unread, state},
+    },
     policy, terminal,
 };
 
@@ -49,10 +62,14 @@ state! {
     pub struct Launches {
         /// Every start that somebody wants.
         starts: Kept<ChildKey, Start> = "starts",
-        /// What ran when nobody wanted it any more, or when its holder was gone: `to_end`.
-        to_end: Kept<ChildKey, ProcessId> = "to_end",
+        /// What ran, or can have run, when nobody wanted it any more, or when its holder was gone: `to_end`.
+        to_end: Kept<ChildKey, to_end::ToEnd> = "to_end",
         /// How it stands with each of those.
         endings: Live<ChildKey, to_end::Ending>,
+        /// Those whose start can't be read, and that the holder has: by its last list.
+        held: Live<(), BTreeSet<ChildKey>>,
+        /// Those with a row that can't be read, and of which the holder has said that they are over, or never ran.
+        over: Live<ChildKey, ()>,
         /// The user's environment: `users_environment`.
         users: Live<(), Arc<UsersOwn>>,
     }
@@ -67,8 +84,20 @@ pub struct Start {
     /// didn't say.
     #[serde(default)]
     epoch: Option<StoreEpoch>,
+    /// In which start of the machine. `None`: an older core didn't say.
+    #[serde(default)]
+    boot: Option<String>,
+    /// Who it is: an agent writes into a conversation. `None`: an older core didn't say.
+    #[serde(default)]
+    pub speaker: Option<Speaker>,
     /// Its token, by what names that. An agent's rights aren't here: `policy` is asked for them each time.
     token: Option<Sha256>,
+}
+impl Start {
+    /// The machine was started anew since: no program outlives that.
+    fn is_from_before(&self, model: &Model) -> bool {
+        self.boot.as_ref().is_some_and(|boot| boot != model.engine.boot())
+    }
 }
 /// Whose program it is. Closing that lets go of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +146,20 @@ pub enum News {
         owner: Owner,
         exit: Option<Exit>,
     },
+    /// There is surely no program of it any more, however that came: `may_run` says no from now on. It is said once, with whatever
+    /// else is said of it. (What was so before this core, `may_run` says.)
+    Gone(ChildKey),
+}
+
+/// Whether there can be a program of a start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MayRun {
+    /// It runs, starts, or is being ended. That goes on by itself.
+    Yes,
+    /// There is none, and there never will be.
+    No,
+    /// Nor will anybody ever, before the machine is started anew: `given_up`.
+    NobodyKnows,
 }
 
 /// Whoever waits to hear how a start went waits so long: the holder needs 10 s at most to be certain.
@@ -129,6 +172,14 @@ impl Sole {
     pub(crate) fn of_a_test() -> Self {
         Self(())
     }
+}
+
+/// A row of a child: there is none, or one that this core can or can't read.
+type Row<'a, T> = Option<Result<&'a T, Unread>>;
+/// **What is written down of a child,** in `starts` and in `to_end`. Whoever has to know what there is asks here: of one that can't be
+/// read nobody knows anything, not even that there is no program.
+fn written(model: &Model, child: ChildKey) -> (Row<'_, Start>, Row<'_, to_end::ToEnd>) {
+    (model.launch.starts.find(&child), model.launch.to_end.find(&child))
 }
 
 impl Launches {
@@ -145,6 +196,10 @@ pub fn whose(model: &Model, token: &Sha256) -> Option<ChildKey> {
 pub fn users_environment(cx: &mut Cx<'_>, users: UsersOwn) {
     cx.model.launch.users.insert((), Arc::new(users));
 }
+/// What the user has in their environment under this name, like the `PATH` on which their programs are.
+pub fn users_have<'a>(model: &'a Model, name: &str) -> Option<&'a str> {
+    model.launch.users.get(&())?.get(name).map(|is| &**is)
+}
 fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
     cx.model.launch.users.get(&()).cloned().ok_or_else(|| why::not_now("Deckhand doesn't know the environment of your shell yet."))
 }
@@ -155,8 +210,44 @@ fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
 /// request passes the refusal on, and whoever wants something by itself is called again in `due`. For the same reason a `hear`
 /// can't start anything, if it is the world that did something: that can't be undone, and the drive may lack the record.
 pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
-    let LaunchPlan { spec, role, placement, speaks } = plan;
-    if let Placement::Sandbox(_) = placement {
+    let (child, speaks) = (cx.new_child(), plan.speaks);
+    let secret = match speaks {
+        None => None,
+        Some(Speaks { speaker, tab, session }) => {
+            let caller = speaks_as(cx.model, speaker)?;
+            Some(tokens::give(cx, Token { caller, gets: Gets::Nothing, tab, session, good: Good::Inside(vec![]) }))
+        }
+    };
+    let token = secret.as_ref().map(tokens::hash);
+    let ready = prepares(cx, plan, secret.as_ref().map(|secret| secret.reveal().to_string()));
+    let begun = ready.and_then(|(holder, launch)| cx.start_child(Sole(()), child, launch).map(|()| holder).map_err(too_large));
+    let holder = match begun {
+        Ok(holder) => holder,
+        Err(why) => {
+            token.iter().for_each(|token| tokens::take_back(cx, token));
+            return Err(why);
+        }
+    };
+    let epoch = Some(cx.model.engine.epoch());
+    let boot = Some(cx.model.engine.boot().into());
+    let speaker = Some(speaks.map_or(Speaker::Script, |it| it.speaker));
+    cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, epoch, boot, speaker, token });
+    Ok(child)
+}
+/// Whether `start` would do it just now, for whoever ends another program first. Nothing has begun. (What an agent may by then,
+/// `policy::would` says.)
+pub fn could(cx: &Cx<'_>, plan: LaunchPlan) -> Result<(), Refusal> {
+    // (no token, and as long as one)
+    let token = plan.speaks.map(|_| Sha256([0; 32]).to_string());
+    let (_, launch) = prepares(cx, plan, token)?;
+    ToHolder::Spawn { key: ChildKey::new(1).expect("not 0"), launch }.put(&mut vec![]).map_err(too_large)
+}
+fn too_large(Fault(_, why): Fault) -> Refusal {
+    Refusal::new(ErrorCode::TooLarge, format!("It can't be started like that: {why}."))
+}
+/// All that is asked of a start before it is one: the holder that would do it, and what that would be told.
+fn prepares(cx: &Cx<'_>, plan: LaunchPlan, token: Option<String>) -> Result<(Instance, Launch), Refusal> {
+    if let Placement::Sandbox(_) = plan.placement {
         return Err(Refusal::new(ErrorCode::NoSandbox, "Deckhand can't start anything in a sandbox yet."));
     }
     if cx.has_happened() {
@@ -164,24 +255,77 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
     }
     let holder = cx.model.terminal.holder().filter(|_| cx.holder_has_room());
     let holder = holder.ok_or_else(|| why::not_now("The part of Deckhand that holds the programs can't start one just now."))?;
-    let (users, child) = (users(cx)?, cx.new_child());
-    let (mut own, mut token) = (BTreeMap::new(), None);
-    if let Some(Speaks { speaker, tab, session }) = speaks {
-        let caller = speaks_as(cx.model, speaker)?;
-        let secret = tokens::give(cx, Token { caller, gets: Gets::Nothing, tab, session, good: Good::Inside(vec![]) });
-        token = Some(tokens::hash(&secret));
-        own.insert(tokens::SOCKET, cx.socket());
-        own.insert(tokens::TOKEN, secret.reveal().to_string());
+    let own = token.map_or(BTreeMap::new(), |token| [(tokens::SOCKET, cx.socket()), (tokens::TOKEN, token)].into());
+    Ok((holder, plan.spec.launch(&*users(cx)?, own, plan.role, cx.installed())?))
+}
+/// Whether there can still be a program of this start, whoever wants it: what it wrote to can be somebody else's only at `No`.
+/// (Not of a service: its lock says that.)
+pub fn may_run(model: &Model, child: ChildKey) -> MayRun {
+    match written(model, child) {
+        _ if model.launch.over.get(&child).is_some() => MayRun::No,
+        (Some(Err(Unread)), _) | (_, Some(Err(Unread))) => MayRun::NobodyKnows,
+        (_, Some(Ok(_))) if model.launch.endings.get(&child) == Some(&to_end::Ending::NobodyKnows) => MayRun::NobodyKnows,
+        (_, Some(Ok(_))) => MayRun::Yes,
+        (Some(Ok(start)), None) if !start.is_from_before(model) && !matches!(start.how, How::Over(_)) => MayRun::Yes,
+        (_, None) => MayRun::No,
     }
-    let too_large = |Fault(_, why)| Refusal::new(ErrorCode::TooLarge, format!("It can't be started like that: {why}."));
-    let begun = spec.launch(&users, own, role, cx.installed()).and_then(|launch| cx.start_child(Sole(()), child, launch).map_err(too_large));
-    if let Err(why) = begun {
-        token.iter().for_each(|token| tokens::take_back(cx, token));
-        return Err(why);
+}
+/// Its owner has it, it runs, and nobody ends it: so it can be told something.
+pub fn runs_now(model: &Model, child: ChildKey) -> bool {
+    matches!(written(model, child), (Some(Ok(Start { how: How::Runs(_), boot: Some(boot), .. })), None) if boot == model.engine.boot())
+}
+/// **Nobody can ever say what becomes of it:** no start of it can be read, the holder that is attached doesn't have it, and no worker is
+/// to end it.
+pub fn is_lost(model: &Model, child: ChildKey) -> bool {
+    let is_held = model.launch.held.get(&()).is_some_and(|held| held.contains(&child));
+    let is_to_end = matches!(model.launch.endings.get(&child), Some(to_end::Ending::Waits(_) | to_end::Ending::AtIt));
+    model.launch.get(child).is_none() && model.terminal.holder().is_some() && !is_held && !is_to_end
+}
+/// **Every program that may still run, but for those that are certainly no agent's.** With its agent, if that is known: of one that no
+/// start names, or whose row can't be read, it isn't.
+pub fn agents(model: &Model) -> Vec<(ChildKey, Option<AgentId>, MayRun)> {
+    let Launches { starts, to_end, .. } = &model.launch;
+    let all: BTreeSet<_> = starts.iter().map(|it| *it.0).chain(to_end.iter().map(|it| *it.0)).chain(starts.unread()).chain(to_end.unread()).collect();
+    let who = |child| {
+        let (start, to_end) = written(model, child);
+        start.and_then(|it| it.ok()?.speaker).or(to_end.and_then(|it| it.ok()?.speaker))
+    };
+    let may_run = all.into_iter().map(|child| (child, may_run(model, child))).filter(|(_, may_run)| *may_run != MayRun::No);
+    may_run
+        .filter_map(|(child, may_run)| match who(child) {
+            Some(Speaker::Script) => None,
+            Some(Speaker::Agent(agent)) => Some((child, Some(agent), may_run)),
+            None => Some((child, None, may_run)),
+        })
+        .collect()
+}
+/// **`Gone` is said here and nowhere else:** when what is done leaves no program of this child, and there could be one before.
+fn settles(cx: &mut Cx<'_>, child: ChildKey, does: impl FnOnce(&mut Cx<'_>)) {
+    let could = may_run(cx.model, child) != MayRun::No;
+    does(cx);
+    if could && may_run(cx.model, child) == MayRun::No {
+        cx.tell(News::Gone(child));
     }
-    let epoch = Some(cx.model.engine.epoch());
-    cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, epoch, token });
-    Ok(child)
+}
+/// It is to end, and its owner keeps its record and what it printed. `Over` follows, or `Failed` if it never ran, and `Gone`.
+pub fn end(cx: &mut Cx<'_>, child: ChildKey) {
+    if let Some(start) = cx.model.launch.get(child).cloned() {
+        to_end::ends(cx, child, &start, Duration::ZERO);
+    }
+}
+/// The user goes on without knowing whether it still runs, and nobody is asked again: what can't be read of it goes, and if its start
+/// says which process it is, that is ended. **Only for an earlier program of whoever goes on, and for one that `is_lost`:** whoever goes
+/// on beside somebody else's program agrees to nothing else.
+pub fn given_up(cx: &mut Cx<'_>, child: ChildKey) {
+    if may_run(cx.model, child) == MayRun::NobodyKnows {
+        settles(cx, child, |cx| {
+            let is_it = |key: Option<&ChildKey>| key == Some(&child);
+            cx.model.launch.to_end.let_go_of(is_it);
+            cx.model.launch.starts.let_go_of(is_it);
+            to_end::forget(cx, child);
+        });
+        end(cx, child);
+    }
 }
 /// Whoever it was for doesn't want it any more: in the unit in which that goes. If it runs, it is ended, also if no holder is
 /// there that could do it.
@@ -192,6 +336,9 @@ pub fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
         cx.release_child(Sole(()), child);
     }
     to_end::add(cx, child, &start, is_there);
+    if is_there {
+        to_end::is_asked(cx, child);
+    }
 }
 /// For `cx.wait(on::work(launch::look(cx, spec)?), …)`: a worker runs a program that only looks.
 pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
@@ -230,26 +377,40 @@ impl Domain for Launches {
     fn start(cx: &mut Cx<'_>) {
         to_end::start(cx);
     }
-    fn next(&self, _: Now) -> Option<Moment> {
-        to_end::next(self)
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        to_end::next(&model.launch)
     }
     fn due(cx: &mut Cx<'_>) {
         to_end::due(cx);
     }
     /// A program that somebody wants runs, or may. Whose it is doesn't matter, nor whether the holder can be asked just now.
     fn keeps_awake(&self, _: Now) -> bool {
-        self.starts.has_unread() || self.starts.iter().any(|(_, start)| !matches!(start.how, How::Over(_)))
+        self.starts.iter().any(|(_, start)| !matches!(start.how, How::Over(_)))
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         use terminal::News as T;
         let model::News::Terminals(news) = news else { return };
         match news {
-            T::Attached { holder, children } => settle(cx, *holder, &children.iter().copied().collect()),
-            T::Started { child, fate } => answered(cx, *child, *fate),
-            // (it answers in order. So once it has the child, this is about something else that it was asked for it.)
-            T::Refused { child, code } if cx.model.launch.get(*child).is_some_and(|start| start.how == How::Sent) => failed(cx, *child, why::refused(*code)),
-            T::Exited { child, exit } => over(cx, *child, *exit),
-            T::Refused { .. } | T::HolderGone | T::HolderHasRoom => {}
+            T::Attached { holder, children } => settle(cx, *holder, children),
+            T::Started { child, fate } => {
+                answered(cx, *child, *fate);
+                to_end::said(cx, *child, *fate);
+                if let terminal::Fate::Failed { .. } = fate {
+                    is_over(cx, *child);
+                }
+            }
+            // (what it refuses of a child that it has is about that, and can come before it says that it has it)
+            T::Refused { child, code } if why::is_of_a_start(*code) && cx.model.launch.get(*child).is_some_and(|start| start.how == How::Sent) => {
+                failed(cx, *child, why::refused(*code));
+            }
+            T::Refused { child, code: Code::NoChild } => to_end::has_none(cx, *child),
+            T::Exited { child, exit } => {
+                over(cx, *child, *exit);
+                to_end::gone(cx, *child);
+                is_over(cx, *child);
+            }
+            T::HolderGone => to_end::holder_gone(cx),
+            T::Refused { .. } | T::HolderHasRoom | T::Typed { .. } | T::Panes(_) => {}
         }
     }
     fn check(model: &Model) {
@@ -264,12 +425,23 @@ impl Domain for Launches {
 }
 
 /// The holder's list, whole: it has done by now whatever it will ever do of what it was sent before.
-fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, terminal::Fate>) {
+fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, terminal::Fate)]) {
+    let children: BTreeMap<_, _> = all.iter().map(|(child, _, fate)| (*child, *fate)).collect();
     let starts: BTreeMap<_, _> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
-    let cant_tell: Vec<_> = cx.model.launch.starts.unread().collect();
     let epoch = Some(cx.model.engine.epoch());
-    for child in children.keys().filter(|child| !starts.contains_key(child) && !cant_tell.contains(child)) {
-        cx.release_child(Sole(()), *child);
+    let held = children.keys().copied().filter(|child| matches!(written(cx.model, *child).0, Some(Err(Unread)))).collect();
+    cx.model.launch.held.insert((), held);
+    for (child, kind, fate) in all {
+        // (nobody here knows of it: its tab has closed, or an older store was put back)
+        if written(cx.model, *child).0.is_none() {
+            cx.release_child(Sole(()), *child);
+            if *kind != Kind::Service && matches!(fate, terminal::Fate::Starting | terminal::Fate::Ran(_)) {
+                to_end::nobodys(cx, *child, holder);
+            }
+        }
+        if let terminal::Fate::Failed { .. } = fate {
+            is_over(cx, *child);
+        }
     }
     for (child, start) in starts {
         let is_its = start.holder == holder;
@@ -277,7 +449,14 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, termi
             // (that it has ended follows by itself: `Exited`)
             (How::Over(_), Some(_)) => {}
             (How::Over(exit), None) => over(cx, child, exit),
-            (How::Runs(program), Some(_)) => cx.tell(News::Runs { child, owner: start.owner, program }),
+            (How::Runs(program), Some(_)) => {
+                if start.boot.is_none() {
+                    // (an older core didn't say it, and this holder was started since)
+                    let boot = Some(cx.model.engine.boot().into());
+                    cx.model.launch.starts.insert(child, Start { boot, ..start.clone() });
+                }
+                cx.tell(News::Runs { child, owner: start.owner, program });
+            }
             (_, Some(fate)) => answered(cx, child, *fate),
             (How::Sent, None) if is_its && start.epoch == epoch => failed(cx, child, why::never_arrived()),
             (_, None) => {
@@ -286,13 +465,14 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, termi
             }
         }
     }
+    to_end::listed(cx, holder, &children);
 }
 fn answered(cx: &mut Cx<'_>, child: ChildKey, fate: terminal::Fate) {
     use terminal::Fate;
     let Some(start) = cx.model.launch.get(child) else { return };
     match (start.how, fate) {
         (How::Sent, Fate::Starting) => drop(goes_on(cx, child, How::Starts)),
-        (How::Sent | How::Starts, Fate::Ran(program)) => runs(cx, child, program),
+        (How::Sent | How::Starts, Fate::Ran(program) | Fate::Ended(program)) => runs(cx, child, program),
         (How::Sent | How::Starts, Fate::Failed { step, errno }) => {
             failed(cx, child, why::failed(step, errno));
             cx.release_child(Sole(()), child);
@@ -314,14 +494,25 @@ fn runs(cx: &mut Cx<'_>, child: ChildKey, program: ProcessId) {
     cx.tell(News::Runs { child, owner, program });
 }
 fn failed(cx: &mut Cx<'_>, child: ChildKey, why: Refusal) {
-    let Some(Start { owner, .. }) = forget(cx, child) else { return };
-    cx.tell(News::Failed { child, owner, why });
+    settles(cx, child, |cx| {
+        let Some(Start { owner, .. }) = forget(cx, child) else { return };
+        to_end::forget(cx, child);
+        cx.tell(News::Failed { child, owner, why });
+    });
 }
 fn over(cx: &mut Cx<'_>, child: ChildKey, exit: Option<Exit>) {
     if cx.model.launch.get(child).is_none() {
         return;
     }
-    let Start { owner, token, .. } = goes_on(cx, child, How::Over(exit));
-    token.iter().for_each(|token| tokens::take_back(cx, token));
-    cx.tell(News::Over { child, owner, exit });
+    settles(cx, child, |cx| {
+        let Start { owner, token, .. } = goes_on(cx, child, How::Over(exit));
+        token.iter().for_each(|token| tokens::take_back(cx, token));
+        cx.tell(News::Over { child, owner, exit });
+    });
+}
+/// Its holder says that there is no program of it any more. That holds whatever can't be read.
+fn is_over(cx: &mut Cx<'_>, child: ChildKey) {
+    if let (Some(Err(Unread)), _) | (_, Some(Err(Unread))) = written(cx.model, child) {
+        settles(cx, child, |cx| _ = cx.model.launch.over.insert(child, ()));
+    }
 }

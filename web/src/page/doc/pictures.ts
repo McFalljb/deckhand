@@ -3,7 +3,7 @@
 
 import type { Core } from "../../net/core.ts";
 import type { DocId } from "../../net/protocol.ts";
-import { words } from "./words.ts";
+import { words } from "../words.ts";
 
 export type Picture = { readonly is: "here"; readonly picture: Blob } | { readonly is: "problem"; readonly words: string };
 interface Wish {

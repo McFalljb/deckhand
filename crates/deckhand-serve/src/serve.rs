@@ -184,6 +184,7 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
         installed: version.map(|version| Line::cleaned(&version)),
         temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
+        boot: machine::this_start().map_err(|e| e.to_string())?,
         runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
         window: Sha256([0; 32]),
         large_view: FRAME_BYTES_MAX as usize,

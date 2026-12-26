@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     activity::NonEmpty,
+    agent::TaskOutputFact,
     command::{
         automation::{PluginPropose, ServiceSave, StyleMatch},
         files::{DocEdit, DocImage, FileShow},
@@ -14,8 +15,9 @@ use crate::{
     frame::Grid,
     id::{ClientId, Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
     json::{Json, Typed},
-    limits::GRID_MAX,
-    number::{Count, Positive, Serial},
+    limits::{COLUMNS_MAX, ROWS_MAX},
+    message::PaneRoom,
+    number::{Count, Positive, Serial, TimerMs},
     plugin::{ServiceSpec, StyledKind},
     settings::{CloseConfirm, TabKind},
     text::{AccountName, AppLine, FileArg, GuestPath, HarnessId, Heading, HostPath, Line, Secret, Sha256, SocketAddress, SomeLine, SomeText, Text, Wall, WebAddress},
@@ -36,7 +38,19 @@ impl<T> Mend for T {}
 
 impl Grid {
     pub fn mended(self) -> Self {
-        Self { cols: self.cols.clamp(1, GRID_MAX), rows: self.rows.clamp(1, GRID_MAX), cell_w: self.cell_w.max(1), cell_h: self.cell_h.max(1) }
+        Self { cols: self.cols.clamp(1, COLUMNS_MAX), rows: self.rows.clamp(1, ROWS_MAX), ..self }
+    }
+}
+impl PaneRoom {
+    pub fn mended(self) -> Self {
+        let Self { width, height, cell_w, cell_h, around_w, around_h } = self;
+        let room = |points: f64| points.min(65_535.);
+        Self { width: width.min(65_535), height: height.min(65_535), cell_w: cell_w.clamp(1., 1000.), cell_h: cell_h.clamp(1., 1000.), around_w: room(around_w), around_h: room(around_h) }
+    }
+}
+impl TaskOutputFact {
+    pub fn mended(self) -> Self {
+        self
     }
 }
 impl DocImage {
@@ -211,6 +225,7 @@ samples! {
     u32: from => from.number() as u32;
     Count: from => { let n = from.number(); Count::new(n).unwrap_or(Count::MAX) };
     Positive: from => Positive::new((from.number() as u32).max(1)).unwrap();
+    TimerMs: from => TimerMs::new((from.number() as u32).clamp(TimerMs::MIN.get(), TimerMs::MAX.get())).unwrap();
     Serial: from => { let n = from.number(); Serial::new(n).unwrap_or(Serial::MAX) };
     i32: from => from.number() as i32;
     // (few of them are exact in binary)

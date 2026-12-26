@@ -166,7 +166,7 @@ fn label(arg: &Arg) -> String {
         Takes::Truth => return flag + "[=false]",
         Takes::Text | Takes::Line | Takes::Long | Takes::Word(_) | Takes::TextOr(_) => "TEXT",
         Takes::Path | Takes::Picture | Takes::Folder => "PATH",
-        Takes::Number => "NUMBER",
+        Takes::Number | Takes::Between(..) => "NUMBER",
         Takes::Time => "TIME",
         Takes::Json => "JSON",
         Takes::Numbers(names) => return format!("{flag} {}", names.join(",").to_uppercase()),

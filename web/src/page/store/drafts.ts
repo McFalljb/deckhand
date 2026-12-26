@@ -1,0 +1,52 @@
+// What the user typed or picked for somebody who asks, or for an agent, and that isn't sent. It is here and not in the screens, for
+// those come and go: a question can be answered elsewhere, or be another one, while the user still types. The text then stays on
+// the page (`Kept`) until they say that they don't need it. It never goes to another question than the one it was typed for.
+
+import type { StoreApi } from "zustand/vanilla";
+import { createStore } from "zustand/vanilla";
+import type { AgentId, AskId, TabId, Views } from "../../net/protocol.ts";
+
+/** What it is for. `rev`: of the action item that the user read. */
+export type For = { readonly ask: AskId } | { readonly agent: AgentId; readonly tab: TabId; readonly item: string; readonly rev: number } | { readonly agent: AgentId; readonly tab: TabId };
+export interface Draft {
+  readonly of: For;
+  /** What the user knows that by. */
+  readonly title: string;
+  /** The options picked, by their places in the question: two can say the same. */
+  readonly chosen: readonly { readonly at: number; readonly label: string }[];
+  readonly text: string;
+  /** It is on its way, and nobody changes it. */
+  readonly isSending: boolean;
+  /** It was on its way as it is now, and nobody knows whether it came. */
+  readonly mayBeSent: boolean;
+  /** The core lost its store, and its ids are others now. */
+  readonly isOver: boolean;
+}
+export type Drafts = StoreApi<ReadonlyMap<string, Draft>>;
+export const newDrafts = (): Drafts => createStore<ReadonlyMap<string, Draft>>(() => new Map());
+
+export const keyOf = (of: For): string => ("ask" in of ? of.ask : "item" in of ? `${of.agent} ${of.rev} ${of.item}` : of.agent);
+export const isEmpty = ({ chosen, text }: Draft): boolean => !chosen.length && !text.trim();
+export function change(drafts: Drafts, key: string, to: Draft | null): void {
+  const all = new Map(drafts.getState());
+  if (to && (to.isSending || !isEmpty(to))) all.set(key, to);
+  else all.delete(key);
+  drafts.setState(all, true);
+}
+let overs = 0;
+/** Nobody asks for any of them any more. Whoever has the same id later is somebody else. */
+export function allOver(drafts: Drafts): void {
+  drafts.setState(new Map([...drafts.getState()].map(([key, it]) => (it.isOver ? [key, it] : [`${key} over ${++overs}`, { ...it, isSending: false, mayBeSent: it.isSending || it.mayBeSent, isOver: true }]))), true);
+}
+
+/** Whether the page still has the place where it was typed. */
+function isAsked({ confirmations, tabs, attention }: Views, of: For): boolean {
+  if ("ask" in of) return confirmations?.[of.ask] !== undefined;
+  const shows = tabs?.[of.tab]?.shows;
+  if (shows?.kind !== "agent" || shows.agent !== of.agent) return false;
+  if ("item" in of) return shows.action_items?.some(({ asked, rev }) => asked.item === of.item && rev === of.rev) ?? false;
+  return attention?.rows.some((it) => it.tab === of.tab) ?? false;
+}
+/** Those without a place. */
+export const kept = (drafts: ReadonlyMap<string, Draft>, views: Views): string[] =>
+  [...drafts].flatMap(([key, it]) => (!isEmpty(it) && !it.isSending && (it.isOver || !isAsked(views, it.of)) ? [key] : []));

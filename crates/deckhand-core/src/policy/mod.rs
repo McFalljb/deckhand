@@ -49,7 +49,7 @@ use crate::{
     engine::{Cx, Handle, Outcome},
     model::{
         Domain, Model,
-        rows::{Change, State as _, Table as _, state},
+        rows::{Change, State as _, Table as _, Unread, state},
     },
     views::See,
 };
@@ -122,13 +122,28 @@ impl Policy {
         }
         // (whoever would come from themselves has nothing)
         found.insert(*agent, None);
-        let origin = self.origins.get(agent)?;
+        let rights = self.rights_by(self.origins.get(agent)?, set, found);
+        found.insert(*agent, rights.clone());
+        rights
+    }
+    fn rights_by(&self, origin: &Origin, set: &Policies, found: &mut BTreeMap<AgentId, Option<Standing>>) -> Option<Standing> {
         let starter = origin.parent().and_then(|parent| self.origins.get(parent));
         let place = starter.map_or(Reach::AllLocal, |starter| origin.from(starter, self.between(starter.project, origin.project)));
         let parent = origin.parent().and_then(|parent| self.rights_from(parent, set, found));
-        let rights = origin.rights(parent.as_ref(), place, set);
-        found.insert(*agent, rights.clone());
-        rights
+        origin.rights(parent.as_ref(), place, set)
+    }
+    /// The row of an agent that begins, or goes on, like `now`. Refused if whoever would start it isn't there, if it can never go on, and
+    /// if there is one that this core can't read.
+    fn row_of(&self, agent: &AgentId, now: &Origin) -> Result<Origin, Refusal> {
+        let row = match self.origins.find(agent) {
+            None => now.parent().is_none_or(|parent| self.rights.get(parent).is_some()).then(|| now.clone()),
+            Some(Err(Unread)) => return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent may, and this one can't read it.")),
+            Some(Ok(before)) => {
+                let starters = before.parent().and_then(|parent| self.origins.get(parent)?.project);
+                (!before.forgotten).then(|| before.goes_on(now, starters))
+            }
+        };
+        row.ok_or_else(given_less)
     }
 
     fn between(&self, one: Option<ProjectId>, other: Option<ProjectId>) -> Reach {
@@ -248,12 +263,10 @@ pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
 /// **For one of another machine it only says that it is one,** and is never refused. What that one may, `visits` says, and until then it
 /// may nothing.
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
+    let expected = cfg!(debug_assertions).then(|| would(cx.model, &agent, &origin).ok());
     let policy = &mut cx.model.policy;
-    let project_of = |starter: &AgentId| policy.origins.get(starter).and_then(|origin| origin.project);
-    let before = policy.origins.get(&agent);
-    let may_start = before.is_some() || origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some());
-    let goes = before.is_some_and(|before| before.project != origin.project);
-    let origin = before.map_or_else(|| origin.clone(), |before| before.goes_on(&origin, before.parent().and_then(project_of)));
+    let goes = policy.origins.get(&agent).is_some_and(|before| before.project != origin.project);
+    let origin = policy.row_of(&agent, &origin)?;
     let is_visitor = matches!(origin.by, StartedBy::Elsewhere(_));
     if goes {
         policy.origins.change_each(|_, other| {
@@ -264,11 +277,21 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     }
     policy.origins.insert(agent, origin);
     policy.work_out();
-    let less = || Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.");
-    if !may_start {
-        return Err(less());
-    }
-    stands(cx.model, &agent).map(drop).or_else(|why| if is_visitor { Ok(()) } else { Err(why.map_or_else(less, Stranded::why)) })
+    let has = stands(cx.model, &agent);
+    debug_assert!(expected.is_none_or(|expected| expected.as_ref() == has.ok()), "{agent} was to have other rights than it has");
+    has.map(drop).or_else(|why| if is_visitor { Ok(()) } else { Err(why.map_or_else(given_less, Stranded::why)) })
+}
+/// What the agent would have if it began, or went on, like this: what `begins` comes to, and nothing is written down. An error: why
+/// that would refuse it.
+pub fn would(model: &Model, agent: &AgentId, origin: &Origin) -> Result<AgentRights, Refusal> {
+    let policy = &model.policy;
+    let row = policy.row_of(agent, origin)?;
+    // (whoever would come from themselves has nothing)
+    let mut found = BTreeMap::from([(*agent, None)]);
+    policy.rights_by(&row, policy.set(), &mut found).ok_or_else(given_less)?.map_err(|why| why.why())
+}
+fn given_less() -> Refusal {
+    Refusal::new(ErrorCode::GivenLess, "Whoever would start this agent may not start one there.")
 }
 /// What an agent of another machine (`StartedBy::Elsewhere`) has there *now*. Whoever it started here follows from it in the same
 /// unit. **This never refuses anything, also if that comes to nothing here:** so no unit is undone for it, and what was taken away

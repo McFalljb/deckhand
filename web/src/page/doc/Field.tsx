@@ -10,7 +10,7 @@ import type { Ref } from "preact";
 import { typedIn } from "./difference.ts";
 import type { Document } from "./document.ts";
 import { shown, type Lines } from "./text.ts";
-import { useStore } from "./use.ts";
+import { useStore } from "../use.ts";
 
 /** What the editor around it does with it. */
 export interface InField {

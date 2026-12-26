@@ -3,6 +3,7 @@
 //!
 //! - `Count`: how many, how far, how long. A JSON number, and never above 2^53 - 1.
 //! - `Positive`: the same, from 1 on, for what makes no sense as 0: a line, a version, how many at most, how long.
+//! - `TimerMs`: how long a timer lasts that an agent sets.
 //! - `Serial`: a larger one, or one that is a key. Its digits as a text.
 //! - `text::Wall`: a moment, within what a `Count` can be.
 //!
@@ -29,6 +30,10 @@ impl Count {
     }
     pub const fn get(self) -> u64 {
         self.0
+    }
+    /// So many more. The largest that there is stays what it is: whoever counts as far says that there are at least as many.
+    pub fn plus(self, more: u64) -> Self {
+        Self(self.0.saturating_add(more).min(Self::MAX.0))
     }
 }
 impl From<u32> for Count {
@@ -74,6 +79,30 @@ impl<'de> Deserialize<'de> for Positive {
 }
 export_as!(Positive, "Positive", "number", { "type": "integer", "minimum": 1, "maximum": u32::MAX });
 no_ids!(Positive);
+
+/// From a minute to an hour, in milliseconds: how long a timer lasts that an agent sets. Any other number is refused with both, and
+/// not made to fit, so that whoever asked for a day doesn't wait for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct TimerMs(u32);
+
+impl TimerMs {
+    pub const MIN: Self = Self(60_000);
+    pub const MAX: Self = Self(3_600_000);
+    pub const fn new(ms: u32) -> Option<Self> {
+        if Self::MIN.0 <= ms && ms <= Self::MAX.0 { Some(Self(ms)) } else { None }
+    }
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+impl<'de> Deserialize<'de> for TimerMs {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        u32::deserialize(from).ok().and_then(Self::new).ok_or_else(|| D::Error::custom("a timer lasts from 60000 to 3600000 milliseconds"))
+    }
+}
+export_as!(TimerMs, "TimerMs", "number", { "type": "integer", "minimum": TimerMs::MIN.0, "maximum": TimerMs::MAX.0 });
+no_ids!(TimerMs);
 
 /// The largest number of 19 digits.
 pub(crate) const DIGITS_MAX: u64 = 9_999_999_999_999_999_999;
@@ -128,6 +157,16 @@ mod tests {
         assert_eq!(read("9007199254740991").unwrap(), Count::MAX);
         assert!(read("9007199254740992").is_err() && read("-1").is_err() && read("1.5").is_err() && read("\"1\"").is_err());
         assert_eq!((Count::new(Count::MAX.get()), Count::new(Count::MAX.get() + 1)), (Some(Count::MAX), None));
+    }
+
+    #[test]
+    fn a_timer_is_refused_with_both_its_ends() {
+        let read = serde_json::from_str::<TimerMs>;
+        assert_eq!(["60000", "3600000"].map(|ms| read(ms).unwrap()), [TimerMs::MIN, TimerMs::MAX]);
+        for bad in ["0", "59999", "3600001", "86400000", "4294967296", "-60000", "60000.5"] {
+            let why = read(bad).unwrap_err().to_string();
+            assert!(["60000", "3600000"].iter().all(|end| why.contains(end)), "{bad}: {why}");
+        }
     }
 
     #[test]

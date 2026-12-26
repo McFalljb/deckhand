@@ -2,7 +2,7 @@
 
 use super::{
     Kind,
-    read::{Reader, address, argument, block, cookie, fields, in_quotes, word},
+    read::{Reader, address, argument, block, cookie, fields, fragment, in_quotes, query, word},
 };
 use regex::bytes::{Regex, RegexBuilder};
 use std::sync::LazyLock;
@@ -20,7 +20,8 @@ pub(super) struct Rule {
 }
 
 /// The names of secrets. Something may stand before one, and a number after it.
-const NAME: &str = "(?:passw(?:or)?d|passphrase|(?:db|smtp)_pass|mysql_pwd|secret|token|(?:api|access|private|secret|stripe)[_-]?key|credentials?|auth(?:orization)?)[_-]?[0-9]*";
+const NAME: &str =
+    "(?:passw(?:or)?d|passphrase|(?:db|smtp)_pass|mysql_pwd|secret|token|(?:api|access|private|secret|stripe|master|encryption|signing)[_-]?key|credentials?|auth(?:orization)?)[_-]?[0-9]*";
 /// Who signs in at an address may be called `token`, and that is no name of a value. It holds no sign after which something else
 /// may begin: what stands in here is passed over.
 const ADDRESS: &str = r#"(://[^\s/:?#"'`<>\\,;&]*:[^\s/?#"'`<>\\,;&]{0,128}@)"#;
@@ -68,6 +69,8 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         Rule { is_one: is_no_flag, ..certain(&format!(r"(?i)\b(?:setx|setenv|set[ \t]+-[a-z]*x[a-z]*)[ \t]+\w*{NAME}[ \t]+"), argument) },
         certain(r"(?i)\bmachine\s+\S+\s+login\s+\S+\s+password\s+", word),
         Rule { read: None, is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(&format!(r"(?i)<[\w.:-]*{NAME}>([^<\s][^<\n]*)</"), word) },
+        // (the text was cut before its end. After a place to fill in stands a space or a sign, and other names are mostly such a place)
+        Rule { read: None, is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(r#"(?i)<[\w.:-]*(?:passw(?:or)?d|passphrase)[_-]?[0-9]*>([^<\s"'`.,;:()\[\]{}|/\\@>=][^<]*?)\s*$"#, word) },
         // ---- by the command that it is given to
         command("mysql(?:dump|admin)?|mariadb(?:-dump)?|sshpass", r#"[\s"']-[ABCEGHLNXbfinqrstv]*p(?:["'],)?\s*"#),
         command("redis-cli", r#"[\s"'](?:-a|--pass)(?:["'],)?\s*"#),
@@ -89,6 +92,37 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         Rule { is_one: looks_like_one, ..certain(&format!(r#"(?i)(?:{ADDRESS}|{NAME}\\*["']?[ \t]*(?:(::)|:=[ \t]*|:{GAP}|=>?[ \t]*))"#), word) },
     ]
 });
+
+/// How somebody tells one who types it for an agent, beside all of the above: v1's `prompt_preview`.
+///
+/// After *token*, *basic* or *auth:* v1 hid whatever came, since nobody saw its preview but plugins. A title is read by the user, and there
+/// *fix(auth): refresh the token first* has to stay. So after those comes something that no word looks like.
+pub(super) static IN_A_PROMPT: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    let certain = |before: &str, read: Reader| Rule { within: None, before: regex(before), read: Some(read), kind: Kind::Plain, is_one: |_, _| true };
+    vec![
+        certain(
+            r#"(?i)(?:^|[\s"'`(\[{<])(?:passw(?:or)?d|passwd|pwd|passphrase|secret|token|api[ _-]?key|credentials?|key)["'`,;()\[\]{}<>]*\s+is(?:\s+(?:[:=]|bearer|basic|token|digest))*\s+"#,
+            word,
+        ),
+        certain(r#"(?i)\b(?:passw(?:or)?d|passwd|pwd|passphrase)["']?[ \t]*(?:(::)|[:=]\s*)"#, word),
+        Rule { is_one: |_, value| is_no_word(value), ..certain(&format!(r#"(?i)(?:{NAME}|key|pwd|cookie|session)["']?[ \t]*(?:(::)|[:=][ \t]*)"#), word) },
+        Rule { is_one: |_, value| is_no_word(value), ..certain(r"(?i)\b(?:bearer|basic|token|digest)[ \t]+", word) },
+        certain(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s?#"'<>`]*\?"#, query),
+        certain(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s#"'<>`]*#"#, fragment),
+        // (long, and with nothing in it that a sentence or a path has)
+        Rule { read: None, is_one: is_opaque, ..certain(r#"(?:^|[\s"'`,;()\[\]{}<>=])([A-Za-z0-9_+/-]{24,}=*)(?:$|[\s"'`,;()\[\]{}<>])"#, word) },
+        Rule { read: None, is_one: |_, value| is_no_word(value), ..certain(r"\b((?:pypi-|ASIA|[pr]k_|npm_|glpat-|github_pat_)[A-Za-z0-9_-]{4,})", word) },
+    ]
+});
+fn is_no_word(value: &str) -> bool {
+    value.len() >= 6 && value.bytes().any(|c| c.is_ascii_digit()) && value.bytes().any(|c| c.is_ascii_alphabetic())
+}
+fn is_opaque(_: &str, value: &str) -> bool {
+    let has = |is: fn(&u8) -> bool| value.as_bytes().iter().any(is);
+    let (small, large) = (has(u8::is_ascii_lowercase), has(u8::is_ascii_uppercase));
+    let looks_so = if value.contains('/') { !value.starts_with('/') && small && large } else { small || large };
+    has(u8::is_ascii_digit) && looks_so
+}
 
 /// Text is looked at as bytes: `\s`, `\b` and capitals are ASCII's, which is quick, and any other character is one of a word's.
 pub(super) fn regex(pattern: &str) -> Regex {

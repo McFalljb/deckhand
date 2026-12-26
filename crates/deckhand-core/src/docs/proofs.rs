@@ -1450,7 +1450,7 @@ fn a_patch_can_come_before_its_text() {
     window.types(&mut desk, one(0, 0, "b"), None);
     window.types(&mut desk, one(2, 0, "c"), None);
     let mut kept = vec![];
-    while let Some(message) = desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take_between() {
+    while let Some(Sending::Message(message)) = desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take_between() {
         let Ok(FromCore::Message(CoreMessage::DocPatch(patch))) = read_core(&message) else { panic!() };
         kept.push(patch);
     }
@@ -1470,7 +1470,7 @@ fn a_patch_can_come_before_its_text() {
     assert!(matches!(next(&desk), Next::Send(Sending::Stream(..))));
     desk.does(|cx| cx.model.workspace.allow(place(""), false, false));
     window.types(&mut desk, one(0, 0, "d"), None);
-    let message = desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take_between().unwrap();
+    let Some(Sending::Message(message)) = desk.there.0.borrow_mut().links.get_mut(&who.link).unwrap().take_between() else { panic!() };
     let Ok(FromCore::Message(CoreMessage::DocAnew(anew))) = read_core(&message) else { panic!() };
     assert_eq!((anew.doc, anew.rev), (reply.doc, count(4)));
     desk.does(|cx| cx.model.workspace.allow(place(""), true, false));

@@ -195,8 +195,8 @@ impl Domain for Workspace {
         }
     }
     /// A repository that somebody wants to have looked at again so soon has to wait.
-    fn next(&self, _: Now) -> Option<Moment> {
-        checkouts::next(self)
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        checkouts::next(&model.workspace)
     }
     fn due(cx: &mut Cx<'_>) {
         checkouts::begin(cx);

@@ -15,6 +15,7 @@ use deckhand_protocol::{
     hello::{Client, ProgramHello},
     id::{AgentId, ProjectId, SessionId, TabId},
     message::{CoreMessage, EventsSubscribe, Happened},
+    news::Is,
     number::Serial,
     policy::{Level, Reach},
     text::{Line, Secret},
@@ -24,11 +25,14 @@ use deckhand_protocol::{
 use proptest::{collection::vec, prelude::*};
 use serde_json::{Value, json};
 
+mod asked;
 mod shown;
 mod stretch;
+pub(crate) mod told;
+pub(crate) mod watched;
 mod world;
 
-use super::{report, *};
+use super::{news::By, report, wait::Reader, *};
 use crate::{
     engine::{
         io::Peer,
@@ -39,6 +43,7 @@ use crate::{
     model::place::{Place, Words},
     policy::{self, Origin, StartedBy},
     probe,
+    views::See,
 };
 
 fn agent(n: u64) -> AgentId {
@@ -153,7 +158,7 @@ impl Team {
         let short = |what: Happened| match what {
             Happened::AgentChanged(it) => Some(format!("{} to {}", short(&it.from), short(&it.to))),
             Happened::TurnFinished(it) => Some(format!("turn {}", serde_json::to_value(it.how).unwrap().as_str().unwrap())),
-            Happened::PromptSubmitted(it) => Some(format!("prompt in {}", it.title.unwrap().as_str())),
+            Happened::PromptSubmitted(it) => Some(format!("prompt {}", it.title.map_or(String::new(), |title| title.to_string()))),
             _ => None,
         };
         events.filter_map(short).collect()
@@ -172,12 +177,22 @@ impl Team {
     }
     /// What it has been told, in short, and not what it had been told before.
     fn told(&mut self, n: u64) -> Vec<String> {
-        let mut told = vec![];
+        self.is_shown_all(n).iter().map(short_news).collect()
+    }
+    fn is_shown_all(&mut self, n: u64) -> Vec<NewsItem> {
+        let mut all = vec![];
         self.desk.does(|cx| {
-            let queue = cx.model.activity.news.remove(&agent(n)).unwrap_or_default();
-            told = queue.clone().for_hook().gives.into_iter().map(|news| short_news(&news.news)).collect();
+            // (what is on its way to somebody comes first, and then the rest)
+            news::changes(cx, agent(n), |queue, its| {
+                while let gives = queue.for_hook(its, By::Above, usize::MAX).gives
+                    && let Some(last) = gives.last()
+                {
+                    queue.seen(its, &By::Above, last.seq).unwrap();
+                    all.extend(gives);
+                }
+            });
         });
-        told
+        all.into_iter().map(|news| news.news).collect()
     }
     fn lists(&mut self, n: u64, project: Option<u64>) -> Vec<u64> {
         let link = self.links.get_mut(&n).unwrap();
@@ -218,6 +233,43 @@ fn short_news(news: &NewsItem) -> String {
         NewsItem::Watch(it) => format!("{} can't be followed", it.title.as_ref().unwrap().as_str()),
         other => panic!("{other:?}"),
     }
+}
+
+/// **Every step from every state that can be reached** in fewer than `most` steps: each state is reached by a shortest way, and from there
+/// each step is tried. `goes` does these steps anew and judges after each. It says in which state that ends (all that the next steps can
+/// depend on) with whatever is there then, or nothing if the last of them can't be done. `ends` judges how it could end from each state.
+/// How many states there are, and how many steps were tried.
+fn every_way<S: Copy + std::fmt::Debug, T>(steps: &[S], most: usize, goes: impl Fn(&[S]) -> Option<(String, T)>, ends: impl Fn(T)) -> (usize, usize) {
+    let (mut seen, mut next, mut tried) = (std::collections::BTreeSet::new(), std::collections::VecDeque::from([vec![]]), 0);
+    seen.extend(goes(&[]).map(|(state, _)| state));
+    while let Some(way) = next.pop_front() {
+        for step in steps {
+            let way = [&way[..], &[*step]].concat();
+            let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (state, it) = goes(&way)?;
+                let is_new = seen.insert(state);
+                is_new.then(|| ends(it));
+                Some(is_new)
+            }));
+            let Some(is_new) = went.unwrap_or_else(|_| panic!("after {way:?}")) else { continue };
+            tried += 1;
+            if is_new && way.len() < most {
+                next.push_back(way);
+            }
+        }
+    }
+    (seen.len(), tried)
+}
+/// How things stand with what an agent is told, whichever numbers that has: of each piece that nobody has said was shown, how far it is, and
+/// whether it is quiet. And who takes some there.
+fn stands(team: &Team, n: u64) -> String {
+    let its = &team.desk.model().activity;
+    let queue = its.queues.get(&agent(n)).unwrap();
+    let held: Vec<_> = its.news_of(agent(n)).filter(|it| it.is != Is::Shown).map(|it| (it.is, it.news.quiet)).collect();
+    let (way, waits) = (format!("{queue:?}"), its.waits.get(&Reader::Agent(agent(n))).is_some());
+    let way = ["Open", "Offered", "Link", "Above", "Rests"].into_iter().find(|it| way.contains(it)).unwrap();
+    let (is_offered, is) = (queue.is_to_be_offered(its.news_of(agent(n)), its.in_turn(agent(n))).is_some(), short(&its.doing.get(&agent(n)).unwrap().is));
+    format!("{held:?} {way} {is_offered} {} {waits} {is}", its.in_turn(agent(n)))
 }
 
 // ---- facts, as integrations say them
@@ -340,30 +392,181 @@ fn a_lost_link_claims_nothing_until_everything_was_said_anew() {
     assert_eq!((team.state(1), tasks(&mut team)), ("waiting_on_background".into(), before), "the same task, with its id");
 }
 
-/// A task's end, and what a command printed last: the harness's own words for everybody who reads them.
+/// A task's end, and what a command printed last: the harness's own words for everybody who reads them. (`deckhand_files::secrets`
+/// proves which lines those are.)
 #[test]
 fn a_task_ends_with_the_last_lines_that_say_something() {
-    let lines = |output: &str| report::last_lines(output).map(|lines| lines.into_string());
-    let twelve: Vec<_> = (1..=12).map(|n| format!("line {n}")).collect();
-    assert_eq!(lines(&twelve.join("\n\n  \n")).unwrap(), twelve[2..].join("\n"));
-    assert_eq!(lines(" \n\t\n"), None);
-    assert_eq!(lines("\u{1b}[31mred\u{1b}[0m \u{1b}]0;a title\u{7}and \u{1b}]8;;http://x\u{1b}\\link\u{1b}[K\r\n50%\r100%").unwrap(), "red and link\n100%");
-    // Of more than 64 KiB the line that is cut isn't shown, whatever character is there.
-    let long = format!("{}\nlast", "é".repeat(40 << 10));
-    assert_eq!(lines(&long).unwrap(), "last");
-    assert_eq!(lines(&"é".repeat(40 << 10)), None);
-    // No part of a key, also if it began before all that is there, and if it hasn't ended.
-    let key = |label: &str| format!("before\n-----BEGIN {label}PRIVATE KEY-----\nMIIsecret\n-----END {label}PRIVATE KEY-----\nafter");
-    assert_eq!(lines(&key("RSA ")).unwrap(), "before\n[a private key]\nafter");
-    assert_eq!(lines("MIIsecret\n-----END PRIVATE KEY-----\nafter").unwrap(), "[a private key]\nafter");
-    assert_eq!(lines("before\n\u{1b}[1m-----BEGIN PRI\u{1b}[0mVATE KEY-----\nMIIsecret").unwrap(), "before\n[a private key]");
+    let key = |what: &str| format!("before\n-----BEGIN {what}PRIVATE KEY-----\nMIIsecret\n-----END {what}PRIVATE KEY-----\nafter");
+    let lines: Vec<_> = (1..=12).map(|n| format!("line {n}")).collect();
+    // (of a million bytes nobody looks at more than the last)
+    // (in words: the rest of one long word could be a flag whose value comes next, so the line after it would go, too)
+    let long = format!("password{}hunter2 {}\nlast", "=", "é ".repeat(400 << 10));
+    let twice = |text: &str| format!("{text}\n{text}");
+    for (printed, kept) in [
+        (lines.join("\n\n  \n"), Some(lines[2..].join("\n"))),
+        (" \n\t\n".into(), None),
+        ("\u{1b}[31mred\u{1b}[0m \u{1b}]0;a title\u{7}and \u{1b}]8;;http://x\u{1b}\\link\u{1b}[K\r\n50%\r100%".into(), Some("red and link\n100%".into())),
+        (key("RSA "), Some(format!("before\n{KEY}\nafter"))),
+        ("before\n\u{1b}[1m-----BEGIN PRI\u{1b}[0mVATE KEY-----\nMIIsecret".into(), Some(format!("before\n{KEY}"))),
+        ("MIIsecret\n-----END PRIVATE KEY-----\nafter".into(), Some(format!("{KEY}\nafter"))),
+        (twice(concat!("curl -u me", ":hunter2 https://example.com")), Some(twice(&format!("curl -u {PLAIN} https://example.com")))),
+        (long, Some("last".into())),
+    ] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.reports(1, &[now(true, &["build"]), json!({ "fact": "task_ended", "task": "build", "exit": { "signal": 9 }, "output": printed })]);
+        let row = &team.row(1).tasks.unwrap()[0];
+        assert_eq!(row.exit, Some(Exit::Signal(9)), "a signal isn't a code");
+        assert_eq!(row.last_output.as_ref().map(|output| output.as_str()), kept.as_deref());
+        assert_eq!(team.told(1), ["task build failed"]);
+    }
+}
+const PLAIN: &str = concat!("[REDA", "CTED]");
+const KEY: &str = concat!("[REDA", "CTED PRIVATE KEY]");
 
+/// Whatever a harness says of a conversation loses its secrets before anybody keeps it: the core, the store, a view, an event, the
+/// domains above. Also a title, for that is often how the first prompt began (v1 `prompt_preview`).
+#[test]
+fn no_secret_of_a_conversation_gets_any_further() {
+    const SECRET: &str = "hunter2-and-more";
+    let says = format!("Use password={SECRET} now");
+    let task = |name: &str| json!({ "task": name, "kind": "command", "title": says, "command": says });
+    let facts = [
+        json!({ "fact": "now", "turn": true, "running": [task("a")], "dialogs": [{ "dialog": "d", "question": says }] }),
+        json!({ "fact": "turn_began", "prompt": says }),
+        json!({ "fact": "subagent_asked", "agent_type": "x", "title": says }),
+        json!({ "fact": "task_began", "task": "b", "kind": "subagent", "title": says, "command": says }),
+        json!({ "fact": "tasks", "running": [task("a"), task("b"), task("c")] }),
+        json!({ "fact": "dialog_opened", "dialog": "e", "question": says }),
+        json!({ "fact": "todos", "todos": [{ "text": says, "state": "done", "doing": says }] }),
+        json!({ "fact": "todo", "todo": "1", "text": says, "doing": says }),
+        json!({ "fact": "task_ended", "task": "a", "failed": true, "message": says, "output": says }),
+        json!({ "fact": "task_ended", "task": "b", "result": says, "warnings": [says], "message": says }),
+        json!({ "fact": "turn_ended", "how": "failed", "message": says, "result": says }),
+    ];
     let mut team = Team::new();
+    let mut script = team.listens();
     team.starts(1, new(1));
-    team.reports(1, &[now(true, &["build"]), json!({ "fact": "task_ended", "task": "build", "exit": { "signal": 9 }, "output": "\u{1b}[31mout of memory\u{1b}[0m\n" })]);
-    let row = &team.row(1).tasks.unwrap()[0];
-    assert_eq!((row.exit, row.last_output.as_ref().unwrap().as_str()), (Some(Exit::Signal(9)), "out of memory"), "a signal isn't a code");
-    assert_eq!(team.told(1), ["task build failed"]);
+    let mut called = child_of(1, 2, true);
+    called.known.title = title(&says, false);
+    team.starts(2, called);
+    let mut heard = vec![];
+    for fact in &facts {
+        team.reports(2, std::slice::from_ref(fact));
+        heard.push(format!("{:?} {:?}", team.row(2), team.row(1)));
+    }
+    team.desk.does(|cx| {
+        known(cx, agent(1), |its| its.title = title(&says, true));
+        heard.push(format!("{:?} {:?}", cx.model.activity.news.iter().collect::<Vec<_>>(), cx.model.activity.gave.iter().collect::<Vec<_>>()));
+    });
+    heard.push(format!("{:?} {:?}", team.desk.hears(&mut script), team.looks_at(1, "agt_2")));
+    heard.push(format!("{:?}", team.desk.there.0.borrow().store));
+    // (what the domains above are given isn't kept here)
+    for all in &heard {
+        assert!(!all.contains(SECRET), "{all}");
+    }
+    assert!(heard.iter().filter(|all| all.contains(PLAIN)).count() > 5, "it was never there: {heard:?}");
+    for fact in facts {
+        let Seen { facts, .. } = seen(&[fact]);
+        assert!(!format!("{:?}", facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>()).contains(SECRET));
+    }
+}
+
+/// What a hook sends as it is, whole words of a line: v1's hook hid what it knew by itself, and not these.
+#[test]
+fn what_a_hook_sends_loses_its_secrets_here() {
+    // (in pieces: this file is itself looked through for secrets)
+    const KEY: &str = "SECRET_VALUE_12345";
+    for says in [
+        format!(r#"curl -H "Authorization: Token {KEY}" https://x"#),
+        format!(r#"curl -H "Cookie: a={KEY}; session={KEY}" https://x"#),
+        format!("docker login -p {KEY}"),
+        // (it ends in the middle of what is quoted)
+        format!(r#"tool {} "{KEY} one"#, "--password"),
+        format!("{} {}-{KEY}67890", "a".repeat(185), "glpat"),
+    ] {
+        let task = json!({ "fact": "task_began", "task": "b", "kind": "command", "title": says, "command": says });
+        for fact in [task, json!({ "fact": "turn_began", "prompt": says }), json!({ "fact": "todo", "todo": "1", "text": says, "doing": says })] {
+            let kept = seen(&[fact]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+            assert!(!format!("{kept:?}").contains("SECRET"), "{kept:?}");
+        }
+    }
+}
+
+/// Somebody can type a key where a name belongs.
+#[test]
+fn names_in_a_hook_lose_their_secrets_too() {
+    let key = ["ghp", &"a".repeat(36)].join("_");
+    let facts = [
+        json!({ "fact": "model", "model": key }),
+        json!({ "fact": "subagent_asked", "agent_type": key, "title": "Review", "model": key }),
+        json!({ "fact": "task_began", "task": "a", "kind": "subagent", "title": "Review", "agent_type": key, "model": key }),
+        json!({ "fact": "task_output", "task": "a", "tool": key }),
+        json!({ "fact": "tasks", "running": [
+            { "task": "t", "kind": "timer", "title": "Check", "schedule": key }
+        ] }),
+    ];
+    let mut team = Team::new();
+    team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+    team.waits(1_000);
+    for (ms, fact) in (200..).zip(&facts) {
+        team.hook(1, ms, std::slice::from_ref(fact));
+    }
+    let row = team.row(1);
+    assert!(!format!("{row:?}").contains(&key));
+    assert!(!format!("{:?}", team.desk.there.0.borrow().store).contains(&key));
+    for fact in facts {
+        let kept = seen(&[fact]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+        assert!(!format!("{kept:?}").contains(&key), "{kept:?}");
+    }
+}
+
+#[test]
+fn a_timers_title_and_command_are_both_its_prompt() {
+    let prompt = "my password is hunter2";
+    let timer = json!({
+        "fact": "tasks",
+        "running": [{
+            "task": "cron1", "kind": "timer", "title": prompt,
+            "command": prompt, "schedule": "0 9 * * *", "recurring": true
+        }]
+    });
+    let mut team = Team::new();
+    team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+    team.waits(1_000);
+    team.hook(1, 200, std::slice::from_ref(&timer));
+    let row = team.row(1);
+    let tasks = row.tasks.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert!(tasks[0].title.as_str().contains(PLAIN));
+    assert!(!format!("{:?}", team.desk.there.0.borrow().store).contains("hunter2"));
+    let kept = seen(&[timer]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+    assert!(!format!("{kept:?}").contains("hunter2"), "{kept:?}");
+}
+
+/// A line is cut between two words before it comes here.
+#[test]
+fn a_word_boundary_can_still_be_inside_a_secret() {
+    let (before, key) = ("a".repeat(490), "abcdef0123456789abcdef0123456789");
+    let xml = format!("{before} <{}>hunter2", "password");
+    // The following word, "anotherword</password>", no longer fits.
+    assert!(xml.chars().count() <= 512);
+    assert!(format!("{xml} anotherword</password>").chars().count() > 512);
+    for (says, secret) in [(xml.as_str(), "hunter2"), (&format!("RAILS_MASTER_KEY={key} bin/rails server"), key)] {
+        let task = json!({
+            "fact": "task_began", "task": "b", "kind": "command",
+            "title": says, "command": says
+        });
+        let mut team = Team::new();
+        team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
+        team.waits(1_000);
+        team.hook(1, 200, std::slice::from_ref(&task));
+        let row = team.row(1);
+        assert_eq!(row.tasks.as_ref().unwrap().len(), 1);
+        assert!(!format!("{row:?}").contains(secret), "{row:?}");
+        let kept = seen(&[task]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+        assert!(!format!("{kept:?}").contains(secret), "{kept:?}");
+    }
 }
 
 /// What is large is whole only for whoever asks for it.
@@ -407,7 +610,6 @@ pub(crate) fn a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_f
         team.waits(4_000);
         assert_eq!((team.told(1), team.state(1)), (vec![], "waiting_on_background".into()), "{what}: too early");
         then(&mut team);
-        // (the next core has nothing of what this one was told: part 2 stores it)
         assert_eq!(team.told(1), [hears], "{what}");
         if !what.contains("killed") {
             assert_eq!(team.state(1), "idle", "{what}");
@@ -636,8 +838,9 @@ fn nothing_is_sent_into_a_turn() {
     let mut team = Team::new();
     team.starts(1, new(1));
     let sent = |team: &Team| {
-        let news = team.desk.model().activity.news.get(&agent(1)).cloned().unwrap().notice();
-        news.map(|news| news.iter().map(|news| short_news(&news.news)).collect::<Vec<_>>())
+        let its = &team.desk.model().activity;
+        let goes = its.queues.get(&agent(1)).unwrap().may_go(its.news_of(agent(1)), its.in_turn(agent(1)));
+        goes.then(|| its.news_of(agent(1)).map(|piece| short_news(&piece.news.news)).collect::<Vec<_>>())
     };
     team.reports(1, &[now(false, &[]), turn_begins(), begins("a"), begins("b"), begins("c")]);
     team.reports(1, &[ends("a")]);
@@ -1023,7 +1226,7 @@ fn whoever_listens_hears_each_thing_once() {
         let short = |what: Happened| match what {
             Happened::AgentChanged(it) => Some(format!("{} to {}", short(&it.from), short(&it.to))),
             Happened::TurnFinished(it) => Some(format!("turn {}", serde_json::to_value(it.how).unwrap().as_str().unwrap())),
-            Happened::PromptSubmitted(it) => Some(format!("prompt in {}", it.title.unwrap().as_str())),
+            Happened::PromptSubmitted(it) => Some(format!("prompt {}", it.title.map_or(String::new(), |title| title.to_string()))),
             _ => None,
         };
         events.filter_map(short).collect()
@@ -1031,7 +1234,7 @@ fn whoever_listens_hears_each_thing_once() {
     assert_eq!(hears(&mut team), ["not_started to unknown"]);
     team.reports(1, &[now(false, &[])]);
     team.reports(1, &[turn_begins()]);
-    assert_eq!(hears(&mut team), ["unknown to idle", "prompt in no 1", "idle to working"]);
+    assert_eq!(hears(&mut team), ["unknown to idle", "prompt Fix it.", "idle to working"]);
     team.reports(1, &[json!({ "fact": "context", "used": 1, "window": 2 })]);
     team.reports(1, &[turn_ends("question")]);
     team.reports(1, &[turn_ends("question")]);
@@ -1062,7 +1265,7 @@ fn somebody_whose_record_is_gone_reports_to_nobody() {
     team.desk.does(|cx| {
         cx.model.activity.agents.remove(&agent(1));
         cx.model.activity.doing.remove(&agent(1));
-        cx.model.activity.news.remove(&agent(1));
+        cx.model.activity.queues.remove(&agent(1));
     });
     assert_eq!(team.tries(1, None, &[now(false, &[])]), Heard::Refused(ErrorCode::NotFound));
 }

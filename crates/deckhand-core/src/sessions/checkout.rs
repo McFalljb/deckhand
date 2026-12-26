@@ -24,7 +24,10 @@ use crate::{
 
 /// The agent that started it, if it counts here.
 fn starter(model: &Model, agent: AgentId, by: &StartedBy) -> Option<AgentId> {
-    if let StartedBy::Agent { agent: starter, .. } = by { Some(*starter).filter(|_| !activity::is_taken_over(model, agent)) } else { None }
+    match by {
+        StartedBy::Agent { agent: starter, .. } if !activity::is_taken_over(model, agent) => Some(*starter),
+        _ => None,
+    }
 }
 /// Those that count, and that work here.
 fn at_work<'a>(model: &'a Model, place: &WorksIn) -> impl Iterator<Item = (AgentId, &'a Started, MayRun)> {

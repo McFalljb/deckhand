@@ -632,7 +632,9 @@ impl Judge {
         let (model, world) = (hand.desk.model(), hand.desk.there.0.borrow());
         let mut keys = BTreeSet::new();
         for (agent, its) in model.sessions.children.iter() {
-            assert!(its.its.key.is_none() || keys.insert((its.its.whose, its.its.key.clone())), "two are called the same");
+            // (the name of one that never ran is free again)
+            let has_name = its.its.key.is_some() && harness::started(model, *agent).is_some();
+            assert!(!has_name || keys.insert((its.its.whose, its.its.key.clone())), "two are called the same");
             let run = *self.runs[agent].last().unwrap();
             let (ran, runs) = (world.holder.ran.iter().any(|it| it.key == run), hand.runs_still(*agent));
             assert!(activity::starter(model, *agent).is_some(), "{agent} is there for nobody");

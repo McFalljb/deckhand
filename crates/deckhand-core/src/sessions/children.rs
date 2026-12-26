@@ -287,7 +287,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     for agent in late {
         let most = Duration::from_millis(row(cx.model, agent).and_then(|its| its.at_most).unwrap_or_else(|| in_ms(cx.model.settings.subagents_work())));
         let minutes = most.as_secs().div_ceil(60);
-        let most = if minutes % 60 == 0 { format!("{} h", minutes / 60) } else { format!("{minutes} min") };
+        let most = if minutes.is_multiple_of(60) { format!("{} h", minutes / 60) } else { format!("{minutes} min") };
         ends(cx, agent, &Caller::Core {}, Some(&format!("Its time was over: {most} at work. It goes on with `agent.resume`.")));
     }
 }

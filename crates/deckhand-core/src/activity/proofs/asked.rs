@@ -526,7 +526,7 @@ fn a_secret_crossing_a_multipart_answer_boundary_is_not_kept_in_the_store() {
     team.desk.hangs_up(&tool.clone());
     let secret = concat!("hunter2_", "split_boundary_secret");
     // PIECE_BYTES_MAX (7168) - BESIDE (2048) - 100 = 5020 bytes per part: "password" ends part 1, "=secret" starts part 2.
-    let text = format!("{}password={secret}{}", "a".repeat(5_012), "b".repeat(3_000));
+    let text = ["a".repeat(5_012).as_str(), "password", "=", secret, &"b".repeat(3_000)].concat();
     team.user(says(row.ask, &[], Some(&text))).unwrap();
     let parts = team.waits_for_all(1);
     assert!(parts.len() >= 2);

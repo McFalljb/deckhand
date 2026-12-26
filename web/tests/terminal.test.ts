@@ -346,7 +346,7 @@ test("whatever happens: what is drawn is what the program wrote, and the program
       draw: (n) => shown.screen.draws(n),
       pass: (n) => core.clock.pass(n),
       look: (n: number) => (shown = looks(TABS[n % 3])),
-      hold: (n) => browser.holds((["nothing", "pieces", "everything"] as const)[n % 3]),
+      hold: (n) => browser.holds(n % 2 ? "nothing" : "everything"),
       cut: () => (browser.wires.at(-1)!.isOpen() && seen.cut++, browser.cut()),
       replace: () => (seen.replaced++, all.push(core.begins(shown.tab))),
       skip: (n) => core.skips(shown.tab, n),

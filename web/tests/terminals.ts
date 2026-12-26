@@ -1,6 +1,6 @@
 // The terminals of a core for tests. The stand-in has none, so what `crates/deckhand-core/src/terminal/viewers.rs` and `typing.rs`
 // do is here once more, as short as it can be said: programs that print and read, and what each page is owed of them. Its messages
-// overtake its bytes, as the core's do. Not a test file itself.
+// and a terminal's bytes keep one order, as the core's do. (Only what is large is overtaken.) Not a test file itself.
 
 import assert from "node:assert/strict";
 import { readFrame, textOf, writeFrame, writeMessage, type StreamFrame } from "../src/net/frames.ts";
@@ -190,7 +190,7 @@ export class TerminalsCore extends StandInCore {
     wire.reply({ bytes: writeMessage(message), type: message.type }, false);
   }
   private bytes(it: Viewer, frame: StreamFrame): void {
-    it.wire.reply({ bytes: writeFrame(frame) }, true);
+    it.wire.reply({ bytes: writeFrame(frame) }, false);
   }
   private sends(): void {
     for (const it of this.viewers) {

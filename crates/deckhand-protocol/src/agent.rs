@@ -96,7 +96,7 @@ choice! {
     pub enum WaitsFor { Permission, Question, SignIn }
     pub enum TurnEnd { Finished, Question, Failed, Interrupted }
     /// What an integration can do for Deckhand beyond reporting.
-    pub enum IntegrationAbility { Prompt, Notices, Reload, Rename, Panels, Images }
+    pub enum IntegrationAbility { Prompt, Notices, Reload, Rename, Panels, Images, Interrupt }
 }
 impl TaskKind {
     /// Whether it wakes its agent when it ends or matches, so that the agent isn't idle while it runs.

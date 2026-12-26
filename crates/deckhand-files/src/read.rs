@@ -247,11 +247,11 @@ impl Opened {
 
     /// Reads all of it, and fails if it changed meanwhile: for a file whose text is written back.
     pub fn read_unchanged(&mut self, most: usize) -> Result<Vec<u8>, ReadError> {
-        let contents = self.read(most, Over::Refuse)?;
+        let contents = self.read(most, Over::Refuse); // (one that has grown too large has changed)
         if Stamp::from(&self.file.metadata()?) != self.stamp {
             return Err(ReadError::Changed);
         }
-        Ok(contents.bytes)
+        Ok(contents?.bytes)
     }
 }
 

@@ -11,7 +11,7 @@ use super::fields::stored;
 use super::{Found, Kind, Lost, MIB, Not, Unread, here, json_at};
 
 pub const FILE: &str = "ledger.json";
-const KIND: Kind = Kind { links: Links::Refuse, most: 8 * MIB, version: Some(1) };
+const KIND: Kind = Kind { links: Links::Refuse, most: 8 * MIB, version: ("v", Some(1)) };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ledger {

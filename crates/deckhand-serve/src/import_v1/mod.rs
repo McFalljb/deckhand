@@ -3,6 +3,7 @@
 pub mod read;
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use deckhand_os::places::{self, Folders};
 
@@ -22,27 +23,36 @@ impl Places {
     /// **A program that was built for tests ends here if one of these is the real one of whoever runs it.**
     pub fn new(home: &Path, folders: Folders, processes: Vec<(i32, u64)>, scratch: &Path) -> Self {
         let places = Self { home: home.into(), folders, processes, scratch: scratch.into() };
-        if cfg!(debug_assertions)
-            && let Some(account) = places::account()
-            && let Some(what) = places.real_one(&account.home)
-        {
+        if let Some(what) = cfg!(debug_assertions).then(|| places.real_one(is_real)).flatten() {
             panic!("a build for tests was handed {what} of the user who runs it: only a release may see that");
         }
         places
     }
 
-    /// Which of these is the real one of the user with this home.
-    fn real_one(&self, own: &Path) -> Option<&'static str> {
-        // (as it is written comes first: then nothing of theirs is even looked at)
-        let is = |path: &Path, wrong: &dyn Fn(&Path) -> bool| wrong(path) || path.canonicalize().is_ok_and(|real| wrong(&real));
-        let own_real = own.canonicalize().unwrap_or_else(|_| own.into());
-        let is_kept_there = |path: &Path| [own, &own_real].iter().any(|own| path == *own || [".local", "Library"].iter().any(|kept| path.starts_with(own.join(kept))));
+    /// Which of these is the real one of the user who runs this.
+    fn real_one(&self, is_real: impl Fn(&Path) -> bool) -> Option<&'static str> {
         [("the home folder", &self.home), ("the data folder", &self.folders.data), ("the runtime folder", &self.folders.run), ("the folder for copies", &self.scratch)]
             .into_iter()
-            .find_map(|(what, path)| is(path, &is_kept_there).then_some(what))
+            .find_map(|(what, path)| is_real(path).then_some(what))
             // (every system's first process is on each real list)
             .or_else(|| self.processes.iter().any(|(number, _)| *number == 1).then_some("the processes"))
     }
+}
+
+/// Whether a path is one of the real user's things, **in a build for tests:** there nothing of theirs is opened or listed, whatever a
+/// made-up workspace names and wherever a link leads.
+fn is_real(path: &Path) -> bool {
+    static KNOWN: LazyLock<Option<(PathBuf, [PathBuf; 2])>> = LazyLock::new(|| {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        Some((real(&places::account()?.home), [real(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))), real(&std::env::temp_dir())]))
+    });
+    cfg!(debug_assertions) && KNOWN.as_ref().is_some_and(|(home, made_up)| is_theirs(path, home, made_up))
+}
+
+/// Whether it is below their home, but not where tests make theirs up. (As it is written comes first: then it isn't even looked at.)
+fn is_theirs(path: &Path, home: &Path, made_up: &[PathBuf]) -> bool {
+    let is = |path: &Path| path.starts_with(home) && !made_up.iter().any(|top| path.starts_with(top));
+    is(path) || path.canonicalize().is_ok_and(|real| is(&real))
 }
 
 #[cfg(test)]
@@ -56,13 +66,14 @@ mod tests {
     #[test]
     fn the_real_folders_and_processes_are_known_under_any_name() {
         let folder = tempfile::tempdir().unwrap();
-        let [own, made_up, link] = ["ada", "made-up", "link"].map(|name| folder.path().join(name));
+        let [own, made_up, link] = ["ada", "ada/tmp/made-up", "link"].map(|name| folder.path().canonicalize().unwrap().join(name));
         for path in [own.join(".local/share/deckhand"), own.join("Library/Application Support/Deckhand"), made_up.join("data/run")] {
             std::fs::create_dir_all(path).unwrap();
         }
         std::os::unix::fs::symlink(&own, &link).unwrap();
+        let is_theirs = |path: &Path| is_theirs(path, &own, &[own.join("tmp")]);
         let data = made_up.join("data");
-        let real_one = |home: &Path, data: &Path, run: &Path, processes: &[_]| places(home, data, run, processes).real_one(&own);
+        let real_one = |home: &Path, data: &Path, run: &Path, processes: &[_]| places(home, data, run, processes).real_one(is_theirs);
         assert_eq!(real_one(&made_up, &data, &data.join("run"), &[(4242, 7)]), None);
         assert_eq!(real_one(&own, &data, &data, &[]), Some("the home folder"));
         assert_eq!(real_one(&link, &data, &data, &[]), Some("the home folder"));
@@ -70,6 +81,11 @@ mod tests {
         assert_eq!(real_one(&made_up, &places::data_folders(&link)[0], &data, &[]), Some("the data folder"));
         assert_eq!(real_one(&made_up, &data, &own.join(".local/state/deckhand/run"), &[]), Some("the runtime folder"));
         assert_eq!(real_one(&made_up, &data, &data, &[(1, 0)]), Some("the processes"));
+        // whatever a made-up workspace names, and wherever a link in a made-up folder leads
+        std::os::unix::fs::symlink(own.join(".local"), data.join("recovery")).unwrap();
+        for (path, is) in [(own.join("work/jobs"), true), (data.join("recovery/share"), true), (own.join("tmp/../.local"), true), (data.join("run"), false), ("/nowhere".into(), false)] {
+            assert_eq!(is_theirs(&path), is, "{}", path.display());
+        }
     }
 
     #[test]

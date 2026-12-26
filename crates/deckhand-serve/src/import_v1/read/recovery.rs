@@ -45,7 +45,7 @@ pub fn read(data: &Path) -> Found<Vec<Entry<Unsaved>>> {
 
 fn one(file: &[u8], at: &mut At) -> Result<Unsaved, Not> {
     let mut lines = file.split(|byte| *byte == b'\n');
-    let of: Document = versioned(lines.next().unwrap_or_default(), Some(1), at)?;
+    let of: Document = versioned(lines.next().unwrap_or_default(), ("v", Some(1)), at)?;
     if of.path.is_empty() {
         return Err(Not::Readable("it doesn't say whose text it is".into()));
     }
@@ -69,7 +69,7 @@ fn after(text: Option<&str>, line: &[u8]) -> Option<(String, i64)> {
         return None;
     }
     let mut at = At::default();
-    let Record { rev, snap, ops } = versioned(format!("{body}}}").as_bytes(), None, &mut at).ok()?;
+    let Record { rev, snap, ops } = versioned(format!("{body}}}").as_bytes(), ("v", None), &mut at).ok()?;
     if !at.lost.is_empty() {
         return None;
     }

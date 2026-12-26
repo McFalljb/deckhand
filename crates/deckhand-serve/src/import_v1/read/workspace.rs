@@ -1,21 +1,21 @@
 //! `workspace.json`: projects, sessions with their tabs and panes, history and settings, and the ones that v1 set aside.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::SystemTime;
 
 use deckhand_files::read::Links;
 use serde_json::{Map, Value};
 
-use super::fields::{At, stored};
-use super::{Entry, Found, Kind, MIB, Unread, folder_names, here, json_at};
+use super::fields::{At, Stored, stored};
+use super::{Entry, Found, Here, Kind, MIB, Not, Unread, each, json_at};
 
 pub const FILE: &str = "workspace.json";
-const KIND: Kind = Kind { links: Links::Follow, most: 4 * MIB, version: Some(1) };
+const KIND: Kind = Kind { links: Links::Follow, most: 4 * MIB, version: ("v", Some(1)) };
 
 /// `file`: the one that v1 saves to, or one that was set aside.
-pub fn read(file: &Path, home: &Path) -> Found<Workspace> {
-    here(|at| Ok(json_at::<Saved>(file, KIND, at)?.meaning(home, at)))
+pub fn read(file: &Path, home: &Path, at: &mut At) -> Result<Workspace, Not> {
+    Ok(json_at::<Saved>(file, KIND, at)?.meaning(home, at))
 }
 
 /// One that v1 couldn't read (`bad`), or was told not to (`bak`), and gave another name.
@@ -29,18 +29,11 @@ pub struct Aside {
 }
 
 pub fn aside(data: &Path, home: &Path) -> Found<Vec<Aside>> {
-    here(|at| {
-        let mut found = vec![];
-        for name in folder_names(data, at)? {
-            let at = name.strip_prefix(FILE).and_then(|end| end.strip_prefix(".bad-").or(end.strip_prefix(".bak-"))).and_then(|at| at.parse().ok());
-            if let Some(at) = at {
-                let file = data.join(&name);
-                found.push(Aside { at, written: file.symlink_metadata().and_then(|about| about.modified()).ok(), file: Entry { holds: read(&file, home), name } });
-            }
-        }
-        found.sort_by_key(|aside| aside.at);
-        Ok(found)
-    })
+    let at = |name: &str| name.strip_prefix(FILE).and_then(|end| end.strip_prefix(".bad-").or(end.strip_prefix(".bak-"))).and_then(|at| at.parse().ok());
+    let Here { it, lost, left } = each(data, |name| at(name).is_some(), |file, at| read(file, home, at))?;
+    let mut it: Vec<_> = it.into_iter().filter_map(|file| Some(Aside { at: at(&file.name)?, written: data.join(&file.name).metadata().and_then(|about| about.modified()).ok(), file })).collect();
+    it.sort_by_key(|aside| aside.at);
+    Ok(Here { it, lost, left })
 }
 
 // ---- what it means
@@ -288,7 +281,7 @@ stored! {
         notify: Option<bool>,
         bell: Bell,
         tidy_projects: Option<bool>,
-        forgotten_projects: Vec<Project>,
+        forgotten_projects: Vec<Removed>,
         keep_sessions: Option<bool>,
         remote_machines: Option<bool>,
         machines_reachable: Option<bool>,
@@ -346,10 +339,21 @@ stored! {
         errors: Option<bool>,
         jobs: Option<bool>,
         dock: Option<bool>,
-        /// (every group's `macos` is `never`; [`Settings::meaning`])
+        /// (`macos` of every group that has none is `never`; [`Settings::meaning`])
         os: Option<bool>,
         macos: Option<BTreeMap<String, String>>,
         sound: BTreeMap<String, String>,
+    }
+}
+
+/// One that the user took out of the list. An earlier v1 wrote its folder alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Removed(pub Project);
+
+impl Stored for Removed {
+    fn stored(value: Value, at: &mut At) -> Option<Self> {
+        let it = if let Value::String(cwd) = value { Project { cwd, ..Project::default() } } else { Project::stored(value, at)? };
+        Some(Self(Project { name: it.name.trim().into(), ..it }))
     }
 }
 
@@ -422,6 +426,9 @@ impl Saved {
     fn meaning(self, home: &Path, at: &mut At) -> Workspace {
         let Self { mut projects, mut files, mut settings, .. } = self;
         at.retain("projects", &mut projects, NO_FOLDER, |project| project.cwd.starts_with('/'));
+        at.retain("settings.forgotten_projects", &mut settings.forgotten_projects, NO_FOLDER, |Removed(project)| project.cwd.starts_with('/'));
+        let mut seen = BTreeSet::new();
+        settings.forgotten_projects.retain(|Removed(project)| seen.insert(project.cwd.clone()));
         let current = self.current_session.and_then(|current| usize::try_from(current).ok());
         let mut current_id = self.current_machine_session.filter(|_| self.current_session.is_none());
         let mut sessions = vec![];
@@ -489,7 +496,7 @@ impl Bell {
             // before the two could be chosen apart, a group that was off in the bell had no banner and no sound either
             let is_off = is_on == Some(false) && !is_by_group;
             if is_off || all_never {
-                macos.insert(group.into(), "never".into());
+                macos.entry(group.into()).or_insert_with(|| "never".into());
             }
             if is_off {
                 self.sound.entry(group.into()).or_insert_with(|| "none".into());
@@ -523,10 +530,10 @@ impl SavedSession {
         }
         // (its files are among its other tabs)
         let mut tabs = tabs(self.tabs, self.active_tab, self.panes, None, false, at);
-        if tabs.tabs.is_empty() {
-            // (v1 leaves out its conversation if that is the only one)
+        if !tabs.tabs.first().is_some_and(|tab| tab.place == 0 && matches!(tab.kind, TabKind::Agent { agent: Agent::Pi, .. })) {
+            // (v1 leaves out its conversation if that is the only one. And no other tab gets its terminal)
             let pi = TabKind::Agent { agent: Agent::Pi, id: String::new(), cwd: String::new(), account: String::new(), args: vec![] };
-            tabs.tabs.push(Tab { place: 0, kind: pi, pane: None, is_shown: false, held: None });
+            tabs.tabs.insert(0, Tab { place: 0, kind: pi, pane: None, is_shown: false, held: None });
         }
         tabs.tabs[0].held = tabs.tabs[0].held.or(self.held);
         Some(Atlas { id: self.pi_session_id, from, model: self.model_applied, tabs })
@@ -557,7 +564,7 @@ fn tabs(saved: Vec<Option<SavedTab>>, active: i64, panes: Option<SavedPanes>, fi
         let Some(tab) = tab else { continue };
         let is_file = only_files || tab.kind == "editor" || tab.kind == "markdown" && tab.ide;
         let places = files.as_ref().filter(|_| is_file).map_or(&main, |(_, places)| places);
-        let (pane, is_shown) = places.as_ref().map_or((None, false), |places| places.of(place));
+        let (pane, is_shown) = places.as_ref().and_then(|places| places.get(place)).copied().unwrap_or_default();
         let held = tab.held;
         if let Some(kind) = at.within(format_args!(".tabs[{place}]"), |at| tab.meaning(at)) {
             tabs.push(Tab { place, kind, pane, is_shown, held });
@@ -585,23 +592,11 @@ impl SavedTab {
     }
 }
 
-/// For each tab its pane, and for each pane the tab that it shows.
-struct PaneOf {
-    panes: usize,
-    pane: Vec<Option<i64>>,
-    shown: Vec<Option<i64>>,
-}
-
-impl PaneOf {
-    fn of(&self, tab: usize) -> (Option<usize>, bool) {
-        let pane = self.pane.get(tab).copied().flatten().and_then(|pane| usize::try_from(pane).ok()).filter(|pane| *pane < self.panes);
-        (pane, pane.is_some_and(|pane| self.shown.get(pane).copied().flatten() == i64::try_from(tab).ok()))
-    }
-}
+type OfTabs = Vec<(Option<usize>, bool)>; // (for each its pane, and whether that shows it)
 
 impl SavedPanes {
     /// `None`: it is no tree of panes that v1 would show.
-    fn meaning(self) -> Option<(Panes, PaneOf)> {
+    fn meaning(self) -> Option<(Panes, OfTabs)> {
         const MOST: usize = 8;
         let mut leaves = vec![];
         let tree = pane(&self.tree, &mut leaves).filter(|_| leaves.len() <= MOST)?;
@@ -610,8 +605,10 @@ impl SavedPanes {
         if leaves.iter().enumerate().any(|(number, leaf)| number != *leaf) {
             return None;
         }
-        let focused = self.focused.and_then(|pane| usize::try_from(pane).ok()).filter(|pane| *pane < panes).unwrap_or(first);
-        Some((Panes { tree, focused }, PaneOf { panes, pane: self.tab_pane, shown: self.active }))
+        let known = |pane: Option<i64>| pane.and_then(|pane| usize::try_from(pane).ok()).filter(|pane| *pane < panes);
+        let shows = |pane: Option<usize>, tab| pane.is_some_and(|pane| self.active.get(pane) == Some(&i64::try_from(tab).ok()));
+        let of_tabs = self.tab_pane.iter().enumerate().map(|(tab, pane)| (known(*pane), shows(known(*pane), tab))).collect();
+        Some((Panes { tree, focused: known(self.focused).unwrap_or(first) }, of_tabs))
     }
 }
 

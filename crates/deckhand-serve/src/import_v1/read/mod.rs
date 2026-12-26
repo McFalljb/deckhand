@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use deckhand_files::read::{self, Links, Of, ReadError, Stamp};
 
-use super::Places;
+use super::{Places, is_real};
 use fields::{At, Stored, parse};
 use serde_json::Value;
 use workspace::{Folders, Workspace};
@@ -87,7 +87,7 @@ pub struct V1 {
 
 pub fn read(places: &Places) -> V1 {
     let data = &places.folders.data;
-    let workspace = workspace::read(&data.join(workspace::FILE), &places.home);
+    let workspace = here(|at| workspace::read(&data.join(workspace::FILE), &places.home, at));
     V1 {
         workspaces_aside: workspace::aside(data, &places.home),
         recovery: recovery::read(data),
@@ -123,7 +123,7 @@ fn part_of_main_folder(workspace: &Found<Workspace>, part: &str, instead: impl F
         (_, false) => (main, main.join(part)),
         _ => return Err(Not::Missing),
     };
-    if named.is_absolute() && is_folder(named) { Ok(path) } else { Err(says(&format!("{} isn't there, or no folder", named.display()))) }
+    if named.is_absolute() && named.is_dir() { Ok(path) } else { Err(says("no folder is there")) }
 }
 
 // ---- what can't be read
@@ -194,8 +194,8 @@ const MIB: usize = 1 << 20;
 struct Kind {
     links: Links,
     most: usize,
-    /// The one that v1 reads, if it looks at that.
-    version: Option<i64>,
+    /// The key of its version, and the one that v1 reads, if it looks at that.
+    version: (&'static str, Option<i64>),
 }
 
 /// All of a file, if it is the same before and after, also by its name.
@@ -203,6 +203,7 @@ fn bytes(path: &Path, links: Links, most: usize) -> Result<Vec<u8>, Not> {
     bytes_while(path, links, most, || {})
 }
 fn bytes_while(path: &Path, links: Links, most: usize, meanwhile: impl FnOnce()) -> Result<Vec<u8>, Not> {
+    assert!(!is_real(path), "a build for tests may open nothing of the user who runs it");
     let mut file = read::open(path, links, Of::Deckhand).map_err(|why| not(path, why))?;
     let stamp = file.stamp();
     meanwhile();
@@ -229,12 +230,12 @@ fn json_at<T: Stored>(path: &Path, kind: Kind, at: &mut At) -> Result<T, Not> {
     versioned(&bytes(path, kind.links, kind.most)?, kind.version, at)
 }
 
-/// A value of JSON whose version, if v1 looks at that, is `known`.
-fn versioned<T: Stored>(text: &[u8], known: Option<i64>, at: &mut At) -> Result<T, Not> {
+/// A value of JSON whose version is `known`, if v1 looks at that.
+fn versioned<T: Stored>(text: &[u8], (key, known): (&str, Option<i64>), at: &mut At) -> Result<T, Not> {
     let Value::Object(mut map) = parse(text).map_err(Not::Readable)? else { return Err(Not::Readable("it isn't an object".into())) };
-    let version = map.remove("v").or_else(|| map.remove("version"));
+    let version = map.remove(key);
     if known.is_some() && version.as_ref().and_then(Value::as_i64) != known {
-        return Err(Not::Readable(version.map_or("it doesn't say its version".into(), |version| format!("v1 doesn't know its version, {version}"))));
+        return Err(Not::Readable(version.map_or("it doesn't say its version", |_| "v1 doesn't know its version").into()));
     }
     T::stored(map.into(), at).ok_or_else(|| Not::Readable("it is something else".into()))
 }
@@ -257,20 +258,21 @@ pub struct Entry<T> {
 
 /// Each thing in a folder whose name is one of those.
 fn each<T>(folder: &Path, is_one: impl Fn(&str) -> bool, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
-    here(|at| {
-        let names = folder_names(folder, at)?.into_iter().filter(|name| is_one(name));
-        Ok(names.map(|name| Entry { holds: here(|at| one(&folder.join(&name), at)), name }).collect())
-    })
+    here(|at| unchanged(folder, is_one, at, |names| names.iter().map(|name| Entry { name: name.clone(), holds: here(|at| one(&folder.join(name), at)) }).collect()))
 }
 
-/// (one that nobody may look at is there, too)
-fn is_folder(path: &Path) -> bool {
-    path.metadata().is_ok_and(|about| about.is_dir())
+/// What `read` makes of the names in a folder that are one of those, if they are the same ones before and after.
+fn unchanged<T>(folder: &Path, is_one: impl Fn(&str) -> bool, at: &mut At, read: impl FnOnce(&[String]) -> T) -> Result<T, Not> {
+    let names = |at: &mut At| folder_names(folder, at).map(|names| names.into_iter().filter(|name| is_one(name)).collect::<Vec<_>>());
+    let before = names(at)?;
+    let found = read(&before);
+    if names(&mut At::default()) == Ok(before) { Ok(found) } else { Err(Not::Unchanged) }
 }
 
 /// The names in a folder, in order.
 fn folder_names(folder: &Path, at: &mut At) -> Result<Vec<String>, Not> {
     const MOST: usize = 100_000;
+    assert!(!is_real(folder), "a build for tests may list nothing of the user who runs it");
     let mut names = vec![];
     for entry in std::fs::read_dir(folder).map_err(|why| not(folder, why.into()))? {
         if names.len() == MOST {

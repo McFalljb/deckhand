@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use deckhand_files::read::Links;
 
 use super::fields::At;
-use super::{Entry, Found, Lost, MIB, Not, Unread, bytes, each, folder_names, here};
+use super::{Entry, Found, Lost, MIB, Not, Unread, bytes, each, here, unchanged};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notes {
@@ -51,25 +51,23 @@ pub struct Forgotten {
     pub id: Option<String>,
 }
 
-/// `folder`: `memory` in the main folder.
+/// `folder`: `memory` in the main folder. One that can't be listed isn't one without notes.
 pub fn read(folder: &Path) -> Found<Notes> {
-    here(|at| {
-        folder_names(folder, at)?; // (one that can't be listed isn't one without notes)
-        let file = |name: &str| here(|at| notes(&folder.join(name), at));
-        Ok(Notes {
-            user: file("USER.md"),
-            recall: each(&folder.join("recall"), |name| name.ends_with(".md"), notes),
-            archive: here(|at| {
-                let archive = notes(&folder.join("ARCHIVE.md"), at)?;
-                for note in archive.iter().filter(|note| !note.end.ends_with(')')) {
-                    at.within(format_args!("line {}", note.line), |at| at.lose("it isn't whole: v1 writes behind each why it is there"));
-                }
-                Ok(archive)
-            }),
-            forgotten: here(|at| forgotten(&folder.join("FORGOTTEN.md"), at)),
-            folder: folder.into(),
-        })
-    })
+    let (file, is_notes) = (|name: &str| here(|at| notes(&folder.join(name), at)), |name: &str| name.ends_with(".md"));
+    let read = |_: &[String]| Notes {
+        user: file("USER.md"),
+        recall: each(&folder.join("recall"), is_notes, notes),
+        archive: here(|at| {
+            let archive = notes(&folder.join("ARCHIVE.md"), at)?;
+            for note in archive.iter().filter(|note| !note.end.ends_with(')')) {
+                at.within(format_args!("line {}", note.line), |at| at.lose("it isn't whole: v1 writes behind each why it is there"));
+            }
+            Ok(archive)
+        }),
+        forgotten: here(|at| forgotten(&folder.join("FORGOTTEN.md"), at)),
+        folder: folder.into(),
+    };
+    here(|at| unchanged(folder, is_notes, at, read))
 }
 
 /// What `one` makes of each line that isn't empty. A line has its end, unless it is the last one and has none.
@@ -119,7 +117,7 @@ fn note(line: &str, at: &mut At) -> Option<Note> {
             _ => value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)),
         };
         if !is_right {
-            at.lose(format_args!("its `{key}` isn't one that v1 writes"));
+            at.lose("a word before its text isn't one that v1 writes");
         }
         match (key, value) {
             ("locked", "") => note.is_locked = true,

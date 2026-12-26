@@ -37,11 +37,10 @@ impl At {
         self.place.truncate(length);
         result
     }
-    /// Takes a field out of its map. Without it, or with nothing in it, there is the empty value: v1 writes most only if they are
-    /// something else.
+    /// Takes a field out of its map. Without it there is the empty value: v1 writes most only if they are something else.
     pub fn field<T: Stored + Default>(&mut self, map: &mut Map<String, Value>, key: &str) -> T {
         match map.remove(key) {
-            None | Some(Value::Null) => T::default(),
+            None => T::default(),
             Some(value) => self.within(format_args!(".{key}"), |at| T::stored(value, at)).unwrap_or_default(),
         }
     }
@@ -99,7 +98,7 @@ impl Stored for i64 {
 /// In a list it keeps its place, so that those behind it keep theirs.
 impl<T: Stored> Stored for Option<T> {
     fn stored(value: Value, at: &mut At) -> Option<Self> {
-        Some(if value.is_null() { None } else { T::stored(value, at) })
+        Some(T::stored(value, at))
     }
 }
 impl<T: Stored> Stored for Vec<T> {

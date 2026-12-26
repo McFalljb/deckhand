@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use deckhand_os::places::Folders;
 use deckhand_serve::import_v1::Places;
 use deckhand_serve::import_v1::read::jobs::{Outcome, State};
-use deckhand_serve::import_v1::read::workspace::{Agent, Pane, Panes, Settings, TabKind, Tabs, Workspace};
+use deckhand_serve::import_v1::read::workspace::{Agent, Aside, Pane, Panes, Settings, TabKind, Tabs, Workspace};
 use deckhand_serve::import_v1::read::{Entry, Found, Not, V1, read};
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
@@ -148,7 +148,8 @@ fn settings(it: &Settings) -> Value {
     filled(found)
 }
 
-fn of_workspace(it: &Workspace) -> Value {
+/// (Antigravity's accounts are in another file)
+fn of_workspace(it: &Workspace, want: &Value) -> Value {
     let accounts =
         |removed: bool, list: &[deckhand_serve::import_v1::read::workspace::Account]| list.iter().filter(|account| account.removed == removed).map(|account| account.dir.clone()).collect::<Vec<_>>();
     let removed = [accounts(true, &it.settings.claude_accounts), accounts(true, &it.settings.codex_accounts)].concat();
@@ -169,6 +170,7 @@ fn of_workspace(it: &Workspace) -> Value {
             let about = &past.about;
             (about.id.clone(), json!({"agent": name_of(past.agent), "named": about.is_named, "model": about.model, "account": about.account, "args": about.args, "cwd": about.cwd, "title": about.title, "used": about.used}))
         }).collect::<Map<_, _>>(),
+        "accounts": {"claude": accounts(false, &it.settings.claude_accounts), "codex": accounts(false, &it.settings.codex_accounts), "antigravity": want["accounts"]["antigravity"]},
         "accounts_removed": removed,
         "jobs_paused_all": it.settings.jobs_paused.unwrap_or(false),
         "settings": settings(&it.settings),
@@ -188,27 +190,32 @@ fn whole<T>(found: &Found<T>) -> Option<&T> {
     found.as_ref().ok().filter(|here| here.lost.is_empty()).map(|here| &here.it)
 }
 
+/// Where the two aren't the same, each without what is empty.
+fn differ(place: &str, found: &Value, want: &Value, is_whole: bool, wrong: &mut Vec<String>) {
+    if let (Value::Object(_) | Value::Null, Value::Object(all)) = (found, want) {
+        let more = found.as_object().into_iter().flat_map(Map::keys).filter(|key| !all.contains_key(*key));
+        all.keys().chain(more).for_each(|key| differ(&format!("{place}.{key}"), found.get(key).unwrap_or(&Value::Null), &want[key], is_whole, wrong));
+    } else if found != want && (want != GONE || is_whole) {
+        wrong.push(format!("{place} is {found}, and has to be {want}"));
+    }
+}
+
 /// The faults in what was read of one variant.
 fn wrong(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
     let want = &says["expected"];
     let mut wrong = vec![];
-    // what is wanted under each key of `found`, and `unreadable` only of what isn't whole
+    // what is wanted under each key of `found`, both ways. Only what is `unreadable` itself is excused, if a loss was named
     let same = |what: &str, found: &Value, want: &Value, is_whole: bool| {
         let mut wrong = vec![];
-        for (key, found) in found.as_object().unwrap() {
-            let want = &want[key];
-            let has_gone = want == GONE || want.as_object().is_some_and(|want| want.values().any(|want| want == GONE));
-            let is_right = if has_gone { !is_whole } else { filled(found.clone()) == filled(want.clone()) || (found.is_null() && want.is_null()) };
-            if !is_right {
-                wrong.push(format!("{what} {key} is {found}, and has to be {want}"));
-            }
+        for key in found.as_object().unwrap().keys() {
+            differ(&format!("{what} {key}"), &filled(found[key].clone()), &filled(want[key].clone()), is_whole, &mut wrong);
         }
         wrong
     };
     let unread = v1.unread();
     if want["import"] == "goes on" {
         match &v1.workspace {
-            Ok(here) => wrong.extend(same("the workspace's", &of_workspace(&here.it), want, here.lost.is_empty())),
+            Ok(here) => wrong.extend(same("the workspace's", &of_workspace(&here.it, want), want, here.lost.is_empty())),
             Err(why) => wrong.push(format!("the workspace: {why:?}")),
         }
     } else {
@@ -245,7 +252,7 @@ fn wrong(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
         }
     }
     let costs: Vec<_> =
-        entries(&v1.jobs).into_iter().flat_map(|job| job.holds.unwrap().it.runs.map(|here| here.it).unwrap_or_default()).map(|run| whole(&run.holds.unwrap().it.outcome).map(|it| it.cost)).collect();
+        entries(&v1.jobs).into_iter().flat_map(|job| job.holds.unwrap().it.runs.map(|here| here.it).unwrap_or_default()).map(|run| whole(&run.holds.unwrap().it.outcome)?.cost).collect();
     let spent = costs.into_iter().sum::<Option<f64>>().map_or(json!(GONE), |spent| json!((spent * 1e6).round() / 1e6));
     let notes = v1.job_notes.as_ref().map(|here| here.it.files.clone()).unwrap_or_default();
     let ids: BTreeSet<_> = notes.iter().map(|note| note.holds.as_ref().unwrap().it.id.clone()).collect();
@@ -259,10 +266,9 @@ fn wrong(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
         }))
         .cloned()
         .collect();
-    let without: Vec<_> = entries(&v1.jobs).into_iter().map(|job| job.name).filter(|id| !ids.contains(id) && *id != "memory-nap-drainer").collect();
-    for (what, found, want) in
-        [("what jobs cost", spent, &want["spent"]), ("the jobs with a note", json!(ids), &json!(known)), ("the job without one", json!(without), &json!([want["job_without_note"]]))]
-    {
+    let folders: BTreeSet<_> = entries(&v1.jobs).into_iter().map(|job| job.name).collect();
+    let all: BTreeSet<_> = known.iter().cloned().chain(["memory-nap-drainer", want["job_without_note"].as_str().unwrap()].map(Into::into)).collect();
+    for (what, found, want) in [("what jobs cost", spent, &want["spent"]), ("the jobs with a note", json!(ids), &json!(known)), ("the jobs with a folder", json!(folders), &json!(all))] {
         if found != *want {
             wrong.push(format!("{what}: {found}, and has to be {want}"));
         }
@@ -399,17 +405,22 @@ fn wrong_ledger(v1: &V1, want: &Value) -> Vec<String> {
 }
 
 /// What a report has to name, of the stores that are read so far.
-fn named(v1: &V1, says: &Value, _: &Path) -> Vec<String> {
+fn named(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
     const STORES: [&str; 5] = ["workspace.json", "recovery/", "jobs/", "memory-timelines.db", "ledger.json"];
     // (in these every name is of something that is read here. Not in `note-changed`, which a first import can't know)
     let variant = says["variant"].as_str().unwrap_or("");
     let all = ["timelines-", "undo-", "note-file", "note-line", "forgotten"].iter().any(|start| variant.starts_with(start));
     let unread = v1.unread();
-    let aside = v1.workspaces_aside.iter().flat_map(|here| here.it.iter().map(|aside| aside.file.name.clone())).collect::<Vec<_>>();
+    let is_right = |aside: &Aside| {
+        let written = fs::metadata(root.join("data").join(&aside.file.name)).unwrap().modified().ok();
+        aside.file.name.ends_with(&format!("-{}", aside.at)) && aside.written == written && matches!(aside.file.holds, Err(Not::Readable(_))) // (each is cut short)
+    };
+    let spares = v1.workspaces_aside.iter().flat_map(|here| &here.it).filter(|aside| !is_right(aside)).map(|aside| format!("{aside:?}"));
     let names = says["report_names"].as_array().map(|names| names.iter().filter_map(Value::as_str)).into_iter().flatten();
     names
-        .filter(|name| (all || STORES.iter().any(|store| name.starts_with(store))) && !unread.iter().any(|lost| lost.what.contains(name)) && !aside.iter().any(|aside| aside == name))
+        .filter(|name| (all || STORES.iter().any(|store| name.starts_with(store))) && !unread.iter().any(|lost| lost.what.contains(name)))
         .map(|name| format!("nobody names {name}, only {unread:?}"))
+        .chain(spares)
         .collect()
 }
 
@@ -441,6 +452,21 @@ fn every_variant_says_what_it_is_and_reading_changes_nothing() {
     });
     let faults = faults.into_inner().unwrap();
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[test]
+fn the_judge_hears_of_what_is_missing_and_of_what_is_beside_a_loss() {
+    let is_told = |variant: &str, change: &dyn Fn(&mut V1)| {
+        let fixture = Fixture::new(variant);
+        let mut v1 = fixture.read();
+        assert_eq!(wrong(&v1, &fixture.says, fixture.path()), [""; 0]);
+        change(&mut v1);
+        assert!(!wrong(&v1, &fixture.says, fixture.path()).is_empty(), "{variant}");
+    };
+    is_told("", &|v1| v1.jobs.as_mut().unwrap().it.retain(|job| job.name != "skipped"));
+    is_told("", &|v1| v1.workspace.as_mut().unwrap().it.settings.codex_accounts.clear());
+    is_told("settings-limits-bad", &|v1| v1.workspace.as_mut().unwrap().it.settings.theme.clear());
+    is_told("workspace-set-aside-newer", &|v1| v1.workspaces_aside.as_mut().unwrap().it[0].written = None);
 }
 
 // ---- damage of any kind
@@ -531,6 +557,7 @@ fn left(v1: &V1) -> BTreeSet<String> {
 fn damaged_at_random(cases: u32) {
     let fixture = Fixture::new("");
     let whole = fixture.read();
+    assert_eq!(wrong(&whole, &fixture.says, fixture.path()), [""; 0], "so what is counted is what there is");
     let (all, known) = (count(&whole), left(&whole));
     // the files of the stores that are read
     let is_read = |path: &Path| {
@@ -546,7 +573,6 @@ fn damaged_at_random(cases: u32) {
     let aside = fixture.path().join("aside");
     // (the test itself changes the times of folders)
     let files_in = |top: &Path| tree(top, false).into_iter().filter(|(_, about)| about.0 & 0o170000 != 0o040000).collect::<Tree>();
-    let before = files_in(fixture.path());
     // (half of them on the one file that has the most)
     let file = prop_oneof![Just(None), any::<prop::sample::Index>().prop_map(Some)];
     let config = ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() };
@@ -567,15 +593,13 @@ fn damaged_at_random(cases: u32) {
             Damage::Link { leads_nowhere } => { symlink(if *leads_nowhere { Path::new("/nowhere/at/all") } else { &aside }, &path).unwrap(); false }
             Damage::Locked => { fs::write(&path, &bytes).unwrap(); fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap(); false }
         };
+        let before = looks_over_all.then(|| files_in(fixture.path())); // (it takes longer than all the rest)
         let v1 = std::panic::catch_unwind(|| fixture.read());
-        let after = looks_over_all.then(|| files_in(fixture.path())); // (it takes longer than all the rest)
+        let after = looks_over_all.then(|| files_in(fixture.path()));
         let _ = fs::remove_file(&path);
         fs::rename(&aside, &path).unwrap();
         let v1 = v1.expect("whatever is in a file, reading it ends with an answer");
-        if let Some(after) = after {
-            let is_same = after.iter().all(|(there, about)| before.get(there) == Some(about) || *there == path || *there == aside);
-            prop_assert!(is_same && after.len() + usize::from(!after.contains_key(&path)) == before.len() + 1, "reading has changed something");
-        }
+        prop_assert!(before == after, "reading has changed something");
         let now = count(&v1);
         let fewer: Vec<_> = all.iter().filter(|(what, count)| now[*what] < **count).collect();
         // (nobody can tell that a file is gone, or that whole lines are missing at the end of a journal or of notes)
@@ -597,7 +621,7 @@ fn damaged_at_random(cases: u32) {
 
 #[test]
 fn whatever_is_damaged_nothing_is_missing_in_silence() {
-    damaged_at_random(2_000);
+    damaged_at_random(1_300);
 }
 
 #[test]

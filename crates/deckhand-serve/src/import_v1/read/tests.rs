@@ -7,18 +7,18 @@ use deckhand_files::read::Links;
 use serde_json::{Value, json};
 
 use super::database::{COPY, Database};
-use super::jobs::State;
+use super::jobs::{Run, State};
 use super::ledger::{self, Phase, Undo};
 use super::recovery::Unsaved;
-use super::workspace::{Agent, TabKind, Tabs, Workspace};
-use super::{Found, Here, MIB, Not, Unread, bytes_while, each, notes, recovery, timelines, workspace};
+use super::workspace::{Agent, Removed, TabKind, Tabs, Workspace};
+use super::{Found, Here, MIB, Not, Unread, bytes_while, each, here, jobs, notes, recovery, timelines, workspace};
 
 fn read(saved: Value) -> Found<Workspace> {
     let folder = tempfile::tempdir().unwrap();
     let mut saved = saved;
     saved["v"] = json!(1);
     fs::write(folder.path().join(workspace::FILE), saved.to_string()).unwrap();
-    workspace::read(&folder.path().join(workspace::FILE), Path::new("/home/ada"))
+    here(|at| workspace::read(&folder.path().join(workspace::FILE), Path::new("/home/ada"), at))
 }
 fn whole(saved: Value) -> Workspace {
     let Here { it, lost, left } = read(saved).unwrap();
@@ -48,6 +48,21 @@ fn a_file_that_changes_meanwhile_is_neither_the_old_nor_the_new_one() {
     assert_eq!(read(&|| fs::remove_file(&file).unwrap()), Err(Not::Unchanged));
     fs::remove_file(&other).unwrap();
     assert_eq!(bytes_while(&other, Links::Follow, MIB, || {}), Err(Not::Missing));
+    // one that has grown too large has changed, and isn't one that always was
+    fs::write(&file, "{}").unwrap();
+    assert_eq!(bytes_while(&file, Links::Follow, 2, || fs::write(&file, "{ }").unwrap()), Err(Not::Unchanged));
+    assert!(matches!(bytes_while(&file, Links::Follow, 2, || {}), Err(Not::Readable(_))));
+    // the time of a spare is that of the file behind a link
+    fs::File::open(&file).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+    std::os::unix::fs::symlink(&file, folder.path().join("workspace.json.bad-2")).unwrap();
+    assert_eq!(workspace::aside(folder.path(), folder.path()).unwrap().it[0].written, Some(std::time::UNIX_EPOCH));
+    // nor has a folder anything of its own while its files come and go. Those that nobody asked for may
+    let list = |meanwhile: &dyn Fn()| {
+        fs::write(&other, "{}").unwrap();
+        each(folder.path(), |name| name.ends_with(".json"), |file, _| bytes_while(file, Links::Follow, MIB, meanwhile)).map(|here| here.it.len())
+    };
+    assert_eq!((list(&|| fs::write(folder.path().join("c.new"), "").unwrap()), list(&|| fs::remove_file(&other).unwrap_or(()))), (Ok(2), Err(Not::Unchanged)));
+    assert_eq!(list(&|| fs::write(folder.path().join("c.json"), "").unwrap()), Err(Not::Unchanged));
 }
 
 #[test]
@@ -59,7 +74,11 @@ fn what_an_older_v1_wrote_means_what_it_means_to_the_last_one() {
     assert_eq!((json!(old.bell.macos), json!(old.bell.sound)), (json!({"finished": "never"}), json!({"finished": "pop"})));
 
     let bell = whole(json!({"settings": {"bell": {"os": false, "jobs": false, "macos": {"waiting": "always"}}}})).settings.bell;
-    assert_eq!((json!(bell.macos), bell.sound.len()), (json!({"finished": "never", "waiting": "never", "errors": "never", "jobs": "never"}), 0));
+    assert_eq!((json!(bell.macos), bell.sound.len()), (json!({"finished": "never", "waiting": "always", "errors": "never", "jobs": "never"}), 0));
+    let gone = read(json!({"settings": {"forgotten_projects": ["/old", {"cwd": "/new", "name": " New ", "added": true}, "old", {"cwd": "/old", "name": "Again"}]}}));
+    assert_eq!(lost(&gone), ["settings.forgotten_projects<2>"]);
+    let gone: Vec<_> = gone.unwrap().it.settings.forgotten_projects.into_iter().map(|Removed(it)| (it.cwd, it.name, it.by_hand)).collect();
+    assert_eq!(gone, [("/old".into(), String::new(), false), ("/new".into(), "New".into(), true)]);
 
     let of = |settings: Value| whole(json!({"settings": settings})).settings.folders.chats;
     assert!(of(json!({"home_dir": "/main/", "chats_dir": "/main/chats"})).is_empty(), "it is where chats are anyway");
@@ -68,14 +87,14 @@ fn what_an_older_v1_wrote_means_what_it_means_to_the_last_one() {
 
 #[test]
 fn a_tab_that_cant_be_read_moves_no_other() {
-    let saved = json!({"open_sessions": [7, {
+    let saved = json!({"open_sessions": [null, {
         "agent": "claude", "claude_session_id": "a", "cwd": "/work", "project": "/work", "active_tab": 3,
-        "tabs": [{"kind": "codex", "claude_session_id": "a", "account": "/second"}, "none", {"kind": "a later one"}, {"kind": "shell", "cwd": "/work"}, {"kind": "editor", "path": "/work/x"}, {"kind": "markdown", "path": "/work/y"}, {"kind": "markdown", "path": "/work/z", "ide": true}],
+        "tabs": [{"kind": "codex", "claude_session_id": "a", "account": "/second"}, null, {"kind": "a later one"}, {"kind": "shell", "cwd": "/work"}, {"kind": "editor", "path": "/work/x"}, {"kind": "markdown", "path": "/work/y"}, {"kind": "markdown", "path": "/work/z", "ide": true}],
         "panes": {"tree": {"split": "right", "ratio": 0.001, "a": {"pane": 1}, "b": {"pane": 0}}, "tab_pane": [0, 0, 1, 1, 1, 9, 0], "active": [0, 3], "focused": 8},
         "ide_panes": {"tree": {"pane": 0}, "tab_pane": [0, 0, 0, 0, 0, 0, 0], "active": [6]}
-    }], "current_session": 1});
+    }], "current_session": 1, "settings": {"jobs_paused": null, "job_limits": {"day": null, "week": "a lot"}}});
     let found = read(saved);
-    assert_eq!(lost(&found), ["open_sessions[0]", "open_sessions[1].tabs[1]", "open_sessions[1].tabs[2]"]);
+    assert_eq!(lost(&found), ["open_sessions[0]", "open_sessions[1].tabs[1]", "settings.jobs_paused", "settings.job_limits.day", "settings.job_limits.week", "open_sessions[1].tabs[2]"]);
     let it = found.unwrap().it;
     let session = &it.sessions[0];
     assert_eq!((session.agent, it.current.as_deref(), session.tabs.active), (Agent::Codex, Some("a"), 3), "`claude` stands for every agent but Pi");
@@ -117,6 +136,9 @@ fn a_project_folder_that_is_open_alone_and_atlas_being_moved_are_kept() {
     let atlas = it.atlas.unwrap();
     assert_eq!(atlas.from.as_deref(), Some("/data/home/old.jsonl"), "the only copy of that conversation");
     assert_eq!(atlas.tabs.tabs.iter().map(|tab| tab.held).collect::<Vec<_>>(), [Some(7)], "its terminal may still run, also if it is its only tab");
+    // if Atlas's own tab can't be read, no other gets its terminal
+    let tabs = read(json!({"home": {"pi_session_id": "h", "held": 7, "tabs": [{"kind": "a later one"}, {"kind": "shell"}]}})).unwrap().it.atlas.unwrap().tabs.tabs;
+    assert_eq!(tabs.iter().map(|tab| (tab.held, matches!(tab.kind, TabKind::Agent { agent: Agent::Pi, .. }))).collect::<Vec<_>>(), [(Some(7), true), (None, false)]);
 }
 
 #[test]
@@ -124,11 +146,13 @@ fn a_key_that_is_there_twice_is_an_error_and_one_that_nobody_knows_has_a_name() 
     let folder = tempfile::tempdir().unwrap();
     let of = |text: &str| {
         fs::write(folder.path().join(workspace::FILE), text).unwrap();
-        workspace::read(&folder.path().join(workspace::FILE), Path::new("/home/ada"))
+        here(|at| workspace::read(&folder.path().join(workspace::FILE), Path::new("/home/ada"), at))
     };
     assert!(matches!(of(r#"{"v":1,"projects":[{"cwd":"/a"}],"projects":[]}"#), Err(Not::Readable(why)) if why.contains("twice")));
     assert_eq!(of(r#"{"v":1,"projects":[{"cwd":"/a","cwt":"/b"}],"x":{"y":1}}"#).unwrap().left, ["projects[0].cwt", "x"]);
     assert!(matches!(of(r#"{"projects":[]}"#), Err(Not::Readable(why)) if why.contains("version")));
+    assert!(matches!(of(r#"{"version":1,"projects":[]}"#), Err(Not::Readable(why)) if why.contains("version")));
+    assert_eq!(of(r#"{"v":1,"version":1}"#).unwrap().left, ["version"]);
     assert!(matches!(of("[]"), Err(Not::Readable(_))));
 }
 
@@ -162,6 +186,10 @@ fn unsaved_text_has_every_change_that_was_written_down_whole() {
         assert_eq!(text(&of(&[snap.clone(), json!({"rev": 2, "ops": bad}), json!({"rev": 3, "ops": []})])), Some(("0123456789".into(), 1, 1)), "{bad}");
     }
     assert_eq!(text(&of(&[json!({"rev": 1, "snap": "ø"}), json!({"rev": 2, "ops": [[1, 0, "x"]]})])), Some(("ø".into(), 1, 1)), "in the middle of a letter");
+    // one that is whole, but for its sum: neither it nor the right one behind it counts
+    let file = journal(&[snap.clone(), json!({"rev": 2, "ops": [[0, 0, "whole"]]}), json!({"rev": 3, "ops": [[0, 0, "later"]]})]);
+    fs::write(folder.path().join("recovery/a.djr"), String::from_utf8(file).unwrap().replace("whole", "Whole")).unwrap();
+    assert_eq!(text(&recovery::read(folder.path()).unwrap().it.remove(0).holds), Some(("0123456789".into(), 1, 1)));
     // without a whole text there is nothing to change
     assert_eq!(text(&of(&[json!({"rev": 2, "ops": [[0, 0, "x"]]})])), None);
     assert_eq!(text(&of(&[])), None);
@@ -172,11 +200,52 @@ fn an_item_that_was_handed_on_is_known_by_its_key_in_small_letters() {
     let folder = tempfile::tempdir().unwrap();
     fs::create_dir_all(folder.path().join("jobs/a")).unwrap();
     fs::write(folder.path().join("jobs/a/state.json"), r#"{"handoff_open":{"CVE-1":"x","cve-1":"y","Cve-2":"z"},"last_at":5,"failures":"3"}"#).unwrap();
-    let jobs = super::jobs::read(folder.path()).unwrap().it;
-    let state: &Found<State> = &jobs[0].holds.as_ref().unwrap().it.state;
+    let all = jobs::read(folder.path()).unwrap().it;
+    let state: &Found<State> = &all[0].holds.as_ref().unwrap().it.state;
     assert_eq!(lost(state), ["failures", "handoff_open.cve-1"]);
     let state = &state.as_ref().unwrap().it;
     assert_eq!((state.last_at, state.handoff_open.keys().map(String::as_str).collect::<Vec<_>>()), (5, vec!["cve-1", "cve-2"]));
+}
+
+#[test]
+fn a_run_says_what_nobody_knows_of_it_and_keeps_the_rest() {
+    let folder = tempfile::tempdir().unwrap();
+    let run = folder.path().join("jobs/a/runs/1");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("handoff"), "no folder").unwrap();
+    let of = |meta: Value| {
+        fs::write(run.join("meta.json"), meta.to_string()).unwrap();
+        let mut unread = vec![];
+        let found = jobs::read(folder.path());
+        found.unread("", &mut unread);
+        let Run { outcome, files, .. } = found.unwrap().it.remove(0).holds.unwrap().it.runs.unwrap().it.remove(0).holds.unwrap().it;
+        (outcome.map(|here| (here.it.cost, here.it.ended, here.it.read)), files.len(), unread.into_iter().map(|lost| lost.what.replace("/a/runs/1/", "")).collect::<Vec<_>>())
+    };
+    assert_eq!(of(json!({"v": 1, "cost": 0.0, "ended": 42, "read": false})), (Ok((Some(0.0), Some(42), Some(false))), 2, vec!["handoff".into()]));
+    assert_eq!(of(json!({"ended": 42})), (Ok((None, Some(42), Some(true))), 2, vec!["meta.json: cost".into(), "handoff".into()]), "it isn't free, and v1 counts it as read");
+    assert_eq!(of(json!({"cost": "1", "ended": null})), (Ok((None, None, Some(true))), 2, vec!["meta.json: ended".into(), "meta.json: cost".into(), "handoff".into()]));
+}
+
+#[test]
+fn what_is_said_of_a_loss_has_nothing_of_the_users_in_it() {
+    let (folder, secret) = (tempfile::tempdir().unwrap(), ["made", "up"].concat());
+    let put = |name: &str, text: String| fs::write(folder.path().join(name), text).unwrap();
+    fs::create_dir_all(folder.path().join("jobs/a")).unwrap();
+    put(workspace::FILE, json!({"v": secret}).to_string());
+    put("jobs/a/state.json", json!({"handoff_open": {"ITEM": secret, "item": secret}}).to_string());
+    put("a.md", format!("---\n{secret} it is: x\n---\n"));
+    put("b.md", "---\nid: [a]\nenabled: [true]\n---\n".into());
+    put("USER.md", format!("- [{secret}:/ x] y <!-- ^mem_0a1b2c3d -->"));
+    let mut unread = vec![];
+    here(|at| workspace::read(&folder.path().join(workspace::FILE), folder.path(), at)).unread("", &mut unread);
+    jobs::read(folder.path()).unread("", &mut unread);
+    let job_notes = jobs::notes(folder.path()).unwrap().it.files;
+    assert_eq!(lost(&job_notes[2].holds).len(), 2, "a list is no id, nor is it on or off");
+    job_notes.unread("", &mut unread);
+    notes::read(folder.path()).unread("", &mut unread);
+    let main = read(json!({"settings": {"home_dir": format!("/{secret}")}}));
+    unread.extend(super::part_of_main_folder(&main, "memory", |_| "").err().map(|why| super::Lost { what: String::new(), why: format!("{why:?}") }));
+    assert!(unread.len() > 9 && unread.iter().all(|lost| !lost.why.contains(&secret)), "{unread:?}");
 }
 
 #[test]
@@ -198,7 +267,7 @@ fn a_folder_that_cant_be_listed_isnt_empty() {
     fs::write(folder.path().join("jobs/a file"), "").unwrap();
     ["jobs/b", "jobs/a/runs/1", "recovery"].into_iter().for_each(nowhere);
     let mut unread = vec![];
-    super::jobs::read(folder.path()).unread("jobs", &mut unread);
+    jobs::read(folder.path()).unread("jobs", &mut unread);
     recovery::read(folder.path()).unread("recovery", &mut unread);
     assert_eq!(unread.iter().map(|lost| &*lost.what).collect::<Vec<_>>(), ["jobs/a/runs/1", "jobs/b", "recovery"]);
 }

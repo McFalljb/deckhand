@@ -80,7 +80,7 @@ pub struct V1 {
 
 pub fn read(places: &Places) -> V1 {
     let data = &places.folders.data;
-    let workspace = workspace::read(data, &places.home);
+    let workspace = workspace::read(&data.join(workspace::FILE), &places.home);
     V1 {
         workspaces_aside: workspace::aside(data, &places.home),
         recovery: recovery::read(data),
@@ -207,10 +207,6 @@ fn versioned<T: Stored>(text: &[u8], known: Option<i64>, at: &mut At) -> Result<
         return Err(Not::Readable(version.map_or("it doesn't say its version".into(), |version| format!("v1 doesn't know its version, {version}"))));
     }
     T::stored(map.into(), at).ok_or_else(|| Not::Readable("it is something else".into()))
-}
-
-fn text(bytes: Vec<u8>) -> Result<String, Not> {
-    String::from_utf8(bytes).map_err(|_| Not::Readable("it isn't text".into()))
 }
 
 // ---- folders

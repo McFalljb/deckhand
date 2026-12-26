@@ -16,7 +16,7 @@ fn read(saved: Value) -> Found<Workspace> {
     let mut saved = saved;
     saved["v"] = json!(1);
     fs::write(folder.path().join(workspace::FILE), saved.to_string()).unwrap();
-    workspace::read(folder.path(), Path::new("/home/ada"))
+    workspace::read(&folder.path().join(workspace::FILE), Path::new("/home/ada"))
 }
 fn whole(saved: Value) -> Workspace {
     let Here { it, lost, left } = read(saved).unwrap();
@@ -107,12 +107,14 @@ fn a_project_folder_that_is_open_alone_and_atlas_being_moved_are_kept() {
         "files_sessions": [{"project": "/p", "current": true, "tabs": [{"kind": "editor", "path": "/p/a"}, {"kind": "editor", "path": "/p/b"}], "active_tab": 1,
             "ide_panes": {"tree": {"split": "right", "ratio": 0.5, "a": {"pane": 0}, "b": {"pane": 1}}, "tab_pane": [0, 1], "active": [0, 1], "focused": 1}}],
         "files": {"folder_sessions": [{"folder": "/away", "tabs": [{"kind": "markdown", "path": "/away/x"}]}], "recent_folders": ["/away"]},
-        "home": {"pi_session_id": "", "fork_from": "/data/home/old.jsonl"}
+        "home": {"pi_session_id": "", "fork_from": "/data/home/old.jsonl", "held": 7}
     }));
     let [project, folder] = &it.open_files[..] else { panic!("{:?}", it.open_files) };
     assert_eq!((project.is_project, project.is_current, places(&project.tabs)), (true, true, vec![(0, Some(0), true), (1, Some(1), true)]));
     assert_eq!((&*folder.folder, folder.is_project, &folder.tabs.tabs[0].kind), ("/away", false, &TabKind::Markdown { path: "/away/x".into(), is_in_ide: false }));
-    assert_eq!(it.atlas.unwrap().from.as_deref(), Some("/data/home/old.jsonl"), "the only copy of that conversation");
+    let atlas = it.atlas.unwrap();
+    assert_eq!(atlas.from.as_deref(), Some("/data/home/old.jsonl"), "the only copy of that conversation");
+    assert_eq!(atlas.tabs.tabs.iter().map(|tab| tab.held).collect::<Vec<_>>(), [Some(7)], "its terminal may still run, also if it is its only tab");
 }
 
 #[test]
@@ -120,7 +122,7 @@ fn a_key_that_is_there_twice_is_an_error_and_one_that_nobody_knows_has_a_name() 
     let folder = tempfile::tempdir().unwrap();
     let of = |text: &str| {
         fs::write(folder.path().join(workspace::FILE), text).unwrap();
-        workspace::read(folder.path(), Path::new("/home/ada"))
+        workspace::read(&folder.path().join(workspace::FILE), Path::new("/home/ada"))
     };
     assert!(matches!(of(r#"{"v":1,"projects":[{"cwd":"/a"}],"projects":[]}"#), Err(Not::Readable(why)) if why.contains("twice")));
     assert_eq!(of(r#"{"v":1,"projects":[{"cwd":"/a","cwt":"/b"}],"x":{"y":1}}"#).unwrap().left, ["projects[0].cwt", "x"]);

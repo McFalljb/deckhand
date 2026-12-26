@@ -9,7 +9,7 @@ use deckhand_files::parsers::frontmatter::{self, BlankFirst, Split, Value};
 use deckhand_files::read::Links;
 
 use super::fields::{At, stored};
-use super::{Entry, Folder, Found, Here, Kind, Lost, MIB, Not, Unread, bytes, each, folder_names, here, is_folder, json_at, text};
+use super::{Entry, Folder, Found, Here, Kind, Lost, MIB, Not, Unread, bytes, each, folder_names, here, is_folder, json_at};
 
 const KIND: Kind = Kind { links: Links::Follow, most: MIB, version: None };
 
@@ -24,11 +24,12 @@ pub struct Note {
 
 /// `folder`: the one that the workspace names.
 pub fn notes(folder: &Path) -> Found<Folder<Note>> {
-    let Here { it: files, lost, left } = each(folder, |name| name.ends_with(".md") && !name.starts_with('.'), |file, at| Ok(note(text(bytes(file, Links::Refuse, 256 << 10)?)?, at)))?;
+    let Here { it: files, lost, left } = each(folder, |name| name.ends_with(".md") && !name.starts_with('.'), note)?;
     Ok(Here { it: Folder { path: folder.into(), files }, lost, left })
 }
 
-fn note(text: String, at: &mut At) -> Note {
+fn note(file: &Path, at: &mut At) -> Result<Note, Not> {
+    let text = String::from_utf8(bytes(file, Links::Refuse, 256 << 10)?).map_err(|_| Not::Readable("it isn't text".into()))?;
     let front = if let Split::Closed { front, .. } = frontmatter::split(&text, BlankFirst::Block) {
         frontmatter::parse_flat(front).map_err(|why| why.to_string())
     } else {
@@ -43,7 +44,7 @@ fn note(text: String, at: &mut At) -> Note {
     if !matches!(&*enabled, "" | "true" | "false") {
         at.lose("enabled isn't true or false");
     }
-    Note { id, is_enabled: enabled == "true", text }
+    Ok(Note { id, is_enabled: enabled == "true", text })
 }
 
 /// What v1 knows of a job. Its note may be gone.

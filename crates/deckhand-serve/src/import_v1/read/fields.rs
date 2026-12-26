@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use deckhand_protocol::json::{JsonLimits, check_quietly};
 use serde_json::{Map, Value};
 
 use super::Lost;
@@ -140,57 +140,8 @@ pub(super) use stored;
 
 /// A value as v1 parses one: a key that is there twice makes it none, for one of the two would be gone without a word.
 pub fn parse(text: &[u8]) -> Result<Value, String> {
-    serde_json::from_slice(text).map(|Strict(value)| value).map_err(|why| why.to_string())
-}
-
-struct Strict(Value);
-
-impl<'de> Deserialize<'de> for Strict {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        from.deserialize_any(Any).map(Self)
-    }
-}
-
-struct Any;
-
-impl<'de> Visitor<'de> for Any {
-    type Value = Value;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JSON")
-    }
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-    fn visit_bool<E>(self, is: bool) -> Result<Value, E> {
-        Ok(is.into())
-    }
-    fn visit_i64<E>(self, number: i64) -> Result<Value, E> {
-        Ok(number.into())
-    }
-    fn visit_u64<E>(self, number: u64) -> Result<Value, E> {
-        Ok(number.into())
-    }
-    fn visit_f64<E>(self, number: f64) -> Result<Value, E> {
-        Ok(number.into())
-    }
-    fn visit_str<E>(self, text: &str) -> Result<Value, E> {
-        Ok(text.into())
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut from: A) -> Result<Value, A::Error> {
-        let mut list = vec![];
-        while let Some(Strict(value)) = from.next_element()? {
-            list.push(value);
-        }
-        Ok(list.into())
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut from: A) -> Result<Value, A::Error> {
-        let mut map = Map::new();
-        while let Some(key) = from.next_key::<String>()? {
-            let Strict(value) = from.next_value()?;
-            if map.insert(key, value).is_some() {
-                return Err(A::Error::custom("a key is there twice"));
-            }
-        }
-        Ok(map.into())
-    }
+    // (as many keys as the largest store of v1's, of 4 MiB, has room for)
+    const LIMITS: JsonLimits = JsonLimits { depth: 64, keys: 1_000_000 };
+    check_quietly(text, LIMITS).map_err(|why| why.to_string())?;
+    serde_json::from_slice(text).map_err(|why| why.to_string())
 }

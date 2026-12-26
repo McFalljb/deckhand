@@ -455,8 +455,16 @@ fn damaged_at_random(cases: u32) {
         }
         let now = count(&v1);
         let fewer: Vec<_> = all.iter().filter(|(what, count)| now[*what] < **count).collect();
-        // (of a file that is gone nobody can tell, but what is still there is as it was)
-        let is_said = !v1.unread().is_empty() || !left(&v1).is_subset(&known) || matches!(damage, Damage::Gone);
+        // (nobody can tell that a file is gone, or that whole lines are missing at the end of a journal)
+        let is_untold = match &damage {
+            Damage::Gone => true,
+            Damage::Cut(at) if path.extension().is_some_and(|end| end == "djr") => {
+                let (kept, gone) = bytes.split_at(at.index(bytes.len() + 1));
+                kept.ends_with(b"\n") || gone.starts_with(b"\n")
+            }
+            _ => false,
+        };
+        let is_said = !v1.unread().is_empty() || !left(&v1).is_subset(&known) || is_untold;
         prop_assert!(fewer.is_empty() || is_said, "{} has fewer {fewer:?} than before, in silence", path.display());
         if is_same {
             prop_assert_eq!(&v1, &whole);

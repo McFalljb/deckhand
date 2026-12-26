@@ -13,11 +13,8 @@ use super::{Entry, Found, Kind, MIB, Unread, folder_names, here, json_at};
 pub const FILE: &str = "workspace.json";
 const KIND: Kind = Kind { links: Links::Follow, most: 4 * MIB, version: Some(1) };
 
-pub fn read(data: &Path, home: &Path) -> Found<Workspace> {
-    of(&data.join(FILE), home)
-}
-
-fn of(file: &Path, home: &Path) -> Found<Workspace> {
+/// `file`: the one that v1 saves to, or one that was set aside.
+pub fn read(file: &Path, home: &Path) -> Found<Workspace> {
     here(|at| Ok(json_at::<Saved>(file, KIND, at)?.meaning(home, at)))
 }
 
@@ -38,7 +35,7 @@ pub fn aside(data: &Path, home: &Path) -> Found<Vec<Aside>> {
             let at = name.strip_prefix(FILE).and_then(|end| end.strip_prefix(".bad-").or(end.strip_prefix(".bak-"))).and_then(|at| at.parse().ok());
             if let Some(at) = at {
                 let file = data.join(&name);
-                found.push(Aside { at, written: file.symlink_metadata().and_then(|about| about.modified()).ok(), file: Entry { holds: of(&file, home), name } });
+                found.push(Aside { at, written: file.symlink_metadata().and_then(|about| about.modified()).ok(), file: Entry { holds: read(&file, home), name } });
             }
         }
         found.sort_by_key(|aside| aside.at);
@@ -236,7 +233,7 @@ stored! {
         checkouts: Vec<Checkout>,
         hide_ignored: Option<bool>,
         /// (they are in [`Workspace::open_files`])
-        folder_sessions: Vec<SavedFiles>,
+        folder_sessions: Vec<SavedSession>,
     }
     struct Expanded {
         root: String,
@@ -365,8 +362,8 @@ stored! {
         open_sessions: Vec<Option<SavedSession>>,
         current_session: Option<i64>,
         current_machine_session: Option<String>,
-        files_sessions: Vec<SavedFiles>,
-        home: Option<SavedAtlas>,
+        files_sessions: Vec<SavedSession>,
+        home: Option<SavedSession>,
         claude_sessions: Vec<PastAbout>,
         copilot_sessions: Vec<PastAbout>,
         settings: Settings,
@@ -374,6 +371,7 @@ stored! {
         layout: Layout,
         files: FilesTab,
     }
+    /// A session, Atlas, or a folder with nothing but files. Each has some of these.
     struct SavedSession {
         agent: String,
         pi_session_id: String,
@@ -385,27 +383,14 @@ stored! {
         no_file: bool,
         origin_job: String,
         origin_run: String,
-        tabs: Vec<Option<SavedTab>>,
-        active_tab: i64,
-        panes: Option<SavedPanes>,
-        ide_panes: Option<SavedPanes>,
-    }
-    struct SavedAtlas {
-        pi_session_id: String,
         fork_from: String,
         model_applied: String,
         held: Option<i64>,
-        tabs: Vec<Option<SavedTab>>,
-        active_tab: i64,
-        panes: Option<SavedPanes>,
-        ide_panes: Option<SavedPanes>,
-    }
-    struct SavedFiles {
-        project: String,
         folder: String,
         current: bool,
         tabs: Vec<Option<SavedTab>>,
         active_tab: i64,
+        panes: Option<SavedPanes>,
         ide_panes: Option<SavedPanes>,
     }
     struct SavedTab {
@@ -450,10 +435,10 @@ impl Saved {
         let mut open_files = vec![];
         for (list, saved, is_project) in [(".files_sessions", self.files_sessions, true), (".files.folder_sessions", std::mem::take(&mut files.folder_sessions), false)] {
             for (number, saved) in saved.into_iter().enumerate() {
-                open_files.extend(at.within(format_args!("{list}<{number}>"), |at| saved.meaning(is_project, at)));
+                open_files.extend(at.within(format_args!("{list}<{number}>"), |at| saved.files(is_project, at)));
             }
         }
-        let atlas = self.home.and_then(|saved| at.within(".home", |at| saved.meaning(at)));
+        let atlas = self.home.and_then(|saved| at.within(".home", |at| saved.atlas(at)));
         let mut history = vec![];
         for (list, mut entries, is_copilot) in [("claude_sessions", self.claude_sessions, false), ("copilot_sessions", self.copilot_sessions, true)] {
             at.retain(list, &mut entries, "it has no id, or no project", |past| !past.id.is_empty() && past.project.starts_with('/'));
@@ -524,59 +509,53 @@ impl SavedSession {
         }
         let of_first = self.tabs.first().and_then(|tab| Agent::of_tab(&tab.as_ref()?.kind)).filter(|agent| *agent != Agent::Pi);
         let agent = if is_pis { Agent::Pi } else { of_first.unwrap_or(Agent::Claude) };
-        let tabs = tabs(self.tabs, self.active_tab, self.panes, self.ide_panes, true, at);
+        let tabs = tabs(self.tabs, self.active_tab, self.panes, self.ide_panes, false, at);
         let from_job = (!self.origin_job.is_empty()).then_some((self.origin_job, self.origin_run));
         let cwd = if self.cwd.is_empty() { project.clone() } else { self.cwd };
         Some(Session { agent, id, project, cwd, session_dir: self.session_dir, is_chat: self.chat, has_no_file: self.no_file, from_job, tabs })
     }
-}
 
-impl SavedAtlas {
-    fn meaning(self, at: &mut At) -> Option<Atlas> {
+    fn atlas(self, at: &mut At) -> Option<Atlas> {
         let from = Some(self.fork_from).filter(|from| from.starts_with('/'));
         if self.pi_session_id.is_empty() && from.is_none() {
             at.lose("it has no id");
             return None;
         }
-        let mut tabs = tabs(self.tabs, self.active_tab, self.panes, self.ide_panes, false, at);
-        if let (Some(held), Some(first)) = (self.held, tabs.tabs.first_mut()) {
-            first.held.get_or_insert(held);
+        // (its files are among its other tabs)
+        let mut tabs = tabs(self.tabs, self.active_tab, self.panes, None, false, at);
+        if tabs.tabs.is_empty() {
+            // (v1 leaves out its conversation if that is the only one)
+            let pi = TabKind::Agent { agent: Agent::Pi, id: String::new(), cwd: String::new(), account: String::new(), args: vec![] };
+            tabs.tabs.push(Tab { place: 0, kind: pi, pane: None, is_shown: false, held: None });
         }
+        tabs.tabs[0].held = tabs.tabs[0].held.or(self.held);
         Some(Atlas { id: self.pi_session_id, from, model: self.model_applied, tabs })
     }
-}
 
-impl SavedFiles {
-    fn meaning(self, is_project: bool, at: &mut At) -> Option<OpenFiles> {
+    fn files(self, is_project: bool, at: &mut At) -> Option<OpenFiles> {
         let folder = if is_project { self.project } else { self.folder };
         if !folder.starts_with('/') {
             at.lose(NO_FOLDER);
             return None;
         }
-        // (nothing but files is in there, so each is in the files' panes)
-        let mut tabs = tabs(self.tabs, self.active_tab, None, self.ide_panes.clone(), true, at);
-        if let Some((_, places)) = self.ide_panes.and_then(|panes| panes.meaning()) {
-            tabs.tabs.iter_mut().for_each(|tab| (tab.pane, tab.is_shown) = places.of(tab.place));
-        }
-        Some(OpenFiles { folder, is_project, is_current: self.current, tabs })
+        Some(OpenFiles { folder, is_project, is_current: self.current, tabs: tabs(self.tabs, self.active_tab, None, self.ide_panes, true, at) })
     }
 }
 
-/// `has_ide`: files have panes of their own. (Atlas has none.)
-fn tabs(saved: Vec<Option<SavedTab>>, active: i64, panes: Option<SavedPanes>, file_panes: Option<SavedPanes>, has_ide: bool, at: &mut At) -> Tabs {
-    let mut layout = |key: &str, saved: Option<SavedPanes>| {
-        let saved = saved?;
+fn tabs(saved: Vec<Option<SavedTab>>, active: i64, panes: Option<SavedPanes>, file_panes: Option<SavedPanes>, only_files: bool, at: &mut At) -> Tabs {
+    let mut layout = |key: &str, saved: SavedPanes| {
         let read = saved.meaning();
         if read.is_none() {
             at.within(key, |at| at.lose("it is no layout, so all is in one pane"));
         }
         read
     };
-    let ((panes, main), files) = (layout(".panes", panes).unzip(), file_panes.filter(|_| has_ide).map(|saved| layout(".ide_panes", Some(saved)).unzip()));
+    let (panes, main) = panes.and_then(|saved| layout(".panes", saved)).unzip();
+    let files = file_panes.map(|saved| layout(".ide_panes", saved).unzip());
     let mut tabs = vec![];
     for (place, tab) in saved.into_iter().enumerate() {
         let Some(tab) = tab else { continue };
-        let is_file = tab.kind == "editor" || tab.kind == "markdown" && tab.ide;
+        let is_file = only_files || tab.kind == "editor" || tab.kind == "markdown" && tab.ide;
         let places = files.as_ref().filter(|_| is_file).map_or(&main, |(_, places)| places);
         let (pane, is_shown) = places.as_ref().map_or((None, false), |places| places.of(place));
         let held = tab.held;
@@ -597,12 +576,8 @@ impl SavedTab {
             "markdown" if self.path.starts_with('/') => TabKind::Markdown { path: self.path, is_in_ide: self.ide },
             "browser" if !self.url.is_empty() => TabKind::Browser { url: self.url, title: self.title, opened_by_plugin: self.opened_by_mod, opened_by: self.opened_by_name },
             "atlas_view" if !self.view.is_empty() => TabKind::AtlasView { view: self.view },
-            "editor" | "markdown" | "browser" | "atlas_view" => {
-                at.lose("it doesn't say what is in it");
-                return None;
-            }
             _ => {
-                at.lose("nobody knows this kind of tab");
+                at.lose("nobody knows this kind of tab, or it doesn't say what is in it");
                 return None;
             }
         };

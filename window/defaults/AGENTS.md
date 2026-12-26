@@ -184,9 +184,12 @@ mod's.
 
 ```sh
 bun run --cwd window/defaults typecheck   # the panels against the types
-bun test window/defaults/lib/store.test.ts
+bun test window/defaults/tests/ide.test.ts   # one file for each part of the window
 cargo test --manifest-path window/Cargo.toml -p deckhand-shell
 ```
+
+A new panel's test takes its core from `tests/core.ts`: Deckhand's own engine, which refuses a view, a
+reply or a command that the protocol doesn't have. It never stubs one (`check-ui-kit.mjs`).
 
 `types/*.d.ts` are generated from what the runtime has:
 `DECKHAND_WRITE_TYPES=1 cargo test --manifest-path window/Cargo.toml -p deckhand-shell dts`.

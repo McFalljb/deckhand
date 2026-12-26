@@ -14,7 +14,7 @@ declare module "deckhand" {
    */
   export function watch<T>(selector: (state: DeckhandState) => T, equality?: (a: T, b: T) => boolean): { readonly value: T };
 
-  /** What the old core said to a command. It is always an answer, never an exception: look at `ok`. */
+  /** What the old core said to a command. It is always an answer, never an exception: look at `ok`. (goes with the old core) */
   export interface Result {
     readonly ok: boolean;
     readonly error?: string;
@@ -28,7 +28,7 @@ declare module "deckhand" {
    *
    *     await command({ type: "session.close", session });
    *
-   * As long as the window is on the old core it takes that one's instead: `close_session`.
+   * As long as the window is on the old core it takes that one's instead: `close_session`. (goes with the old core: the first of these two)
    */
   export function command(command: Command): Promise<Result>;
   export function command<T extends PanelCommandName>(command: PanelCommand<T>): Promise<Ended<T>>;

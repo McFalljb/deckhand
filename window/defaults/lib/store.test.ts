@@ -191,6 +191,7 @@ describe("selector isolation", () => {
   });
 });
 
+// (goes with the old core)
 describe("the core's view stream", () => {
   test("a delta replaces a selector whole, and keeps what did not change inside it", () => {
     const store = ready();
@@ -310,6 +311,7 @@ test("the views are what the core's own copy is, after every step that Rust made
   expect([Object.keys(store.getState().views.docs!), Object.getPrototypeOf(store.getState().views.docs)]).toEqual([["doc_1", "doc_2", "__proto__"], Object.prototype]);
 });
 
+// (goes with the old core)
 test("the declared fields are the core's", () => {
   const odin = readFileSync(`${import.meta.dir}/../../../src/core/ui_view.odin`, "utf8");
   const types = readFileSync(`${import.meta.dir}/store.d.ts`, "utf8");

@@ -18,7 +18,7 @@ import { load } from "./load";
 // (the page's packages aren't installed for the panels: of them its link needs only the store, and ours has that shape)
 plugin({ name: "the window's own store", setup: (build) => void build.module("zustand/vanilla", async () => ({ exports: { createStore: (await load({}, "lib/zustand.js"))[0].createStore }, loader: "object" })) });
 // (it may have to be built, and no test waits for that)
-const built = spawnSync(process.execPath, [new URL("../../../web/tests/stand_in.ts", import.meta.url).pathname], { encoding: "utf8" });
+const built = spawnSync("bun", [new URL("../../../web/tests/stand_in.ts", import.meta.url).pathname], { encoding: "utf8" });
 if (built.status !== 0) throw new Error(built.stderr);
 const { StandInCore, LATER, NOT_YET, refuse, large } = await import("../../../web/tests/core.ts");
 const { Core } = await import("../../../web/src/net/core.ts");

@@ -121,13 +121,13 @@ jobs:
         run: python3 -I scripts/check-scoped-kills.py && sh tests/check-scoped-kills-test.sh
 
   # The bundled panels (window/defaults: their tests, types and design-system lint) and the text checks
-  # over the window's sources: every action, menu item, key and command documented; none lost. Quick,
-  # no Rust build.
+  # over the window's sources: every action, menu item, key and command documented; none lost. The core
+  # of the panels' tests is the web client's: the new one's engine (window/defaults/tests/core.ts).
   window-defaults:
     needs: paths
     if: needs.paths.outputs.window == 'true' || needs.paths.outputs.native == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -135,6 +135,8 @@ jobs:
         with: { node-version: "22.18" }
       - name: Bun
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "false", crates: "true" }
       - name: Panels, themes, keys and layout (bun test, tsc)
         run: cd window/defaults && bun test && bun run typecheck
       - name: Panels are built from the design system

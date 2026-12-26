@@ -12,6 +12,7 @@ import { createStore, shallow } from "./zustand.js";
 
 export { createStore, shallow };
 
+// (goes with the old core: `VIEW_SLICES`, `OWN`, `isView`, and all from `applyViewFull` to the end)
 const VIEW_SLICES = ["workspaces", "sessions", "desk", "navigation", "status", "settings", "jobs", "atlas", "notifications"];
 const OWN = new Set(["ui", "mods", "rev", "views"]);
 const EMPTY = Object.freeze({});
@@ -82,7 +83,7 @@ function apply(views, rev, target) {
 }
 
 /**
- * (Only for the old core, which sends a selector whole when anything in it moved. It goes with that one.)
+ * (That one sends a selector whole when anything in it moved.)
  * A copy of `next` that keeps every part of `previous` that is equal, so `Object.is` finds what
  * changed. Nothing of `next` itself is kept: its owner may go on writing to it, and that must not
  * reach the state or hide a later change. `next` is JSON.

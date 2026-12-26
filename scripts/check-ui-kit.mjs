@@ -10,6 +10,9 @@
 //
 //   .rounded(px(3)) // kit-lint-allow: no-raw-radius (matches the terminal's own cell)
 //
+// It also holds the panels to two lists that only get shorter (tests/ui-kit-baseline.json): how often the types of a file say
+// `any`, and the tests with a core of their own, for the old core's commands, instead of window/defaults/tests/core.ts.
+//
 // It reads text, not types: an element kept in a variable is not followed to its later calls.
 
 import { spawnSync } from "node:child_process";
@@ -20,6 +23,7 @@ import { fileURLToPath } from "node:url";
 
 const SELF = fileURLToPath(import.meta.url);
 const PANELS = join(dirname(SELF), "..", "window", "defaults", "panels");
+const BASELINE = join(dirname(SELF), "..", "tests", "ui-kit-baseline.json");
 
 /** What a panel can import besides its own files (AGENTS.md, "What there is to import"). */
 const MODULES = new Set(["deckhand", "deckhand-ui", "gpui-kit"]);
@@ -300,6 +304,19 @@ function files(path) {
   return found.sort();
 }
 
+const TYPE = /\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/g;
+const OWN_CORE = /\b(?:function|async) command\(|\bcommand(?::| =) (?:async\b|tell\b|\()|^(?![^]*from "\.\/core")[^]*\bdeckhand: (?:\{|[A-Z]{2})/;
+
+/** What in `defaults` isn't as `list` says: a file with more or fewer `any`, and a test with a core of its own that isn't there, or one that has none. */
+function lists(defaults, { any, own_core }) {
+  const read = (folder) => files(join(defaults, folder)).map((path) => [relative(join(defaults, folder), path), readFileSync(path, "utf8")]);
+  const count = (source) => (source.match(/\/\*\*[^]*?\*\//g) ?? []).flatMap((said) => said.match(TYPE) ?? []).join().match(/\bany\b/g)?.length ?? 0;
+  const said = (name, have, want, words) => (have === want ? [] : [`${name}: ${words}`]);
+  const anys = read("panels").flatMap(([name, source]) => said(`panels/${name}`, count(source), any[name] ?? 0, `${count(source)} times \`any\`, and the list says ${any[name] ?? 0}: say the type (lib/store.d.ts), or take the number down`));
+  const cores = read("tests").filter(([name]) => name !== "core.ts").flatMap(([name, source]) => said(`tests/${name}`, OWN_CORE.test(source), own_core.includes(name), own_core.includes(name) ? "it has no core of its own any more: take it off the list" : "a core of its own: use the one of tests/core.ts"));
+  return [...anys, ...cores];
+}
+
 function check(paths) {
   let all;
   try {
@@ -314,6 +331,9 @@ function check(paths) {
   }
   const problems = all.flatMap((path) => lint(readFileSync(path, "utf8"), relative(process.cwd(), path) || path));
   for (const { path, line, rule, message } of problems) console.log(`${path}:${line}: [${rule}] ${message}`);
+  const listed = paths[0] === PANELS ? lists(dirname(PANELS), JSON.parse(readFileSync(BASELINE, "utf8"))) : [];
+  for (const one of listed) console.log(one);
+  problems.push(...listed);
   console.log(problems.length > 0 ? `check-ui-kit: FAILED: ${problems.length} violation(s) in ${all.length} file(s)` : `check-ui-kit: ok (${all.length} file(s), 0 violations)`);
   return problems.length > 0 ? 1 : 0;
 }
@@ -444,6 +464,12 @@ function selfTest() {
     symlinkSync("nowhere", join(dir, "around", "gone.js"));
     symlinkSync(join(dir, "panels", "deep"), join(dir, "around", "deep"));
     expect("links to folders, around and to nothing", run("around"), { status: 1, first: `${join("around", "deep", "bad.ts")}:2: [no-raw-color] ${RULES["no-raw-color"]}` });
+    mkdirSync(join(dir, "tests"));
+    writeFileSync(join(dir, "tests", "a.test.ts"), `load({ deckhand: { ...WINDOW, async command(it) {} } });`);
+    writeFileSync(join(dir, "tests", "b.test.ts"), `import { standIn } from "./core";\nload({ deckhand: { ...WINDOW, ...deckhand } }); expect({ command: "ls" });`);
+    writeFileSync(join(dir, "panels", "good.js"), `/** Not any. @param {{ a: any, b: (c: any) => void }} d */`);
+    expect("lists that say it", lists(dir, { any: { "good.js": 2 }, own_core: ["a.test.ts"] }), []);
+    expect("lists that don't", lists(dir, { any: { "good.js": 3 }, own_core: ["b.test.ts"] }).map((one) => one.split(":")[0]), ["panels/good.js", "tests/a.test.ts", "tests/b.test.ts"]);
     expect("one file of it", run(join("panels", "good.js")).status, 0);
     expect("no such file", run("nowhere").status, 2);
   } finally {

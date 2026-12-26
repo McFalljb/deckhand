@@ -1,0 +1,17 @@
+{
+  "any": {
+    "atlas/ask.js": 1, "atlas/main.js": 1, "atlas/words.js": 1,
+    "ide/checkouts.js": 3, "ide/explorer.js": 9, "ide/git.js": 10, "ide/git_model.js": 1, "ide/history.js": 2, "ide/main.js": 4, "ide/model.js": 5, "ide/open.js": 3, "ide/ops.js": 4, "ide/outline.js": 3, "ide/search.js": 2, "ide/tree.js": 1,
+    "inspector/model.js": 1, "inspector/session.js": 1,
+    "jobs/ask.js": 1, "jobs/editor.js": 5, "jobs/form.js": 3, "jobs/main.js": 3, "jobs/note.js": 5,
+    "modals/chrome.js": 6, "modals/folder.js": 3, "modals/message.js": 1, "modals/notifications.js": 1, "modals/parts.js": 3, "modals/projects.js": 2,
+    "mods/main.js": 3,
+    "overlays/machines.js": 1, "overlays/main.js": 4,
+    "settings/alerts.js": 2, "settings/appearance.js": 1, "settings/editor.js": 1, "settings/harnesses.js": 1, "settings/library.js": 4, "settings/main.js": 22, "settings/parts.js": 3, "settings/project.js": 1, "settings/safety.js": 1, "settings/switches.js": 2, "settings/tools.js": 1,
+    "sidebar/act.js": 2, "sidebar/dialogs.js": 1, "sidebar/main.js": 23, "sidebar/menus.js": 5, "sidebar/model.js": 16,
+    "status_bar/main.js": 1,
+    "update_bar/main.js": 2,
+    "work/main.js": 3, "work/menu.js": 1, "work/model.js": 1, "work/new_tab.js": 2, "work/notices.js": 6, "work/rail.js": 2, "work/send.js": 1
+  },
+  "own_core": ["examples.test.ts", "ide.ts", "inspector.ts", "jobs.ts", "kit_gallery.test.ts", "load.test.ts", "modals.ts", "mods.ts", "settings.ts", "sidebar.ts", "work.ts"]
+}

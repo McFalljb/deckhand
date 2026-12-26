@@ -76,6 +76,7 @@ export function createStore<T extends object>(init: T | ((set: SetState<T>, get:
 export function shallow<T>(a: T, b: T): boolean;
 
 // --- the old core's slices ----------------------------------------------------------------------
+// (goes with the old core: from here to `NotificationsSlice`)
 //
 // One per selector of src/core/ui_view.odin, with its fields (store.test.ts compares them). Every
 // field may be missing: before the first `view.full`, and where the core leaves it out for this
@@ -282,6 +283,7 @@ export interface UiSlice {
   readonly [field: string]: unknown;
 }
 
+/** (goes with the old core) */
 export interface ViewSlices {
   readonly workspaces: WorkspacesSlice;
   readonly sessions: SessionsSlice;
@@ -309,7 +311,7 @@ export interface DeckhandState extends ViewSlices {
 
 export type DeckhandStore = Store<DeckhandState>;
 
-/** The parts of the core's messages the store reads. */
+/** The parts of the core's messages the store reads. (goes with the old core: this and `ViewDelta`) */
 export interface ViewFull {
   readonly type: "view.full";
   readonly rev: number;
@@ -325,9 +327,9 @@ export interface ViewDelta {
 export function createDeckhandStore(): DeckhandStore;
 /** This window's store. */
 export const store: DeckhandStore;
-/** Everything the core shows this client; a slice it leaves out is emptied. Returns the slices that changed. */
+/** Everything the core shows this client; a slice it leaves out is emptied. Returns the slices that changed. (goes with the old core) */
 export function applyViewFull(message: ViewFull, target?: DeckhandStore): string[];
-/** The selectors that moved, each whole. Dropped before the first `view.full`. Returns the slices that changed. */
+/** The selectors that moved, each whole. Dropped before the first `view.full`. Returns the slices that changed. (goes with the old core) */
 export function applyViewDelta(message: ViewDelta, target?: DeckhandStore): string[];
 /** What moved in the views: entries by their id, `null` for one that is gone, and the others whole. `whole`: these are all there are. */
 export function applyViews(moved: PanelViews | PanelViewsDelta, whole?: boolean, target?: DeckhandStore): void;

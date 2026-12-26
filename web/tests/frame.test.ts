@@ -343,11 +343,14 @@ const visits = (name: string, isPhone: boolean, views: Views, run: (it: OnScreen
     await it.hand.pass();
     await run(it);
   });
-const idOf = (hand: Hand, it: FakeElement) => `${hand.nameOf(it)} ${it.className}`;
+/** (The stand-in core counts what it did in the bell, also what a screen reads.) */
+const idOf = (hand: Hand, it: FakeElement) => `${hand.nameOf(it).replace(/\d+ not read/, "not read")} ${it.className}`;
 /** Presses the one with this id, and says what the core then heard. */
 async function presses({ hand, core }: OnScreen, id: string, what: string): Promise<CommandName[]> {
   const before = core.heard.length;
-  hand.buttons().find((it) => idOf(hand, it) === id)!.click();
+  const button = hand.buttons().find((it) => idOf(hand, it) === id);
+  assert.ok(button, `${what} isn't there`);
+  button.click();
   await hand.pass();
   assert.doesNotMatch(hand.text, /This browser may not do that/, what);
   return core.heard.slice(before).flatMap((it) => (it.type === "command" ? [it.command.type] : []));

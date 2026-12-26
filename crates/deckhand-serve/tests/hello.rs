@@ -790,8 +790,8 @@ fn nothing_is_lost_behind_a_hello_or_before_an_end() {
 fn what_was_answered_is_heard_when_the_core_ends() {
     const ANSWERED: u32 = 1000;
     let home = Home::new();
-    let token = home.script();
     for has_frames in [true, false] {
+        let token = home.script();
         let core = home.core();
         let (here, there) = sock::pair().unwrap();
         // (nearly all of it waits in the core, and not with the system)
@@ -1181,8 +1181,11 @@ fn a_second_core_touches_nothing_of_the_first() {
     // Nobody listens on what a core leaves that is killed.
     drop(sock::listen(&home.socket()).unwrap());
     assert!(home.socket().exists());
+    let another = home.script();
     let core = home.core();
-    Client::at(&home, true).hello(program(&token)).unwrap();
+    Client::at(&home, true).hello(program(&another)).unwrap();
+    // (the first one was good until its core ended)
+    assert_eq!(Client::at(&home, true).hello(program(&token)).err(), Some(ErrorCode::UnknownToken));
     drop(core);
 
     // Whoever can't find out whether somebody listens takes nobody for dead.
@@ -1200,12 +1203,12 @@ fn a_second_core_touches_nothing_of_the_first() {
 #[test]
 fn a_core_ends_in_time_for_the_next_one() {
     let home = Home::new();
-    let token = home.script();
     let core = home.core();
     assert_eq!(core.ends(), Ok(End::Over));
     let lasts = std::mem::take(&mut *home.lasts.lock().unwrap());
     assert!(lasts.len() == 2 && lasts[0].is_zero() && !lasts[1].is_zero(), "nothing begins any more, and then there is time: {lasts:?}");
 
+    let token = home.script();
     let core = home.core();
     let (here, there) = sock::pair().unwrap();
     rustix::net::sockopt::set_socket_send_buffer_size(&here, 4096).unwrap();

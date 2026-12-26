@@ -68,9 +68,12 @@ pub const TESTS: &[(&str, fn())] = &[
 pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[
     ("killed_at_any_step_beside_a_holder", || killed_at_any_step(true)),
     ("killed_at_any_step_without_a_holder", || killed_at_any_step(false)),
-    ("killed_at_any_step_of_the_first_chance", || crate::trials::killed_at_any_step_on_trial(0)),
-    ("killed_at_any_step_of_the_last_chance", || crate::trials::killed_at_any_step_on_trial(1)),
-    ("killed_at_any_step_of_giving_way", crate::gives_way::killed_at_any_step_of_giving_way),
+    ("killed_at_any_step_of_the_first_chance_1", || crate::trials::killed_at_any_step_on_trial(0, 0)),
+    ("killed_at_any_step_of_the_first_chance_2", || crate::trials::killed_at_any_step_on_trial(0, 1)),
+    ("killed_at_any_step_of_the_last_chance_1", || crate::trials::killed_at_any_step_on_trial(1, 0)),
+    ("killed_at_any_step_of_the_last_chance_2", || crate::trials::killed_at_any_step_on_trial(1, 1)),
+    ("killed_at_any_step_of_giving_way_1", || crate::gives_way::killed_at_any_step_of_giving_way(0)),
+    ("killed_at_any_step_of_giving_way_2", || crate::gives_way::killed_at_any_step_of_giving_way(1)),
 ];
 
 /// How many holders a test takes that does the same again and again. Fewer on macOS: there each commit that has to survive a power

@@ -536,38 +536,38 @@ fn a_holder_started_by_the_core_before_is_still_reaped() {
     assert_eq!((rig.core(), serves(&rig)), (core, some(&two)));
 }
 
-/// Before each step from the first one of the current core until the other one serves and has ended, when it was tried so often before.
+/// Before every other step from this one of the current core on, until the other one serves and has ended, when it was tried so often before.
 #[cfg(target_os = "linux")]
-pub fn killed_at_any_step_on_trial(tries: u8) {
+pub fn killed_at_any_step_on_trial(tries: u8, first: usize) {
     let (rig, one, two) = with_two();
     let program = rig.cores().program(places::CURRENT, places::CORE);
     let choice = |tries| Choice { current: one.clone(), previous: None, turned_away: None, trial: Some(Trial { version: two.clone(), tries }) };
-    let (mut kills, mut counted) = (0, 0);
+    let (mut step, mut kills, mut counted) = (first, 0, 0);
     loop {
-        assert!(kills < 400, "it never comes to its end");
+        assert!(step < 400, "it never comes to its end");
         while rig.trial() != tried(&two, 0) {
             deckhand_serve::versions::use_previous(&rig.data, None).unwrap();
         }
         (0..tries).for_each(|_| crate::steps::trial(&rig.data, deckhand_serve::versions::trial::Step::Starts));
         rig.play(json!({ "cores": { &two: "serves once" }, "trial": LONG_TRIAL }));
-        let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), kills).is_some();
+        let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step).is_some();
         rig.play(json!({ "cores": {} }));
         let now = rig.cores().choice().unwrap().unwrap();
-        assert!([choice(tries), choice(tries + 1)].contains(&now), "killed before step {kills}: {now:?}");
+        assert!([choice(tries), choice(tries + 1)].contains(&now), "killed before step {step}: {now:?}");
         let is_counted = now == choice(tries + 1);
         counted += usize::from(is_counted);
         // whoever starts a core has one that works: the other one as long as it has a chance, and then the current one
-        rig.launch().unwrap_or_else(|why| panic!("killed before step {kills}: {why}"));
+        rig.launch().unwrap_or_else(|why| panic!("killed before step {step}: {why}"));
         rig.wait_until("a core serves", || rig.running("launch").is_empty() && rig.running("serve").len() == 1 && answers(&rig));
         let wanted = if tries + u8::from(is_counted) < CHANCES { &two } else { &one };
-        assert_eq!(serves(&rig).as_ref(), Some(wanted), "killed before step {kills}");
+        assert_eq!(serves(&rig).as_ref(), Some(wanted), "killed before step {step}");
         rig.holder();
         end(&rig);
         if is_through {
             assert!(!is_counted, "it has ended as it was told to");
             break;
         }
-        kills += 1;
+        (step, kills) = (step + 2, kills + 1);
     }
     println!("states: {kills} kills from {tries} tries on, {counted} after it was counted");
     assert!(counted > 10 && kills - counted > 10, "{kills} {counted}");

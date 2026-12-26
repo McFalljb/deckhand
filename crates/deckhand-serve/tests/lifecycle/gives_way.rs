@@ -377,10 +377,11 @@ fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     all_is_well(&rig, &[1]);
 }
 
-/// Of a core that serves, until it has become the one on trial. (That one ends at once here: what it does then, the first chance has
-/// seen.) It is one of a version that isn't chosen, so it looks as soon as it serves. Backwards, up to where it hadn't begun to serve.
+/// Every other step of a core that serves, until it has become the one on trial: from its last one or the one before that on, backwards,
+/// up to where it hadn't begun to serve. (The one on trial ends at once here: what that does then, the first chance has seen.) It is one of
+/// a version that isn't chosen, so it looks as soon as it serves.
 #[cfg(target_os = "linux")]
-pub fn killed_at_any_step_of_giving_way() {
+pub fn killed_at_any_step_of_giving_way(skips: usize) {
     let rig = installed();
     rig.play(json!({ "trial": LONG_TRIAL }));
     rig.launch().unwrap();
@@ -411,7 +412,7 @@ pub fn killed_at_any_step_of_giving_way() {
     let (all, trial, _) = killed_before(usize::MAX);
     assert_eq!(trial, tried(&two, 1), "it has become the other one");
     let (mut has_served, mut counted, mut kills) = (false, 0, 0);
-    for step in (0..all.unwrap()).rev() {
+    for step in (0..all.unwrap()).rev().skip(skips).step_by(2) {
         let (_, trial, serves) = killed_before(step);
         assert!([tried(&two, 0), tried(&two, 1)].contains(&trial), "killed before step {step}: {trial:?}");
         if has_served && !serves {

@@ -178,6 +178,9 @@ pub enum News {
     Added(ProjectId),
     /// It isn't any more, with its id: nobody decided anything about it, and no conversation is left.
     Gone(ProjectId),
+    /// Something else stands for some project than before (`main_of`), or somebody can tell now. `went`: the folders of projects that went
+    /// from one place to another. Whoever keeps such a place goes along.
+    Stands { went: Vec<(Place, Place)> },
 }
 impl Domain for Workspace {
     fn start(cx: &mut Cx<'_>) {
@@ -304,6 +307,30 @@ pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<Proje
 pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
     model.workspace.project(project).map(|it| &it.folder)
 }
+/// Whether it is in the list of projects, which is all that anybody is shown of them. If not, it is refused like one that isn't there.
+pub fn is_listed(model: &Model, project: ProjectId) -> Result<(), Refusal> {
+    model.workspace.listed(project).map(drop)
+}
+/// **What stands for a project:** itself, or for one in a worktree the same folder in the main checkout of its repository. `repo-fix/web` is
+/// `repo/web`, and not all of `repo`. It is the last that could be told of the very folder that it has, also when that is gone or nobody
+/// can look; and it is the same whoever asks. `None`: nobody could tell yet.
+pub fn main_of(model: &Model, project: ProjectId) -> Option<&Place> {
+    model.workspace.projects.get(&project)?.main.as_ref()
+}
+/// The same for any real folder. If nobody can tell now, a project that has it still knows. Where chats run is no project.
+pub fn main_at(model: &Model, folder: &Place) -> Option<Place> {
+    let it = &model.workspace;
+    let known = || main_of(model, it.project_at(folder)?).cloned();
+    it.main_of(folder).or_else(known).filter(|_| !it.is_where_chats_run(folder))
+}
+/// The last look saw the folder of this project, and what stands for it.
+pub fn is_here(model: &Model, project: ProjectId) -> bool {
+    model.workspace.project(project).is_ok_and(|it| model.workspace.main_of(&it.folder).is_some())
+}
+/// Every project of which somebody knows what stands for it, listed or not.
+pub fn mains(model: &Model) -> impl Iterator<Item = (ProjectId, &Place)> {
+    model.workspace.projects.iter().filter_map(|(id, it)| Some((*id, it.main.as_ref()?)))
+}
 /// The project that has this very folder.
 pub fn project_at(model: &Model, folder: &Place) -> Option<ProjectId> {
     model.workspace.project_at(folder)
@@ -357,6 +384,7 @@ impl Workspace {
         for (id, project) in self.projects.iter() {
             assert!(folders.insert(&project.folder), "{id} has the folder of another one");
             assert!(project.forgotten || self.recent.get(&project.folder).is_none(), "{id} is a recent folder, too");
+            assert!(self.main_of(&project.folder).is_none_or(|main| project.main == Some(main)), "{id} has another one stand for it than the last look saw");
         }
         // (one whose row this core can't read is still one)
         let is_one = |id: &ProjectId| self.projects.get(id).is_some() || self.projects.has_unread();

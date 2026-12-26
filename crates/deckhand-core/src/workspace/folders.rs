@@ -188,10 +188,9 @@ pub fn note(cx: &mut Cx<'_>, found: &Found, all: bool) {
             known.sees(saw);
         }
     }
-    if all {
-        projects::moved(cx, found);
-    }
+    let went = if all { projects::moved(cx, found) } else { vec![] };
     projects::came_back(cx);
+    projects::stand(cx, went);
     checkouts::drop_lost(cx);
     checkouts::begin(cx);
 }

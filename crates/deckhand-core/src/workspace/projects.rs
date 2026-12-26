@@ -58,10 +58,14 @@ pub struct Project {
     /// Which folder that was when all were looked at last: another one can have its place since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is: Option<Id>,
+    /// What stands for it in its repository's main checkout, or itself: the last that could be told of this very folder, also when it is
+    /// gone since. `None`: nobody could tell yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<Place>,
 }
 impl Project {
     pub fn at(folder: Place) -> Self {
-        Self { folder, name: None, by_hand: false, hidden: false, forgotten: false, dock: None, since: None, is: None }
+        Self { folder, name: None, by_hand: false, hidden: false, forgotten: false, dock: None, since: None, is: None, main: None }
     }
 }
 
@@ -90,7 +94,7 @@ impl Workspace {
         let is_listed = !is.forgotten && (!missing || is_kept) && !self.is_where_chats_run(&is.folder);
         is_listed.then_some(Listed { id, is, looked, pinned: used.pinned, in_use, missing, temporary: false, shown: false })
     }
-    fn is_where_chats_run(&self, folder: &Place) -> bool {
+    pub(super) fn is_where_chats_run(&self, folder: &Place) -> bool {
         self.own.iter().any(|((of, it), ())| *of == Held::Chats && it == folder)
     }
     pub(super) fn listed(&self, id: ProjectId) -> Result<&Project, Refusal> {
@@ -129,7 +133,7 @@ fn at(cx: &mut Cx<'_>, folder: &Place) -> ProjectId {
     }
     let id = cx.new_id();
     let is = cx.model.workspace.looked(folder).and_then(|it| it.is);
-    let project = Project { since: Some(cx.now().wall), is, ..Project::at(folder.clone()) };
+    let project = Project { since: Some(cx.now().wall), is, main: cx.model.workspace.main_of(folder), ..Project::at(folder.clone()) };
     cx.model.workspace.projects.insert(id, project);
     cx.show_folder(folder);
     folders::is_project_now(cx, folder);
@@ -201,8 +205,9 @@ fn counts(cx: &mut Cx<'_>) -> bool {
     is_all_sure
 }
 /// A project goes with its folder, and not with the place, if both that folder and another one in its place were seen in one look. Without
-/// another one it stays where it is: a folder can be gone and come back, or be put back from a backup, and is a new one then.
-pub fn moved(cx: &mut Cx<'_>, found: &Found) {
+/// another one it stays where it is: a folder can be gone and come back, or be put back from a backup, and is a new one then. From where
+/// to where each went.
+pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Vec<(Place, Place)> {
     let it = &cx.model.workspace;
     let here: BTreeMap<Id, &Place> = found.here(it).collect();
     let now: BTreeMap<&Place, Id> = here.iter().map(|(id, at)| (*at, *id)).collect();
@@ -218,16 +223,37 @@ pub fn moved(cx: &mut Cx<'_>, found: &Found) {
         moves.remove(to);
     }
     let moves: Vec<_> = moves.into_iter().map(|(to, id)| (to.clone(), id)).collect();
+    let mut went = vec![];
     for (to, id) in moves {
         cx.show_folder(&to);
         folders::is_project_now(cx, &to);
-        cx.model.workspace.projects.change(&id).expect("just seen").folder = to;
+        let project = cx.model.workspace.projects.change(&id).expect("just seen");
+        let from = std::mem::replace(&mut project.folder, to.clone());
+        project.main = project.main.take().map(|main| if main == from { to.clone() } else { main });
+        went.push((from, to));
     }
     let is_new = |project: &Project| now.get(&project.folder).copied().filter(|now| project.is != Some(*now));
     let new: Vec<_> = cx.model.workspace.projects.iter().filter_map(|(id, project)| Some((*id, is_new(project)?))).collect();
     for (id, is) in new {
-        cx.model.workspace.projects.change(&id).expect("just seen").is = Some(is);
+        let project = cx.model.workspace.projects.change(&id).expect("just seen");
+        (project.is, project.main) = (Some(is), None);
     }
+    went
+}
+/// What stands for each in its repository's main checkout, as far as somebody could tell. What nobody could tell now stays as it was, but
+/// for a folder that is another one since. `went`: from where to where some have just gone.
+pub fn stand(cx: &mut Cx<'_>, went: Vec<(Place, Place)>) {
+    let it = &cx.model.workspace;
+    let is_same = |project: &Project| it.looked(&project.folder).is_none_or(|looked| looked.is.is_none() || looked.is == project.is);
+    let now = |project: &Project| it.main_of(&project.folder).or_else(|| project.main.clone().filter(|_| is_same(project)));
+    let new: Vec<_> = it.projects.iter().map(|(id, project)| (*id, now(project), &project.main)).filter(|(_, now, was)| now != *was).map(|(id, now, _)| (id, now)).collect();
+    if new.is_empty() && went.is_empty() {
+        return;
+    }
+    for (id, main) in new {
+        cx.model.workspace.projects.change(&id).expect("just seen").main = main;
+    }
+    cx.tell(News::Stands { went });
 }
 /// Whether somebody decided something about it, or is in it.
 fn is_wanted(model: &Model, id: ProjectId, project: &Project) -> bool {

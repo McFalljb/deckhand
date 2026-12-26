@@ -7,7 +7,7 @@ use proptest::{
     test_runner::{RngAlgorithm, TestRng, TestRunner},
 };
 
-use super::*;
+use super::{text as text_of, *};
 use crate::{
     limits::{PICTURE_FOR_BROWSER_MAX, PICTURE_FOR_MACHINE_MAX, PICTURE_FOR_WINDOW_MAX},
     terminal::{
@@ -134,7 +134,9 @@ fn goes_on(name: &str, text: &[u8], most: usize, mut at: [usize; 2], more: usize
     vt.resize(before, Read::First).unwrap();
     feed(&mut vt, &text[at[0]..at[1]]);
     let pictured = |vt: &mut Vt| {
-        let (picture, lacks) = pictured(vt, SnapshotFormat::Vt, most);
+        // (before any rows its colours have to fit, and what is unfinished)
+        let fits = text_of(vt, &mut vec![], (most, PICTURE_FOR_WINDOW_MAX)).is_ok();
+        let (picture, lacks) = pictured(vt, SnapshotFormat::Vt, if fits { most } else { PICTURE_FOR_BROWSER_MAX });
         (drawn(vt, SnapshotFormat::Vt, &picture), lacks)
     };
     let same = |vt: &Vt, it: &Vt, what: &str| {

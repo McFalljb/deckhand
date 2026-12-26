@@ -6,7 +6,8 @@ import { Button, Icon, IconButton, Input, Row, Section, Stack, StatusPill, Text 
 import { div } from "gpui-kit";
 import { Surface, toast } from "deckhand";
 import { browseButton } from "../modals/folder.js";
-import { iconOf, installed, needOf } from "./model.js";
+import { harnessIcon } from "../../lib/words.js";
+import { installed, needOf } from "./model.js";
 
 /** @param {string} text */
 const small = (text) => Text.new(text).size("sm").ink("muted").wrap();
@@ -42,7 +43,7 @@ function agent(view, one) {
   const row = Row.new()
     .align("start")
     .spacing("sm")
-    .child(Icon.new(iconOf(id)))
+    .child(Icon.new(harnessIcon(id)))
     .child(
       Stack.new()
         .flex_1()

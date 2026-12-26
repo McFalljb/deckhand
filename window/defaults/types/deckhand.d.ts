@@ -2,7 +2,7 @@
 // DECKHAND_WRITE_TYPES=1 cargo test -p deckhand-shell dts
 
 declare module "deckhand" {
-  import type { DeckhandState, DeckhandStore } from "@lib/store.js";
+  import type { DeckhandState, DeckhandStore, Ended, PanelCommand, PanelCommandName } from "@lib/store.js";
 
   /** Everything the core shows this window: `store.getState().sessions`. A mod's has no more than a mod may see. */
   export const store: DeckhandStore;
@@ -14,7 +14,7 @@ declare module "deckhand" {
    */
   export function watch<T>(selector: (state: DeckhandState) => T, equality?: (a: T, b: T) => boolean): { readonly value: T };
 
-  /** What the core said to a command. It is always an answer, never an exception: look at `ok`. */
+  /** What the old core said to a command. It is always an answer, never an exception: look at `ok`. (goes with the old core) */
   export interface Result {
     readonly ok: boolean;
     readonly error?: string;
@@ -26,9 +26,13 @@ declare module "deckhand" {
   /**
    * Sends a command as the user. Not in `render`. A mod may not: it has `action`.
    *
-   *     await command({ type: "close_session", session: 3 });
+   *     await command({ type: "session.close", session });
+   *
+   * As long as the window is on the old core it takes that one's instead: `close_session`. (goes with the old core: the first of these two.
+   * `quit` is in both, and has that one's types until then.)
    */
   export function command(command: Command): Promise<Result>;
+  export function command<T extends PanelCommandName>(command: PanelCommand<T>): Promise<Ended<T>>;
 
   /**
    * For a mod: runs one of its own actions, as the mod. Only when the user asks for it: in the handler

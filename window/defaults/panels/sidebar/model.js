@@ -1,6 +1,8 @@
 // What the sidebar lists, from the core's `sessions` and `workspaces` views: which rows, in which order
 // and what they say. Nothing here draws or sends.
 
+export { ago } from "../../lib/words.js";
+
 /**
  * A harness by its name on the wire: its icon, its name and its ink. No agent has the inks of a warning
  * or of a failure, which are for what needs the user.
@@ -206,16 +208,6 @@ export function savedSessions(saved, { places, query, pinned, hidden, sort = "re
   }[sort] ?? ((a, b) => (b.updated_ts ?? 0) - (a.updated_ts ?? 0));
   return matchingSaved(saved, { places, query, pinned, hidden })
     .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || (a.pinned ? byPin(a, b) : order(a, b)));
-}
-
-/** How long ago, in the one unit that says it. */
-export function ago(seconds, now = Date.now() / 1000) {
-  if (!seconds) return "";
-  const minutes = Math.floor(Math.max(0, now - seconds) / 60);
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
-  return `${Math.floor(minutes / 60 / 24)}d`;
 }
 
 // ---- projects ----

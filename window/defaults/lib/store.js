@@ -1,4 +1,5 @@
-// What the window shows, in one store. The core's `view.full` / `view.delta` fill it
+// What the window shows, in one store. What a panel gets of it is said at the head of store.d.ts. `views` is the
+// protocol's (`applyViews`). Beside it, until the window is on the new core, the old one's `view.full` / `view.delta` fill it
 // (docs/PROTOCOL.md, "View stream"): one slice per selector. A GPUI view subscribes to the slice it
 // draws and calls `cx.notify()` when told, so a change elsewhere never draws it again:
 //
@@ -11,8 +12,9 @@ import { createStore, shallow } from "./zustand.js";
 
 export { createStore, shallow };
 
+// (goes with the old core: `VIEW_SLICES`, `OWN`, `isView`, and all from `applyViewFull` to the end)
 const VIEW_SLICES = ["workspaces", "sessions", "desk", "navigation", "status", "settings", "jobs", "atlas", "notifications"];
-const OWN = new Set(["ui", "mods", "rev"]);
+const OWN = new Set(["ui", "mods", "rev", "views"]);
 const EMPTY = Object.freeze({});
 
 const isView = (name) => !OWN.has(name);
@@ -21,6 +23,7 @@ const isView = (name) => !OWN.has(name);
 export function createDeckhandStore() {
   return createStore(() => ({
     rev: null,
+    views: EMPTY,
     ...Object.fromEntries(VIEW_SLICES.map((name) => [name, EMPTY])),
     mods: { items: [] },
     ui: {},
@@ -30,7 +33,28 @@ export function createDeckhandStore() {
 /** This window's store. */
 export const store = createDeckhandStore();
 
-/** Everything the core shows this client. Returns the names of the slices that changed. */
+/** `before` with what moved: `null` is gone. A row that didn't move stays the same object. (A key can be `__proto__`.) */
+const rows = (before, moved, made = (_, row) => row) => {
+  const all = new Map(Object.entries(before ?? EMPTY));
+  for (const [id, row] of Object.entries(moved)) row === null ? all.delete(id) : all.set(id, made(all.get(id), row));
+  return Object.fromEntries(all);
+};
+const plugin = (before, { data, ...moved }) => ({ ...before, ...moved, data: data ? rows(before?.data, data) : (before?.data ?? EMPTY) });
+/** The views that move entry by entry. All others come whole. */
+const BY_ID = {
+  ...Object.fromEntries(["projects", "sessions", "tabs", "panes", "agents", "history", "docs", "recoverable", "services"].map((name) => [name, (before, moved) => rows(before, moved)])),
+  chat: (before, moved) => rows(before, moved, (items, more) => rows(items, more)),
+  plugins: (before, moved) => rows(before, moved, plugin),
+};
+
+/** What moved in `views`: the protocol's `ViewsDelta`, or with `whole` all there is. Nothing is compared. */
+export function applyViews(moved, whole = false, target = store) {
+  const before = whole ? EMPTY : target.getState().views;
+  const now = Object.entries(moved).map(([name, value]) => [name, Object.hasOwn(BY_ID, name) ? BY_ID[name](before[name], value) : value]);
+  target.setState({ views: { ...before, ...Object.fromEntries(now) } });
+}
+
+/** Everything the old core shows this client. Returns the names of the slices that changed. */
 export function applyViewFull(message, target = store) {
   const gone = Object.keys(target.getState()).filter((name) => isView(name) && !Object.hasOwn(message.views, name));
   return apply({ ...Object.fromEntries(gone.map((name) => [name, EMPTY])), ...message.views }, message.rev, target);
@@ -59,6 +83,7 @@ function apply(views, rev, target) {
 }
 
 /**
+ * (That one sends a selector whole when anything in it moved.)
  * A copy of `next` that keeps every part of `previous` that is equal, so `Object.is` finds what
  * changed. Nothing of `next` itself is kept: its owner may go on writing to it, and that must not
  * reach the state or hide a later change. `next` is JSON.

@@ -1,6 +1,7 @@
 // The agents that take a message from here, and the messages that wait for one: worked out from the core's views,
 // for the menus, "Message" and the notifications. Nothing here draws or sends.
 
+import { bytesText } from "../../lib/words.js";
 import { harness, statusOf, titleOf } from "../sidebar/model.js";
 
 /** How many texts the core holds for a tab at most (`CLAUDE_HELD_MAX`, src/core/claude.odin). */
@@ -106,8 +107,6 @@ export const approvalsOf = (s) => tabsOf(s).reduce((n, tab) => n + (tab.peer_not
  */
 const BUSY = /: (.* (?:is working|is starting.*|is waiting for you|is not running in this tab|does not take pasted text now))$/;
 const busyOf = (message = "") => BUSY.exec(message.split(" · “")[0])?.[1] ?? "";
-
-const bytesText = (n = 0) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
 
 /**
  * All that waits for an agent, in any session: first what the user has to approve, then what is queued by itself.

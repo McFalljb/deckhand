@@ -111,7 +111,10 @@ export class Judge {
     }
     if (!link?.isIn) return this.expect(false, `${message.type} before the welcome`);
     if (message.type === "received") this.acknowledged(link.run, message.serial, "received");
-    if (message.type === "command") this.command(link, message.id, message.command);
+    if (message.type === "command") {
+      this.expect(wire.browser.isWindow || inBrowser(message.command.type) !== "refuse", `${message.command.type} isn't for a browser`);
+      this.command(link, message.id, message.command);
+    }
     if (message.type === "ping") link.pings.push([...link.asked]);
     this.expect(!["agent_command", "tab.report", "news.seen"].includes(message.type), `${message.type} isn't for a browser to say`);
   }
@@ -122,7 +125,6 @@ export class Judge {
   private command({ run, asked }: OnWire, id: RequestId, command: Command): void {
     asked.add(id);
     const said = JSON.stringify(command), before = this.commands.get(id);
-    this.expect(inBrowser(command.type) !== "refuse", `${command.type} isn't for a browser`);
     this.expect(id.split("_")[2] === run, `${id} on a link of ${run}`);
     this.expect(!before || before.said === said, `${id} was another command before`);
     this.expect(!before || before.mayRepeat, `${id} came again, and nobody had said that it didn't run`);
@@ -290,6 +292,8 @@ export class Browser implements World {
   hasCookie = true;
   /** As the core knows it. */
   device: DeviceId = "dev_1";
+  /** The core takes it for Deckhand's window on its own machine: the tests of its panels (window/defaults/tests/core.ts). */
+  isWindow = false;
   /** What this page says in its hello that it speaks, if it is one of another build. */
   protocol: Protocol | null = null;
   visible = true;

@@ -5,17 +5,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
-const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/kit_gallery`;
 const SOURCE = readFileSync(`${PANEL}/main.js`, "utf8");
 const DECLARED = readFileSync(`${ROOT}types/deckhand-ui.d.ts`, "utf8");
-const COMPONENTS = [...DECLARED.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
-
-type Call = { name: string; args: any[] };
-type Drawn = { component: string; args: any[]; calls: Call[] };
 
 const told: { what: string; args: any[] }[] = [];
 const tell = (what: string) => (...args: any[]) => void told.push({ what, args });
@@ -63,7 +57,6 @@ let notified = 0;
 const cx = { notify: () => void notified++ };
 const settings: Record<string, string> = {};
 
-const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 const [{ default: KitGallery, FAMILIES, ICONS, SECTIONS, SESSIONS, duration, titled, tokens, visibleSections }] = await load(
   {
     "gpui-kit": { View: class {} },
@@ -73,14 +66,12 @@ const [{ default: KitGallery, FAMILIES, ICONS, SECTIONS, SESSIONS, duration, tit
   "panels/kit_gallery/main.js",
 );
 
-
 /** The states these elements were given, each as often as it was. */
 const mounted = (drawn: Drawn[]) => drawn.flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((given) => STATES.includes(given?.kind));
 
 let gallery: any;
 const draw = () => all(gallery.render(cx));
 const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
-const last = (one: Drawn, method: string) => one.calls.findLast((call) => call.name === method)?.args[0];
 const press = (id: string) => last([...named("Button", id), ...named("IconButton", id)][0], "on_click")({}, cx);
 
 beforeEach(() => {

@@ -3,10 +3,7 @@
 //! of something else is judged by `since_v1`.)
 
 use deckhand_protocol::{
-    authority::{
-        Is,
-        v1::{Class, Mode, Settings, Who as Asks},
-    },
+    authority::Is,
     error::ErrorCode,
     id::{HasIds as _, MachineId},
     policy::{Capability, Decision, Level, PolicyCapability, PolicyChange, Reach},
@@ -15,7 +12,11 @@ use deckhand_protocol::{
 
 use super::{
     since_v1::{Case, ENDS, Right, everybody, presets},
-    v1::{Who1, all_facts, target, v1},
+    v1::{
+        Who1, all_facts,
+        rights::{Class, Mode, Settings, Who as Asks},
+        target, v1,
+    },
     *,
 };
 

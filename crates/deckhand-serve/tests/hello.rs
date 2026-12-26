@@ -692,9 +692,9 @@ fn whoever_proves_who_they_are_is_let_in() {
                 assert!(client.next().is_none(), "nothing comes after that");
             }
         }
-        // What is no hello of this protocol: a sandbox, which isn't there yet, v1's hello, and a command before any.
+        // What is no hello of this protocol: a sandbox, which isn't there yet, one without a version, and a command before any.
         let sandbox = br#"{"type":"hello","protocol":{"speaks":2,"accepts":2},"client":{"kind":"sandbox","token":"t"}}"#;
-        for (said, want) in [(&sandbox[..], BadMessage), (br#"{"type":"hello","token":"t"}"#, ClientOutdated), (&write(&ping(1)), HelloFirst), (b"what?", HelloFirst)] {
+        for (said, want) in [(&sandbox[..], BadMessage), (br#"{"type":"hello","token":"t"}"#, BadMessage), (&write(&ping(1)), HelloFirst), (b"what?", HelloFirst)] {
             for over in all {
                 let mut client = Client::over(*over, &home, &core, here(false), has_frames);
                 client.say(said);

@@ -752,7 +752,7 @@ export type AccountReply = { account: AccountName, tab?: TabId, };
 export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, can_remove: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: OnlyHere<HostPath>, problem?: Line, };
 export type AccountSetting = { account?: AccountName, };
 /**
- * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
+ * A kind of change that can need a yes of its own, whatever the area.
  */
 export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
 /**
@@ -2281,7 +2281,7 @@ export type MemoryOpen = { what: MemoryRef, tools?: boolean, after?: Line, };
 export type MemoryOpenReply = { what: MemoryRef, title: Line, text: string, date: Wall, note?: NoteRow, after?: Line, turns?: Array<TurnRow>, };
 export type MemoryPin = { note: NoteRef, pinned: boolean, };
 export type MemoryRebuild = { from_scratch?: boolean, };
-export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` | `sess_${string}`;
+export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}`;
 /**
  * Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
  */

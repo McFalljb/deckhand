@@ -25,8 +25,8 @@ use crate::{
 const STEP: usize = if cfg!(test) { 128 << 10 } else { 1 << 20 };
 /// The same of what it unpacks to get further.
 const UNPACKS: usize = 4 * STEP;
-/// Of a line. What is longer has a picture in it, and is passed over.
-const LINE_MAX: usize = if cfg!(test) { 512 << 10 } else { 16 << 20 };
+/// Of a line with its end. What is longer has a picture in it, and is passed over.
+pub const LINE_MAX: usize = if cfg!(test) { 512 << 10 } else { 16 << 20 };
 /// So many pieces a step puts in, but for those of its last line.
 const PIECES: usize = 1000;
 /// Of a file beside a chat.

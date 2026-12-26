@@ -100,7 +100,7 @@
       "type": "object"
     },
     "Act": {
-      "description": "A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.",
+      "description": "A kind of change that can need a yes of its own, whatever the area.",
       "oneOf": [
         {
           "enum": [
@@ -29983,7 +29983,7 @@
       "type": "object"
     },
     "MemoryRef": {
-      "pattern": "^(note|skill|conv|sess)_",
+      "pattern": "^(note|skill|conv)_",
       "type": "string"
     },
     "MemorySearch": {

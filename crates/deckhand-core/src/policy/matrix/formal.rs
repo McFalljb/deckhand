@@ -3,19 +3,15 @@
 //! test, `tests/generated.rs`.)
 
 use deckhand_protocol::{
-    authority::{
-        Is,
-        v1::{Class, Mode, Settings, Who as Asks},
-    },
-    policy::{Act, AgentRights, Capability, Level, PolicyChange, PolicyPreset, Reach},
+    authority::Is,
+    policy::{Act, AgentRights, Capability, PolicyChange, PolicyPreset, Reach},
     which::{Place, Yes},
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    super::{import, rights_of, visits},
-    v1::saved,
+    super::{rights_of, visits},
     *,
 };
 
@@ -308,13 +304,13 @@ fn what_the_proofs_read_of_the_user_is_what_happens() {
     );
 }
 
-// ---- the presets, and v1's level and dials
+// ---- the presets
 #[test]
-fn what_the_proofs_read_of_presets_and_dials_is_what_holds() {
+fn what_the_proofs_read_of_the_presets_is_what_holds() {
     let dial = file(include_str!("../../../../../schema/smt/safety_dial.json"));
     let set = |preset: &Value, role: Option<AgentRole>| PolicySet { change: PolicyChange::Preset(PolicyPreset { preset: is(preset), role }), place: Place::Default(Yes) };
     let presets = dial["presets"].as_object().expect("by their names");
-    assert_eq!((presets.len(), all(&dial["chosen"]).len(), all(&dial["examples"]).len()), (3, 36, 81));
+    assert_eq!((presets.len(), all(&dial["chosen"]).len()), (3, 36));
     let mut room = Room::new(&[]);
     for (level, preset) in presets {
         room.sets(set(&json!(level), None));
@@ -329,30 +325,4 @@ fn what_the_proofs_read_of_presets_and_dials_is_what_holds() {
         assert_eq!(json!(AgentRole::ALL.iter().map(|role| (*role, now.name(*role))).collect::<BTreeMap<_, _>>()), case["roles"], "{case}");
         assert_eq!((json!(now.level), json!(now.scripts)), (case["level"].clone(), presets[case["scripts"].as_str().expect("a level")]["scripts"].clone()), "{case}");
     }
-    let mut imported = 0;
-    for case in all(&dial["examples"]) {
-        let confirm = Asks::ALL
-            .iter()
-            .map(|who| Class::ALL.iter().map(|class| is::<Mode>(&case["confirm"][json!(who).as_str().unwrap()][json!(class).as_str().unwrap()])).collect::<Vec<_>>().try_into().unwrap());
-        let settings = Settings {
-            level: is::<Level>(&case["level"]),
-            mods: is(&case["mods"]),
-            atlas_memory: is(&case["memory"]),
-            atlas_skills: is(&case["skills"]),
-            confirm: confirm.collect::<Vec<_>>().try_into().unwrap(),
-        };
-        // From v1's own file, as a user has it. Its dials decided the level, so most of these no file can say.
-        let file = saved(&settings);
-        if Settings::read(&file) != settings {
-            assert_ne!(settings.level, settings.mods.min(settings.atlas_memory).min(settings.atlas_skills), "{file}");
-            continue;
-        }
-        imported += 1;
-        let room = Room::new(&import(&file));
-        let now = room.desk.model().policy.everywhere();
-        let acts = |role: AgentRole| json!(now.roles[&role].acts);
-        let found = [json!(now.level), acts(AgentRole::Atlas), acts(AgentRole::TabAgent), json!(now.scripts.acts)];
-        assert_eq!(found, ["now", "atlas", "tab_agent", "script"].map(|of| case[of].clone()), "{case}");
-    }
-    assert_eq!(imported, 27);
 }

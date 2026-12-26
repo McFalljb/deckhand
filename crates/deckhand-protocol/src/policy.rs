@@ -11,7 +11,7 @@
 //! | `reach` | How far from its own session? |
 //! | `level` | Which rules hold that none of the others can loosen? |
 
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::collections::BTreeMap;
 
 use crate::{
     agent::Confinement,
@@ -52,7 +52,7 @@ choice! {
         Jobs,
         Services,
     }
-    /// A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
+    /// A kind of change that can need a yes of its own, whatever the area.
     pub enum Act {
         CloseTab,
         RestartAgent,
@@ -219,11 +219,43 @@ impl Level {
 }
 
 impl Policy {
-    /// The policy that comes with a level. It is v1's, by way of what v1's settings become, so that a user who
-    /// changed nothing there finds the same here.
+    /// The policy that comes with a level. A stricter one gives nobody more.
     pub fn preset(level: Level) -> Self {
-        static ALL: LazyLock<BTreeMap<Level, Policy>> = LazyLock::new(|| Level::ALL.iter().map(|it| (*it, crate::authority::v1::Settings::level(*it).policy())).collect());
-        ALL[&level].clone()
+        use Act::*;
+        // On Strict, on Balanced and on Free.
+        const NEVER: [Decision; 3] = [Decision::Deny; 3];
+        const ASKED: [Decision; 3] = [Decision::Ask; 3];
+        const ALWAYS: [Decision; 3] = [Decision::Allow; 3];
+        const NOT_ON_STRICT: [Decision; 3] = [Decision::Deny, Decision::Allow, Decision::Allow];
+        const ASKED_ON_STRICT: [Decision; 3] = [Decision::Ask, Decision::Allow, Decision::Allow];
+        const ASKED_UNTIL_FREE: [Decision; 3] = [Decision::Ask, Decision::Ask, Decision::Allow];
+        let acts = |of: fn([[Decision; 3]; 4]) -> [Decision; 3]| -> BTreeMap<_, _> {
+            let each = Act::ALL.iter().map(|act| {
+                let row = match act {
+                    // Atlas, the agent of a tab, that of a job, a script
+                    CloseTab | OpenLink | Quit => [ASKED, ASKED, ASKED, ASKED],
+                    RestartAgent | ChangeSettings | Delete => [ASKED_UNTIL_FREE, ASKED, ASKED_UNTIL_FREE, ASKED],
+                    WriteFiles => [ASKED_UNTIL_FREE, ASKED, ASKED_UNTIL_FREE, ALWAYS],
+                    WriteLibrary => [ASKED_ON_STRICT, ASKED, ASKED_ON_STRICT, ASKED],
+                    WriteNote | WriteSkill => [NOT_ON_STRICT, NOT_ON_STRICT, NOT_ON_STRICT, NOT_ON_STRICT],
+                    CurateNotes => [ASKED_ON_STRICT, NOT_ON_STRICT, NOT_ON_STRICT, NOT_ON_STRICT],
+                    Customise => [ASKED_UNTIL_FREE, ASKED_UNTIL_FREE, ASKED_UNTIL_FREE, ASKED_UNTIL_FREE],
+                    MessageAgent => [ALWAYS, ASKED_ON_STRICT, ALWAYS, ALWAYS],
+                };
+                (*act, of(row)[level as usize])
+            });
+            each.collect()
+        };
+        let role = |control, reach, services: [Decision; 3], acts| {
+            let capability = |it: &Capability| (*it, if *it == Capability::Services { services } else { ALWAYS }[level as usize]);
+            RolePolicy { control, reach, capabilities: Capability::ALL.iter().map(capability).collect(), acts }
+        };
+        let roles = [
+            (AgentRole::Atlas, role(Control::Deckhand, Reach::PairedMachines, ALWAYS, acts(|[atlas, ..]| atlas))),
+            (AgentRole::TabAgent, role(Control::OwnWork, Reach::LinkedProjects, ALWAYS, acts(|[_, tab, ..]| tab))),
+            (AgentRole::Job, role(Control::Workspace, Reach::AllLocal, NEVER, acts(|[.., job, _]| job))),
+        ];
+        Self { level, roles: roles.into(), scripts: ScriptPolicy { acts: acts(|[.., script]| script) } }
     }
 
     /// What holds where nobody can read what the user chose: everybody asks before everything, handles only their own work

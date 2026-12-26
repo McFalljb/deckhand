@@ -20,7 +20,7 @@ mod rules;
 mod since_v1;
 #[path = "../../../../deckhand-protocol/tests/v1/mod.rs"]
 #[allow(dead_code, reason = "the protocol's tests read the rest")]
-mod v1;
+pub mod v1;
 
 use std::{
     cell::RefCell,
@@ -42,7 +42,7 @@ use deckhand_protocol::{
     json::Typed,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     plugin::PluginCapability,
-    policy::{Bounds, Policy, Reach, RolePolicy},
+    policy::{Bounds, Policy, PolicyChange, Reach, RolePolicy},
     text::Sha256,
     view::{Asked, ViewName},
 };
@@ -67,7 +67,14 @@ fn chosen(place: Option<ProjectId>, to: &Bounds) -> Change {
     for own in policy.roles.values_mut() {
         *own = RolePolicy { control: to.control, reach: to.reach, capabilities: to.capabilities.clone(), acts: to.acts.clone() };
     }
-    Change { table: "policy", key: serde_json::json!(place).to_string(), row: Some(serde_json::json!(policy.choices()).to_string()) }
+    row(place, &policy.choices())
+}
+fn row(place: Option<ProjectId>, choices: &[PolicyChange]) -> Change {
+    Change { table: "policy", key: serde_json::json!(place).to_string(), row: Some(serde_json::json!(choices).to_string()) }
+}
+/// What the store has after the import of these settings of v1's.
+pub fn imported(saved: &serde_json::Value) -> Change {
+    row(None, &v1::rights::choices(saved))
 }
 
 // ---- the stand-in

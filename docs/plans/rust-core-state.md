@@ -255,7 +255,7 @@ prompt. Nothing was found that isn't worth keeping. Each family has its line in 
   hooks; ask the user when `Found::is_redirected`. For W3-D: an agent's SQL has no `LIKE` or `GLOB`, but `instr()`. `accounts::update` never waits: try again.
   `Git::run` takes only listed options and refuses others (`NotAllowed`); put `--` before names, and always before branches to delete. `Saved::KeptBeside` says
   whether the disk kept the text. For W3-D: `QueryLimits::memory` counts what SQLite takes in the whole program; the index holds random tags, not ids.
-  Whoever opens a chat (M4) reads it with `Reader` and `chat.part`: `Lines` is gone, as nobody used it. `v1_turns` isn't stored, so read from the start for it.
+  Whoever opens a chat (M4) reads it with `Reader` and `chat.part`: `Lines` is gone, as nobody used it. How v1 counted turns, only the importer knows (`import_v1/chats.rs`).
 - CI for a lane: `gh workflow run ci.yml --ref rust/LANE -f rust_only=true` (one Mac job instead of six). Pushing a lane's branch starts nothing by itself. A lane that touches something the window is built with (`deckhand-trust`, `vendor/quickjs-ng`, whatever `window/Cargo.lock` names) needs the full run, without `rust_only`: only that builds the window on Windows.
 - macOS 15 (GitHub's) refuses what macOS 27 allows: a folder its owner can't write can't be renamed there. A pass on the user's Mac is no proof for older systems.
 - Second reviews are done by a worker with the reviewers' model in a throwaway worktree (`WAVE-breaker.md` in the private working folder): the reviewer role can't change files, so it never planted a fault or ran an attack of its own.

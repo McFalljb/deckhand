@@ -1033,7 +1033,7 @@ fn no_secret_is_in_the_databases() {
     // (and it would be found if it were there)
     std::fs::write(folder.path().join("own"), SECRET).unwrap();
     assert!(has(&folder.path().join("own")));
-    let files = look(&desk, |index| index.files_of(&Sees::everything(), &ChatRef::Named { harness: Harness::Pi, conversation: "p1".into() }).unwrap());
+    let files = look(&desk, |index| index.files_of(&Sees::everything(), &ChatRef { harness: Harness::Pi, conversation: "p1".into() }).unwrap());
     assert_eq!(files[0].is.path, FILES[10]);
 }
 
@@ -1048,7 +1048,7 @@ fn a_copy_under_another_account_is_not_a_path_of_mine() {
     builds(&mut desk);
     for (account, path) in [("/a", FILES[0]), ("/b", FILES[2])] {
         let mine = sees(Harness::Claude, account);
-        let chat = ChatRef::Named { harness: Harness::Claude, conversation: "c1".into() };
+        let chat = ChatRef { harness: Harness::Claude, conversation: "c1".into() };
         let files = look(&desk, |index| index.files_of(&mine, &chat).unwrap());
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].is.path, path);
@@ -1392,7 +1392,7 @@ fn what_nobody_has_read_changes_nothing_of_what_was_read() {
     disk(&desk).delete(FILES[8]);
     // it can't be read, and what is there is what was read: the same chat, in the same file
     builds(&mut desk);
-    let named = ChatRef::Named { harness: Harness::Codex, conversation: "x1".into() };
+    let named = ChatRef { harness: Harness::Codex, conversation: "x1".into() };
     let files = |desk: &Desk| look(desk, |index| index.files_of(&Sees::everything(), &named).unwrap().len());
     assert_eq!((names(&desk, &Sees::everything()), files(&desk)), (vec!["x1".to_owned()], 1));
     builds_more(&mut desk);

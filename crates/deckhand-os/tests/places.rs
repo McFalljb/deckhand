@@ -314,20 +314,15 @@ fn a_choice_is_read_as_it_was_at_one_moment() {
         }
     };
     switch(0);
-    let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let looks = scope.spawn(|| {
-            let mut seen = [0; 2];
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                let choice = cores.choice().unwrap().expect("there is always one");
-                let which = all.iter().position(|[current, previous]| choice.current == *current && choice.previous.as_deref() == Some(previous));
-                seen[which.unwrap_or_else(|| panic!("never together: {choice:?}"))] += 1;
-            }
-            seen
-        });
-        (1..10_000).for_each(switch);
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        let seen = looks.join().unwrap();
+        let switches = scope.spawn(|| (1..10_000).for_each(switch));
+        let mut seen = [0; 2];
+        while !switches.is_finished() {
+            let choice = cores.choice().unwrap().expect("there is always one");
+            let which = all.iter().position(|[current, previous]| choice.current == *current && choice.previous.as_deref() == Some(previous));
+            seen[which.unwrap_or_else(|| panic!("never together: {choice:?}"))] += 1;
+        }
+        switches.join().unwrap();
         assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
     });
 }

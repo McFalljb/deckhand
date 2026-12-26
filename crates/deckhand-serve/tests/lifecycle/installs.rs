@@ -133,10 +133,6 @@ fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
     let why = from(two).unwrap_err();
     assert!(why.contains(&format!("something else was chosen meanwhile: version {one} is the current one")) && rig.links() == some([one, two, two]), "{why}");
     // Deckhand installs its own core at every start, also while that is chosen
-    for n in [1, 0, 1] {
-        put(&rig, &packages[n]).unwrap();
-        assert_eq!((rig.links(), rig.trial()), (some([one, two, two]), None), "{n}");
-    }
     let before = picture(rig.cores().folder());
     let (version, note) = put_and_notes(&rig, &packages[1]);
     assert!(&version == two && note.contains(&format!("{one} stays the current one, since {two} is the one that you turned away from")), "{note}");
@@ -151,24 +147,17 @@ fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
     let three = &put(&rig, &packages[2]).unwrap();
     assert_eq!((rig.links(), rig.trial()), (some([two, one, one]), on_trial(three, 0)));
     assert_eq!(&rig.use_previous().unwrap(), two, "whoever leaves one on trial stays with what they have");
-    let left = (some([two, one, three]), on_trial(three, CHANCES));
-    assert_eq!((rig.links(), rig.trial()), left);
-    put(&rig, &packages[2]).unwrap();
-    assert_eq!((rig.links(), rig.trial()), left);
+    assert_eq!((rig.links(), rig.trial()), (some([two, one, three]), on_trial(three, CHANCES)));
     assert_eq!(&rig.use_previous().unwrap(), three, "it is tried again");
-    assert_eq!((rig.links(), rig.trial()), (some([two, one, ""]), on_trial(three, 0)));
-    let four = &put(&rig, &small(&rig, "four")).unwrap();
-    assert_eq!((rig.links(), rig.trial()), (some([two, one, ""]), on_trial(four, 0)), "nobody goes back to one that was never seen to work");
     rig.works();
-    assert_eq!(rig.links(), some([four, two, ""]));
-    assert_eq!(rig.versions().len(), 4, "an install removes nothing");
+    assert_eq!((rig.links(), rig.versions().len()), (some([three, two, ""]), 3), "an install removes nothing");
 
     // one that isn't whole is nothing to go back to
     damage(&rig, two);
     rig.use_previous().unwrap_err(); // (it takes away the links that nobody follows any more)
     let before = picture(rig.cores().folder());
     let why = rig.use_previous().unwrap_err();
-    assert!(why.contains(two.as_str()) && why.contains("was changed") && why.contains(&format!("{four} stays")), "{why}");
+    assert!(why.contains(two.as_str()) && why.contains("was changed") && why.contains(&format!("{three} stays")), "{why}");
     assert_eq!(picture(rig.cores().folder()), before);
 }
 

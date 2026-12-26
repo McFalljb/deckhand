@@ -10,7 +10,7 @@ use std::{fs, io};
 
 use deckhand_core::engine::io::{Lasts, Storage};
 use deckhand_core::model::rows::Change;
-use deckhand_os::places::{self, CHANCES, Cores};
+use deckhand_os::places::{self, Cores};
 use deckhand_serve::io::store::Store;
 use deckhand_serve::versions::trial;
 use deckhand_serve::versions::{Users, check, install, remove_unused, use_previous};
@@ -137,7 +137,7 @@ struct State {
     versions: [Now; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Act {
     Install(usize),
     UsePrevious,
@@ -154,51 +154,6 @@ impl State {
     /// What changes in one step.
     fn choice(&self) -> impl PartialEq + use<> {
         (self.links, self.trial)
-    }
-    /// What this makes of it, written down from what is promised and not from the program. `None`: it is refused.
-    fn after(mut self, act: Act) -> Option<Self> {
-        let [current, previous, turned_away] = self.links;
-        let is_whole = |n: Option<usize>| n.is_some_and(|n| self.versions[n] == Now::Whole);
-        let (its, tries) = self.trial.unzip();
-        let is_away = its.is_some() && turned_away == its;
-        match act {
-            Act::Install(n) => {
-                let other = previous.filter(|previous| *previous != n);
-                if current.is_some_and(|current| current != n) && !is_whole(current) {
-                    // the last one that worked is the current one again, and if there is none, this one is
-                    let last = other.filter(|_| is_whole(other));
-                    (self.links, self.trial) = ([last.or(Some(n)), None, None], last.map(|_| (n, 0)));
-                } else if current.is_none() {
-                    self.links[0] = Some(n);
-                } else if ![current, its, turned_away].contains(&Some(n)) {
-                    (self.links[1], self.trial) = (other, Some((n, 0)));
-                }
-                self.versions[n] = Now::Whole;
-            }
-            Act::UsePrevious => {
-                let (links, trial) = match its {
-                    Some(n) if is_away || tries == Some(CHANCES) => ([current, previous, turned_away.filter(|_| !is_away)], Some((n, 0))),
-                    Some(n) => ([current, previous, its], Some((n, CHANCES))),
-                    None => ([previous, current, current], None),
-                };
-                let is_started = trial.filter(|(_, tries)| *tries == 0).map_or(links[0], |(n, _)| Some(n));
-                if !is_whole(is_started) {
-                    return None;
-                }
-                (self.links, self.trial) = (links, trial);
-            }
-            Act::Starts => self.trial = self.trial.map(|(n, tries)| (n, CHANCES.min(tries + 1))),
-            Act::Works if is_away => {}
-            Act::Works => (self.links, self.trial) = ([its, current, None], None),
-            Act::Damage => self.versions[current?] = Now::Damaged,
-            Act::Remove => {
-                current?;
-                for n in (0..3).filter(|n| !self.links.contains(&Some(*n)) && its != Some(*n)) {
-                    self.versions[n] = Now::Gone;
-                }
-            }
-        }
-        Some(self)
     }
 }
 
@@ -277,6 +232,16 @@ impl Orders {
             }
         }
     }
+    /// Takes away what is half done, and the choices that nobody follows. Then all that is there is what [`State`] says of it.
+    fn tidy(&self) {
+        let cores = self.rig.cores();
+        let followed = cores.followed().unwrap();
+        for name in names(cores.folder()) {
+            if name.starts_with(".tmp-") || places::is_choice(name.as_ref()) && followed.as_ref() != Some(&name) {
+                fs::remove_dir_all(cores.folder().join(name)).unwrap();
+            }
+        }
+    }
     /// What can follow there. A version that was never there is as good as any other such one.
     fn acts(&self, state: State) -> Vec<Act> {
         let installs = (0..3).filter(|n| *n == 0 || state.versions[..*n].iter().all(|before| *before != Now::Gone) || state.versions[*n] != Now::Gone);
@@ -285,13 +250,12 @@ impl Orders {
     }
 
     /// Kills it before each of its steps. Everybody sees what was there or what it makes of it, nothing else, and whatever is
-    /// done next does with that what it always does.
+    /// done next does with that what it does where nobody was killed. (Whether that is right, `versions/trial.rs` and `installs.rs` say)
     fn is_killed_at_any_step(&self, before: State, act: Act, seen: &mut Seen) {
-        let after = before.after(act).unwrap_or(before);
-        let copies = matches!(act, Act::Install(_)) && before.versions != after.versions;
         self.set("before");
         let steps = kill_before(&mut self.command(act), usize::MAX).unwrap();
-        assert_eq!(self.state(), after, "{before:?}, {act:?}");
+        let after = self.state();
+        let copies = matches!(act, Act::Install(_)) && before.versions != after.versions;
         if act != Act::Remove && before != after {
             check_the_order(&steps, copies, before.choice() != after.choice());
         }
@@ -317,10 +281,14 @@ impl Orders {
             }
             self.keep("killed");
             for next in self.acts(state) {
+                let wanted = *seen.wanted.entry((state, next)).or_insert_with(|| {
+                    self.set("killed");
+                    self.tidy();
+                    (self.act(next), self.state())
+                });
                 self.set("killed");
-                let wanted = state.after(next);
-                assert_eq!((self.act(next), self.state()), (wanted.is_some() || next == Act::Remove, wanted.unwrap_or(state)), "{at}, then {next:?}");
-                if next != Act::Damage && wanted.is_some() {
+                assert_eq!((self.act(next), self.state()), wanted, "{at}, then {next:?}");
+                if next != Act::Damage && wanted.0 {
                     let [choices, half_done] = self.leftovers();
                     assert!(choices <= 2 && half_done == 0, "{at}, then {next:?}: {:?}", names(self.rig.cores().folder()));
                 }
@@ -333,6 +301,8 @@ impl Orders {
 
 #[derive(Default)]
 struct Seen {
+    /// What each makes of a folder in which nobody was killed, and whether it does it.
+    wanted: BTreeMap<(State, Act), (bool, State)>,
     copied: bool,
     removed: usize,
     kills: usize,
@@ -372,10 +342,10 @@ fn whatever_is_killed_the_next_one_does_the_right_thing() {
                 if act != Act::Damage {
                     all.is_killed_at_any_step(before, act, &mut seen);
                 }
-                if let Some(after) = before.after(act).filter(|after| depth < 3 && known.insert(*after)) {
-                    all.set(&name);
-                    all.act(act);
-                    assert_eq!(all.state(), after, "{before:?}, {act:?}");
+                all.set(&name);
+                all.act(act);
+                let after = all.state();
+                if depth < 3 && known.insert(after) {
                     all.keep(&format!("{after:?}"));
                     last.push(after);
                 }

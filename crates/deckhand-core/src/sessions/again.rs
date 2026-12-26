@@ -35,6 +35,8 @@ use crate::{
 
 /// How long it waits after it was refused for something that passes.
 const TRIES_AGAIN: Duration = Duration::from_secs(5);
+const RELOAD: &str = "An agent didn't read its settings again";
+const PROMPT: &str = "Nobody can tell whether an agent got its first prompt";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Later {
@@ -82,7 +84,7 @@ fn comes(cx: &mut Cx<'_>, agent: AgentId) {
     let sessions = &mut cx.model.sessions;
     sessions.tries.remove(&agent);
     if let Some(prompt) = sessions.first.get(&agent).cloned() {
-        match tells(cx, agent, Do::Prompt(prompt)) {
+        match tells(cx, agent, Do::Prompt(prompt), None) {
             Ok(()) => {
                 cx.model.sessions.first.remove(&agent);
                 activity::prompted(cx, agent);
@@ -96,14 +98,16 @@ fn comes(cx: &mut Cx<'_>, agent: AgentId) {
         let Some(tab) = tab_of(cx.model, agent) else { return };
         return Go { by_hand: false, flags: later.flags, if_idle: true, ..Go::on(cx, tab, agent) }.by_itself(cx);
     }
-    match tells(cx, agent, Do::Reload) {
+    match tells(cx, agent, Do::Reload, Some(later)) {
         Ok(()) => _ = cx.model.sessions.later.remove(&agent),
         Err(why) if why.code() == ErrorCode::NotNow || why.code() == ErrorCode::Busy => not_now(cx, agent),
-        Err(why) => didnt(cx, agent, &why),
+        Err(why) => {
+            cx.model.sessions.later.remove(&agent);
+            didnt(cx, agent, RELOAD, &why);
+        }
     }
 }
-fn tells(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<(), Refusal> {
-    let reloads = what == Do::Reload;
+fn tells(cx: &mut Cx<'_>, agent: AgentId, what: Do, reloads: Option<Later>) -> Result<(), Refusal> {
     let on = harness::tell(cx, agent, what)?;
     cx.begin(on, Told { agent, reloads })
 }
@@ -111,17 +115,14 @@ fn tells(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<(), Refusal> {
 #[derive(Debug, Clone, PartialEq)]
 struct Told {
     agent: AgentId,
-    reloads: bool,
+    /// Else it was given a prompt. Whether that arrived nobody can tell then, so it isn't given twice.
+    reloads: Option<Later>,
 }
 impl Step for Told {
     type Came = ();
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        if let Err(why) = came
-            && self.reloads
-        {
-            didnt(cx, self.agent, &why);
-        }
+        was_told(cx, self.agent, self.reloads, came);
         Ok(Done {}.into())
     }
 }
@@ -130,10 +131,23 @@ impl Unasked for Told {
         activity::is_there(cx.model, self.agent)
     }
 }
+/// How that went.
+pub(super) fn was_told(cx: &mut Cx<'_>, agent: AgentId, reloads: Option<Later>, came: Result<(), Refusal>) {
+    match (came, reloads) {
+        (Err(why), Some(later)) if matches!(why.code(), ErrorCode::Busy | ErrorCode::NotNow) => {
+            // (it had begun a turn. A newer wish stays)
+            if cx.model.sessions.later.get(&agent).is_none() && runs(cx.model, agent).is_ok() {
+                cx.model.sessions.later.insert(agent, later);
+                not_now(cx, agent);
+            }
+        }
+        (Err(why), reloads) => didnt(cx, agent, if reloads.is_some() { RELOAD } else { PROMPT }, &why),
+        (Ok(()), _) => {}
+    }
+}
 /// The user hears of it, since nobody waits for the answer.
-fn didnt(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) {
-    cx.model.sessions.later.remove(&agent);
-    let mut notice = Notice { summary: Some(Words::new(why.message())), ..Notice::new(NoticeKind::Agent, "An agent didn't read its settings again") };
+fn didnt(cx: &mut Cx<'_>, agent: AgentId, what: &str, why: &Refusal) {
+    let mut notice = Notice { summary: Some(Words::new(why.message())), ..Notice::new(NoticeKind::Agent, what) };
     activity::known(cx, agent, |its| (notice.tab, notice.session) = (its.tab, its.session));
     activity::ring(cx, notice);
 }

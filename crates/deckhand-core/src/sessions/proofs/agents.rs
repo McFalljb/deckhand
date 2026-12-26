@@ -619,9 +619,15 @@ fn it_reads_its_settings_once_it_is_idle() {
     assert_eq!((reply.now, reply.once_idle, reply.cant), (vec![idle], vec![busy], vec![old]));
     let told = |hand: &Hand| hand.desk.model().probe.row("told").unwrap().to_string();
     assert_eq!(told(&hand), format!("{idle} reloads"));
+    let row = hand.desk.model().sessions.later.get(&busy).cloned();
     hand.turn(busy, false);
     hand.desk.later(Duration::ZERO);
     assert_eq!(told(&hand), format!("{busy} reloads"));
+    // One that had begun a turn when it was told waits for the next time.
+    let busy_now = Refusal::new(ErrorCode::Busy, "It is at work.");
+    assert!(hand.desk.model().sessions.later.is_empty());
+    hand.desk.does(|cx| again::was_told(cx, busy, row, Err(busy_now)));
+    assert!(hand.desk.model().sessions.later.get(&busy).is_some());
     assert_eq!(hand.asks(reload(OfferKind::Tools)), Refused(ErrorCode::NotFound));
     hand.desk.does(|cx| [idle, busy].iter().for_each(|agent| cx.model.probe.set(&format!("needs Files {agent}"), "restart")));
     assert_eq!(hand.asks(reload(OfferKind::Files)), Refused(ErrorCode::WrongKind));

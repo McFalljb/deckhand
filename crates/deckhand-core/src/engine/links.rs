@@ -151,8 +151,8 @@ fn who(cx: &mut Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sh
 }
 /// Whom a token is for, if whoever comes with it may use it now, and for this.
 fn by_token(cx: &mut Cx<'_>, peer: &Peer, token: &Secret, fits: impl Fn(&Caller, &Gets) -> bool) -> Result<(Caller, Sha256), Refusal> {
-    tokens::look_after(cx, token);
     let hash = tokens::hash(token);
+    tokens::look_after(cx, &hash);
     let whose = if let Peer::Program { line, .. } = peer { cx.model.engine.whose(&*cx.io, &hash, Some(line)) } else { None };
     let refusal = |why: &str| Refusal::new(ErrorCode::UnknownToken, why);
     let (caller, gets) = whose.ok_or_else(|| refusal("Deckhand doesn't know this token, or the program it was for has ended."))?;

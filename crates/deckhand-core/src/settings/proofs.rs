@@ -281,6 +281,16 @@ fn a_rule_that_cant_be_read_counts_among_them() {
     assert_eq!(["another", "pi", "another"].map(&mut set), [Refused(ErrorCode::TooLarge), Did, Refused(ErrorCode::TooLarge)]);
 }
 
+/// (v1 kept 14 points for that. An import can bring them.)
+#[test]
+fn fourteen_points_in_the_store_mean_the_looks_own_size() {
+    let (mut desk, mut window) = after_a_later_version(&[("settings", json!("terminal_text_size"), json!({ "name": "terminal_text_size", "value": 14 }))]);
+    assert!(shown(&mut desk, &mut window).contains(&Setting::TerminalTextSize(0)));
+    let before = stored(&desk);
+    assert_eq!(sets(&mut desk, &mut window, Setting::TerminalTextSize(0)), Did);
+    assert_eq!(stored(&desk), before);
+}
+
 /// What is left out stays as it is, and how that is in what a later version wrote, nobody here can say.
 #[test]
 fn a_part_of_the_notices_isnt_put_over_those_of_a_later_version() {

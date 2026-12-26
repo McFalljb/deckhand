@@ -120,10 +120,9 @@ fn end(cx: &mut Cx<'_>, which: impl Fn(&Sha256, &Caller) -> bool) {
     links.into_iter().for_each(|link| cx.end_link(link, why.clone()));
 }
 /// Somebody comes with this one. If its program has ended, it is taken back, whoever they are.
-pub(super) fn look_after(cx: &mut Cx<'_>, secret: &Secret) {
-    let token = hash(secret);
-    if cx.model.engine.tokens.get(&token).is_some_and(|token| token.good.is_over(&*cx.io)) {
-        take_back(cx, &token);
+pub(super) fn look_after(cx: &mut Cx<'_>, token: &Sha256) {
+    if cx.model.engine.tokens.get(token).is_some_and(|token| token.good.is_over(&*cx.io)) {
+        take_back(cx, token);
     }
 }
 /// After a start: whoever ended while no core was there has none any more. One that was never bound stays, for its

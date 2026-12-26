@@ -222,34 +222,37 @@ fn a_program_that_goes_on_by_itself_has_only_what_it_is_given() {
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
     let leaked = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 70).unwrap();
     rustix::io::fcntl_setfd(&leaked, rustix::io::FdFlags::empty()).unwrap();
-    if cfg!(target_os = "linux") {
-        deckhand_os::fd::keep_inherited().unwrap(); // macOS sees to it by itself
-    }
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().canonicalize().unwrap();
     let run = |script: &str, program: &str| {
         let (input, mut says) = std::io::pipe().unwrap();
         let (mut hears, output) = std::io::pipe().unwrap();
+        let (mut hears_errors, errors) = std::io::pipe().unwrap();
         let start = Start {
             program: program.as_ref(),
             arguments: &["-c".as_ref(), script.as_ref(), "it".as_ref(), OsStr::new("a word's \"end\"")],
             environment: &[("PATH", OsStr::new("/usr/bin:/bin")), ("SAID", OsStr::new("a=b c"))],
+            folder: &folder,
             input: input.as_fd(),
             output: output.as_fd(),
+            errors: errors.as_fd(),
         };
         let guard = Guard(start.alone()?);
         assert_eq!(rustix::process::getsid(Some(guard.0)).unwrap(), guard.0, "it leads a session");
-        drop((input, output));
+        drop((input, output, errors));
         says.write_all(b"go\n").unwrap();
-        let mut said = String::new();
-        hears.read_to_string(&mut said).unwrap();
+        let mut said = [String::new(), String::new()];
+        hears.read_to_string(&mut said[0]).unwrap();
+        hears_errors.read_to_string(&mut said[1]).unwrap();
         std::io::Result::Ok((said, ended(guard.0)))
     };
-    let (said, end) = run("read x; echo $x; echo \"$1\" >&2; pwd; echo \"$SAID\"; env | grep -c HOME; ls /dev/fd; kill -INT $$; echo it goes on", "/bin/sh").unwrap();
+    let ([said, errors], end) = run("read x; echo $x; echo \"$1\" >&2; pwd; echo \"$SAID\"; env | grep -c HOME; ls /dev/fd; kill -INT $$; echo it goes on", "/bin/sh").unwrap();
     let lines: Vec<_> = said.lines().collect();
-    assert_eq!(lines[..5], ["go", "a word's \"end\"", "/", "a=b c", "0"]);
+    assert_eq!((&lines[..4], errors.as_str()), (&["go", folder.to_str().unwrap(), "a=b c", "0"][..], "a word's \"end\"\n"));
     // three streams, and what `ls` reads the folder with
-    assert!(lines[5..].iter().all(|n| n.parse::<i32>().unwrap() < 70), "{lines:?}");
+    assert!(lines[4..].iter().all(|n| n.parse::<i32>().unwrap() < 70), "{lines:?}");
     assert_eq!(end, Exit { code: None, signal: Some(libc::SIGINT) }, "it isn't ignored there");
-    assert_eq!(run("read x; kill -TERM $$; echo it goes on", "/bin/sh").unwrap(), (String::new(), Exit { code: None, signal: Some(libc::SIGTERM) }), "nor held back");
+    assert_eq!(run("read x; kill -TERM $$; echo it goes on", "/bin/sh").unwrap(), (Default::default(), Exit { code: None, signal: Some(libc::SIGTERM) }), "nor held back");
     let_through(libc::SIGTERM);
     assert_eq!(run("", "/nonexistent").unwrap_err().kind(), std::io::ErrorKind::NotFound);
     assert_eq!(run("", "/etc/hosts").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);

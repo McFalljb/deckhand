@@ -162,8 +162,10 @@ fn start_the_unit(data: &Path) {
         program: &Cores::of(data).program(places::CURRENT, places::CORE),
         arguments: &["serve".as_ref(), "--run".as_ref(), run.as_ref(), "--data".as_ref(), data.as_ref()],
         environment: &[("BY", "the unit".as_ref())],
+        folder: Path::new("/"),
         input: nothing.as_fd(),
         output: nothing.as_fd(),
+        errors: nothing.as_fd(),
     }
     .alone()
     .unwrap();

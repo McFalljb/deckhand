@@ -1,7 +1,7 @@
 //! A program that is started to go on by itself, whatever becomes of who started it. The system does all of it, so this
 //! may be used in a program with threads, and nothing of ours runs between the copy and the start.
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
@@ -23,18 +23,18 @@ pub struct Start<'a> {
     pub program: &'a Path,
     pub arguments: &'a [&'a OsStr],
     pub environment: &'a [(&'a str, &'a OsStr)],
+    /// Where it is.
+    pub folder: &'a Path,
     pub input: BorrowedFd<'a>,
-    /// For what it says, and what it says is wrong.
     pub output: BorrowedFd<'a>,
+    pub errors: BorrowedFd<'a>,
 }
 
 impl Start<'_> {
     /// Starts it as the leader of a session of its own: no terminal of ours hangs it up, and no signal to our group reaches
-    /// it. Every signal does what it does by default there, and none is held back. It is in the folder `/`.
-    ///
-    /// Of our descriptors it gets these two, and on Linux whatever else isn't closed at a start
-    /// ([`crate::fd::keep_inherited`]). It is our child: [`crate::process::reap`] says whether it has ended. An error: nothing
-    /// was started.
+    /// it. Every signal does what it does by default there, and none is held back. Of our descriptors it gets these three and no
+    /// other, however that one was opened. It is our child: [`crate::process::reap`] says whether it has ended. An error:
+    /// nothing was started.
     pub fn alone(&self) -> io::Result<Pid> {
         let text = |bytes: &OsStr| CString::new(bytes.as_bytes()).map_err(io::Error::from);
         let program = text(self.program.as_os_str())?;
@@ -42,7 +42,7 @@ impl Start<'_> {
         let environment = self.environment.iter().map(|(name, value)| text(&[OsStr::new(name), value].join(OsStr::new("=")))).collect::<io::Result<Vec<_>>>()?;
         let pointers = |texts: &[CString]| texts.iter().map(|text| text.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect::<Vec<_>>();
         let (arguments_at, environment_at) = (pointers(&arguments), pointers(&environment));
-        let how = How::new([self.input.as_raw_fd(), self.output.as_raw_fd(), self.output.as_raw_fd()])?;
+        let how = How::new([self.input, self.output, self.errors].map(|stream| stream.as_raw_fd()), &text(self.folder.as_os_str())?)?;
         let mut pid = 0;
         // SAFETY: both lists end with a null, all that they point to lives until the call is over, and `how` was made.
         said(unsafe { libc::posix_spawn(&mut pid, program.as_ptr(), &how.actions, &how.attributes, arguments_at.as_ptr(), environment_at.as_ptr()) })?;
@@ -62,7 +62,7 @@ struct How {
 
 impl How {
     /// `streams`: what is its input, its output and its errors.
-    fn new(streams: [RawFd; 3]) -> io::Result<Self> {
+    fn new(streams: [RawFd; 3], folder: &CStr) -> io::Result<Self> {
         let mut actions = MaybeUninit::uninit();
         let mut attributes = MaybeUninit::uninit();
         // SAFETY: each init makes the value that it is given, and the second one is only reached if the first one did. From
@@ -89,7 +89,9 @@ impl How {
             for (to, from) in (0..).zip(streams) {
                 said(libc::posix_spawn_file_actions_adddup2(&mut how.actions, from, to))?;
             }
-            said(libc::posix_spawn_file_actions_addchdir_np(&mut how.actions, c"/".as_ptr()))?;
+            #[cfg(target_os = "linux")] // (macOS has a flag for it)
+            said(libc::posix_spawn_file_actions_addclosefrom_np(&mut how.actions, 3))?;
+            said(libc::posix_spawn_file_actions_addchdir_np(&mut how.actions, folder.as_ptr()))?;
         }
         Ok(how)
     }

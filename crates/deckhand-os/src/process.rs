@@ -383,12 +383,13 @@ pub struct Process {
     pub born: u64,
     pub parent: u32,
     pub group: u32,
-    /// `None`: it can't be told, like that of another user's.
+    /// With that of its children that have ended, once it has waited for them. `None`: it can't be told, like that of another user's.
     pub cpu: Option<Duration>,
 }
 
 /// The processor time that the living processes of a group have used so far. A look at who is in it, not a snapshot:
-/// what a process used is gone from the sum when it ends, reaped or not, so it can also fall. `None`: nobody lives in it.
+/// what a process used is gone from the sum when it ends, until whoever started it has reaped it, so it can also fall. `None`: nobody
+/// lives in it.
 pub fn group_cpu(group: Pid) -> Option<Duration> {
     let its = all().ok()?.into_iter().filter(|it| it.group == group.as_raw_nonzero().get().unsigned_abs());
     let used: Vec<_> = its.filter_map(|it| it.cpu).collect();
@@ -437,7 +438,8 @@ mod linux {
         let field = |n: usize| fields.get(n - 3).copied();
         let number = |n: usize| field(n)?.parse::<u64>().ok();
         let ticks = ticks_per_second();
-        let used = number(14)?.checked_add(number(15)?)?;
+        // (its own as a program and in the system, and both of its children)
+        let used = (14..=17).try_fold(0_u64, |used, n| used.checked_add(number(n)?))?;
         let cpu = Duration::from_millis(used.checked_mul(1000)? / ticks);
         let about = About { born: number(22)?, parent: field(4)?.parse().ok()?, ended: matches!(field(3)?, "Z" | "X") };
         let pid = str::from_utf8(&stat[..stat.iter().position(|b| *b == b' ')?]).ok()?.parse().ok()?;
@@ -549,9 +551,11 @@ mod macos {
     /// `None`: it has ended.
     fn one(process: c_int) -> io::Result<Option<Process>> {
         // SAFETY: that is this kind's struct, of numbers only.
-        if let Ok(it) = unsafe { ask::<libc::proc_taskallinfo>(process, libc::PROC_PIDTASKALLINFO, 0) } {
+        if let Ok(it) = unsafe { ask::<libc::proc_taskallinfo>(process, libc::PROC_PIDTASKALLINFO, 0) }
+            && let Some(of_children) = of_children(process)
+        {
             let born = it.pbsd.pbi_start_tvsec * 1_000_000 + it.pbsd.pbi_start_tvusec;
-            return Ok(Some(Process { pid: it.pbsd.pbi_pid, born, parent: it.pbsd.pbi_ppid, group: it.pbsd.pbi_pgid, cpu: Some(time(&it.ptinfo)) }));
+            return Ok(Some(Process { pid: it.pbsd.pbi_pid, born, parent: it.pbsd.pbi_ppid, group: it.pbsd.pbi_pgid, cpu: Some(time(&it.ptinfo, of_children)) }));
         }
         // (of another user's it says no more than this)
         // SAFETY: that is this kind's struct, of numbers only.
@@ -561,6 +565,15 @@ mod macos {
             Err(why) if why.raw_os_error() == Some(libc::ESRCH) => Ok(None),
             Err(why) => Err(why),
         }
+    }
+
+    /// What its children used that have ended, in the clock's ticks.
+    fn of_children(process: c_int) -> Option<u64> {
+        // SAFETY: it has numbers only, so one of zeros is valid.
+        let mut it: libc::rusage_info_v1 = unsafe { std::mem::zeroed() };
+        // SAFETY: `it` is writable, and the struct that this kind fills in.
+        let done = unsafe { libc::proc_pid_rusage(process, libc::RUSAGE_INFO_V1, (&raw mut it).cast()) };
+        (done == 0).then_some(it.ri_child_user_time + it.ri_child_system_time)
     }
 
     fn members(group: Pid) -> Vec<Pid> {
@@ -579,12 +592,12 @@ mod macos {
         }
     }
 
-    fn time(task: &libc::proc_taskinfo) -> Duration {
+    fn time(task: &libc::proc_taskinfo, of_children: u64) -> Duration {
         // It counts in the clock's own ticks, each of `tick[0] / tick[1]` nanoseconds
         let mut tick = [0_u32; 2];
         // SAFETY: `tick` is writable, and like the C struct: two u32, first the numerator.
         unsafe { mach_timebase_info(&mut tick) };
-        let ticks = u128::from(task.pti_total_user) + u128::from(task.pti_total_system);
+        let ticks = u128::from(task.pti_total_user) + u128::from(task.pti_total_system) + u128::from(of_children);
         Duration::from_nanos((ticks * u128::from(tick[0]) / u128::from(tick[1].max(1))) as u64)
     }
 }
@@ -607,11 +620,12 @@ mod tests {
 
     #[test]
     fn a_name_can_hold_anything() {
-        let rest = "S 1 77 5 0 -1 4194304 1 2 3 4 150 50 0 0 20 0 1 0 98765 1 2 3";
+        // (its own time in two parts, and that of its children that have ended)
+        let rest = "S 1 77 5 0 -1 4194304 1 2 3 4 150 50 30 20 20 0 1 0 98765 1 2 3";
         for name in ["sh", "a b", ") Z 9 9 (", "\u{1}"] {
             let it = linux::parse(format!("42 ({name}) {rest}").as_bytes()).unwrap();
             assert_eq!((it.about.born, it.about.ended, it.about.parent, it.group), (98765, false, 1, 77), "{name:?}");
-            assert_eq!(it.cpu.as_millis() as u64 * linux::ticks_per_second(), 200_000);
+            assert_eq!(it.cpu.as_millis() as u64 * linux::ticks_per_second(), 250_000);
         }
         for bad in ["", "42", "42 (sh)", "42 (sh) S 1 77", "42 (sh) S x"] {
             assert!(linux::parse(bad.as_bytes()).is_none(), "{bad:?}");

@@ -16,7 +16,8 @@
 //!
 //! **Which process a task is, its harness only says.** It is believed if that is below the agent's own program, and kept with when it began.
 //! A command has a process group of its own, so it outlives a program that was killed. Whatever wasn't said to be over by then is ended
-//! as `launch` ends its own, but for what was started to stay.
+//! as `launch` ends its own, but for what was started to stay. **What a command left in its group after it ended itself stays,
+//! too:** with its first process gone nobody can know for sure whose group that is.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -108,13 +109,15 @@ pub(super) fn saw(cx: &mut Cx<'_>, agent: AgentId, facts: &[Fact]) {
     let boot = cx.model.engine.boot().to_string();
     let its = &mut cx.model.activity;
     let Some(doing) = its.doing.get(&agent) else { return };
-    let tasks = facts.iter().flat_map(|fact| match fact {
+    let named = facts.iter().flat_map(|fact| match fact {
         Fact::TaskBegan(it) => std::slice::from_ref(it),
         Fact::Tasks(it) => &it.running,
         Fact::Now(it) => &it.running,
         _ => &[],
     });
-    for it in tasks {
+    // (one that ended in this very report can have had the same name: what was said last is of the one that runs)
+    let named: BTreeMap<_, _> = named.map(|it| (&it.task, it)).collect();
+    for it in named.into_values() {
         if let Some((pid, task)) = it.pid.and_then(|pid| u32::try_from(pid.get()).ok()).zip(doing.activity.task(&it.task))
             && its.programs.get(&(agent, task)).is_none()
         {
@@ -278,10 +281,13 @@ fn looked(cx: &mut Cx<'_>, who: Who, quiet: Wall, used: Option<Used>) {
             }),
         };
         if let Some(title) = title {
-            let its = cx.model.activity.agents.get(&agent).expect("it was just looked at").known.clone();
-            let minutes = now.wall.ms().saturating_sub(since.ms()) / 60_000;
+            let its = &cx.model.activity;
+            let (known, doing) = its.agents.get(&agent).zip(its.doing.get(&agent)).map(|(row, doing)| (row.known.clone(), &doing.activity)).expect("it was just looked at");
+            // (somebody can have put the clock back)
+            let minutes = now.wall.ms().saturating_sub(since.ms()).max(settings::stands_still_after(cx.model).as_millis() as i64) / 60_000;
             let notice = Notice::new(NoticeKind::Agent, &format!("{} stands still: nothing for {minutes} minutes", title.as_str()));
-            ring(cx, Notice { session: its.session, tab: its.tab, ..notice });
+            // (its harness is there for one without a tab: no other agent hears of that)
+            ring(cx, Notice { session: known.session, tab: known.tab, harness: Some(doing.harness().clone()), conversation: doing.conversation().cloned(), ..notice });
         }
     }
 }

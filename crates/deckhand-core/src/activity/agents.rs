@@ -629,12 +629,20 @@ fn happens(cx: &mut Cx<'_>, agent: AgentId, report: Report) {
     let did = hears(cx, agent, report);
     assert!(did.is_ok(), "Deckhand itself says of {agent} what can't be: {said} is {:?}", did.err());
 }
+/// Who waits for the user, or for its account, doesn't stand still. Of one of which nobody knows what it does it stays as it was.
+fn may_stand_still(is: &ActivityState) -> bool {
+    matches!(is, ActivityState::Working(_) | ActivityState::Unknown(_))
+}
 /// Whether it does something else than everybody was told, and then they are: after each report, when time alone changes it, and when
 /// one that it started begins, ends, or isn't its own any more.
 fn looks(cx: &mut Cx<'_>, agent: AgentId) {
     let now = cx.now().wall;
     let its = &mut cx.model.activity;
-    let (Some(to), Some(doing)) = (its.state(agent, now), its.doing.get(&agent)) else { return };
+    let Some(to) = its.state(agent, now) else { return };
+    if !may_stand_still(&to) {
+        its.change(agent, |row| row.stalled = None);
+    }
+    let doing = its.doing.get(&agent).expect("it does something");
     let from = doing.is.clone();
     if from != to {
         let harness = doing.activity.harness().clone();
@@ -853,6 +861,7 @@ pub(super) fn check(model: &Model) {
         assert!(row.known.tab.is_none_or(|tab| tabs.insert(tab)), "two agents are in one tab");
         assert!(!(row.whose == Whose::Apart && its.is_only_kept(*agent)), "{agent} is kept for nobody");
         assert!(row.program.is_none() || row.ended.is_none(), "{agent} has ended, and runs");
+        assert!(row.stalled.is_none() || may_stand_still(&doing.is), "{agent} stands still, and is {:?}", doing.is);
     }
     let mut children = std::collections::BTreeMap::<AgentId, std::collections::BTreeSet<AgentId>>::new();
     for (agent, _) in its.agents.iter() {

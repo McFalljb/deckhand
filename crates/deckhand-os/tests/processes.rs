@@ -205,6 +205,18 @@ fn all_that_live_in_one_look() {
     leader.wait().unwrap();
 }
 
+/// So a shell works whose compilers all come and go between two looks.
+#[test]
+fn what_a_child_used_counts_as_its_parents_once_it_has_ended() {
+    let (_guard, mut shell) = start(Command::new("/bin/sh").args(["-c", "(ulimit -t 1; while :; do :; done) 2>/dev/null; echo; read x"]));
+    shell.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+    let its = process::all().unwrap().into_iter().find(|it| it.pid == shell.id()).unwrap();
+    let used = its.cpu.unwrap();
+    assert!(used > Duration::from_millis(900) && used < Duration::from_secs(5), "{used:?}");
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
+}
+
 /// Each has a child and ends. So whoever goes through the list meanwhile can find that one gone, and the child wasn't there yet.
 #[test]
 fn a_group_lives_on_while_one_of_it_follows_the_other() {

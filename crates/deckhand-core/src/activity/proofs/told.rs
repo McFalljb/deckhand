@@ -734,6 +734,88 @@ fn what_a_batch_had_no_room_for_goes_once_its_turn_was_stopped() {
         assert_eq!(notices(&mut team), [0; 0], "the same again begins nothing");
     }
 }
+/// Its row is a newer Deckhand's, so nothing can be kept for it.
+#[test]
+fn a_word_that_cant_be_kept_is_refused() {
+    let mut team = Team::new();
+    team.starts(2, new(2));
+    team.starts(1, child_of(2, 1, true));
+    team.desk.does(|cx| tell(cx, agent(1), an_event(0), Voice::Wakes));
+    for table in ["agent_told", "agents"] {
+        let row = team.desk.there.0.borrow_mut().store.insert((table.into(), "\"agt_1\"".into()), json!({ "last": "unknown" }).to_string());
+        team.restarts();
+        let mut said = Ok(());
+        team.desk.does(|cx| said = says(cx, agent(1), a_word(1), Voice::Wakes));
+        assert!(said.as_ref().is_err_and(|why| why.code() == ErrorCode::CoreOutdated), "{table}: {said:?}");
+        team.desk.there.0.borrow_mut().store.insert((table.into(), "\"agt_1\"".into()), row.unwrap());
+    }
+}
+#[test]
+fn many_words_that_came_too_late_still_say_how_to_go_on() {
+    let mut team = Team::new();
+    team.starts(2, new(2));
+    team.starts(1, child_of(2, 1, true));
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| (0..80).for_each(|n| says(cx, agent(1), a_word(n), Voice::Wakes).unwrap()));
+    team.ends(1, Some(Exit::Code(0)));
+    let Some(NewsItem::Agent(end)) = team.is_shown_all(2).pop() else { panic!("its starter wasn't told") };
+    let unheard = end.unheard.unwrap();
+    let (first, names) = unheard.as_str().split_once(": ").unwrap();
+    assert!(first.contains("80") && first.contains("agent.resume") && names.starts_with("mail_1, "), "{unheard}");
+}
+/// Wherever a child stands: a word goes into its turn (`Ok(None)`), or waits, and whoever said it is told for what, or is refused.
+#[test]
+fn a_word_to_a_child_goes_in_or_waits_or_is_refused() {
+    let until_it_says = "It waits until that agent says how it is.";
+    let cases: [(&str, fn(&mut Team), Result<Option<&str>, ErrorCode>); 7] = [
+        ("its first prompt is on its way, and it hasn't said anything", |team| team.desk.does(|cx| prompted(cx, agent(1))), Ok(Some(until_it_says))),
+        (
+            "its first prompt is on its way",
+            |team| {
+                team.reports(1, &[now(false, &[])]);
+                team.desk.does(|cx| prompted(cx, agent(1)));
+            },
+            Ok(Some("It waits for that agent's next turn.")),
+        ),
+        ("it works", |team| drop(team.reports(1, &[now(true, &[])])), Ok(None)),
+        ("it waits for the user", |team| drop(team.reports(1, &[now(true, &[]), dialog(true)])), Ok(None)),
+        ("it has given its result, and its program still runs", |team| drop(team.reports(1, &[now(true, &[]), gives("done")])), Err(ErrorCode::Gone)),
+        (
+            "it is parked",
+            |team| drop(team.reports(1, &[now(true, &[]), json!({ "fact": "quota_exhausted" }), turn_ends("failed")])),
+            Ok(Some("It waits until there is room in that agent's account again.")),
+        ),
+        (
+            "another core has begun",
+            |team| {
+                team.reports(1, &[now(true, &[])]);
+                team.restarts();
+            },
+            Ok(Some(until_it_says)),
+        ),
+    ];
+    for (stands, comes_there, wanted) in cases {
+        let mut team = Team::new();
+        team.starts(2, new(2));
+        team.is_made(1, 1, Level::Free, child_of(2, 1, true));
+        team.begins(1, KEY);
+        team.has_an_integration_that(1, abilities(true));
+        comes_there(&mut team);
+        let mut said = Ok(());
+        team.desk.does(|cx| said = says(cx, agent(1), a_word(0), Voice::Wakes));
+        for _ in 0..2 {
+            let waits = said.as_ref().map(|()| held_up(team.desk.model(), agent(1), |news| number(news) == 0)).map_err(Refusal::code);
+            assert_eq!(waits, wanted, "{stands}, {}", team.state(1));
+            team.waits(0);
+        }
+        assert_eq!(notices(&mut team).len(), usize::from(wanted == Ok(None)), "{stands}");
+        if let Ok(Some(_)) = wanted {
+            // (once it is at work, it is told)
+            team.reports(1, &[now(true, &[])]);
+            assert_eq!(notices(&mut team), [1], "{stands}");
+        }
+    }
+}
 
 // T2
 #[test]

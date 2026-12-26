@@ -107,8 +107,12 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: NewsItem, voice: Voice) {
     }
 }
 /// **Whoever says something to another agent does it with this,** whether that is a message, a question or an answer. An error: that one is
-/// over, or has given what it was started for, so nobody would ever hear it. `held_up` says whether it waits.
+/// over, or has given what it was started for, or this core can't keep anything for it, so nobody would ever hear it. `held_up` says whether
+/// it waits.
 pub fn says(cx: &mut Cx<'_>, agent: AgentId, word: NewsItem, voice: Voice) -> Result<(), Refusal> {
+    if cx.model.activity.queues.get(&agent).is_none() && agents::is_there(cx.model, agent) {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what that agent was told, and this one can't read it. So it can't tell it anything."));
+    }
     let is_over = |doing: &agents::Doing| matches!(doing.is, ActivityState::Exited(_)) || doing.activity.answers() && doing.activity.has_result() && !doing.activity.in_turn();
     if cx.model.activity.doing.get(&agent).is_none_or(is_over) {
         return Err(Refusal::new(ErrorCode::Gone, "It has ended, so this came too late. With agent.resume it goes on, and can be told."));
@@ -184,8 +188,9 @@ pub(super) fn unheard(its: &Activity, agent: AgentId, starter: AgentId) -> Optio
         _ => None,
     };
     let all: BTreeSet<_> = its.news_of(agent).filter(|piece| piece.is != Is::Shown).filter_map(of).filter(|(_, from)| *from == starter).map(|(mail, _)| mail.to_string()).collect();
-    let all = all.into_iter().collect::<Vec<_>>().join(", ");
-    (!all.is_empty()).then(|| Line::cleaned(&format!("It ended before it said that it was shown {all}: too late. With agent.resume it goes on, and hears that.")))
+    let (n, names) = (all.len(), all.into_iter().collect::<Vec<_>>().join(", "));
+    // (a long line is cut at its end, and what to do has to be left)
+    (n > 0).then(|| Line::cleaned(&format!("Of what you sent it {n} came too late, for it ended first. With agent.resume it goes on, and hears that: {names}")))
 }
 /// Its program is over, or another one takes its place. What it wasn't told is for the next one.
 pub(super) fn program_ended(cx: &mut Cx<'_>, agent: AgentId) {

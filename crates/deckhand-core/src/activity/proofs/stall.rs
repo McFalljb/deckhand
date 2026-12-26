@@ -11,7 +11,10 @@
 use std::collections::BTreeSet;
 
 use deckhand_protocol::{
-    command::{agents::Wait, desk::SettingSet},
+    command::{
+        agents::Wait,
+        desk::{NoticeList, SettingSet},
+    },
     settings::Setting,
 };
 
@@ -44,12 +47,15 @@ fn build(pid: u32, more: &Value) -> Value {
 }
 /// Agent 1 with its program, for a result that agent 2 waits for, and what the system says of both.
 fn a_child() -> Team {
+    a_child_that_says(&[talks(ONE, Some(false)), now(true, &[])])
+}
+fn a_child_that_says(first: &[Value]) -> Team {
     let mut team = Team::new();
     team.starts(2, new(2));
     team.starts(1, child_of(2, 1, true));
     team.desk.there.0.borrow_mut().processes = vec![process(AGENT, 1, AGENT), process(BUILD, AGENT, BUILD), process(COMPILER, BUILD, BUILD), process(FOREIGN, 1, FOREIGN)];
     team.desk.does(|cx| launch::runs_as(cx, 99, ChildKey::new(1).unwrap(), id(AGENT)));
-    team.reports(1, &[talks(ONE, Some(false)), now(true, &[])]);
+    team.reports(1, first);
     team
 }
 impl Team {
@@ -75,6 +81,10 @@ impl Team {
     fn stalls(&self, n: u64) -> BTreeSet<u64> {
         let is_one = |news: &NewsItem| matches!(news, NewsItem::Stalled(_)) || matches!(news, NewsItem::Agent(it) if it.stalled.is_some());
         self.desk.model().activity.news_of(agent(n)).filter(|it| is_one(&it.news.news)).map(|it| it.news.seq.get()).collect()
+    }
+    /// What the bell says of it.
+    fn bell(&self) -> Vec<String> {
+        self.desk.model().activity.notices.iter().map(|(_, it)| it.title.told().to_string()).collect()
     }
     /// Whether whoever looks sees that agent 1 stands still, and its command.
     fn shown(&mut self) -> [bool; 2] {
@@ -294,8 +304,90 @@ fn only_the_owner_and_the_bell_hear_that_somebody_stands_still() {
     // (whose process it is, twice for each time that is spanned, and every quarter of an hour whether they still do)
     assert!(team.looks() - before <= 6, "one look is for all: {}", team.looks() - before);
     assert_eq!([1, 2, 3].map(|n| team.stalls(n).len()), [1, 1, 0]);
-    let bell: Vec<String> = team.desk.model().activity.notices.iter().map(|(_, it)| it.title.told().to_string()).collect();
-    assert!(matches!(&bell[..], [it] if it.contains("stands still")), "one entry is for both, of the same session: {bell:?}");
+    assert!(matches!(&team.bell()[..], [it] if it.contains("stands still")), "one entry is for both, of the same session: {:?}", team.bell());
+}
+/// It has no tab that says whose it is, and perhaps nobody knows its conversation yet. No other agent hears of it all the same, also none that
+/// may see all, nor Atlas.
+#[test]
+fn the_bell_tells_no_other_agent_of_a_child_without_a_tab() {
+    for first in [&[talks(ONE, Some(false)), now(true, &[])][..], &[now(true, &[])]] {
+        let mut team = a_child_that_says(first);
+        team.starts(3, new(3));
+        team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
+        let role = AgentRole::Atlas;
+        team.desk.does(|cx| {
+            policy::begins(cx, agent(9), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
+            comes(cx, agent(9), New { role, ..new(9) });
+        });
+        let atlas = Token { caller: Caller::Agent { agent: agent(9), role }, ..testing::for_agent(9) };
+        let [mut other, mut atlas, mut script] = [testing::for_agent(3), atlas, testing::for_script()].map(|token| team.desk.program(token));
+        for link in [&other, &atlas, &script] {
+            let all = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
+            team.desk.says(link, &deckhand_protocol::message::ClientMessage::EventsSubscribe(all));
+        }
+        team.minutes(20);
+        assert_eq!(team.stalls(2).len(), 1);
+        let mut window = team.window.clone();
+        for (who, link, hears) in [("the user", &mut window, 1), ("a script", &mut script, 1), ("another agent", &mut other, 0), ("Atlas", &mut atlas, 0)] {
+            let events = team.desk.hears(link);
+            let rang = events.iter().filter(|it| matches!(it, CoreMessage::Event(it) if matches!(it.what, Happened::NoticePosted(_)))).count();
+            team.desk.asks(link, NoticeList { limit: None, after: None });
+            let seen = team.desk.reply::<NoticeList>(link).notices.len();
+            assert_eq!((seen, if who == "the user" { 1 } else { rang }), (hears, hears), "{who}");
+        }
+    }
+}
+/// Its command may take ten minutes. After that it stands still, if nothing happens.
+#[test]
+fn a_child_whose_command_may_take_so_long_doesnt_stand_still() {
+    let mut team = a_child();
+    team.desk.asks(&mut team.window, SettingSet { setting: Setting::StallMinutes(WINDOW as u16) });
+    assert_eq!(team.desk.answer(&mut team.window), Heard::Done);
+    team.reports(1, &[begins_as(BUILD, &json!({ "timeout_ms": 600_000 }))]);
+    team.minutes(10 + WINDOW - 1);
+    assert_eq!((team.stalls(2).len(), team.shown(), team.bell().len()), (0, [false; 2], 0));
+    team.minutes(3);
+    assert_eq!((team.stalls(2).len(), team.shown(), team.bell().len()), (1, [true; 2], 1));
+}
+/// The core's own clock says for how long nothing happened, whatever that of the machine says.
+#[test]
+fn a_clock_that_is_put_back_makes_no_time_shorter_than_none() {
+    let mut team = a_child();
+    team.minutes(2);
+    team.desk.there.0.borrow_mut().wall -= 3_600_000;
+    team.minutes(20);
+    assert!(matches!(&team.bell()[..], [it] if it.ends_with("nothing for 15 minutes")), "{:?}", team.bell());
+}
+/// The system counts what one used that has ended as that of whoever has waited for it.
+#[test]
+fn a_shell_whose_compilers_all_come_and_go_between_two_looks_works() {
+    let mut team = a_child();
+    team.desk.there.0.borrow_mut().processes.retain(|it| it.id.pid != COMPILER);
+    team.reports(1, &[begins_as(BUILD, &json!({}))]);
+    for n in 0..6 {
+        team.minutes(10);
+        team.uses(BUILD, |it| it.cpu = Some(Duration::from_secs(n + 1)));
+    }
+    assert_eq!((team.stalls(1).len(), team.stalls(2).len(), team.bell().len()), (0, 0, 0));
+    team.minutes(32);
+    assert_eq!((team.stalls(1).len(), team.stalls(2).len()), (1, 1));
+}
+/// With the link gone and back it stands still as before. With a question for the user it doesn't, and whoever hears of that isn't told otherwise.
+#[test]
+fn a_permission_in_a_snapshot_is_not_a_stall() {
+    let mut team = a_child();
+    team.minutes(20);
+    assert!(team.shown()[0]);
+    let before = team.stalls(2);
+    let link = team.links[&1].clone();
+    team.desk.leaves(&link);
+    team.desk.comes_back(team.links.get_mut(&1).unwrap());
+    assert!(team.shown()[0], "nobody knows, so nothing has changed");
+    team.reports(1, &[now(true, &[])]);
+    assert_eq!((team.state(1).as_str(), team.shown()[0]), ("working", true), "it says the same");
+    team.reports(1, &[json!({ "fact": "now", "turn": true, "running": [], "dialogs": [{ "dialog": "d", "question": "May it?", "waits_for": "permission" }] })]);
+    assert_eq!((team.state(1).as_str(), team.shown()[0]), ("needs_user permission", false));
+    assert_eq!(team.stalls(2), before);
 }
 
 /// What a program that is over leaves running, in every order of what can come before that and after.
@@ -372,6 +464,20 @@ fn what_a_killed_program_leaves_running_is_ended_and_nothing_else() {
     };
     let (states, tried) = every_way(&all, 6, goes, ends);
     assert!(states > 15 && tried > 60, "{states} {tried}");
+}
+/// In one report a command begins and ends, and another one begins that is called the same.
+#[test]
+fn a_name_used_again_in_one_report_has_the_new_program() {
+    for last in [json!(COMPILER), Value::Null] {
+        let mut team = a_child();
+        team.uses(COMPILER, |it| (it.parent, it.group) = (AGENT, COMPILER));
+        team.reports(1, &[begins_as(BUILD, &json!({})), ends("build"), begins_as(COMPILER, &json!({ "pid": last }))]);
+        team.minutes(2);
+        team.ends(1, Some(Exit::Signal(9)));
+        team.minutes(2);
+        let left: Vec<_> = team.desk.there.0.borrow().processes.iter().map(|it| it.id.pid).filter(|pid| *pid != AGENT).collect();
+        assert_eq!(left, if last.is_null() { vec![BUILD, COMPILER, FOREIGN] } else { vec![BUILD, FOREIGN] }, "{last}");
+    }
 }
 /// With the machine started anew every number can be somebody else's, also one that began at the same time after that.
 #[test]

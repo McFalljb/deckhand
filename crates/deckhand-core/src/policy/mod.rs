@@ -15,12 +15,14 @@
 //! | an agent without a row, or with one that can't be read | it may nothing, and neither may those that it started |
 //!
 //! **An agent whose starter doesn't get to it may nothing either,** as long as that is so: a setting changed, or one of the two went to
-//! another project. It hears what would help.
+//! another project. It hears what would help. One from another machine is in no project here, so for it all of them are equally far.
 //!
 //! **An agent has what it was given for as long as it can come back,** and not only while its program runs. So nothing is said here
 //! when that ends: then its token is gone, and with it all that it could do. It goes on with the rights that follow by then.
 
 mod choice;
+#[cfg(test)]
+mod matrix;
 mod origin;
 #[cfg(test)]
 mod proofs;
@@ -51,7 +53,7 @@ use crate::{
     views::See,
 };
 use choice::Choice;
-pub use origin::{Origin, StartedBy};
+pub use origin::{AtHome, Origin, StartedBy};
 
 state! {
     pub struct Policy {
@@ -118,12 +120,9 @@ impl Policy {
         // (whoever would come from themselves has nothing)
         found.insert(*agent, None);
         let origin = self.origins.get(agent)?;
-        let parent = origin.parent().and_then(|parent| match &self.origins.get(parent)?.by {
-            // What it starts here is on another machine for it, and gets no more than what it has at home. No setting here is why.
-            StartedBy::Elsewhere { rights } => Some(Ok(AgentRights { bounds: rights.all(), set: vec![], ..(**rights).clone() })),
-            _ => self.rights_from(parent, set, found),
-        });
-        let rights = origin.rights(parent.as_ref(), set);
+        let is_visitors = origin.parent().and_then(|parent| self.origins.get(parent)).is_some_and(|starter| matches!(starter.by, StartedBy::Elsewhere(_)));
+        let parent = origin.parent().and_then(|parent| self.rights_from(parent, set, found));
+        let rights = origin.rights(parent.as_ref(), is_visitors, set);
         found.insert(*agent, rights.clone());
         rights
     }
@@ -193,6 +192,11 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
 pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> {
     model.policy.rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
 }
+/// Whether the user chose something for this project alone, or somebody works there: then it stays the one that it is, by its id.
+pub fn knows(model: &Model, project: ProjectId) -> bool {
+    let policy = &model.policy;
+    policy.chosen.get(&Some(project)).is_some() || policy.chosen.has_unread() || policy.origins.iter().any(|(_, origin)| origin.project == Some(project) && !origin.forgotten)
+}
 /// Where an agent works and what confines it, as whoever started it said. `None`: nobody knows it.
 pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
     model.policy.origins.get(agent)
@@ -206,6 +210,9 @@ pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
 /// of a `StartedBy::Agent` that names them, whoever has it go on. If nobody says it, that is the farthest on this machine. (Who
 /// may have it go on, `authority` has decided before: the row of `agent.resume` lets whoever started it, and those who may handle
 /// all that is the user's.)
+///
+/// **For one of another machine it only says that it is one,** and is never refused. What that one may, `visits` says, and until then it
+/// may nothing.
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
     let policy = &mut cx.model.policy;
     let project_of = |starter: &AgentId| policy.origins.get(starter).and_then(|origin| origin.project);
@@ -213,6 +220,7 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     let may_start = before.is_some() || origin.parent().is_none_or(|parent| policy.rights.get(parent).is_some());
     let goes = before.is_some_and(|before| before.project != origin.project);
     let origin = before.map_or_else(|| origin.clone(), |before| before.goes_on(&origin, before.parent().and_then(project_of)));
+    let is_visitor = matches!(origin.by, StartedBy::Elsewhere(_));
     if goes {
         policy.origins.change_each(|_, other| {
             if other.parent() == Some(&agent) {
@@ -226,7 +234,21 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     if !may_start {
         return Err(less());
     }
-    stands(cx.model, &agent).map(drop).map_err(|why| why.map_or_else(less, Stranded::why))
+    stands(cx.model, &agent).map(drop).or_else(|why| if is_visitor { Ok(()) } else { Err(why.map_or_else(less, Stranded::why)) })
+}
+/// What an agent of another machine (`StartedBy::Elsewhere`) has there *now*. Whoever it started here follows from it in the same
+/// unit. **This never refuses anything, also if that comes to nothing here:** so no unit is undone for it, and what was taken away
+/// stays away.
+///
+/// While the other machine can't be reached, its last word goes on counting for those that the agent started here (the user here can
+/// take it away at any time by their own settings). Whoever has the link says this with each new one *before* it passes anything on,
+/// and whenever something changed at home.
+pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: AgentRights) {
+    let policy = &mut cx.model.policy;
+    if let Some(StartedBy::Elsewhere(at_home)) = policy.origins.change(agent).map(|origin| &mut origin.by) {
+        at_home.rights = Some(Box::new(rights));
+        policy.work_out();
+    }
 }
 /// It can never go on. **Whoever keeps its record calls this,** in the unit in which that goes, and nobody when only its program
 /// ends.

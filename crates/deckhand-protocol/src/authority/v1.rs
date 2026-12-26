@@ -92,13 +92,15 @@ impl Settings {
             Act::ChangeSettings => self.confirms(who, Class::SettingsWrite),
             Act::Quit => self.confirms(who, Class::AppQuit),
             Act::Delete => self.confirms(who, Class::Delete),
+            // Of what a script could send, v1 asked only Atlas and jobs about this. So what stood there for scripts decided nothing.
+            Act::WriteFiles if who == Who::Script => Decision::Allow,
             Act::WriteFiles => self.confirms(who, Class::FsWrite),
             Act::OpenLink => self.confirms(who, Class::OpenLink),
             Act::WriteLibrary => self.confirms(who, Class::LibraryWrite),
             Act::WriteNote => unless_strict(self.atlas_memory),
-            // Only Atlas could, and it was a change of the library. A tab's agent may now, for its own project's
-            // notes (§3.16 C), and then as it may write them.
-            Act::CurateNotes if who == Who::Control => self.confirms(who, Class::LibraryWrite).min(unless_strict(self.atlas_memory)),
+            // Only Atlas could, and it was a change of the library. Other agents may now, for their own project's
+            // notes (§3.16 C), and then as they may write them.
+            Act::CurateNotes if who == Who::Control => self.confirms(who, Class::LibraryWrite),
             Act::CurateNotes => unless_strict(self.atlas_memory),
             Act::WriteSkill => unless_strict(self.atlas_skills),
             // Below Free these waited as proposals.
@@ -109,14 +111,9 @@ impl Settings {
                     Decision::Ask
                 }
             }
-            // On Strict a message to another agent waited for the user.
-            Act::MessageAgent => {
-                if self.level_now() == Level::Strict {
-                    Decision::Ask
-                } else {
-                    Decision::Allow
-                }
-            }
+            // On Strict the mail of a tab's agent waited for the user. The others could prompt any agent without a question.
+            Act::MessageAgent if who == Who::Panel && self.level_now() == Level::Strict => Decision::Ask,
+            Act::MessageAgent => Decision::Allow,
         }
     }
 
@@ -135,7 +132,9 @@ impl Settings {
             AgentRole::Job => {
                 let mut capabilities = everything();
                 capabilities.insert(Capability::Services, Decision::Deny);
-                RolePolicy { control: Control::Workspace, reach: Reach::AllLocal, capabilities, acts: acts(Who::Control) }
+                let mut acts = acts(Who::Control);
+                acts.insert(Act::CurateNotes, acts[&Act::CurateNotes].min(acts[&Act::WriteNote]));
+                RolePolicy { control: Control::Workspace, reach: Reach::AllLocal, capabilities, acts }
             }
         };
         let roles = AgentRole::ALL.iter().map(|it| (*it, role(*it))).collect();

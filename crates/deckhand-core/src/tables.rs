@@ -8,7 +8,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    activity, comments,
+    activity, comments, docs,
     engine::{Cx, Now, command::AnyCommand},
     model::{
         Domain,
@@ -16,6 +16,7 @@ use crate::{
     },
     sessions,
     views::See,
+    workspace,
 };
 
 macro_rules! domains {
@@ -246,6 +247,13 @@ pub(crate) const fn stays_here(command: CommandName) -> bool {
     use CommandName::*;
     matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy)
 }
+
+/// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
+pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[
+    &docs::InFolders,
+    #[cfg(test)]
+    &workspace::proofs::FirstReader,
+];
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];

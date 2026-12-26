@@ -78,6 +78,12 @@ pub enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SignIn {
     No,
+    /// What the user wrote in an agent's own folder: a prompt, a setting. Whoever sits here may see it, and nobody else is told what it
+    /// says ([`Credentials::is_an_agents`](crate::credentials::Credentials::is_an_agents)).
+    Agents,
+    /// A key, or a file like `.env`. The same, and its text is kept nowhere else, too: in no crash journal
+    /// ([`Credentials::is_private`](crate::credentials::Credentials::is_private)).
+    Private,
     /// A folder above such a place.
     Holds,
     /// It is one, or leads to one, or is private to an agent. Nobody reads or copies it here.
@@ -193,9 +199,11 @@ type Done<T> = Result<T, NotDone>;
 pub trait Gate: Clone {
     /// Does all of an act that changes something, or nothing of it: `false`. The end of the core waits until it is through.
     fn through(&self, act: &mut dyn FnMut()) -> bool;
-    /// Asked right before each change, and before each folder that is listed. `false`: it ends here, takes away what is half done,
-    /// and says how far it came.
+    /// Asked right before each change, each start of a program, and each folder that is listed. `false`: it ends here, takes away what is
+    /// half done, and says how far it came.
     fn goes_on(&self) -> bool;
+    /// Whether its job was cancelled. For whoever waits for something, and asks all the time: a test doesn't count that.
+    fn is_stopped(&self) -> bool;
 }
 
 /// A worker's hands: a disk, and who lets them go on.

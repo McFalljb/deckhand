@@ -221,6 +221,9 @@ fn serve_really(run: &Path, data: &Path) -> ExitCode {
     if let Some(files) = orders(data)["files"].as_u64() {
         setrlimit(Resource::Nofile, rustix::process::Rlimit { current: Some(files), ..getrlimit(Resource::Nofile) }).unwrap();
     }
+    // (nobody who comes after it has this)
+    // SAFETY: there is no other thread yet.
+    unsafe { std::env::set_var("ONLY_THIS_CORES", "x") };
     let system = system(data);
     let system = if how == "serves without an account" { System { account: None, ..system } } else { system };
     let (socket, cores) = (places::run_v2(run).join(places::CORE_SOCKET), Cores::of(data));

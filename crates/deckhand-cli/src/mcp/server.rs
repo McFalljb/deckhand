@@ -1,21 +1,21 @@
 //! Which request is answered when, and which call runs. It has no threads, links or clock: it is told what [`Came`], and says
 //! what is to be done about it ([`Do`]). `mod` does that.
 //!
-//! What it holds to, in whatever order things come:
+//! **Each line that has an answer has one record,** from the moment it was read until its answer was taken or nobody wants it any
+//! more, with what it is at ([`At`]). There is no second list of anything. What it holds to, in whatever order things come:
 //!
-//! 1. **Each request has one answer.** One that was cancelled has none, unless that was under way by then.
+//! 1. **Each request has one answer.** One that was cancelled has none, unless that was under way by then. Two that wait never
+//!    have the same id, also if one of them is wrong.
 //! 2. **A call is begun once,** in the order in which they came. Whatever becomes of it, nothing begins it again.
-//! 3. **Only the call that was cancelled is stopped.** Or all of them, once nobody asks any more.
+//! 3. **Only the call that was cancelled is stopped.** Or all of them, once nobody asks any more or nobody reads.
 //! 4. No more run, wait or lie here than [`Limits`] says. A call has its place until its answer is taken, so what nobody reads
 //!    keeps the next one from beginning.
-//! 5. The list, and what a harness is told at the start, wait until it is known what this agent has, or that it can't be known.
-//!    What was known stays, as long as nobody says otherwise.
+//! 5. **What an agent has is told by a look that began after it was asked for,** or, if the core can't be asked in time, as it was
+//!    known last. A word of an older look never takes the place of a newer one's. If a harness was told something else than what
+//!    is known now, it hears that there is something new.
 //! 6. Whoever does a call hears whether its answer was taken, all of it.
 
-use std::{
-    collections::{BTreeMap, VecDeque},
-    mem,
-};
+use std::{collections::BTreeMap, mem};
 
 use deckhand_protocol::{
     catalogue::tools::{Profile, Tool},
@@ -33,17 +33,19 @@ use super::{
 pub struct Limits {
     /// Calls at a time, each with a link of its own.
     pub run: usize,
+    /// Requests that wait for their place, or for what the core says.
     pub wait: usize,
-    /// Of the lines of all calls that run or wait.
+    /// Of the lines of all requests that are here.
     pub bytes: usize,
-    /// Of answers that nobody takes, but for those of calls. Each counts for [`LINE_MIN`] at least.
+    /// Of answers that lie behind the one that is being written, but for those of calls: these have their places. Each counts for
+    /// [`LINE_MIN`] at least.
     pub untaken: usize,
 }
 /// So there are never so many that looking through them takes long.
 const LINE_MIN: usize = 1 << 10;
 pub const LIMITS: Limits = Limits { run: 8, wait: 64, bytes: 32 << 20, untaken: 4 << 20 };
 
-/// A call's, never used twice.
+/// Of a line, a look at what this agent has, or an answer's turn. They are counted together, so what has the higher one is later.
 pub type Number = u64;
 
 #[derive(Debug, Clone)]
@@ -56,9 +58,11 @@ pub enum Came {
     End,
     /// Nobody takes answers any more.
     Deaf,
-    /// What somebody was told who asked the core which tools there are.
-    Looked(Looked),
-    /// It was asked for long enough.
+    /// It is time for another look.
+    Again,
+    /// What the core said to a look, or to a call when it began.
+    Looked(Number, Looked),
+    /// Somebody has waited long enough for a look ([`Server::waits_for_a_look`]).
     Late,
     Did(Number, Done),
     /// Nothing of this call goes on any more. Its `Did` came before.
@@ -70,85 +74,82 @@ pub enum Came {
 pub enum Do {
     /// The next one only after `Wrote`.
     Write(String),
-    Begin(Number, Tool, Typed),
+    /// `look`: what the core says to its link is that look's word.
+    Begin {
+        call: Number,
+        look: Number,
+        tool: Tool,
+        arguments: Typed,
+    },
     Stop(Number),
     /// Whether the answer of this call was taken. It comes once for each that began.
     Taken(Number, bool),
-    /// Ask the core again which tools there are.
-    Look,
+    /// Ask the core which tools there are. The next one only after this one's `Looked`.
+    Look(Number),
 }
 
 #[derive(Debug, Clone)]
 pub struct Server {
     profile: Profile,
     limits: Limits,
-    known: Known,
+    here: BTreeMap<Number, One>,
+    last: Number,
+    /// What this agent has, by the last look that found it out, and that one's number. Or why nobody could, if none has yet.
+    known: (Looked, Number),
+    /// The core couldn't be asked for so long that nobody waits for it any more.
+    is_late: bool,
+    /// The look that is out, and whether another one is needed after it.
+    look: Option<(Number, bool)>,
     /// The tools that the harness has been told of, as JSON. Empty: that nobody knows them. `None`: it hasn't asked yet, or knows
     /// that it has to ask again.
     told: Option<String>,
-    /// These wait until it is known.
-    owes: Vec<(Id, Asks)>,
-    calls: BTreeMap<Number, One>,
-    last: Number,
-    out: VecDeque<Out>,
-    /// Whose line is under way.
-    writes: Option<Of>,
     is_over: bool,
     is_deaf: bool,
 }
-#[derive(Debug, Clone)]
-enum Known {
-    /// And why, if somebody has tried.
-    NotYet(Option<String>),
-    Never(String),
-    Are(Offers),
-}
+/// A line that has an answer, or is one that nobody asked for.
 #[derive(Debug, Clone)]
 struct One {
     id: Id,
     bytes: usize,
-    is: Is,
+    at: At,
+    /// It is a call that has begun, so it has a place, and somebody has to hear what became of its answer.
+    has_begun: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
-enum Is {
-    Waiting(Tool, Typed),
-    Running,
+enum At {
+    /// For a look that began later.
+    Look(Asks),
+    /// For its place.
+    Place(Tool, Typed),
+    Runs,
     /// It runs still, and nobody wants its answer.
     Unwanted,
-    /// Its answer waits to be taken.
-    Answered,
+    /// Its answer waits for its turn.
+    Answered(Number, String),
+    Written,
     /// Only whoever did it still has something to do.
     Over,
-}
-#[derive(Debug, Clone)]
-struct Out {
-    line: String,
-    of: Of,
-}
-/// What a line answers.
-#[derive(Debug, Clone, PartialEq)]
-enum Of {
-    /// It is news, or about something that had no id.
-    Nothing,
-    Request(Id),
-    Call(Number),
 }
 
 impl Server {
     pub fn new(profile: Profile, limits: Limits) -> Self {
-        let (calls, out) = (BTreeMap::new(), VecDeque::new());
-        Self { profile, limits, known: Known::NotYet(None), told: None, owes: vec![], calls, last: 0, out, writes: None, is_over: false, is_deaf: false }
+        let nobody = Unknown { why: "Deckhand didn't say in time which tools you have.".into(), is_final: false };
+        Self { profile, limits, here: BTreeMap::new(), last: 0, known: (Err(nobody), 0), is_late: false, look: None, told: None, is_over: false, is_deaf: false }
     }
-    /// Whether somebody waits for [`Came::Late`].
-    pub fn is_unsure(&self) -> bool {
-        matches!(self.known, Known::NotYet(_))
+    /// Who has waited longest for a look.
+    pub fn waits_for_a_look(&self) -> Option<Number> {
+        self.here.iter().find(|(_, one)| matches!(one.at, At::Look(_))).map(|(number, _)| *number)
     }
-    /// Nobody asks any more, and nothing is left to do.
-    pub fn is_done(&self) -> bool {
-        self.is_over && self.calls.is_empty() && self.out.is_empty() && self.writes.is_none()
+    /// Nothing more is taken in, and what still runs is about to end.
+    pub fn is_over(&self) -> bool {
+        self.is_over
     }
     pub fn is_deaf(&self) -> bool {
         self.is_deaf
+    }
+    /// Nobody asks any more, and nothing is left to do.
+    pub fn is_done(&self) -> bool {
+        self.is_over && self.here.is_empty()
     }
 
     pub fn takes(&mut self, came: Came) -> Vec<Do> {
@@ -156,207 +157,204 @@ impl Server {
         match came {
             Came::Line(_) | Came::TooLong if self.is_over => {}
             Came::Line(line) => self.reads(&line, &mut does),
-            Came::TooLong => self.says(rpc::too_long(), Of::Nothing),
+            Came::TooLong => self.says(rpc::too_long()),
             Came::End => self.ends(&mut does),
-            Came::Deaf => self.is_deaf = true,
-            Came::Looked(looked) => self.looked(looked),
+            Came::Deaf => self.breaks(&mut does),
+            Came::Again => self.looks(false, &mut does),
+            Came::Looked(look, looked) => self.looked(look, looked, &mut does),
             Came::Late => {
-                if let Known::NotYet(why) = &mut self.known {
-                    let why = why.take().unwrap_or_else(|| "Deckhand didn't say in time which tools you have.".into());
-                    self.knows(Known::Never(why));
-                }
+                self.is_late = true;
+                self.tells(Number::MAX);
             }
-            Came::Did(call, done) => self.did(call, &done, &mut does),
-            Came::Gone(call) => {
-                let gone = self.calls.remove(&call).expect("it began");
-                assert!(matches!(gone.is, Is::Over), "it was told what became of its answer");
+            Came::Did(call, _) if self.here[&call].at == At::Unwanted => self.is_taken(call, false, &mut does),
+            Came::Did(call, done) => {
+                let answer = At::Answered(self.next(), rpc::did(&self.here[&call].id, &done));
+                assert_eq!(self.at(call, answer), At::Runs, "it is done once");
             }
+            Came::Gone(call) => assert_eq!(self.here.remove(&call).map(|one| one.at), Some(At::Over), "it was told what became of its answer"),
+            // (what broke has no line under way any more, whatever still comes of it)
+            Came::Wrote if self.is_deaf => {}
             Came::Wrote => {
-                let of = self.writes.take().expect("something was to be written");
-                if let Of::Call(call) = of {
-                    self.is_taken(call, true, &mut does);
-                }
-            }
-        }
-        if self.out.iter().filter(|out| !matches!(out.of, Of::Call(_))).map(|out| out.line.len().max(LINE_MIN)).sum::<usize>() > self.limits.untaken {
-            self.is_deaf = true;
-        }
-        if self.is_deaf {
-            self.ends(&mut does);
-            for out in mem::take(&mut self.out) {
-                if let Of::Call(call) = out.of {
-                    self.is_taken(call, false, &mut does);
-                }
+                let written = self.here.iter().find(|(_, one)| one.at == At::Written).map(|(number, _)| *number);
+                self.is_taken(written.expect("something was to be written"), true, &mut does);
             }
         }
         self.goes_on(&mut does);
+        let untaken = self.here.values().filter(|one| !one.has_begun).map(|one| if let At::Answered(_, line) = &one.at { line.len().max(LINE_MIN) } else { 0 });
+        if untaken.sum::<usize>() > self.limits.untaken {
+            self.breaks(&mut does);
+        }
         self.check();
         does
     }
 
+    fn next(&mut self) -> Number {
+        self.last += 1;
+        self.last
+    }
     fn reads(&mut self, line: &[u8], does: &mut Vec<Do>) {
         let (id, asks) = match rpc::read(line) {
             Said::Nothing => return,
-            Said::Wrong(answer) => return self.says(answer, Of::Nothing),
             Said::Cancels(id) => return self.cancels(&id, does),
-            Said::Asks(id, _) if self.waits(&id) => return self.says(rpc::twice(), Of::Nothing),
+            Said::Asks(id, _) if self.who(&id).is_some() => (Id::none(), Asks::Wrong(rpc::twice())),
             Said::Asks(id, asks) => (id, asks),
         };
-        match asks {
-            Asks::Ping => self.says(rpc::pong(&id), Of::Request(id)),
-            Asks::Unsaid(why) => self.refuses(id, &Refusal::new(ErrorCode::BadArguments, why)),
-            Asks::Begin(_) | Asks::List => {
-                // (what is known can be old)
-                if matches!(asks, Asks::List) {
-                    does.push(Do::Look);
-                }
-                self.owes.push((id, asks));
-                self.tells();
-            }
-            Asks::Call(Call { tool, arguments }) => {
-                let Some(named) = self.profile.tools().into_iter().find(|one| one.name() == tool) else { return self.says(rpc::no_tool(&id, &tool), Of::Request(id)) };
-                let waiting = self.calls.values().filter(|one| matches!(one.is, Is::Waiting(..))).count();
-                let bytes = self.calls.values().map(|one| one.bytes).sum::<usize>() + line.len();
-                if waiting >= self.limits.wait || bytes > self.limits.bytes {
-                    let why = format!("{} of your calls run or wait already. This one wasn't begun.", self.calls.len());
-                    return self.refuses(id, &Refusal::new(ErrorCode::QueueFull, why));
-                }
-                self.last += 1;
-                self.calls.insert(self.last, One { id, bytes: line.len(), is: Is::Waiting(named, arguments) });
-            }
+        let number = self.next();
+        let waiting = self.here.values().filter(|one| matches!(one.at, At::Look(_) | At::Place(..))).count();
+        let is_full = waiting >= self.limits.wait || self.here.values().map(|one| one.bytes).sum::<usize>() + line.len() > self.limits.bytes;
+        let full = || format!("{waiting} of your requests wait already, or they are too long together. This one wasn't begun.");
+        // (what is answered at once waits for nothing, and has its bound where answers lie)
+        let answered = |line| At::Answered(number, line);
+        let at = match asks {
+            Asks::Begin(_) | Asks::List if is_full => answered(rpc::error(&id, &rpc::no_answer(&full()))),
+            Asks::Begin(_) | Asks::List => At::Look(asks),
+            Asks::Call(Call { tool, arguments }) => match self.profile.tools().into_iter().find(|one| one.name() == tool) {
+                None => answered(rpc::error(&id, &rpc::no_tool(&tool))),
+                Some(_) if is_full => answered(self.refuses(&id, ErrorCode::QueueFull, full())),
+                Some(tool) => At::Place(tool, arguments),
+            },
+            Asks::Ping => answered(rpc::pong(&id)),
+            Asks::Unsaid(why) => answered(self.refuses(&id, ErrorCode::BadArguments, why)),
+            Asks::Wrong(mistake) => answered(rpc::error(&id, &mistake)),
+        };
+        if matches!(at, At::Look(_)) {
+            self.looks(true, does);
         }
+        self.here.insert(number, One { id, bytes: line.len(), at, has_begun: false });
     }
-    /// Whether an answer to this id is still to come.
-    fn waits(&self, id: &Id) -> bool {
-        let is_said = |of: &Of| matches!(of, Of::Request(of) if of == id);
-        self.owes.iter().any(|(of, _)| of == id)
-            || self.out.iter().map(|out| &out.of).chain(&self.writes).any(is_said)
-            || self.calls.values().any(|one| one.id == *id && !matches!(one.is, Is::Unwanted | Is::Over))
+    /// Whose answer with this id is still to come. (Lines without one have nothing in common.)
+    fn who(&self, id: &Id) -> Option<Number> {
+        self.here.iter().find(|(_, one)| one.id == *id && *id != Id::none() && !matches!(one.at, At::Unwanted | At::Over)).map(|(number, _)| *number)
     }
     fn cancels(&mut self, id: &Id, does: &mut Vec<Do>) {
-        self.owes.retain(|(of, _)| of != id);
-        self.out.retain(|out| !matches!(&out.of, Of::Request(of) if of == id));
-        let Some((&call, one)) = self.calls.iter_mut().find(|(_, one)| one.id == *id && !matches!(one.is, Is::Unwanted | Is::Over)) else { return };
-        match one.is {
-            Is::Waiting(..) => drop(self.calls.remove(&call)),
-            Is::Running => {
-                one.is = Is::Unwanted;
-                does.push(Do::Stop(call));
-            }
-            Is::Answered => {
-                if let Some(at) = self.out.iter().position(|out| out.of == Of::Call(call)) {
-                    self.out.remove(at);
-                    self.is_taken(call, false, does);
-                }
-            }
-            Is::Unwanted | Is::Over => unreachable!("it isn't one of these"),
+        let Some(number) = self.who(id) else { return };
+        match self.here[&number].at {
+            At::Runs => self.stops(number, does),
+            // (it is on its way)
+            At::Written => {}
+            _ => self.is_taken(number, false, does),
         }
     }
-    fn did(&mut self, call: Number, done: &Done, does: &mut Vec<Do>) {
-        let one = self.calls.get_mut(&call).expect("it began");
-        if one.is == Is::Unwanted {
-            return self.is_taken(call, false, does);
-        }
-        assert_eq!(mem::replace(&mut one.is, Is::Answered), Is::Running, "it is done once");
-        let line = rpc::did(&one.id, done);
-        self.says(line, Of::Call(call));
+    fn stops(&mut self, call: Number, does: &mut Vec<Do>) {
+        self.at(call, At::Unwanted);
+        does.push(Do::Stop(call));
     }
-    fn is_taken(&mut self, call: Number, is_taken: bool, does: &mut Vec<Do>) {
-        self.calls.get_mut(&call).expect("it began").is = Is::Over;
-        does.push(Do::Taken(call, is_taken));
+    fn at(&mut self, number: Number, at: At) -> At {
+        mem::replace(&mut self.here.get_mut(&number).expect("it is here").at, at)
+    }
+    /// Nothing more comes of it but, if it is a call that began, what whoever did it still has to do.
+    fn is_taken(&mut self, number: Number, is_taken: bool, does: &mut Vec<Do>) {
+        if self.here[&number].has_begun {
+            self.at(number, At::Over);
+            does.push(Do::Taken(number, is_taken));
+        } else {
+            self.here.remove(&number);
+        }
     }
     fn ends(&mut self, does: &mut Vec<Do>) {
         self.is_over = true;
-        self.owes.clear();
-        self.calls.retain(|_, one| !matches!(one.is, Is::Waiting(..)));
-        for (call, one) in self.calls.iter_mut().filter(|(_, one)| one.is == Is::Running) {
-            one.is = Is::Unwanted;
-            does.push(Do::Stop(*call));
-        }
+        self.here.retain(|_, one| !matches!(one.at, At::Look(_) | At::Place(..)));
+        let runs: Vec<_> = self.here.iter().filter(|(_, one)| one.at == At::Runs).map(|(call, _)| *call).collect();
+        runs.into_iter().for_each(|call| self.stops(call, does));
+    }
+    /// Nobody reads, so it ends, and no answer is taken any more.
+    fn breaks(&mut self, does: &mut Vec<Do>) {
+        self.is_deaf = true;
+        self.ends(does);
+        let answers: Vec<_> = self.here.iter().filter(|(_, one)| matches!(one.at, At::Answered(..) | At::Written)).map(|(number, _)| *number).collect();
+        answers.into_iter().for_each(|number| self.is_taken(number, false, does));
     }
 
     // ---- what the agent has
 
-    fn looked(&mut self, looked: Looked) {
-        match (looked, &mut self.known) {
-            (Ok(offers), _) => self.knows(Known::Are(offers)),
-            (Err(Unknown { why, is_final: true }), _) => self.knows(Known::Never(why)),
-            // (a core that is started anew is back in a moment)
-            (Err(Unknown { why, .. }), Known::NotYet(said)) => *said = Some(why),
-            (Err(Unknown { why, .. }), Known::Never(said)) => *said = why,
-            (Err(_), Known::Are(_)) => {}
+    /// `is_asked_for`: for a request that has just come. So a look that is out already is too old for it.
+    fn looks(&mut self, is_asked_for: bool, does: &mut Vec<Do>) {
+        if let Some((_, needs_another)) = &mut self.look {
+            *needs_another |= is_asked_for;
+        } else if !self.is_over {
+            let look = self.next();
+            self.look = Some((look, false));
+            does.push(Do::Look(look));
         }
     }
-    fn knows(&mut self, known: Known) {
-        self.known = known;
-        if self.is_over {
-            return;
+    fn looked(&mut self, look: Number, looked: Looked, does: &mut Vec<Do>) {
+        if let Some((_, needs_another)) = self.look.take_if(|(out, _)| *out == look)
+            && needs_another
+        {
+            self.looks(true, does);
         }
-        if self.told.as_ref().is_some_and(|told| *told != self.tools()) {
+        // (one that couldn't ask knows nothing: a core that is started anew is back in a moment)
+        let has_asked = looked.as_ref().map_or_else(|why| why.is_final, |_| true);
+        if look > self.known.1 && has_asked {
+            (self.known, self.is_late) = ((looked, look), false);
+        } else if look > self.known.1 && self.known.0.is_err() {
+            self.known.0 = looked;
+        }
+        if self.told.as_ref().is_some_and(|told| *told != self.tools()) && !self.is_over {
             self.told = None;
-            self.says(rpc::list_changed(), Of::Nothing);
+            self.says(rpc::list_changed());
         }
-        self.tells();
+        if has_asked || self.is_late {
+            self.tells(look);
+        }
     }
     fn tools(&self) -> String {
-        if let Known::Are(offers) = &self.known { rpc::tools(&offers.server(self.profile).tools) } else { String::new() }
+        self.known.0.as_ref().map_or(String::new(), |offers| rpc::tools(&offers.server(self.profile).tools))
     }
-    /// Answers those that wait for it, if it is known.
-    fn tells(&mut self) {
-        if self.is_unsure() {
-            return;
-        }
-        for (id, asks) in mem::take(&mut self.owes) {
-            let line = match (&asks, &self.known) {
-                (Asks::Begin(version), Known::Are(offers)) => rpc::begins(&id, version, &offers.server(self.profile).instructions),
-                (Asks::Begin(version), Known::Never(why)) => rpc::begins(&id, version, why),
-                (_, Known::Never(why)) => rpc::no_list(&id, why),
-                (_, _) => rpc::lists(&id, &self.tools()),
+    /// Answers those that this look began after.
+    fn tells(&mut self, look: Number) {
+        let asked: Vec<_> = self.here.range(..look).filter(|(_, one)| matches!(one.at, At::Look(_))).map(|(number, _)| *number).collect();
+        for number in asked {
+            let One { id, at: At::Look(asks), .. } = &self.here[&number] else { unreachable!("just seen") };
+            let line = match (asks, &self.known.0) {
+                (Asks::Begin(version), Ok(offers)) => rpc::begins(id, version, &offers.server(self.profile).instructions),
+                (Asks::Begin(version), Err(Unknown { why, .. })) => rpc::begins(id, version, why),
+                (_, Ok(_)) => rpc::lists(id, &self.tools()),
+                (_, Err(Unknown { why, .. })) => rpc::error(id, &rpc::no_answer(why)),
             };
-            if matches!(asks, Asks::List) {
+            if *asks == Asks::List {
                 self.told = Some(self.tools());
             }
-            self.says(line, Of::Request(id));
+            let turn = self.next();
+            self.at(number, At::Answered(turn, line));
         }
     }
-    fn refuses(&mut self, id: Id, why: &Refusal) {
+    fn refuses(&self, id: &Id, code: ErrorCode, why: String) -> String {
         let nothing = Offers::default();
-        let offers = if let Known::Are(offers) = &self.known { offers } else { &nothing };
-        let line = rpc::did(&id, &tool::refused(why, offers, self.profile));
-        self.says(line, Of::Request(id));
+        rpc::did(id, &tool::refused(&Refusal::new(code, why), self.known.0.as_ref().unwrap_or(&nothing), self.profile))
     }
 
     // ---- the way out
 
-    fn says(&mut self, line: String, of: Of) {
-        self.out.push_back(Out { line, of });
+    /// Something that is no answer to a request.
+    fn says(&mut self, line: String) {
+        let number = self.next();
+        self.here.insert(number, One { id: Id::none(), bytes: 0, at: At::Answered(number, line), has_begun: false });
     }
     fn goes_on(&mut self, does: &mut Vec<Do>) {
-        if self.writes.is_none()
-            && let Some(Out { line, of }) = self.out.pop_front()
+        let next = self.here.iter().filter_map(|(number, one)| if let At::Answered(turn, _) = one.at { Some((turn, *number)) } else { None }).min();
+        if let Some((_, number)) = next.filter(|_| self.here.values().all(|one| one.at != At::Written))
+            && let At::Answered(_, line) = self.at(number, At::Written)
         {
-            self.writes = Some(of);
             does.push(Do::Write(line));
         }
-        let mut free = self.limits.run - self.running();
-        for (call, one) in &mut self.calls {
-            if free > 0 && matches!(one.is, Is::Waiting(..)) {
-                let Is::Waiting(tool, arguments) = mem::replace(&mut one.is, Is::Running) else { unreachable!("just seen") };
-                does.push(Do::Begin(*call, tool, arguments));
-                free -= 1;
-            }
+        while self.here.values().filter(|one| one.has_begun).count() < self.limits.run
+            && let Some(call) = self.here.iter().find(|(_, one)| matches!(one.at, At::Place(..))).map(|(call, _)| *call)
+        {
+            let look = self.next();
+            let At::Place(tool, arguments) = self.at(call, At::Runs) else { unreachable!("just seen") };
+            self.here.get_mut(&call).expect("it is here").has_begun = true;
+            does.push(Do::Begin { call, look, tool, arguments });
         }
     }
-    fn running(&self) -> usize {
-        self.calls.values().filter(|one| !matches!(one.is, Is::Waiting(..))).count()
-    }
     fn check(&self) {
-        let waiting = self.calls.len() - self.running();
-        assert!(self.running() <= self.limits.run && waiting <= self.limits.wait, "too many calls");
-        assert!(waiting == 0 || self.running() == self.limits.run, "a call waits only if there is no place");
-        assert!(self.out.is_empty() || self.writes.is_some(), "an answer waits only for the one before it");
-        assert!(self.owes.is_empty() || self.is_unsure() && !self.is_over, "nobody waits for what is known");
-        let answers = self.out.iter().map(|out| &out.of).chain(&self.writes).filter(|of| matches!(of, Of::Call(_))).count();
-        assert_eq!(answers, self.calls.values().filter(|one| one.is == Is::Answered).count(), "each answer of a call is there once");
+        let count = |is: fn(&One) -> bool| self.here.values().filter(|one| is(one)).count();
+        let (begun, places, looks) = (count(|one| one.has_begun), count(|one| matches!(one.at, At::Place(..))), count(|one| matches!(one.at, At::Look(_))));
+        assert!(begun <= self.limits.run && places + looks <= self.limits.wait, "too many");
+        assert!(places == 0 || begun == self.limits.run, "a call waits only if there is no place");
+        assert!(!self.is_over || places + looks == 0, "whoever has gone waits for nothing");
+        let (written, answered) = (count(|one| one.at == At::Written), count(|one| matches!(one.at, At::Answered(..))));
+        assert!(written == 1 || written == 0 && answered == 0, "one is written, and an answer waits only for the one before it");
+        assert!(count(|one| !one.has_begun && matches!(one.at, At::Runs | At::Unwanted | At::Over)) == 0, "only what began runs or is over");
     }
 }

@@ -11,13 +11,14 @@ use deckhand_client::{Client, Fate, Stopper, Unanswered};
 use deckhand_protocol::{
     catalogue::{
         ANSWER_BYTES,
-        given::{Called, Edge},
+        given::{Called, Edge, Named},
+        help::{Topic, find as topic},
         names::Reader,
         tools::{self, Agent, Profile, Tool},
     },
     command::{
         Command, CommandName,
-        agents::{ImageData, WaitReply},
+        agents::ImageData,
         pages::{AppScreenshotReply, ScreenshotReply},
     },
     error::{ErrorCode, Refusal},
@@ -63,7 +64,7 @@ impl Stop {
 #[derive(Default)]
 pub struct Doing {
     core: Option<Client>,
-    /// The last of the news that is in the answer.
+    /// The last of the news that stands in the answer.
     news: Option<Count>,
 }
 
@@ -87,8 +88,8 @@ impl Doing {
         let agent = offers.agent(profile);
         let (name, line, command) = match called(tool, arguments, agent) {
             Ok(Called { name, line, command: Some(command) }) if name != CommandName::Help || line.json => (name, line, command),
-            Ok(Called { command: Some(Command::Help(about)), .. }) => return explained(&about.command.iter().map(ToString::to_string).collect::<Vec<_>>(), &offers, profile),
-            Ok(Called { name, .. }) => return explained(&[name.words()], &offers, profile),
+            Ok(Called { command: Some(Command::Help(about)), .. }) => return explained(&about.command.iter().map(ToString::to_string).collect::<Vec<_>>(), tool, &offers, profile),
+            Ok(Called { name, .. }) => return explained(&[name.words()], tool, &offers, profile),
             Err(refusal) => return refused(&refusal, &offers, profile),
         };
         let hidden = hidden(Some(&command));
@@ -101,13 +102,14 @@ impl Doing {
             Ok(reply) => reply,
             Err(failed) => return error(&failed, if line.json { Form::Json } else { Form::Text }, name.entry().map_or(ANSWER_BYTES, |entry| entry.budget)),
         };
-        self.news = if name == CommandName::Wait { reply.read::<WaitReply>().ok().and_then(|reply| Some(reply.news.last()?.seq)) } else { None };
         let (picture, note) = match picture(name, &reply) {
             None => (None, None),
             Some(Ok(picture)) => (Some(picture), None),
             Some(Err(why)) => (None, Some(format!("The picture itself isn't in this answer. The reason: {}", quoted(&hidden.out_of(why))))),
         };
-        Done { text: asker.page(name, &line, &reply, note), picture, is_error: false }
+        let page = asker.page(name, &line, &reply, note);
+        self.news = page.read.and_then(Count::new);
+        Done { text: page.text, picture, is_error: false }
     }
 
     /// The harness has all of the answer. So the news in it counts as read.
@@ -155,9 +157,20 @@ pub fn refused(refusal: &Refusal, offers: &Offers, profile: Profile) -> Done {
 fn error(failed: &Failed, form: Form, budget: u32) -> Done {
     Done { text: failed.show(form, edge::now(), budget as usize), picture: None, is_error: true }
 }
-fn explained(about: &[String], offers: &Offers, profile: Profile) -> Done {
-    match help::help(about, Ok(&|command| offers.may(command)), profile.shell) {
-        Ok(text) => Done { text, ..Done::default() },
+/// What it names is what this tool takes itself. If that is nothing of it, what the other one does, and always that there is one.
+fn explained(about: &[String], tool: Tool, offers: &Offers, profile: Profile) -> Done {
+    let these = match topic(about, |_| true) {
+        Ok(Topic::One(one)) => vec![one],
+        Ok(Topic::Group(_, these)) => these,
+        _ => Named::all().collect(),
+    };
+    let takes = |tool, command| offers.may(command) && tools::takes(tool, command);
+    let by = if these.iter().any(|named| matches!(named, Named::Command(command) if takes(tool, *command))) { tool } else { Tool::Run };
+    let other = offers.agent(profile).shows(Tool::Run).filter(|_| tool == Tool::Read);
+    match help::help(about, Ok(&|command| takes(by, command)), profile.shell) {
+        Ok(text) => {
+            Done { text: text + &other.map_or(String::new(), |other| format!("\nThis tool only reads. What changes something is for {other}, whose `deckhand help` lists it.\n")), ..Done::default() }
+        }
         Err(refusal) => refused(&refusal, offers, profile),
     }
 }

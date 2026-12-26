@@ -28,6 +28,10 @@ const NO_ANSWER: i32 = -32603;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Id(String);
 impl Id {
+    /// Of a line that has none, or none that can be said again. No request has it, so nobody takes its answer for another's.
+    pub fn none() -> Self {
+        Self("null".into())
+    }
     fn of(json: &Typed) -> Option<Self> {
         match json.read::<Value>() {
             Ok(Value::String(text)) => Some(Self(Value::String(text).to_string())),
@@ -50,8 +54,6 @@ pub enum Said {
     Cancels(Id),
     /// It wants no answer.
     Nothing,
-    /// It asks nothing that can be done. This is the answer.
-    Wrong(String),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asks {
@@ -62,7 +64,12 @@ pub enum Asks {
     Call(Call),
     /// A call that is refused before anything of it is looked at, and why.
     Unsaid(String),
+    /// Nothing that can be done.
+    Wrong(Mistake),
 }
+/// JSON-RPC's own kind of a refusal: its code, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mistake(i32, String);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Call {
     pub tool: String,
@@ -73,40 +80,36 @@ pub struct Call {
 /// `line`: one that isn't empty.
 pub fn read(line: &[u8]) -> Said {
     type Fields = BTreeMap<String, Typed>;
-    let Ok(message) = json::read::<Typed>(line, CLIENT_JSON) else {
-        return Said::Wrong(error(None, NO_JSON, "This isn't one line of JSON, or it has too much in it."));
-    };
-    let Ok(fields) = message.read::<Fields>() else {
-        return Said::Wrong(error(None, NO_REQUEST, "A message is an object."));
-    };
+    let nameless = |code, why: &str| Said::Asks(Id::none(), Asks::Wrong(Mistake(code, why.into())));
+    let Ok(message) = json::read::<Typed>(line, CLIENT_JSON) else { return nameless(NO_JSON, "This isn't one line of JSON, or it has too much in it.") };
+    let Ok(fields) = message.read::<Fields>() else { return nameless(NO_REQUEST, "A message is an object.") };
     let text = |field: Option<&Typed>| field.and_then(|field| field.read::<String>().ok());
     let method = text(fields.get("method"));
     let params = fields.get("params").and_then(|params| params.read::<Fields>().ok()).unwrap_or_default();
     let (id, method) = match (fields.get("id"), method) {
+        // (also if its reason has the token in it: nothing of this line is sent on or said again, and without it a call would go
+        // on that nobody wants)
         (None, Some(method)) if method == "notifications/cancelled" => return params.get("requestId").and_then(Id::of).map_or(Said::Nothing, Said::Cancels),
         (None, Some(_)) => return Said::Nothing,
         // (the answer to what nobody asked)
         (_, None) if fields.contains_key("result") || fields.contains_key("error") => return Said::Nothing,
-        (Some(id), Some(method)) => (Id::of(id).filter(|id| edge::may_say(&id.0).is_ok()), method),
-        (_, None) => (None, String::new()),
+        (id, method) => (id.and_then(Id::of).filter(|id| edge::may_say(&id.0).is_ok()), method),
     };
-    let Some(id) = id else {
-        return Said::Wrong(error(None, NO_REQUEST, "A request has a `method`, and an `id` that is a text or a number."));
-    };
-    let unsaid = edge::may_say(&String::from_utf8_lossy(line)).err();
-    let wrong = |code, why: &str| Said::Wrong(error(Some(&id), code, why));
-    let asks = match (method.as_str(), unsaid) {
+    let (Some(id), Some(method)) = (id, method) else { return nameless(NO_REQUEST, "A request has a `method`, and an `id` that is a text or a number.") };
+    let asks = match (method.as_str(), edge::may_say(&String::from_utf8_lossy(line)).err()) {
         ("tools/call", Some(why)) => Asks::Unsaid(why),
-        (_, Some(why)) => return wrong(NO_PARAMS, &why),
+        (_, Some(why)) => Asks::Wrong(Mistake(NO_PARAMS, why)),
         ("initialize", None) => Asks::Begin(text(params.get("protocolVersion")).unwrap_or_else(|| VERSION.into())),
         ("tools/list", None) => Asks::List,
         ("ping", None) => Asks::Ping,
-        ("tools/call", None) => {
-            let arguments = params.get("arguments").filter(|arguments| arguments.text() != "null").cloned();
-            let Some(tool) = text(params.get("name")) else { return wrong(NO_PARAMS, "A call has the `name` of a tool.") };
-            Asks::Call(Call { tool, arguments: arguments.unwrap_or_else(|| Typed::of(&json!({}))) })
-        }
-        (method, None) => return wrong(NO_METHOD, &format!("There is no method `{}` here.", beginning(method))),
+        ("tools/call", None) => match text(params.get("name")) {
+            Some(tool) => {
+                let arguments = params.get("arguments").filter(|arguments| arguments.text() != "null").cloned();
+                Asks::Call(Call { tool, arguments: arguments.unwrap_or_else(|| Typed::of(&json!({}))) })
+            }
+            None => Asks::Wrong(Mistake(NO_PARAMS, "A call has the `name` of a tool.".into())),
+        },
+        (method, None) => Asks::Wrong(Mistake(NO_METHOD, format!("There is no method `{}` here.", beginning(method)))),
     };
     Said::Asks(id, asks)
 }
@@ -115,24 +118,26 @@ fn beginning(name: &str) -> String {
     name.chars().take(80).collect()
 }
 
-/// `id`: `None` if the request had none that could be said again.
-fn error(id: Option<&Id>, code: i32, message: &str) -> String {
-    let id = id.map_or("null", |id| &id.0);
-    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{}}}\n", json!({ "code": code, "message": message }))
+pub fn error(id: &Id, Mistake(code, why): &Mistake) -> String {
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{}}}\n", json!({ "code": code, "message": why }))
 }
 fn result(id: &Id, result: &impl Serialize) -> String {
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{}}}\n", serde_json::to_string(result).expect("it is JSON"))
 }
 
 pub fn too_long() -> String {
-    error(None, NO_REQUEST, &format!("A line has at most {LINE_MAX} bytes."))
+    error(&Id::none(), &Mistake(NO_REQUEST, format!("A line has at most {LINE_MAX} bytes.")))
 }
 /// Another request with this id has no answer yet, so an answer with it would be taken for that one's.
-pub fn twice() -> String {
-    error(None, NO_REQUEST, "The `id` of this request is that of another one that still waits for its answer.")
+pub fn twice() -> Mistake {
+    Mistake(NO_REQUEST, "The `id` of this request is that of another one that still waits for its answer.".into())
 }
-pub fn no_tool(id: &Id, name: &str) -> String {
-    error(Some(id), NO_PARAMS, &format!("There is no tool `{}` here.", beginning(name)))
+pub fn no_tool(name: &str) -> Mistake {
+    Mistake(NO_PARAMS, format!("There is no tool `{}` here.", beginning(name)))
+}
+/// It is a good request, and nobody can say it now.
+pub fn no_answer(why: &str) -> Mistake {
+    Mistake(NO_ANSWER, why.into())
 }
 pub fn pong(id: &Id) -> String {
     result(id, &json!({}))
@@ -147,9 +152,6 @@ pub fn tools(tools: &[McpTool<&RawValue>]) -> String {
 }
 pub fn lists(id: &Id, tools: &str) -> String {
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"tools\":{tools}}}}}\n")
-}
-pub fn no_list(id: &Id, why: &str) -> String {
-    error(Some(id), NO_ANSWER, why)
 }
 pub fn list_changed() -> String {
     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n".into()

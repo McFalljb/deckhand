@@ -19,7 +19,7 @@ use deckhand_protocol::{
 
 use crate::{
     edge,
-    show::{self, Form, Look, data::Hidden, failed::Failed},
+    show::{self, Form, Look, Page, data::Hidden, failed::Failed},
 };
 
 /// For the link and the hello. A core that is there answers in a few milliseconds.
@@ -94,7 +94,7 @@ impl Asker<'_> {
     }
 
     /// A page of the reply to what this line says. `note`: what else there is to say with it.
-    pub fn page(&self, name: CommandName, line: &Understood, reply: &Typed, note: Option<String>) -> String {
+    pub fn page(&self, name: CommandName, line: &Understood, reply: &Typed, note: Option<String>) -> Page {
         let entry = name.entry().expect("agents get this command");
         let budget = entry.budget as usize;
         let after = entry.after(reply);
@@ -107,14 +107,15 @@ impl Asker<'_> {
         };
         let look = Look {
             form: if line.json { Form::Json } else { Form::Text },
-            // (of news the core gives as much as fits, and all that is in an answer is confirmed as read)
-            budget: if reads(name) && name != CommandName::Wait { budget } else { usize::MAX },
+            // (of what is confirmed the core gives as much as fits)
+            budget: if reads(name) && entry.confirms.is_none() { budget } else { usize::MAX },
+            confirms: entry.confirms,
             now: edge::now(),
             from: line.rest.as_deref(),
             hidden: self.hidden,
             more: &more,
             then: entry.said_with(reply).map(|text| self.reader.sentences(text, entry.args)).into_iter().chain(note).reduce(|then, note| format!("{then} {note}")),
         };
-        show::page(reply.text(), replies::of(name), &look).text
+        show::page(reply.text(), replies::of(name), &look)
     }
 }

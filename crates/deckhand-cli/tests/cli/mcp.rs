@@ -26,14 +26,14 @@ impl Program {
     fn new(program: &mut Command) -> Self {
         Self(program.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap())
     }
-    /// It does that by itself.
+    /// It does that by itself, within a second or so.
     fn ends(&mut self) -> Option<i32> {
         let began = Instant::now();
         loop {
             if let Some(ended) = self.0.try_wait().unwrap() {
                 return ended.code();
             }
-            assert!(began.elapsed() < SOON, "it never ended");
+            assert!(began.elapsed() < Duration::from_secs(5), "it goes on");
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -225,9 +225,9 @@ fn a_harness_hears_that_its_tools_changed() {
     let mut core = Core::of(agent("free"));
     core.replies("agent.send", &json!({ "mail": "mail_3", "state": "delivered" }));
     let mut harness = Harness::new(&core.desk, "mcp --profile claude");
-    assert_eq!(harness.tools(1), names(&sample("claude")));
-    // (it has looked twice: at its start, and for the harness)
+    // (it looks twice: at its start, and for the harness)
     core.next("closed");
+    assert_eq!(harness.tools(1), names(&sample("claude")));
     core.next("closed");
     // From now on the token is a script's, which has only some of an agent's commands. Nobody says so to the server, but its
     // next call finds it out.
@@ -474,13 +474,18 @@ fn a_picture_is_given_as_one() {
     ] {
         let path = folder.join(name);
         bytes.into_iter().for_each(|bytes| fs::write(&path, bytes).unwrap());
-        core.replies("browser.screenshot", &json!({ "path": path, "width": 80, "height": 60, "bytes": 1, "scale": 1.0, "rect": { "x": 0, "y": 0, "w": 80, "h": 60 }, "on_screen": true }));
+        let reply = json!({ "path": path, "width": 80, "height": 60, "bytes": 1, "scale": 1.0, "rect": { "x": 0, "y": 0, "w": 80, "h": 60 }, "on_screen": true });
+        core.replies("browser.screenshot", &reply);
         harness.calls(id, "browser_screenshot", &json!({ "tab": "tab_7" }));
         let result = harness.answer(id)["result"].take();
         let (text, picture) = (result["content"][0]["text"].as_str().unwrap(), &result["content"][1]);
         assert!(result["isError"] == false && text.contains("80"), "{name}: {text}");
         if why.is_empty() {
             assert_eq!(*picture, json!({ "type": "image", "data": BASE64_STANDARD.encode(&png), "mimeType": "image/png" }));
+            // An app's is the same.
+            core.replies("app.screenshot", &json!({ "picture": reply, "seq": 1, "tick": 1 }));
+            harness.calls(10, "app_screenshot", &json!({ "tab": "tab_7" }));
+            assert_eq!(harness.answer(10)["result"]["content"][1], *picture);
         } else {
             assert!(picture.is_null() && text.contains("The picture itself isn't in this answer. The reason: ") && text.contains(why), "{name}: {text}");
         }
@@ -553,4 +558,93 @@ fn it_is_run_for_a_harness() {
     }
     assert_eq!(desk.run("mcp --profile=antigravity --no-shell").code, Some(0));
     assert!(!desk.run("help").out.contains("mcp"));
+}
+
+#[test]
+fn a_wait_cannot_skip_news_that_would_be_confirmed() {
+    let mut core = Core::of(agent("free"));
+    core.replies(
+        "wait",
+        &json!({
+            "news": [{
+                "seq": 4, "at": 1,
+                "news": {
+                    "kind": "mail", "mail": "mail_1", "from": "agt_2",
+                    "title": "A question", "text": "Unseen message", "expects_reply": true
+                }
+            }],
+            "running": [{
+                "task": "task_1", "kind": "command", "title": "a build", "started": 0
+            }]
+        }),
+    );
+    let mut harness = Harness::new(&core.desk, "mcp --profile claude --no-shell");
+    harness.calls(1, "deckhand_read", &json!({ "command": "wait --rest running" }));
+    let (text, is_error) = harness.did(1);
+    assert!(is_error && text.contains("--rest"), "{text}");
+    assert!(core.asked().is_empty(), "no wait was sent");
+}
+
+#[test]
+fn the_list_itself_finds_out_what_changed() {
+    let mut core = Core::of(agent("free"));
+    let mut harness = Harness::new(&core.desk, "mcp --profile claude");
+    core.next("closed");
+    let all = harness.tools(1);
+    assert_eq!(all, names(&sample("claude")));
+    core.next("closed");
+    core.does(json!({ "do": "begin" }));
+    core.does(json!({ "do": "comes", "peer": { "kind": "script", "token": TOKEN } }));
+    let now = harness.tools(2);
+    assert!(!now.is_empty() && now.len() < all.len(), "{now:?}");
+    harness.next(|line| line["method"] == "notifications/tools/list_changed");
+    assert_eq!(harness.tools(3), now);
+}
+
+#[test]
+fn a_broken_output_takes_back_the_question_too() {
+    let mut core = Core::of(agent("free"));
+    core.does(json!({ "do": "ask_first", "command": "agent.stop", "words": "Stop it?" }));
+    core.replies("agent.stop", &json!({}));
+    let mut server = Program::new(&mut core.desk.deckhand("mcp --profile claude"));
+    let mut to = server.0.stdin.take().unwrap();
+    core.next("closed"); // the initial lookup
+    writeln!(
+        to,
+        "{}",
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "agent_stop", "arguments": { "agent": "agt_5" } }
+        })
+    )
+    .unwrap();
+    let ask = core.question();
+    drop(server.0.stdout.take());
+    writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" })).unwrap();
+    assert_eq!(server.ends(), Some(1));
+    core.next("closed");
+    assert!(core.is_wrong(json!({ "do": "decide", "ask": ask, "yes": true })).contains("doesn't ask"), "the user is asked no more");
+    assert!(!core.has_run("agent.stop"));
+}
+
+#[test]
+fn the_help_of_a_line_tool_names_only_lines_it_can_take() {
+    let core = Core::of(agent("free"));
+    let mut harness = Harness::new(&core.desk, "mcp --profile codex --no-shell");
+    harness.calls(1, "deckhand_read", &json!({ "command": "help app" }));
+    let (text, is_error) = harness.did(1);
+    assert!(!is_error && text.contains("app list"), "{text}");
+    assert!(!text.contains("app open"), "{text}");
+}
+
+#[test]
+fn json_before_the_command_means_the_same_in_a_tool() {
+    let mut core = Core::of(agent("free"));
+    core.replies("tab.close", &json!({}));
+    let mut harness = Harness::new(&core.desk, "mcp --profile codex --no-shell");
+    harness.calls(1, "deckhand_run", &json!({ "command": "deckhand --json tab close tab_7" }));
+    let (text, is_error) = harness.did(1);
+    assert!(!is_error, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({}));
+    assert_eq!(core.asked(), [json!({ "type": "tab.close", "tab": "tab_7" })]);
 }

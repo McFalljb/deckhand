@@ -45,11 +45,9 @@ pub fn run(typed: &[String]) -> u8 {
     {
         return mcp::run(rest);
     }
-    // (it is the same before the command and behind it)
-    let (first, words) = typed.split_at(typed.iter().take_while(|word| word.split('=').next() == Some("--json")).count());
-    match given::find(words) {
-        Some((Named::Own(own), rest)) => by_itself(own, rest),
-        Some((Named::Command(name), rest)) => one(name, &[first, rest].concat()),
+    match given::found(typed) {
+        Some((Named::Own(own), rest)) => by_itself(own, &rest),
+        Some((Named::Command(name), rest)) => one(name, &rest),
         None => no_command(typed),
     }
 }
@@ -142,7 +140,7 @@ fn one(name: CommandName, rest: &[String]) -> u8 {
     let may = |command| commands.has(command);
     let asker = asker(&may);
     match asker.ask(&mut core, command, begun + patience) {
-        Ok(reply) => print(&asker.page(name, &line, &reply, None)),
+        Ok(reply) => print(&asker.page(name, &line, &reply, None).text),
         Err(why) => failed(why),
     }
 }

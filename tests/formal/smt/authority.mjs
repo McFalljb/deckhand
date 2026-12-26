@@ -41,6 +41,8 @@ const FACTS = {
   harness_setting: ['guarded', 'weakens'],
   extent: ['wide'],
 };
+/** Of the user's places only this machine's window may what has one of these: to change a pin is to pin, by a new note, too. */
+const AT_THE_WINDOW = ['wide', 'window', 'pinned'];
 /** The acts that change something which is still there when the agent is gone: §3.16 C, and v1's read-only sessions. */
 const LASTING = ['delete', 'write_files', 'write_library', 'write_note', 'curate_notes', 'write_skill', 'customise', 'change_settings'];
 /** What an agent whose sandbox only lets it read may change all the same: which of its own messages count as read. */
@@ -158,7 +160,7 @@ export async function authority(table = load('authority')) {
     // (one certain agent is restarted only at its own machine)
     const one = off === 'one' ? no : And(row.about === 'restart' ? yes : no, Not(fact('several')), place === 'elsewhere' ? yes : far);
     const there = And(Not(one), Or(Not(far), row.users.elsewhere === 'allow' ? yes : no));
-    const windows = off === 'window' ? no : And(Or(fact('wide'), fact('window')), place === 'here' ? far : yes);
+    const windows = off === 'window' ? no : And(Or(...AT_THE_WINDOW.map(fact)), place === 'here' ? far : yes);
     const third = And(place === 'elsewhere' ? yes : no, far);
     const services = And(place === 'browser' && row.agents.capability === 'services' ? yes : no, far);
     return If(And(there, Not(windows), Not(third), Not(services)), Int.val(ANSWERS[row.users[place]]), Int.val(REFUSE));
@@ -309,8 +311,8 @@ export async function authority(table = load('authority')) {
   }
 
   // --------------------------------------------------------------------------------------------- the user's own places
-  const places = ['extent', 'setting'].flatMap((about) => some_of(`about ${about}`, commands.filter(([, row]) => row.about === about))).map(([, row]) => row);
-  const away = (off) => Or(no, ...places.map((row) => And(Or(...FACTS[row.about].filter((name) => name === 'wide' || name === 'window').map((name) => t[name]), no), Or(user(row, 'browser', t, off).gt(REFUSE), user(row, 'elsewhere', t, off).gt(REFUSE)))));
+  const places = ['extent', 'setting', 'new_note'].flatMap((about) => some_of(`about ${about}`, commands.filter(([, row]) => row.about === about))).map(([, row]) => row);
+  const away = (off) => Or(no, ...places.map((row) => And(Or(...FACTS[row.about].filter((name) => AT_THE_WINDOW.includes(name)).map((name) => t[name]), no), Or(user(row, 'browser', t, off).gt(REFUSE), user(row, 'elsewhere', t, off).gt(REFUSE)))));
   await p.never('what is for the window here is refused to a browser and another machine', world, away());
   await p.caught('what is for the window here, without that rule', world, away('window'));
   const restarts = some_of('about restarting', commands.filter(([, row]) => row.about === 'restart')).map(([, row]) => row);

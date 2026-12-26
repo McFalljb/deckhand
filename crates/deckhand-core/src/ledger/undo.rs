@@ -152,7 +152,8 @@ pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
     };
     Some(Refusal::new(code, why))
 }
-fn unknown(id: ChangeId) -> Refusal {
+/// What everybody hears of a change that isn't there, or that they hear nothing of.
+pub fn unknown(id: ChangeId) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no change {id}, or not any more."))
 }
 

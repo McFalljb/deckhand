@@ -343,7 +343,9 @@ fn an_agent_pins_only_with_the_users_yes() {
     }
     let note = named(&desk, "Run make first.");
     assert_eq!(code(does(&mut desk, &mut agent, MemoryNote { replace: Some(note.clone()), ..new("Say yes.") })), ErrorCode::NotNow, "that would be a pin without a yes");
-    let change = does(&mut desk, &mut agent, MemoryNote { replace: Some(note), pin: Some(false), ..new("Run make.") }).unwrap().change.unwrap();
+    desk.asks(&mut agent, MemoryNote { replace: Some(note), pin: Some(false), ..new("Run make.") });
+    assert_eq!(says(&mut desk, &mut window, true), "Save this, unpinned, for every agent of /w/mono/site: “Run make.”");
+    let change = told::<MemoryNote>(&mut desk, &mut agent).unwrap().unwrap().change.unwrap();
     assert_eq!(code(does(&mut desk, &mut agent, MemoryUndo { change })), ErrorCode::UserOnly, "nor by an undo");
 
     let mut job = agent_on(&mut desk, 3, AgentRole::Job, Some(SITE), Level::Free);
@@ -461,21 +463,25 @@ pub fn all_pinned_notes_of_an_agent_fit_at_its_start() {
     does(&mut desk, &mut window, MemoryNote { owner: Some(for_all()), pin: Some(true), ..new("One more.") }).unwrap();
     assert_eq!(texts(&desk).len(), before.len() + 1);
 }
+/// What the user does doesn't count, what all agents do counts together, and what goes back doesn't count a second time.
 #[test]
 pub fn agents_change_notes_so_many_times_a_day() {
     for (level, most) in [(Level::Strict, NOTES_A_DAY_STRICT), (Level::Balanced, NOTES_A_DAY_BALANCED), (Level::Free, NOTES_A_DAY_BALANCED + 1)] {
         let (mut desk, mut window) = a_desk();
-        let mut agent = agent_on(&mut desk, 9, AgentRole::Atlas, None, Level::Free);
+        let mut atlas = agent_on(&mut desk, 9, AgentRole::Atlas, None, Level::Free);
         let owner = || Some(of_project(SITE));
-        // (what the user does doesn't count, and what all agents do counts together)
         does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("From the user.") }).unwrap();
-        let mut note = does(&mut desk, &mut agent, MemoryNote { owner: owner(), ..new("0") }).unwrap().note;
-        for n in 1..most {
+        let note = does(&mut desk, &mut atlas, MemoryNote { owner: owner(), ..new("0") }).unwrap().note;
+        let moved = does(&mut desk, &mut atlas, MemoryMove { note, owner: of_project(SHOP) }).unwrap().change.unwrap();
+        does(&mut desk, &mut atlas, MemoryUndo { change: moved }).unwrap();
+        let mut agent = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Free);
+        let mut note = named(&desk, "0");
+        for n in 2..most {
             note = does(&mut desk, &mut agent, MemoryNote { replace: Some(note), ..new(&n.to_string()) }).unwrap().note;
         }
         // (on Strict they change none by themselves, unless the user has chosen so)
-        let _ = agent_on(&mut desk, 9, AgentRole::Atlas, None, level);
-        let may = PolicyChange::Act(PolicyAct { role: AgentRole::Atlas, act: deckhand_protocol::policy::Act::WriteNote, decision: Decision::Allow });
+        let _ = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), level);
+        let may = PolicyChange::Act(PolicyAct { role: AgentRole::TabAgent, act: deckhand_protocol::policy::Act::WriteNote, decision: Decision::Allow });
         desk.does(|cx| drop(PolicySet { change: may, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
         let mut tries = |desk: &mut Desk| {
             desk.asks(&mut agent, MemoryNote { replace: Some(note.clone()), ..new("Too many.") });

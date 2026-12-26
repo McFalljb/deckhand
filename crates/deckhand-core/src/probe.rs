@@ -511,7 +511,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let before = cx.model.probe.row(two().0).unwrap_or("-").to_string();
                 cx.model.probe.set(two().0, two().1);
                 let what = Line::new(two().0).unwrap();
-                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, |_| a_script(&format!("choose {} {before}", two().0)));
+                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, None, |_| a_script(&format!("choose {} {before}", two().0)));
             }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),

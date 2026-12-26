@@ -191,9 +191,10 @@ pub(super) fn find<'a>(model: &'a Model, sees: &Sees, seen: &NoteRef) -> Result<
     }
     now.may_change(sees).map(|()| now)
 }
-/// **The one way to change a note:** with the ledger's line about it, and what was there before. `to`: `None` if it goes.
-pub(super) fn writes(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Option<Note>, was_forgotten: bool) -> ChangeId {
-    let change = ledger::chosen(cx, LedgerKind::Memory, Line::cleaned(action), Line::cleaned(&id.to_string()), |change| MemoryUndo { change }.into());
+/// **The one way to change a note:** with the ledger's line about it, and what was there before. `to`: `None` if it goes. `undoes`: the change
+/// that this sets back, whoever asked for that.
+pub(super) fn writes(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Option<Note>, undoes: Option<ChangeId>, was_forgotten: bool) -> ChangeId {
+    let change = ledger::chosen(cx, LedgerKind::Memory, Line::cleaned(action), Line::cleaned(&id.to_string()), undoes, |change| MemoryUndo { change }.into());
     let memory = &mut cx.model.memory;
     let was = memory.notes.get(id).cloned();
     // (what they did or agreed to, and all from before that, no agent undoes)
@@ -213,7 +214,7 @@ pub(super) fn writes(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Option<Note
 fn answers(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Note) -> Outcome<NoteReply> {
     is_within_the_day(cx)?;
     fits(cx.model, id, &to)?;
-    let change = writes(cx, action, id, Some(to), false);
+    let change = writes(cx, action, id, Some(to), None, false);
     reply(cx, id, Some(change))
 }
 fn reply(cx: &Cx<'_>, id: &NoteId, change: Option<ChangeId>) -> Outcome<NoteReply> {
@@ -336,13 +337,21 @@ fn gets_there(sees: &Sees, owner: &Owner) -> Result<(), Refusal> {
 }
 impl Handle for MemoryNote {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        about::<Self>(cx, Is::NewNote { pinned: self.pin == Some(true) }, |sees| checked(self, cx, sees).map(drop))
+        // (to take a pin off is to change it, too. Whoever names a note as it is has seen that it is pinned)
+        let was_pinned = || self.replace.as_ref().is_some_and(|seen| find(cx.model, &asked(cx), seen).is_ok_and(|old| old.pinned));
+        let pinned = self.pin.is_some_and(|pin| pin || was_pinned());
+        about::<Self>(cx, Is::NewNote { pinned }, |sees| checked(self, cx, sees).map(drop))
     }
     /// All of the text as it will stand there, whatever else has to be shorter for it.
     fn asks(&self, cx: &Cx<'_>) -> String {
         let Ok(Checked { text, owner, .. }) = checked(self, cx, &asked(cx)) else { return String::new() };
         let whom = if self.owner.is_none() && self.replace.is_none() { "every agent of its project".into() } else { agents_of(cx, &owner) };
-        format!("Tell this to {whom} at its start: {}", quoted(&text))
+        let how = match self.pin {
+            Some(true) => format!("Tell this to {whom} at its start"),
+            Some(false) => format!("Save this, unpinned, for {whom}"),
+            None => format!("Save this for {whom}"),
+        };
+        format!("{how}: {}", quoted(&text))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoteReply> {
         let sees = asked(cx);
@@ -386,7 +395,7 @@ impl Handle for MemoryForget {
         let reaches = |its: &Owner| its.is_for(&note.owner) || note.owner.is_for(its);
         let same = notes(cx.model, &sees)?.filter(|(its, it)| **its != id && reaches(&it.owner) && folded(&it.text) == folded(&note.text));
         let (also, still_in): (Vec<_>, Vec<_>) = (same.map(|(id, it)| it.name(id)).collect(), note.chats_for(&sees).cloned().collect());
-        let change = forgets(cx, &id, &note);
+        let change = forgets(cx, &id, &note, None);
         Ok(ForgetReply { note: id, change, still_in: Some(still_in).filter(|all| !all.is_empty()), also: Some(also).filter(|all| !all.is_empty()) }.into())
     }
 }
@@ -450,15 +459,16 @@ impl Handle for MemoryMove {
 /// What this change replaced, for whoever may put it back.
 fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replaced, Refusal> {
     let memory = cx.model.memory.is_readable()?;
-    let it = memory.replaced.get(&id);
-    let ends = || it.iter().flat_map(|it| it.was.iter().chain(memory.notes.get(&it.note)));
-    let Some(it) = it.filter(|_| ends().all(|note| note.may(sees, Act::See))) else {
-        return Err(Refusal::new(ErrorCode::NotFound, format!("There is no change {id} of a note, or not any more.")));
-    };
+    // (before all else: who doesn't hear of a change learns nothing of it by its number)
+    ledger::can_go_back(cx.model, cx.caller, id)?;
+    let it = memory.replaced.get(&id).ok_or_else(|| ledger::unknown(id))?;
+    let ends = || it.was.iter().chain(memory.notes.get(&it.note));
+    if !ends().all(|note| note.may(sees, Act::See)) {
+        return Err(ledger::unknown(id));
+    }
     if !cx.caller.is_user() && (memory.decided.has_unread() || memory.decided.get(&()).is_some_and(|last| *last >= id)) {
         return Err(Refusal::new(ErrorCode::UserOnly, "This is the user's to undo."));
     }
-    ledger::can_go_back(cx.model, id)?;
     ends().try_for_each(|note| note.may_change(sees)).map(|()| it)
 }
 /// The ledger has this done, for whoever undoes a change of a note there.
@@ -474,10 +484,10 @@ impl Handle for MemoryUndo {
                 // **A forgotten text comes back only so.** (If the note doesn't, this stays, too: the whole unit goes)
                 let was_forgotten = cx.model.memory.forgotten.remove(&self.change).is_some();
                 fits(cx.model, &id, &was)?;
-                writes(cx, "undone", &id, Some(was), was_forgotten);
+                writes(cx, "undone", &id, Some(was), Some(self.change), was_forgotten);
             }
-            (None, Some(now)) if was_forgotten => _ = forgets(cx, &id, &now),
-            (None, _) => _ = writes(cx, "undone", &id, None, false),
+            (None, Some(now)) if was_forgotten => _ = forgets(cx, &id, &now, Some(self.change)),
+            (None, _) => _ = writes(cx, "undone", &id, None, Some(self.change), false),
         }
         Ok(Done {}.into())
     }

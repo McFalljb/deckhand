@@ -407,6 +407,8 @@ const REACH: &str = "how far from its own session an agent may go";
 const SQL: &str = "is for the user and Atlas only";
 const NOBODYS_NOTES: &str =
     "A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes and skills for everyone | Nothing |";
+const AT_THE_WINDOW: &str =
+    "Such notes, if they aren't locked, as its permissions allow | + The window's Memory page has all of this, plus undo through the ledger, pin, lock, move to another owner, and *rebuild index*.";
 const BEYOND_AUTHOR: &str = "So creating or changing one asks the user, except on `Free` (D19).";
 pub const TO_BE_DECIDED: &str = "to be decided";
 pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
@@ -445,9 +447,12 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     // ---- more, for the user
     ("more", &[Elsewhere], "@local", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "§3.11, D10: from the window of a paired machine"),
     ("more", &[Here], "@paired_machines", "service.list service.logs service.start service.stop service.restart service.save plugin.approve", "the same, as this window sees it"),
-    ("more", &[Browser], "", "memory.note skill.write", "§3.13: the settings are about agents. On Strict v1 refused whoever wasn't at the window"),
-    ("more", &[Elsewhere], "@local", "memory.note skill.write", "the same"),
-    ("more", &[Here], "@paired_machines", "memory.note skill.write", "the same"),
+    ("more", &[Browser], "", "skill.write", "§3.13: the settings are about agents. On Strict v1 refused whoever wasn't at the window"),
+    ("more", &[Elsewhere], "@local", "skill.write", "the same"),
+    ("more", &[Here], "@paired_machines", "skill.write", "the same"),
+    ("more", &[Browser], "plain", "memory.note", "the same"),
+    ("more", &[Elsewhere], "plain @local", "memory.note", "the same"),
+    ("more", &[Here], "plain @paired_machines", "memory.note", "the same"),
     ("more", &[Here, Browser], "", "agent.list agent.dismiss_banner request.cancel", "the user reads and closes what is theirs"),
     ("more", &[Elsewhere], "@local", "agent.list agent.dismiss_banner request.cancel", "the same"),
     ("more", &[Here], "@local", "holder.restart", "§3.4: the user may end the holder; v1 did it when it had to"),
@@ -466,8 +471,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("new", &[Here], "@local", "plugin.approve_remote_panel plugin.revoke_remote_panel", "§3.10 E: v1 drew no panels of another machine's plugins"),
     ("new", &[Here, Atlas], "@local", "memory.pin", "§3.16 B: asks, except on Free"),
     ("new", &[Job, Tab], "@own_session..same_project", "memory.pin", "the same, and §3.16 C: for notes of its own project"),
-    ("new", &[Here, Browser], "", "memory.undo", "§3.16 B: every change of a note can be undone"),
-    ("new", &[Elsewhere, Atlas], "@local", "memory.undo", "the same: by an agent only what the user didn't decide"),
+    ("new", &[Here, Atlas], "@local", "memory.undo", "§3.16 B: every change of a note can be undone, at this window as a pin is, and by an agent only what the user didn't decide"),
     ("new", &[Job, Tab], "@own_session..same_project", "memory.undo", "the same, and §3.16 C: for notes of its own project"),
     ("new", &[Here, Browser], "", "ask.answer confirm.accept doc.image", "the user's answers, and #633"),
     ("new", &[Elsewhere], "@local", "ask.answer confirm.accept doc.image", "the same"),
@@ -477,9 +481,9 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Here, Browser], "", "agent.send wait comment.add agent.held", "§3.7: the user had the one of v1's commands, and the other was an agent's mail or the core's own step"),
     ("part", &[Elsewhere], "@local", "agent.send wait comment.add agent.held", "the same"),
     ("part", &[Here], "@local", "agent.install", "§3.7: v1's install_agy, for every harness"),
-    ("part", &[Browser], "", "memory.note", "§3.16 A: remember and memory_write, which they had, and memory_note, which they hadn't. It is one note"),
-    ("part", &[Elsewhere], "@local", "memory.note", "the same"),
-    ("part", &[Here], "@paired_machines", "memory.note", "the same"),
+    ("part", &[Browser], "plain", "memory.note", "§3.16 A: remember and memory_write, which they had, and memory_note, which they hadn't. It is one note"),
+    ("part", &[Elsewhere], "plain @local", "memory.note", "the same"),
+    ("part", &[Here], "plain @paired_machines", "memory.note", "the same"),
     ("part", &[Here], "window @local, guarded, plain @paired_machines", "setting.set", "§3.7: v1 had a command for each setting. Notifications are set at the machine's own window"),
     ("part", &[Browser], "guarded plain", "setting.set", "the same, and never notifications"),
     ("part", &[Elsewhere], "guarded plain @local", "setting.set", "the same"),
@@ -546,6 +550,9 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
         "**Pinning by an agent asks the user,** except on `Free`, like D19. + an agent of another machine, a run that has ended | Nothing",
     ),
     ("less", &[Script], "@local", "memory.note", NOBODYS_NOTES),
+    ("less", &[Browser], "pinned", "memory.note", AT_THE_WINDOW),
+    ("less", &[Elsewhere], "pinned @local", "memory.note", AT_THE_WINDOW),
+    ("less", &[Here], "pinned @paired_machines", "memory.note", AT_THE_WINDOW),
     (
         "less",
         &[Job, Tab],

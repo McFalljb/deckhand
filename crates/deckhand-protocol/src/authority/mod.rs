@@ -297,7 +297,7 @@ pub enum Is {
         taken_over: bool,
     },
     Shared,
-    /// `pinned`: agents are to get it at every start.
+    /// `pinned`: agents are to get it at every start, or not any more. To change a pin is to pin, whichever command does it.
     NewNote {
         pinned: bool,
     },
@@ -421,7 +421,7 @@ impl Is {
     }
     /// Whether only this machine's window may, among the user's places.
     const fn at_the_window(&self) -> bool {
-        matches!(self, Self::Extent { wide: true } | Self::Setting { window: true, .. })
+        matches!(self, Self::Extent { wide: true } | Self::Setting { window: true, .. } | Self::NewNote { pinned: true })
     }
     /// Whether the user may at the window of a machine that this one is paired with. (Not to restart one certain agent.)
     const fn may_come_from_elsewhere(&self) -> bool {

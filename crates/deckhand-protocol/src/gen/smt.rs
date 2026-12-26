@@ -248,7 +248,7 @@ fn user_examples() -> Vec<String> {
     for command in CommandName::ALL {
         for (at, is) in [Reach::OwnSession, Reach::PairedMachines].into_iter().flat_map(|at| all_facts(row(*command).about).into_iter().map(move |is| (at, is))) {
             let there: Vec<_> = facts(is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
-            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. } | Is::Restart { .. }) || there.is_empty();
+            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. } | Is::Restart { .. } | Is::NewNote { .. }) || there.is_empty();
             for (place, asker) in [("here", Asker::UserHere), ("browser", Asker::UserInBrowser), ("elsewhere", Asker::UserElsewhere)] {
                 let answer = answer(&decide(asker, *command, &Target::new(at, is)));
                 if of_users {

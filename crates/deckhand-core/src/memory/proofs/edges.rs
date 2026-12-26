@@ -1,7 +1,7 @@
 //! What is easily lost between two steps: what the user said yes to, a right that goes, and the ways back.
 
 use deckhand_protocol::{
-    command::library::{LedgerKind, LedgerList, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteReply},
+    command::library::{LedgerKind, LedgerList, LedgerState, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteReply},
     memory::{NoteRef, NoteRev},
     policy::Act as May,
 };
@@ -149,20 +149,20 @@ fn a_users_decision_stays_the_users_also_on_the_way_back() {
     let last = last_change(&mut desk, &mut window);
     does(&mut desk, &mut window, MemoryUndo { change: last }).unwrap();
     assert_eq!((texts(&desk), named(&desk, "Use spaces.") == note), (vec!["Use spaces.".into()], false));
-    assert_eq!(code(does(&mut desk, &mut window, MemoryUndo { change: change.unwrap() })), ErrorCode::Stale, "others lie over it");
+    assert_eq!(code(does(&mut desk, &mut window, MemoryUndo { change: change.unwrap() })), ErrorCode::AlreadyDone);
 }
-/// What somebody doesn't see they don't undo, and they hear of it as of one that isn't there.
+/// What somebody doesn't see any more they don't undo, not what they did themselves either, and they hear of it as of one that isn't there.
 #[test]
-fn a_browser_cannot_restore_an_unknown_owners_note() {
-    let (mut desk, mut window) = a_desk();
-    let mut browser = desk.browser();
-    let note = plants(&mut desk, "note_ab12", a_note(Owner::Unknown, "Private fact."));
-    let change = does(&mut desk, &mut window, MemoryForget { note }).unwrap().change;
-    let none = does(&mut desk, &mut browser, MemoryUndo { change: "chg_99999".parse().unwrap() }).unwrap_err();
-    assert_eq!(none.message().replace("chg_99999", &change.to_string()), does(&mut desk, &mut browser, MemoryUndo { change }).unwrap_err().message());
-    assert_eq!((undoes(&mut desk, &mut browser, one(change)).is_err(), texts(&desk).len()), (true, 0));
-    undoes(&mut desk, &mut window, one(change)).unwrap();
-    assert_eq!(texts(&desk), ["Private fact."]);
+fn whoever_does_not_see_a_note_any_more_undoes_nothing_of_it() {
+    let (mut desk, _) = a_desk();
+    let mut agent = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Free);
+    let change = does(&mut desk, &mut agent, new(FACT)).unwrap().change.unwrap();
+    let less = PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::OwnSession });
+    desk.does(|cx| drop(PolicySet { change: less, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
+    let none = does(&mut desk, &mut agent, MemoryUndo { change: "chg_99999".parse().unwrap() }).unwrap_err();
+    let why = does(&mut desk, &mut agent, MemoryUndo { change }).unwrap_err();
+    assert_eq!((why.code(), why.message()), (ErrorCode::NotFound, &*none.message().replace("chg_99999", &change.to_string())));
+    assert_eq!(texts(&desk), [FACT]);
 }
 /// A forgotten text comes back by no older change, also not for the user: only by the undo of that very forgetting.
 #[test]
@@ -355,4 +355,83 @@ fn a_refusal_sends_nobody_to_another_one() {
     for empty in ["", " \n"] {
         assert_eq!(code(does(&mut desk, &mut window, MemoryNote { error: Some(empty.parse().unwrap()), ..everyones("Use tabs.") })), ErrorCode::BadArguments);
     }
+}
+
+// ---- one path for every undo
+
+/// What somebody else did isn't theirs to undo, and by its number they hear of it as of one that isn't there: also if nothing is left of
+/// the note.
+#[test]
+fn a_change_that_is_not_mine_is_not_mine_to_undo_by_number() {
+    let (mut desk, mut window) = a_desk();
+    let mut on = |n, at| agent_on(&mut desk, n, AgentRole::TabAgent, Some(at), Level::Free);
+    let (mut one, mut other, mut away) = (on(1, SITE), on(2, SITE), on(3, OTHER));
+    let NoteReply { note, change, .. } = does(&mut desk, &mut one, new(FACT)).unwrap();
+    let change = change.unwrap();
+    let none = does(&mut desk, &mut other, MemoryUndo { change: "chg_99999".parse().unwrap() }).unwrap_err();
+    let is_none = |desk: &mut Desk, who: &mut Someone| {
+        let why = does(desk, who, MemoryUndo { change }).unwrap_err();
+        assert_eq!((why.code(), why.message()), (ErrorCode::NotFound, &*none.message().replace("chg_99999", &change.to_string())));
+    };
+    is_none(&mut desk, &mut other);
+    assert_eq!(texts(&desk), [FACT]);
+    does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+    is_none(&mut desk, &mut away);
+    // (their own is there for them, and is told as what it is)
+    assert_eq!(code(does(&mut desk, &mut one, MemoryUndo { change })), ErrorCode::Stale);
+}
+/// The command by itself is an undo as the ledger's is: the change is undone then, the one before it can go back, and there is no other list.
+#[test]
+fn an_undo_by_the_command_itself_is_one_in_the_ledger() {
+    let (mut desk, mut window) = a_desk();
+    let mut agent = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Free);
+    let first = does(&mut desk, &mut agent, new("v1")).unwrap();
+    let second = does(&mut desk, &mut agent, MemoryNote { replace: Some(first.note), ..new("v2") }).unwrap().change.unwrap();
+    does(&mut desk, &mut agent, MemoryUndo { change: second }).unwrap();
+    assert_eq!(texts(&desk), ["v1"]);
+    let listed = does(&mut desk, &mut window, LedgerList { kind: None, limit: None, after: None }).unwrap().changes;
+    assert_eq!(listed.iter().map(|row| row.state).collect::<Vec<_>>(), [LedgerState::Active, LedgerState::Reverted, LedgerState::Active]);
+    assert_eq!(code(does(&mut desk, &mut agent, MemoryUndo { change: second })), ErrorCode::AlreadyDone);
+    does(&mut desk, &mut agent, MemoryUndo { change: first.change.unwrap() }).unwrap();
+    assert_eq!(texts(&desk), Vec::<String>::new());
+}
+/// What the user may only at this window, they may only there by whatever way: a pin with a new note, a pin that is taken off with a new
+/// text, and an undo. The refusal says where. A browser saves and replaces, and a pin stays then.
+#[test]
+fn a_browser_neither_pins_nor_undoes() {
+    let (mut desk, mut window) = a_desk();
+    let mut browser = desk.browser();
+    let not_there = |answer: Result<NoteReply, Refusal>| {
+        let why = answer.unwrap_err();
+        assert!(why.code() == ErrorCode::UserOnly && why.message().contains("window"), "{why}");
+    };
+    not_there(does(&mut desk, &mut browser, MemoryNote { pin: Some(true), ..everyones("From a browser.") }));
+    let note = does(&mut desk, &mut window, everyones(FACT)).unwrap().note;
+    let forgot = does(&mut desk, &mut window, MemoryForget { note }).unwrap().change;
+    let why = does(&mut desk, &mut browser, MemoryUndo { change: forgot }).unwrap_err();
+    assert!(why.code() == ErrorCode::UserOnly && why.message().contains("window"), "{why}");
+    assert_eq!((undoes(&mut desk, &mut browser, one(forgot)), texts(&desk)), (Err(ErrorCode::UserOnly), vec![]));
+
+    let pinned = does(&mut desk, &mut window, MemoryNote { pin: Some(true), ..sites("Use tabs.") }).unwrap().note;
+    not_there(does(&mut desk, &mut browser, MemoryNote { replace: Some(pinned.clone()), pin: Some(false), ..new("Use spaces.") }));
+    let still = does(&mut desk, &mut browser, MemoryNote { replace: Some(pinned), ..new("Use spaces.") }).unwrap().note;
+    assert!(row(&desk, &still.note).pinned);
+}
+/// To take a pin off is to change it, also with a new text: whoever may not do the one can't do the other, and who is asked for the one is
+/// asked for the other.
+#[test]
+fn whoever_replaces_a_note_takes_its_pin_off_only_if_they_may_pin() {
+    let (mut desk, mut window) = a_desk();
+    let pinned = does(&mut desk, &mut window, MemoryNote { pin: Some(true), ..sites("Use tabs.") }).unwrap().note;
+    let mut agent = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Balanced);
+    let unpins = MemoryNote { replace: Some(pinned), pin: Some(false), ..new("Use spaces.") };
+    desk.asks(&mut agent, unpins.clone());
+    let (_, question, _) = desk.question(&mut window).expect("they are asked");
+    assert!(question.contains("unpinned") && question.contains("“Use spaces.”"), "{question}");
+    decides(&mut desk, May::CurateNotes, Decision::Deny);
+    assert_eq!((desk.question(&mut window), told_any(&mut desk, &mut agent)), (None, Err(ErrorCode::NotPermitted)));
+    let _ = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Free);
+    decides(&mut desk, May::CurateNotes, Decision::Deny);
+    assert_eq!(code(does(&mut desk, &mut agent, unpins)), ErrorCode::NotPermitted);
+    assert_eq!(texts(&desk), ["Use tabs."]);
 }

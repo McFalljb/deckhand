@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 pub use change::{Change, Part, change, chosen, is_open};
 pub use image::{Image, Seen, look};
-pub use undo::undo;
+pub use undo::{undo, unknown};
 
 use crate::{
     engine::{
@@ -352,8 +352,6 @@ pub enum News {
     Changed(ChangeId),
     /// This change isn't in effect any more. `by`: the one that undid it, which is one that can be undone like any other.
     Undone { change: ChangeId, by: Option<ChangeId> },
-    /// It broke off and all went back. Whoever looked at its places meanwhile looks again.
-    WentBack(ChangeId),
 }
 impl Domain for Ledger {
     fn start(cx: &mut Cx<'_>) {
@@ -376,10 +374,11 @@ impl Domain for Ledger {
 pub fn is_there(model: &Model, change: ChangeId) -> bool {
     model.ledger.changes.find(&change).is_some()
 }
-/// Whether something that is only in the store can go back by this change now: else why not. For its own command, that somebody can send
-/// without an undo.
-pub fn can_go_back(model: &Model, change: ChangeId) -> Result<(), Refusal> {
-    undo::why_not(model, change).map_or(Ok(()), Err)
+/// Whether something that is only in the store can go back by this change now, for `who`: else why not. For its own command, that somebody
+/// can send without an undo.
+pub fn can_go_back(model: &Model, who: &Caller, change: ChangeId) -> Result<(), Refusal> {
+    let is_heard = model.ledger.changes.get(&change).is_some_and(|row| hears_of(who, row));
+    if is_heard { undo::why_not(model, change).map_or(Ok(()), Err) } else { Err(unknown(change)) }
 }
 /// How many changes of this kind agents and programs have made since then. What was undone counts, and an undo doesn't.
 pub fn made_since(model: &Model, kind: LedgerKind, since: Wall) -> usize {

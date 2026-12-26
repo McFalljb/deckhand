@@ -1425,7 +1425,7 @@ fn an_undo_that_waits_writes_over_no_newer_choice() {
         let mut user = desk.window();
         let choose = |cx: &mut Cx<'_>, value: &str, back: &str| {
             cx.model.probe.set("x", value);
-            chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script(back))
+            chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script(back))
         };
         desk.does(|cx| _ = choose(cx, "1", "wait; choose x -"));
         let first = last(&desk);
@@ -1565,7 +1565,7 @@ fn two_waiting_undos_cannot_both_restore_the_same_choice() {
     let mut user = desk.window();
     desk.does(|cx| {
         cx.model.probe.set("x", "1");
-        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script("wait; choose x -"));
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("wait; choose x -"));
     });
     let original = last(&desk);
 
@@ -1585,7 +1585,7 @@ fn an_undo_isnt_in_its_own_way() {
     let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
     desk.does(|cx| {
         cx.model.probe.set("x", "1");
-        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script("choose x -; wait"));
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("choose x -; wait"));
     });
     let original = last(&desk);
     desk.asks(&mut user, LedgerUndo { what: one(original) });
@@ -2008,7 +2008,7 @@ fn whoever_cancels_an_undo_of_many_hears_what_is_undone() {
     let mut desk = Desk::new();
     let mut user = desk.window();
     runs(&mut desk, &mut user, "change /w/a:->A").unwrap();
-    desk.does(|cx| _ = chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), |_| probe::a_script("wait; set x -")));
+    desk.does(|cx| _ = chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("wait; set x -")));
     runs(&mut desk, &mut user, "change /w/b:->B").unwrap();
     let ids: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).collect();
     let request = desk.asks(&mut user, LedgerUndo { what: since(Wall::at(0)) });

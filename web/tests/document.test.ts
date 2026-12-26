@@ -157,6 +157,14 @@ test("the same with a core that is started anew at any time: what it hadn't take
   assert.ok(seen.asked > 2 && kept > 100, JSON.stringify([seen, kept]));
 });
 
+/** The user's own letter comes back behind what was typed meanwhile; it comes back before their erasing of it arrives; two erase one, and an
+ *  undo brings it back before or behind the whole text; its writer takes it back while it is erased, and then the erasing is taken back. */
+const UNDONE: [Step[], string][] = [
+  [[at(1, "types"), at(0, "waitsLong"), at(1, "erases"), at(1, "undoes"), at(0, "goes", 1), at(0, "types")], ""],
+  [[at(0, "types"), at(0, "waits", 3), at(0, "undoes"), at(0, "redoes"), at(0, "erases")], ""],
+  [[at(1, "types"), at(0, "waitsLong"), at(0, "goes", 1), at(1, "cut"), at(0, "erases"), at(1, "erases"), at(0, "undoes")], ""],
+  [[at(0, "types"), at(0, "waits", 18), at(1, "goes", 1), at(1, "erases"), at(0, "undoes"), at(1, "undoes")], ""],
+];
 test("the same with undo and redo: exactly the letters of its step go and come back, and a step is all that was typed before it", async () => {
   const seen = newSeen();
   const typing = TYPING.map(([weight, it]): [number, Step["does"]] => (it === "enter" ? [4, "erases"] : [weight, it]));
@@ -166,7 +174,7 @@ test("the same with undo and redo: exactly the letters of its step go and come b
       const { end } = await play(steps, text, seen, (core, all) => recorded(record, core, all));
       judged(record, end, seen);
     }),
-    { ...how, examples: [[[at(1, "types"), at(0, "waitsLong"), at(1, "erases"), at(1, "undoes"), at(0, "goes", 1), at(0, "types")], ""], [[at(0, "types"), at(0, "waits", 3), at(0, "undoes"), at(0, "redoes"), at(0, "erases")], ""]] },
+    { ...how, examples: UNDONE },
   );
   assert.ok(seen.lostWithABatch > 20 && seen.typedOnTop > 50 && seen.takenAway > 50 && seen.broughtBack > 20 && seen.nothingLeft > 5, JSON.stringify(seen));
 });
@@ -239,38 +247,39 @@ interface Group {
   isDone: boolean;
 }
 /** The rule of undo: it takes back the last step that is done, whatever others left of it. A letter is there if the step that put it in
- *  is done, and none that took it away is. (A step goes on only if nobody else did anything in between.) */
+ *  is done, and none that took it away is. (A step goes on only if nobody else did anything in between.) What becomes of a letter that
+ *  somebody else took away, or that came back before its own writer did, the core decides (`cores`), and its own tests say how. */
 function judged({ texts, typed, did }: Record, end: string, seen: ReturnType<typeof newSeen>): void {
-  const put = new Map<string, Group>(), took = new Map<string, Group>(), undo: Group[] = [], redo: Group[] = [], again = new Set<Group>(), came = [0, 0];
-  const isThere = (one: string) => put.has(one) && put.get(one)!.isDone && !took.get(one)?.isDone;
+  const put = new Map<string, Group>(), took = new Map<string, Group>(), undo: Group[] = [], redo: Group[] = [], again = new Set<Group>(), cores = new Set<string>(), came = [0, 0];
+  const are = (text: string) => lettersIn(text).filter((one) => !cores.has(one)).sort();
+  const shouldBe = () => [...put.keys()].filter((one) => !cores.has(one) && put.get(one)!.isDone && !took.get(one)?.isDone).sort();
   did.sort((a, b) => a.rev - b.rev);
   assert.deepEqual(did.map((it) => it.rev), did.map((_, n) => n + 1), "each makes a revision");
   for (const { who, type, rev, typed: it, after } of did) {
-    const before = texts.get(rev - 1)!, now = lettersIn(texts.get(rev)!).sort();
+    const before = texts.get(rev - 1)!, now = texts.get(rev)!;
     if (it) {
       const last = undo.at(-1), step = last?.who === who && last.number === it.step && !again.has(last) ? last : { who, number: it.step, isDone: true };
       if (step !== last) undo.push(step);
       redo.splice(0, Infinity, ...redo.filter((it) => it.who !== who));
       it.put.forEach((one) => put.set(one, step));
-      // (somebody else can have been first. If it came back since then, that is another text to whoever took it away)
-      const left = it.took.filter(({ one, since }) => {
+      for (const { one, since } of it.took) {
         const was = Array.from({ length: rev - since }, (_, n) => texts.get(since + n)!.includes(one));
-        return before.includes(one) && !was.slice(was.indexOf(true)).includes(false);
-      });
-      left.forEach(({ one }) => isThere(one) && took.set(one, step));
-      seen.nothingLeft += Number(!it.put.length && !left.length);
+        if (put.get(one)?.who !== who || was.slice(was.indexOf(true)).includes(false)) cores.add(one);
+        else took.set(one, step);
+      }
+      seen.nothingLeft += Number(!it.put.length && it.took.every(({ one }) => !before.includes(one)));
       came[who]++;
     } else {
       assert.equal(came[who], after, `${type} of ${who} at ${rev} comes after all that was typed before it, and before all that was typed since`);
       const [from, to] = type === "doc.undo" ? [undo, redo] : [redo, undo], step = from.splice(from.map((it) => it.who).lastIndexOf(who), 1)[0];
       step.isDone = !step.isDone;
       to.push(step), again.add(step);
-      const more = now.length - lettersIn(before).length;
+      const more = lettersIn(now).length - lettersIn(before).length;
       seen[more < 0 ? "takenAway" : "broughtBack"] += Math.abs(more);
     }
-    assert.deepEqual(now, [...put.keys()].filter(isThere).sort(), `${type} of ${who} at ${rev}`);
+    assert.deepEqual(are(now), shouldBe(), `${type} of ${who} at ${rev}`);
   }
-  assert.deepEqual(lettersIn(end).sort(), [...put.keys()].filter(isThere).sort());
+  assert.deepEqual(are(end), shouldBe());
   assert.ok(typed.flat().every((it) => it.isSent), "all that was typed arrived");
 }
 

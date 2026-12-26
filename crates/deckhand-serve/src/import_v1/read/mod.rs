@@ -3,11 +3,15 @@
 //!
 //! What a store says isn't judged here. But whatever can't be read is named, and never the same as nothing.
 
+mod database;
 mod fields;
 pub mod jobs;
+pub mod ledger;
+pub mod notes;
 pub mod recovery;
 #[cfg(test)]
 mod tests;
+pub mod timelines;
 pub mod workspace;
 
 use std::io;
@@ -76,6 +80,9 @@ pub struct V1 {
     pub recovery: Found<Vec<Entry<recovery::Unsaved>>>,
     pub jobs: Found<Vec<Entry<jobs::Job>>>,
     pub job_notes: Found<Folder<jobs::Note>>,
+    pub notes: Found<notes::Notes>,
+    pub timelines: Found<timelines::Timelines>,
+    pub ledger: Found<ledger::Ledger>,
 }
 
 pub fn read(places: &Places) -> V1 {
@@ -86,6 +93,10 @@ pub fn read(places: &Places) -> V1 {
         recovery: recovery::read(data),
         jobs: jobs::read(data),
         job_notes: part_of_main_folder(&workspace, "jobs", |folders| &folders.jobs).and_then(|folder| jobs::notes(&folder)),
+        // (the setting for this one only names a second folder to search)
+        notes: part_of_main_folder(&workspace, "memory", |_| "").and_then(|folder| notes::read(&folder)),
+        timelines: timelines::read(data, &places.scratch),
+        ledger: ledger::read(data),
         workspace,
     }
 }
@@ -98,7 +109,11 @@ fn part_of_main_folder(workspace: &Found<Workspace>, part: &str, instead: impl F
         Err(Not::Missing) => return Err(Not::Missing),
         workspace => workspace.as_ref().map_err(|_| says("can't be read"))?,
     };
-    if workspace.lost.iter().any(|lost| ["settings", "settings.home_dir", "settings.notes_dir"].contains(&&*lost.what) || lost.what.starts_with("settings.folders")) {
+    if workspace
+        .lost
+        .iter()
+        .any(|lost| ["settings", "settings.home_dir", "settings.notes_dir"].contains(&&*lost.what) || lost.what == "settings.folders" || lost.what == format!("settings.folders.{part}"))
+    {
         return Err(says("that can't be read"));
     }
     let settings = &workspace.it.settings;
@@ -154,7 +169,19 @@ impl V1 {
         self.recovery.unread("recovery", &mut to);
         self.jobs.unread("jobs", &mut to);
         self.job_notes.unread("the folder of jobs", &mut to);
+        self.notes.unread("the folder of notes", &mut to);
+        self.timelines.unread(timelines::FILE, &mut to);
+        self.ledger.unread(ledger::FILE, &mut to);
         to
+    }
+
+    /// Whether the user had this forgotten, by v1's own comparison, or the note with this id. It holds for notes and for the entries of
+    /// timelines. **An error: nobody can tell, so it can't come in before the user has decided.**
+    pub fn is_forgotten(&self, text: &str, id: Option<&str>) -> Result<bool, Not> {
+        match &self.notes {
+            Err(Not::Missing) => Ok(false),
+            notes => notes.as_ref().map_err(Clone::clone)?.it.is_forgotten(text, id),
+        }
     }
 }
 

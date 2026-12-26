@@ -6,10 +6,12 @@ use std::path::Path;
 use deckhand_files::read::Links;
 use serde_json::{Value, json};
 
+use super::database::{COPY, Database};
 use super::jobs::State;
+use super::ledger::{self, Phase, Undo};
 use super::recovery::Unsaved;
 use super::workspace::{Agent, TabKind, Tabs, Workspace};
-use super::{Found, Here, MIB, Not, Unread, bytes_while, each, recovery, workspace};
+use super::{Found, Here, MIB, Not, Unread, bytes_while, each, notes, recovery, timelines, workspace};
 
 fn read(saved: Value) -> Found<Workspace> {
     let folder = tempfile::tempdir().unwrap();
@@ -199,4 +201,153 @@ fn a_folder_that_cant_be_listed_isnt_empty() {
     super::jobs::read(folder.path()).unread("jobs", &mut unread);
     recovery::read(folder.path()).unread("recovery", &mut unread);
     assert_eq!(unread.iter().map(|lost| &*lost.what).collect::<Vec<_>>(), ["jobs/a/runs/1", "jobs/b", "recovery"]);
+}
+
+/// What v1 would say of a text, or nobody can tell, with this in `FORGOTTEN.md`.
+fn is_forgotten(file: &[u8], text: &str, id: Option<&str>) -> Option<bool> {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("FORGOTTEN.md"), file).unwrap();
+    notes::read(folder.path()).unwrap().it.is_forgotten(text, id).ok()
+}
+
+#[test]
+fn what_is_forgotten_is_known_as_v1_knows_it() {
+    const ID: &str = "mem_0a1b2c3d";
+    let line = "- the well is dry. (2026-12-26, ^mem_0a1b2c3d)\n";
+    let is = |file: &str, text: &str| is_forgotten(file.as_bytes(), text, None);
+    // the bullet, white space, letters and the date make no difference, and it counts inside a longer text
+    for text in ["The well is dry.", "- The  WELL\tis\u{a0}dry. ", "Ada says the well is dry. Since May."] {
+        assert_eq!(is(line, text), Some(true), "{text}");
+    }
+    assert_eq!(is(line, "The well is deep."), Some(false));
+    assert_eq!(is_forgotten(line.as_bytes(), "another text by now", Some(ID)), Some(true), "and the note is known by its id");
+    // what the user wrote there: no date, another thing in brackets, and one too short to be looked for inside others
+    assert_eq!(is("The well (the old one)\n", "the WELL (the old one)"), Some(true));
+    assert_eq!((is("- a well\n", "a well"), is("- a well\n", "there is a well"), is("- ab\n", "ab")), (Some(true), Some(false), Some(false)));
+    assert_eq!(is("# What isn't to be saved\n\n- the well\n", "what isn't to be saved"), Some(false));
+
+    // whatever isn't whole: nobody can tell, unless another line says it. It is never `false`
+    let two = [line, line].concat();
+    for (place, byte) in [(46, b' '), (20, b'\n'), (0, b'#'), (45, b']'), (34, b'x'), (24, 0xff)] {
+        let mut file = two.clone().into_bytes();
+        file[place] = byte;
+        assert_eq!((is_forgotten(&file, "The well is dry.", Some(ID)), is_forgotten(&file, "The door is open.", None)), (Some(true), None), "{place}");
+        assert_ne!(is_forgotten(&file[..line.len()], "The well is dry.", Some(ID)), Some(false), "{place}");
+    }
+    assert_eq!((is(&line[..30], "The door is open."), is("", "The door is open.")), (None, None));
+
+    let folder = tempfile::tempdir().unwrap();
+    let read = || notes::read(folder.path()).unwrap().it.is_forgotten("The well is dry.", None).ok();
+    assert_eq!(read(), Some(false), "without a file there is nothing that was forgotten");
+    std::os::unix::fs::symlink("/nowhere/at/all", folder.path().join("FORGOTTEN.md")).unwrap();
+    assert_eq!(read(), None);
+}
+
+#[test]
+fn a_line_that_is_no_note_is_named_and_costs_no_other() {
+    let folder = tempfile::tempdir().unwrap();
+    let good = "- [kind:fact v:2 src:user locked project:x refs:a,b] A [1] text. <!-- ^mem_0a1b2c3d --> (superseded by ^mem_0a1b2c3e on 2026-12-26)";
+    let file = [
+        good,
+        "",
+        "- by hand",
+        &format!("{good}{good}"),
+        &good.replace("mem_0a", "mem_0A"),
+        &good.replace("v:2", "v:0"),
+        &good.replace("locked", "locket"),
+        &good.replace("user locked", "use] locked"),
+        good,
+    ]
+    .join("\r\n");
+    fs::write(folder.path().join("USER.md"), file).unwrap();
+    let found = notes::read(folder.path()).unwrap().it.user;
+    assert_eq!(lost(&found), ["line 3", "line 4", "line 5", "line 6", "line 7", "line 8"]);
+    let all = found.unwrap().it;
+    assert_eq!(all.iter().map(|note| (note.line, note.version, note.is_locked)).collect::<Vec<_>>(), [(1, 2, true), (6, 1, true), (7, 2, false), (8, 2, false), (9, 2, true)]);
+    assert_eq!((&*all[0].text, &*all[0].end, all[0].refs.len()), ("A [1] text.", "(superseded by ^mem_0a1b2c3e on 2026-12-26)", 2));
+}
+
+#[test]
+fn a_timeline_says_what_it_lacks_whatever_its_numbers_are() {
+    let folder = tempfile::tempdir().unwrap();
+    let [data, scratch] = ["data", "scratch"].map(|name| folder.path().join(name));
+    [&data, &scratch].into_iter().for_each(|folder| fs::create_dir(folder).unwrap());
+    let read = |rows: &str| {
+        let _ = fs::remove_file(data.join(timelines::FILE));
+        let database = rusqlite::Connection::open(data.join(timelines::FILE)).unwrap();
+        database.execute_batch(&format!("CREATE TABLE entries (scope, seq, at, actor, source, text); CREATE TABLE blocks (scope, lo, width, rev, summary); {rows}")).unwrap();
+        let found = timelines::read(&data, &scratch);
+        assert!(!scratch.join(COPY).exists());
+        found.unwrap()
+    };
+    let entry = |number: i64| format!("INSERT INTO entries VALUES ('/p', {number}, 1, 'user', 'user', 'x');");
+    let whole = read(&[entry(0), entry(1), "INSERT INTO blocks VALUES ('/p', 0, 2, 0, NULL);".into()].concat());
+    assert_eq!((whole.lost, whole.it["/p"].entries.len()), (vec![], 2));
+    let far = read(&[entry(0), entry(i64::MAX)].concat());
+    assert_eq!((far.lost.len(), far.it["/p"].entries.len()), (101, 2), "it doesn't count up to there");
+    let odd =
+        read(&[&entry(0), "INSERT INTO entries VALUES ('/p', 1, 1, 'user', 'user', x'ff'); INSERT INTO blocks VALUES ('/q', 0, 2, 0, 'y'), ('/p', 1, 0, 0, NULL), ('/p', -4, 2, 0, NULL);"].concat());
+    assert_eq!(odd.lost.iter().map(|lost| &*lost.what).collect::<Vec<_>>(), ["entries<1>", "/p", "/p", "/q"]);
+    assert_eq!(odd.it["/q"].blocks.len(), 1, "it is there all the same");
+
+    // two at once would take each other's copy away
+    let first = Database::of(&data.join(timelines::FILE), &scratch).ok().unwrap();
+    assert!(matches!(timelines::read(&data, &scratch), Err(Not::Readable(_))));
+    drop(first);
+    assert!(timelines::read(&data, &scratch).is_ok());
+    assert!(matches!(timelines::read(&data, &folder.path().join("none")), Err(Not::Readable(_))), "no place for a copy isn't no database");
+}
+
+fn sum(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn what_can_be_undone_is_told_only_by_a_register_that_is_whole() {
+    let folder = tempfile::tempdir().unwrap();
+    let hash = sum("x");
+    // as v1 writes them, byte for byte (`write_ledger_entry`)
+    let thing = |id: &str, number: i64, names: &str| {
+        format!(
+            r#"{{"id":"{id}","kind":"skill","path":"/a \"b\"\u007f","hash":"{hash}","status":"out_of_band","who":"user","why":"ä\n","diff_summary":"","prev_hash":"",{names},"last_oob":"missing","pre_oob_status":"pending","ts":5,"change_id":{number}}}"#
+        )
+    };
+    let names = r#""prev_snapshot_path":"1-a.bak","snapshot_path":"2-b.bak""#;
+    let identity = sum(&["deckhand-undo-v1:", "0:0:", &thing("skill:a", 1, names), "3:1:", &thing("skill:b", 2, names)].concat());
+    let read = |phase: &str, things: &[String], tamper: &dyn Fn(String) -> String| {
+        let rows = format!("{identity}{phase},1:0:0:1-a.bak:2-b.bak,2:3:1:1-a.bak:2-b.bak");
+        let register = tamper(sum(&rows) + &rows);
+        fs::write(folder.path().join(ledger::FILE), format!(r#"{{"v":1,"next_change_id":2,"entries":[{}],"changes":[],"undo_v1":"{register}"}}"#, things.join(","))).unwrap();
+        ledger::read(folder.path()).unwrap().it.undos.map(|here| here.it)
+    };
+    let one = |phase: &str, things: &[String]| {
+        let undos = read(phase, things, &|register| register).unwrap();
+        let [Undo { phase, is_blocked, members }] = &undos[..] else { panic!("{undos:?}") };
+        (*phase, *is_blocked, undos[0].is_unfinished(), members.iter().map(|member| member.id.clone()).collect::<Vec<_>>().join(" "))
+    };
+    let (open, busy) = ([thing("skill:a", 1, names), thing("skill:b", 2, names)], [thing("skill:a", 1, r#""prev_snapshot_path":"""#), thing("skill:b", 2, r#""prev_snapshot_path":"""#)]);
+    let both = || "skill:a skill:b".to_owned();
+    assert_eq!(one("A", &open), (Phase::Available, false, false, both()));
+    assert_eq!(one("R", &busy), (Phase::Restoring, false, true, both()));
+    assert_eq!(one("H7", &busy), (Phase::Held { from_a_browser: false, at: 7 }, false, true, both()));
+    assert_eq!(one("W7", &busy), (Phase::Held { from_a_browser: true, at: 7 }, false, true, both()));
+    // one that seems to be available isn't, if a file of it is gone from the ledger or was changed since
+    assert_eq!(one("A", &open[..1]), (Phase::Available, true, true, "skill:a ".into()));
+    assert_eq!(one("A", &[open[0].clone(), open[1].replace("\"ts\":5", "\"ts\":6")]), (Phase::Available, true, true, both()));
+    assert_eq!(one("R", &open), (Phase::Restoring, true, true, both()));
+    assert_eq!(one("D", &open[..1]), (Phase::Denied, false, false, "skill:a ".into()));
+
+    let is_told = |phase: &str, tamper: &dyn Fn(String) -> String| read(phase, &open, tamper).is_ok();
+    assert!(is_told("A", &|register| register));
+    assert!(!is_told("A", &|register| register.replace("A,1", "D,1")) && !is_told("A", &|register| register[..register.len() - 1].into()) && !is_told("A", &|_| String::new()));
+    assert!(!is_told("H", &|register| register) && !is_told("H0", &|register| register) && !is_told("A1", &|register| register) && !is_told("X", &|register| register));
+    // whoever opens a backup must stay in its folder
+    let away = r#""prev_snapshot_path":"../a.bak","snapshot_path":"a/b.bak""#;
+    fs::write(folder.path().join(ledger::FILE), format!(r#"{{"v":1,"next_change_id":2,"entries":[{}],"changes":[],"undo_v1":7}}"#, thing("skill:a", 1, away))).unwrap();
+    let found = ledger::read(folder.path());
+    assert_eq!(lost(&found), ["undo_v1", "entries<0>", "entries<0>"]);
+    let ledger = found.unwrap().it;
+    assert_eq!((&*ledger.things[0].prev_snapshot_path, &*ledger.things[0].snapshot_path), ("", ""));
+    assert!(matches!(ledger.undos, Err(Not::Readable(_))));
 }

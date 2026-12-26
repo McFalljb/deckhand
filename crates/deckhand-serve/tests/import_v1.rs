@@ -38,7 +38,11 @@ impl Fixture {
         let folder = tempfile::tempdir().unwrap();
         make(&[folder.path().to_str().unwrap(), "--variant", variant]);
         let says = serde_json::from_slice(&fs::read(folder.path().join("expected.json")).unwrap()).unwrap();
-        fs::create_dir(folder.path().join("copies")).unwrap();
+        // what one that was killed leaves: with a log of another database, that would be taken for this one's
+        fs::create_dir_all(folder.path().join("copies/v1-database")).unwrap();
+        for end in ["", "-wal", "-shm", "-journal"] {
+            fs::write(folder.path().join(format!("copies/v1-database/db{end}")), "of another").unwrap();
+        }
         Self { folder, says }
     }
     fn path(&self) -> &Path {
@@ -288,6 +292,9 @@ fn wrong(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
     if json!(unsaved) != want["recovery"] {
         wrong.push(format!("what wasn't saved is {unsaved:?}"));
     }
+    wrong.extend(wrong_notes(v1, want));
+    wrong.extend(wrong_timelines(v1, want));
+    wrong.extend(wrong_ledger(v1, want));
     if says["variant"].is_null() && !unread.is_empty() {
         wrong.push(format!("everything can be read, and it says {unread:?}"));
     }
@@ -295,14 +302,113 @@ fn wrong(v1: &V1, says: &Value, root: &Path) -> Vec<String> {
     wrong
 }
 
+fn is(what: &str, found: Value, want: &Value) -> Option<String> {
+    (filled(found.clone()) != filled(want.clone())).then(|| format!("{what}: {found}, and has to be {want}"))
+}
+
+fn wrong_notes(v1: &V1, want: &Value) -> Vec<String> {
+    let main = want["main_folder"].as_str().unwrap();
+    let Ok(notes) = &v1.notes else {
+        let is_right = main.is_empty() && v1.notes == Err(Not::Missing) && want["notes"] == json!({});
+        return if is_right { vec![] } else { vec![format!("the notes are {:?}", v1.notes)] };
+    };
+    let notes = &notes.it;
+    let files = [("USER.md".to_owned(), &notes.user)].into_iter().chain(notes.recall.as_ref().unwrap().it.iter().map(|file| (format!("recall/{}", file.name), &file.holds)));
+    let (mut found, mut unreadable, mut forgotten) = (Map::new(), Map::new(), vec![]);
+    for (name, file) in files {
+        let (all, lost) = file.as_ref().map_or((vec![], json!("all")), |here| {
+            let number = |lost: &deckhand_serve::import_v1::read::Lost| lost.what.strip_prefix("line ").unwrap().parse::<i64>().unwrap();
+            (here.it.clone(), here.lost.iter().map(number).collect())
+        });
+        if lost != json!([]) {
+            unreadable.insert(name.clone(), lost);
+        }
+        for note in all {
+            // (whose it is, isn't decided here: its project and its text say it)
+            let mut about = want["notes"][&note.id].clone();
+            about["text"] = json!(note.text);
+            about["pinned"] = json!(name == "USER.md");
+            about["v"] = json!(note.version);
+            about["src"] = json!(note.source);
+            about["locked"] = json!(note.is_locked);
+            about["error"] = json!(note.trigger);
+            about["refs"] = json!(note.refs);
+            forgotten.push(v1.is_forgotten(&note.text, Some(&note.id)));
+            found.insert(note.id, about);
+        }
+    }
+    let mut wrong: Vec<_> = [is("the notes", found.into(), &want["notes"]), is("what isn't one", unreadable.into(), &want["notes_unreadable"])].into_iter().flatten().collect();
+    let archive = &notes.archive.as_ref().unwrap().it;
+    let is_known = want["notes_archived"] != GONE;
+    if is_known {
+        let (gone, kept): (Vec<_>, Vec<_>) = archive.iter().partition(|note| v1.is_forgotten(&note.text, Some(&note.id)).unwrap());
+        let texts = |notes: Vec<&deckhand_serve::import_v1::read::notes::Note>| notes.into_iter().map(|note| (note.id.clone(), json!(note.text))).collect::<Map<_, _>>().into();
+        wrong.extend(is("what was archived", texts(kept), &want["notes_archived"]));
+        wrong.extend(is("what was forgotten", texts(gone), &want["notes_in_the_backup_only"]));
+        let ended = |start: &str| archive.iter().filter(|note| note.end.starts_with(start)).count();
+        assert_eq!((ended("(archived "), ended("(superseded by ^mem_"), ended("(forgotten ")), (2, 1, 1));
+    }
+    let entries = v1.timelines.iter().flat_map(|here| here.it.values().flat_map(|timeline| timeline.entries.values()));
+    let all = forgotten.into_iter().chain(archive.iter().map(|note| v1.is_forgotten(&note.text, None))).chain(entries.map(|entry| v1.is_forgotten(&entry.text, None)));
+    if all.into_iter().any(|is_it| is_it.is_ok() != is_known) {
+        wrong.push(format!("whether anything was forgotten can be told: {}", !is_known));
+    }
+    wrong
+}
+
+fn wrong_timelines(v1: &V1, want: &Value) -> Vec<String> {
+    let want = &want["timelines"];
+    if want == GONE {
+        return if whole(&v1.timelines).is_none() { vec![] } else { vec!["the timelines count as whole".into()] };
+    }
+    let here = v1.timelines.as_ref().unwrap();
+    let mut found = Map::new();
+    for (scope, timeline) in &here.it {
+        let missing = here.lost.iter().filter(|lost| lost.what == *scope).filter_map(|lost| lost.why.strip_suffix(" is missing"));
+        let missing = missing.map(|lost| lost.strip_prefix("entry ").map_or_else(|| json!(lost.strip_prefix("the block ").unwrap()), |number| json!(number.parse::<i64>().unwrap())));
+        let blocks = |waits: bool| timeline.blocks.iter().filter(move |(_, block)| block.summary.is_none() == waits).map(|((first, width), block)| (format!("{first}+{width}"), block));
+        let of = json!({
+            "owner": want[scope]["owner"], "whole": !here.lost.iter().any(|lost| lost.what == *scope), "missing": missing.collect::<Vec<_>>(),
+            "entries": timeline.entries.iter().map(|(number, it)| (number.to_string(), json!({"at": it.at, "actor": it.actor, "source": it.source, "text": it.text}))).collect::<Map<_, _>>(),
+            "summaries": blocks(false).map(|(place, block)| (place, json!({"rev": block.revision, "text": block.summary}))).collect::<Map<_, _>>(),
+            "waiting": blocks(true).map(|(place, block)| (place, json!(block.revision))).collect::<Map<_, _>>(),
+        });
+        found.insert(scope.clone(), of);
+    }
+    is("the timelines", found.into(), want).into_iter().collect()
+}
+
+fn wrong_ledger(v1: &V1, want: &Value) -> Vec<String> {
+    if want["ledger"] == GONE {
+        return if whole(&v1.ledger).is_none() { vec![] } else { vec!["the ledger counts as whole".into()] };
+    }
+    let ledger = whole(&v1.ledger).unwrap();
+    let undos = ledger.undos.as_ref().map(|here| here.it.clone()).unwrap_or_default();
+    let unfinished = undos.iter().filter(|undo| undo.is_unfinished()).map(|undo| {
+        let phase = if undo.is_blocked { "blocked".into() } else { format!("{:?}", undo.phase).to_lowercase() };
+        json!({"phase": phase, "touched": undo.members.iter().map(|member| &member.id).collect::<Vec<_>>()})
+    });
+    [
+        is("the ledger", ledger.things.iter().map(|thing| &*thing.id).collect(), &want["ledger"]),
+        is("its changes", json!(ledger.changes.len()), &want["ledger_changes"]),
+        is("what wasn't undone to its end", unfinished.collect(), &want["undo_unfinished"]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// What a report has to name, of the stores that are read so far.
 fn named(v1: &V1, says: &Value, _: &Path) -> Vec<String> {
-    const STORES: [&str; 3] = ["workspace.json", "recovery/", "jobs/"];
+    const STORES: [&str; 5] = ["workspace.json", "recovery/", "jobs/", "memory-timelines.db", "ledger.json"];
+    // (in these every name is of something that is read here. Not in `note-changed`, which a first import can't know)
+    let variant = says["variant"].as_str().unwrap_or("");
+    let all = ["timelines-", "undo-", "note-file", "note-line", "forgotten"].iter().any(|start| variant.starts_with(start));
     let unread = v1.unread();
     let aside = v1.workspaces_aside.iter().flat_map(|here| here.it.iter().map(|aside| aside.file.name.clone())).collect::<Vec<_>>();
     let names = says["report_names"].as_array().map(|names| names.iter().filter_map(Value::as_str)).into_iter().flatten();
     names
-        .filter(|name| STORES.iter().any(|store| name.starts_with(store)) && !unread.iter().any(|lost| lost.what.starts_with(name)) && !aside.iter().any(|aside| aside == name))
+        .filter(|name| (all || STORES.iter().any(|store| name.starts_with(store))) && !unread.iter().any(|lost| lost.what.contains(name)) && !aside.iter().any(|aside| aside == name))
         .map(|name| format!("nobody names {name}, only {unread:?}"))
         .collect()
 }
@@ -319,10 +425,14 @@ fn every_variant_says_what_it_is_and_reading_changes_nothing() {
             threads.spawn(|| {
                 while let Some(variant) = variants.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let fixture = Fixture::new(variant);
-                    let before = tree(fixture.path(), true);
+                    let v1s = || tree(fixture.path(), true).into_iter().filter(|(path, _)| !path.starts_with(fixture.path().join("copies"))).collect::<Tree>();
+                    let before = v1s();
                     let v1 = fixture.read();
                     let mut wrong = wrong(&v1, &fixture.says, fixture.path());
-                    let after = tree(fixture.path(), true);
+                    let after = v1s();
+                    if fs::read_dir(fixture.path().join("copies")).unwrap().count() != 0 {
+                        wrong.push("a copy is left".into());
+                    }
                     wrong.extend(before.keys().chain(after.keys()).filter(|path| before.get(*path) != after.get(*path)).map(|path| format!("{} was changed", path.display())));
                     faults.lock().unwrap().extend(wrong.into_iter().map(|wrong| format!("{variant}: {wrong}")));
                 }
@@ -372,6 +482,10 @@ fn count(v1: &V1) -> BTreeMap<&'static str, usize> {
     let states = jobs.iter().filter_map(|job| Some(&job.state.as_ref().ok()?.it));
     let outcomes = jobs.iter().flat_map(|job| job.runs.iter().flat_map(|here| here.it.iter().filter_map(|run| Some(&run.holds.as_ref().ok()?.it.outcome.as_ref().ok()?.it))));
     let settings = &workspace.settings;
+    let all_notes = v1.notes.iter().flat_map(|here| {
+        let notes = &here.it;
+        [&notes.user, &notes.archive].into_iter().chain(notes.recall.iter().flat_map(|here| here.it.iter().map(|file| &file.holds))).flatten().flat_map(|here| &here.it)
+    });
     BTreeMap::from([
         ("projects", workspace.projects.len()),
         ("sessions", workspace.sessions.len()),
@@ -387,6 +501,13 @@ fn count(v1: &V1) -> BTreeMap<&'static str, usize> {
         ("runs", outcomes.clone().count()),
         ("what was handed on", outcomes.map(|outcome| outcome.handoff.len() + outcome.opened.len()).sum()),
         ("notes", v1.job_notes.iter().flat_map(|here| here.it.files.iter().filter(|note| note.holds.as_ref().is_ok_and(|here| !here.it.id.is_empty()))).count()),
+        ("v1's notes", all_notes.clone().count()),
+        ("what notes say of themselves", all_notes.map(|note| usize::from(note.is_locked) + usize::from(!note.project.is_empty()) + usize::from(!note.trigger.is_empty()) + note.refs.len()).sum()),
+        ("what was forgotten", v1.notes.iter().flat_map(|here| here.it.forgotten.iter().map(|here| here.it.len())).sum()),
+        ("timelines", v1.timelines.iter().map(|here| here.it.len()).sum()),
+        ("entries of timelines", v1.timelines.iter().flat_map(|here| here.it.values().map(|timeline| timeline.entries.len() + timeline.blocks.len())).sum()),
+        ("the ledger", v1.ledger.iter().map(|here| here.it.things.len() + here.it.changes.len()).sum()),
+        ("undos", v1.ledger.iter().flat_map(|here| here.it.undos.iter().map(|here| here.it.len())).sum()),
         ("unsaved text", v1.recovery.iter().flat_map(|here| here.it.iter().filter(|entry| entry.holds.is_ok())).count()),
         ("unsaved changes", v1.recovery.iter().flat_map(|here| here.it.iter().filter_map(|entry| Some(entry.holds.as_ref().ok()?.it.revision as usize))).sum()),
     ])
@@ -402,6 +523,7 @@ fn left(v1: &V1) -> BTreeSet<String> {
             left.extend(run.holds.iter().flat_map(|here| here.it.outcome.iter().flat_map(|here| here.left.iter().map(|key| format!("{name} {} {key}", run.name)))));
         }
     }
+    left.extend(v1.ledger.iter().flat_map(|here| here.left.clone()));
     left.extend(v1.recovery.iter().flat_map(|here| here.it.iter().flat_map(|entry| entry.holds.iter().flat_map(|here| here.left.clone()))));
     left
 }
@@ -413,7 +535,8 @@ fn damaged_at_random(cases: u32) {
     // the files of the stores that are read
     let is_read = |path: &Path| {
         let path = path.strip_prefix(fixture.path()).unwrap().to_str().unwrap();
-        path == "data/workspace.json"
+        ["data/workspace.json", "data/memory-timelines.db", "data/ledger.json"].contains(&path)
+            || path.starts_with("home/deckhand/memory/") && path.ends_with(".md") && !path.contains("/daily/") && !path.ends_with("/MEMORY.md")
             || path.starts_with("data/recovery/")
             || path.starts_with("home/elsewhere/jobs/")
             || path.starts_with("data/jobs/") && path.ends_with(".json") && !path.ends_with("handoff.json")
@@ -455,12 +578,12 @@ fn damaged_at_random(cases: u32) {
         }
         let now = count(&v1);
         let fewer: Vec<_> = all.iter().filter(|(what, count)| now[*what] < **count).collect();
-        // (nobody can tell that a file is gone, or that whole lines are missing at the end of a journal)
+        // (nobody can tell that a file is gone, or that whole lines are missing at the end of a journal or of notes)
         let is_untold = match &damage {
             Damage::Gone => true,
-            Damage::Cut(at) if path.extension().is_some_and(|end| end == "djr") => {
+            Damage::Cut(at) if path.extension().is_some_and(|end| end == "djr" || end == "md") => {
                 let (kept, gone) = bytes.split_at(at.index(bytes.len() + 1));
-                kept.ends_with(b"\n") || gone.starts_with(b"\n")
+                kept.is_empty() || kept.ends_with(b"\n") || gone.starts_with(b"\n")
             }
             _ => false,
         };

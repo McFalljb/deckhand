@@ -84,6 +84,8 @@ impl System {
         let sign_in = match kind {
             _ if is_sign_in => SignIn::Is,
             Kind::Folder if self.credentials.is_above_one(path) => SignIn::Holds,
+            _ if self.credentials.is_private(path) => SignIn::Private,
+            _ if self.credentials.is_an_agents(path) => SignIn::Agents,
             _ => SignIn::No,
         };
         Thing {

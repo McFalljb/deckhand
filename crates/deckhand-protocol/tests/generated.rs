@@ -183,7 +183,9 @@ fn the_model_is_held_to_each_answer_about_an_app_that_runs_again() {
         rows.find(|row| has(row, "shell") == shell && has(row, "listed") == listed).map(|row| row[3].clone())
     };
     for shell in [false, true] {
-        for (confinement, listed, answer) in [("none", false, "allow"), ("none", true, "allow"), ("sandboxed", true, "allow"), ("sandboxed", false, "refuse"), ("read_only", true, "refuse"), ("not_known", true, "refuse")] {
+        for (confinement, listed, answer) in
+            [("none", false, "allow"), ("none", true, "allow"), ("sandboxed", true, "allow"), ("sandboxed", false, "refuse"), ("read_only", true, "refuse"), ("not_known", true, "refuse")]
+        {
             assert_eq!(there(confinement, shell, listed), Some(answer.into()), "{confinement}, a shell: {shell}, listed: {listed}");
         }
     }

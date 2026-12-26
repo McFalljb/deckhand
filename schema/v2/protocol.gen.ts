@@ -2478,6 +2478,13 @@ export type PaneReply = { pane: PaneId, tab?: TabId, };
  * The first side's share, in thousandths.
  */
 export type PaneResize = { split: SplitId, per_mille: number, };
+/**
+ * The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in
+ * pixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.
+ * `cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its
+ * terminal, like its tabs.
+ */
+export type PaneRoom = { width: number, height: number, cell_w: number, cell_h: number, around_w: number, around_h: number, };
 export type PaneSize = { pane: PaneId, grid: Grid, };
 export type PaneSplit = { direction: Direction, content: PaneContent, pane?: PaneId, focus?: boolean, };
 /**
@@ -2509,9 +2516,10 @@ export type PanelRowAction = { id: Line, label: Line, tone?: Tone, asks_first?: 
 export type PanelSet = { panel: Line, rows: Array<PanelRow>, title?: Line, };
 /**
  * The size of every pane on this client's screen, when it attaches and whenever one changes: by the
- * layout, the font or the screen's scale. All of them each time. It is a hint, never a permission.
+ * layout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they
+ * share, on a client that lays panes out.
  */
-export type Panes = { panes: Array<PaneSize>, };
+export type Panes = { panes: Array<PaneSize>, room?: PaneRoom, };
 export type Parked = { why: Quota, until?: Wall, };
 export type PathProblem = { path: FileArg, why: Line, };
 export type PathReply = { path: FileArg, };
@@ -3924,6 +3932,11 @@ export type WorkspaceOpen = { path: FileArg, };
  * `order`: how the projects are sorted, those of every machine.
  */
 export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<RecentFolder>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
+/**
+ * What git has on record of a checkout. `branch`: a detached one has none. `commit`: a bare one has none, nor one in which
+ * nothing was committed yet. `forgettable`: git would drop its record.
+ */
+export type WorktreeGit = { bare: boolean, detached: boolean, locked: boolean, missing: boolean, forgettable: boolean, branch?: Line, commit?: Line, };
 export type WorktreeList = { path?: FileArg, };
 /**
  * `root`: what the Files tree shows. Branches are those without a checkout.
@@ -3931,10 +3944,15 @@ export type WorktreeList = { path?: FileArg, };
 export type WorktreeListReply = { root: FileArg, loading: boolean, worktrees: Array<WorktreeRow>, branches: Array<BranchRow>, base?: FileArg, default_branch?: Line, problem?: Line, };
 export type WorktreeRemove = { path: FileArg, unsaved?: Array<DocDecision>, };
 /**
- * `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
+ * `git` and `work` are left out as long as nobody knows them yet. What is left out in them, there is none of.
  */
-export type WorktreeRow = { path: FileArg, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, can_remove: boolean, head?: Line, detached?: boolean, bare?: boolean, forgettable?: boolean, upstream?: Line, ahead?: Count, behind?: Count, removing?: Removing, not_removed?: Line, };
+export type WorktreeRow = { path: FileArg, main: boolean, can_remove: boolean, git?: WorktreeGit, work?: WorktreeWork, removing?: Removing, not_removed?: Line, };
 export type WorktreeSession = { project: ProjectId, path: FileArg, harness?: HarnessId, use_default_for_now?: boolean, size?: StartSize, };
+/**
+ * What git says of the files and commits in it. `changed`: how many files are changed or new. `ahead` and `behind`: of its
+ * upstream, or of the default branch.
+ */
+export type WorktreeWork = { changed: Count, merged: boolean, upstream?: Line, ahead?: Count, behind?: Count, };
 /**
  * `true`, for what is said by saying it. There is no `false` of it: that would be to say nothing.
  */

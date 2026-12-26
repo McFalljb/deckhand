@@ -78,6 +78,12 @@ pub enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SignIn {
     No,
+    /// What the user wrote in an agent's own folder: a prompt, a setting. Whoever sits here may see it, and nobody else is told what it
+    /// says ([`Credentials::is_an_agents`](crate::credentials::Credentials::is_an_agents)).
+    Agents,
+    /// A key, or a file like `.env`. The same, and its text is kept nowhere else, too: in no crash journal
+    /// ([`Credentials::is_private`](crate::credentials::Credentials::is_private)).
+    Private,
     /// A folder above such a place.
     Holds,
     /// It is one, or leads to one, or is private to an agent. Nobody reads or copies it here.

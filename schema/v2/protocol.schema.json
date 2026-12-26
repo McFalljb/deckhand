@@ -6843,13 +6843,23 @@
         },
         {
           "additionalProperties": false,
-          "description": "The size of every pane on this client's screen, when it attaches and whenever one changes: by the\nlayout, the font or the screen's scale. All of them each time. It is a hint, never a permission.",
+          "description": "The size of every pane on this client's screen, when it attaches and whenever one changes: by the\nlayout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they\nshare, on a client that lays panes out.",
           "properties": {
             "panes": {
               "items": {
                 "$ref": "#/$defs/PaneSize"
               },
               "type": "array"
+            },
+            "room": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PaneRoom"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "type": {
               "const": "panes",
@@ -32275,7 +32285,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A tab that is there. Not the only one of its pane.",
+          "description": "A tab that is there. If it is the only one of its pane, that pane goes, and the new one has its room, too. But a pane's\nonly tab can't split that very pane.",
           "properties": {
             "move": {
               "$ref": "#/$defs/TabId"
@@ -32488,6 +32498,47 @@
       "required": [
         "split",
         "per_mille"
+      ],
+      "type": "object"
+    },
+    "PaneRoom": {
+      "additionalProperties": false,
+      "description": "The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in\npixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.\n`cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its\nterminal, like its tabs.",
+      "properties": {
+        "around_h": {
+          "format": "double",
+          "type": "number"
+        },
+        "around_w": {
+          "format": "double",
+          "type": "number"
+        },
+        "cell_h": {
+          "format": "double",
+          "type": "number"
+        },
+        "cell_w": {
+          "format": "double",
+          "type": "number"
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "cell_w",
+        "cell_h",
+        "around_w",
+        "around_h"
       ],
       "type": "object"
     },
@@ -51145,6 +51196,54 @@
       ],
       "type": "object"
     },
+    "WorktreeGit": {
+      "description": "What git has on record of a checkout. `branch`: a detached one has none. `commit`: a bare one has none, nor one in which\nnothing was committed yet. `forgettable`: git would drop its record.",
+      "properties": {
+        "bare": {
+          "type": "boolean"
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detached": {
+          "type": "boolean"
+        },
+        "forgettable": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bare",
+        "detached",
+        "locked",
+        "missing",
+        "forgettable"
+      ],
+      "type": "object"
+    },
     "WorktreeList": {
       "additionalProperties": false,
       "properties": {
@@ -51243,75 +51342,22 @@
       "type": "object"
     },
     "WorktreeRow": {
-      "description": "`ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.",
+      "description": "`git` and `work` are left out as long as nobody knows them yet. What is left out in them, there is none of.",
       "properties": {
-        "ahead": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Count"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "bare": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "behind": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Count"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "branch": {
-          "$ref": "#/$defs/Line"
-        },
         "can_remove": {
           "type": "boolean"
         },
-        "detached": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "dirty": {
-          "type": "boolean"
-        },
-        "forgettable": {
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "head": {
+        "git": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/WorktreeGit"
             },
             {
               "type": "null"
             }
           ]
         },
-        "locked": {
-          "type": "boolean"
-        },
         "main": {
-          "type": "boolean"
-        },
-        "merged": {
-          "type": "boolean"
-        },
-        "missing": {
           "type": "boolean"
         },
         "not_removed": {
@@ -51337,10 +51383,10 @@
             }
           ]
         },
-        "upstream": {
+        "work": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/WorktreeWork"
             },
             {
               "type": "null"
@@ -51350,12 +51396,7 @@
       },
       "required": [
         "path",
-        "branch",
         "main",
-        "dirty",
-        "locked",
-        "missing",
-        "merged",
         "can_remove"
       ],
       "type": "object"
@@ -51399,6 +51440,52 @@
       "required": [
         "project",
         "path"
+      ],
+      "type": "object"
+    },
+    "WorktreeWork": {
+      "description": "What git says of the files and commits in it. `changed`: how many files are changed or new. `ahead` and `behind`: of its\nupstream, or of the default branch.",
+      "properties": {
+        "ahead": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "behind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changed": {
+          "$ref": "#/$defs/Count"
+        },
+        "merged": {
+          "type": "boolean"
+        },
+        "upstream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "changed",
+        "merged"
       ],
       "type": "object"
     },

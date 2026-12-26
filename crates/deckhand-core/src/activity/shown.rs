@@ -132,7 +132,7 @@ pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
 /// on the same one again.)
 pub(super) fn is_shown_to(model: &Model, to: AgentId, agent: AgentId) -> bool {
     let role = model.activity.doing.get(&to).map(|doing| doing.activity.role());
-    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role } }, agent))
+    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role }, client: None }, agent))
 }
 /// Whether they may be told of a tab: an agent that is in it is known by it, too.
 pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {

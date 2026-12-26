@@ -176,5 +176,5 @@ fn an_agent_on_another_machine_is_shown_to_whoever_reaches_there() {
     }
     let an_agent = |agent| Caller::Agent { agent, role: AgentRole::TabAgent };
     let whom = [Caller::UserHere {}, an_agent(agent(1)), an_agent(agent(2)), an_agent(away)];
-    assert_eq!(whom.each_ref().map(|who| is_shown(&See { model: desk.model(), who }, away)), [true, false, true, true]);
+    assert_eq!(whom.each_ref().map(|who| is_shown(&See { model: desk.model(), who, client: None }, away)), [true, false, true, true]);
 }

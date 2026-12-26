@@ -39,6 +39,10 @@ impl Disk {
         let breaks = &mut *self.breaks.borrow_mut();
         breaks.others.push((breaks.calls + after, Box::new(does)));
     }
+    /// How many calls there were since all was well.
+    pub fn calls(&self) -> usize {
+        self.breaks.borrow().calls
+    }
     /// After so many calls from now on so many fail.
     pub fn fails(&self, after: usize, times: usize) {
         let breaks = &mut *self.breaks.borrow_mut();

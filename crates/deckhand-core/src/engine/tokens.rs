@@ -21,6 +21,10 @@ use super::{
 };
 use crate::{model::Model, policy};
 
+/// The names by which a program finds in its environment where it reaches Deckhand, and as whom.
+pub const SOCKET: &str = "DECKHAND_SOCKET";
+pub const TOKEN: &str = "DECKHAND_TOKEN";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Token {
     /// Whom it is for.

@@ -19,9 +19,8 @@ use deckhand_protocol::{
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, on,
-        tokens::{self, Gets, Good, Token},
+        tokens::{self, Gets, Good, SOCKET, TOKEN, Token},
     },
-    launch::{SOCKET, TOKEN},
     limits::CONTROL_TOKENS_MAX,
 };
 

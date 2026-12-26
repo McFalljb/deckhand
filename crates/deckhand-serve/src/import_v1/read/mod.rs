@@ -94,9 +94,9 @@ pub fn read(places: &Places) -> V1 {
         workspaces_aside: workspace::aside(data, &places.home),
         recovery: recovery::read(data),
         jobs: jobs::read(data),
-        job_notes: part_of_main_folder(&workspace, "jobs", |folders| &folders.jobs).and_then(|folder| jobs::notes(&folder)),
+        job_notes: part_of_main_folder(&workspace, "jobs", Some(|folders| &folders.jobs)).and_then(|folder| jobs::notes(&folder)),
         // (the setting for this one only names a second folder to search)
-        notes: part_of_main_folder(&workspace, "memory", |_| "").and_then(|folder| notes::read(&folder)),
+        notes: part_of_main_folder(&workspace, "memory", None).and_then(|folder| notes::read(&folder)),
         timelines: timelines::read(data, &places.scratch),
         ledger: ledger::read(data),
         stores: stores::read(data),
@@ -104,23 +104,21 @@ pub fn read(places: &Places) -> V1 {
     }
 }
 
-/// Where the workspace says that one of the main folder's parts is. **If that can't be read, or leads nowhere, it is no folder
+/// Where the workspace says that one of the main folder's parts is, or what it says `instead`. **If that can't be read, or leads nowhere, it is no folder
 /// without anything in it:** nobody looks where it might be. (The disk that it is on can be away.)
-fn part_of_main_folder(workspace: &Found<Workspace>, part: &str, instead: impl Fn(&Folders) -> &str) -> Result<PathBuf, Not> {
+fn part_of_main_folder(workspace: &Found<Workspace>, part: &str, instead: Option<fn(&Folders) -> &str>) -> Result<PathBuf, Not> {
     let says = |what: &str| Not::Readable(format!("{} says where it is, and {what}", workspace::FILE));
     let workspace = match workspace {
         Err(Not::Missing) => return Err(Not::Missing),
         workspace => workspace.as_ref().map_err(|_| says("can't be read"))?,
     };
-    if workspace
-        .lost
-        .iter()
-        .any(|lost| ["settings", "settings.home_dir", "settings.notes_dir"].contains(&&*lost.what) || lost.what == "settings.folders" || lost.what == format!("settings.folders.{part}"))
-    {
+    if workspace.lost.iter().any(|lost| {
+        ["settings", "settings.home_dir", "settings.notes_dir"].contains(&&*lost.what) || instead.is_some() && (lost.what == "settings.folders" || lost.what == format!("settings.folders.{part}"))
+    }) {
         return Err(says("that can't be read"));
     }
     let settings = &workspace.it.settings;
-    let (instead, main) = (Path::new(instead(&settings.folders)), Path::new(&settings.home_dir));
+    let (instead, main) = (Path::new(instead.map_or("", |instead| instead(&settings.folders))), Path::new(&settings.home_dir));
     let (named, path) = match (instead.as_os_str().is_empty(), main.as_os_str().is_empty()) {
         (false, _) => (instead, instead.into()),
         (_, false) => (main, main.join(part)),
@@ -267,10 +265,19 @@ fn each<T>(folder: &Path, is_one: impl Fn(&str) -> bool, one: impl Fn(&Path, &mu
 
 /// What `read` makes of the names in a folder that are one of those, if they are the same ones before and after.
 fn unchanged<T>(folder: &Path, is_one: impl Fn(&str) -> bool, at: &mut At, read: impl FnOnce(&[String]) -> T) -> Result<T, Not> {
-    let names = |at: &mut At| folder_names(folder, at).map(|names| names.into_iter().filter(|name| is_one(name)).collect::<Vec<_>>());
-    let before = names(at)?;
-    let found = read(&before);
-    if names(&mut At::default()) == Ok(before) { Ok(found) } else { Err(Not::Unchanged) }
+    let names = || -> Result<_, Not> {
+        let mut at = At::default(); // (for the names that aren't text)
+        Ok((folder_names(folder, &mut at)?.into_iter().filter(|name| is_one(name)).collect::<Vec<_>>(), at.lost))
+    };
+    let before = names()?;
+    at.lost.extend_from_slice(&before.1);
+    let found = read(&before.0);
+    if names() == Ok(before) { Ok(found) } else { Err(Not::Unchanged) }
+}
+
+/// Whether a folder is v1's own. A link is none, wherever it leads.
+fn own(folder: &Path) -> Result<(), Not> {
+    if folder.is_symlink() { Err(Not::Readable("it is a link, and v1 takes none there".into())) } else { Ok(()) }
 }
 
 /// The names in a folder, in order.

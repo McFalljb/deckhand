@@ -59,7 +59,7 @@ impl Database {
         let before = stamps();
         for [from, to] in &files {
             match bytes(from, Links::Refuse, MOST) {
-                Err(Not::Missing) if from != path => {}
+                Err(Not::Missing) => {}
                 Ok(bytes) if bytes.is_empty() && from == path => return Err(Not::Readable("there is nothing in it, and v1 never leaves it so".into())),
                 bytes => fs::write(to, bytes?).map_err(not_made)?,
             }
@@ -67,6 +67,11 @@ impl Database {
         // each was the same all the while, but v1 can have moved something from one to the other in between
         if stamps() != before {
             return Err(Not::Unchanged);
+        }
+        if before[0].is_none() {
+            // (what is only in the log is in no other file)
+            let is_nothing = before.iter().all(Option::is_none);
+            return Err(if is_nothing { Not::Missing } else { Not::Readable("it is gone, and what belongs beside it is there".into()) });
         }
         let open = sqlite::open_copy(&files[0][1]).map_err(|why| Not::Readable(why.to_string()))?;
         Ok(Self { open, _copy: copied })

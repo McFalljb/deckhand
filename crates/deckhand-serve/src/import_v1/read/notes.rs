@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use deckhand_files::read::Links;
 
 use super::fields::At;
-use super::{Entry, Found, Lost, MIB, Not, Unread, bytes, each, here, unchanged};
+use super::{Entry, Found, Lost, MIB, Not, Unread, bytes, each, folder_names, here, own, unchanged};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notes {
@@ -51,12 +51,12 @@ pub struct Forgotten {
     pub id: Option<String>,
 }
 
-/// `folder`: `memory` in the main folder. One that can't be listed isn't one without notes.
+/// `folder`: `memory` in the main folder. One that can't be listed isn't one without notes, nor is a link: v1 takes none here.
 pub fn read(folder: &Path) -> Found<Notes> {
-    let (file, is_notes) = (|name: &str| here(|at| notes(&folder.join(name), at)), |name: &str| name.ends_with(".md"));
+    let file = |name: &str| here(|at| notes(&folder.join(name), at));
     let read = |_: &[String]| Notes {
         user: file("USER.md"),
-        recall: each(&folder.join("recall"), is_notes, notes),
+        recall: recall(&folder.join("recall")),
         archive: here(|at| {
             let archive = notes(&folder.join("ARCHIVE.md"), at)?;
             for note in archive.iter().filter(|note| !note.end.ends_with(')')) {
@@ -67,7 +67,16 @@ pub fn read(folder: &Path) -> Found<Notes> {
         forgotten: here(|at| forgotten(&folder.join("FORGOTTEN.md"), at)),
         folder: folder.into(),
     };
-    here(|at| unchanged(folder, is_notes, at, read))
+    here(|at| own(folder).and_then(|()| unchanged(folder, |name| name.ends_with(".md"), at, read)))
+}
+
+/// Every name in it is of notes, whatever its letters, or is in `left`.
+fn recall(folder: &Path) -> Found<Vec<Entry<Vec<Note>>>> {
+    own(folder)?;
+    let is_notes = |name: &str| name.to_ascii_lowercase().ends_with(".md") && !folder.join(name).is_dir();
+    let mut found = each(folder, is_notes, notes)?;
+    found.left = folder_names(folder, &mut At::default())?.into_iter().filter(|name| !is_notes(name)).collect();
+    Ok(found)
 }
 
 /// What `one` makes of each line that isn't empty. A line has its end, unless it is the last one and has none.
@@ -108,12 +117,17 @@ fn note(line: &str, at: &mut At) -> Option<Note> {
         at.lose("its text has a `]` alone, so what stands before that may have been said of the note");
     }
     let mut note = Note { id: id_of(id.trim())?.into(), text: text.trim().into(), end: end.trim().into(), kind: "fact".into(), version: 1, source: "agent".into(), ..Note::default() };
-    // (what stands there is taken as it is, but two words that have grown together are told)
+    if about.trim().is_empty() || note.text.is_empty() {
+        at.lose("there is nothing in it, or nothing that says what it is");
+    }
+    // (what stands there is taken as it is, but what v1 doesn't write is told: two words can have grown together)
     for word in about.split_whitespace() {
         let (key, value) = word.split_once(':').unwrap_or((word, ""));
         let is_right = match key {
             "refs" => value.split(',').all(|one| one.strip_prefix("sess_").is_some_and(|one| one.bytes().all(|byte| byte.is_ascii_hexdigit() || b"#@-".contains(&byte)))),
-            "trigger" => !value.contains("refs:"),
+            "kind" => ["fact", "preference", "lesson", "project"].contains(&value),
+            "src" => ["user", "user_approved", "agent", "atlas_auto", "tool_output", "web", "job", "pasted"].contains(&value),
+            "trigger" => value.split_once('=').is_some_and(|(of, what)| ["err_sig", "op_class", "path_glob"].contains(&of) && !what.is_empty() && !what.contains("refs:")),
             _ => value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)),
         };
         if !is_right {
@@ -125,7 +139,7 @@ fn note(line: &str, at: &mut At) -> Option<Note> {
             ("src", source) => note.source = source.into(),
             ("project", project) => note.project = project.into(),
             ("trigger", trigger) => note.trigger = trigger.into(),
-            ("refs", refs) => note.refs = refs.split(',').filter(|one| !one.is_empty()).map(Into::into).collect(),
+            ("refs", refs) => note.refs.extend(refs.split(',').filter(|one| !one.is_empty()).map(Into::into)),
             ("v", version) if version.parse().is_ok_and(|version: i64| version > 0) => note.version = version.parse().expect("it is one"),
             _ => at.lose("there is a word before its text that says nothing to v1"),
         }
@@ -143,8 +157,10 @@ fn forgotten(file: &Path, at: &mut At) -> Result<Vec<Forgotten>, Not> {
     let read = lines(file, at, |_, line, at| {
         let (text, id) = without_date(line);
         let is_remark = line.trim_start().starts_with('#');
-        // v1 ends each with a date, an id and a new line. The user can have written one without the first two
-        let is_whole = if line.contains("^mem_") || text != line.trim() { id.is_some() && !text.contains("^mem_") && !is_remark } else { line.ends_with('\n') };
+        // v1 ends each with a date, an id and a new line. The user can have written one without the first two. A text may name another
+        // note, but if such an end is in the middle, two lines have grown together
+        let is_two = text.split_inclusive(')').any(|part| without_date(&format!("-{part}")).1.is_some());
+        let is_whole = if line.contains("^mem_") || text != line.trim() { id.is_some() && !is_two && !is_remark } else { line.ends_with('\n') };
         if !is_whole {
             at.lose("it isn't whole, so nobody knows what was to be forgotten");
         }

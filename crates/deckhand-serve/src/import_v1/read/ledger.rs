@@ -24,9 +24,9 @@ pub struct Ledger {
 
 stored! {
     struct Saved {
-        next_change_id: i64,
-        entries: Vec<Thing>,
-        changes: Vec<Change>,
+        next_change_id: Option<i64>,
+        entries: Option<Vec<Thing>>,
+        changes: Option<Vec<Change>>,
         undo_v1: Option<String>,
     }
     struct Thing {
@@ -81,10 +81,7 @@ pub enum Phase {
     /// It was begun, and nobody knows how far it came.
     Restoring,
     /// It was done, and the files are kept from every other change until somebody has looked at them.
-    Held {
-        from_a_browser: bool,
-        at: i64,
-    },
+    Held,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,9 +89,6 @@ pub struct Member {
     pub change_id: i64,
     /// The thing's id. Empty: nothing in the ledger says whose change it was.
     pub id: String,
-    /// Names in `ledger-backups/`.
-    pub before: String,
-    pub after: String,
 }
 
 impl Undo {
@@ -106,12 +100,17 @@ impl Undo {
 
 pub fn read(data: &Path) -> Found<Ledger> {
     here(|at| {
-        let Saved { entries: mut things, mut changes, undo_v1, .. } = json_at(&data.join(FILE), KIND, at)?;
-        let mut ids = BTreeSet::new();
+        let Saved { next_change_id, entries, changes, undo_v1 } = json_at(&data.join(FILE), KIND, at)?;
+        at.needed("next_change_id", next_change_id);
+        let (mut things, mut changes) = (at.needed("entries", entries), at.needed("changes", changes));
+        let (mut ids, mut numbers) = (BTreeSet::new(), BTreeSet::new());
         for (number, thing) in things.iter_mut().enumerate() {
             at.within(format_args!("entries<{number}>"), |at| {
                 if thing.id.is_empty() || !ids.insert(thing.id.clone()) {
                     at.lose("it has no id, or another one's");
+                }
+                if !numbers.insert(thing.change_id) && thing.change_id != 0 {
+                    at.lose("another one says that it was changed last by the same change");
                 }
                 if !is_hash(&thing.hash) {
                     at.lose("its hash is none");
@@ -137,73 +136,39 @@ pub fn read(data: &Path) -> Found<Ledger> {
     })
 }
 
-/// The register: a hash of all that follows, then the groups with `;` between them. Each is a hash of what its files were when it was made,
-/// a letter for its phase, and its members.
+/// The register: a hash of all that follows, then the groups with `;` between them. Each is a hash, a letter for its phase, and its
+/// members. (Whether that hash is right, v1 asks before it undoes something. v2 doesn't undo anything of v1's.)
 fn undos(register: &str, things: &[Thing], changes: &[Change]) -> Option<Vec<Undo>> {
     let (sum, groups) = register.split_at_checked(64)?;
     let mut seen = BTreeSet::new();
     let mut undo = |group: &str| {
         let (head, rows) = group.split_once(',')?;
-        let (identity, phase) = head.split_at_checked(64).filter(|(identity, _)| is_hash(identity))?;
+        let (_, phase) = head.split_at_checked(64).filter(|(identity, _)| is_hash(identity))?;
         let phase = match phase.split_at_checked(1)? {
             ("A", "") => Phase::Available,
             ("D", "") => Phase::Denied,
             ("R", "") => Phase::Restoring,
-            (by @ ("H" | "W"), at) => Phase::Held { from_a_browser: by == "W", at: at.parse().ok().filter(|at| *at > 0)? },
+            ("H" | "W", at) if at.parse().is_ok_and(|at: i64| at > 0) => Phase::Held,
             _ => return None,
         };
-        let (mut members, mut seal, mut fits) = (vec![], String::from("deckhand-undo-v1:"), true);
+        let (mut members, mut fits) = (vec![], true);
         for row in rows.split(',') {
             let [number, act, action, before, after] = row.split(':').collect::<Vec<_>>().try_into().ok()?;
-            let (change_id, act, action) = (number.parse().ok().filter(|id| *id > 0)?, act.parse::<u8>().ok().filter(|act| *act < 6)?, action.parse::<u8>().ok().filter(|action| *action < 5)?);
-            if !is_backup(before) || !is_backup(after) || !seen.insert(change_id) {
+            let change_id = number.parse().ok().filter(|id| *id > 0)?;
+            let is_below = |number: &str, end: u8| number.parse::<u8>().is_ok_and(|number| number < end);
+            if !is_below(act, 6) || !is_below(action, 5) || !is_backup(before) || !is_backup(after) || !seen.insert(change_id) {
                 return None;
             }
             let thing = things.iter().find(|thing| thing.change_id == change_id);
             // while it goes on, only the register has the names of the backups
             let named = if matches!(phase, Phase::Available | Phase::Denied) { (before, after) } else { ("", "") };
             fits &= thing.is_some_and(|thing| (&*thing.prev_snapshot_path, &*thing.snapshot_path) == named);
-            if let Some(thing) = thing {
-                seal += &format!("{act}:{action}:{}", as_v1_writes(&Thing { prev_snapshot_path: before.into(), snapshot_path: after.into(), ..thing.clone() }));
-            }
             let id = thing.map(|thing| &thing.id).or_else(|| Some(&changes.iter().find(|change| change.change_id == change_id)?.entry_id));
-            members.push(Member { change_id, id: id.cloned().unwrap_or_default(), before: before.into(), after: after.into() });
+            members.push(Member { change_id, id: id.cloned().unwrap_or_default() });
         }
-        Some(Undo { phase, is_blocked: phase != Phase::Denied && !(fits && hash(&seal) == identity), members })
+        Some(Undo { phase, is_blocked: phase != Phase::Denied && !fits, members })
     };
     if hash(groups) == sum { groups.split(';').map(&mut undo).collect() } else { None }
-}
-
-/// Byte for byte: the hash of a group is one of these.
-fn as_v1_writes(thing: &Thing) -> String {
-    let mut text = String::from("{");
-    let mut put = |key: &str, value: &str| {
-        text += &format!("\"{key}\":\"");
-        for letter in value.chars() {
-            match letter {
-                '"' | '\\' => text.extend(['\\', letter]),
-                '\n' => text += "\\n",
-                '\r' => text += "\\r",
-                '\t' => text += "\\t",
-                '\0'..' ' | '\u{7f}' | '\u{2028}' | '\u{2029}' => text += &format!("\\u{:04x}", u32::from(letter)),
-                letter => text.push(letter),
-            }
-        }
-        text += "\",";
-    };
-    for (key, value) in [("id", &thing.id), ("kind", &thing.kind), ("path", &thing.path), ("hash", &thing.hash), ("status", &thing.status), ("who", &thing.who), ("why", &thing.why)] {
-        put(key, value);
-    }
-    put("diff_summary", &thing.diff_summary);
-    put("prev_hash", &thing.prev_hash);
-    put("prev_snapshot_path", &thing.prev_snapshot_path);
-    let before = Some(&thing.pre_oob_status).filter(|before| thing.status == "out_of_band" && *before != "active");
-    for (key, value) in [("snapshot_path", Some(&thing.snapshot_path)), ("last_oob", Some(&thing.last_oob)), ("pre_oob_status", before)] {
-        if let Some(value) = value.filter(|value| !value.is_empty()) {
-            put(key, value);
-        }
-    }
-    format!("{text}\"ts\":{},\"change_id\":{}}}", thing.ts, thing.change_id)
 }
 
 pub fn hash(text: &str) -> String {

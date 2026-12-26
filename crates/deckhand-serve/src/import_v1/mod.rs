@@ -40,13 +40,13 @@ impl Places {
 }
 
 /// Whether a path is one of the real user's things, **in a build for tests:** there nothing of theirs is opened or listed, whatever a
-/// made-up workspace names and wherever a link leads.
+/// made-up workspace names and wherever a link leads. If nobody can tell who that is, everything is.
 fn is_real(path: &Path) -> bool {
     static KNOWN: LazyLock<Option<(PathBuf, [PathBuf; 2])>> = LazyLock::new(|| {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
         Some((real(&places::account()?.home), [real(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))), real(&std::env::temp_dir())]))
     });
-    cfg!(debug_assertions) && KNOWN.as_ref().is_some_and(|(home, made_up)| is_theirs(path, home, made_up))
+    cfg!(debug_assertions) && KNOWN.as_ref().is_none_or(|(home, made_up)| is_theirs(path, home, made_up))
 }
 
 /// Whether it is below their home, but not where tests make theirs up. (As it is written comes first: then it isn't even looked at.)

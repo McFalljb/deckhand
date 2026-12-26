@@ -44,6 +44,13 @@ impl At {
             Some(value) => self.within(format_args!(".{key}"), |at| T::stored(value, at)).unwrap_or_default(),
         }
     }
+    /// What v1 always writes. `None`: it is told that it isn't there, if nothing else is told of it.
+    pub fn needed<T: Default>(&mut self, key: &str, value: Option<T>) -> T {
+        if value.is_none() && self.lost.iter().all(|lost| lost.what != key) {
+            self.within(key, |at| at.lose("it isn't there"));
+        }
+        value.unwrap_or_default()
+    }
     /// The keys that nobody asked for.
     pub fn leave(&mut self, map: Map<String, Value>) {
         for key in map.keys() {

@@ -322,7 +322,7 @@ fn wrong_notes(v1: &V1, want: &Value) -> Vec<String> {
     };
     let notes = &notes.it;
     let files = [("USER.md".to_owned(), &notes.user)].into_iter().chain(notes.recall.as_ref().unwrap().it.iter().map(|file| (format!("recall/{}", file.name), &file.holds)));
-    let (mut found, mut unreadable, mut forgotten) = (Map::new(), Map::new(), vec![]);
+    let (mut found, mut tags, mut unreadable, mut forgotten) = (Map::new(), Map::new(), Map::new(), vec![]);
     for (name, file) in files {
         let (all, lost) = file.as_ref().map_or((vec![], json!("all")), |here| {
             let number = |lost: &deckhand_serve::import_v1::read::Lost| lost.what.strip_prefix("line ").unwrap().parse::<i64>().unwrap();
@@ -341,11 +341,17 @@ fn wrong_notes(v1: &V1, want: &Value) -> Vec<String> {
             about["locked"] = json!(note.is_locked);
             about["error"] = json!(note.trigger);
             about["refs"] = json!(note.refs);
+            tags.insert(note.id.clone(), json!([note.kind, note.project]));
             forgotten.push(v1.is_forgotten(&note.text, Some(&note.id)));
             found.insert(note.id, about);
         }
     }
-    let mut wrong: Vec<_> = [is("the notes", found.into(), &want["notes"]), is("what isn't one", unreadable.into(), &want["notes_unreadable"])].into_iter().flatten().collect();
+    let tags_of: Map<_, _> = found.keys().map(|id| (id.clone(), want["note_tags"][id].clone())).collect();
+    let mut wrong: Vec<_> =
+        [is("the notes", found.into(), &want["notes"]), is("their kinds and projects", tags.into(), &tags_of.into()), is("what isn't one", unreadable.into(), &want["notes_unreadable"])]
+            .into_iter()
+            .flatten()
+            .collect();
     let archive = &notes.archive.as_ref().unwrap().it;
     let is_known = want["notes_archived"] != GONE;
     if is_known {
@@ -709,11 +715,16 @@ fn damaged_at_random(cases: u32) {
     assert!(files.len() > 25, "{files:?}");
     let aside = fixture.path().join("aside");
     // (the test itself changes the times of folders)
-    let files_in = |top: &Path| tree(top, false).into_iter().filter(|(_, about)| about.0 & 0o170000 != 0o040000).collect::<Tree>();
+    let all_in = |top: &Path| {
+        let mut tree = tree(top, true);
+        tree.values_mut().filter(|about| about.0 & 0o170000 == 0o040000).for_each(|about| (about.1, about.2, about.3) = (0, 0, 0));
+        tree
+    };
+    // (all bytes each time take three times as long)
     // (half of them on the one file that has the most)
     let file = prop_oneof![Just(None), any::<prop::sample::Index>().prop_map(Some)];
     let config = ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() };
-    proptest!(config, |(file in file, damage in damage(), looks_over_all in prop::bool::weighted(0.025))| {
+    proptest!(config, |(file in file, damage in damage(), looks_over_all in prop::bool::weighted(0.15))| {
         let path = file.map_or(fixture.path().join("data/workspace.json"), |file| file.get(&files).clone());
         let bytes = fs::read(&path).unwrap();
         fs::rename(&path, &aside).unwrap(); // (so its times and its number stay)
@@ -730,9 +741,9 @@ fn damaged_at_random(cases: u32) {
             Damage::Link { leads_nowhere } => { symlink(if *leads_nowhere { Path::new("/nowhere/at/all") } else { &aside }, &path).unwrap(); false }
             Damage::Locked => { fs::write(&path, &bytes).unwrap(); fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap(); false }
         };
-        let before = looks_over_all.then(|| files_in(fixture.path())); // (it takes longer than all the rest)
+        let before = looks_over_all.then(|| all_in(fixture.path()));
         let v1 = std::panic::catch_unwind(|| fixture.read());
-        let after = looks_over_all.then(|| files_in(fixture.path()));
+        let after = looks_over_all.then(|| all_in(fixture.path()));
         let _ = fs::remove_file(&path);
         fs::rename(&aside, &path).unwrap();
         let v1 = v1.expect("whatever is in a file, reading it ends with an answer");

@@ -60,7 +60,10 @@ pub fn read(data: &Path, scratch: &Path) -> Found<Timelines> {
 impl Timeline {
     /// v1 can tell that a timeline is whole (`memory_tree_check`). This says what it lacks.
     fn check(&self, at: &mut At) {
-        let all = self.entries.last_key_value().map_or(0, |(last, _)| last.saturating_add(1));
+        let all = self.entries.last_key_value().map_or(0, |(last, _)| last.saturating_add(1).max(0));
+        if self.entries.keys().any(|number| *number < 0) || self.blocks.values().any(|block| block.revision < 0) {
+            at.lose("there is a number below 0 in it");
+        }
         let widths = (0..63).map(|power| 1_i64 << power).take_while(|width| *width <= all);
         let places = widths.flat_map(|width| (0..=all - width).step_by(width as usize).map(move |first| (first, width)));
         let is_there = |(first, width): &(i64, i64)| if *width == 1 { self.entries.contains_key(first) } else { self.blocks.contains_key(&(*first, *width)) };

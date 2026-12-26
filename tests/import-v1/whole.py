@@ -348,6 +348,7 @@ def expected(d):
         "jobs_paused_all": d["jobs_paused_all"], "spent": round(sum(r["cost"] for r in runs), 6), "job_without_note": d["job_without_note"],
         "notes": {i: {"owner": x.get("owner", "everyone"), "pinned": f == "USER.md", "text": text, "v": x.get("v", 1), "src": x["src"], "locked": x.get("locked", False),
                       "error": x.get("trigger", ""), "refs": x.get("refs", [])} for i, f, _, _, text, x in notes(d) if f != "ARCHIVE.md"},
+        "note_tags": {i: [kind, x.get("project", "")] for i, f, _, kind, _, x in notes(d) if f != "ARCHIVE.md"},  # what v1 says of them; v2 need not
         "notes_archived": {i: text for i, f, _, _, text, x in notes(d) if f == "ARCHIVE.md" and not x.get("fingerprint")},
         "notes_in_the_backup_only": {i: text for i, _, _, _, text, x in notes(d) if x.get("fingerprint")},  # in no note, no history and no search
         "notes_unreadable": {},  # file: the lines, or "all"

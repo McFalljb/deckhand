@@ -32,6 +32,7 @@ deckhand-trust.workspace = true
 hyper-util.workspace = true
 hyper.workspace = true
 libc.workspace = true
+notify.workspace = true
 process-wrap.workspace = true
 quinn.workspace = true
 rustix.workspace = true

@@ -189,7 +189,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
   | `policy` | – | | `acp_harness` | activity harness acp |
   | `terminal` | settings | | `sessions` | settings workspace docs terminal launch activity library harness |
   | `launch` | policy terminal | | `mail` | workspace activity harness sessions |
-  | `workspace` | settings policy | | `viewer` | workspace docs sessions |
+  | `workspace` | settings policy launch | | `viewer` | workspace docs sessions |
   | `ledger` | policy workspace | | `tabhost` | workspace terminal activity sessions |
   | `docs` | workspace | | `comments` | docs activity harness sessions tabhost |
   | `activity` | settings terminal | | `web` | docs activity sessions tabhost |
@@ -209,7 +209,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 - **TigerStyle guides, it isn't a gate** (user, 2026-12-23). About 70 lines is where one asks whether a function does more than one thing. Reviewers judge that; no tool refuses a build for it.
 - **Binary names stay.** `deckhand-core` (holder) and `deckhand-core-serve` keep their signing identity `dev.deckhand.core`, so macOS privacy grants should carry over (W2-B checks that first, U4).
 - **Two release profiles.** Cargo can't set `panic` per package, so `[profile.release-cli]` inherits `release` and adds `panic = "abort"`. Only `cargo build --profile release-cli -p deckhand-cli` uses it, and packaging takes the CLI from `target/release-cli/`. Everything else is built with `release`, which unwinds. `deckhand-core`, `-serve`, `-holder` and `-plugin-host` refuse to compile under `cfg(panic = "abort")`.
-- **`transport.rs` and `watcher.rs`** move into the window's `deckhand-core-client`. The window stays the file watcher while attached; `deckhand-serve` watches when none is.
+- **`transport.rs` and `watcher.rs`** move into the window's `deckhand-core-client`. `deckhand-serve` watches the folders that somebody looks at, whether a window is there or not; what the window watches is for itself.
 
 **Boundary check** (`scripts/check-rust-boundary.sh`, new; replaces `scripts/check-core-boundary.sh`). It runs `cargo tree -e normal,build --target all` per package, and each rule has a planted violation:
 

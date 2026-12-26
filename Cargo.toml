@@ -66,6 +66,7 @@ sha2 = "0.11.3"
 
 # the system
 libc = "0.2.192"
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] } # what changes in the user's folders, as in the window
 process-wrap = { version = "11.1.0", default-features = false, features = ["process-group", "std"] }
 rustix = { version = "1.1.7", features = ["event", "fs", "net", "pipe", "process", "pty", "stdio", "termios", "time"] }
 security-framework = "3.7.0"

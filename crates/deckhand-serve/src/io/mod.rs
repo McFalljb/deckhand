@@ -5,6 +5,7 @@ pub mod files;
 pub mod logs;
 pub mod programs;
 pub mod store;
+pub mod watch;
 pub mod workers;
 
 use std::{
@@ -25,7 +26,7 @@ use deckhand_os::{
 use deckhand_protocol::{error::Refusal, frame::Channel, text::Wall};
 use rustix::process::Pid;
 
-use self::{logs::Logs, store::Store, workers::Workers};
+use self::{logs::Logs, store::Store, watch::Eyes, workers::Workers};
 
 /// The link to the session holder. It is told of every commit, and what [`Holder::tell_holder`] gives it later comes later.
 pub trait HolderLink: Holder {
@@ -41,6 +42,7 @@ pub struct World<B, H> {
     /// The loop has a copy, for what comes of the jobs.
     pub workers: Workers,
     pub logs: Logs,
+    pub eyes: Eyes,
     pub bus: B,
     pub holder: H,
 }
@@ -93,8 +95,9 @@ impl<B, H: HolderLink> Holder for World<B, H> {
     }
 }
 impl<B, H> Watch for World<B, H> {
-    /// Nobody looks yet.
-    fn watches(&mut self, _: &BTreeSet<Place>) {}
+    fn watches(&mut self, folders: &BTreeSet<Place>) {
+        self.eyes.watches(folders);
+    }
 }
 impl<B, H> Log for World<B, H> {
     fn note(&mut self, line: &str) {

@@ -18,6 +18,10 @@ allow = [
   "Zlib",
 ]
 unused-allowed-license = "deny"
+exceptions = [
+  # what changes in the user's folders; the window has it, too. CC0 gives up every right that it can, and asks for nothing
+  { allow = ["CC0-1.0"], crate = "notify" },
+]
 
 [bans]
 multiple-versions = "allow" # crates we don't choose move at their own pace; ours are below

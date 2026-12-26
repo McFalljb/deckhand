@@ -68,7 +68,7 @@ struct Known {
 
 fn the_last_has_it(steps: impl IntoIterator<Item = Does>) -> Result<(), TestCaseError> {
     let mut desk = Desk::new();
-    let scripts = [1, 2].map(|_| desk.program(Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere }));
+    let scripts = [1, 2].map(|_| desk.program(Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: always() }));
     let (epoch, run) = (scripts[0].epoch, 7);
     let mut known: Option<Known> = None;
     let mut links: Vec<(LinkId, Is)> = vec![];
@@ -251,7 +251,7 @@ fn a_message_that_cant_be_read_costs_only_itself() {
             r#"{"type":"hello"}"#.into(),
             format!(r#"{{"type":"hello"{reused}}}"#),
             // Said as it should be, by whoever it isn't for.
-            if client.welcome.caller.is_user() { "7".into() } else { r#"{"type":"terminal.attach","tab":"tab_1","formats":["vt"]}"#.into() },
+            if client.welcome.caller.is_user() { "7".into() } else { r#"{"type":"terminal.attach","tab":"tab_1","attach":1,"formats":["vt"]}"#.into() },
         ];
         for (message, answers) in goes_on {
             let (store, notes) = (desk.there.0.borrow().store.clone(), desk.there.0.borrow().notes.len());
@@ -952,6 +952,40 @@ fn a_question_says_what_its_reader_may_answer() {
     assert!(each.iter().all(|times| *times > 20), "{each:?}");
 }
 
+/// In the reply and in the view, for every command that there is: one whose question can't be read would cost its reader the whole
+/// view.
+#[test]
+fn every_command_that_waits_for_a_yes_is_named_to_whoever_reads_it() {
+    let [window, .., agent, script, _, _, plugin] = &everybody()[..] else { panic!() };
+    let mut desks = Desks::new();
+    let mut askers = [window, agent, script, plugin].map(|who| desks.comes(who));
+    let views = vec![Selector::View(deckhand_protocol::view::OneView { view: ViewName::Confirmations })];
+    let said = desks.says(askers[0].link, write(&ClientMessage::ViewSubscribe(ViewSubscribe { views })));
+    said.into_iter().for_each(|message| _ = sees(&mut askers[0], message));
+    let (mut never, mut of_a_machine) = (vec![], vec![]);
+    for (name, command) in crate::policy::matrix::commands::one_of_each() {
+        let Some(asker) = askers.iter_mut().find(|it| it.welcome.commands.contains(&OrNew::Known(name))) else {
+            of_a_machine.push(name);
+            continue;
+        };
+        desks.core.ask_first(name, Some("Something would be lost."));
+        let said = desks.asks(asker, command);
+        desks.core.ask_first(name, None);
+        let Said::NeedsConfirmation(told) = said else {
+            never.push(name);
+            continue;
+        };
+        let (ask, read) = desks.question(&mut askers[0]).unwrap_or_else(|| panic!("the window isn't asked about {name}"));
+        assert_eq!((ask, &read.command), (told.ask, &OrNew::Known(name)));
+        assert!(!read.summary.as_str().is_empty(), "{name}");
+        desks.core.decide(ask, false).unwrap();
+        assert_eq!(desks.question(&mut askers[0]), None, "{name}");
+    }
+    assert_eq!(of_a_machine, [CommandName::ConversationReceiveCopy], "nobody here may do it");
+    // (they answer a question, or ask what became of a request)
+    assert_eq!(never, [CommandName::ConfirmAccept, CommandName::ConfirmCancel, CommandName::RequestCancel, CommandName::RequestOutcome]);
+}
+
 /// One of each kind there is, each named by the one before. So a new kind doesn't build until it has its place here, and is
 /// tried below.
 fn kinds() -> impl Iterator<Item = Caller> {
@@ -984,7 +1018,7 @@ fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
             Caller::Plugin { .. } => tokens::Gets::Plugin { package: Sha256([5; 32]), may: PluginCapability::ALL.into() },
             _ => tokens::Gets::Nothing,
         };
-        desk.does(|cx| _ = tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: tokens::Good::Anywhere }));
+        desk.does(|cx| _ = tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: always() }));
         desk.core.clients.0.insert(run, Client::from_before(caller.clone(), StoreEpoch(1), Moment(u64::MAX)));
         runs.insert(run, caller);
     }

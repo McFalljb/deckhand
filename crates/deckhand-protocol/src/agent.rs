@@ -2,16 +2,17 @@
 
 use std::{fmt, str::FromStr};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::SerializeMap};
 
 use crate::{
     activity::{ActivityState, Exit, Outcome, TOO_MANY_WARNINGS},
     caller::{AgentRole, Placement},
     command::agents::ActionItem,
     id::{AgentId, AskId, AttachmentId, BadId, ConversationId, HasIds, MailId, SeeId, SessionId, TabId, TaskId},
-    limits::WARNINGS_MAX,
-    macros::{args, checked, choice, one_of, union, wire},
-    number::Count,
+    json::{Fields, Object},
+    limits::{MATCHED_MAX, WARNINGS_MAX},
+    macros::{args, by_fields, checked, choice, one_of, union, wire},
+    number::{Count, TimerMs},
     text::{HarnessId, HostPath, Line, Text, Wall},
 };
 
@@ -139,8 +140,6 @@ args! {
     /// A subagent is asked for and has no id yet: what is said here is of the next task of this type to begin, or
     /// of the one that just did.
     pub struct SubagentAskedFact { agent_type: Line, title: Line ; model: Line }
-    /// It did something. `tool`: what a subagent is using.
-    pub struct TaskOutputFact { task: Line ; tool: Line }
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     /// `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
     /// run in front of the turn.
@@ -165,10 +164,18 @@ args! {
     pub struct CommentsTakenFact { attachment: AttachmentId }
 }
 checked! {
+    /// It did something. `tool`: what a subagent is using. `matched`: the lines that its agent watches for, which it is told of
+    /// (`MatchedNews`), at most 20 in one report. `more_matched`: so many others did, too.
+    pub struct TaskOutputFact { task: Line ; tool: Line, matched: Vec<Line>, more_matched: Count }
     /// `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
     /// `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
     /// agent did. `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
     pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, output: Text, warnings: Vec<Line>, file: HostPath }
+}
+impl TaskOutputFact {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.matched.as_ref().is_none_or(|all| all.len() <= MATCHED_MAX) { Ok(()) } else { Err("there are more than 20 lines in `matched`") }
+    }
 }
 impl TaskEndedFact {
     pub fn check(&self) -> Result<(), &'static str> {
@@ -206,11 +213,12 @@ args! {
     pub struct WaitTask { task: TaskId }
     pub struct WaitAgent { agent: AgentRef }
     pub struct WaitMail { mail: MailId }
-    pub struct WaitTime { ms: Count }
+    pub struct WaitTime { ms: TimerMs }
 }
 union! {
     "kind"
-    /// Something that ends a `wait`. Without any, everything the caller started does.
+    /// Something that ends a `wait`. Without any, everything the caller started does. `Task`: one of the caller's own, or the
+    /// agent that this line of theirs is (`TaskRow::agent`).
     pub enum WaitFor {
         Task(WaitTask) = "task",
         Agent(WaitAgent) = "agent",
@@ -222,12 +230,22 @@ union! {
 wire! {
     pub struct TaskNews { task: TaskRow }
     pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text }
-    pub struct ReplyNews { mail: MailId, from: AgentId, text: Text }
-    pub struct MailNews { mail: MailId, from: AgentId, title: Line, text: Text, expects_reply: bool }
-    pub struct AnswerNews { ask: AskId, answer: Text }
+    /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
+    pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
+    /// `images`: how many pictures there are. `agent.inbox` has them.
+    pub struct MailNews { mail: MailId, from: Sender, text: Text, expects_reply: bool ; images: Count }
+    /// Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.
+    pub struct Sender { agent: AgentId, harness: HarnessId, title: Line ; tab: TabId, conversation: ConversationId }
+    /// The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want
+    /// to answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each
+    /// stands what was `chosen`. `text_gone`: they had written something, and Deckhand doesn't keep it once the agent was shown it.
+    pub struct AnswerNews { ask: AskId, question: Text, chosen: Vec<Line> ; text: Text, part: u32, parts: u32, text_gone: bool }
     /// The user answered a question that didn't wait (`action_item.set`).
     pub struct ItemNews { item: ActionItem }
     pub struct TimeNews {}
+    /// Too much waited for this agent, so the oldest of it went: so many pieces of news. No answer and no message that expects one was
+    /// among them.
+    pub struct LeftOutNews { count: Count }
     /// Since then nothing was seen of a task that runs: it printed nothing and used no computing time.
     pub struct StalledNews { task: TaskRow, since: Wall }
     /// Of what the caller watched. Without `happened` nothing of it did: the watch ended, since nobody can follow
@@ -236,14 +254,67 @@ wire! {
     /// Of an agent that the caller started and may not see any more, this is all that they hear: that it ended. Without a title.
     pub struct WatchNews { what: Watched ; title: Line, happened: WatchedFor, result: Text }
     /// `seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice
-    /// only with the same number.
-    pub struct News { seq: Count, at: Wall, news: NewsItem }
+    /// only with the same number. `quiet`: it begins no turn and ends no `wait` for something else. It goes along with the next one
+    /// that isn't, with the agent's next prompt, or with the answer to its next `wait`.
+    pub struct News { seq: Count, at: Wall, news: NewsItem ; quiet: bool }
+}
+choice! {
+    /// Why nobody answers a question to another agent.
+    pub enum NoReply {
+        /// Not in the time that it had.
+        Expired,
+        /// Whoever was asked won't, or the user keeps it from them.
+        Declined,
+        /// They have ended, or are in another conversation.
+        Gone,
+    }
+}
+one_of! {
+    pub enum Reply {
+        Text(Text) = "text",
+        /// None comes, and why.
+        Without(NoReply) = "without",
+    }
+}
+/// What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "export", derive(ts_rs::TS, schemars::JsonSchema))]
+pub struct ReplyNews {
+    pub mail: MailId,
+    pub from: AgentId,
+    #[cfg_attr(feature = "export", serde(flatten))]
+    pub reply: Reply,
+}
+impl Object for ReplyNews {
+    fn from_fields(mut fields: Fields) -> Result<Self, serde_json::Error> {
+        Ok(Self { mail: fields.needed("mail")?, from: fields.needed("from")?, reply: Reply::from_fields(fields)? })
+    }
+    fn put_fields<M: SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {
+        to.serialize_entry("mail", &self.mail)?;
+        to.serialize_entry("from", &self.from)?;
+        self.reply.put_fields(to)
+    }
+}
+by_fields!(ReplyNews);
+impl HasIds for ReplyNews {
+    fn each_id(&mut self, see: SeeId<'_>) {
+        self.mail.each_id(see);
+        self.from.each_id(see);
+    }
+}
+#[cfg(test)]
+impl crate::sample::Sample for ReplyNews {
+    fn sample(from: &mut crate::sample::Source) -> Self {
+        use crate::sample::Sample;
+        Self { mail: Sample::sample(from), from: Sample::sample(from), reply: Sample::sample(from) }
+    }
 }
 union! {
     "kind"
     /// Something an agent is told, by `wait` or as a notice, never both.
     pub enum NewsItem {
         Task(TaskNews) = "task",
+        Matched(MatchedNews) = "matched",
         Agent(AgentNews) = "agent",
         Reply(ReplyNews) = "reply",
         Mail(MailNews) = "mail",
@@ -252,15 +323,15 @@ union! {
         Time(TimeNews) = "time",
         Stalled(StalledNews) = "stalled",
         Watch(WatchNews) = "watch",
+        LeftOut(LeftOutNews) = "left_out",
     }
 }
 impl WaitFor {
-    /// Whether this is what was waited for. `who`: which agent the waiting one means.
-    pub fn is_ended_by(&self, news: &NewsItem, who: impl Fn(AgentRef) -> Option<AgentId>) -> bool {
+    /// Whether this is what was waited for. `who`: which agent it means, by the name that it has, or as the line of a task.
+    pub fn is_ended_by(&self, news: &NewsItem, who: impl Fn(&Self) -> Option<AgentId>) -> bool {
         match (self, news) {
-            (Self::Task(wait), NewsItem::Task(news)) => wait.task == news.task.task,
-            (Self::Task(wait), NewsItem::Stalled(news)) => wait.task == news.task.task,
-            (Self::Agent(wait), NewsItem::Agent(AgentNews { agent, .. }) | NewsItem::Watch(WatchNews { what: Watched::Agent(agent), .. })) => who(wait.agent) == Some(*agent),
+            (Self::Task(wait), NewsItem::Task(TaskNews { task }) | NewsItem::Stalled(StalledNews { task, .. }) | NewsItem::Matched(MatchedNews { task, .. })) => wait.task == task.task,
+            (Self::Task(_) | Self::Agent(_), NewsItem::Agent(AgentNews { agent, .. }) | NewsItem::Watch(WatchNews { what: Watched::Agent(agent), .. })) => who(self) == Some(*agent),
             (Self::Agent(wait), NewsItem::Watch(WatchNews { what: Watched::Tab(tab), .. })) => wait.agent == AgentRef::Tab(*tab),
             (Self::Reply(wait), NewsItem::Reply(news)) => wait.mail == news.mail,
             (Self::Time(_), NewsItem::Time(_)) => true,
@@ -307,6 +378,7 @@ choice! {
 }
 one_of! {
     /// An agent, or a tab in which there is none.
+    #[derive(Copy)]
     pub enum Watched {
         Agent(AgentId) = "agent",
         Tab(TabId) = "tab",

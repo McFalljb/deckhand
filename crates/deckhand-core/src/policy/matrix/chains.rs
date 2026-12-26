@@ -1,5 +1,5 @@
 //! A starts B, and B starts C. Meanwhile the user changes what they chose, one of them goes on in another project, is forgotten or
-//! left behind, and a choice can't be read any more: everything that can happen, in every order, each core beginning where the
+//! left behind, a link is taken away, and a choice can't be read any more: everything that can happen, in every order, each core beginning where the
 //! last one ended. A can be from another machine, which gives it less there, or nothing, and more again.
 //!
 //! **What the plan promises (§3.13), and all that is held here: whatever an agent starts may at no moment do more than the agent
@@ -31,13 +31,22 @@ use super::{
 const ALL: [u64; 3] = [1, 2, 3];
 /// Where somebody from another machine is: in no project, and equally far from all.
 const NOWHERE: u64 = 9;
-/// 1 and 2 are linked, and 2 and 3 are. So 3 isn't linked to 1.
-const fn apart(one: u64, other: u64) -> Reach {
+/// 1 and 2 are linked, and 2 and 3 are, until the user takes that away. So 3 isn't linked to 1.
+fn apart(store: &Store, one: u64, other: u64) -> Reach {
     match one.abs_diff(other) {
         0 => Reach::SameProject,
-        1 => Reach::LinkedProjects,
+        1 if !store.contains_key(&unlinked()) => Reach::LinkedProjects,
         _ => Reach::AllLocal,
     }
+}
+/// (No row of the core's: every core is told anew what is linked.)
+fn unlinked() -> (String, String) {
+    ("unlinked".into(), String::new())
+}
+fn room(store: &Store) -> Room {
+    let mut room = Room::new(&changes(store));
+    room.near([(1, 2, apart(store, 1, 2)), (2, 3, apart(store, 2, 3))]);
+    room
 }
 
 // ---- what can happen
@@ -50,6 +59,8 @@ enum It {
     /// The first one's own machine gives it this preset there now, or doesn't let it out any more (`None`).
     AtHome(Option<Level>),
     Forgotten(u64),
+    /// The user links the projects, or takes both links away.
+    Links(bool),
     Chooses(Choice),
     /// What the user chose for project 2.
     CantBeRead,
@@ -77,7 +88,7 @@ enum Choice {
 fn events() -> Vec<It> {
     let starts = [(2, How::AsItIs, 1), (2, How::Beside, 2), (2, How::WithLess, 3), (3, How::Beside, 1), (3, How::AsItIs, 2), (3, How::ForAJob, 3)];
     let chooses = [Choice::Strict, Choice::Free, Choice::NoFiles, Choice::Little, Choice::Much];
-    let others = [It::GoesOn(1, 2), It::GoesOn(2, 3), It::GoesOn(3, 1), It::Forgotten(1), It::Forgotten(2), It::CantBeRead];
+    let others = [It::GoesOn(1, 2), It::GoesOn(2, 3), It::GoesOn(3, 1), It::Forgotten(1), It::Forgotten(2), It::Links(false), It::Links(true), It::CantBeRead];
     let at_home = [Some(Level::Strict), Some(Level::Free), None].map(It::AtHome);
     starts.map(|(n, how, at)| It::Starts(n, how, at)).into_iter().chain(chooses.map(It::Chooses)).chain(others).chain(at_home).collect()
 }
@@ -133,25 +144,26 @@ fn changes(store: &Store) -> Vec<Change> {
     let ours = ["policy", "agent_origins"].map(|table| store.iter().filter(move |((of, _), _)| of == table).map(move |((_, key), row)| Change { table, key: key.clone(), row: Some(row.clone()) }));
     ours.into_iter().flatten().collect()
 }
-fn left(room: &Room) -> Store {
-    room.desk.there.0.borrow().store.iter().filter(|((table, _), _)| ["policy", "agent_origins"].contains(&&**table)).map(|(key, row)| (key.clone(), row.clone())).collect()
+fn left(room: &Room, before: &Store) -> Store {
+    let unlinked = before.get_key_value(&unlinked()).map(|(key, row)| (key.clone(), row.clone()));
+    room.desk.there.0.borrow().store.iter().filter(|((table, _), _)| ["policy", "agent_origins"].contains(&&**table)).map(|(key, row)| (key.clone(), row.clone())).chain(unlinked).collect()
 }
 
 /// What is there after it. `None`: it can't happen now, or the core refused it.
 fn after(store: &Store, it: It, met: &mut BTreeMap<&'static str, usize>) -> Option<Store> {
-    let room = || Room::new(&changes(store));
+    let room = || room(store);
     // As in a command: refused, nothing of it stays. (What is left of that room isn't looked at.)
     let mut begins = |n: u64, origin: Origin, [well, badly]: [&'static str; 2]| {
         let (mut room, mut result) = (room(), None);
         room.desk.does(|cx| result = Some(super::begins(cx, id(store, n), origin)));
         let has_begun = result.expect("it was tried").is_ok();
         *met.entry(if has_begun { well } else { badly }).or_default() += 1;
-        has_begun.then(|| left(&room))
+        has_begun.then(|| left(&room, store))
     };
     match it {
         It::Starts(n, how, at) => {
             let from = lives(store, n - 1).filter(|_| origin(store, n).is_none())?;
-            let place = if how != How::Beside && from == at { Reach::OwnSession } else { apart(from, at) };
+            let place = if how != How::Beside && from == at { Reach::OwnSession } else { apart(store, from, at) };
             let some = BTreeMap::from([(Capability::Files, Decision::Ask), (Capability::Workspace, Decision::Allow)]);
             let less = Bounds { level: Level::Balanced, control: Control::OwnWork, capabilities: some, ..Bounds::none() };
             let asked = (how == How::WithLess).then(|| Box::new(less));
@@ -175,18 +187,27 @@ fn after(store: &Store, it: It, met: &mut BTreeMap<&'static str, usize>) -> Opti
                 assert!(most <= level, "{n} has {most:?} while the visitor has {level:?} at home");
             }
             *met.entry(if level.is_some() { "may something else at home" } else { "isn't let out any more" }).or_default() += 1;
-            Some(left(&room))
+            Some(left(&room, store))
         }
         It::Forgotten(n) => {
             lives(store, n)?;
             let mut room = room();
             room.desk.does(|cx| forgotten(cx, &id(store, n)));
-            Some(left(&room))
+            Some(left(&room, store))
+        }
+        It::Links(are_linked) => {
+            let mut store = store.clone();
+            if are_linked {
+                drop(store.remove(&unlinked()))
+            } else {
+                drop(store.insert(unlinked(), String::new()))
+            }
+            Some(store)
         }
         It::Chooses(choice) => {
             let mut room = room();
             choice.sets().into_iter().for_each(|set| room.sets(set));
-            Some(left(&room))
+            Some(left(&room, store))
         }
         It::CantBeRead => {
             let mut store = store.clone();
@@ -282,8 +303,7 @@ fn judge(store: &Store, tries: &Tries, answers: &mut Answers, met: &mut BTreeMap
             *row = origin.to_string();
         }
     }
-    let mut room = Room::new(&changes(store));
-    let mut with_all = were_forgotten.then(|| Room::new(&changes(&back)));
+    let (mut with_all, mut room) = (were_forgotten.then(|| room(&back)), room(store));
     let mut may = [None, None, None];
     for n in ALL {
         let Some(home) = lives(&back, n) else { continue };
@@ -303,7 +323,7 @@ fn judge(store: &Store, tries: &Tries, answers: &mut Answers, met: &mut BTreeMap
         // Of what is no more an agent's own the nearer it is. (`None`: on another machine.)
         for (nth, (command, is)) in tries.0.iter().enumerate().filter(|(_, (_, is))| matches!(is, Is::Agent { .. } | Is::NewAgent { .. } | Is::JobText { .. })) {
             for place in [Some(1), Some(2), Some(3), None] {
-                let from = |all: &[u8], home| all[nth * Reach::ALL.len() + place.map_or(Reach::PairedMachines, |place| apart(home, place)) as usize];
+                let from = |all: &[u8], home| all[nth * Reach::ALL.len() + place.map_or(Reach::PairedMachines, |place| apart(store, home, place)) as usize];
                 let (its, starters) = (from(its, *its_home), from(starters, *starters_home));
                 assert!(its <= starters, "{n} gets where whoever started it doesn't: {} about {is:?} in {place:?} ({its}, and {starters}) after {story:?}", command.name());
             }
@@ -327,7 +347,7 @@ fn each_order(first: (AgentId, AgentRole), begun: &[It], steps: usize) -> BTreeM
         visits(cx, &visitor(), at_home(role, Some(Level::Free)));
     });
     let (tries, mut answers, mut met) = (Tries::new(), Answers::default(), BTreeMap::new());
-    let first = begun.iter().fold(left(&room), |store, it| after(&store, *it, &mut met).expect("they start"));
+    let first = begun.iter().fold(left(&room, &Store::new()), |store, it| after(&store, *it, &mut met).expect("they start"));
     let mut seen = BTreeSet::from([first.clone()]);
     let mut next = VecDeque::from([(first, begun.to_vec())]);
     while let Some((store, story)) = next.pop_front() {

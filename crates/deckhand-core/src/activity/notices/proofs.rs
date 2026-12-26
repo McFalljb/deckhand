@@ -19,8 +19,8 @@ use deckhand_protocol::{
 use super::*;
 use crate::{
     engine::{
-        testing::{Desk, Ends, Heard, Someone, for_script, is_on, may},
-        tokens::{Gets, Good, Token},
+        testing::{Desk, Ends, Heard, Someone, always, for_script, is_on, may},
+        tokens::{Gets, Token},
     },
     policy::{self, Origin, StartedBy},
 };
@@ -78,7 +78,7 @@ pub(crate) fn the_bell_holds_so_many_and_takes_one_post_in_so_long() {
     // Nobody watches a job, and it says in its report what it has to say.
     let (agent, role) = (AgentId::here(3), AgentRole::Job);
     desk.does(|cx| policy::begins(cx, agent, Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap());
-    let mut job = desk.program(Token { caller: Caller::Agent { agent, role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let mut job = desk.program(Token { caller: Caller::Agent { agent, role }, gets: Gets::Nothing, tab: None, session: None, good: always() });
     desk.asks(&mut job, posts("x"));
     assert_eq!(desk.answer(&mut job), Heard::Refused(ErrorCode::UserOnly));
 }

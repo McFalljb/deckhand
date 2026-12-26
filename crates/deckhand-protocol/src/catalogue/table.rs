@@ -177,9 +177,10 @@ const TOLD_EVERYONE: Arg = must("everyone", Mark("\"everyone\""), "what every ha
 const MODE: Arg = may("mode", Text, "how a harness's own text goes with the shared one: `inherit`, `append` or `replace`", "it stays as it is");
 const LEDGER_KIND: Arg = may("kind", Text, "only these: `plugin`, `skill`, `memory`, `prompt`, `tools`, `grant` or `settings`", "all kinds");
 const PREVIEW: Arg = on("preview", "only show what would change", "it is done");
-const OPTIONS: Arg = must("options", TextOr(&["label", "about"]), "the answers to choose from: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
+const OPTIONS: Arg =
+    must("options", TextOr(&["label", "about"]), "the answers to choose from, twelve at most: a text, or `{\"label\": …, \"about\": …}`").many(Again).may("the user writes the answer");
 const SEVERAL: Arg = on("several", "more than one can be chosen", "one");
-const FREE_TEXT: Arg = on("free_text", "the user may write an answer instead", "only if there are no options");
+const ONLY_OPTIONS: Arg = on("only_options", "the user has to choose one of {--options}. Without any it does nothing", "they may write an answer of their own instead");
 const ITEM: Arg = must("item", Line, "your own name for the question, like `database`");
 const WHICH_ENDED: &str = "{--agent} or {--conversation}";
 const TOOL_CHOICES: &str = "{--tool} with {--set}, or {--choices}";
@@ -377,7 +378,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         SettingSet => gets!(Changes [
             NAME.takes(Text).about("`theme`, `appearance`, `text_size`, `terminal_text_size`, `reduce_motion` or `dim_panes`").into("setting.name"),
-            must("value", Json, "its new value. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`").into("setting.value"),
+            must("value", Json, "its new value. For `theme`: deckhand, standard, warm or ghostty. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`. For `terminal_text_size`: 9 to 28, or 0 for the look's own").into("setting.value"),
         ] "appearance dark"),
         SetupRefreshShellEnv => gets!(Changes [] ""),
         Quit => gets!(Changes [on("stop_sessions", "end what runs in the sessions, too", "as the user's settings say")] "").or(&[E::UnsavedChanges]),
@@ -441,7 +442,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             AGENT.about(WATCHED),
             some("for", "what you want to be told: `finished`, `needs_user`, `exited`").into("on").may("all three"),
         ] "tab_12 --for finished").know(&[
-            "Only if the user wants to be told of it. You are told of what you started without this.",
+            "Only if the user wants to be told of it. You are told of what you started without this. You can watch 20, and the same one again only for what you say then.",
             "What is so already isn't watched. The answer has it under `already`, so tell the user at once.",
         ]),
         AgentUnwatch => gets!(Changes [
@@ -451,12 +452,12 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentInbox => gets!(Reads [MAIL.may("a list of all, without their texts").placed()] "mail_3"),
         AgentMailCancel => gets!(Changes [MAIL] "mail_3").or(&[E::AlreadyAnswered, E::AlreadyDone]),
         Wait => gets!(Reads [
-            some("task", "until one of these tasks ends, like `task_3`").into("any[].task").kind("task").may(WAIT_ENDS),
+            some("task", "until one of these tasks ends, prints what you watch for, or seems to stand still, like `task_3`").into("any[].task").kind("task").may(WAIT_ENDS),
             some("agent", "until one of these agents is done or needs the user, like `agt_5`").into("any[].agent").kind("agent").may(WAIT_ENDS),
             some("mail", "until one of these messages is answered, like `mail_3`").into("any[].mail").kind("reply").may(WAIT_ENDS),
-            must("time_ms", Number, "until so many milliseconds have passed").into("any[].ms").kind("time").may(WAIT_ENDS),
+            must("time_ms", Number, "until so many milliseconds have passed, from 60000 to 3600000").into("any[].ms").kind("time").may(WAIT_ENDS),
             TIMEOUT.may("as long as your harness lets a call take"),
-        ] "--task task_3 --timeout-ms 600000").native().waits(FOR_USER).confirms("news", "seq").know(&[
+        ] "--task task_3 --timeout-ms 600000").native().waits(FOR_USER).confirms("news", "seq").then("more", "There is more news: {wait} again.").know(&[
             "Use {wait} once nothing is left to do but to wait. Never sleep or look again and again instead. Another {wait} takes the place of the one before.",
             "It can end with other news first, like a question to you: look whose id it is, deal with it, and wait again. The same id again is the same news.",
         ]),
@@ -464,8 +465,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
             must("question", Long, "one question, with what the user has to know to answer it"),
             OPTIONS,
             SEVERAL,
-            FREE_TEXT,
-            TIMEOUT.may("until the user answers"),
+            ONLY_OPTIONS,
+            TIMEOUT.may("until the user answers, but for seven days at most"),
         ] "'Delete the old backups?' --options Yes --options No")
         .native()
         .waits(FOR_USER)
@@ -492,7 +493,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             may("context", Long, "what the user has to know to answer it", "the question says it all"),
             OPTIONS,
             SEVERAL,
-            FREE_TEXT,
+            ONLY_OPTIONS,
             may("otherwise", Long, "what you do until there is an answer", "the user isn't told"),
         ] "database 'Which database?' --options SQLite --options Postgres --otherwise 'I go on with SQLite.'").know(&[
             "Only for what can wait. If you can't go on at all without the answer, use {ask_user}.",

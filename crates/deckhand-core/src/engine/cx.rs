@@ -1,6 +1,14 @@
 //! What a handler works with: the model, and everything else it may do.
 
-use std::{any::Any, cell::Cell, collections::VecDeque, fmt::Debug, sync::Arc, time::Duration};
+use std::{
+    any::Any,
+    cell::Cell,
+    collections::VecDeque,
+    fmt::{Debug, Display},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use deckhand_holder_wire::{
     ChildKey,
@@ -8,12 +16,14 @@ use deckhand_holder_wire::{
     message::{Fault, ToHolder},
 };
 use deckhand_protocol::{
+    agent::IntegrationAbility,
     caller::Caller,
     command::Wire,
     error::{ErrorCode, Refusal},
     frame::Channel,
     id::{ClientId, Id, Kind, RequestId, Seq, SessionId, TabId},
-    message::{CallWhat, CoreMessage, Happened},
+    json::Typed,
+    message::{CallWhat, CoreMessage, Final, Happened, WithReply},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
     view::NoticeRow,
@@ -29,7 +39,7 @@ use super::{
     io::{Effect, Io, LinkId, Now, Pool, ProcessId},
     life::Life,
     links, next_channel,
-    on::{On, To, What},
+    on::{EndOf, On, To, What},
     requests::Asked,
 };
 use crate::{
@@ -44,24 +54,52 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     /// What it waits for.
     type Came: 'static;
     type Reply: Wire;
-    /// `came`, or why it doesn't: too late, cancelled, whoever was asked is gone. `came?` refuses the request with that.
+    /// `came`, or why it doesn't: too late, cancelled, whoever was asked is gone. `came?` refuses the request with that. Whether anybody can
+    /// have done some of it, [`Cx::never_left`] says.
     ///
     /// If what it changes or begins can't be stored, that is undone, and this is called again with the reason. What it refuses
     /// is said, whatever the disk says.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
+    /// It is over with a refusal, by itself or because nobody wants it any more, and then `go_on` wasn't even called. A refusal undoes
+    /// its unit. So here goes whatever stands in the model for this wait: in a unit of its own, as something that has happened.
+    fn given_up(self, _: &mut Cx<'_>, _: GivenUp) {}
+}
+/// Why a step was given up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GivenUp {
+    /// Whoever asked is gone, so nobody hears what comes of it. They haven't said that they don't want it.
+    Unheard,
+    /// It was refused, took too long, or whoever asked took it back.
+    Refused,
+}
+/// For a request that nobody wants any more.
+impl From<GivenUp> for Refusal {
+    fn from(why: GivenUp) -> Self {
+        Self::new(ErrorCode::Cancelled, if why == GivenUp::Unheard { "Whoever asked for it is gone." } else { "It was cancelled." })
+    }
 }
 /// A step of what nobody asked for: `Cx::begin`.
 pub trait Unasked: Step {
     /// Whether it is still wanted, asked just before it leaves: at once, or when it gets its place. If not, it never starts.
     /// (For a request, its `about` is asked instead.)
     fn still(&self, cx: &Cx<'_>) -> bool;
+    /// It is a part of what somebody waits for the end of (`on::end_of`), and only for them: whatever is asked of a request before
+    /// anything of its own leaves is asked of theirs, too. If nobody waits any more, or they may not have it any more, it never
+    /// starts.
+    fn is_for(&self) -> Option<EndOf> {
+        None
+    }
 }
 
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp);
     fn still(&self, _: &Cx<'_>) -> bool {
         unreachable!("a request's command is asked")
+    }
+    fn is_for(&self) -> Option<EndOf> {
+        None
     }
     fn as_any(&self) -> &dyn Any;
     fn is(&self, other: &dyn AnyStep) -> bool;
@@ -70,6 +108,9 @@ impl<S: Step> AnyStep for S {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
         Step::go_on(self.clone(), cx, came).map(told)
+    }
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
+        Step::given_up(self.clone(), cx, why);
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -85,8 +126,14 @@ impl<S: Unasked> AnyStep for Nobodys<S> {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         AnyStep::go_on(&self.0, cx, came)
     }
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
+        AnyStep::given_up(&self.0, cx, why);
+    }
     fn still(&self, cx: &Cx<'_>) -> bool {
         self.0.still(cx)
+    }
+    fn is_for(&self) -> Option<EndOf> {
+        self.0.is_for()
     }
     fn as_any(&self) -> &dyn Any {
         &self.0
@@ -106,16 +153,18 @@ pub struct UnitNo(pub(super) u64);
 pub(super) struct Begun {
     pub what: What,
     pub at_most: Duration,
-    pub step: Box<dyn AnyStep>,
+    pub step: Rc<dyn AnyStep>,
 }
 /// What a unit decides about another request, or about a wait. It counts once the unit is stored.
 pub(super) enum Decided {
     /// The user has agreed to it.
     Agreed(RequestId, Seen),
     /// Nobody wants it any more.
-    Cancelled(RequestId, Refusal),
-    /// It ends, or its part does, without having gone on. That is stored in the same unit.
-    Over(RequestId, Refusal),
+    Cancelled(RequestId, GivenUp),
+    /// It ends, or its part does, without having gone on. That is stored in the same unit, and counts whatever the disk says: somebody said no.
+    Over(RequestId, Final),
+    /// The same with what somebody has said to it, which counts only once it is stored.
+    Answered(RequestId, Final),
     /// What this waits for has come.
     Came(u64, Came),
 }
@@ -125,6 +174,13 @@ pub(super) struct ForHolder {
     pub child: Option<ChildKey>,
     pub frame: Vec<u8>,
     pub effect: Effect,
+}
+
+/// What a client is told, beside its views.
+pub(super) enum ForClient {
+    Message(Box<CoreMessage>),
+    /// Of a terminal, as it is on the wire.
+    Frame(Vec<u8>),
 }
 
 /// What was done besides changing the model. It leaves once that is stored.
@@ -137,7 +193,8 @@ pub(super) struct Turn {
     pub begun: Vec<Begun>,
     pub decided: Vec<Decided>,
     pub events: Vec<(About, Happened)>,
-    pub messages: Vec<(LinkId, CoreMessage)>,
+    /// It leaves in this order.
+    pub to_clients: Vec<(LinkId, ForClient)>,
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
     /// After the answer.
@@ -150,6 +207,10 @@ pub(super) struct Turn {
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.
     pub has_happened: bool,
+    /// See `Cx::is_noticed`.
+    pub is_noticed: bool,
+    /// See `Cx::lasts`.
+    pub lasts: bool,
     /// The core ends after it: `ends`.
     pub ends: Option<Ending>,
 }
@@ -160,10 +221,13 @@ impl Turn {
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
             || self.ends.is_some()
-            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
+            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.to_clients.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
-    /// The most that anything does which leaves.
+    /// The most that anything does which leaves, and so how well this unit has to be stored.
     pub fn effect(&self) -> Effect {
+        if self.lasts {
+            return Effect::Acts;
+        }
         self.all_begun().map(|begun| begun.what.effect()).chain(self.to_holder.iter().map(|word| word.effect)).max().unwrap_or(Effect::Looks)
     }
 }
@@ -176,6 +240,8 @@ pub struct Cx<'a> {
     pub(super) asked: Option<&'a Asked>,
     /// See `Cx::granted`.
     pub(super) granted: bool,
+    /// See `Cx::never_left`.
+    pub(super) never_left: bool,
     pub(super) now: Now,
     pub(super) unit: UnitNo,
     pub(super) turn: &'a mut Turn,
@@ -189,6 +255,10 @@ impl Cx<'_> {
     pub fn now(&self) -> Now {
         self.now
     }
+    /// How long this unit has taken until now.
+    pub fn took(&self) -> Duration {
+        self.io.now().mono.since(self.now.mono)
+    }
     /// This unit: for whatever a user may decide about later, when it changes.
     pub fn unit(&self) -> UnitNo {
         self.unit
@@ -198,9 +268,27 @@ impl Cx<'_> {
     pub fn came_after(&self) -> UnitNo {
         self.asked.map_or(self.unit, |asked| asked.after)
     }
+    /// Whether this command waits for something, or has: this isn't the first look at it. (It has a first look of its own also if another
+    /// one has it done.) `about` is asked again before each later step, and by then what the command is about can be gone, also by its own doing. A domain that says yes to that looks in the step what became of it.
+    pub fn has_begun(&self) -> bool {
+        self.asked.is_some_and(|asked| self.life.has_begun(asked.id))
+    }
     /// The link of the client whose command this is, if it is still there. It can be another one than the command came over.
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
+    }
+    /// The request that this is done for.
+    pub fn request(&self) -> Option<RequestId> {
+        self.asked.map(|asked| asked.id)
+    }
+    /// Whether the link over which this is asked is that of an integration that can do this.
+    pub fn can(&self, what: IntegrationAbility) -> bool {
+        let link = self.link().and_then(|link| self.model.engine.links.get(&link));
+        link.and_then(|link| link.integration.as_ref()).is_some_and(|it| it.abilities.contains(&what))
+    }
+    /// Whether the client that sent this request is there now.
+    pub fn is_there(&self, request: RequestId) -> bool {
+        self.model.engine.link_of(request.client).is_some()
     }
     /// The program whose token this is, if Deckhand started it.
     pub fn child(&self) -> Option<ChildKey> {
@@ -225,6 +313,14 @@ impl Cx<'_> {
     /// grant's undo group.
     pub fn granted(&self) -> bool {
         self.granted
+    }
+    /// What comes to this step is an error, and it is the engine that never let the work leave which it waited for: a job or a call that does
+    /// more than look. **So nobody has done anything of it, nor ever will.** Without this an error says that nobody knows how far it came.
+    ///
+    /// If what a step makes of that can't be stored, it is called again with that reason, and then this isn't said any more: the store has
+    /// what it had before, and whoever goes on goes by that.
+    pub fn never_left(&self) -> bool {
+        self.never_left
     }
     /// Refuses what somebody would do to the tab, or to the whole session, that they are in themselves.
     pub fn not_itself(&self, tab: Option<TabId>, session: Option<SessionId>) -> Result<(), Refusal> {
@@ -281,7 +377,18 @@ impl Cx<'_> {
         let who = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref());
         assert!(!message.is_for_window() || matches!(who, None | Some(Caller::UserHere {})), "{who:?} is sent something of the apps in this machine's window");
         assert!(!matches!(who, Some(Caller::App { .. })), "an app is sent lines of its own protocol, and nothing else");
-        self.turn.messages.push((link, message));
+        self.turn.to_clients.push((link, ForClient::Message(Box::new(message))));
+    }
+    /// A frame of a terminal for one client, behind all that this unit has said to it before. Only `terminal` can call this, and
+    /// only if the link `flows`: so no link ever has more of them than its limit and one frame.
+    pub fn show(&mut self, _: terminal::Sole, link: LinkId, frame: Vec<u8>) {
+        assert!(self.flows(link), "whoever has a frame asks first");
+        self.turn.to_clients.push((link, ForClient::Frame(frame)));
+    }
+    /// Whether the link has room for one more frame of its terminals. If not, `terminal` is told when.
+    pub fn flows(&self, link: LinkId) -> bool {
+        let of_this_unit = self.turn.to_clients.iter().filter(|(to, _)| *to == link).map(|(_, what)| if let ForClient::Frame(frame) = what { frame.len() } else { 0 }).sum();
+        self.io.flows(link, of_this_unit)
     }
     /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
     /// link has used. `to`: `link()`, for a reply. If nobody is there, they hear of it without the bytes, and an answer that
@@ -300,6 +407,11 @@ impl Cx<'_> {
     /// be on the drive first.
     pub fn has_happened(&self) -> bool {
         self.turn.has_happened
+    }
+    /// This unit has to be on the drive before anybody hears of it, though nothing leaves that acts: it takes something away from
+    /// somebody, like a grant, and a power cut must not give it back.
+    pub fn lasts(&mut self) {
+        self.turn.lasts = true;
     }
     /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
     /// `terminal` can call this, and only for what neither starts a child nor lets it go.
@@ -360,7 +472,7 @@ impl Cx<'_> {
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
         let asked = self.asked.expect("nobody asked for this: `cx.begin`, which can say whether it is still wanted");
-        let begun = self.wanted().and_then(|()| self.has_room(asked)).and_then(|()| self.hold(on, Box::new(step)));
+        let begun = self.wanted().and_then(|()| self.has_room(asked)).and_then(|()| self.hold(on, Rc::new(step)));
         let begun = begun.map_err(|why| self.because(why))?;
         assert!(self.turn.waiting.replace(begun).is_none(), "a request waits for one thing at a time");
         Ok(Answer::Later(Later(())))
@@ -379,7 +491,7 @@ impl Cx<'_> {
                 return Ok(());
             }
         }
-        let begun = self.hold(on, Box::new(step)).map_err(|why| self.because(why))?;
+        let begun = self.hold(on, Rc::new(step)).map_err(|why| self.because(why))?;
         self.turn.begun.push(begun);
         Ok(())
     }
@@ -391,7 +503,24 @@ impl Cx<'_> {
     pub fn is_queued<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
         Pool::ALL.iter().flat_map(|pool| self.life.queued(*pool)).any(|(_, step)| step.as_any().downcast_ref().is_some_and(&which))
     }
-    fn hold<C>(&mut self, on: On<C>, step: Box<dyn AnyStep>) -> Result<Begun, Refusal> {
+    /// Whether a worker with such a step has begun and not ended: also one that didn't end in time, so that its step was told that
+    /// nobody knows.
+    pub fn is_at_work<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
+        self.life.at_work().any(|step| step.as_any().downcast_ref().is_some_and(&which))
+    }
+    /// Whether somebody still waits for the end of this: `on::end_of`.
+    pub fn is_awaited<C: 'static>(&self, what: &impl Display) -> bool {
+        !self.life.waits_for_end(&EndOf::of::<C>(what)).is_empty()
+    }
+    /// Such steps of all requests that wait with one now.
+    pub fn waiting<S: Step>(&self) -> impl Iterator<Item = &S> {
+        self.life.with::<S>().map(|(_, step)| step)
+    }
+    /// If this command is done for another one (`on::command`): the step that goes on after it, if it is such a one.
+    pub fn done_for<S: Step>(&self) -> Option<&S> {
+        self.life.whole_waits_with(self.asked?.id)?.as_any().downcast_ref()
+    }
+    fn hold<C>(&mut self, on: On<C>, step: Rc<dyn AnyStep>) -> Result<Begun, Refusal> {
         let On { mut what, at_most, .. } = on;
         match &mut what {
             What::Call { to, what, .. } => {
@@ -418,13 +547,33 @@ impl Cx<'_> {
             What::Command(_) if self.life.request(self.asked.expect("only a request does another command").id).part.is_some() => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "A command that was stored can't have another one done."));
             }
-            What::Command(_) | What::Word => {}
+            What::Command(_) | What::Word | What::EndOf(_) => {}
         }
         Ok(Begun { what, at_most, step })
+    }
+    /// Somebody is shown something for this request, like a question. So from this unit on it was done, though nothing that lasts has
+    /// changed: whoever asks after a crash hears that nobody can tell what came of it, and never that it didn't run.
+    pub fn is_noticed(&mut self) {
+        self.turn.is_noticed = true;
+    }
+    /// The end of every request with such a step: in this very unit, and stored with it. So nobody can have said something that never gets
+    /// to whoever waits for it, and if it can't be stored nothing was said. No step goes on for it, so what stands in the model for that wait goes here.
+    pub fn answers<S: Step>(&mut self, reply: &Result<S::Reply, Refusal>, which: impl Fn(&S) -> bool) {
+        let answer: Final = match reply {
+            Ok(reply) => Final::Ok(WithReply { reply: Typed::of(reply) }),
+            Err(why) => why.clone().into(),
+        };
+        let requests = self.life.with::<S>().filter(|(_, step)| which(step)).filter_map(|(wait, _)| self.life.wait(wait).of);
+        self.turn.decided.extend(requests.map(|request| Decided::Answered(request, answer.clone())));
     }
     /// What every request with such a step waited for has come. Each goes on in a unit of its own, right after this one.
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {
         let waits = self.life.with::<S>().filter(|(_, step)| which(step));
         self.turn.decided.extend(waits.map(|(wait, _)| Decided::Came(wait, Ok(Box::new(came.clone())))));
+    }
+    /// The same for whoever waits for the end of this (`on::end_of`), or why there is nothing to come. `C` is what they wait for.
+    pub fn end_of<C: Clone + 'static>(&mut self, what: &impl Display, came: &Result<C, Refusal>) {
+        let waits = self.life.waits_for_end(&EndOf::of::<C>(what));
+        self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came.clone().map(|came| Box::new(came) as Box<dyn Any>))));
     }
 }

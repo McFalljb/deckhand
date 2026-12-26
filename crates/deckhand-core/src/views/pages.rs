@@ -1,5 +1,5 @@
-//! How a long answer is cut where the command has an `after` of its own: `state.get` and `notice.list`. Everything else is cut by
-//! whoever shows it, by the same budget (`Entry::budget`).
+//! How a long answer is cut where the command has an `after` of its own. Everything else is cut by whoever shows it, by the same budget
+//! (`Entry::budget`). Which rows there are and what is left out of a long one, each domain says of its own ([`Row`]).
 //!
 //! **A row is whole.** An answer has as many as fit its budget as it is sent, every escape counted, and one that no answer has room
 //! for comes alone. **No row is larger than half a frame,** whatever it gathered and whoever made it: such a one is told as in the
@@ -14,7 +14,6 @@ use deckhand_protocol::{
     command::CommandName,
     error::{ErrorCode, Refusal},
     limits::FRAME_BYTES_MAX,
-    view::{NoticeRow, ProjectRow, SessionPanes, SessionRow},
 };
 use serde::Serialize;
 
@@ -24,19 +23,15 @@ const AROUND: usize = 1024;
 const ROW_MAX: usize = FRAME_BYTES_MAX as usize / 2;
 
 /// What an answer has rows of.
-pub(super) trait Row: Serialize {
+pub(crate) trait Row: Serialize {
     /// As it is in the summary of everything. `true`: a text of it only begins there.
     fn shorten(&mut self) -> bool {
         false
     }
 }
-impl Row for NoticeRow {}
-impl Row for ProjectRow {}
-impl Row for SessionRow {}
-impl Row for SessionPanes {}
 
 /// `K`: a row's id, in the order in which they are told.
-pub(super) struct Page<K> {
+pub(crate) struct Page<K> {
     /// In bytes.
     left: usize,
     limit: usize,

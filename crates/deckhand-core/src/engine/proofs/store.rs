@@ -1,5 +1,11 @@
 //! What is in the store when a core begins.
 
+use deckhand_protocol::{
+    command::desk::PolicySet,
+    policy::{PolicyChange, PolicyPreset},
+    which::{Place, Yes},
+};
+
 use super::*;
 
 /// Whoever adds a table adds an example of its rows, and nobody changes one that is there: an older or a newer core wrote
@@ -100,6 +106,29 @@ fn what_the_world_did_stays_and_no_command_does_it() {
     assert!(quietly(&mut desk, &window, "loose screen y").0, "a mistake of whoever wrote it");
 }
 
+/// What takes something away from somebody is on the drive before they are told. Any other change can be lost with the power.
+#[test]
+fn a_power_cut_gives_nothing_back() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let trail = |desk: &Desk| std::mem::take(&mut desk.there.0.borrow_mut().trail);
+    for (script, how) in [("set a 1", "commit Crash"), ("set b 1; lasts", "commit PowerCut")] {
+        trail(&desk);
+        desk.runs(&mut window, script);
+        assert_eq!(trail(&desk).iter().take(2).map(|it| &**it).collect::<Vec<_>>(), [how, &format!("result {}", window.link.0)], "{script}");
+        assert_eq!(desk.answer(&mut window), Done);
+    }
+    desk.runs(&mut window, "set b 2");
+    desk.restart(Ends::PowerCut);
+    assert_eq!((row(&desk, "a").as_deref(), row(&desk, "b").as_deref()), (Some("1"), Some("1")));
+
+    // The user's choices for agents are such changes.
+    let on_drive = |desk: &Desk| desk.there.0.borrow().on_drive == desk.there.0.borrow().store;
+    let mut window = desk.window();
+    let stricter = PolicyChange::Preset(PolicyPreset { preset: Level::Strict, role: None });
+    desk.asks(&mut window, PolicySet { change: stricter, place: Place::Default(Yes) });
+    assert!(desk.answer(&mut window) == Done && on_drive(&desk));
+}
 /// What a newer core wrote of a client's requests says enough for all of them: nobody can tell. So once it isn't waited for any more, all
 /// that was kept for it goes, and what can't be read stays as it is.
 #[test]

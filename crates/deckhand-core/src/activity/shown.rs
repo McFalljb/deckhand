@@ -12,7 +12,7 @@
 
 use deckhand_protocol::{
     activity::{ActivityState, Outcome as Ending},
-    agent::{AgentRef, AgentRow, Confinement, TaskRow},
+    agent::{AgentRef, AgentRow, Confinement, NewsItem, TaskRow},
     authority::{Is, Target, Verdict, decide},
     caller::{AgentRole, Caller},
     command::{
@@ -22,12 +22,13 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId, SessionId, TabId, is_on_another_machine},
     message::Happened,
+    news::Is as HowFar,
     policy::Reach,
     table::Table,
-    text::{Line, Text},
+    text::Line,
 };
 
-use super::{Activity, Known};
+use super::{Activity, Known, fits::shortened, watch};
 use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
     model::{Model, place::Place},
@@ -40,11 +41,11 @@ const SHOWN_CHARS_MAX: usize = 2_000;
 
 // ---- which
 
-fn no_such_agent() -> Refusal {
+pub(super) fn no_such_agent() -> Refusal {
     // (as `authority` says it of one that is hidden: nobody can tell the two apart)
     Refusal::new(ErrorCode::NotFound, "There is no such agent.")
 }
-fn itself(who: &Caller) -> Option<AgentId> {
+pub(super) fn itself(who: &Caller) -> Option<AgentId> {
     if let Caller::Agent { agent, .. } = who { Some(*agent) } else { None }
 }
 /// The agent that is in this tab.
@@ -90,15 +91,10 @@ fn how_far(see: &See<'_>, own: Option<AgentId>, agent: AgentId) -> Reach {
     let Some(own) = own else { return Reach::AllLocal };
     let session = |agent| see.model.activity.agents.get(&agent).and_then(|row| row.known.session);
     let is_with = |one: Option<SessionId>, other| one.is_some() && one == other;
-    let (here, there) = (project_of(see.model, own), project_of(see.model, agent));
     if own == agent || is_with(session(own), session(agent)) {
-        Reach::OwnSession
-    } else if here.is_some() && here == there {
-        Reach::SameProject
-    } else {
-        // (which projects are linked, `memory` will say: until then they count as strangers)
-        Reach::AllLocal
+        return Reach::OwnSession;
     }
+    policy::between(see.model, project_of(see.model, own), project_of(see.model, agent))
 }
 pub(super) fn project_of(model: &Model, agent: AgentId) -> Option<ProjectId> {
     policy::origin(model, &agent).and_then(|origin| origin.project)
@@ -128,11 +124,24 @@ pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
     may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || may(CommandName::AgentSend))
 }
 
+/// Atlas, and whoever looks isn't told that it is there.
+pub(super) fn is_hidden_atlas(see: &See<'_>, agent: AgentId) -> bool {
+    is_atlas(&see.model.activity, agent) && !is_shown(see, agent)
+}
+
+/// This agent, as one who looks.
+pub(super) fn as_reader(model: &Model, agent: AgentId) -> Option<Caller> {
+    model.activity.doing.get(&agent).map(|doing| Caller::Agent { agent, role: doing.activity.role() })
+}
 /// Whether an agent is shown this one that it started, or another. (It is asked each time: one that is on another account now can be
 /// on the same one again.)
 pub(super) fn is_shown_to(model: &Model, to: AgentId, agent: AgentId) -> bool {
-    let role = model.activity.doing.get(&to).map(|doing| doing.activity.role());
-    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role }, client: None }, agent))
+    as_reader(model, to).is_some_and(|who| is_shown(&See { model, who: &who, client: None }, agent))
+}
+/// What another one does, as this agent may be told it.
+pub(super) fn state_to(model: &Model, to: AgentId, mut state: ActivityState) -> ActivityState {
+    as_reader(model, to).iter().for_each(|who| state_for(&See { model, who, client: None }, &mut state));
+    state
 }
 /// Whether they may be told of a tab: an agent that is in it is known by it, too.
 pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {
@@ -142,7 +151,7 @@ pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {
 // ---- what of it
 
 /// Whether they are told what is said in a conversation.
-fn is_told_all(see: &See<'_>) -> bool {
+pub(super) fn is_told_all(see: &See<'_>) -> bool {
     !matches!(see.who, Caller::Plugin { .. })
 }
 pub fn agents(see: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
@@ -180,23 +189,26 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
         last_message: activity.last_words().filter(|_| is_told_all(see)).cloned(),
     }))
 }
-/// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result.
+/// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result. `whole`: with all
+/// that each gave, and with those, too, that ended so long ago that only a piece of news names them which it was given.
 pub(super) fn works(see: &See<'_>, agent: AgentId, whole: bool) -> Vec<TaskRow> {
     let its = &see.model.activity;
-    let own = its.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks().cloned());
+    let gave = |task: &TaskRow| {
+        let all = its.gave(agent, task.task).filter(|_| is_told_all(see))?;
+        Some(if whole { all.text() } else { shortened(all.as_str(), SHOWN_CHARS_MAX, "agent.status has all of it") })
+    };
+    let own = || its.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks());
+    let named = its.news_of(agent).filter(|piece| whole && piece.is != HowFar::Waits).filter_map(|piece| if let NewsItem::Task(it) = &piece.news.news { Some(&it.task) } else { None });
+    let older = named.filter(|named| own().all(|task| task.task != named.task));
+    let own = older.chain(own()).map(|task| TaskRow { last_output: gave(task), ..task.clone() });
     let children = its.children(agent).filter_map(|child| its.as_task(child));
-    own.chain(children).map(|task| task_for(see, task, whole)).collect()
+    own.chain(children).map(|task| task_for(see, task)).collect()
 }
 /// Of an agent that they may not see they are told that something runs.
-fn task_for(see: &See<'_>, mut task: TaskRow, whole: bool) -> TaskRow {
+fn task_for(see: &See<'_>, mut task: TaskRow) -> TaskRow {
     let is_hidden = task.agent.is_some_and(|agent| !is_shown(see, agent));
     if is_hidden {
         (task.title, task.agent) = (Line::cleaned("An agent"), None);
-    }
-    if is_hidden || !is_told_all(see) {
-        task.last_output = None;
-    } else if !whole && let Some(output) = &task.last_output {
-        task.last_output = Some(shortened(output, SHOWN_CHARS_MAX, "agent.status has all of it"));
     }
     task.outcome.iter_mut().for_each(|outcome| outcome_for(see, outcome, is_hidden));
     task
@@ -220,15 +232,9 @@ pub fn event_for(see: &See<'_>, what: &mut Happened) {
     match what {
         Happened::AgentChanged(it) => [&mut it.from, &mut it.to].into_iter().for_each(|state| state_for(see, state)),
         Happened::TurnFinished(it) if !is_told_all(see) => it.message = None,
+        Happened::PromptSubmitted(it) if !is_told_all(see) => it.title = None,
         Happened::NoticePosted(it) if !is_told_all(see) => it.summary = None,
         _ => {}
-    }
-}
-/// Its beginning, and that there is more.
-pub(super) fn shortened(all: &Text, most: usize, more: &str) -> Text {
-    match all.as_str().char_indices().nth(most) {
-        None => all.clone(),
-        Some((at, _)) => Text::new(format!("{}…\n(This is only the beginning: {more}.)", &all.as_str()[..at])).expect("it isn't longer than what it was made of"),
     }
 }
 
@@ -258,6 +264,8 @@ impl Handle for AgentList {
         // (somebody who asks for the others isn't one of them)
         let is_asked_for = |agent: &AgentId| itself(see.who) != Some(*agent) && self.project.is_none_or(|project| project_of(see.model, *agent) == Some(project));
         let agents = see.model.activity.agents.iter().map(|(agent, _)| *agent).filter(|agent| is_asked_for(agent) && is_shown(&see, *agent));
-        Ok(AgentListReply { agents: agents.filter_map(|agent| row(&see, agent, false)).collect(), watching: None }.into())
+        let agents = agents.filter_map(|agent| row(&see, agent, false)).collect();
+        let level = itself(see.who).and_then(|own| policy::rights_of(see.model, &own)).map(|rights| rights.level());
+        Ok(AgentListReply { agents, watching: itself(see.who).map(|own| watch::watched_by(&see, own)), level }.into())
     }
 }

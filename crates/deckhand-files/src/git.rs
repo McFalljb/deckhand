@@ -658,7 +658,7 @@ impl<G: Gate> Git<G> {
                 Err(NotDone { why, left }) => {
                     // (or there is no time left)
                     let why = self.begin(0).err().filter(|_| why == Hitch::Stopped).unwrap_or(GitError::NotMade(to.into(), why));
-                    return if left.is_some() { Ok(Cloned { ran: not_run(&why), is: None, left }) } else { Err(why) };
+                    return left.map(|left| Cloned { ran: not_run(&why), is: None, left: Some(left.at) }).ok_or(why);
                 }
             };
             // From here on something is there. An error is only that it has gone again

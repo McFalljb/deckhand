@@ -1,11 +1,8 @@
 //! Removing something for good.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::Path};
 
-use super::{Acts, At, DEPTH_MAX, Done, Drive, Entry, Errno, Gate, Hitch, Inside, Item, Kind, Listed, NotDone, OWNERS, Open, Reach, Thing};
+use super::{Acts, At, DEPTH_MAX, Done, Drive, Entry, Errno, Gate, Hitch, Inside, Item, Kind, Left, Listed, NotDone, OWNERS, Open, Reach, Thing};
 use crate::tree::is_unfinished;
 
 /// What goes, by its way from the item, which is there itself with none.
@@ -47,11 +44,11 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         let done = self.look(new, is).and_then(|_| self.is_all(inside, goes)).and_then(|()| self.clear(new, Path::new(""), &may, &mut went));
         let Err(why) = done else { return Ok(()) };
         if !went {
-            return Err(NotDone { why, left: self.back(new, old) });
+            return Err(NotDone { why, left: self.back(new, old, is) });
         }
         // (somebody can have moved it. If others took away the rest of it, it is gone all the same)
         let now = self.drive.path(inside);
-        let left = if self.found(&now, is).is_some() { Some(now) } else { self.left(new) };
+        let left = if self.found(&now, is).is_some() { Some(Left { at: now, id: Some(is.id) }) } else { self.left(new, Some(is.id)) };
         left.map_or(Ok(()), |left| Err(NotDone { why, left: Some(left) }))
     }
     /// Whether what is in this folder is what is on the list, and nothing else.
@@ -98,11 +95,11 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         let mine = (at.0, &*aside);
         self.drive.rename(at, mine)?;
         let gone = self.look(mine, is).and_then(|_| Ok(self.drive.unlink(mine.0, mine.1)?));
-        gone.map_err(|why| NotDone { why, left: self.back(mine, at) })
+        gone.map_err(|why| NotDone { why, left: self.back(mine, at, is) })
     }
     /// What has a name that only this act knows gets its own name back. If something has that by now, it says where it is.
-    fn back(&mut self, now: At<'_, D::Folder>, was: At<'_, D::Folder>) -> Option<PathBuf> {
-        if self.drive.rename(now, was).is_ok() { None } else { self.left(now) }
+    fn back(&mut self, now: At<'_, D::Folder>, was: At<'_, D::Folder>, is: &Thing) -> Option<Left> {
+        if self.drive.rename(now, was).is_ok() { None } else { self.left(now, Some(is.id)) }
     }
 
     /// Does this with an open folder that the user may change. One that they have locked gets its permissions back afterwards, whatever came

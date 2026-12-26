@@ -10,9 +10,9 @@ use deckhand_holder_wire::{
     ChildKey, Instance,
     attach::Attached,
     frame::Frame,
-    launch::{Kind, Launch, Role},
-    limits::WIRE,
-    message::{Code, ToCore, ToHolder},
+    launch::{Kind, Launch, Role, Size},
+    limits::{INPUT_HELD_MAX, WIRE},
+    message::{Code, Piece, ToCore, ToHolder},
     record::{After, ChildRecord, HolderRecord, Input, InputState, Process, Program, Step},
 };
 
@@ -34,6 +34,10 @@ struct Child {
     record: ChildRecord,
     /// How it is.
     is: Process,
+    /// All that was typed for it, and accepted.
+    typed: Vec<u8>,
+    /// The sizes that it was given.
+    sizes: Vec<Size>,
 }
 impl Child {
     fn new(launch: Launch) -> Self {
@@ -41,7 +45,7 @@ impl Child {
         let state = if launch.kind() == Kind::Service { InputState::Broken } else { InputState::Open };
         let input = Input { state, accepted: 0, written: 0 };
         let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, age_ms: 0, size, adopted: false };
-        Self { launch, record, is: Process::Starting }
+        Self { launch, record, is: Process::Starting, typed: vec![], sizes: vec![] }
     }
 }
 /// A program that it ran.
@@ -67,6 +71,8 @@ pub struct Scripted {
     pub linked: bool,
     /// A test says so: there is a link, and no room on it.
     pub full: bool,
+    /// How much input it keeps for a program that doesn't read, if it isn't as much as we know of.
+    pub input_held: Option<usize>,
     /// Whether its children go on without a core, as each core on this link has told it. That is read at once.
     pub keeps: Vec<bool>,
     /// What the core has told it, and it hasn't read.
@@ -81,7 +87,7 @@ pub struct Scripted {
 }
 impl Default for Scripted {
     fn default() -> Self {
-        Self { instance: 1, linked: false, full: false, keeps: vec![], on_its_way: VecDeque::new(), children: BTreeMap::new(), asked: vec![], ran: vec![], forgot: vec![] }
+        Self { instance: 1, linked: false, full: false, input_held: None, keeps: vec![], on_its_way: VecDeque::new(), children: BTreeMap::new(), asked: vec![], ran: vec![], forgot: vec![] }
     }
 }
 
@@ -179,11 +185,46 @@ impl Scripted {
                 self.ran.iter_mut().filter(|it| it.key == key).for_each(|it| it.runs = false);
                 vec![]
             }
+            ToHolder::Input { key, piece: Piece { offset, bytes } } => {
+                self.asked.push(Asked::Other(format!("Input {{ {} bytes from {offset} on }}", bytes.len())));
+                let Some(child) = self.children.get_mut(&key) else { return Some(vec![refused(key, Code::NoChild)]) };
+                let Input { state, accepted, written } = &mut child.record.input;
+                let new = bytes.get(accepted.saturating_sub(offset) as usize..).unwrap_or_default();
+                if *state != InputState::Open || new.is_empty() {
+                    vec![]
+                } else if offset > *accepted {
+                    vec![refused(key, Code::Gap)]
+                } else if (*accepted - *written) as usize + new.len() > self.input_held.unwrap_or(INPUT_HELD_MAX) {
+                    vec![refused(key, Code::InputFull)]
+                } else {
+                    child.typed.extend_from_slice(new);
+                    *accepted += new.len() as u64;
+                    vec![]
+                }
+            }
             other => {
+                if let ToHolder::Resize { key, size } = &other
+                    && let Some(child) = self.children.get_mut(key)
+                {
+                    child.sizes.push(*size);
+                    child.record.size = Some(*size);
+                }
                 self.asked.push(Asked::Other(format!("{other:?}")));
                 vec![]
             }
         })
+    }
+    /// Its program reads so much more of what was typed for it.
+    pub fn reads_input(&mut self, key: ChildKey, most: usize) -> Vec<Vec<u8>> {
+        let Input { accepted, written, .. } = &mut self.children.get_mut(&key).expect("it is there").record.input;
+        let count = (*accepted - *written).min(most as u64);
+        *written += count;
+        if count > 0 { vec![self.says(key)] } else { vec![] }
+    }
+    /// All that was typed for it, and all sizes that it was given.
+    pub fn got(&self, key: ChildKey) -> (&[u8], &[Size]) {
+        let child = &self.children[&key];
+        (&child.typed, &child.sizes)
     }
     pub fn reads_all(&mut self) -> Vec<Vec<u8>> {
         std::iter::from_fn(|| self.reads()).flatten().collect()
@@ -233,10 +274,15 @@ impl Scripted {
         child.is = Process::Ended { code, signal: None, out_end: 0 };
         self.ran.iter_mut().filter(|it| it.key == key).for_each(|it| (it.runs, it.code) = (false, code));
     }
+    /// The same, as the core has it once it has heard it.
+    pub fn record(&mut self, key: ChildKey) -> ChildRecord {
+        self.says(key);
+        self.children[&key].record.clone()
+    }
     /// How it stands with this child: the core hears it, or it is in the next list.
     pub fn says(&mut self, key: ChildKey) -> Vec<u8> {
         let program = self.ran.iter().find(|it| it.key == key).map(|it| it.program);
-        let Child { launch, record, is } = self.children.get_mut(&key).expect("it is there");
+        let Child { launch, record, is, .. } = self.children.get_mut(&key).expect("it is there");
         (record.process, record.program) = (is.clone(), program);
         if matches!(is, Process::Failed { .. } | Process::Ended { .. }) {
             record.input.state = InputState::Broken;
@@ -254,6 +300,11 @@ impl Scripted {
     }
     pub fn ends(&mut self, key: ChildKey, code: Option<i32>) -> Vec<u8> {
         self.stops(key, code);
+        self.says(key)
+    }
+    /// Its program closes its input, and lives on.
+    pub fn reads_no_more(&mut self, key: ChildKey) -> Vec<u8> {
+        self.children.get_mut(&key).expect("it is there").record.input.state = InputState::Broken;
         self.says(key)
     }
     /// It doesn't start this one, and knows nothing of it.

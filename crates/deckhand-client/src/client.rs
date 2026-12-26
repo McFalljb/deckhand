@@ -424,7 +424,7 @@ impl Client {
             Frame::Data { channel, offset, bytes } => self.run.piece(channel, offset, bytes),
             Frame::Close { channel } => self.run.closed(channel),
             Frame::Unknown { .. } => Ok(()),
-            Frame::Snapshot { .. } | Frame::Resize { .. } | Frame::Credit { .. } | Frame::Focus { .. } => Err("a terminal that nobody asked for".into()),
+            Frame::Snapshot { .. } | Frame::Resize { .. } | Frame::Scroll { .. } | Frame::Report { .. } | Frame::Credit { .. } | Frame::Focus { .. } => Err("a terminal that nobody asked for".into()),
         };
         heard.map_err(Why::Nonsense)
     }

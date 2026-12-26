@@ -8,6 +8,7 @@ use deckhand_protocol::{
     command::desk::Done,
     error::{ErrorCode, Refusal},
 };
+use sha2::Digest as _;
 
 use super::{super::row, same::Root, *};
 use crate::engine::{
@@ -118,7 +119,7 @@ fn a_full_disk_ends_an_act_and_is_no_half_of_it() {
     disk.has_room(Some(5));
     let texts = ["a", "b"].map(|way| (Way::new(way).unwrap(), NewFile { text: b"123".to_vec().into(), mode: 0o666 }));
     let not = disk.files().make(&place("/w/new"), &New::Folder(NewFolder { mode: 0o777, files: texts.into() })).unwrap_err();
-    let save = Save { to: place("/w/from/a"), text: b"1234567890".to_vec().into(), instead_of: testing::on_disk(Some(b"123")) };
+    let save = Save { to: place("/w/from/a"), text: b"1234567890".to_vec().into(), instead_of: testing::on_disk(Some(b"123")), within: None };
     let saved = disk.files().save(&save);
     assert!((not.why, not.left) == (Hitch::Full, None) && matches!(&saved, Saved::Untouched(Why::Failed(_))), "{saved:?}");
     assert_eq!(disk.tree("/"), was);
@@ -221,6 +222,62 @@ fn a_name_can_be_written_in_another_way() {
     }
 }
 
+/// Which names are one is the disk's to say, and so is how a thing is called there. On this machine's disk, too.
+#[test]
+fn the_disk_says_how_a_name_is_written() {
+    let (folder, steps) = (Root::new(), Steps::default());
+    let is_one = |folder: &Path| folder.join("NAMES").exists();
+    fs::write(folder.1.join("w/names"), "").unwrap();
+    let here = |name: &str| Place::new(folder.1.join("w").join(name).to_str().unwrap()).unwrap();
+    let mut files = real(&folder.1.join("home/ada"), &steps);
+    let ignores = files.ignores_case(&here("")).unwrap();
+    assert_eq!(ignores, is_one(&folder.1.join("w")));
+    let there = |at: &Place| if ignores { Some(at.clone()) } else { None };
+    let asked = here("NAMES");
+    let is = Files::at(&mut files, &asked, Last::Itself).unwrap().is;
+    assert_eq!(is.map(|is| files.spelled(&Item { at: asked, is }).unwrap()), there(&here("names")));
+
+    let disk = Disk::default();
+    disk.put("/w/Notes.md", "text");
+    // (a second name of the same file, and one that isn't ASCII: neither is meant)
+    disk.name("/w/Notes.md", "/w/also");
+    disk.put("/w/n\u{f6}tes.md", "other");
+    assert!(!disk.files().ignores_case(&place("/w")).unwrap());
+    disk.ignores_case(true);
+    let mut files = disk.files();
+    assert!(files.ignores_case(&place("/w")).unwrap());
+    for (asked, is) in [("/w/notes.md", "/w/Notes.md"), ("/w/Notes.md", "/w/Notes.md"), ("/w/ALSO", "/w/also"), ("/w/N\u{d6}TES.md", "/w/n\u{f6}tes.md")] {
+        assert_eq!(files.spelled(&item(&disk, asked)).unwrap(), place(is), "{asked}");
+    }
+}
+
+/// Another file in its place has the same text, and isn't the one that was meant.
+#[test]
+fn a_save_can_be_over_one_very_file() {
+    let (disk, folder, steps) = (Disk::default(), Root::new(), Steps::default());
+    let one = |files: &mut dyn Files, root: &Path, puts_anew: &dyn Fn(&str)| {
+        let at = Place::new(root.join("w/a").to_str().unwrap()).unwrap();
+        let text = |text: &str| Sha256(sha2::Sha256::digest(text).into());
+        let save = |was: &str, to: &str| Save { to: at.clone(), text: to.as_bytes().into(), instead_of: OnDisk::File(DiskHas { hash: text(was) }), within: None };
+        puts_anew("text");
+        let is = files.at(&at, Last::Itself).unwrap().is.unwrap();
+        puts_anew("text");
+        assert!(matches!(files.save_over(&is, &save("text", "new")), Saved::Untouched(Why::Changed)));
+        let is = files.at(&at, Last::Itself).unwrap().is.unwrap();
+        assert!(matches!(files.save_over(&is, &save("other", "new")), Saved::Untouched(Why::Changed)));
+        assert!(matches!(files.save_over(&is, &save("text", "new")), Saved::Saved(_) | Saved::NotKept(..)));
+        files.read(&at, 100, Over::Refuse).unwrap().bytes
+    };
+    let on_disk = disk.clone();
+    assert_eq!(one(&mut disk.files(), "/".as_ref(), &|text| on_disk.put_anew("/w/a", text)), b"new");
+    let puts_anew = |text: &str| {
+        // (at no time do the two have one number)
+        fs::write(folder.1.join("w/other"), text).unwrap();
+        fs::rename(folder.1.join("w/other"), folder.1.join("w/a")).unwrap();
+    };
+    assert_eq!(one(&mut real(&folder.1.join("home/ada"), &steps), &folder.1, &puts_anew), b"new");
+}
+
 /// A large file goes in pieces, and whoever cancels waits for one of them at most. No half of it is left.
 #[test]
 fn a_large_file_can_be_stopped() {
@@ -263,6 +320,40 @@ fn what_was_made_is_on_the_disk_before_it_has_its_name() {
         disk.files().make(&place("/w/new"), &what).unwrap();
         assert_eq!(seen.borrow().last(), Some(&vec!["/w".into()]), "right before it gets its name");
         assert_eq!((disk.unsynced("/w"), disk.syncs()), (vec![], [first, vec![Sync::InOrder, Sync::Kept]].concat()));
+    }
+}
+
+/// A copy isn't on the drive when it is made. Once somebody asks, all of it is, by one full sync, and so is its name.
+#[test]
+fn a_copy_is_kept_when_somebody_asks() {
+    let disk = Disk::default();
+    ["/w/from/a", "/w/from/b/c"].iter().for_each(|path| disk.put(path, "text"));
+    disk.link("/w/from/link", "a");
+    disk.folder("/w/to");
+    let copied = disk.files().copy(&listed(&disk, "/w/from"), &place("/w/to/new")).unwrap();
+    disk.syncs();
+    let names = |disk: &Disk| disk.unsynced("/w/to").into_iter().map(|at| at.display().to_string()).filter(|at| !at.ends_with("link")).collect::<Vec<_>>();
+    assert_eq!(names(&disk), ["/w/to", "/w/to/new", "/w/to/new/a", "/w/to/new/b", "/w/to/new/b/c"]);
+    disk.files().keep(&listed(&disk, "/w/to/new")).unwrap();
+    assert_eq!((names(&disk), disk.syncs()), (vec![], [vec![Sync::Given; 4], vec![Sync::Kept]].concat()));
+    // Not another one that has its name by now.
+    disk.put_anew("/w/to/new2", "x");
+    let other = disk.files().keep(&Listed::only(Item { at: place("/w/to/new2"), is: copied.is.is })).unwrap_err();
+    assert_eq!((other.why, other.left, disk.syncs()), (Hitch::Changed, None, vec![]));
+}
+
+/// By its name alone, there or not. A project's own `.env` isn't one.
+#[test]
+fn a_secret_is_told_by_its_place() {
+    let disk = Disk::default();
+    disk.put("/home/ada/.ssh/config", "x");
+    let mut files = disk.files();
+    let is_secret = |files: &mut dyn Files, path: &str| files.is_secret(&place(path));
+    for path in ["/home/ada/.ssh/config", "/home/ada/.SSH/new", "/home/ada/.claude/.credentials.json", "/w/deploy.pem", "/w/.npmrc"] {
+        assert!(is_secret(&mut files, path), "{path}");
+    }
+    for path in ["/home/ada/.sshd", "/home/ada/.claude/skills/x/SKILL.md", "/w/.env", "/w/ssh/config"] {
+        assert!(!is_secret(&mut files, path), "{path}");
     }
 }
 
@@ -416,7 +507,7 @@ fn a_removal_can_be_stopped_after_each_thing() {
         let files = disk.tree("/w").iter().filter(|line| line.ends_with(": text")).count();
         let gone = asked.saturating_sub(4);
         assert_eq!((not.why, files), (Hitch::Stopped, 5 - gone), "at question {asked}");
-        let left = not.left.map(|left| disk.thing(left.path()).map(|is| is.id));
+        let left = not.left.map(|left| disk.thing(left.at.path()).map(|is| is.id).filter(|id| left.id == Some(*id)));
         // (as long as nothing has gone, it has its own name)
         assert_eq!(left, (gone > 0).then_some(Some(cache.item.is.id)), "at question {asked}");
     }

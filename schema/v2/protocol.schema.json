@@ -151,10 +151,13 @@
       ]
     },
     "ActionItem": {
-      "description": "`rev`: the core counts it up with each change of what is `asked`.",
+      "description": "`rev`: the core counts it up with each change of what is `asked`. `free_text`: the user may write an answer of their own.",
       "properties": {
         "asked": {
           "$ref": "#/$defs/ActionItemSet"
+        },
+        "free_text": {
+          "type": "boolean"
         },
         "rev": {
           "$ref": "#/$defs/Count"
@@ -166,20 +169,23 @@
       "required": [
         "asked",
         "rev",
-        "state"
+        "state",
+        "free_text"
       ],
       "type": "object"
     },
     "ActionItemAnswer": {
       "additionalProperties": false,
-      "description": "`rev`: of the item the user saw, so an answer to an older one is refused.",
+      "description": "`rev`: of the item the user saw, so an answer to an older one is refused. `chosen`: as in `ask.answer`.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
         },
         "chosen": {
           "items": {
-            "$ref": "#/$defs/Line"
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "type": [
             "array",
@@ -238,7 +244,7 @@
     },
     "ActionItemSet": {
       "additionalProperties": false,
-      "description": "One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they\nare. `item`: the agent's own name for it. `otherwise`: what the agent does until there is an answer. If anything\nis different from before, an answer that was there doesn't count any more, and the user is asked anew.",
+      "description": "One question that doesn't wait: a new one, or all of the one that has this name already. The others stay as they\nare. `item`: the agent's own name for it. `only_options`: as in `ask_user`. `otherwise`: what the agent does until there is an answer. If anything\nis different from before, an answer that was there doesn't count any more, and the user is asked anew.",
       "properties": {
         "context": {
           "anyOf": [
@@ -250,14 +256,14 @@
             }
           ]
         },
-        "free_text": {
+        "item": {
+          "$ref": "#/$defs/Line"
+        },
+        "only_options": {
           "type": [
             "boolean",
             "null"
           ]
-        },
-        "item": {
-          "$ref": "#/$defs/Line"
         },
         "options": {
           "items": {
@@ -1101,13 +1107,23 @@
       "type": "object"
     },
     "AgentListReply": {
-      "description": "`watching`: what the caller watches.",
+      "description": "`watching`: what the caller watches. `level`: how much an agent like the caller may do where it is.",
       "properties": {
         "agents": {
           "items": {
             "$ref": "#/$defs/AgentRow"
           },
           "type": "array"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Level"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "watching": {
           "items": {
@@ -1658,7 +1674,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link doesn't say it, since it is sent notices.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.\n   A list of what runs in the background alone (`SubagentStop`) says `background`.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can\nput a text: what is `quiet` begins no turn itself, and goes along with that one.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.\n   A list of what runs in the background alone (`SubagentStop`) says `background`.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
       "properties": {
         "began": {
           "anyOf": [
@@ -2793,7 +2809,7 @@
     },
     "AgentWatch": {
       "additionalProperties": false,
-      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for. `agent` can be a tab in which there is none, like a shell's (`WatchRow::told_by`). Without `on`: all of it.",
+      "description": "Until one of `on` happens, which the caller is told as a notice (`WatchNews`): once, and then it isn't watched\nany more. For the same agent again, what it is watched for is replaced. Only one whose status the caller may\nask for. `agent` can be a tab in which there is none, like a shell's: then it goes by its dot. Without `on`: all of it.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRef"
@@ -2815,17 +2831,57 @@
       "type": "object"
     },
     "AnswerNews": {
+      "description": "The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want\nto answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each\nstands what was `chosen`. `text_gone`: they had written something, and Deckhand doesn't keep it once the agent was shown it.",
       "properties": {
-        "answer": {
-          "$ref": "#/$defs/Text"
-        },
         "ask": {
           "$ref": "#/$defs/AskId"
+        },
+        "chosen": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
+        "part": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "question": {
+          "$ref": "#/$defs/Text"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text_gone": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
         "ask",
-        "answer"
+        "question",
+        "chosen"
       ],
       "type": "object"
     },
@@ -3404,14 +3460,16 @@
     },
     "AskAnswer": {
       "additionalProperties": false,
-      "description": "What the user says to an agent's `ask_user`.",
+      "description": "What the user says to an agent's `ask_user`. `chosen`: the options by their places in the question, the first is 0. What they are\ncalled can be cut for whoever reads it here. With nothing of both they let the question go, and the agent is told so (`declined`).",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
         },
         "chosen": {
           "items": {
-            "$ref": "#/$defs/Line"
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
           },
           "type": [
             "array",
@@ -3525,8 +3583,9 @@
     },
     "AskUser": {
       "additionalProperties": false,
+      "description": "The user may always write an answer of their own, unless there are `options` and it is `only_options`.",
       "properties": {
-        "free_text": {
+        "only_options": {
           "type": [
             "boolean",
             "null"
@@ -5999,8 +6058,18 @@
       "type": "object"
     },
     "ChangedOutside": {
-      "description": "Without `now` the file is gone.",
+      "description": "Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.",
       "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "expected": {
           "$ref": "#/$defs/Sha256"
         },
@@ -6923,8 +6992,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Shows a terminal on this client. `have`: what it still has of it.",
+          "description": "Shows a terminal on this client. `attach`: a number of the client's own, another one each time on a link. The answer\nnames it. `have`: what it still has of it.",
           "properties": {
+            "attach": {
+              "$ref": "#/$defs/Count"
+            },
             "formats": {
               "items": {
                 "$ref": "#/$defs/PictureFormat"
@@ -6934,7 +7006,7 @@
             "have": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/StreamPlace"
+                  "$ref": "#/$defs/TerminalPlace"
                 },
                 {
                   "type": "null"
@@ -6952,6 +7024,7 @@
           "required": [
             "type",
             "tab",
+            "attach",
             "formats"
           ],
           "type": "object"
@@ -8944,7 +9017,9 @@
             },
             "chosen": {
               "items": {
-                "$ref": "#/$defs/Line"
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "type": [
                 "array",
@@ -10327,7 +10402,7 @@
           "additionalProperties": false,
           "description": "Ask the user, and wait for the answer.",
           "properties": {
-            "free_text": {
+            "only_options": {
               "type": [
                 "boolean",
                 "null"
@@ -10917,14 +10992,14 @@
                 }
               ]
             },
-            "free_text": {
+            "item": {
+              "$ref": "#/$defs/Line"
+            },
+            "only_options": {
               "type": [
                 "boolean",
                 "null"
               ]
-            },
-            "item": {
-              "$ref": "#/$defs/Line"
             },
             "options": {
               "items": {
@@ -11007,7 +11082,9 @@
             },
             "chosen": {
               "items": {
-                "$ref": "#/$defs/Line"
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "type": [
                 "array",
@@ -21014,7 +21091,7 @@
     },
     "DocEdit": {
       "additionalProperties": false,
-      "description": "Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are\nundone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it\nwas taken.",
+      "description": "Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are\nundone together. `changes` can be none if it has one: others took away all that this step did, and an undo\nbehind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it\nwas taken.",
       "properties": {
         "base_rev": {
           "$ref": "#/$defs/Count"
@@ -21861,6 +21938,7 @@
       "type": "object"
     },
     "DocTarget": {
+      "description": "`path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a\nrestart either. So whoever has something of a document that isn't sent asks by that.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -21893,6 +21971,34 @@
           "required": [
             "kind",
             "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`for_tab`: the client's view of it is this tab's, if that still shows it.",
+          "properties": {
+            "doc": {
+              "$ref": "#/$defs/DocId"
+            },
+            "for_tab": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TabId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "doc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "doc"
           ],
           "type": "object"
         }
@@ -23412,11 +23518,30 @@
         },
         {
           "additionalProperties": false,
-          "description": "It did something. `tool`: what a subagent is using.",
+          "description": "It did something. `tool`: what a subagent is using. `matched`: the lines that its agent watches for, which it is told of\n(`MatchedNews`), at most 20 in one report. `more_matched`: so many others did, too.",
           "properties": {
             "fact": {
               "const": "task_output",
               "type": "string"
+            },
+            "matched": {
+              "items": {
+                "$ref": "#/$defs/Line"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "more_matched": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "task": {
               "$ref": "#/$defs/Line"
@@ -25211,38 +25336,38 @@
     },
     "Grid": {
       "additionalProperties": false,
-      "description": "A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.",
+      "description": "A terminal's size: columns and rows, 1 to `COLUMNS_MAX` and `ROWS_MAX`, and the pixels of the screen that all of\nthem together take: a cell needn't be whole pixels. 0 pixels: nobody knows.",
       "properties": {
-        "cell_h": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "cell_w": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
-        },
         "cols": {
           "format": "uint16",
-          "maximum": 4096,
+          "maximum": 2000,
           "minimum": 1,
+          "type": "integer"
+        },
+        "height": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "rows": {
           "format": "uint16",
-          "maximum": 4096,
+          "maximum": 1000,
           "minimum": 1,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
         "cols",
         "rows",
-        "cell_w",
-        "cell_h"
+        "width",
+        "height"
       ],
       "type": "object"
     },
@@ -27676,6 +27801,7 @@
       "type": "object"
     },
     "LedgerCheckReply": {
+      "description": "`unreadable`: what nobody can say anything of, and why. It isn't among those that were checked.",
       "properties": {
         "changed_outside": {
           "items": {
@@ -27685,6 +27811,15 @@
         },
         "checked": {
           "$ref": "#/$defs/Count"
+        },
+        "unreadable": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -27823,7 +27958,7 @@
       "type": "object"
     },
     "LedgerRow": {
-      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that\n`ledger.undo` takes back with it.",
+      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that\n`ledger.undo` takes back with it. `paths`: all of its places, if there are several. `path` says how many, also if there is no\nroom for all. Without `by` somebody changed it past Deckhand, and `at` is when that was seen.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -27842,7 +27977,14 @@
           ]
         },
         "by": {
-          "$ref": "#/$defs/Caller"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "change": {
           "$ref": "#/$defs/ChangeId"
@@ -27872,6 +28014,15 @@
         },
         "path": {
           "$ref": "#/$defs/Line"
+        },
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "state": {
           "$ref": "#/$defs/LedgerState"
@@ -27915,7 +28066,6 @@
         "action",
         "state",
         "path",
-        "by",
         "at",
         "undoable"
       ],
@@ -27939,6 +28089,18 @@
       },
       "required": [
         "what"
+      ],
+      "type": "object"
+    },
+    "LeftOutNews": {
+      "description": "Too much waited for this agent, so the oldest of it went: so many pieces of news. No answer and no message that expects one was\namong them.",
+      "properties": {
+        "count": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "count"
       ],
       "type": "object"
     },
@@ -28957,33 +29119,41 @@
       "type": "string"
     },
     "MailNews": {
+      "description": "`images`: how many pictures there are. `agent.inbox` has them.",
       "properties": {
         "expects_reply": {
           "type": "boolean"
         },
         "from": {
-          "$ref": "#/$defs/AgentId"
+          "$ref": "#/$defs/Sender"
+        },
+        "images": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "mail": {
           "$ref": "#/$defs/MailId"
         },
         "text": {
           "$ref": "#/$defs/Text"
-        },
-        "title": {
-          "$ref": "#/$defs/Line"
         }
       },
       "required": [
         "mail",
         "from",
-        "title",
         "text",
         "expects_reply"
       ],
       "type": "object"
     },
     "MailRow": {
+      "description": "`text` and `images`: only of the one that was asked for.",
       "properties": {
         "bytes": {
           "$ref": "#/$defs/Count"
@@ -29002,7 +29172,16 @@
           ]
         },
         "from": {
-          "$ref": "#/$defs/AgentId"
+          "$ref": "#/$defs/Sender"
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/ImageData"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "mail": {
           "$ref": "#/$defs/MailId"
@@ -29019,15 +29198,11 @@
               "type": "null"
             }
           ]
-        },
-        "title": {
-          "$ref": "#/$defs/Line"
         }
       },
       "required": [
         "mail",
         "from",
-        "title",
         "bytes",
         "state",
         "expects_reply"
@@ -29257,6 +29432,35 @@
           "type": "string"
         }
       ]
+    },
+    "MatchedNews": {
+      "description": "Lines of a task that runs, which its agent watches for. `more`: so many others there were.",
+      "properties": {
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "$ref": "#/$defs/TaskRow"
+        }
+      },
+      "required": [
+        "task",
+        "lines"
+      ],
+      "type": "object"
     },
     "MemoryForget": {
       "additionalProperties": false,
@@ -30361,13 +30565,19 @@
       "type": "object"
     },
     "News": {
-      "description": "`seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice\nonly with the same number.",
+      "description": "`seq` counts up for each agent. It confirms what it was shown by the last one, and sees one twice\nonly with the same number. `quiet`: it begins no turn and ends no `wait` for something else. It goes along with the next one\nthat isn't, with the agent's next prompt, or with the answer to its next `wait`.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Wall"
         },
         "news": {
           "$ref": "#/$defs/NewsItem"
+        },
+        "quiet": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "seq": {
           "$ref": "#/$defs/Count"
@@ -30388,6 +30598,19 @@
           "properties": {
             "kind": {
               "const": "task",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MatchedNews",
+          "properties": {
+            "kind": {
+              "const": "matched",
               "type": "string"
             }
           },
@@ -30499,6 +30722,19 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LeftOutNews",
+          "properties": {
+            "kind": {
+              "const": "left_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -30529,6 +30765,26 @@
         "paid_by"
       ],
       "type": "object"
+    },
+    "NoReply": {
+      "description": "Why nobody answers a question to another agent.",
+      "oneOf": [
+        {
+          "const": "expired",
+          "description": "Not in the time that it had.",
+          "type": "string"
+        },
+        {
+          "const": "declined",
+          "description": "Whoever was asked won't, or the user keeps it from them.",
+          "type": "string"
+        },
+        {
+          "const": "gone",
+          "description": "They have ended, or are in another conversation.",
+          "type": "string"
+        }
+      ]
     },
     "NotStarted": {
       "description": "Its tab is there again after a restart, and it starts when it is shown.",
@@ -42415,26 +42671,48 @@
       ]
     },
     "ReplyNews": {
+      "description": "What became of a question to another agent. **Each comes to an end:** there is either a `text`, or in `without` why none comes.",
+      "oneOf": [
+        {
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/Text"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "None comes, and why.",
+          "properties": {
+            "without": {
+              "$ref": "#/$defs/NoReply"
+            }
+          },
+          "required": [
+            "without"
+          ],
+          "type": "object"
+        }
+      ],
       "properties": {
         "from": {
           "$ref": "#/$defs/AgentId"
         },
         "mail": {
           "$ref": "#/$defs/MailId"
-        },
-        "text": {
-          "$ref": "#/$defs/Text"
         }
       },
       "required": [
         "mail",
-        "from",
-        "text"
+        "from"
       ],
       "type": "object"
     },
     "ReportReply": {
-      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook\nhas printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told\nwhen its conversation begins or goes on and after each compaction, in the answer to the report that says so.",
+      "description": "For the integration that told it: the title the user gave the conversation, and the status line of their\nown that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook\nhas printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told\nwhen its conversation begins or goes on and after each compaction, in the answer to the report that says so. `tasks`: each that\nthis report began, and with `now` each that runs: an agent that knows only `sh1` can say `wait` with `task_7`.",
       "properties": {
         "context": {
           "anyOf": [
@@ -42463,6 +42741,15 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/TaskNamed"
+          },
+          "type": [
+            "array",
+            "null"
           ]
         },
         "title": {
@@ -43316,6 +43603,46 @@
           "type": "object"
         }
       ]
+    },
+    "Sender": {
+      "description": "Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentId"
+        },
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "harness": {
+          "$ref": "#/$defs/HarnessId"
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "agent",
+        "harness",
+        "title"
+      ],
+      "type": "object"
     },
     "Serial": {
       "pattern": "^(0|[1-9][0-9]{0,18})$",
@@ -47698,6 +48025,22 @@
         }
       ]
     },
+    "TaskNamed": {
+      "description": "`name`: the harness's own.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Line"
+        },
+        "task": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "name",
+        "task"
+      ],
+      "type": "object"
+    },
     "TaskNews": {
       "properties": {
         "task": {
@@ -47982,7 +48325,7 @@
       "type": "object"
     },
     "TerminalAttached": {
-      "description": "The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user\ntypes goes on at `input`, so nothing that had arrived is typed again.",
+      "description": "The terminal is on `channel` now. Its bytes go on at `output`, or a snapshot comes first. What was typed there was taken\nup to `input`, and something was refused so many times. `takes`: whether anything typed is taken from now on. If not, the\nprogram reads no more, or only the window of its own machine may type.",
       "properties": {
         "channel": {
           "format": "uint32",
@@ -47998,19 +48341,31 @@
         "output": {
           "$ref": "#/$defs/Count"
         },
+        "refused": {
+          "$ref": "#/$defs/Count"
+        },
         "run": {
           "type": "string"
         },
         "tab": {
           "$ref": "#/$defs/TabId"
+        },
+        "takes": {
+          "type": "boolean"
+        },
+        "to": {
+          "$ref": "#/$defs/TerminalTo"
         }
       },
       "required": [
         "tab",
+        "to",
         "channel",
         "run",
         "output",
         "input",
+        "refused",
+        "takes",
         "grid"
       ],
       "type": "object"
@@ -48035,10 +48390,14 @@
         },
         "tab": {
           "$ref": "#/$defs/TabId"
+        },
+        "to": {
+          "$ref": "#/$defs/TerminalTo"
         }
       },
       "required": [
         "tab",
+        "to",
         "refusal"
       ],
       "type": "object"
@@ -48063,6 +48422,27 @@
       "required": [
         "tab",
         "url"
+      ],
+      "type": "object"
+    },
+    "TerminalPlace": {
+      "additionalProperties": false,
+      "description": "The `run` that `terminal.attached` named, how far the client has read, and how often it has heard that something typed\nwas refused.",
+      "properties": {
+        "offset": {
+          "$ref": "#/$defs/Count"
+        },
+        "refused": {
+          "$ref": "#/$defs/Count"
+        },
+        "run": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "offset",
+        "refused"
       ],
       "type": "object"
     },
@@ -48094,6 +48474,37 @@
         "text"
       ],
       "type": "object"
+    },
+    "TerminalTo": {
+      "description": "Whom this is for: whoever sent that `terminal.attach`, or, if nobody asked, whoever has the terminal on that channel,\nwhich is over with it.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attach": {
+              "$ref": "#/$defs/Count"
+            }
+          },
+          "required": [
+            "attach"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "channel"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Text": {
       "pattern": "",
@@ -48177,6 +48588,11 @@
     },
     "TimeNews": {
       "type": "object"
+    },
+    "TimerMs": {
+      "maximum": 3600000,
+      "minimum": 60000,
+      "type": "integer"
     },
     "Toast": {
       "properties": {
@@ -50676,7 +51092,7 @@
       "type": "object"
     },
     "WaitFor": {
-      "description": "Something that ends a `wait`. Without any, everything the caller started does.",
+      "description": "Something that ends a `wait`. Without any, everything the caller started does. `Task`: one of the caller's own, or the\nagent that this line of theirs is (`TaskRow::agent`).",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -50737,7 +51153,7 @@
               "type": "string"
             },
             "ms": {
-              "$ref": "#/$defs/Count"
+              "$ref": "#/$defs/TimerMs"
             }
           },
           "required": [
@@ -50749,7 +51165,7 @@
       ]
     },
     "WaitReply": {
-      "description": "With no news: what still runs, or the last results if nothing does.",
+      "description": "With no news: what still runs, or the last results if nothing does that could be waited for. `more`: there wasn't room for all the\nnews, and the next `wait` has the rest at once. `more_running`: nor for so many of what runs, which `agent.status` has.",
       "properties": {
         "last": {
           "items": {
@@ -50757,6 +51173,20 @@
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "more": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "more_running": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -55273,11 +55703,11 @@
     "app_line_bytes": 1052672,
     "app_params_bytes": 262144,
     "chunk_bytes": 65536,
+    "columns": 2000,
     "doc_bytes": 20971520,
     "doc_edit_bytes": 1048576,
     "doc_edit_ops": 1000,
     "frame_bytes": 16777216,
-    "grid": 4096,
     "hello_bytes": 16384,
     "image_bytes": 20971520,
     "image_source_bytes": 4096,
@@ -55288,6 +55718,7 @@
     "message_bytes": 16711680,
     "message_depth": 80,
     "message_keys": 65536,
+    "rows": 1000,
     "text_bytes": 8388608,
     "views_bytes": 268435456
   },

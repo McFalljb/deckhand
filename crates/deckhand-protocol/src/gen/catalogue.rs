@@ -329,7 +329,7 @@ fn of_reply(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
         ));
     }
     if let Some((yes, _)) = entry.then
-        && !types.at(reply, yes).iter().any(|at| types.forms(at.schema).iter().any(|form| form["type"] == "boolean"))
+        && !types.at(reply, yes).iter().any(|at| types.forms(at.schema).iter().any(|form| form["type"] == "boolean" || form["type"] == json!(["boolean", "null"])))
     {
         found.push(format!("something is said if `{yes}` is yes, and its reply has no such field"));
     }
@@ -470,7 +470,7 @@ fn of_names(all: &[(String, &[Arg])]) -> Vec<String> {
         Takes::Text | Takes::Line | Takes::Long | Takes::Word(_) | Takes::Mark(_) => "a text",
         Takes::Path | Takes::Folder => "a path",
         Takes::Picture => "a picture",
-        Takes::Number => "a number",
+        Takes::Number | Takes::Between(..) => "a number",
         Takes::Time => "a time",
         Takes::Truth => "a yes or no",
         Takes::Json => "JSON",
@@ -615,6 +615,7 @@ fn of_arg(arg: &Arg, at: &[At<'_>]) -> Value {
             json!({ "anyOf": [object["properties"][fields[0]], object] })
         }
         Takes::Number => types.number(at),
+        Takes::Between(least, most) => json!({ "type": "integer", "minimum": least, "maximum": most }),
         Takes::Truth | Takes::Mark(_) => json!({ "type": "boolean" }),
         Takes::Word(words) => json!({ "type": "string", "enum": words }),
         Takes::Json => json!({}),

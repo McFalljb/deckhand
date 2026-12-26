@@ -5,7 +5,9 @@
 use ghostty_sys::Rgb;
 use serde::Deserialize;
 
-/// The files that the window and the web page draw with. The first is the look of whoever chose none.
+use crate::model::Model;
+
+/// The files that the window and the web page draw with, by `settings::LOOKS`.
 const SHIPPED: [(&str, &str); 4] = [
     ("deckhand", include_str!("../../../../window/defaults/themes/deckhand.json")),
     ("standard", include_str!("../../../../window/defaults/themes/standard.json")),
@@ -52,15 +54,15 @@ pub struct Look {
 }
 
 impl Look {
-    /// `theme`: as it is in the settings, an older version's names too. The core doesn't read a look that the user made:
-    /// one with a shipped name has the shipped colours here, and any other those of the first.
+    /// That of all terminals now. It is another one after `settings::News::Colours`.
+    pub fn now(model: &Model) -> Self {
+        let (theme, light) = model.settings.colours();
+        Self::of(theme, light)
+    }
+    /// `theme`: one of `settings::LOOKS`. The core doesn't read a look that the user made: here it has the colours of the shipped one
+    /// whose place it takes.
     pub fn of(theme: &str, light: bool) -> Self {
-        let name = match theme {
-            "graphite" => "standard",
-            "study06" => "deckhand",
-            name => name,
-        };
-        let (_, file) = SHIPPED.iter().find(|(shipped, _)| *shipped == name).unwrap_or(&SHIPPED[0]);
+        let (_, file) = SHIPPED.iter().find(|(shipped, _)| *shipped == theme).expect("a shipped look");
         let theme: Theme = serde_json::from_str(file).expect("a shipped look, and a test reads each");
         let its = if light { theme.light } else { theme.dark }.terminal;
         Self { light, fg: its.fg.0, bg: its.bg.0, cursor: its.cursor.0, palette: palette(&its, light) }
@@ -142,6 +144,11 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        engine::{Handle, testing::Desk},
+        settings,
+    };
+    use deckhand_protocol::settings::Setting;
 
     const fn rgb(it: u32) -> Rgb {
         let [_, r, g, b] = it.to_be_bytes();
@@ -166,11 +173,21 @@ mod tests {
         assert_eq!(Look::of("ghostty", false).bg, rgb(0x282c34));
         assert_eq!(Look::of("ghostty", true).bg, rgb(0xffffff));
         assert_eq!(Look::of("deckhand", false).bg, rgb(0x111419));
-        // what older versions called two of them, and one that isn't Deckhand's
-        assert_eq!(Look::of("graphite", true), Look::of("standard", true));
-        assert_eq!(Look::of("study06", false), Look::of("deckhand", false));
-        assert_eq!(Look::of("mine", true), Look::of("deckhand", true));
+        assert_eq!(SHIPPED.map(|(name, _)| name), settings::LOOKS);
         assert_ne!(Look::of("warm", true), Look::of("deckhand", true));
+    }
+    /// What the user chose, and what the system is, come to the colours that a program is told.
+    #[test]
+    fn terminals_look_as_the_settings_say() {
+        use deckhand_protocol::{command::desk::SettingSet, settings::Appearance, text::Line};
+        let mut desk = Desk::new();
+        assert_eq!(Look::now(desk.model()), Look::of("deckhand", false));
+        for (set, is) in [(Setting::Theme(Line::cleaned("graphite")), ("standard", false)), (Setting::Appearance(Appearance::System), ("standard", false))] {
+            desk.does(|cx| _ = SettingSet { setting: set }.run(cx).unwrap());
+            assert_eq!(Look::now(desk.model()), Look::of(is.0, is.1));
+        }
+        desk.does(|cx| settings::system_is(cx, true));
+        assert_eq!(Look::now(desk.model()), Look::of("standard", true));
     }
     #[test]
     fn the_other_240_colours_follow_from_the_first() {

@@ -321,11 +321,14 @@ pub fn processes(place: &Path) -> Vec<(Pid, String)> {
     let of_a_line = |line: &str| {
         let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
         let (state, arguments) = rest.trim_start().split_once(char::is_whitespace)?;
-        let pid = Pid::from_raw(pid.parse().ok()?)?;
-        let is_ours = arguments.contains(place.to_str()?) && !state.starts_with('Z') && pid != rustix::process::getpid();
-        is_ours.then(|| (pid, arguments.trim().to_owned()))
+        Some((Pid::from_raw(pid.parse().ok()?)?, state.to_owned(), arguments.trim().to_owned()))
     };
-    String::from_utf8_lossy(&listed.stdout).lines().filter_map(of_a_line).collect()
+    let mut all: Vec<_> = String::from_utf8_lossy(&listed.stdout).lines().filter_map(of_a_line).collect();
+    // (a list that failed says that nothing runs, and whoever waits for that would believe it)
+    let (me, seen) = (rustix::process::getpid(), all.len());
+    all.retain(|(pid, ..)| *pid != me);
+    assert!(listed.status.success() && all.len() < seen, "no list of what runs: {}, {seen} lines, {}", listed.status, String::from_utf8_lossy(&listed.stderr));
+    all.into_iter().filter(|(_, state, arguments)| arguments.contains(place.to_str().unwrap()) && !state.starts_with('Z')).map(|(pid, _, arguments)| (pid, arguments)).collect()
 }
 
 /// The real session holder, built beside this program.

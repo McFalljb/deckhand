@@ -85,6 +85,31 @@
 //!    From link to link they go up as well, and so do the epochs, but for one case: the store isn't the one before, for an older
 //!    one was put back, *and* the clock was set back. So take the first whole as it is, whatever its number.
 //!
+//! 10. **Terminals** (proven in `terminal/viewers/tests.rs`).
+//!    - **Who is meant.** Each `terminal.attach` has a number, and one answer that names it: `terminal.attached` or
+//!      `terminal.gone`. What comes unasked names the channel that it ends: the tab has another terminal or none, or typing goes
+//!      on there anew. A client takes what names the last number that it sent, or the channel that it has, and nothing else.
+//!      From the moment that it asks again or detaches it has no channel there.
+//!    - **What it shows.** Another `run` than before: it forgets all that it had and typed. If `output` is where it is (`have`),
+//!      the bytes go on there, and else a snapshot comes first. One can come at any time, in the place of bytes that were too
+//!      many, or for what the one before couldn't say. Then all goes on from its offset, and it is shown from its end. Before
+//!      the first one a client has nothing to go on from: it types only once it has that.
+//!    - `Resize` and `Scroll` stand among the bytes, at their offset. What a client's own copy of the terminal would answer to
+//!      the program goes nowhere: the core has answered.
+//!    - **Credit.** On each channel 256 KiB of `Data` can be on their way. The client gives them back with `Credit`, once it has
+//!      read them, and soon also the last few: a new snapshot waits for those. Nothing else counts.
+//!    - **What was typed was taken, refused, or never heard of.** Taken is all up to `input`, and what the core's `Credit` adds
+//!      to that. If `refused` is more than the client has heard of, or `takes` is false, all that it typed after that was
+//!      refused, and it never sends it again; else the core has never heard of it, and it does.
+//!    - **`Data` is what the user types, `Report` what the terminal says by itself:** the mouse, a wheel that turns into arrow
+//!      keys, the keyboard's coming and going. Both count in one offset, and what is sent again is sent as what it was. Only
+//!      `Data` says that the user is there. A `Report` can be thrown away while the program doesn't read.
+//!    - **How large a terminal is, only the core says:** its `Resize` holds from its offset on. A client's says how much room it
+//!      has there, whatever its offset: after each `attached`, and when that changes. Whoever typed or got the keyboard last
+//!      decides, and everybody else scales or scrolls. `panes` is for terminals that aren't there yet.
+//!    - `Focus` is said whether or not the program asked for it.
+//!    - `ghostty` is only for the window of the core's own machine. Everybody else has to read `vt`.
+//!
 //! **The core asks, too.** It sends `call` to the client that can do it, and gets one `answer`. If the link ends before,
 //! nobody waits for that any more.
 
@@ -111,7 +136,7 @@ use crate::{
     id::{AgentId, AskId, ConversationId, DocId, JobId, MailId, PaneId, PluginId, ProjectId, RequestId, ServiceId, SessionId, StoreEpoch, TabId, no_ids},
     json::{self, BadJson, Json, JsonLimits, Typed},
     limits::{CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, FRAME_BYTES_MAX, PASSED_ON_JSON},
-    macros::{args, choice, names, union, wire},
+    macros::{args, choice, names, one_of, union, wire},
     number::{Count, Positive, Serial},
     plugin::PluginBundle,
     policy::AgentRights,
@@ -152,8 +177,12 @@ args! {
     /// What only this client knows of itself, whenever it changes. A hint, too.
     pub struct Facts { focused: bool, hidden: bool ; usage_visible: bool, light: bool, scale: f64, fps: u32 }
 
-    /// Shows a terminal on this client. `have`: what it still has of it.
-    pub struct TerminalAttach { tab: TabId, formats: Vec<PictureFormat> ; have: StreamPlace }
+    /// Shows a terminal on this client. `attach`: a number of the client's own, another one each time on a link. The answer
+    /// names it. `have`: what it still has of it.
+    pub struct TerminalAttach { tab: TabId, attach: Count, formats: Vec<PictureFormat> ; have: TerminalPlace }
+    /// The `run` that `terminal.attached` named, how far the client has read, and how often it has heard that something typed
+    /// was refused.
+    pub struct TerminalPlace { run: String, offset: Count, refused: Count }
     pub struct TerminalDetach { tab: TabId }
     /// Every answer up to this serial arrived, none is missing, and they needn't be kept.
     pub struct Received { serial: Count }
@@ -270,12 +299,18 @@ union! {
 }
 
 // ---- terminals
+one_of! {
+    /// Whom this is for: whoever sent that `terminal.attach`, or, if nobody asked, whoever has the terminal on that channel,
+    /// which is over with it.
+    pub enum TerminalTo { Attach(Count) = "attach", Channel(Channel) = "channel" }
+}
 wire! {
-    /// The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user
-    /// types goes on at `input`, so nothing that had arrived is typed again.
-    pub struct TerminalAttached { tab: TabId, channel: Channel, run: String, output: Count, input: Count, grid: Grid }
+    /// The terminal is on `channel` now. Its bytes go on at `output`, or a snapshot comes first. What was typed there was taken
+    /// up to `input`, and something was refused so many times. `takes`: whether anything typed is taken from now on. If not, the
+    /// program reads no more, or only the window of its own machine may type.
+    pub struct TerminalAttached { tab: TabId, to: TerminalTo, channel: Channel, run: String, output: Count, input: Count, refused: Count, takes: bool, grid: Grid }
     /// It can't be shown, or not any more.
-    pub struct TerminalGone { tab: TabId, refusal: Refusal }
+    pub struct TerminalGone { tab: TabId, to: TerminalTo, refusal: Refusal }
 }
 
 // ---- documents
@@ -362,6 +397,7 @@ wire! {
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
     /// Without `how` nobody knows how.
     pub struct TurnFinished { agent: AgentId, harness: HarnessId ; how: TurnEnd, tab: TabId, session: SessionId, message: Line }
+    /// `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }
     pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: u32 ; last_exit: Outcome, exit: Exit }
     pub struct JobFinished { job: JobId, name: Line, run: RunRow }
@@ -573,6 +609,10 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
     let too_large = || (ErrorCode::TooLarge, format!("A message has at most {most} bytes, and this one {}.", bytes.len()));
     let read = if bytes.len() > most as usize { Err(too_large()) } else { json::check(bytes, limits).map_err(|BadJson(why)| (ErrorCode::BadMessage, format!("This can't be read: {why}."))) };
     let read = read.and_then(|()| json::parse(bytes).map_err(|why| wrong(bytes, &json::why(&why))));
+    let read = read.and_then(|message| match &message {
+        ClientMessage::Panes(Panes { room: Some(room), .. }) => room.check().map_err(|why| wrong(bytes, why)).map(|()| message),
+        _ => Ok(message),
+    });
     read.map_err(|(code, message)| {
         let [kind, id] = json::words(bytes, [&["type"], &["id"]]);
         let waits = match (id.as_str().and_then(|id| id.parse().ok()), kind.as_str()) {
@@ -584,6 +624,16 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
         };
         BadMessage { refusal: Refusal::new(code, message), waits }
     })
+}
+impl PaneRoom {
+    /// Whether panes can have this room: what isn't so would make a size of a new terminal that is none. (Asked here, as
+    /// it isn't a `checked!` type.)
+    pub fn check(&self) -> Result<(), &'static str> {
+        let Self { width, height, cell_w, cell_h, around_w, around_h } = *self;
+        let is_room = |points: f64| (0. ..=65_535.).contains(&points);
+        let fits = [width.into(), height.into(), around_w, around_h].into_iter().all(is_room) && [cell_w, cell_h].iter().all(|points| (1. ..=1000.).contains(points));
+        if fits { Ok(()) } else { Err("panes have a room of 0 to 65535 points, and a letter in them has 1 to 1000 points") }
+    }
 }
 /// What is wrong with JSON that isn't a message.
 fn wrong(bytes: &[u8], why: &str) -> (ErrorCode, String) {

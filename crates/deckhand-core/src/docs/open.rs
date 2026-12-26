@@ -183,6 +183,7 @@ fn named(cx: &Cx<'_>, target: &DocTarget) -> Result<Place, Refusal> {
     match target {
         DocTarget::Path(it) => cx.place(&it.path, None),
         DocTarget::Tab(it) => cx.model.docs.shown.get(&it.tab).cloned().ok_or_else(|| Refusal::new(ErrorCode::NotFound, "This tab shows no document.")),
+        DocTarget::Doc(it) => cx.model.docs.doc(it.doc).map(|doc| doc.place.clone()),
     }
 }
 /// Whoever is told of every change. Nobody at another machine is.
@@ -247,7 +248,11 @@ impl Step for Opening {
 fn opened(cx: &mut Cx<'_>, id: DocId, ask: &DocOpen) -> DocOpenReply {
     let (link, serial) = (cx.link(), Author::of(cx).by);
     if let Some(link) = link.filter(|_| ask.attach == Some(true)) {
-        let tab = if let DocTarget::Tab(it) = &ask.target { Some(it.tab) } else { None };
+        let tab = match &ask.target {
+            DocTarget::Path(_) => None,
+            DocTarget::Tab(it) => Some(it.tab),
+            DocTarget::Doc(it) => it.for_tab.filter(|tab| cx.model.docs.tabs(id).any(|at| at == *tab)),
+        };
         attach(cx, id, link, tab, ask.interactive == Some(true));
     }
     let docs = &cx.model.docs;

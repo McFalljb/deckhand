@@ -188,8 +188,9 @@ struct Played<'a> {
     link: Framed,
     its: Attached,
 }
-/// It says that it was here, and goes on for longer than any test, but not for ever.
-const LONG: &str = r#"echo "$0" >> "$1/ran"; for n in $(seq 170); do sleep 1; done"#;
+/// It says that it was here, and goes on for longer than any test may take (`killed_at_any_step_*` ten minutes, `.config/nextest.toml`),
+/// but not for ever: one that ended by itself on a slow machine looked like one that Deckhand had lost.
+const LONG: &str = r#"echo "$0" >> "$1/ran"; for n in $(seq 660); do sleep 1; done"#;
 const SHORT: &str = r#"echo "$0" >> "$1/ran""#;
 
 impl<'a> Played<'a> {
@@ -1122,12 +1123,19 @@ fn at_rest_nothing_wakes_a_core_but_its_ping() {
     core.begins(1, LONG);
     core.leaves(Leave::Stay);
     let core = Core::settled(&rig);
-    std::thread::sleep(Duration::from_secs(1));
     // (its first thread is the loop)
     let slept = || {
         let status = fs::read_to_string(format!("/proc/{0}/task/{0}/status", core.pid())).unwrap();
         status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:")).unwrap().trim().parse::<u64>().unwrap()
     };
+    // (how long a start takes is the machine's: up to 45 wakes in more than a second on a busy one)
+    let mut last = (slept(), Instant::now());
+    rig.wait_until("its start is over", || {
+        if slept() != last.0 {
+            last = (slept(), Instant::now());
+        }
+        last.1.elapsed() > Duration::from_secs(3)
+    });
     let (before, stored) = (slept(), files(&rig).map(|file| fs::read(file).ok()));
     std::thread::sleep(Duration::from_secs(SECONDS));
     let wakes = slept() - before;

@@ -280,7 +280,7 @@ Example:
 deckhand agent watch <agent> [FLAGS]
 
 Be told once when another agent finishes, needs the user or ends, or when the program of a tab ends.
-Only if the user wants to be told of it. You are told of what you started without this.
+Only if the user wants to be told of it. You are told of what you started without this. You can watch 20, and the same one again only for what you say then.
 What is so already isn't watched. The answer has it under `already`, so tell the user at once.
 
   <agent>          An agent: its id, like `agt_5`, its tab, `parent` or `atlas`. Or a tab without one, like a shell's. Needed.
@@ -535,10 +535,10 @@ Wait until something you started ends, or a reply comes.
 Use `deckhand wait` once nothing is left to do but to wait. Never sleep or look again and again instead. Another `deckhand wait` takes the place of the one before.
 It can end with other news first, like a question to you: look whose id it is, deal with it, and wait again. The same id again is the same news.
 
-  --task TEXT,TEXT     Until one of these tasks ends, like `task_3`. Without it: anything you started ends it.
+  --task TEXT,TEXT     Until one of these tasks ends, prints what you watch for, or seems to stand still, like `task_3`. Without it: anything you started ends it.
   --agent TEXT,TEXT    Until one of these agents is done or needs the user, like `agt_5`. Without it: anything you started ends it.
   --mail TEXT,TEXT     Until one of these messages is answered, like `mail_3`. Without it: anything you started ends it.
-  --time-ms NUMBER     Until so many milliseconds have passed. Without it: anything you started ends it.
+  --time-ms NUMBER     Until so many milliseconds have passed, from 60000 to 3600000. Without it: anything you started ends it.
   --timeout-ms NUMBER  How long to wait at most, in milliseconds. Without it: as long as your harness lets a call take.
 
 Example:
@@ -557,11 +557,11 @@ deckhand ask-user <question> [FLAGS]
 Ask the user, and wait for the answer.
 Use `deckhand ask-user` only if you can't go on without the answer. Decide yourself what is easy to change later.
 
-  <question>           One question, with what the user has to know to answer it. `-` reads it from the input. Needed.
-  --options TEXT       The answers to choose from: a text, or `{"label": …, "about": …}`. The flag again for each. Without it: the user writes the answer.
-  --several[=false]    More than one can be chosen. Without it: one.
-  --free-text[=false]  The user may write an answer instead. Without it: only if there are no options.
-  --timeout-ms NUMBER  How long to wait at most, in milliseconds. Without it: until the user answers.
+  <question>              One question, with what the user has to know to answer it. `-` reads it from the input. Needed.
+  --options TEXT          The answers to choose from, twelve at most: a text, or `{"label": …, "about": …}`. The flag again for each. Without it: the user writes the answer.
+  --several[=false]       More than one can be chosen. Without it: one.
+  --only-options[=false]  The user has to choose one of `--options`. Without any it does nothing. Without it: they may write an answer of their own instead.
+  --timeout-ms NUMBER     How long to wait at most, in milliseconds. Without it: until the user answers, but for seven days at most.
 
 Example:
   deckhand ask-user 'Delete the old backups?' --options Yes --options No
@@ -581,13 +581,13 @@ Only for what can wait. If you can't go on at all without the answer, use `deckh
 Keep few open, and never leave the same question twice. The answer comes to you by itself, so don't look for it again and again.
 Once all that needs no answer is done, say what you wait for, and stop. An answer can be changed later: go by the newest.
 
-  <item>               Your own name for the question, like `database`. The same name again changes it, all of it. Needed.
-  <question>           The question, in one line. Needed.
-  --context TEXT       What the user has to know to answer it. `-` reads it from the input. Without it: the question says it all.
-  --options TEXT       The answers to choose from: a text, or `{"label": …, "about": …}`. The flag again for each. Without it: the user writes the answer.
-  --several[=false]    More than one can be chosen. Without it: one.
-  --free-text[=false]  The user may write an answer instead. Without it: only if there are no options.
-  --otherwise TEXT     What you do until there is an answer. `-` reads it from the input. Without it: the user isn't told.
+  <item>                  Your own name for the question, like `database`. The same name again changes it, all of it. Needed.
+  <question>              The question, in one line. Needed.
+  --context TEXT          What the user has to know to answer it. `-` reads it from the input. Without it: the question says it all.
+  --options TEXT          The answers to choose from, twelve at most: a text, or `{"label": …, "about": …}`. The flag again for each. Without it: the user writes the answer.
+  --several[=false]       More than one can be chosen. Without it: one.
+  --only-options[=false]  The user has to choose one of `--options`. Without any it does nothing. Without it: they may write an answer of their own instead.
+  --otherwise TEXT        What you do until there is an answer. `-` reads it from the input. Without it: the user isn't told.
 
 Example:
   deckhand action-item set database 'Which database?' --options SQLite --options Postgres --otherwise 'I go on with SQLite.'
@@ -3828,7 +3828,7 @@ deckhand setting set <name> <value>
 Change a setting.
 
   <name>   `theme`, `appearance`, `text_size`, `terminal_text_size`, `reduce_motion` or `dim_panes`. Needed.
-  <value>  Its new value. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`. `-` reads it from the input. Needed.
+  <value>  Its new value. For `theme`: deckhand, standard, warm or ghostty. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`. For `terminal_text_size`: 9 to 28, or 0 for the look's own. `-` reads it from the input. Needed.
 
 Example:
   deckhand setting set appearance dark

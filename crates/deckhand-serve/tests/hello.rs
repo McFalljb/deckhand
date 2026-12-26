@@ -123,6 +123,12 @@ impl MessageBus for World {
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.links.stream(to, channel, bytes)
     }
+    fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
+        self.links.frame(to, frame)
+    }
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.links.flows(to, beside)
+    }
     fn no_views(&mut self, to: LinkId) {
         self.links.no_views(to);
     }
@@ -206,7 +212,7 @@ impl Home {
         secret
     }
     fn script(&self) -> Secret {
-        self.gives(Caller::Script {}, Gets::Nothing, Good::Anywhere)
+        self.gives(Caller::Script {}, Gets::Nothing, Good::While(vec![this_process()]))
     }
     fn place(&self) -> PathBuf {
         places::run_v2(&self.run)
@@ -233,6 +239,7 @@ impl Home {
                 io: Box::new(World { links: links.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
                 setup: Box::new(move |window| Setup {
                     home: Place::new("/home/ada").unwrap(),
+                    data: Place::new("/home/ada/.local/share/deckhand").unwrap(),
                     home_said: None,
                     name: text("desk"),
                     os: text("linux"),
@@ -598,9 +605,9 @@ fn whoever_proves_who_they_are_is_let_in() {
     let package = Sha256([5; 32]);
     let plugin = Caller::Plugin { plugin: "notes".parse().unwrap() };
     let of_script = home.script();
-    let of_agent = home.gives(agent(), Gets::Nothing, Good::Anywhere);
+    let of_agent = home.gives(agent(), Gets::Nothing, Good::While(vec![this_process()]));
     let of_plugin = home.gives(plugin.clone(), Gets::Plugin { package, may: vec![] }, Good::While(vec![this_process()]));
-    let of_app = home.gives(Caller::App { tab: "tab_1".parse().unwrap() }, Gets::Nothing, Good::Anywhere);
+    let of_app = home.gives(Caller::App { tab: "tab_1".parse().unwrap() }, Gets::Nothing, Good::While(vec![this_process()]));
     let gone = home.gives(agent(), Gets::Nothing, Good::While(vec![ProcessId { pid: 1, started: 1 }]));
     let core = home.core();
     let of_window = home.window_token();
@@ -1320,8 +1327,8 @@ impl Drop for Program {
     }
 }
 
-/// It keeps what it knows in its store, so whoever has a token comes back to the next one, also after it was killed. A second
-/// one ends with 3.
+/// It keeps what it knows in its store, so whoever has a token and still runs comes back to the next one, also after it was killed. A
+/// second one ends with 3.
 #[test]
 fn the_program_serves_and_goes_on_after_it_was_killed() {
     let home = Home::new();
@@ -1330,7 +1337,7 @@ fn the_program_serves_and_goes_on_after_it_was_killed() {
     fs::create_dir(places::data_v2(&home.data)).unwrap();
     let mut store = deckhand_serve::io::store::Store::of(&home.data);
     store.load().unwrap();
-    let row = serde_json::to_string(&Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }).unwrap();
+    let row = serde_json::to_string(&Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::While(vec![this_process()]) }).unwrap();
     store.commit(&[Change { table: "tokens", key: serde_json::to_string(&tokens::hash(&token)).unwrap(), row: Some(row) }], Lasts::Crash).unwrap();
     drop(store);
 

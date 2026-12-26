@@ -11,7 +11,7 @@ use deckhand_protocol::{
     command::{Command, CommandName, Replied},
     error::{ErrorCode, Refusal},
     frame::Channel,
-    id::{AgentId, AskId, DeviceId, PluginId, ProjectId, RequestId},
+    id::{AgentId, AskId, DeviceId, PluginId, ProjectId, RequestId, TabId},
     json::Typed,
     limits::FRAME_BYTES_MAX,
     message::{CoreMessage, FromCore, Happened, read_core, write},
@@ -30,10 +30,16 @@ use super::{
     io::Peer,
     on,
     outbox::{Next, Sending},
-    testing::{Desk, Ends, is_on, program, setup, signed},
-    tokens::{self, Gets, Good, Token},
+    testing::{Desk, Ends, HOME, always, is_on, program, setup, signed},
+    tokens::{self, Gets, Token},
 };
-use crate::{model::Model, tables, views::See};
+use crate::{
+    docs,
+    model::{Model, place::Place},
+    tables,
+    views::See,
+    workspace::{self, Seen},
+};
 
 /// Why something that a test made up can't be.
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +204,13 @@ fn handlers(command: &Command) -> &dyn AnyCommand {
     }
 }
 struct MadeUp;
+/// What `StandIn::has_files` makes the core's own. The rest of the documents' commands isn't built yet.
+fn own<'a>(cx: &Cx<'a>) -> Option<&'a dyn AnyCommand> {
+    let command = &cx.asked.expect("a request").command;
+    let is_own = matches!(command.name(), CommandName::DocOpen | CommandName::DocEdit | CommandName::DocUndo | CommandName::DocRedo | CommandName::DocClose);
+    (is_own && cx.model.probe.live(HAS_FILES).is_some()).then(|| tables::handlers(command))
+}
+const HAS_FILES: &str = "files";
 fn asked(cx: &Cx<'_>) -> CommandName {
     cx.asked.expect("a request").command.name()
 }
@@ -207,7 +220,7 @@ fn asks_first(command: CommandName) -> String {
 impl AnyCommand for MadeUp {
     /// Something that they may do it with. So all that the welcome offers can be done.
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        Ok(Target::easiest(asked(cx)))
+        own(cx).map_or_else(|| Ok(Target::easiest(asked(cx))), |it| it.about(cx))
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         let words = cx.model.probe.row(&asks_first(asked(cx)))?;
@@ -217,7 +230,7 @@ impl AnyCommand for MadeUp {
         asked(cx).about().into()
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        does(cx, None).map(told)
+        if let Some(it) = own(cx) { it.run(cx) } else { does(cx, None).map(told) }
     }
 }
 /// `known`: what the test has said already.
@@ -259,9 +272,9 @@ pub(crate) fn is_one(model: &Model) -> bool {
 }
 const IS_ONE: &str = "stand-in";
 /// What the test shows, in place of what the domains would. The questions before a command are the engine's, and so is
-/// `client`.
+/// `client`, and `docs` once there are files.
 pub(crate) fn shows(view: ViewName, see: &See<'_>, into: &mut Views) {
-    if !is_one(see.model) || view == ViewName::Client {
+    if !is_one(see.model) || view == ViewName::Client || view == ViewName::Docs && see.model.probe.live(HAS_FILES).is_some() {
         return;
     }
     let mut its = see.model.probe.shows().get(&view).cloned().unwrap_or_default();
@@ -306,7 +319,7 @@ impl Who {
     /// Lets them in from now on, and says what the edge would of them.
     fn comes(self, cx: &mut Cx<'_>) -> Peer {
         let mut has = |caller, gets, token: &Secret| {
-            cx.model.engine.tokens.insert(tokens::hash(token), Token { caller, gets, tab: None, session: None, good: Good::Anywhere });
+            cx.model.engine.tokens.insert(tokens::hash(token), Token { caller, gets, tab: None, session: None, good: always() });
         };
         match self {
             Self::Browser(device, key) => {
@@ -325,12 +338,22 @@ impl Who {
         Peer::Program { line: vec![program(200)], ours: None }
     }
 }
+fn home() -> Place {
+    Place::new(HOME).expect("it is one")
+}
+/// Somebody talked where a test's files are. So it is a project, once a worker has seen it, and everybody gets at them: a browser by the
+/// folder's handle.
+fn lets_everybody_in(cx: &mut Cx<'_>) {
+    workspace::seen(cx, vec![Seen { folder: home(), newest: None, oldest: None }]).expect("there is room");
+}
 pub struct StandIn {
     desk: Desk,
     /// Those that haven't ended, and whether each reads.
     links: BTreeMap<LinkId, bool>,
     last: LinkId,
     out: Vec<Out>,
+    /// Which tabs show a file.
+    shown: BTreeMap<TabId, Place>,
 }
 impl StandIn {
     /// `large_view`: views of more bytes come as a stream.
@@ -342,7 +365,7 @@ impl StandIn {
             Some(_) => return wrong(format_args!("a message has at most {FRAME_BYTES_MAX} bytes, so `large_view` isn't more")),
         };
         let desk = Desk::of(Setup { version, large_view, window: tokens::hash(&Secret::new("window")), ..setup() }, handlers);
-        let mut it = Self { desk, links: BTreeMap::new(), last: LinkId(0), out: vec![] };
+        let mut it = Self { desk, links: BTreeMap::new(), last: LinkId(0), out: vec![], shown: BTreeMap::new() };
         it.begins(Shows::default());
         Ok(it)
     }
@@ -352,10 +375,23 @@ impl StandIn {
         self.desk.does(|cx| {
             cx.model.probe.set_live(IS_ONE, "");
             shows.show(cx.model);
+            if !self.shown.is_empty() {
+                cx.model.probe.set_live(HAS_FILES, "");
+                lets_everybody_in(cx);
+            }
         });
+        self.works();
+        self.desk.does(|cx| self.shown.iter().for_each(|(tab, file)| docs::shows(cx, *tab, file.clone())));
+    }
+    /// (Looking at a file or a folder takes no time here.)
+    fn works(&mut self) {
+        while let Some(slot) = { self.desk.there.0.borrow().jobs.keys().next().copied() } {
+            self.desk.works_in(slot, false);
+        }
     }
     /// All that has left since the last time, in its order for each link.
     pub fn out(&mut self) -> Vec<Out> {
+        self.works();
         self.flush();
         std::mem::take(&mut self.out)
     }
@@ -368,6 +404,7 @@ impl StandIn {
             match next {
                 Next::Send(Sending::Message(message)) => self.out.push(Out::Message(link, message)),
                 Next::Send(Sending::Stream(channel, bytes)) => self.out.push(Out::Stream(link, channel, bytes)),
+                Next::Send(Sending::Frame(_)) => unreachable!("it has no terminal"),
                 Next::AskForView => self.desk.turn(Event::Room { link }),
                 Next::Nothing => {
                     reading.pop();
@@ -459,6 +496,19 @@ impl StandIn {
     // ---- domains
     pub fn show(&mut self, shows: Shows) {
         self.desk.does(|cx| shows.show(cx.model));
+    }
+    /// These files are there, each shown by a tab, and everybody may read and write them. From now on the documents are the core's own.
+    pub fn has_files(&mut self, files: Vec<(TabId, String, String)>) -> Made<()> {
+        let read = |(tab, path, text): (TabId, String, String)| match Place::new(&path) {
+            Ok(place) if home().way_to(&place).is_some() => Ok((tab, place, path, text)),
+            _ => wrong(format_args!("{path} isn't in {HOME}")),
+        };
+        for (tab, place, path, text) in files.into_iter().map(read).collect::<Made<Vec<_>>>()? {
+            self.desk.there.0.borrow().files.put(path, text);
+            self.shown.insert(tab, place);
+        }
+        self.begins(Shows::default());
+        Ok(())
     }
     /// `words`: what would be lost. `None`: the user isn't asked any more.
     pub fn ask_first(&mut self, command: CommandName, words: Option<&str>) {

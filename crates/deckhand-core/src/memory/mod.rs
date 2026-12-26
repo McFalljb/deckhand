@@ -1,30 +1,213 @@
 //! Notes and chats: files, search, start-up text and forgetting.
+//!
+//! **What others use** is in this file.
+//! - **Who may see and change what** is `Sees`, for every route. A command has it from `asked`; whoever tells an agent something by itself
+//!   from `unasked` or `at_start`. A query takes its sets, and `Sees::may` answers for a single row. It holds for one step. After a wait it
+//!   is asked again, and `Sees::covers` says whether what was found may still be shown.
+//! - **What `harness` knows is told beforehand:** which accounts the user has chosen (`signs_in`), and with which one each agent runs,
+//!   in which chat (`works_as`).
+
+mod access;
+mod links;
+#[cfg(test)]
+mod proofs;
+
+use std::collections::BTreeSet;
 
 use deckhand_protocol::{
-    id::ProjectId,
-    table::Table,
-    view::{ProjectRow, SettingsView},
+    caller::Caller,
+    command::{
+        desk::Done,
+        library::{MemorySetEnabled, MemorySetRetention},
+    },
+    id::{AgentId, ConversationId},
+    view::SettingsView,
 };
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{
-    engine::command::stubs,
-    model::{Domain, rows::state},
+    engine::{Cx, Handle, Outcome, command::stubs, tokens::Given},
+    model::{self, Domain, Model, place::Place, rows::state},
+    policy,
     views::See,
+    workspace,
 };
+pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What};
+use access::{At, Route, Who};
+pub use links::in_projects;
+use links::{Link, Pair};
 
 state! {
-    pub struct Memory {}
-}
-#[derive(Debug)]
-pub enum News {}
-impl Domain for Memory {}
+    pub struct Memory {
+        /// What the user set, in one row.
+        set: Kept<(), Set> = "memory",
+        links: Kept<Pair, Link> = "memory_links",
 
-/// Those that it shares its notes with.
-pub fn in_projects(_: &See<'_>, _: &mut Table<ProjectId, ProjectRow>) {}
-pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
+        /// Told: the sign-in that the user has chosen for each harness.
+        chosen: Live<SignIn, ()>,
+        /// Told: how each agent runs.
+        runs: Live<AgentId, RunsAs>,
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Set {
+    #[serde(default)]
+    on: bool,
+    /// How long chats stay in the index, in days, and 0 is for ever. `None`: the user hasn't said.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "not_too_many")]
+    days: Option<u32>,
+}
+/// (A row that says more was never written here: it can't be read.)
+fn not_too_many<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
+    let days = Option::deserialize(from)?;
+    if days > Some(DAYS_MAX) { Err(D::Error::custom("chats are kept for more days than there can be")) } else { Ok(days) }
+}
+/// How an agent runs. `conversation`: once it has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunsAs {
+    pub sign_in: SignIn,
+    pub conversation: Option<ConversationId>,
+}
+/// (v1: `MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS`, and `…_MAX_DAYS`)
+const DAYS: u32 = 365;
+const DAYS_MAX: u32 = 36_500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    /// Agents have a memory from now on, or none any more.
+    On(bool),
+    /// The index keeps chats for so many days now, and 0 is for ever. `wider`: longer than before, so chats that were too old for it are
+    /// read anew. It is said once for each time that the user makes it so.
+    Keeps { days: u32, wider: bool },
+    /// Two projects find each other's from now on, or don't any more.
+    Links,
+}
+impl Domain for Memory {
+    fn start(cx: &mut Cx<'_>) {
+        links::tells(cx);
+    }
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        let model::News::Workspace(news) = news else { return };
+        if let workspace::News::Stands { went } = news {
+            cx.model.memory.go_along(went);
+        }
+        links::tells(cx);
+    }
+    fn check(model: &Model) {
+        links::check(model);
+    }
+}
+
+impl Memory {
+    /// Whether *Agent memory* is on. It is off until the user says so, and where nobody can read what they said.
+    pub fn is_on(&self) -> bool {
+        self.set.get(&()).is_some_and(|set| set.on)
+    }
+    /// For how many days a chat stays in the index. 0: for ever.
+    pub fn days(&self) -> u32 {
+        self.set.get(&()).and_then(|set| set.days).unwrap_or(DAYS)
+    }
+    /// (Of a row that nobody can read here nothing is left: the user has just decided anew.)
+    fn sets(&mut self, change: impl FnOnce(&mut Set)) {
+        let mut set = self.set.get(&()).cloned().unwrap_or_default();
+        change(&mut set);
+        self.set.let_go_of(|_| true);
+        self.set.insert((), set);
+    }
+}
+
+// ---- what others tell
+
+/// The sign-in that the user has chosen for each harness, in place of those before. Of one that isn't among them nobody but the user
+/// here and Atlas sees chats. So Pi and Copilot are, too, each with its own.
+pub fn signs_in(cx: &mut Cx<'_>, chosen: impl IntoIterator<Item = SignIn>) {
+    let chosen: BTreeSet<_> = chosen.into_iter().collect();
+    let told = &mut cx.model.memory.chosen;
+    told.remove_each(|it, ()| !chosen.contains(it));
+    for it in chosen {
+        told.insert(it, ());
+    }
+}
+/// How this agent runs, in the unit in which it starts, gets its chat or another account, and again when a core starts. `None`: it can
+/// never go on. Until it is told, the agent sees no chats.
+pub fn works_as(cx: &mut Cx<'_>, agent: AgentId, runs: Option<RunsAs>) {
+    let told = &mut cx.model.memory.runs;
+    if let Some(runs) = runs { drop(told.insert(agent, runs)) } else { drop(told.remove(&agent)) }
+}
+
+// ---- what others ask
+
+/// What whoever sent this command may see and change now. The policy has let the command in, and the user has agreed if they had to. Only
+/// for the commands of `memory`: another one that asks this gets around what the policy says of them.
+pub fn asked(cx: &Cx<'_>) -> Sees {
+    sees(cx.model, cx.caller, Route::Asked)
+}
+/// What somebody is told without asking for it, like a hint after an error. The user can't be asked either, so what needs their yes is left
+/// out.
+pub fn unasked(model: &Model, who: &Caller) -> Sees {
+    sees(model, who, Route::Unasked)
+}
+/// The same at the start of an agent, where only what is its own counts: nothing of linked projects, and for Atlas not all there is.
+pub fn at_start(model: &Model, who: &Caller) -> Sees {
+    sees(model, who, Route::AtStart)
+}
+fn sees(model: &Model, who: &Caller, route: Route) -> Sees {
+    let memory = &model.memory;
+    let mut place = At::default();
+    if let Caller::Agent { agent, .. } = who {
+        // (where nobody can say which project it is, it is none: a note would go astray)
+        place.project = policy::origin(model, agent).and_then(|origin| workspace::main_of(model, origin.project?)).cloned();
+        place.linked = place.project.as_ref().map(|project| memory.linked_to(project)).unwrap_or_default();
+        if let Some(runs) = memory.runs.get(agent) {
+            (place.sign_in, place.conversation) = (Some(runs.sign_in.clone()), runs.conversation.clone());
+        }
+    }
+    let chosen = memory.chosen.iter().map(|(it, ())| it.clone()).collect();
+    Sees::of(&Who { caller: who, asker: who.asker(&Given(model)), route, is_on: memory.is_on(), chosen, place })
+}
+/// Whose the chats and notes are of somebody who works in this real folder. It is the same whoever asks, and says nothing of whether they
+/// get in there.
+pub fn owner_of(model: &Model, folder: &Place) -> Owner {
+    workspace::main_at(model, folder).map_or(Owner::Unknown, Owner::Project)
+}
+
+// ---- commands
+
+impl Handle for MemorySetEnabled {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let before = cx.model.memory.is_on();
+        cx.model.memory.sets(|set| set.on = self.on);
+        if self.on != before {
+            cx.tell(News::On(self.on));
+        }
+        Ok(Done {}.into())
+    }
+}
+impl Handle for MemorySetRetention {
+    fn asks(&self, _: &Cx<'_>) -> String {
+        match self.days.min(DAYS_MAX) {
+            0 => "Let old chats be searched for ever.".into(),
+            days => format!("Let old chats be searched for {days} days."),
+        }
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let (before, days) = (cx.model.memory.days(), self.days.min(DAYS_MAX));
+        cx.model.memory.sets(|set| set.days = Some(days));
+        if days != before {
+            cx.tell(News::Keeps { days, wider: before != 0 && (days == 0 || days > before) });
+        }
+        Ok(Done {}.into())
+    }
+}
+
+// ---- views
+
+pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
+    (view.memory_on, view.memory_days) = (see.model.memory.is_on(), see.model.memory.days());
+    links::in_settings(see, view);
+}
 
 stubs! {
-    library: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
-        MemoryLinkProjects;
+    library: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild;
     desk: ConversationSearch;
 }

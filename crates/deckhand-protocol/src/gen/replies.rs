@@ -24,12 +24,10 @@ const WRITTEN_BY: &[(&str, &str)] = &[
     ("HelpRow.example", "Deckhand"),
     ("HelpRow.reply", "Deckhand"),
     ("ToolRow.next_step", "Deckhand"),
-    // What they answered, and what they noted on a page.
-    ("AnswerNews.answer", "User"),
-    ("AskUserReply.chosen", "User"),
+    // What they answered, and what they noted on a page. (What they chose is theirs, and the words of it are the agent's.)
+    ("AnswerNews.text", "User"),
     ("AskUserReply.text", "User"),
     ("CommentRow.text", "User"),
-    ("ItemAnswered.chosen", "User"),
     ("ItemAnswered.text", "User"),
 ];
 
@@ -112,7 +110,14 @@ impl Table<'_> {
             return "Choice".into();
         }
         if let Some(several) = schema["oneOf"].as_array().or(schema["anyOf"].as_array()) {
-            return self.one_of(several, at);
+            let is = self.one_of(several, at);
+            if schema["properties"].is_null() {
+                return is;
+            }
+            // (what each of them has, whichever it is)
+            let all = self.record(&[schema], at);
+            let (all, is) = all.strip_suffix("])").zip(is.strip_prefix("Record(&[")).unwrap_or_else(|| panic!("{at}: nobody knows which fields this has: {schema}"));
+            return format!("{all}, {is}");
         }
         // (a field that can be left out can be `null` in the schema)
         let kind = schema["type"].as_array().map_or(&schema["type"], |kinds| kinds.iter().find(|kind| *kind != "null").expect("it has another"));
@@ -223,6 +228,10 @@ mod tests {
         assert_eq!(of(record("a", "Line"), record("a", "Line")).unwrap(), r#"Record(&[may("a", &Text(Others))])"#);
         assert!(of(record("a", "Line"), record("a", "TabId")).unwrap_err().contains("Made.up: `a` is in several of these"));
         assert_eq!(of(json!({ "type": "string" }), json!({ "type": "integer" })).unwrap(), "Either(&[&Text(Others), &Number])");
+        let types = types.as_object().unwrap();
+        let both = json!({ "type": "object", "required": ["tab"], "properties": { "tab": { "$ref": "#/$defs/TabId" } }, "oneOf": [record("a", "Line"), record("b", "Line")] });
+        let is = Table { types, found: BTreeSet::new(), left: vec![], said: BTreeSet::new() }.what(&both, "Made.up");
+        assert_eq!(is, r#"Record(&[must("tab", &Ident("tab")), may("a", &Text(Others)), may("b", &Text(Others))])"#);
         for (one, other) in [(json!({ "type": "string" }), json!({ "$ref": "#/$defs/TabId" })), (json!({ "type": "number" }), json!({ "type": "integer" }))] {
             assert!(of(one, other).unwrap_err().contains("Made.up: JSON doesn't tell these apart"));
         }

@@ -73,7 +73,7 @@ impl<'a> Cx<'a> {
         let asked = &task.asked;
         self.asked = Some(asked);
         // (whoever only hung up has theirs still)
-        let is_good = asked.token.is_none_or(|token| self.model.engine.tokens.get(&token).is_some_and(|it| it.good.is_now(&*self.io, None)));
+        let is_good = asked.token.is_none_or(|token| self.model.engine.whose(&*self.io, &token, None).is_some());
         if !is_good {
             self.turn.dead.extend(asked.token);
             return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
@@ -103,8 +103,8 @@ impl<'a> Cx<'a> {
     }
     /// Whether whoever sent it still wants it. Without that nothing of it begins.
     pub(super) fn wanted(&self) -> Result<(), Refusal> {
-        match &self.life.request(self.asked.expect("a request").id).cancelled {
-            Some(why) => Err(why.clone()),
+        match self.life.request(self.asked.expect("a request").id).cancelled {
+            Some(why) => Err(why.into()),
             None => Ok(()),
         }
     }

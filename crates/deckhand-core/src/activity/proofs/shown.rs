@@ -44,7 +44,7 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
     team.starts(5, on(new(5), "work"));
     team.starts(6, on(new(6), "third"));
     team.desk.does(|cx| [5, 6].into_iter().for_each(|n| testing::may(cx, n, Level::Free, Some(Reach::AllLocal))));
-    let given = |caller, gets| Token { caller, gets, tab: None, session: None, good: Good::Anywhere };
+    let given = |caller, gets| Token { caller, gets, tab: None, session: None, good: always() };
     let package = Sha256([1; 32]);
     let mut token = None;
     let plugin = given(Caller::Plugin { plugin: "notes".parse().unwrap() }, Gets::Plugin { package, may: vec![PluginCapability::ReadState] });
@@ -138,8 +138,8 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
     }
 
     let all_but = |hidden: &[&str]| MARKS.into_iter().filter(|mark| !hidden.contains(mark)).collect::<Vec<_>>();
-    // (no reader is shown what the user wrote, nor what a harness asks them: that is in the conversation)
-    let never = ["PROMPT", "QUESTION"];
+    // (no reader is shown what a harness asks its user: that is in the conversation. Of a prompt they hear how it begins)
+    let never = ["QUESTION"];
     for ((who, _), got) in readers.iter().zip(&got) {
         let sees: Vec<_> = MARKS.into_iter().filter(|mark| got.contains(&format!("{mark}: see "))).collect();
         let names = |id: &str| got.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| word == id);
@@ -150,7 +150,7 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
                 assert!(!got.contains("/home/ada"), "{who}");
             }
             "one of its account" => {
-                assert_eq!(sees, all_but(&["PROMPT", "QUESTION", "CHILD", "OFCHILD"]), "{who}");
+                assert_eq!(sees, all_but(&["QUESTION", "CHILD", "OFCHILD"]), "{who}");
                 assert!(names("agt_1") && names("agt_8") && !["agt_2", "agt_4", "agt_7", "tab_4"].into_iter().any(names), "{who} hears of one that is hidden");
             }
             "a stranger" => {

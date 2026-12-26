@@ -32,7 +32,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use env::{Env, For, SOCKET, TOKEN, UsersOwn};
+pub use env::{Env, For, UsersOwn};
 pub use plan::{LaunchPlan, Look, Looked, Program, Run, Speaker, Speaks, Spec, ToRun, UsersGit};
 
 use crate::{
@@ -170,8 +170,8 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
         let caller = speaks_as(cx.model, speaker)?;
         let secret = tokens::give(cx, Token { caller, gets: Gets::Nothing, tab, session, good: Good::Inside(vec![]) });
         token = Some(tokens::hash(&secret));
-        own.insert(env::SOCKET, cx.socket());
-        own.insert(env::TOKEN, secret.reveal().to_string());
+        own.insert(tokens::SOCKET, cx.socket());
+        own.insert(tokens::TOKEN, secret.reveal().to_string());
     }
     let too_large = |Fault(_, why)| Refusal::new(ErrorCode::TooLarge, format!("It can't be started like that: {why}."));
     let begun = spec.launch(&users, own, role, cx.installed()).and_then(|launch| cx.start_child(Sole(()), child, launch).map_err(too_large));
@@ -230,8 +230,8 @@ impl Domain for Launches {
     fn start(cx: &mut Cx<'_>) {
         to_end::start(cx);
     }
-    fn next(&self, _: Now) -> Option<Moment> {
-        to_end::next(self)
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        to_end::next(&model.launch)
     }
     fn due(cx: &mut Cx<'_>) {
         to_end::due(cx);
@@ -249,7 +249,7 @@ impl Domain for Launches {
             // (it answers in order. So once it has the child, this is about something else that it was asked for it.)
             T::Refused { child, code } if cx.model.launch.get(*child).is_some_and(|start| start.how == How::Sent) => failed(cx, *child, why::refused(*code)),
             T::Exited { child, exit } => over(cx, *child, *exit),
-            T::Refused { .. } | T::HolderGone | T::HolderHasRoom => {}
+            T::Refused { .. } | T::HolderGone | T::HolderHasRoom | T::Typed { .. } | T::Panes(_) => {}
         }
     }
     fn check(model: &Model) {

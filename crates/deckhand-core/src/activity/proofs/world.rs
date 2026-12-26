@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use deckhand_protocol::{
     id::TaskId,
     message::{ResultMessage, Said as Answered},
+    news::WAITING_MAX,
 };
 
 use super::*;
@@ -345,7 +346,7 @@ impl World {
         });
         let looks = |team: &mut Team, n: u64| {
             let caller = Caller::Agent { agent: agent(n), role: AgentRole::TabAgent };
-            let mut link = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+            let mut link = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
             team.desk.watch(&mut link, &[ViewName::Agents, ViewName::Confirmations, ViewName::Notifications]);
             let listen = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
             team.desk.says(&link, &deckhand_protocol::message::ClientMessage::EventsSubscribe(listen));
@@ -710,12 +711,13 @@ impl World {
             }
         };
         let mut wanted: Vec<_> = hears.into_iter().filter(|(n, _)| ours.contains(n)).filter_map(|(n, what)| Some((n, hidden(n, what)?))).collect();
-        let mut news = vec![];
-        self.team.desk.does(|cx| news = cx.model.activity.news.remove(&agent(1)).unwrap_or_default().for_hook().gives);
+        let news = self.team.is_shown_all(1);
         let mut told = vec![];
         let mut texts = [String::new(), String::new()];
-        for item in news.into_iter().map(|it| it.news) {
+        let all = news.len();
+        for item in news {
             match (&item, news_of(&item)) {
+                (NewsItem::LeftOut(it), _) => assert!(all == WAITING_MAX && it.count.get() > 0, "{it:?} beside {all}"),
                 (NewsItem::Task(it), _) => {
                     let how = it.task.outcome.is_some();
                     assert!(self.ends.insert(it.task.task, how).is_none_or(|before| !before && how), "the same end again: {it:?}");

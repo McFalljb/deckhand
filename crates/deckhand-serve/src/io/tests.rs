@@ -30,6 +30,12 @@ impl MessageBus for Nobody {
     fn stream(&mut self, _: LinkId, _: Channel, _: Arc<[u8]>) -> Sent {
         Sent::Yes
     }
+    fn frame(&mut self, _: LinkId, _: Vec<u8>) -> Sent {
+        Sent::Yes
+    }
+    fn flows(&self, _: LinkId, _: usize) -> bool {
+        true
+    }
     fn no_views(&mut self, _: LinkId) {}
     fn end_link(&mut self, _: LinkId, _: Vec<u8>) {}
 }
@@ -70,6 +76,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
     let start = || {
         let setup = Setup {
             home: Place::new("/home/ada").unwrap(),
+            data: Place::new("/home/ada/.local/share/deckhand").unwrap(),
             home_said: None,
             name: text("desk"),
             os: text("linux"),

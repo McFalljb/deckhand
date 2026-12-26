@@ -108,10 +108,7 @@ fn a_new_link_brings_all_that_there_is() {
     desk.attaches();
     let children = [key(1), key(2)].map(|key| (key, Kind::Terminal, desk.there.0.borrow_mut().holder.record(key)));
     assert_eq!(children.each_ref().map(|(.., record)| terminal::fate(record)), [Fate::Ended(io::ProcessId { pid: 1000, started: 1 }), Fate::Starting]);
-    let all = [
-        terminal::News::Attached { holder: Instance([1; 16]), children: children.into() },
-        terminal::News::Exited { child: key(1), exit: None },
-    ];
+    let all = [terminal::News::Attached { holder: Instance([1; 16]), children: children.into() }, terminal::News::Exited { child: key(1), exit: None }];
     assert_eq!(heard(&desk), all.map(|news| format!("{news:?}")));
 }
 

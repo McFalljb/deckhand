@@ -209,7 +209,13 @@ fn an_end_is_told_once_also_if_its_last_output_never_comes() {
 /// from nowhere but the holder's word on the end.
 #[test]
 fn how_it_ended_stands_there_once() {
-    for (code, signal, says) in [(Some(4), None, ": code 4"), (None, Some(9), ": signal 9 (SIGKILL)"), (None, Some(ITS_OWN[0]), &format!(": signal {} (SIGBUS)", ITS_OWN[0])), (None, Some(40), ": signal 40"), (None, None, "")] {
+    for (code, signal, says) in [
+        (Some(4), None, ": code 4"),
+        (None, Some(9), ": signal 9 (SIGKILL)"),
+        (None, Some(ITS_OWN[0]), &format!(": signal {} (SIGBUS)", ITS_OWN[0])),
+        (None, Some(40), ": signal 40"),
+        (None, None, ""),
+    ] {
         let mut stage = Stage::new();
         stage.keeps_tabs();
         let child = stage.key(1);

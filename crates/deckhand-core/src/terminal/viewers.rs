@@ -219,17 +219,12 @@ fn is_gone(cx: &mut Cx<'_>, at: At) {
     let refusal = Refusal::new(ErrorCode::Gone, format!("The terminal in {tab} is gone."));
     cx.send(at.0, CoreMessage::TerminalGone(TerminalGone { tab, to: asked.map_or(TerminalTo::Channel(at.1), TerminalTo::Attach), refusal }));
 }
-/// There is nothing of this child any more, so nobody looks at it. Whoever has a tab that shows another one by now waits for that.
+/// There is nothing of this child any more, so nobody looks at it. In the same turn `goes_on` tells them so, or what their tab shows by
+/// now; if that is only starting, they wait for it.
 pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
     for at in cx.model.terminal.of(child) {
-        let terminals = &cx.model.terminal;
-        let shown = terminals.viewers.get(&at).and_then(|it| terminals.shown.get(&it.tab));
-        if shown.is_none_or(|shown| shown.child == child) {
-            is_gone(cx, at);
-        } else {
-            let viewer = leaves(cx, at);
-            cx.model.terminal.viewers.insert(at, Viewer { of: None, ..viewer });
-        }
+        let viewer = Viewer { of: None, ..leaves(cx, at) };
+        cx.model.terminal.viewers.insert(at, viewer);
     }
     cx.model.terminal.shown.remove_each(|_, shown| shown.child == child);
 }

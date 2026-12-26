@@ -34,7 +34,7 @@ use crate::{
     limits::OUTPUT_WAITS_MAX,
 };
 
-/// Between two looks at the clock. (Some sequences of a few bytes take the emulator a long time.)
+/// Between two looks at the clock: `a_slice`.
 const SLICE: usize = 256;
 /// How long one turn reads.
 const TURN: Duration = Duration::from_millis(4);
@@ -149,13 +149,10 @@ pub(super) fn printed(cx: &mut Cx<'_>, key: ChildKey, piece: Piece<'_>) {
     if new.is_empty() {
         return;
     }
-    let waits = &mut cx.model.terminal.waits;
-    let is_behind = waits.contains_key(&key);
-    if !is_behind {
-        waits.insert(key, VecDeque::new());
-    }
-    waits.get_mut(&key).expect("just there").extend(new);
-    if waits[&key].len() > OUTPUT_WAITS_MAX {
+    let waits = cx.model.terminal.waits.entry(key).or_default();
+    let is_behind = !waits.is_empty();
+    waits.extend(new);
+    if waits.len() > OUTPUT_WAITS_MAX {
         // (half of it, or there would be a line for each piece from now on)
         let to = cx.model.terminal.has(key) - OUTPUT_WAITS_MAX as u64 / 2;
         misses(cx, key, to);
@@ -193,10 +190,10 @@ pub(super) fn says_its_end(cx: &mut Cx<'_>, key: ChildKey, exit: Option<Exit>) {
     let how = match exit {
         None => String::new(),
         Some(Exit::Code(code)) => format!(": code {code}"),
-        Some(Exit::Signal(signal)) => match SIGNALS.iter().find(|(number, _)| *number == signal) {
-            Some((_, name)) => format!(": signal {signal} (SIG{name})"),
-            None => format!(": signal {signal}"),
-        },
+        Some(Exit::Signal(signal)) => {
+            let name = SIGNALS.iter().find(|(number, _)| *number == signal).map_or(String::new(), |(_, name)| format!(" (SIG{name})"));
+            format!(": signal {signal}{name}")
+        }
     };
     writes(cx, key, &format!("\r\n\x1b[2m[process exited{how}]\x1b[0m"), read);
     cx.model.terminal.screens.get_mut(&key).expect("a child has its terminal").vt.marks_mut().ended();

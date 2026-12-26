@@ -433,8 +433,7 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, ChildRecord
     // (the holder before this one, or this one, had said how these ended, and has them no more: so they aren't lost)
     let known: BTreeMap<_, _> = cx.model.terminal.ended().filter(|(child, _)| !children.contains_key(child)).collect();
     known.iter().for_each(|(child, exit)| ended(cx, *child, *exit));
-    let starts = cx.model.launch.starts.iter().filter(|(child, _)| !known.contains_key(child));
-    let starts: BTreeMap<_, _> = starts.map(|(child, start)| (*child, start.clone())).collect();
+    let starts: Vec<_> = cx.model.launch.starts.iter().filter(|it| !known.contains_key(it.0)).map(|(child, start)| (*child, start.clone())).collect();
     let epoch = Some(cx.model.engine.epoch());
     let held = children.keys().copied().filter(|child| matches!(written(cx.model, *child).0, Some(Err(Unread)))).collect();
     cx.model.launch.held.insert((), held);

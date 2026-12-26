@@ -1124,89 +1124,61 @@ fn a_flood_from_the_holder_and_one_from_a_client_end_no_round() {
     writes.join().unwrap();
 }
 
-/// Sixteen programs print something at once, and each takes long to read. A key in the middle of that waits for one more of them,
-/// and what a terminal does in a turn of its own. Nothing is lost by that: each is asked something in its first and in its last
-/// bytes, and answers both, in that order.
+/// Sixteen programs print something at once, and each takes long to read. A round hears one of them, and then it is everybody else's
+/// turn. Before all of that is heard nothing more is read, so whoever prints more waits. And nothing is lost: each is asked something
+/// in its first and in its last bytes, and answers both, in that order.
 #[test]
-fn a_key_waits_for_no_more_than_a_round_of_what_the_holder_said() {
+fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
     const ALL: u64 = 16;
     let mut home = Home::new();
-    let (token, key) = (home.script(), |n| ChildKey::new(n).unwrap());
-    let (here, mut there) = sock::pair().map(|(here, there)| (Mutex::new(Some(here)), File::from(there))).unwrap();
+    let key = |n| ChildKey::new(n).unwrap();
+    let (here, there) = sock::pair().unwrap();
+    let (unread, here, mut there) = (here.try_clone().unwrap(), Mutex::new(Some(here)), File::from(there));
     home.holder = Some(Arc::new(move |_, _| Ok(here.lock().unwrap().take().map(|link| There { link, who: ProcessId { pid: 1, started: 1 }, child: None }))));
-    let (mut list, mut out) = (vec![], vec![]);
+    let (mut list, mut out, mut more) = (vec![], vec![], vec![]);
     ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }.put(&mut list).unwrap();
     ToCore::Holder(HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }).put(&mut list).unwrap();
     for n in 1..=ALL {
         let runs = json!({ "Runs": { "pid": 1000, "started": n } });
         let start = json!({ "owner": { "Tab": format!("tab_{n}") }, "how": runs, "holder": Instance([1; 16]), "boot": "one", "token": null });
-        let mut rows = home.rows.lock().unwrap();
-        rows.insert(("starts".into(), serde_json::to_string(&key(n)).unwrap()), start.to_string());
-        rows.insert(("probe".into(), format!("\"child.{n}\"")), format!("\"{n}\"")); // (who has it, in a build with that part)
-        drop(rows);
+        let child = ("probe".into(), format!("\"child.{n}\"")); // (who has it, in a build with that part)
+        home.rows.lock().unwrap().extend([(("starts".into(), serde_json::to_string(&key(n)).unwrap()), start.to_string()), (child, format!("\"{n}\""))]);
         let record = json!({ "label": "", "process": "running", "program": { "pid": 1000, "born": n }, "input": { "state": "open", "accepted": 0, "written": 0 },
             "output_base": 0, "age_ms": 0, "size": { "columns": 80, "rows": 24, "width": 0, "height": 0 } });
         ToCore::Child { key: key(n), kind: deckhand_holder_wire::launch::Kind::Terminal, record: serde_json::from_value(record).unwrap() }.put(&mut list).unwrap();
-        let bytes = format!("\x1b[?3001$p{}\x1b[?3002$p", "x".repeat(1500));
+        let bytes = format!("\x1b[?3001$p{}\x1b[?3002$p", "x".repeat(300));
         ToCore::Output { key: key(n), piece: Piece { offset: 0, bytes: bytes.as_bytes() } }.put(&mut out).unwrap();
+        ToCore::Output { key: key(n), piece: Piece { offset: bytes.len() as u64, bytes: b"more" } }.put(&mut more).unwrap();
     }
     ToCore::Listed.put(&mut list).unwrap();
     there.write_all(&list).unwrap();
 
-    let ((wakes, waker), (comes, came)) = (mpsc::channel::<Waker>(), mpsc::channel());
-    let its = home.copy();
-    let enters = thread::spawn(move || {
-        while sock::connect(&its.socket()).is_err() {
-            thread::sleep(Duration::from_millis(1));
-        }
-        let mut client = Client::at(&its, true);
-        client.hello(program(&token)).unwrap();
-        comes.send(client).unwrap();
-        waker.recv().unwrap().wake();
-    });
-    // Each round begins with this: the holder and the client do what they can do just then.
-    let (mut client, mut read, mut answers, mut first) = (None, vec![], BTreeMap::<_, Vec<u8>>::new(), vec![]);
-    let (mut asked, mut heard, mut rounds) = (None, None, 0);
+    // Each round begins with this: the holder does what it can do just then.
+    there.write_all(&out).unwrap();
+    let (mut waiting, mut read, mut answers, mut rounds) = (0, vec![], BTreeMap::<_, Vec<u8>>::new(), 0);
     let round = move || {
-        client = client.take().or_else(|| came.try_recv().ok());
-        let Some(client) = &mut client else { return false };
-        A_LOOK.store(1, Ordering::SeqCst);
+        A_LOOK.store(4, Ordering::SeqCst);
         rounds += 1;
         assert!(rounds < 5000, "{answers:?}");
-        let count = if out.is_empty() { 0 } else { there.write(&out).unwrap_or(0) };
-        out.drain(..count);
+        let before = answers.len();
         _ = there.read_to_end(&mut read);
-        let before = first.len();
         while let Some(count) = read.get(..HEADER_BYTES).map(|header| measure(header).unwrap()).filter(|count| read.len() >= *count) {
             let frame: Vec<_> = read.drain(..count).collect();
             if let Ok(ToHolder::Input { key, piece }) = ToHolder::read(&deckhand_holder_wire::frame::Frame::parse(&frame, false).unwrap()) {
-                let its = answers.entry(key).or_default();
-                if its.is_empty() {
-                    first.push(key);
-                }
-                assert_eq!(its.len() as u64, piece.offset);
-                its.extend(piece.bytes);
+                answers.entry(key).or_default().extend(piece.bytes);
             }
         }
-        assert!(first.len() - before <= 1, "{} were read in one round", first.len() - before);
-        if asked.is_none() && first.len() > 1 {
-            asked = Some(first.len());
-            client.says(&ping(1));
+        assert!(answers.len() - before <= 1, "{} were heard in one round", answers.len() - before);
+        if waiting > 0 && answers.len() < ALL as usize {
+            assert_eq!(rustix::io::ioctl_fionread(&unread).unwrap(), waiting as u64, "more is read, and {} were heard", answers.len());
+        } else if waiting == 0 && !answers.is_empty() {
+            waiting = more.len();
+            there.write_all(&more).unwrap();
         }
-        if heard.is_none() && !poll::wait(&[poll::Want { name: (), fd: client.read.as_fd(), read: true, write: false }], Some(Duration::ZERO)).unwrap().is_empty() {
-            assert_eq!(client.hears(), Some(pong(1)));
-            heard = Some(first.len());
-        }
-        let is_over = answers.values().filter(|its| **its == b"\x1b[?3001;0$y\x1b[?3002;0$y").count() as u64 == ALL;
-        if is_over {
-            assert_eq!(first, (1..=ALL).map(key).collect::<Vec<_>>());
-            assert!(heard.unwrap() <= asked.unwrap() + 2, "asked after {asked:?}, and heard after {heard:?}");
-        }
-        is_over
+        answers.values().filter(|its| **its == b"\x1b[?3001;0$y\x1b[?3002;0$y").count() as u64 == ALL
     };
     let round = std::cell::RefCell::new(round);
-    assert_eq!(home.lives(|links| wakes.send(links.waker()).unwrap(), Box::new(move || (round.borrow_mut())())), Ok(End::Over));
-    enters.join().unwrap();
+    assert_eq!(home.lives(|_| {}, Box::new(move || (round.borrow_mut())())), Ok(End::Over));
 }
 
 // ---- its folder

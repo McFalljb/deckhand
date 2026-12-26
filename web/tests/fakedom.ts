@@ -409,8 +409,8 @@ const stubTerm = (contents: string): Plugin => ({
     b.onLoad({ filter: /^virtual:term$/, namespace: "test" }, () => ({ contents, loader: "js" }));
   },
 });
-export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
-  const key = exports + "\u0000" + term;
+export function loadBundle(exports: string, term = NO_TERM, plugins: Plugin[] = []): Promise<Bundle> {
+  const key = [exports, term, ...plugins.map((it) => it.name)].join("\u0000");
   let b = bundles.get(key);
   if (!b) {
     b = (async () => {
@@ -422,7 +422,7 @@ export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
         format: "esm",
         jsx: "automatic",
         jsxImportSource: "preact",
-        plugins: [stubTerm(term)],
+        plugins: [stubTerm(term), ...plugins],
       });
       const url = `data:text/javascript;base64,${Buffer.from(res.outputFiles[0].text).toString("base64")}`;
       const bundle = (await import(url)) as Bundle;

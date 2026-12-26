@@ -21029,10 +21029,20 @@
       "type": "object"
     },
     "DocCloseReply": {
-      "description": "`closed`: the core doesn't have it any more.",
+      "description": "`closed`: the core doesn't have it any more. `why` it does although its text is saved and nobody else has it open.",
       "properties": {
         "closed": {
           "type": "boolean"
+        },
+        "why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

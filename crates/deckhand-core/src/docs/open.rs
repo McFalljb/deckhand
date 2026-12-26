@@ -3,6 +3,7 @@
 //! | Nobody has it open any more, and | what becomes of it |
 //! |---|---|
 //! | its text isn't saved | it stays, also without a tab |
+//! | it is saved, on a disk that can't promise to keep it | the same as in the last row: until then its copy stays, too |
 //! | it is saved, and nobody ever changed it | it goes |
 //! | it is saved, and the last one closed it | it goes |
 //! | it is saved, somebody changed it, and the last link was lost | it stays as long as that client can come back (`CLIENT_WAIT`): it finds its undo, and whether its last edit was taken. All such documents together have a bound, and the first that was left goes first |
@@ -31,6 +32,7 @@ use deckhand_protocol::{
     id::{DocId, TabId},
     number::Count,
     policy::Reach,
+    text::Line,
     which::OrAll,
 };
 
@@ -76,7 +78,7 @@ pub fn seen(cx: &mut Cx<'_>, id: DocId) {
 }
 /// The last one closed it, and nothing in it would be lost.
 pub fn close_if_done(cx: &mut Cx<'_>, id: DocId) -> bool {
-    let is_done = cx.model.docs.open.get(&id).is_some_and(|doc| doc.left.is_some() && !doc.is_unsaved());
+    let is_done = cx.model.docs.open.get(&id).is_some_and(|doc| doc.left.is_some() && !doc.needs_copy());
     if is_done {
         close(cx, id);
     }
@@ -90,7 +92,7 @@ fn close(cx: &mut Cx<'_>, id: DocId) {
         docs.history.remove(&(id, Count::new(rev).expect("it was one")));
     }
     docs.views.remove_each(|(of, ..), _| *of == id);
-    journal::is_closed(cx, id, doc);
+    journal::ends(cx, id, None);
     disk::follow(cx);
 }
 
@@ -114,7 +116,7 @@ pub fn sweep(cx: &mut Cx<'_>) {
     let mut gone = vec![];
     for (since, id) in left.into_iter().rev() {
         let bytes = docs.bytes(id);
-        if docs.open.get(&id).is_some_and(|doc| doc.oldest == doc.rev) || since.after(CLIENT_WAIT) <= now || bytes > room {
+        if docs.open.get(&id).is_some_and(|doc| doc.oldest == doc.rev && !doc.needs_copy()) || since.after(CLIENT_WAIT) <= now || bytes > room {
             gone.push(id);
             // (what was left before it doesn't slip in where a large one had no room)
             room = if bytes > room { 0 } else { room };
@@ -189,12 +191,11 @@ impl Step for Opening {
             return self.0.run(cx);
         }
         recover::scan(cx);
-        recover::found(cx, std::mem::take(&mut read.beside));
+        read.beside.take().into_iter().for_each(|beside| recover::found(cx, beside));
         // (that two names are one file is known only here, once it was read)
-        let is_it = |doc: &Doc| doc.is == Some(read.is) || doc.opened.real == read.opened.real;
-        let same = cx.model.docs.open.iter().find(|(_, doc)| is_it(doc)).map(|(id, doc)| (*id, doc.place.clone()));
-        if let Some((id, first)) = same {
+        if let Some(id) = cx.model.docs.which(&read) {
             about(cx, id, For::Read)?;
+            let first = cx.model.docs.doc(id)?.place.clone();
             if let DocTarget::Tab(it) = &self.0.target {
                 shows(cx, it.tab, first);
             }
@@ -261,7 +262,8 @@ impl Handle for DocClose {
                 return Err(Refusal::new(ErrorCode::UnsavedChanges, format!("{} has been changed since.", cx.see().named(&doc.place))));
             }
         }
-        let closed = !stays && (losing.is_some() || !doc.is_unsaved());
+        let is_unsure = !doc.is_unsaved() && doc.needs_copy();
+        let closed = !stays && !is_unsure && (losing.is_some() || !doc.is_unsaved());
         if closed && losing.is_some() && discard(cx, self.doc) {
             // Its file is being written. What becomes of that belongs to it, so all stays as it is until then.
             return cx.wait(on::word(SAVE_WAIT), Closing(self));
@@ -271,7 +273,8 @@ impl Handle for DocClose {
         if closed {
             close(cx, self.doc);
         }
-        Ok(DocCloseReply { closed }.into())
+        let why = (!stays && is_unsure).then(|| Line::cleaned("It is saved, but this disk can't promise yet that it lasts. So Deckhand keeps a copy for now."));
+        Ok(DocCloseReply { closed, why }.into())
     }
 }
 /// Its text is written, or isn't.
@@ -283,7 +286,7 @@ impl Step for Closing {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<DocCloseReply> {
         came?;
         // (saved, and with nobody who has it open, it can have gone)
-        if cx.model.docs.doc(self.0.doc).is_err() { Ok(DocCloseReply { closed: true }.into()) } else { self.0.run(cx) }
+        if cx.model.docs.doc(self.0.doc).is_err() { Ok(DocCloseReply { closed: true, why: None }.into()) } else { self.0.run(cx) }
     }
 }
 /// A save of it has ended.
@@ -299,6 +302,9 @@ pub fn let_go(cx: &mut Cx<'_>, tab: TabId) {
     docs.shown.remove(&tab);
     docs.views.remove_each(|(.., at), _| *at == Some(tab));
     for id in had {
-        if cx.model.docs.is_had(id) { seen(cx, id) } else { close(cx, id) }
+        let docs = &cx.model.docs;
+        // (what isn't saved was given up)
+        let stays = docs.is_had(id) || docs.doc(id).is_ok_and(|doc| !doc.is_unsaved() && doc.needs_copy());
+        if stays { seen(cx, id) } else { close(cx, id) }
     }
 }

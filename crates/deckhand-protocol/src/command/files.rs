@@ -177,8 +177,8 @@ wire! {
     pub struct DocSaveReply { saved: Count, disk: Sha256 }
     /// `rev`: the document's, when the other text was read.
     pub struct DocCompareReply { with: CompareWith, rev: Count, text: Streamed }
-    /// `closed`: the core doesn't have it any more.
-    pub struct DocCloseReply { closed: bool }
+    /// `closed`: the core doesn't have it any more. `why` it does although its text is saved and nobody else has it open.
+    pub struct DocCloseReply { closed: bool ; why: Line }
     /// `text`: the copy's, `disk`: the file's. `diverged`: that isn't what the copy was made from.
     pub struct DocRecoverReply { ; doc: DocId, text: Streamed, disk: Streamed, diverged: bool, missing: bool }
     pub struct DocImageReply { kind: ImageKind, image: Streamed }

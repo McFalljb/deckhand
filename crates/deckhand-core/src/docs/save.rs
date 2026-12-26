@@ -44,7 +44,10 @@ pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
 }
 /// `replacing`: what whoever saves has seen in the file.
 fn begin(cx: &mut Cx<'_>, id: DocId, replacing: Option<OnDisk>) -> Result<(), Refusal> {
-    let Some(doc) = cx.model.docs.open.get(&id).filter(|doc| doc.saving.is_none()) else { return Ok(()) };
+    let doc = cx.model.docs.doc(id)?;
+    if doc.saving.is_some() {
+        return Ok(());
+    }
     let refuse = |code, why: &str| Err(Refusal::new(code, format!("{} {why}", cx.see().named(&doc.place))));
     if doc.lossy {
         return refuse(ErrorCode::NoAccess, "isn't all UTF-8, so it can only be read here.");
@@ -76,11 +79,11 @@ impl Work for Writes {
     const AT_MOST: Duration = <Save as Work>::AT_MOST;
     fn work(self, outside: &mut dyn Outside) -> Result<Saved, Refusal> {
         let (files, to) = (outside.files(), &self.0.to);
-        if files.at(to, Last::Followed)?.real != *to {
+        let above = to.folder().map(|folder| files.at(&folder, Last::Itself).map(|it| (it.real == folder, it.is))).transpose()?;
+        if above.as_ref().is_some_and(|(is_itself, _)| !is_itself) || files.at(to, Last::Followed)?.real != *to {
             return Ok(Saved::Untouched(Why::Changed));
         }
-        let folder = to.folder().map(|folder| files.at(&folder, Last::Itself)).transpose()?;
-        let within = folder.and_then(|it| it.is).map(|is| is.id);
+        let within = above.and_then(|(_, is)| is).map(|is| is.id);
         Ok(files.save(&Save { within, ..self.0 }))
     }
 }
@@ -136,10 +139,10 @@ impl Step for Saving {
         };
         let rev = rev.map(|is_unsure| {
             let doc = cx.model.docs.open.change(&self.doc).expect("just seen");
-            (doc.saved, doc.disk, doc.seen) = (Some(self.rev), has(self.hash), has(self.hash));
+            (doc.saved, doc.disk, doc.seen, doc.unsure) = (Some(self.rev), has(self.hash), has(self.hash), is_unsure.then_some(self.rev));
             // (which file it is now, the next look says)
             doc.is = None;
-            journal::is_saved(cx, self.doc, is_unsure);
+            journal::changed(cx, self.doc);
             self.rev
         });
         if rev.is_err() || waits {

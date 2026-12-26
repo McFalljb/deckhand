@@ -2,7 +2,8 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -34,12 +35,13 @@ use crate::{
 fn root(desk: &Desk) -> Option<PathBuf> {
     desk.there.0.borrow().machine.as_ref().map(|(root, _)| root.clone())
 }
+/// In the project's folder, or from the root on.
 fn site(desk: &Desk, name: &str) -> Place {
-    let of = |root: PathBuf| Place::new(root.join(&path(name)[1..]).to_str().unwrap()).unwrap();
-    root(desk).map_or_else(|| place(name), of)
+    let path = if name.starts_with('/') { name.to_owned() } else { path(name) };
+    Place::new(root(desk).map_or(path.clone(), |root| root.join(&path[1..]).to_str().unwrap().into()).trim_end_matches('/')).unwrap()
 }
-/// What each of our own copies says, whoever has it.
-fn on_drive(desk: &Desk) -> Vec<(Head, String)> {
+/// What each of our own copies says, whoever has it, by its name.
+fn by_name(desk: &Desk) -> BTreeMap<String, (Head, String)> {
     let at = folder(desk.model());
     let all: Vec<(PathBuf, Vec<u8>)> = if root(desk).is_some() {
         let all = std::fs::read_dir(at.path()).into_iter().flatten().map(|entry| entry.unwrap().path());
@@ -49,11 +51,15 @@ fn on_drive(desk: &Desk) -> Vec<(Head, String)> {
     };
     let is_whole = |path: &Path| path.extension().is_some_and(|end| end == "txt");
     let copies = all.into_iter().filter(|(path, _)| path.parent() == Some(at.path()) && is_whole(path));
-    let read = |bytes: Vec<u8>| {
+    let read = |(path, bytes): (PathBuf, Vec<u8>)| {
         let line = bytes.iter().position(|byte| *byte == b'\n').unwrap();
-        (serde_json::from_slice(&bytes[..line]).unwrap(), String::from_utf8(bytes[line + 1..].to_vec()).unwrap())
+        let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        (name, (serde_json::from_slice(&bytes[..line]).unwrap(), String::from_utf8(bytes[line + 1..].to_vec()).unwrap()))
     };
-    copies.map(|(_, bytes)| read(bytes)).collect()
+    copies.map(read).collect()
+}
+fn on_drive(desk: &Desk) -> Vec<(Head, String)> {
+    by_name(desk).into_values().collect()
 }
 fn texts(desk: &Desk) -> BTreeSet<String> {
     on_drive(desk).into_iter().map(|(_, text)| text).collect()
@@ -78,21 +84,36 @@ fn later(desk: &mut Desk, ms: u64) {
     desk.later(Duration::from_millis(ms));
 }
 fn hint(desk: &mut Desk) {
-    let folder = site(desk, "a.md").folder().unwrap();
-    desk.does(|cx| cx.tell(workspace::News::OnDisk(vec![folder])));
+    let folders = ["a.md", OUT].map(|name| site(desk, name).folder().unwrap());
+    desk.does(|cx| cx.tell(workspace::News::OnDisk(folders.into())));
 }
-fn file(desk: &Desk) -> Option<String> {
-    let at = site(desk, "a.md");
+fn gets(desk: &Desk, name: &str) -> Option<String> {
+    let at = site(desk, name);
     let bytes = if root(desk).is_some() { std::fs::read(at.path()).ok() } else { desk.there.0.borrow().files.get(at.path()) };
     bytes.map(|text| String::from_utf8(text).unwrap())
 }
-fn put(desk: &Desk, text: &str) {
-    let at = site(desk, "a.md");
+fn puts(desk: &Desk, name: &str, text: &str) {
+    let at = site(desk, name);
     if root(desk).is_some() { std::fs::write(at.path(), text).unwrap() } else { desk.there.0.borrow().files.put(at.path(), text) }
 }
-fn deletes(desk: &Desk) {
-    let at = site(desk, "a.md");
+fn takes(desk: &Desk, name: &str) {
+    let at = site(desk, name);
     if root(desk).is_some() { std::fs::remove_file(at.path()).unwrap() } else { desk.there.0.borrow().files.delete(at.path()) }
+}
+fn links(desk: &Desk, name: &str, to: &str) {
+    let (at, to) = (site(desk, name), site(desk, to));
+    if root(desk).is_some() { std::os::unix::fs::symlink(to.path(), at.path()).unwrap() } else { desk.there.0.borrow().files.link(at.path(), to.path()) }
+}
+/// Of the project's folder. With 0o300 a save can't promise that it lasts.
+fn mode(desk: &Desk, mode: u32) {
+    let at = site(desk, "");
+    if root(desk).is_some() { std::fs::set_permissions(at.path(), std::fs::Permissions::from_mode(mode)).unwrap() } else { desk.there.0.borrow().files.mode(at.path(), mode) }
+}
+fn file(desk: &Desk) -> Option<String> {
+    gets(desk, "a.md")
+}
+fn put(desk: &Desk, text: &str) {
+    puts(desk, "a.md", text);
 }
 fn steps(desk: &Desk) -> Steps {
     let world = desk.there.0.borrow();
@@ -108,6 +129,9 @@ fn is_unsaved(desk: &Desk) -> bool {
 fn comes_to(desk: &mut Desk, who: &mut Someone, command: impl Into<Command>) -> Result<Final, ErrorCode> {
     desk.asks(who, command);
     all_work(desk);
+    last_answer(desk, who)
+}
+fn last_answer(desk: &mut Desk, who: &mut Someone) -> Result<Final, ErrorCode> {
     let answer = desk.hears_until(who, is_final).into_iter().rfind(is_final).expect("an answer");
     match answer.clone() {
         CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer: Final::Ok(it) }), .. }) | CoreMessage::Finished(Finished { answer: Final::Ok(it), .. }) => Ok(Final::Ok(it)),
@@ -243,22 +267,6 @@ pub(crate) fn what_isnt_kept_says_why_and_holds_the_core_up() {
 }
 
 #[test]
-fn whoever_is_in_a_hurry_waits_for_no_quiet() {
-    let mut desk = desk_with("a.md", "text");
-    let page = Page::window(&mut desk, "a.md");
-    types(&mut desk, page.doc, "my ");
-    desk.does(hurry);
-    desk.works("Keeps");
-    assert_eq!((are_kept(desk.model()), texts(&desk)), (Kept::All, set(&["my text"])));
-    // The last one who had it open leaves it.
-    types(&mut desk, page.doc, "x");
-    desk.leaves(&page.who);
-    later(&mut desk, 0);
-    desk.works("Keeps");
-    assert_eq!(texts(&desk), set(&["my text", "xmy text"]));
-}
-
-#[test]
 fn a_full_disk_leaves_the_copy_that_is_there() {
     let mut failed = 0;
     for after in 0.. {
@@ -287,27 +295,6 @@ fn a_full_disk_leaves_the_copy_that_is_there() {
     assert!(failed > 3, "{failed}");
 }
 
-#[test]
-fn two_crashes_keep_both_copies() {
-    let (mut desk, who) = after_a_crash();
-    drop(who);
-    let page = Page::window(&mut desk, "a.md");
-    assert_eq!(page.copy, "text", "nothing is brought back by itself");
-    types(&mut desk, page.doc, "other ");
-    later(&mut desk, 500);
-    all_work(&mut desk);
-    desk.restart(Ends::Killed);
-    let mut who = begins(&mut desk);
-    assert_eq!((offered(&mut desk, &mut who).len(), texts(&desk)), (2, set(&["my text", "other text"])));
-    // Opening, editing and saving takes none of them away.
-    let mut page = Page::window(&mut desk, "a.md");
-    types(&mut desk, page.doc, "third ");
-    saves(&mut desk, &mut page, None).unwrap();
-    later(&mut desk, 5000);
-    all_work(&mut desk);
-    assert_eq!((texts(&desk), file(&desk).as_deref()), (set(&["my text", "other text"]), Some("third text")));
-}
-
 /// Whatever a drive makes of a file in a power cut: what is broken isn't offered, and takes nothing else with it.
 #[test]
 fn a_broken_copy_leaves_the_others_alone() {
@@ -316,7 +303,8 @@ fn a_broken_copy_leaves_the_others_alone() {
     let at = folder(desk.model());
     let (whole, _, text) = files.all().into_iter().find(|(path, ..)| path.parent() == Some(at.path()) && path.extension().is_some()).unwrap();
     let name = whole.file_stem().unwrap().to_str().unwrap().to_owned();
-    let next = String::from_utf8(text).unwrap().replace("\"instead_of\":null", &format!("\"instead_of\":\"{name}\""));
+    let next = String::from_utf8(text).unwrap().replace("\"instead_of\":[]", &format!("\"instead_of\":[\"{name}\"]"));
+    assert!(next.contains(&name));
     for cut in [0, 1, next.len() / 2, next.len() - 1] {
         files.put(at.path().join(format!("{cut}.txt")), &next[..cut]);
     }
@@ -428,58 +416,12 @@ fn a_text_that_a_save_left_beside_the_file_is_offered() {
     let compared = comes_to(&mut desk, &mut page.who, DocCompare { doc: page.doc, with: CompareWith::Recovery }).unwrap().read::<DocCompare>().unwrap();
     assert_eq!((said(&mut desk, &page.who, Some(&compared.text)).as_deref(), compared.rev), (Some("theirs"), count(0)));
     recovers(&mut desk, &mut page.who, &rows[0].0, RecoverAction::Restore).unwrap();
-    assert!(desk.there.0.borrow().files.get(&beside).is_some(), "the drive doesn't have the next one yet");
     later(&mut desk, 500);
     all_work(&mut desk);
-    assert_eq!((texts(&desk), desk.there.0.borrow().files.get(&beside)), (set(&["theirs"]), None));
-}
-
-/// Neither text is lost if somebody opens the file, or types in it, while the copy is being read.
-#[test]
-fn what_happens_while_a_copy_is_read_loses_neither_text() {
-    for (does, comes) in [("nothing", None), ("opens", None), ("types", Some(ErrorCode::UnsavedChanges)), ("saves", None)] {
-        let (mut desk, mut who) = after_a_crash();
-        let copy = offered(&mut desk, &mut who)[0].0.clone();
-        desk.asks(&mut who, DocRecover { copy: copy.clone(), action: RecoverAction::Restore });
-        if does != "nothing" {
-            let mut browser = Page::browser(&mut desk, "a.md");
-            if does != "opens" {
-                types(&mut desk, browser.doc, "theirs ");
-            }
-            if does == "saves" {
-                desk.asks(&mut browser.who, DocSave { doc: browser.doc, rev: count(1), replacing: None });
-                desk.works("Save");
-            }
-        }
-        all_work(&mut desk);
-        let last = desk.hears_until(&mut who, is_final).into_iter().rfind(is_final).unwrap();
-        let doc = desk.model().docs.open.iter().map(|(id, _)| *id).next().unwrap();
-        if let Some(code) = comes {
-            assert_eq!((is_refused(Heard::of(last)), text(&desk, doc).as_str(), offered(&mut desk, &mut who).len()), (code, "theirs text", 1), "{does}");
-            continue;
-        }
-        let was_saved = does == "saves";
-        assert_eq!(text(&desk, doc), "my text", "{does}");
-        assert_eq!((file(&desk).as_deref(), on_disk_now(&desk, doc) == DiskState::Changed), (Some(if was_saved { "theirs text" } else { "text" }), was_saved), "{does}: it is no permission");
-        assert!(texts(&desk).contains("my text"));
-    }
-}
-
-/// Whoever asks while a copy is being written, and the text is another one by then, isn't told that all is kept.
-#[test]
-fn a_copy_that_is_being_written_is_none_yet() {
-    let mut desk = desk_with("a.md", "text");
-    let page = Page::window(&mut desk, "a.md");
-    types(&mut desk, page.doc, "my ");
-    later(&mut desk, 500);
-    assert!(desk.is_at_work("Keeps") && are_kept(desk.model()) == Kept::NotYet);
-    types(&mut desk, page.doc, "x");
-    desk.works("Keeps");
-    assert_eq!((are_kept(desk.model()), texts(&desk)), (Kept::NotYet, set(&["my text"])));
-    desk.does(hurry);
-    assert_eq!(are_kept(desk.model()), Kept::NotYet);
-    desk.works("Keeps");
-    assert_eq!((are_kept(desk.model()), texts(&desk).contains("xmy text")), (Kept::All, true));
+    assert_eq!((texts(&desk), desk.there.0.borrow().files.get(&beside).is_some()), (set(&["theirs"]), true));
+    recovers(&mut desk, &mut page.who, &rows[0].0, RecoverAction::Discard).unwrap();
+    assert_eq!(desk.there.0.borrow().files.get(&beside), None);
+    assert!(desk.there.0.borrow().files.all().iter().any(|(at, _, text)| at.starts_with(format!("{HOME}/.local/share/Trash")) && text == b"theirs"));
 }
 
 // ---- saving
@@ -530,37 +472,6 @@ fn a_save_that_ends_says_only_what_became_of_its_own_revision() {
     assert_eq!((file(&desk).as_deref(), is_unsaved(&desk), texts(&desk).len()), (Some("b a text"), false, 0));
 }
 
-/// A disk that can't promise to keep a text: its copy stays, also when the document is closed.
-#[test]
-fn what_a_power_cut_could_still_take_keeps_its_copy() {
-    for is_quick in [false, true] {
-        let mut desk = desk_with("a.md", "text");
-        let mut page = Page::window(&mut desk, "a.md");
-        types(&mut desk, page.doc, "my ");
-        desk.there.0.borrow().files.mode(path(""), 0o300);
-        desk.asks(&mut page.who, DocSave { doc: page.doc, rev: count(1), replacing: None });
-        desk.works("Save");
-        if !is_quick {
-            later(&mut desk, 500);
-            all_work(&mut desk);
-        }
-        assert!(!is_unsaved(&desk));
-        desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: None });
-        all_work(&mut desk);
-        assert_eq!((is_open(&desk, page.doc), texts(&desk)), (false, set(&["my text"])));
-        page.reads(&mut desk);
-        let size = desk.there.0.borrow().files.all().into_iter().find(|(path, ..)| path.extension().is_some_and(|end| end == "txt")).unwrap().1.size;
-        assert_eq!((desk.model().docs.copies_bytes(), offered(&mut desk, &mut page.who).len()), (size, 0), "it counts, and isn't offered");
-        // The file is still what it was: so it isn't offered, and goes only once the machine was started anew.
-        desk.restart(Ends::Killed);
-        let mut who = begins(&mut desk);
-        assert_eq!((offered(&mut desk, &mut who).len(), texts(&desk).len()), (0, 1));
-        desk.restart(Ends::PowerCut);
-        begins(&mut desk);
-        assert_eq!(texts(&desk).len(), 0);
-    }
-}
-
 /// Of v1's `doc_credentials_never_journaled_nor_written`: the file is a link to somewhere else by now.
 #[test]
 fn a_save_goes_through_no_link_that_wasnt_there() {
@@ -604,6 +515,228 @@ fn a_rule_of_somebody_else_keeps_a_text_out_of_its_file() {
     let mut page = Page::window(&mut desk, "no-tabs.md");
     types(&mut desk, page.doc, "\t");
     assert_eq!((saves(&mut desk, &mut page, None), is_unsaved(&desk)), (Err(ErrorCode::BadArguments), true));
+}
+
+// ---- a disk that can't promise, a file with more names, and secrets
+
+/// Its folder can't be opened, so a save there can't promise that it lasts.
+fn saves_for_now(desk: &mut Desk, page: &mut Page) {
+    mode(desk, 0o300);
+    desk.hears(&mut page.who);
+    let rev = desk.model().docs.doc(page.doc).unwrap().rev;
+    desk.asks(&mut page.who, DocSave { doc: page.doc, rev, replacing: None });
+    desk.works("Save");
+}
+/// A text that is saved on a disk that can't promise it isn't kept before its copy is there, whether somebody has it open or not.
+#[test]
+fn a_save_that_may_not_last_is_kept_only_with_its_copy() {
+    for closes in [false, true] {
+        let mut desk = desk_with("a.md", "text");
+        let mut page = Page::window(&mut desk, "a.md");
+        types(&mut desk, page.doc, "my ");
+        saves_for_now(&mut desk, &mut page);
+        assert_eq!((is_unsaved(&desk), are_kept(desk.model())), (false, Kept::NotYet));
+        if closes {
+            desk.hears(&mut page.who);
+            desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: None });
+            let told = last_answer(&mut desk, &mut page.who).unwrap().read::<DocClose>().unwrap();
+            assert!(!told.closed && told.why.unwrap().as_str().contains("can't promise"));
+            later(&mut desk, 0);
+        } else {
+            desk.does(hurry);
+        }
+        assert_eq!(are_kept(desk.model()), Kept::NotYet);
+        desk.works("Keeps");
+        assert_eq!((are_kept(desk.model()), texts(&desk)), (Kept::All, set(&["my text"])));
+    }
+}
+/// To read it again makes it no safer.
+#[test]
+fn a_text_that_may_not_last_is_kept_also_once_it_was_read_again() {
+    let mut desk = desk_with("a.md", "text");
+    let mut page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "my ");
+    saves_for_now(&mut desk, &mut page);
+    types(&mut desk, page.doc, "not ");
+    comes_to(&mut desk, &mut page.who, DocReload { doc: page.doc, losing: Some(count(2)) }).unwrap();
+    later(&mut desk, 500);
+    all_work(&mut desk);
+    assert_eq!((text(&desk, page.doc).as_str(), texts(&desk)), ("my text", set(&["my text"])));
+}
+/// What is in its file takes no room from what is nowhere else.
+#[test]
+fn copies_of_saved_texts_leave_room_for_the_others() {
+    let mut desk = desk_with("a.md", "text");
+    let one = "y".repeat(COPY_BYTES_MAX - 1000);
+    for n in 0..COPIES_BYTES_MAX as usize / COPY_BYTES_MAX - 1 {
+        desk.does(|cx| takes_over(cx, place(&format!("{n}.md")), &format!("{n}{one}"), NOTHING, Wall::at(0)).unwrap());
+        all_work(&mut desk);
+    }
+    let left = (COPIES_BYTES_MAX - desk.model().docs.copies_bytes() - HEAD_BYTES) as usize - 100;
+    for name in ["s1.md", "s2.md"] {
+        there_is(&mut desk, name, "base");
+        let mut page = Page::window(&mut desk, name);
+        types(&mut desk, page.doc, &"z".repeat(left));
+        saves_for_now(&mut desk, &mut page);
+        desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: None });
+        all_work(&mut desk);
+        mode(&desk, 0o700);
+    }
+    let page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "x");
+    later(&mut desk, 500);
+    all_work(&mut desk);
+    assert_eq!(are_kept(desk.model()), Kept::All);
+    let of = |name| on_drive(&desk).iter().filter(|(head, _)| head.path == place(name)).count();
+    assert_eq!(["a.md", "s1.md", "s2.md"].map(of), [1, 1, 1]);
+}
+#[test]
+fn a_save_that_lasts_ends_the_copy_of_one_that_may_not() {
+    let mut desk = desk_with("a.md", "v0");
+    let mut page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "v1 ");
+    saves_for_now(&mut desk, &mut page);
+    desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: None });
+    all_work(&mut desk);
+    mode(&desk, 0o700);
+    let mut page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "v2 ");
+    saves(&mut desk, &mut page, None).unwrap();
+    all_work(&mut desk);
+    desk.restart(Ends::PowerCut);
+    let mut who = begins(&mut desk);
+    assert_eq!((offered(&mut desk, &mut who).len(), texts(&desk).len()), (0, 0));
+}
+/// It is the user's file: it stays where it is until they put it into the Trash, and that waits for nothing of ours, nor we for it.
+#[test]
+fn what_is_beside_a_file_stays_the_users() {
+    let beside = path(".a.md.deckhand-0123456789abcdef.tmp");
+    for (name, beside) in [("a.md", beside.clone()), (".env", path("..env.deckhand-0123456789abcdef.tmp"))] {
+        let mut desk = desk_with(name, "text");
+        desk.there.0.borrow().files.put(&beside, "theirs");
+        desk.there.0.borrow().files.link(path("link.md"), path(name));
+        let mut page = Page::window(&mut desk, name);
+        let copy = offered(&mut desk, &mut page.who)[0].0.clone();
+        recovers(&mut desk, &mut page.who, &copy, RecoverAction::Restore).unwrap();
+        let _other = desk.window();
+        later(&mut desk, 500);
+        all_work(&mut desk);
+        assert_eq!(desk.there.0.borrow().files.get(&beside).as_deref(), Some(&b"theirs"[..]));
+        let mut page = Page::window(&mut desk, "link.md");
+        assert_eq!((page.copy.as_str(), offered(&mut desk, &mut page.who).len()), ("theirstext".strip_suffix("text").unwrap(), 1));
+        // Somebody has removed it meanwhile.
+        desk.there.0.borrow().files.delete(&beside);
+        recovers(&mut desk, &mut page.who, &copy, RecoverAction::Discard).unwrap();
+        assert_eq!(offered(&mut desk, &mut page.who).len(), 0);
+    }
+    let mut desk = desk_with("a.md", "text");
+    desk.there.0.borrow().files.put(&beside, "theirs");
+    let mut page = Page::window(&mut desk, "a.md");
+    let copy = offered(&mut desk, &mut page.who)[0].0.clone();
+    desk.asks(&mut page.who, DocRecover { copy, action: RecoverAction::Discard });
+    types(&mut desk, page.doc, "my ");
+    later(&mut desk, 500);
+    assert!(desk.is_at_work("Discards") && desk.is_at_work("Keeps"), "neither waits for the other");
+}
+#[test]
+fn a_second_save_still_refuses_a_link_with_the_same_text() {
+    let mut desk = desk_with("a.md", "text");
+    let mut page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "my ");
+    let files = desk.there.0.borrow().files.clone();
+    files.delete(path("a.md"));
+    files.put("/w/other.md", "text");
+    files.link(path("a.md"), "/w/other.md");
+    for _ in 0..3 {
+        assert_eq!((saves(&mut desk, &mut page, None), files.get("/w/other.md").as_deref()), (Err(ErrorCode::Conflict), Some(&b"text"[..])));
+    }
+}
+#[test]
+fn a_text_comes_back_into_the_document_that_is_open_by_another_name() {
+    let (mut desk, mut who) = after_a_crash();
+    desk.there.0.borrow().files.link(path("link.md"), path("a.md"));
+    let copy = offered(&mut desk, &mut who)[0].0.clone();
+    let linked = Page::browser(&mut desk, "link.md");
+    types(&mut desk, linked.doc, "typed ");
+    assert_eq!(recovers(&mut desk, &mut who, &copy, RecoverAction::Restore), Err(ErrorCode::UnsavedChanges));
+    assert_eq!((desk.model().docs.open.len(), text(&desk, linked.doc).as_str()), (1, "typed text"));
+}
+#[test]
+fn a_copy_can_be_seen_when_its_file_cant_be_read() {
+    let bad: [fn(&Desk); 3] = [
+        |desk| desk.there.0.borrow().files.mode(path("a.md"), 0),
+        |desk| desk.there.0.borrow().files.put(path("a.md"), &b"\x7fELF\0\0\x01"[..]),
+        |desk| {
+            takes(desk, "a.md");
+            desk.there.0.borrow().files.folder(path("a.md"));
+        },
+    ];
+    for makes_bad in bad {
+        let (mut desk, mut who) = after_a_crash();
+        makes_bad(&desk);
+        let copy = offered(&mut desk, &mut who)[0].0.clone();
+        let both = recovers(&mut desk, &mut who, &copy, RecoverAction::Compare).unwrap();
+        assert_eq!((said(&mut desk, &who, both.text.as_ref()).as_deref(), both.disk, both.diverged), (Some("my text"), None, Some(true)));
+    }
+}
+/// A copy is as secret as its file was when it was made, whatever has become of the file.
+#[test]
+fn copies_of_secrets_and_of_files_elsewhere_are_for_the_user_here() {
+    let (mut desk, mut who) = after_a_crash();
+    let mut far = agent(&mut desk, 1);
+    assert_eq!((offered(&mut desk, &mut far).len(), offered(&mut desk, &mut who).len()), (0, 1));
+
+    let hidden = |desk: &mut Desk, who: &mut Someone, name: &str| {
+        let mut browser = desk.browser();
+        let copy = offered(desk, who)[0].0.clone();
+        assert_eq!(offered(desk, &mut browser), vec![]);
+        for is_gone in [false, true] {
+            if is_gone {
+                takes(desk, name);
+            }
+            for action in [RecoverAction::Discard, RecoverAction::Compare, RecoverAction::Restore] {
+                recovers(desk, &mut browser, &copy, action).unwrap_err();
+            }
+        }
+        assert_eq!(offered(desk, who).len(), 1);
+    };
+    let mut desk = desk_with("a.md", "in");
+    puts(&desk, OUT, "private");
+    links(&desk, "link.md", OUT);
+    let page = Page::window(&mut desk, "link.md");
+    types(&mut desk, page.doc, "more ");
+    later(&mut desk, 500);
+    all_work(&mut desk);
+    desk.restart(Ends::Killed);
+    let mut who = begins(&mut desk);
+    hidden(&mut desk, &mut who, "link.md");
+
+    // Nobody knows how secret it was: a core of another version made the copy.
+    for unknown in ["null", "{\"real\":\"/w/site/a.md\",\"sign_in\":\"Unheard\"}"] {
+        let (mut desk, _) = after_a_crash();
+        let files = desk.there.0.borrow().files.clone();
+        let (at, _, whole) = files.all().into_iter().find(|(at, ..)| at.parent() == Some(folder(desk.model()).path())).unwrap();
+        let whole = String::from_utf8(whole).unwrap();
+        let (start, end) = (whole.find("\"opened\":").unwrap() + 9, whole.find(",\"rev\"").unwrap());
+        files.put(at, format!("{}{unknown}{}", &whole[..start], &whole[end..]));
+        desk.restart(Ends::Killed);
+        let mut who = begins(&mut desk);
+        hidden(&mut desk, &mut who, "a.md");
+    }
+
+    let mut desk = desk_with(".env", "A=1");
+    puts(&desk, "..env.deckhand-0123456789abcdef.tmp", "A=2");
+    let mut page = Page::window(&mut desk, ".env");
+    hidden(&mut desk, &mut page.who, ".env");
+
+    // By either of its names.
+    let mut desk = desk_with("dev.txt", "A=1");
+    links(&desk, ".env", "dev.txt");
+    let page = Page::window(&mut desk, ".env");
+    types(&mut desk, page.doc, "B=2 ");
+    later(&mut desk, 500);
+    all_work(&mut desk);
+    assert_eq!(on_drive(&desk), vec![]);
 }
 
 // ---- following the file
@@ -729,24 +862,57 @@ fn the_state_of_a_document_is_told() {
 
 // ---- in any order
 
+/// By which name somebody opens a file, and which one that is. What is in one for secrets says `hush`.
+struct Site(&'static str, &'static str);
+const SITES: [Site; 5] = [Site("a.md", "a.md"), Site("link.md", "a.md"), Site("out.md", OUT), Site(".env", ".env"), Site(".env.dev", "dev.txt")];
+/// It is in no project, so only whoever sits here hears of it.
+const OUT: &str = "/w/private/diary.txt";
+const REALS: [&str; 4] = ["a.md", OUT, ".env", "dev.txt"];
+const LEFT: &str = ".deckhand-0123456789abcde";
+fn is_secret(real: &str) -> bool {
+    matches!(real, ".env" | "dev.txt")
+}
+
+/// The number says which document, or which copy.
 #[derive(Debug, Clone)]
 enum Does {
-    Types,
+    Types(usize),
     Waits(u16),
     Saves {
+        of: usize,
         replaces: bool,
         meanwhile: bool,
     },
     Writes {
+        real: usize,
         hint: bool,
     },
-    Deletes,
-    Reloads,
-    Keeps,
+    Deletes(usize),
+    Reloads(usize),
+    Keeps(usize),
     Closes {
+        of: usize,
         losing: bool,
     },
-    Restores,
+    Opens(usize),
+    Restores(usize),
+    Discards(usize),
+    /// A save that was cut short has left another text beside the file.
+    Leaves {
+        secret: bool,
+    },
+    /// The file is a link to another one with the same text, for a while.
+    Turns,
+    /// Whether the disk with the files can promise to keep them.
+    Syncs(bool),
+    /// The disk with the files doesn't answer, and then the core ends.
+    Hangs {
+        power: bool,
+    },
+    /// Somebody wants the core to end, and does so once all is kept.
+    Quits {
+        power: bool,
+    },
     Ends {
         power: bool,
     },
@@ -754,218 +920,440 @@ enum Does {
     DiesAfter(u8, bool),
 }
 fn does() -> impl Strategy<Value = Does> {
+    let flags = any::<(bool, bool)>;
     prop_oneof![
-        8 => Just(Does::Types),
+        8 => (0..4usize).prop_map(Does::Types),
         6 => (0..900u16).prop_map(Does::Waits),
-        3 => any::<(bool, bool)>().prop_map(|(replaces, meanwhile)| Does::Saves { replaces, meanwhile }),
-        2 => any::<bool>().prop_map(|hint| Does::Writes { hint }),
-        1 => Just(Does::Deletes),
-        1 => Just(Does::Reloads),
-        1 => Just(Does::Keeps),
-        1 => any::<bool>().prop_map(|losing| Does::Closes { losing }),
-        2 => Just(Does::Restores),
+        3 => (0..4usize, flags()).prop_map(|(of, (replaces, meanwhile))| Does::Saves { of, replaces, meanwhile }),
+        2 => (0..4usize, any::<bool>()).prop_map(|(real, hint)| Does::Writes { real, hint }),
+        1 => (0..4usize).prop_map(Does::Deletes),
+        1 => (0..4usize).prop_map(Does::Reloads),
+        1 => (0..4usize).prop_map(Does::Keeps),
+        2 => (0..4usize, any::<bool>()).prop_map(|(of, losing)| Does::Closes { of, losing }),
+        3 => (0..SITES.len()).prop_map(Does::Opens),
+        2 => (0..4usize).prop_map(Does::Restores),
+        1 => (0..4usize).prop_map(Does::Discards),
+        1 => any::<bool>().prop_map(|secret| Does::Leaves { secret }),
+        1 => Just(Does::Turns),
+        2 => any::<bool>().prop_map(Does::Syncs),
+        1 => any::<bool>().prop_map(|power| Does::Hangs { power }),
+        2 => any::<bool>().prop_map(|power| Does::Quits { power }),
         1 => any::<bool>().prop_map(|power| Does::Ends { power }),
         2 => (0..12u8, any::<bool>()).prop_map(|(after, power)| Does::DiesAfter(after, power)),
     ]
 }
-fn opens(desk: &mut Desk, who: Someone) -> Page {
-    let target = by_path(desk, &who, &site(desk, "a.md"));
-    Page::of(desk, who, target)
+
+/// What a document said from then on.
+struct Was {
+    since: u64,
+    text: String,
+    is_unsaved: bool,
+    /// Its file had it, until another program wrote there.
+    is_theirs: bool,
 }
-/// What has to be so, whatever happens.
+struct Open {
+    real: &'static str,
+    doc: DocId,
+    was: Vec<Was>,
+}
+impl Open {
+    /// What it said in the last so many milliseconds, and right before.
+    fn recent(&self, now: u64, most: u64) -> &[Was] {
+        &self.was[self.was.iter().rposition(|was| was.since + most <= now).unwrap_or(0)..]
+    }
+}
+/// It knows of each text where it has to be: in its document, in its file, or in one copy. When a core has ended, what is offered is just
+/// that: no text less, and none more.
 struct Judge {
     desk: Desk,
-    page: Page,
-    /// Each text since the document was opened, and since when it was that.
-    was: Vec<(u64, String)>,
-    /// What the user saw of the file, or put there.
+    me: Someone,
+    browser: Someone,
+    /// Each document of this core, also once nobody has it open: it is to be in its file then.
+    open: Vec<Open>,
+    /// What the user saw of the files, or put there.
     saw: BTreeSet<String>,
-    /// Those that were offered, and nobody took away.
+    /// Those of earlier cores that were offered, and nobody took away.
     offered: BTreeSet<String>,
+    /// Somebody gave them up, and this core may not have taken their copies away yet.
+    given_up: BTreeSet<String>,
+    /// What saves have left beside the files.
+    left: BTreeMap<String, String>,
+    syncs: bool,
+    /// What was saved while it can't: a power cut can still take that.
+    unsure: BTreeSet<String>,
     typed: usize,
     reached: BTreeSet<&'static str>,
 }
 impl Judge {
-    fn new(desk: Desk) -> Self {
-        let mut desk = desk;
-        put(&desk, "text 0");
-        let who = begins(&mut desk);
-        let page = opens(&mut desk, who);
-        let mut it = Self { desk, page, was: vec![], saw: BTreeSet::new(), offered: BTreeSet::new(), typed: 0, reached: BTreeSet::new() };
-        it.has_text();
+    fn new(mut desk: Desk) -> Self {
+        for real in REALS {
+            puts(&desk, real, &format!("text of {real}{} ", if is_secret(real) { " hush" } else { "" }));
+        }
+        for Site(name, real) in SITES.iter().filter(|it| it.0 != it.1) {
+            links(&desk, name, real);
+        }
+        let (me, browser) = (begins(&mut desk), desk.browser());
+        let (open, left, [saw, offered, given_up, unsure]) = Default::default();
+        let mut it = Self { desk, me, browser, open, saw, offered, given_up, left, syncs: true, unsure, typed: 0, reached: BTreeSet::new() };
+        it.opens(0);
         it
     }
     fn now(&self) -> u64 {
         self.desk.there.0.borrow().now
     }
-    fn next(&mut self, what: &str) -> String {
+    fn next(&mut self, what: &str, real: &str) -> String {
         self.typed += 1;
-        format!("{what}{} ", self.typed)
+        format!("{what}{}{} ", self.typed, if is_secret(real) { " hush" } else { "" })
     }
-    /// Notes how the text is, and what the user can see.
-    fn has_text(&mut self) {
-        if is_open(&self.desk, self.page.doc) {
-            let text = text(&self.desk, self.page.doc);
-            if !is_unsaved(&self.desk) {
+    /// Whether it still lies beside a file: to bring it back doesn't take it from there.
+    fn is_left(&self, text: &str) -> bool {
+        self.left.values().any(|left| left == text)
+    }
+    fn doc(&self, of: usize) -> Option<DocId> {
+        let doc = self.open.get(of)?.doc;
+        is_open(&self.desk, doc).then_some(doc)
+    }
+    fn is_unsaved(&self, doc: DocId) -> bool {
+        self.desk.model().docs.doc(doc).unwrap().is_unsaved()
+    }
+    /// Another program writes there, or takes the file away.
+    fn writes(&mut self, real: &str, text: Option<&str>) {
+        match text {
+            Some(text) => puts(&self.desk, real, text),
+            None => takes(&self.desk, real),
+        }
+        self.open.iter_mut().filter(|it| it.real == real).flat_map(|it| &mut it.was).for_each(|was| was.is_theirs |= !was.is_unsaved);
+    }
+    /// Notes how the texts are, and what the user can see.
+    fn has_texts(&mut self) {
+        let now = self.now();
+        for it in &mut self.open {
+            let Ok(doc) = self.desk.model().docs.doc(it.doc) else { continue };
+            let (text, is_unsaved) = (text(&self.desk, it.doc), doc.is_unsaved());
+            if !is_unsaved {
                 self.saw.insert(text.clone());
             }
-            if self.was.last().is_none_or(|(_, last)| *last != text) {
-                self.was.push((self.now(), text));
+            if it.was.last().is_none_or(|was| (&was.text, was.is_unsaved) != (&text, is_unsaved)) {
+                it.was.push(Was { since: now, text, is_unsaved, is_theirs: false });
             }
         }
     }
-    /// All jobs are done, and no save among them wrote over what nobody saw. If the core was killed, the next one is there.
-    fn works(&mut self) {
+    /// All jobs are done but those that `hang`, and no save among them wrote over what nobody saw. If the core was killed, the next one is there.
+    fn works(&mut self, hangs: bool) -> bool {
+        const FILES: [&str; 6] = ["Save(", "LooksBeside", "LooksAgain", "Reads", "Fetches", "Discards"];
         for _ in 0..200 {
             self.desk.later(Duration::ZERO);
-            let cores = self.desk.cores();
-            let is_save = self.desk.is_at_work("Save(");
-            let before = file(&self.desk);
-            let Some(job) = ["Save(", "Scans", "LooksBeside", "Keeps", "Clears", "LooksAgain", "Reads", "Fetches", "Discards"].into_iter().find(|job| self.desk.is_at_work(job)) else { return };
+            let (cores, before) = (self.desk.cores(), REALS.map(|real| gets(&self.desk, real)));
+            let all = ["Scans", "Keeps", "Clears"].into_iter().chain(FILES.into_iter().filter(|_| !hangs));
+            let Some(job) = all.into_iter().find(|job| self.desk.is_at_work(job)) else { return true };
             self.desk.works(job);
-            if is_save && file(&self.desk) != before {
-                assert!(before.as_ref().is_none_or(|before| self.saw.contains(before)), "{before:?} was written over, and nobody saw it");
-                self.reached.insert("saved");
+            for (real, before) in REALS.iter().zip(before) {
+                if gets(&self.desk, real) != before && self.desk.cores() == cores {
+                    assert!(before.as_ref().is_none_or(|before| self.saw.contains(before)), "{before:?} was written over, and nobody saw it");
+                    let text = gets(&self.desk, real).unwrap();
+                    // (the other folder can always promise it)
+                    let lasts = self.syncs || *real == OUT;
+                    _ = if lasts { self.unsure.remove(&text) } else { self.unsure.insert(text) };
+                    self.reached.insert(if lasts { "saved" } else { "saved for now" });
+                }
             }
             if self.desk.cores() != cores {
                 self.reached.insert("killed in the middle");
-                return self.begins_again();
+                self.begins_again(2000);
+                return false;
             }
-            self.has_text();
+            self.has_texts();
         }
         panic!("there is always more to do");
     }
-    /// A core has ended. What the text was at any time in the last two seconds is there: in its file, or offered.
-    fn begins_again(&mut self) {
+    /// The offered texts by the names of their copies, and what is beside the files.
+    fn rows(&mut self) -> (BTreeMap<String, String>, BTreeSet<String>) {
+        let copies = by_name(&self.desk);
+        assert!(copies.values().all(|(_, text)| !text.contains("hush")), "a secret is on the drive");
+        let rows = offered(&mut self.desk, &mut self.me).into_iter().map(|(name, _)| name);
+        let (left, ours): (Vec<_>, Vec<_>) = rows.partition(|name| name.contains(LEFT));
+        let theirs = offered(&mut self.desk, &mut self.browser);
+        let is_near = |name: &str| if name.contains(LEFT) { !name.contains(".env") } else { !copies[name].0.path.path().ends_with("out.md") };
+        theirs.iter().for_each(|(name, _)| assert!(is_near(name), "a browser hears of {name}"));
+        (ours.into_iter().map(|name| (name.clone(), copies[&name].1.clone())).collect(), left.into_iter().collect())
+    }
+    /// A core has ended. Whatever a document said in the last `most` milliseconds is in its file, or is offered.
+    fn begins_again(&mut self, most: u64) {
         let now = self.now();
         steps(&self.desk).forget();
-        let who = begins(&mut self.desk);
-        let there = texts(&self.desk);
-        assert!(self.offered.is_subset(&there), "{:?} was offered, and only {there:?} is there", self.offered);
-        let last = self.was.iter().rposition(|(since, _)| since + 2000 <= now).unwrap_or(0);
-        let recent: Vec<_> = self.was[last..].iter().map(|(_, text)| text).collect();
-        let is_there = |text: &&String| there.contains(*text) || self.saw.contains(*text);
-        assert!(recent.is_empty() || recent.iter().any(is_there), "{recent:?} is lost at {now}: there is {there:?}, and in the file {:?}", file(&self.desk));
-        self.opens(who);
-        self.reached.insert("began again");
-    }
-    fn opens(&mut self, mut who: Someone) {
-        if file(&self.desk).is_none() {
-            let text = self.next("anew");
-            put(&self.desk, &text);
+        (self.me, self.browser) = (begins(&mut self.desk), self.desk.browser());
+        let (rows, _) = self.rows();
+        let offered: BTreeSet<_> = rows.values().cloned().collect();
+        assert_eq!(offered.len(), rows.len(), "a text is offered twice: {rows:?}");
+        let files = REALS.map(|real| gets(&self.desk, real));
+        let is_in_a_file = |text: &String| files.iter().flatten().any(|file| file == text);
+        assert!(!self.syncs || !offered.iter().any(is_in_a_file), "its file has it: {offered:?}");
+        let gone: Vec<_> = self.offered.iter().filter(|text| !offered.contains(*text) && !is_in_a_file(text)).collect();
+        assert!(gone.is_empty(), "{gone:?} was offered, and only {offered:?} is there");
+        let mut may = &self.offered | &self.given_up;
+        for it in self.open.iter().filter(|it| !is_secret(it.real)) {
+            let recent = it.recent(now, most);
+            let is_there = |was: &Was| offered.contains(&was.text) || self.is_left(&was.text) || is_in_a_file(&was.text) || was.is_theirs;
+            let texts: Vec<_> = recent.iter().map(|was| (was.since, &was.text, was.is_unsaved)).collect();
+            assert!(recent.iter().any(is_there), "{texts:?} of {} is lost at {now}: {offered:?} is offered, and {files:?} is there", it.real);
+            may.extend(recent.iter().map(|was| was.text.clone()));
         }
-        all_work(&mut self.desk);
-        let rows = offered(&mut self.desk, &mut who);
-        let of = |name: &String| self.desk.model().docs.copies.get(name).unwrap().hash_for_tests();
-        let hashes: BTreeSet<_> = rows.iter().map(|(name, _)| of(name).0).collect();
-        self.offered = texts(&self.desk).into_iter().filter(|text| hashes.contains(&hash_of(text.as_bytes()).0)).collect();
-        self.page = opens(&mut self.desk, who);
-        self.was.clear();
-        self.has_text();
+        let more: Vec<_> = offered.difference(&may).collect();
+        assert!(more.is_empty(), "{more:?} is offered, and nobody misses it");
+        (self.offered, self.given_up, self.unsure, self.open) = (offered, BTreeSet::new(), BTreeSet::new(), vec![]);
+        self.reached.insert("began again");
+        self.opens(self.typed % SITES.len());
     }
-    fn opens_anew(&mut self) {
-        self.page.reads(&mut self.desk);
-        let who = self.page.who.clone();
-        self.opens(who);
-    }
-    fn restarts(&mut self, power: bool) {
+    fn restarts(&mut self, power: bool, most: u64) {
+        // (a made-up disk loses nothing in a power cut, so what it could lose is asked before)
+        let (now, copies) = (self.now(), texts(&self.desk));
+        for it in self.open.iter().filter(|it| power && !is_secret(it.real)) {
+            let lasts = |was: &Was| copies.contains(&was.text) || self.is_left(&was.text) || was.is_theirs || !was.is_unsaved && !self.unsure.contains(&was.text);
+            let recent = it.recent(now, most);
+            assert!(recent.iter().any(lasts), "a power cut takes {:?} of {}", recent.last().unwrap().text, it.real);
+        }
         self.desk.restart(if power { Ends::PowerCut } else { Ends::Killed });
-        self.begins_again();
+        self.begins_again(most);
     }
-    fn asks(&mut self, command: impl Into<Command>) {
-        self.desk.asks(&mut self.page.who, command);
-        self.works();
+    fn opens(&mut self, site: usize) {
+        let Site(name, real) = SITES[site];
+        if gets(&self.desk, real).is_none() {
+            let text = self.next("anew", real);
+            self.writes(real, Some(&text));
+        }
+        let target = by_path(&self.desk, &self.me, &self::site(&self.desk, name));
+        self.desk.hears(&mut self.me);
+        let is_read = self.desk.model().docs.at(&self::site(&self.desk, name)).is_none();
+        let doc = asks_to_open(&mut self.desk, &mut self.me, target, true).0.doc;
+        if !self.open.iter().any(|it| it.doc == doc) {
+            // (what the one before it said is in its file)
+            self.gives_up(real);
+            self.open.push(Open { real, doc, was: vec![] });
+        }
+        self.has_texts();
+        let (file, (_, rows)) = (gets(&self.desk, real), self.rows());
+        let its = self.left.iter().filter(|(name, text)| is_read && name.starts_with(&format!(".{real}")) && Some(*text) != file.as_ref());
+        its.for_each(|(name, _)| assert!(!self.syncs || rows.contains(name), "{name} is beside its file, and nobody is told"));
+    }
+    fn gives_up(&mut self, real: &str) {
+        let gone = self.open.extract_if(.., |it| it.real == real);
+        self.given_up.extend(gone.flat_map(|it| it.was).map(|was| was.text));
+    }
+    fn begins_with(&mut self, command: impl Into<Command>) {
+        self.desk.hears(&mut self.me);
+        self.desk.asks(&mut self.me, command);
+    }
+    fn asks(&mut self, command: impl Into<Command>) -> bool {
+        self.begins_with(command);
+        self.works(false)
+    }
+    /// What the user wants with a copy, and whether it was done. `None`: the core was killed.
+    fn recovers(&mut self, copy: &str, action: RecoverAction) -> Option<Result<Final, ErrorCode>> {
+        self.asks(DocRecover { copy: copy.into(), action }).then(|| last_answer(&mut self.desk, &mut self.me))
+    }
+    /// One of what is offered: its name, its text if it is one of ours, and its file.
+    fn one_of(&mut self, n: usize) -> Option<(String, Option<String>, usize)> {
+        let (ours, left) = self.rows();
+        let copies = by_name(&self.desk);
+        let site = |name: &str| SITES.iter().position(|it| copies[name].0.path == site(&self.desk, it.0)).expect("one of ours");
+        let ours = ours.into_iter().map(|(name, text)| (name.clone(), Some(text), site(&name)));
+        let all: Vec<_> = ours.chain(left.into_iter().map(|name| (name.clone(), None, if name.contains(".env") { 3 } else { 0 }))).collect();
+        (!all.is_empty()).then(|| all[n % all.len()].clone())
+    }
+    /// The file is a link to another one with the same text for a while: nobody writes there.
+    fn turns(&mut self) {
+        let Some(text) = gets(&self.desk, "a.md") else { return };
+        steps(&self.desk).forget();
+        takes(&self.desk, "a.md");
+        puts(&self.desk, "other.md", &text);
+        links(&self.desk, "a.md", "other.md");
+        for replacing in [None, None, Some(has(hash_of(text.as_bytes())))] {
+            if let Some(of) = self.open.iter().position(|it| it.real == "a.md")
+                && let Some(doc) = self.doc(of)
+            {
+                let rev = self.desk.model().docs.doc(doc).unwrap().rev;
+                self.asks(DocSave { doc, rev, replacing });
+            }
+            hint(&mut self.desk);
+            self.works(false);
+            assert_eq!(gets(&self.desk, "other.md").as_ref(), Some(&text), "it was written through a link");
+        }
+        takes(&self.desk, "a.md");
+        let text = self.next("turned back", "a.md");
+        self.writes("a.md", Some(&text));
+    }
+    /// Whoever wants to end the core asks whether all is kept. Then nothing is lost, not even what was typed just now.
+    fn quits(&mut self, power: bool) {
+        self.desk.does(hurry);
+        let cores = self.desk.cores();
+        for _ in 0..50 {
+            match are_kept(self.desk.model()) {
+                Kept::All => {
+                    self.reached.insert("quit");
+                    return self.restarts(power, 0);
+                }
+                Kept::Never(doc, _) => {
+                    let of = self.open.iter().find(|it| it.doc == doc).unwrap();
+                    return assert!(is_secret(of.real) && self.is_unsaved(doc), "{} could be kept", of.real);
+                }
+                Kept::NotYet => {}
+            }
+            self.desk.later(Duration::ZERO);
+            let job = ["Keeps", "Clears"].into_iter().find(|job| self.desk.is_at_work(job)).expect("somebody sees to it");
+            self.desk.works(job);
+            if self.desk.cores() != cores {
+                return self.begins_again(2000);
+            }
+        }
+        panic!("it is never kept");
+    }
+    /// Nothing comes back from the disk with the files. Our own copies don't wait for that.
+    fn hangs(&mut self, power: bool) {
+        steps(&self.desk).forget();
+        if let Some(copy) = self.rows().1.into_iter().next() {
+            self.begins_with(DocRecover { copy, action: RecoverAction::Discard });
+        }
+        if let Some(doc) = self.doc(0) {
+            let rev = self.desk.model().docs.doc(doc).unwrap().rev;
+            self.begins_with(DocSave { doc, rev, replacing: None });
+        }
+        (0..self.open.len()).for_each(|of| self.types(of));
+        for _ in 0..20 {
+            later(&mut self.desk, 100);
+            self.works(true);
+        }
+        self.reached.insert("hung");
+        self.restarts(power, 2000);
+    }
+    fn types(&mut self, of: usize) {
+        if let Some(doc) = self.doc(of) {
+            let text = self.next("mine", self.open[of].real);
+            types(&mut self.desk, doc, &text);
+            self.has_texts();
+        }
     }
     fn does(&mut self, what: &Does) {
-        let doc = self.page.doc;
-        let rev = self.desk.model().docs.doc(doc).unwrap().rev;
+        let some = |of: &usize, it: &Self| of % it.open.len();
+        let doc = |of: &usize, it: &Self| it.doc(some(of, it)).map(|doc| (some(of, it), doc, it.desk.model().docs.doc(doc).unwrap().rev));
         match what {
-            Does::Types => {
-                let text = self.next("mine");
-                types(&mut self.desk, doc, &text);
-                self.has_text();
-            }
+            Does::Types(of) => self.types(some(of, self)),
             Does::Waits(ms) => {
                 for _ in 0..ms / 100 {
                     later(&mut self.desk, 100);
-                    self.works();
+                    self.works(false);
                 }
             }
-            Does::Saves { replaces, meanwhile } => {
-                let replacing = replaces.then(|| {
-                    self.saw.extend(file(&self.desk));
-                    file(&self.desk).map_or(NOTHING, |text| has(hash_of(text.as_bytes())))
-                });
-                self.desk.asks(&mut self.page.who, DocSave { doc, rev, replacing });
+            Does::Saves { of, replaces, meanwhile } => {
+                let Some((of, doc, rev)) = doc(of, self) else { return };
+                let real = self.open[of].real;
+                let there = gets(&self.desk, real);
+                let replacing = replaces.then(|| there.as_ref().map_or(NOTHING, |text| has(hash_of(text.as_bytes()))));
+                self.saw.extend(there.filter(|_| *replaces));
+                self.begins_with(DocSave { doc, rev, replacing });
                 if *meanwhile {
-                    let text = self.next("theirs");
-                    put(&self.desk, &text);
+                    let text = self.next("theirs", real);
+                    self.writes(real, Some(&text));
                     self.reached.insert("written meanwhile");
                 }
-                self.works();
+                self.works(false);
             }
-            Does::Writes { hint: is_told } => {
-                let text = self.next("theirs");
-                put(&self.desk, &text);
+            Does::Writes { real, hint: is_told } => {
+                let text = self.next("theirs", REALS[*real]);
+                self.writes(REALS[*real], Some(&text));
                 if *is_told {
                     hint(&mut self.desk);
                 }
-                self.works();
+                self.works(false);
             }
-            Does::Deletes => {
-                if file(&self.desk).is_some() {
-                    deletes(&self.desk);
+            Does::Deletes(real) => {
+                if gets(&self.desk, REALS[*real]).is_some() {
+                    self.writes(REALS[*real], None);
                 }
                 hint(&mut self.desk);
-                self.works();
+                self.works(false);
             }
-            Does::Reloads => self.asks(DocReload { doc, losing: Some(rev) }),
-            Does::Keeps => {
+            Does::Reloads(of) => {
+                let Some((_, doc, rev)) = doc(of, self) else { return };
+                self.asks(DocReload { doc, losing: Some(rev) });
+            }
+            Does::Keeps(of) => {
                 // (what they were told of is what they decide about)
                 hint(&mut self.desk);
-                self.works();
-                if self.page.doc == doc && is_open(&self.desk, doc) {
-                    self.saw.extend(file(&self.desk));
+                if self.works(false)
+                    && let Some((of, doc, _)) = doc(of, self)
+                {
+                    self.saw.extend(gets(&self.desk, self.open[of].real));
                     self.asks(DocKeep { doc });
                 }
             }
-            Does::Closes { losing } => {
-                self.asks(DocClose { doc, which: OrAll::ALL, losing: losing.then_some(rev) });
-                if self.page.doc == doc && !is_open(&self.desk, doc) {
+            Does::Closes { of, losing } => {
+                let Some((of, doc, rev)) = doc(of, self) else { return };
+                let (is_lost, real) = (*losing && self.is_unsaved(doc), self.open[of].real);
+                if self.asks(DocClose { doc, which: OrAll::ALL, losing: losing.then_some(rev) }) && !is_open(&self.desk, doc) {
                     self.reached.insert("closed");
-                    self.opens_anew();
-                }
-            }
-            Does::Restores => {
-                let who = &mut self.page.who;
-                if let Some((copy, _)) = offered(&mut self.desk, who).pop() {
-                    let text = {
-                        let hash = self.desk.model().docs.copies.get(&copy).unwrap().hash_for_tests();
-                        texts(&self.desk).into_iter().find(|text| hash_of(text.as_bytes()) == hash)
-                    };
-                    self.asks(DocRecover { copy: copy.clone(), action: RecoverAction::Restore });
-                    if self.desk.model().docs.copies.get(&copy).is_none() {
-                        self.offered.remove(&text.unwrap());
-                        self.reached.insert("restored");
+                    if is_lost {
+                        self.gives_up(real);
+                        self.opens(self.typed % SITES.len());
                     }
                 }
             }
-            Does::Ends { power } => self.restarts(*power),
+            Does::Opens(site) => self.opens(*site),
+            Does::Restores(n) => {
+                let Some((copy, text, site)) = self.one_of(*n) else { return };
+                let is_typed_in = |it: &&Open| it.real == SITES[site].1 && is_open(&self.desk, it.doc) && self.is_unsaved(it.doc);
+                let is_typed_in = self.open.iter().find(is_typed_in).is_some();
+                if let Some(Ok(_)) = self.recovers(&copy, RecoverAction::Restore) {
+                    assert!(!is_typed_in, "it took the place of a text that wasn't saved");
+                    if let Some(text) = text {
+                        self.offered.remove(&text);
+                        self.given_up.insert(text);
+                        self.reached.insert("restored");
+                    }
+                    self.opens(site);
+                }
+            }
+            Does::Discards(n) => {
+                let Some((copy, text, _)) = self.one_of(*n) else { return };
+                // (if the core is killed right then, it is one or the other)
+                self.given_up.extend(text.clone());
+                let is_kept = self.offered.clone();
+                text.iter().for_each(|text| _ = self.offered.remove(text));
+                let done = self.recovers(&copy, RecoverAction::Discard);
+                if done.as_ref().is_some_and(Result::is_err) {
+                    self.offered = is_kept;
+                }
+                if text.is_none() && (matches!(done, Some(Ok(_))) || gets(&self.desk, &copy).is_none()) {
+                    self.left.remove(&copy);
+                    self.reached.insert("trashed");
+                }
+            }
+            Does::Leaves { secret } => {
+                let real = if *secret { ".env" } else { "a.md" };
+                let (name, text) = (format!(".{real}{LEFT}{:x}.tmp", self.left.len() % 16), self.next("left", real));
+                puts(&self.desk, &name, &text);
+                self.left.insert(name, text);
+            }
+            Does::Turns => self.turns(),
+            Does::Syncs(it) => {
+                self.syncs = *it;
+                mode(&self.desk, if *it { 0o755 } else { 0o300 });
+            }
+            Does::Hangs { power } => self.hangs(*power),
+            Does::Quits { power } => self.quits(*power),
+            Does::Ends { power } => self.restarts(*power, 2000),
             Does::DiesAfter(after, power) => {
                 self.desk.there.0.borrow_mut().loses_power = *power;
                 steps(&self.desk).dies_in_all(usize::from(*after));
             }
         }
-        if is_open(&self.desk, self.page.doc) {
-            self.page.reads(&mut self.desk);
-            assert!(self.offered.is_subset(&texts(&self.desk)), "an offered copy went by itself");
-        } else {
-            // Nobody had it open any more, and it was saved.
-            let (_, last) = self.was.last().unwrap();
-            assert!(self.saw.contains(last) || file(&self.desk).as_ref() == Some(last), "{last:?} went with its document");
-            self.reached.insert("went by itself");
-            self.opens_anew();
-        }
+        self.desk.hears(&mut self.me);
+        let texts: BTreeSet<_> = self.rows().0.into_values().collect();
+        assert!(self.offered.is_subset(&texts), "an offered copy went by itself: {:?}, {texts:?}", self.offered);
+        let gone: Vec<_> = self.left.keys().filter(|name| gets(&self.desk, name).is_none()).collect();
+        assert!(gone.is_empty(), "nobody put {gone:?} into the Trash");
+        let mut files: Vec<_> = self.desk.model().docs.open.iter().map(|(_, doc)| &doc.opened.real).collect();
+        files.sort();
+        assert!(files.windows(2).all(|two| two[0] != two[1]), "two documents of one file");
     }
 }
 fn in_any_order(part: u32, desk: impl Fn() -> Desk) {
@@ -974,33 +1362,17 @@ fn in_any_order(part: u32, desk: impl Fn() -> Desk) {
     let done = TestRunner::new(config).run(&prop::collection::vec(does(), 1..40), |all| {
         let mut judge = Judge::new(desk());
         all.iter().for_each(|what| judge.does(what));
-        judge.restarts(true);
+        judge.restarts(true, 2000);
         reached.borrow_mut().extend(judge.reached);
         Ok(())
     });
     done.unwrap_or_else(|why| panic!("{why}"));
-    let all = ["began again", "closed", "killed in the middle", "restored", "saved", "written meanwhile"];
-    let mut reached = reached.into_inner();
-    reached.remove("went by itself");
-    assert_eq!(reached, all.into());
-}
-/// Too rare to be met each time: with no edit that could be undone, nothing keeps it.
-#[test]
-fn a_document_that_nobody_has_goes_once_it_is_saved() {
-    let mut judge = Judge::new(desk_with("a.md", ""));
-    let save = Does::Saves { replaces: false, meanwhile: false };
-    for what in [Does::Deletes, Does::Keeps, Does::Closes { losing: false }, save, Does::Types] {
-        assert!(!judge.reached.contains("went by itself"));
-        judge.does(&what);
-        if matches!(what, Does::Saves { .. }) {
-            assert!(judge.reached.remove("went by itself"));
-            assert_eq!(file(&judge.desk).as_deref(), Some("text 0"));
-        }
-    }
+    let all = ["began again", "closed", "hung", "killed in the middle", "quit", "restored", "saved", "saved for now", "trashed", "written meanwhile"];
+    assert_eq!(reached.into_inner(), all.into());
 }
 #[test]
 fn what_was_typed_two_seconds_ago_is_there_whatever_happens() {
-    in_any_order(1, || desk_with("a.md", ""));
+    in_any_order(2, || desk_with("a.md", ""));
 }
 /// The same with this machine's own disk, which syncs for each copy: so only by hand, and never on somebody's Mac.
 /// `cargo nextest run --run-ignored only -p deckhand-core on_this_machines_own_disk_too`
@@ -1010,8 +1382,13 @@ fn it_is_there_on_this_machines_own_disk_too() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     in_any_order(4, || {
-        let _ = std::fs::remove_dir_all(root.join(&HOME[1..]));
-        std::fs::create_dir_all(root.join(&path("")[1..])).unwrap();
+        let _ = std::fs::set_permissions(root.join(&path("")[1..]), std::fs::Permissions::from_mode(0o755));
+        for folder in [&HOME[1..], "w"] {
+            let _ = std::fs::remove_dir_all(root.join(folder));
+        }
+        for folder in [&path("")[1..], "w/private"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
         Desk::on_this_machine(&root)
     });
 }

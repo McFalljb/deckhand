@@ -1534,9 +1534,9 @@ export type DocChange = { at: Count, delete: Count, insert: string, };
  */
 export type DocClose = { doc: DocId, which: OrAll<OneTab>, losing?: Count, };
 /**
- * `closed`: the core doesn't have it any more.
+ * `closed`: the core doesn't have it any more. `why` it does although its text is saved and nobody else has it open.
  */
-export type DocCloseReply = { closed: boolean, };
+export type DocCloseReply = { closed: boolean, why?: Line, };
 export type DocCompare = { doc: DocId, with: CompareWith, };
 /**
  * `rev`: the document's, when the other text was read.

@@ -35,7 +35,7 @@ use super::{
     Doc, Docs, about,
     change::{Author, How, may_write, take},
     gone_since, is_readonly, journal, language, may_decide, open,
-    recover::{self, Copy},
+    recover::{self, Beside, Fetched, Fetches},
     text::Text,
     undo::Whose,
 };
@@ -85,7 +85,7 @@ pub struct Read {
     /// `None`: it is no text, or the one that somebody knew.
     pub says: Option<Says>,
     /// What saves of it have left there that were cut short.
-    pub beside: Vec<(String, Copy)>,
+    pub beside: Option<Beside>,
 }
 pub struct Says {
     pub text: Text,
@@ -109,15 +109,17 @@ pub fn read_within(files: &mut dyn Files, place: &Place, bounds: &Bounds) -> Res
     if read.says.is_none() {
         return Err(Refusal::new(ErrorCode::NotReadable, "This is a binary file. It isn't shown."));
     }
-    read.beside = recover::beside(files, &read.opened.real, Some(read.hash));
+    read.beside = recover::left(files, &read.opened, Some(read.hash));
     Ok(read)
 }
 fn read(files: &mut dyn Files, place: &Place, known: Option<Sha256>, may: impl FnOnce(&mut dyn Files, &Found) -> Result<(), Refusal>) -> Result<Read, Refusal> {
-    let files::Read { bytes, is, .. } = files.read(place, DOC_BYTES_MAX as usize, Over::Refuse)?;
+    let files::Read { bytes, mut is, .. } = files.read(place, DOC_BYTES_MAX as usize, Over::Refuse)?;
+    // (as secret as the stricter of its two names)
+    is.is.sign_in = is.is.sign_in.max(files.class(place));
     may(files, &Found { real: is.at.clone(), is: Some(is.is.clone()) })?;
     let hash = hash_of(&bytes);
     let says = if known == Some(hash) || !is_text(&bytes) { None } else { Some(Says::of(&bytes)?) };
-    Ok(Read { place: place.clone(), opened: Opened { sign_in: is.is.sign_in, real: is.at }, is: is.is.id, hash, says, beside: vec![] })
+    Ok(Read { place: place.clone(), opened: Opened { sign_in: is.is.sign_in, real: is.at }, is: is.is.id, hash, says, beside: None })
 }
 impl Says {
     fn of(bytes: &[u8]) -> Result<Self, Refusal> {
@@ -148,10 +150,7 @@ pub enum Look {
 }
 /// `None`: nothing is there.
 #[derive(Debug, Clone, PartialEq)]
-struct LooksAgain {
-    place: Place,
-    known: Option<Sha256>,
-}
+struct LooksAgain(Place, Option<Sha256>);
 impl Work for LooksAgain {
     type Made = Option<Read>;
     const POOL: Pool = Pool::Files;
@@ -159,10 +158,10 @@ impl Work for LooksAgain {
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Option<Read>, Refusal> {
         let files = outside.files();
-        if files.at(&self.place, Last::Followed)?.is.is_none() {
+        if files.at(&self.0, Last::Followed)?.is.is_none() {
             return Ok(None);
         }
-        read(files, &self.place, self.known, |_, _| Ok(())).map(Some)
+        read(files, &self.0, self.1, |_, _| Ok(())).map(Some)
     }
 }
 /// Something may have happened to its file.
@@ -174,7 +173,7 @@ pub fn look(cx: &mut Cx<'_>, id: DocId) {
         // (its own save says what is there)
         _ if doc.saving.is_some() => Look::Waits(cx.now().mono),
         _ => {
-            let work = LooksAgain { place: doc.place.clone(), known };
+            let work = LooksAgain(doc.opened.real.clone(), known);
             let begun = cx.begin(on::work(work), Looked { doc: id, began: cx.unit() });
             begun.map_or(Look::Waits(cx.now().mono.after(WRITE_AGAIN)), |()| Look::Goes { again: false })
         }
@@ -207,6 +206,7 @@ impl Step for Looked {
             if again || is_old {
                 look(cx, self.doc);
             }
+            open::sweep(cx);
         }
         Ok(Done {}.into())
     }
@@ -214,50 +214,45 @@ impl Step for Looked {
 /// This is what its file has now.
 pub fn sees(cx: &mut Cx<'_>, id: DocId, came: Option<Read>) {
     let doc = cx.model.docs.open.change(&id).expect("just seen");
-    let Some(read) = came else {
+    // (if a link stands in its place now, this one is gone, and that is another. Only a reload goes there)
+    let Some(read) = came.filter(|read| read.opened.real == doc.opened.real) else {
         doc.seen = NOTHING;
         return;
     };
-    doc.seen = has(read.hash);
-    doc.is = Some(read.is);
-    let is_elsewhere = std::mem::replace(&mut doc.opened, read.opened.clone()) != read.opened;
+    (doc.seen, doc.is) = (has(read.hash), Some(read.is));
     if doc.seen == doc.disk {
         // (as ever)
     } else if let Some((rev, _)) = doc.tried.filter(|(_, tried)| *tried == read.hash) {
         // It is our own: a save of which nobody heard how it ended.
-        (doc.saved, doc.disk, doc.tried) = (Some(rev), doc.seen.clone(), None);
+        (doc.saved, doc.unsure, doc.disk, doc.tried) = (Some(rev), Some(rev), doc.seen.clone(), None);
         journal::changed(cx, id);
     } else if let Some(says) = read.says.filter(|says| !says.lossy && !doc.is_unsaved()) {
         // (it fits, since it is no larger than a file may be)
         let core = Author { whose: Whose { caller: Caller::Core {}, tab: None }, by: Serial::from(0) };
         let _ = takes(cx, id, read.hash, says, core);
     }
-    if is_elsewhere {
-        follow(cx);
-        journal::changed(cx, id);
-    }
 }
 /// The document has its file's text from now on, and counts as saved.
 fn takes(cx: &mut Cx<'_>, id: DocId, hash: Sha256, says: Says, author: Author) -> Result<Count, Refusal> {
     let doc = cx.model.docs.doc(id)?;
     let (edits, now) = (doc.text.to(&says.text), doc.rev);
+    // (what was saved, and may not last there, doesn't last any better because it was read again)
+    let is_unsure = doc.unsure.is_some() && doc.unsure == doc.saved && doc.disk == has(hash);
     let rev = if edits.is_empty() { now } else { take(cx, id, author, edits, How::Another { is_in_file: true })? };
     let doc = cx.model.docs.open.change(&id).expect("just seen");
-    (doc.saved, doc.disk, doc.seen, doc.tried) = (Some(rev), has(hash), has(hash), None);
+    (doc.saved, doc.unsure, doc.disk, doc.seen, doc.tried) = (Some(rev), is_unsure.then_some(rev), has(hash), has(hash), None);
     (doc.line_end, doc.lossy) = (says.line_end, says.lossy);
     journal::changed(cx, id);
     Ok(rev)
 }
 /// The folders of all open documents are watched.
 pub fn follow(cx: &mut Cx<'_>) {
-    let files = cx.model.docs.open.iter().flat_map(|(_, doc)| [&doc.place, &doc.opened.real]);
-    let folders: BTreeSet<_> = files.filter_map(Place::folder).collect();
+    let folders: BTreeSet<_> = cx.model.docs.open.iter().filter_map(|(_, doc)| doc.opened.real.folder()).collect();
     workspace::follows(cx, folders);
 }
 /// Something may have changed right in these folders.
 pub fn heard(cx: &mut Cx<'_>, folders: &[Place]) {
-    let is_in = |place: &Place| place.folder().is_some_and(|folder| folders.contains(&folder));
-    let docs = cx.model.docs.open.iter().filter(|(_, doc)| is_in(&doc.place) || is_in(&doc.opened.real));
+    let docs = cx.model.docs.open.iter().filter(|(_, doc)| doc.opened.real.folder().is_some_and(|folder| folders.contains(&folder)));
     for id in docs.map(|(id, _)| *id).collect::<Vec<_>>() {
         look(cx, id);
     }
@@ -329,8 +324,8 @@ impl Step for Reloads {
         let doc = cx.model.docs.open.change(&id).expect("just seen");
         (doc.is, doc.opened) = (Some(read.is), read.opened);
         let rev = takes(cx, id, read.hash, says, Author::of(cx))?;
-        journal::changed(cx, id);
         follow(cx);
+        open::sweep(cx);
         Ok(DocRevReply { rev }.into())
     }
 }
@@ -362,27 +357,27 @@ impl Handle for DocCompare {
         match self.with {
             CompareWith::Disk => {
                 let bounds = bounds(cx.model, cx.caller, &place, For::Read)?;
-                cx.wait(on::work(Reads(place, bounds)), Compares(self))
+                cx.wait(on::work(Fetches { copy: None, file: Some((place, bounds)) }), Compares(self))
             }
-            CompareWith::Recovery => recover::compares(cx, &place, Compares(self)),
+            CompareWith::Recovery => {
+                let copy = Some(recover::newest(cx, cx.model.docs.doc(self.doc)?)?);
+                cx.wait(on::work(Fetches { copy, file: None }), Compares(self))
+            }
             CompareWith::Head => Err(Refusal::new(ErrorCode::Unsupported, "What the last commit has is in the file's changes: `changes.diff_file`.")),
         }
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-pub struct Compares(DocCompare);
-impl Compares {
-    /// This is the other text.
-    pub fn with(self, cx: &mut Cx<'_>, other: &Text) -> Outcome<DocCompareReply> {
+struct Compares(DocCompare);
+impl Step for Compares {
+    type Came = Fetched;
+    type Reply = DocCompareReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Fetched, Refusal>) -> Outcome<DocCompareReply> {
+        let Fetched { text, file } = came?;
+        let gone = || Refusal::new(ErrorCode::NotFound, "Its file isn't there any more.");
+        let other = if let Some(text) = text { recover::text_of(text)? } else { file.ok_or_else(gone)??.says.expect("a text").text };
         let rev = cx.model.docs.doc(self.0.doc)?.rev;
         Ok(DocCompareReply { with: self.0.with, rev, text: cx.stream(cx.link(), other.bytes()) }.into())
-    }
-}
-impl Step for Compares {
-    type Came = Read;
-    type Reply = DocCompareReply;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Read, Refusal>) -> Outcome<DocCompareReply> {
-        self.with(cx, &came?.says.expect("a text").text)
     }
 }
 

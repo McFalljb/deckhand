@@ -45,10 +45,7 @@ use crate::{
     engine::{
         Cx, Now, UnitNo, Warning,
         command::stubs,
-        io::{
-            LinkId,
-            files::{Item, SignIn},
-        },
+        io::{LinkId, files::SignIn},
         links,
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX},
@@ -58,8 +55,8 @@ use crate::{
 };
 use change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX};
 use disk::Look;
-pub use journal::{Kept, are_kept, hurry};
-pub use recover::{recoverable, takes_over};
+pub use journal::{Kept, are_kept, hurry, takes_over};
+pub use recover::recoverable;
 pub use save::{SAVE_WAIT, discard, save};
 use text::Text;
 use undo::{Batch, GROUPS_MAX, Stack};
@@ -73,13 +70,12 @@ state! {
         views: Live<(DocId, LinkId, Option<TabId>), View>,
         /// The file of each tab that shows one: `shows`.
         shown: Live<TabId, Place>,
-        /// Texts of an earlier core that aren't in their files, by the names of their copies: `recover`.
-        copies: Live<String, recover::Copy>,
-        /// The copies are read.
+        /// Every copy of a text, by its name: `journal`.
+        copies: Live<String, journal::Copy>,
+        /// Those of earlier cores are read.
         is_scanned: Live<(), ()>,
-        /// Copies that nobody needs any more, by where they are, and whether somebody is taking them away.
-        litter: Live<Place, Item>,
-        is_clearing: Live<(), ()>,
+        /// A job of `journal` is at the drive: one at a time.
+        is_at_drive: Live<(), ()>,
     }
 }
 #[derive(Debug)]
@@ -133,6 +129,10 @@ pub struct Doc {
     /// Its file isn't all UTF-8. What isn't is shown as `\u{fffd}`, so nobody changes this text or writes it anywhere.
     lossy: bool,
     saved: Option<Count>,
+    /// It was saved, on a disk that can't promise to keep it (`Saved::NotKept`). So it needs a copy until it is another text. **What can still
+    /// be lost:** once this core has ended the copy goes as soon as the file can be synced, and if the disk only says that it has it, or this
+    /// document has to go before that for want of room, a power cut right then takes the text.
+    unsure: Option<Count>,
     /// What its text began from, or what was saved last. Only that is ever replaced.
     disk: OnDisk,
     /// What its file had when somebody looked last, and which thing that was.
@@ -175,6 +175,7 @@ impl Doc {
             line_end,
             lossy: false,
             saved: Some(rev),
+            unsure: None,
             disk,
             seen,
             is: None,
@@ -217,6 +218,11 @@ impl Docs {
     fn at(&self, place: &Place) -> Option<DocId> {
         self.open.iter().find(|(_, doc)| doc.place == *place).map(|(id, _)| *id)
     }
+    /// Which one is of this file: by the name that it was opened with, or because both names are one file.
+    fn which(&self, file: &disk::Read) -> Option<DocId> {
+        let is_it = |doc: &Doc| doc.place == file.place || doc.is == Some(file.is) || doc.opened.real == file.opened.real;
+        self.open.iter().find(|(_, doc)| is_it(doc)).map(|(id, _)| *id)
+    }
     /// Who has it open: every view that a client has of it, and every tab that shows its file, whether a client is there or not.
     fn who_has(&self, id: DocId) -> impl Iterator<Item = (Option<LinkId>, Option<TabId>)> {
         let views = self.views.iter().filter(move |((of, ..), _)| *of == id).map(|((_, link, tab), _)| (Some(*link), *tab));
@@ -258,7 +264,7 @@ impl Docs {
             assert_eq!(doc.left.is_none(), self.is_had(*id), "{id} doesn't know whether anybody has it open");
             assert!(doc.saved.is_none_or(|saved| saved <= doc.rev), "{id} was saved before it was written");
             assert!(!doc.lossy || doc.rev == doc.oldest, "{id} was changed, and its text isn't what its file has");
-            assert!(doc.left.is_none() || doc.is_unsaved() || batches > 0, "{id} is there for nobody");
+            assert!(doc.left.is_none() || doc.needs_copy() || batches > 0, "{id} is there for nobody");
             history += batches as usize;
             left += if doc.left.is_some() && !doc.is_unsaved() { self.bytes(*id) } else { 0 };
         }

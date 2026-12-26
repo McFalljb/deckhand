@@ -8,7 +8,8 @@ import { Button, cx } from "../../ui/kit.tsx";
 import { pairScreen } from "../../ui/pair.ts";
 import { Unsent } from "../doc/Document.tsx";
 import type { Parts } from "../parts.ts";
-import { Page } from "../store/page.ts";
+import { Palette } from "../screens/Palette.tsx";
+import { isCovered, Page } from "../store/page.ts";
 import { Approval } from "./Approval.tsx";
 import { useBrowser, useLook } from "./browser.ts";
 import { Compact } from "./Compact.tsx";
@@ -37,15 +38,15 @@ function Whole() {
 }
 
 function Main() {
-  const isLive = useShown((it) => it.link.is === "live"), isPhone = useUi((it) => it.isPhone), isCovered = useUi((it) => it.drawer !== null || it.sheet !== null);
+  const isLive = useShown((it) => it.link.is === "live"), isPhone = useUi((it) => it.isPhone), isUnder = useUi(isCovered);
   return (
     <>
       <LinkBar />
       <Kept />
       <Unsent core={usePage().core} />
       {/* without a link the last views stay to be read, and nothing can be done with them */}
-      <div class={cx("flex min-h-0 flex-1 flex-col", !isLive && "opacity-60")} inert={!isLive || isCovered} aria-busy={!isLive}>{isPhone ? <Compact /> : <Desktop />}</div>
-      {isLive ? <><Drawers /><Sheets /><Approval /></> : null}
+      <div class={cx("flex min-h-0 flex-1 flex-col", !isLive && "opacity-60")} inert={!isLive || isUnder} aria-busy={!isLive}>{isPhone ? <Compact /> : <Desktop />}</div>
+      {isLive ? <><Drawers /><Palette /><Sheets /><Approval /></> : null}
     </>
   );
 }

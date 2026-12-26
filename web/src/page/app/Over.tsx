@@ -5,8 +5,10 @@ import { useEffect, useRef } from "preact/hooks";
 import type { DocRow, TabId } from "../../net/protocol.ts";
 import { Button, cx, Empty, FIELD, Sheet as Panel, TAP } from "../../ui/kit.tsx";
 import { SessionLine } from "../screens/look.tsx";
+import { NewButton, NewSession } from "../screens/NewSession.tsx";
 import { Notices } from "../screens/Notices.tsx";
 import { SessionActions, TabList } from "../screens/Session.tsx";
+import { Settings } from "../screens/Settings.tsx";
 import type { Asks } from "../store/closing.ts";
 import { change, kept } from "../store/drafts.ts";
 import type { Drawer } from "../store/page.ts";
@@ -19,10 +21,15 @@ import { usePage, usePlace, useUi, useViews } from "./context.ts";
 
 function Sessions() {
   const rows = useViews(sessions), place = usePlace();
-  return <div class="flex flex-col">{rows.length ? rows.map((it) => <SessionLine key={it.session} row={it} isOn={it.session === place?.session} />) : <Empty>No session is open.</Empty>}</div>;
+  return (
+    <>
+      <div class="flex flex-col">{rows.length ? rows.map((it) => <SessionLine key={it.session} row={it} isOn={it.session === place?.session} />) : <Empty>No session is open.</Empty>}</div>
+      <div class="px-3"><NewButton>New session</NewButton></div>
+    </>
+  );
 }
 const DRAWERS: { readonly [D in Drawer]: readonly [string, () => JSX.Element | null] } = {
-  sessions: ["Sessions", Sessions], tabs: ["Tabs", TabList], notices: ["Notifications", Notices], session: ["Session", SessionActions],
+  sessions: ["Sessions", Sessions], tabs: ["Tabs", TabList], notices: ["Notifications", Notices], session: ["Session", SessionActions], new: ["New session", NewSession], settings: ["Settings", Settings],
 };
 export function Drawers() {
   const page = usePage(), drawer = useUi((it) => it.drawer), isPhone = useUi((it) => it.isPhone);

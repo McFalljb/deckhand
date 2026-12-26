@@ -119,7 +119,7 @@ export function Dot({ of }: { of: StateOf }) {
   return <span class={cx("size-2 shrink-0 rounded-full", s ? s.dot : "bg-transparent")} role={s ? "img" : undefined} aria-label={s?.word} />;
 }
 
-const HARNESS: Record<string, string> = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot", files: "Files" };
+const HARNESS: Record<string, string> = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity", copilot: "Copilot", files: "Files" };
 export const harnessName = (h: string | undefined) => HARNESS[h ?? ""] ?? h ?? "";
 
 // "2m", "3h", "4d" since a time in Unix seconds; "" when not known.

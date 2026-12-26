@@ -3,7 +3,7 @@
 // Not a test file itself.
 
 import assert from "node:assert/strict";
-import type { AgentRow, AgentTab, AskRow, AttentionRow, Command, CommandName, Commands, ProjectId, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../src/net/protocol.ts";
+import type { AgentRow, AgentTab, AskRow, AttentionRow, Command, CommandName, Commands, JobRow, ProjectId, RunRow, SessionId, SessionRow, SettingsView, StartRow, TabId, TabRow, TabShows, Views } from "../src/net/protocol.ts";
 import { Core } from "../src/net/core.ts";
 import type { Browser } from "./browser.ts";
 import type { Documents } from "../src/page/doc/documents.ts";
@@ -42,7 +42,7 @@ export function desk(): Views {
       tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "tasks", title: "Tasks", rows: [{ id: "r1", text: "Build", actions: [{ id: "stop", label: "Stop it" }] }] }] }), { mark: "working" }),
       tab("tab_11", "ses_1", { kind: "shell", state: "exited" }), tab("tab_12", "ses_1", { kind: "doc", view: "editor", path: "a.txt", doc: "doc_1" }), tab("tab_13", "ses_1", { kind: "changes", root: `@${"0".repeat(32)}/w` }),
       tab("tab_14", "ses_1", { kind: "browser", url: "https://a.b", loading: false, page: "open", private_page: false, per_cent_zoom: 100 }), tab("tab_15", "ses_1", { kind: "shell", state: "running" }),
-      tab("tab_20", "ses_2", agentIn(2), { mark: "waiting" }), tab("tab_30", "ses_3", agentIn(3, { action_items: [SAY_MORE] }), { mark: "question" }), tab("tab_40", "ses_4", agentIn(4)), tab("tab_50", "ses_5", { kind: "atlas", page: "inbox" }, { pinned: true }),
+      tab("tab_20", "ses_2", agentIn(2), { mark: "waiting" }), tab("tab_30", "ses_3", agentIn(3, { action_items: [SAY_MORE] }), { mark: "question" }), tab("tab_40", "ses_4", agentIn(4)), tab("tab_50", "ses_5", agentIn(5), { pinned: true }),
     ]),
     agents: keyed("agent", [agent(1), agent(2, { harness: "claude" }), agent(3), agent(4, { last_message: "All is done." })]),
     atlas: { name: "Atlas", open: false, mark: "quiet", unread: 0, proposals: [], memory_indexing: false, session: "ses_5" },
@@ -53,8 +53,24 @@ export function desk(): Views {
       asked("ask_1003", { kind: "question", question: "Which one?", options: [{ label: "Red" }, { label: "Blue", about: "calm" }], several: false, free_text: false }, { session: "ses_3", tab: "tab_30" }),
     ]),
     attention: { rows: [needs(2, { mark: "waiting", ask: "ask_1002" }), needs(3, { ask: "ask_1003" }), needs(4, { mark: "unseen" })], proposals: 0, mail: 0 },
+    start: { everywhere: [starts("pi", { model: "small" }), starts("claude", { name: "Claude Code", account: "home", accounts: ["home", "work"], skips_permissions: true }), starts("codex", { state: "missing" })], projects: [], machines: [{ machine: LINUX, rows: [starts("pi")] }] },
+    jobs: { jobs: [job("nightly", { unread: 1, last: ran(1, { needs_you: ["Look at the log"] }) }), job("sweep", { current: { run: "run_9", started: 5, turns: 2, progress: "Reading", output: "line 1" } })], broken: [{ note: "odd.md", name: "odd", why: "It has no schedule." }], paused: false, unread: 1, limits: {} },
+    settings: settings(),
+    usage: { rows: [{ harness: "claude", account: "home", state: { kind: "read" }, refreshing: false, limit_reached: true, plan: "Max", at: 1, limits: [{ name: "Five hours", percent: 40 }] }], roles: [] },
+    status: { version: "2.0.0", holder: "connected", update: { state: "available", checks: true, later: false, signed: true, version: "2.1.0" }, offers: [] },
   } as Views;
 }
+export const starts = (harness: string, more: Partial<StartRow> = {}): StartRow => ({ harness, name: harness, state: "ready", ...more });
+export const ran = (n: number, more: Partial<RunRow> = {}): RunRow => ({ run: `run_${n}`, status: "ok", started: n, ended: n, read: false, headline: `Run ${n} is done`, ...more });
+export const job = (id: string, more: Partial<JobRow> = {}): JobRow => ({ job: id, name: `The ${id}`, schedule: "0 9 * * *", schedule_words: "Daily at 9:00", enabled: true, paused: false, queued: false, unread: 0, placement: "host", ...more });
+/** Also with what only the user at the machine itself sets. */
+export const settings = (more: Partial<SettingsView> = {}): SettingsView => ({
+  settings: [{ name: "theme", value: "deckhand" }, { name: "appearance", value: "dark" }, { name: "text_size", value: "default" }, { name: "reduce_motion", value: false }],
+  policy: { level: "balanced", names: { tab_agent: "custom" }, within: [], unread: [] },
+  accounts: [{ harness: "claude", account: "private-account", is_default: false, can_remove: true }], choices: [], folders: [{ folder: "main", path: "private-folder", chosen: true }], extensions: [], usage_sources: [],
+  web: { on: true, listening: true, browsers: [{ device: "dev_7", name: "private-phone", paired: 1 }], address: "private-address" },
+  reachable: false, machines_on: true, memory_on: true, memory_days: 30, memory_links: [], plugins_on: true, plugins_paused: false, plugins_hide_rows: false, remote_panels: [], setup_done: true, ...more,
+});
 
 /** The first one's agent has. */
 export const crashed = (): Views => ({ agents: { ...desk().agents, agt_1: agent(1, { activity: { state: "exited", outcome: { result: "failed", code: "program_failed", message: "It crashed." } } }) } });
@@ -65,10 +81,13 @@ const PAGE = `export { App } from "../page/app/App.tsx";\nexport { usePage } fro
 /** `hasTerminals`: the page's own, over xterm.js without a layout. */
 const pageBundle = (hasTerminals: boolean) => (hasTerminals ? loadBundle(`${PAGE}\nexport { Terminal } from "../page/terminal/Terminal.tsx";\nexport { gridOf } from "../page/terminal/ofpage.ts";`, undefined, [XTERM]) : loadBundle(PAGE));
 const TERMINAL = "terminal of ";
+let letters = 13;
 const parts = (b: Bundle, reaches: (page: Page) => void) => ({
   Terminal: ({ tab, isShown }: { tab: TabId; isShown: boolean }) => (reaches(b.usePage()), b.h("div", { class: "a-terminal", "data-shown": String(isShown) }, TERMINAL + tab)),
   Document: ({ tab }: { tab: TabId }) => b.h("div", null, `document of ${tab}`),
   gridOf: () => ({ cols: 80, rows: 24, width: 640, height: 384 }),
+  fontSize: () => letters,
+  setFontSize: (px: number) => void (letters = px),
   ...(b.Terminal && { Terminal: (props: object) => (reaches(b.usePage()), b.h(b.Terminal, props)), gridOf: b.gridOf }),
 });
 
@@ -123,8 +142,22 @@ export class Hand {
   sent(): Command[] {
     return this.core.heard.flatMap((it) => (it.type === "command" && !GOES.includes(it.command.type) ? [it.command] : []));
   }
+  /** A finger or a mouse goes down on one button and up on another, or on the same. */
+  puts(down: FakeElement, up = down): void {
+    const goes = (type: string, on: FakeElement) => { const event = new FakeEvent(type, { bubbles: true, detail: 1 }); event.target = on; (globalThis as any).window.send(type, event); if (!event.propagationStopped) on.dispatchEvent(event); };
+    goes("pointerdown", down);
+    goes("click", up);
+  }
   last(): Command | undefined {
     return this.core.heard.flatMap((it) => (it.type === "command" ? [it.command] : [])).at(-1);
+  }
+}
+/** A key with ⌘ or Ctrl, wherever the tests run, in what has the keyboard. */
+export function keys(hand: Hand, code: string, isIn: FakeElement = hand.root, isShift = false): void {
+  for (const by of ["metaKey", "ctrlKey"] as const) {
+    const event = Object.assign(new FakeEvent("keydown", { bubbles: true, shiftKey: isShift, [by]: true }), { code, altKey: false, target: isIn });
+    (globalThis as any).window.send("keydown", event);
+    if (event.propagationStopped) return;
   }
 }
 const GOES: readonly CommandName[] = ["session.focus", "session.show_none", "tab.focus", "request.outcome"];
@@ -169,6 +202,16 @@ export async function onScreen({ views = {}, isPhone = false, hash = "", hasTerm
   core.on("agent.restart", () => ({ now: ["agt_1"], once_idle: [], cant: [] }));
   core.on("session.open", () => ({ session: "ses_4", tab: "tab_40" }));
   core.on("shell.open", () => ({ session: "ses_4", tab: "tab_40" }));
+  core.on("agent.start", () => ({ agent: "agt_4", session: "ses_4", tab: "tab_40" }));
+  core.on("atlas.start", () => ({ session: "ses_5", tab: "tab_50" }));
+  core.on("session.next_needing_you", () => ({ session: "ses_2", tab: "tab_20" }));
+  core.on("job.report", ({ job, run }) => ({ run: { ...ran(1), run: run! }, text: `Report of ${job}, ${run}`, truncated: false }));
+  core.on("job.run", ({ job }) => ({ job }));
+  core.on("job.stop", () => ({ count: 1 }));
+  core.on("memory.search", ({ words }) => ({ hits: words ? [] : [{ open: "note_1", kind: "notes", title: "A note", snippet: "Remember this", date: 1 }] }));
+  core.on("ledger.list", () => ({ changes: [{ change: "chg_1", kind: "memory", action: "write", state: "active", path: "a.md", at: 1, undoable: true, summary: "Wrote a note", undone_with: ["chg_2"], by: { kind: "agent", agent: "agt_5", role: "atlas" } }] }));
+  core.on("ledger.undo", () => ({ undone: ["chg_1"], skipped: [] }));
+  core.on("usage.refresh", () => ({ items: [] }));
   core.on("file.trash", () => ({ trashed: [], failed: [] }));
   await withDom(b, async ({ root }) => {
     const g = globalThis as any, listeners = new Map<string, Set<(event?: FakeEvent) => void>>(), { document: doc, window: win } = g;

@@ -2,14 +2,16 @@
 
 import type { JSX } from "preact";
 import type { SessionRow } from "../../net/protocol.ts";
+import { IS_MAC } from "../../app/ctx.ts";
 import { Icon } from "../../app/icons.tsx";
 import { Badge, Button, Row, Section } from "../../ui/kit.tsx";
 import { Inspector } from "../screens/Inspector.tsx";
 import { Dot } from "../screens/look.tsx";
+import { NewButton } from "../screens/NewSession.tsx";
 import { TabStrip, Work } from "../screens/Session.tsx";
 import type { PageName } from "../store/page.ts";
 import { CHATS, everyProject, sessionsIn, spaceName, type Space } from "../store/select.ts";
-import { Bell, PAGE_NAMES, PAGES, useCount } from "./Compact.tsx";
+import { Bell, PAGE_NAMES, PAGES, SettingsButton, useCount } from "./Compact.tsx";
 import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "./context.ts";
 
 export function Desktop() {
@@ -28,12 +30,18 @@ export function Desktop() {
   );
 }
 function TopBar() {
-  const { ui } = usePage(), hasSidebar = useUi((it) => it.hasSidebar), hasInspector = useUi((it) => it.hasInspector);
+  const page = usePage(), { ui } = page, hasSidebar = useUi((it) => it.hasSidebar), hasInspector = useUi((it) => it.hasInspector);
   return (
     <header class="flex shrink-0 items-center gap-1 border-b border-default bg-panel px-2 py-1">
       <Button intent="ghost" icon="sidebar" label={hasSidebar ? "Hide sidebar" : "Show sidebar"} onClick={() => ui.setState({ hasSidebar: !hasSidebar })} />
       <span class="min-w-0 flex-1 truncate px-1 text-md font-semibold">{useHost()}</span>
+      <Button icon="search" class="fine:min-w-64 fine:justify-start" label="Search" onClick={() => page.seeks("")}>
+        <span class="flex-1 text-left text-md text-muted max-lg:hidden">Search</span>
+        <kbd class="text-xs text-muted">{IS_MAC ? "⌘K" : "Ctrl K"}</kbd>
+      </Button>
+      <span class="flex-1" />
       <Bell hasNumber />
+      <SettingsButton />
       <Button intent="ghost" icon="panel" label={hasInspector ? "Hide inspector" : "Show inspector"} class="max-lg:hidden" onClick={() => ui.setState({ hasInspector: !hasInspector })} />
     </header>
   );
@@ -45,6 +53,7 @@ function Sidebar() {
   return (
     <aside aria-label="Sessions" class="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto border-r border-default bg-panel p-2">
       <nav aria-label="Deckhand" class="flex flex-col">{PAGE_NAMES.map((it) => <PageLink key={it} name={it} />)}</nav>
+      <NewButton>New session</NewButton>
       {all.map((it) => <Open key={it} space={it} />)}
     </aside>
   );

@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AskRow, CommandName, Refusal, Views } from "../src/net/protocol.ts";
 import { destination } from "../src/page/app/routes.ts";
-import { inBrowser } from "./browser.ts";
+import { BROWSERS_COMMANDS, inBrowser } from "./browser.ts";
 import { large, LATER, refuse } from "./core.ts";
-import { agentIn, asked, at, bell, crashed, desk, keyed, needs, onScreen, tab, type Hand, type OnScreen } from "./desk.ts";
+import { agentIn, asked, at, bell, crashed, desk, keyed, job, keys, needs, onScreen, tab, type Hand, type OnScreen } from "./desk.ts";
 import { FakeEvent, type FakeElement } from "./fakedom.ts";
 
 // ---- approvals
@@ -294,13 +294,48 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   notices: async ({ hand, core }) => (core.show(bell({ notice: "ntc_1", kind: "finished", title: "Session 4 is done", at: 1, read: false, session: "ses_4", tab: "tab_40" })), await hand.pass(), await hand.press(/^Notifications/)),
   "an approval": async ({ hand, core }) => (core.show({ ...confirmations(wants(1, "Sure?")), attention: { rows: [needs(1, { mark: "waiting", ask: "ask_1001" })], proposals: 0, mail: 0 } }), await hand.pass()),
   "a link": async ({ hand, ui }) => (await hand.press(/^Session 1/), ui().asks({ is: "link", url: "https://a.b" }), await hand.pass()),
+  "a new session": async ({ hand, ui }) => (await hand.press(/^Session 1/), ui().opens("new"), await hand.pass()),
+  "where a new session is": async ({ hand, ui }) => (await hand.press(/^Session 1/), ui().opens("new"), await hand.pass(), await hand.press("Change")),
+  palette: async ({ hand }) => (await hand.press(/^Session 1/), await hand.press("Session actions"), await hand.press("Close"), keys(hand, "KeyK"), await hand.pass()),
+  jobs: ({ hand }) => hand.press(/^Jobs/),
+  "a job": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The nightly/)),
+  "a job that runs": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The sweep/)),
+  "a job that is off": async ({ hand, core }) => (core.show({ jobs: { ...desk().jobs!, paused: true, jobs: [job("off", { enabled: false, paused: true })] } }), await hand.pass(), await hand.press(/^Jobs/), await hand.press(/^The off/)),
+  "all jobs paused": async ({ hand, core }) => (core.show({ jobs: { ...desk().jobs!, paused: true } }), await hand.pass(), await hand.press(/^Jobs/)),
+  atlas: ({ hand }) => hand.press(/^Atlas/),
+  "atlas without a chat": async ({ hand, core }) => (core.show({ atlas: { ...desk().atlas!, session: undefined } }), await hand.pass(), await hand.press(/^Atlas/)),
+  memory: async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory")),
+  "what was changed": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Log")),
+  settings: ({ hand }) => hand.press("Settings"),
   "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
 };
-/** What c1's screens send. What else a browser may do belongs to the screens that come. */
-const SENDS: readonly CommandName[] = [
-  "action_item.answer", "agent.restart", "agent.resume", "agent.send", "ask.answer", "confirm.accept", "confirm.cancel", "machine.connect", "notice.clear", "notice.mark_read", "panel.action", "project.select", "session.close", "session.focus", "session.mark_unread",
-  "session.open", "session.pin", "session.show_none", "shell.open", "tab.close", "tab.focus",
-];
+/** Every command that a browser may send: where it is sent from the page, or what has it. */
+const HERE: { readonly [where: string]: readonly CommandName[] } = {
+  "the page itself": ["session.show_none", "session.focus", "tab.focus"], approvals: ["confirm.accept", "confirm.cancel"], answers: ["action_item.answer", "agent.send", "ask.answer", "panel.action"],
+  sessions: ["agent.restart", "agent.resume", "session.close", "session.mark_unread", "session.pin", "shell.open", "tab.close"], spaces: ["machine.connect", "project.select", "session.open"], notices: ["notice.clear", "notice.mark_read"],
+  palette: ["session.next_needing_you"], "a new session": ["agent.start"], settings: ["setting.set", "usage.refresh"], Atlas: ["atlas.start", "ledger.list", "ledger.undo", "memory.search"],
+  jobs: ["job.follow_up", "job.mark_read", "job.pause", "job.report", "job.resume", "job.run", "job.set_enabled", "job.stop"],
+};
+const SENDS = Object.values(HERE).flat();
+const NOT_HERE: { readonly [what: string]: string } = {
+  "the documents": "doc.close doc.compare doc.edit doc.image doc.keep doc.open doc.redo doc.reload doc.save doc.undo",
+  "the link": "request.outcome",
+  "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state changes.list comment.list file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list service.list plugin.list",
+  "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link",
+  "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview setup.open quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group",
+  "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions",
+  "nobody yet": "request.cancel doc.recover agent.stop agent.dismiss_banner",
+  "W5-C S": "agent.status",
+  "W5-C P": "service.start service.stop service.restart plugin.check plugin.propose plugin.disable plugin.revert plugin.open plugin.pause_all plugin.action",
+  "W5-C F": "file.find file.search file.create file.create_folder file.move file.copy file.trash file.restore file.copy_path file.open file.show file_tree.expand file_tree.collapse_all file_tree.reveal file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page",
+  "W5-C C": "changes.open changes.select changes.stage changes.unstage changes.discard changes.commit changes.diff_file comment.add comment.edit comment.delete comment.resolve comment.clear comment.send comment.keep",
+  "W5-C L": "project.add project.rename project.forget_missing worktree.list worktree.remove worktree.session session.hide session.mark_all_read conversation.search conversation.info conversation.rename atlas.draft",
+  "W5-C X": "project.rescan setup.refresh_shell_env agent.reload agent.reload_later agent.account.remove agent.account.rename library.instructions memory.open memory.note memory.rebuild skill.write job.runs job.create job.trash job.set_owner job.open job.set_limits",
+};
+
+test("each command that a browser may send is sent by a screen, or something else has it", () => {
+  assert.deepEqual([...SENDS, ...Object.values(NOT_HERE).flatMap((it) => it.split(" "))].sort(), [...BROWSERS_COMMANDS].sort());
+});
 
 test("every control on every screen has a name and is at least 44 x 44 px, and smaller only for a fine pointer on a wide page", async () => {
   let seen = 0;
@@ -325,15 +360,18 @@ test("every control on every screen has a name and is at least 44 x 44 px, and s
 const visits = (name: string, isPhone: boolean, views: Views, run: (it: OnScreen) => Promise<void>) =>
   onScreen({ isPhone, views }, async (it) => {
     await EVERY[name](it);
-    for (const field of it.hand.root.findAll((it) => it.localName === "input")) field.typeIn("words");
+    for (const field of it.hand.root.findAll((it) => it.localName === "input" && it.getAttribute("role") !== "combobox")) field.typeIn("words");
     await it.hand.pass();
     await run(it);
   });
-const idOf = (hand: Hand, it: FakeElement) => `${hand.nameOf(it)} ${it.className}`;
+/** (The stand-in core counts what it did in the bell, also what a screen reads.) */
+const idOf = (hand: Hand, it: FakeElement) => `${hand.nameOf(it).replace(/\d+ not read/, "not read")} ${it.className}`;
 /** Presses the one with this id, and says what the core then heard. */
 async function presses({ hand, core }: OnScreen, id: string, what: string): Promise<CommandName[]> {
   const before = core.heard.length;
-  hand.buttons().find((it) => idOf(hand, it) === id)!.click();
+  const button = hand.buttons().find((it) => idOf(hand, it) === id);
+  assert.ok(button, `${what} isn't there`);
+  button.click();
   await hand.pass();
   assert.doesNotMatch(hand.text, /This browser may not do that/, what);
   return core.heard.slice(before).flatMap((it) => (it.type === "command" ? [it.command.type] : []));
@@ -361,7 +399,8 @@ test("no dead end: each button does something that a browser may do, and without
   const left = new Map<string, { command: CommandName; name: string; isPhone: boolean; id: string }>();
   for (const { name, isPhone, says } of screens) {
     await visits(name, isPhone, {}, async ({ hand, core }) => {
-      const reads = new Set(hand.text.match(READS));
+      // (what the palette lists is only there to be done)
+      const reads = new Set(name === "palette" ? [] : hand.text.match(READS));
       for (const command of SENDS) {
         core.show(without(command));
         await hand.pass();

@@ -791,6 +791,7 @@ fn of_a_record_that_cant_be_read_nobody_knows() {
         desk.there.0.borrow_mut().store.insert((table.into(), child.get().to_string()), r#"{"ghost":1}"#.into());
     }
     desk.restart(Ends::Killed);
+    assert_eq!(children.map(|child| is_lost(desk.model(), child)), [false; 2], "no holder has said what it has");
     desk.attaches();
     desk.does(|cx| given_up(cx, ChildKey::new(77).unwrap()));
     assert_eq!(children.map(|child| (may_run(desk.model(), child), is_lost(desk.model(), child))), [(MayRun::NobodyKnows, false), (MayRun::NobodyKnows, true)]);
@@ -806,6 +807,26 @@ fn of_a_record_that_cant_be_read_nobody_knows() {
         assert_eq!((may_run(desk.model(), children[0]), gone(&desk), is_written(&desk, children[0])), (MayRun::No, 1, true));
         desk.cuts(0);
         desk.attaches();
+    }
+}
+/// Its holder says for certain that it never ran, whoever can read what was written down of it: while the core listens, or in a list.
+#[test]
+fn what_never_ran_is_in_no_doubt_though_nobody_can_read_its_record() {
+    for in_a_list in [false, true] {
+        let mut desk = desk();
+        let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+        desk.holder(|holder| holder.reads_all());
+        desk.there.0.borrow_mut().store.insert(("starts".into(), child.get().to_string()), r#"{"ghost":1}"#.into());
+        desk.restart(Ends::Killed);
+        if in_a_list {
+            desk.there.0.borrow_mut().holder.fails(child, At::Program, 2);
+            desk.attaches();
+        } else {
+            desk.attaches();
+            assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+            desk.holder(|holder| vec![holder.fails(child, At::Program, 2)]);
+        }
+        assert_eq!(may_run(desk.model(), child), MayRun::No, "in a list: {in_a_list}");
     }
 }
 /// How many jobs that end a program have begun, how many of them aren't over, and how many programs are still to be ended.

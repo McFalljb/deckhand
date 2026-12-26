@@ -903,6 +903,28 @@ fn agreeing_to_go_on_does_not_end_an_unrelated_unreadable_tab() {
     assert_eq!(world.store.get(&key).map(String::as_str), Some(newer));
 }
 
+/// The agent's row names the program, but nobody can read how it was started: so a yes ends nothing here either, and says so.
+#[test]
+fn an_agents_last_program_that_cant_be_read_is_not_ended_by_a_yes() {
+    let mut desk = desk();
+    let old = runs(&mut desk, &wish(1, goes_on("one")));
+    let (key, newer) = (("starts".to_string(), old.get().to_string()), r#"{"new":1}"#);
+    assert!(desk.there.0.borrow_mut().store.insert(key.clone(), newer.into()).is_some());
+    desk.restart(Ends::Killed);
+    knows(&mut desk);
+    desk.attaches();
+
+    let it = Wish { by_hand: true, ..wish(1, goes_on("one")) };
+    let asked = question(&desk, &it).unwrap();
+    assert!(asked.contains("it goes on") && !asked.contains("Deckhand ends it"), "{asked}");
+    let agreed = agree(&desk, &it);
+    starts(&mut desk, &agreed).unwrap();
+    desk.holder(|holder| holder.reads_all());
+    let world = desk.there.0.borrow();
+    assert!(world.holder.running().contains(&old) && !world.holder.forgot.contains(&old));
+    assert_eq!(world.store.get(&key).map(String::as_str), Some(newer));
+}
+
 #[test]
 fn a_restored_launch_folder_is_not_the_surviving_writers_conversation_folder() {
     let mut desk = desk();

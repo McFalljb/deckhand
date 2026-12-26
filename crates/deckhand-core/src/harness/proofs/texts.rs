@@ -1012,26 +1012,32 @@ fn losing_enter_does_not_leave_a_wait_for_a_turn_that_will_never_begin() {
     assert!(answered(&mut it, &mut script));
 }
 
+/// Its terminal says that something else works, and the hook that the question is closed can come before the holder's word.
 #[test]
-fn a_working_record_does_not_make_a_dialog_answer_submit_the_draft() {
-    let mut it = Seat::new();
-    it.types("draft");
-    it.reads();
-    it.question(true);
-    it.prints("\x1b]7501;state=working:id=task\x07");
-    it.types("\r");
-    it.reads();
-    assert!(!it.asks);
-    assert_eq!(it.line, "draft");
-    it.question(false);
-    it.prints("\x1b]7501;state=idle:id=task\x07");
-    it.turn_begins("a loop");
-    it.turn_ends();
-    it.gives("one").unwrap();
-    it.later(RESTS);
-    assert_eq!(it.line, "draft");
-    assert!(it.sent.is_empty());
-    assert_eq!(it.waits(), ["one"]);
+fn an_answer_to_a_question_never_sends_the_draft_off() {
+    for hook_first in [false, true] {
+        let mut it = Seat::new();
+        it.types("draft");
+        it.reads();
+        it.question(true);
+        it.prints("\x1b]7501;state=working:id=task\x07");
+        it.types("\r");
+        let said = it.desk.there.0.borrow_mut().holder.reads_all();
+        if hook_first {
+            it.question(false);
+        }
+        it.desk.holder(|_| said);
+        it.program.asks = true;
+        it.reads();
+        assert_eq!((it.asks, it.line.as_str()), (false, "draft"));
+        it.question(false);
+        it.prints("\x1b]7501;state=idle:id=task\x07");
+        it.turn_begins("a loop");
+        it.turn_ends();
+        it.gives("one").unwrap();
+        it.later(RESTS);
+        assert_eq!((it.line.as_str(), it.sent.len(), it.waits()), ("draft", 0, vec!["one".to_string()]), "{hook_first}");
+    }
 }
 
 #[test]

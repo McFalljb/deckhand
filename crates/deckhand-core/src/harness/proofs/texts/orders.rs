@@ -594,7 +594,8 @@ fn whatever_the_user_and_the_program_do_no_text_goes_where_it_shouldnt() {
 const ALL_ENDS: [Then; 18] = [Gives, Types, Submits, Asks(true), Works, Clears, Replaced, Arrives, Reads, CoreDies, LinkLost, LinkBack, NoRoom, Refuses, DiskFull, PutBack, TimeGoes, SendsFirst];
 #[test]
 fn whatever_ends_or_lasts_every_text_is_accounted_for() {
-    finds(&[(&[], 3), (&[Gives, Copies], 3), (&PASTED, 3), (&ENTERED, 3)], &ALL_ENDS, &[]);
+    // (the last one: over what the user has begun)
+    finds(&[(&[], 3), (&[Gives, Copies], 3), (&PASTED, 3), (&ENTERED, 3), (&[Types, Submits], 3), (&[Types, Reads, Gives, SendsFirst], 2)], &ALL_ENDS, &[]);
 }
 proptest! {
     #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 2_000, ..ProptestConfig::default() })]

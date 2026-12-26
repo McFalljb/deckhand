@@ -191,15 +191,17 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
     rig.wait_until("the holder watches over it", || rig.log("holder.log").matches("without a word, this is started").count() >= 2);
     client.is_there(); // (so all of that was taken in before)
     if what == NOTHING_IS_KEPT {
-        // (it says nothing at the last step, and has to have the link all the same: else it takes that for a crash)
+        // (it says nothing at the last step, and has to have the link all the same: else it takes that for a crash. On a Mac it has to have
+        // read it by then, too, so there it is waited for)
         process::signal(holder, libc::SIGSTOP).unwrap();
     }
+    let begin = Instant::now();
     let said = watches(rig, || {
         std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());
             while !launch.is_finished() {
                 assert!(lock::take(&places::data_v2(&rig.data), Instant::now()).unwrap().is_none(), "somebody else could have become the core");
-                if rig.starts().len() == 3 {
+                if rig.starts().len() == 3 || cfg!(target_os = "macos") && begin.elapsed() > Duration::from_secs(8) {
                     process::signal(holder, libc::SIGCONT).unwrap();
                 }
             }

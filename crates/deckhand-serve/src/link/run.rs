@@ -8,7 +8,7 @@ use std::{
 };
 
 use deckhand_core::engine::{Broken, Core, Event, Io, Setup, ends::Ending, tokens};
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{Moment, limits::SILENCE_MAX};
 use deckhand_os::{
     lock,
     places::{self, Cores},
@@ -120,10 +120,10 @@ pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Res
     Ok(())
 }
 
-/// The end of every core that ends as it should, also of one that never began. It began then, and once this is over nothing more
-/// is said to anybody. Whoever knows of a holder has said how it leaves ([`holder::Link::leave`]).
-fn leaves(links: &Links, holder: Option<&holder::Link>, began: Instant) -> Result<End, String> {
-    part(links, holder, began + GOODBYE).map_err(|e| format!("not everybody heard the end: {e}"))?;
+/// The end of every core that ends as it should, also of one that never began. The holder has until then to hear of it, and once this is
+/// over nothing more is said to anybody. Whoever knows of a holder has said how it leaves ([`holder::Link::leave`]).
+fn leaves(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Result<End, String> {
+    part(links, holder, until).map_err(|e| format!("not everybody heard the end: {e}"))?;
     let Some(holder) = holder else { return Ok(End::Over) };
     holder.notes().iter().for_each(|line| logs::say(line));
     if holder.is_reserved() {
@@ -189,7 +189,7 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
     let links = Links::new().map_err(|e| format!("there are no descriptors left: {e}"))?;
     let Parts { mut io, setup, mut around, last } = match make(&links) {
         Ok(parts) => parts,
-        Err(Instead::Leaves(holder)) => return leaves(&links, Some(&holder), Instant::now()),
+        Err(Instead::Leaves(holder)) => return leaves(&links, Some(&holder), Instant::now() + GOODBYE),
         Err(Instead::Fails(why)) => return Err(why),
     };
     let holder = around.holder.clone();
@@ -222,7 +222,10 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
     // The next core waits for this one: who still reads, and who still writes, have the same time.
     let began = Instant::now();
     last(Duration::ZERO);
-    let ended = leaves(&links, holder.as_ref().filter(|_| lived.is_ok()), began);
+    // (a Mac's holder passes over what it reads only once whoever wrote it is another program, and takes that for a crash. So it is waited
+    // for there as long as a link may be silent)
+    let most = if cfg!(target_os = "macos") && lived == Ok(Ending::Successor) { SILENCE_MAX } else { GOODBYE };
+    let ended = leaves(&links, holder.as_ref().filter(|_| lived.is_ok()), began + most);
     let is_through = last(LAST_WORDS.saturating_sub(began.elapsed()));
     let gone = around.gives_way.filter(|_| lived.is_ok()).map_or(Ok(()), |way| way.ends(&lock, is_through));
     if !is_through {

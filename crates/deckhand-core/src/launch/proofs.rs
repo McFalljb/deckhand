@@ -554,8 +554,8 @@ fn never_heard_of(desk: &mut Desk) -> ChildKey {
     closes(desk, 1, child);
     child
 }
-/// The holder says that it has no such child once it has read that it is to let go of it. Then it may still be at it. If the link
-/// goes before its time is over, only the next list says that it didn't die at that.
+/// The holder says that it has no such child once it has read that it is to let go of it. Then it may still be at it, and says so
+/// again once it had its time. If the link goes before that, only the next list says that it didn't die at that.
 #[test]
 fn what_nobody_knew_is_gone_once_its_holder_had_its_time() {
     for link_goes in [false, true] {
@@ -572,7 +572,12 @@ fn what_nobody_knew_is_gone_once_its_holder_had_its_time() {
         }
         desk.later(Duration::from_millis(9_999));
         assert_eq!(may_run(desk.model(), child), MayRun::Yes);
+        assert_eq!(desk.there.0.borrow().holder.unread(), 0);
         desk.later(Duration::from_millis(1));
+        assert_eq!((may_run(desk.model(), child), desk.there.0.borrow().holder.on_its_way()), (MayRun::Yes, vec![Asked::Release(child)]));
+        desk.later(Duration::from_secs(3_600));
+        assert_eq!(may_run(desk.model(), child), MayRun::Yes, "it is asked once, and doesn't answer");
+        desk.holder(|holder| holder.reads_all());
         assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::No, (0, 0, 0)));
     }
 }
@@ -743,6 +748,19 @@ fn gone_is_said_once_and_only_when_there_is_none() {
         desk.later(Duration::from_secs(60));
         assert_eq!(gone(&desk), 1, "it is said once");
     }
+}
+/// A holder that says it has no such child can still be at ending it, and can stand still while it is.
+#[test]
+fn a_released_child_that_still_runs_after_ten_seconds_is_not_called_gone() {
+    let mut desk = desk();
+    let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+    desk.holder(|holder| holder.reads().unwrap());
+    desk.there.0.borrow_mut().holder.begins(child);
+    closes(&mut desk, 1, child);
+    desk.does(|cx| cx.tell(terminal::News::Refused { child, code: Code::NoChild }));
+    desk.later(Duration::from_secs(10));
+    assert!(desk.there.0.borrow().holder.ran[0].runs);
+    assert_ne!(may_run(desk.model(), child), MayRun::No);
 }
 /// It ends, and its owner keeps the record and the screen. Whoever waits to start another one needs no more than `Over`.
 #[test]

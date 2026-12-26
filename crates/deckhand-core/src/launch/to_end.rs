@@ -10,7 +10,7 @@
 //! |---|---|
 //! | says which process it is | that one is ended |
 //! | says that it never ran, or that it has ended | it is gone |
-//! | says that it has no such child, or its list lacks it | it was let go of, and gets the time that the holder needs to end it |
+//! | says that it has no such child, or its list lacks it | it was let go of, and may still be at its end. The holder gets the time that it needs for that, and is asked once more: it does one thing after the other, so if it says the same then, that is over |
 //! | is away | its next list says it |
 //! | is gone for good: there is another one | nobody will ever know, until the machine was started anew, or the user goes on without knowing |
 //!
@@ -55,8 +55,10 @@ pub enum Which {
 /// How it stands with one of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ending {
-    /// Somebody else is at it. Then a worker ends it, or it is gone if nobody said which process it is.
+    /// Somebody else is at it. Then a worker ends it, or its holder is asked if nobody said which process it is.
     Waits(Moment),
+    /// Its holder had its time. Once it says again that it has no such child, there is none.
+    Asked,
     /// A worker is at it, or it is in the queue for one. Only its end leads back to `Waits`.
     AtIt,
     /// Its holder will say what became of it.
@@ -123,8 +125,10 @@ pub(super) fn said(cx: &mut Cx<'_>, child: ChildKey, fate: Fate) {
 }
 /// It has no such child. So it never had it, or has read that it is to let go of it.
 pub(super) fn has_none(cx: &mut Cx<'_>, child: ChildKey) {
-    if cx.model.launch.endings.get(&child) == Some(&Ending::NotSaid) {
-        waits(cx, child, HOLDER_NEEDS);
+    match cx.model.launch.endings.get(&child) {
+        Some(Ending::NotSaid) => waits(cx, child, HOLDER_NEEDS),
+        Some(Ending::Asked) => gone(cx, child),
+        _ => {}
     }
 }
 /// All that this holder has.
@@ -153,7 +157,7 @@ pub(super) fn is_asked(cx: &mut Cx<'_>, child: ChildKey) {
 /// (It can die while it ends them, and only its next list says that it didn't.)
 pub(super) fn holder_gone(cx: &mut Cx<'_>) {
     for (child, _) in not_said(&cx.model.launch) {
-        if matches!(cx.model.launch.endings.get(&child), Some(Ending::Waits(_))) {
+        if matches!(cx.model.launch.endings.get(&child), Some(Ending::Waits(_) | Ending::Asked)) {
             stands(cx, child, Ending::NotSaid);
         }
     }
@@ -187,7 +191,8 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     let due: Vec<_> = waiting(&cx.model.launch).filter(|(_, until)| *until <= now).map(|(child, _)| child).collect();
     for child in due {
         let Which::Is { program, .. } = *cx.model.launch.to_end.get(&child).expect("see `check`") else {
-            gone(cx, child);
+            cx.release_child(Sole(()), child);
+            stands(cx, child, Ending::Asked);
             continue;
         };
         match cx.begin(on::work(End(program)), Ended(child)) {
@@ -203,7 +208,7 @@ pub(super) fn check(model: &Model) {
     for ((child, which), (_, ending)) in to_end.iter().zip(endings.iter()) {
         let is_so = match (which, ending) {
             (Which::Is { boot, .. }, ending) => boot.as_deref() == Some(model.engine.boot()) && matches!(ending, Ending::Waits(_) | Ending::AtIt),
-            (Which::NotSaid { holder, .. }, Ending::Waits(_)) => linked.is_some() && linked == *holder,
+            (Which::NotSaid { holder, .. }, Ending::Waits(_) | Ending::Asked) => linked.is_some() && linked == *holder,
             (Which::NotSaid { holder, .. }, Ending::NotSaid) => linked.is_none() || linked == *holder,
             (Which::NotSaid { holder, .. }, Ending::NobodyKnows) => linked.is_none() || linked != *holder,
             (Which::NotSaid { .. }, Ending::AtIt) => false,

@@ -193,8 +193,8 @@ impl Edge for Shell {
     fn reader(&self) -> Reader<'_> {
         Reader::Line
     }
-    fn whole(&self, path: &str) -> String {
-        path.into()
+    fn whole(&self, path: &str) -> Result<String, String> {
+        Ok(path.into())
     }
     fn input(&self) -> Result<String, String> {
         Err("`do` takes nothing from standard input.".into())

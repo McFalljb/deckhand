@@ -340,7 +340,11 @@ declare module "deckhand" {
   export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
   export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
   export type HostPath = string;
-  export type Idle = Record<symbol, never>;
+  /**
+   * `after`: how its last turn ended, if somebody said so. With a question or an error the user has to look, though nothing
+   * waits for them.
+   */
+  export type Idle = { after?: TurnEnd, };
   export type Inherited = "inherit" | "on" | "off";
   /**
    * `update`: it is there, and gets a newer version. `runs_here`: otherwise the user runs the command.
@@ -474,9 +478,9 @@ declare module "deckhand" {
   /**
    * `ended`: how the job did that it is about. `conversation`: to open it when its session isn't. `project`: where it
    * was, also when that session is gone; without one it was a chat. `harness`: of an agent that couldn't be started, so
-   * that its settings can be opened.
+   * that its settings can be opened. `by`: the plugin, agent or script that posted it. Without one it is Deckhand's own.
    */
-  export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, project?: ProjectId, harness?: HarnessId, };
+  export type NoticeRow = { notice: NoticeId, kind: NoticeKind, title: Line, at: Wall, read: boolean, by?: Caller, summary?: Line, session?: SessionId, conversation?: ConversationId, tab?: TabId, job?: JobId, ended?: JobEnd, service?: ServiceId, plugin?: PluginId, project?: ProjectId, harness?: HarnessId, };
   /**
    * One of macOS's own, by its name.
    */
@@ -824,7 +828,10 @@ declare module "deckhand" {
    */
   export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
   export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
-  export type Stopped = { by: Caller, };
+  /**
+   * Without `by` it was somebody whom the caller may not see.
+   */
+  export type Stopped = { by?: Caller, };
   /**
    * A value in a plugin's store: any JSON but `null`, which is how one is taken out.
    */
@@ -832,6 +839,9 @@ declare module "deckhand" {
   export type StyledFile = { path: string, };
   export type StyledRow = { "kind": "session" } & StyledSession | { "kind": "file" } & StyledFile;
   export type StyledSession = { session: SessionId, };
+  /**
+   * At most 32 `warnings`.
+   */
   export type Succeeded = { warnings: Array<Line>, };
   export type Support = "yes" | "no" | "partly";
   export type SwitchSetting = { command: CommandName, };
@@ -865,7 +875,10 @@ declare module "deckhand" {
   export type TabShows = { "kind": "shell" } & ShellTab | { "kind": "agent" } & AgentTab | { "kind": "doc" } & DocTab | { "kind": "changes" } & ChangesTab | { "kind": "browser" } & BrowserTab | { "kind": "app" } & AppTab | { "kind": "atlas" } & AtlasTab;
   export type TaskId = `task_${number}` | `task_${number}@${string}`;
   export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
-  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, };
+  /**
+   * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+   */
+  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
   /**
    * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
    */
@@ -921,7 +934,10 @@ declare module "deckhand" {
    */
   export type ToolsView = { place: ToolPlace, harnesses: Array<HarnessRow>, tools: Array<ToolRow>, managed_only: ManagedOnly, instruction_files: Array<InstructionFile>, templates: Array<TemplateRow>, links: Array<TemplateLink>, problem?: Line, templates_problem?: Line, };
   export type TurnEnd = "finished" | "question" | "failed" | "interrupted";
-  export type TurnFinished = { agent: AgentId, harness: HarnessId, how: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
+  /**
+   * Without `how` nobody knows how.
+   */
+  export type TurnFinished = { agent: AgentId, harness: HarnessId, how?: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
   export type Typed = unknown;
   /**
    * Who reports for it is gone or silent, so nothing is claimed.
@@ -979,9 +995,19 @@ declare module "deckhand" {
    */
   export type WorkspacesView = { here: MachineRow, machines: Array<MachineRow>, order: Array<ProjectId>, recent: Array<RecentFolder>, docks: Array<DockRow>, recipes: Array<RecipeRow>, };
   /**
-   * `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
+   * What git has on record of a checkout. `branch`: a detached one has none. `commit`: a bare one has none, nor one in which
+   * nothing was committed yet. `forgettable`: git would drop its record.
    */
-  export type WorktreeRow = { path: FileArg, branch: Line, main: boolean, dirty: boolean, locked: boolean, missing: boolean, merged: boolean, can_remove: boolean, head?: Line, detached?: boolean, bare?: boolean, forgettable?: boolean, upstream?: Line, ahead?: Count, behind?: Count, removing?: Removing, not_removed?: Line, };
+  export type WorktreeGit = { bare: boolean, detached: boolean, locked: boolean, missing: boolean, forgettable: boolean, branch?: Line, commit?: Line, };
+  /**
+   * `git` and `work` are left out as long as nobody knows them yet. What is left out in them, there is none of.
+   */
+  export type WorktreeRow = { path: FileArg, main: boolean, can_remove: boolean, git?: WorktreeGit, work?: WorktreeWork, removing?: Removing, not_removed?: Line, };
+  /**
+   * What git says of the files and commits in it. `changed`: how many files are changed or new. `ahead` and `behind`: of its
+   * upstream, or of the default branch.
+   */
+  export type WorktreeWork = { changed: Count, merged: boolean, upstream?: Line, ahead?: Count, behind?: Count, };
   /**
    * `true`, for what is said by saying it. There is no `false` of it: that would be to say nothing.
    */

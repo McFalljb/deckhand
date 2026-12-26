@@ -58,12 +58,17 @@ impl<Io: HolderIo> Holder<Io> {
             }
             ToHolder::Supervise(Supervise::Watch { program }) => {
                 self.watch.names(program);
+                io.log(format_args!("if the core is gone without a word, this is started: {program}"));
                 said.queue.put(&ToCore::Supervision(self.watch.record(io.now(), io.has_previous_core())));
                 Ok(())
             }
             ToHolder::Supervise(_) => Err(Fault(Code::Message, "only a window asks that, on a link of its own")),
             ToHolder::Goodbye(leave) => {
                 self.goodbye(io, said, leave);
+                Ok(())
+            }
+            ToHolder::Keep { sessions } => {
+                self.keeps_sessions = sessions;
                 Ok(())
             }
             ToHolder::KeepLock => {

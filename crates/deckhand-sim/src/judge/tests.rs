@@ -525,6 +525,85 @@ fn on_a_full_disk_two_words_are_right() {
     holds(rule, |t| is_new(t, true, never_ran()), |t| is_new(t, true, unknown()));
     holds(rule, |t| is_new(t, false, unknown()), |t| is_new(t, false, never_ran()));
 }
+/// The commit that failed was two in one: what this core owes since before, which it goes by, and a request that was to begin and
+/// didn't. If its client has let go of a later one meanwhile, nobody can tell this one from those that went.
+#[test]
+fn what_was_undone_on_a_full_disk_is_behind_what_was_let_go_of() {
+    fn is_undone(t: &mut Told, is_behind: bool) {
+        let n = t.asks(acts());
+        let later = t.wrote();
+        t.judge.has(RUN, count(1));
+        t.judge.goes(RUN, 0, false);
+        let mut owed = vec![];
+        if is_behind {
+            owed = vec![t.gone(later), mark(2)];
+            t.fails(owed.clone());
+        }
+        t.fails(owed.into_iter().chain([t.runs(n)]));
+        t.is_told_of(n, unknown());
+    }
+    holds("what is said of a request is what is known of it", |t| is_undone(t, true), |t| is_undone(t, false));
+}
+/// The same of one that was to be done in that commit, and was refused for it. If it is sent again, nobody can tell. But that isn't
+/// said of the first time, nor of an end that was said and is owed.
+#[test]
+fn what_was_to_be_done_on_a_full_disk_is_behind_what_was_let_go_of() {
+    fn is_undone(t: &mut Told, is_behind: bool, said: ErrorCode, again: ErrorCode) {
+        let n = t.asks(writes());
+        t.judge.book[n].reaches(ErrorCode::DiskFull);
+        let later = t.wrote();
+        t.judge.has(RUN, count(1));
+        let owed = if is_behind { vec![t.gone(later), mark(2)] } else { vec![] };
+        t.fails(owed.clone());
+        t.fails(owed.into_iter().chain([row("k"), t.over(n, &done())]));
+        t.hears_the_end(n, no(said));
+        t.judge.is_sent(n, 0, &[]);
+        t.judge.book[n].reaches(ErrorCode::DiskFull);
+        t.hears_the_end(n, no(again));
+    }
+    use ErrorCode::{DiskFull, Interrupted};
+    let rule = "whoever hears that nobody knows had something begun";
+    holds(rule, |t| is_undone(t, true, DiskFull, Interrupted), |t| is_undone(t, false, DiskFull, Interrupted));
+    holds(rule, |t| is_undone(t, true, DiskFull, Interrupted), |t| is_undone(t, true, Interrupted, Interrupted));
+    fn is_owed(t: &mut Told, again: ErrorCode) {
+        let n = t.asks(writes());
+        let later = t.wrote();
+        t.judge.has(RUN, count(1));
+        t.judge.book[n].reaches(ErrorCode::Declined);
+        t.fails([t.gone(later), mark(2), t.over(n, &no(ErrorCode::Declined))]);
+        t.hears_the_end(n, no(ErrorCode::Declined));
+        t.judge.is_sent(n, 0, &[]);
+        t.hears_the_end(n, no(again));
+    }
+    holds("what is said of its end is what is known of it", |t| is_owed(t, ErrorCode::Declined), |t| is_owed(t, Interrupted));
+}
+/// What a request began beside itself has a time of its own: that it was in time says nothing of what the request waits for.
+#[test]
+fn only_what_is_waited_for_is_too_late() {
+    const LONG: u64 = CALL_WAIT.as_millis() as u64;
+    fn is_late(t: &mut Told, beside_comes: u64, comes: bool) {
+        let n = t.asks(vec![Does::acts(Leaves::Job("g".into())).beside(), Does::acts(Leaves::Job("a".into()))]);
+        t.stores([t.runs(n)]);
+        t.leaves("a");
+        t.now = 1;
+        t.leaves("g");
+        if beside_comes < LONG {
+            t.judge.came(At::Client(1), beside_comes, true, |_| true);
+        }
+        t.judge.waits(LONG);
+        t.now = LONG;
+        if beside_comes >= LONG {
+            t.judge.came(At::Client(1), beside_comes, true, |_| true);
+        }
+        if comes {
+            t.judge.came(At::Client(0), LONG, true, |_| true);
+        }
+        t.stores([t.over(n, &no(ErrorCode::Interrupted))]);
+    }
+    let rule = "nobody knows only if something came between";
+    holds(rule, |t| is_late(t, LONG / 2, false), |t| is_late(t, LONG / 2, true));
+    holds(rule, |t| is_late(t, LONG, false), |t| is_late(t, LONG, true));
+}
 /// Its client was away when it ended, on a full disk. Somebody else hears of it, and then there is room.
 #[test]
 fn what_somebody_heard_of_an_end_is_stored_later() {

@@ -1,6 +1,6 @@
-//! A core that is installed, found and started, with the real session holder and on the real system. The core that serves
-//! doesn't exist yet, so this program plays it (`stand_in.rs`): it is installed under the core's name, is the real thing for
-//! every other command, and notes down how it was started.
+//! A core that is installed, found and started, with the real session holder and on the real system. This program is installed
+//! under the core's name. For every command it is the real thing, on a system that the test has made. Only the core that serves is
+//! played in most tests (`stand_in.rs`), and notes down how it was started. In `core.rs` that is the real one, too.
 //!
 //! Each test has a home, a data folder and names of its own, and what it starts ends with it (`rig.rs`). **Nothing here asks
 //! this user's systemd for anything:** its programs are played too. Only on macOS the real launchd is asked, for jobs under
@@ -9,6 +9,7 @@
 //! It needs the holder's program: `cargo build -p deckhand-holder`.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
+mod core;
 mod installs;
 #[cfg(target_os = "macos")]
 mod jobs;
@@ -24,6 +25,9 @@ mod units;
 /// Each is a test, as `cargo nextest` runs it: in a process of its own.
 type Tests = &'static [(&'static str, fn())];
 const TESTS: &[Tests] = &[
+    core::TESTS,
+    #[cfg(target_os = "linux")]
+    core::KILLED_AT_EACH_STEP,
     installs::TESTS,
     launches::TESTS,
     logs::TESTS,
@@ -38,7 +42,7 @@ const TESTS: &[Tests] = &[
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
-    if let ["serve" | "install" | "use-previous" | "launch" | "check" | "linger" | "tool" | "copy" | "remove" | "store" | "log", ..] = &words[..] {
+    if let ["serve" | "hold" | "install" | "use-previous" | "launch" | "check" | "linger" | "tool" | "copy" | "remove" | "store" | "log" | "is-killed" | "guard", ..] = &words[..] {
         stand_in::play(&words);
     }
     // as every test program is asked: `--list`, or for the tests with these words in their names, `--exact` for the names

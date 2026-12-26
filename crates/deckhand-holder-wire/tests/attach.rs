@@ -21,7 +21,7 @@ fn welcome(wire: u32) -> ToCore<'static> {
     ToCore::Welcome { wire, instance: Instance([1; 16]), mark: b"mark" }
 }
 fn holder() -> HolderRecord {
-    HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None }
+    HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }
 }
 fn child(key: u64, kind: Kind) -> ToCore<'static> {
     let input = Input { state: if kind == Kind::Service { InputState::Broken } else { InputState::Open }, accepted: 0, written: 0 };
@@ -232,9 +232,7 @@ fn hello_reads_only_so_much_and_so_long_from_an_older_link() {
 
 #[test]
 fn holder_start_table() {
-    assert_eq!(holder_start(false, true), HolderStart::Launch);
-    assert_eq!(holder_start(false, false), HolderStart::Without);
-    // one runs: never a second one, whatever the setting says
-    assert_eq!(holder_start(true, true), HolderStart::Away);
-    assert_eq!(holder_start(true, false), HolderStart::Away);
+    assert_eq!(holder_start(false), HolderStart::Launch);
+    // one runs: never a second one
+    assert_eq!(holder_start(true), HolderStart::Away);
 }

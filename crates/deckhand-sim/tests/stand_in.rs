@@ -121,7 +121,7 @@ fn what_cant_be_is_wrong_and_nothing_of_it_is_done() {
         (json!({ "do": "close", "link": 2 }), &[r#"{"is":"wrong","why":"there was no link 2"}"#, DONE]),
         (json!({ "do": "show", "views": { "tabs": {}, "tabz": {} } }), &[r#"{"is":"wrong","why":"there is no view \"tabz\""}"#, DONE]),
         (json!({ "do": "show", "views": { "client": null } }), &[r#"{"is":"wrong","why":"the view `client` is the engine's own"}"#, DONE]),
-        (json!({ "do": "show", "views": { "tabs": { "tab_1": {} } } }), &[r#"{"is":"wrong","why":"missing field…"#, DONE]),
+        (json!({ "do": "show", "views": { "tabs": { "tab_1": {} } } }), &[r#"{"is":"wrong","why":"`tabs`: missing field…"#, DONE]),
         (json!({ "do": "show", "views": { "notifications": { "unread": 1, "rows": [], "colour": "red" } } }), &[r#"{"is":"wrong","why":"there is no field /notifications/colour"}"#, DONE]),
         (done(), &[r#"{"is":"wrong","why":"no command asks what it does"}"#, DONE]),
         (json!({ "do": "finish", "request": "req_…_1", "does": { "then": { "how": "later" } } }), &[r#"{"is":"wrong","why":"nobody waits for req_…_1"}"#, DONE]),
@@ -129,7 +129,7 @@ fn what_cant_be_is_wrong_and_nothing_of_it_is_done() {
         (json!({ "do": "send", "link": 1, "message": { "type": "pong", "n": 1 } }), &[r#"{"is":"wrong","why":"only the engine says \"pong\""}"#, DONE]),
         (json!({ "do": "send", "link": 1, "message": { "type": "toast" } }), &[r#"{"is":"wrong","why":"missing field…"#, DONE]),
         (
-            json!({ "do": "send", "link": 1, "message": { "type": "terminal.gone", "tab": "tab_1", "refusal": { "code": "gone", "message": "x" }, "why": 1 } }),
+            json!({ "do": "send", "link": 1, "message": { "type": "terminal.gone", "tab": "tab_1", "to": { "attach": 1 }, "refusal": { "code": "gone", "message": "x" }, "why": 1 } }),
             &[r#"{"is":"wrong","why":"there is no field /why"}"#, DONE],
         ),
         // Also one that is `null`. A field that there is may be.

@@ -76,16 +76,21 @@ fn all(it: &Terminal, count: usize, exact: bool) -> String {
     all
 }
 fn rows(it: &Terminal, count: usize, exact: bool, all: &mut String) {
+    // A row that ends before the last column wraps into none. After a screen that wraps nothing anew was narrow and is wide again
+    // the library still says so of some, if there was room for the wide one, and of a restored screen there isn't.
+    let is_full = |it: &Terminal, y| {
+        let last = it.cell(PointSpace::Screen, ghostty_sys::Point::new(it.cols() - 1, y)).unwrap();
+        let mut text = String::new();
+        last.push_grapheme(&mut text);
+        !text.is_empty() || last.wide() != Default::default()
+    };
     for up in (1..=it.total_rows().min(count)).rev() {
         let y = (it.total_rows() - up) as u32;
         for x in 0..it.cols() {
             let cell = it.cell(PointSpace::Screen, ghostty_sys::Point::new(x, y)).unwrap();
             if x == 0 {
                 // (not `row_continues`: on a new size the library forgets that of some rows, and the row above says it, too)
-                // (a program's own screen is never wrapped anew, and once it was wider, whether a row there still says that it goes
-                // on depends on how much room the library had for it)
-                let wraps = cell.row_wraps() && it.active_screen() == Screen::Primary;
-                let row = if exact { (wraps, cell.row_prompt()) } else { Default::default() };
+                let row = if exact { (cell.row_wraps() && is_full(it, y), cell.row_prompt()) } else { Default::default() };
                 write!(all, "\n{up} {} {}: ", row.0, row.1).unwrap();
             }
             let before = all.len();

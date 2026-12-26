@@ -73,6 +73,8 @@ pub struct Scripted {
     pub full: bool,
     /// How much input it keeps for a program that doesn't read, if it isn't as much as we know of.
     pub input_held: Option<usize>,
+    /// Whether its children go on without a core, as each core on this link has told it. That is read at once.
+    pub keeps: Vec<bool>,
     /// What the core has told it, and it hasn't read.
     on_its_way: VecDeque<Vec<u8>>,
     children: BTreeMap<ChildKey, Child>,
@@ -85,15 +87,19 @@ pub struct Scripted {
 }
 impl Default for Scripted {
     fn default() -> Self {
-        Self { instance: 1, linked: false, full: false, input_held: None, on_its_way: VecDeque::new(), children: BTreeMap::new(), asked: vec![], ran: vec![], forgot: vec![] }
+        Self { instance: 1, linked: false, full: false, input_held: None, keeps: vec![], on_its_way: VecDeque::new(), children: BTreeMap::new(), asked: vec![], ran: vec![], forgot: vec![] }
     }
 }
 
 impl Scripted {
     // ---- the core's end of the link
     pub fn told(&mut self, frame: Vec<u8>) {
-        if self.linked {
-            self.on_its_way.push_back(frame);
+        if !self.linked {
+            return;
+        }
+        match ToHolder::read(&Frame::parse(&frame, false).expect("a whole frame")) {
+            Ok(ToHolder::Keep { sessions }) => self.keeps.push(sessions),
+            _ => self.on_its_way.push_back(frame),
         }
     }
     pub fn has_room(&self) -> bool {
@@ -123,8 +129,8 @@ impl Scripted {
     /// A new link, and the list of all that it has.
     pub fn attaches(&mut self) -> Attached {
         assert!(!self.linked, "the older link ends first");
-        self.linked = true;
-        let holder = HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None };
+        (self.linked, self.keeps) = (true, vec![]);
+        let holder = HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true };
         let children = self.children.iter().map(|(key, child)| (*key, child.launch.kind(), child.record.clone())).collect();
         Attached { wire: WIRE.newest, instance: self.instance(), mark: vec![], holder, children, lock: false }
     }

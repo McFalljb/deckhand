@@ -912,7 +912,8 @@ fn what_thirty_tabs_cost() {
     const TABS: u64 = 30;
     let size = Size { columns: 200, rows: 50, width: 1800, height: 900 };
     let text: String = (0..5000).map(|n| format!("\x1b[1mtest\x1b[0m a_crate::{}::whatever_there_is_{n} ... \x1b[32mok\x1b[0m\r\n", "module::".repeat(n % 9))).collect();
-    let opens: [(&str, fn(&mut Stage, u64) -> Page); 3] = [("this machine's window", Page::window), ("a browser", Page::browser), ("another machine", Page::machine)];
+    type Opens = fn(&mut Stage, u64) -> Page;
+    let opens: [(&str, Opens); 3] = [("this machine's window", Page::window), ("a browser", Page::browser), ("another machine", Page::machine)];
     for (who, opens) in opens {
         let mut stage = Stage::new();
         let first = opens(&mut stage, 1);

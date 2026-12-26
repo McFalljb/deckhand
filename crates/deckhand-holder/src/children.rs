@@ -116,7 +116,7 @@ impl<Io: HolderIo> Holder<Io> {
     /// forgotten as soon as nothing of it is left.
     pub(crate) fn let_go(&mut self, io: &mut Io, key: ChildKey, signal: u8) {
         let child = self.children.get_mut(key).expect("only of one that is there");
-        let (kind, was) = (child.kind, child.process().clone());
+        let (kind, was, ends) = (child.kind, child.process().clone(), child.deadline);
         child.release();
         if let Some(core) = &mut self.core {
             core.forget(key);
@@ -132,10 +132,12 @@ impl<Io: HolderIo> Holder<Io> {
             Process::Running if kind == Kind::Terminal => {
                 io.close(key);
                 io.signal(key, HANG_UP, Whom::Process);
-                self.children.set_deadline(key, Some(io.now().after(HANG_UP_WAIT)));
+                // (one that has a time already has no more of it for that)
+                let until = io.now().after(HANG_UP_WAIT);
+                self.children.set_deadline(key, Some(ends.map_or(until, |at| at.min(until))));
             }
             Process::Running if signal == KILL => {
-                io.signal(key, signal, Whom::Group);
+                self.kill(io, key);
                 io.close(key);
             }
             Process::Running => {
@@ -143,10 +145,26 @@ impl<Io: HolderIo> Holder<Io> {
                 self.children.get_mut(key).expect("it is there").cleans_up();
             }
             Process::Starting => {
-                io.signal(key, KILL, Whom::Group);
+                self.kill(io, key);
                 io.close(key);
             }
         }
+    }
+
+    /// Has one end that nobody has let go of: a terminal is hung up, any other is told to, and what is left then is killed. It keeps
+    /// its record and its streams, for only a core may forget what became of it.
+    pub(crate) fn ends_by(&mut self, io: &mut Io, key: ChildKey, until: Moment) {
+        let child = self.children.get(key).expect("only of one that is there");
+        match (child.process(), child.kind) {
+            (Process::Starting, _) => self.kill(io, key),
+            (_, Kind::Terminal) => drop(io.signal(key, HANG_UP, Whom::Process)),
+            _ => drop(io.signal(key, TERMINATE, Whom::Group)),
+        }
+        self.children.set_deadline(key, Some(until));
+    }
+    pub(crate) fn kill(&mut self, io: &mut Io, key: ChildKey) {
+        io.signal(key, KILL, Whom::Group);
+        self.children.get_mut(key).expect("only of one that is there").was_killed();
     }
 
     // ---- what they do
@@ -290,6 +308,7 @@ impl<Io: HolderIo> Holder<Io> {
                 self.children.remove(key);
                 io.forget(key);
             } else {
+                self.children.set_deadline(key, None);
                 self.changed(key);
             }
         }
@@ -303,7 +322,7 @@ impl<Io: HolderIo> Holder<Io> {
             self.start_went(io, key);
             self.write_input(io, key);
             if self.children.get(key).is_some_and(|c| c.deadline.is_some()) {
-                io.signal(key, KILL, Whom::Group);
+                self.kill(io, key);
                 self.children.set_deadline(key, None);
             }
         }

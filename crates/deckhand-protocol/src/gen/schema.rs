@@ -32,6 +32,35 @@ pub fn protocol() -> String {
     serde_json::to_string_pretty(&whole()).expect("a schema is JSON") + "\n"
 }
 
+/// What `help` shows of a command: the schemas of its arguments and its reply, each with the definitions that it uses. A line
+/// for each command, compact, so that the core finds one and passes it on without reading any.
+pub fn alone() -> String {
+    let whole = whole();
+    let alone = |schema: &Value| {
+        let (mut used, mut left) = (Map::new(), uses(schema));
+        while let Some(name) = left.pop() {
+            if !used.contains_key(name) {
+                left.extend(uses(&whole["$defs"][name]));
+                used.insert(name.into(), whole["$defs"][name].clone());
+            }
+        }
+        let mut schema = schema.clone();
+        schema["$defs"] = used.into();
+        schema
+    };
+    let commands = whole["commands"].as_object().expect("they are by their names");
+    let lines = commands.iter().map(|(name, it)| format!("{}: {}", json!(name), json!({ "arguments": alone(&it["arguments"]), "reply": alone(&it["reply"]) })));
+    format!("{{\n{}\n}}\n", lines.collect::<Vec<_>>().join(",\n"))
+}
+/// The definitions that a schema names.
+fn uses(schema: &Value) -> Vec<&str> {
+    match schema {
+        Value::Object(fields) => fields.iter().flat_map(|(key, it)| if key == "$ref" { it.as_str().and_then(|to| to.strip_prefix("#/$defs/")).into_iter().collect() } else { uses(it) }).collect(),
+        Value::Array(all) => all.iter().flat_map(uses).collect(),
+        _ => vec![],
+    }
+}
+
 pub fn whole() -> Value {
     let mut types = SchemaSettings::draft2020_12().into_generator();
     let mut commands = Commands { types: &mut types, found: Map::new() };

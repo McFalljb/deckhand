@@ -3,6 +3,7 @@
 
 pub mod command;
 pub mod cx;
+pub mod ends;
 mod events;
 mod gate;
 pub mod inbox;
@@ -62,7 +63,7 @@ pub(crate) use requests::{in_status, questions};
 
 use crate::{
     activity,
-    limits::{self, CLIENT_WAIT, UNITS_PER_TURN_MAX, WRITE_AGAIN},
+    limits::{self, CLIENT_WAIT, REST, UNITS_PER_TURN_MAX, WRITE_AGAIN},
     machines,
     model::{
         Domain, Model,
@@ -76,6 +77,7 @@ use crate::{
 };
 use command::{AnyCommand, Told};
 use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
+use ends::Ending;
 use events::{About, Events};
 use gate::Whose;
 use io::{Effect, Found, FromHolder, Lasts, Mark, OnChannel, Peer, Pool, Sent};
@@ -122,7 +124,9 @@ struct Store {
 /// What the core is told of itself and its machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
+    /// The home folder as it is, and as the system says it if that is a link to it.
     pub home: Place,
+    pub home_said: Option<Place>,
     pub name: Line,
     pub os: Line,
     pub arch: Line,
@@ -130,6 +134,8 @@ pub struct Setup {
     /// The folder that it was installed in, `<version>-<hash>`. Each program that it starts says so (`Launch::label`): that
     /// version isn't removed as long as one of them runs.
     pub installed: Option<Line>,
+    /// Where this user's programs put what is thrown away (`TMPDIR`), as it is said and as it is.
+    pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.
     pub socket: Place,
     pub managed: bool,
@@ -192,6 +198,9 @@ pub struct Core {
     unsynced: bool,
     /// Until then nothing is begun that nobody asked for, nor written again.
     not_before: Moment,
+    /// Since when nobody has needed it.
+    rests: Option<Moment>,
+    ending: Option<Ending>,
 }
 
 type Ran = Result<(), Broken>;
@@ -200,7 +209,7 @@ type Handlers = fn(&Command) -> &dyn AnyCommand;
 impl Core {
     /// Reads the store. An error: it can't be read, and nothing was changed. It never counts as empty.
     pub fn start(mut io: Box<dyn Io>, setup: Setup) -> Result<Self, String> {
-        let Found { rows, may_lack } = io.load()?;
+        let Found { rows, revision, may_lack, marked } = io.load()?;
         let mut model = Model::default();
         for row in rows {
             let table = model.tables_mut().into_iter().find(|table| table.kept() == Some(&row.table));
@@ -212,6 +221,7 @@ impl Core {
         if model.engine.store.unread().next().is_some() {
             return Err("a newer Deckhand has used this store".into());
         }
+        let may_lack = may_lack || marked.knows_of_more(model.engine.store.get(&()).map(|store| Mark { epoch: store.epoch, revision }));
         assert!(setup.large_view <= FRAME_BYTES_MAX as usize, "a message is one frame");
         model.engine.setup.insert((), setup);
         model.settle();
@@ -231,6 +241,8 @@ impl Core {
             // (what the core before this one stored, the drive may lack)
             unsynced: true,
             not_before: Moment(0),
+            rests: None,
+            ending: None,
         };
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
         // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
@@ -242,6 +254,7 @@ impl Core {
             core.clients.0.entry(id.client).or_insert_with(|| Client::from_before(record.by.clone(), id.epoch, until)).keep_from_before(*id);
         }
         core.forget_too_many().and_then(|()| core.let_go_of_too_many()).expect("its rows are its own");
+        core.look_whether_it_rests();
         Ok(core)
     }
 
@@ -259,7 +272,9 @@ impl Core {
         // (what breaks after a commit can't be taken back)
         catch_unwind(AssertUnwindSafe(|| {
             self.take(event)?;
-            self.go_on_with_all()
+            self.go_on_with_all()?;
+            self.look_whether_it_rests();
+            Ok(())
         }))
         .unwrap_or(Err(Broken))
     }
@@ -282,6 +297,11 @@ impl Core {
         }
     }
     fn take(&mut self, event: Event) -> Ran {
+        // Once it is stored that this core ends, it begins nothing any more. Whoever asks for something hears nothing, and asks the
+        // next one. What has happened counts still, and is told to whoever waits for it.
+        if self.ending.is_some() && matches!(event, Event::Opened { .. } | Event::Said { .. } | Event::Deadline) {
+            return Ok(());
+        }
         match event {
             Event::Opened { link, peer } => self.opened(link, peer),
             Event::Said { link, bytes } => self.said(link, &bytes),
@@ -333,16 +353,20 @@ impl Core {
     }
 
     // ---- time
-    /// When something is due. `Event::Deadline` comes then.
+    /// When something is due. `Event::Deadline` comes then. Nothing is any more once this core ends.
     pub fn next_deadline(&self) -> Option<Moment> {
+        if self.ending.is_some() {
+            return None;
+        }
         let now = self.io.now();
         if self.life.has_line() {
             return Some(now.mono);
         }
         let by_itself = self.model.next(now).map(|at| at.max(self.not_before));
-        let owed = (self.model.owes() || !self.held.is_empty()).then_some(self.not_before);
+        let owed = self.is_owed_something().then_some(self.not_before);
+        let rested = self.rests.map(|since| since.after(REST));
         let clients = self.clients.0.values().filter_map(|client| client.until);
-        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(clients).chain(self.model.terminal.work_at()).min()
+        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).chain(self.model.terminal.work_at()).min()
     }
     fn deadline(&mut self) -> Ran {
         let now = self.io.now();
@@ -352,6 +376,10 @@ impl Core {
         let gone = self.clients.0.iter().filter(|(_, client)| client.until.is_some_and(|until| until <= now.mono)).map(|(client, _)| *client);
         // (all in one unit: one commit. If they are too many, the next turn goes on at once.)
         self.forget(gone.take(UNITS_PER_TURN_MAX).collect())?;
+        if self.has_rested() {
+            self.ending = Some(Ending::Rest);
+            return Ok(());
+        }
         // A part of it, and then whatever else has happened. (It changes nothing that is stored, so a full disk is no reason to
         // wait.)
         if self.model.terminal.work_at().is_some_and(|at| at <= now.mono) {
@@ -361,7 +389,7 @@ impl Core {
             return Ok(());
         }
         let lasts = if self.held.iter().any(|word| word.effect == Effect::Acts) { Lasts::PowerCut } else { Lasts::Crash };
-        if (self.model.owes() || !self.held.is_empty()) && self.pay(lasts).is_err() {
+        if self.is_owed_something() && self.pay(lasts).is_err() {
             return Ok(());
         }
         // Each in a unit of its own: what goes wrong in one costs the others nothing.
@@ -486,7 +514,8 @@ impl Core {
         self.news(None, |cx| cx.model.engine.links.change(&link).expect("it said this").events = to)?;
         if let (Some(since), Some(it)) = (since, self.model.engine.links.get(&link)) {
             let (missed, events) = self.events.since(since);
-            let events = events.filter(|kept| kept.is_for(&self.model, it)).map(|kept| CoreMessage::Event(kept.event.clone()));
+            let hears = events::hears(&self.model, it);
+            let events = events.filter(move |kept| hears(kept)).map(|kept| CoreMessage::Event(kept.event.clone()));
             let messages: Vec<_> = missed.map(CoreMessage::Missed).into_iter().chain(events).collect();
             messages.into_iter().for_each(|message| self.send(link, message));
         }
@@ -777,6 +806,7 @@ impl Core {
                 Ok(Told::Later) => self.not_yet(id),
             }
         }
+        self.ending = self.ending.or(turn.ends);
         turn.to_holder.into_iter().for_each(|word| self.tell_holder(word, of));
         turn.streams.into_iter().for_each(|stream| self.stream(stream));
         turn.decided.into_iter().for_each(|it| self.decided(it));
@@ -919,7 +949,7 @@ impl Core {
         for (about, what) in happened {
             let (kept, line) = self.events.add(about, of.map(|id| id.client), self.io.now().wall, what);
             self.io.happened(&line);
-            let to: Vec<_> = self.model.engine.links().filter(|(_, link)| kept.is_for(&self.model, link)).map(|(id, _)| *id).collect();
+            let to: Vec<_> = self.model.engine.links().filter(|(_, link)| events::hears(&self.model, link)(&kept)).map(|(id, _)| *id).collect();
             to.into_iter().for_each(|link| self.send(link, CoreMessage::Event(kept.event.clone())));
         }
     }
@@ -1022,6 +1052,14 @@ impl Own {
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
     }
+    /// By both its names.
+    pub(crate) fn homes(&self) -> [Option<&Place>; 2] {
+        let setup = self.setup.get(&());
+        [setup.map(|setup| &setup.home), setup.and_then(|setup| setup.home_said.as_ref())]
+    }
+    pub(crate) fn temporary(&self) -> &[Place] {
+        self.setup.get(&()).map_or(&[], |setup| &setup.temporary)
+    }
     /// Why the last change didn't reach the disk, for the view `status`.
     pub fn not_saved(&self) -> Option<&Words> {
         self.not_saved.get(&())
@@ -1048,6 +1086,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl Domain for Own {
+    /// (A client that only can come back isn't there.)
+    fn keeps_awake(&self, _: Now) -> bool {
+        self.links().next().is_some()
+    }
     fn next(&self, _: Now) -> Option<Moment> {
         let hellos = self.links.iter().filter_map(|(_, link)| link.until);
         let tick = self.has_listeners().then(|| self.ticked.get(&()).map_or(Moment(0), |last| last.after(TICK)));

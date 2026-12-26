@@ -33,7 +33,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub use env::{Env, For, SOCKET, TOKEN, UsersOwn};
-pub use plan::{LaunchPlan, Look, Looked, Speaker, Speaks, Spec};
+pub use plan::{LaunchPlan, Look, Looked, Program, Run, Speaker, Speaks, Spec, ToRun, UsersGit};
 
 use crate::{
     engine::{
@@ -137,6 +137,10 @@ impl Launches {
     }
 }
 
+/// Which program got this token.
+pub fn whose(model: &Model, token: &Sha256) -> Option<ChildKey> {
+    model.launch.starts.iter().find(|(_, start)| start.token.as_ref() == Some(token)).map(|(child, _)| *child)
+}
 /// The user's own environment, from now on: what this core was started with, and later what the login shell says.
 pub fn users_environment(cx: &mut Cx<'_>, users: UsersOwn) {
     cx.model.launch.users.insert((), Arc::new(users));
@@ -194,6 +198,15 @@ pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
     spec.launch(&*users(cx)?, BTreeMap::new(), Role::Stdio, String::new()).map(Look)
 }
 
+/// For a job that runs a program which changes something: `Outside::run`.
+pub fn run(cx: &Cx<'_>, it: ToRun) -> Result<Run, Refusal> {
+    it.run(&*users(cx)?)
+}
+/// For a job that asks git: `Outside::git`.
+pub fn git(cx: &Cx<'_>) -> Result<UsersGit, Refusal> {
+    Ok(UsersGit(Arc::new(env::of(&*users(cx)?, Env { is_for: For::User, sets: BTreeMap::new() }, BTreeMap::new()))))
+}
+
 /// Who it is when it asks for something. An agent that may nothing now is nobody.
 fn speaks_as(model: &Model, speaker: Speaker) -> Result<Caller, Refusal> {
     match speaker {
@@ -222,6 +235,10 @@ impl Domain for Launches {
     }
     fn due(cx: &mut Cx<'_>) {
         to_end::due(cx);
+    }
+    /// A program that somebody wants runs, or may. Whose it is doesn't matter, nor whether the holder can be asked just now.
+    fn keeps_awake(&self, _: Now) -> bool {
+        self.starts.has_unread() || self.starts.iter().any(|(_, start)| !matches!(start.how, How::Over(_)))
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         use terminal::News as T;

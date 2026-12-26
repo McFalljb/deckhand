@@ -251,7 +251,7 @@ fn a_message_that_cant_be_read_costs_only_itself() {
             r#"{"type":"hello"}"#.into(),
             format!(r#"{{"type":"hello"{reused}}}"#),
             // Said as it should be, by whoever it isn't for.
-            if client.welcome.caller.is_user() { "7".into() } else { r#"{"type":"terminal.attach","tab":"tab_1","formats":["vt"]}"#.into() },
+            if client.welcome.caller.is_user() { "7".into() } else { r#"{"type":"terminal.attach","tab":"tab_1","attach":1,"formats":["vt"]}"#.into() },
         ];
         for (message, answers) in goes_on {
             let (store, notes) = (desk.there.0.borrow().store.clone(), desk.there.0.borrow().notes.len());
@@ -1246,7 +1246,10 @@ impl Watcher {
                 self.is_here = false;
             }
             Moves::ComesBack => self.comes(),
-            Moves::TimePasses => self.desk.later(crate::limits::CLIENT_WAIT),
+            Moves::TimePasses => {
+                self.desk.is_needed();
+                self.desk.later(crate::limits::CLIENT_WAIT);
+            }
             Moves::Saves => self.saved = self.desk.there.0.borrow().store.clone(),
             Moves::ClockGoesBack => {
                 self.desk.there.0.borrow_mut().wall -= 1 << 34;

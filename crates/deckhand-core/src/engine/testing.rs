@@ -1,17 +1,20 @@
 //! A core in memory, with everything around it made up: a store, files, workers, a clock and clients. Nothing happens in
 //! it by itself: a test says when a job ends, a commit fails, a link is slow or the power goes.
 
+pub mod answers;
 pub mod disk;
 pub mod holder;
 
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    path::Path,
     rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
+use deckhand_files::{acts::Gate, system};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     agent::Confinement,
@@ -21,12 +24,13 @@ use deckhand_protocol::{
         files::{DiskHas, DiskHasNothing, OnDisk},
     },
     frame::Channel,
-    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, ProgramHello, Welcome, WindowHello, write_hello},
+    hello::{BrowserHello, Client as Kind, ClientRun, Hello, MachineHello, PluginHello, ProgramHello, Welcome, WindowHello, write_hello},
     id::{AgentId, ClientId, ProjectId},
     message::{Answer, CallWhat, FromCore, Received, ViewSubscribe, read_core},
+    plugin::PluginCapability,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     stream::{Incoming, Streamed},
-    text::{Secret, Wall},
+    text::{Secret, Sha256, Wall},
     version::{PROTOCOL, Release},
     view::{OneView, Replica, Selector, ViewName},
     which,
@@ -135,6 +139,8 @@ pub struct World {
     pub on_drive: Table,
     /// Since the last power cut nothing was stored.
     pub may_lack: bool,
+    /// What the holder says of the store when a core begins.
+    pub marked_before: Marked,
     pub unreadable: bool,
     pub revision: u64,
     /// The last commit that the holder was told of.
@@ -142,6 +148,8 @@ pub struct World {
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
     pub files: disk::Disk,
+    /// What git says, and every program that a worker runs because it changes something.
+    pub answers: answers::Answers,
     /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
@@ -237,7 +245,7 @@ impl Storage for There {
             return Err("it isn't a store".into());
         }
         let row = |((table, key), row): (&(String, String), &String)| Stored { table: table.clone(), key: key.clone(), row: row.clone() };
-        Ok(Found { rows: world.store.iter().map(row).collect(), may_lack: world.may_lack })
+        Ok(Found { rows: world.store.iter().map(row).collect(), revision: world.revision, may_lack: world.may_lack, marked: world.marked_before })
     }
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
         let mut world = self.0.borrow_mut();
@@ -429,10 +437,13 @@ impl Log for There {
 }
 struct Worker {
     there: There,
-    cancelled: bool,
+    /// What happens in the middle of whatever it does, and whether its job is cancelled: one for its files, git and its programs.
+    steps: disk::Steps,
     disk: disk::Disk,
     /// Once it asks for them, as in `deckhand-serve`.
     files: Option<Box<dyn files::Files>>,
+    /// It has this machine's git and programs.
+    is_real: bool,
 }
 impl Outside for Worker {
     fn files(&mut self) -> &mut dyn files::Files {
@@ -441,6 +452,12 @@ impl Outside for Worker {
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
         Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
+    }
+    fn run(&mut self, run: &crate::launch::Run) -> Result<git::Ran, Refusal> {
+        if self.is_real { run.by(|run| system::run(run, &self.steps)) } else { self.answers().runs(&self.steps, run) }
+    }
+    fn git(&mut self, git: &crate::launch::UsersGit, within: Duration) -> Box<dyn git::Git> {
+        if self.is_real { Box::new(system::git(git.env().clone(), vec![], within, self.steps.clone())) } else { Box::new(self.answers().git(&self.steps)) }
     }
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
         let mut world = self.there.0.borrow_mut();
@@ -451,13 +468,41 @@ impl Outside for Worker {
         Ok(())
     }
     fn cancelled(&self) -> bool {
-        self.cancelled
+        self.steps.is_stopped()
+    }
+}
+impl Worker {
+    fn answers(&self) -> answers::Answers {
+        self.there.0.borrow().answers.clone()
     }
 }
 /// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
 /// and programs as in a `Desk`.
-pub fn a_worker(files: impl files::Files + 'static) -> impl Outside {
-    Worker { there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)) }
+pub fn a_worker(files: impl disk::Stepped + 'static) -> impl Outside {
+    a_worker_with(files, &answers::Answers::default())
+}
+/// The same, and git and the programs that change something say this.
+pub fn a_worker_with<F: disk::Stepped + 'static>(files: F, answers: &answers::Answers) -> impl Outside + use<F> {
+    let there = There::default();
+    there.0.borrow_mut().answers = answers.clone();
+    Worker { there, steps: files.steps(), disk: disk::Disk::default(), files: Some(Box::new(files)), is_real: false }
+}
+/// The same with this machine's disk ([`disk::real`]), its git and its programs, for a `Work` in a temporary folder: what the program
+/// gives its workers. The git is [`users_git`].
+pub fn a_real_worker(home: &Path, steps: &disk::Steps) -> impl Outside + use<> {
+    Worker { there: There::default(), steps: steps.clone(), disk: disk::Disk::default(), files: Some(Box::new(disk::real(home, steps))), is_real: true }
+}
+/// The git of somebody whose home this is, without any of this machine's settings, or with these of theirs too. `path`: this machine's
+/// `PATH`.
+pub fn users_git(home: &Path, path: &str, more: &[(&str, &str)]) -> crate::launch::UsersGit {
+    let home = home.to_str().expect("text");
+    let theirs = [("HOME", home), ("PATH", path), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", &format!("{home}/.gitconfig"))];
+    let (mut desk, mut git) = (Desk::new(), None);
+    desk.does(|cx| {
+        crate::launch::users_environment(cx, theirs.iter().chain(more).map(|(name, is)| (name.to_string(), is.to_string())).collect());
+        git = Some(crate::launch::git(cx).unwrap());
+    });
+    git.expect("it was made")
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
@@ -537,11 +582,13 @@ pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
     Setup {
         home: Place::new(HOME).unwrap(),
+        home_said: None,
         name: text("desk"),
         os: text("linux"),
         arch: text("x86_64"),
         version: None,
         installed: Some(text("1.0-0123456789ab")),
+        temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
         managed: false,
         runs_without_login: true,
@@ -605,7 +652,7 @@ impl Desk {
     pub fn new() -> Self {
         Self::of(setup(), probe::handlers)
     }
-    pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
+    pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
         Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
     }
@@ -678,12 +725,14 @@ impl Desk {
             .unwrap();
         assert!(is_through, "what the test does or claims in here is wrong");
         self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
         self.check();
     }
     /// Something that the world did, whatever the disk says: it can't be undone.
     pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
         self.core.news(None, what).unwrap();
         self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
         self.check();
     }
     /// The time goes on, and whatever is due then is done.
@@ -706,6 +755,11 @@ impl Desk {
         panic!("something is due again and again: {:?}", self.core.next_deadline());
     }
 
+    /// Something needs this core from now on, also with nobody there. Else it ends after `REST`, and hears nobody any more.
+    pub fn is_needed(&mut self) {
+        self.does(|cx| cx.model.probe.set("awake", "a schedule"));
+    }
+
     // ---- workers
     /// Ends the job whose text has this in it.
     pub fn works(&mut self, job: &str) {
@@ -724,7 +778,7 @@ impl Desk {
             (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), cancelled, disk: disk.clone(), files: None }));
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), steps: disk.steps().clone(), disk: disk.clone(), files: None, is_real: false }));
         disk.works(false, false);
         let Some(made) = made else {
             self.restart(Ends::Killed);
@@ -782,6 +836,12 @@ impl Desk {
     pub fn agent(&mut self, n: u64, level: Level) -> Someone {
         self.does(|cx| may(cx, n, level, None));
         self.program(for_agent(n))
+    }
+    pub fn plugin(&mut self, name: &str, may: &[PluginCapability]) -> Someone {
+        let (mut given, package) = (None, Sha256([5; 32]));
+        let caller = Caller::Plugin { plugin: name.parse().unwrap() };
+        self.does(|cx| given = Some(give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: Good::Anywhere })));
+        self.opens(Peer::Program { line: vec![program(9)], ours: None }, Kind::Plugin(PluginHello { package, token: given.unwrap() })).unwrap()
     }
     /// Whoever has such a token.
     pub fn program(&mut self, token: Token) -> Someone {
@@ -1116,9 +1176,10 @@ impl Desk {
     /// What the user is asked now, by the engine, and what a yes needs.
     pub fn question(&mut self, window: &mut Someone) -> Option<(AskId, String, deckhand_protocol::authority::AcceptToken)> {
         self.hears(window);
-        let (ask, row) = window.views.views().confirmations.as_ref()?.0.first_key_value()?;
-        let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { panic!("{row:?}") };
-        Some((*ask, it.summary.to_string(), it.token.clone()?))
+        window.views.views().confirmations.as_ref()?.0.values().find_map(|row| {
+            let deckhand_protocol::view::Asked::Confirm(it) = &row.asked else { return None };
+            Some((row.ask, it.summary.to_string(), it.token.clone()?))
+        })
     }
     /// The answer to a `C`, which is all that it was sent.
     pub fn reply<C: deckhand_protocol::command::CommandArgs>(&mut self, client: &mut Someone) -> C::Reply {

@@ -135,6 +135,8 @@ fn a_new_epoch_forgets_nobody_who_can_come_back() {
 const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::{limits::Which as W, terminal::full as full_terminals};
     match of {
+        W::ENDED_AGENTS_KEPT_MAX => crate::activity::proofs::those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them,
+        W::RESULT_WAIT => crate::activity::proofs::a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed,
         W::LINKS_MAX => one_client_too_many_is_told_so,
         W::INBOX_MESSAGES_MAX | W::INBOX_BYTES_MAX => inbox::tests::a_full_queue_stops_its_own_link_only,
         W::APP_EARLY_BYTES_MAX => links::an_app_that_says_too_much_before_it_is_let_in_is_refused,
@@ -156,6 +158,10 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::EVENTS_KEPT_BYTES_MAX => events::tests::many_large_ones_push_each_other_out,
         W::CLIENTS_KEPT_MAX => of_too_many_clients_the_store_forgets_the_old_ones_and_says_so,
         W::CLIENTS_AWAY_MAX => ends::of_too_many_that_are_away_the_first_goes,
+        W::CHECKOUTS_MAX => crate::workspace::proofs::of_a_repository_only_so_many_checkouts_are_known,
+        W::RECENT_FOLDERS_MAX => crate::workspace::proofs::the_first_recent_folder_goes_when_there_are_too_many,
+        W::TREE_ROOTS_MAX => crate::workspace::proofs::of_too_many_trees_the_first_shows_its_own_folder_again,
+        W::NOTICES_MAX | W::NOTICE_POSTS_EVERY => crate::activity::the_bell_holds_so_many_and_takes_one_post_in_so_long,
         W::DOCS_LEFT_BYTES_MAX => crate::docs::proofs::of_the_documents_left_the_first_goes,
         W::UNITS_PER_TURN_MAX => waits::what_never_ends_lets_the_others_go_on,
         W::HELLO_WAIT => links::before_its_hello_a_link_is_nobody,
@@ -163,6 +169,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::QUEUE_WAIT => waits::whoever_gets_no_place_is_told_so,
         W::CANCEL_WAIT => waits::a_job_is_cancelled_and_its_place_is_its_own_until_it_ends,
         W::CLIENT_WAIT => ends::nothing_is_kept_of_a_client_that_doesnt_come_back,
+        W::REST => rests::a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break,
         W::WRITE_AGAIN => waits::work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it_spin,
     }
 };

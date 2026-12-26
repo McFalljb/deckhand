@@ -31,7 +31,13 @@ use deckhand_core::{
     },
     model::{place::Place, rows::Change},
 };
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{
+    ChildKey, Instance, Moment,
+    frame::measure,
+    limits::HEADER_BYTES,
+    message::{Leave, Piece, ToCore, ToHolder},
+    record::{After, HolderRecord},
+};
 use deckhand_os::{fd, lock, places, poll, process, pty, sock, wake::Waker};
 use deckhand_protocol::{
     agent::{Confinement, Integration},
@@ -47,7 +53,10 @@ use deckhand_protocol::{
     text::{Line, Secret, Sha256, Wall},
     version::{PROTOCOL, Release},
 };
-use deckhand_serve::link::{Around, ByteStream, Door, End, Links, Parts, serve};
+use deckhand_serve::{
+    holder::{self, Looks, There},
+    link::{Around, ByteStream, Door, End, Links, Parts, serve},
+};
 use serde_json::{Value, json};
 
 /// What is still to come after this never comes. No test waits for less, or measures who is faster.
@@ -56,8 +65,10 @@ const SOON: Duration = Duration::from_secs(50);
 // ---- a core
 
 static BEGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// So many minutes more have passed for a core than for its test. (Each test here is a process of its own.)
+static AHEAD: AtomicU64 = AtomicU64::new(0);
 fn mono() -> Moment {
-    Moment(BEGIN.elapsed().as_nanos() as u64)
+    Moment(BEGIN.elapsed().as_nanos() as u64).after(Duration::from_secs(60 * AHEAD.load(Ordering::SeqCst)))
 }
 
 type Rows = BTreeMap<(String, String), String>;
@@ -84,7 +95,7 @@ impl Chance for World {
 impl Storage for World {
     fn load(&mut self) -> Result<Found, String> {
         let rows = self.rows.lock().unwrap().iter().map(|((table, key), row)| Stored { table: table.clone(), key: key.clone(), row: row.clone() }).collect();
-        Ok(Found { rows, may_lack: false })
+        Ok(Found { rows, ..Found::default() })
     }
     fn commit(&mut self, changes: &[Change], _: Lasts) -> Result<u64, Refusal> {
         let mut rows = self.rows.lock().unwrap();
@@ -115,8 +126,8 @@ impl MessageBus for World {
     fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
         self.links.frame(to, frame)
     }
-    fn flows(&self, to: LinkId) -> bool {
-        self.links.flows(to)
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.links.flows(to, beside)
     }
     fn no_views(&mut self, to: LinkId) {
         self.links.no_views(to);
@@ -161,6 +172,8 @@ struct Home {
     starts_in: Duration,
     /// How long its core gave to what was in the middle of something, at its end.
     lasts: Arc<Mutex<Vec<Duration>>>,
+    /// How its core finds a session holder, if there is one.
+    holder: Option<Looks>,
 }
 impl Home {
     /// The same place.
@@ -173,6 +186,7 @@ impl Home {
             notes: self.notes.clone(),
             starts_in: self.starts_in,
             lasts: self.lasts.clone(),
+            holder: self.holder.clone(),
         }
     }
     fn new() -> Self {
@@ -182,7 +196,7 @@ impl Home {
         let root = tempfile::Builder::new().prefix("dh").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let [run, data] = ["run", "data"].map(|name| root.path().join(name));
         fs::create_dir(&data).unwrap();
-        Self { root, run, data, rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO, lasts: Arc::default() }
+        Self { root, run, data, rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO, lasts: Arc::default(), holder: None }
     }
     /// Before the core starts, a program was given this.
     fn gives(&self, caller: Caller, gets: Gets, good: Good) -> Secret {
@@ -220,22 +234,25 @@ impl Home {
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
             let (ended, lasts) = (Box::new(|| None), self.lasts.clone());
+            let holder = self.holder.clone().map(|looks| holder::Link::new(looks, links, None));
             Ok(Parts {
                 io: Box::new(World { links: links.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
                 setup: Box::new(move |window| Setup {
                     home: Place::new("/home/ada").unwrap(),
+                    home_said: None,
                     name: text("desk"),
                     os: text("linux"),
                     arch: text("x86_64"),
                     version: None,
                     installed: None,
+                    temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
                     managed: false,
                     runs_without_login: true,
                     window,
                     large_view: FRAME_BYTES_MAX as usize,
                 }),
-                around: Around { now: mono, ended, is_over },
+                around: Around { now: mono, ended, is_told_to_end: is_over, holder },
                 last: Box::new(move |within| {
                     lasts.lock().unwrap().push(within);
                     true
@@ -489,7 +506,16 @@ fn played() {
             until_over();
         }
         "core" => {
-            let home = Home { root: tempfile::tempdir().unwrap(), run: path("run"), data: path("data"), rows: Arc::default(), notes: Arc::default(), starts_in: Duration::ZERO, lasts: Arc::default() };
+            let home = Home {
+                root: tempfile::tempdir().unwrap(),
+                run: path("run"),
+                data: path("data"),
+                rows: Arc::default(),
+                notes: Arc::default(),
+                starts_in: Duration::ZERO,
+                lasts: Arc::default(),
+                holder: None,
+            };
             let over = Arc::new(AtomicBool::new(false));
             let is_over = over.clone();
             let ended = home.lives(
@@ -955,6 +981,142 @@ fn a_flood_and_a_stalled_client_cost_the_others_nothing() {
     assert!(said.iter().all(|(bytes, was_full)| *bytes > 600 * shortest && *was_full > 0), "{said:?}");
 }
 
+/// Ten minutes after the last one was here, on the clock of the core: here the test moves that on. The holder hears a goodbye, so
+/// it starts none again, and what it has goes on.
+#[test]
+fn a_core_that_nobody_needs_ends_by_itself() {
+    let (to, goodbye) = mpsc::channel();
+    let mut home = Home::new();
+    home.holder = Some(Arc::new(move |_, _| {
+        let (here, there) = sock::pair().unwrap();
+        let to = to.clone();
+        thread::spawn(move || {
+            rustix::io::ioctl_fionbio(&there, false).unwrap();
+            let mut there = File::from(there);
+            let says = |there: &mut File, words: ToCore<'_>| {
+                let mut frame = vec![];
+                words.put(&mut frame).unwrap();
+                there.write_all(&frame).unwrap();
+            };
+            loop {
+                let mut frame = vec![0; HEADER_BYTES];
+                there.read_exact(&mut frame).unwrap();
+                frame.resize(measure(&frame).unwrap(), 0);
+                there.read_exact(&mut frame[HEADER_BYTES..]).unwrap();
+                match ToHolder::read(&deckhand_holder_wire::frame::Frame::parse(&frame, false).unwrap()).unwrap() {
+                    ToHolder::Hello { .. } => {
+                        says(&mut there, ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" });
+                        says(&mut there, ToCore::Holder(HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }));
+                        says(&mut there, ToCore::Listed);
+                    }
+                    ToHolder::Ping { ask } => says(&mut there, ToCore::Pong { ask }),
+                    ToHolder::Goodbye(how) => {
+                        says(&mut there, ToCore::Bye { secret: None });
+                        return to.send(how).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Ok(Some(There { link: here, who: ProcessId { pid: 1, started: 1 }, child: None }))
+    }));
+    let token = home.script();
+    let mut core = home.core();
+    let mut client = Client::at(&home, true);
+    client.hello(program(&token)).unwrap();
+    let later = |minutes: u64| {
+        AHEAD.fetch_add(minutes, Ordering::SeqCst);
+        core.waker.wake();
+        thread::sleep(Duration::from_millis(100));
+    };
+    later(30);
+    client.is_there(1);
+    drop(client);
+    thread::sleep(Duration::from_millis(100));
+    later(9);
+    assert!(goodbye.try_recv().is_err() && !core.runs.as_ref().unwrap().is_finished(), "somebody may come back");
+    later(2);
+    assert_eq!(goodbye.recv_timeout(SOON), Ok(Leave::Stay));
+    assert_eq!(core.runs.take().unwrap().join().unwrap(), Ok(End::Over));
+    assert!(!home.socket().exists() && !home.token_file().exists());
+    drop(home.core()); // (and the next one can begin)
+}
+
+/// The session holder says things as fast as they are taken, and a client too. Neither keeps the other waiting, nor anybody else.
+#[test]
+fn a_flood_from_the_holder_and_one_from_a_client_end_no_round() {
+    let taken = Arc::new(AtomicU64::new(0));
+    let mut home = Home::new();
+    let token = home.script();
+    let count = taken.clone();
+    home.holder = Some(Arc::new(move |_, _| {
+        let (here, there) = sock::pair().unwrap();
+        let count = count.clone();
+        // (it ends when the core lets go of its link)
+        thread::spawn(move || {
+            rustix::io::ioctl_fionbio(&there, false).unwrap();
+            let mut there = File::from(there);
+            let mut says = |words: &[ToCore<'_>]| {
+                let mut frames = vec![];
+                words.iter().for_each(|words| words.put(&mut frames).unwrap());
+                there.write_all(&frames).is_ok()
+            };
+            let its = HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true };
+            says(&[ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }, ToCore::Holder(its), ToCore::Listed]);
+            let (key, bytes) = (ChildKey::new(9).unwrap(), [b'x'; 16 << 10]);
+            let some = [1, 100, bytes.len()].map(|size| ToCore::Output { key, piece: Piece { offset: 0, bytes: &bytes[..size] } });
+            while says(&some) {
+                count.fetch_add(3, Ordering::SeqCst);
+            }
+        });
+        Ok(Some(There { link: here, who: ProcessId { pid: 1, started: 1 }, child: None }))
+    }));
+    let core = home.core();
+    let taken = || taken.load(Ordering::SeqCst);
+    let goes_on = |from: u64| {
+        let begin = Instant::now();
+        while taken() < from + 2000 {
+            assert!(begin.elapsed() < SOON, "nobody listens to the holder");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    goes_on(0);
+
+    let mut client = Client::at(&home, true);
+    client.hello(program(&token)).unwrap();
+    let mut beside = |what: &str| {
+        let mut meanwhile: Vec<_> = (0..101)
+            .map(|n| {
+                let before = taken();
+                client.is_there(n);
+                taken() - before
+            })
+            .collect();
+        meanwhile.sort_unstable();
+        // Its question is heard in the next round, and that has 64 frames. The rest is what the sockets hold, and what the core does
+        // until this thread has its turn.
+        println!("{what}: of the holder's frames {} were taken until the client was answered, and at most {}", meanwhile[50], meanwhile[100]);
+        assert!(meanwhile[50] < 2000, "{meanwhile:?}");
+    };
+    beside("a flood from the holder");
+
+    let mut floods = Client::at(&home, true);
+    floods.hello(program(&token)).unwrap();
+    let (mut from, mut write_to) = (floods.read, floods.write.unwrap());
+    let reads = thread::spawn(move || while matches!(from.read(&mut [0; 64 << 10]), Ok(1..)) {});
+    let writes = thread::spawn(move || {
+        let mut many = vec![];
+        (0..1000).for_each(|n| Frame::Message(&write(&ping(n))).write(&mut many));
+        while write_to.write_all(&many).is_ok() {}
+    });
+    goes_on(taken());
+    beside("a client's flood too");
+    goes_on(taken());
+    core.ends().unwrap();
+    reads.join().unwrap();
+    writes.join().unwrap();
+}
+
 // ---- its folder
 
 #[test]
@@ -1129,7 +1291,12 @@ struct Program(Child);
 impl Program {
     #[expect(clippy::disallowed_methods, reason = "a test may fork, and only so the program can have an alarm")]
     fn with_log(home: &Home, log: Stdio) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_deckhand-core-serve"));
+        // (from a place without a session holder beside it: it would ask the user's own system to start that)
+        let program = home.root.path().join(places::CORE);
+        if !program.exists() {
+            fs::copy(env!("CARGO_BIN_EXE_deckhand-core-serve"), &program).unwrap();
+        }
+        let mut command = Command::new(program);
         command.arg("serve").arg("--run").arg(&home.run).arg("--data").arg(&home.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
         // SAFETY: a system call without conditions. If this test is killed, the core ends all the same.
         unsafe {
@@ -1247,6 +1414,10 @@ fn a_log_that_nobody_reads_stops_nobody() {
             assert!(begin.elapsed() < SOON, "{name}: {:?}", reads().trim_matches('.'));
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(reads().contains(" Deckhand: 1 lines are missing here, for nobody read them"), "{name}: {:?}", reads().trim_matches('.'));
+        // (the refused link, and that there is no session holder, which a slow machine hears more than once. That none is left out
+        // of the count is proved in `io::logs`)
+        let text = reads();
+        let missing = text.lines().find_map(|line| line.strip_suffix(" lines are missing here, for nobody read them")?.rsplit(' ').next()?.parse().ok());
+        assert!(missing.is_some_and(|count: u64| count >= 2), "{name}: {:?}", text.trim_matches('.'));
     }
 }

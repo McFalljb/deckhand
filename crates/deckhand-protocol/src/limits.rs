@@ -41,10 +41,16 @@ pub const LINE_CHARS_MAX: usize = 512;
 /// A prompt or a message in one command, as it is written in JSON: a line end takes two bytes there. Longer ones
 /// are refused. `text::Text`.
 pub const TEXT_BYTES_MAX: usize = 8 << 20;
+/// A web address that is sent: signed ones and those with a whole question in them are long. Longer ones are refused.
+/// `text::WebAddress`.
+pub const URL_BYTES_MAX: usize = 64 << 10;
 /// A path: what the systems we run on take. `text::HostPath`, `text::FileArg`.
 pub const PATH_BYTES_MAX: usize = 4096;
 /// The part of an id a harness, a plugin or a person chose. `id::Name`.
 pub const ID_BYTES_MAX: usize = 128;
+
+/// What went wrong besides, of something that is done. More are refused. `activity::Succeeded`, `agent::TaskEndedFact`.
+pub const WARNINGS_MAX: usize = 32;
 
 /// The sentence of a refusal, and each text or value in its detail. Longer ones are cut, whoever made them, so that
 /// every request can be refused in one frame. `Refusal`.

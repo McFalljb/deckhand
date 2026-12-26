@@ -32,6 +32,8 @@ const FACTS = {
   library_item: ['granted'],
   agent: ['started', 'taken_over', 'muted', 'other_account', 'atlas'],
   new_agent: ['beside', 'started', 'other_account'],
+  reload: ['several', 'other_account'],
+  restart: ['several', 'other_account'],
   job_text: ['beyond_author'],
   app: ['listed'],
   setting: ['guarded', 'window'],
@@ -93,7 +95,8 @@ export async function authority(table = load('authority')) {
   function agent(row, r, t, off = '') {
     if (row.agents === 'never') return Int.val(REFUSE);
     const far = t.at.eq(on('reach', 'paired_machines'));
-    if (row.agents === 'itself') return If(far, Int.val(REFUSE), Int.val(ALLOW));
+    // (what it asked another machine for itself, it takes back there, if it gets that far)
+    if (row.agents === 'itself') return If(And(far, row.local_only ? yes : t.at.gt(r.reach)), Int.val(REFUSE), Int.val(ALLOW));
     const fact = (name) => (FACTS[row.about].includes(name) ? t[name] : no);
     const when = (rule, holds) => (off === rule ? no : holds);
     const act = (...names) => (names.includes(row.act) ? yes : no);
@@ -109,13 +112,13 @@ export async function authority(table = load('authority')) {
       files: Or(r.confinement.eq(on('confinement', 'none')), (off === 'distance' ? t.at : at).eq(on('reach', 'own_session'))),
     }[row.effect];
     const fits = And(may, Or(row.lasts ? no : yes, r.confinement.le(on('confinement', 'sandboxed'))));
-    const always = Or(row.asks === 'always' ? yes : no, when('weakens', fact('weakens')));
+    const always = Or(row.asks === 'always' ? yes : no, when('weakens', fact('weakens')), when('several', And(row.about === 'reload' ? yes : no, fact('several'))));
     const whatever = [
       And(row.local_only ? yes : no, far),
       when('settings', Or(fact('guarded'), fact('window'))),
       fact('other_account'),
       And(fact('muted'), act('message_agent')),
-      when('taken_over', And(fact('taken_over'), act('close_tab'))),
+      when('taken_over', And(fact('taken_over'), act('close_tab'), row.agents.capability === 'files' ? no : yes)),
       when('jobs', And(job, Or(row.about === 'job' || row.about === 'job_text' ? yes : no, act('delete'), row.as_in_do ? yes : no, always))),
       when('confined', Not(fits)),
       And(fact('beside'), Not(r.opens_tabs)),
@@ -148,7 +151,9 @@ export async function authority(table = load('authority')) {
   function user(row, place, t, off = '') {
     const far = t.at.eq(on('reach', 'paired_machines'));
     const fact = (name) => (FACTS[row.about].includes(name) ? t[name] : no);
-    const there = Or(Not(far), row.users.elsewhere === 'allow' ? yes : no);
+    // (one certain agent is restarted only at its own machine)
+    const one = off === 'one' ? no : And(row.about === 'restart' ? yes : no, Not(fact('several')), place === 'elsewhere' ? yes : far);
+    const there = And(Not(one), Or(Not(far), row.users.elsewhere === 'allow' ? yes : no));
     const windows = off === 'window' ? no : And(Or(fact('wide'), fact('window')), place === 'here' ? far : yes);
     const third = And(place === 'elsewhere' ? yes : no, far);
     const services = And(place === 'browser' && row.agents.capability === 'services' ? yes : no, far);
@@ -245,7 +250,11 @@ export async function authority(table = load('authority')) {
   const writes = (off) => among('a message', (row) => row.act === 'message_agent', (row) => And(t.atlas, r.level.eq(on('level', 'strict')), agent(row, r, t, off).gt(REFUSE)));
   await p.never('on Strict no agent writes to Atlas', world, writes());
   await p.caught('on Strict no agent writes to Atlas, without that rule', world, writes('atlas'));
-  const closes = (off) => among('to close a tab', (row) => row.act === 'close_tab' && FACTS[row.about].includes('taken_over'), (row) => And(t.taken_over, agent(row, r, t, off).gt(REFUSE)));
+  const reloads = (off) => among('about agents that go on', (row) => row.about === 'reload', (row) => And(t.several, Or(agent(row, r, t, off).eq(ALLOW), And(job, agent(row, r, t, off).gt(REFUSE)))));
+  await p.never('no agent has several others reload without a yes, on Free either', world, reloads());
+  await p.caught('no agent has several others reload without a yes, if it went by its settings', world, reloads('several'));
+  await p.sometimes('one it does', world, among('about agents that go on', (row) => row.about === 'reload', (row) => And(Not(t.several), agent(row, r, t).eq(ALLOW))));
+  const closes = (off) => among('to close a tab', (row) => row.act === 'close_tab' && row.agents.capability !== 'files' && FACTS[row.about].includes('taken_over'), (row) => And(t.taken_over, agent(row, r, t, off).gt(REFUSE)));
   await p.never('a tab the user has typed in is only theirs to close', world, closes());
   await p.caught('a tab the user has typed in, without that rule', world, closes('taken_over'));
   const sets = (off) => among('about a setting', (row) => FACTS[row.about].includes('guarded'), (row) => And(Or(t.guarded, FACTS[row.about].includes('window') ? t.window : no), agent(row, r, t, off).gt(REFUSE)));
@@ -287,6 +296,10 @@ export async function authority(table = load('authority')) {
   const away = (off) => Or(no, ...places.map((row) => And(Or(...FACTS[row.about].filter((name) => name === 'wide' || name === 'window').map((name) => t[name]), no), Or(user(row, 'browser', t, off).gt(REFUSE), user(row, 'elsewhere', t, off).gt(REFUSE)))));
   await p.never('what is for the window here is refused to a browser and another machine', world, away());
   await p.caught('what is for the window here, without that rule', world, away('window'));
+  const restarts = some_of('about restarting', commands.filter(([, row]) => row.about === 'restart')).map(([, row]) => row);
+  const one_from_afar = (off) => Or(...restarts.map((row) => And(Not(t.several), user(row, 'elsewhere', t, off).gt(REFUSE))));
+  await p.never('nobody restarts one certain agent from another machine', world, one_from_afar());
+  await p.caught('nobody restarts one from another machine, without that rule', world, one_from_afar('one'));
   const farther = (off) => Or(...commands.filter(([name]) => !FOR_THE_WINDOW.includes(name)).flatMap(([, row]) => ['browser', 'elsewhere'].map((place) => user(row, place, t, off === place ? 'window' : '').gt(user(row, 'here', t)))));
   await p.never('no place of the user gets more than the window, wherever the target is', world, farther());
   await p.caught('no place of the user gets more, if a browser were asked for the wide form', world, farther('browser'));

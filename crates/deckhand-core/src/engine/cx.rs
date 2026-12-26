@@ -16,11 +16,13 @@ use deckhand_protocol::{
     message::{CallWhat, CoreMessage, Happened},
     stream::Streamed,
     text::{FileArg, Secret, Sha256},
+    view::NoticeRow,
 };
 
 use super::{
     Handlers,
     command::{Answer, Later, Outcome, Told, told},
+    ends::Ending,
     events::About,
     gate::Seen,
     hex,
@@ -150,6 +152,8 @@ pub(super) struct Turn {
     pub why: Option<Refusal>,
     /// See `Cx::has_happened`.
     pub has_happened: bool,
+    /// The core ends after it: `ends`.
+    pub ends: Option<Ending>,
 }
 impl Turn {
     fn all_begun(&self) -> impl Iterator<Item = &Begun> {
@@ -157,6 +161,7 @@ impl Turn {
     }
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
+            || self.ends.is_some()
             || !(self.decided.is_empty()
                 && self.to_holder.is_empty()
                 && self.events.is_empty()
@@ -209,6 +214,10 @@ impl Cx<'_> {
     pub fn link(&self) -> Option<LinkId> {
         self.model.engine.link_of(self.asked?.id.client)
     }
+    /// The program whose token this is, if Deckhand started it.
+    pub fn child(&self) -> Option<ChildKey> {
+        launch::whose(self.model, self.token.as_ref()?)
+    }
     /// Which run of a client that is. It is the same over every link that it has.
     pub fn client(&self) -> Option<ClientId> {
         self.asked.map(|asked| ClientId(asked.id.client))
@@ -254,6 +263,11 @@ impl Cx<'_> {
             self.model.engine.folders.insert(handle, folder.clone());
         }
     }
+    /// For the end of a name that nobody else may know, as in `task.removing-0123456789abcdef`. Whoever begins something with it stores it
+    /// before, so that a later core can find that.
+    pub fn nonce(&mut self) -> String {
+        hex(&self.io.random()[..8])
+    }
     /// Nobody can guess it.
     pub fn random_secret(&mut self) -> Secret {
         Secret::new(Sha256(self.io.random()).to_string())
@@ -269,6 +283,10 @@ impl Cx<'_> {
     /// An event, for whoever listens. Say it before you take away what it is about: whose that was is noted here.
     pub fn happened(&mut self, what: Happened) {
         self.turn.events.push((About::of(self.model, &what), what));
+    }
+    /// That of an entry of the bell. Whoever is shown the entry hears of it, and nobody else.
+    pub fn rang(&mut self, it: NoticeRow) {
+        self.turn.events.push(About::of_notice(self.model, it));
     }
     /// To one client, after its views.
     pub fn send(&mut self, link: LinkId, message: CoreMessage) {
@@ -313,7 +331,7 @@ impl Cx<'_> {
         let child = match message {
             T::Spawn { .. } | T::Release { .. } => panic!("that is `launch`'s to say"),
             T::Confirm { key, .. } | T::Input { key, .. } | T::CloseInput { key, .. } | T::InputIfIdle { key, .. } | T::Resize { key, .. } | T::Signal { key, .. } | T::Front { key, .. } => Some(*key),
-            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock => None,
+            T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock | T::Keep { .. } => None,
         };
         self.say_to_holder(child, message, effect)
     }

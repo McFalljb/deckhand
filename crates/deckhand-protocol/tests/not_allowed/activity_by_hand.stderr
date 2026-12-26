@@ -1,19 +1,14 @@
-error[E0616]: field `turn` of struct `Activity` is private
+error[E0616]: field `kept` of struct `Activity` is private
  --> tests/not_allowed/activity_by_hand.rs:5:14
   |
-5 |     activity.turn.is = false;
+5 |     activity.kept.turn.at = 0;
   |              ^^^^ private field
 
-error[E0616]: field `tasks` of struct `Activity` is private
+error[E0616]: field `silent` of struct `Activity` is private
  --> tests/not_allowed/activity_by_hand.rs:6:14
   |
-6 |     activity.tasks.all.clear();
-  |              ^^^^^ private field
-  |
-help: a method `tasks` also exists, call it with parentheses
-  |
-6 |     activity.tasks().all.clear();
-  |                   ++
+6 |     activity.silent = None;
+  |              ^^^^^^ private field
 
 error[E0615]: attempted to take value of method `state` on type `&mut Activity`
  --> tests/not_allowed/activity_by_hand.rs:7:14

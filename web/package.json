@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node tests/stand_in.ts && node --test tests/*.test.ts",
+    "test": "node tests/stand_in.ts && node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/results.ts --test-reporter-destination=../target/web-junit.xml tests/*.test.ts",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {

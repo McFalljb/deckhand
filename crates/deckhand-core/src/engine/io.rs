@@ -1,6 +1,7 @@
 //! What the core needs of the world. `deckhand-serve` is the real one; `testing` and the simulator are others.
 
 pub mod files;
+pub mod git;
 
 use std::{any::Any, fmt::Debug, sync::Arc, time::Duration};
 
@@ -15,9 +16,12 @@ use deckhand_protocol::{
     version::Release,
 };
 
-use self::files::Files;
+use self::{
+    files::Files,
+    git::{Git, Ran},
+};
 use crate::{
-    launch::{Look, Looked},
+    launch::{Look, Looked, Run, UsersGit},
     model::{place::Place, rows::Change},
 };
 
@@ -183,8 +187,42 @@ pub struct Stored {
 pub struct Found {
     /// Every row, as `commit` was given it.
     pub rows: Vec<Stored>,
-    /// Commits can be missing at its end: the machine was started anew since the last one, or the store was put back.
+    /// Of the last commit that is in it.
+    pub revision: u64,
+    /// Commits can be missing at its end, as the store itself knows: the machine was started anew since the last one, or it is a
+    /// copy.
     pub may_lack: bool,
+    /// The same as the session holder knows. **Ask it first,** and only then begin: after the first commit nobody can tell any
+    /// more.
+    pub marked: Marked,
+}
+/// What the session holder was told of a store (`Process::stored`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Marked {
+    /// There is no holder, or no core has told it anything.
+    #[default]
+    Nothing,
+    Last(Mark),
+    /// One is there, and doesn't answer, or nobody here can read what it says. That isn't nothing.
+    Unknown,
+}
+impl Marked {
+    /// `mark`: as `Mark::text` made it, or nothing.
+    pub fn read(mark: &[u8]) -> Self {
+        let read = |mark: &str| {
+            let (epoch, revision) = mark.split_once(' ')?;
+            Some(Mark { epoch: epoch.parse().ok()?, revision: revision.parse().ok()? })
+        };
+        if mark.is_empty() { Self::Nothing } else { str::from_utf8(mark).ok().and_then(read).map_or(Self::Unknown, Self::Last) }
+    }
+    /// Whether there was more in the store than now, or it was another one. `now`: `None` for a new store.
+    pub(super) fn knows_of_more(self, now: Option<Mark>) -> bool {
+        match (self, now) {
+            (Self::Nothing, _) => false,
+            (Self::Last(last), Some(now)) => last.epoch != now.epoch || last.revision > now.revision,
+            (Self::Last(_), None) | (Self::Unknown, _) => true,
+        }
+    }
 }
 
 /// Which state of the store something is about. It goes up with every commit.
@@ -192,6 +230,12 @@ pub struct Found {
 pub struct Mark {
     pub epoch: StoreEpoch,
     pub revision: u64,
+}
+impl Mark {
+    /// For the session holder, which keeps it for the next core and doesn't read it: `Marked::read`.
+    pub fn text(self) -> String {
+        format!("{} {}", self.epoch, self.revision)
+    }
 }
 
 pub trait Clock {
@@ -311,6 +355,12 @@ pub trait Outside {
     /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and
     /// the rest is read and thrown away.
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal>;
+    /// Runs a program that changes something and then ends, like a skill's own check: where, with what and for how long at most it was
+    /// told. In a group of its own, as with `look`, which is ended at its end, however that comes. An error: it never began. All else
+    /// is what became of it, and what it said last.
+    fn run(&mut self, run: &Run) -> Result<Ran, Refusal>;
+    /// The user's git, for so long from now on, in all.
+    fn git(&mut self, git: &UsersGit, within: Duration) -> Box<dyn Git>;
     /// Ends this program and all of its process group: it is asked first, and what is there after 5 s is killed. Is this very
     /// one not there any more, nothing is done: its number, and its group's, may be anybody's. `Ok`: it is surely gone, whoever
     /// ended it. An error: something is left of it, **or nobody can tell**. The core doesn't look itself, and asks again later.

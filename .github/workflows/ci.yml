@@ -220,7 +220,8 @@ jobs:
         os: [ubuntu-latest, macos-15]
     name: rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # 13 to 20 minutes today and growing with each lane; a test that hangs is ended by nextest long before
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -234,14 +235,12 @@ jobs:
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - name: Format, Clippy, tests, the CLI's own build, and what the programs load
         run: scripts/check-rust.sh fmt clippy test cli links
-      # Installed by itself, and then started by the runner's own systemd. Until the core serves (W2-D, part 2), the program that
-      # plays it is installed there, which is one of the tests that were built above
+      # Installed by itself, and then started by the runner's own systemd: the program that was built above
       - name: The core as a systemd user unit
         if: runner.os == 'Linux'
         run: |
           tests/linux-systemd-check.sh
-          core=$(cargo test --locked --workspace --all-features --test lifecycle --no-run --message-format json | jq -r 'select(.target.name == "lifecycle") | .executable')
-          tests/linux-systemd-check.sh --real "$core"
+          tests/linux-systemd-check.sh --real
       # which tests passed where, for scripts/check-parity.py --ran
       - uses: actions/upload-artifact@v4
         if: always()
@@ -289,6 +288,15 @@ jobs:
         with: { odin: "false", cef: "false", crates: "true" }
       - name: Typecheck, test and build
         run: cd web && npm ci --no-audit --no-fund && npm run check
+      # which tests passed, for scripts/check-parity.py --ran
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-web
+          path: target/web-junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
 
   pi:
     needs: paths

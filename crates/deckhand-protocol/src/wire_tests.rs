@@ -22,7 +22,7 @@ use crate::{
     json::{self, Json, Typed},
     limits::{
         APP_LINE_BYTES_MAX, APP_PARAMS_BYTES_MAX, CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, DOC_EDIT_BYTES_MAX, DOC_OPS_MAX, FRAME_BYTES_MAX, HELLO_BYTES_MAX, HOST_SETTINGS_BYTES_MAX,
-        IMAGE_SOURCE_BYTES_MAX,
+        IMAGE_SOURCE_BYTES_MAX, WARNINGS_MAX,
     },
     message::{AppEnv, ClientMessage, CoreMessage, Event, Final, FromCore, Waits, WithReply, read_client, read_command, read_core, write},
     number::Count,
@@ -220,6 +220,7 @@ fn a_command_by_itself_is_read_as_the_core_reads_it() {
     let all = [
         r#"{"type":"tab.close","tab":"tab_1"}"#,
         r#"{"type":"tab.close"}"#,
+        r#"{"type":"tab.close","tab":"x"}"#,
         r#"{"type":"tab.close","tab":"tab_1","x":1}"#,
         r#"{"type":"tab.shut"}"#,
         r#"{"type":"tab.close","tab":"tab_1","tab":"tab_2"}"#,
@@ -317,6 +318,14 @@ fn a_command_is_within_its_limits() {
     assert_eq!((read(edit(&[1, DOC_EDIT_BYTES_MAX - 1]).into()), read(edit(&[1, DOC_EDIT_BYTES_MAX]).into())), (Ok(()), refused));
     let image = |bytes: usize| read(DocImage { doc: DocId::here(1), source: "a".repeat(bytes) }.into());
     assert_eq!([image(0), image(1), image(IMAGE_SOURCE_BYTES_MAX), image(IMAGE_SOURCE_BYTES_MAX + 1)], [refused, Ok(()), Ok(()), refused]);
+
+    let ended = |warnings: usize| {
+        let fact = json!({ "fact": "task_ended", "task": "t", "warnings": vec!["w"; warnings] });
+        read_client(&write(&json!({ "type": "command", "id": "req_0000000000000003_0000000000000001_1", "command": { "type": "agent.report", "facts": [fact] } })))
+            .map(drop)
+            .map_err(|bad| bad.refusal.code())
+    };
+    assert_eq!([ended(WARNINGS_MAX), ended(WARNINGS_MAX + 1)], [Ok(()), refused]);
 
     let call = |method: &str, params: &str| read(AppCall { tab: TabId::here(1), method: method.into(), params: Some(serde_json::from_str(params).unwrap()), timeout_ms: None }.into());
     let sized = |bytes: usize| format!(r#"{{"a":"{}"}}"#, "x".repeat(bytes - 8));
@@ -485,7 +494,7 @@ fn a_scope_says_everywhere_or_names_something() {
         (json!({ "type": "skill.adopt", "which": { "source": "/x" } }), false),
         (json!({ "type": "skill.adopt", "which": { "all": true } }), false),
         (json!({ "type": "skill.write", "skill": "review", "op": "add" }), false),
-        (json!({ "type": "skill.write", "skill": "review", "op": "update" }), true),
+        (json!({ "type": "skill.write", "skill": "review", "op": "update", "version": 3 }), true),
         (json!({ "type": "proposal.approve", "proposal": "prop_1" }), true),
     ] {
         assert_eq!(taken(command.clone()).is_ok(), without, "{command}");

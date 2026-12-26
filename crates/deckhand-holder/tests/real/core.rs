@@ -294,7 +294,10 @@ impl Core {
         assert_eq!(sock::send(self.socket.as_ref().unwrap(), &frame, &[lock.as_fd()]).unwrap(), frame.len());
     }
 
-    pub fn start(&mut self, rig: &mut Rig, key: u64, launch: Launch) -> i32 {
+    pub fn start(&mut self, rig: &mut Rig, key: u64, mut launch: Launch) -> i32 {
+        if launch.argv[0] == "/bin/sh" {
+            launch.argv.push(rig.text("sh")); // (what it calls itself: the guard goes by the place's name)
+        }
         self.spawn(key, launch);
         self.until("it runs", |core| !matches!(core.kids[&key].process(), Process::Starting));
         let kid = &self.kids[&key];

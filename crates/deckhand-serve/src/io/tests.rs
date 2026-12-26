@@ -33,7 +33,7 @@ impl MessageBus for Nobody {
     fn frame(&mut self, _: LinkId, _: Vec<u8>) -> Sent {
         Sent::Yes
     }
-    fn flows(&self, _: LinkId) -> bool {
+    fn flows(&self, _: LinkId, _: usize) -> bool {
         true
     }
     fn no_views(&mut self, _: LinkId) {}
@@ -59,6 +59,7 @@ fn world(data: &std::path::Path, marks: &Told) -> World<Nobody, Told> {
     let (waker, _) = wake::pair().unwrap();
     World {
         store: Store::of(data),
+        found: None,
         workers: Workers::new(Places { data: data.into(), ..Places::default() }, Trash::Folder(data.join("Trash")), waker),
         logs: Logs::new(data, &data.join("run")),
         bus: Nobody,
@@ -75,6 +76,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
     let start = || {
         let setup = Setup {
             home: Place::new("/home/ada").unwrap(),
+            home_said: None,
             name: text("desk"),
             os: text("linux"),
             arch: text("x86_64"),
@@ -84,6 +86,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             window: Sha256([7; 32]),
             large_view: FRAME_BYTES_MAX as usize,
             installed: None,
+            temporary: vec![],
             socket: Place::new("/run/core.sock").unwrap(),
         };
         let mut core = Core::start(Box::new(world(data.path(), &marks)), setup).unwrap();

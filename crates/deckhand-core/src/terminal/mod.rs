@@ -24,7 +24,7 @@ use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
     attach::Attached,
     launch::Size,
-    message::{Code, ToCore},
+    message::{Code, ToCore, ToHolder},
     record::{ChildRecord, Process, Step},
 };
 use deckhand_protocol::{
@@ -45,8 +45,14 @@ pub use viewers::{attach, detach, flows, goes_on, said_on, scrolls_down};
 use vt::{Read, Vt};
 
 use crate::{
-    engine::{Cx, LinkId, command::stubs, io::ProcessId, links},
+    engine::{
+        Cx, LinkId,
+        command::stubs,
+        io::{Effect, ProcessId},
+        links,
+    },
     model::{self, Domain, Model, rows::state},
+    settings,
 };
 
 state! {
@@ -117,8 +123,10 @@ pub enum Fate {
 }
 impl Domain for Terminals {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let model::News::Links(links::News::Went(link)) = news {
-            viewers::went(cx, *link);
+        match news {
+            model::News::Links(links::News::Went(link)) => viewers::went(cx, *link),
+            model::News::Settings(settings::News::KeepSessions(_)) if cx.model.terminal.holder().is_some() => says_whether_to_keep(cx),
+            _ => {}
         }
     }
     fn check(model: &Model) {
@@ -141,8 +149,16 @@ impl Sole {
 
 // ---- the session holder. What a child prints is W2-E's to add.
 
+/// Whether the children go on once this core is gone. The holder hears it when the store has it, and first of all on each link:
+/// what it was told on another one may be from before.
+fn says_whether_to_keep(cx: &mut Cx<'_>) {
+    let sessions = cx.model.settings.keeps_sessions();
+    cx.tell_holder(Sole(()), &ToHolder::Keep { sessions }, Effect::Writes).expect("it always fits");
+}
+
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model.terminal.holder.insert((), it.instance);
+    says_whether_to_keep(cx);
     let children = it.children.iter().map(|(key, _, record)| (*key, fate(record))).collect();
     cx.tell(News::Attached { holder: it.instance, children });
     for (key, _, record) in &it.children {

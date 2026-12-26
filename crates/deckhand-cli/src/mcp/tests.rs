@@ -498,6 +498,24 @@ fn waiting_for_the_first_welcome_also_has_a_bound() {
     }
 }
 
+/// Its answers would lie here as long as they are, however few they are, and a harness that reads would be taken for one that doesn't.
+#[test]
+fn what_an_answer_says_again_has_a_bound() {
+    let mut server = Server::new(CLAUDE, LIMITS);
+    let huge = "x".repeat(LIMITS.untaken + 1);
+    let [Do::Look(first)] = server.takes(Came::Again)[..] else { panic!("it looks") };
+    assert!(server.takes(line(1, "initialize", &json!({ "protocolVersion": "1" }))).is_empty());
+    assert!(server.takes(line(2, "initialize", &json!({ "protocolVersion": huge }))).is_empty());
+    let has = || Ok(offers(CLAUDE, "tab_agent", &[]));
+    let [Do::Look(second)] = server.takes(Came::Looked(first, has()))[..] else { panic!("a later one is asked for") };
+    assert_eq!(written(&server.takes(Came::Looked(second, has()))).unwrap()["result"]["protocolVersion"], "1");
+    assert!(server.takes(Came::Line(json!({ "id": huge, "method": "ping" }).to_string().into_bytes())).is_empty());
+    let begun = written(&server.takes(Came::Wrote)).unwrap();
+    assert!(begun["id"] == 2 && begun["result"]["protocolVersion"] == "2025-06-18", "{begun}");
+    let error = written(&server.takes(Came::Wrote)).unwrap();
+    assert!(error["id"].is_null() && error["error"]["code"] == -32600 && !server.is_deaf(), "{error}");
+}
+
 #[test]
 fn one_answer_is_not_a_backlog() {
     let mut server = Server::new(CLAUDE, Limits { untaken: LINE_MIN, ..LIMITS });

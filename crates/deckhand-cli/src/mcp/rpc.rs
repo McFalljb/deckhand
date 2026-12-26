@@ -15,6 +15,8 @@ use crate::edge;
 
 /// So many bytes a line has at most.
 pub const LINE_MAX: usize = 16 << 20;
+/// And an answer says so many bytes of it again at most: of its `id`, and of the version.
+const AGAIN_MAX: usize = 4 << 10;
 /// The MCP that is spoken with whoever doesn't say theirs. What is used of it here is the same in every version.
 const VERSION: &str = "2025-06-18";
 
@@ -93,13 +95,13 @@ pub fn read(line: &[u8]) -> Said {
         (None, Some(_)) => return Said::Nothing,
         // (the answer to what nobody asked)
         (_, None) if fields.contains_key("result") || fields.contains_key("error") => return Said::Nothing,
-        (id, method) => (id.and_then(Id::of).filter(|id| edge::may_say(&id.0).is_ok()), method),
+        (id, method) => (id.and_then(Id::of).filter(|id| id.0.len() <= AGAIN_MAX && edge::may_say(&id.0).is_ok()), method),
     };
-    let (Some(id), Some(method)) = (id, method) else { return nameless(NO_REQUEST, "A request has a `method`, and an `id` that is a text or a number.") };
+    let (Some(id), Some(method)) = (id, method) else { return nameless(NO_REQUEST, "A request has a `method`, and an `id` that is a short text or a number.") };
     let asks = match (method.as_str(), edge::may_say(&String::from_utf8_lossy(line)).err()) {
         ("tools/call", Some(why)) => Asks::Unsaid(why),
         (_, Some(why)) => Asks::Wrong(Mistake(NO_PARAMS, why)),
-        ("initialize", None) => Asks::Begin(text(params.get("protocolVersion")).unwrap_or_else(|| VERSION.into())),
+        ("initialize", None) => Asks::Begin(text(params.get("protocolVersion")).filter(|it| it.len() <= AGAIN_MAX).unwrap_or_else(|| VERSION.into())),
         ("tools/list", None) => Asks::List,
         ("ping", None) => Asks::Ping,
         ("tools/call", None) => match text(params.get("name")) {

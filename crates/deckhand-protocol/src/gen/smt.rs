@@ -220,7 +220,11 @@ fn authority() -> String {
         example(command, role, opens_tabs, &Bounds { confinement, shell, ..all_of(level, control, reach, capability, act) }, target)
     });
     let mut examples: Vec<_> = by_chance.collect();
-    // One command has a rule of its own, and chance doesn't get there.
+    // Two commands have a rule of their own, and chance doesn't get there.
+    for (confinement, shell) in Confinement::ALL.iter().flat_map(|confinement| [false, true].map(|shell| (*confinement, shell))) {
+        let to = Bounds { confinement, shell, ..all_of(Level::Free, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow) };
+        examples.extend(all_facts(About::App).into_iter().map(|is| example(CommandName::AppRestart, AgentRole::TabAgent, false, &to, Target::new(Reach::OwnSession, is))));
+    }
     for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(move |level| (*role, *level))) {
         let to = all_of(level, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow);
         examples.extend(all_facts(About::HarnessSetting).into_iter().map(|is| example(CommandName::AgentConfigure, role, false, &to, Target::new(Reach::AllLocal, is))));

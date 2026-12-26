@@ -141,9 +141,12 @@ impl Domain for Probe {
         }
     }
 }
-/// Whose program the row `child.2` or `child.u/web` names: that of tab 2, or of a service.
+/// Whose program the row `child.2`, `child.agent-3` or `child.u/web` names: that of tab 2, of agent 3 without a tab, or of a service.
 pub fn owner(row: &str) -> launch::Owner {
     let (_, whose) = row.split_once('.').expect("a kind and an owner");
+    if let Some(agent) = whose.strip_prefix("agent-") {
+        return launch::Owner::Agent(AgentId::here(agent.parse::<u64>().unwrap()));
+    }
     whose.parse::<u64>().map_or_else(|_| launch::Owner::Service(ServiceId::named(whose).unwrap()), |tab| launch::Owner::Tab(TabId::here(tab)))
 }
 /// Whose agent a script starts.
@@ -178,6 +181,7 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         L::Runs { child, owner, program } => (*child, owner, format!("runs {} {}", program.pid, program.started), Ok(())),
         L::Failed { child, owner, why } => (*child, owner, format!("failed {}", why.code()), Err(why.clone())),
         L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
+        L::Gone(_) => return,
     };
     let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
     cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
@@ -195,7 +199,7 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         (L::Runs { .. }, None) => return,
         (L::Over { .. }, None) if rows.get(&"keeps".into()).is_some() => return,
         (L::Over { .. }, _) => Some(child),
-        (L::Failed { .. }, _) => None,
+        (L::Failed { .. } | L::Gone(_), _) => None,
     };
     rows.remove(&name);
     goes.into_iter().for_each(|child| launch::let_go(cx, child));

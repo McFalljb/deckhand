@@ -716,6 +716,21 @@ impl Desk {
         self.core.look_whether_it_rests();
         self.check();
     }
+    /// The same for what can be refused. Then nothing of it was done.
+    pub fn tries<T>(&mut self, what: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let mut came = None;
+        let run = |cx: &mut Cx<'_>| {
+            let it = what(cx);
+            let told = it.as_ref().map(|_| Told::Later).map_err(Refusal::clone);
+            came = Some(it);
+            told
+        };
+        self.core.unit(None, run).unwrap();
+        self.core.go_on_with_all().unwrap();
+        self.core.look_whether_it_rests();
+        self.check();
+        came.expect("what the test does or claims in here is wrong")
+    }
     /// Something that the world did, whatever the disk says: it can't be undone.
     pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
         self.core.news(None, what).unwrap();

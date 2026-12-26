@@ -131,6 +131,8 @@ pub enum News {
         owner: Owner,
         exit: Option<Exit>,
     },
+    /// Of one that was to end, whoever still wants it, there is surely none any more: `may_run` says no from now on.
+    Gone(ChildKey),
 }
 
 /// Whether there can be a program of a start.
@@ -170,6 +172,10 @@ pub fn whose(model: &Model, token: &Sha256) -> Option<ChildKey> {
 pub fn users_environment(cx: &mut Cx<'_>, users: UsersOwn) {
     cx.model.launch.users.insert((), Arc::new(users));
 }
+/// What the user has in their environment under this name, like the `PATH` on which their programs are.
+pub fn users_have<'a>(model: &'a Model, name: &str) -> Option<&'a str> {
+    model.launch.users.get(&())?.get(name).map(|is| &**is)
+}
 fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
     cx.model.launch.users.get(&()).cloned().ok_or_else(|| why::not_now("Deckhand doesn't know the environment of your shell yet."))
 }
@@ -180,16 +186,9 @@ fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
 /// request passes the refusal on, and whoever wants something by itself is called again in `due`. For the same reason a `hear`
 /// can't start anything, if it is the world that did something: that can't be undone, and the drive may lack the record.
 pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
-    let LaunchPlan { spec, role, placement, speaks } = plan;
-    if let Placement::Sandbox(_) = placement {
-        return Err(Refusal::new(ErrorCode::NoSandbox, "Deckhand can't start anything in a sandbox yet."));
-    }
-    if cx.has_happened() {
-        return Err(why::not_now("Something has just happened. What follows from it is started afterwards."));
-    }
-    let holder = cx.model.terminal.holder().filter(|_| cx.holder_has_room());
-    let holder = holder.ok_or_else(|| why::not_now("The part of Deckhand that holds the programs can't start one just now."))?;
-    let (users, child) = (users(cx)?, cx.new_child());
+    let (holder, users) = is_ready(cx, &plan)?;
+    let LaunchPlan { spec, role, speaks, .. } = plan;
+    let child = cx.new_child();
     let (mut own, mut token) = (BTreeMap::new(), None);
     if let Some(Speaks { speaker, tab, session }) = speaks {
         let caller = speaks_as(cx.model, speaker)?;
@@ -208,6 +207,26 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
     let boot = Some(cx.model.engine.boot().into());
     cx.model.launch.starts.insert(child, Start { owner, how: How::Sent, holder, epoch, boot, token });
     Ok(child)
+}
+/// Whether `start` would do it just now, for whoever ends another program first. Nothing has begun.
+pub fn could(cx: &Cx<'_>, plan: LaunchPlan) -> Result<(), Refusal> {
+    let (_, users) = is_ready(cx, &plan)?;
+    if let Some(Speaks { speaker, .. }) = plan.speaks {
+        speaks_as(cx.model, speaker)?;
+    }
+    plan.spec.launch(&users, BTreeMap::new(), plan.role, cx.installed()).map(drop)
+}
+/// The holder that would start it, and the environment that it would have.
+fn is_ready(cx: &Cx<'_>, plan: &LaunchPlan) -> Result<(Instance, Arc<UsersOwn>), Refusal> {
+    if let Placement::Sandbox(_) = plan.placement {
+        return Err(Refusal::new(ErrorCode::NoSandbox, "Deckhand can't start anything in a sandbox yet."));
+    }
+    if cx.has_happened() {
+        return Err(why::not_now("Something has just happened. What follows from it is started afterwards."));
+    }
+    let holder = cx.model.terminal.holder().filter(|_| cx.holder_has_room());
+    let holder = holder.ok_or_else(|| why::not_now("The part of Deckhand that holds the programs can't start one just now."))?;
+    Ok((holder, users(cx)?))
 }
 /// Whether there can still be a program of this start, whoever wants it: what it wrote to can be somebody else's only at `No`.
 /// (Not of a service: its lock says that.)
@@ -233,10 +252,10 @@ pub fn end(cx: &mut Cx<'_>, child: ChildKey) {
 /// The user goes on without knowing whether it still runs. Of anything else nothing is given up.
 pub fn given_up(cx: &mut Cx<'_>, child: ChildKey) {
     if may_run(cx.model, child) == MayRun::NobodyKnows {
-        to_end::gone(cx, child);
         let is_it = |key: Option<&ChildKey>| key == Some(&child);
         cx.model.launch.to_end.let_go_of(is_it);
         cx.model.launch.starts.let_go_of(is_it);
+        to_end::gone(cx, child);
         // (it may have one whose record can't be read)
         if cx.model.terminal.holder().is_some() {
             cx.release_child(Sole(()), child);

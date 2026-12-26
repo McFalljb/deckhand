@@ -419,28 +419,28 @@ impl Seen {
             state = state.replace(&child.get().to_string(), &format!("start {n}"));
         }
         state = state.replace(model.engine.boot(), "now");
-        self.tokens(state)
+        tokens_by_place(&state)
     }
-    /// (A token is another one each time: here it is its place among all of them.)
-    fn tokens(&self, state: String) -> String {
-        let is_token = |word: &str| word.len() == 64 && word.bytes().all(|it| it.is_ascii_hexdigit());
-        let mut seen: Vec<String> = vec![];
-        let mut named = String::new();
-        for word in state.split_inclusive(|it: char| !it.is_ascii_alphanumeric()) {
-            let (word, end) = word.split_at(word.trim_end_matches(|it: char| !it.is_ascii_alphanumeric()).len());
-            if is_token(word) {
-                let n = seen.iter().position(|it| it == word).unwrap_or(seen.len());
-                if n == seen.len() {
-                    seen.push(word.into());
-                }
-                named += &format!("token {n}");
-            } else {
-                named += word;
+}
+/// (A token is another one each time: here it is its place among all of them.)
+pub(crate) fn tokens_by_place(state: &str) -> String {
+    let is_token = |word: &str| word.len() == 64 && word.bytes().all(|it| it.is_ascii_hexdigit());
+    let mut seen: Vec<String> = vec![];
+    let mut named = String::new();
+    for word in state.split_inclusive(|it: char| !it.is_ascii_alphanumeric()) {
+        let (word, end) = word.split_at(word.trim_end_matches(|it: char| !it.is_ascii_alphanumeric()).len());
+        if is_token(word) {
+            let n = seen.iter().position(|it| it == word).unwrap_or(seen.len());
+            if n == seen.len() {
+                seen.push(word.into());
             }
-            named += end;
+            named += &format!("token {n}");
+        } else {
+            named += word;
         }
-        named
+        named += end;
     }
+    named
 }
 
 struct Search {

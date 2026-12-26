@@ -282,7 +282,7 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("rights", "a profile says what an agent started with it may do"),
     ("flags", "only the user and their scripts give a harness more flags: with them it starts other programs, and asks less"),
     ("launch_revision", "what starts an agent for its integration fills it in"),
-    ("use_default_for_now", "the user decides that, when what their project chose is gone"),
+    ("use_default_for_now", "the user decides that, when what their project chose can't be read"),
     ("copy", "it is for the user's clipboard"),
     ("required_tools", "a profile names them"),
     ("group", "for a client in which somebody types"),

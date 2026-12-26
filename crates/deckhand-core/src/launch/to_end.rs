@@ -21,7 +21,7 @@ use deckhand_holder_wire::{ChildKey, Instance, Moment};
 use deckhand_protocol::{command::desk::Done, error::Refusal};
 use serde::{Deserialize, Serialize};
 
-use super::{How, Launches, Owner, Sole, Start};
+use super::{How, Launches, News, Owner, Sole, Start};
 use crate::{
     engine::{
         Cx, Outcome, Step, Unasked,
@@ -90,8 +90,11 @@ fn waits(cx: &mut Cx<'_>, child: ChildKey, so_long: Duration) {
     stands(cx, child, Ending::Waits(until));
 }
 pub(super) fn gone(cx: &mut Cx<'_>, child: ChildKey) {
-    cx.model.launch.to_end.remove(&child);
+    let was_to_end = cx.model.launch.to_end.remove(&child).is_some();
     cx.model.launch.endings.remove(&child);
+    if was_to_end {
+        cx.tell(News::Gone(child));
+    }
 }
 fn not_said(launches: &Launches) -> Vec<(ChildKey, Instance)> {
     launches.to_end.iter().filter_map(|(child, which)| if let Which::NotSaid { holder, .. } = which { Some((*child, *holder)) } else { None }).collect()

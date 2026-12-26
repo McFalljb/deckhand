@@ -1,6 +1,6 @@
 //! What a start promises, judged by the session holder's own list of what it was asked and what it ran.
 
-mod orders;
+pub(crate) mod orders;
 
 use deckhand_holder_wire::{ChildKey, message::Code, record::Step as At};
 use deckhand_protocol::{

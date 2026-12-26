@@ -35,7 +35,7 @@ use deckhand_protocol::{
     view::AskRow,
 };
 
-pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, known, mute, prompted, stops, taken_over, warned, was_read};
+pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, is_linked, is_there, known, mute, prompted, stops, taken_over, warned, was_read};
 pub use news::{seen as news_seen, tell};
 #[cfg(test)]
 pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;

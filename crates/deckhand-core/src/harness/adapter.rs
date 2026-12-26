@@ -1,0 +1,197 @@
+//! What Deckhand has to know of a coding agent's program to start it and to speak with it. Each has an adapter, in a domain above this
+//! one, and a line in `ADAPTERS` (`tables.rs`).
+//!
+//! **What is so for every start of a harness is data (`Facts`). What it can't do is a value there, with its reason in words,** and
+//! whoever wants it is refused with that before anything has begun. Four things are done by functions, and each has one caller:
+//!
+//! | | | Asked by |
+//! |---|---|---|
+//! | `facts` | what is always so | everybody here |
+//! | `plan` | the arguments of one start. It is pure: the same is always the same | `start`, `could` |
+//! | `find` | which conversations are on the disk. It only looks, on a worker | `looks`; the history (`sessions`) |
+//! | `act` | gives a prompt, interrupts, reloads. It acts, once | `tell` |
+
+use std::collections::BTreeMap;
+
+use deckhand_protocol::{
+    activity::Reporter,
+    agent::Confinement,
+    error::{ErrorCode, Refusal},
+    id::{AgentId, ConversationId},
+    text::{HarnessId, Line, Text, Wall},
+    version::Release,
+};
+
+use super::{Program, Wish};
+use crate::{
+    activity::Account,
+    engine::{Cx, On, io::Outside},
+    model::place::Place,
+    tables::ADAPTERS,
+};
+
+pub trait Harness: Sync {
+    fn facts(&self) -> &'static Facts;
+    /// All that is this harness's own of a start. The program, its folder and its token aren't: `start` adds them.
+    fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
+    /// `home`: the folder of the account.
+    fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found;
+    /// Only `tell` calls it, and has asked before whether that can be. What came of it comes.
+    fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal>;
+}
+
+/// What is so of a harness, whoever starts it and however.
+pub struct Facts {
+    /// Its `HarnessId`.
+    pub harness: &'static str,
+    /// What the user calls it.
+    pub name: &'static str,
+    /// The name of its program's file.
+    pub program: &'static str,
+    /// Where it keeps everything if no account says otherwise, from the user's home folder.
+    pub home: &'static str,
+    /// How it can be run. The first is taken that is as wished, and that the installed release has.
+    pub ways: &'static [Way],
+    /// One that isn't here counts as one that weakens.
+    pub flags: &'static [Flag],
+}
+/// One way to run it.
+#[derive(Debug, PartialEq)]
+pub struct Way {
+    /// Somebody can sit at it. Else Deckhand reads what it prints.
+    pub terminal: bool,
+    /// The first release that has this way.
+    pub from: Release,
+    pub reporter: Reporter,
+    pub can: Cans,
+}
+/// What can be had of an agent that runs in this way.
+#[derive(Debug, PartialEq)]
+pub struct Cans {
+    // when it starts
+    pub goes_on: Can,
+    pub copies: Can,
+    /// `NotYet`: it takes one once it runs, and whoever starts it has it until then (`Begun::prompt`).
+    pub first_prompt: Can,
+    pub model: Can,
+    pub thinking: Can,
+    // while it runs
+    pub prompt: Can,
+    pub interrupt: Can,
+    pub reload: Can,
+    pub rename: Can,
+    /// It goes on with another model.
+    pub switch: Can,
+}
+/// In words for the user, as a whole sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Can {
+    Yes,
+    /// It will be able to, by itself.
+    NotYet(&'static str),
+    No(&'static str),
+}
+impl Can {
+    pub(super) fn or_refused(self) -> Result<(), Refusal> {
+        match self {
+            Self::Yes => Ok(()),
+            Self::NotYet(why) => Err(Refusal::new(ErrorCode::NotNow, why)),
+            Self::No(why) => Err(Refusal::new(ErrorCode::Unsupported, why)),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Flag {
+    /// As it is written, like `--model`.
+    pub name: &'static str,
+    pub means: Means,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Means {
+    /// Deckhand gives it itself, from what stands in a wish. Nobody else does.
+    Ours,
+    /// Whoever sees it, and whoever gives it, nothing can come of that.
+    Safe,
+    /// With it the agent asks less, or may more.
+    Weakens,
+}
+
+/// What an adapter goes by: the wish, and what was found and decided about it.
+pub struct Ready<'a> {
+    pub wish: &'a Wish,
+    pub way: &'static Way,
+    pub program: &'a Program,
+    /// `None`: the harness's own home.
+    pub account: Option<&'a Account>,
+    /// What it is given with the start. (One that it takes only later isn't here.)
+    pub prompt: Option<&'a Text>,
+    /// It is to be kept from this, and is to have no shell if that says so. If the harness can't, the adapter needn't say it: what it
+    /// says in `Own` is compared.
+    pub confine: Confinement,
+    pub shell: bool,
+    /// A name for a conversation that nobody ever had, for a harness that lets others choose it: a UUID.
+    pub fresh: &'a str,
+}
+pub struct Own {
+    /// No secret is in them: every program of the user's can read them.
+    pub args: Vec<String>,
+    /// A variable that it is given, or that it mustn't have.
+    pub sets: BTreeMap<String, Option<String>>,
+    /// The conversation that will run in it. `None`: the harness chooses the name itself, and the first report says it.
+    pub conversation: Option<ConversationId>,
+    /// What it is kept from, started like that.
+    pub confinement: Confinement,
+    /// It can run commands.
+    pub shell: bool,
+}
+
+/// What can be wanted of an agent that runs.
+#[derive(Clone, PartialEq)]
+pub enum Do {
+    Prompt(Text),
+    Interrupt,
+    /// It reads its settings and extensions once more.
+    Reload,
+    Rename(Line),
+    Model(Line),
+}
+
+pub enum Which<'a> {
+    One(&'a ConversationId),
+    All,
+}
+/// What is on the disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub them: Vec<Conversation>,
+    /// An error: something couldn't be looked at. **So one that isn't among `them` may be there all the same.**
+    pub whole: Result<(), Refusal>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conversation {
+    pub conversation: ConversationId,
+    /// Where its agent worked.
+    pub folder: Option<Place>,
+    pub began: Option<Wall>,
+}
+
+/// The adapter of a harness.
+pub fn of(harness: &HarnessId) -> Result<&'static dyn Harness, Refusal> {
+    let its = ADAPTERS.iter().find(|it| it.facts().harness == harness.as_str());
+    its.copied().ok_or_else(|| Refusal::new(ErrorCode::Unsupported, format!("This Deckhand can't start {harness}.")))
+}
+impl Facts {
+    /// The flag's name in this word, if it is one: never what is behind a `=`.
+    fn flag(word: &str) -> Option<&str> {
+        word.starts_with('-').then(|| word.split_once('=').map_or(word, |(name, _)| name))
+    }
+    fn means(&self, name: &str) -> Means {
+        self.flags.iter().find(|flag| flag.name == name).map_or(Means::Weakens, |flag| flag.means)
+    }
+    /// Refuses flags that are Deckhand's to give. **Never with what stands behind one:** that can be a secret.
+    pub(super) fn takes(&self, flags: &[String]) -> Result<(), Refusal> {
+        let ours = flags.iter().filter_map(|word| Self::flag(word)).find(|name| self.means(name) == Means::Ours);
+        ours.map_or(Ok(()), |name| Err(Refusal::new(ErrorCode::BadArguments, format!("Deckhand gives {} its `{name}` itself.", self.name))))
+    }
+}

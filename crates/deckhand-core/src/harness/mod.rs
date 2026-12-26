@@ -1,23 +1,70 @@
 //! What every coding agent has in common: the adapter trait, detection, install, launch flags, accounts and fallbacks.
+//!
+//! | Who | Calls |
+//! |---|---|
+//! | whoever wants an agent: a command, a job, Atlas | `looks`, then `start` in its step (`start.rs`); `warns` in its `Handle::warns` |
+//! | whoever starts one again | `could`, then `launch::end`, and `start` once that one is gone |
+//! | whoever wants something of one that runs | `can`, `tell` |
+//! | whoever has to know what one runs with | `started` |
+//! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS`. `beside`, if it needs a second program |
 
+mod adapter;
 mod manifest;
+#[cfg(test)]
+mod proofs;
+#[cfg(test)]
+pub(crate) mod scripted;
+mod start;
+mod started;
 
-use deckhand_protocol::view::{SettingsView, StartView, StatusView, ToolsView};
+use deckhand_protocol::{
+    id::AgentId,
+    view::{SettingsView, StartView, StatusView, ToolsView},
+};
+
+pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Way, Which};
+pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, could, looks, start, warns};
+pub use started::{Started, beside, can, started, tell};
 
 use crate::{
-    engine::command::stubs,
-    model::{Domain, rows::state},
+    activity,
+    engine::{Cx, command::stubs},
+    launch,
+    model::{self, Domain, Model, rows::state},
     views::See,
 };
 
 state! {
-    pub struct Harness {}
+    pub struct Harnesses {
+        /// What each agent was started with last.
+        started: Kept<AgentId, Started> = "started",
+    }
 }
 #[derive(Debug)]
 pub enum News {}
-impl Domain for Harness {}
+impl Domain for Harnesses {
+    /// (Of a program from before the machine was started anew it is certain only now.)
+    fn start(cx: &mut Cx<'_>) {
+        started::sweeps(cx);
+    }
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        use launch::News as L;
+        match news {
+            model::News::Activity(activity::News::Saw { agent, seen }) => {
+                if let Some(it) = &seen.conversation {
+                    started::is_in(cx, *agent, &it.conversation);
+                }
+            }
+            model::News::Activity(activity::News::Gone(_)) | model::News::Launches(L::Failed { .. } | L::Over { .. } | L::Gone(_)) => started::sweeps(cx),
+            _ => {}
+        }
+    }
+    fn check(model: &Model) {
+        started::check(model);
+    }
+}
 
-pub fn start(_: &See<'_>) -> Option<StartView> {
+pub fn in_start(_: &See<'_>) -> Option<StartView> {
     None
 }
 pub fn tools(_: &See<'_>) -> Option<ToolsView> {

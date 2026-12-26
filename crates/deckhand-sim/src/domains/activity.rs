@@ -234,8 +234,8 @@ impl Activity {
             // (another holder came, and hasn't got its program)
             self.has_another_program(run);
         }
-        // (a full disk doesn't take it)
-        (run.is_here(AGENT) && activity::does(run.desk.model(), agent()).is_some()).then_some(())
+        // (a full disk takes neither the agent nor its next program)
+        (run.is_here(AGENT) && activity::does(run.desk.model(), agent()).is_some() && !self.is_over(run, self.program)).then_some(())
     }
     fn is_over(&self, run: &Run, program: u64) -> bool {
         program < self.program || matches!(activity::does(run.desk.model(), agent()), Some((ActivityState::Exited(_), _)))

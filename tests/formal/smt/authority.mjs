@@ -255,7 +255,10 @@ export async function authority(table = load('authority')) {
   await p.caught('a job that can do more than its author, without that rule', world, lasting('lasting'));
   await p.sometimes('on Free it does not ask', world, any((row) => (row.about === 'job_text' ? And(t.beyond_author, agent(row, r, t).eq(ALLOW)) : no)));
 
-  // (one that goes on with a prompt is asked about as a message, too: `sessions` in the core)
+  // (a row about a `new_agent` can't say whether it is Atlas. The only message among them is one with which an agent goes on, and for that
+  // `sessions` in the core asks what `agent.send` would be told, too)
+  const unsaid = commands.filter(([, row]) => row.act === 'message_agent' && !FACTS[row.about].includes('atlas')).map(([name, row]) => `${name} about a ${row.about}`);
+  if (`${unsaid}` !== 'agent.resume about a new_agent') throw new Error(`authority: these messages don't say whether they are to Atlas: ${unsaid}`);
   const writes = (off) => among('a message', (row) => row.act === 'message_agent' && FACTS[row.about].includes('atlas'), (row) => And(t.atlas, r.level.eq(on('level', 'strict')), agent(row, r, t, off).gt(REFUSE)));
   await p.never('on Strict no agent writes to Atlas', world, writes());
   await p.caught('on Strict no agent writes to Atlas, without that rule', world, writes('atlas'));

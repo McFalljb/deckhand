@@ -31,7 +31,7 @@ use super::{
     membership::not_now,
     no_session, no_tab,
     panes::{meant, own_session},
-    start::{Start, drops, fell, is_at_it, is_starting, is_there, may_tell, plain},
+    start::{Start, cancelled, drops, fell, is_at_it, is_starting, is_there, may_tell, plain},
     works_in,
 };
 use crate::{
@@ -71,9 +71,9 @@ pub struct Its {
     /// The name that whoever started it gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<Line>,
-    /// Who that is: for anybody else it is no name.
+    /// The agent whose name for it that is. Without one it is that of the user and their programs, who have one list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    whose: Option<Caller>,
+    whose: Option<AgentId>,
 }
 pub(super) fn its(model: &Model, tab: TabId) -> Option<&Its> {
     model.sessions.tab(tab).ok()?.agent.as_ref()
@@ -124,7 +124,7 @@ impl Where {
             (None, None) => OpenIn { folder: workspace::chats(cx.model).cloned().ok_or_else(|| not_now("Deckhand doesn't know yet where chats run."))?, project: None, alone: true },
         };
         let is_own = session.is_some() && session == own_session(cx);
-        let own = if let Caller::Agent { agent, .. } = cx.caller { policy::origin(cx.model, agent).and_then(|origin| origin.project) } else { None };
+        let own = whose(cx).and_then(|agent| policy::origin(cx.model, &agent)?.project);
         let at = if is_own { Reach::OwnSession } else { policy::between(cx.model, own, open.project) };
         Ok(Self { session, open, at, named: None })
     }
@@ -175,10 +175,13 @@ fn whereto(it: &AgentStart, cx: &Cx<'_>) -> Result<Where, Refusal> {
     };
     at?.within(cx, it.folder.as_ref())
 }
+fn whose(cx: &Cx<'_>) -> Option<AgentId> {
+    if let Caller::Agent { agent, .. } = cx.caller { Some(*agent) } else { None }
+}
 /// The one that whoever asks calls so, if they are shown it. (One that they have just had start is theirs before anybody is.)
 fn there(it: &AgentStart, cx: &Cx<'_>) -> Option<(TabId, AgentId)> {
     let is_it = |its: &Its| {
-        let is_theirs = it.key.is_some() && its.key == it.key && its.whose.as_ref() == Some(cx.caller);
+        let is_theirs = it.key.is_some() && its.key == it.key && its.whose == whose(cx);
         let is_shown = || activity::is_shown(&cx.see(), its.agent) || !activity::is_there(cx.model, its.agent);
         is_theirs && is_shown() && is_at_it(cx.model, its.agent).is_err()
     };
@@ -219,7 +222,7 @@ impl Step for InFolder {
             return Ok(is_there(cx, tab, agent)?.into());
         }
         let mut at = whereto(&it, cx)?;
-        workspace::is_part_of(cx.model, &at.open, &folder, at.session.is_none())?;
+        workspace::is_part_of(cx.model, &at.open, &folder)?;
         at.open.folder = folder;
         begins(it, at, cx)
     }
@@ -237,8 +240,7 @@ fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
     let title = title.filter(|title| !title.as_str().is_empty()).map(|title| Title { text: Words::new(title.as_str()), by_user });
     let agent = cx.new_id();
     let shown = title.as_ref().map_or_else(|| Words::new(it.harness.as_str()), |title| title.text.clone());
-    let whose = it.key.is_some().then(|| cx.caller.clone());
-    let tab = at.makes(cx, shown, Its { agent, next: None, talked: false, key: it.key, whose })?;
+    let tab = at.makes(cx, shown, Its { agent, next: None, talked: false, key: it.key, whose: whose(cx) })?;
     let (by_hand, placement) = (cx.caller.is_user(), it.placement.unwrap_or(Placement::Host));
     // (`about` has refused flags from anybody else)
     let gives_flags = by_hand || *cx.caller == (Caller::Script {});
@@ -358,8 +360,7 @@ impl Handle for AgentStop {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let agent = find(cx, self.agent)?;
         let (was_starting, tab) = (is_starting(cx.model, agent), tab_of(cx.model, agent));
-        let why = Refusal::new(ErrorCode::Cancelled, "It was ended before it ran.");
-        drops(cx, agent, &why);
+        drops(cx, agent, &cancelled());
         let sessions = &mut cx.model.sessions;
         sessions.later.remove(&agent);
         sessions.first.remove(&agent);
@@ -367,7 +368,7 @@ impl Handle for AgentStop {
         let all: Vec<_> = its.into_iter().flatten().filter(|child| launch::may_run(cx.model, *child) != MayRun::No).collect();
         if all.is_empty() {
             let tab = tab.filter(|_| was_starting).ok_or_else(|| Refusal::new(ErrorCode::AlreadyDone, "It has ended already."))?;
-            fell(cx, tab, &why);
+            fell(cx, tab, &cancelled());
         }
         activity::stops(cx, agent, cx.caller.clone());
         all.into_iter().for_each(|child| launch::end(cx, child));

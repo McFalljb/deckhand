@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     agents::{self, is_theirs_to_end, its, named, tab_of},
-    start::{Start, can_start, drops, is_starting},
+    start::{Start, can_start, cancelled, drops, is_starting},
 };
 use crate::{
     activity::{self, Notice},
@@ -117,10 +117,11 @@ fn is_ready(model: &Model, agent: AgentId, now: Wall) -> bool {
     };
     is_free && sessions.going.get(&agent).is_none() && row.is_none_or(|row| !row.restarts || can_start(model))
 }
-fn not_now(cx: &mut Cx<'_>, agent: AgentId) -> Came {
+/// It waits on, and for how long at least.
+fn not_now(cx: &mut Cx<'_>, agent: AgentId) -> bool {
     let at = cx.now().mono.after(TRIES_AGAIN);
     cx.model.sessions.tries.insert(agent, at);
-    Came::Waits
+    false
 }
 /// Those for whom something waits that can be done now, or tried again then.
 fn waiting(model: &Model, now: Wall) -> impl Iterator<Item = (AgentId, Option<Moment>)> {
@@ -139,15 +140,10 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     // (what can't be is said already)
     all.into_iter().for_each(|agent| _ = comes(cx, agent));
 }
-/// What came of a wish.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Came {
-    Now,
-    Waits,
-    Cant,
-}
+/// Whether it is at it now, or has to wait. An error: it can't be, and whoever doesn't hear this is told.
+type Came = Result<bool, Refusal>;
 /// Its turn has come, and it gets what waited for that. One thing at a time.
-fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Result<Came, Refusal> {
+fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Came {
     let sessions = &mut cx.model.sessions;
     sessions.tries.remove(&agent);
     let row = sessions.later.get(&agent).cloned();
@@ -157,18 +153,18 @@ fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Result<Came, Refusal> {
         }
         cx.model.sessions.first.remove(&agent);
         activity::prompted(cx, agent);
-        return Ok(Came::Waits);
+        return Ok(false);
     }
     let row = row.expect("something waits for it");
     if row.restarts {
         let tab = tab_of(cx.model, agent).expect("what waits goes with its tab");
-        return Start { no: row.made, by: row.by, ..Start::on(cx, tab, agent) }.by_itself(cx).map(|()| Came::Now);
+        return Start { no: row.made, by: row.by, ..Start::on(cx, tab, agent) }.by_itself(cx).map(|()| true);
     }
     if let Err(why) = may(cx.model, agent, &row).and_then(|()| tells(cx, agent, Do::Reload, Some(row.made))) {
-        return Ok(reloaded(cx, agent, row.made, Err(why)));
+        return reloaded(cx, agent, row.made, Err(why));
     }
     cx.model.sessions.later.change(&agent).expect("just read").begun = true;
-    Ok(Came::Now)
+    Ok(true)
 }
 fn tells(cx: &mut Cx<'_>, agent: AgentId, what: Do, reloads: Option<UnitNo>) -> Result<(), Refusal> {
     let on = harness::tell(cx, agent, what)?;
@@ -186,7 +182,8 @@ impl Step for Told {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
         if let Some(made) = self.reloads {
-            reloaded(cx, self.agent, made, came);
+            // (what can't be is said already)
+            _ = reloaded(cx, self.agent, made, came);
         } else if let Err(why) = came {
             didnt(cx, self.agent, PROMPT, &why);
         }
@@ -201,26 +198,25 @@ impl Unasked for Told {
 }
 /// How that went, for this very row. If it is gone, nobody wants to know; and another one that is there has its turn now.
 fn reloaded(cx: &mut Cx<'_>, agent: AgentId, made: UnitNo, came: Result<(), Refusal>) -> Came {
-    let Some(row) = cx.model.sessions.later.change(&agent) else { return Came::Cant };
+    let Some(row) = cx.model.sessions.later.change(&agent) else { return Err(cancelled()) };
     if row.made != made {
         row.begun &= row.restarts;
-        return Came::Cant;
+        return Err(cancelled());
     }
     if came.as_ref().is_err_and(|why| why.code() == ErrorCode::NotNow) {
         row.begun = false;
-        return not_now(cx, agent);
+        return Ok(not_now(cx, agent));
     }
     cx.model.sessions.later.remove(&agent);
-    came.map_or_else(|why| didnt(cx, agent, RELOAD, &why), |()| Came::Now)
+    came.map(|()| true).inspect_err(|why| didnt(cx, agent, RELOAD, why))
 }
 /// The user hears of it, since nobody waits for the answer.
-fn didnt(cx: &mut Cx<'_>, agent: AgentId, what: &str, why: &Refusal) -> Came {
+fn didnt(cx: &mut Cx<'_>, agent: AgentId, what: &str, why: &Refusal) {
     // (with its harness: whoever isn't shown the agent isn't told of this, also once its tab is gone)
     let harness = harness::started(cx.model, agent).map(|its| its.harness.clone());
     let mut notice = Notice { harness, summary: Some(Words::new(why.message())), ..Notice::new(NoticeKind::Agent, what) };
     activity::known(cx, agent, |its| (notice.tab, notice.session) = (its.tab, its.session));
     activity::ring(cx, notice);
-    Came::Cant
 }
 
 /// What the core before left. Nobody can tell whether a reload was done that was under way, so it isn't done twice.
@@ -317,17 +313,20 @@ fn later(cx: &Cx<'_>, which: &AgentSet, restarts: bool) -> Result<Later, Refusal
     Ok(Later { restarts, which: which.clone(), by: cx.caller.clone(), yes, loses: false, warned: vec![], begun: false, made: cx.unit() })
 }
 /// Its row, and what waits for nothing begins.
-fn puts(cx: &mut Cx<'_>, agent: AgentId, mut row: Later) -> Result<Came, Refusal> {
+fn puts(cx: &mut Cx<'_>, agent: AgentId, mut row: Later) -> Came {
     // (a harness answers one at a time, and doesn't say which)
     row.begun = !row.restarts && cx.waiting::<Told>().any(|it| it.agent == agent && it.reloads.is_some());
     let is_now = !row.begun && (row.loses || is_idle(cx.model, agent, cx.now().wall));
     cx.model.sessions.later.insert(agent, row);
-    if is_now { comes(cx, agent) } else { Ok(Came::Waits) }
+    if is_now { comes(cx, agent) } else { Ok(false) }
 }
-/// Which are done now, which wait, and which can't be.
-fn sorted(all: Vec<(AgentId, Came)>) -> AgentSetReply {
-    let of = |what: Came| all.iter().filter(|(_, came)| *came == what).map(|(agent, _)| *agent).collect();
-    AgentSetReply { now: of(Came::Now), once_idle: of(Came::Waits), cant: of(Came::Cant) }
+/// Which are done now, which wait, and which can't be. If none can, whoever asked hears why.
+fn sorted(all: Vec<(AgentId, Came)>) -> Outcome<AgentSetReply> {
+    if all.iter().all(|(_, came)| came.is_err()) {
+        return Err(all.into_iter().find_map(|(_, came)| came.err()).expect("somebody was meant"));
+    }
+    let of = |what: Option<bool>| all.iter().filter(|(_, came)| came.as_ref().ok().copied() == what).map(|(agent, _)| *agent).collect();
+    Ok(AgentSetReply { now: of(Some(true)), once_idle: of(Some(false)), cant: of(None) }.into())
 }
 /// As its row will have it start: nobody sits at it by then, so every doubt is one that the user has to agree to now.
 fn wish(cx: &Cx<'_>, agent: AgentId) -> Result<Wish, Refusal> {
@@ -361,19 +360,16 @@ impl Handle for AgentRestart {
         let mut all = vec![];
         for agent in meant(cx, &self.which)? {
             let came = if !is_one && would_forget(cx.model, agent) {
-                Came::Cant
+                Err(Refusal::new(ErrorCode::NotNow, "It hasn't said which conversation it is in, so it would begin a new one."))
             } else {
                 // (one that is idle and begins a turn before it ends is waited for, too)
                 let loses = at_once && !is_idle(cx.model, agent, cx.now().wall);
                 let warned = wish(cx, agent).map(|wish| harness::agreed(cx.model, &wish)).unwrap_or_default();
-                match puts(cx, agent, Later { loses, warned, ..row.clone() }) {
-                    Err(why) if is_one => return Err(why),
-                    came => came.unwrap_or(Came::Cant),
-                }
+                puts(cx, agent, Later { loses, warned, ..row.clone() })
             };
             all.push((agent, came));
         }
-        Ok(sorted(all).into())
+        sorted(all)
     }
 }
 impl Handle for AgentReload {
@@ -385,19 +381,16 @@ impl Handle for AgentReload {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentSetReply> {
         let row = later(cx, &self.which, false)?;
-        let (mut all, mut why) = (vec![], None);
+        let mut all = vec![];
         for agent in meant(cx, &self.which)? {
             let only_restarts = row.offer().and_then(|offer| harness::needs(cx.model, agent, offer)) == Some(true);
-            if let Can::No(words) = harness::can(cx.model, agent, &Do::Reload) {
-                why = Some(Refusal::new(ErrorCode::Unsupported, words));
-            } else if only_restarts {
-                why = why.or(Some(Refusal::new(ErrorCode::WrongKind, "That isn't enough for them: start them again with `agent.restart`.")));
-            } else {
-                all.push((agent, puts(cx, agent, row.clone())?));
-                continue;
-            }
-            all.push((agent, Came::Cant));
+            let can = match harness::can(cx.model, agent, &Do::Reload) {
+                Can::No(words) => Err(Refusal::new(ErrorCode::Unsupported, words)),
+                _ if only_restarts => Err(Refusal::new(ErrorCode::WrongKind, "That isn't enough for them: start them again with `agent.restart`.")),
+                _ => Ok(()),
+            };
+            all.push((agent, can.and_then(|()| puts(cx, agent, row.clone()))));
         }
-        if let Some(why) = why.filter(|_| all.iter().all(|(_, came)| *came == Came::Cant)) { Err(why) } else { Ok(sorted(all).into()) }
+        sorted(all)
     }
 }

@@ -145,12 +145,12 @@ impl Start {
         let looks = self.wish(cx).and_then(|wish| harness::looks(cx, &wish));
         looks.and_then(|looks| cx.begin(on::work(looks), ByItself(self.clone()))).inspect_err(|why| self.fails(cx, why))
     }
-    fn is_on(&self, model: &Model) -> bool {
-        model.sessions.going.get(&self.agent) == Some(&self.no)
+    fn is_on(&self, model: &Model) -> Result<(), Refusal> {
+        if model.sessions.going.get(&self.agent) == Some(&self.no) { Ok(()) } else { Err(cancelled()) }
     }
-    /// What was looked for is another one by now, so it looks once more. Once.
-    fn looks_again(&self, why: &Refusal) -> Option<Self> {
-        (why.code() == ErrorCode::Stale && !self.again).then(|| Self { again: true, ..self.clone() })
+    /// What was looked for is another one by now, so it looks again. Once.
+    fn once_more(self, why: Refusal) -> Result<Self, Refusal> {
+        if why.code() == ErrorCode::Stale && !self.again { Ok(Self { again: true, ..self }) } else { Err(why) }
     }
     /// The holder is told to start it.
     fn began(&self, cx: &mut Cx<'_>, begun: &Begun) {
@@ -175,24 +175,24 @@ impl Start {
     }
     /// Nothing comes of it, and nothing waits for it any more. (Whoever took it away has seen to the rest.)
     fn fails(&self, cx: &mut Cx<'_>, why: &Refusal) {
-        if self.is_on(cx.model) {
+        if self.is_on(cx.model).is_ok() {
             cx.model.sessions.going.remove(&self.agent);
             cx.model.sessions.later.remove(&self.agent);
             fell(cx, self.tab, why);
         }
     }
 }
-fn cancelled() -> Refusal {
+pub(super) fn cancelled() -> Refusal {
     Refusal::new(ErrorCode::Cancelled, "It was ended before it ran.")
 }
-/// Nobody has it start any more, and whoever waits for that hears why at once. Whether anybody had.
-pub(super) fn drops(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) -> bool {
+/// Nobody has it start any more, and whoever waits for that hears why at once.
+pub(super) fn drops(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) {
     cx.end_with(why, |step: &LaidOut| step.0.agent == agent);
     cx.end_with(why, |step: &Theirs| step.0.agent == agent);
     cx.end(&Err(why.clone()), |step: &Began| step.agent == agent);
-    cx.model.sessions.going.remove(&agent).is_some()
+    cx.model.sessions.going.remove(&agent);
 }
-/// A start came to nothing: a tab in which nothing ever was goes with it, and with the last of these a session that nobody kept.
+/// A start came to nothing: a tab in which nothing ever was goes with it (and a session that was only there for that: `change`).
 /// **Nothing else changes:** whatever became of other tabs meanwhile stays.
 pub(super) fn fell(cx: &mut Cx<'_>, tab: TabId, why: &Refusal) {
     let sessions = &cx.model.sessions;
@@ -200,9 +200,7 @@ pub(super) fn fell(cx: &mut Cx<'_>, tab: TabId, why: &Refusal) {
     let Some(its) = &row.agent else { return };
     let was_there = row.child.is_some() || its.next.is_some() || harness::started(cx.model, its.agent).is_some() || sessions.typed.get(&tab).is_some();
     let session = row.session;
-    // (a tab that this core can't read counts, too)
-    let is_over = sessions.session(session).is_ok_and(|session| session.unkept && session.layout.tabs.len() == 1);
-    let closes = Closes { tabs: vec![tab], session: is_over.then_some(session), comments: None, after: cx.unit() };
+    let closes = Closes { tabs: vec![tab], session: None, comments: None, after: cx.unit() };
     if was_there || change(cx, session, Change::Close(closes)).is_err() {
         cx.model.sessions.why.insert(tab, Words::new(why.message()));
     }
@@ -211,7 +209,7 @@ pub(super) fn fell(cx: &mut Cx<'_>, tab: TabId, why: &Refusal) {
 pub(super) fn is_starting(model: &Model, agent: AgentId) -> bool {
     let sessions = &model.sessions;
     let begins = harness::begins(model, agent).is_some_and(|child| launch::may_run(model, child) == MayRun::Yes);
-    begins || sessions.going.get(&agent).is_some() || sessions.later.get(&agent).is_some_and(|row| row.restarts && row.begun)
+    begins || sessions.going.get(&agent).is_some() || sessions.later.get(&agent).is_some_and(Later::is_between)
 }
 /// Its program can run, or is on its way.
 pub(super) fn is_at_it(model: &Model, agent: AgentId) -> Result<(), Refusal> {
@@ -243,6 +241,7 @@ impl Step for LaidOut {
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<AgentStarted> {
         came.or_else(|why| if why.code() == ErrorCode::Timeout { Ok(()) } else { Err(why) })?;
+        self.0.is_on(cx.model)?;
         Start { size: None, ..self.0 }.for_them(cx)
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
@@ -257,13 +256,11 @@ impl Step for Theirs {
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<AgentStarted> {
         let (Self(start), saw) = (self, came?);
-        if !start.is_on(cx.model) {
-            return Err(cancelled());
-        }
+        start.is_on(cx.model)?;
         let wish = start.agreed(cx)?;
         let begun = match harness::start(cx, &wish, &saw) {
             Ok(begun) => begun,
-            Err(why) => return start.looks_again(&why).ok_or(why)?.for_them(cx),
+            Err(why) => return start.once_more(why)?.for_them(cx),
         };
         start.began(cx, &begun);
         cx.wait(on::word(launch::WAIT), Began { tab: start.tab, agent: start.agent, child: begun.child, warnings: begun.warnings })
@@ -280,11 +277,8 @@ impl Step for ByItself {
     type Came = Saw;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<Done> {
-        let Self(start) = self;
-        if !start.is_on(cx.model) {
-            return Ok(Done {}.into());
-        }
-        let saw = came?;
+        let (Self(start), saw) = (self, came?);
+        start.is_on(cx.model)?;
         let row = start.row(cx.model).cloned();
         if let Some(row) = &row {
             if !row.begun && !row.loses && !again::is_idle(cx.model, start.agent, cx.now().wall) {
@@ -303,7 +297,7 @@ impl Step for ByItself {
                 cx.model.sessions.later.change(&start.agent).expect("only a row ends one").begun = true;
                 cx.model.sessions.going.remove(&start.agent);
             }
-            Err(why) => start.looks_again(&why).ok_or(why)?.by_itself(cx)?,
+            Err(why) => start.once_more(why)?.by_itself(cx)?,
         }
         Ok(Done {}.into())
     }
@@ -313,7 +307,7 @@ impl Step for ByItself {
 }
 impl Unasked for ByItself {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        self.0.is_on(cx.model)
+        self.0.is_on(cx.model).is_ok()
     }
 }
 
@@ -358,7 +352,6 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
                 cx.model.sessions.resting.remove(tab);
             }
         }
-        model::News::Terminals(terminal::News::Attached { .. }) | model::News::Launches(launch::News::Gone(_)) => looks_again(cx),
         model::News::Terminals(terminal::News::Typed { child, by }) if by.is_user() => typed(cx, *child),
         model::News::Terminals(terminal::News::Panes(_)) => {
             let laid_out: Vec<_> = cx.waiting::<LaidOut>().filter(|LaidOut(start, link)| shows(cx.model, *link, start.tab)).map(|step| step.0.tab).collect();
@@ -465,27 +458,23 @@ pub(super) fn seen(cx: &mut Cx<'_>, session: SessionId) {
     }
     let (Ok(layout), Ok(sight)) = (sessions.layout(session), sessions.sight(session, Viewer::of(&cx.see()))) else { return };
     let tabs: Vec<_> = sight.visible(&layout, Side::Main).into_iter().filter(|tab| sessions.resting.get(tab).is_some()).collect();
-    tabs.iter().for_each(|tab| _ = cx.model.sessions.resting.insert(*tab, true));
-    looks_again(cx);
+    tabs.into_iter().for_each(|tab| _ = cx.model.sessions.resting.insert(tab, true));
 }
 /// Whether a program can be looked for and started at all: in a new core the holder comes in one turn, and the user's `PATH` in another.
 pub(super) fn can_start(model: &Model) -> bool {
     model.terminal.holder().is_some() && launch::users_have(model, "PATH").is_some()
 }
-/// Those that the user has looked at go on, once that can be. (Whether the last program still runs, that one says. Then this comes
-/// once more, if there is anything to do.)
-fn looks_again(cx: &mut Cx<'_>) {
-    if can_start(cx.model) {
-        let looked: Vec<_> = cx.model.sessions.resting.iter().filter(|(_, looked)| **looked).map(|(tab, _)| *tab).collect();
-        has_go_on(cx, looked, |start| Start { by: Caller::Core {}, ..start });
-    }
+/// Those that the user has looked at, whose last program surely runs no more: they go on now.
+pub(super) fn rested(model: &Model) -> impl Iterator<Item = TabId> {
+    let looked = model.sessions.resting.iter().filter(|(_, looked)| **looked && can_start(model)).map(|(tab, _)| *tab);
+    looked.filter(|tab| its(model, *tab).is_some_and(|its| is_at_it(model, its.agent).is_ok()))
 }
 /// Those of these tabs whose agent has ended.
-fn has_go_on(cx: &mut Cx<'_>, tabs: Vec<TabId>, how: impl Fn(Start) -> Start) {
+pub(super) fn has_go_on(cx: &mut Cx<'_>, tabs: Vec<TabId>) {
     for tab in tabs {
         if let Some(agent) = its(cx.model, tab).map(|its| its.agent).filter(|agent| is_at_it(cx.model, *agent).is_ok()) {
             cx.model.sessions.resting.remove(&tab);
-            _ = how(Start::on(cx, tab, agent)).by_itself(cx);
+            _ = Start::on(cx, tab, agent).by_itself(cx);
         }
     }
 }
@@ -500,5 +489,5 @@ pub fn opens_again(cx: &mut Cx<'_>, session: SessionId) {
     tabs.extend(layout.tabs.iter().map(|it| it.tab).filter(|tab| sessions.tab(*tab).is_ok_and(|tab| tab.stays)));
     tabs.sort();
     tabs.dedup();
-    has_go_on(cx, tabs, |start| start);
+    has_go_on(cx, tabs);
 }

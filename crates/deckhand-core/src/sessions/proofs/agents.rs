@@ -19,6 +19,7 @@ use deckhand_protocol::{
     view::{AgentTab, TabShows},
     which,
 };
+use proptest::prelude::*;
 use serde_json::json;
 
 use super::*;
@@ -100,6 +101,11 @@ impl Hand {
             self.desk.works("Looks { folders");
         }
         self.desk.works("Looks { harness");
+    }
+    /// The user brings it to the front, and what follows from that is done.
+    fn looks_at(&mut self, tab: TabId) {
+        assert_eq!(self.asks(TabFocus { tab }), Done);
+        self.desk.later(Duration::ZERO);
     }
     fn is_looking(&self) -> bool {
         self.desk.is_at_work("Looks { harness")
@@ -218,6 +224,11 @@ impl Hand {
             assert_eq!(self.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
         }
     }
+    /// They may restart others, too.
+    fn handles_all(&mut self) {
+        let change = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Deckhand });
+        assert_eq!(self.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
+    }
     fn of(&mut self, agent: AgentId, session: Option<SessionId>, tab: Option<TabId>) -> Someone {
         self.desk.program(Token { caller: Caller::Agent { agent, role: AgentRole::TabAgent }, gets: Gets::Nothing, tab, session, good: crate::engine::testing::always() })
     }
@@ -280,7 +291,7 @@ fn a_tab_is_there_before_its_program_and_goes_with_a_start_that_fails() {
                 hand.desk.does(|cx| cx.tell(terminal::News::Typed { child, by: Caller::UserHere {} }));
             }
             hand.desk.holder(|holder| vec![holder.fails(child, deckhand_holder_wire::record::Step::Program, 2)]);
-            ErrorCode::ProgramFailed
+            ErrorCode::NotFound
         } else {
             hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
             hand.looked();
@@ -288,7 +299,7 @@ fn a_tab_is_there_before_its_program_and_goes_with_a_start_that_fails() {
             ErrorCode::NotInstalled
         };
         let said = hand.desk.answer(&mut hand.window);
-        assert!(matches!(&said, Heard::Finished(it) if matches!(**it, Refused(_))), "{why:?}: {said:?}");
+        assert_eq!(said, finished(Refused(why)));
         let after = tabs(&mut hand);
         assert_eq!((after.contains(&new), after.contains(&tab_of(other)), after.contains(&tab)), (types, true, true), "{by_holder}, {types}");
         if types {
@@ -360,7 +371,7 @@ fn one_that_ended_goes_on_in_its_tab_and_one_that_cant_says_why() {
     hand.looked();
     assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::NotInstalled)));
     assert!(hand.why(tab).unwrap().contains("isn't installed"));
-    hand.asks(TabFocus { tab });
+    hand.looks_at(tab);
     assert!(!hand.is_looking());
 
     hand.desk.there.0.borrow().files.mode(PROGRAM, 0o755);
@@ -690,19 +701,20 @@ fn only_what_the_user_looks_at_comes_back() {
     assert!(!hand.is_looking(), "nobody looks");
     let mut agent = hand.agent(first.session, Level::Free);
     hand.said(&mut agent, TabFocus { tab: second.tab.unwrap() });
+    hand.desk.later(Duration::ZERO);
     assert!(!hand.is_looking(), "an agent's look is none");
 
-    assert_eq!(hand.asks(TabFocus { tab: first.tab.unwrap() }), Done);
+    hand.looks_at(first.tab.unwrap());
     hand.looked();
     hand.runs();
     assert!(!hand.argv().contains(&"--ask-nothing".into()) && hand.argv()[1] == "--go-on");
     // Its program went, so the next one ends with a reason, and a second look doesn't try again.
     hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
-    assert_eq!(hand.asks(TabFocus { tab: second.tab.unwrap() }), Done);
+    hand.looks_at(second.tab.unwrap());
     hand.looked();
     assert!(hand.why(second.tab.unwrap()).unwrap().contains("isn't installed"));
-    hand.asks(TabFocus { tab: first.tab.unwrap() });
-    hand.asks(TabFocus { tab: second.tab.unwrap() });
+    hand.looks_at(first.tab.unwrap());
+    hand.looks_at(second.tab.unwrap());
     assert!(!hand.is_looking());
     // To open its session once more isn't only a look.
     hand.desk.there.0.borrow().files.mode(PROGRAM, 0o755);
@@ -722,7 +734,7 @@ fn atlas_never_comes_back_unasked() {
     let session = its.session.unwrap();
     hand.desk.does(|cx| cx.model.sessions.sessions.change(&session).unwrap().atlas = true);
     hand.reboots();
-    assert_eq!(hand.asks(TabFocus { tab: its.tab.unwrap() }), Done);
+    hand.looks_at(its.tab.unwrap());
     assert!(!hand.is_looking());
     let mut agent = hand.agent(None, Level::Free);
     assert_eq!(hand.said(&mut agent, resume(its.agent)), Refused(ErrorCode::UserOnly));
@@ -932,6 +944,12 @@ fn an_end_before_it_ran_is_an_answer() {
     let mut hand = Hand::new();
     assert_eq!(hand.asks(start(None)), Pending);
     hand.looked();
+    hand.desk.holder_dies();
+    hand.desk.attaches();
+    assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::ProgramFailed)));
+    assert!(hand.desk.model().sessions.tabs.is_empty() && hand.desk.model().sessions.sessions.is_empty());
+    assert_eq!(hand.asks(start(None)), Pending);
+    hand.looked();
     hand.again(Ends::PowerCut);
     assert!(hand.desk.model().sessions.tabs.is_empty() && hand.desk.model().sessions.sessions.is_empty());
 }
@@ -973,8 +991,9 @@ fn one_that_had_ended_isnt_brought_back_by_a_look() {
         hand.desk.restart(how);
         hand.knows();
         hand.window = looks(&mut hand.desk);
-        assert_eq!(hand.asks(TabFocus { tab }), Done);
+        hand.looks_at(tab);
         hand.desk.attaches();
+        hand.desk.later(Duration::ZERO);
         assert!(!hand.is_looking());
     }
     hand.desk.does_as(&hand.window, |cx| opens_again(cx, its.session.unwrap()));
@@ -1035,32 +1054,56 @@ fn a_prompt_with_which_it_goes_on_is_never_freer_than_a_message() {
     };
     let mut hand = Hand::new();
     let its = hand.talks();
-    hand.exits(its.agent);
+    let mut parent = hand.agent(its.session, Level::Free);
+    let child = hand.started_by(&mut parent, start(its.session));
+    hand.turn(child.agent, true);
+    [its.agent, child.agent].into_iter().for_each(|agent| hand.exits(agent));
     let mut all = vec![("agent".to_string(), hand.agent(None, Level::Free)), ("script".into(), hand.desk.program(for_script())), ("browser".into(), hand.desk.browser())];
     for (name, may) in
         [("none", vec![]), ("runs", vec![PluginCapability::RunProcess]), ("sends", vec![PluginCapability::SendText]), ("both", vec![PluginCapability::RunProcess, PluginCapability::SendText])]
     {
         all.push((format!("plugin {name}"), hand.desk.plugin(name, &may)));
     }
+    all.push(("parent".into(), parent));
+    let job = AgentId::here(990);
+    hand.desk.does(|cx| policy::begins(cx, job, policy::Origin::new(StartedBy::User { role: AgentRole::Job }, None, deckhand_protocol::agent::Confinement::None, true)).unwrap());
+    let elsewhere = AgentId::on(deckhand_protocol::id::MachineId([7; 8]), 1_u64);
+    let nobodys = [
+        Caller::Agent { agent: job, role: AgentRole::Job },
+        Caller::Agent { agent: elsewhere, role: AgentRole::TabAgent },
+        Caller::App { tab: its.tab.unwrap() },
+        Caller::TabHost { tab: its.tab.unwrap() },
+        Caller::Sandboxed { sandbox: deckhand_protocol::id::SandboxId::new(1_u64), session: its.session.unwrap() },
+    ];
+    let nobodys: &'static [Caller] = Box::leak(Box::new(nobodys));
     let how_free = |verdict: Result<Verdict, Refusal>| match verdict {
         Err(_) | Ok(Verdict::Refuse(_)) => 0,
         Ok(Verdict::Ask) => 1,
         Ok(_) => 2,
     };
     let mut seen = BTreeSet::new();
-    for level in Level::ALL {
-        hand.allows(*level);
-        for muted in [false, true] {
-            hand.desk.does(|cx| activity::mute(cx, its.agent, muted));
+    let mut judges = |cx: &mut Cx<'_>, agent, name: &str| {
+        // (what `agent.send` is about, whoever has that command asks here, too)
+        let send = Ok(activity::target(&cx.see(), agent));
+        let goes = AgentResume { prompt: Some(text("Push it")), ..resume(agent) };
+        let [send, goes] = [(CommandName::AgentSend, send), (CommandName::AgentResume, goes.about(cx))]
+            .map(|(command, about)| how_free(about.map(|about| decide(cx.caller.asker(&crate::engine::tokens::Given(cx.model)), command, &about))));
+        assert!(goes <= send, "{name}, {agent}: {goes} and {send}");
+        seen.insert((goes, send));
+    };
+    for (level, reach, muted) in Level::ALL.iter().flat_map(|level| [(*level, Reach::OwnSession, false), (*level, Reach::AllLocal, false), (*level, Reach::AllLocal, true)]) {
+        hand.allows(level);
+        let change = PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach });
+        assert_eq!(hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
+        for agent in [its.agent, child.agent] {
+            hand.desk.does(|cx| activity::mute(cx, agent, muted));
             for (name, who) in &all {
-                hand.desk.does_as(who, |cx| {
-                    // (what `agent.send` is about, whoever has that command asks here, too)
-                    let send = Ok(activity::target(&cx.see(), its.agent));
-                    let goes = AgentResume { prompt: Some(text("Push it")), ..resume(its.agent) };
-                    let [send, goes] = [(CommandName::AgentSend, send), (CommandName::AgentResume, goes.about(cx))]
-                        .map(|(command, about)| how_free(about.map(|about| decide(cx.caller.asker(&crate::engine::tokens::Given(cx.model)), command, &about))));
-                    assert!(goes <= send, "{name}, {level:?}, {muted}: {goes} and {send}");
-                    seen.insert((goes, send));
+                hand.desk.does_as(who, |cx| judges(cx, agent, name));
+            }
+            for who in nobodys {
+                hand.desk.does(|cx| {
+                    cx.caller = who;
+                    judges(cx, agent, &format!("{who:?}"));
                 });
             }
         }
@@ -1274,22 +1317,13 @@ fn a_new_question_or_lost_reach_prevents_the_start_itself() {
         let its = hand.talks();
         hand.exits(its.agent);
         let mut other = hand.agent(None, Level::Free);
-        let command = AgentResume {
-            prompt: prompted.then(|| text("Go on")),
-            ..resume(its.agent)
-        };
+        let command = AgentResume { prompt: prompted.then(|| text("Go on")), ..resume(its.agent) };
         assert_eq!(hand.said(&mut other, command), Pending);
         if prompted {
             hand.allows(Level::Strict);
         } else {
-            let change = PolicyChange::Reach(PolicyReach {
-                role: AgentRole::TabAgent,
-                reach: Reach::OwnSession,
-            });
-            assert_eq!(
-                hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }),
-                Done
-            );
+            let change = PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::OwnSession });
+            assert_eq!(hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
         }
         if hand.is_looking() {
             hand.looked();
@@ -1316,14 +1350,8 @@ fn a_queued_reload_does_not_keep_rights_that_were_taken_away() {
         assert_eq!(said, Done);
     }
     assert!(hand.waits(its.agent).is_some());
-    let change = PolicyChange::Reach(PolicyReach {
-        role: AgentRole::TabAgent,
-        reach: Reach::OwnSession,
-    });
-    assert_eq!(
-        hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }),
-        Done
-    );
+    let change = PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::OwnSession });
+    assert_eq!(hand.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
     hand.turn(its.agent, false);
     hand.desk.later(Duration::ZERO);
     assert!(hand.desk.model().probe.row("told").is_none());
@@ -1336,14 +1364,9 @@ fn an_old_lookup_cannot_refuse_an_identical_new_resume() {
     let its = hand.talks();
     hand.exits(its.agent);
     assert_eq!(hand.asks(resume(its.agent)), Pending);
-    let old = *hand.desk.there.0.borrow().jobs.iter()
-        .find(|(_, job)| format!("{job:?}").contains("Looks { harness"))
-        .unwrap().0;
+    let old = *hand.desk.there.0.borrow().jobs.iter().find(|(_, job)| format!("{job:?}").contains("Looks { harness")).unwrap().0;
     hand.desk.asks(&mut hand.window, AgentStop { agent: AgentRef::Agent(its.agent) });
-    assert_eq!(
-        hand.desk.heard(&mut hand.window),
-        [Done, finished(Refused(ErrorCode::Cancelled))]
-    );
+    assert_eq!(hand.desk.heard(&mut hand.window), [Done, finished(Refused(ErrorCode::Cancelled))]);
     assert_eq!(hand.asks(resume(its.agent)), Pending);
     hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
     hand.desk.works_in(old, true);
@@ -1359,18 +1382,11 @@ fn a_different_listed_project_is_not_a_session_folder() {
     let mut hand = Hand::new();
     let [site, _] = workspace::proofs::projects(&mut hand.desk, ["/w/site", "/w/other"]);
     hand.window = looks(&mut hand.desk);
-    let command = AgentStart {
-        place: AgentPlace::Session(AsSession { project: Some(site) }),
-        folder: Some(deckhand_protocol::text::FileArg::new("/w/other").unwrap()),
-        ..start(None)
-    };
+    let command = AgentStart { place: AgentPlace::Session(AsSession { project: Some(site) }), folder: Some(deckhand_protocol::text::FileArg::new("/w/other").unwrap()), ..start(None) };
     match hand.asks(command) {
         Pending => {
             hand.looked();
-            assert_eq!(
-                hand.desk.answer(&mut hand.window),
-                finished(Refused(ErrorCode::OutsideProject))
-            );
+            assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::OutsideProject)));
         }
         said => assert_eq!(said, Refused(ErrorCode::OutsideProject)),
     }
@@ -1388,15 +1404,9 @@ fn a_resume_does_not_follow_a_changed_folder_link() {
     files.folder("/w/site/docs");
     files.folder("/home/ada/elsewhere");
     files.link("/w/site/current", "/w/site/docs");
-    let main = hand.starts(AgentStart {
-        place: AgentPlace::Session(AsSession { project: Some(site) }),
-        ..start(None)
-    });
+    let main = hand.starts(AgentStart { place: AgentPlace::Session(AsSession { project: Some(site) }), ..start(None) });
     let mut parent = hand.agent(main.session, Level::Free);
-    let its = hand.started_by(&mut parent, AgentStart {
-        folder: Some(deckhand_protocol::text::FileArg::new("/w/site/current").unwrap()),
-        ..start(main.session)
-    });
+    let its = hand.started_by(&mut parent, AgentStart { folder: Some(deckhand_protocol::text::FileArg::new("/w/site/current").unwrap()), ..start(main.session) });
     hand.turn(its.agent, true);
     hand.turn(its.agent, false);
     hand.is_kept(its.agent);
@@ -1421,10 +1431,7 @@ fn a_key_is_not_a_way_to_read_a_hidden_agent() {
     let mut hand = Hand::new();
     let main = hand.talks();
     let mut parent = hand.agent(main.session, Level::Free);
-    let keyed = || AgentStart {
-        key: Some(Line::new("reviewer").unwrap()),
-        ..start(main.session)
-    };
+    let keyed = || AgentStart { key: Some(Line::new("reviewer").unwrap()), ..start(main.session) };
     let its = hand.started_by(&mut parent, keyed());
     on_another_account(&mut hand, its.agent);
     assert_eq!(hand.said(&mut parent, resume(its.agent)), Refused(ErrorCode::NotFound));
@@ -1436,10 +1443,7 @@ fn a_reload_already_sent_is_not_sent_again_after_a_crash() {
     let mut hand = Hand::new();
     let its = hand.talks();
     assert_eq!(hand.asks(AgentReload { which: all_of_them() }), Done);
-    assert_eq!(
-        hand.desk.model().probe.row("told").unwrap(),
-        format!("{} reloads", its.agent)
-    );
+    assert_eq!(hand.desk.model().probe.row("told").unwrap(), format!("{} reloads", its.agent));
     hand.desk.does(|cx| cx.model.probe.set("told", "already delivered"));
     hand.again(Ends::Killed);
     hand.turn(its.agent, true);
@@ -1459,7 +1463,7 @@ fn a_crash_after_the_old_writer_ended_does_not_leave_an_eternal_queue() {
     assert!(hand.is_looking());
     hand.again(Ends::Killed);
     let tab = its.tab.unwrap();
-    assert_eq!(hand.asks(TabFocus { tab }), Done);
+    hand.looks_at(tab);
     hand.desk.later(Duration::ZERO);
     if hand.is_looking() {
         hand.looked();
@@ -1478,10 +1482,7 @@ fn two_failed_provisional_tabs_leave_no_session() {
     hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
     assert_eq!(hand.asks(start(None)), Pending);
     let session = *hand.desk.model().sessions.sessions.iter().next().unwrap().0;
-    assert_eq!(hand.asks(AgentStart {
-        size: Some(StartSize::NotLaidOut),
-        ..start(Some(session))
-    }), Pending);
+    assert_eq!(hand.asks(AgentStart { size: Some(StartSize::NotLaidOut), ..start(Some(session)) }), Pending);
     hand.looked();
     assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::NotInstalled)));
     assert!(hand.desk.model().sessions.session(session).is_ok());
@@ -1506,13 +1507,244 @@ fn a_hidden_pane_is_absent_by_name_and_from_a_mixed_tree() {
     assert!(said.contains(&format!("There is no {pane}.")), "{said}");
     hand.desk.does(|cx| {
         put(cx, tab_of(901), session, "sh", None);
-        change(cx, session, Change::Move {
-            tab: tab_of(901),
-            to: To::Edge { pane, at: Direction::Right },
-            front: Front::Shown,
-        }).unwrap();
+        change(cx, session, Change::Move { tab: tab_of(901), to: To::Edge { pane, at: Direction::Right }, front: Front::Shown }).unwrap();
     });
     hand.desk.watch(&mut reader, &[ViewName::Panes]);
     let shown = drawn(&mut hand.desk, &mut reader, session);
     assert!(shown.contains("901") && !shown.contains("across"), "{shown}");
+}
+
+/// The user has taken away what an agent may between the end of the old program and the start of the next one.
+#[test]
+fn what_an_agent_may_no_more_isnt_done_for_it_halfway() {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    let mut other = hand.agent(None, Level::Free);
+    hand.handles_all();
+    assert!(matches!(hand.said(&mut other, restart_all()), Asks(..)));
+    let (ask, _, token) = hand.desk.question(&mut hand.window).unwrap();
+    assert_eq!(hand.asks(ConfirmAccept { ask, token }), Done);
+    hand.looked();
+    let reach = PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::OwnSession });
+    assert_eq!(hand.asks(PolicySet { change: reach, place: which::Place::Default(which::Yes) }), Done);
+    hand.ends_as_told();
+    hand.looked();
+    assert!(hand.why(its.tab.unwrap()).unwrap().contains("You can still do it yourself."));
+    assert!(!hand.has(its.agent) && hand.waits(its.agent).is_none() && !hand.is_looking());
+    assert_eq!(hand.asks(resume(its.agent)), Pending);
+}
+
+/// The old program has ended, and so has the core. The next one goes on once there is a holder, and once it knows where programs are.
+#[test]
+fn a_restart_that_a_core_didnt_finish_waits_for_the_holder_and_for_the_path() {
+    for holder_first in [true, false] {
+        let mut hand = Hand::new();
+        let its = hand.talks();
+        let old = hand.child(its.agent);
+        assert_eq!(hand.asks(restart(its.agent)), Done);
+        hand.looked();
+        hand.ends_as_told();
+        hand.desk.restart(Ends::Killed);
+        for holder in [holder_first, !holder_first] {
+            hand.desk.later(Duration::from_secs(20));
+            assert!(!hand.is_looking() && hand.waits(its.agent).is_some());
+            if holder { hand.desk.attaches() } else { hand.knows() }
+        }
+        hand.desk.later(Duration::ZERO);
+        hand.looked();
+        hand.runs();
+        assert!(hand.has(its.agent) && hand.child(its.agent) != old && hand.waits(its.agent).is_none());
+    }
+}
+
+// ---- any order
+
+#[derive(Debug, Clone, Copy)]
+enum Now {
+    Starts { beside: bool, waits: bool },
+    Resumes,
+    Restarts,
+    Reloads,
+    Stops,
+    Closes,
+    Cancels,
+    HangsUp,
+    MayLess,
+    MayMore,
+    Turn(bool),
+    Looks,
+    Holder,
+    Exits,
+    Answers(bool),
+    Crashes,
+}
+/// Whatever comes when: once all has come to rest nothing starts, no tab is without its agent, no session is left of starts that failed,
+/// and what waits, waits for a program that is there (`check`, after every turn). Two are never in one conversation.
+fn comes_to_rest(steps: &[(Now, u8)], can_start: bool) {
+    let mut hand = Hand::new();
+    let main = hand.talks();
+    if !can_start {
+        hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
+    }
+    let mut agent = hand.of(main.agent, main.session, main.tab);
+    hand.allows(Level::Free);
+    hand.handles_all();
+    let mut asked = (None, None);
+    for (step, which) in steps {
+        hand.steps(&mut agent, &mut asked, *step, *which);
+    }
+    for _ in 0..12 {
+        hand.steps(&mut agent, &mut asked, Now::Looks, 0);
+        hand.steps(&mut agent, &mut asked, Now::Holder, 0);
+        hand.desk.later(Duration::from_secs(20));
+    }
+    let sessions = &hand.desk.model().sessions;
+    assert!(sessions.going.is_empty(), "{:?}", sessions.going.iter().collect::<Vec<_>>());
+    assert!(sessions.later.iter().all(|(_, row)| !row.is_between()), "{:?}", sessions.later.iter().collect::<Vec<_>>());
+    for (id, session) in sessions.sessions.iter() {
+        assert!(!session.unkept, "{id} was there for a start");
+    }
+    let mut talks = BTreeSet::new();
+    for (tab, row) in sessions.tabs.iter() {
+        let agent = row.agent.as_ref().unwrap().agent;
+        assert!(activity::is_there(hand.desk.model(), agent), "{tab}");
+        assert!(!hand.has(agent) || talks.insert(hand.conversation(agent)), "{tab} is a second one in its conversation");
+    }
+}
+impl Hand {
+    fn steps(&mut self, agent: &mut Someone, asked: &mut (Option<deckhand_protocol::id::RequestId>, Option<deckhand_protocol::id::RequestId>), step: Now, which: u8) {
+        let tabs: Vec<_> = self.desk.model().sessions.tabs.iter().map(|(id, row)| (*id, row.session, row.agent.as_ref().unwrap().agent)).collect();
+        let its = (!tabs.is_empty()).then(|| tabs[usize::from(which) / 2 % tabs.len()]);
+        // (half of all is the user's, and half another agent's)
+        let who = if which.is_multiple_of(2) { &mut self.window } else { &mut *agent };
+        let asks = |desk: &mut Desk, who: &mut Someone, command: Command| {
+            let id = desk.asks(who, command);
+            for said in desk.heard(who) {
+                if let Asks(ask, _, Some(token)) = said {
+                    desk.asks(who, ConfirmAccept { ask, token });
+                }
+            }
+            id
+        };
+        let command: Command = match (step, its) {
+            (Now::Starts { beside, waits }, _) => {
+                let size = waits.then_some(deckhand_protocol::command::desk::StartSize::NotLaidOut);
+                AgentStart { size, ..start(its.filter(|_| beside).map(|it| it.1)) }.into()
+            }
+            (Now::Resumes, Some(it)) => resume(it.2).into(),
+            (Now::Restarts, Some(_)) if !which.is_multiple_of(2) => restart_all().into(),
+            (Now::Restarts, Some(it)) => restart(it.2).into(),
+            (Now::Reloads, Some(it)) => AgentReload { which: AgentSet::One(one(it.2)) }.into(),
+            (Now::Stops, Some(it)) => AgentStop { agent: AgentRef::Agent(it.2) }.into(),
+            (Now::Closes, Some(it)) => deckhand_protocol::command::desk::TabClose { tab: it.0, comments: None, unsaved: None }.into(),
+            (Now::MayLess | Now::MayMore, _) => {
+                let reach = if matches!(step, Now::MayMore) { Reach::AllLocal } else { Reach::OwnSession };
+                let change = PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach });
+                asks(&mut self.desk, &mut self.window, PolicySet { change, place: which::Place::Default(which::Yes) }.into());
+                return;
+            }
+            (Now::Cancels, _) => match if which.is_multiple_of(2) { asked.0 } else { asked.1 } {
+                Some(request) => deckhand_protocol::command::desk::RequestCancel { request }.into(),
+                None => return,
+            },
+            (Now::HangsUp, _) => {
+                self.desk.leaves(&self.window);
+                self.window = looks(&mut self.desk);
+                return;
+            }
+            (Now::Turn(begins), Some(it)) if harness::started(self.desk.model(), it.2).is_some() && self.has(it.2) => {
+                self.turn(it.2, begins);
+                return self.is_kept(it.2);
+            }
+            (Now::Looks, _) => {
+                let all: Vec<_> = self.desk.there.0.borrow().jobs.keys().copied().collect();
+                return all.into_iter().for_each(|slot| {
+                    if self.desk.there.0.borrow().jobs.contains_key(&slot) {
+                        self.desk.works_in(slot, false);
+                    }
+                });
+            }
+            (Now::Holder, _) => {
+                self.desk.holder(|holder| holder.reads_all());
+                self.desk.holder(|holder| holder.starting().into_iter().map(|child| holder.starts(child)).collect());
+                self.desk.holder(|holder| holder.over().into_iter().map(|child| holder.says(child)).collect());
+                return self.desk.later(Duration::ZERO);
+            }
+            (Now::Exits, Some(it)) => {
+                let child = harness::started(self.desk.model(), it.2).map(|its| its.child).filter(|child| self.desk.there.0.borrow().holder.running().contains(child));
+                return child.into_iter().for_each(|child| self.desk.holder(|holder| vec![holder.ends(child, Some(0))]));
+            }
+            (Now::Answers(yes), Some(it)) => return self.answers(it.2, if yes { Ok(()) } else { Err(ErrorCode::NotNow) }),
+            (Now::Crashes, _) => {
+                self.again(Ends::Killed);
+                let main = self.desk.model().sessions.tabs.iter().next().map(|(tab, row)| (row.agent.as_ref().unwrap().agent, Some(row.session), Some(*tab)));
+                *agent = if let Some((id, session, tab)) = main { self.of(id, session, tab) } else { self.desk.program(for_script()) };
+                return;
+            }
+            _ => return,
+        };
+        let is_start = !matches!(step, Now::Cancels);
+        let id = asks(&mut self.desk, who, command);
+        if is_start {
+            *(if which.is_multiple_of(2) { &mut asked.0 } else { &mut asked.1 }) = Some(id);
+        }
+        // (what an agent wants the user has to agree to, and here they do)
+        self.desk.hears(&mut self.window);
+        if let Some((ask, _, token)) = self.desk.question(&mut self.window) {
+            asks(&mut self.desk, &mut self.window, ConfirmAccept { ask, token }.into());
+        }
+    }
+}
+fn now() -> impl Strategy<Value = Now> {
+    let flag = any::<bool>;
+    prop_oneof![
+        3 => (flag(), flag()).prop_map(|(beside, waits)| Now::Starts { beside, waits }),
+        3 => proptest::sample::select(vec![Now::Resumes, Now::Restarts, Now::Reloads]),
+        3 => proptest::sample::select(vec![Now::Stops, Now::Closes, Now::Cancels, Now::HangsUp, Now::MayLess, Now::MayMore, Now::Exits, Now::Crashes]),
+        1 => flag().prop_map(Now::Turn),
+        1 => flag().prop_map(Now::Answers),
+        2 => Just(Now::Looks),
+        2 => Just(Now::Holder),
+    ]
+}
+proptest! {
+    // (each is a whole core)
+    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 2_000, ..ProptestConfig::default() })]
+    #[test]
+    fn nothing_is_left_half_started_in_any_order(steps in proptest::collection::vec((now(), any::<u8>()), 1..30), can_start in proptest::bool::weighted(0.8)) {
+        comes_to_rest(&steps, can_start);
+    }
+}
+/// Two starts that fail in a new session, and the user closes the tab of the second one before it does.
+#[test]
+fn a_session_of_failed_starts_goes_with_whoever_closes_its_last_tab() {
+    let starts = |beside, waits| Now::Starts { beside, waits };
+    comes_to_rest(&[(starts(false, false), 0), (starts(true, true), 58), (starts(false, false), 0), (Now::Looks, 0), (Now::Closes, 2)], false);
+}
+
+/// Another one runs in the same folder and hasn't said in which conversation. Started again beside it, both could write into one: the user
+/// agrees to that, or it isn't done.
+#[test]
+fn whoever_restarts_one_beside_a_silent_one_is_asked() {
+    let mut hand = Hand::new();
+    hand.desk.there.0.borrow().files.put("/home/ada/bin/silent", "");
+    hand.desk.there.0.borrow().files.mode("/home/ada/bin/silent", 0o755);
+    let silent = || AgentStart { harness: "silent".parse().unwrap(), ..start(None) };
+    let its = hand.starts(silent());
+    let child = hand.child(its.agent);
+    let conversation = Some(ConversationFact { conversation: ConversationId::named("one").unwrap(), file: None, folder: None, resumed: None, permission_mode: None });
+    let ended = serde_json::from_value(json!([{ "fact": "turn_ended", "how": "finished" }])).unwrap();
+    hand.desk.does(|cx| drop(activity::saw(cx, its.agent, child, deckhand_protocol::activity::Seen { began: None, conversation, facts: ended }).unwrap()));
+    // (what it said before the store was put back it may have left since)
+    let now = hand.desk.there.0.borrow().store.clone();
+    hand.desk.there.0.borrow_mut().copy = Some(now);
+    hand.again(Ends::PutBack);
+    hand.starts(silent());
+    let asked = hand.asks(restart(its.agent));
+    assert!(matches!(&asked, Asks(_, words, _) if words.contains("hasn't said yet which conversation")), "{asked:?}");
+    assert!(!hand.is_looking());
+    assert_eq!(hand.agrees(asked), [Done, finished(Done)]);
+    hand.looked();
+    hand.ends_as_told();
+    assert!(hand.is_looking() && hand.why(its.tab.unwrap()).is_none(), "what they agreed to is still so for the start itself");
 }

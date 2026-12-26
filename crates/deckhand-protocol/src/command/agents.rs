@@ -85,8 +85,8 @@ union! {
     /// What goes on.
     pub enum Ended {
         /// It stays what it was: in its tab, its parent's child if it was one, on its account, with its flags and its model,
-        /// and with the rights it had, never more. Flags with which it asks less only the user and their
-        /// scripts give it again. Without a conversation to go on with it begins anew. One that still runs is refused
+        /// and with the rights it had, never more. Flags with which it asks less only the user
+        /// gives it again. Without a conversation to go on with it begins anew. One that still runs is refused
         /// (`still_running`).
         Agent(OneAgent) = "agent",
         Conversation(EndedConversation) = "conversation",

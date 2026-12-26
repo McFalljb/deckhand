@@ -246,9 +246,12 @@ impl Domain for Sessions {
         again::begins(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
-        again::next(model, now)
+        let rested = start::rested(model).next().map(|_| now.mono);
+        rested.or_else(|| again::next(model, now))
     }
     fn due(cx: &mut Cx<'_>) {
+        let rested = start::rested(cx.model).collect();
+        start::has_go_on(cx, rested);
         again::due(cx);
     }
     fn check(model: &Model) {

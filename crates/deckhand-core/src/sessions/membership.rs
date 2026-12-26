@@ -194,9 +194,16 @@ pub fn begin(cx: &mut Cx<'_>, atlas: bool) -> SessionId {
 /// Does it, or refuses it and has changed nothing. An agent is refused whatever would take somebody's place: `for_an_agent`.
 /// **What a caller in here gets wrong is no refusal,** but a mistake of Deckhand's own: a tab that is there already, or a row or
 /// something to close of another session. It ends the unit before anything is changed.
-pub fn change(cx: &mut Cx<'_>, session: SessionId, change: Change) -> Result<(), Refusal> {
+pub fn change(cx: &mut Cx<'_>, session: SessionId, mut change: Change) -> Result<(), Refusal> {
     let sessions = &cx.model.sessions;
     sessions.is_of(session, &change);
+    // (one that is there only for a start goes with the last of its tabs, whoever closes that)
+    if let Change::Close(closes) = &mut change
+        && sessions.session(session)?.unkept
+        && sessions.session(session)?.layout.tabs.iter().all(|it| closes.tabs.contains(&it.tab))
+    {
+        closes.session = Some(session);
+    }
     let by = By::of(cx);
     let was = Whole { layout: sessions.session(session)?.layout.clone(), sights: sessions.sights(session, by.viewer()) };
     let mut tabs = sessions.tabs_of(session);

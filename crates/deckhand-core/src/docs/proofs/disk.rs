@@ -863,6 +863,11 @@ impl Judge {
         self.was.clear();
         self.has_text();
     }
+    fn opens_anew(&mut self) {
+        self.page.reads(&mut self.desk);
+        let who = self.page.who.clone();
+        self.opens(who);
+    }
     fn restarts(&mut self, power: bool) {
         self.desk.restart(if power { Ends::PowerCut } else { Ends::Killed });
         self.begins_again();
@@ -928,9 +933,7 @@ impl Judge {
                 self.asks(DocClose { doc, which: OrAll::ALL, losing: losing.then_some(rev) });
                 if self.page.doc == doc && !is_open(&self.desk, doc) {
                     self.reached.insert("closed");
-                    self.page.reads(&mut self.desk);
-                    let who = self.page.who.clone();
-                    self.opens(who);
+                    self.opens_anew();
                 }
             }
             Does::Restores => {
@@ -956,6 +959,12 @@ impl Judge {
         if is_open(&self.desk, self.page.doc) {
             self.page.reads(&mut self.desk);
             assert!(self.offered.is_subset(&texts(&self.desk)), "an offered copy went by itself");
+        } else {
+            // Nobody had it open any more, and it was saved.
+            let (_, last) = self.was.last().unwrap();
+            assert!(self.saw.contains(last) || file(&self.desk).as_ref() == Some(last), "{last:?} went with its document");
+            self.reached.insert("went by itself");
+            self.opens_anew();
         }
     }
 }
@@ -971,7 +980,23 @@ fn in_any_order(part: u32, desk: impl Fn() -> Desk) {
     });
     done.unwrap_or_else(|why| panic!("{why}"));
     let all = ["began again", "closed", "killed in the middle", "restored", "saved", "written meanwhile"];
-    assert_eq!(reached.into_inner(), all.into());
+    let mut reached = reached.into_inner();
+    reached.remove("went by itself");
+    assert_eq!(reached, all.into());
+}
+/// Too rare to be met each time: with no edit that could be undone, nothing keeps it.
+#[test]
+fn a_document_that_nobody_has_goes_once_it_is_saved() {
+    let mut judge = Judge::new(desk_with("a.md", ""));
+    let save = Does::Saves { replaces: false, meanwhile: false };
+    for what in [Does::Deletes, Does::Keeps, Does::Closes { losing: false }, save, Does::Types] {
+        assert!(!judge.reached.contains("went by itself"));
+        judge.does(&what);
+        if matches!(what, Does::Saves { .. }) {
+            assert!(judge.reached.remove("went by itself"));
+            assert_eq!(file(&judge.desk).as_deref(), Some("text 0"));
+        }
+    }
 }
 #[test]
 fn what_was_typed_two_seconds_ago_is_there_whatever_happens() {

@@ -27,7 +27,7 @@ fn child(key: u64, kind: Kind) -> ToCore<'static> {
     let input = Input { state: if kind == Kind::Service { InputState::Broken } else { InputState::Open }, accepted: 0, written: 0 };
     let size = (kind == Kind::Terminal).then_some(Size { columns: 80, rows: 24, width: 0, height: 0 });
     let program = Some(Program { pid: 7, born: 1, file: None });
-    let record = ChildRecord { label: String::new(), process: Process::Running, program, input, output_base: 0, age_ms: 0, size, adopted: false };
+    let record = ChildRecord { label: String::new(), process: Process::Running, program, input, output_base: 0, told: 0, age_ms: 0, size, adopted: false };
     ToCore::Child { key: ChildKey::new(key).unwrap(), kind, record }
 }
 
@@ -105,7 +105,7 @@ fn a_child_whose_numbers_cannot_be_is_refused() {
     let ended = |out_end| Process::Ended { code: None, signal: None, out_end };
     let record = |accepted, written, output_base, process: &Process| {
         let state = if *process == Process::Running { InputState::Open } else { InputState::Broken };
-        ChildRecord { label: String::new(), process: process.clone(), program, input: Input { state, accepted, written }, output_base, age_ms: 0, size: None, adopted: false }
+        ChildRecord { label: String::new(), process: process.clone(), program, input: Input { state, accepted, written }, output_base, told: 0, age_ms: 0, size: None, adopted: false }
     };
     let with = |state, record: ChildRecord| ChildRecord { input: Input { state, ..record.input }, ..record };
     let size = Some(Size { columns: 80, rows: 24, width: 0, height: 0 });
@@ -114,6 +114,8 @@ fn a_child_whose_numbers_cannot_be_is_refused() {
     for (kind, record, sound) in [
         (Kind::Stdio, record(OFFSET_MAX, OFFSET_MAX, OFFSET_MAX, &ended(OFFSET_MAX)), true),
         (Kind::Stdio, record(5, 4, 9, &ended(9)), true),
+        (Kind::Stdio, ChildRecord { told: 9, ..record(5, 4, 0, &ended(9)) }, true),
+        (Kind::Stdio, ChildRecord { told: 10, ..record(5, 4, 0, &ended(9)) }, false),
         (Kind::Stdio, record(9, 4, 0, &Process::Running), true),
         (Kind::Stdio, with(InputState::Closed, record(9, 9, 0, &Process::Running)), true),
         (Kind::Stdio, with(InputState::Closed, record(9, 4, 0, &Process::Running)), false),

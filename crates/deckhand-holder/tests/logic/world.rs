@@ -673,6 +673,7 @@ impl Run {
             queued: vec![],
             queued_if_idle: 0,
             output_base: 0,
+            told: 0,
             output: vec![],
             errors_base: 0,
             errors: vec![],

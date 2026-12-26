@@ -21,6 +21,10 @@ pub struct ChildRecord {
     pub input: Input,
     /// Where the output that is still held begins.
     pub output_base: u64,
+    /// So far any core was sent its output. What it asked in that is answered already, or never will be: a terminal that is
+    /// drawn from it once more doesn't answer it again.
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub told: u64,
     /// How long ago it was started, so that a new core doesn't start the clock again.
     pub age_ms: u64,
     /// A terminal's size.
@@ -50,6 +54,9 @@ impl ChildRecord {
         let out_end = if let Process::Ended { out_end, .. } = process { out_end } else { output_base };
         if out_end < output_base || end_of(*out_end, 0).is_none() {
             return Err("output that ends before it begins, or beyond any stream");
+        }
+        if matches!(process, Process::Ended { out_end, .. } if self.told > *out_end) {
+            return Err("more was sent of its output than there is");
         }
         let right = match input.state {
             InputState::Open => matches!(process, Process::Starting | Process::Running) && input.written <= input.accepted,
@@ -164,6 +171,9 @@ pub(crate) fn yes() -> bool {
 }
 pub(crate) fn is_yes(it: &bool) -> bool {
     *it
+}
+pub(crate) fn is_none_yet(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

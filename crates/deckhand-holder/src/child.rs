@@ -99,6 +99,8 @@ pub(crate) struct Child {
 
     /// The output that wasn't confirmed, or the last of a terminal's.
     pub output: Held,
+    /// So far any core was sent it.
+    told: u64,
     /// Nothing more will come of it.
     output_over: bool,
     /// The last of its errors.
@@ -128,6 +130,7 @@ impl Child {
             queued_if_idle: 0,
             input_full: false,
             output: Held::default(),
+            told: 0,
             output_over: silent,
             errors: Held::default(),
             errors_over: kind != Kind::Stdio,
@@ -348,6 +351,10 @@ impl Child {
             _ => false,
         }
     }
+    /// A core was sent its output so far.
+    pub fn was_told(&mut self, offset: u64) {
+        self.told = self.told.max(offset);
+    }
     pub fn reads_output(&self) -> bool {
         !self.output_over && !self.is_starting()
     }
@@ -372,6 +379,7 @@ impl Child {
             program: self.program,
             input: self.input,
             output_base: self.output.base,
+            told: self.told,
             age_ms: u64::try_from(now.since(self.launched).as_millis()).unwrap_or(u64::MAX),
             size: self.size,
             adopted: self.adopted,
@@ -396,6 +404,7 @@ impl Child {
             queued: std::mem::take(&mut self.queued).into(),
             queued_if_idle: *queued_if_idle,
             output_base: self.output.base,
+            told: self.told,
             output: std::mem::take(&mut self.output.bytes).into(),
             errors_base: self.errors.base,
             errors: std::mem::take(&mut self.errors.bytes).into(),
@@ -430,6 +439,7 @@ impl Child {
             queued_if_idle: child.queued_if_idle,
             input_full: false,
             output,
+            told: child.told,
             output_over: over || read_all,
             errors: Held { base: child.errors_base, bytes: child.errors.into() },
             errors_over: over || !runs || child.kind != Kind::Stdio,
@@ -459,6 +469,7 @@ impl Child {
         assert!(!self.closes_later || (self.released && self.kind != Kind::Terminal && !self.is_gone()), "a terminal is hung up by its closing");
         assert!(!self.released || (self.output.len() + self.errors.len() + self.queued.len() == 0 && !self.is_gone()), "a released child is only waited for");
         assert!(output.len() == 0 || self.kind != Kind::Service);
+        assert!(self.told <= output.end(), "nobody was sent what there isn't");
         assert!(!self.is_gone() || self.deadline.is_none(), "nothing is done any more to one that is gone");
     }
 }

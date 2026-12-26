@@ -13,7 +13,7 @@ use deckhand_protocol::error::{ErrorCode, Refusal};
 
 use super::{
     Failed, Round, SECOND,
-    chat::{Homes, InFolder, whose},
+    chat::{InFolder, whose},
 };
 use crate::{
     engine::io::{
@@ -21,6 +21,7 @@ use crate::{
         files::{Files, Kind, Last, Page, Thing},
     },
     model::place::{Place, Way},
+    workspace::Mains,
 };
 
 /// Things that a step looks at.
@@ -91,7 +92,7 @@ impl Look {
         Self { of: None, root: Some(root), at: vec![], entries: 0, is_whole: true, seen: BTreeSet::new() }
     }
     /// What is left of it, if anything is. `round` hears what there is to read.
-    pub fn step(mut self, outside: &mut dyn Outside, round: &mut Round, homes: &Homes) -> Result<Option<Self>, Failed> {
+    pub fn step(mut self, outside: &mut dyn Outside, round: &mut Round, mains: &Mains) -> Result<Option<Self>, Failed> {
         let root = match self.root {
             Some(root) => root,
             None => match self.begins(outside, round)? {
@@ -102,7 +103,7 @@ impl Look {
         if !self.at.is_empty() {
             let InFolder { harness, real } = &round.folders[&root];
             let found = match harness {
-                Harness::Antigravity => self.on_a_list(outside, (root, real), round.since, homes)?,
+                Harness::Antigravity => self.on_a_list(outside, (root, real), round.since, mains)?,
                 harness => self.walk(outside.files(), *harness, real),
             };
             if outside.cancelled() {
@@ -190,7 +191,7 @@ impl Look {
     }
 
     /// The same of Antigravity, which has all that it says of its chats in one file: so they are read here at once.
-    fn on_a_list(&mut self, outside: &mut dyn Outside, (root, real): (i64, &Place), since: i64, homes: &Homes) -> Result<Vec<Listed>, Failed> {
+    fn on_a_list(&mut self, outside: &mut dyn Outside, (root, real): (i64, &Place), since: i64, mains: &Mains) -> Result<Vec<Listed>, Failed> {
         self.at.clear();
         let path = real.inside(antigravity::LIST).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Antigravity's list of chats has no name."))?;
         let list = outside.files().chat(&path, real).and_then(|mut list| list.part(0, LIST_MAX));
@@ -208,7 +209,7 @@ impl Look {
             let stamp = Stamp { disk: 0, file: 0, size: 0, written: it.written };
             let file = Listed { path: at(&it.conversation), stamp, conversation: it.conversation.clone(), parent: it.parent.as_deref().map(at) };
             if outside.index()?.listed(root, &file, since)?.1 {
-                let owner = it.folder.as_ref().and_then(|folder| owners.entry(folder.clone()).or_insert_with(|| whose(outside.files(), folder, homes)).clone());
+                let owner = it.folder.as_ref().and_then(|folder| owners.entry(folder.clone()).or_insert_with(|| whose(outside.files(), folder, mains)).clone());
                 steps.push(on_the_list(root, file.clone(), it, owner));
             }
             all.push(file);

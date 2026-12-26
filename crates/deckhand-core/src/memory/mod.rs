@@ -6,6 +6,8 @@
 //!   is asked again, and `Sees::covers` says whether what was found may still be shown.
 //! - **What `harness` knows is told beforehand:** which accounts the user has chosen (`signs_in`), and with which one each agent runs,
 //!   in which chat (`works_as`).
+//! - **The index of the chats** is told where they are (`chats_are_in`) and that somebody says more (`has_more`). What is asked of it, it
+//!   is asked with `finds`.
 
 mod access;
 mod index;
@@ -36,7 +38,7 @@ use crate::{
 };
 pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What};
 use access::{At, Route, Who};
-pub use index::{chats_are_in, has_more, indexed, keeps_otherwise, searched, since};
+pub use index::{chats_are_in, finds, has_more, indexed, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
 
@@ -45,6 +47,8 @@ state! {
         /// What the user set, in one row.
         set: Kept<(), Set> = "memory",
         links: Kept<Pair, Link> = "memory_links",
+        /// What the next round of the index has to do first.
+        owed: Kept<(), index::Owed> = "memory_index",
 
         /// Told: the sign-in that the user has chosen for each harness.
         chosen: Live<SignIn, ()>,
@@ -95,6 +99,7 @@ impl Domain for Memory {
         let model::News::Workspace(news) = news else { return };
         if let workspace::News::Stands { went } = news {
             cx.model.memory.go_along(went);
+            index::go_along(cx, went);
         }
         links::tells(cx);
     }
@@ -205,6 +210,7 @@ impl Handle for MemorySetRetention {
         let (before, days) = (cx.model.memory.days(), self.days.min(DAYS_MAX));
         cx.model.memory.sets(|set| set.days = Some(days));
         if days != before {
+            index::keeps_otherwise(cx);
             cx.tell(News::Keeps { days, wider: before != 0 && (days == 0 || days > before) });
         }
         Ok(Done {}.into())

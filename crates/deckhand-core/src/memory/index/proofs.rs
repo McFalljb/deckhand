@@ -7,14 +7,21 @@ use deckhand_files::sqlite::{
     memory::{ChatRef, Filter, Index, Listing, Owner, Sees, SignIn as Account, Those},
     query::QueryLimits,
 };
-use deckhand_protocol::{text::HarnessId, view::ViewName};
+use deckhand_protocol::{caller::Caller, command::library::MemorySetRetention, text::HarnessId, view::ViewName};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::engine::{
-    io::files::Last,
-    testing::{Desk, Ends, Heard, disk::Disk},
+use crate::{
+    engine::{
+        io::files::Last,
+        testing::{Desk, Ends, Heard, disk::Disk},
+    },
+    memory,
+    workspace::{
+        Held, OpenIn,
+        proofs::{looks as looks_at_folders, projects, repository},
+    },
 };
 
 /// (In two parts: nobody is to find one here.)
@@ -188,7 +195,7 @@ enum Does {
 }
 /// (how a round is begun by whoever needs one)
 fn looks(cx: &mut Cx<'_>, anew: bool) {
-    begins_again(cx, |builds| builds.anew |= anew);
+    drop(MemoryRebuild { from_scratch: Some(anew) }.run(cx).unwrap());
 }
 /// Two chats of Claude Code's, each in two folders of two accounts; one of Codex's, plain and packed; one of Pi's under two names.
 const FILES: [&str; 12] = [
@@ -441,9 +448,7 @@ fn each_account_has_its_own_copy_of_a_chat_and_it_keeps_its_project() {
     let mut desk = a_world();
     let disk = disk(&desk);
     // a worktree of the site, and in it a part of it
-    disk.folder("/w/site/.git/worktrees/fix");
-    disk.put("/w/site/.git/worktrees/fix/gitdir", "/w/fix/.git\n");
-    disk.put("/w/fix/.git", "gitdir: /w/site/.git/worktrees/fix\n");
+    repository(&disk, "/w/site", &["/w/fix"]);
     disk.folder("/w/fix/shop");
     let text = lines(&[claude_in("/w/fix/shop", true, "alpha"), claude_in("/w/fix/shop", false, "gamma")]);
     // two files of one account, one of another, and a link to all of the first
@@ -474,17 +479,56 @@ fn each_account_has_its_own_copy_of_a_chat_and_it_keeps_its_project() {
 fn a_worktree_that_was_gone_before_is_known_by_who_worked_there_and_a_lie_is_not_believed() {
     let mut desk = a_world();
     let disk = disk(&desk);
-    disk.folder("/w/site/.git/worktrees");
+    repository(&disk, "/w/site", &["/w/gone"]);
+    projects(&mut desk, ["/w/gone"]);
+    disk.delete("/w/gone");
     // it says that it is one of the site's, and the site doesn't
     disk.put("/w/liar/.git", "gitdir: /w/site/.git/worktrees/liar\n");
-    for (n, (folder, name)) in [("/w/gone", "c1"), ("/w/never", "c2"), ("/w/liar", "c3")].into_iter().enumerate() {
+    // (what is begun where chats run is in no project)
+    disk.folder("/w/chats");
+    desk.does(|cx| workspace::holds(cx, [(Held::Chats, at("/w/chats"))]));
+    for (n, (folder, name)) in [("/w/gone", "c1"), ("/w/never", "c2"), ("/w/liar", "c3"), ("/w/chats", "c4")].into_iter().enumerate() {
         disk.put(format!("/a/projects/{n}/{name}.jsonl"), lines(&[claude_in(folder, true, "alpha")]));
     }
-    desk.does(|cx| cx.model.memory.index.change(&()).unwrap().told.homes = Arc::new([(at("/w/gone"), at("/w/site"))].into()));
     desk.does(|cx| looks(cx, false));
     builds(&mut desk);
     let owners = look(&desk, |index| listed(index, &Sees::everything()).into_iter().map(|it| (it.conversation, it.owner)).collect::<BTreeMap<_, _>>());
-    assert_eq!(owners, [("c1".into(), project("/w/site")), ("c2".into(), Some(Owner::Unknown)), ("c3".into(), project("/w/liar"))].into());
+    assert_eq!(owners, [("c1".into(), project("/w/site")), ("c2".into(), Some(Owner::Unknown)), ("c3".into(), project("/w/liar")), ("c4".into(), Some(Owner::Unknown))].into());
+}
+
+/// Two projects go each to where the other was or to a new place, all in one look, and their chats go along: once, also if the core is
+/// killed before anybody has told the index, and for good, also if that is built anew.
+#[test]
+fn the_chats_of_a_project_go_where_it_goes() {
+    let mut desk = a_world();
+    let disk = disk(&desk);
+    projects(&mut desk, ["/w/site", "/w/shop", "/w/other"]);
+    for (n, (folder, name)) in [("/w/site", "c1"), ("/w/shop", "c2"), ("/w/other", "c3")].into_iter().enumerate() {
+        disk.put(format!("/a/projects/{n}/{name}.jsonl"), lines(&[claude_in(folder, true, "alpha")]));
+    }
+    desk.does(|cx| looks(cx, false));
+    builds(&mut desk);
+    let owners = |desk: &Desk| look(desk, |index| listed(index, &Sees::everything()).into_iter().map(|it| (it.conversation, it.owner)).collect::<BTreeMap<_, _>>());
+    let are = |all: [&str; 3]| ["c1", "c2", "c3"].map(String::from).into_iter().zip(all.map(project)).collect::<BTreeMap<_, _>>();
+    assert_eq!(owners(&desk), are(["/w/site", "/w/shop", "/w/other"]));
+
+    disk.rename("/w/shop", "/w/store");
+    disk.rename("/w/site", "/w/shop");
+    disk.folder("/w/site");
+    let opened = OpenIn { folder: at("/w/store"), project: None, alone: true };
+    desk.does(|cx| workspace::works_in(cx, "ses_1".parse().unwrap(), Some(opened)));
+    desk.later(Duration::from_secs(2));
+    desk.does(|cx| workspace::seen(cx, vec![]).unwrap());
+    looks_at_folders(&mut desk);
+    assert_eq!(desk.model().memory.owed.get(&()).map(|it| it.went.len()), Some(1));
+    desk.restart(Ends::Killed);
+    knows_all(&mut desk);
+    for anew in [false, true] {
+        builds(&mut desk);
+        assert_eq!(owners(&desk), are(["/w/shop", "/w/store", "/w/other"]), "{anew}");
+        assert!(desk.model().memory.owed.is_empty());
+        desk.does(|cx| looks(cx, true));
+    }
 }
 
 #[test]
@@ -592,11 +636,13 @@ fn nothing_is_gone_because_nobody_could_look() {
     still(&mut desk, &[], "its folder is nobody's");
 }
 
+fn keeps_for(desk: &mut Desk, days: u32) {
+    desk.does(|cx| drop(MemorySetRetention { days }.run(cx).unwrap()));
+}
 /// As the user sees it now: how many chats, and how many with these words.
 fn user_finds(desk: &mut Desk) -> (usize, usize, usize) {
-    let mut from = 0;
-    desk.does(|cx| from = since(cx.model, cx.now()));
-    let user = Sees { since: from, ..Sees::everything() };
+    let mut user = Sees::nothing();
+    desk.does(|cx| user = super::finds(cx.model, cx.now(), &memory::unasked(cx.model, &Caller::UserHere {})));
     (names(desk, &user).len(), finds(desk, &user, "title").len(), finds(desk, &user, "alpha").len())
 }
 
@@ -609,10 +655,7 @@ fn how_long_chats_are_kept_holds_with_the_next_round_whoever_was_killed() {
     // (by its last message: its file is as new as any)
     desk.there.0.borrow_mut().wall = (1_796_119_200 + 400 * DAY) * 1000;
     let keeps = |desk: &mut Desk, days: u32| {
-        desk.does(|cx| {
-            cx.model.memory.index.change(&()).unwrap().told.days = days;
-            keeps_otherwise(cx);
-        });
+        keeps_for(desk, days);
         builds(desk);
         user_finds(desk)
     };
@@ -621,13 +664,9 @@ fn how_long_chats_are_kept_holds_with_the_next_round_whoever_was_killed() {
     assert_eq!(keeps(&mut desk, 500), (1, 1, 1));
     assert_eq!(keeps(&mut desk, 365), (1, 0, 0));
     // the user keeps more, and the core is killed before anybody could do anything about it: the next one finds it out by itself
+    keeps_for(&mut desk, 0);
     desk.restart(Ends::Killed);
-    desk.does(|cx| {
-        chats_are_in(cx, [chats_in(Harness::Claude, "/a")]);
-        // (M1's tables are there before: only the stand-in for them can't be set sooner)
-        cx.model.memory.index.change(&()).unwrap().told.days = 0;
-        looks(cx, false);
-    });
+    knows_all(&mut desk);
     builds(&mut desk);
     assert_eq!(finds(&desk, &Sees::everything(), "alpha").len(), 1);
 }
@@ -781,6 +820,36 @@ fn the_rebuild_command_really_refreshes_or_empties() {
     assert_eq!(names(&desk, &Sees::everything()), ["c1", "c2"]);
 }
 
+/// Whoever was told that the index is thrown away can rely on it, also if the core is killed before anybody has begun with that, or while
+/// somebody is at it, or if nothing can be done just then. It is done once.
+#[test]
+fn a_rebuild_that_was_answered_is_done_by_the_next_core() {
+    for steps_before in 0..3 {
+        let mut desk = a_world();
+        let d = disk(&desk);
+        d.put(FILES[0], lines(&[claude("alpha")]));
+        builds(&mut desk);
+        // (nobody can read it any more, so it is only there if the old index is)
+        d.mode("/a/projects/one", 0);
+        let mut window = desk.window();
+        desk.asks(&mut window, MemoryRebuild { from_scratch: Some(true) });
+        assert_eq!(desk.answer(&mut window), Heard::Done);
+        steps(&mut desk, steps_before);
+        assert_eq!(desk.model().memory.owed.is_empty(), steps_before > 0);
+        desk.restart(Ends::Killed);
+        knows_all(&mut desk);
+        builds(&mut desk);
+        assert_eq!(names(&desk, &Sees::everything()), [""; 0], "killed after {steps_before} steps");
+        d.mode("/a/projects/one", 0o755);
+        builds_more(&mut desk);
+        d.mode("/a/projects/one", 0);
+        desk.restart(Ends::Killed);
+        knows_all(&mut desk);
+        builds(&mut desk);
+        assert_eq!(names(&desk, &Sees::everything()), ["c1"], "only once");
+    }
+}
+
 /// Whatever becomes of the databases, all is read once they are well.
 #[test]
 fn a_broken_index_is_made_anew_and_a_full_disk_is_waited_for() {
@@ -828,7 +897,7 @@ fn a_broken_index_is_made_anew_and_a_full_disk_is_waited_for() {
     for was_broken in [false, true] {
         assert_eq!(does(&desk), super::Does::Works { was_broken });
         desk.there.0.borrow_mut().jobs.clear();
-        desk.does(|cx| assert!(Built { anew: false }.go_on(cx, Ok(Came::Broken)).is_ok()));
+        desk.does(|cx| assert!(Built { did: Owed::default() }.go_on(cx, Ok(Came::Broken)).is_ok()));
     }
     assert!(matches!(does(&desk), super::Does::Rests { .. }));
 }
@@ -865,10 +934,11 @@ fn on_a_real_disk() {
     std::os::unix::fs::symlink(home.join(".claude"), home.join("linked")).unwrap();
     assert!(outside.files().at(&in_home("linked"), Last::Followed).unwrap().is.is_some());
     let folders = [".claude", "linked"].map(|account| ChatsIn { harness: Harness::Claude, account: Some(in_home(account)), folder: in_home(&format!("{account}/projects")) });
+    let mains = workspace::mains_for_a_worker(Desk::new().model());
     let all = |outside: &mut dyn Outside| {
-        let (mut does, mut steps) = (Part::Begins { anew: false, folders: folders.clone().into(), keeps: Keeps { since: 0, pieces: PIECES_MAX } }, 0);
+        let (mut does, mut steps) = (Part::Begins { owed: Owed::default(), folders: folders.clone().into(), keeps: Keeps { since: 0, pieces: PIECES_MAX } }, 0);
         loop {
-            does = match (Build { does, homes: Arc::default() }).work(outside).unwrap() {
+            does = match (Build { does, mains: mains.clone() }).work(outside).unwrap() {
                 Came::Goes(round) => Part::GoesOn(round),
                 Came::Rests => return steps,
                 Came::Broken => panic!("it is damaged"),
@@ -1002,10 +1072,7 @@ fn retention_during_rebuild_does_not_abandon_the_other_folders() {
     assert_eq!(names(&desk, &Sees::everything()), ["p1"]);
     desk.does(|cx| looks(cx, true));
     assert_eq!(steps(&mut desk, 1), 1);
-    desk.does(|cx| {
-        cx.model.memory.index.change(&()).unwrap().told.days = 0;
-        keeps_otherwise(cx);
-    });
+    keeps_for(&mut desk, 0);
     builds(&mut desk);
     assert_eq!(names(&desk, &Sees::everything()), ["p1"]);
     assert_eq!(finds(&desk, &Sees::everything(), "alpha").len(), 1);

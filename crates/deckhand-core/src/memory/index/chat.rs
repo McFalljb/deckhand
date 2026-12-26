@@ -4,8 +4,6 @@
 //! What was written down is another program's and can change in any way meanwhile. **What is known of a file is known of one state of it:**
 //! a step opens it once, and goes on where it was read to if it is in that state still, or has only grown. Else it is read anew.
 
-use std::collections::BTreeMap;
-
 use deckhand_files::{
     sqlite::memory::{Chat, Listed, Owner, SoFar, Stamp, Step, Unpacked, Unpacks},
     transcript::{Harness, Helper, Indexer, LinesError, Piece, copilot},
@@ -13,13 +11,14 @@ use deckhand_files::{
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use sha2::{Digest, Sha256};
 
-use super::{Failed, SECOND, joins, look::stamp_of};
+use super::{Failed, SECOND, look::stamp_of};
 use crate::{
     engine::io::{
         Outside,
-        files::{self, Files, Kind, Last},
+        files::{self, Files},
     },
     model::place::Place,
+    workspace::Mains,
 };
 
 /// Bytes of a file that a step reads.
@@ -34,8 +33,6 @@ const PIECES: usize = 1000;
 const BESIDE_MAX: usize = 64 << 10;
 /// Whether a file has only grown, so much at its beginning says, which has whose chat it is, and so much before the place that it was read to.
 const BLOCK: usize = 64 << 10;
-/// Which folder in a main checkout stands for the one that an agent has worked in, also if that is gone.
-pub type Homes = BTreeMap<Place, Place>;
 
 /// Where a file is: the folder with the chats of one harness and sign-in, and where that really is.
 #[derive(Debug, PartialEq)]
@@ -46,10 +43,10 @@ pub struct InFolder {
 
 /// Brings a file on. So much of it is read then, in thousandths, or `None`: there is nothing more to do with it. `since`: chats in which
 /// nothing was said since then aren't searched.
-pub fn step(outside: &mut dyn Outside, folder: &InFolder, (root, file): (i64, &Listed), unpacks: &mut Option<Unpacks>, since: i64, homes: &Homes) -> Result<Option<usize>, Failed> {
+pub fn step(outside: &mut dyn Outside, folder: &InFolder, (root, file): (i64, &Listed), unpacks: &mut Option<Unpacks>, since: i64, mains: &Mains) -> Result<Option<usize>, Failed> {
     let mut so_far = outside.index()?.so_far(root, &file.path)?;
     loop {
-        let read = read(outside.files(), folder, (root, file), so_far.take(), unpacks, homes);
+        let read = read(outside.files(), folder, (root, file), so_far.take(), unpacks, mains);
         if outside.cancelled() {
             return Err(Refusal::new(ErrorCode::Cancelled, "Reading the chats was stopped.").into());
         }
@@ -69,7 +66,7 @@ pub fn step(outside: &mut dyn Outside, folder: &InFolder, (root, file): (i64, &L
 }
 
 /// `None`: it hasn't come as far as that yet.
-fn read(files: &mut dyn Files, folder: &InFolder, (root, file): (i64, &Listed), so_far: Option<SoFar>, unpacks: &mut Option<Unpacks>, homes: &Homes) -> Result<Option<Step>, Refusal> {
+fn read(files: &mut dyn Files, folder: &InFolder, (root, file): (i64, &Listed), so_far: Option<SoFar>, unpacks: &mut Option<Unpacks>, mains: &Mains) -> Result<Option<Step>, Refusal> {
     let mut chat = files.chat(&super::place(&file.path)?, &folder.real)?;
     let stamp = stamp_of(&chat.is()?);
     let is_packed = file.path.ends_with(".zst");
@@ -84,7 +81,7 @@ fn read(files: &mut dyn Files, folder: &InFolder, (root, file): (i64, &Listed), 
     let part = Part::of(text, || Indexer::new(folder.harness, stamp.written / SECOND, helper(folder, file).as_ref()));
     // **Nobody finds a packed chat before somebody has seen that all of it is there:** one that is cut off begins like a whole one.
     let is_proved = part.knows.reader().is_a_persons() == Some(true) && (!is_packed || part.is_end);
-    let chat = is_proved.then(|| part.chat(file, stamp, || owner(files, folder, file, &part.knows, homes)));
+    let chat = is_proved.then(|| part.chat(file, stamp, || owner(files, folder, file, &part.knows, mains)));
     let so_far = SoFar { stamp, at: part.at, ends: part.ends, reader: part.reader };
     Ok(Some(Step { root, file: file.clone(), begins: part.begins, is_end: part.is_end, so_far, chat, pieces: part.pieces }))
 }
@@ -226,10 +223,10 @@ fn helper(folder: &InFolder, file: &Listed) -> Option<Helper> {
     folder.harness.chat_at(folder.real.way_to(&super::place(&file.path).ok()?)?)?.helper
 }
 /// Whose it is, by the folder that it says it was begun in.
-fn owner(files: &mut dyn Files, folder: &InFolder, file: &Listed, knows: &Indexer, homes: &Homes) -> Option<Owner> {
+fn owner(files: &mut dyn Files, folder: &InFolder, file: &Listed, knows: &Indexer, mains: &Mains) -> Option<Owner> {
     let said = knows.reader().about().folder.clone();
     let its = said.or_else(|| copilot::folder_of_workspace(&beside(files, folder, file)?));
-    whose(files, &its?, homes)
+    whose(files, &its?, mains)
 }
 /// What Copilot has said of a chat beside it, in whole lines.
 fn beside(files: &mut dyn Files, folder: &InFolder, file: &Listed) -> Option<String> {
@@ -242,11 +239,7 @@ fn beside(files: &mut dyn Files, folder: &InFolder, file: &Listed) -> Option<Str
     String::from_utf8(text).ok()
 }
 
-/// Whose a chat is that was begun in this folder. `None`: nobody can say.
-pub fn whose(files: &mut dyn Files, folder: &str, homes: &Homes) -> Option<Owner> {
-    let folder = super::place(folder).ok()?;
-    let found = files.at(&folder, Last::Followed).ok()?;
-    let is_there = found.is.is_some_and(|is| is.kind == Kind::Folder);
-    let main = if is_there { joins::main_of(files, &found.real) } else { homes.get(&folder)?.clone() };
-    Some(Owner::Project(main.into()))
+/// Whose a chat is that was begun in this folder: as `memory::owner_of` says it. `None`: nobody can say.
+pub fn whose(files: &mut dyn Files, folder: &str, mains: &Mains) -> Option<Owner> {
+    Some(Owner::Project(mains.at(files, &super::place(folder).ok()?)?.into()))
 }

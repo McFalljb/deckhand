@@ -22,6 +22,8 @@ pub(crate) mod proofs;
 mod roots;
 mod tidy;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
@@ -36,7 +38,12 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    engine::{Cx, Now, UnitNo, Warning, command::stubs, io::files::Id, links},
+    engine::{
+        Cx, Now, UnitNo, Warning,
+        command::stubs,
+        io::files::{Files, Id, Kind, Last},
+        links,
+    },
     model::{self, Domain, Model, place::Place, rows::state},
     views::See,
 };
@@ -246,7 +253,7 @@ pub fn uses(cx: &mut Cx<'_>, project: ProjectId, used: Used) {
 }
 /// All of them, in place of those before.
 pub fn holds(cx: &mut Cx<'_>, all: impl IntoIterator<Item = (Held, Place)>) {
-    let all: std::collections::BTreeSet<_> = all.into_iter().collect();
+    let all: BTreeSet<_> = all.into_iter().collect();
     let own = &mut cx.model.workspace.own;
     own.remove_each(|it, ()| !all.contains(it));
     for it in all {
@@ -323,6 +330,28 @@ pub fn main_at(model: &Model, folder: &Place) -> Option<Place> {
     let known = || main_of(model, it.project_at(folder)?).cloned();
     it.main_of(folder).or_else(known).filter(|_| !it.is_where_chats_run(folder))
 }
+/// [`main_at`] for a worker, who comes to folders that nobody has looked at: it looks itself.
+pub fn mains_for_a_worker(model: &Model) -> Mains {
+    let it = &model.workspace;
+    let known = it.projects.iter().filter_map(|(_, project)| Some((project.folder.clone(), project.main.clone()?))).collect();
+    Mains { known, chats: it.own.iter().filter(|((of, _), ())| *of == Held::Chats).map(|((_, folder), ())| folder.clone()).collect() }
+}
+/// What stood for each project when a worker was sent, and where chats run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mains {
+    known: BTreeMap<Place, Place>,
+    chats: BTreeSet<Place>,
+}
+impl Mains {
+    /// What stands for the folder that has this name. `None`: nobody can tell, or it is no project.
+    pub fn at(&self, files: &mut dyn Files, folder: &Place) -> Option<Place> {
+        let found = files.at(folder, Last::Followed).ok();
+        let real = found.as_ref().map_or(folder, |found| &found.real);
+        let is_there = found.as_ref().and_then(|found| found.is.as_ref()).is_some_and(|is| is.kind == Kind::Folder);
+        let seen = if is_there { git::stands_for(files, real).ok().flatten() } else { None };
+        seen.or_else(|| self.known.get(real).cloned()).filter(|_| !self.chats.contains(real))
+    }
+}
 /// The last look saw the folder of this project, and what stands for it.
 pub fn is_here(model: &Model, project: ProjectId) -> bool {
     model.workspace.project(project).is_ok_and(|it| model.workspace.main_of(&it.folder).is_some())
@@ -380,7 +409,7 @@ impl Workspace {
     }
 
     fn check(&self) {
-        let mut folders = std::collections::BTreeSet::new();
+        let mut folders = BTreeSet::new();
         for (id, project) in self.projects.iter() {
             assert!(folders.insert(&project.folder), "{id} has the folder of another one");
             assert!(project.forgotten || self.recent.get(&project.folder).is_none(), "{id} is a recent folder, too");

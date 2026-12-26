@@ -142,6 +142,15 @@ impl Index {
         let mut left = self.index.prepare_cached("SELECT DISTINCT root FROM reading WHERE root NOT IN (SELECT id FROM root)")?;
         Ok(left.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
     }
+    /// The chats of these owners are those of others from now on, all at once: a folder that a project has stood for went elsewhere. It is
+    /// said to the store, so a new index knows it, too.
+    pub fn go_along(&mut self, went: &[(Owner, Owner)]) -> Result<(), Error> {
+        let change = self.store.transaction()?;
+        let went = went.iter().map(|(from, to)| Ok([owner_in(&change, from)?, owner_in(&change, to)?])).collect::<Result<Vec<_>, Error>>()?;
+        let went = serde_json::Value::from(went.iter().map(|it| it.to_vec()).collect::<Vec<_>>()).to_string();
+        change.execute("UPDATE chat SET owner = went.value ->> 1 FROM json_each(?1) AS went WHERE went.value ->> 0 = chat.owner", [went])?;
+        Ok(change.commit()?)
+    }
     fn is_mostly_to_go(&self, since: i64) -> Result<bool, Error> {
         let goes = "tag IS NOT NULL AND is_end AND ended < ?1 OR root NOT IN (SELECT id FROM root)";
         let sql = format!("SELECT ifnull(sum(iif({goes}, pieces, 0)), 0) + (SELECT ifnull(sum(pieces), 0) FROM gone), ifnull(sum(iif({goes}, 0, pieces)), 0) FROM reading WHERE has_text");
@@ -338,13 +347,18 @@ fn tag_of(store: &mut Connection, sign_in: &SignIn, chat: &Chat) -> Result<Tag, 
         return Ok(tag);
     }
     let change = store.transaction()?;
-    let (kind, path) = owner.unwrap_or(&Owner::Unknown).parts();
-    change.prepare_cached("INSERT INTO owner (kind, path) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM owner WHERE kind = ?1 AND path IS ?2)")?.execute(params![kind, path])?;
-    let sql = "INSERT INTO chat (harness, conversation, account, owner, first_seen) SELECT ?1, ?2, ?3, id, unixepoch() FROM owner WHERE kind = ?4 AND path IS ?5
+    let owner = owner_in(&change, owner.unwrap_or(&Owner::Unknown))?;
+    let sql = "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES (?1, ?2, ?3, ?4, unixepoch())
         ON CONFLICT (harness, conversation, account) DO UPDATE SET owner = excluded.owner RETURNING tag";
-    let tag = change.prepare_cached(sql)?.query_row(params![sign_in.harness.name(), chat.conversation, sign_in.account(), kind, path], |row| row.get(0))?;
+    let tag = change.prepare_cached(sql)?.query_row(params![sign_in.harness.name(), chat.conversation, sign_in.account(), owner], |row| row.get(0))?;
     change.commit()?;
     Ok(tag)
+}
+/// An owner's number in the store, which knows them from now on.
+fn owner_in(store: &Connection, owner: &Owner) -> Result<i64, Error> {
+    let its = owner.parts();
+    store.prepare_cached("INSERT INTO owner (kind, path) SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM owner WHERE kind = ?1 AND path IS ?2)")?.execute(its)?;
+    Ok(store.prepare_cached("SELECT id FROM owner WHERE kind = ?1 AND path IS ?2")?.query_row(its, |row| row.get(0))?)
 }
 
 /// What v1 called a chat, by its file: Codex packs an old one, and that changed nothing.

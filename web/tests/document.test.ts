@@ -166,7 +166,7 @@ test("the same with undo and redo: exactly the letters of its step go and come b
       const { end } = await play(steps, text, seen, (core, all) => recorded(record, core, all));
       judged(record, end, seen);
     }),
-    { ...how, examples: [[[at(1, "types"), at(0, "waitsLong"), at(1, "erases"), at(1, "undoes"), at(0, "goes", 1), at(0, "types")], ""]] },
+    { ...how, examples: [[[at(1, "types"), at(0, "waitsLong"), at(1, "erases"), at(1, "undoes"), at(0, "goes", 1), at(0, "types")], ""], [[at(0, "types"), at(0, "waits", 3), at(0, "undoes"), at(0, "redoes"), at(0, "erases")], ""]] },
   );
   assert.ok(seen.lostWithABatch > 20 && seen.typedOnTop > 50 && seen.takenAway > 50 && seen.broughtBack > 20 && seen.nothingLeft > 5, JSON.stringify(seen));
 });
@@ -254,7 +254,7 @@ function judged({ texts, typed, did }: Record, end: string, seen: ReturnType<typ
       it.put.forEach((one) => put.set(one, step));
       // (somebody else can have been first. If it came back since then, that is another text to whoever took it away)
       const left = it.took.filter(({ one, since }) => {
-        const was = did.slice(since, rev - 1).map((it) => texts.get(it.rev)!.includes(one));
+        const was = Array.from({ length: rev - since }, (_, n) => texts.get(since + n)!.includes(one));
         return before.includes(one) && !was.slice(was.indexOf(true)).includes(false);
       });
       left.forEach(({ one }) => isThere(one) && took.set(one, step));

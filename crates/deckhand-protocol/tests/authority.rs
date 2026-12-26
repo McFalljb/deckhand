@@ -649,6 +649,26 @@ fn a_job_that_can_do_more_than_its_author_asks_except_on_free() {
     assert_eq!([true, false].map(|beyond| decide(Asker::Plugin(PluginCapability::ALL), JobCreate, &job(beyond))), [Verdict::Ask, Verdict::Allow]);
 }
 
+/// An agent that ended is told what to do with the prompt with which it goes on. So whoever didn't start it hears what `agent.send` would
+/// say, whatever is set; and without a prompt, or of one's own, there is nothing to ask about.
+#[test]
+fn a_prompt_for_an_agent_that_goes_on_is_a_message_to_it() {
+    let goes_on = |started, harmless| Target { harmless, ..Target::new(Reach::SameProject, Is::NewAgent { beside: true, started, other_account: false }) };
+    let told = |started| Target::new(Reach::SameProject, Is::Agent { started, taken_over: false, muted: false, other_account: false, atlas: false });
+    for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(move |level| (*role, *level))) {
+        for message in [Decision::Deny, Decision::Ask, Decision::Allow] {
+            let mut policy = all_allowed(level);
+            policy.roles.values_mut().for_each(|own| _ = own.acts.insert(Act::MessageAgent, message));
+            let rights = started(&policy, role);
+            for own in BOTH {
+                let [send, prompt] = [ask(&rights, AgentSend, told(own)), ask(&rights, AgentResume, goes_on(own, false))];
+                assert_eq!((code(&prompt), prompt == Verdict::Ask), (code(&send), send == Verdict::Ask), "{role:?} {level:?} {message:?} {own}");
+                assert_eq!(ask(&rights, AgentResume, goes_on(own, true)), Verdict::Allow, "{role:?} {level:?} {message:?} {own}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_job_neither_writes_runs_nor_deletes_and_is_never_left_waiting() {
     for command in CommandName::ALL {

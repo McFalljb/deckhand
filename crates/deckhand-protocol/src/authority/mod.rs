@@ -274,7 +274,8 @@ pub struct Target {
     pub at: Reach,
     /// Nothing gets lost: the tab is idle, the text is saved, the file to be written is in the agent's own project,
     /// or it is only a preview. Then there is nothing to ask about. For a row that `MayStartPrograms`: it starts none.
-    /// `pane.split` moves a tab that is there, `job.set_enabled` switches the job off. When in doubt, false.
+    /// `pane.split` moves a tab that is there, `job.set_enabled` switches the job off. `agent.resume`: without a prompt, so nobody is
+    /// told anything. When in doubt, false.
     pub harmless: bool,
     /// The command of the switch that is off, if this belongs to something the user switched off.
     pub off: Option<CommandName>,
@@ -399,6 +400,7 @@ impl Is {
             About::Thing => Self::Thing { started: false, taken_over: false },
             About::LibraryItem => Self::LibraryItem { granted: false },
             About::Agent => Self::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false },
+            About::NewAgent => Self::NewAgent { beside: false, started: false, other_account: false },
             About::Reload => Self::Reload { several: true, other_account: false },
             About::JobText => Self::JobText { beyond_author: true },
             About::HarnessSetting => Self::HarnessSetting { guarded: false, weakens: true },
@@ -845,8 +847,10 @@ fn takes(row_says: Control, capability: Capability, row: &Row, target: &Target) 
 fn act_of(row: &Row, target: &Target) -> Option<Act> {
     // Whether a tab is idle or a file is in the agent's own project makes a difference to these. To delete
     // something, to restart an agent or to change a setting is never without effect.
-    let can_be_harmless = matches!(row.act, Some(Act::CloseTab | Act::WriteFiles | Act::WriteLibrary | Act::OpenLink)) && row.effect != Effect::MayStartPrograms;
-    let own_agent = matches!((target.is, row.act), (Is::Agent { started: true, .. }, Some(Act::CloseTab | Act::MessageAgent)));
+    // (one that goes on is told something only with a prompt)
+    let can_be_harmless = matches!((target.is, row.act), (Is::NewAgent { .. }, _) | (_, Some(Act::CloseTab | Act::WriteFiles | Act::WriteLibrary | Act::OpenLink)));
+    let can_be_harmless = can_be_harmless && row.effect != Effect::MayStartPrograms;
+    let own_agent = matches!((target.is, row.act), (Is::Agent { started: true, .. } | Is::NewAgent { started: true, .. }, Some(Act::CloseTab | Act::MessageAgent)));
     row.act.filter(|_| !own_agent && !(target.harmless && can_be_harmless))
 }
 

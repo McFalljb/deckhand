@@ -319,11 +319,12 @@ pub fn all_facts(command: CommandName) -> Vec<Is> {
     }
 }
 
-/// What the core finds when somebody sends this. To make or move files in one's own project is `harmless`, as in v1. And what
+/// What the core finds when somebody sends this. To make or move files in one's own project is `harmless`, as in v1, and so
+/// is one that goes on: v1 gave it no prompt. And what
 /// is about several agents of a harness names nobody of another machine, so it is never passed on.
 pub fn target(who: Who1, command: CommandName, at: Reach, is: Is) -> Target {
     use CommandName::*;
-    let harmless = matches!(who, Atlas | Job | Tab) && at <= Reach::SameProject && matches!(command, FileCreate | FileCreateFolder | FileMove | FileCopy);
+    let harmless = matches!(who, Atlas | Job | Tab) && at <= Reach::SameProject && matches!(command, FileCreate | FileCreateFolder | FileMove | FileCopy) || command == AgentResume;
     let several = matches!(is, Is::Reload { several: true, .. } | Is::Restart { several: true, .. });
     Target { harmless, ..Target::new(if several { at.min(Reach::AllLocal) } else { at }, is) }
 }

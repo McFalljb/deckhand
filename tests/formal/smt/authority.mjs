@@ -126,8 +126,8 @@ export async function authority(table = load('authority')) {
       when('atlas', And(fact('atlas'), act('message_agent'), strict)),
     ];
 
-    const canBeHarmless = row.effect === 'may_start_programs' ? no : act('close_tab', 'write_files', 'write_library', 'open_link');
-    const ownAgent = And(row.about === 'agent' ? yes : no, fact('started'), act('close_tab', 'message_agent'));
+    const canBeHarmless = row.effect === 'may_start_programs' ? no : Or(row.about === 'new_agent' ? yes : no, act('close_tab', 'write_files', 'write_library', 'open_link'));
+    const ownAgent = And(row.about === 'agent' || row.about === 'new_agent' ? yes : no, fact('started'), act('close_tab', 'message_agent'));
     const acts = And(row.act === null ? no : yes, Not(ownAgent), Not(And(t.harmless, canBeHarmless)));
     const denied = Or(r.capability.eq(on('decision', 'deny')), And(acts, r.act.eq(on('decision', 'deny'))));
     const lasting = when('lasting', And(Or(row.asks === 'unless_free' ? yes : no, fact('beyond_author')), Not(free)));
@@ -255,7 +255,8 @@ export async function authority(table = load('authority')) {
   await p.caught('a job that can do more than its author, without that rule', world, lasting('lasting'));
   await p.sometimes('on Free it does not ask', world, any((row) => (row.about === 'job_text' ? And(t.beyond_author, agent(row, r, t).eq(ALLOW)) : no)));
 
-  const writes = (off) => among('a message', (row) => row.act === 'message_agent', (row) => And(t.atlas, r.level.eq(on('level', 'strict')), agent(row, r, t, off).gt(REFUSE)));
+  // (one that goes on with a prompt is asked about as a message, too: `sessions` in the core)
+  const writes = (off) => among('a message', (row) => row.act === 'message_agent' && FACTS[row.about].includes('atlas'), (row) => And(t.atlas, r.level.eq(on('level', 'strict')), agent(row, r, t, off).gt(REFUSE)));
   await p.never('on Strict no agent writes to Atlas', world, writes());
   await p.caught('on Strict no agent writes to Atlas, without that rule', world, writes('atlas'));
   const reloads = (off) => among('about agents that go on', (row) => row.about === 'reload', (row) => And(t.several, Or(agent(row, r, t, off).eq(ALLOW), And(job, agent(row, r, t, off).gt(REFUSE)))));

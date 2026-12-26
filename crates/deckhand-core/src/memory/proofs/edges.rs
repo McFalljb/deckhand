@@ -435,3 +435,60 @@ fn whoever_replaces_a_note_takes_its_pin_off_only_if_they_may_pin() {
     assert_eq!(code(does(&mut desk, &mut agent, unpins)), ErrorCode::NotPermitted);
     assert_eq!(texts(&desk), ["Use tabs."]);
 }
+
+// ---- a project goes elsewhere
+
+/// Two projects change places. Each one's notes stay its own, and so does what each has forgotten.
+#[test]
+fn swapping_two_projects_keeps_each_ones_notes_and_forgotten_apart() {
+    let (mut desk, mut window) = a_desk();
+    does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(API)), ..new("Use tabs.") }).unwrap();
+    let other = does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), ..new("Use tabs.") }).unwrap().note;
+    does(&mut desk, &mut window, MemoryForget { note: other }).unwrap();
+    for (from, to) in [("/srv/api", "/srv/swap"), ("/srv/other", "/srv/api"), ("/srv/swap", "/srv/other")] {
+        files(&desk).rename(from, to);
+    }
+    looks_again(&mut desk);
+    assert_eq!(found(&desk), [(Owner::Project(place("/srv/other")), "Use tabs.".into())]);
+    assert_eq!(code(does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), ..new("Use tabs.") })), ErrorCode::Forgotten);
+}
+/// A project comes to where notes are already. What it has forgotten isn't said there any more, and what both say is there once.
+#[test]
+fn what_a_project_has_forgotten_is_forgotten_where_it_goes() {
+    let (mut desk, mut window) = a_desk();
+    for text in ["Use tabs.", FACT] {
+        plants(&mut desk, &format!("note_{}", text.len()), a_note(Owner::Project(place("/srv/else")), text));
+        let note = does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), ..new(text) }).unwrap().note;
+        if text != FACT {
+            does(&mut desk, &mut window, MemoryForget { note }).unwrap();
+        }
+    }
+    other_goes(&mut desk);
+    assert_eq!(found(&desk), [(Owner::Project(place("/srv/else")), FACT.into())]);
+}
+/// A name says all that a note is: also whose the chats are that it came from.
+#[test]
+fn a_notes_version_follows_a_source_that_moves_without_the_note() {
+    let (mut desk, mut window) = a_desk();
+    let mut agent = agent_on(&mut desk, 2, AgentRole::TabAgent, Some(OTHER), Level::Free);
+    let note = does(&mut desk, &mut agent, new(FACT)).unwrap().note;
+    let shared = does(&mut desk, &mut window, MemoryMove { note, owner: for_all() }).unwrap().note;
+    let before = row(&desk, &shared.note);
+    other_goes(&mut desk);
+    let after = row(&desk, &shared.note);
+    assert_eq!((&after.owner, &after.chats[0].owner), (&Owner::Everyone, &Owner::Project(place("/srv/else"))));
+    assert!(after.version != before.version && after.name(&shared.note) != shared);
+}
+/// Under one id two accounts have different chats, and a note can come from both.
+#[test]
+fn another_accounts_chat_of_the_same_name_is_not_the_same_source() {
+    let (mut desk, _) = a_desk();
+    let mut one = an_agent_there(&mut desk);
+    let mut other = agent_on(&mut desk, 2, AgentRole::TabAgent, Some(SITE), Level::Balanced);
+    desk.does(|cx| works_as(cx, AgentId::here(2), Some(RunsAs { sign_in: sign_in("claude", Some("/acc/chosen")), conversation: Some(conversation("mine")) })));
+    let first = does(&mut desk, &mut one, new(FACT)).unwrap().note;
+    let note = does(&mut desk, &mut other, MemoryNote { replace: Some(first), ..new("The pool closes in October.") }).unwrap().note;
+    let note = does(&mut desk, &mut other, MemoryNote { replace: Some(note), ..new("The pool closes in May.") }).unwrap().note;
+    assert_eq!(row(&desk, &note.note).chats.len(), 2, "each once");
+    assert_eq!(does(&mut desk, &mut one, MemoryForget { note }).unwrap().still_in, Some(vec![conversation("mine")]));
+}

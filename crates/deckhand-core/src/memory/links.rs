@@ -59,9 +59,9 @@ impl Memory {
                 self.links.insert(pair, Link {});
             }
         }
-        // (their notes and what they had forgotten go along)
-        note::go_along(self, went, now);
+        // (what they had forgotten goes along before their notes: those are looked at by what is forgotten where they are then)
         self.forgotten.change_each(|_, it| it.owner.iter_mut().for_each(|owner| owner.went(went)));
+        note::go_along(self, went, now);
     }
 }
 

@@ -270,22 +270,25 @@ fn may_pin(who: &Caller, pinned: bool, note: Option<&Note>) -> Result<(), Refusa
     if pinned && is_a_jobs && !who.is_user() { Err(Refusal::new(ErrorCode::UserOnly, "What a job wrote only the user can pin.")) } else { Ok(()) }
 }
 
-/// Projects went from one place to another, all at once, and their notes with them. One that somebody else had said or forgotten where it is
-/// now goes: it is there once, or not at all.
+/// Projects went from one place to another, all at once, and their notes with them: what they had forgotten is there by now. Wherever
+/// something came to, a note is there once, or not at all if it was forgotten there or by who came. **Who looks only at those that moved
+/// misses what stood there before.**
 pub(super) fn go_along(memory: &mut Memory, went: &[(Place, Place)], now: ChangeId) {
-    let mut moved = vec![];
     let goes = |note: &mut Note| [&mut note.owner].into_iter().chain(note.chats.iter_mut().map(|it| &mut it.owner)).for_each(|owner| owner.went(went));
-    memory.notes.change_each(|id, note| {
-        let before = note.owner.clone();
+    memory.notes.change_each(|_, note| {
+        let before = note.clone();
         goes(note);
-        if note.owner != before {
+        if *note != before {
             note.version = now;
-            moved.push(id.clone());
         }
     });
     memory.replaced.change_each(|_, it| it.was.iter_mut().for_each(goes));
-    for id in moved {
-        let note = memory.notes.get(&id).expect("it has moved");
+    let came_to = |owner: &Owner| went.iter().any(|(_, to)| matches!(owner, Owner::Folder(at) | Owner::Project(at) if at == to));
+    // (of two that say the same the one stays that was there)
+    let mut there: Vec<_> = memory.notes.iter().filter(|(_, note)| came_to(&note.owner)).map(|(id, note)| (note.version != now, id.clone())).collect();
+    there.sort();
+    for (_, id) in there {
+        let note = memory.notes.get(&id).expect("each is there once");
         let is_twice = memory.notes.iter().any(|(its, it)| *its != id && it.owner == note.owner && folded(&it.text) == folded(&note.text));
         if is_twice || memory.is_forgotten(&note.owner, &note.text) {
             memory.notes.remove(&id);
@@ -508,7 +511,8 @@ fn by_whom(cx: &Cx<'_>, old: Option<&Note>) -> (Author, Vec<From>) {
     };
     let runs = cx.model.memory.runs.get(agent);
     if let Some((conversation, sign_in)) = runs.and_then(|runs| Some((runs.conversation.clone()?, runs.sign_in.clone()))) {
-        chats.retain(|it| it.conversation != conversation);
+        // (under one id another account has another chat)
+        chats.retain(|it| (&it.conversation, it.sign_in.as_ref()) != (&conversation, Some(&sign_in)));
         chats.drain(..(chats.len() + 1).saturating_sub(CHATS_MAX));
         chats.push(From { conversation, sign_in: Some(sign_in), owner: own_project(cx.model, agent).map_or(Owner::Unknown, Owner::Project) });
     }

@@ -421,6 +421,14 @@ fn a_note_goes_to_another_owner_as_a_whole() {
     assert_eq!(found(&desk), [(Owner::Project(place("/w/mono/shop")), "Use tabs.".into())]);
 }
 
+/// The other project's folder goes to `/srv/else`.
+pub fn other_goes(desk: &mut Desk) {
+    files(desk).rename("/srv/other", "/srv/else");
+    files(desk).folder("/srv/other");
+    let opened = workspace::OpenIn { folder: place("/srv/else"), project: None, alone: true };
+    desk.does(|cx| workspace::works_in(cx, "ses_1".parse().unwrap(), Some(opened)));
+    looks_again(desk);
+}
 /// A project's folder goes elsewhere, and its notes and what it had forgotten go along.
 #[test]
 fn notes_go_along_with_their_project() {
@@ -429,11 +437,7 @@ fn notes_go_along_with_their_project() {
     does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Use tabs.") }).unwrap();
     let note = does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Ada is on leave until May.") }).unwrap().note;
     does(&mut desk, &mut window, MemoryForget { note }).unwrap();
-    files(&desk).rename("/srv/other", "/srv/else");
-    files(&desk).folder("/srv/other");
-    let opened = workspace::OpenIn { folder: place("/srv/else"), project: None, alone: true };
-    desk.does(|cx| workspace::works_in(cx, "ses_1".parse().unwrap(), Some(opened)));
-    looks_again(&mut desk);
+    other_goes(&mut desk);
     assert_eq!(found(&desk), [(Owner::Project(place("/srv/else")), "Use tabs.".into())]);
     assert_eq!(code(does(&mut desk, &mut window, MemoryNote { owner: owner(), ..new("Ada is on leave until May.") })), ErrorCode::Forgotten);
     // (and so does what can still be undone)

@@ -126,7 +126,7 @@ fn agent() -> AgentId {
     AgentId::here(1_u64)
 }
 fn known() -> Known {
-    Known { tab: None, session: None, placement: Placement::Host, account: None, folder: None, title: None }
+    Known { tab: None, session: None, placement: Placement::Host, account: None, folder: None, title: None, result_file: None }
 }
 /// Something that happened: a task of its own has ended.
 fn an_event(n: u64) -> NewsItem {

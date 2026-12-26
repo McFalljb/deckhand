@@ -7,10 +7,12 @@
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
 //! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS` |
-//! | whoever has a text for one in a terminal | `composer`: nobody else types there for somebody |
+//! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
+//! | whoever shows them, or acts for the user | `in_tab`, `send_first`, `drop_all`; `take_back` for whoever gave one |
+//! | whoever waits for an agent | `until_idle`. What has something for one that it will hear of by itself is a `ToCome`, with a line in `tables::TO_COME` |
 
 mod adapter;
-pub mod composer;
+mod composer;
 mod manifest;
 #[cfg(test)]
 pub(crate) mod proofs;
@@ -26,6 +28,7 @@ use deckhand_protocol::{
 };
 
 pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
+pub use composer::{Give, HeldId, How, ToCome, What, drop_all, give, in_tab, may as may_give, send_first, take_back, until_idle, until_taken, words as words_for};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
 pub use started::{Started, can, started, tell};
 
@@ -51,8 +54,8 @@ state! {
 }
 #[derive(Debug)]
 pub enum News {
-    /// What became of a text that `composer::give` took.
-    Composed { held: composer::HeldId, how: composer::How },
+    /// What became of a text that `give` took.
+    Composed { held: HeldId, how: How },
 }
 impl Domain for Harnesses {
     /// (Of a program from before the machine was started anew it is certain only now.)

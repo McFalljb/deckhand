@@ -281,7 +281,7 @@ pub(crate) const TABS: &[&dyn activity::Tabs] = &[
 ];
 
 /// Whoever stands above `harness` and has something for an agent that it isn't told yet: `mail` (W4-E).
-pub(crate) const TO_COME: &[&dyn harness::composer::ToCome] = &[
+pub(crate) const TO_COME: &[&dyn harness::ToCome] = &[
     #[cfg(any(test, feature = "sim"))]
     &crate::probe::Above,
 ];

@@ -110,8 +110,8 @@ impl Probe {
     }
     /// What was said of texts for an agent's terminal, each by its number.
     #[cfg(test)]
-    pub fn composed(&self) -> Vec<(u64, harness::composer::How)> {
-        use harness::composer::How::{Dropped, Taken, Unsure};
+    pub fn composed(&self) -> Vec<(u64, harness::How)> {
+        use harness::How::{Dropped, Taken, Unsure};
         let how = |how: &str| [Taken, Dropped, Unsure].into_iter().find(|it| format!("{it:?}") == how).expect("one of them");
         self.live("composed").unwrap_or_default().lines().map(|line| line.split_once(' ').map(|(n, is)| (n.parse().unwrap(), how(is))).unwrap()).collect()
     }
@@ -302,7 +302,7 @@ impl activity::Tabs for Above {
         Some(activity::Tab { mark: serde_json::from_value(mark.into()).unwrap(), title: Line::new(title).unwrap(), target: Target::new(Reach::OwnSession, is) })
     }
 }
-impl harness::composer::ToCome for Above {
+impl harness::ToCome for Above {
     fn is_to_come(&self, model: &Model, agent: AgentId) -> bool {
         model.probe.row(&format!("to come {agent}")).is_some()
     }

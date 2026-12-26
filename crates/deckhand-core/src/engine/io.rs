@@ -351,9 +351,11 @@ pub enum Pool {
     Programs,
     /// Searching and indexing.
     Index,
+    /// The copies of unsaved text. Nothing slow may stand in their way, and nothing that isn't about them is done here.
+    Copies,
 }
 impl Pool {
-    pub const ALL: [Self; 5] = [Self::Files, Self::Git, Self::Network, Self::Programs, Self::Index];
+    pub const ALL: [Self; 6] = [Self::Files, Self::Git, Self::Network, Self::Programs, Self::Index, Self::Copies];
 }
 
 /// Slow work, done on a thread of its own: it has the files and programs, and never the model.

@@ -5,44 +5,51 @@
 //! (`patch`). `open` says who has it open and when it goes. `text`, `edit` and `undo` know no documents.
 
 mod change;
+mod disk;
 mod edit;
 #[cfg(test)]
 mod edit_cases;
+mod journal;
 mod open;
 mod patch;
 #[cfg(test)]
 pub(crate) mod proofs;
+mod recover;
+mod save;
 mod text;
 mod undo;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
-use deckhand_files::save::{Saved, Why};
+use deckhand_files::acts::Id;
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
     command::{
-        desk::{DocDecision, Done, UnsavedFate},
-        files::{DiskHas, DiskState, LineEnd, OnDisk, unsaved},
+        desk::{DocDecision, UnsavedFate},
+        files::{LineEnd, OnDisk, unsaved},
     },
     error::{ErrorCode, Refusal},
     id::{DocId, TabId},
     limits::DOC_BYTES_MAX,
     number::Count,
     table::Table,
+    policy::Reach,
     text::{Line, Sha256},
-    view::{DocRow, RecoverableRow, Recovery},
+    view::{DocRow, Recovery},
 };
 use deckhand_syntax::Language;
-use sha2::Digest;
 
 use crate::{
     engine::{
-        Cx, Now, Outcome, Step, Unasked, Warning,
+        Cx, Now, UnitNo, Warning,
         command::stubs,
-        io::{LinkId, Save, files::SignIn},
-        links, on,
+        io::{
+            LinkId,
+            files::{Item, SignIn},
+        },
+        links,
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX},
     model::{self, Domain, Model, place::Place, rows::state},
@@ -50,6 +57,10 @@ use crate::{
     workspace::{self, For, Opened, Reached},
 };
 use change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX};
+use disk::Look;
+pub use journal::{Kept, are_kept, hurry};
+pub use recover::{recoverable, takes_over};
+pub use save::{SAVE_WAIT, discard, save};
 use text::Text;
 use undo::{Batch, GROUPS_MAX, Stack};
 
@@ -62,6 +73,13 @@ state! {
         views: Live<(DocId, LinkId, Option<TabId>), View>,
         /// The file of each tab that shows one: `shows`.
         shown: Live<TabId, Place>,
+        /// Texts of an earlier core that aren't in their files, by the names of their copies: `recover`.
+        copies: Live<String, recover::Copy>,
+        /// The copies are read.
+        is_scanned: Live<(), ()>,
+        /// Copies that nobody needs any more, by where they are, and whether somebody is taking them away.
+        litter: Live<Place, Item>,
+        is_clearing: Live<(), ()>,
     }
 }
 #[derive(Debug)]
@@ -70,23 +88,32 @@ pub enum News {
     Saved { doc: DocId, rev: Result<Count, Refusal> },
 }
 impl Domain for Docs {
+    fn start(cx: &mut Cx<'_>) {
+        recover::scan(cx);
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let model::News::Links(links::News::Went(link)) = news {
-            open::went(cx, *link);
+        match news {
+            model::News::Links(links::News::Went(link)) => open::went(cx, *link),
+            model::News::Workspace(workspace::News::OnDisk(folders)) => disk::heard(cx, folders),
+            _ => {}
         }
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        model.docs.open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT))
+        let left = model.docs.open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT));
+        left.into_iter().chain(journal::next(model)).chain(disk::next(&model.docs)).min()
     }
-    /// What isn't in its file is nowhere else.
-    fn keeps_awake(&self, _: Now) -> bool {
-        self.unsaved().next().is_some()
+    /// What is neither in its file nor on the drive is nowhere else.
+    fn keeps_awake(model: &Model, _: Now) -> bool {
+        journal::are_kept(model) != Kept::All
     }
     fn due(cx: &mut Cx<'_>) {
         open::sweep(cx);
+        journal::due(cx);
+        disk::due(cx);
     }
     fn check(model: &Model) {
         model.docs.check();
+        journal::check(model);
     }
 }
 
@@ -108,8 +135,17 @@ pub struct Doc {
     saved: Option<Count>,
     /// What its text began from, or what was saved last. Only that is ever replaced.
     disk: OnDisk,
+    /// What its file had when somebody looked last, and which thing that was.
+    seen: OnDisk,
+    is: Option<Id>,
+    look: Look,
     /// Which revision is being saved, or waits for its place.
     saving: Option<Count>,
+    /// The last one that was to be saved, and its text, as long as nobody knows whether the file has it.
+    tried: Option<(Count, Sha256)>,
+    /// When the last save ended. What somebody began to read before that says nothing.
+    settled: UnitNo,
+    journal: journal::Journal,
     undo: Stack,
     redo: Stack,
     /// Since when nobody has it open: `Docs::who_has`.
@@ -127,7 +163,9 @@ impl Doc {
     fn new(place: Place, text: Text, rev: Count, line_end: LineEnd, disk: OnDisk) -> Self {
         let (undo, redo) = Default::default();
         let opened = Opened { real: place.clone(), sign_in: SignIn::No };
-        Self { rev, oldest: rev, history_bytes: 0, place, opened, text, line_end, lossy: false, saved: Some(rev), disk, saving: None, undo, redo, left: None }
+        let (look, settled, journal) = Default::default();
+        let seen = disk.clone();
+        Self { rev, oldest: rev, history_bytes: 0, place, opened, text, line_end, lossy: false, saved: Some(rev), disk, seen, is: None, look, saving: None, tried: None, settled, journal, undo, redo, left: None }
     }
     /// Whether this caller gets at it.
     fn reach(&self, model: &Model, who: &Caller, what: For) -> Result<Reached, Refusal> {
@@ -168,8 +206,10 @@ impl Docs {
     }
     /// The tabs that show its file.
     fn tabs(&self, id: DocId) -> impl Iterator<Item = TabId> {
-        let place = self.open.get(&id).map(|doc| &doc.place);
-        self.shown.iter().filter(move |(_, file)| Some(*file) == place).map(|(tab, _)| *tab)
+        self.open.get(&id).into_iter().flat_map(|doc| self.tabs_of(&doc.place))
+    }
+    fn tabs_of(&self, place: &Place) -> impl Iterator<Item = TabId> {
+        self.shown.iter().filter(move |(_, file)| *file == place).map(|(tab, _)| *tab)
     }
     /// Every batch after this revision, which isn't older than `oldest`.
     fn since(&self, id: DocId, rev: Count) -> Vec<(u64, &Batch)> {
@@ -215,7 +255,7 @@ impl Docs {
         let saving = self.open.get(&id).and_then(|doc| doc.saving);
         self.shown.insert(tab, place.clone());
         let doc = Doc::new(place, Text::new(text), rev.into(), LineEnd::Lf, disk);
-        self.open.insert(id, Doc { saved: None, saving, ..doc });
+        self.open.insert(id, Doc { saved: None, saving, journal: journal::Journal::waiting(), ..doc });
     }
 }
 
@@ -233,6 +273,13 @@ fn target(reached: Reached) -> Target {
 }
 fn about(cx: &Cx<'_>, id: DocId, what: For) -> Result<Target, Refusal> {
     cx.model.docs.doc(id)?.reach(cx.model, cx.caller, what).map(target)
+}
+/// For what a command was about that has begun: this is asked again after each wait, and by then it can have gone by itself.
+fn gone_since() -> Target {
+    Target { harmless: true, ..Target::new(Reach::OwnSession, Is::Thing { started: true, taken_over: false }) }
+}
+fn language(doc: &Doc) -> Option<Line> {
+    Language::for_path(doc.place.name()).map(|language| Line::cleaned(language.name()))
 }
 fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
     doc.lossy || doc.reach(see.model, see.who, For::Write).map_or(true, |it| it.readonly)
@@ -277,75 +324,10 @@ impl workspace::Above for InFolders {
     }
 }
 
-/// How long somebody waits for `News::Saved`. It always comes: a save that takes too long is given up before that.
-pub const SAVE_WAIT: Duration = Duration::from_secs(120);
-
-/// Writes its text to its file. `News::Saved` follows, maybe of an older revision that is being saved already.
-pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
-    let Some(doc) = cx.model.docs.open.get(&id).filter(|doc| doc.saving.is_none()) else { return Ok(()) };
-    if doc.lossy {
-        return Err(Refusal::new(ErrorCode::NoAccess, format!("{} isn't all UTF-8, so it can only be read here.", cx.see().named(&doc.place))));
-    }
-    let (rev, text) = (doc.rev, doc.text.bytes());
-    let hash = Sha256(sha2::Sha256::digest(&text).into());
-    let work = Save { to: doc.place.clone(), text, instead_of: doc.disk.clone(), within: None };
-    cx.begin(on::work(work), Saving { doc: id, rev, hash })?;
-    cx.model.docs.open.change(&id).expect("just seen").saving = Some(rev);
-    Ok(())
-}
-/// Its text isn't wanted any more. A save that waits for its place is taken back, and whoever waits for it is told. Whether
-/// there is one that has begun: `News::Saved` follows then.
-pub fn discard(cx: &mut Cx<'_>, id: DocId) -> bool {
-    let Some(saving) = cx.model.docs.open.get(&id).and_then(|doc| doc.saving) else { return false };
-    if !cx.is_queued(|step: &Saving| step.doc == id && step.rev == saving) {
-        return true;
-    }
-    cx.model.docs.open.change(&id).expect("just seen").saving = None;
-    cx.tell(News::Saved { doc: id, rev: Err(Refusal::new(ErrorCode::Cancelled, "Its text was discarded.")) });
-    false
-}
-/// It is a unit of its own, and refuses nothing: so nothing takes back what is known of the file.
-#[derive(Debug, Clone, PartialEq)]
-struct Saving {
-    doc: DocId,
-    rev: Count,
-    hash: Sha256,
-}
-impl Step for Saving {
-    type Came = Saved;
-    type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
-        if cx.model.docs.open.get(&self.doc).is_some_and(|doc| doc.saving != Some(self.rev)) {
-            // (it was taken back)
-            return Ok(Done {}.into());
-        }
-        let name = cx.model.docs.open.get(&self.doc).map_or(String::new(), |doc| cx.see().named(&doc.place));
-        let rev = match came {
-            // (what may not survive a power cut stays in the crash journal, too)
-            Ok(Saved::Saved(_) | Saved::NotKept(..)) => Ok(self.rev),
-            Ok(Saved::Untouched(Why::Changed)) => Err(Refusal::new(ErrorCode::Conflict, format!("Another program changed {name}. Nothing was written."))),
-            Ok(Saved::Untouched(Why::ReadOnly)) => Err(Refusal::new(ErrorCode::NoAccess, format!("{name} can't be written to."))),
-            Ok(Saved::Untouched(Why::TooLarge)) => Err(Refusal::new(ErrorCode::TooLarge, format!("{name} would be too large."))),
-            Ok(Saved::Untouched(Why::Failed(why))) => Err(Refusal::new(ErrorCode::NoAccess, format!("{name} wasn't saved: {why}"))),
-            Ok(Saved::KeptBeside(beside, _)) => Err(Refusal::new(ErrorCode::Conflict, format!("Another program wrote {name} at the same moment. The other text is in {}.", beside.display()))),
-            Err(refusal) => Err(refusal),
-        };
-        if let Some(doc) = cx.model.docs.open.change(&self.doc) {
-            doc.saving = None;
-            if rev.is_ok() {
-                (doc.saved, doc.disk) = (Some(self.rev), OnDisk::File(DiskHas { hash: self.hash }));
-            }
-        }
-        cx.tell(News::Saved { doc: self.doc, rev });
-        open::written(cx, self.doc);
-        Ok(Done {}.into())
-    }
-}
-
-impl Unasked for Saving {
-    fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.docs.open.get(&self.doc).is_some_and(|doc| doc.saving == Some(self.rev))
-    }
+/// Whoever has rules for what a file may say, and stands above `docs`: job notes, a harness's settings. `tables::RULES_FOR_FILES` names each.
+pub trait Rules: Sync {
+    /// `Err`: this text isn't saved there, and why. The place is the real one.
+    fn may_say(&self, cx: &Cx<'_>, file: &Place, text: &[u8]) -> Result<(), Refusal>;
 }
 
 /// A tab is gone, and with it every document that only it showed. Whoever closes it has asked about `lost_with` before.
@@ -362,25 +344,20 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
             doc: *id,
             path: see.file(&doc.place),
             rev: doc.rev,
-            // (D2 looks at the disk)
-            disk: DiskState::Same,
+            disk: doc.state(),
             line_end: doc.line_end,
             readonly,
             tabs: see.model.docs.tabs(*id).collect(),
-            // (there is no crash journal yet, so nothing is kept)
-            recovery: if readonly { Recovery::ReadOnly } else { Recovery::NoRoom },
+            recovery: if readonly && !doc.is_unsaved() { Recovery::ReadOnly } else { doc.recovery(see.model) },
             saved: doc.saved,
-            language: Language::for_path(doc.place.name()).map(|language| Line::cleaned(language.name())),
+            language: language(doc),
             checkout: None,
         };
         Some((*id, row))
     };
     Some(Table(see.model.docs.open.iter().filter_map(row).collect()))
 }
-pub fn recoverable(_: &See<'_>) -> Option<Table<String, RecoverableRow>> {
-    None
-}
 
 stubs! {
-    files: DocSave DocReload DocKeep DocCompare DocRecover DocImage DocState;
+    files: DocImage;
 }

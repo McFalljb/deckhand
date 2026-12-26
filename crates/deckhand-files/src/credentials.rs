@@ -292,7 +292,7 @@ impl Credentials {
     pub fn is_private(&self, path: &Path) -> bool {
         let whole = lower(&clean(path));
         let name = whole.rsplit('/').next().unwrap_or_default();
-        let in_data = || self.data.iter().filter_map(|data| under(&whole, data)).any(|rel| is_in_or_at(rel, "recovery") || OWN_SECRETS.iter().any(|word| name.contains(word)));
+        let in_data = || self.data.iter().filter_map(|data| under(&whole, data)).any(|rel| ["recovery", "v2/recovery"].iter().any(|own| is_in_or_at(rel, own)) || OWN_SECRETS.iter().any(|word| name.contains(word)));
         name == ".env" || name.starts_with(".env.") || name.starts_with("id_") || name.contains(".keychain") || self.is_secret_place(path) || in_data()
     }
     /// Whether it is an agent's own folder, or in one. What the user wrote there is only for whoever sits here, too.

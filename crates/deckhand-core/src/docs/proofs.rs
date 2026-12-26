@@ -46,6 +46,8 @@ use crate::{
     workspace::Workspace,
 };
 
+pub(crate) mod disk;
+
 /// In the folder of a project.
 fn path(name: &str) -> String {
     format!("{HOME}/site/{name}")
@@ -365,6 +367,14 @@ fn writes(desk: &mut Desk, doc: DocId, by: u32, times: usize, edits: impl Fn(usi
             take(cx, doc, author, edits(n), How::Edit(None)).unwrap();
         }
     });
+}
+/// What workers have begun with the copies of unsaved text is over.
+pub(crate) fn copies_are_done(desk: &mut Desk) {
+    desk.later(Duration::ZERO);
+    while let Some(job) = ["Keeps", "Clears"].into_iter().find(|job| desk.is_at_work(job)) {
+        desk.works(job);
+        desk.later(Duration::ZERO);
+    }
 }
 /// Its text gets into its file.
 fn is_saved(desk: &mut Desk, doc: DocId) {
@@ -1552,6 +1562,8 @@ fn unsaved_text_keeps_its_core_awake() {
     let target = by_path(&desk, &window.who, &place("a.md"));
     assert_eq!(asks_to_open(&mut desk, &mut window.who, target, true).1, "my text");
     is_saved(&mut desk, doc);
+    copies_are_done(&mut desk);
+    // (that a text on the drive holds no core up: `disk::what_isnt_kept_says_why_and_holds_the_core_up`)
     desk.leaves(&window.who);
     desk.later(REST);
     assert_eq!(desk.core.ending(), Some(ends::Ending::Rest), "nothing is lost any more");
@@ -2313,5 +2325,16 @@ fn how_long_the_worst_undo_takes() {
         println!("{batches} batches of {edits}, {others} of {each} by others: the first {} ms, the last {} ms, the longest {longest} ms", took[0], took.last().unwrap());
         assert!(longest < if batches * edits > 100_000 { 150 } else { 100 });
         assert!(says != Heard::Done || !text(&desk, page.doc).contains(['b', 'x']), "all of it was taken back");
+    }
+}
+
+// ---- what a file may say
+
+/// A rule like those of the domains above: a file `no-tabs.*` has none.
+pub struct NoTabs;
+impl super::Rules for NoTabs {
+    fn may_say(&self, cx: &Cx<'_>, file: &Place, text: &[u8]) -> Result<(), Refusal> {
+        let is_bad = file.name().starts_with("no-tabs") && text.contains(&b'\t');
+        if is_bad { Err(Refusal::new(ErrorCode::BadArguments, format!("{} can't have tabs.", cx.see().named(file)))) } else { Ok(()) }
     }
 }

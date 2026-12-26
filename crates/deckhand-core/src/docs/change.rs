@@ -16,7 +16,7 @@ use deckhand_protocol::{
 use super::{
     about,
     edit::{self, Edit, transform},
-    open, patch,
+    journal, open, patch,
     undo::{self, Batch, Group, Revs, Whose, taken_back},
 };
 use crate::{
@@ -53,10 +53,12 @@ fn serial(who: &Caller, client: Option<ClientId>) -> Serial {
     Serial::new(kind << 60 | run).expect("less than 2^63")
 }
 
-/// What a batch is to the undo. (D2: what comes from the disk needs one of its own. It counts as saved before `patch::tell` says so,
-/// everybody is told of it, also whoever asked, and nobody can undo it.)
+/// What a batch is to the undo.
 pub enum How {
     Edit(Option<Serial>),
+    /// The whole text is another one now: its file's, or that of a copy. Whoever asked for it can take that back. If nobody did, since the
+    /// document follows its file, nobody can.
+    Another { is_in_file: bool },
     /// These were done, and are taken back.
     Undoes(Revs),
     /// These took something back, and are taken back.
@@ -80,8 +82,17 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
     doc.text = text;
     doc.rev = Count::new(doc.rev.get() + 1).expect("nobody types so much");
     let (rev, new) = (doc.rev, Revs::one(doc.rev.get()));
-    let caller = whose.caller.clone();
+    let (caller, is_asked) = (whose.caller.clone(), whose.caller != Caller::Core {});
+    if let How::Another { is_in_file: true } = how {
+        // (whoever is told of this batch is told that it is saved)
+        doc.saved = Some(rev);
+    }
     let undoes = match how {
+        How::Another { .. } if !is_asked => None,
+        How::Another { .. } => {
+            undo::push(&mut doc.undo, Group { whose, by, group: None, revs: new });
+            None
+        }
         How::Edit(group) => {
             if doc.redo.iter().any(|it| it.whose == whose) {
                 Arc::make_mut(&mut doc.redo).retain(|it| it.whose != whose);
@@ -108,7 +119,10 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
         doc.history_bytes -= docs.history.remove(&(id, doc.oldest)).expect("the history has it").bytes();
     }
     patch::tell(cx, id, by, &edits, not_to);
-    open::seen(cx, id);
+    if is_asked {
+        open::seen(cx, id);
+    }
+    journal::changed(cx, id);
     Ok(rev)
 }
 

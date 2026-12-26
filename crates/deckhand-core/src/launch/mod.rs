@@ -385,8 +385,8 @@ impl Domain for Launches {
         to_end::due(cx);
     }
     /// A program that somebody wants runs, or may. Whose it is doesn't matter, nor whether the holder can be asked just now.
-    fn keeps_awake(&self, _: Now) -> bool {
-        self.starts.iter().any(|(_, start)| !matches!(start.how, How::Over(_)))
+    fn keeps_awake(model: &Model, _: Now) -> bool {
+        model.launch.starts.iter().any(|(_, start)| !matches!(start.how, How::Over(_)))
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         use terminal::News as T;

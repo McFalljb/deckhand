@@ -24,7 +24,7 @@ pub trait Domain: State {
     fn due(cx: &mut Cx<'_>) {}
     /// Whether it needs a core, also with nobody there: a job that is to run tonight, web access that is on. Without anybody who
     /// does, the core ends after `limits::REST`. It is asked after every turn. Not of a program that runs: `launch` says that.
-    fn keeps_awake(&self, now: Now) -> bool {
+    fn keeps_awake(model: &Model, now: Now) -> bool {
         false
     }
     /// Whether it keeps something for this run of a client, who then finds it when they come back within the hour. Else, or once that

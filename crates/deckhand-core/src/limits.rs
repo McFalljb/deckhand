@@ -112,6 +112,10 @@ limits! {
     /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that
     /// can still come back. One with text that isn't saved is never touched, and doesn't count.
     DOCS_LEFT_BYTES_MAX: usize = 64 << 20, Wire DropOldest;
+    /// A text that isn't saved and that is still kept for after a crash, in bytes. (v1: `JOURNAL_DOC_MAX`)
+    COPY_BYTES_MAX: usize = 8 << 20, Wire Refuse;
+    /// All those copies together. None that somebody can still want makes room for another. (v1: `JOURNAL_TOTAL_MAX`)
+    COPIES_BYTES_MAX: u64 = 64 << 20, Wire Refuse;
     /// Checkouts of one repository that are shown. (v1: `WT_MAX`)
     CHECKOUTS_MAX: usize = 32, Wire DropOldest;
     /// Folders that were opened by themselves, for the list of the last ones. (v1: `RECENT_FOLDERS_MAX`)
@@ -187,6 +191,8 @@ limits! {
     REST: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// After a write that failed, before the core does something by itself again.
     WRITE_AGAIN: Duration = Duration::from_secs(5), Wait GiveUp;
+    /// A copy whose file is gone, from its folder that is still there. (v1: `JOURNAL_RETENTION`)
+    COPY_WAIT: Duration = Duration::from_secs(14 * 24 * 60 * 60), Wait GiveUp;
     /// For a change of files, from its first look to its end or all the way back. Each of its jobs has a time of its own.
     CHANGE_WAIT: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// After a change couldn't go back, or its folder couldn't go, before the core tries that again by itself.
@@ -201,5 +207,6 @@ pub const fn workers(pool: Pool) -> (usize, usize) {
         Pool::Network => (4, 32),
         Pool::Programs => (8, 64),
         Pool::Index => (1, 16),
+        Pool::Copies => (1, 256),
     }
 }

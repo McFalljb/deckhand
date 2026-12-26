@@ -21057,7 +21057,11 @@
       "type": "object"
     },
     "DocCompareReply": {
+      "description": "`rev`: the document's, when the other text was read.",
       "properties": {
+        "rev": {
+          "$ref": "#/$defs/Count"
+        },
         "text": {
           "$ref": "#/$defs/Streamed"
         },
@@ -21067,6 +21071,7 @@
       },
       "required": [
         "with",
+        "rev",
         "text"
       ],
       "type": "object"

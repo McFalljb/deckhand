@@ -64,8 +64,8 @@ macro_rules! domains {
                 DUES.iter().filter_map(|(next, _)| next(self, now)).min()
             }
             pub(crate) fn keeps_awake(&self, now: Now) -> bool {
-                $( $(#[$m])* if self.$name.keeps_awake(now) { return true; } )*
-                self.engine.keeps_awake(now)
+                $( $(#[$m])* if <crate::$name::$state as Domain>::keeps_awake(self, now) { return true; } )*
+                <crate::engine::Own as Domain>::keeps_awake(self, now)
             }
             pub(crate) fn keeps_for(&self, client: ClientId) -> bool {
                 $( $(#[$m])* if self.$name.keeps_for(client) { return true; } )*
@@ -259,6 +259,12 @@ pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[
     &docs::InFolders,
     #[cfg(test)]
     &workspace::proofs::FirstReader,
+];
+
+/// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
+pub(crate) const RULES_FOR_FILES: &[&dyn docs::Rules] = &[
+    #[cfg(test)]
+    &docs::proofs::NoTabs,
 ];
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.

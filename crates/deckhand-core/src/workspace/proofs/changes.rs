@@ -686,7 +686,8 @@ fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
     let times = reads(&mut it);
     assert!((1..=4).contains(&times), "{times} (3 s, at most one look in 1.5 s, each with a diff)");
     assert_eq!(it.sees(None).0, ["Modified a.txt +1 -1"]);
-    let watched = |it: &Machine| super::super::changes::watched(it.desk.model()).into_iter().collect::<Vec<_>>();
+    // (what the core really has watched, not what the changes would like)
+    let watched = |it: &Machine| it.desk.there.0.borrow().watched.iter().cloned().collect::<Vec<_>>();
     assert_eq!(watched(&it), [it.at("w/site"), it.at("w/site/.git")]);
     // With the panel closed nothing is read, and once it is open again all is as it is then
     let mut window = it.window();

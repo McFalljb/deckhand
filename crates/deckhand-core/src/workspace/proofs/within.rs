@@ -241,7 +241,7 @@ fn a_document_is_opened_only_where_its_name_leads() {
         desk.asks(&mut browser, edit.clone());
         assert_eq!(desk.answer(&mut browser), Heard::Refused(why), "{name}: its id is no way in");
         let who = desk.caller(&browser).unwrap();
-        assert!(crate::docs::docs(&See { model: desk.model(), who: &who }).unwrap().0.is_empty(), "{name}: they don't hear of it");
+        assert!(crate::docs::docs(&See { model: desk.model(), who: &who, client: None }).unwrap().0.is_empty(), "{name}: they don't hear of it");
         desk.asks(&mut window, edit);
         assert_eq!(desk.answer(&mut window), Heard::Done);
     }

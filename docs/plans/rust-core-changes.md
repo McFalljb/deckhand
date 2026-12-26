@@ -4,7 +4,8 @@ One line for each change: what, why, where. The newest at the bottom of its list
 resolved decision (§8) that proved impossible.
 
 ## Invariants and decisions that could not be kept as written
-None.
+None. One was changed with the user's yes:
+- **D11, 2026-12-26:** Deckhand's core starts every agent in the background itself; the `pi-subagents` fork no longer does that inside Deckhand. The core needs that way in any case, for children of Claude Code and Codex agents and for a Pi agent's Claude child, and two ways for one thing would have cost about 2,500 lines more (an estimate): handing over a token, one runner for each set of rights, finding a runner again. The price: a program for each child, whose memory nobody has measured, and a workflow that rests while the Pi that runs it is closed. *(§2.3, §3.14, §7 W4-J, §8)*
 
 ## For the user's review
 - **Image route of #633:** built as the plan describes, without waiting for a yes (the user's order of 2026-12-22). *(Wave 1 and 3)*
@@ -223,3 +224,4 @@ None.
 | 2026-12-26 | §4.1: `current` is the last version that worked, and it alone is ever started. A version that is installed stands beside it, on trial: a core of `current` becomes that one, twice at most, and it becomes `current` by having answered for a minute. *Use previous core* goes through no trial, and `--from` says which version is to be left | v1 looked after a new core only while the old one handed over to it. One that was started after a quit or a reboot and didn't work stayed the current one, and the user had to know of *Use previous core*. In the first form of this the version on trial saw to its own replacement, and could be gone before it did | W2-D; W2-F gives `--from`; W2-F and W5-B show `StatusView.failed_version`; W6-C installs each release over the last one |
 | 2026-12-25 | §3.14 C: an agent without a shell can start an app again that is open already (`app.restart`, effect `RunsAgain`). What confines an agent still stands against it | v1's MCP tool could. The plan bars an agent without a shell only from opening an app, and this is the program that the user, or somebody with a shell, opened | W2-C |
 | 2026-12-26 | §3.1: the core always watches the folders that somebody looks at, whether a window is there or not. The window watches only what is for itself | One watcher and no handing over. Only v1's shape, where the window had the file system, spoke for two | W3-A, W2-F |
+| 2026-12-26 | The core starts each agent that an agent starts through Deckhand; no fork makes a token or a process for one. The workflow tool is Deckhand's own | See the top: D11 | §2.3, §3.14 C and D, §7, §8; W4-J, W5-D, W4-E |

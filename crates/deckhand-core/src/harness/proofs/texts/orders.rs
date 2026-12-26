@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use proptest::{collection::vec, prelude::*};
+
 use super::*;
 use crate::{
     engine::io::Event,
@@ -75,6 +77,8 @@ struct Seen {
     /// Which the user wanted typed, whatever they have there themselves.
     forced: BTreeSet<&'static str>,
     is_full: bool,
+    /// A key that no store has yet, for the disk is full. If the core is killed then, the next one can't know of it: the plan says so (§3.4).
+    has_lost_key: bool,
     has_mode: bool,
     /// What was so of the program when the core typed: up to which byte of its input. What comes after that nobody can take back.
     then: Vec<(usize, bool)>,
@@ -96,6 +100,7 @@ impl Seen {
             by_hook: false,
             forced: BTreeSet::new(),
             is_full: false,
+            has_lost_key: false,
             has_mode: true,
             then: vec![],
             came: BTreeSet::new(),
@@ -208,7 +213,7 @@ impl World for Seen {
         // (with a full disk a report is refused: that is a hook that is lost)
         let is_full = self.seat.desk.there.0.borrow().trouble.is_some();
         match then {
-            Clears | HookComes if is_full => false,
+            Clears | HookComes | Works if is_full => false,
             Replaced => self.is_linked() && !self.seat.desk.there.0.borrow().holder.full,
             NoRoom => self.is_linked(),
             LinkBack => !self.is_linked(),
@@ -217,6 +222,7 @@ impl World for Seen {
             Asks(_) => !self.works,
             Clears => !self.works && !self.seat.asks && self.hooks.is_empty(),
             HookComes | HookIsLost => !self.hooks.is_empty(),
+            CoreDies(_) if self.has_lost_key => false,
             CoreDies(arrive) | LinkLost(arrive) => arrive <= unread,
             SendsFirst => !self.seat.waits().is_empty(),
             DropsAll => !self.seat.waits().is_empty(),
@@ -230,6 +236,7 @@ impl World for Seen {
             return false;
         }
         let did = self.steps(then);
+        self.has_lost_key = !self.seat.desk.owes_nothing() && (self.has_lost_key || matches!(then, Types | Submits));
         self.typed_while(self.is_ready());
         did
     }
@@ -355,7 +362,7 @@ impl World for Seen {
             format!("{ours:?} {lines:?} {stored:?} {hands:?}"),
             format!("{:?} {:?} {} {} {}", self.seat.line, self.seat.sent, self.seat.asks, self.works, self.is_known),
             format!("{} {} {:?} {:?}", format!("{:?}", world.holder.on_its_way()).replace(&child, "its child"), self.is_full, world.trouble.is_some(), self.before.len()),
-            format!("{} {} {:?}", self.has_mode, self.by_hook, self.forced),
+            format!("{} {} {:?} {}", self.has_mode, self.by_hook, self.forced, self.has_lost_key),
             format!("{} {} {}", world.holder.linked, world.holder.full, world.holder.input_held.is_some()),
             format!("{:?} {:?} {:?}", terminal::stands(model, self.seat.child).map(|it| Stands { breaks: 0, ..it }), end_of_input(model, self.seat.child), self.seat.got()),
         ]
@@ -530,8 +537,23 @@ fn whatever_the_user_and_the_program_do_no_text_goes_where_it_shouldnt() {
     let never = &["another conversation begins", "another program takes its place", "the core ends", "the link is lost"];
     finds(&[(&[Gives], 5), (&[Gives, TimeGoes, Types], 3)], steps, never);
 }
+const ALL_ENDS: [Then; 18] =
+    [Gives, Types, Submits, Asks(true), Clears, Replaced, Full, NoRoom, Refuses, CoreDies(0), CoreDies(1), LinkLost(0), LinkLost(1), LinkBack, DiskFull, TimeGoes, HookComes, SendsFirst];
 #[test]
 fn whatever_ends_or_lasts_every_text_is_accounted_for() {
-    let steps = &[Gives, Types, Submits, Asks(true), Clears, Replaced, Full, NoRoom, Refuses, CoreDies(0), CoreDies(1), LinkLost(0), LinkLost(1), LinkBack, DiskFull, TimeGoes, HookComes, SendsFirst];
-    finds(&[(&[Gives], 4), (&[Full, Gives], 3), (&[Gives, TimeGoes], 3), (&[Gives, TimeGoes, Types], 3)], steps, &[]);
+    finds(&[(&[Gives], 4), (&[Full, Gives], 3), (&[Gives, TimeGoes], 3), (&[Gives, TimeGoes, Types], 3)], &ALL_ENDS, &[]);
+}
+proptest! {
+    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 2_000, ..ProptestConfig::default() })]
+    /// Longer than whoever tries them all can go.
+    #[test]
+    fn in_long_orders_every_text_is_accounted_for(steps in vec(prop_oneof![3 => Just(TimeGoes), 2 => Just(Gives), 2 => Just(HookComes), 1 => Just(Works), 1 => Just(DropsAll), 12 => proptest::sample::select(ALL_ENDS.to_vec())], 5..40)) {
+        let mut world = Seen::new();
+        for then in steps {
+            if world.does(then) {
+                world.holds(then);
+            }
+        }
+        world.comes_to_rest();
+    }
 }

@@ -540,12 +540,13 @@ fn saw(cx: &mut Cx<'_>, agent: AgentId, seen: &Seen) {
     let has_words = ours.prompt.is_some() && seen.facts.contains(&activity::as_it_is_kept(Fact::TurnBegan(ours)));
     let ends = || seen.facts.iter().any(|fact| matches!(fact, Fact::TurnEnded(it) if it.how.is_some()));
     // (whatever stood in the line before went along, so its words can be others)
+    let is_its = |clock: u64| has_words && seen.began.is_none_or(|began| began.get() >= clock);
     let is_since = |clock: u64| seen.began.is_some_and(|began| began.get() >= clock) && (begins || ends());
     let is_taken = match held.is {
         Stage::Waits => false,
         Stage::Pastes { .. } | Stage::MaybeThere { clock: None } => has_words && draft == Draft::SentOff,
-        Stage::Enters { clock, .. } => has_words || is_since(clock) && has_arrived(cx.model, agent),
-        Stage::MaybeThere { clock: Some(clock) } => has_words || is_since(clock),
+        Stage::Enters { clock, .. } => is_its(clock) || is_since(clock) && has_arrived(cx.model, agent),
+        Stage::MaybeThere { clock: Some(clock) } => is_its(clock) || is_since(clock),
     };
     if is_taken {
         is_over(cx, id, How::Taken);

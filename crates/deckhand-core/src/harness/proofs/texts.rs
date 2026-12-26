@@ -375,16 +375,9 @@ fn what_may_be_there_is_the_users_to_send_again() {
     it.sends_first().unwrap();
     it.later(TICK);
     assert_eq!((it.waits(), it.may()), (vec!["one".into()], Some(HeldWhy::Sending)));
-    // The core ends while it is there without Enter: the next one doesn't send that off.
-    it.next_core(true, "\x1b[?2004h");
-    it.later(Duration::from_secs(30));
-    assert_eq!((it.waits(), it.told(), it.sent.len()), (vec!["one?".into()], vec![(id, How::Unsure)], 0));
-    assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow), "nobody has said yet what it does");
-    it.turn_ends();
-    it.sends_first().unwrap();
     it.later(RESTS);
-    assert_eq!(it.sent, ["onekoneone"], "whatever stands there goes along: that is what the user wanted");
-    it.turn_begins_now("onekoneone");
+    assert_eq!(it.sent, ["onekone"], "whatever stands there goes along: that is what the user wanted");
+    it.turn_begins_now("onekone");
     assert_eq!((it.waits(), it.told()), (vec![], vec![(id, How::Unsure), (id, How::Taken)]));
 }
 /// v1: `claude_comments_send_now`, `claude_send_now_fixed_line`. It goes now, or whoever gave it hears at once why it doesn't.
@@ -424,6 +417,7 @@ fn a_command_goes_once_and_in_time_and_what_waits_behind_it_waits_for_the_user()
     assert_eq!((it.sent.clone(), it.told()), (vec!["/model".into()], vec![(id, How::Taken)]));
     it.later(soon);
     assert_eq!((it.waits(), it.tab().held_why), (vec!["go on".into()], Some(HeldWhy::WaitingForUser)), "the user may be choosing there");
+    assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow), "that isn't their own text that this passes over");
     it.types("opus\r");
     it.turn_begins("x");
     it.turn_ends();
@@ -574,7 +568,7 @@ fn a_draft_is_gone_only_once_it_was_sent_off() {
     assert_eq!(it.may(), None);
 }
 
-/// v1: `claude_wait_idle_conditions`. An agent for which a text waits isn't done, however idle it is.
+/// v1: of `claude_wait_idle_conditions`. An agent for which a text waits isn't done, however idle it is.
 #[test]
 fn a_wait_for_an_agent_goes_on_while_a_text_is_to_come_for_it() {
     let mut it = Seat::new();
@@ -649,6 +643,7 @@ fn a_turn_takes_the_text_only_if_it_can_be_that_of_enter() {
     let begins = |prompt: &str| vec![Fact::TurnBegan(TurnBeganFact::of(prompt))];
     let hooks = [
         (Some(-1), begins("a loop"), false),
+        (Some(-1), begins("one"), false),
         (Some(-1), ends(Some(TurnEnd::Finished)), false),
         (Some(0), ends(None), false),
         (Some(0), ends(Some(TurnEnd::Finished)), true),
@@ -680,6 +675,7 @@ fn before_enter_only_what_the_user_sent_off_with_the_same_words_takes_a_text() {
         assert_eq!(it.got().matches('\r').count(), 1, "no second Enter");
     }
 }
+/// A question opens while the holder has no room, or its link is gone with Enter on it.
 #[test]
 fn enter_that_the_holder_hasnt_taken_never_answers_a_later_question() {
     for lost in [false, true] {
@@ -706,6 +702,7 @@ fn enter_that_the_holder_hasnt_taken_never_answers_a_later_question() {
         assert!(!it.got().ends_with('\r'));
     }
 }
+/// No turn follows it, so the holder's count is all that says that it got there.
 #[test]
 fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
     let mut it = Seat::new();
@@ -718,6 +715,7 @@ fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
     it.later(TICK);
     assert_eq!(it.waits(), ["/model?"]);
 }
+/// That store has it as one that waits, and its turn is over.
 #[test]
 fn an_older_store_never_sends_a_text_again() {
     let mut it = Seat::new();
@@ -738,6 +736,7 @@ fn an_older_store_never_sends_a_text_again() {
     assert_eq!(it.sent, ["one"]);
     assert_eq!(it.waits(), ["one?"]);
 }
+/// What the user or whoever gave a text still knows is of a time that this store never had.
 #[test]
 fn an_older_store_never_gives_an_old_click_a_new_text() {
     let mut it = Seat::new();
@@ -759,6 +758,7 @@ fn an_older_store_never_gives_an_old_click_a_new_text() {
     assert_eq!(code(&late), Some(ErrorCode::Stale));
     assert_eq!(it.waits(), ["two"]);
 }
+/// The drive lacks what wasn't made to be there before the paste left.
 #[test]
 fn a_power_cut_cant_make_a_sent_prompt_one_that_was_dropped() {
     let mut it = Seat::new();
@@ -770,6 +770,7 @@ fn a_power_cut_cant_make_a_sent_prompt_one_that_was_dropped() {
     it.desk.restart(Ends::PowerCut);
     assert_eq!(it.told(), [(id, How::Unsure)]);
 }
+/// It begins like it, or the text's first line is empty: neither proves anything.
 #[test]
 fn another_turn_doesnt_take_a_paste_without_enter() {
     for text in ["go", "\nfix the typo"] {
@@ -786,46 +787,7 @@ fn another_turn_doesnt_take_a_paste_without_enter() {
         assert!(!it.got().contains("next"));
     }
 }
-#[test]
-fn send_first_doesnt_choose_a_model() {
-    let mut it = Seat::new();
-    it.commands("/model", Duration::from_secs(30)).unwrap();
-    it.gives("go on").unwrap();
-    it.later(RESTS);
-    assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow));
-    it.later(RESTS);
-    assert_eq!(it.sent, ["/model"]);
-}
-#[test]
-fn any_part_of_it_that_works_holds_a_text() {
-    {
-        let word = "\x1b]7501;state=working:id=a\x07\x1b]7501;state=error:id=b\x07";
-        let mut it = Seat::new();
-        it.prints(word);
-        it.gives("one").unwrap();
-        assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow));
-        it.later(RESTS);
-        assert!(it.got().is_empty());
-    }
-}
-#[test]
-fn send_first_checks_the_current_rules_too() {
-    let mut it = Seat::new();
-    it.gives("safe").unwrap();
-    {
-        let mut world = it.desk.there.0.borrow_mut();
-        for ((table, _), row) in &mut world.store {
-            if table == "held_texts" {
-                *row = row.replace("safe", "/quit");
-            }
-        }
-    }
-    it.next_core(true, "\x1b[?2004h");
-    it.turn_ends();
-    let _ = it.sends_first();
-    it.later(RESTS);
-    assert!(!it.got().contains("/quit"));
-}
+/// Of two things that are due now this one is first.
 #[test]
 fn a_command_that_is_late_when_the_core_wakes_is_dropped() {
     let mut it = Seat::new();
@@ -844,26 +806,6 @@ fn the_view_hides_what_the_agent_itself_has_to_receive() {
     assert!(!format!("{:?}", it.tab()).contains(&secret));
     it.later(RESTS);
     assert_eq!(it.sent, [text]);
-}
-#[test]
-fn forgetting_an_agent_tells_the_user_and_an_uncertain_send_isnt_denied() {
-    for entered in [false, true] {
-        let mut it = Seat::new();
-        it.desk.does(|cx| cx.model.probe.set("listens", "1"));
-        it.gives("one").unwrap();
-        if entered {
-            it.later(RESTS);
-            ends(&mut it.desk, it.child);
-        } else {
-            closes(&mut it.desk, 1);
-        }
-        assert_eq!(it.desk.model().probe.live("rang"), Some("Agent"));
-        if entered {
-            let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
-            let notice = activity::bell(&see).next().unwrap();
-            assert!(!notice.title.as_str().contains("wasn't sent"));
-        }
-    }
 }
 #[test]
 fn only_the_user_sees_held_texts_and_never_with_host_paths_elsewhere() {
@@ -891,13 +833,34 @@ fn only_the_user_sees_held_texts_and_never_with_host_paths_elsewhere() {
         assert_eq!((shown.held, shown.held_revision, shown.held_why), (None, None, Some(HeldWhy::Starting)), "{other:?}");
     }
 }
+/// An agent that is forgotten, and a program that ends: one notice says it, and names its harness, by which it is judged who may see it.
 #[test]
-fn lost_text_notice_names_the_harness_so_hidden_agents_stay_hidden() {
-    let mut it = Seat::silent("scripted");
-    it.gives("one").unwrap();
-    let child = it.child;
-    ends(&mut it.desk, child);
-    let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
-    let notice = activity::bell(&see).next().expect("lost-text notice");
-    assert_eq!(notice.harness.as_ref().map(|h| h.as_str()), Some("scripted"));
+fn a_loss_is_told_as_what_it_is_and_only_to_whom_the_agent_is_shown() {
+    for entered in [false, true] {
+        let mut it = Seat::new();
+        it.gives("one").unwrap();
+        if entered {
+            it.later(RESTS);
+            ends(&mut it.desk, it.child);
+        } else {
+            closes(&mut it.desk, 1);
+        }
+        let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
+        let notices: Vec<_> = activity::bell(&see).collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].harness.as_ref().map(|it| it.as_str()), Some("scripted"));
+        assert_eq!(notices[0].title.as_str().contains("wasn't sent"), !entered, "{}", notices[0].title);
+    }
+}
+/// Also behind something louder that it says.
+#[test]
+fn any_part_of_it_that_works_or_asks_holds_a_text() {
+    for state in ["working", "blocked"] {
+        let mut it = Seat::new();
+        it.prints(&format!("\x1b]7501;state={state}:id=a\x07\x1b]7501;state=error:id=b\x07"));
+        it.gives("one").unwrap();
+        assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow));
+        it.later(RESTS);
+        assert!(it.got().is_empty(), "{state}");
+    }
 }

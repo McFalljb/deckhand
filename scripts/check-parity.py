@@ -113,7 +113,7 @@ def said(row, field):
 # Every rule by name. The self-test plants a fault for each; --mutants switches each off to see that it does.
 RULES = """
 files.unreadable item.twice item.collision item.reworded item.two-answers item.no-row row.no-id row.twice row.for-nothing
-group.gone group.covers group.mixed behaviour.words behaviour.reworded approval.words row.field row.status row.lane
+group.gone group.covers group.mixed behaviour.words behaviour.reworded approval.words row.field row.status row.lane row.command
 row.progress row.proposed scene.files merged.target legacy.reason legacy.authority plan.place lost.unapproved logic.held-by done.no-test test.missing test.gone
 test.no-pass test.no-v2-pass test.not-tied test.not-passed test.v1-reason test.v1-cases lane.unknown lane.open lane.judge lane.known lane.approves
 lane.group lane.removed lane.other lane.moved lane.reworded gate.question final.open final.not-frozen
@@ -259,12 +259,16 @@ def written(root):
     return has
 
 
+COMMANDS = "schema/v2/commands.schema.json"
+
+
 def check_rows(p, report, ran, closing):
     """Each answer's own words: status, lane, plan, approvals and tests. ran: what the runners wrote.
     closing(row): whether this run is the one that lets it count as done, so its tests have to be in there."""
     plan, parity, approved, has = Plan(p.plan), Scenarios(p), set(), written(p.root)
     rows, owners = {r.get("id"): r for r in p.rows}, p.owners()
     ids = {i["id"] for i in p.items} | rows.keys()
+    commands = json.loads((pathlib.Path(p.root) / COMMANDS).read_text()).keys()
     for a in p.approvals:
         if not all(str(a.get(f, "")).strip() for f in ("id", "who", "date", "what")):
             report.fault("approval.words", f"an approval needs id, who, date and what: {a}")
@@ -275,6 +279,9 @@ def check_rows(p, report, ran, closing):
             report.fault("row.field", f"{who}: has no field {field}")
         if status not in STATUSES:
             report.fault("row.status", f"{who}: unknown status {status!r}")
+        for name in re.split(r",\s*", row.get("v2", "")) if str(who).startswith("command:") else ():
+            if re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", name) and name not in commands:
+                report.fault("row.command", f"{who}: v2 has no command {name} (yet). Say what does it now; who builds that one changes the row")
         if row.get("lane") not in plan.lanes:
             report.fault("row.lane", f"{who}: unknown lane {row.get('lane')!r}")
         if row.get("progress", "done") != "done":
@@ -777,7 +784,7 @@ class Tree:
         real.approvals = [{"id": lost["id"], "who": "the user", "date": "2027-01-01", "what": "it may go"}]
         (at / "docs/plans").mkdir(parents=True)
         (at / "scripts").mkdir()
-        for path, text in CODE.items():
+        for path, text in {**CODE, COMMANDS: json.dumps(dict.fromkeys(json.loads((REPO / COMMANDS).read_text())))}.items():
             (at / path).parent.mkdir(parents=True)
             (at / path).write_text(text)
         (at / "ran.xml").write_text(RAN)
@@ -937,6 +944,7 @@ def planted():
         # its words
         ("an unknown lane", set_(lane="W9-Z"), {}, [("row.lane", "unknown lane 'W9-Z'")]),
         ("an unknown status", set_(status="replaced"), {}, [("row.status", "unknown status 'replaced'")]),
+        ("a command that v2 hasn't got", lambda t, p: first(p, "kept", ids_from="command:").update(v2="tab.close, memory.log_nothing"), {}, [("row.command", "v2 has no command memory.log_nothing")]),
         ("a misspelled field", set_(reasn="x"), {}, [("row.field", "has no field reasn")]),
         ("a row with a pattern", set_(covers="logic:"), {}, [("row.field", "has no field covers")]),
         ("half done", set_(progress="almost"), {}, [("row.progress", 'progress is "done" or left out')]),

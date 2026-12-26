@@ -44,7 +44,12 @@ macro_rules! stores {
 stores! {
     project_harnesses: ProjectHarnesses = "project-harnesses.json" Refuse "v" Some(1);
     /// Rules of the user's, or of a plugin's, for how a harness is installed, updated and understood.
-    overlays: Overlays = "harness-overlays.json" Refuse "v" Some(1);
+    overlays: Overlays = "harness-overlays.json" Refuse "v" Some(1), |it: &mut Overlays, at: &mut At| {
+        // (v1 takes none of them then)
+        if !at.lost.is_empty() {
+            it.overlays.iter_mut().for_each(|overlay| overlay.status = Told(None));
+        }
+    };
     workspace_ids: WorkspaceIds = "workspace-ids.json" Follow "v" None;
     tools: Tools = "tool-catalog.json" Refuse "v" Some(1);
     templates: Templates = "setup-templates.json" Refuse "v" Some(1);
@@ -54,13 +59,10 @@ stores! {
     machines: Machines = "machines.json" Follow "v" None;
     /// The browsers that were paired. v2 pairs them again. (Their keys are in `left`: where they are, and nothing of them.)
     devices: Devices = "web-devices.json" Follow "v" None;
-    services: Services = "services.json" Refuse "v" None, |it: &mut Services, at: &mut At| {
-        at.retain("services", &mut it.services, "its definition isn't the one that was approved", Service::is_as_approved);
-    };
+    services: Services = "services.json" Refuse "v" None;
     plugins: PluginStates = "mod-state.json" Refuse "v" Some(1);
     update: Update = "update.json" Follow "v" None;
-    /// By the skill's name, as the next one. (So every key is a skill, and none says a version.)
-    skill_files_trusted: BTreeMap<String, Trusted> = "skill-asset-manifests.json" Refuse "" None;
+    /// By the skill's name. (So every key is a skill, and none says a version.)
     skill_uses: BTreeMap<String, SkillUses> = "metrics/skill-stats.json" Refuse "" None;
     proposals: Proposals = "metrics/pending-proposals.json" Refuse "version" None;
     /// Those that the user turned down for good.
@@ -70,6 +72,7 @@ stores! {
 words! {
     enum Mode { Inherit = "" | "inherit", On = "on", Off = "off", }
     enum Review { Approved = "approved", Waits = "needs_review", Rejected = "rejected", }
+    enum OwnerKind { User = "user", Mod = "mod", }
     enum OverlayStatus { Active = "active", Pending = "pending", }
     /// `Pinned`: what counts is the revision that the link names, not the newest.
     enum LinkMode { Live = "live", Pinned = "pinned", }
@@ -98,9 +101,9 @@ stored! {
     }
     struct Overlay {
         overlay_id: String,
-        /// `user` or `mod`. Empty, from before there was one: a `mod_id` says whose it is.
-        owner_kind: String,
-        mod_id: String,
+        /// `None`, from before there was one: a `mod_id` says whose it is.
+        owner_kind: Option<Told<OwnerKind>>,
+        mod_id: Told<String>,
         harness: String,
         row_id: String,
         status: Told<OverlayStatus>,
@@ -278,17 +281,12 @@ stored! {
     }
     struct Service {
         id: String,
-        /// Of what was approved: `toml` and `argv0`.
-        hash: String,
-        argv0: String,
         stopped_by_user: Told<bool>,
         restarts: i64,
         last_exit: Option<Exit>,
         /// What may still run, now and from before.
         instance: Option<Process>,
         previous: Option<Process>,
-        /// All of its `service.toml` as it was approved, with when it starts.
-        toml: String,
     }
     struct Exit {
         code: i64,
@@ -304,8 +302,6 @@ stored! {
         mods: BTreeMap<String, PluginState>,
     }
     struct PluginState {
-        /// Of its `mod.toml`, its worker and the scripts in `ui/`. Empty: it wasn't approved.
-        approved_hash: Told<String>,
         hold: Told<Hold>,
         archived: Told<bool>,
         last_error: String,
@@ -314,9 +310,9 @@ stored! {
         total_ms: i64,
         first_seen_ts: i64,
         last_used_ts: i64,
-        /// What it was meant to make better, before it and now. Below 0: nobody measured it.
-        baseline_metric: f64,
-        current_metric: f64,
+        /// What it was meant to make better, before it and now. `None`, or below 0: nobody measured it.
+        baseline_metric: Option<f64>,
+        current_metric: Option<f64>,
     }
 
     struct Update {
@@ -325,18 +321,17 @@ stored! {
         /// Where the app before this one is, and which version put it there.
         backup: String,
         backup_for: String,
+        /// It is here instead if v1 couldn't move it to `backup`.
+        staged: String,
     }
 
-    /// The files beside a `SKILL.md` that the user allowed.
-    struct Trusted {
-        manifest_sha256: Told<String>,
-    }
     struct SkillUses {
         usage_count: i64,
         last_used_ts: i64,
         first_seen_ts: i64,
-        /// A draft of this version is active, if this is still its file. v1 left that as it was.
+        /// What [`Skill::status`](super::library::Skill::status) is worked out from, as the next two.
         graduated_version: i64,
+        last_version: i64,
         draft_hash: String,
     }
 
@@ -376,12 +371,5 @@ stored! {
         summary: String,
         reason: String,
         created_ts: i64,
-    }
-}
-
-impl Service {
-    fn is_as_approved(&self) -> bool {
-        let approved = format!("deckhand-service-v1\0{}:{}\0argv0\0{}", self.toml.len(), self.toml, self.argv0);
-        self.hash == super::ledger::hash(&approved)
     }
 }

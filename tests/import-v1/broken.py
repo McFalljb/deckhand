@@ -73,7 +73,7 @@ JSON = {
                "All jobs stay paused: a spending limit is set, it adds up what every job cost, and what this run cost isn't known. The user can accept the gap. The other jobs' costs are known and kept."),
     "services.json": ({"services": lambda g: {}}, "Nothing starts from it."),
     "mod-state.json": ({"mods": lambda g: {i: {**m, "hold": "disabled", "approved": True, "archived": False} for i, m in g.items()}}, "No plugin starts from it, and the report says that which were turned off isn't known."),
-    "skill-asset-manifests.json": ({"skill_trust": lambda g: dict.fromkeys(g, False)}, REPORTED + " The user is asked about the skills' extra files, as always."),
+    "skill-asset-manifests.json": ({"skill_trust": lambda g: dict.fromkeys(g, False)}, "Nobody reads it: the user is asked about the skills' extra files, as always."),
     "ledger.json": ({"ledger": lambda g: "refused: …"}, REPORTED + " The backups stay on disk."),
     "metrics/skill-stats.json": ({"skills": lambda g: {i: {**x, "uses": 0} for i, x in g.items()}}, REPORTED + " Uses aren't counted from zero without saying so."),
     "metrics/pending-proposals.json": ({"pending": lambda g: ("refused: …", [])}, REPORTED),
@@ -165,7 +165,7 @@ for _file, (_sees, _v2) in JSON.items():
     for _how, _says in HOWS.items():
         _fine = _how == "linked" and _file in V1_FOLLOWS or _how == "newer" and _file not in V1_LOOKS_AT_VERSION
         _more = {"shows": tuple(_sees)} if _fine else {
-            "sees": _sees, "names": (lambda d: [last_run(d)]) if _file == LAST_RUN else [_file], "instead": INSTEAD.get(_file) or (lambda d, sees=_sees: dict.fromkeys(sees, GONE))}
+            "sees": _sees, "names": (lambda d: [last_run(d)]) if _file == LAST_RUN else [_file] if _file != "skill-asset-manifests.json" else [], "instead": INSTEAD.get(_file) or (lambda d, sees=_sees: dict.fromkeys(sees, GONE))}
         VARIANTS[f"{_file.removesuffix('.json').replace('/', '-')}-{_how}"] = Variant(
             damage(_file, _how), f"{_file} {_says}", "v1 reads it like any other, so it is imported." if _fine else _v2, alone=_file in ALONE, late=_how == "locked", **_more)
 
@@ -565,7 +565,7 @@ def cut_text(name):
 VARIANTS["mod-toml-cut"] = Variant(cut_text("mods/word-count/mod.toml"), "a mod's mod.toml is cut short", "That plugin isn't installed and nothing starts from it.", names=["mods/word-count/mod.toml"],
                                    instead=lambda d: {"plugins": {"word-count": GONE}, "held": {"plugin:word-count": "mods/word-count/mod.toml"}}, sees={"mods": lambda g: {**g, "word-count": {**g["word-count"], "error": True}}})
 VARIANTS["service-toml-cut"] = Variant(cut_text("services/lamp/service.toml"), "a service's service.toml is cut short: no longer the bytes the user approved", "Nothing starts from it until the user has looked at it.",
-                                       names=["services/lamp/service.toml"], instead=lambda d: {"services": {"u/lamp": {"changed": True}}, "held": {"service:u/lamp": "services/lamp/service.toml"}},
+                                       names=["services/lamp/service.toml"], instead=lambda d: {"services": {"u/lamp": {"definition": GONE}}, "held": {"service:u/lamp": "services/lamp/service.toml"}},
                                        sees={"services": lambda g: {**g, "u/lamp": {**g["u/lamp"], "changed": True}}})
 
 

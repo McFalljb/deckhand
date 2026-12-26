@@ -58,7 +58,7 @@ impl At {
         }
     }
     /// Takes away the entries of a list that v1 takes for none, and says so.
-    pub fn retain<T>(&mut self, list: &str, entries: &mut Vec<T>, why: &str, is_one: impl Fn(&T) -> bool) {
+    pub fn retain<T>(&mut self, list: &str, entries: &mut Vec<T>, why: &str, mut is_one: impl FnMut(&T) -> bool) {
         let mut number = 0;
         entries.retain(|entry| {
             let is_one = is_one(entry);

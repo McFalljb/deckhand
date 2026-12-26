@@ -256,8 +256,8 @@ def describe(root, now):
     d["recipes"] = [{"id": "night", "name": "Night", "resources": [("harbor", "copy", harbor, ""), ("reef", "worktree", harbor, "night-reef")], "tools": ["skill:release-notes=on"]}]
     d["project_harness"] = [{"workspace": harbor, "harness": "claude", "account": d["claude2"], "model": "opus", "thinking": "", "flags": "--verbose"},
                             {"workspace": uni, "harness": "pi", "account": "", "model": "anthropic/opus", "thinking": "high", "flags": ""}]
-    d["templates"] = [{"id": "writer", "name": "Writer", "rev": 2, "selections": [("skill:release-notes", "on")]}]
-    d["template_links"] = [(harbor, "writer", "live")]
+    d["templates"] = [{"id": "writer", "name": "Writer", "rev": 2, "selections": [("skill:release-notes", "on")], "before": [("skill:release-notes", "off")]}]
+    d["template_links"] = [(harbor, "writer", "live", 0), (lantern, "writer", "pinned", 1)]  # the second has what revision 1 chose
     d["tools"] = [(harbor, "skill:release-notes", "on", "template:writer"), (lantern, "skill:release-notes", "off", "user")]
     d["overlays"] = [{"id": "ov_00000001", "harness": "claude", "row": "claude", "min": "2.1.200", "why": "ours is pinned"}]
     d["workspace_ids"] = [(1, f"{harbor}/.git", False, 0), (2, f"{harbor}", True, 1), (3, f"{uni}", False, 0), (4, f"{uni}", True, 3), (7, f"{data}/docks/dock-1a2b", False, 0)]
@@ -355,7 +355,7 @@ def expected(d):
         "timelines": {scope: timeline(d, scope) for scope in d["timelines"]},
         "recovery": {journal_name(d, i): {"path": r["path"], "text": r["text"], "state": r["state"]} for i, r in enumerate(d["recovery"])},
         "skills": {s["slug"]: {"status": s["status"], "version": s["version"], "uses": s["uses"]} for s in d["skills"]},
-        "skill_uses_seen": len(d["skills_seen"]), "skill_files": {s["slug"]: {"approval": "asked"} for s in d["skills"] if s.get("files")},
+        "skill_uses_seen": len(d["skills_seen"]), "done_once": d["seeded_jobs"], "skill_files": {s["slug"]: {"approval": "asked"} for s in d["skills"] if s.get("files")},
         "instructions": sorted(d["instructions"]),
         "instruction_plans": [{"harness": p["harness"], "workspace": p["workspace"], "status": p["status"], "edited": p["edited"], "change_id": p["change"], "destination": plan_file(d, p), "digest": sha(p["text"]),
                                "sources": {f: sha(d["instructions"][f]) if f in d["instructions"] else "" for f in p["sources"]}} for p in d["plans"]],
@@ -364,12 +364,12 @@ def expected(d):
         "pending": [p["id"] for p in d["pending"]], "rejected": [r["id"] for r in d["rejected"]],
         # v2 hashes whole packages, so the user is asked once for each plugin, service and skill's files, whatever they said in v1
         "plugins": {m["id"]: {"hold": m["hold"], "approval": "asked", "archived": m.get("archived", False), "files": {f: sha(x) for f, x in {"plugin.toml": mod_toml(m), **m["files"]}.items()}} for m in d["mods"]},
-        "services": {"u/" + s["slug"]: {"definition": service_toml(d, s), "stopped_by_user": s["stopped"], "restarts": s["restarts"], "changed": False, "approval": "asked", "runs_here": s.get("runs_here", True),
+        "services": {"u/" + s["slug"]: {"definition": service_toml(d, s), "stopped_by_user": s["stopped"], "restarts": s["restarts"], "approval": "asked", "runs_here": s.get("runs_here", True),
                                         "processes": [s[k] for k in ("instance", "previous") if k in s]} for s in d["services"]},
         "machines": {str(m["no"]): {k: m[k] for k in ("name", "target", "os", "arch")} for m in d["machines"]},
         "docks": {x["id"]: {"name": x["name"], "recipe": x["recipe"], "resources": [dict(zip(("alias", "method", "source", "branch", "made_branch"), r)) for r in x["resources"]]} for x in d["docks"]},
         "recipes": {x["id"]: {"name": x["name"], "tools": x["tools"], "resources": [dict(zip(("alias", "method", "source", "branch"), r)) for r in x["resources"]]} for x in d["recipes"]},
-        "project_harnesses": d["project_harness"], "templates": [t["id"] for t in d["templates"]], "template_links": d["template_links"],
+        "project_harnesses": d["project_harness"], "templates": [t["id"] for t in d["templates"]], "template_links": [[p, x, m, next(t["before" if rev else "selections"] for t in d["templates"] if t["id"] == x)] for p, x, m, rev in d["template_links"]],
         "tool_choices": [{"project": ws, "tool": tool, "mode": mode} for ws, tool, mode, _ in d["tools"]], "overlays": [o["id"] for o in d["overlays"]], "workspace_ids": {str(i): path for i, path, *_ in d["workspace_ids"]},
         "transcripts": {transcript(d, *t): {"agent": t[0].partition(",")[0], "account": t[1], "id": t[2], "said": t[4]} for t in d["transcripts"]},  # used where they are
         "editor": d["editor"], "previous_app": d["previous_app"], "secrets": d["secrets"],
@@ -809,8 +809,9 @@ def put_per_project(t):
     t.data("tool-catalog.json", {"v": 1, "managed_only": False, "defs": [], "globals": [], "workspaces": [{"key": ws, "managed_only": "", "tools": x} for ws, x in rows.items()]})
     old = {"source": "user_direct", "author": "user_direct", "created_from": ""}
     t.data("setup-templates.json", {"v": 1, "templates": [
-        {"id": x["id"], "rev": x["rev"], "name": x["name"], "harness": "claude", "model": "", "selections": [{"id": a, "mode": b} for a, b in x["selections"]], "provenance": old, "history": []}
-        for x in d["templates"]], "links": [{"project_id": p, "template_id": x, "mode": m, "pinned_rev": 0, "applied_rev": 2, "overrides": []} for p, x, m in d["template_links"]]})
+        {"id": x["id"], "rev": x["rev"], "name": x["name"], "harness": "claude", "model": "", "selections": [{"id": a, "mode": b} for a, b in x["selections"]], "provenance": old,
+         "history": [{"rev": x["rev"] - 1, "selections": [{"id": a, "mode": b} for a, b in x["before"]]}]}
+        for x in d["templates"]], "links": [{"project_id": p, "template_id": x, "mode": m, "pinned_rev": rev, "applied_rev": rev or 2, "overrides": []} for p, x, m, rev in d["template_links"]]})
     t.data("dry_docks.json", {"v": 1, "docks": [
         {"id": x["id"], "workspace_id": 7, "name": x["name"], "root_dir": f"{d['data']}/docks/{x['id']}", "recipe_id": x["recipe"], "created_at": now - 4 * DAY, "last_opened_at": now - DAY,
          "resources": [{"alias": a, "method": m, "source_path": src, "mount_path": f"{d['data']}/docks/{x['id']}/{a}", "branch": branch,

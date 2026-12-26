@@ -222,6 +222,19 @@ fn bytes_while(path: &Path, links: Links, most: usize, meanwhile: impl FnOnce())
     if now.is_ok_and(|now| now == stamp) { Ok(bytes) } else { Err(Not::Unchanged) }
 }
 
+/// What `one` makes of each line that isn't empty. A line has its end, unless it is the last one and has none.
+fn lines<T>(file: &Path, most: usize, at: &mut At, mut one: impl FnMut(usize, &str, &mut At) -> Option<T>) -> Result<Vec<T>, Not> {
+    let file = bytes(file, Links::Refuse, most)?;
+    let lines = file.split_inclusive(|byte| *byte == b'\n').enumerate().filter(|(_, line)| !line.trim_ascii().is_empty());
+    let read = |(before, line)| {
+        at.within(format_args!("line {}", before + 1), |at| match std::str::from_utf8(line) {
+            Ok(line) => one(before + 1, line, at),
+            Err(_) => (at.lose("it isn't text"), None).1,
+        })
+    };
+    Ok(lines.filter_map(read).collect())
+}
+
 /// Why `path` can't be opened. A link that leads nowhere isn't nothing: the disk behind it can be away.
 fn not(path: &Path, why: ReadError) -> Not {
     let is_there = matches!(why, ReadError::Missing) && path.symlink_metadata().is_ok();

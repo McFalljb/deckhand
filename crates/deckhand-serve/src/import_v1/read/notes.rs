@@ -5,10 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use deckhand_files::read::Links;
-
 use super::fields::At;
-use super::{Entry, Found, Lost, MIB, Not, Unread, bytes, each_own, here, own, unchanged};
+use super::{Entry, Found, Lost, MIB, Not, Unread, each_own, here, lines, own, unchanged};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notes {
@@ -73,24 +71,8 @@ pub fn read(folder: &Path) -> Found<Notes> {
     here(|at| own(folder).and_then(|()| unchanged(folder, |name| name.ends_with(".md"), at, read)))
 }
 
-/// What `one` makes of each line that isn't empty. A line has its end, unless it is the last one and has none.
-fn lines<T>(file: &Path, at: &mut At, mut one: impl FnMut(usize, &str, &mut At) -> Option<T>) -> Result<Vec<T>, Not> {
-    let file = bytes(file, Links::Refuse, 2 * MIB)?;
-    let lines = file.split_inclusive(|byte| *byte == b'\n').enumerate().filter(|(_, line)| !line.trim_ascii().is_empty());
-    let read = |(before, line)| {
-        at.within(format_args!("line {}", before + 1), |at| match std::str::from_utf8(line) {
-            Ok(line) => one(before + 1, line, at),
-            Err(_) => {
-                at.lose("it isn't text");
-                None
-            }
-        })
-    };
-    Ok(lines.filter_map(read).collect())
-}
-
 fn notes(file: &Path, at: &mut At) -> Result<Vec<Note>, Not> {
-    lines(file, at, |number, line, at| {
+    lines(file, 2 * MIB, at, |number, line, at| {
         let note = note(line, at);
         if note.is_none() {
             at.lose("it isn't a note as v1 writes one");
@@ -148,7 +130,7 @@ fn id_of(id: &str) -> Option<&str> {
 
 /// Each line that isn't surely what somebody meant to have forgotten is in `lost`, and what can be told of it counts all the same.
 fn forgotten(file: &Path, at: &mut At) -> Result<Vec<Forgotten>, Not> {
-    let read = lines(file, at, |_, line, at| {
+    let read = lines(file, 2 * MIB, at, |_, line, at| {
         let (text, id) = without_date(line);
         let is_remark = line.trim_start().starts_with('#');
         // v1 ends each with a date, an id and a new line. The user can have written one without the first two. A text may name another

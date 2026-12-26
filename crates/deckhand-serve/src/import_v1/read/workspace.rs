@@ -28,10 +28,15 @@ pub struct Aside {
     pub written: Option<SystemTime>,
 }
 
+/// When the file of this name was set aside, if it is one.
+pub fn aside_at(name: &str) -> Option<i64> {
+    let end = name.strip_prefix(FILE)?;
+    end.strip_prefix(".bad-").or(end.strip_prefix(".bak-")).filter(|at| at.bytes().all(|byte| byte.is_ascii_digit()))?.parse().ok()
+}
+
 pub fn aside(data: &Path, home: &Path) -> Found<Vec<Aside>> {
-    let at = |name: &str| name.strip_prefix(FILE).and_then(|end| end.strip_prefix(".bad-").or(end.strip_prefix(".bak-"))).and_then(|at| at.parse().ok());
-    let Here { it, lost, left } = each(data, |name| at(name).is_some(), |file, at| read(file, home, at))?;
-    let mut it: Vec<_> = it.into_iter().filter_map(|file| Some(Aside { at: at(&file.name)?, written: data.join(&file.name).metadata().and_then(|about| about.modified()).ok(), file })).collect();
+    let Here { it, lost, left } = each(data, |name| aside_at(name).is_some(), |file, at| read(file, home, at))?;
+    let mut it: Vec<_> = it.into_iter().filter_map(|file| Some(Aside { at: aside_at(&file.name)?, written: data.join(&file.name).metadata().and_then(|about| about.modified()).ok(), file })).collect();
     it.sort_by_key(|aside| aside.at);
     Ok(Here { it, lost, left })
 }

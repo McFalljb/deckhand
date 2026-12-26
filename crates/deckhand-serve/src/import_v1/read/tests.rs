@@ -12,7 +12,7 @@ use super::jobs::{Run, State};
 use super::ledger::{self, Member, Phase, Undo};
 use super::library::{self, Approvals, Status};
 use super::recovery::Unsaved;
-use super::stores::{self, Mode, Stores};
+use super::stores::{self, Mode, OverlayStatus, Stores};
 use super::workspace::{Agent, Removed, TabKind, Tabs, Workspace};
 use super::{Found, Here, MIB, Not, Unread, bytes_while, each, here, jobs, notes, recovery, timelines, workspace};
 
@@ -523,7 +523,7 @@ fn a_right_that_is_missing_or_damaged_says_so_and_is_none() {
             json!({"v": 1, "choices": [{"workspace": "/x", "harness": "pi", "account": "", "model": "", "thinking": "", "flags": "--verbose"}]}),
             "choices/0: workspace harness account model thinking flags",
         ),
-        ("harness-overlays.json", json!({"v": 1, "overlays": [{"status": "active", "expanded_install_cmd": "a", "expanded_update_cmd": "b"}]}), "overlays/0: status"),
+        ("harness-overlays.json", json!({"v": 1, "overlays": [{"mod_id": "", "status": "active"}]}), "overlays/0: status"),
         ("tool-catalog.json", json!({"v": 1, "managed_only": false, "defs": [tool]}), "defs/0: project harnesses projects models review_required review locked default_on invalid"),
         ("tool-catalog.json", json!({"v": 1, "managed_only": false}), ": managed_only"),
         ("tool-catalog.json", json!({"v": 1, "managed_only": true, "globals": [choice]}), "globals/0: id mode"),
@@ -533,8 +533,7 @@ fn a_right_that_is_missing_or_damaged_says_so_and_is_none() {
         // (what a pinned link needs)
         ("setup-templates.json", json!({"v": 1, "templates": [{"history": [{"rev": 1, "selections": [choice]}]}]}), "templates/0/history/0/selections/0: id mode"),
         ("setup-templates.json", json!({"v": 1, "links": [{"project_id": "/x", "template_id": "t", "mode": "pinned"}]}), "links/0: project_id template_id mode"),
-        ("mod-state.json", json!({"v": 1, "mods": {"m": {"approved_hash": "", "hold": "none", "archived": false}}}), "mods/m: approved_hash hold archived"),
-        ("skill-asset-manifests.json", json!({"s": {"manifest_sha256": "0"}}), "s: manifest_sha256"),
+        ("mod-state.json", json!({"v": 1, "mods": {"m": {"hold": "none", "archived": false}}}), "mods/m: hold archived"),
         ("metrics/pending-proposals.json", json!({"proposals": [row]}), "proposals/0: scope_projects scope_harnesses scope_models"),
     ] {
         let file_is_in = tempfile::tempdir().unwrap();
@@ -569,9 +568,29 @@ fn a_choice_that_cant_be_read_leaves_a_hole() {
     let [Some(of), None] = &stores.tools.as_ref().unwrap().it.workspaces[..] else { panic!("{stores:?}") };
     assert!(matches!(&of.tools[..], [None, Some(choice)] if choice.mode == Told(Some(Mode::Off))), "{of:?}");
     // an approved command is never the one from before the approval in its stead
-    let stores = self::stores("harness-overlays.json", &json!({"v": 1, "overlays": [{"status": "active", "install_cmd": "a", "expanded_install_cmd": 7}]}));
-    let overlay = &stores.overlays.as_ref().unwrap().it.overlays[0];
-    assert_eq!((&overlay.expanded_install_cmd, &overlay.expanded_update_cmd), (&Some(Told(None)), &None));
+    let row = |key: &str, says: Value| {
+        let mut row = json!({"mod_id": "", "status": "active", "install_cmd": "a"});
+        row.as_object_mut().unwrap().insert(key.into(), says);
+        let stores = self::stores("harness-overlays.json", &json!({"v": 1, "overlays": [{"mod_id": "m", "owner_kind": "mod", "status": "active"}, row]}));
+        (stores.overlays.as_ref().unwrap().it.overlays.clone(), unread(&stores).join(" "))
+    };
+    assert_eq!(row("expanded_install_cmd", json!(7)).0[1].expanded_install_cmd, Some(Told(None)));
+    // v1 takes none of them if one says something else: a plugin's could pass for the user's
+    assert!(row("why", json!("")).0.iter().all(|of| of.status == Told(Some(OverlayStatus::Active))));
+    for (key, says) in [("mod_id", json!(7)), ("owner_kind", json!("modx")), ("min_version", json!([]))] {
+        let (all, told) = row(key, says);
+        assert!(all.iter().all(|of| of.status == Told(None)) && told == format!("harness-overlays.json: overlays[1].{key}"), "{all:?} {told}");
+    }
+}
+
+#[test]
+fn a_pinned_template_has_what_its_own_revision_chose() {
+    let chose = |mode: &str| json!([{"id": "t", "mode": mode}]);
+    let templates = json!([{"id": "w", "rev": 3, "selections": chose("on"), "history": [{"rev": 1, "selections": chose("inherit")}, {"rev": 2, "selections": chose("off")}]}]);
+    let stores = stores("setup-templates.json", &json!({"v": 1, "templates": templates, "links": [{"project_id": "/x", "template_id": "w", "mode": "pinned", "pinned_rev": 2}]}));
+    let it = &stores.templates.as_ref().unwrap().it;
+    let old = it.templates[0].history.iter().find(|of| of.rev == it.links[0].as_ref().unwrap().pinned_rev).unwrap();
+    assert_eq!([&old.selections, &it.templates[0].selections].map(|of| of[0].as_ref().unwrap().mode.0), [Some(Mode::Off), Some(Mode::On)]);
 }
 
 #[test]
@@ -586,32 +605,17 @@ fn updates_are_looked_for_only_if_nothing_says_otherwise() {
 }
 
 #[test]
-fn a_service_is_the_one_that_was_approved_or_none() {
-    let hash = ledger::hash("deckhand-service-v1\0\u{37}:name=1\n\0argv0\0/bin/a");
-    let one = |change: &dyn Fn(&mut Value)| {
-        let mut one = json!({"id": "u/a", "hash": hash, "argv0": "/bin/a", "stopped_by_user": true, "toml": "name=1\n"});
-        change(&mut one);
-        one
-    };
-    let all =
-        [one(&|_| {}), one(&|one| one["toml"] = json!("name=2\n")), one(&|one| one["argv0"] = json!("/bin/b")), one(&|one| one["hash"] = json!("")), one(&|one| one["stopped_by_user"] = json!("no"))];
-    let stores = stores("services.json", &json!({"services": all}));
-    let services = &stores.services.as_ref().unwrap().it.services;
-    assert_eq!(services.iter().map(|service| service.stopped_by_user.clone()).collect::<Vec<_>>(), [Told(Some(true)), Told(None)]);
-    assert_eq!(unread(&stores), ["services[4].stopped_by_user", "services<1>", "services<2>", "services<3>"].map(|what| format!("services.json: {what}")));
-}
-
-#[test]
 fn what_a_view_of_v2_shows_is_read() {
-    let plugin = json!({"approved_hash": "", "hold": "none", "archived": false, "last_error": "7", "use_count": 7, "error_count_total": 7, "total_ms": 7, "first_seen_ts": 7, "last_used_ts": 7,
-        "baseline_metric": 7.0, "current_metric": 7.0});
+    let plugin = json!({"hold": "none", "archived": false, "last_error": "7", "use_count": 7, "error_count_total": 7, "total_ms": 7, "first_seen_ts": 7, "last_used_ts": 7,
+        "baseline_metric": -1.0});
     for (file, holds, shown) in [
         ("setup-templates.json", json!({"v": 1, "templates": [{"provenance": {"created_from": "7"}}], "links": [{"project_id": "/x", "template_id": "t", "mode": "live", "applied_rev": 7}]}), 2),
         ("dry_docks.json", json!({"v": 1, "docks": [{"created_at": 7, "last_opened_at": 7}]}), 2),
-        ("harness-overlays.json", json!({"v": 1, "overlays": [{"status": "active", "created_ts": 7}]}), 1),
+        ("harness-overlays.json", json!({"v": 1, "overlays": [{"mod_id": "", "status": "active", "created_ts": 7}]}), 1),
+        ("update.json", json!({"backup": "7", "backup_for": "7", "staged": "7"}), 3),
         ("instruction-plans/evidence.json", json!({"v": 1, "targets": [{"error": "7", "ts": 7}]}), 2),
-        ("services.json", json!({"services": [{"hash": ledger::hash("deckhand-service-v1\0\u{30}:\0argv0\0"), "stopped_by_user": false, "last_exit": {"code": 7, "signal": 7}}]}), 2),
-        ("mod-state.json", json!({"v": 1, "mods": {"m": plugin}}), 8),
+        ("services.json", json!({"services": [{"stopped_by_user": false, "last_exit": {"code": 7, "signal": 7}}]}), 2),
+        ("mod-state.json", json!({"v": 1, "mods": {"m": plugin}}), 6),
         ("metrics/pending-proposals.json", json!({"proposals": [{"scope_projects": "", "scope_harnesses": "", "scope_models": "", "seen_sessions": 7, "similar_to": "7", "conflict_note": "7"}]}), 3),
     ] {
         let stores = stores(file, &holds);
@@ -622,56 +626,43 @@ fn what_a_view_of_v2_shows_is_read() {
 }
 
 #[test]
-fn a_skill_or_plugin_with_a_link_or_a_key_in_it_was_never_approved() {
+fn a_folder_of_a_skill_plugin_or_service_is_v1s_own_or_none() {
     let folder = tempfile::tempdir().unwrap();
-    let [data, main] = ["data", "main"].map(|name| folder.path().join(name));
-    let put = |file: &Path, text: &str| {
+    let put = |file: &str, text: &str| {
+        let file = folder.path().join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
     };
-    let read = || library::read(&data, Ok(main.join("skills")), &stores::read(&data));
+    let link = |to: &str, from: &str| std::os::unix::fs::symlink(to, folder.path().join(from)).unwrap();
+    let read = || library::read(folder.path(), Ok(folder.path().join("skills")), &stores::read(folder.path()));
     let skill = |front: &str, more: &str| {
-        put(&main.join("skills/a/SKILL.md"), &format!("---\n{front}\n---\n"));
-        let skills = read().skills.unwrap().it.files;
-        let here = skills[0].holds.clone().unwrap();
+        put("skills/a/SKILL.md", &format!("---\n{front}\n---\n"));
+        let here = read().skills.unwrap().it.files[0].holds.clone().unwrap();
         assert_eq!(here.lost.iter().map(|lost| &*lost.what).collect::<Vec<_>>().join(" "), more, "{front}");
-        (here.it.status.0, here.it.version, here.it.is_trusted)
+        (here.it.status.0, here.it.version)
     };
-    assert_eq!(skill("description: |\n  status: draft\nversion: v:3 # x\nSTATUS: draft\nstatus: \"Stale\"", ""), (Some(Status::Stale), 3, None));
-    assert_eq!(skill("name: a", ""), (Some(Status::Active), 1, None), "without a word it is on");
-    assert_eq!(skill("status: activ\nversion: 0", "status version"), (None, 1, None), "and with one that says nothing it isn't");
-    // what v1 never approved, whatever its list says
-    let beside = main.join("skills/a/more");
-    for name in [".env", "server.key"] {
-        put(&beside.join(name), "x");
-        put(&data.join("skill-asset-manifests.json"), &json!({"a": {"manifest_sha256": ledger::hash(format!("more/{name}\0{}\0{}\n", 0, ledger::hash("x")))}}).to_string());
-        assert_eq!(skill("name: a", "").2, Some(false), "{name}");
-        fs::remove_file(beside.join(name)).unwrap();
-    }
-    std::os::unix::fs::symlink(folder.path(), beside.join("away")).unwrap();
-    assert_eq!(skill("name: a", "").2, Some(false));
-    std::os::unix::fs::symlink(main.join("skills/a"), main.join("skills/b")).unwrap();
-    put(&main.join("skills/Read me.md"), "");
+    assert_eq!(skill("description: |\n  status: draft\nversion: v:3 # x\nSTATUS: draft\nstatus: \"Stale\"", ""), (Some(Status::Stale), 3));
+    assert_eq!(skill("name: a", ""), (Some(Status::Active), 1), "without a word it is on");
+    assert_eq!(skill("status: activ\nversion: 0", "status version"), (None, 1), "and with one that says nothing it isn't");
+    link("a", "skills/b");
+    put("skills/Read me.md", "");
     let skills = read().skills.unwrap();
     assert_eq!((&skills.it.files[1].holds.is_err(), &*skills.left), (&true, &["Read me.md".to_owned()][..]));
 
-    // v1's own hash of a plugin: its scripts in the order of their whole paths
-    for (script, text) in [("ui/a/b.js", "1"), ("a/b.js", "22"), ("a-b.js", "333"), (".x.js", "4"), ("a/x.ts", "5")] {
-        put(&data.join("mods/e/ui").join(script), text);
+    for (of, file) in [("mods", "mod.toml"), ("services", "service.toml")] {
+        put(&format!("{of}/a/{file}"), "id = \"a\"\n");
+        link("a", &format!("{of}/b"));
+        put(&format!("{of}/c/{file}"), "id = \n");
+        put(&format!("{of}/d/worker/main.js"), "1");
+        let read = || if of == "mods" { read().plugins } else { read().services };
+        let mut unread = vec![];
+        read().unread(&format!("{of}/*/{file}"), &mut unread);
+        assert_eq!(unread.iter().map(|lost| lost.what.split(['/', ':']).nth(1).unwrap()).collect::<String>(), "bcd");
+        assert_eq!(read().unwrap().it[0].holds.as_ref().unwrap().it, "id = \"a\"\n");
+        fs::rename(folder.path().join(of), folder.path().join(file)).unwrap();
+        link(file, of);
+        assert!(read().is_err());
     }
-    put(&data.join("mods/e/mod.toml"), "id = \"e\"\n");
-    let hash = ledger::hash("deckhand-mod-v1\0\u{39}:id = \"e\"\n\0\u{30}:\0ui\0\u{36}:a-b.js3:3336:a/b.js2:229:ui/a/b.js1:1");
-    put(&data.join("mod-state.json"), &json!({"v": 1, "mods": {"e": {"approved_hash": hash}}}).to_string());
-    assert!(read().plugins.unwrap().it[0].holds.as_ref().unwrap().it.is_approved);
-
-    put(&data.join("mods/a/mod.toml"), "id = \"a\"\n");
-    std::os::unix::fs::symlink("mod.toml", data.join("mods/a/other")).unwrap();
-    std::os::unix::fs::symlink("a", data.join("mods/b")).unwrap();
-    put(&data.join("mods/c/mod.toml"), "id = \n");
-    put(&data.join("mods/d/worker/main.js"), "1");
-    let mut unread = vec![];
-    read().plugins.unread("mods/*/mod.toml", &mut unread);
-    assert_eq!(unread.iter().map(|lost| &lost.what[..15]).collect::<Vec<_>>(), ["mods/a/mod.toml", "mods/b/mod.toml", "mods/c/mod.toml", "mods/d/mod.toml"]);
 }
 
 #[test]
@@ -681,52 +672,84 @@ fn an_account_that_had_to_ask_never_comes_back_as_one_that_may() {
     for profile in ["profiles/work", "profiles/gone", "profiles/Not one"] {
         fs::create_dir_all(root.join(profile)).unwrap();
     }
-    let read = |holds: Option<Value>| {
-        holds.map_or_else(|| drop(fs::remove_file(root.join("accounts.json"))), |holds| fs::write(root.join("accounts.json"), holds.to_string()).unwrap());
+    let read = |accounts: Value| {
+        fs::write(root.join("accounts.json"), json!({"accounts": accounts, "removedDirs": [root.join("profiles/gone")]}).to_string()).unwrap();
         let found = library::accounts(&root);
-        let all = found
-            .as_ref()
-            .map(|here| here.it.accounts.iter().map(|it| (it.name.clone(), it.dir.clone().unwrap().0.map(|dir| dir.replace(root.to_str().unwrap(), "")), it.approvals.clone())).collect::<Vec<_>>());
-        (all.unwrap_or_default(), lost(&found).len())
+        let told = lost(&found).join(" ");
+        let one = |it: library::Account| (it.name, it.method, it.dir.unwrap().0.unwrap().replace(root.to_str().unwrap(), ""), it.approvals);
+        (found.unwrap().it.accounts.into_iter().map(one).collect::<Vec<_>>(), told)
     };
-    let own = |name: &str, approvals| (name.to_owned(), Some(format!("/profiles/{name}")), approvals);
-    let ask = || Some(Told(Some(Approvals::Ask)));
-    assert_eq!(read(None), (vec![own("default", None), own("gone", None), own("work", None)], 0));
-    let removed = json!([root.join("profiles/gone")]);
-    assert_eq!(read(Some(json!({"accounts": [{"name": "work", "approvals": "ask"}], "removedDirs": removed}))), (vec![own("work", ask()), own("default", None)], 0));
-    // a word that nobody knows, an entry without its name, and a second one of the name: nobody says that they are allowed
-    let not_known = || Some(Told(None));
-    assert_eq!(read(Some(json!({"accounts": [{"name": "work", "approvals": "aks"}], "removedDirs": removed}))), (vec![own("work", not_known()), own("default", not_known())], 1));
-    assert_eq!(read(Some(json!({"accounts": [{"name": 7, "approvals": "ask"}], "removedDirs": removed}))), (vec![own("default", not_known()), own("work", not_known())], 2));
-    assert_eq!(
-        read(Some(json!({"accounts": [{"name": "work", "approvals": "ask"}, {"name": "work"}, {"name": "x", "dir": "y"}], "removedDirs": removed}))).0,
-        [own("work", ask()), ("x".into(), None, None), own("default", not_known())]
-    );
+    let google = "oauth-personal";
+    let own = |name: &str, approvals| (name.to_owned(), google.to_owned(), format!("/profiles/{name}"), approvals);
+    let (ask, not_known) = (|| Some(Told(Some(Approvals::Ask))), || Some(Told(None)));
+    // `default` is first, and in its own folder whatever its row says
+    let other = |approvals| ("x".to_owned(), "gemini-api-key".to_owned(), "/x".to_owned(), approvals);
+    let default = json!({"name": "default", "method": google, "dir": "/y", "approvals": "ask"});
+    assert_eq!(read(json!([{"name": "x", "method": "gemini-api-key", "dir": "/x"}, default])), (vec![own("default", ask()), other(None), own("work", None)], String::new()));
+    // a word that nobody knows
+    assert_eq!(read(json!([{"name": "work", "method": google, "approvals": "aks"}])), (vec![own("default", not_known()), own("work", not_known())], "accounts[0].approvals".into()));
+    // a row that is none takes no name, and could have been any that no other row has
+    for (name, method, dir) in [(json!(7), google, "/x"), (json!("x"), "unknown", "/x"), (json!("x"), "", "/x"), (json!("x"), google, "x")] {
+        let (found, told) = read(json!([{"name": name, "method": method, "dir": dir}, {"name": "x", "method": "gemini-api-key", "dir": "/x", "approvals": "ask"}]));
+        assert_eq!(found, [own("default", not_known()), other(ask()), own("work", not_known())], "{name} {method} {dir}");
+        assert!(told.ends_with("accounts<0>"), "{name} {method} {dir}: {told}");
+    }
+    // of two that are valid the first counts, as in v1
+    assert_eq!(read(json!([{"name": "work", "method": google, "approvals": "ask"}, {"name": "work", "method": google}])).0[1], own("work", ask()));
 }
 
 #[test]
-fn what_was_taken_over_can_be_given_back_or_says_that_it_cant() {
+fn what_was_taken_over_is_as_v1_wrote_it_and_leads_nowhere_else() {
     let folder = tempfile::tempdir().unwrap();
     let entry = folder.path().join("adoption-backups/adopt_1");
-    fs::create_dir_all(entry.join("payload")).unwrap();
+    fs::create_dir_all(&entry).unwrap();
     let read = |of: Value| {
         fs::write(entry.join("manifest.json"), of.to_string()).unwrap();
         let found = library::read(folder.path(), Err(Not::Missing), &stores::read(folder.path())).adoptions.unwrap().it.remove(0).holds;
         (lost(&found).join(" "), found.unwrap().it.backup_rel)
     };
-    let of = |backup: &str, archived: bool, restored: bool| read(json!({"id": "adopt_1", "archived": archived, "restored": restored, "backup_rel": backup}));
-    assert_eq!(of("payload", true, false), (String::new(), "payload".into()));
-    assert_eq!((of("gone", true, true).0, of("", false, false).0), (String::new(), String::new()));
-    for backup in ["gone", "", "../adopt_1/payload", "/etc"] {
-        assert_eq!(of(backup, true, false), ("backup_rel".into(), String::new()), "{backup}");
+    // (nothing beside it, for a link that v1 removed; and what isn't there is found out by whoever gives it back)
+    for (backup, told, kept) in [("payload/a", "", "payload/a"), ("", "", ""), ("../adopt_1/payload", "backup_rel", ""), ("/etc", "backup_rel", "")] {
+        assert_eq!(read(json!({"id": "adopt_1", "archived": true, "restored": false, "backup_rel": backup})), (told.into(), kept.into()), "{backup}");
     }
     assert_eq!(read(json!({"id": "adopt_1", "backup_rel": "payload"})).0, "archived restored");
+}
+
+#[test]
+fn what_v1_did_once_is_known_by_its_own_marks_only() {
+    let folder = tempfile::tempdir().unwrap();
+    let metrics = folder.path().join("metrics");
+    fs::create_dir(&metrics).unwrap();
+    for name in ["curator-job-seeded", "nap-drainer-job-seeded", "curator-job-my-notes"] {
+        fs::write(metrics.join(name), "1\n").unwrap();
+    }
+    std::os::unix::fs::symlink("nap-drainer-job-seeded", metrics.join("curator-job-retired")).unwrap();
     // each use of a skill that v1 has counted: one that isn't known could be counted again
-    fs::create_dir(folder.path().join("metrics")).unwrap();
-    fs::write(folder.path().join("metrics/codex-skill-seen.txt"), "a\tx\n\nb x\n\ty\ncopilot:c\ty\nd\tx e\ty\nf\tx\0g\ty\nh\tcut").unwrap();
-    let seen = library::read(folder.path(), Err(Not::Missing), &stores::read(folder.path())).skill_uses_seen;
-    assert_eq!(lost(&seen), ["line 3", "line 4", "line 6", "line 7", "line 8"]);
-    assert_eq!(seen.unwrap().it, [("a".into(), "x".into()), ("copilot:c".into(), "y".into())]);
+    fs::write(metrics.join("codex-skill-seen.txt"), "a\tx\n\nb x\n\ty\ncopilot:c\ty\nd\tx e\ty\nf\tx\0g\ty\nh\tcut").unwrap();
+    let found = library::read(folder.path(), Err(Not::Missing), &stores::read(folder.path()));
+    assert_eq!(lost(&found.done_once), ["curator-job-retired"]);
+    assert_eq!(found.done_once.unwrap().it, ["curator-job-seeded", "nap-drainer-job-seeded"]);
+    assert_eq!(lost(&found.skill_uses_seen), ["line 3", "line 4", "line 6", "line 7", "line 8"]);
+    assert_eq!(found.skill_uses_seen.unwrap().it, [("a".into(), "x".into()), ("copilot:c".into(), "y".into())]);
+}
+
+#[test]
+fn a_draft_that_v1_had_made_active_is_active() {
+    let folder = tempfile::tempdir().unwrap();
+    let [skill, stats] = ["skills/a/SKILL.md", "metrics/skill-stats.json"].map(|name| folder.path().join(name));
+    [&skill, &stats].iter().for_each(|file| fs::create_dir_all(file.parent().unwrap()).unwrap());
+    let text = "---\nname: a\nstatus: draft\nversion: 2\n---\nFirst\n";
+    let hash = ledger::hash([&b"deckhand-ledger-file-v1\0"[..], &(text.len() as u64).to_le_bytes(), text.as_bytes()].concat());
+    let status = |text: &str, last: i64, graduated: i64| {
+        fs::write(&skill, text).unwrap();
+        fs::write(&stats, json!({"a": {"last_version": last, "graduated_version": graduated, "draft_hash": hash}}).to_string()).unwrap();
+        library::read(folder.path(), Ok(folder.path().join("skills")), &stores::read(folder.path())).skills.unwrap().it.files.remove(0).holds.unwrap().it.status.0
+    };
+    assert_eq!(status(text, 2, 2), Some(Status::Active));
+    // of another version, or of other bytes, it is a draft again
+    for (text, last, graduated) in [(text, 1, 2), (text, 2, 0), (&*text.replace("First", "Other"), 2, 2)] {
+        assert_eq!(status(text, last, graduated), Some(Status::Draft), "{text} {last} {graduated}");
+    }
 }
 
 #[test]

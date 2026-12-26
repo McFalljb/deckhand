@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use deckhand_os::places::Folders;
 use deckhand_serve::import_v1::Places;
 use deckhand_serve::import_v1::read::jobs::{Outcome, State};
-use deckhand_serve::import_v1::read::library::{Account, Defined};
-use deckhand_serve::import_v1::read::stores::{FILES, Resource};
+use deckhand_serve::import_v1::read::library::Account;
+use deckhand_serve::import_v1::read::stores::{FILES, LinkMode, Resource, TemplateLink};
 use deckhand_serve::import_v1::read::workspace::{Agent, Aside, Pane, Panes, Settings, TabKind, Tabs, Workspace};
 use deckhand_serve::import_v1::read::{Entry, Found, Not, V1, read};
 use proptest::prelude::*;
@@ -461,7 +461,6 @@ fn wrong_stores(v1: &V1, want: &Value) -> Vec<String> {
         };
         all.iter().map(one).collect()
     };
-    let is_approved = |of: &Found<Vec<Entry<Defined>>>, name: &str| of.iter().flat_map(|here| &here.it).any(|it| it.name == name && it.holds.as_ref().is_ok_and(|here| here.it.is_approved));
     let (stores, library) = (&v1.stores, &v1.library);
     judge!(project_harnesses, "project_harnesses", |it| it
         .choices
@@ -478,7 +477,16 @@ fn wrong_stores(v1: &V1, want: &Value) -> Vec<String> {
         .flat_map(|of| of.tools.iter().flatten().map(|it| json!({"project": of.key.0, "tool": it.id.0, "mode": told(it.mode.0)})))
         .collect::<Vec<_>>());
     judge!(templates, "templates", |it| it.templates.iter().map(|it| &it.id).collect::<Vec<_>>());
-    judge!(templates, "template_links", |it| it.links.iter().flatten().map(|it| json!([it.project_id.0, it.template_id.0, told(it.mode.0)])).collect::<Vec<_>>());
+    judge!(templates, "template_links", |it| {
+        // (with what the revision that counts has chosen)
+        let link = |link: &TemplateLink| {
+            let of = it.templates.iter().find(|of| Some(&of.id) == link.template_id.0.as_ref()).unwrap();
+            let old = of.history.iter().find(|old| link.mode.0 == Some(LinkMode::Pinned) && old.rev == link.pinned_rev).map_or(&of.selections, |old| &old.selections);
+            let chosen: Vec<_> = old.iter().flatten().map(|it| json!([it.id.0, told(it.mode.0)])).collect();
+            json!([link.project_id.0, link.template_id.0, told(link.mode.0), chosen])
+        };
+        it.links.iter().flatten().map(link).collect::<Vec<_>>()
+    });
     judge!(docks, "docks", |it| it.docks.iter().map(|it| (it.id.clone(), json!({"name": it.name, "recipe": it.recipe_id, "resources": resources(&it.resources, true)}))).collect::<Map<_, _>>());
     judge!(docks, "recipes", |it| it
         .recipes
@@ -504,8 +512,7 @@ fn wrong_stores(v1: &V1, want: &Value) -> Vec<String> {
         .map(|it| {
             let mut about = want["services"][&it.id].clone();
             if about.is_object() {
-                about["definition"] = json!(it.toml);
-                about["changed"] = json!(!is_approved(&v1.library.services, &it.id[2..]));
+                about["definition"] = library.services.as_ref().unwrap().it.iter().find(|of| of.name == it.id[2..]).and_then(|of| whole(&of.holds)).map_or(json!(GONE), |toml| json!(toml));
                 about["stopped_by_user"] = json!(it.stopped_by_user.0);
                 about["restarts"] = json!(it.restarts);
                 about["processes"] = [&it.instance, &it.previous].into_iter().flatten().map(|process| process.pid).collect();
@@ -532,13 +539,12 @@ fn wrong_stores(v1: &V1, want: &Value) -> Vec<String> {
         })
         .collect();
     differ("skills", &filled(skills.into()), &filled(want["skills"].clone()), whole(&stores.skill_uses).is_some(), &mut wrong);
-    let with_files: Vec<_> = skill_folder.iter().filter(|it| it.holds.as_ref().unwrap().it.is_trusted.is_some()).map(|it| &it.name).collect();
-    wrong.extend(is("the skills with more files", json!(with_files), &json!(want["skill_files"].as_object().unwrap().keys().collect::<Vec<_>>())));
     let adoptions: Vec<_> = library.adoptions.iter().flat_map(|here| &here.it).filter_map(|it| Some(&it.holds.as_ref().ok()?.it.id)).collect();
     wrong.extend(is("what was adopted", json!(adoptions), &want["adoptions"]));
+    wrong.extend(is("what was done once", json!(library.done_once.as_ref().unwrap().it), &want["done_once"]));
     wrong.extend(is("the uses that were counted", json!(library.skill_uses_seen.as_ref().map_or(0, |here| here.it.len())), &want["skill_uses_seen"]));
     for plugin in library.plugins.iter().flat_map(|here| &here.it) {
-        let toml = whole(&plugin.holds).map_or(json!(GONE), |it| json!(sha256(it.toml.as_bytes())));
+        let toml = whole(&plugin.holds).map_or(json!(GONE), |it| json!(sha256(it.as_bytes())));
         let want = &want["plugins"][&plugin.name];
         wrong.extend(is(&format!("the plugin {}", plugin.name), toml, if want == GONE { want } else { &want["files"]["plugin.toml"] }));
     }
@@ -617,44 +623,16 @@ fn the_judge_hears_of_what_is_missing_and_of_what_is_beside_a_loss() {
 }
 
 #[test]
-fn what_was_approved_is_known_by_its_bytes_and_what_nobody_reads_by_its_name() {
+fn what_nobody_reads_is_known_by_its_name() {
     let fixture = Fixture::new("");
-    let approved = |v1: &V1| {
-        let defined =
-            |of: &Found<Vec<Entry<Defined>>>| of.iter().flat_map(|here| here.it.clone()).filter(|it| it.holds.as_ref().is_ok_and(|here| here.it.is_approved)).map(|it| it.name).collect::<Vec<_>>();
-        let skills = v1.library.skills.iter().flat_map(|here| here.it.files.clone()).filter(|it| it.holds.as_ref().is_ok_and(|here| here.it.is_trusted == Some(true)));
-        [defined(&v1.library.plugins), defined(&v1.library.services), skills.map(|it| it.name).collect()].concat().join(" ")
-    };
-    let all = "leaky night-light old-horn tide-pane word-count lamp later tide-server release-notes";
-    let v1 = fixture.read();
-    assert_eq!(approved(&v1), all);
-    let others = &whole(&v1.library.others).unwrap();
+    // (names that are only like those of v1's stores)
+    let mine = ["memory-timelines.db.old", "metrics/curator-job-mine", "workspace.json.bak-mine"];
+    mine.iter().for_each(|name| fs::write(fixture.path().join("data").join(name), "").unwrap());
     // (what v2 uses where it is, v1's own caches and logs, secrets, and what nobody knows)
-    let names = "a-file-v1-does-not-know.json adoption-backups/adopt_0a1b2c3d/payload adoption-backups/adopt_4e5f6071/asset-manifest.json adoption-backups/adopt_4e5f6071/payload antigravity/agy-model-lists.json antigravity/agy-models.json antigravity/agy-seen.json antigravity/profiles apps atlas background-core-noticed browser claude-hints.json codex-sessions.tsv commands.log commands.log.1 commands.log.2 comments core core.lock docks editor.json grant-bases grants.json handover handover.json harness-skills home instance.lock instruction-plans/claude instruction-plans/codex instruction-plans/copilot jobs/approval.key jobs/atlas-weekly-curator/run.lock jobs/harbor-report/run.lock jobs/harbor-report/script.last jobs/harbor-report/sessions jobs/harbor-report/steps jobs/lantern-sweep/run.lock jobs/lantern-sweep/sessions jobs/memory-nap-drainer/run.lock jobs/off/run.lock jobs/one-off/run.lock jobs/one-off/sessions jobs/scheduler.log jobs/skipped/run.lock ledger-backups machine-install machines-reachable.grant memory-index.db memory-metrics.jsonl mod-execs pi-handoff run services/lamp/logs services/lamp/run.lock services/later/logs services/later/run.lock services/tide-server/logs services/tide-server/run.lock session-titles.tsv tokens.json ui updates usage-salt web_push_subscriptions.json web_push_vapid.json window-floor";
-    assert_eq!(others.iter().map(|(name, _)| &**name).collect::<Vec<_>>().join(" "), names);
-    let files = tree(&fixture.path().join("data"), false);
-    let below = |name: &str| files.iter().filter(|(path, about)| about.0 & 0o170000 != 0o040000 && path.starts_with(fixture.path().join("data").join(name))).map(|(_, about)| about.1).sum::<u64>();
-    assert!(others.iter().all(|(name, size)| *size == below(name)));
-    // of other bytes, or without a word of v1's that can be read, it is none
-    for (file, no_longer) in [
-        ("data/mods/tide-pane/ui/lib/moon.js", "tide-pane "),
-        ("data/mods/word-count/worker/main.js", "word-count "),
-        ("data/mods/night-light/mod.toml", "night-light "),
-        ("data/services/lamp/service.toml", "lamp "),
-        ("home/deckhand/skills/release-notes/bin/tag.sh", " release-notes"),
-        ("data/mod-state.json", "leaky night-light old-horn tide-pane word-count "),
-        ("data/services.json", "lamp later tide-server "),
-        ("data/skill-asset-manifests.json", " release-notes"),
-    ] {
-        let file = fixture.path().join(file);
-        let bytes = fs::read(&file).unwrap();
-        fs::write(&file, [&bytes[..], b"#"].concat()).unwrap();
-        assert_eq!(approved(&fixture.read()), all.replace(no_longer, ""), "{}", file.display());
-        fs::write(&file, bytes).unwrap();
-    }
-    // a file that no approval is of
-    fs::write(fixture.path().join("data/mods/word-count/README.md"), "Counts no words.").unwrap();
-    assert_eq!(approved(&fixture.read()), all);
+    let names = "a-file-v1-does-not-know.json adoption-backups/adopt_0a1b2c3d/payload adoption-backups/adopt_4e5f6071/asset-manifest.json adoption-backups/adopt_4e5f6071/payload antigravity/agy-model-lists.json antigravity/agy-models.json antigravity/agy-seen.json antigravity/profiles apps atlas background-core-noticed browser claude-hints.json codex-sessions.tsv commands.log commands.log.1 commands.log.2 comments core core.lock docks editor.json grant-bases grants.json handover handover.json harness-skills home instance.lock instruction-plans/claude instruction-plans/codex instruction-plans/copilot jobs/approval.key jobs/atlas-weekly-curator/run.lock jobs/harbor-report/run.lock jobs/harbor-report/script.last jobs/harbor-report/sessions jobs/harbor-report/steps jobs/lantern-sweep/run.lock jobs/lantern-sweep/sessions jobs/memory-nap-drainer/run.lock jobs/off/run.lock jobs/one-off/run.lock jobs/one-off/sessions jobs/scheduler.log jobs/skipped/run.lock ledger-backups machine-install machines-reachable.grant memory-index.db memory-metrics.jsonl mod-execs pi-handoff run services/lamp/logs services/lamp/run.lock services/later/logs services/later/run.lock services/tide-server/logs services/tide-server/run.lock session-titles.tsv skill-asset-manifests.json tokens.json ui updates usage-salt web_push_subscriptions.json web_push_vapid.json window-floor";
+    let v1 = fixture.read();
+    let others: Vec<_> = whole(&v1.library.others).unwrap().iter().map(|name| &**name).filter(|name| !mine.contains(name)).collect();
+    assert_eq!((others.join(" "), others.len() + mine.len()), (names.into(), v1.library.others.unwrap().it.len()));
 }
 
 // ---- damage of any kind
@@ -709,7 +687,7 @@ fn count(v1: &V1) -> BTreeMap<&'static str, usize> {
         ("project choices", entries("ProjectHarness {") + entries("ToolChoice {") + entries("Overlay {") + entries("Selection {") + entries("TemplateLink {") + entries("WorkspaceId {")),
         ("docks", entries("Dock {") + entries("Recipe {") + entries("Resource {")),
         ("programs", entries("Service {") + entries("PluginState {") + entries("Process {") + entries("Machine {") + entries("Device {")),
-        ("library", entries("Applied {") + entries("Source {") + entries("Trusted {") + entries("SkillUses {") + entries("Proposal {") + entries("Rejection {")),
+        ("library", entries("Applied {") + entries("Source {") + entries("SkillUses {") + entries("Proposal {") + entries("Rejection {")),
         ("projects", workspace.projects.len()),
         ("sessions", workspace.sessions.len()),
         ("tabs", all_tabs.map(|tabs| tabs.tabs.len()).sum()),
@@ -733,6 +711,7 @@ fn count(v1: &V1) -> BTreeMap<&'static str, usize> {
         // (of one that can't be read, `rights` says it)
         ("skills", v1.library.skills.iter().flat_map(|here| here.it.files.iter().filter(|skill| skill.holds.is_ok())).count()),
         ("plugins and services", [&v1.library.plugins, &v1.library.services].into_iter().flat_map(|of| of.iter().flat_map(|here| here.it.iter().filter(|it| it.holds.is_ok()))).count()),
+        ("what was done once", v1.library.done_once.iter().map(|here| here.it.len()).sum()),
         ("adoptions", library.matches("Adoption {").count()),
         ("uses of skills", library.matches("SkillUse {").count() + v1.library.skill_uses_seen.iter().map(|here| here.it.len()).sum::<usize>()),
         ("what Antigravity knows", library.matches("Account {").count() + library.matches("Told(Some(").count()),
@@ -778,6 +757,7 @@ fn damaged_at_random(cases: u32) {
             || path.starts_with("data/adoption-backups/") && path.ends_with("/manifest.json")
             || ["data/antigravity/accounts.json", "data/metrics/skill-usage.jsonl", "data/metrics/codex-skill-seen.txt"].contains(&path)
             || path.starts_with("home/elsewhere/jobs/")
+            || path.starts_with("data/metrics/") && path.ends_with("-job-seeded")
             || path.starts_with("data/jobs/") && path.ends_with(".json") && !path.ends_with("handoff.json")
     };
     let files: Vec<_> = tree(fixture.path(), false).into_iter().filter(|(path, about)| about.0 & 0o170000 == 0o100000 && is_read(path)).map(|(path, _)| path).collect();
@@ -797,11 +777,7 @@ fn damaged_at_random(cases: u32) {
         let path = file.map_or(fixture.path().join("data/workspace.json"), |file| file.get(&files).clone());
         let bytes = fs::read(&path).unwrap();
         fs::rename(&path, &aside).unwrap(); // (so its times and its number stay)
-        // (whether it can be run is part of what was trusted)
-        let put = |bytes: &[u8]| {
-            fs::write(&path, bytes).unwrap();
-            fs::set_permissions(&path, fs::metadata(&aside).unwrap().permissions()).unwrap();
-        };
+        let put = |bytes: &[u8]| fs::write(&path, bytes).unwrap();
         let is_same = match &damage {
             Damage::Byte(at, new) if !bytes.is_empty() => {
                 let mut changed = bytes.clone();

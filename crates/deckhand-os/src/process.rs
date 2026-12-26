@@ -39,11 +39,11 @@ pub fn fork<T: Send>(state: T, child: fn(T) -> !) -> io::Result<Pid> {
 /// Every signal does what it does by default, and none is held back. For a child on its way to become a program: what
 /// is ignored stays so through an exec, and a shell that ignores `SIGPIPE` isn't one.
 pub fn reset_signals() {
-    reset_signals_but(None);
+    reset_signals_but(&[]);
 }
 
-/// The same, but `held` is held back, if it was already or not: what comes of it waits for [`let_through`].
-pub fn reset_signals_but(held: Option<i32>) {
+/// The same, but these are held back, if they were already or not: what comes of them waits for [`let_through`].
+pub fn reset_signals_but(held: &[i32]) {
     // `NSIG` isn't in libc for both; numbers that are no signal are refused, and so are the two that can't be caught
     for signal in 1..=64 {
         // SAFETY: the default needs no code of ours.
@@ -53,7 +53,9 @@ pub fn reset_signals_but(held: Option<i32>) {
     unsafe {
         let mut back: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut back);
-        held.map(|signal| libc::sigaddset(&mut back, signal));
+        for signal in held {
+            libc::sigaddset(&mut back, *signal);
+        }
         libc::sigprocmask(libc::SIG_SETMASK, &back, std::ptr::null_mut());
     }
 }

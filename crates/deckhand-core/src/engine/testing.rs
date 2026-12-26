@@ -8,7 +8,7 @@ pub mod holder;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -146,6 +146,8 @@ pub struct World {
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
     pub files: disk::Disk,
+    /// The workers have this machine's files instead, in this folder, and its git and programs: `Desk::on_this_machine`.
+    pub machine: Option<(PathBuf, disk::Steps)>,
     /// What git says, and every program that a worker runs because it changes something.
     pub answers: answers::Answers,
     /// Why nothing can be stored or written.
@@ -175,6 +177,8 @@ pub struct World {
     /// that nobody sees, and `is_dead` says so.
     pub lives: Option<u64>,
     pub is_dead: bool,
+    /// If a core is killed in the middle of a job, the power goes with it.
+    pub loses_power: bool,
     /// What the last one that was killed was just about to do.
     pub died_at: Option<&'static str>,
     /// An older store that somebody can put back.
@@ -367,7 +371,7 @@ impl Process for There {
     }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
-        !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))
+        process == program(1) || !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))
     }
     fn stored(&mut self, mark: Mark) {
         let mut world = self.0.borrow_mut();
@@ -568,6 +572,7 @@ pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
     Setup {
         home: Place::new(HOME).unwrap(),
+        data: Place::new(HOME).unwrap().inside(".local/share/deckhand").unwrap(),
         home_said: None,
         name: text("desk"),
         os: text("linux"),
@@ -606,12 +611,16 @@ pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, 
     let user = StartedBy::User { role: AgentRole::TabAgent };
     policy::begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
 }
+/// Good as long as the machine runs: for whoever's program doesn't matter to a test.
+pub fn always() -> Good {
+    Good::While(vec![program(1)])
+}
 pub fn for_agent(n: u64) -> Token {
     let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
-    Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }
+    Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() }
 }
 pub fn for_script() -> Token {
-    Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }
+    Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() }
 }
 /// Signed as Deckhand's window. What isn't a release is a development build.
 pub fn signed(version: &str) -> Option<Signed> {
@@ -637,6 +646,13 @@ impl Default for Desk {
 impl Desk {
     pub fn new() -> Self {
         Self::of(setup(), probe::handlers)
+    }
+    /// Its files are real ones, in this folder. The store and all else is made up as ever.
+    pub fn on_this_machine(root: &Path) -> Self {
+        let home = Place::new(root.join(&HOME[1..]).to_str().expect("a folder for tests")).unwrap();
+        let desk = Self::of(Setup { data: home.inside(".local/share/deckhand").unwrap(), home, ..setup() }, probe::handlers);
+        desk.there.0.borrow_mut().machine = Some((root.into(), disk::Steps::default()));
+        desk
     }
     pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
@@ -686,6 +702,10 @@ impl Desk {
         }
     }
 
+    /// How many there were, with this one.
+    pub fn cores(&self) -> u64 {
+        self.cores
+    }
     /// All that was done is stored, and the holder was told all.
     pub fn owes_nothing(&self) -> bool {
         !self.core.model.owes() && self.core.held.is_empty()
@@ -766,16 +786,19 @@ impl Desk {
     }
     /// Ends the job in this place. `through`: it had done all of it before it heard that it should end. Whether it has done it.
     pub fn works_in(&mut self, slot: Slot, through: bool) -> bool {
-        let (job, cancelled, disk, is_full) = {
+        let (job, cancelled, disk, machine, is_full) = {
             let mut world = self.there.0.borrow_mut();
             let (job, cancelled) = (world.jobs.remove(&slot).expect("it runs"), world.cancelled.remove(&slot));
-            (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
+            (job, cancelled && !through, world.files.clone(), world.machine.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), steps: disk.steps().clone(), disk: disk.clone(), files: None, is_real: false }));
+        let (is_real, steps) = (machine.is_some(), machine.as_ref().map_or_else(|| disk.steps().clone(), |it| it.1.clone()));
+        let files = machine.map(|(root, steps)| Box::new(disk::real(&root.join(&HOME[1..]), &steps)) as Box<dyn files::Files>);
+        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), steps, disk: disk.clone(), files, is_real }));
         disk.works(false, false);
         let Some(made) = made else {
-            self.restart(Ends::Killed);
+            let loses_power = self.there.0.borrow().loses_power;
+            self.restart(if loses_power { Ends::PowerCut } else { Ends::Killed });
             return false;
         };
         let is_done = made.is_ok();
@@ -834,7 +857,7 @@ impl Desk {
     pub fn plugin(&mut self, name: &str, may: &[PluginCapability]) -> Someone {
         let (mut given, package) = (None, Sha256([5; 32]));
         let caller = Caller::Plugin { plugin: name.parse().unwrap() };
-        self.does(|cx| given = Some(give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: Good::Anywhere })));
+        self.does(|cx| given = Some(give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: always() })));
         self.opens(Peer::Program { line: vec![program(9)], ours: None }, Kind::Plugin(PluginHello { package, token: given.unwrap() })).unwrap()
     }
     /// Whoever has such a token.

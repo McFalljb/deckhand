@@ -346,7 +346,7 @@ impl World {
         });
         let looks = |team: &mut Team, n: u64| {
             let caller = Caller::Agent { agent: agent(n), role: AgentRole::TabAgent };
-            let mut link = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+            let mut link = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
             team.desk.watch(&mut link, &[ViewName::Agents, ViewName::Confirmations, ViewName::Notifications]);
             let listen = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
             team.desk.says(&link, &deckhand_protocol::message::ClientMessage::EventsSubscribe(listen));

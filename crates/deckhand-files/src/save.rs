@@ -20,8 +20,10 @@ use rustix::fs::{AtFlags, CWD};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    acts::Id,
     credentials::Credentials,
     read::{Links, Of, ReadError, Stamp, open},
+    system::id,
     write::{
         Kept, Moved, Number, Sync, Temporary, folder_of, is_nonce, may_write, mode_for_group, name_beside, nonce, number, permissions, promised, rename as rename_over, rename_new, swap, sync,
         sync_folder,
@@ -45,9 +47,16 @@ pub struct Found {
     version: Option<Version>,
     text: Vec<u8>,
     most: usize,
+    /// The folder that it has to be in.
+    within: Option<Id>,
 }
 
 impl Found {
+    /// It is replaced only in this very folder. For whoever has looked at that before: a folder on the way can have become a link since, and
+    /// then the path leads to another file.
+    pub fn within(self, folder: Option<Id>) -> Self {
+        Self { within: folder, ..self }
+    }
     /// SHA-256 of the text. `None`: there is no file.
     pub fn hash(&self) -> Option<[u8; 32]> {
         self.version.map(|version| version.hash)
@@ -64,7 +73,7 @@ impl Found {
 
 /// Reads the file at `path`, to edit it or to save over it. `path` is where the file is, not a link to it.
 pub fn look(path: &Path, credentials: &Credentials, most: usize) -> Result<Found, ReadError> {
-    let mut found = Found { path: path.into(), version: None, text: Vec::new(), most };
+    let mut found = Found { path: path.into(), version: None, text: Vec::new(), most, within: None };
     let mut file = match open(path, Links::Refuse, Of::Anyone(credentials)) {
         Err(ReadError::Missing) => return Ok(found),
         file => file?,
@@ -173,7 +182,7 @@ fn save_on(disk: &mut impl Disk, found: Found, text: &[u8], mode: u32) -> Saved 
         Ok(written) => written,
         Err(error) => return error.into(),
     };
-    match commit(disk, &temporary.path, target, found.version, ours) {
+    match commit(disk, &temporary.path, &found, ours) {
         End::Untouched(why) => Saved::Untouched(why),
         End::KeptBeside => {
             temporary.goes = None;
@@ -242,10 +251,12 @@ enum End {
     KeptBeside,
 }
 
-/// Puts `ours`, at `beside`, where `was` is, and never over anything else.
-fn commit(disk: &mut impl Disk, beside: &Path, target: &Path, was: Option<Version>, ours: Version) -> End {
+/// Puts `ours`, at `beside`, where that is which was found, and never over anything else.
+fn commit(disk: &mut impl Disk, beside: &Path, Found { path: target, version: was, within, .. }: &Found, ours: Version) -> End {
     const CHANGED: End = End::Untouched(Why::Changed);
-    let is_ready = || holds_file(beside, &ours) && holds(beside, &ours, false).is_some();
+    // (ours is in that folder. So once another one has its name, ours isn't beside the target any more, and nothing is replaced)
+    let is_there = || within.is_none_or(|within| id(folder_of(target)).is_ok_and(|folder| folder == within));
+    let is_ready = || holds_file(beside, &ours) && holds(beside, &ours, false).is_some() && is_there();
     let rename = || rename_over(beside, target).map_or_else(|error| End::Untouched(Why::Failed(error)), |()| End::Saved(None));
     disk.step(Step::Written);
     if !is_ready() {
@@ -259,18 +270,18 @@ fn commit(disk: &mut impl Disk, beside: &Path, target: &Path, was: Option<Versio
             Moved::Failed(error) => End::Untouched(Why::Failed(error)),
         };
     };
-    if holds(target, &was, false).is_none() {
+    if holds(target, was, false).is_none() {
         return CHANGED;
     }
     disk.step(Step::Again);
     if !disk.swap(beside, target) {
-        return if holds(target, &was, true).is_some() && is_ready() { rename() } else { CHANGED };
+        return if holds(target, was, true).is_some() && is_ready() { rename() } else { CHANGED };
     }
     disk.step(Step::Swapped);
     if !holds_file(target, &ours) && target.symlink_metadata().is_ok() {
         return End::KeptBeside; // another program's took its place, before the swap or after it
     }
-    if let Some(old) = holds(beside, &was, true) {
+    if let Some(old) = holds(beside, was, true) {
         return End::Saved(Some(old));
     }
     disk.step(Step::Other);

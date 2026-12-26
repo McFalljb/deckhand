@@ -297,6 +297,9 @@ impl Run {
             (0..self.people.len()).for_each(|who| self.hears(who));
         }
         let died_at = self.desk.there.0.borrow_mut().died_at.take();
+        if matches!(how, Ends::PutBack) {
+            self.reached("an older store was put back");
+        }
         self.reached(died_at.map_or("killed between two turns".into(), |what| format!("killed at a {what}")));
         if self.is_loud {
             println!("    the core ends ({how:?}, {}), and the next one begins", died_at.unwrap_or("between two turns"));

@@ -16,7 +16,7 @@ use super::*;
 fn only_who_proves_it_gets_in() {
     use deckhand_protocol::hello::{Client as Kind, IntegrationHello, PluginHello, ProgramHello, WindowHello};
     let mut desk = Desk::new();
-    let token = |caller, gets| Token { caller, gets, tab: None, session: None, good: tokens::Good::Anywhere };
+    let token = |caller, gets| Token { caller, gets, tab: None, session: None, good: always() };
     let agent = Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent };
     let plugin = Caller::Plugin { plugin: "notes".parse().unwrap() };
     let package = Sha256([5; 32]);
@@ -172,7 +172,7 @@ fn an_app_that_isnt_let_in_hears_why() {
     let ours = desk.app_token(tokens::Good::Inside(vec![program(200)]));
     let ended = desk.app_token(tokens::Good::While(vec![program(201)]));
     let mut agents = None;
-    desk.does(|cx| agents = Some(tokens::give(cx, Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere })));
+    desk.does(|cx| agents = Some(tokens::give(cx, Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: always() })));
     desk.does(|cx| cx.model.probe.set("door tab_1", "frames.1"));
     desk.there.0.borrow_mut().runs.remove(&program(201));
     for (n, (peer, line, why)) in (80..).zip([
@@ -241,7 +241,7 @@ fn only_the_window_hosts_apps() {
         CoreMessage::AppSaid(deckhand_protocol::message::FromApp { tab, line: line() }),
         CoreMessage::AppLink(deckhand_protocol::message::AppLink { tab, up: true, app: None }),
     ];
-    let script = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
+    let script = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: always() };
     let machine = |desk: &mut Desk| desk.pairs(a_machine()).unwrap();
     let who: [&dyn Fn(&mut Desk) -> Someone; 5] = [&Desk::window, &Desk::browser, &machine, &|desk| desk.agent(1, Level::Free), &|desk| desk.program(script.clone())];
     for (n, who) in who.into_iter().enumerate() {

@@ -22,7 +22,7 @@ use rustix::{
 };
 
 use crate::{
-    acts::{Bin, Drive, Gate, Id, Kind, Open, SignIn, Thing, Whole, is_own},
+    acts::{Bin, Drive, Gate, Id, Kind, Open, SignIn, Thing, Was, Whole, is_own},
     credentials::{Credentials, Places},
     git::Git,
     program::{Ran, Run, RunError, SAID, act, begin, on_path, until},
@@ -148,6 +148,25 @@ fn open_exactly(path: &Path) -> Result<OwnedFd, Errno> {
     path.iter().skip(1).try_fold(rustix::fs::openat(CWD, "/", SEARCH, Mode::empty())?, |folder, name| open_folder_as(folder.as_fd(), name, SEARCH))
 }
 
+/// [`Drive::ignores_case`]. A Mac says it of each disk.
+#[cfg(target_vendor = "apple")]
+fn ignores_case(folder: &Folder) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the folder is open for as long as the call takes
+    let is_told = unsafe { libc::fpathconf(folder.fd.as_raw_fd(), libc::_PC_CASE_SENSITIVE) };
+    is_told != 1
+}
+/// Linux has folders that do, and disks of other systems.
+#[cfg(not(target_vendor = "apple"))]
+fn ignores_case(folder: &Folder) -> bool {
+    /// `FS_CASEFOLD_FL`
+    const FOLDS: u32 = 0x4000_0000;
+    /// FAT, exFAT, NTFS (both drivers), and three kinds of a Windows share.
+    const OTHERS: [u32; 7] = [0x4d44, 0x2011_bab0, 0x5346_544e, 0x7366_746e, 0x517b, 0xfe53_4d42, 0xff53_4d42];
+    let is_told = folder.to_read().and_then(rustix::fs::ioctl_getflags).is_ok_and(|flags| flags.bits() & FOLDS != 0);
+    is_told || rustix::fs::fstatfs(&folder.fd).is_ok_and(|disk| OTHERS.contains(&(disk.f_type as u32)))
+}
+
 /// What the system says of something, of what differs between the two.
 struct Stat {
     id: Id,
@@ -215,6 +234,11 @@ fn stat_open(it: impl AsFd) -> Result<Stat, Errno> {
     stat(it.as_fd(), "".as_ref(), AtFlags::EMPTY_PATH)
 }
 
+/// Which thing a path leads to.
+pub(crate) fn id(path: &Path) -> Result<Id, Errno> {
+    stat(CWD, path.as_os_str(), AtFlags::empty()).map(|it| it.id)
+}
+
 fn errno(error: io::Error) -> Errno {
     error.raw_os_error().map_or(Errno::IO, Errno::from_raw_os_error)
 }
@@ -267,6 +291,10 @@ impl Drive for System {
         }
         cut(&mut names);
         Ok((names, more))
+    }
+
+    fn ignores_case(&mut self, folder: &Folder) -> bool {
+        ignores_case(folder)
     }
 
     fn path(&mut self, folder: &Folder) -> PathBuf {
@@ -345,9 +373,13 @@ impl Drive for System {
         let read::Contents { bytes, cut } = file.read(most, over)?;
         Ok(Whole { bytes, cut, real, is })
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Saved {
+        let is_it = |found: &save::Found| {
+            let number = instead_of.and_then(|was| was.is).map(|is| (is.dev, is.ino));
+            found.hash() == instead_of.map(|was| was.hash) && (number.is_none() || number == found.stamp().map(|is| (is.dev, is.ino)))
+        };
         match save::look(to, &self.credentials, most) {
-            Ok(found) if found.hash() == instead_of => save::save(found, text, NEW),
+            Ok(found) if is_it(&found) => save::save(found.within(within), text, NEW),
             Ok(_) | Err(ReadError::Changed) => Saved::Untouched(Why::Changed),
             Err(ReadError::TooLarge) => Saved::Untouched(Why::TooLarge),
             Err(ReadError::Io(why)) => Saved::Untouched(Why::Failed(why)),
@@ -366,6 +398,9 @@ impl Drive for System {
         if let Trash::Systems(trash) = self.trash { trash(path) } else { Err(Errno::NOTSUP) }
     }
 
+    fn is_secret(&self, path: &Path) -> bool {
+        self.credentials.is_credential(path) || self.credentials.is_secret_place(path)
+    }
     fn nonce(&mut self) -> String {
         nonce()
     }

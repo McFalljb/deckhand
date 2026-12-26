@@ -20,6 +20,7 @@ use deckhand_protocol::{
         agents::Tone,
         desk::{Done, NoticeKind, TerminalSendText},
         files::{DiskHasNothing, OnDisk},
+        library::LedgerKind,
         pages::{BrowserUpload, BrowserWait, LoadedEvent, PageEvent},
     },
     error::{ErrorCode, Refusal},
@@ -37,14 +38,18 @@ use crate::{
     engine::{
         self, Cx, On, Outcome, Step, Unasked, Warning,
         command::{AnyCommand, Told, told},
-        io::{Effect, LinkId, Outside, Pool, Save, Work},
+        io::{
+            Effect, LinkId, Outside, Pool, Save, Work,
+            files::{Found, Item, Last, New, NewFile, NewFolder},
+        },
         links::News::Came,
         on,
     },
     launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
+    ledger,
     model::{
         Domain, Model, News as AnyNews,
-        place::Place,
+        place::{Place, Way, Words},
         rows::{Rows, state},
     },
     tables,
@@ -134,6 +139,18 @@ impl Domain for Probe {
                 cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
             }
             AnyNews::Launches(news) => launched(cx, news),
+            AnyNews::Ledger(news) => {
+                let before = cx.model.probe.live("ledger").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.live.insert("ledger".into(), format!("{before}{news:?}"));
+            }
+            AnyNews::Memory(news) => {
+                let before = cx.model.probe.live("memory").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.live.insert("memory".into(), format!("{before}{news:?}"));
+            }
+            AnyNews::Settings(news) if cx.model.probe.row("listens").is_some() => {
+                let before = cx.model.probe.live("settings").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.set_live("settings", &format!("{before}{news:?}"));
+            }
             AnyNews::Activity(activity::News::Rang { notice, again, .. }) if cx.model.probe.row("listens").is_some() => {
                 let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
@@ -215,12 +232,17 @@ pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
 pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {
     cx.begin(on::work(a_new_file(to, text)), Rest::<Saved>(String::new(), PhantomData))
 }
+/// The same for a change of files that a script can't say.
+pub fn begin_to_change(cx: &mut Cx<'_>, change: ledger::Change, then: &str) -> Result<(), Refusal> {
+    let on = ledger::change(cx, change)?;
+    cx.begin(on, Rest(then.into(), PhantomData))
+}
 /// The same for a page that the window opens outside.
 pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refusal> {
     cx.begin(on::call(None, CallWhat::OpenOutside(OpenOutside { url: WebAddress::new(url).unwrap() })), Rest(then.into(), PhantomData))
 }
 fn a_new_file(to: &str, text: &str) -> Save {
-    Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}) }
+    Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}), within: None }
 }
 pub fn does(cx: &mut Cx<'_>, script: &str) {
     run(cx, script).map(drop).expect("nobody hears of a refusal");
@@ -294,7 +316,7 @@ fn found<'a>(cx: &'a Cx<'_>, what: &str) -> Option<&'a str> {
 }
 impl AnyCommand for Script {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        if found(cx, "gone").is_some() {
+        if found(cx, "gone").is_some_and(|how| how != "once begun" || !cx.has_begun()) {
             return Err(Refusal::new(ErrorCode::NotFound, "There is no such thing any more."));
         }
         let at = if found(cx, "far").is_some() { Reach::AllLocal } else { Reach::OwnSession };
@@ -363,6 +385,29 @@ impl<C: Debug + 'static> Step for Rest<C> {
     }
 }
 
+/// What a script waits for with `part x`. `live["x"]` says whether it still did when that came.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part(pub String);
+impl Step for Part {
+    type Came = String;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Done> {
+        let how = came.as_ref().map_or_else(|why| why.code().as_str(), |_| "done");
+        let is_awaited = cx.is_awaited::<String>(&self.0);
+        cx.model.probe.set_live(&self.0, &format!("{how}, awaited: {is_awaited}"));
+        cx.end_of(&self.0, &came);
+        Ok(Done {}.into())
+    }
+}
+impl Unasked for Part {
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<String>(&self.0))
+    }
+}
+
 /// The rest of a script, if the file was written. Else it is refused, as whoever saves a text says it.
 #[derive(Debug, Clone, PartialEq)]
 struct Saves(String);
@@ -401,6 +446,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "bell" => activity::post(cx, NoticeKind::Finished, with, None),
             "see" => drop(cx.see().file(&Place::new(with).unwrap())),
             "of" => {}
+            "lasts" => cx.lasts(),
             "granted" => {
                 let granted = cx.granted().to_string();
                 cx.model.probe.set(with, &granted);
@@ -434,6 +480,21 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let child = launch(cx, with, plan)?;
                 return cx.wait(on::word(launch::WAIT), Started(child));
             }
+            // (a job of nobody's, for whoever waits for the end of it)
+            "part" => {
+                cx.begin(on::work(Acts(with.into())), Part(with.into()))?;
+                return go_on(cx, on::end_of::<String>(&with, Duration::from_secs(60)), rest);
+            }
+            // (`change /w/a:x>y & /w/n~old>new`: see `parts`. With `purge` nothing of it is kept)
+            "change" | "purge" if with.contains("=>") => return cx.wait(on::work(Sees(with.into())), Changes { what: this.trim().into(), rest: rest.into() }),
+            "change" | "purge" => return changes(cx, what == "change", with, vec![], rest),
+            // (something that is only in the store, and that an undo sets back)
+            "choose" => {
+                let before = cx.model.probe.row(two().0).unwrap_or("-").to_string();
+                cx.model.probe.set(two().0, two().1);
+                let what = Line::new(two().0).unwrap();
+                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, a_script(&format!("choose {} {before}", two().0)));
+            }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),
             // (somebody else is named, and it must not go there)
@@ -456,6 +517,74 @@ fn go_on<C: Debug + 'static>(cx: &mut Cx<'_>, on: On<C>, rest: &str) -> Outcome<
     cx.wait(on, Rest::<C>(rest.into(), PhantomData))
 }
 
+/// What a script wants changed, in parts with ` & ` between them. `/w/a:x>y`: a file that says x is to say y, where `-` is nothing and
+/// `{a=x,b/c=y}` a folder with these files. `/w/n~x>y`: one line of a file. `/w/a=>/w/b`: it moves, as somebody `saw` it.
+fn parts(text: &str, saw: Vec<Item>) -> Vec<ledger::Part> {
+    let place = |path: &str| Place::new(path).unwrap();
+    let line = |text: &str| (text != "-").then(|| text.as_bytes().into());
+    let mut saw = saw.into_iter();
+    let part = |part: &str| {
+        if let Some((_, to)) = part.split_once("=>") {
+            return ledger::Part::Move { item: saw.next().expect("it was looked at"), to: place(to) };
+        }
+        let (what, to) = part.split_once('>').expect("what it is to be");
+        if let Some((at, was)) = what.split_once(':') {
+            let was = new(was).map_or(ledger::Image::Nothing, |new| ledger::Image::of_new(&new));
+            return ledger::Part::Whole { at: place(at), was, to: new(to) };
+        }
+        let (at, was) = what.split_once('~').expect("a kind of part");
+        ledger::Part::Line { at: place(at), was: line(was), to: line(to) }
+    };
+    text.split(" & ").map(part).collect()
+}
+fn new(text: &str) -> Option<New> {
+    let file = |text: &str| NewFile { text: text.as_bytes().into(), mode: 0o644 };
+    let all = text.strip_prefix('{').and_then(|all| all.strip_suffix('}'));
+    let files = |all: &str| all.split(',').filter_map(|one| one.split_once('=')).map(|(way, text)| (Way::new(way).unwrap(), file(text))).collect();
+    match (text, all) {
+        ("-", _) => None,
+        (_, Some(all)) => Some(New::Folder(NewFolder { mode: 0o755, files: files(all) })),
+        _ => Some(New::File(file(text))),
+    }
+}
+/// The rest of a script that changes files. The row `kind` says what they are.
+fn changes(cx: &mut Cx<'_>, is_kept: bool, text: &str, saw: Vec<Item>, rest: &str) -> Outcome<Done> {
+    let kind = if cx.model.probe.row("kind") == Some("settings") { LedgerKind::Settings } else { LedgerKind::Skill };
+    let (action, summary) = (Line::new("saved").unwrap(), Some(Words::new(text)));
+    let on = ledger::change(cx, ledger::Change { kind, action, summary, why: None, parts: parts(text, saw), is_kept })?;
+    go_on(cx, on, rest)
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Changes {
+    what: String,
+    rest: String,
+}
+impl Step for Changes {
+    type Came = Vec<Item>;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Vec<Item>, Refusal>) -> Outcome<Done> {
+        let (how, text) = self.what.split_once(' ').expect("it has parts");
+        changes(cx, how == "change", text, came?, &self.rest)
+    }
+}
+/// What is to move, as it is now.
+#[derive(Debug, PartialEq)]
+struct Sees(String);
+impl Work for Sees {
+    type Made = Vec<Item>;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(20);
+    fn work(self, outside: &mut dyn Outside) -> Result<Vec<Item>, Refusal> {
+        let mut seen = vec![];
+        for (from, _) in self.0.split(" & ").filter_map(|part| part.split_once("=>")) {
+            let Found { real, is } = outside.files().at(&Place::new(from).unwrap(), Last::Itself)?;
+            seen.push(Item { at: real, is: is.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Nothing is there to be moved."))? });
+        }
+        Ok(seen)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Looks(String);
 impl Work for Looks {
@@ -468,7 +597,7 @@ impl Work for Looks {
     }
 }
 #[derive(Debug, PartialEq)]
-struct Acts(String);
+pub struct Acts(pub String);
 impl Work for Acts {
     type Made = String;
     const POOL: Pool = Pool::Programs;

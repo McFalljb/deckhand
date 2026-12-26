@@ -133,7 +133,7 @@ fn a_new_epoch_forgets_nobody_who_can_come_back() {
 
 /// Whoever adds a limit names the test here that shows what happens when it is full. It doesn't build without.
 const _: fn(crate::limits::Which) -> fn() = |of| {
-    use crate::limits::Which as W;
+    use crate::{ledger::proofs as ledger, limits::Which as W};
     match of {
         W::ENDED_AGENTS_KEPT_MAX => crate::activity::proofs::those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them,
         W::NEWS_WAITING_MAX => crate::activity::proofs::told::of_more_news_than_that_the_oldest_go_and_that_is_said,
@@ -156,8 +156,14 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::CHECKOUTS_MAX => crate::workspace::proofs::of_a_repository_only_so_many_checkouts_are_known,
         W::RECENT_FOLDERS_MAX => crate::workspace::proofs::the_first_recent_folder_goes_when_there_are_too_many,
         W::TREE_ROOTS_MAX => crate::workspace::proofs::of_too_many_trees_the_first_shows_its_own_folder_again,
+        W::CLOSE_RULES_MAX => crate::settings::proofs::only_so_many_harnesses_have_a_rule_of_their_own,
+        W::CONTROL_TOKENS_MAX => crate::settings::proofs::control::only_so_many_control_tokens_are_good_at_once,
         W::NOTICES_MAX | W::NOTICE_POSTS_EVERY => crate::activity::the_bell_holds_so_many_and_takes_one_post_in_so_long,
         W::DOCS_LEFT_BYTES_MAX => crate::docs::proofs::of_the_documents_left_the_first_goes,
+        W::CHANGES_KEPT_MAX | W::LAST_CHANGES_MAX => ledger::of_too_many_changes_the_oldest_goes_with_what_was_kept,
+        W::PARTS_MAX | W::KEPT_TEXT_BYTES_MAX | W::HASHED_FILE_BYTES_MAX | W::FOLDER_BYTES_MAX | W::FOLDER_ENTRIES_MAX | W::FOLDER_DEPTH_MAX => ledger::what_is_too_large_to_be_kept_isnt_changed,
+        W::CHANGE_WAIT => ledger::whoever_waits_too_long_doesnt_have_it,
+        W::BACK_AGAIN => ledger::what_cant_go_back_is_tried_again,
         W::UNITS_PER_TURN_MAX => waits::what_never_ends_lets_the_others_go_on,
         W::HELLO_WAIT => links::before_its_hello_a_link_is_nobody,
         W::CALL_WAIT | W::PAGE_WAIT | W::PERSON_WAIT | W::ASKED_WAIT_MAX => waits::a_call_has_as_long_as_what_it_does_takes,

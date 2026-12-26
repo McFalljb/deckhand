@@ -62,7 +62,9 @@ fn a_view_that_wasnt_there_and_now_is_comes_whole() {
             });
             for client in &mut all {
                 assert_eq!(desk.hears(client), []);
-                assert_eq!((client.views.views().recoverable.is_some(), unread(client)), (is_there == "yes", bells + if rights_too { 5 } else { 0 }), "{:?}", client.welcome.caller);
+                // (an agent is never shown this one)
+                let is_shown = is_there == "yes" && client.welcome.caller.is_user();
+                assert_eq!((client.views.views().recoverable.is_some(), unread(client)), (is_shown, bells + if rights_too { 5 } else { 0 }), "{:?}", client.welcome.caller);
             }
         }
     }

@@ -59,6 +59,19 @@ fn a_window_that_takes_nothing_stops_the_reading() {
     assert_eq!(toasts(&window), whole as usize, "all that was whole, in order");
 }
 
+/// The core says why, and is gone at once: the window has the reason, not only a lost link, and doesn't come again.
+#[test]
+fn why_it_was_refused_is_known_though_the_core_is_gone_at_once() {
+    let core = Listens::new();
+    let (mut window, mut peer) = live(&core);
+    peer.refuses_the_link("already_exists");
+    drop(peer);
+    window.until(|it| !matches!(it.session.link(), LinkIs::Live));
+    let LinkIs::Ended(Over::Refused(why)) = window.session.link() else { panic!("{:?}", window.session.link()) };
+    assert_eq!(why.code(), ErrorCode::AlreadyExists);
+    assert!(window.comes.recv_timeout(Duration::from_millis(1500)).is_err(), "it stays so");
+}
+
 /// The owner never waits for the socket, and what it asks is bounded.
 #[test]
 fn a_core_that_reads_nothing_holds_nobody_up() {

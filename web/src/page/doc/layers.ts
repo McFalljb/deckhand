@@ -147,39 +147,46 @@ export function takesOver(it: Layers, old: Layers): Edits | null {
   const mine = unsent(old), edits = old.isSent ? null : between(old.core, it.core, mine);
   return edits && transform(transform(mine, edits, true), unsent(it), false);
 }
-/** Both texts begin and end with this. So whatever stands at an end stands beside something, as in the middle. */
-const EDGE = "\0\n";
+/** Both texts begin and end with this line, which no text has (it is half a letter). So whatever stands at an end stands beside something, as
+ *  in the middle. */
+const EDGE = "\udc00\n";
 /** So many letters are looked through at most, each time that a place is looked for: about a second. */
 const LOOKED_AT_MAX = 1 << 30;
 /** What others did to make `to` of `from`, if nothing of that touches `mine`, which is of `from`: the lines that stand around each edit are
  *  there once in both, and in the same order. `null`: nobody can tell where it belongs. */
 function between(from: string, to: string, mine: Edits): Edits | null {
   if (from === to || !mine.length) return difference(from, to);
-  const [old, now] = [from, to].map((text) => EDGE + text + EDGE), [lines, there] = [old, now].map((text) => new Lines(shown(text))), theirs: Edit[] = [];
+  const [old, now] = [from, to].map((text) => EDGE + text + EDGE), lines = new Lines(shown(old)), theirs: Edit[] = [];
   if (mine.length * (old.length + now.length) > LOOKED_AT_MAX) return null;
   // both are known up to here
   let at = EDGE.length, atNow = at;
   const others = (end: number, endNow: number) => theirs.push(...difference(old.slice(at, end), now.slice(atNow, endNow)).map((it) => ({ ...it, at: it.at + at - EDGE.length })));
   for (const edit of mine) {
-    const [begins, ends] = around(edit, old, lines), is = onlyPlaceOf(old.slice(begins, ends), now), endsNow = is + ends - begins;
+    const [begins, ends, is] = around(edit, old, now, lines);
     // (what overlaps the piece before has to stand there as that does)
-    if (is < 0 || !there.isByItself(is, endsNow) || (begins < at ? is - begins !== atNow - at : is < atNow)) return null;
+    if (is < 0 || (begins < at ? is - begins !== atNow - at : is < atNow)) return null;
     others(begins, is);
-    if (ends > at) [at, atNow] = [ends, endsNow];
+    if (ends > at) [at, atNow] = [ends, is + ends - begins];
   }
   others(old.length - EDGE.length, now.length - EDGE.length);
   return theirs;
 }
-/** The lines that an edit touches, with as many more on both sides as it takes until there is no other such piece. A place between two
- *  lines touches both. */
-function around(edit: Edit, text: string, lines: Lines): [number, number] {
-  const at = edit.at + EDGE.length, line = lines.of(at);
-  let first = lines.from(line) === at ? line - 1 : line, last = lines.of(at + edit.delete);
-  for (let more = 1; ; more *= 2) {
-    const [from, to] = [lines.from(first), lines.from(last + 1)];
-    if (onlyPlaceOf(text.slice(from, to), text) >= 0 && lines.isByItself(from, to)) return [from, to];
-    [first, last] = [Math.max(first - more, 0), Math.min(last + more, lines.count - 2)];
-  }
+/** Where the lines stand `now` that an edit takes something of, or that a place stands between. They are looked for twice: with as many
+ *  above them as it takes until there is no other such piece, and with as many below. If others changed something only above, those below
+ *  still tell where it is, and the other way round. By one piece of both nobody could tell in a row of equal lines: `b a a` is once in
+ *  `b a a c` and once in `b a a a c`, and which `a` is the new one? The same goes for `p a b a c` and `p a b a b a c`.
+ *  What comes back: both pieces as one, and where that is. Below 0: it isn't there, or the two name two places. */
+function around({ at: place, delete: gone }: Edit, old: string, now: string, lines: Lines): [number, number, number] {
+  // (whatever is right beside the edit belongs to a piece, so nothing that others did touches it)
+  const at = place + EDGE.length, first = lines.of(at - 1), last = lines.of(at + gone) + 1;
+  let begins = lines.from(first), ends = lines.from(last);
+  const [from, to] = gone ? [lines.from(lines.of(at)), lines.from(lines.of(at + gone - 1) + 1)] : [begins, ends];
+  for (let more = 1; onlyPlaceOf(old.slice(begins, to), old) < 0; more *= 2) begins = lines.from(Math.max(first - more, 0));
+  for (let more = 1; onlyPlaceOf(old.slice(from, ends), old) < 0; more *= 2) ends = lines.from(Math.min(last + more, lines.count - 1));
+  const above = onlyPlaceOf(old.slice(begins, to), now), below = onlyPlaceOf(old.slice(from, ends), now);
+  // (a line that is a piece of a longer one now is another line)
+  const isThere = above >= 0 && below >= 0 && above - begins === below - from && (above === 0 || shown(now[above - 1]) === "\n");
+  return [begins, ends, isThere ? above : -1];
 }
 /** Below 0: it isn't there, or more than once. */
 function onlyPlaceOf(piece: string, text: string): number {

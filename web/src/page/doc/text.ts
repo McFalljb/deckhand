@@ -55,13 +55,6 @@ export class Lines {
     }
     return from;
   }
-  /** Whether a line begins here, and those beside this piece are others than its first and its last. Without the second, a piece that is
-   *  there once in both texts could still be another one in a row of equal lines: `b a a` is once in `b a a c` and once in `b a a a c`, and
-   *  nobody can tell which `a` is the new one. */
-  isByItself(from: number, to: number): boolean {
-    const first = this.of(from), isRow = (line: number) => line >= 0 && sameText(this.text, this.from(line), this.to(line), this.text, this.from(line + 1), this.to(line + 1));
-    return this.from(first) === from && !isRow(first - 1) && !isRow(this.of(to - 1));
-  }
 }
 /** Whether two texts have the same from here to there. */
 export function sameText(one: string, from: number, to: number, two: string, its: number, end: number): boolean {

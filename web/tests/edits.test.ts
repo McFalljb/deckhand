@@ -155,29 +155,29 @@ test("over a text that comes whole, what was typed is where the changes themselv
       return edits;
     });
   // the lines that an edit touches: of a place between two, both
-  const begin = (of: string, at: number) => (at > 0 ? of.lastIndexOf("\n", at - 2) + 1 : 0), end = (of: string, at: number) => (of.indexOf("\n", at) + 1 || of.length + 1) - 1;
+  const begin = (of: string, at: number) => (at > 1 ? of.lastIndexOf("\n", at - 2) + 1 : 0), end = (of: string, at: number) => (of.indexOf("\n", at) + 1 || of.length + 1) - 1;
   const play = (texts: fc.Arbitrary<string>, put: fc.Arbitrary<string>, isEachPlaced: boolean) => {
     const seen = { placed: 0, asked: 0, again: 0, alone: 0 };
     fc.assert(
-      fc.property(texts.chain((of) => fc.tuple(fc.constant(of), some(of, put, 3), some(of, joined(["M"], 2), 2))), ([of, theirs, mine]) => {
+      fc.property(texts.chain((of) => fc.tuple(fc.constant(of), some(of, put, 3), some(of, joined(["M"], 2), 2))), ([of, theirs, typed]) => {
+        // (each letter another one, and none that others have)
+        let n = 0;
+        const mine = typed.map((it) => ({ ...it, insert: it.insert.replace(/M/g, () => "KLMN"[n++]) }));
         const next = after(of, theirs), is = anew(types(fresh(of, 1), mine, 1), next, 2)?.layers.text, says = JSON.stringify([of, theirs, mine, is]);
         const isAlone = (from: number, to: number) => theirs.every((it) => it.at + it.delete < from || it.at > to);
         const areLinesAlone = mine.every((it) => isAlone(begin(of, it.at), end(of, it.at + it.delete)));
         seen.alone += Number(areLinesAlone);
         seen[is === undefined ? "asked" : "placed"]++;
         if (is === undefined) return assert.ok(!isEachPlaced || !areLinesAlone, says);
+        assert.equal(is.replace(/[^K-N]/g, ""), mine.map((it) => it.insert).join(""), `all that was typed, in its order: ${says}`);
         if (is === after(next, transform(mine, theirs, true))) return;
-        // They took apart what it stood in, and the same stands there again. By the texts alone nobody could know: it is where the
-        // user saw it.
+        // Others changed something right beside it, or on both sides, and the same stands there again. The text doesn't say so.
+        const isOnOneSide = mine.every((it) => {
+          const from = it.delete && it.at ? of.lastIndexOf("\n", it.at - 1) + 1 : begin(of, it.at), to = of.indexOf("\n", it.at + Math.max(it.delete - 1, 0)) + 1 || Infinity;
+          return theirs.every(({ at, delete: gone }) => at + gone <= from && at + gone < it.at) || theirs.every(({ at }) => at >= to && at > it.at + it.delete);
+        });
+        assert.ok(!isOnOneSide && !areLinesAlone, `the lines on its other side say where it is: ${says}`);
         seen.again++;
-        assert.ok(mine.some((it) => !isAlone(it.at - 1, it.at + it.delete + 1)), says);
-        const mines = after(of, mine);
-        let by = 0;
-        for (const it of mine) {
-          const at = it.at + by, line = mines.slice(begin(mines, at), end(mines, at + it.insert.length));
-          assert.ok(is.includes(line), says);
-          by += it.insert.length - it.delete;
-        }
       }),
       { seed: 1, numRuns: 5000 },
     );
@@ -247,6 +247,13 @@ test("BOM, lone CR, LF-CR, a final CR and the snake survive the wire round trip"
     const wire = told([edit], text);
     assert.equal(wire[0].at, Buffer.byteLength(original));
     assert.deepEqual(heard(wire, text), [edit]);
+  }
+});
+
+test("of equal lines, or of the same few again, nobody can tell which are the new ones", () => {
+  for (const [of, line, to] of [["baac", 1, "baaac"], ["pabac", 1, "pababac"], ["cabap", 3, "cababap"]] as const) {
+    const [from, next] = [of, to].map((it) => [...it].map((letter) => `${letter}\n`).join(""));
+    assert.equal(anew(types(fresh(from, 1), [{ at: 2 * line + 1, delete: 0, insert: "!" }], 1), next, 2), null, `${of} ${to}`);
   }
 });
 

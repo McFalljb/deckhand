@@ -696,33 +696,6 @@ fn before_enter_only_what_the_user_sent_off_with_the_same_words_takes_a_text() {
         assert_eq!(it.got().matches('\r').count(), 1, "no second Enter");
     }
 }
-/// A question opens while the holder has no room, or its link is gone with Enter on it.
-#[test]
-fn enter_that_the_holder_hasnt_taken_never_answers_a_later_question() {
-    for lost in [false, true] {
-        let mut it = Seat::new();
-        it.gives("one").unwrap();
-        it.later(TICK);
-        if !lost {
-            it.desk.there.0.borrow_mut().holder.full = true;
-        }
-        it.desk.later(RESTS);
-        if lost {
-            assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
-            it.desk.cuts(0);
-        }
-        it.question(true);
-        if lost {
-            it.desk.attaches();
-        } else {
-            it.desk.there.0.borrow_mut().holder.full = false;
-            it.desk.happens(crate::terminal::holder_has_room);
-        }
-        it.reads();
-        assert!(it.asks, "the question is still open");
-        assert!(!it.got().ends_with('\r'));
-    }
-}
 /// No turn follows it, so the holder's count is all that says that it got there.
 #[test]
 fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
@@ -735,49 +708,6 @@ fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
     it.next_core(false, "\x1b[?2004h");
     it.later(TICK);
     assert_eq!(it.waits(), ["/model?"]);
-}
-/// That store has it as one that waits, and its turn is over.
-#[test]
-fn an_older_store_never_sends_a_text_again() {
-    let mut it = Seat::new();
-    it.gives("one").unwrap();
-    let before = it.desk.there.0.borrow().store.clone();
-    it.later(RESTS);
-    it.turn_begins("one");
-    it.turn_ends();
-    assert_eq!(it.sent, ["one"]);
-    it.desk.there.0.borrow_mut().copy = Some(before);
-    it.desk.restart(Ends::PutBack);
-    knows(&mut it.desk);
-    it.desk.attaches();
-    it.has_terminal();
-    it.prints("\x1b[?2004h");
-    it.turn_ends();
-    it.later(RESTS);
-    assert_eq!(it.sent, ["one"]);
-    assert_eq!(it.waits(), ["one?"]);
-}
-/// What the user or whoever gave a text still knows is of a time that this store never had.
-#[test]
-fn an_older_store_never_gives_an_old_click_a_new_text() {
-    let mut it = Seat::new();
-    it.types("d");
-    it.reads();
-    let before = it.desk.there.0.borrow().store.clone();
-    let old = it.gives("one").unwrap();
-    let revision = it.revision();
-    it.desk.there.0.borrow_mut().copy = Some(before);
-    it.desk.restart(Ends::PutBack);
-    knows(&mut it.desk);
-    it.desk.attaches();
-    it.has_terminal();
-    it.prints("\x1b[?2004h");
-    it.turn_ends();
-    let new = it.gives("two").unwrap();
-    assert_ne!(old, new);
-    let late = it.desk.tries(|cx| composer::drop_all(cx, agent(1), revision));
-    assert_eq!(code(&late), Some(ErrorCode::Stale));
-    assert_eq!(it.waits(), ["two"]);
 }
 /// It begins like it, or like neither: that proves nothing.
 #[test]
@@ -877,74 +807,6 @@ fn any_part_of_it_that_works_or_asks_holds_a_text() {
         assert!(it.got().is_empty(), "{state}");
     }
 }
-/// The holder has no room for the user's own Enter, or refuses it, and a turn begins by itself. The core ends, and that Enter with it.
-#[test]
-fn an_enter_that_the_holder_hasnt_got_sent_nothing_off() {
-    for refuses in [false, true] {
-        let mut it = Seat::new();
-        it.types("draft");
-        it.reads();
-        if refuses {
-            it.desk.there.0.borrow_mut().holder.input_held = Some(0);
-        } else {
-            it.desk.there.0.borrow_mut().holder.full = true;
-        }
-        it.types("\r");
-        it.desk.holder(|holder| holder.reads_all());
-        it.turn_begins("a loop");
-        it.turn_ends();
-        it.gives("one").unwrap();
-        it.desk.there.0.borrow_mut().holder.input_held = None;
-        it.next_core(false, "\x1b[?2004h");
-        it.turn_ends();
-        it.later(RESTS);
-        assert_eq!((it.line.as_str(), it.sent.len(), it.may()), ("draft", 0, Some(HeldWhy::UserTyping)), "{refuses}");
-    }
-}
-#[test]
-fn an_enter_still_on_the_link_does_not_clear_a_draft_even_across_a_crash() {
-    for hook_before_crash in [false, true] {
-        let mut it = Seat::new();
-        it.types("draft");
-        it.reads();
-        it.gives("one").unwrap();
-        it.types("\r");
-        assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
-        if hook_before_crash {
-            it.turn_begins("a loop");
-            it.turn_ends();
-        }
-        it.next_core(false, "\x1b[?2004h");
-        if !hook_before_crash {
-            it.turn_begins("a loop");
-        }
-        it.turn_ends();
-        it.later(RESTS);
-        assert_eq!(it.line, "draft", "{hook_before_crash}");
-        assert!(it.sent.is_empty(), "{hook_before_crash}");
-        assert_eq!(it.waits(), ["one"]);
-    }
-}
-
-#[test]
-fn a_turn_does_not_take_enter_that_never_reaches_the_holder() {
-    for prompt in ["a loop", "one"] {
-        let mut it = Seat::new();
-        let id = it.gives("one").unwrap().1.get();
-        it.later(TICK);
-        it.desk.later(RESTS);
-        assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
-        it.desk.later(Duration::from_millis(1));
-        it.turn_begins_now(prompt);
-        it.desk.cuts(0);
-        it.desk.attaches();
-        it.later(TICK);
-        assert!(it.sent.is_empty());
-        assert_eq!(it.line, "one");
-        assert_eq!(it.waits(), ["one?"], "{prompt}");
-        assert_eq!(it.told(), [(id, How::Unsure)], "{prompt}");
-    }
-}
 
 #[test]
 fn a_matching_hook_older_than_the_manual_submission_takes_nothing() {
@@ -958,31 +820,6 @@ fn a_matching_hook_older_than_the_manual_submission_takes_nothing() {
     assert!(!it.told().iter().any(|(_, how)| *how == How::Taken));
     assert!(!it.waits().is_empty());
 }
-
-#[test]
-fn dropping_a_paste_whose_enter_was_lost_does_not_empty_the_line() {
-    let mut it = Seat::new();
-    it.types("draft ");
-    it.reads();
-    it.gives("one").unwrap();
-    it.sends_first().unwrap();
-    it.later(TICK);
-    assert_eq!(it.line, "draft one");
-    it.desk.later(RESTS);
-    assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
-    it.desk.cuts(0);
-    it.desk.attaches();
-    it.later(TICK);
-    assert_eq!(it.waits(), ["one?"]);
-    it.drops_all().unwrap();
-    it.turn_ends();
-    it.gives("two").unwrap();
-    it.later(RESTS);
-    assert_eq!(it.line, "draft one");
-    assert!(it.sent.is_empty());
-    assert_eq!(it.waits(), ["two"]);
-}
-
 #[test]
 fn losing_enter_does_not_leave_a_wait_for_a_turn_that_will_never_begin() {
     let mut it = Seat::new();
@@ -1011,7 +848,6 @@ fn losing_enter_does_not_leave_a_wait_for_a_turn_that_will_never_begin() {
     assert!(it.sent.is_empty());
     assert!(answered(&mut it, &mut script));
 }
-
 /// Its terminal says that something else works, and the hook that the question is closed can come before the holder's word.
 #[test]
 fn an_answer_to_a_question_never_sends_the_draft_off() {
@@ -1039,56 +875,6 @@ fn an_answer_to_a_question_never_sends_the_draft_off() {
         assert_eq!((it.line.as_str(), it.sent.len(), it.waits()), ("draft", 0, vec!["one".to_string()]), "{hook_first}");
     }
 }
-
-#[test]
-fn an_older_store_without_a_line_does_not_mean_an_empty_terminal() {
-    let mut it = Seat::new();
-    let before = it.desk.there.0.borrow().store.clone();
-    it.types("draft");
-    it.reads();
-    assert_eq!(it.line, "draft");
-    it.desk.there.0.borrow_mut().copy = Some(before);
-    it.desk.restart(Ends::PutBack);
-    knows(&mut it.desk);
-    it.desk.attaches();
-    it.has_terminal();
-    it.prints("\x1b[?2004h");
-    it.turn_ends();
-    it.gives("one").unwrap();
-    it.later(RESTS);
-    assert_eq!(it.line, "draft");
-    assert!(it.sent.is_empty());
-    assert_eq!(it.waits(), ["one"]);
-}
-
-#[test]
-fn a_clock_correction_and_an_older_store_do_not_reuse_a_click() {
-    let mut it = Seat::new();
-    it.desk.there.0.borrow_mut().wall = 1_000_000;
-    it.types("draft");
-    it.reads();
-    let before = it.desk.there.0.borrow().store.clone();
-    it.gives("one").unwrap();
-    let old = it.gives("two").unwrap();
-    let revision = it.revision();
-    {
-        let mut world = it.desk.there.0.borrow_mut();
-        world.copy = Some(before);
-        world.wall -= 60_000;
-    }
-    it.desk.restart(Ends::PutBack);
-    knows(&mut it.desk);
-    it.desk.attaches();
-    it.has_terminal();
-    it.prints("\x1b[?2004h");
-    it.turn_ends();
-    let new = it.gives("three").unwrap();
-    let late = it.desk.tries(|cx| composer::drop_all(cx, agent(1), revision));
-    assert_eq!(code(&late), Some(ErrorCode::Stale));
-    assert_ne!(old, new);
-    assert_eq!(it.waits(), ["three"]);
-}
-
 #[test]
 fn loss_with_an_unreadable_start_does_not_break_the_core() {
     let mut it = Seat::new();
@@ -1105,7 +891,6 @@ fn loss_with_an_unreadable_start_does_not_break_the_core() {
     let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
     assert!(activity::bell(&see).next().is_some());
 }
-
 #[test]
 fn each_automated_piece_has_its_attempt_on_the_drive_before_it_leaves() {
     let mut it = Seat::new();

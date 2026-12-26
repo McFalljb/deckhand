@@ -105,6 +105,44 @@ test("what was typed for one question never goes to another, and stays on the pa
   });
 });
 
+test("an answer whose store is gone while it was on its way is still there, and the page doesn't say that it wasn't sent", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core, page }) => {
+    core.on("action_item.answer", () => LATER);
+    core.on("ask.answer", () => LATER);
+    await hand.types("Your answer to Say more", "not disposable");
+    await hand.sends("Your answer to Say more");
+    await hand.press(/^Blue/);
+    core.restart({ store: false });
+    await hand.pass(1100);
+    core.show({ ...desk(), ...at() });
+    await hand.pass();
+    assert.deepEqual([hand.field("Your text for Say more").value, hand.field("Your text for Which one?").value, hand.field("Your answer to Say more").value], ["not disposable", "Blue", ""]);
+    assert.match(hand.dialog("Unsent text for Say more")!.textContent, /isn't known whether this was sent/);
+    assert.equal(hand.sent().filter((it) => it.type === "action_item.answer").length, 1);
+    for (const _ of [1, 2]) await hand.press("I don't need it");
+    assert.equal(page.hasUnsent(), false);
+  });
+});
+
+test("nobody knows of an answer, and then its question is gone: the page doesn't say that it wasn't sent, but does of one typed anew", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    const gone = () => (core.show({ tabs: { ...desk().tabs, tab_30: tab("tab_30", "ses_3", agentIn(3)) } }), hand.pass());
+    const says = () => hand.dialog("Unsent text for Say more")!.textContent;
+    core.on("action_item.answer", () => LATER);
+    await hand.types("Your answer to Say more", "because");
+    await hand.sends("Your answer to Say more");
+    core.restart();
+    await hand.pass(1100);
+    await gone();
+    assert.match(says(), /isn't known whether this was sent/);
+    core.show({ tabs: desk().tabs });
+    await hand.pass();
+    await hand.types("Your answer to Say more", "because of that");
+    await gone();
+    assert.match(says(), /wasn't sent/);
+  });
+});
+
 // ---- where the user is
 
 test("a page begins with Now, whatever the window shows, and is where it was if the core forgot it", async () => {
@@ -266,7 +304,44 @@ test("beside the work stands what its agent says, and an action that wants words
   });
 });
 
+test("an agent that has ended is resumed and not restarted, also from the menu, and the user hears if one can't be restarted", async () => {
+  await onScreen({ views: crashed() }, async ({ hand }) => {
+    await hand.press(/^Session 1/);
+    await hand.press("Session actions");
+    assert.equal(hand.buttons(/^Restart its agent/).length, 0);
+    await hand.press(/^Start its agent again/);
+    assert.deepEqual(hand.sent(), [{ type: "agent.resume", what: { kind: "agent", agent: "agt_1" }, size: SIZE }]);
+  });
+  await onScreen({}, async ({ hand, core }) => {
+    core.on("agent.restart", () => ({ now: [], once_idle: [], cant: ["agt_1"] }));
+    await hand.press(/^Session 1/);
+    await hand.press("Session actions");
+    await hand.press(/^Restart its agent/);
+    assert.match(hand.text, /couldn't restart/);
+  });
+});
+
 // ---- projects and notices
+
+test("the project that is looked into is the core's: it is told, says which one it is, and a refusal goes back", async () => {
+  await onScreen({ isPhone: true }, async ({ hand, core }) => {
+    await hand.press("Spaces");
+    core.on("project.select", () => LATER);
+    await hand.press(/^app/);
+    assert.deepEqual(hand.sent(), [{ type: "project.select", project: "prj_1" }]);
+    assert.match(hand.text, /Open sessions.*Session 1/s, "at once");
+    core.finish(core.running("project.select"), refuse("not_found", "No such project."));
+    await hand.pass();
+    assert.match(hand.text, /No such project\./);
+    assert.ok(hand.buttons(/^Chats/).length, "the list");
+    core.on("project.select", () => (core.show({ desk: { ...at().desk!, project: "prj_1" } }), {}));
+    await hand.press(/^app/);
+    core.show({ desk: { ...at().desk!, project: `prj_3@${LINUX}` } });
+    await hand.pass();
+    assert.match(hand.text, /far/);
+    assert.doesNotMatch(hand.text, /Session 1/);
+  });
+});
 
 test("Spaces: the projects of each machine in the core's order, the chats, and none that is hidden; one of them has its sessions, open and earlier", async () => {
   await onScreen({ isPhone: true }, async ({ hand, core }) => {

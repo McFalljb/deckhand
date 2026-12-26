@@ -7,7 +7,7 @@ import { Now } from "../screens/Now.tsx";
 import { More, Work } from "../screens/Session.tsx";
 import { Spaces } from "../screens/Spaces.tsx";
 import type { PageName } from "../store/page.ts";
-import { usePage, usePlace, useUi, useViews } from "./context.ts";
+import { usePage, usePlace, useSpace, useUi, useViews } from "./context.ts";
 
 export const PAGES: { readonly [P in PageName]: { readonly title: string; readonly icon: IconName; readonly Body: () => preact.JSX.Element } } = {
   now: { title: "Now", icon: "now", Body: Now },
@@ -39,7 +39,7 @@ function NavButton({ name }: { name: PageName }) {
   );
 }
 function Header() {
-  const page = usePage(), name = useUi((it) => it.page), isDeep = useUi((it) => it.space !== null);
+  const page = usePage(), name = useUi((it) => it.page), isDeep = useSpace() !== null;
   return (
     <header class="flex shrink-0 items-center gap-1 border-b border-subtle bg-panel px-1 pt-(--safe-top)">
       {isDeep ? <Button intent="ghost" icon="back" label="Back" onClick={() => page.toPage(name)} /> : null}

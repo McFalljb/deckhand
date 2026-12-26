@@ -3,7 +3,7 @@
 // core has no question left. (What runs in it the core asks about by itself, as before any command.)
 
 import type { Core } from "../../net/core.ts";
-import type { CommentsFate, DocDecision, DocRow, SessionId, TabId, UnsavedFate, Views } from "../../net/protocol.ts";
+import type { CommentsFate, DocDecision, DocRow, SessionId, TabId, Views } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import { Documents } from "../doc/documents.ts";
 import { rowsOf } from "./select.ts";
@@ -36,5 +36,3 @@ export async function close(core: Core, closes: Closes, decided: Decided = {}): 
   const docs = code === "unsaved_changes" ? unsavedIn(views(), tabsIn(views(), closes)) : [];
   return docs.length ? { is: "asks", asks: { closes, decided, about: { is: "unsaved", docs } } } : { is: "ended", ended };
 }
-export const withComments = ({ decided }: Asks, comments: CommentsFate): Decided => ({ ...decided, comments });
-export const withUnsaved = ({ decided }: Asks, docs: readonly DocRow[], then: UnsavedFate): Decided => ({ ...decided, unsaved: docs.map(({ doc, rev }) => ({ doc, rev, then })) });

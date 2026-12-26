@@ -16,6 +16,8 @@ export interface Draft {
   readonly text: string;
   /** It is on its way, and nobody changes it. */
   readonly isSending: boolean;
+  /** It was on its way as it is now, and nobody knows whether it came. */
+  readonly mayBeSent: boolean;
   /** The core lost its store, and its ids are others now. */
   readonly isOver: boolean;
 }
@@ -33,7 +35,7 @@ export function change(drafts: Drafts, key: string, to: Draft | null): void {
 let overs = 0;
 /** Nobody asks for any of them any more. Whoever has the same id later is somebody else. */
 export function allOver(drafts: Drafts): void {
-  drafts.setState(new Map([...drafts.getState()].map(([key, it]) => (it.isOver ? [key, it] : [`${key} over ${++overs}`, { ...it, isOver: true }]))), true);
+  drafts.setState(new Map([...drafts.getState()].map(([key, it]) => (it.isOver ? [key, it] : [`${key} over ${++overs}`, { ...it, isSending: false, mayBeSent: it.isSending || it.mayBeSent, isOver: true }]))), true);
 }
 
 /** Whether the page still has the place where it was typed. */
@@ -44,6 +46,6 @@ function isAsked({ confirmations, tabs, attention }: Views, of: For): boolean {
   if ("item" in of) return shows.action_items?.some(({ asked, rev }) => asked.item === of.item && rev === of.rev) ?? false;
   return attention?.rows.some((it) => it.tab === of.tab) ?? false;
 }
-/** Those with a text and no place. */
+/** Those without a place. */
 export const kept = (drafts: ReadonlyMap<string, Draft>, views: Views): string[] =>
-  [...drafts].flatMap(([key, it]) => (it.text.trim() && !it.isSending && (it.isOver || !isAsked(views, it.of)) ? [key] : []));
+  [...drafts].flatMap(([key, it]) => (!isEmpty(it) && !it.isSending && (it.isOver || !isAsked(views, it.of)) ? [key] : []));

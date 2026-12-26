@@ -2,12 +2,12 @@
 
 import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
-import type { TabId } from "../../net/protocol.ts";
+import type { DocRow, TabId } from "../../net/protocol.ts";
 import { Button, cx, Empty, FIELD, Sheet as Panel, TAP } from "../../ui/kit.tsx";
 import { SessionLine } from "../screens/look.tsx";
 import { Notices } from "../screens/Notices.tsx";
 import { SessionActions, TabList } from "../screens/Session.tsx";
-import { withComments, withUnsaved, type Asks } from "../store/closing.ts";
+import type { Asks } from "../store/closing.ts";
 import { change, kept } from "../store/drafts.ts";
 import type { Drawer } from "../store/page.ts";
 import { sessions } from "../store/select.ts";
@@ -56,7 +56,7 @@ function OneSheet({ title, buttons, children }: { title: string; buttons: JSX.El
 /** With a session its agent ends, so there is nobody who could still be sent anything. */
 function Comments({ asks }: { asks: Asks }) {
   const page = usePage(), tab: TabId | null = "tab" in asks.closes ? asks.closes.tab : null, title = useViews((views) => views.tabs?.[tab!]?.title);
-  const closes = (comments: "send" | "drop") => void page.closes(asks.closes, withComments(asks, comments));
+  const closes = (comments: "send" | "drop") => void page.closes(asks.closes, { ...asks.decided, comments });
   return (
     <OneSheet title="Unsent comments" buttons={<>
       <Button onClick={() => page.asks(null)}>Cancel</Button>
@@ -67,8 +67,8 @@ function Comments({ asks }: { asks: Asks }) {
     </OneSheet>
   );
 }
-function UnsavedTexts({ asks, docs }: { asks: Asks; docs: Parameters<typeof withUnsaved>[1] }) {
-  const page = usePage(), closes = (then: "save" | "discard") => void page.closes(asks.closes, withUnsaved(asks, docs, then));
+function UnsavedTexts({ asks, docs }: { asks: Asks; docs: readonly DocRow[] }) {
+  const page = usePage(), closes = (then: "save" | "discard") => void page.closes(asks.closes, { ...asks.decided, unsaved: docs.map(({ doc, rev }) => ({ doc, rev, then })) });
   return (
     <OneSheet title="Unsaved changes" buttons={<>
       <Button onClick={() => page.asks(null)}>Cancel</Button>
@@ -84,7 +84,7 @@ function UnsavedTexts({ asks, docs }: { asks: Asks; docs: Parameters<typeof with
 /** Only what a browser opens as a page. */
 export function safeUrl(url: string): string | null {
   const it = URL.canParse(url) ? new URL(url) : null;
-  return it && ["http:", "https:", "mailto:"].includes(it.protocol) ? it.href : null;
+  return it && ["http:", "https:"].includes(it.protocol) ? it.href : null;
 }
 /** A program wrote it, so the user sees all of it before it opens. */
 function LinkSheet({ url }: { url: string }) {
@@ -148,13 +148,14 @@ export function Kept() {
   const { drafts } = usePage(), all = useStore(drafts, (it) => it), keys = useViews((views) => kept(all, views));
   return (
     <>
-      {keys.map((key) => [key, all.get(key)!] as const).map(([key, { title, text }]) => (
-        <div key={key} role="alertdialog" aria-label={`Unsent text for ${title}`} class="flex flex-col gap-2 border-b border-default p-3">
-          <p class="break-words text-md">Nobody waits for this answer any more, so it wasn't sent: {title}</p>
-          <textarea class={cx(FIELD, "font-mono")} readOnly rows={2} aria-label={`Your text for ${title}`} value={text} />
+      {keys.map((key) => {
+        const { title, text, chosen, mayBeSent } = all.get(key)!;
+        return <div key={key} role="alertdialog" aria-label={`Unsent text for ${title}`} class="flex flex-col gap-2 border-b border-default p-3">
+          <p class="break-words text-md">Nobody waits for this answer any more, {mayBeSent ? "and it isn't known whether this was sent" : "so it wasn't sent"}: {title}</p>
+          <textarea class={cx(FIELD, "font-mono")} readOnly rows={2} aria-label={`Your text for ${title}`} value={[...chosen, text].filter(Boolean).join("\n")} />
           <div><Button onClick={() => change(drafts, key, null)}>I don't need it</Button></div>
-        </div>
-      ))}
+        </div>;
+      })}
     </>
   );
 }

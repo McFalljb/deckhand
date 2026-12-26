@@ -3,7 +3,7 @@
 // Not a test file itself.
 
 import assert from "node:assert/strict";
-import type { AgentRow, AgentTab, AskRow, AttentionRow, Command, CommandName, Commands, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../src/net/protocol.ts";
+import type { AgentRow, AgentTab, AskRow, AttentionRow, Command, CommandName, Commands, ProjectId, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../src/net/protocol.ts";
 import { Core } from "../src/net/core.ts";
 import type { Browser } from "./browser.ts";
 import type { Page } from "../src/page/store/page.ts";
@@ -141,10 +141,17 @@ export interface OnScreen {
 }
 export async function onScreen({ views = {}, isPhone = false, hash = "" }: Opens, run: (it: OnScreen) => Promise<void>): Promise<void> {
   const b = await pageBundle(), core = new StandInCore({ views: { ...desk(), ...views } }), browser = core.browser(), page = new Core(browser);
-  const goes = <C extends "session.focus" | "tab.focus" | "session.show_none">(type: C, to: (args: Commands[C]["arguments"]) => Views) => core.on(type, (args) => (core.show(to(args)), {} as Commands[C]["reply"]));
+  let project: ProjectId | undefined;
+  const goes = <C extends "session.focus" | "tab.focus" | "session.show_none" | "project.select">(type: C, to: (args: Commands[C]["arguments"]) => Views) =>
+    core.on(type, (args) => {
+      const { desk } = to(args);
+      core.show({ desk: { ...desk!, ...(project && { project }) } });
+      return {} as Commands[C]["reply"];
+    });
   goes("session.focus", ({ session }) => at(session, `tab_${session.slice(4)}0` as TabId));
   goes("tab.focus", ({ tab }) => at(`ses_${tab[4]}` as SessionId, tab));
   goes("session.show_none", () => at());
+  goes("project.select", (args) => ((project = args.project), at()));
   core.on("agent.send", () => ({ mail: "mail_1", state: "delivered" }));
   core.on("agent.resume", () => ({ agent: "agt_1" }));
   core.on("agent.restart", () => ({ now: ["agt_1"], once_idle: [], cant: [] }));

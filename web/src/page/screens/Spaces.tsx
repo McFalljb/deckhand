@@ -3,12 +3,13 @@
 import type { MachineRow, MachineState, ProjectRow } from "../../net/protocol.ts";
 import { Badge, Empty, Row, Section } from "../../ui/kit.tsx";
 import { Icon } from "../../app/icons.tsx";
-import { useHost, usePage, useUi, useViews } from "../app/context.ts";
+import { useHost, usePage, useSpace, useViews } from "../app/context.ts";
 import { CHATS, earlier, isOn, machineName, needing, projects, sessionsIn, spaceName, type Space } from "../store/select.ts";
+import { useMayEver } from "../use.ts";
 import { ago, nameOf, Press, SessionLine } from "./look.tsx";
 
 export function Spaces() {
-  const space = useUi((it) => it.space);
+  const space = useSpace();
   return space ? <Looked key={space} space={space} /> : <All />;
 }
 
@@ -26,14 +27,14 @@ function All() {
   );
 }
 function SpaceRow({ space, row }: { space: Space; row?: ProjectRow }) {
-  const page = usePage(), open = useViews(sessionsIn(space)), needs = useViews((views) => needing(views, open));
+  const page = usePage(), open = useViews(sessionsIn(space)), maySelect = useMayEver(page.core, "project.select"), needs = useViews((views) => needing(views, open));
   return (
     <Row
       lead={<Icon name={row ? "folder" : "now"} class="text-muted" />}
       title={row ? row.name : "Chats"}
       sub={row?.missing ? "Its folder isn't there any more" : row?.branch}
       end={needs ? <Badge tone="warning">{needs}</Badge> : open.length ? <Badge>{open.length}</Badge> : null}
-      onClick={() => page.toPage("spaces", space)}
+      onClick={space === CHATS ? () => page.toPage("spaces", CHATS) : maySelect ? () => void page.looksInto(space) : undefined}
     />
   );
 }
@@ -55,7 +56,7 @@ function Machine({ row }: { row: MachineRow }) {
 }
 
 function Looked({ space }: { space: Space }) {
-  const page = usePage(), name = useViews((views) => spaceName(views, space)), open = useViews(sessionsIn(space)), before = useViews(earlier(space));
+  const page = usePage(), mayOpen = useMayEver(page.core, "session.open"), name = useViews((views) => spaceName(views, space)), open = useViews(sessionsIn(space)), before = useViews(earlier(space));
   const sub = useViews((views) => [machineName(views, space), space === CHATS ? "" : views.projects?.[space]?.branch].filter(Boolean).join(" · "));
   if (!name) return <Empty>This project isn't listed any more.</Empty>;
   return (
@@ -68,7 +69,7 @@ function Looked({ space }: { space: Space }) {
       {before.length ? (
         <Section title="Earlier">
           {before.map((it) => (
-            <Row key={it.conversation} title={it.title || "Untitled"} sub={nameOf(it.harness)} end={<span class="text-sm text-muted">{ago(it.changed)}</span>} onClick={() => void page.resumes(it.conversation)} />
+            <Row key={it.conversation} title={it.title || "Untitled"} sub={nameOf(it.harness)} end={<span class="text-sm text-muted">{ago(it.changed)}</span>} onClick={mayOpen ? () => void page.resumes(it.conversation) : undefined} />
           ))}
         </Section>
       ) : null}

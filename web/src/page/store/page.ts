@@ -4,16 +4,25 @@
 // **Which session and tab are on the screen is the core's, too** (`view.desk`): each page has its own there. So the core knows what
 // the user has seen, and a page that shows Now says so (`session.show_none`). To a page that it doesn't know the core gives what the
 // machine's own window shows. That is never what the user had here, so this page then says where it was: at first, on Now.
+//
+// **What is here belongs to one of three, and goes with it:**
+//
+//   to a pairing   everything. When it ends all of it goes, and what is answered later is told to nobody (`endsPairing`)
+//   to a store     whatever holds an id of the core's: where the user was, is and wants to go, what they look into, and the drawer
+//                  and sheet over it. In another store the same id is something else, so the page begins on Now. What was typed
+//                  has lost its place and stays to be read, and messages stay (`endsStore`)
+//   to a request   only that it is on its way
 
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type { Confirm } from "../../net/asks.ts";
 import type { Core, Runs } from "../../net/core.ts";
-import type { Commands, ConversationId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
+import type { Commands, ConversationId, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import type { Parts } from "../parts.ts";
 import { words } from "../words.ts";
 import { close, type Asks, type Closes } from "./closing.ts";
 import { allOver, isEmpty, newDrafts } from "./drafts.ts";
-import type { Space } from "./select.ts";
+import type { CHATS, Space } from "./select.ts";
 
 export type PageName = "now" | "spaces";
 export type Drawer = "sessions" | "tabs" | "notices" | "session";
@@ -29,8 +38,8 @@ export interface Toast {
 export interface Ui {
   readonly isPhone: boolean;
   readonly page: PageName;
-  /** The project that is looked into on the page of them. */
-  readonly space: Space | null;
+  /** What is looked into on the page of the projects. Which project is selected the core says, once it has answered (`spaceIn`). */
+  readonly space: typeof CHATS | "selected" | { readonly going: ProjectId } | null;
   readonly drawer: Drawer | null;
   readonly sheet: Sheet | null;
   readonly hasSidebar: boolean;
@@ -43,11 +52,15 @@ const BEGINS = { page: "now", space: null, drawer: null, sheet: null, going: { t
 const TOAST_MS = 3500;
 const BAD_TOAST_MS = 7000;
 
-export function placeOf({ going }: Ui, { desk, sessions }: Views): Place {
+export const spaceIn = ({ space }: Pick<Ui, "space">, { desk }: Views): Space | null => (space === "selected" ? (desk?.project ?? null) : typeof space === "string" ? space : (space?.going ?? null));
+export function placeOf({ going }: Pick<Ui, "going">, { desk, sessions }: Views): Place {
   if (!going) return desk?.session ? { session: desk.session, tab: desk.tab ?? null } : null;
   // (without a tab: the core takes the one that was last on the screen there)
   return going.to && { ...going.to, tab: going.to.tab ?? sessions?.[going.to.session]?.active ?? null };
 }
+
+/** What goes to a tab, or to a session. */
+export const goesBy = (tab: TabId | null | undefined): "tab.focus" | "session.focus" => (tab ? "tab.focus" : "session.focus");
 
 export class Page {
   readonly core: Core;
@@ -57,6 +70,8 @@ export class Page {
   private readonly timers = new Set<number>();
   private readonly offs: (() => void)[];
   private toasts = 0;
+  /** Which one it is, of those that this page has had. */
+  private pairing = 0;
   /** The core's last word to this page on who it is, of a link that was live. */
   private knownBy: Welcome | null = null;
   /** What was on the screen last, while the core knew this page. */
@@ -70,9 +85,9 @@ export class Page {
       core.hear("toast", ({ text, tone }) => this.says(text, tone === "danger" || tone === "warning")),
       core.holdsUnsent(() => [...this.drafts.getState().values()].some((it) => !isEmpty(it))),
       core.onLive(() => this.isLive()),
-      core.shown.subscribe(({ welcome, views }, before) => {
-        if (!welcome && before.welcome) this.forgets();
-        else if (welcome && before.welcome && welcome.store_epoch !== before.welcome.store_epoch) allOver(this.drafts);
+      core.shown.subscribe(({ welcome, views, link }, before) => {
+        if ((!welcome && before.welcome) || (link.is === "unpaired" && before.link.is !== "unpaired")) this.endsPairing();
+        else if (welcome && before.welcome && welcome.store_epoch !== before.welcome.store_epoch) this.endsStore();
         if (welcome && welcome === this.knownBy) this.was = placeOf(this.ui.getState(), views);
       }),
     ];
@@ -81,11 +96,18 @@ export class Page {
     this.offs.forEach((off) => off());
     this.timers.forEach((timer) => clearTimeout(timer));
   }
-  /** The pairing is gone, and with it all that belonged to it. */
-  private forgets(): void {
-    [this.knownBy, this.was] = [null, null];
+  private endsPairing(): void {
+    this.endsStore();
+    this.pairing++;
     this.drafts.setState(new Map(), true);
+    this.timers.forEach((timer) => clearTimeout(timer));
+    this.timers.clear();
+    this.ui.setState({ toasts: [] });
+  }
+  private endsStore(): void {
+    this.was = this.wants = null;
     this.ui.setState(BEGINS);
+    allOver(this.drafts);
   }
   private isLive(): void {
     const { welcome } = this.core.shown.getState();
@@ -101,12 +123,16 @@ export class Page {
 
   /** Goes there now, or once the link is live. */
   async goes(to: Place): Promise<void> {
-    if (this.core.shown.getState().link.is !== "live") {
+    const { is } = this.core.shown.getState().link;
+    if (is === "unpaired") return;
+    if (is !== "live") {
       this.wants = { to };
       return;
     }
     const going = { to };
     this.ui.setState({ going, drawer: null, sheet: null });
+    // (a browser that may not say that it shows none still shows the page)
+    if (!to && !this.core.can("session.show_none")) return;
     await (!to ? this.run("session.show_none", {}) : to.tab ? this.run("tab.focus", { tab: to.tab }) : this.run("session.focus", { session: to.session }));
     // (by now the user can have gone on)
     if (this.ui.getState().going === going) this.ui.setState({ going: null });
@@ -115,9 +141,15 @@ export class Page {
   toSession(session: SessionId, tab: TabId | null = null): void {
     void this.goes({ session, tab });
   }
-  toPage(page: PageName, space: Space | null = null): void {
+  toPage(page: PageName, space: Ui["space"] = null): void {
     this.ui.setState({ page, space });
     void this.goes(null);
+  }
+  async looksInto(project: ProjectId): Promise<void> {
+    const space = { going: project };
+    this.toPage("spaces", space);
+    const { end } = await this.run("project.select", { project });
+    if (this.ui.getState().space === space) this.ui.setState({ space: end === "refused" || end === "not_run" ? null : "selected" });
   }
   opens(drawer: Drawer | null): void {
     this.ui.setState({ drawer });
@@ -129,12 +161,19 @@ export class Page {
   // ---- what the user does
 
   /** Runs a command, and says how it ended unless it is just done. Whoever calls this shows until then that it goes on. */
-  async run<C extends Runs>(type: C, args: Commands[C]["arguments"]): Promise<Ended<C>> {
-    const ended = await this.core.run(type, args);
-    this.tells(ended);
+  run<C extends Runs>(type: C, args: Commands[C]["arguments"]): Promise<Ended<C>> {
+    return this.told(this.core.run(type, args));
+  }
+  /** The user's yes or no to what they read. */
+  async decides(it: Confirm, yes: boolean): Promise<void> {
+    await this.told(this.core.decide(it, yes));
+  }
+  private async told<E extends Ended>(work: Promise<E>): Promise<E> {
+    const { pairing } = this, ended = await work;
+    if (pairing === this.pairing) this.tells(ended);
     return ended;
   }
-  tells(ended: Ended): void {
+  private tells(ended: Ended): void {
     const said = words(ended);
     // (a no is what the user wanted)
     if (said) this.says(said, !(ended.end === "refused" && ended.refusal.code === "declined"));
@@ -146,12 +185,20 @@ export class Page {
   async newShell(session: SessionId): Promise<void> {
     this.shows(await this.run("shell.open", { session, size: this.size() }));
   }
+  /** One that has ended goes on with its conversation. */
+  async resumesAgent(agent: `agt_${string}`): Promise<void> {
+    await this.run("agent.resume", { what: { kind: "agent", agent }, size: this.size() });
+  }
+  async restarts(agent: `agt_${string}`): Promise<void> {
+    const ended = await this.run("agent.restart", { which: { kind: "one", agent } });
+    if (ended.end === "ok" && ended.reply.cant.length) this.says("Deckhand couldn't restart this agent.", true);
+  }
   /** What was opened comes to the front, if the core hasn't put it there. */
   private shows(opened: Ended<"session.open" | "shell.open">): void {
     if (opened.end !== "ok") return;
     this.ui.setState({ drawer: null });
     const { session, tab = null } = opened.reply, { desk } = this.core.shown.getState().views;
-    if (desk?.session !== session || (tab && desk.tab !== tab)) this.toSession(session, tab);
+    if ((desk?.session !== session || (tab && desk.tab !== tab)) && this.core.can(goesBy(tab))) this.toSession(session, tab);
   }
   /** The size that a terminal begins with which takes the place of what is on the screen. */
   size(): StartSize {
@@ -160,7 +207,8 @@ export class Page {
   }
   async closes(it: Closes, decided?: Parameters<typeof close>[2]): Promise<void> {
     this.asks(null);
-    const closed = await close(this.core, it, decided);
+    const { pairing } = this, closed = await close(this.core, it, decided);
+    if (pairing !== this.pairing) return;
     if (closed.is === "asks") this.asks({ is: "closing", asks: closed.asks });
     else if (closed.is === "ended") this.tells(closed.ended);
     else this.says("Not all that you typed there is in Deckhand yet, so it stays open.", true);

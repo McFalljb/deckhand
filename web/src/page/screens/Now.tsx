@@ -2,14 +2,14 @@
 
 import type { AttentionRow } from "../../net/protocol.ts";
 import { Button, Card, Empty, Section } from "../../ui/kit.tsx";
-import { usePage, useViews } from "../app/context.ts";
+import { useGoes, useViews } from "../app/context.ts";
 import { atRest } from "../store/select.ts";
 import { FromAgent, Waiting } from "./Answer.tsx";
 import { about, MarkBadge, SessionLine } from "./look.tsx";
 
 /** `isFirst`: of those about its tab. What the agent there says stands only in that one. */
 function Needing({ row, isFirst }: { row: AttentionRow; isFirst: boolean }) {
-  const page = usePage(), { session, tab, ask } = row;
+  const { session, tab, ask } = row, goes = useGoes(session, tab);
   const asked = useViews((views) => views.confirmations?.[ask!]), sub = useViews((views) => (views.sessions?.[session!] ? about(views.sessions[session!]!)(views) : ""));
   return (
     <Card>
@@ -19,7 +19,7 @@ function Needing({ row, isFirst }: { row: AttentionRow; isFirst: boolean }) {
           <p class="truncate text-sm text-muted">{sub}</p>
         </div>
         <MarkBadge mark={row.mark} />
-        {session ? <Button intent="ghost" icon="terminal" label={`Open ${row.title || "the session"}`} onClick={() => page.toSession(session, tab)} /> : null}
+        {goes ? <Button intent="ghost" icon="terminal" label={`Open ${row.title || "the session"}`} onClick={goes} /> : null}
       </div>
       {asked ? <Waiting row={asked} /> : null}
       {tab && isFirst ? <FromAgent tab={tab} title={row.title} waits={asked !== undefined || row.mark === "waiting"} /> : null}

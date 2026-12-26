@@ -21,6 +21,7 @@ export class FakeEvent {
   key?: string;
   button?: number;
   clientX?: number;
+  detail?: number;
   pointerId?: number;
   metaKey?: boolean;
   ctrlKey?: boolean;
@@ -36,6 +37,7 @@ export class FakeEvent {
       key?: string;
       button?: number;
       clientX?: number;
+      detail?: number;
       pointerId?: number;
       metaKey?: boolean;
       ctrlKey?: boolean;
@@ -51,6 +53,7 @@ export class FakeEvent {
     this.key = init.key;
     this.button = init.button;
     this.clientX = init.clientX;
+    this.detail = init.detail;
     this.pointerId = init.pointerId;
     this.metaKey = init.metaKey;
     this.ctrlKey = init.ctrlKey;

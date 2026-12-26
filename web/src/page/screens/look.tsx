@@ -2,9 +2,9 @@
 
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useState } from "preact/hooks";
-import type { CommandName, HarnessId, Mark, SessionRow } from "../../net/protocol.ts";
-import { ago as since, Badge, Button, cx, harnessName, Row, type Tone } from "../../ui/kit.tsx";
-import { usePage, useViews } from "../app/context.ts";
+import type { CommandName, Mark, SessionRow } from "../../net/protocol.ts";
+import { ago as since, Badge, Button, cx, harnessName as nameOf, Row, type Tone } from "../../ui/kit.tsx";
+import { useGoes, usePage, useViews } from "../app/context.ts";
 import { agentOf, machineName, spaceName, spaceOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
 
@@ -27,7 +27,7 @@ export function Dot({ mark }: { mark: Mark }) {
   return <span class={cx("size-2 shrink-0 rounded-full", it?.dot)} role={it ? "img" : undefined} aria-label={it?.word} />;
 }
 export const ago = (at: number | undefined): string => since(at && at / 1000);
-export const nameOf = (harness: HarnessId | undefined): string => harnessName(harness);
+export { nameOf };
 
 /** Only for a browser that may ever do this. */
 export const May = ({ command, children }: { command: CommandName; children: ComponentChildren }) => (useMayEver(usePage().core, command) ? <>{children}</> : null);
@@ -47,8 +47,8 @@ export function Press({ command, does, ...look }: Look & { command: CommandName;
 export const about = ({ session, main, ...row }: SessionRow) => (views: Parameters<typeof spaceName>[0]): string =>
   [spaceName(views, spaceOf(row)), nameOf(agentOf(views, main)?.harness), machineName(views, session)].filter(Boolean).join(" · ");
 export function SessionLine({ row, isOn }: { row: SessionRow; isOn?: boolean }) {
-  const page = usePage(), sub = useViews(about(row));
+  const goes = useGoes(row.session), sub = useViews(about(row));
   return (
-    <Row on={isOn} lead={<Dot mark={row.mark} />} title={row.title || "New session"} sub={sub} end={<span class="text-sm text-muted">{ago(row.used ?? row.created)}</span>} onClick={() => page.toSession(row.session)} />
+    <Row on={isOn} lead={<Dot mark={row.mark} />} title={row.title || "New session"} sub={sub} end={<span class="text-sm text-muted">{ago(row.used ?? row.created)}</span>} onClick={goes} />
   );
 }

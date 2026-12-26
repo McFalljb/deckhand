@@ -1,6 +1,6 @@
 // What the screens read out of the views: rows, their order, and what belongs to what. Nothing here is kept.
 
-import type { AgentId, AgentRow, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
+import type { AgentRow, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
 
 type Rows<K extends string, R> = { readonly [key in K]?: R } | undefined;
 export const rowsOf = <K extends string, R>(rows: Rows<K, R>): R[] => Object.values(rows ?? {}) as R[];
@@ -53,8 +53,7 @@ export const agentTab = ({ tabs }: Views, tab: TabId | null | undefined): AgentT
   const shows = tabs?.[tab!]?.shows;
   return shows?.kind === "agent" ? shows : null;
 };
-export const agentOf = (views: Views, tab: TabId | null | undefined): AgentRow | undefined => agentBy(views, agentTab(views, tab)?.agent);
-const agentBy = ({ agents }: Views, id: AgentId | undefined) => agents?.[id!];
+export const agentOf = (views: Views, tab: TabId | null | undefined): AgentRow | undefined => views.agents?.[agentTab(views, tab)?.agent!];
 /** Whether a document that this tab shows has text that isn't in its file. */
 export const hasUnsaved = ({ docs }: Views, { shows }: TabRow): boolean => {
   const row = shows.kind === "doc" ? docs?.[shows.doc!] : undefined;

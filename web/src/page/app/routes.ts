@@ -7,7 +7,7 @@ import type { Page, Place } from "../store/page.ts";
 /** `undefined`: it names no place. */
 export function destination(hash: string): Place | undefined {
   if (hash === "#deck") return null;
-  const session = /^#s\/(ses_[1-9]\d{0,14}(?:@[\w-]+)?)$/.exec(hash)?.[1];
+  const session = /^#s\/(ses_[1-9]\d{0,18}(?:@[0-9a-f]{16})?)$/.exec(hash)?.[1];
   return session ? { session: session as SessionId, tab: null } : undefined;
 }
 

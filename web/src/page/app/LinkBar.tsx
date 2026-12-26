@@ -4,6 +4,7 @@
 import { Button } from "../../ui/kit.tsx";
 import { Icon } from "../../app/icons.tsx";
 import type { Core, Shown } from "../../net/core.ts";
+import { useStore } from "../use.ts";
 import { usePage, useShown } from "./context.ts";
 
 interface Says {
@@ -11,22 +12,25 @@ interface Says {
   readonly button?: { readonly name: string; readonly does: () => void };
 }
 function says({ link, otherVersion }: Shown, core: Core): Says | null {
-  const again = { name: "Try again", does: () => core.start() }, reload = { name: "Reload page", does: () => core.reload() };
+  const again = { name: "Try again", does: () => core.start() };
+  const isLosing = core.hasUnsent(), outdated = (words: string): Says => ({ words: isLosing ? `${words} If you load this page anew, what you haven't sent is lost.` : words, button: { name: isLosing ? "Reload anyway" : "Reload page", does: () => core.reload() } });
   switch (link.is) {
     case "live":
-      return otherVersion ? { words: "Deckhand was updated, and this page is from before that. If you load it anew, what you haven't sent is lost.", button: reload } : null;
+      return otherVersion ? outdated("Deckhand was updated, and this page is from before that.") : null;
     case "away":
       return { words: ["Reconnecting…", link.why].filter(Boolean).join(" "), button: again };
     case "stopped": {
       const isOther = link.refusal?.code === "client_outdated" || link.refusal?.code === "core_outdated";
-      return { words: link.refusal?.message ?? "Deckhand ended the connection.", button: isOther ? reload : again };
+      const words = link.refusal?.message ?? "Deckhand ended the connection.";
+      return isOther ? outdated(words) : { words, button: again };
     }
     default:
       return link.is === "connecting" ? { words: "Connecting…" } : null;
   }
 }
 export function useLinkSays(): Says | null {
-  const { core } = usePage();
+  const { core, drafts } = usePage();
+  useStore(drafts, (it) => it); // (what is unsent)
   return says(useShown((it) => it), core);
 }
 

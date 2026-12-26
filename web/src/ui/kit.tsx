@@ -40,15 +40,16 @@ export function Button({ intent = "plain", icon, label, busy = "", isBusy, disab
   );
 }
 
-// A whole row to tap: what it is, a line under it, and what stands at its end.
-export function Row(props: { title: ComponentChildren; sub?: ComponentChildren; lead?: ComponentChildren; end?: ComponentChildren; on?: boolean; onClick: () => void; label?: string }) {
+// A whole row to tap: what it is, a line under it, and what stands at its end. Without `onClick` it is only to be read.
+export function Row(props: { title: ComponentChildren; sub?: ComponentChildren; lead?: ComponentChildren; end?: ComponentChildren; on?: boolean; onClick?: () => void; label?: string }) {
+  const Tag = (props.onClick ? "button" : "div") as "button";
   return (
-    <button
-      type="button"
+    <Tag
+      type={props.onClick && "button"}
       onClick={props.onClick}
       aria-label={props.label}
       aria-current={props.on ? "true" : undefined}
-      class={cx("flex min-h-11 w-full min-w-11 cursor-pointer touch-manipulation items-center gap-3 rounded-md px-3 py-1.5 text-left hover:bg-hover active:bg-active fine:min-h-8", props.on && "bg-selected")}
+      class={cx("flex min-h-11 w-full min-w-11 items-center gap-3 rounded-md px-3 py-1.5 text-left fine:min-h-8", props.onClick && "cursor-pointer touch-manipulation hover:bg-hover active:bg-active", props.on && "bg-selected")}
     >
       {props.lead}
       <span class="flex min-w-0 flex-1 flex-col">
@@ -56,7 +57,7 @@ export function Row(props: { title: ComponentChildren; sub?: ComponentChildren; 
         {props.sub ? <span class="truncate text-sm text-muted">{props.sub}</span> : null}
       </span>
       {props.end}
-    </button>
+    </Tag>
   );
 }
 

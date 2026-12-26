@@ -2,9 +2,10 @@
 // agent that goes on meanwhile (an action item), and an agent that ended its turn, which can be told what to do next.
 
 import type { AgentId, AskOption, AskRow, TabId } from "../../net/protocol.ts";
+import { asks, isInBar } from "../../net/asks.ts";
 import type { Ended } from "../../net/requests.ts";
 import { Badge, Button, cx, FIELD, TAP } from "../../ui/kit.tsx";
-import { useHost, usePage, useViews } from "../app/context.ts";
+import { useGoes, useHost, usePage, useShown, useViews } from "../app/context.ts";
 import { change, isEmpty, keyOf, type Draft, type For } from "../store/drafts.ts";
 import type { Page } from "../store/page.ts";
 import { agentTab, type AgentTab } from "../store/select.ts";
@@ -13,15 +14,15 @@ import { useMayEver, useStore } from "../use.ts";
 /** What is typed here, and how it is sent: it stays until the core has taken it. */
 function useDraft(of: For, title: string, send: (page: Page, draft: Draft) => Promise<Ended>) {
   const page = usePage(), key = keyOf(of), kept = useStore(page.drafts, (it) => it.get(key));
-  const draft = kept ?? { of, title, chosen: [], text: "", isSending: false, isOver: false };
-  const set = (more: Partial<Draft>) => change(page.drafts, key, { ...draft, ...more });
+  const draft = kept ?? { of, title, chosen: [], text: "", isSending: false, mayBeSent: false, isOver: false };
+  const set = (more: Partial<Draft>) => change(page.drafts, key, { ...draft, mayBeSent: false, ...more });
   const sends = async (more: Partial<Draft> = {}) => {
     const now = { ...draft, ...more, isSending: true };
     if (draft.isSending || isEmpty(now)) return;
-    set(now);
+    change(page.drafts, key, now);
     const { end } = await send(page, now);
-    // (nobody can change it meanwhile. If the pairing has ended, it is gone already)
-    if (page.drafts.getState().get(key)?.isSending) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, isSending: false });
+    // (nobody can change it meanwhile. If it isn't there any more, its pairing or its store has ended)
+    if (page.drafts.getState().get(key) === now) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, isSending: false, mayBeSent: end === "unknown" });
   };
   return { draft, set, sends };
 }
@@ -62,15 +63,16 @@ const trimmed = (text: string) => (text.trim() ? { text: text.trim() } : {});
 
 /** What waits for an answer. A yes or no to a command stands in the bar over the page (`Approval`). */
 export function Waiting({ row }: { row: AskRow }) {
-  const page = usePage(), mayAnswer = useMayEver(page.core, "ask.answer"), { asked, ask, session, tab } = row;
+  const mayAnswer = useMayEver(usePage().core, "ask.answer"), { asked, ask, session, tab } = row, goes = useGoes(session, tab);
+  const inBar = useShown((it) => asks(it).some((other) => other.row === row && isInBar(other)));
   if (asked.kind === "question" && mayAnswer)
     return <Question of={{ ask }} asks={asked} send={(page, { chosen, text }) => page.run("ask.answer", { ask, chosen: [...chosen], ...trimmed(text) })} />;
-  if (asked.kind === "confirm" && (asked.token !== undefined || asked.may_cancel)) return null;
+  if (inBar) return null;
   const words = asked.kind === "confirm" ? asked.summary : asked.question;
   return (
     <>
       <p class="whitespace-pre-wrap break-words text-md">{words}</p>
-      {asked.kind === "terminal" && session && tab ? <Button intent="primary" icon="terminal" onClick={() => page.toSession(session, tab)}>Answer in its terminal</Button> : <AtTheMachine />}
+      {asked.kind === "terminal" && tab && goes ? <Button intent="primary" icon="terminal" onClick={goes}>Answer in its terminal</Button> : <AtTheMachine />}
     </>
   );
 }
@@ -79,10 +81,9 @@ const AtTheMachine = () => <p class="text-sm text-muted">Only {useHost()} itself
 /** What an agent would like to know while it goes on. One that is asked anew is another question, and begins empty. */
 export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {
   const mayAnswer = useMayEver(usePage().core, "action_item.answer"), { agent } = shows;
-  if (!mayAnswer) return null;
   return (
     <>
-      {shows.action_items?.map(({ asked, rev, state }) => (
+      {shows.action_items?.map(({ asked, rev, state }) => mayAnswer ? (
         <Question
           key={`${asked.item} ${rev}`}
           of={{ agent, tab, item: asked.item, rev }}
@@ -90,7 +91,7 @@ export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {
           note={state.state === "answered" ? "Answered: it goes when its turn ends" : undefined}
           send={(page, { chosen, text }) => page.run("action_item.answer", { agent, item: asked.item, rev, chosen: [...chosen], ...trimmed(text) })}
         />
-      ))}
+      ) : <p key={`${asked.item} ${rev}`} class="whitespace-pre-wrap break-words text-md">{asked.question}</p>)}
     </>
   );
 }

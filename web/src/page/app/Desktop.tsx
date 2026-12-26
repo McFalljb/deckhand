@@ -1,6 +1,7 @@
 // A wide page: the pages and the open sessions at the left, the work in the middle, and what the agent there says at the right.
 
 import type { JSX } from "preact";
+import type { SessionRow } from "../../net/protocol.ts";
 import { Icon } from "../../app/icons.tsx";
 import { Badge, Button, Row, Section } from "../../ui/kit.tsx";
 import { Inspector } from "../screens/Inspector.tsx";
@@ -9,7 +10,7 @@ import { TabStrip, Work } from "../screens/Session.tsx";
 import type { PageName } from "../store/page.ts";
 import { CHATS, projects, sessionsIn, spaceName, type Space } from "../store/select.ts";
 import { Bell, PAGE_NAMES, PAGES, useCount } from "./Compact.tsx";
-import { useHost, usePage, usePlace, useUi, useViews } from "./context.ts";
+import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "./context.ts";
 
 export function Desktop() {
   const hasSidebar = useUi((it) => it.hasSidebar), hasInspector = useUi((it) => it.hasInspector), page = useUi((it) => it.page), isWork = usePlace() !== null, { Body } = PAGES[page];
@@ -53,7 +54,11 @@ function PageLink({ name }: { name: PageName }) {
   return <Row lead={<Icon name={icon} class="text-muted" />} title={title} on={isHere && !isWork} end={count ? <Badge tone="warning">{count}</Badge> : null} onClick={() => page.toPage(name)} />;
 }
 function Open({ space }: { space: Space }): JSX.Element | null {
-  const page = usePage(), rows = useViews(sessionsIn(space)), name = useViews((views) => spaceName(views, space)), place = usePlace();
+  const rows = useViews(sessionsIn(space)), name = useViews((views) => spaceName(views, space));
   if (!rows.length) return null;
-  return <Section title={name}>{rows.map((it) => <Row key={it.session} lead={<Dot mark={it.mark} />} title={it.title || "New session"} on={it.session === place?.session} onClick={() => page.toSession(it.session)} />)}</Section>;
+  return <Section title={name}>{rows.map((it) => <OpenRow key={it.session} row={it} />)}</Section>;
+}
+function OpenRow({ row }: { row: SessionRow }) {
+  const isOn = usePlace()?.session === row.session;
+  return <Row lead={<Dot mark={row.mark} />} title={row.title || "New session"} on={isOn} onClick={useGoes(row.session)} />;
 }

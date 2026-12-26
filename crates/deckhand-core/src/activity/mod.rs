@@ -10,7 +10,10 @@
 //! | whoever has its tab | its program was let go of; it goes for good; it moves, is renamed, or the user types there | `ended`, `forgotten`, `known`, `taken_over` |
 //! | whoever reads what one without a terminal prints | as it comes, and at its end | `saw`, as an integration says it with `agent.report`, and `was_read` |
 //! | whoever gives it a prompt, or ends it | in that unit | `prompted`, `stops` |
-//! | whoever has something to tell it | in the unit in which it happened | `tell` |
+//! | whoever has something to tell it | in the unit in which it happened, and when it isn't wanted any more | `tell`, `withdraw` |
+//! | whoever speaks with its harness themselves | they hear `News::Untold`, and then when it was shown, or couldn't be | `takes`, `was_shown`, `wasnt_shown` |
+//! | whoever keeps what it asked another agent | when it waits (`tables::ANSWERED_ABOVE`) | `Answered` |
+//! | whoever has the tabs | one without an agent is looked at (`tables::TABS`), changes, or goes | `Tabs`, `tab_changed`, `tab_went` |
 //! | whoever asks the user for it | when the question comes, and when it goes | `asked`, `answered` |
 //! | whoever has a command that names one | in its `about` | `find` and `target`; `goes_on` for one that ended |
 //! | whoever tells somebody something of one, or of a tab | first | `is_shown`, `is_tab_shown` |
@@ -19,35 +22,44 @@
 //! `News` for the domains above.
 
 mod agents;
+mod asks;
+mod fits;
 mod news;
 mod notices;
 #[cfg(test)]
 pub(crate) mod proofs;
 mod report;
 mod shown;
+mod wait;
+mod watch;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     activity::{ActivityState, Seen},
-    id::{AgentId, AskId, NoticeId, TabId},
-    news::Queue,
-    table::Table,
-    view::AskRow,
+    command::agents::WatchRow,
+    id::{AgentId, AskId, NoticeId, TabId, TaskId},
+    news::{Piece, Queue},
+    number::Count,
 };
 
-pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, known, mute, prompted, stops, taken_over, warned, was_read};
-pub use news::{seen as news_seen, tell};
+pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, is_linked, is_there, known, mute, prompted, stops, taken_over, warned, was_read};
+pub use asks::in_confirmations;
+pub use news::{Voice, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 #[cfg(test)]
 pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, flags_are_the_users, saw};
 pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, target};
+pub use wait::{Answer, Answered};
+pub use watch::{Tab, Tabs, tab_changed, tab_went};
 
 use crate::{
-    engine::{Cx, Now, command::stubs},
+    engine::{Cx, Now, command::stubs, links},
     model::{self, Domain, Model, rows::state},
-    views::See,
 };
+
+// (`stall` is still to be built, which reads a setting and what a program in a terminal does)
+stubs! {}
 
 state! {
     pub struct Activity {
@@ -59,8 +71,17 @@ state! {
         children: Live<AgentId, std::collections::BTreeSet<AgentId>>,
         /// What it was started for, once it is there.
         results: Kept<AgentId, agents::Said> = "agent_results",
-        /// What it has to be told. (Part 2 puts it into the store.)
-        news: Live<AgentId, Queue>,
+        /// What each agent is to be told, by its number, and how far that is. The last that it was shown stay for a while.
+        news: Kept<(AgentId, Count), Piece> = "agent_news",
+        told: Kept<AgentId, news::Numbers> = "agent_told",
+        /// All that a task gave of whose end such a piece tells.
+        gave: Kept<(AgentId, TaskId), agents::Said> = "agent_task_results",
+        /// What else there is to its news, and ends with the core: who takes some there now, and whether a turn runs.
+        queues: Live<AgentId, Queue<news::By>>,
+        waits: Live<wait::Reader, wait::Open>,
+        /// What it asks the user.
+        asks: Live<AskId, asks::Question>,
+        watches: Kept<AgentId, Vec<WatchRow>> = "agent_watches",
         notices: Kept<NoticeId, Notice> = "notices",
         /// The tabs that the user sees now.
         in_front: Live<TabId, InFront>,
@@ -71,7 +92,8 @@ state! {
 }
 #[derive(Debug)]
 pub enum News {
-    /// What its integration saw, all of one report. What the agent does by it is known here already: this is for whoever needs more of it.
+    /// What its integration saw, all of one report, without the secrets in its texts. What the agent does by it is known here already:
+    /// this is for whoever needs more of it.
     Saw { agent: AgentId, seen: Seen },
     /// It does something else than before.
     Changed { agent: AgentId, from: ActivityState, to: ActivityState },
@@ -79,32 +101,41 @@ pub enum News {
     Apart(AgentId),
     /// It is gone for good.
     Gone(AgentId),
+    /// It sits idle and has to be told something, and nothing takes it there by itself. Once, until there is more, or until an attempt has
+    /// ended (`was_shown`, `wasnt_shown`) and something is left. **That is a fact with a time:** ask what it `does` right before you do
+    /// anything about it.
+    Untold(AgentId),
     /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
     Rang { id: NoticeId, notice: Box<Notice>, again: bool },
 }
 impl Domain for Activity {
     fn start(cx: &mut Cx<'_>) {
         agents::start(cx);
+        news::start(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         agents::hear(cx, news);
+        if let model::News::Links(links::News::Went(link)) = news {
+            news::went(cx, *link);
+        }
     }
-    fn next(&self, now: Now) -> Option<Moment> {
-        agents::next(self, now)
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        let its = &model.activity;
+        [agents::next(its, now), asks::next(its), wait::next(model, now), news::next(its, now)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
+        let now = cx.now();
         agents::due(cx);
+        asks::due(cx, now);
+        wait::due(cx, now);
+        // (last: so what has just happened goes along)
+        news::due(cx, now);
     }
     fn check(model: &Model) {
         agents::check(model);
+        news::check(model);
+        asks::check(model);
+        watch::check(model);
         notices::check(model);
     }
-}
-
-/// What agents ask: with `ask_user`, and in their own terminals.
-pub fn in_confirmations(_: &See<'_>, _: &mut Table<AskId, AskRow>) {}
-
-stubs! {
-    desk: AskAnswer;
-    agents: AgentWatch AgentUnwatch AskUser Wait;
 }

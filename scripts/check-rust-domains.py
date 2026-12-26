@@ -21,7 +21,13 @@ CORE = Path("crates/deckhand-core/src")
 # connect or start something, and so may whatever is new.
 PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
 PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
+PURE += ["deckhand_files::secrets"]
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
+# What goes into the memory's index and comes out of it. (Not the module: that opens files.)
+PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """
+    Chat ChatRef Error File Filter Hit Keeps Listed Listing Own Owner Root Sees SignIn SoFar Stamp Step Those Unpacked Unpacks What""".split()]
+# Only its name may be used, and no function of it such as `open`: whoever has one got it from their `Outside`.
+GIVEN = ["deckhand_files::sqlite::memory::Index"]
 PURE += ["deckhand_files::secrets::hidden", "deckhand_files::tree::is_unfinished"]  # they look at a text and at a name
 PURE += ["deckhand_files::credentials::SIGN_INS"]  # five names of files
 PURE += ["deckhand_files::git"]  # the same with the git that somebody gives them: only `system` makes one
@@ -252,7 +258,7 @@ def check_handlers(source):
 
 def is_pure(path):
     path = f"{path}::"
-    return any(path.startswith(f"{pure}::") or f"{pure}::".startswith(path) for pure in PURE)
+    return path[:-2] in GIVEN or any(path.startswith(f"{pure}::") or f"{pure}::".startswith(path) for pure in PURE)
 
 
 def check_files(source):

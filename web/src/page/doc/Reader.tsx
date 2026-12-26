@@ -9,7 +9,7 @@ import type { Document } from "./document.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Pictures, type Picture as Loaded } from "./pictures.ts";
 import { Lines, shown } from "./text.ts";
-import { useStore } from "./use.ts";
+import { useStore } from "../use.ts";
 
 /** So many lines are drawn at once, and as many more when the user asks. */
 const LINES = 2000;

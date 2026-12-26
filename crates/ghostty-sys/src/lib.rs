@@ -26,7 +26,7 @@ mod terminal;
 pub use input::{KeyAction, KeyEncoder, KeyInput, Mods, MouseAction, MouseButton, MouseEncoder, MouseGeometry, MouseInput, OptionAsAlt, encode_focus, encode_paste, paste_is_safe};
 pub use kitty::{DecodedPng, ImageLayer, ImagePlacement, KittyImage, PixelFormat, set_png_decoder};
 pub use render::{Cell, Colors, Cursor, CursorShape, Dirty, RenderState, Row, RowRef};
-pub use terminal::{Error, GridCell, NativeMatch, Point, PointSpace, Rgb, Screen, Scrollbar, Style, StyleColor, Terminal, TrackedCell, Underline, Wide};
+pub use terminal::{Error, GridCell, NativeMatch, OwnColors, Point, PointSpace, Rgb, Screen, Scrollbar, Style, StyleColor, Terminal, TrackedCell, Underline, Wide};
 
 pub use raw::GhosttyKey as Key;
 

@@ -4044,6 +4044,10 @@ USER.md**, **Move to Recall**, **Archive** or **Forget**.
   context or open `USER.md` or `FORGOTTEN.md` in Atlas's editor.
 - **Rebuild Index** picks up changes. **Full rebuild** (`memory_rebuild` with `full: true`)
   rebuilds from scratch. You can keep working while **Indexing…** appears.
+- **Older chats** aren't searched: 365 days by default (`set_memory_fts_retention`, `0` for no limit).
+  You still find them in the lists. The words of an older or deleted chat leave the index file later, at the
+  latest when it is rebuilt. To have them gone at once, choose **Full rebuild**
+  (`deckhand memory rebuild --full`).
 
 #### Instructions, subagents & skills (in Settings)
 

@@ -25,7 +25,7 @@ use deckhand_protocol::{
 
 use super::{
     Own,
-    cx::{AnyStep, Begun, Came, Step},
+    cx::{AnyStep, Begun, Came, GivenUp, Step},
     gate::Seen,
     io::{Effect, Io, Job, LinkId, Pool, Slot},
     on::{EndOf, Read, To, What},
@@ -44,11 +44,11 @@ pub(super) struct Living {
     pub part: Option<Part>,
     pub at: At,
     /// Nobody wants it any more, and why. What was begun and acts goes to its end; nothing else is begun.
-    pub cancelled: Option<Refusal>,
+    pub cancelled: Option<GivenUp>,
     /// It has had its `result`. What comes next of it is `finished`.
     pub told: bool,
-    /// Something of it was stored, or has left and acts, or was begun beside it. From then on nobody may say that nothing was
-    /// done.
+    /// Something of it was stored, or has left and acts, or was begun beside it, or somebody has noticed it. From then on nobody may
+    /// say that nothing was done.
     did: bool,
     /// The last reason that the engine itself had for not doing what was wanted. Its step may pass that on as it is.
     why: Option<Refusal>,
@@ -258,18 +258,24 @@ impl Life {
     }
     /// Nobody wants it any more. Whoever takes it up next sees that, and what it waits for ends. Whoever was called can't be
     /// stopped: if that acts, they get the moment that a job has, to say what became of it.
-    pub fn cancel(&mut self, id: RequestId, why: Refusal, now: Moment, io: &mut dyn Io) {
+    pub fn cancel(&mut self, id: RequestId, why: GivenUp, now: Moment, io: &mut dyn Io) {
         // (it can have ended in the very unit that cancels it)
         let Some(request) = self.requests.get_mut(&id).filter(|request| request.cancelled.is_none()) else { return };
-        request.cancelled = Some(why.clone());
+        request.cancelled = Some(why);
         let At::Waits(wait) = request.at else { return };
         match self.waits.get_mut(&wait) {
             Some(Wait { on: Held::Call { .. }, effect: Effect::Writes | Effect::Acts, until: Some(until), .. }) => *until = (*until).min(now.after(CANCEL_WAIT)),
-            _ => self.stop(wait, why, now, io),
+            _ => self.stop(wait, why.into(), now, io),
         }
     }
     /// It has its end, and isn't here any more. If that was only its part, the whole goes on with it: `None`.
     pub fn over(&mut self, id: RequestId, answer: &Final) -> Option<Living> {
+        if let At::Waits(wait) = self.request(id).at {
+            // (somebody else has answered it: `Cx::answers`. Its step doesn't go on, also if that has come by now)
+            let word = self.waits.remove(&wait).expect("it waits for it");
+            assert!(matches!(word.on, Held::Word | Held::Came(_)), "{id} is answered, and something is still done for it");
+            self.line.retain(|next| *next != Next::Step(wait));
+        }
         let request = self.change(id);
         let Some(wait) = request.part.as_ref().map(|part| part.wait) else { return self.requests.remove(&id) };
         request.at = At::Waits(wait);
@@ -299,8 +305,8 @@ impl Life {
             let request = self.change(of);
             request.at = At::Next;
             did = request.part.take_if(|part| part.wait == id).map_or(did, |part| part.did);
-            if let Some(why) = request.cancelled.as_ref().filter(|_| !did) {
-                came = Err(why.clone());
+            if let Some(why) = request.cancelled.filter(|_| !did) {
+                came = Err(why.into());
             }
         }
         Some(Goes::Step { of, step, came, did, never_left })

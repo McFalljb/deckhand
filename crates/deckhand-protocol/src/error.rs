@@ -11,7 +11,7 @@ use crate::{
         names::{self, Names, Piece},
     },
     command::CommandName,
-    id::{HasIds, MailId, ProjectId, SeeId},
+    id::{AgentId, HasIds, MailId, ProjectId, SeeId, TabId},
     json::{Fields, Json, Object, Typed},
     limits::{REFUSAL_BYTES_MAX, REFUSAL_DETAIL_BYTES_MAX},
     macros::{by_fields, choice, names, union, wire},
@@ -179,6 +179,8 @@ errors! {
     MissingTools = "missing_tools" Change "Choose a harness or profile that has them: {agent.capabilities}.";
     /// The account or harness its project chose isn't there.
     ProjectChoiceGone = "project_choice_gone" AskUser "Ask the user to choose another one for this project.";
+    /// What its project chose can't be read just now, so nobody knows whether it is the default.
+    ChoicesUnreadable = "choices_unreadable" AskUser "Ask the user to look at Deckhand's settings. In its window they can start it once with the defaults.";
     /// What it was started for never came.
     NoResult = "no_result" Change "See how far it got with {agent.status}. Send it what is missing, or start it again.";
     /// A program ended by itself, and not well.
@@ -288,6 +290,8 @@ wire! {
     /// What a project chose and doesn't have.
     pub struct ChoiceDetail { project: ProjectId, harness: HarnessId ; account: Line }
     pub struct AnsweredDetail { mail: MailId, text: Text }
+    /// The agent that has what was asked for, like a conversation. A window shows its tab.
+    pub struct HeldDetail { agent: AgentId ; tab: TabId }
     /// The `data` of an app's error, as the app wrote it: its own code, a traceback.
     pub struct AppErrorDetail { data: Json }
 }
@@ -301,6 +305,7 @@ union! {
         Present(PresentDetail) = "present",
         Choice(ChoiceDetail) = "choice",
         Answered(AnsweredDetail) = "answered",
+        Held(HeldDetail) = "held",
         App(AppErrorDetail) = "app",
     }
 }
@@ -345,7 +350,7 @@ impl Detail {
             Self::Answered(AnsweredDetail { mail, text }) => Self::Answered(AnsweredDetail { mail, text: text.cut(MAX) }),
             // (its beginning isn't JSON any more, so it becomes a text, in which each " and \\ takes two bytes)
             Self::App(AppErrorDetail { data }) if data.text().len() > MAX => Self::App(AppErrorDetail { data: Json::of(&cut(data.text().into(), MAX / 2 - 1)).expect("a short text") }),
-            Self::App(_) | Self::Quota(_) | Self::Room(_) | Self::Choice(_) => self,
+            Self::App(_) | Self::Quota(_) | Self::Room(_) | Self::Choice(_) | Self::Held(_) => self,
         }
     }
 }

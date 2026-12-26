@@ -98,7 +98,7 @@ export class Judge {
     const frame = readFrame(bytes), link = this.links.get(wire);
     if (!frame || frame.kind === "unknown") return this.expect(false, "something that isn't a frame");
     if (frame.kind !== "message") {
-      this.expect(["data", "credit", "resize", "focus"].includes(frame.kind), `a frame ${frame.kind}`);
+      this.expect(["data", "report", "credit", "resize", "focus"].includes(frame.kind), `a frame ${frame.kind}`);
       return this.expect(link?.terminals.has(frame.channel) ?? false, `a frame for channel ${frame.channel}, where no terminal is`);
     }
     const message: ClientMessage | ({ type: "hello" } & Hello) = JSON.parse(textOf(frame.bytes));

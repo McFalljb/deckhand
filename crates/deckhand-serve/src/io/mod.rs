@@ -3,6 +3,7 @@
 
 pub mod files;
 pub mod logs;
+pub mod memory;
 pub mod programs;
 pub mod store;
 pub mod workers;
@@ -111,6 +112,12 @@ impl<B: MessageBus, H> MessageBus for World<B, H> {
     }
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.bus.stream(to, channel, bytes)
+    }
+    fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
+        self.bus.frame(to, frame)
+    }
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.bus.flows(to, beside)
     }
     fn no_views(&mut self, to: LinkId) {
         self.bus.no_views(to);

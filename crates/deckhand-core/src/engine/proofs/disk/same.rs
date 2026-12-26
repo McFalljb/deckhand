@@ -11,6 +11,8 @@
 //! - A folder that its owner can't write to: macOS 15 gives it no other name (`NoAccess`). Linux and macOS 27 do, but only in the same
 //!   folder. The made-up disk is told what this machine does with one ([`locked`]), and by itself plays the older Mac.
 //! - A disk of a Mac takes only names that are text.
+//! - A Mac's `realpath` goes through a file: `file/.` is the file, though nobody can open it so. A link like that beside an agent's
+//!   sign-in counts as one there, which is only stricter. The made-up disk is told to do the same, and by itself does as Linux.
 //! - An account of an agent's that nobody listed is told by the files in it on this machine alone.
 //! - Room, other disks and what a power cut leaves: this shows nothing of them. Those are the made-up disk's word, and
 //!   [`super::harms`] has the first two.
@@ -217,6 +219,7 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
         disk.ignores_case(true);
     }
     disk.locked(locked(root));
+    disk.passes_files(cfg!(target_vendor = "apple"));
     let steps = Steps::default();
     let (on_disk, on_system) = (|| Box::new(disk.files()) as Box<dyn Files>, || Box::new(real(&root.join("home/ada"), &steps)) as Box<dyn Files>);
     let (mut made, mut system) = (Side::new("/".as_ref(), &on_disk), Side::new(root, &on_system));
@@ -381,6 +384,15 @@ fn many(histories: Option<u32>) {
     // (what seldom comes by itself, once on purpose)
     let locked = Does { before: vec![Other::Mode("/w".into(), 0o500)], looks: "/w/a".into(), act: Act::Folders("/w/new/a".into()), meanwhile: vec![] };
     history(&History { ignores_case: None, systems_trash: None, steps: vec![locked] }, &mut reached).unwrap();
+    for to in ["a/.", "a/", "a/../a", "a/b"] {
+        let moved = Other::Rename("/w/a".into(), "/home/ada/.codex".into());
+        let link = Does { before: vec![moved], looks: "/w/b".into(), act: Act::Link("/home/ada/.codex/config.toml".into(), to), meanwhile: vec![] };
+        history(&History { ignores_case: None, systems_trash: None, steps: vec![link] }, &mut reached).unwrap();
+    }
+    // a folder that is being copied is moved to where an agent has its sign-in: what is in it is looked at where it is by then
+    let moved = Meanwhile::Does(Other::Rename("/w/a".into(), SIGN_IN.into()));
+    let copy = Does { before: vec![], looks: "/w/a".into(), act: Act::Copy(None, "/w/c".into(), None), meanwhile: vec![(0, moved)] };
+    history(&History { ignores_case: None, systems_trash: None, steps: vec![copy] }, &mut reached).unwrap();
     println!("{reached:#?}");
     let acts = ["Read", "Save", "At", "List", "Folder", "Folders", "Filled", "File", "Link", "Move", "Copy", "Trash", "BringBack", "Remove"];
     all_reached(&reached, acts.iter().flat_map(|act| ["done", "not"].map(|how| format!("{act} {how}"))).chain(WORDS.map(String::from)));

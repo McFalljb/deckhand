@@ -9,6 +9,7 @@ use deckhand_protocol::{
         Command,
         desk::{NewShell, PaneClose, PaneContent, PaneEqualize, PaneFocus, PaneReply, PaneResize, PaneSplit, PaneStep, PaneZoom, TabClose, TabFocus, TabKeep, TabMove},
     },
+    message::{ClientMessage, PaneRoom, Panes},
     policy::{Level, Reach},
 };
 
@@ -76,10 +77,9 @@ impl Hand {
         };
         assert_eq!((said, self.looks().as_str()), (told, should), "{text}");
     }
-    /// How large all panes together are from now on: a letter is 8 by 16.
+    /// How large all panes together are in the window from now on: a letter is 8 by 16.
     fn has_room(&mut self, width: u32, height: u32) {
-        let room = PaneRoom { width, height, cell_w: 8., cell_h: 16., around_w: 0., around_h: 0. };
-        self.desk.does(|cx| _ = cx.model.sessions.room.insert((), room));
+        self.desk.says(&self.window, &room(width, height));
     }
     /// Somebody whose program runs in this tab: the agent, or a script.
     fn in_tab(&mut self, id: u64, token: Token) -> Someone {
@@ -97,6 +97,9 @@ impl Hand {
         self.desk.asks(who, command);
         assert_eq!((self.desk.answer(who), self.looks().as_str()), (told, should), "{text}");
     }
+}
+fn room(width: u32, height: u32) -> ClientMessage {
+    ClientMessage::Panes(Panes { panes: vec![], room: Some(PaneRoom { width, height, cell_w: 8., cell_h: 16., around_w: 0., around_h: 0. }) })
 }
 fn moves(id: u64, pane: PaneId, index: Option<u32>) -> TabMove {
     TabMove { tab: tab(id), pane, index }
@@ -551,6 +554,22 @@ fn a_browser_has_its_own_place_and_leaves_the_windows_alone() {
     let tabs = [1, 2, 4, 5].map(tab).to_vec();
     hand.desk.does(|cx| change(cx, session, Change::Close(Closes { tabs, session: Some(session), comments: None, after: cx.unit() })).unwrap());
     assert_eq!(hand.desk.model().sessions.sights.len(), 0);
+}
+
+/// A pane is split if there is room for that where it is done, and a terminal in it is as large as it is there.
+#[test]
+fn each_goes_by_the_room_that_they_have_themselves() {
+    let mut hand = Hand::one([1, 2]);
+    let mut browser = hand.browser();
+    let caller = hand.desk.caller(&browser).unwrap();
+    hand.has_room(1601, 640);
+    let size = |hand: &Hand| size_of(&See { model: hand.desk.model(), who: &caller, client: Some(ClientId(browser.run)) }, hand.pane(1));
+    assert_eq!(size(&hand), Some((200, 40)), "it hasn't said how much it has, so the window's counts");
+    hand.desk.says(&browser, &room(480, 280));
+    assert_eq!((size(&hand), size_in(&hand, 1)), (Some((60, 17)), Some((200, 40))));
+    let splits = splits(None, Direction::Right, 2);
+    assert_eq!(hand.does(&mut browser, splits.clone()), NOT_NOW);
+    hand.says(splits, Done, "across(500 [1*] @[2*])");
 }
 
 /// S4 says when somebody comes to a session. From then on the window can go elsewhere without them.

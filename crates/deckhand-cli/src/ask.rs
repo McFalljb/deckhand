@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use deckhand_client::{Answer, Client, Done, Fate, Place, Question, Unanswered, Why};
+use deckhand_client::{Answer, CANCEL_WAIT, Client, Done, Fate, Place, Question, Unanswered, Why};
 use deckhand_protocol::{
     catalogue::{
         self, Does,
@@ -11,7 +11,7 @@ use deckhand_protocol::{
         names::{Names, Reader},
         replies,
     },
-    command::{Command, CommandName, desk::RequestCancel},
+    command::{Command, CommandArgs, CommandName, desk::RequestCancel},
     error::Refusal,
     json::Typed,
     text::Line,
@@ -29,6 +29,11 @@ const GOES: Duration = Duration::from_millis(500);
 
 pub fn connect(until: Instant) -> Result<Client, Why> {
     Client::connect(Place::of_this_program(Line::new(env!("CARGO_PKG_VERSION")).ok())?, until)
+}
+/// The reply, if there is one, and all is over by then: also that a core which doesn't answer is told that nobody waits any more.
+pub fn reply_by<C: CommandArgs>(core: &mut Client, command: C, until: Instant) -> Option<C::Reply> {
+    const REST: Duration = Duration::from_millis(50);
+    if let Ok(Answer::Done(done)) = core.call(command, until - CANCEL_WAIT - REST) { Some(done.reply) } else { None }
 }
 /// `command`: what it types into a page is hidden, too.
 pub fn hidden(command: Option<&Command>) -> Hidden {

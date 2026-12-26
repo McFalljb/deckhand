@@ -29,8 +29,8 @@ use crate::{
     wire::Wire,
 };
 
-/// For the end of what was cancelled.
-const CANCEL_WAIT: Duration = Duration::from_secs(1);
+/// For the end of what was cancelled: a call can take so much longer than it has.
+pub const CANCEL_WAIT: Duration = Duration::from_secs(1);
 /// A core that is started anew is there again by then, and one with too much to do has answered a hello. One that isn't was
 /// switched off.
 const COMES_BACK: Duration = Duration::from_secs(30);
@@ -424,7 +424,7 @@ impl Client {
             Frame::Data { channel, offset, bytes } => self.run.piece(channel, offset, bytes),
             Frame::Close { channel } => self.run.closed(channel),
             Frame::Unknown { .. } => Ok(()),
-            Frame::Snapshot { .. } | Frame::Resize { .. } | Frame::Credit { .. } | Frame::Focus { .. } => Err("a terminal that nobody asked for".into()),
+            Frame::Snapshot { .. } | Frame::Resize { .. } | Frame::Scroll { .. } | Frame::Report { .. } | Frame::Credit { .. } | Frame::Focus { .. } => Err("a terminal that nobody asked for".into()),
         };
         heard.map_err(Why::Nonsense)
     }

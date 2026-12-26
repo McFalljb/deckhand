@@ -112,6 +112,8 @@ pub struct Run {
     windows: u64,
     /// How often the core was started after the first time.
     pub starts: u64,
+    /// How often it began with less than the one before had stored: after a power cut, or on an older store.
+    pub lost: u64,
     /// It says all that happens.
     pub is_loud: bool,
     /// The judge is told something else than what the world saw.
@@ -142,7 +144,7 @@ impl Run {
         for who in [AGENT, BROWSER] {
             desk.watch(&mut people[who].it, &[ViewName::Notifications]);
         }
-        let (came, unclaimed, calls, old_calls, just_left, heard, dies, windows, starts) = Default::default();
+        let (came, unclaimed, calls, old_calls, just_left, heard, dies, windows, starts, lost) = Default::default();
         let judge = Judge::new(store);
         let mut run = Self {
             judge,
@@ -157,6 +159,7 @@ impl Run {
             dies,
             windows,
             starts,
+            lost,
             is_loud,
             #[cfg(test)]
             lie: None,
@@ -305,6 +308,7 @@ impl Run {
         // (the next one needs a moment to start)
         self.desk.there.0.borrow_mut().now += 1;
         self.starts += 1;
+        self.lost += u64::from(how != Ends::Killed);
         self.desk.restart(how);
         self.trouble(ErrorCode::NoWindow);
     }

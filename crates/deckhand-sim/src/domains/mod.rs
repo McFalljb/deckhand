@@ -57,7 +57,7 @@ lanes! {
     faults: Faults;
     people: People;
     children: Children;
-    activity: Bell;
+    activity: Activity;
     ledger: Changes;
 }
 /// These are in the runs of every lane.

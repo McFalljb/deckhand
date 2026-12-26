@@ -27,6 +27,11 @@ pub fn failed(step: Step, errno: i32) -> Refusal {
     };
     Refusal::new(code, why)
 }
+/// Whether this can be the holder's answer to a start. (One of a newer holder may be. The others are to what it is asked of a child
+/// that it has.)
+pub fn is_of_a_start(code: Code) -> bool {
+    !matches!(code, Code::NoChild | Code::Gap | Code::InputFull | Code::InputEnd | Code::Confirm)
+}
 /// The holder doesn't start it.
 pub fn refused(code: Code) -> Refusal {
     match code {

@@ -12,7 +12,7 @@ mod tests;
 use read::{LINES, Quotes, Read, is_empty, seen};
 use regex::bytes::Regex;
 use std::{borrow::Cow, ops::Range, sync::LazyLock};
-use table::{NONE, RULES, Rule, regex};
+use table::{IN_A_PROMPT, NONE, RULES, Rule, regex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -49,6 +49,27 @@ pub fn hidden(text: &str) -> Cow<'_, str> {
     if found.is_empty() { text } else { Cow::Owned(replaced(&text, 0, &found)) }
 }
 
+/// [`hidden`], and mail addresses, too: for what Deckhand keeps of somebody's chats and notes, or gives a model of them. As in v1,
+/// also what only looks like one, such as `git@example.com`.
+pub fn hidden_with_addresses(text: &str) -> Cow<'_, str> {
+    /// (no `\b`: an address can stand right after a letter of another alphabet)
+    static ADDRESS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").expect("a pattern of ours"));
+    const WORD: &str = concat!("[REDA", "CTED EMAIL]");
+    let text = hidden(text);
+    match ADDRESS.replace_all(&text, WORD) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(clean) => Cow::Owned(clean),
+    }
+}
+
+/// The same for what somebody typed for an agent, and a title that was made of it: there one is told in words, too, like *my password is
+/// hunter2*. **Not for any other text:** in what a program prints, *the token is missing* has to stay readable.
+pub fn hidden_in_a_prompt(text: &str) -> Cow<'_, str> {
+    let text = plain(text);
+    let found = found_by(&text, RULES.iter().chain(IN_A_PROMPT.iter()));
+    if found.is_empty() { text } else { Cow::Owned(replaced(&text, 0, &found)) }
+}
+
 /// What comes from there on, with the words.
 fn replaced(text: &str, from: usize, found: &[Found]) -> String {
     let mut out = String::with_capacity(text.len() - from);
@@ -64,8 +85,11 @@ fn replaced(text: &str, from: usize, found: &[Found]) -> String {
 
 /// Every secret in the text, in order. None of them overlap. The text is one without escapes ([`plain`]).
 pub fn found(text: &str) -> Vec<Found> {
+    found_by(text, RULES.iter())
+}
+fn found_by<'a>(text: &str, rules: impl Iterator<Item = &'a Rule>) -> Vec<Found> {
     let mut all = keys::keys(text);
-    for rule in RULES.iter() {
+    for rule in rules {
         rule.look(text, &mut all);
     }
     all.sort_by_key(|it| it.at.start);

@@ -30,6 +30,12 @@ impl MessageBus for Nobody {
     fn stream(&mut self, _: LinkId, _: Channel, _: Arc<[u8]>) -> Sent {
         Sent::Yes
     }
+    fn frame(&mut self, _: LinkId, _: Vec<u8>) -> Sent {
+        Sent::Yes
+    }
+    fn flows(&self, _: LinkId, _: usize) -> bool {
+        true
+    }
     fn no_views(&mut self, _: LinkId) {}
     fn end_link(&mut self, _: LinkId, _: Vec<u8>) {}
 }
@@ -83,6 +89,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             installed: None,
             temporary: vec![],
             socket: Place::new("/run/core.sock").unwrap(),
+            boot: "one".into(),
         };
         let mut core = Core::start(Box::new(world(data.path(), &marks)), setup).unwrap();
         core.turn(Event::Deadline).unwrap();

@@ -92,6 +92,9 @@ docs/text.rs@use deckhand_files::save::{self, Why}; fn f() { save::save(it); sav
 docs/text.rs@use deckhand_files::save::*;@files: deckhand_files::save::* may reach files or programs
 engine/mod.rs@fn f(deckhand_home: &Place) { deckhand_os::process::fork() }@files: deckhand_os::process::fork may reach files or programs
 docs/text.rs@use deckhand_files::{parsers::toml, save::{self, Saved}}; fn f(_: save::Why) { toml::parse() }@
+docs/text.rs@use deckhand_files::sqlite::memory::{Index, Sees}; fn f(index: &mut Index) { index.search(Sees::nothing()) }@
+docs/text.rs@use deckhand_files::sqlite::memory::Index; fn f() { Index::open(at) }@files: deckhand_files::sqlite::memory::Index::open may reach files or programs
+docs/text.rs@use deckhand_files::sqlite::memory; fn f() { memory::Index::open(at) }@files: deckhand_files::sqlite::memory::Index::open may reach files or programs
 ROWS
 # a line that isn't used, once the domain is built. What only its tests use doesn't count
 small_core; echo '#[cfg(test)] mod tests { use crate::sessions; }' >> "$core/web/mod.rs"

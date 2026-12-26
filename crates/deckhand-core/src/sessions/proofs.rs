@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use deckhand_protocol::{
     command::desk::Direction,
     id::SplitId,
+    text::Line,
     view::{PaneNode, SessionPanes, ViewName},
 };
 
@@ -18,7 +19,7 @@ use super::{tree::Tree, *};
 use crate::engine::testing::{Desk, Ends, Heard, Saw, Seen, Someone};
 
 fn a_tab(session: SessionId, kind: Kind, stays: bool) -> Tab {
-    Tab { session, title: Line::new("a tab").unwrap(), child: None, kind, stays, agent: None }
+    Tab { session, title: Words::new("a tab"), child: None, kind, stays, agent: None }
 }
 fn tab(id: u64) -> TabId {
     TabId::here(id)

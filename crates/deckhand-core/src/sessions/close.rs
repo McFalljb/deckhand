@@ -16,7 +16,7 @@ use deckhand_protocol::{
 
 use super::{Change, Kind, agents, change, panes::own_session};
 use crate::{
-    docs,
+    activity, docs,
     engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
     tables::IN_TABS,
     terminal,
@@ -54,16 +54,16 @@ fn lost_above(cx: &Cx<'_>, closes: &Closes) -> Result<Option<Warning>, Refusal> 
 
 /// What would be lost with the tab: the program in it, and what is in it of the domains above.
 fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
-    let tab = cx.model.sessions.tab(it.tab)?;
+    let tab = agents::tab(cx, it.tab)?;
     let program = tab.child().and_then(|child| cx.model.terminal.running(child));
-    let program = program.map(|program| Warning::new(&(tab.child, program), format!("{program} still runs in {}, and ends with it.", tab.title)));
-    let agent = tab.agent.as_ref().and_then(|its| agents::loses(cx.model, its.agent));
+    let program = program.map(|program| Warning::new(&(tab.child, program), format!("{program} still runs in {}, and ends with it.", tab.title.told())));
+    let agent = tab.agent.as_ref().and_then(|its| agents::loses(cx, its.agent));
     Ok(Warning::all(program.into_iter().chain(agent).chain(lost_above(cx, &closes(it, cx))?)))
 }
 
 impl Handle for TabClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let tab = cx.model.sessions.tab(self.tab)?;
+        let tab = agents::tab(cx, self.tab)?;
         cx.not_itself(Some(self.tab), None)?;
         // As in v1: whoever runs in a session, an agent or a script, closes only an app there, and nobody reaches Atlas's from outside.
         let is_own = own_session(cx) == Some(tab.session);
@@ -79,8 +79,12 @@ impl Handle for TabClose {
             return Err(Refusal::new(ErrorCode::NotNow, "This tab goes only with its session."));
         }
         let harmless = lost(self, cx)?.is_none() && cx.model.docs.lost_with(self.tab).is_empty();
-        let reach = if is_own { Reach::OwnSession } else { Reach::AllLocal };
-        Ok(Target { harmless, ..Target::new(reach, Is::Thing { started: false, taken_over: false }) })
+        // (one with an agent as `agent.stop` has it)
+        let (at, is) = match tab.agent.as_ref().map(|its| activity::target(&cx.see(), its.agent)) {
+            Some(Target { at, is: Is::Agent { started, taken_over, .. }, .. }) => (at, Is::Thing { started, taken_over }),
+            _ => (if is_own { Reach::OwnSession } else { Reach::AllLocal }, Is::Thing { started: false, taken_over: false }),
+        };
+        Ok(Target { harmless, ..Target::new(at, is) })
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         lost(self, cx).ok()?

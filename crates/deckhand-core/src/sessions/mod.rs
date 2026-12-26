@@ -13,7 +13,7 @@
 //! - Who has something in a tab hears before it goes (`InTabs`), and `News::TabClosed` says that it has gone.
 //!
 //! **An agent in a tab** is started, goes on and ends with its commands (`agents`), and starts again or reloads (`again`). Whoever writes
-//! into a conversation, `harness` decides. `opens_again` is for whoever opens a session once more.
+//! into a conversation, `harness` decides. `start` has what a start is, and `opens_again` is for whoever opens a session once more.
 //!
 //! `membership` holds which tab is where, `sight` what each viewer has in front of them, `tree` how panes share their room, `repair`
 //! puts right what was stored, `panes` has the commands, and `close` has what it takes until a tab can go.
@@ -25,17 +25,19 @@ mod membership;
 mod panes;
 mod repair;
 mod sight;
+mod start;
 mod tree;
 
 #[cfg(test)]
 mod proofs;
 
 pub use again::Later;
-pub use agents::{Going, Its, Old, opens_again};
+pub use agents::Its;
 pub use close::{Closes, InTabs};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
 pub use panes::panes;
 pub use sight::{Sight, Viewer};
+pub use start::{Going, opens_again};
 
 use std::borrow::Cow;
 
@@ -46,7 +48,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
     table::Table,
-    text::{Line, Text},
+    text::Text,
     view::{AttentionView, ConversationRow, DeskView, Mark, NavigationView, ProjectRow, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
@@ -58,8 +60,8 @@ use self::{
 };
 use crate::{
     docs,
-    engine::{Cx, Now, command::stubs, links},
-    model::{self, Domain, Model, rows::state},
+    engine::{Cx, Now, UnitNo, command::stubs, links},
+    model::{self, Domain, Model, place::Words, rows::state},
     terminal,
     views::See,
     workspace::{self, OpenIn},
@@ -77,20 +79,20 @@ state! {
         sights: Live<(SessionId, ClientId), Sight>,
         /// The agents whose program is being looked for, or ends before the next one. No two do it for the same.
         going: Live<AgentId, Going>,
-        /// Those that were there when this core began, and don't run: whether the user has looked at them since. Then they go on.
+        /// Those that ran until this core began, and don't any more: whether the user has looked at them since. Then they go on.
         resting: Live<TabId, bool>,
         /// Why it couldn't go on.
-        why: Live<TabId, Line>,
+        why: Live<TabId, Words>,
         /// The user has typed there, for a program that hadn't run yet.
         typed: Live<TabId, ()>,
         /// What waits until an agent is idle.
         later: Kept<AgentId, Later> = "agents_later",
+        /// Which of these its harness is being told of just now.
+        told: Live<AgentId, UnitNo>,
         /// When that is tried again, if it wasn't to be.
         tries: Live<AgentId, Moment>,
         /// What an agent is to do first, and couldn't be given with its start.
         first: Kept<AgentId, Text> = "agents_first",
-        /// What the harnesses have on the disk, and no agent here is in. S5 fills it.
-        old: Live<ConversationId, Old>,
     }
 }
 #[derive(Debug, Clone)]
@@ -128,7 +130,7 @@ impl Session {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub session: SessionId,
-    pub title: Line,
+    pub title: Words,
     pub child: Option<u64>,
     #[serde(default)]
     pub kind: Kind,
@@ -162,13 +164,19 @@ impl Tab {
     }
 }
 
+fn no_session(session: SessionId) -> Refusal {
+    Refusal::new(ErrorCode::NotFound, format!("There is no {session}."))
+}
+fn no_tab(tab: TabId) -> Refusal {
+    Refusal::new(ErrorCode::NotFound, format!("There is no {tab}."))
+}
 impl Sessions {
     pub fn session(&self, session: SessionId) -> Result<&Session, Refusal> {
-        self.sessions.get(&session).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {session}.")))
+        self.sessions.get(&session).ok_or_else(|| no_session(session))
     }
     /// (None of a session that this core can't read.)
     pub fn tab(&self, tab: TabId) -> Result<&Tab, Refusal> {
-        self.tabs.get(&tab).filter(|tab| self.sessions.get(&tab.session).is_some()).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {tab}.")))
+        self.tabs.get(&tab).filter(|tab| self.sessions.get(&tab.session).is_some()).ok_or_else(|| no_tab(tab))
     }
     /// The session that has this pane.
     pub fn with_pane(&self, pane: PaneId) -> Result<SessionId, Refusal> {
@@ -209,7 +217,7 @@ pub(crate) fn put(cx: &mut Cx<'_>, tab: TabId, session: SessionId, title: &str, 
         let empty = Session::empty(false, cx.new_id());
         cx.model.sessions.sessions.insert(session, empty);
     }
-    let row = Tab { session, title: Line::new(title).unwrap(), child, kind: Kind::Shell, stays: false, agent: None };
+    let row = Tab { session, title: Words::new(title), child, kind: Kind::Shell, stays: false, agent: None };
     if cx.model.sessions.tab(tab).is_ok() {
         cx.model.sessions.tabs.insert(tab, row);
     } else {
@@ -233,7 +241,7 @@ pub fn size_of(see: &See<'_>, pane: PaneId) -> Option<(u16, u16)> {
 impl Domain for Sessions {
     fn start(cx: &mut Cx<'_>) {
         repair::repair(cx);
-        agents::begins(cx);
+        start::begins(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         again::next(model, now)
@@ -249,7 +257,7 @@ impl Domain for Sessions {
         self.sights.iter().any(|((_, of), _)| *of == client)
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        agents::hear(cx, news);
+        start::hear(cx, news);
         again::hear(cx, news);
         match news {
             model::News::Terminals(terminal::News::Exited { child, exit }) => {
@@ -283,11 +291,11 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
         let exit = sessions.exits.get(&id).copied();
         let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };
         let shell = || TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
-        let shows = tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see.model, id, its)));
+        let shows = tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its)));
         TabRow {
             tab: id,
             session: tab.session,
-            title: tab.title.clone(),
+            title: see.line(&tab.title),
             mark: Mark::Quiet,
             unseen: false,
             placement: Placement::Host,

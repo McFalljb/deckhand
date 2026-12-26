@@ -19,7 +19,7 @@ use deckhand_protocol::{
 use super::{
     Change, Front, Layout, Side, Sight, To, Viewer, agents, change,
     membership::{no_such, not_now},
-    project_of,
+    no_session, project_of,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, command::not_built},
@@ -30,6 +30,9 @@ pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
     let sessions = &see.model.sessions;
     let may_see = |tab| agents::may_see(see, tab);
     let of = |id: SessionId| {
+        if !agents::may_see_session(see, id) {
+            return None;
+        }
         let (layout, sight) = (sessions.layout(id).ok()?, sessions.sight(id, Viewer::of(see)).ok()?);
         let told = |side| {
             Some(layout.tree(side)?.told(
@@ -47,6 +50,9 @@ pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
 
 /// Atlas's own tabs only the user arranges.
 fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
+    if !agents::may_see_session(&cx.see(), session) {
+        return Err(no_session(session));
+    }
     if cx.model.sessions.session(session)?.is_atlas() && !cx.caller.is_user() {
         return Err(Refusal::new(ErrorCode::UserOnly, "Only the user arranges Atlas's tabs."));
     }
@@ -60,7 +66,7 @@ fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
     Ok(Target::new(at, Is::Thing { started: false, taken_over: false }))
 }
 fn about_tab(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
-    about(cx, cx.model.sessions.tab(tab)?.session)
+    about(cx, agents::tab(cx, tab)?.session)
 }
 /// The one that the caller is in, also if this core can't read what their tab is.
 pub(super) fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
@@ -116,7 +122,7 @@ impl Handle for TabFocus {
         about_tab(cx, self.tab)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let session = cx.model.sessions.tab(self.tab)?.session;
+        let session = agents::tab(cx, self.tab)?.session;
         // (an agent shows a tab only in a pane beside the user's keyboard: `change` sees to that)
         let keys = !matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. });
         change(cx, session, Change::Show { tab: self.tab, keys })?;
@@ -131,7 +137,7 @@ impl Handle for TabKeep {
         about_tab(cx, self.tab)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let session = cx.model.sessions.tab(self.tab)?.session;
+        let session = agents::tab(cx, self.tab)?.session;
         done(cx, session, Change::Keep(self.tab))
     }
 }
@@ -140,7 +146,7 @@ impl Handle for TabMove {
         about_tab(cx, self.tab)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let session = cx.model.sessions.tab(self.tab)?.session;
+        let session = agents::tab(cx, self.tab)?.session;
         let front = front(cx, None);
         done(cx, session, Change::Move { tab: self.tab, to: To::Pane { pane: self.pane, index: self.index }, front })
     }
@@ -151,7 +157,7 @@ impl Handle for TabMove {
 /// The pane to split. Without one, a tab that is there splits the pane of its own side.
 fn to_split(it: &PaneSplit, cx: &Cx<'_>) -> Result<(SessionId, PaneId), Refusal> {
     let PaneContent::Move(tab) = &it.content else { return meant_pane(cx, it.pane) };
-    let session = cx.model.sessions.tab(*tab)?.session;
+    let session = agents::tab(cx, *tab)?.session;
     let layout = layout(cx, session)?;
     let own_side = || layout.pane_of(*tab).and_then(|pane| layout.side_of(pane)).and_then(|side| sight(cx, session).ok()?.last_used(&layout, side));
     let pane = it.pane.or_else(own_side).ok_or_else(|| no_such(tab))?;

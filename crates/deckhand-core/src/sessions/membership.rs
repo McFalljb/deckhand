@@ -17,11 +17,12 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Closes, Kind, News, Session, Sessions, Tab, agents,
+    Closes, Kind, News, Session, Sessions, Tab,
     sight::{Covers, Shown, Sight, Viewer, shown},
+    start,
     tree::Tree,
 };
-use crate::{docs, engine::Cx, model::Model, tables::IN_TABS, terminal};
+use crate::{docs, engine::Cx, model::Model, tables::IN_TABS, terminal, workspace};
 
 /// Where a session's tabs are, for everybody who looks at it. What a pane's strip has is worked out from this and written down
 /// nowhere, and what a tab is stands in its own row.
@@ -276,7 +277,7 @@ impl Whole {
 /// Every change of what somebody sees ends here, in its own unit. **A stand-in:** S4 tells `Activity` which tabs are visible,
 /// and sends `tab.changed` for each whose `mark` has moved by that.
 fn is_seen_now(cx: &mut Cx<'_>, session: SessionId) {
-    agents::seen(cx, session);
+    start::seen(cx, session);
 }
 
 /// Those that have something in these tabs hear of it, and then the tabs are gone.
@@ -284,11 +285,12 @@ fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
     IN_TABS.iter().for_each(|it| it.let_go(cx, closes));
     for tab in &closes.tabs {
         docs::let_go(cx, *tab);
-        agents::let_go(cx, *tab);
+        start::let_go(cx, *tab);
         cx.model.sessions.tabs.remove(tab);
         cx.model.sessions.exits.remove(tab);
         cx.tell(News::TabClosed(*tab));
     }
+    closes.session.iter().for_each(|session| workspace::works_in(cx, *session, None));
 }
 
 /// `To::Side`, as the panes are now. An agent's tab is with its own, wherever that was moved to.

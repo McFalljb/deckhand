@@ -1037,7 +1037,7 @@ fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
             sends(&mut desk, asker, a_script("set a 1"));
             let Some((ask, question)) = asks(&desk) else { continue };
             askers.push(asker);
-            let told = question.told(&See { model: &desk.core.model, who: &runs[&reader] }).may_cancel;
+            let told = question.told(&See { model: &desk.core.model, who: &runs[&reader], client: None }).may_cancel;
             sends(&mut desk, reader, ConfirmCancel { ask }.into());
             assert_eq!(asks(&desk).is_none(), told, "asked by {:?}, for {:?}", runs[&asker], runs[&reader]);
             assert!(told || reader != asker, "{:?} may drop what it asked itself", runs[&asker]);

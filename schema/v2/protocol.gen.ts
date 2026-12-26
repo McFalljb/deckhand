@@ -2478,6 +2478,13 @@ export type PaneReply = { pane: PaneId, tab?: TabId, };
  * The first side's share, in thousandths.
  */
 export type PaneResize = { split: SplitId, per_mille: number, };
+/**
+ * The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in
+ * pixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.
+ * `cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its
+ * terminal, like its tabs.
+ */
+export type PaneRoom = { width: number, height: number, cell_w: number, cell_h: number, around_w: number, around_h: number, };
 export type PaneSize = { pane: PaneId, grid: Grid, };
 export type PaneSplit = { direction: Direction, content: PaneContent, pane?: PaneId, focus?: boolean, };
 /**
@@ -2509,9 +2516,10 @@ export type PanelRowAction = { id: Line, label: Line, tone?: Tone, asks_first?: 
 export type PanelSet = { panel: Line, rows: Array<PanelRow>, title?: Line, };
 /**
  * The size of every pane on this client's screen, when it attaches and whenever one changes: by the
- * layout, the font or the screen's scale. All of them each time. It is a hint, never a permission.
+ * layout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they
+ * share, on a client that lays panes out.
  */
-export type Panes = { panes: Array<PaneSize>, };
+export type Panes = { panes: Array<PaneSize>, room?: PaneRoom, };
 export type Parked = { why: Quota, until?: Wall, };
 export type PathProblem = { path: FileArg, why: Line, };
 export type PathReply = { path: FileArg, };

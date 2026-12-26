@@ -99,3 +99,20 @@ fn what_the_world_did_stays_and_no_command_does_it() {
     desk.hears(&mut window);
     assert!(quietly(&mut desk, &window, "loose screen y").0, "a mistake of whoever wrote it");
 }
+
+/// What a newer core wrote of a client's requests says enough for all of them: nobody can tell. So once it isn't waited for any more, all
+/// that was kept for it goes, and what can't be read stays as it is.
+#[test]
+fn a_client_of_which_something_cant_be_read_is_forgotten_like_any_other() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let kept = |desk: &Desk| desk.there.0.borrow().store.keys().filter(|(table, _)| table == "requests").count();
+    desk.runs(&mut window, "set b 1");
+    assert_eq!((desk.answer(&mut window), kept(&desk)), (Done, 1));
+    let key = ("let_go".to_string(), window.run.to_string());
+    desk.there.0.borrow_mut().store.insert(key.clone(), "{\"of_later\":1}".into());
+    desk.restart(Ends::Killed);
+    desk.is_needed();
+    desk.later(crate::limits::CLIENT_WAIT + Duration::from_secs(1));
+    assert_eq!((kept(&desk), desk.there.0.borrow().store[&key].as_str()), (0, "{\"of_later\":1}"));
+}

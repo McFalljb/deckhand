@@ -145,9 +145,7 @@ fn only_what_moved_is_built_again() {
         desk.hears(&mut window);
         desk.core.shown[&window.link].built.clone()
     };
-    let tab = |cx: &mut Cx<'_>| {
-        cx.model.sessions.put(deckhand_protocol::id::TabId::here(1), crate::sessions::Tab { session: deckhand_protocol::id::SessionId::here(1), title: Line::new("sh").unwrap(), child: None })
-    };
+    let tab = |cx: &mut Cx<'_>| crate::sessions::put(cx, deckhand_protocol::id::TabId::here(1), deckhand_protocol::id::SessionId::here(1), "sh", None);
     let bell = |cx: &mut Cx<'_>| crate::activity::post(cx, NoticeKind::Finished, "x", None);
     assert_eq!(built(&mut desk, &tab), [], "nobody looks at tabs here");
     assert_eq!(built(&mut desk, &bell), [ViewName::Notifications]);

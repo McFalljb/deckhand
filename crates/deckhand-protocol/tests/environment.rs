@@ -47,8 +47,9 @@ fn named(root: &Path, folder: &Path, found: &mut BTreeSet<(String, String)>) {
                 let name = ["DECKHAND_", "PI_KIT_"].iter().find_map(|begins| word.strip_prefix(begins));
                 name.is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
             };
-            let file = entry.strip_prefix(root).unwrap().to_str().unwrap();
-            found.extend(own.split('"').filter(is_one).map(|word| (word.to_owned(), file.to_owned())));
+            // (Windows has a backslash between them)
+            let file = entry.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+            found.extend(own.split('"').filter(is_one).map(|word| (word.to_owned(), file.clone())));
         }
     }
 }

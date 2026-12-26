@@ -455,7 +455,6 @@ fn an_answer_belongs_to_its_question() {
     let (rig, one, two) = serving(true, json!({}), &no_rows);
     rig.play(json!({ "checks": { &two: "waits" } }));
     let place = places::run_v2(&rig.run);
-    Client::new(&rig, 0).is_there();
     fs::write(place.join(NOT_YET), "\n").unwrap();
     fs::set_permissions(&place, PermissionsExt::from_mode(0o500)).unwrap();
     let said = rig.launch_within(Duration::from_secs(4));

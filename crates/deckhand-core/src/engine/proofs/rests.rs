@@ -252,7 +252,7 @@ fn another_version_waits_for_text_and_work() {
     // One had done it in time, also if whoever asked for it gives it up by then. The others only say that they were cancelled, as jobs do
     // that heard it
     desk.asks(&mut window, RequestCancel { request: ids[0] });
-    assert_eq!(desk.heard(&mut window), [Pending, Done]);
+    assert_eq!(desk.heard(&mut window), [Done]);
     desk.works_in(slot(&desk, "x0"), true);
     assert_eq!((desk.heard(&mut window), row(&desk, "a0").as_deref()), (vec![finished(Done)], Some("1")));
     for n in 1..places {

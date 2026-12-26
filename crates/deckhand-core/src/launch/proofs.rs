@@ -2,7 +2,7 @@
 
 pub(crate) mod orders;
 
-use deckhand_holder_wire::{ChildKey, message::Code, record::Step as At};
+use deckhand_holder_wire::{ChildKey, launch::Service, message::Code, record::Step as At};
 use deckhand_protocol::{
     caller::{AgentRole, Caller, Placement},
     command::desk::Done,
@@ -761,6 +761,48 @@ fn a_released_child_that_still_runs_after_ten_seconds_is_not_called_gone() {
     desk.later(Duration::from_secs(10));
     assert!(desk.there.0.borrow().holder.ran[0].runs);
     assert_ne!(may_run(desk.model(), child), MayRun::No);
+}
+/// The same, and the holder dies before it has read that it is to let go of that one. Nobody else would ever end it.
+#[test]
+fn a_restored_store_still_writes_down_and_ends_unowned_children_if_the_holder_dies() {
+    let mut desk = desk();
+    let _one = running(&mut desk, 1, Speaker::Script);
+    let old = desk.there.0.borrow().store.clone();
+    let two = running(&mut desk, 2, Speaker::Script);
+    let ran = last(&desk).1;
+    desk.there.0.borrow_mut().store = old;
+    desk.restart(Ends::Killed);
+    knows(&mut desk);
+    desk.attaches();
+    desk.holder_dies();
+    assert!(desk.there.0.borrow().holder.is_there(ran));
+    assert!(is_written(&desk, two));
+    desk.attaches();
+    desk.later(Duration::from_secs(10));
+    desk.works(&format!("End({ran:?})"));
+    assert!(!desk.there.0.borrow().holder.is_there(ran));
+}
+/// One that hasn't begun is written down like that, too, and a service isn't: whoever wants that one finds it by its lock.
+#[test]
+fn what_no_start_names_is_written_down_but_for_a_service() {
+    let service = Role::Service(Service { log: "/tmp/log".into(), run_lock: "/tmp/lock".into(), spec: "web".into() });
+    for (role, is_said, is_one) in [(Role::Stdio, true, true), (Role::Stdio, false, true), (service, true, false)] {
+        let mut desk = desk();
+        let old = desk.there.0.borrow().store.clone();
+        let child = begins(&mut desk, 1, LaunchPlan { role, ..plan(Speaker::Script) }).unwrap();
+        desk.holder(|holder| holder.reads().unwrap());
+        desk.there.0.borrow_mut().holder.begins(child);
+        if is_said {
+            desk.there.0.borrow_mut().holder.says(child);
+        }
+        desk.there.0.borrow_mut().store = old;
+        desk.restart(Ends::Killed);
+        desk.attaches();
+        assert_eq!((may_run(desk.model(), child), is_written(&desk, child)), if is_one { (MayRun::Yes, true) } else { (MayRun::No, false) });
+        desk.holder(|holder| holder.reads_all());
+        assert_eq!((desk.there.0.borrow().holder.ran[0].runs, &*desk.there.0.borrow().holder.forgot), (false, &[child][..]));
+        assert!(!is_one || is_written(&desk, child), "its holder needs its time to end it");
+    }
 }
 /// It ends, and its owner keeps the record and the screen. Whoever waits to start another one needs no more than `Over`.
 #[test]

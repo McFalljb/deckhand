@@ -25,7 +25,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
-    launch::Role,
+    launch::{Kind, Role},
     message::{Code, Fault},
 };
 use deckhand_protocol::{
@@ -337,7 +337,7 @@ impl Domain for Launches {
         use terminal::News as T;
         let model::News::Terminals(news) = news else { return };
         match news {
-            T::Attached { holder, children } => settle(cx, *holder, &children.iter().copied().collect()),
+            T::Attached { holder, children } => settle(cx, *holder, children),
             T::Started { child, fate } => {
                 answered(cx, *child, *fate);
                 to_end::said(cx, *child, *fate);
@@ -365,12 +365,17 @@ impl Domain for Launches {
 }
 
 /// The holder's list, whole: it has done by now whatever it will ever do of what it was sent before.
-fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, terminal::Fate>) {
+fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, terminal::Fate)]) {
+    let children: BTreeMap<_, _> = all.iter().map(|(child, _, fate)| (*child, *fate)).collect();
     let starts: BTreeMap<_, _> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
     let cant_tell: Vec<_> = cx.model.launch.starts.unread().collect();
     let epoch = Some(cx.model.engine.epoch());
-    for child in children.keys().filter(|child| !starts.contains_key(child) && !cant_tell.contains(child)) {
+    // (nobody here knows of it: its tab has closed, or an older store was put back)
+    for (child, kind, _) in all.iter().filter(|(child, ..)| !starts.contains_key(child) && !cant_tell.contains(child)) {
         cx.release_child(Sole(()), *child);
+        if *kind != Kind::Service {
+            to_end::nobodys(cx, *child, holder);
+        }
     }
     for (child, start) in starts {
         let is_its = start.holder == holder;
@@ -394,7 +399,7 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, children: &BTreeMap<ChildKey, termi
             }
         }
     }
-    to_end::listed(cx, holder, children);
+    to_end::listed(cx, holder, &children);
 }
 fn answered(cx: &mut Cx<'_>, child: ChildKey, fate: terminal::Fate) {
     use terminal::Fate;

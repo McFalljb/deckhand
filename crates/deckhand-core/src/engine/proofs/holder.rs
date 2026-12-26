@@ -2,7 +2,7 @@
 
 use deckhand_holder_wire::{
     ChildKey, Instance,
-    launch::{Confinement, Launch, Role, Size},
+    launch::{Confinement, Kind, Launch, Role, Size},
     message::{Code, ToHolder},
     record::Step,
 };
@@ -107,7 +107,10 @@ fn a_new_link_brings_all_that_there_is() {
     desk.does(|cx| cx.model.probe.forget("holder"));
     desk.attaches();
     let ran = Fate::Ran(io::ProcessId { pid: 1000, started: 1 });
-    let all = [terminal::News::Attached { holder: Instance([1; 16]), children: vec![(key(1), ran), (key(2), Fate::Starting)] }, terminal::News::Exited { child: key(1), exit: None }];
+    let all = [
+        terminal::News::Attached { holder: Instance([1; 16]), children: vec![(key(1), Kind::Terminal, ran), (key(2), Kind::Terminal, Fate::Starting)] },
+        terminal::News::Exited { child: key(1), exit: None },
+    ];
     assert_eq!(heard(&desk), all.map(|news| format!("{news:?}")));
 }
 

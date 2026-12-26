@@ -7,6 +7,7 @@ mod vt;
 use deckhand_holder_wire::{
     ChildKey, Instance,
     attach::Attached,
+    launch::Kind,
     message::{Code, ToCore, ToHolder},
     record::{ChildRecord, Process, Step},
 };
@@ -35,7 +36,7 @@ state! {
 #[derive(Debug, Clone)]
 pub enum News {
     /// There is a link to this holder, and these are all the children that it has.
-    Attached { holder: Instance, children: Vec<(ChildKey, Fate)> },
+    Attached { holder: Instance, children: Vec<(ChildKey, Kind, Fate)> },
     /// The link is gone. The children may live on.
     HolderGone,
     /// It can be told something large again.
@@ -85,7 +86,7 @@ fn says_whether_to_keep(cx: &mut Cx<'_>) {
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model.terminal.holder.insert((), it.instance);
     says_whether_to_keep(cx);
-    let children = it.children.iter().map(|(key, _, record)| (*key, fate(record))).collect();
+    let children = it.children.iter().map(|(key, kind, record)| (*key, *kind, fate(record))).collect();
     cx.tell(News::Attached { holder: it.instance, children });
     for (key, _, record) in &it.children {
         tell_end(cx, *key, record);

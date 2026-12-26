@@ -14,6 +14,8 @@
 //! | is away | its next list says it |
 //! | is gone for good: there is another one | nobody will ever know, until the machine was started anew, or the user goes on without knowing |
 //!
+//! **So is one that its holder lists, and that no start names:** an older store was put back.
+//!
 //! Not a service: it is meant to outlive its holder, and is found again by its lock.
 
 use std::{collections::BTreeMap, time::Duration};
@@ -87,6 +89,15 @@ pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey, start: &Start, so_long: Dur
     let is_known = matches!(which, Which::Is { .. });
     cx.model.launch.to_end.insert(child, which);
     if is_known { waits(cx, child, so_long) } else { stands(cx, child, Ending::NotSaid) }
+}
+/// This holder has it, and no start names it. (How it stands with it, `listed` says in the same unit.)
+pub(super) fn nobodys(cx: &mut Cx<'_>, child: ChildKey, holder: Instance) {
+    let to_end = &cx.model.launch.to_end;
+    if to_end.get(&child).is_none() && !to_end.unread().any(|it| it == child) {
+        let boot = cx.model.engine.boot().into();
+        cx.model.launch.to_end.insert(child, Which::NotSaid { holder: Some(holder), boot });
+        stands(cx, child, Ending::NotSaid);
+    }
 }
 fn stands(cx: &mut Cx<'_>, child: ChildKey, how: Ending) {
     cx.model.launch.endings.insert(child, how);

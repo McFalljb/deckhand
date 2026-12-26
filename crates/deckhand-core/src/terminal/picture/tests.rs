@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 use deckhand_holder_wire::launch::Size;
 use deckhand_protocol::text::Wall;
@@ -299,7 +299,7 @@ fn a_larger_window_shows_what_a_picture_has_left_out() {
         let (picture, lacks) = pictured(&mut vt, format, 3000);
         let mut it = drawn(&vt, format, &picture);
         let above = lacks.above.expect("it lacks many rows");
-        assert!(it.terminal().scrollback_rows() < 100 && above.whole <= it.terminal().total_rows() && above.whole + 3 > it.terminal().total_rows());
+        assert!(it.terminal().scrollback_rows() < 100 && above.whole <= it.terminal().scrollback_rows() && above.whole + 3 > it.terminal().scrollback_rows());
         let mut shows = |columns, rows| {
             for vt in [&mut vt, &mut it] {
                 let _ = vt.resize(cells(columns, rows), Read::Again).unwrap();
@@ -312,10 +312,27 @@ fn a_larger_window_shows_what_a_picture_has_left_out() {
             }
             says
         };
-        assert!(!shows(40, 10) && !shows(20, 5), "{format:?}");
-        assert_eq!(shows(40, 13), format == SnapshotFormat::Ghostty);
+        assert!(!shows(40, 10), "{format:?}");
+        assert_eq!([shows(20, 5), shows(40, 13)], [format == SnapshotFormat::Ghostty; 2]);
         assert!(shows(40, 200) && shows(200, 60));
     }
+    // What is on the screen can go: blank rows if the window gets lower, and all of it if the program clears it. Then as much
+    // comes down from above.
+    let mut said = BTreeSet::new();
+    for (blank, most, clears) in (0..16).flat_map(|blank| [60, 5000].into_iter().flat_map(move |most| ["", "\x1b[2J\x1b[H$ "].map(|clears| (blank, most, clears)))) {
+        let mut vt = new(cells(50, 16));
+        (0..90).for_each(|n| feed(&mut vt, format!("{n:03} {}\r\n", "x".repeat(70)).as_bytes())); // of two rows, or one at 81
+        feed(&mut vt, format!("\r\n\x1b[2J\x1b[H{}", "x".repeat(50 * (15 - blank) + 30)).as_bytes());
+        let (picture, lacks) = pictured(&mut vt, SnapshotFormat::Vt, most);
+        let mut it = drawn(&vt, SnapshotFormat::Vt, &picture);
+        for vt in [&mut vt, &mut it] {
+            feed(vt, clears.as_bytes());
+            let _ = vt.resize(cells(81, 8), Read::Again).unwrap();
+        }
+        said.insert((most, lacks.shows(&vt)));
+        assert!(lacks.shows(&vt) || shown(vt.terminal(), 8) == shown(it.terminal(), 8), "{blank} blank rows, {most}, {clears:?}: nobody says that something is missing");
+    }
+    assert_eq!(Vec::from_iter(said), [(60, true), (5000, false)]);
     // One with all of its rows lacks none, however large the window gets.
     assert_eq!(pictured(&mut vt, SnapshotFormat::Vt, PICTURE_FOR_BROWSER_MAX).1, Lacks::default());
 }

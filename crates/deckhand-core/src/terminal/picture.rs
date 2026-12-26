@@ -127,7 +127,8 @@ pub(super) struct Lacks {
     /// Older rows. A larger window shows rows from above again.
     above: Option<Above>,
 }
-/// Of a picture without the oldest rows: its columns and rows, and how many of its last rows are whole lines.
+/// Of a picture without the oldest rows: its columns and rows, and how many rows of whole lines it has above the screen. (Those on
+/// the screen don't count: once the program has cleared it, all that another size shows comes down from above.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Above {
     size: (u16, u16),
@@ -144,9 +145,9 @@ impl Lacks {
             lines: (is_text && it.has_torn_lines(ROWS_THAT_COME_BACK)).then(|| it.cols()),
             above: (!has_all).then(|| {
                 // (the first line can lack its beginning, and then its rest would be wrapped otherwise)
-                let (first, all) = (it.scrollback_rows() - above, it.total_rows());
+                let (first, end) = (it.scrollback_rows() - above, it.scrollback_rows());
                 let continues = |y: &usize| it.cell(PointSpace::Screen, Point { x: 0, y: *y as u32 }).is_some_and(|cell| cell.row_continues());
-                Above { size: (it.cols(), it.rows()), whole: all - (first..all).find(|y| !continues(y)).unwrap_or(all) }
+                Above { size: (it.cols(), it.rows()), whole: end - (first..end).find(|y| !continues(y)).unwrap_or(end) }
             }),
         }
     }
@@ -157,7 +158,7 @@ impl Lacks {
     }
 }
 impl Above {
-    /// Whether a window of this size can show more than the picture's last lines. In one that is wider a row takes several of
+    /// Whether a window of this size can show more than the picture has. In one that is wider a row takes several of
     /// the picture's: each of those but a line's last has text in all columns, or in all but one, if a wide letter came next.
     fn shows(self, columns: u16, rows: u16) -> bool {
         let before = self.size.0;

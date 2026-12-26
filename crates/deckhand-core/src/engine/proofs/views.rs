@@ -36,7 +36,7 @@ fn the_version_that_didnt_work_here_is_in_the_status() {
         let window = desk.window();
         let update = serde_json::json!({ "state": "up_to_date", "checks": true, "later": false, "signed": true });
         let mut status = serde_json::from_value(serde_json::json!({ "version": "1.0.0", "holder": "connected", "update": update, "offers": [] })).unwrap();
-        in_status(&See { model: &desk.core.model, who: &window.welcome.caller }, &mut status);
+        in_status(&See { model: &desk.core.model, who: &window.welcome.caller, client: None }, &mut status);
         assert_eq!(status.failed_version, failed);
     }
 }

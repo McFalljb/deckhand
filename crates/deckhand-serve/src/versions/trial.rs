@@ -63,31 +63,40 @@ pub struct About {
     #[serde(default)]
     goes_on: bool,
 }
-/// Why a version isn't started now.
+/// Why a version isn't started now, and what that costs it. `None`: nothing, since it can't be known now whether it could be.
 #[derive(Debug)]
-pub enum Not {
-    /// It can't be known now whether it could be.
-    Now(String),
-    /// Its program didn't do what it should. That is no better than a start that came to nothing.
-    Runs(String),
+pub struct Not {
+    pub why: String,
+    pub costs: Option<Step>,
+}
+impl Not {
     /// It can't work here.
-    Ever(String),
+    pub fn ever(why: String) -> Self {
+        Self { why, costs: Some(Step::CantWork) }
+    }
+}
+impl From<String> for Not {
+    fn from(why: String) -> Self {
+        Self { why, costs: None }
+    }
 }
 
 /// Whether this version is there as it was installed, and what it says of itself, within this time.
 pub fn ask(cores: &Cores, version: &str, within: Duration) -> Result<About, Not> {
-    check_folder(&cores.folder().join(version), version).map_err(|flaw| if flaw.is_unknown { Not::Now(flaw.why) } else { Not::Ever(flaw.why) })?;
+    check_folder(&cores.folder().join(version), version)?;
+    // (its program doesn't do what it should: that is no better than a start that came to nothing)
+    let fails = |why| Not { why: format!("its `check` {why}"), costs: Some(Step::Starts) };
     let mut command = Command::new(cores.program(version, places::CORE));
     command.arg("check");
     let said = run(command, &[], RunLimits { time: within, grace: GRACE, output: 1 << 16 }, &|| false).map_err(|e| match e {
-        RunError::TimedOut | RunError::Stopped => Not::Now(format!("its `check` takes longer than {within:?}")),
-        e => Not::Runs(format!("its `check` fails: {e}")),
+        RunError::TimedOut | RunError::Stopped => format!("its `check` takes longer than {within:?}").into(),
+        e => fails(format!("fails: {e}")),
     })?;
     if said.code != 0 {
-        return Err(Not::Runs(format!("its `check` fails ({}): {}", said.code, said.errors.trim())));
+        return Err(fails(format!("fails ({}): {}", said.code, said.errors.trim())));
     }
-    let about: About = serde_json::from_slice(&said.bytes).map_err(|e| Not::Runs(format!("its `check` says something odd: {e}")))?;
-    if about.goes_on { Ok(about) } else { Err(Not::Ever("it can't take the place of a core that runs".into())) }
+    let about: About = serde_json::from_slice(&said.bytes).map_err(|e| fails(format!("says something odd: {e}")))?;
+    if about.goes_on { Ok(about) } else { Err(Not::ever("it can't take the place of a core that runs".into())) }
 }
 
 #[cfg(test)]

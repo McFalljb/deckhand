@@ -32,7 +32,7 @@ use rustix::process::Pid;
 
 use crate::versions::{
     self,
-    trial::{self, Not, Step},
+    trial::{self, Step},
 };
 pub use answers::Found;
 use system::{Manager, System};
@@ -255,8 +255,8 @@ impl Launch<'_> {
         let Some((version, current)) = choice.and_then(|choice| Some((choice.on_trial()?.to_owned(), choice.current))) else { return Err(why) };
         let ask = |version: &str| trial::ask(&cores, version, self.until.saturating_duration_since(Instant::now()));
         let is_fine = match (ask(&version), ask(&current)) {
-            (Err(Not::Now(not) | Not::Runs(not) | Not::Ever(not)), _) => Err(not),
-            (Ok(_), Err(Not::Now(not))) => Err(format!("whether {current} could go on after it isn't known: {not}")),
+            (Err(not), _) => Err(not.why),
+            (Ok(_), Err(not)) if not.costs.is_none() => Err(format!("whether {current} could go on after it isn't known: {}", not.why)),
             (Ok(its), Ok(that)) if its.store != that.store => Err(format!("{current} couldn't read what it stores")),
             _ => trial::does(self.data, &version, Step::Starts),
         };

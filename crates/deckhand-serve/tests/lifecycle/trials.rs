@@ -385,6 +385,10 @@ fn while_nobody_can_count_the_current_one_serves() {
     assert_eq!((serves(&rig), rig.trial(), rig.starts().len()), (some(&one), tried(&two, 0), 2));
     assert!(said.contains(&format!("version {two} is on trial, but {one} serves this time. More: ")), "{said}");
     assert_eq!(rig.log("core.log").matches("another install is still at it").count(), 1, "{}", rig.log("core.log"));
+    // (with two names in turn the holder would count anew each time, and never give up)
+    let named = || rig.log("holder.log").lines().filter(|line| line.contains("this is started")).map(|line| line.contains(&two)).collect::<Vec<_>>();
+    rig.wait_until("the holder watches again", || named().len() == 3);
+    assert_eq!(named(), [false, true, true], "{}", rig.log("holder.log"));
     end(&rig);
     drop(install);
     rig.play(json!({ "trial": PATIENT }));
@@ -482,13 +486,15 @@ fn a_core_that_stood_still_didnt_hang() {
 }
 
 /// Cores of several data folders can have one runtime folder. This one hangs before it listens, and another one says no to all
-/// that it is asked, as to every program that it doesn't know.
+/// that it is asked, as to every program that it doesn't know. The holder is a new one, and has heard of this version only from the
+/// core before it. So that one waited until the holder watched.
 fn another_cores_answer_says_nothing_of_this_one() {
     let (rig, _, two) = with_two();
     rig.play(json!({ "cores": { &two: "is judged, and hangs" }, "trial": SHORT }));
-    let holder = rig.holder();
+    rig.kill(rig.holder());
     let mut core = Core::new(&rig);
     rig.wait_until("it is counted", || rig.trial() == tried(&two, 1));
+    let holder = rig.holder();
     // (which would start the next one)
     process::signal(holder, libc::SIGSTOP).unwrap();
     let other = sock::listen(&places::run_v2(&rig.run).join(places::CORE_SOCKET)).unwrap();
@@ -504,6 +510,9 @@ fn another_cores_answer_says_nothing_of_this_one() {
     // (macOS doesn't show whoever has hung up before they were let in)
     assert!(!asked.is_empty() || cfg!(target_os = "macos"), "it asks there");
     assert!(rig.log("core.log").contains("hasn't answered for 3s, so it is ended"), "{}", rig.log("core.log"));
+    drop(other);
+    process::signal(holder, libc::SIGCONT).unwrap();
+    rig.wait_until("the holder starts the next one", || rig.trial() == tried(&two, 2));
 }
 
 /// It is a child of the same process, whatever program that is by now.

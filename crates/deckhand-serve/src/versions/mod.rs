@@ -26,6 +26,7 @@ use rustix::process::Pid;
 
 use crate::launch::system::{Manager, System};
 use crate::launch::systemd;
+use trial::{Not, Step};
 
 pub use unused::{Users, remove_unused};
 
@@ -79,7 +80,7 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
         let copy = programs::copy(&parts, folder, LIMITS, Of::Deckhand).map_err(|why| format!("{from} can't be copied to {}: {why}", folder.display()))?;
         // (read back: what counts is what the disk has. The name is of all files, and of which of them can be run, so the copy is as
         // whole as what was looked at)
-        check_folder(&copy.path(), &version).map_err(|flaw| format!("the copy of {from} is no good, so nothing was installed: {}", flaw.why))?;
+        check_folder(&copy.path(), &version).map_err(|not| format!("the copy of {from} is no good, so nothing was installed: {}", not.why))?;
         copy.put(version.as_ref()).map_err(in_folder)?;
     }
     let mut notes = vec![];
@@ -236,32 +237,27 @@ fn after_use_previous(before: &Choice, from: Option<&str>) -> Result<Choice, Str
     }
 }
 
-/// What is wrong with an installed version.
-pub(crate) struct Flaw {
-    why: String,
-    /// It couldn't be read, and may be as whole as ever.
-    is_unknown: bool,
-}
-
 /// Whether an installed version is there as it was installed. An error: what is wrong with it.
 pub fn check(cores: &Cores, version: &str) -> Result<(), String> {
-    check_folder(&cores.folder().join(version), version).map_err(|flaw| flaw.why)
+    check_folder(&cores.folder().join(version), version).map_err(|not| not.why)
 }
 
-fn check_folder(folder: &Path, version: &str) -> Result<(), Flaw> {
-    let is = |why| Flaw { why, is_unknown: false };
+fn check_folder(folder: &Path, version: &str) -> Result<(), Not> {
     let all = [Part { from: folder.into(), to: String::new() }];
-    let files = programs::list(&all, LIMITS, Of::Deckhand).map_err(|e| Flaw { why: format!("{}: {e}", folder.display()), is_unknown: matches!(e.why, Why::Read(ReadError::Io(_))) })?;
+    let files = programs::list(&all, LIMITS, Of::Deckhand).map_err(|e| {
+        // (what couldn't be read may be as whole as ever)
+        Not { why: format!("{}: {e}", folder.display()), costs: (!matches!(e.why, Why::Read(ReadError::Io(_)))).then_some(Step::CantWork) }
+    })?;
     // (the version in the name may be another one than ours)
     let hash = files.hash().to_string();
     if version.rsplit_once('-').is_none_or(|(_, short)| short.len() != 12 || !hash.starts_with(short)) {
-        return Err(is(format!("{} was changed", folder.display())));
+        return Err(Not::ever(format!("{} was changed", folder.display())));
     }
     if cfg!(target_os = "macos") {
         let bundle = folder.join(places::BUNDLE);
         let decision = NotForked::proof().map_or(Decision::NoCode, |proof| check_file(&proof, &bundle, CORE_IDS));
         if decision != Decision::Allow {
-            return Err(is(format!("{} isn't signed as this Deckhand is ({})", bundle.display(), decision.odin_name())));
+            return Err(Not::ever(format!("{} isn't signed as this Deckhand is ({})", bundle.display(), decision.odin_name())));
         }
     }
     Ok(())

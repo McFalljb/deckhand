@@ -12,42 +12,36 @@
 mod judge;
 
 use std::{
-    convert::Infallible,
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs::File,
-    io::{self, ErrorKind},
+    io,
     mem::{self, ManuallyDrop},
     os::{
-        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use deckhand_holder_wire::{
-    Moment, Versions,
-    attach::Attaching,
-    frame::{Broken, Frame, measure},
-    limits::{DATA_MAX, HEADER_BYTES, WIRE},
-    message::{Supervise, ToCore, ToHolder},
-};
+use deckhand_files::sqlite::rows;
+use deckhand_holder_wire::Versions;
 use deckhand_os::{
-    framed::{Framed, Unreadable},
-    lock, machine,
+    lock,
     places::{self, CORE_SOCKET, Cores, run_v2},
-    poll, process,
+    process,
 };
 
 use crate::{
-    holder::{FIRST, Not, looks},
+    holder::{self, FIRST, looks},
     io::logs,
     launch::system::System,
+    link::Links,
     versions::{
         self,
-        trial::{self, Step, ask},
+        trial::{self, Not, Step, ask},
     },
 };
 pub use judge::{LIMITS, Limits};
@@ -76,136 +70,78 @@ pub fn handed_on(data: &Path) -> Option<(File, Option<OwnedFd>)> {
     Some((lock.into(), take(LINK_AT)))
 }
 
-/// Why the current version serves though another one is on trial.
-enum Stays {
-    Not(trial::Not),
-    /// It was counted, and then this process couldn't become it. That is a death like any other.
-    Dies(String),
-}
-impl From<String> for Stays {
-    fn from(why: String) -> Self {
-        Self::Not(trial::Not::Now(why))
-    }
-}
-
-/// For a core that has its lock and has begun nothing else. If another version is on trial, this process becomes
-/// that, and this never comes back. If it does, this core serves. An error: it can't, and ends.
+/// For a core that has its lock and has begun nothing else. If another version is on trial, this process becomes that, and this
+/// never comes back. If it does, this core serves. An error: it was counted, and this process couldn't become it. That is a death
+/// like any other, so this one ends.
 pub fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) -> Result<(), String> {
-    let cores = Cores::of(data);
-    let choice = cores.choice().ok().flatten();
+    let choice = Cores::of(data).choice().ok().flatten();
     let Some(choice) = choice.filter(|choice| versions::that_is_this(data).as_ref() == Some(&choice.current)) else { return Ok(()) };
     let Some(version) = choice.on_trial() else { return Ok(()) };
-    let Err(why) = becomes(system, run, data, version, lock);
-    let (step, why) = match why {
-        Stays::Dies(why) => return Err(why),
-        Stays::Not(trial::Not::Now(why)) => (None, why),
-        Stays::Not(trial::Not::Runs(why)) => (Some(Step::Starts), why),
-        Stays::Not(trial::Not::Ever(why)) => (Some(Step::CantWork), why),
+    let Not { why, costs } = match comes(system, run, data, version) {
+        Ok((words, link)) => {
+            let error = becomes(&words, lock, link, system.trial.answers_within);
+            return Err(format!("version {version} is on trial, but can't be started: {error}"));
+        }
+        Err(not) => not,
     };
+    TO_END.into_iter().for_each(process::let_through);
     logs::say(&format!("version {version} is on trial, but {} serves: {why}", choice.current));
-    if let Some(Err(why)) = step.map(|step| trial::does(data, version, step)) {
+    if let Some(Err(why)) = costs.map(|step| trial::does(data, version, step)) {
         logs::say(&format!("that can't be written down, so it is tried again: {why}"));
     }
     Ok(())
 }
 
-fn becomes(system: &System, run: &Path, data: &Path, version: &str, lock: &File) -> Result<Infallible, Stays> {
+/// Whether that version can take this one's place. If so, the holder watches and it is counted, and there is no way back from
+/// that: its program and what that is told, and the link to the holder.
+fn comes(system: &System, run: &Path, data: &Path, version: &str) -> Result<(Vec<CString>, Option<RawFd>), Not> {
     let cores = Cores::of(data);
-    let about = ask(&cores, version, SAYS_WITHIN).map_err(Stays::Not)?;
-    let never = |why: String| Err(Stays::Not(trial::Not::Ever(why)));
-    if about.store != deckhand_files::sqlite::rows::STEPS {
-        return never("it stores things in another way, and this version couldn't read them after it".into());
+    let about = ask(&cores, version, SAYS_WITHIN)?;
+    if about.store != rows::STEPS {
+        return Err(Not::ever("it stores things in another way, and this version couldn't read them after it".into()));
     }
     let program = cores.program(version, places::CORE);
-    // (it stays open for as long as this process lives, also if this core serves then: the holder would take its end for a crash)
-    let link = ManuallyDrop::new(is_watched(system, run, data, &program)?);
-    if let Some((_, wire)) = &*link
-        && about.holder_wire.shared(Versions { oldest: *wire, newest: *wire }).is_none()
-    {
-        return never(format!("it can't speak with the session holder that is there (version {wire} of its language)"));
-    }
-    let text = |text: &Path| CString::new(text.as_os_str().as_bytes()).map_err(|e| e.to_string());
-    let words = ["serve", "--run", "", "--data", "", "--goes-on"].map(Path::new);
-    let words = [&program, words[0], words[1], run, words[3], data, words[5]].map(text).into_iter().collect::<Result<Vec<_>, _>>()?;
-    let pointers: Vec<_> = words.iter().map(|word| word.as_ptr()).chain([std::ptr::null()]).collect();
+    let words: [&OsStr; 7] = [program.as_ref(), "serve".as_ref(), "--run".as_ref(), run.as_ref(), "--data".as_ref(), data.as_ref(), "--goes-on".as_ref()];
+    let words = words.into_iter().map(|word| CString::new(word.as_bytes())).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
 
-    // From here on a word to end waits for the one that comes, which gives its chance back
+    // From here on a word to end waits: for the one that comes, which gives its chance back, or until it is clear that none does
     TO_END.into_iter().for_each(process::hold_back);
-    match trial::does(data, version, Step::Starts) {
-        Ok(true) => {}
-        not => {
-            TO_END.into_iter().for_each(process::let_through);
-            return Err(not.err().unwrap_or_else(|| "something else was chosen just now".into()).into());
+    // The holder is told the name of the program that comes, so what another one did doesn't count against it. (The link stays open
+    // for as long as this process lives, also if this core serves then: the holder would take its end for a crash)
+    let links = Links::new().map_err(|e| e.to_string())?;
+    let link = ManuallyDrop::new(holder::Link::new(looks(system.clone(), run.into(), data.into(), None), &links, program.to_str().map(str::to_owned)));
+    let there = link.watches_the_next(FIRST);
+    link.notes().iter().for_each(|line| logs::say(line));
+    let there = there?;
+    match there {
+        Some((_, wire)) if about.holder_wire.shared(Versions { oldest: wire, newest: wire }).is_none() => {
+            return Err(Not::ever(format!("it can't speak with the session holder that is there (version {wire} of its language)")));
         }
+        // (that may be what the new version mends)
+        None => logs::say("there is no session holder that could watch over the next core"),
+        Some(_) => {}
     }
+    if !trial::does(data, version, Step::Starts)? {
+        return Err(Not::from(String::from("something else was chosen just now")));
+    }
+    Ok((words, there.map(|(link, _)| link)))
+}
+
+/// If this comes back, that went wrong, and nothing that this process has open is what it was.
+fn becomes(words: &[CString], lock: &File, link: Option<RawFd>, within: Duration) -> io::Error {
+    let pointers: Vec<_> = words.iter().map(|word| word.as_ptr()).chain([std::ptr::null()]).collect();
     // SAFETY: system calls without conditions, but for `execv`: its list ends with a null, and all that it points to lives here.
     // Everything that this process has open closes then, but for the two that get a number here: whatever had that is closed by it,
     // and isn't used any more, since this process ends if it comes back.
-    let error = unsafe {
+    unsafe {
         // (it ends the new one if that hangs before it can judge itself)
-        libc::alarm(system.trial.answers_within.as_secs().max(1) as libc::c_uint);
+        libc::alarm(within.as_secs().max(1) as libc::c_uint);
         let above = |fd: RawFd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, LINK_AT + 1);
-        let [lock, link] = [Some(lock.as_raw_fd()), link.as_ref().map(|(link, _)| link.as_fd().as_raw_fd())].map(|fd| fd.map(above));
-        if libc::dup2(lock.unwrap_or(-1), LOCK_AT) != -1 && link.is_none_or(|link| libc::dup2(link, LINK_AT) != -1) {
+        let (lock, link) = (above(lock.as_raw_fd()), link.map(above));
+        if libc::dup2(lock, LOCK_AT) != -1 && link.is_none_or(|link| libc::dup2(link, LINK_AT) != -1) {
             libc::execv(pointers[0], pointers.as_ptr());
         }
         io::Error::last_os_error()
-    };
-    Err(Stays::Dies(format!("version {version} is on trial, but {} can't be started: {error}", program.display())))
-}
-
-/// Has a holder watch: if whoever has this link goes without a word, it starts the current core. It is told the name of the program
-/// that comes, so what another one did doesn't count against it. With the version that both speak. `None`: there is no holder, and
-/// none can be started. (That may be what the new version mends.) An error: one is there, or may be, and can't be used.
-fn is_watched(system: &System, run: &Path, data: &Path, program: &Path) -> Result<Option<(Framed, u32)>, String> {
-    let until = Instant::now() + FIRST;
-    let system = System { limit: FIRST.min(system.limit), ..system.clone() };
-    let there = match looks(system, run.into(), data.into(), None)(true, &mut |line| logs::say(&line)) {
-        Ok(there) => there.ok_or("there is no session holder")?,
-        Err(Not::IsNone(why)) => {
-            logs::say(&format!("there is no session holder that could watch over the next core: {why}"));
-            return Ok(None);
-        }
-        Err(Not::IsAway(why)) => return Err(why),
-    };
-    let odd = |what: &str| format!("the session holder {what}");
-    let clock = || Moment(machine::awake());
-    let mut link = Framed::new(there.link, HEADER_BYTES, HEADER_BYTES + DATA_MAX, HEADER_BYTES + DATA_MAX).map_err(|e| e.to_string())?;
-    let say = |link: &mut Framed, words: ToHolder<'_>| {
-        let mut frame = vec![];
-        words.put(&mut frame).map_err(|why| why.1.to_string())?;
-        // (so little always goes at once)
-        if link.outgoing.add(&frame) && link.flush().is_ok_and(|all| all) { Ok(()) } else { Err(odd("doesn't read what it is told")) }
-    };
-    say(&mut link, ToHolder::Hello { wire: WIRE, secret: None })?;
-    let (mut attaching, mut wire) = (Attaching::new(WIRE, clock()), None);
-    loop {
-        match link.fill() {
-            Ok(0) => return Err(odd("has closed the link")),
-            Ok(_) => {}
-            Err(e) if [ErrorKind::WouldBlock, ErrorKind::Interrupted].contains(&e.kind()) => {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(odd("doesn't answer"));
-                }
-                poll::wait(&[poll::Want { name: (), fd: link.as_fd(), read: true, write: false }], Some(left)).map_err(|e| e.to_string())?;
-                continue;
-            }
-            Err(e) => return Err(odd(&format!("can't be heard: {e}"))),
-        }
-        let Some(message) = link.next(|header| measure(header).map_err(|Broken| Unreadable::TooLong)).map_err(|_| odd("says what is no message"))? else { continue };
-        let frame = Frame::parse(message.bytes, message.descriptor.is_some());
-        let said = frame.as_ref().ok().and_then(|frame| ToCore::read(frame).ok()).ok_or_else(|| odd("says what is no message"))?;
-        match (wire, said) {
-            (Some(wire), ToCore::Supervision(_)) => return Ok(Some((link, wire))),
-            (Some(_), _) => {}
-            (None, said) => {
-                if let Some(attached) = attaching.take(said, clock()).map_err(|why| odd(&format!("doesn't let this core in: {why:?}")))? {
-                    wire = Some(attached.wire);
-                    say(&mut link, ToHolder::Supervise(Supervise::Watch { program: program.to_str().ok_or("its path isn't text")? }))?;
-                }
-            }
-        }
     }
 }
 

@@ -446,6 +446,26 @@ fn a_group_is_taken_back_whole_or_not_at_all() {
     assert_eq!((now, now.undo.len(), page.copy.as_str()), (&before, 1, "\r\nz"));
 }
 
+/// Whoever types counts their own steps. Others can take away all that one did before it arrives: then it is still that step which an
+/// undo takes back, and not the one before it.
+#[test]
+fn a_step_of_which_nothing_is_left_is_still_a_step() {
+    let mut desk = desk_with("a.md", "ab");
+    let (mut page, mut other) = (Page::window(&mut desk, "a.md"), Page::browser(&mut desk, "a.md"));
+    page.types(&mut desk, one(0, 0, "x"), Some(1));
+    page.types(&mut desk, vec![], Some(2));
+    for (redo, text) in [(false, "xab"), (false, "ab"), (true, "xab"), (true, "xab")] {
+        assert!(page.undoes(&mut desk, redo), "{redo}, {text}");
+        assert_eq!(page.copy, text);
+    }
+    assert!(!page.undoes(&mut desk, true), "there is no third");
+    other.reads(&mut desk);
+    assert_eq!(other.copy, "xab");
+    // Without a step of its own it would be nothing at all.
+    let now = page.rev;
+    assert_eq!(is_as_before(&mut desk, &mut page, &mut other, vec![], now), ErrorCode::BadArguments);
+}
+
 #[test]
 fn only_so_many_edits_are_remembered() {
     let mut desk = desk_with("a.md", "");
@@ -929,7 +949,7 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
                 let is_redo = matches!(does, Does::Redo);
                 let row = cx.model.docs.doc(doc).unwrap();
                 let theirs = |stack: &Stack| stack.iter().rev().find(|it| it.whose == author(who).whose).map(|it| it.revs.first() > row.oldest.get());
-                let (can, rev) = (theirs(if is_redo { &row.redo } else { &row.undo }), row.rev);
+                let can = theirs(if is_redo { &row.redo } else { &row.undo });
                 let from = if is_redo { &mut redo } else { &mut undo };
                 let last = from.iter().rposition(|it| it.who == who);
                 assert_eq!(can.is_some(), last.is_some());
@@ -942,10 +962,8 @@ fn each_text(cx: &mut Cx<'_>, steps: &[(u32, Does)], far: &[Vec<(u32, Does)>], s
                     assert!(more(&came, shows).is_empty() && more(&went, hides).is_empty(), "what is somebody else's stays as it is: {before} -> {after}");
                     assert!(forgot || more(hides, &after) == *hides, "all of it goes: {before} -> {after}");
                     seen[usize::from(is_redo)] += usize::from(before != after);
-                    seen[2] += usize::from(cx.model.docs.doc(doc).unwrap().rev == rev);
-                    if cx.model.docs.doc(doc).unwrap().rev > rev {
-                        (if is_redo { &mut undo } else { &mut redo }).push(Mine { group: 0, ..it });
-                    }
+                    seen[2] += usize::from(before == after);
+                    (if is_redo { &mut undo } else { &mut redo }).push(Mine { group: 0, ..it });
                 }
             }
         }

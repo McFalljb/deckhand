@@ -70,7 +70,8 @@ args! {
 // ---- documents
 checked! {
     /// Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are
-    /// undone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
+    /// undone together. `changes` can be none if it has one: others took away all that this step did, and an undo
+    /// behind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
     /// was taken.
     pub struct DocEdit { doc: DocId, base_rev: Count, changes: Vec<DocChange> ; group: Serial }
     /// An image the document shows, by the text that names it there. See `image`.

@@ -1528,7 +1528,8 @@ export type DocCompareReply = { with: CompareWith, text: Streamed, };
 export type DocDecision = { doc: DocId, rev: Count, then: UnsavedFate, };
 /**
  * Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are
- * undone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
+ * undone together. `changes` can be none if it has one: others took away all that this step did, and an undo
+ * behind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
  * was taken.
  */
 export type DocEdit = { doc: DocId, base_rev: Count, changes: Array<DocChange>, group?: Serial, };

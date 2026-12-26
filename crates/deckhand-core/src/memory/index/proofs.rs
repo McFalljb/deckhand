@@ -1302,7 +1302,8 @@ proptest! {
 /// The same of a packed one, of which a step reads several parts: another text comes in its place between any two of them.
 #[test]
 fn a_packed_chat_is_never_put_together_of_two() {
-    let text = |word: usize| packed((Written::more(9, &[word], 0, true) + &Written::more(9, &[word], 3, false).repeat(3)).as_bytes());
+    // (so long that the last step still reads something of the file, and not only its end)
+    let text = |word: usize| packed((Written::more(9, &[word], 0, true) + &Written::more(9, &[word], 8, false)).as_bytes());
     let both = ["alpha", "gamma"];
     for call in 0.. {
         let mut desk = a_world();

@@ -64,8 +64,6 @@ uses() { # RULE PATTERN LIST PATHSPEC...: how often each file has PATTERN is wha
 }
 uses pre_exec 'pre_exec *\(|::pre_exec' '
 1 window/crates/deckhand-app-tab/src/process.rs
-1 window/crates/deckhand-core-client/src/launch.rs
-1 window/crates/deckhand-core-client/src/login_env.rs
 ' 'crates/*.rs' 'window/*.rs' ':!crates/*/tests/*' ':!window/crates/*/tests/*'
 uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 1 crates/deckhand-os/src/places.rs
@@ -73,9 +71,9 @@ uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 1 window/crates/deckhand-browser/src/files.rs
 1 window/crates/deckhand-core-client/src/client.rs
 10 window/crates/deckhand-core-client/src/ctl.rs
-10 window/crates/deckhand-core-client/src/env.rs
+7 window/crates/deckhand-core-client/src/env.rs
 1 window/crates/deckhand-core-client/src/launch.rs
-3 window/crates/deckhand-core-client/src/login_env.rs
+1 window/crates/deckhand-core-client/src/login_env.rs
 2 window/crates/deckhand-core-client/src/paths.rs
 2 window/src/autotest.rs
 1 window/src/surfaces.rs

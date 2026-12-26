@@ -10,7 +10,7 @@
 //! - [`client`]: the dial, the framed hello, the skew handover and the reconnect policy.
 //! - [`supervise`]: the question to the holder's supervisor when no core comes up.
 //! - [`login`]: a core from an ended GUI login (#202); [`successor`]: an update's successor secret.
-//! - [`login_env`]: the login shell's environment for a GUI launch.
+//! - [`login_env`]: the login shell's environment for a window opened from the Dock; [`run`]: one run of a program that answers.
 
 pub mod args;
 pub mod env;
@@ -33,6 +33,8 @@ pub mod paths;
 #[path = "../../tests/program.rs"]
 mod program;
 #[cfg(unix)]
+pub mod run;
+#[cfg(unix)]
 pub mod successor;
 #[cfg(unix)]
 pub mod supervise;
@@ -40,19 +42,16 @@ pub mod supervise;
 #[cfg(unix)]
 pub use client::{Dial, DialError, Link, Reconnect, Turn};
 
-/// login_env_startup (main.odin, after the arguments): a GUI launch takes the login shell's
-/// environment. Returns what it decided (the env itself is applied to this process).
+/// Gives this process the user's environment, if it was opened from the Dock or the like.
 ///
 /// # Safety
-/// Call before any other thread starts: it sets the process environment.
+/// No other thread runs yet: it sets the environment of the process.
 #[cfg(unix)]
 pub unsafe fn login_env_startup(test_hooks: bool) -> login_env::LoginEnv {
-    let env = env::Env::process(test_hooks);
-    let inherited = env.all();
-    // SAFETY: getppid has no preconditions.
-    let ppid = unsafe { libc::getppid() };
-    let l = login_env::startup(&env, &inherited, ppid, &login_env::ask);
-    // SAFETY: the caller guarantees no other thread runs.
-    unsafe { login_env::apply(&l.env) };
-    l
+    let now = login_env::of_this_process();
+    let parent = std::os::unix::process::parent_id() as i32;
+    let login = login_env::startup(&env::Env::process(test_hooks), &now, parent, &|shell, with| login_env::ask(shell, with, login_env::WITHIN));
+    // SAFETY: as the caller says, and asking has begun no thread.
+    unsafe { login_env::apply(&login.env) };
+    login
 }

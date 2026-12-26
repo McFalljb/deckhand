@@ -14,16 +14,19 @@
 //! file).
 
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use deckhand_os::process;
+use deckhand_os::start::Start;
+use deckhand_protocol::environment::is_claudes;
 
 use crate::env::{Env, Hook};
-use crate::login_env::{self, Vars};
 use crate::paths::{CORE_LOG, HOLDER_BIN};
+use crate::run::{Variables, run};
 
 /// How long `install` and `launch` may take (the launchd launch waits for the core's ready socket).
 pub const CORE_TOOL_WAIT: Duration = Duration::from_secs(20);
@@ -33,11 +36,11 @@ pub use crate::env::env_tab_dropped;
 /// A separate core's environment (core_launch_env): ours without what Deckhand sets for its tabs,
 /// jobs and control callers; from a tab (`--ctl`), Claude Code's settings go too. gui: this window
 /// asked the login shell at its launch, so its core's refresh asks it too.
-pub fn core_launch_env(env: &[(String, String)], from_tab: bool, gui: bool) -> Vars {
-    let mut out: Vars = login_env::strip_claude(env, from_tab).into_iter().filter(|(k, _)| !env_tab_dropped(k)).collect();
+pub fn core_launch_env(env: &Env, from_tab: bool, gui: bool) -> Variables {
+    let goes = |name: &str| is_claudes(name) || env_tab_dropped(name) || from_tab && name.starts_with("CLAUDE_");
+    let mut out: Variables = env.all().into_iter().filter(|(name, _)| !goes(name)).map(|(name, value)| (name, value.into())).collect();
     if gui && !from_tab {
-        out.retain(|(k, _)| k != "DECKHAND_GUI_LAUNCH");
-        out.push(("DECKHAND_GUI_LAUNCH".into(), "1".into()));
+        out.insert("DECKHAND_GUI_LAUNCH".into(), "1".into());
     }
     out
 }
@@ -50,39 +53,15 @@ pub fn bundle_of(bin: &Path) -> Option<PathBuf> {
     (macos.file_name()? == "MacOS" && contents.file_name()? == "Contents" && app.extension()? == "app").then(|| app.to_path_buf())
 }
 
-/// Runs a core tool to its end (at most `wait`): its stdout, or why it failed.
-fn run_tool(cmd: &mut Command, wait: Duration) -> Result<String, String> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
-    let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    let o = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        s
-    });
-    let e = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = err.read_to_string(&mut s);
-        s
-    });
-    let start = Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
-            break st;
-        }
-        if start.elapsed() > wait {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{:?} did not finish within {} s", cmd.get_program(), wait.as_secs()));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let (out, err) = (o.join().unwrap_or_default(), e.join().unwrap_or_default());
-    if status.success() {
-        Ok(out)
-    } else {
-        let why = err.lines().last().unwrap_or("").trim().to_string();
-        Err(if why.is_empty() { format!("{:?} exited with {status}", cmd.get_program()) } else { why })
+/// Runs a core tool to its end: its stdout, or why it failed.
+fn run_tool(bin: &Path, arguments: &[&Path], environment: &Variables) -> Result<String, String> {
+    let arguments: Vec<_> = arguments.iter().map(|argument| argument.as_os_str()).collect();
+    let said = run(bin, &arguments, environment, true, CORE_TOOL_WAIT)?;
+    if said.exit.code == Some(0) {
+        return Ok(String::from_utf8_lossy(&said.out).into_owned());
     }
+    let errors = String::from_utf8_lossy(&said.errors);
+    Err(errors.lines().last().map(str::trim).filter(|why| !why.is_empty()).map_or_else(|| format!("{} failed", bin.display()), str::to_owned))
 }
 
 /// What to run for a separate core (core_install): bin itself in test mode, or for a bare
@@ -96,7 +75,7 @@ pub fn core_install(bin: &Path, data: &Path, env: &Env) -> Result<PathBuf, Strin
     if bundle_of(&holder).is_none() {
         return Ok(bin.to_path_buf()); // a bare development build: run in place
     }
-    let out = run_tool(Command::new(bin).arg("install").arg("--data").arg(data), CORE_TOOL_WAIT)?;
+    let out = run_tool(bin, &["install".as_ref(), "--data".as_ref(), data], &core_launch_env(env, false, false))?;
     let path = out.lines().map(str::trim).rfind(|l| !l.is_empty()).ok_or("deckhand-core-serve install printed no path")?;
     let p = PathBuf::from(path);
     if !p.is_absolute() || !p.is_file() {
@@ -130,12 +109,10 @@ pub fn launch_way(env: &Env, spec: &LaunchSpec<'_>) -> LaunchWay {
 
 /// Starts a separate core for run and data. Direct: the pid.
 pub fn core_launch(bin: &Path, run: &Path, data: &Path, env: &Env, spec: &LaunchSpec<'_>) -> Result<Option<u32>, String> {
-    let child_env = core_launch_env(&env.all(), spec.from_tab, spec.gui);
+    let child_env = core_launch_env(env, spec.from_tab, spec.gui);
     match launch_way(env, spec) {
         LaunchWay::Launcher => {
-            let mut cmd = Command::new(bin);
-            cmd.arg("launch").arg("--run").arg(run).arg("--data").arg(data).env_clear().envs(child_env.iter().map(|(k, v)| (k, v)));
-            run_tool(&mut cmd, CORE_TOOL_WAIT).map(|_| None)
+            run_tool(bin, &["launch".as_ref(), "--run".as_ref(), run, "--data".as_ref(), data], &child_env).map(|_| None)
         }
         LaunchWay::Direct => launch_direct(bin, run, data, &child_env, spec.secret).map(Some),
     }
@@ -168,51 +145,44 @@ pub fn client_core_launch_with(exe: &Path, run: &Path, data: &Path, env: &Env, s
 
 /// holder_launch_direct for `serve`: a session of its own, signals at their defaults, stdin the
 /// secret's pipe (or /dev/null), stdout and stderr appended to <run>/core.log (0600).
-pub fn launch_direct(bin: &Path, run: &Path, data: &Path, env: &[(String, String)], secret: Option<&str>) -> Result<u32, String> {
+pub fn launch_direct(bin: &Path, run: &Path, data: &Path, env: &Variables, secret: Option<&str>) -> Result<u32, String> {
+    let failed = |e: io::Error| format!("cannot start {}: {e}", bin.display());
     let log = OpenOptions::new().create(true).append(true).mode(0o600).open(run.join(CORE_LOG)).map_err(|e| format!("cannot open {}: {e}", run.join(CORE_LOG).display()))?;
-    let log2 = log.try_clone().map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(bin);
-    cmd.arg("serve").arg("--run").arg(run).arg("--data").arg(data);
-    if secret.is_some() {
-        cmd.arg("--secret-stdin");
-    }
-    cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(if secret.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(log).stderr(log2);
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        #[expect(clippy::disallowed_methods, reason = "goes when this start moves to posix_spawn (docs/plans/rust-core-rewrite.md, W2-F)")]
-        cmd.pre_exec(|| {
-            libc::setsid();
-            let mut none: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut none);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", bin.display()))?;
-    if let Some(s) = secret {
-        let mut line = format!("{s}\n").into_bytes();
-        let wrote = child.stdin.take().map(|mut i| i.write_all(&line));
+    let (input, mut tells) = io::pipe().map_err(failed)?;
+    let arguments = ["serve".as_ref(), "--run".as_ref(), run.as_os_str(), "--data".as_ref(), data.as_os_str(), "--secret-stdin".as_ref()];
+    let environment: Vec<_> = env.iter().map(|(name, value)| (name.as_str(), value.as_os_str())).collect();
+    let start = Start {
+        program: bin,
+        arguments: if secret.is_some() { &arguments } else { &arguments[..5] },
+        environment: &environment,
+        folder: Path::new("/"),
+        input: input.as_fd(), // (without a secret nobody writes to it: its end)
+        output: log.as_fd(),
+        errors: log.as_fd(),
+    };
+    let pid = start.alone().map_err(failed)?;
+    let told = secret.is_none_or(|secret| {
+        let mut line = format!("{secret}\n").into_bytes();
+        let wrote = tells.write_all(&line);
         line.fill(0); // the secret's copy goes
-        if !matches!(wrote, Some(Ok(()))) {
-            let _ = child.kill();
-            return Err("cannot hand the core its secret".into());
-        }
-    }
-    let pid = child.id();
-    // reaped when it exits (it outlives this window as a rule: its own session)
-    std::thread::spawn(move || {
-        let _ = child.wait();
+        wrote.is_ok()
     });
-    Ok(pid)
+    if !told {
+        let _ = process::signal_group(pid, libc::SIGKILL);
+    }
+    // reaped when it exits (it outlives this window as a rule: its own session)
+    std::thread::spawn(move || rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty()));
+    if !told {
+        return Err("cannot hand the core its secret".into());
+    }
+    Ok(pid.as_raw_nonzero().get() as u32)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::time::Instant;
 
-    fn vars(pairs: &[(&str, &str)]) -> Vars {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
-    }
+    use super::*;
 
     // An update's relaunch helper waits on successor.sock: the core this window launches gets
     // its secret on stdin (`serve --secret-stdin`), taken over a real Unix socket.
@@ -268,19 +238,21 @@ mod tests {
 
     #[test]
     fn launch_env_scrubs_what_a_tab_sets() {
-        let env = vars(&[
-            ("HOME", "/h"),
-            ("DECKHAND_TOKEN", "t"),
-            ("PI_DESK_SOCKET", "s"),
-            ("DECKHAND_CEF_SHARED_TEXTURE", "0"),
-            ("DECKHAND_SIGN_IDENTITY", "me"),
-            ("CLAUDECODE", "1"),
-            ("CLAUDE_CONFIG_DIR", "/c"),
-        ]);
-        let out = core_launch_env(&env, false, true);
-        assert_eq!(out, vars(&[("HOME", "/h"), ("DECKHAND_CEF_SHARED_TEXTURE", "0"), ("DECKHAND_SIGN_IDENTITY", "me"), ("CLAUDE_CONFIG_DIR", "/c"), ("DECKHAND_GUI_LAUNCH", "1")]));
-        let from_tab = core_launch_env(&env, true, true);
-        assert!(!from_tab.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR" || k == "DECKHAND_GUI_LAUNCH"));
+        let env = Env::fixed(
+            false,
+            &[
+                ("HOME", "/h"),
+                ("DECKHAND_TOKEN", "t"),
+                ("PI_DESK_SOCKET", "s"),
+                ("DECKHAND_CEF_SHARED_TEXTURE", "0"),
+                ("DECKHAND_SIGN_IDENTITY", "me"),
+                ("CLAUDECODE", "1"),
+                ("CLAUDE_CONFIG_DIR", "/c"),
+            ],
+        );
+        let names = |from_tab| core_launch_env(&env, from_tab, true).into_keys().collect::<Vec<_>>();
+        assert_eq!(names(false), ["CLAUDE_CONFIG_DIR", "DECKHAND_CEF_SHARED_TEXTURE", "DECKHAND_GUI_LAUNCH", "DECKHAND_SIGN_IDENTITY", "HOME"]);
+        assert_eq!(names(true), ["DECKHAND_CEF_SHARED_TEXTURE", "DECKHAND_SIGN_IDENTITY", "HOME"]);
         // a test's hooks reach the core it starts (its data and runtime dirs)
         assert!(!env_tab_dropped("DECKHAND_DATA_DIR") && !env_tab_dropped("DECKHAND_SCRIPT"));
     }

@@ -152,10 +152,10 @@ pub fn login_own_current(env: &Env) -> bool {
         }
         // SAFETY: getuid has no preconditions.
         let domain = format!("gui/{}", unsafe { libc::getuid() });
-        let vars: Vec<(String, String)> = std::env::vars().collect();
         // an ended login: launchctl fails (141) and prints no security context
-        let Some(out) = crate::login_env::run(&["/bin/launchctl", "print", &domain], Duration::from_secs(5), &vars) else { return false };
-        launchctl_gui_asid(&String::from_utf8_lossy(&out)) == Some(me.asid)
+        let arguments = ["print", &domain].map(std::ffi::OsStr::new);
+        let said = crate::run::run(Path::new("/bin/launchctl"), &arguments, &crate::login_env::of_this_process(), false, Duration::from_secs(5));
+        said.is_ok_and(|said| launchctl_gui_asid(&String::from_utf8_lossy(&said.out)) == Some(me.asid))
     }
     #[cfg(not(target_os = "macos"))]
     false

@@ -19,9 +19,9 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 filter = 'test(/^killed_at_any_step_(beside|without)_a_holder$/)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
-# the whole matrix of who may do what, in eight parts, minutes each (only when they are asked for)
+# the whole matrix of who may do what, in eight parts, and whoever agents start in four steps: minutes each (only when they are asked for)
 [[profile.default.overrides]]
-filter = 'test(/::the_whole_[1-8]$/)'
+filter = 'test(/::the_whole_[1-8]$|_after_four_steps$/)'
 slow-timeout = { period = "60s", terminate-after = 30 }
 
 # it tries again who is late, and says so

@@ -198,6 +198,10 @@ impl Hand {
     fn has(&self, agent: AgentId) -> bool {
         launch::may_run(self.desk.model(), self.child(agent)) == MayRun::Yes
     }
+    /// The same, and nobody has heard yet that it is over.
+    fn speaks(&self, agent: AgentId) -> bool {
+        self.has(agent) && !matches!(activity::does(self.desk.model(), agent), None | Some((ActivityState::Exited(_), _)))
+    }
     fn shown(&mut self, tab: TabId) -> Option<AgentTab> {
         assert!(self.desk.hears(&mut self.window).is_empty());
         let TabShows::Agent(it) = &self.window.views.views().tabs.as_ref().unwrap().0.get(&tab)?.shows else { panic!("not an agent's") };
@@ -1675,7 +1679,7 @@ impl Hand {
                 self.window = looks(&mut self.desk);
                 return;
             }
-            (Now::Turn(begins), Some(it)) if harness::started(self.desk.model(), it.2).is_some() && self.has(it.2) => {
+            (Now::Turn(begins), Some(it)) if harness::started(self.desk.model(), it.2).is_some() && self.speaks(it.2) => {
                 self.turn(it.2, begins);
                 return self.is_kept(it.2);
             }

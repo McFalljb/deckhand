@@ -900,10 +900,13 @@ impl Desk {
         self.there.0.borrow_mut().holder.dies();
         self.turn(Event::Holder(FromHolder::Gone));
     }
-    /// The holder does something, and the core hears each of its frames.
+    /// The holder does something, and the core hears each of its frames if there is a link. (Else the next list says it.)
     pub fn holder(&mut self, does: impl FnOnce(&mut holder::Scripted) -> Vec<Vec<u8>>) {
-        let said = does(&mut self.there.0.borrow_mut().holder);
-        said.into_iter().for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));
+        let (said, linked) = {
+            let holder = &mut self.there.0.borrow_mut().holder;
+            (does(holder), holder.linked)
+        };
+        said.into_iter().filter(|_| linked).for_each(|frame| self.turn(Event::Holder(FromHolder::Said(frame))));
     }
 
     // ---- clients

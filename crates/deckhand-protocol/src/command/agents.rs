@@ -5,14 +5,14 @@ use std::collections::BTreeMap;
 use super::{desk::StartSize, library::Speaker};
 use crate::{
     activity::{Exit, NonEmpty},
-    agent::{AgentRef, AgentRow, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
+    agent::{AgentRef, AgentRow, ConversationFact, Fact, News, TaskRow, WaitFor, Watched, WatchedFor},
     caller::{Caller, Placement},
     id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, ProjectId, RuleId, SessionId, TabId},
     json::Json,
     macros::{args, choice, union, wire},
-    number::{Count, Serial},
+    number::{Count, Positive, Serial},
     policy::Bounds,
-    text::{AccountName, FileArg, HarnessId, HostPath, Line, Text, Wall},
+    text::{AccountName, FileArg, HarnessId, HostPath, Line, SomeText, Text, Wall},
     view::Mark,
     which::{OneTab, OrAll, Place},
 };
@@ -35,14 +35,17 @@ args! {
     /// A session of its own in a project. Without one: a chat.
     pub struct AsSession { ; project: ProjectId }
 
-    /// `prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had.
-    pub struct AgentResume { what: Ended ; prompt: Text, model: Line, size: StartSize }
+    /// `prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had. `pick_model`: its
+    /// model chooser opens once it is up.
+    pub struct AgentResume { what: Ended ; prompt: Text, model: Line, pick_model: bool, size: StartSize }
     pub struct AgentStop { agent: AgentRef }
-    /// `pick_model`: its model chooser opens once it is up. `losing_work`: it was seen to be at work.
-    pub struct AgentRestart { which: AgentSet ; pick_model: bool, losing_work: bool }
+    /// Ends one that runs, and starts it anew where it was. One that has ended goes on with `agent.resume`.
+    /// `losing_work`: it was seen to be at work. Scripts and plugins restart several at once and no certain one, and the user
+    /// is asked each time.
+    pub struct AgentRestart { which: AgentSet ; losing_work: bool }
     /// Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is
     /// enough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a
-    /// harness that can't.
+    /// harness that can't. The user is asked as their settings say, and each time before an agent has several others do it.
     pub struct AgentReload { which: AgentSet }
     /// Puts an offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
     /// of it is dropped, and the other offers stay.
@@ -81,8 +84,9 @@ union! {
     "kind"
     /// What goes on.
     pub enum Ended {
-        /// It stays what it was: in its place, its parent's child if it was one, on its account, and with the rights it
-        /// had, never more. One that still runs is refused (`still_running`).
+        /// It stays what it was: in its tab, its parent's child if it was one, on its account, with its flags and its model,
+        /// and with the rights it had, never more. Without a conversation to go on with it begins anew. One that still
+        /// runs is refused (`still_running`).
         Agent(OneAgent) = "agent",
         Conversation(EndedConversation) = "conversation",
     }
@@ -104,8 +108,8 @@ args! {
     /// `wake`: it starts a turn if it is idle. `expects_reply`: the reply can be waited for. `conversation` and
     /// `folder`: what the sender takes it to be at; if it isn't any more, nothing is sent. Without `expires_ms`, one that
     /// expects a reply waits two minutes for it, and any other until it is read.
-    pub struct AgentSend { to: AgentRef, text: Text ; wake: bool, expects_reply: bool, expires_ms: Count, images: Vec<ImageData>, conversation: ConversationId, folder: FileArg }
-    pub struct AgentReply { mail: MailId, text: Text }
+    pub struct AgentSend { to: AgentRef, text: SomeText ; wake: bool, expects_reply: bool, expires_ms: Positive, images: Vec<ImageData>, conversation: ConversationId, folder: FileArg }
+    pub struct AgentReply { mail: MailId, text: SomeText }
     /// `tail`: how many of the last entries of its conversation to add, for whoever wants to see what it did.
     pub struct AgentStatus { agent: AgentRef ; tail: u32 }
     pub struct AgentList { ; project: ProjectId }
@@ -125,8 +129,8 @@ args! {
     /// Ends when something in `any` did, and gives everything that finished since the caller's last wait.
     /// `seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`
     /// of the same caller takes its place, and it ends with `cancelled`.
-    pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: Count, seen: Count }
-    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: Count }
+    pub struct Wait { ; any: Vec<WaitFor>, timeout_ms: Positive, seen: Count }
+    pub struct AskUser { question: Text ; options: Vec<AskOption>, several: bool, free_text: bool, timeout_ms: Positive }
     pub struct AskOption { label: Line ; about: Line }
     /// The picture's bytes in base64.
     pub struct ImageData { mime: Line, data: String }
@@ -249,9 +253,26 @@ wire! {
 // ---- what an integration says and shows
 args! {
     /// `began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one
-    /// can come after a later one. Of each thing the newest word counts, and the end of a task also if it comes before its
-    /// beginning (`activity`).
-    pub struct AgentReport { facts: Vec<Fact> ; began: Serial }
+    /// can come after a later one. Of each thing the newest word counts, and a task whose end comes before its
+    /// beginning is never shown (`activity`).
+    /// `takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness
+    /// that can't be sent anything. An integration with a link doesn't say it, since it is sent notices.
+    /// **Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over
+    /// another link is refused with `not_now`, and nothing of it counts.
+    /// **A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program
+    /// end. What isn't answered by then is gone with the program.
+    ///
+    /// **For whoever writes an integration:**
+    ///
+    /// 1. One hook is one report, and what it saw stands in it in the order in which it happened.
+    /// 2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is
+    ///    left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.
+    /// 3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.
+    ///    Its agent starts nobody in it before that.
+    /// 4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.
+    ///    A list of what runs in the background alone (`SubagentStop`) says `background`.
+    /// 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
+    pub struct AgentReport { facts: Vec<Fact> ; conversation: ConversationFact, began: Serial, takes_news: bool }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }
     /// `row` and `action`: by the ids the panel gave them.
@@ -300,8 +321,10 @@ wire! {
     /// All that are open, and the last 50 of the others. The oldest first.
     pub struct ActionItemListReply { items: Vec<ActionItem> }
     /// For the integration that told it: the title the user gave the conversation, and the status line of their
-    /// own that Deckhand's stands in for.
-    pub struct ReportReply { ; title: Line, status_line: Text }
+    /// own that Deckhand's stands in for. `news`: what the agent hasn't been shown, for a hook that `takes_news`. Once the hook
+    /// has printed it, it says so on the same link (`news.seen`), or all of it comes again. `context`: what an agent is told
+    /// when its conversation begins or goes on and after each compaction, in the answer to the report that says so.
+    pub struct ReportReply { ; title: Line, status_line: Text, news: Vec<News>, context: Text }
     /// `tab`: which one to show now.
     pub struct PanelActionReply { ; tab: TabId }
 }

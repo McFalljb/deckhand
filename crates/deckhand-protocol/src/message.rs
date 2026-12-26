@@ -112,11 +112,11 @@ use crate::{
     json::{self, BadJson, Json, JsonLimits, Typed},
     limits::{CLIENT_BYTES_MAX, CLIENT_JSON, CORE_JSON, FRAME_BYTES_MAX, PASSED_ON_JSON},
     macros::{args, choice, names, union, wire},
-    number::{Count, Serial},
+    number::{Count, Positive, Serial},
     plugin::PluginBundle,
     policy::AgentRights,
     settings::NoticeSound,
-    text::{AppLine, FileArg, HarnessId, HostPath, Line, Secret, Text, Wall},
+    text::{AppLine, FileArg, HarnessId, Heading, HostPath, Line, Secret, Text, Wall, WebAddress},
     version::OrNew,
     view::{AppState, BrowserTab, Mark, Selector, ViewDelta, ViewFull, ViewLarge, ViewRev},
 };
@@ -138,10 +138,17 @@ args! {
     pub struct EventsUnsubscribe {}
 
     /// The size of every pane on this client's screen, when it attaches and whenever one changes: by the
-    /// layout, the font or the screen's scale. All of them each time. It is a hint, never a permission.
-    pub struct Panes { panes: Vec<PaneSize> }
+    /// layout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they
+    /// share, on a client that lays panes out.
+    pub struct Panes { panes: Vec<PaneSize> ; room: PaneRoom }
     #[derive(Copy, Eq)]
     pub struct PaneSize { pane: PaneId, grid: Grid }
+    /// The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in
+    /// pixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.
+    /// `cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its
+    /// terminal, like its tabs.
+    #[derive(Copy)]
+    pub struct PaneRoom { width: u32, height: u32, cell_w: f64, cell_h: f64, around_w: f64, around_h: f64 }
     /// What only this client knows of itself, whenever it changes. A hint, too.
     pub struct Facts { focused: bool, hidden: bool ; usage_visible: bool, light: bool, scale: f64, fps: u32 }
 
@@ -353,7 +360,8 @@ wire! {
     /// `waits_for`: what the user has to do, if `to` is `waiting` or `question` and it is known.
     pub struct TabChanged { tab: TabId, session: SessionId, from: Mark, to: Mark ; agent: AgentId, harness: HarnessId, waits_for: WaitsFor }
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
-    pub struct TurnFinished { agent: AgentId, harness: HarnessId, how: TurnEnd ; tab: TabId, session: SessionId, message: Line }
+    /// Without `how` nobody knows how.
+    pub struct TurnFinished { agent: AgentId, harness: HarnessId ; how: TurnEnd, tab: TabId, session: SessionId, message: Line }
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }
     pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: u32 ; last_exit: Outcome, exit: Exit }
     pub struct JobFinished { job: JobId, name: Line, run: RunRow }
@@ -384,9 +392,9 @@ wire! {
     /// Marked as hidden. The window clears it again after `clear_ms`, if it is still what it put there.
     pub struct CopySecret { secret: Secret, clear_ms: Count }
     pub struct CopySelection { tab: TabId }
-    pub struct OpenOutside { url: Line }
+    pub struct OpenOutside { url: WebAddress }
     pub struct RevealPath { path: HostPath }
-    pub struct GoTo { tab: TabId ; line: u32, column: u32, anchor: Line }
+    pub struct GoTo { tab: TabId ; line: Positive, column: Positive, anchor: Heading }
     /// A notice for a user who may look elsewhere, by the settings for its kind. `shown`: as a notification of the
     /// system, `in_front` also while Deckhand is in front. Otherwise only its sound is played. A click leads to the tab, the
     /// session or the job. `ask`, or `item` of `agent` with its `rev`: the only question that is open there, if it takes a
@@ -581,7 +589,8 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
 fn wrong(bytes: &[u8], why: &str) -> (ErrorCode, String) {
     let [kind, command] = json::words(bytes, [&["type"], &["command", "type"]]);
     match command.as_str() {
-        Some(name) if kind == "command" || kind == "agent_command" => wrong_command(name, why),
+        // (its name is in the sentence, so what is wrong with it is said as if it came by itself)
+        Some(name) if kind == "command" || kind == "agent_command" => wrong_command(name, &json::within("command", why)),
         _ => (ErrorCode::BadMessage, format!("This isn't a message that a client can send: {why}.")),
     }
 }

@@ -7,6 +7,8 @@
 //! the request itself ends it.
 
 use deckhand_protocol::{
+    activity::NeedsUser,
+    agent::WaitsFor,
     authority::{AcceptToken, may_answer, offers},
     caller::Caller,
     command::{
@@ -27,7 +29,7 @@ use std::rc::Rc;
 
 use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
-    command::{Told, stubs},
+    command::Told,
     cx::{Decided, Turn, UnitNo},
     events::Named,
     gate::Seen,
@@ -36,8 +38,9 @@ use super::{
     tokens::{self, Given},
 };
 use crate::{
+    activity,
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
-    model::{Model, place::Words},
+    model::{Model, place::Words, rows::Unread},
     views::See,
 };
 
@@ -161,10 +164,10 @@ pub(super) struct LetGo {
 impl Own {
     /// Whether nothing of this request means that it never did anything. Else nobody knows.
     pub(super) fn never_ran(&self, id: RequestId) -> bool {
-        let let_go = self.let_go.get(&id.client).is_some_and(|gone| id.seq.get() <= gone.up_to) || self.let_go.unread().any(|client| client == id.client);
+        let let_go = self.let_go.find(&id.client).is_some_and(|gone| gone.is_ok_and(|gone| id.seq.get() <= gone.up_to) || gone.is_err());
         // (the store began a new epoch, but this client's requests are all known)
         let since = || self.links.iter().any(|(_, link)| link.client == Some(id.client) && link.epoch == id.epoch);
-        !let_go && (id.epoch == self.epoch() || since()) && !self.requests.unread().any(|unread| unread == id)
+        !let_go && (id.epoch == self.epoch() || since()) && self.requests.find(&id) != Some(Err(Unread))
     }
     pub fn epoch(&self) -> StoreEpoch {
         self.store.get(&()).expect("a core has a store").epoch
@@ -175,8 +178,11 @@ impl Own {
             // (one that is said to be running again isn't over: it came twice)
             if self.requests.get(id).is_some_and(|record| record.end != End::Running) {
                 self.requests.remove(id);
-                let up_to = self.let_go.get(&id.client).map_or(0, |gone| gone.up_to).max(id.seq.get());
-                self.let_go.insert(id.client, LetGo { up_to });
+                // (what a newer core wrote of this client says enough: `never_ran`)
+                if let Ok(gone) = self.let_go.find(&id.client).transpose() {
+                    let up_to = gone.map_or(0, |gone| gone.up_to).max(id.seq.get());
+                    self.let_go.insert(id.client, LetGo { up_to });
+                }
             }
         }
     }
@@ -306,6 +312,7 @@ impl Cx<'_> {
     /// The question goes, and what it was about isn't done.
     pub(super) fn turn_down(&mut self, ask: AskId, why: Refusal) {
         let question = self.model.engine.asks.remove(&ask).expect("just seen");
+        self.waits_no_more(&question.asked.caller, ask);
         self.turn.decided.push(Decided::Over(question.asked.id, why));
     }
     /// Puts it to the user, before anything of it is done.
@@ -324,7 +331,16 @@ impl Cx<'_> {
         self.model.engine.may_ask(asked)?;
         let (ask, at, token) = (self.new_id(), self.now().wall, self.random_secret());
         self.model.engine.asks.insert(ask, Question { asked: asked.clone(), seen, words: Words::new(&words), at, token });
+        if let Caller::Agent { agent, .. } = &asked.caller {
+            activity::asked(self, *agent, NeedsUser { ask, waits_for: Some(WaitsFor::Permission) });
+        }
         Ok(Told::Asks(ask))
+    }
+    /// Whoever asked for this isn't held up by the question any more.
+    fn waits_no_more(&mut self, who: &Caller, ask: AskId) {
+        if let Caller::Agent { agent, .. } = who {
+            activity::answered(self, *agent, ask);
+        }
     }
 }
 impl Question {
@@ -351,13 +367,15 @@ impl Question {
     }
 }
 
-/// What the user is asked before a command is done, for `views::confirmations`.
+/// What the user is asked before a command is done, for `views::confirmations`. That an agent asks, only those hear who may see it.
 pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
     let row = |ask: AskId, it: &Question| {
         let (tab, session) = see.model.engine.at(it.asked.token);
+        let tab = tab.filter(|tab| activity::is_tab_shown(see, *tab));
         AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked: AskedOf::Confirm(it.told(see)), until: None, project: None, session, tab }
     };
-    Table(see.model.engine.asks.iter().map(|(ask, question)| (*ask, row(*ask, question))).collect())
+    let shown = see.model.engine.asks.iter().filter(|(_, question)| see.knows(&question.asked.caller));
+    Table(shown.map(|(ask, question)| (*ask, row(*ask, question))).collect())
 }
 
 /// Why the last change isn't on the disk.
@@ -376,6 +394,7 @@ impl Handle for ConfirmAccept {
         if !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
         }
+        cx.waits_no_more(&asked.caller, self.ask);
         cx.turn.decided.push(Decided::Agreed(asked.id, seen));
         Ok(Done {}.into())
     }
@@ -424,8 +443,4 @@ impl Handle for RequestOutcome {
         }
         Ok(if own.never_ran(self.request) { RequestOutcomeReply::NotRun(NoAnswer {}) } else { unknown }.into())
     }
-}
-
-stubs! {
-    desk: StateGet;
 }

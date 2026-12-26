@@ -1,0 +1,263 @@
+//! Who sees which agent, and what of it. **Every way out asks here:** the view, `agent.status` and `agent.list`, the events, when
+//! they happen and when somebody asks for them again, and every place that names another agent.
+//!
+//! | Who looks | Which agents | What of them |
+//! |---|---|---|
+//! | the user, a script | all | all |
+//! | an agent | those that it may ask about: `authority` decides, by `target` | all. But of what one of them started and it may not see, only that something runs. Also of what it started itself: beside that it hears once that this ended |
+//! | a plugin | all | what it does and what it is called, and nothing of what is said in a conversation: no message, no result, no output |
+//!
+//! Its harness and its model can have named a folder in every text. So what somebody gets is put together first, and goes through
+//! `See::all` whole: no field can be forgotten.
+
+use deckhand_protocol::{
+    activity::{ActivityState, Outcome as Ending},
+    agent::{AgentRef, AgentRow, Confinement, TaskRow},
+    authority::{Is, Target, Verdict, decide},
+    caller::{AgentRole, Caller},
+    command::{
+        CommandName,
+        agents::{AgentList, AgentListReply, AgentStatus, AgentStatusReply},
+    },
+    error::{ErrorCode, Refusal},
+    id::{AgentId, ProjectId, SessionId, TabId, is_on_another_machine},
+    message::Happened,
+    policy::Reach,
+    table::Table,
+    text::{Line, Text},
+};
+
+use super::{Activity, Known};
+use crate::{
+    engine::{Cx, Handle, Outcome, tokens::Given},
+    model::{Model, place::Place},
+    policy,
+    views::{See, may_look},
+};
+
+/// So much of what a task gave is in the view and in a list. `agent.status` has the rest.
+const SHOWN_CHARS_MAX: usize = 2_000;
+
+// ---- which
+
+fn no_such_agent() -> Refusal {
+    // (as `authority` says it of one that is hidden: nobody can tell the two apart)
+    Refusal::new(ErrorCode::NotFound, "There is no such agent.")
+}
+fn itself(who: &Caller) -> Option<AgentId> {
+    if let Caller::Agent { agent, .. } = who { Some(*agent) } else { None }
+}
+/// The agent that is in this tab.
+pub fn in_tab(model: &Model, tab: TabId) -> Option<AgentId> {
+    model.activity.agents.iter().find(|(_, row)| row.known.tab == Some(tab)).map(|(agent, _)| *agent)
+}
+/// Which agent somebody means.
+pub fn find(see: &See<'_>, which: AgentRef) -> Result<AgentId, Refusal> {
+    let its = &see.model.activity;
+    let found = match which {
+        AgentRef::Agent(agent) => Some(agent),
+        AgentRef::Tab(tab) => in_tab(see.model, tab),
+        AgentRef::Parent => itself(see.who).and_then(|own| its.parent(own)),
+        AgentRef::Atlas => its.agents.iter().map(|(agent, _)| *agent).find(|agent| is_atlas(its, *agent)),
+    };
+    found.filter(|agent| its.agents.get(agent).is_some()).ok_or_else(no_such_agent)
+}
+fn is_atlas(its: &Activity, agent: AgentId) -> bool {
+    its.doing.get(&agent).is_some_and(|doing| doing.activity.role() == AgentRole::Atlas)
+}
+/// What a command is about that is about this agent, for whoever asks. **Every command that names one asks here.**
+pub fn target(see: &See<'_>, agent: AgentId) -> Target {
+    let its = &see.model.activity;
+    let Some((row, doing)) = its.agents.get(&agent).zip(its.doing.get(&agent)) else {
+        return Target::new(Reach::AllLocal, Is::Agent { started: false, taken_over: true, muted: true, other_account: true, atlas: false });
+    };
+    let (started, other_account, atlas) = (is_started_by(see, agent), is_of_another_account(see, agent), is_atlas(its, agent));
+    let is = Is::Agent { started, taken_over: row.taken_over, muted: row.muted, other_account, atlas };
+    // Nothing gets lost with it: it does nothing, and nothing runs in it.
+    let is_quiet = matches!(doing.is, ActivityState::Idle(_) | ActivityState::NotStarted(_) | ActivityState::Exited(_));
+    let harmless = is_quiet && doing.activity.tasks().all(|task| task.ended.is_some());
+    Target { harmless, ..Target::new(how_far(see, itself(see.who), agent), is) }
+}
+/// What `agent.resume` is about, for one that ended.
+pub fn goes_on(see: &See<'_>, agent: AgentId, beside: bool) -> Target {
+    let is = Is::NewAgent { beside, started: is_started_by(see, agent), other_account: is_of_another_account(see, agent) };
+    Target::new(how_far(see, itself(see.who), agent), is)
+}
+fn is_started_by(see: &See<'_>, agent: AgentId) -> bool {
+    itself(see.who).is_some_and(|own| see.model.activity.parent(agent) == Some(own))
+}
+fn how_far(see: &See<'_>, own: Option<AgentId>, agent: AgentId) -> Reach {
+    let Some(own) = own else { return Reach::AllLocal };
+    let session = |agent| see.model.activity.agents.get(&agent).and_then(|row| row.known.session);
+    let is_with = |one: Option<SessionId>, other| one.is_some() && one == other;
+    let (here, there) = (project_of(see.model, own), project_of(see.model, agent));
+    if own == agent || is_with(session(own), session(agent)) {
+        Reach::OwnSession
+    } else if here.is_some() && here == there {
+        Reach::SameProject
+    } else {
+        // (which projects are linked, `memory` will say: until then they count as strangers)
+        Reach::AllLocal
+    }
+}
+pub(super) fn project_of(model: &Model, agent: AgentId) -> Option<ProjectId> {
+    policy::origin(model, &agent).and_then(|origin| origin.project)
+}
+/// Of the caller's harness, on another account. Somebody of whom nobody knows the account sees none.
+fn is_of_another_account(see: &See<'_>, agent: AgentId) -> bool {
+    let its = &see.model.activity;
+    let of = |agent| Some((its.doing.get(&agent)?.activity.harness(), its.agents.get(&agent)?.known.account.as_ref().map(|account| &account.folder)));
+    let Some(own) = itself(see.who) else { return false };
+    match (of(own), of(agent)) {
+        (Some((harness, account)), Some((other, its))) => harness == other && account != its,
+        _ => true,
+    }
+}
+/// Whether whoever looks is told that it is there. Atlas is shown only to those who may write to it. One that is gone nobody can
+/// judge any more, so agents hear nothing of it. Of one that is on another machine, and of which nothing is known here, those hear who
+/// may look there. (W4-G brings what that machine says of it.)
+pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
+    if itself(see.who).is_none_or(|own| own == agent) {
+        return true;
+    }
+    if is_on_another_machine(agent) && see.model.activity.agents.get(&agent).is_none() {
+        return may_look(see, Reach::PairedMachines);
+    }
+    let target = target(see, agent);
+    let may = |command| !matches!(decide(see.who.asker(&Given(see.model)), command, &target), Verdict::Refuse(_));
+    may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || may(CommandName::AgentSend))
+}
+
+/// Whether an agent is shown this one that it started, or another. (It is asked each time: one that is on another account now can be
+/// on the same one again.)
+pub(super) fn is_shown_to(model: &Model, to: AgentId, agent: AgentId) -> bool {
+    let role = model.activity.doing.get(&to).map(|doing| doing.activity.role());
+    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role }, client: None }, agent))
+}
+/// Whether they may be told of a tab: an agent that is in it is known by it, too.
+pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {
+    in_tab(see.model, tab).is_none_or(|agent| is_shown(see, agent))
+}
+
+// ---- what of it
+
+/// Whether they are told what is said in a conversation.
+fn is_told_all(see: &See<'_>) -> bool {
+    !matches!(see.who, Caller::Plugin { .. })
+}
+pub fn agents(see: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
+    let shown = see.model.activity.agents.iter().map(|(agent, _)| *agent).filter(|agent| is_shown(see, *agent));
+    Some(Table(shown.filter_map(|agent| Some((agent, row(see, agent, false)?))).collect()))
+}
+/// `whole`: with all that its tasks gave.
+fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
+    let its = &see.model.activity;
+    let (row, doing) = its.agents.get(&agent).zip(its.doing.get(&agent))?;
+    let Known { tab, session, placement, account, folder, title } = &row.known;
+    let activity = &doing.activity;
+    let folder = activity.folder().and_then(|folder| Place::new(folder.as_str()).ok()).or_else(|| folder.clone());
+    let mut state = doing.is.clone();
+    state_for(see, &mut state);
+    Some(see.all(AgentRow {
+        agent,
+        harness: activity.harness().clone(),
+        role: activity.role(),
+        activity: state,
+        placement: *placement,
+        confinement: policy::origin(see.model, &agent).map_or(Confinement::NotKnown, |origin| origin.confinement),
+        tab: *tab,
+        session: *session,
+        conversation: activity.conversation().cloned(),
+        parent: its.parent(agent).filter(|parent| is_shown(see, *parent)),
+        title: title.as_ref().map(|title| see.line(&title.text)),
+        folder: folder.and_then(|folder| see.host(&folder)),
+        model: activity.model().cloned(),
+        thinking: activity.thinking().cloned(),
+        account: account.as_ref().map(|account| account.name.clone()),
+        muted: Some(row.muted),
+        context: activity.context().cloned(),
+        tasks: Some(works(see, agent, whole)),
+        last_message: activity.last_words().filter(|_| is_told_all(see)).cloned(),
+    }))
+}
+/// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result.
+pub(super) fn works(see: &See<'_>, agent: AgentId, whole: bool) -> Vec<TaskRow> {
+    let its = &see.model.activity;
+    let own = its.doing.get(&agent).into_iter().flat_map(|doing| doing.activity.tasks().cloned());
+    let children = its.children(agent).filter_map(|child| its.as_task(child));
+    own.chain(children).map(|task| task_for(see, task, whole)).collect()
+}
+/// Of an agent that they may not see they are told that something runs.
+fn task_for(see: &See<'_>, mut task: TaskRow, whole: bool) -> TaskRow {
+    let is_hidden = task.agent.is_some_and(|agent| !is_shown(see, agent));
+    if is_hidden {
+        (task.title, task.agent) = (Line::cleaned("An agent"), None);
+    }
+    if is_hidden || !is_told_all(see) {
+        task.last_output = None;
+    } else if !whole && let Some(output) = &task.last_output {
+        task.last_output = Some(shortened(output, SHOWN_CHARS_MAX, "agent.status has all of it"));
+    }
+    task.outcome.iter_mut().for_each(|outcome| outcome_for(see, outcome, is_hidden));
+    task
+}
+fn state_for(see: &See<'_>, state: &mut ActivityState) {
+    if let ActivityState::Exited(it) = state {
+        outcome_for(see, &mut it.outcome, false);
+    }
+}
+fn outcome_for(see: &See<'_>, outcome: &mut Ending, is_hidden: bool) {
+    let is_told = !is_hidden && is_told_all(see);
+    match outcome {
+        Ending::Done(it) if !is_told => it.warnings.clear(),
+        Ending::Failed(it) if !is_told => it.message = None,
+        Ending::Stopped(it) => it.by = it.by.take().filter(|by| see.knows(by)),
+        _ => {}
+    }
+}
+/// An event, for one of those who hear of it.
+pub fn event_for(see: &See<'_>, what: &mut Happened) {
+    match what {
+        Happened::AgentChanged(it) => [&mut it.from, &mut it.to].into_iter().for_each(|state| state_for(see, state)),
+        Happened::TurnFinished(it) if !is_told_all(see) => it.message = None,
+        Happened::NoticePosted(it) if !is_told_all(see) => it.summary = None,
+        _ => {}
+    }
+}
+/// Its beginning, and that there is more.
+pub(super) fn shortened(all: &Text, most: usize, more: &str) -> Text {
+    match all.as_str().char_indices().nth(most) {
+        None => all.clone(),
+        Some((at, _)) => Text::new(format!("{}…\n(This is only the beginning: {more}.)", &all.as_str()[..at])).expect("it isn't longer than what it was made of"),
+    }
+}
+
+impl Handle for AgentStatus {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        find(&cx.see(), self.agent).map(|agent| target(&cx.see(), agent))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentStatusReply> {
+        let see = cx.see();
+        let agent = find(&see, self.agent)?;
+        if self.tail.is_some_and(|tail| tail > 0) {
+            return Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't read the conversation of an agent yet. Ask without `tail`."));
+        }
+        let result = see.all(cx.model.activity.result(agent).filter(|_| is_told_all(&see)));
+        Ok(AgentStatusReply { agent: row(&see, agent, true).ok_or_else(no_such_agent)?, result, tail: None }.into())
+    }
+}
+impl Handle for AgentList {
+    /// Of each agent it is asked besides whether the caller may see it. So without a project this is about nothing far.
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        let own = itself(cx.caller).and_then(|own| project_of(cx.model, own));
+        let is_near = self.project.is_none() || self.project == own;
+        Ok(Target::new(if is_near { Reach::OwnSession } else { Reach::AllLocal }, Is::Shared))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentListReply> {
+        let see = cx.see();
+        // (somebody who asks for the others isn't one of them)
+        let is_asked_for = |agent: &AgentId| itself(see.who) != Some(*agent) && self.project.is_none_or(|project| project_of(see.model, *agent) == Some(project));
+        let agents = see.model.activity.agents.iter().map(|(agent, _)| *agent).filter(|agent| is_asked_for(agent) && is_shown(&see, *agent));
+        Ok(AgentListReply { agents: agents.filter_map(|agent| row(&see, agent, false)).collect(), watching: None }.into())
+    }
+}

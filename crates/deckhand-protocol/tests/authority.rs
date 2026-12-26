@@ -1,17 +1,18 @@
 //! Who may do what (docs/plans/rust-core-rewrite.md §3.13), over every command and every small case.
 
 use std::{
+    cell::LazyCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
 };
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, AcceptToken, Agents, Asker, Asks, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, decide, decide_losing, may_answer, offers, row, v1::Settings},
+    authority::{About, AcceptToken, Agents, Asker, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, asks_first, decide, decide_losing, may_answer, offers, row, v1::Settings},
     caller::{AgentRole, Caller},
     command::{
         CommandName::{self, *},
-        desk::{PolicySet, StandingApprovalAdd as Approval, StandingApprovalRevoke as RevokeApproval},
+        desk::{AsksFirst, PolicySet, StandingApprovalAdd as Approval, StandingApprovalRevoke as RevokeApproval},
     },
     error::ErrorCode,
     id::{AgentId, PluginId, ProjectId, SandboxId},
@@ -65,6 +66,8 @@ fn all_facts(about: About) -> Vec<Is> {
         About::Agent => (0..32).map(|n| Is::Agent { started: n & 1 > 0, taken_over: n & 2 > 0, muted: n & 4 > 0, other_account: n & 8 > 0, atlas: n & 16 > 0 }).collect(),
         About::LibraryItem => two(&|granted| Is::LibraryItem { granted }),
         About::NewAgent => (0..8).map(|n| Is::NewAgent { beside: n & 1 > 0, started: n & 2 > 0, other_account: n & 4 > 0 }).collect(),
+        About::Reload => (0..4).map(|n| Is::Reload { several: n & 1 > 0, other_account: n & 2 > 0 }).collect(),
+        About::Restart => (0..4).map(|n| Is::Restart { several: n & 1 > 0, other_account: n & 2 > 0 }).collect(),
         About::JobText => two(&|beyond_author| Is::JobText { beyond_author }),
         About::App => two(&|listed| Is::App { listed }),
         About::Setting => (0..4).map(|n| Is::Setting { guarded: n & 1 > 0, window: n & 2 > 0 }).collect(),
@@ -148,7 +151,7 @@ fn a_sandbox_a_page_and_a_stranger_get_nothing() {
 }
 
 /// What a caller is told that it can use is what it can use: neither a command whose every use is refused, nor is one kept
-/// from it that would have worked for something.
+/// from it that would have worked for something. And whether the user is asked first is what holds for all that it can be about.
 #[test]
 fn what_is_offered_is_what_it_may() {
     let mut rights = vec![];
@@ -166,17 +169,27 @@ fn what_is_offered_is_what_it_may() {
     let user = [Asker::UserHere, Asker::UserInBrowser, Asker::UserElsewhere, Asker::Content, Asker::Sandboxed, Asker::Nobody, Asker::Core];
     let plugins = [&[][..], &[PluginCapability::ReadState], PluginCapability::ALL].map(Asker::Plugin);
     let askers: Vec<_> = user.into_iter().chain(plugins).chain(rights.iter().map(Asker::Agent)).chain(scripts.iter().map(Asker::Script)).collect();
-    let (mut told, mut kept) = (0, 0);
+    let (mut told, mut kept, mut words) = (0, 0, BTreeSet::new());
     for command in CommandName::ALL {
         let targets = targets(*command, Reach::ALL);
         for asker in &askers {
-            let may = targets.iter().any(|target| !matches!(decide(*asker, *command, target), Verdict::Refuse(_)));
+            let said: Vec<_> = targets.iter().map(|target| decide(*asker, *command, target)).filter(|it| !matches!(it, Verdict::Refuse(_))).collect();
+            let (may, asked) = (!said.is_empty(), said.iter().filter(|it| **it == Verdict::Ask).count());
             assert_eq!(offers(*asker, *command), may, "{command}: {asker:?}");
+            let word = if asked == 0 {
+                AsksFirst::Never
+            } else if asked == said.len() {
+                AsksFirst::Always
+            } else {
+                AsksFirst::Sometimes
+            };
+            assert_eq!(asks_first(*asker, *command), word, "{command}: {asker:?}");
+            words.insert(word);
             *(if may { &mut told } else { &mut kept }) += 1;
         }
     }
     println!("{} callers: {told} commands told, {kept} not", askers.len());
-    assert!(told > 1000 && kept > 1000);
+    assert!(told > 1000 && kept > 1000 && words.len() == 3);
 
     // As v1's `pi_reports_listed_as_allowed`: what a browser shows is offered to it, and no user is offered what an
     // agent's integration reports.
@@ -384,36 +397,44 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
     let most: Vec<_> = agents.iter().map(|(_, make)| Level::ALL.iter().map(|level| make(&Policies::new(all_allowed(*level)))).collect::<Vec<_>>()).collect();
     let (mut lifted, mut sizes, mut given_less) = (0, BTreeMap::new(), BTreeSet::new());
     let (mut in_a_project, mut in_both, mut placed_again, mut stranded) = (0, 0, 0, 0);
+    // What became of an agent when these were set. (By its place and that of the settings it had: many refusals take the same.)
+    type Tried = Vec<(Vec<SettingRef>, Stands)>;
+    let mut tried: BTreeMap<(usize, usize), Tried> = BTreeMap::new();
     let mut turn = 0;
     for command in kinds() {
         // The facts that no setting lifts have tests of their own.
         let fixed = |is: &Is| {
             matches!(is, Is::Thing { taken_over: true, .. } | Is::Setting { guarded: true, .. } | Is::Setting { window: true, .. } | Is::HarnessSetting { guarded: true, .. })
                 || matches!(is, Is::Agent { taken_over, muted, other_account, .. } if *taken_over || *muted || *other_account)
-                || matches!(is, Is::NewAgent { other_account: true, .. })
+                || matches!(is, Is::NewAgent { other_account: true, .. } | Is::Reload { other_account: true, .. } | Is::Restart { other_account: true, .. })
         };
         for target in targets(command, &places).into_iter().filter(|target| !fixed(&target.is)) {
             for (n, (who, make)) in agents.iter().enumerate() {
-                for (policies, stands) in all.iter().zip(&made[n]) {
-                    // (every thirty-first: which ones changes from one command and agent to the next)
-                    turn += 1;
-                    if turn % 31 > 0 {
-                        continue;
-                    }
+                let helps = LazyCell::new(|| most[n].iter().find(|most| !matches!(decide(asker(most), command, &target), Verdict::Refuse(_))));
+                // (every thirty-first: which ones changes from one command and agent to the next)
+                let before = turn;
+                turn += all.len();
+                for at in (30 - before % 31..all.len()).step_by(31) {
+                    let (turn, stands) = (before + at + 1, &made[n][at]);
                     let Verdict::Refuse(refusal) = decide(asker(stands), command, &target) else { continue };
                     if refusal.code() == ErrorCode::GivenLess {
                         given_less.insert(who);
-                        let helps = most[n].iter().find(|most| !matches!(decide(asker(most), command, &target), Verdict::Refuse(_)));
-                        assert_eq!(helps, None, "{command} {target:?} {who}: a setting would have helped");
+                        assert_eq!(*helps, None, "{command} {target:?} {who}: a setting would have helped");
                         continue;
                     }
                     let Some(lift) = refusal.lift() else { continue };
                     let settings: Vec<&SettingRef> = std::iter::once(&lift.setting).chain(&lift.also).collect();
-                    let with = |left_out: Option<usize>| {
-                        let mut policies = policies.clone();
-                        let rest = settings.iter().enumerate().filter(|(i, _)| Some(*i) != left_out);
-                        rest.for_each(|(_, setting)| set(&mut policies, setting));
-                        !matches!(decide(asker(&make(&policies)), command, &target), Verdict::Refuse(_))
+                    let tried = tried.entry((n, at)).or_default();
+                    let mut with = |left_out: Option<usize>| {
+                        let rest = || settings.iter().enumerate().filter(|(i, _)| Some(*i) != left_out).map(|(_, setting)| *setting);
+                        let known = tried.iter().position(|(were_set, _)| were_set.iter().eq(rest()));
+                        let known = known.unwrap_or_else(|| {
+                            let mut policies = all[at].clone();
+                            rest().for_each(|setting| set(&mut policies, setting));
+                            tried.push((rest().cloned().collect(), make(&policies)));
+                            tried.len() - 1
+                        });
+                        !matches!(decide(asker(&tried[known].1), command, &target), Verdict::Refuse(_))
                     };
                     assert!(with(None), "{command} {target:?} {who}: {refusal:?} was lifted, and it is still refused");
                     lifted += 1;
@@ -433,6 +454,7 @@ fn a_refusal_names_every_setting_it_takes_and_no_other() {
             }
         }
     }
+    println!("{turn} standings, {lifted} lifted by so many settings: {sizes:?}; {in_a_project} in a project, {in_both} in both, {placed_again} placed again, {stranded} stranded");
     assert!(lifted > 10_000 && sizes.len() >= 4, "{lifted}: {sizes:?}");
     assert!(in_a_project > 1_000 && in_both > 100 && placed_again > 0 && stranded > 1_000, "{in_a_project} {in_both} {placed_again} {stranded}");
     // (whoever Atlas or another machine sends may in no case go on to a third one)
@@ -543,16 +565,16 @@ fn a_lift_keeps_the_agent_where_it_is_and_says_where_to_set_it() {
     let refused = ask(&child(&policies, Reach::AllLocal, 2).unwrap(), AgentSend, atlas);
     assert_eq!(named(&refused), [default(PolicyChange::Preset(PolicyPreset { preset: Level::Balanced, role: None })), default(far)]);
 
-    let deny = |decision| PolicyChange::Capability(PolicyCapability { role, capability: Capability::Files, decision });
+    let deny = |decision| PolicyChange::Capability(PolicyCapability { role, capability: Capability::Git, decision });
     let mut policies = Policies::new(policy());
     policies.change(Some(&project(1)), deny(Decision::Deny)).unwrap();
     let file = Target::new(Reach::OwnSession, Is::Thing { started: false, taken_over: false });
-    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), FileShow, file);
+    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), ChangesOpen, file);
     assert_eq!(named(&refused), [SettingRef::Policy(PolicySet { change: deny(Decision::Ask), place: Place::Project(project(1)) })]);
     // Where it holds everywhere, that is where it is changed, whatever else the project set.
     policies.change(Some(&project(1)), PolicyChange::Preset(PolicyPreset { preset: Level::Balanced, role: None })).unwrap();
     policies.change(None, deny(Decision::Deny)).unwrap();
-    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), FileShow, file);
+    let refused = ask(&child(&policies, Reach::LinkedProjects, 2).unwrap(), ChangesOpen, file);
     assert_eq!(named(&refused), [default(deny(Decision::Ask))]);
 }
 
@@ -625,19 +647,6 @@ fn a_job_that_can_do_more_than_its_author_asks_except_on_free() {
         assert_eq!([true, false].map(|beyond| decide(Asker::Script(&all_allowed(level)), JobCreate, &job(beyond))), [verdict, Verdict::Allow]);
     }
     assert_eq!([true, false].map(|beyond| decide(Asker::Plugin(PluginCapability::ALL), JobCreate, &job(beyond))), [Verdict::Ask, Verdict::Allow]);
-}
-
-/// What always asks, asks everybody but the user.
-#[test]
-fn what_stops_several_agents_always_asks() {
-    let always: Vec<_> = CommandName::ALL.iter().copied().filter(|command| row(*command).asks == Asks::Always).collect();
-    assert_eq!(always, [AgentReload]);
-    let free = all_allowed(Level::Free);
-    for target in targets(AgentReload, &[Reach::OwnSession]).into_iter().filter(|target| !matches!(target.is, Is::Agent { other_account: true, .. })) {
-        for asker in [Asker::Agent(&everything(AgentRole::Atlas, Level::Free)), Asker::Script(&free), Asker::Plugin(PluginCapability::ALL)] {
-            assert_eq!(decide(asker, AgentReload, &target), Verdict::Ask, "{asker:?}");
-        }
-    }
 }
 
 #[test]
@@ -1053,6 +1062,28 @@ fn a_question_is_answered_where_the_command_could_have_come_from() {
     assert!(!may_answer(Asker::Core, Quit, &service));
 }
 
+/// Whatever somebody is asked about, the user can say yes to it at the window. Otherwise it waits for nothing.
+#[test]
+fn a_question_is_one_that_somebody_can_answer() {
+    let asks = Level::ALL.iter().map(|level| same_everywhere(*level, Decision::Ask, Decision::Ask, Control::Deckhand, Reach::PairedMachines));
+    let asks: Vec<_> = asks.collect();
+    let agents: Vec<_> = asks.iter().flat_map(|asks| AgentRole::ALL.iter().map(|role| started(asks, *role))).collect();
+    let (mut asked, mut nobody) = (0, BTreeSet::new());
+    for command in CommandName::ALL.iter().copied() {
+        for target in targets(command, Reach::ALL) {
+            let others = [Asker::Plugin(PluginCapability::ALL), Asker::UserInBrowser, Asker::UserElsewhere];
+            let mut askers = agents.iter().map(Asker::Agent).chain(asks.iter().map(Asker::Script)).chain(others);
+            if askers.any(|asker| decide(asker, command, &target) == Verdict::Ask) {
+                asked += 1;
+                if !may_answer(Asker::UserHere, command, &target) {
+                    nobody.insert(format!("{command} {:?}", target.at));
+                }
+            }
+        }
+    }
+    assert!(nobody.is_empty() && asked > 1000, "{asked}, and nobody can answer {nobody:?}");
+}
+
 /// The token of a question goes to those places of the user that may say yes, and to nobody else, whatever it is about
 /// and whatever they were given.
 #[test]
@@ -1233,7 +1264,7 @@ proptest! {
     #[test]
     fn a_visitor_gets_what_both_machines_allow(home in some_rights(), there in some_bounds()) {
         let visitor = home.visiting(&Policies::new(as_policy(&there)));
-        prop_assert_eq!(visitor.is_ok(), home.reach() == Reach::PairedMachines);
+        prop_assert_eq!(visitor.is_ok(), home.reach() == Reach::PairedMachines && there.reach >= Reach::AllLocal);
         if let Ok(visitor) = visitor {
             prop_assert!(visitor.is_within(&home) && visitor.reach() <= there.reach && visitor.control() <= there.control && visitor.level() <= there.level);
             prop_assert!(visitor.reach() < Reach::PairedMachines, "it doesn't go on from there");

@@ -42,11 +42,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     assert!(said.len() == 2 && said.iter().all(|it| format!("{it:?}").contains("c.md is locked")), "{said:?}");
     desk.watch(&mut browser, &[ViewName::Notifications]);
     desk.says(&browser, &ClientMessage::EventsSubscribe(listens()));
-    let posted = NoticePosted { kind: NoticeKind::Finished, title: Line::new("/tmp/d.md is done").unwrap(), summary: None, session: None, tab: None };
-    desk.does(|cx| {
-        crate::activity::post(cx, NoticeKind::Finished, "/tmp/d.md is done", None);
-        cx.happened(Happened::NoticePosted(posted));
-    });
+    desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, "/tmp/d.md is done", None));
     let [CoreMessage::Event(ref event)] = desk.hears(&mut browser)[..] else { panic!() };
     let Happened::NoticePosted(it) = &event.what else { panic!() };
     let bell = &browser.views.views().notifications.as_ref().unwrap().rows[0];
@@ -56,7 +52,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     let work = Place::new("/home/ada/work").unwrap();
     desk.does(|cx| cx.show_folder(&work));
     let (here, there) = (Caller::UserHere {}, Caller::UserInBrowser { device: "dev_a1".parse().unwrap() });
-    let see = |who| See { model: &desk.core.model, who };
+    let see = |who| See { model: &desk.core.model, who, client: None };
     let file = work.inside("src/b.md").unwrap();
     let handle = see(&there).file(&file);
     assert!(handle.as_str().starts_with('@') && handle.as_str().ends_with("/src/b.md"));
@@ -79,20 +75,9 @@ fn whoever_isnt_here_is_told_no_folders() {
 
 #[test]
 fn nobody_sees_or_is_asked_what_isnt_for_them() {
-    use deckhand_protocol::{
-        hello::{Client as Kind, PluginHello},
-        plugin::PluginCapability,
-    };
+    use deckhand_protocol::plugin::PluginCapability;
     let mut desk = Desk::new();
-    let package = Sha256([5; 32]);
-    let mut plugin = |name: &str, may| {
-        let (mut secret, caller) = (None, Caller::Plugin { plugin: name.parse().unwrap() });
-        let given = Token { caller, gets: tokens::Gets::Plugin { package, may }, tab: None, session: None, good: tokens::Good::Anywhere };
-        desk.does(|cx| secret = Some(tokens::give(cx, given)));
-        let hello = Kind::Plugin(PluginHello { package, token: secret.unwrap() });
-        desk.opens(Peer::Program { line: vec![testing::program(9)], ours: None }, hello).unwrap()
-    };
-    let (reads, displays) = (plugin("notes", vec![PluginCapability::ReadState]), plugin("clock", vec![PluginCapability::Display]));
+    let (reads, displays) = (desk.plugin("notes", &[PluginCapability::ReadState]), desk.plugin("clock", &[PluginCapability::Display]));
     let (window, browser, mut agent) = (desk.window(), desk.browser(), desk.agent(1, Level::Free));
     let sees = |client: &Someone| (client.views.views().notifications.is_some(), client.views.views().confirmations.is_some());
     for (client, bell, questions) in [(&window, true, true), (&browser, true, true), (&agent, false, false), (&reads, true, false), (&displays, false, false)] {
@@ -197,7 +182,7 @@ fn nobody_hears_of_themselves() {
     all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
     let title = Line::new("site").unwrap();
     desk.does(|cx| {
-        cx.model.sessions.put(TabId::here(1), crate::sessions::Tab { session: SessionId::here(1), title: title.clone(), child: None });
+        crate::sessions::put(cx, TabId::here(1), SessionId::here(1), title.as_str(), None);
         cx.happened(Happened::SessionFocused(SessionFocused { session: SessionId::here(2), title: title.clone() }));
         cx.happened(Happened::TabExited(TabExited { tab: TabId::here(1), session: SessionId::here(1), outcome: Ended::Lost(deckhand_protocol::activity::Lost {}), exit: Some(Exit::Code(0)) }));
     });
@@ -235,6 +220,45 @@ fn nobody_hears_of_themselves() {
     }
 }
 /// Though nothing has happened since, or as much as before, and though the clock was set back.
+/// Who may look everywhere may do so on this machine. What is about another one only those hear who reach there, now and when they ask
+/// again.
+#[test]
+fn what_happens_on_another_machine_is_for_whoever_reaches_there() {
+    let mut desk = Desk::new();
+    for (n, reach) in [(1, Reach::AllLocal), (2, Reach::PairedMachines)] {
+        desk.does(|cx| may(cx, n, Level::Free, Some(reach)));
+    }
+    // (of an agent that isn't there no other one hears)
+    desk.does(|cx| [1, 2, 9].into_iter().for_each(|n| crate::activity::comes(cx, deckhand_protocol::id::AgentId::here(n), crate::activity::proofs::new(n))));
+    let mut all = [desk.window(), desk.program(testing::for_script()), desk.program(testing::for_agent(1)), desk.program(testing::for_agent(2)), desk.plugin("clock", &[])];
+    all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
+    let mut last = 0;
+    for machine in ["", "@0707070707070707"] {
+        for what in [
+            serde_json::json!({ "event": "service.changed", "service": format!("web{machine}"), "status": "running", "health": "ok", "restarts": 0 }),
+            serde_json::json!({ "event": "job.finished", "job": format!("nightly{machine}"), "name": "nightly", "run": { "run": format!("run_1{machine}"), "status": "ok", "started": 0, "read": false } }),
+            serde_json::json!({ "event": "agent.changed", "agent": format!("agt_9{machine}"), "harness": "pi", "from": { "state": "idle" }, "to": { "state": "idle" } }),
+            serde_json::json!({ "event": "plugin.exec_done", "plugin": "clock", "status": { "exec": format!("exec_1{machine}"), "state": "done" } }),
+        ] {
+            let of_a_plugin = what["event"] == "plugin.exec_done";
+            desk.does(|cx| cx.happened(serde_json::from_value(what.clone()).unwrap_or_else(|why| panic!("{what}: {why}"))));
+            last += 1;
+            let hear = [!of_a_plugin, !of_a_plugin && machine.is_empty(), !of_a_plugin && machine.is_empty(), !of_a_plugin, of_a_plugin && machine.is_empty()];
+            for (client, hears) in all.iter_mut().zip(hear) {
+                let wanted = if hears { vec![last] } else { vec![] };
+                let live = numbers(desk.hears(client));
+                desk.says(client, &ClientMessage::EventsSubscribe(listens_since(&desk, last - 1)));
+                assert_eq!((&live, &numbers(desk.hears(client))), (&wanted, &wanted), "{what} for {:?}", client.welcome.caller);
+            }
+        }
+    }
+    // A command is about what it names. (No machine is paired, so it is refused: that is told, too.)
+    let there: Command = serde_json::from_str(r#"{"type":"terminal.send_text","text":"set a 1","tab":"tab_1@0707070707070707"}"#).unwrap();
+    let mut browser = desk.browser();
+    desk.asks(&mut browser, there);
+    assert_eq!(all.each_mut().map(|client| numbers(desk.hears(client)).len()), [1, 0, 0, 1, 0]);
+}
+
 #[test]
 fn after_a_restart_whoever_listened_hears_that_they_missed_some() {
     let mut desk = Desk::new();
@@ -262,7 +286,7 @@ fn a_command_is_told_of_without_its_texts_whatever_they_look_like() {
     for (command, told) in [
         (r#"{"type":"browser.type","tab":"tab_1","text":"tab_42","clear":true}"#, r#"{"clear":true,"tab":"tab_1"}"#),
         (r#"{"type":"app.call","tab":"tab_1@3f9a0c11d2e4b5a6","method":"tab_2","params":{"tab_3":4,"pin":1234,"on":true},"timeout_ms":9}"#, r#"{"tab":"tab_1@3f9a0c11d2e4b5a6","timeout_ms":9}"#),
-        (r#"{"type":"app.input","tab":"tab_1","events":[{"key":1},{"doc_1":true}]}"#, r#"{"tab":"tab_1"}"#),
+        (r#"{"type":"app.input","tab":"tab_1","events":[{"event":"tab_3","key":1},{"event":"key","doc_1":true}]}"#, r#"{"tab":"tab_1"}"#),
         (r#"{"type":"tab.close","tab":"tab_1","unsaved":[{"doc":"doc_1","rev":3,"then":"save"}]}"#, r#"{"tab":"tab_1","unsaved":[{"doc":"doc_1"}]}"#),
         (r#"{"type":"plugin.store","set":{"note_91":7}}"#, "null"),
         (r#"{"type":"job.run","job":"tests"}"#, r#"{"job":"tests"}"#),
@@ -286,11 +310,12 @@ fn a_command_is_about_what_was_there_when_it_came() {
     };
     let mut desk = Desk::new();
     let session = SessionId::here(1);
-    desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| cx.model.sessions.put(tab, crate::sessions::Tab { session, title: Line::new("sh").unwrap(), child: None })));
+    desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| crate::sessions::put(cx, tab, session, "sh", None)));
     let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: tokens::Good::Anywhere };
     // (it is in no tab)
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
+    desk.does(|cx| [1, 2].into_iter().for_each(|n| activity::comes(cx, AgentId::here(n), activity::proofs::new(n))));
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];
     for client in &all {
         let session = (client.link == all[2].link).then_some(session);

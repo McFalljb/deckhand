@@ -9,14 +9,10 @@
 
 use super::{
     Arg, GROUPS, Group, Many, Need, Takes,
-    given::Named,
+    given::{Named, no_command},
     names::{self, Names, Piece, Reader, pieces, sentences},
 };
-use crate::{
-    command::CommandName,
-    error::{ErrorCode, Refusal},
-    json,
-};
+use crate::{command::CommandName, error::Refusal};
 
 /// The groups that need more said than what their commands say, by their first words. References in them are as a line has them.
 pub const GUIDES: &[(&str, &str)] = &[
@@ -42,22 +38,40 @@ fn told(names: Names<'_>, args: &[Arg], may: impl Fn(Named) -> bool) -> Option<S
     Reader::Line.says(names, args).filter(|_| theirs)
 }
 
-/// What stands behind `deckhand help`, and what is printed for it. It is found by the name of its tool and of the command, too.
-pub fn help(typed: &[String], may: impl Fn(Named) -> bool) -> Result<String, Refusal> {
+/// What stands behind `deckhand help`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Topic {
+    All,
+    /// All commands that begin with these words, whoever may use them.
+    Group(String, Vec<Named>),
+    One(Named),
+}
+/// It is found by the name of its tool and of the command, too. `may`: only what is theirs is perhaps what they meant.
+pub fn find(typed: &[String], may: impl Fn(Named) -> bool) -> Result<Topic, Refusal> {
     let plain = |text: &str| text.replace(['.', '_', '-'], " ").to_lowercase();
-    let typed = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed).join(" ");
-    let wanted = plain(typed.trim());
+    let typed = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed);
+    let wanted = plain(typed.join(" ").trim());
     if wanted.is_empty() {
-        return Ok(list(may));
+        return Ok(Topic::All);
     }
     let is = |named: &Named| plain(&named.words()) == wanted || matches!(named, Named::Command(command) if plain(command.as_str()) == wanted);
     if let Some(named) = Named::all().find(is) {
-        return Ok(page(named, may));
+        return Ok(Topic::One(named));
     }
     let within: Vec<_> = Named::all().filter(|named| plain(&named.words()).starts_with(&format!("{wanted} "))).collect();
     if within.is_empty() {
-        return Err(Refusal::new(ErrorCode::UnknownCommand, format!("There is no command “{}”.", json::short(&typed))));
+        return Err(no_command(typed, may));
     }
+    Ok(Topic::Group(wanted, within))
+}
+
+/// What is printed for `deckhand help` and these words.
+pub fn help(typed: &[String], may: impl Fn(Named) -> bool) -> Result<String, Refusal> {
+    let (wanted, within) = match find(typed, &may)? {
+        Topic::All => return Ok(list(may)),
+        Topic::One(named) => return Ok(page(named, may)),
+        Topic::Group(wanted, within) => (wanted, within),
+    };
     let own: Vec<_> = within.iter().copied().filter(|named| may(*named)).collect();
     // (whoever may use none of them still learns what there is)
     if own.is_empty() {
@@ -75,6 +89,8 @@ pub fn list(may: impl Fn(Named) -> bool) -> String {
         (names::line(Named::Command(CommandName::Help), &group), "the commands of a group, and how to use them"),
         (names::line(Named::Command(CommandName::Help), &one), "one command, with its arguments and an example"),
         ("deckhand COMMAND --json".into(), "the answer as JSON"),
+        ("deckhand COMMAND --args -".into(), "its arguments as JSON, from the input"),
+        ("deckhand COMMAND --wait-ms MS".into(), "how long to wait for its answer"),
     ];
     let mut out = columns(&ways.map(|(line, about)| (line, about.to_string())));
     for (heading, groups) in GROUPS {

@@ -8,14 +8,13 @@ use serde_json::{Map, Value, json};
 use super::{agent, schema};
 use crate::{
     catalogue::{
-        Arg, Entry, GROUPS, Group, Many, NOT_GIVEN, Need, Takes,
-        given::{self, ALIASES, Edge, Named},
+        Arg, Entry, GROUPS, GoesOn, Group, Many, NOT_GIVEN, Need, Takes,
+        given::{self, ALIASES, Named, Nowhere},
         help,
         names::Reader,
         tools::{Agent, DEFINITIONS_BYTES_MAX, Harness, Profile, TOOLS_MAX, Tool},
     },
-    command::{CommandName, agents::ImageData},
-    text::Line,
+    command::CommandName,
 };
 
 /// What each argument of these types is called, whichever command it is of: the first name, or another one where a command
@@ -76,6 +75,9 @@ pub(super) struct At<'a> {
 impl Types {
     pub fn command(&self, command: CommandName) -> &Value {
         self.whole(&self.0["commands"][command.as_str()]["arguments"])
+    }
+    fn reply(&self, command: CommandName) -> &Value {
+        self.whole(&self.0["commands"][command.as_str()]["reply"])
     }
     fn whole<'a>(&'a self, schema: &'a Value) -> &'a Value {
         schema["$ref"].as_str().and_then(|path| path.strip_prefix("#/$defs/")).map_or(schema, |name| self.whole(&self.0["$defs"][name]))
@@ -208,29 +210,10 @@ impl Types {
     }
 }
 
-/// Stands for whoever would read files: for the examples, and for whoever reads what is said of them.
-pub(super) struct Nowhere(Reader<'static>);
 /// They are typed.
 pub(super) const TYPED: Nowhere = Nowhere(Reader::Line);
 /// They are given to a tool.
 pub(super) const CALLED: Nowhere = Nowhere(Reader::Agent(Agent { profile: Profile { harness: Harness::Other, shell: false }, given: &[], may: &[] }));
-impl Edge for Nowhere {
-    fn reader(&self) -> Reader<'_> {
-        self.0
-    }
-    fn whole(&self, path: &str) -> String {
-        path.into()
-    }
-    fn input(&self) -> Result<String, String> {
-        Ok("a text".into())
-    }
-    fn picture(&self, _: &str) -> Result<ImageData, String> {
-        Ok(ImageData { mime: Line::new("image/png").expect("it is a line"), data: "iVBORw0KGgo=".into() })
-    }
-    fn folder(&self, path: &str) -> Result<BTreeMap<String, String>, String> {
-        Ok([(path.into(), String::new())].into())
-    }
-}
 
 /// What is wrong with the catalogue. Nothing, or nothing is generated.
 pub fn problems() -> Vec<String> {
@@ -320,6 +303,36 @@ fn of_entry(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
     types.fields(takes, "", &mut fields);
     found.extend(fields.iter().filter(|field| !given_by(entry.args, field)).map(|field| format!("nobody can give `{field}`: it has no argument, and `NOT_GIVEN` doesn't say why")));
     found.extend(of_example(Named::Command(command), entry));
+    found.extend(of_reply(types, command, entry));
+    found
+}
+
+/// Whether the list goes on as the command's own type has it, and what is said with an answer belongs to a field of it.
+fn of_reply(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
+    let reply = types.reply(command);
+    let is_needed = |field: &str| reply["required"].as_array().is_some_and(|needed| needed.iter().any(|needed| needed == field));
+    let has = |field: &str| reply["properties"].get(field).is_some();
+    // (`notice.list` calls its own `next`, until that is `after` as everywhere)
+    let after = ["after", "next"].iter().any(|field| has(field) && !is_needed(field));
+    let is = match (after, has("next") && is_needed("next")) {
+        (false, false) => Some(GoesOn::No),
+        (true, false) => Some(GoesOn::After),
+        (true, true) => Some(GoesOn::AfterAndNext),
+        (false, true) => None,
+    };
+    let takes_after = entry.args.iter().any(|arg| arg.name == "after");
+    let mut found = vec![];
+    if is != Some(entry.goes_on) || has("after") && is_needed("after") || takes_after != (entry.goes_on != GoesOn::No) {
+        found.push(format!(
+            "its list goes on as {:?}, and by its type as {is:?}: `after` can be left out and is there only if there is more now, `next` is always there, and an argument `after` takes both",
+            entry.goes_on
+        ));
+    }
+    if let Some((yes, _)) = entry.then
+        && !types.at(reply, yes).iter().any(|at| types.forms(at.schema).iter().any(|form| form["type"] == "boolean"))
+    {
+        found.push(format!("something is said if `{yes}` is yes, and its reply has no such field"));
+    }
     found
 }
 
@@ -415,7 +428,7 @@ fn of_args(args: &[Arg]) -> Vec<String> {
         if !names.insert(arg.name) {
             wrong("it is there twice");
         }
-        if ["json", "help"].contains(&arg.name) || arg.name.contains('-') {
+        if given::WITH_ANY.iter().any(|own| own.name == arg.name) || arg.name.contains('-') {
             wrong("the CLI has that name for itself");
         }
         let says = match arg.need {

@@ -241,6 +241,10 @@ pub(super) fn all_to_be_undone(cx: &Cx<'_>) -> Vec<ChangeId> {
     let all = cx.waiting::<ByFiles>().map(|it| &it.0).chain(cx.waiting::<ByCommand>().map(|it| &it.0));
     all.flat_map(|it| [it.now].into_iter().chain(it.rest.iter().copied())).collect()
 }
+/// The changes that these undos have begun, and whose end they wait for.
+pub(super) fn begun_by_all(cx: &Cx<'_>) -> impl Iterator<Item = ChangeId> {
+    cx.waiting::<ByFiles>().filter_map(|it| it.0.by)
+}
 /// The choice that is undone by the command that is done now.
 pub(super) fn undone_by_this(cx: &Cx<'_>) -> Option<ChangeId> {
     cx.done_for::<ByCommand>().map(|it| it.0.now)

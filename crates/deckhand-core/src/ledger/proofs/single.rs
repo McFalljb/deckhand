@@ -1871,6 +1871,36 @@ fn a_check_never_takes_the_middle_of_a_change_for_somebody_elses() {
     }
 }
 
+/// So many others changed something while a check looked that the row of what it has found is pushed out at once. It says all the same what it
+/// saw, and names no change that isn't there.
+#[test]
+fn a_check_does_not_return_a_row_that_it_has_already_evicted() {
+    use crate::limits::LAST_CHANGES_MAX;
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    puts(&desk, "/w/a", "a");
+    runs(&mut desk, &mut user, "change /w/a:a>A").unwrap();
+    puts(&desk, "/w/a", "theirs");
+
+    desk.asks(&mut user, LedgerCheck { kind: None, path: None });
+    desk.works("Compare");
+    assert!(desk.is_at_work("Prepare"));
+    desk.does(|cx| {
+        for n in 0..LAST_CHANGES_MAX {
+            probe::does(cx, &format!("choose key{n} 1"));
+        }
+    });
+    rests(&mut desk);
+
+    let checked = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerCheck>().unwrap();
+    assert_eq!(checked.changed_outside.len(), 1);
+    let outside = &checked.changed_outside[0];
+    assert_eq!(outside.now, Some(Image::of_text(b"theirs").hash()));
+    if let Some(id) = outside.change {
+        assert!(changes(&desk).iter().any(|(other, _)| *other == id));
+    }
+}
+
 // ---- the list
 #[test]
 fn the_list_comes_in_parts() {

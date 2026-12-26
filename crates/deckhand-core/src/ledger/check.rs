@@ -94,7 +94,7 @@ impl Step for Checks {
     type Came = Vec<Differs>;
     type Reply = LedgerCheckReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Vec<Differs>, Refusal>) -> Outcome<LedgerCheckReply> {
-        let mut notes = Notes { checked: 0, told: vec![], unreadable: vec![], rest: vec![] };
+        let mut notes = Notes { checked: 0, told: vec![], unreadable: vec![], rest: vec![], looks: None };
         let in_effect = undo::in_effect(cx.model);
         for (part, differs) in self.0.into_iter().zip(came?).filter(|(part, _)| in_effect.contains(part)) {
             let row = cx.model.ledger.changes.get(&part.0).expect("it is in effect");
@@ -119,6 +119,12 @@ struct Notes {
     unreadable: Vec<Line>,
     /// The last one is looked at now.
     rest: Vec<(Part, Place)>,
+    /// By this change.
+    looks: Option<ChangeId>,
+}
+/// The looks whose end somebody waits for.
+pub(super) fn begun_by_all(cx: &Cx<'_>) -> impl Iterator<Item = ChangeId> {
+    cx.waiting::<Notes>().filter_map(|it| it.looks)
 }
 impl Notes {
     fn cant(&mut self, cx: &Cx<'_>, at: &Place, why: &Refusal) {
@@ -128,7 +134,7 @@ impl Notes {
     fn goes_on(mut self, cx: &mut Cx<'_>) -> Outcome<LedgerCheckReply> {
         while let Some((part, at)) = self.rest.last().cloned() {
             match note(cx, part) {
-                Ok((_, on)) => return cx.wait(on, self),
+                Ok((looks, on)) => return cx.wait(on, Self { looks: Some(looks), ..self }),
                 Err(why) => self.cant(cx, &at, &why),
             }
             self.rest.pop();
@@ -137,12 +143,12 @@ impl Notes {
         Ok(LedgerCheckReply { checked: self.checked.into(), changed_outside: self.told, unreadable }.into())
     }
 }
-/// What somebody else did there, by the change that says it.
-fn told(cx: &Cx<'_>, theirs: ChangeId) -> ChangedOutside {
-    let row = cx.model.ledger.changes.get(&theirs).expect("somebody was just told of it");
+/// What somebody else did there, and the change that says so, if it wasn't pushed out by newer ones in the meantime.
+fn told(cx: &Cx<'_>, theirs: ChangeId, row: &Row) -> ChangedOutside {
+    let change = cx.model.ledger.changes.get(&theirs).map(|_| theirs);
     let (path, (before, is)) = (cx.see().named(row.parts[0].places().next().expect("it is a place")), row.parts[0].hashes());
     let nothing = Image::Nothing.hash();
-    ChangedOutside { path: Line::cleaned(&path), kind: row.kind, expected: before.unwrap_or(nothing), now: (is != nothing).then_some(is), change: Some(theirs) }
+    ChangedOutside { path: Line::cleaned(&path), kind: row.kind, expected: before.unwrap_or(nothing), now: (is != nothing).then_some(is), change }
 }
 /// A worker looks what is there now instead of what this change left, or instead of what was there before it if it is somebody else's. Nobody
 /// else is at that place meanwhile. `C` is the change that says what somebody else did there. [`AlreadyDone`](ErrorCode::AlreadyDone): all is
@@ -159,10 +165,11 @@ impl Step for Notes {
     type Reply = LedgerCheckReply;
     fn go_on(mut self, cx: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<LedgerCheckReply> {
         let (_, at) = self.rest.pop().expect("it waited for this one");
+        let seen = self.looks.take().and_then(|looks| cx.model.ledger.unbegun.remove(&looks)).flatten();
         match came {
             Ok(theirs) => {
                 self.checked += 1;
-                self.told.push(told(cx, theirs));
+                self.told.push(told(cx, theirs, &seen.expect("it says that somebody was there")));
             }
             // (whoever wanted it doesn't any more)
             Err(why) if why.code() == ErrorCode::Cancelled => return Err(why),

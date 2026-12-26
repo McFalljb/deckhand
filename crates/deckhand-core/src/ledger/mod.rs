@@ -84,8 +84,9 @@ state! {
         begun: Live<ChangeId, change::Begun>,
         /// When something is to be tried again.
         due: Live<Due, Moment>,
-        /// Undos that somebody waits for, and that couldn't begin: nothing of them was done.
-        unbegun: Live<ChangeId, ()>,
+        /// Changes that couldn't begin, as long as somebody still has to hear of it: nothing of them was done. With what a look found at its
+        /// place, as a change of whoever did that. (That one's own row can be gone by then.)
+        unbegun: Live<ChangeId, Option<Row>>,
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

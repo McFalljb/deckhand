@@ -290,31 +290,29 @@ impl Step for Preparing {
         if let Err(NotReady { why, found }) = ready.and_then(|ready| Ok(prepared(cx, id, ready)?)) {
             let Some(Begun::Draft(draft)) = cx.model.ledger.begun.remove(&id) else { unreachable!("it is only looked at") };
             draft.settles.map(|broken| cx.model.ledger.begun.remove(&broken));
-            let end = if let Some(found) = found { is_there(cx, id, draft, *found, why) } else { Err(why) };
+            let (end, seen) = if let Some(found) = found { is_there(cx, id, draft, *found, why) } else { (Err(why), None) };
             wakes(cx, Due::Clear, Duration::ZERO);
-            if cx.is_awaited::<ChangeId>(&id) {
-                cx.model.ledger.unbegun.insert(id, ());
-            }
+            cx.model.ledger.unbegun.insert(id, seen);
             cx.end_of::<ChangeId>(&id, &end);
         }
-        // (whoever waited has heard it by now, or never will)
-        let heard: Vec<_> = cx.model.ledger.unbegun.iter().map(|(id, ())| *id).filter(|other| *other != id && !cx.is_awaited::<ChangeId>(other)).collect();
-        heard.iter().for_each(|id| _ = cx.model.ledger.unbegun.remove(id));
+        // (whoever has to hear it still waits then, also if that has come. All others never will)
+        let hear: BTreeSet<_> = undo::begun_by_all(cx).chain(check::begun_by_all(cx)).collect();
+        cx.model.ledger.unbegun.remove_each(|id, _| !hear.contains(id));
         Ok(Done {}.into())
     }
 }
 /// A worker looked at a place while nobody else was at it, and found what a change had left there, or something else. What that means for
-/// whoever wanted something with that place, and what they hear. `why`: that it couldn't be done.
-fn is_there(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, found: Instead, why: Refusal) -> Result<ChangeId, Refusal> {
+/// whoever wanted something with that place, and what they hear. `why`: that it couldn't be done. With what was found, if it is theirs.
+fn is_there(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, found: Instead, why: Refusal) -> (Result<ChangeId, Refusal>, Option<Row>) {
     let (order, instead_of) = (draft.order.clone(), draft.instead_of);
     match (found, &order.todo[..]) {
         (Instead::Theirs { piece, is_kept }, todo) => {
-            let theirs = is_theirs(cx, id, draft, piece, is_kept);
-            if matches!(todo, [Todo::Look { .. }]) { Ok(theirs) } else { Err(why) }
+            let (theirs, row) = is_theirs(cx, id, draft, piece, is_kept);
+            (if matches!(todo, [Todo::Look { .. }]) { Ok(theirs) } else { Err(why) }, Some(row))
         }
         (Instead::Ours, todo) => {
             instead_of.into_iter().for_each(|theirs| retire(cx, theirs));
-            match todo {
+            let end = match todo {
                 [Todo::Look { .. }] => Err(Refusal::new(ErrorCode::AlreadyDone, "It is as it was left.")),
                 // (it is as the last change left it. So there is nothing to write down, but that this is right)
                 [Todo::Right { at, .. }] if cx.is_awaited::<ChangeId>(&id) => {
@@ -322,16 +320,17 @@ fn is_there(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, found: Instead, why: Re
                     check::last_of(cx.model, at).map(|(last, _)| last).ok_or(why)
                 }
                 _ => Err(why),
-            }
+            };
+            (end, None)
         }
     }
 }
 /// That is a change by nobody that is known, with the number of the one that looked: nobody was ever told of that. The same thing seen again
-/// is the same change. Which one it is.
-fn is_theirs(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, piece: Piece, is_kept: bool) -> ChangeId {
+/// is the same change. Which one it is, and what it says: with too many newer ones it is pushed out at once.
+fn is_theirs(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, piece: Piece, is_kept: bool) -> (ChangeId, Row) {
     if let Some((last, row)) = draft.instead_of.and_then(|last| Some((last, cx.model.ledger.changes.get(&last)?))) {
         if row.parts[..] == [piece.clone()] && (row.kept.is_some() || !is_kept) {
-            return last;
+            return (last, row.clone());
         }
         retire(cx, last);
     }
@@ -339,10 +338,10 @@ fn is_theirs(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, piece: Piece, is_kept:
         cx.model.ledger.unneeded.remove(&draft.name);
     }
     let row = Row { by: None, summary: None, why: None, undoes: None, parts: vec![piece], kept: is_kept.then_some(draft.name), ..Row::new(cx, draft.row.kind, "changed") };
-    cx.model.ledger.changes.insert(id, row);
+    cx.model.ledger.changes.insert(id, row.clone());
     undo::takes_effect(cx, id);
     drop_oldest(cx);
-    id
+    (id, row)
 }
 /// What somebody else had done isn't so any more. Its number undoes nothing from now on.
 pub(super) fn retire(cx: &mut Cx<'_>, id: ChangeId) {

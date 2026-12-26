@@ -59,7 +59,7 @@ fn socket_in(said: Option<OsString>, home: impl FnOnce() -> Option<PathBuf>) -> 
 }
 /// Whoever listens there is sent the token. So it has to be this user's, in a folder that nobody else can put one into.
 fn users_own(home: &Path, user: u32) -> Result<PathBuf, Why> {
-    let folder = places::run_v2(&places::run_folder(&places::data_folder(home), home));
+    let folder = places::run_v2(&places::folders(home).map_err(Why::NotThere)?.run);
     let socket = folder.join(places::CORE_SOCKET);
     let about = |path: &Path| path.symlink_metadata().map_err(|e| Why::NotThere(format!("{}: {e}", path.display())));
     let (outer, inner) = (about(&folder)?, about(&socket)?);
@@ -119,8 +119,7 @@ mod tests {
         let found = || socket_in(Some("".into()), || Some(home.clone()));
         assert!(matches!(found(), Err(Why::NotThere(_))), "there is none yet");
 
-        let run = places::run_folder(&places::data_folder(&home), &home);
-        let folder = places::prepare_run(&run).unwrap();
+        let folder = places::prepare_run(&places::folders(&home).unwrap().run).unwrap();
         let _core = deckhand_os::sock::listen(&folder.join(places::CORE_SOCKET)).unwrap();
         assert_eq!(found(), Ok(folder.join("core.sock")));
         assert_eq!(users_own(&home, us), found());

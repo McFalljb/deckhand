@@ -128,7 +128,7 @@ pub fn system(data: &Path) -> System {
 /// The test says whose login has ended.
 fn is_left_over(system: &System, peer: &AuditToken) -> bool {
     let home = &system.account.as_ref().unwrap().home;
-    let data = [places::data_folder(home), home.with_file_name("data")];
+    let data = [places::folders(home).unwrap().data, home.with_file_name("data")];
     let orders = orders(data.iter().find(|data| data.join("stand-in.json").is_file()).unwrap());
     let pid = deckhand_trust::Peer::of_token(peer).pid;
     orders["left_over"].as_array().unwrap().iter().any(|left| left.as_i64() == Some(pid.into()))

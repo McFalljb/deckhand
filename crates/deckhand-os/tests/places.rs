@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use deckhand_os::places::*;
 
+/// Where the data is.
+fn data_folder(home: &Path) -> PathBuf {
+    folders(home).unwrap().data
+}
 /// A home with a short path: sockets are made in it.
 fn home() -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
@@ -85,10 +89,40 @@ fn the_data_folder_is_the_new_one_unless_only_the_old_one_is_there_or_in_use() {
 #[test]
 fn the_runtime_folder_is_beside_the_data_or_where_linux_keeps_such_things() {
     let (_guard, home) = home();
-    let default = data_folder(&home);
-    let place = if cfg!(target_os = "linux") { home.join(".local/state/deckhand/run") } else { default.join("run") };
-    assert_eq!(run_folder(&default, &home), place);
-    assert_eq!(run_folder(Path::new("/elsewhere"), &home), Path::new("/elsewhere/run"));
+    let own = folders(&home).unwrap();
+    let place = if cfg!(target_os = "linux") { home.join(".local/state/deckhand/run") } else { own.data.join("run") };
+    assert_eq!(own.run, place);
+}
+
+/// Each of these can hide sessions that still run in the old folder.
+#[test]
+fn what_cant_be_looked_at_is_no_empty_folder() {
+    let is_untold = |home: &Path, what: &Path| {
+        let why = folders(home).unwrap_err();
+        assert!(why.contains("nobody can tell") && why.contains(&format!("{}: ", what.display())), "{why}");
+    };
+    let (_guard, home) = home();
+    let [new, old] = data_folders(&home);
+    fs::create_dir_all(&new).unwrap();
+    fs::create_dir_all(&old).unwrap();
+    let run = old.join("run");
+    symlink("run", &run).unwrap(); // (nobody can follow it, root neither)
+    is_untold(&home, &run);
+    fs::remove_file(&run).unwrap();
+    fs::create_dir(&run).unwrap();
+    let socket = run.join("core.sock");
+    let _other_kind = std::os::unix::net::UnixDatagram::bind(&socket).unwrap();
+    is_untold(&home, &socket);
+    fs::remove_dir_all(&run).unwrap();
+    for folder in [&new, &old] {
+        fs::remove_dir(folder).unwrap();
+        symlink(folder.file_name().unwrap(), folder).unwrap();
+        is_untold(&home, folder);
+        assert!(!has_two_data_folders(&home));
+        fs::remove_file(folder).unwrap();
+        fs::create_dir(folder).unwrap();
+    }
+    assert_eq!(folders(&home).unwrap().data, new);
 }
 
 #[test]

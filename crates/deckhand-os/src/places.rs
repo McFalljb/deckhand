@@ -62,32 +62,56 @@ pub fn data_folders(home: &Path) -> [PathBuf; 2] {
 
 /// Whether both are there, and one isn't only another name of the other.
 pub fn has_two_data_folders(home: &Path) -> bool {
-    let [new, old] = data_folders(home).map(|folder| folder.canonicalize().ok().filter(|folder| folder.is_dir()));
-    new.is_some() && old.is_some() && new != old
+    matches!(data_folders(home).map(|folder| real_folder(&folder)), [Ok(Some(new)), Ok(Some(old))] if new != old)
 }
 
-/// The data folder of a home. The old one counts if there is no new one, or if both are there and something of Deckhand's
-/// still runs in the old one, whose sessions would be lost otherwise. **So the answer can change when that ends:** ask once,
-/// before anything is stopped, and hand the answer on.
-pub fn data_folder(home: &Path) -> PathBuf {
+/// The folder that is meant by this path. `None`: there is none.
+fn real_folder(path: &Path) -> Result<Option<PathBuf>, String> {
+    let real = path.canonicalize().and_then(|real| Ok(real.metadata()?.is_dir().then_some(real)));
+    match real {
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        real => real.map_err(|e| cant_tell(path, &e)),
+    }
+}
+fn cant_tell(path: &Path, why: &io::Error) -> String {
+    format!("nobody can tell which folder Deckhand's data is in: {}: {why}", path.display())
+}
+
+/// The folders that belong together, of one user. v2's part of each is [`V2`] below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folders {
+    pub data: PathBuf,
+    pub run: PathBuf,
+}
+
+/// Those of a home. The old data folder counts if there is no new one, or if both are there and something of Deckhand's still
+/// runs in the old one, whose sessions would be lost otherwise. **So the answer can change when that ends:** ask once, before
+/// anything is stopped, and hand the answer on. An error: it can't be told, and that is no answer.
+pub fn folders(home: &Path) -> Result<Folders, String> {
     let [new, old] = data_folders(home);
-    let is_old = if has_two_data_folders(home) { something_answers_in(&old.join("run")) } else { old.is_dir() && !new.is_dir() };
-    if is_old { old } else { new }
+    let is_old = match (real_folder(&new)?, real_folder(&old)?) {
+        (Some(one), Some(other)) if one != other => something_answers_in(&old.join("run"))?,
+        (is_new, is_old) => is_old.is_some() && is_new.is_none(),
+    };
+    let data = if is_old { old } else { new };
+    let run = if cfg!(target_os = "linux") { home.join(".local/state/deckhand/run") } else { data.join("run") };
+    Ok(Folders { data, run })
 }
 
 /// Whether a holder's or a core's socket in this runtime folder takes a connection. Nothing is said on it.
-fn something_answers_in(run: &Path) -> bool {
-    let answers = |path: &Path| match sock::connect(path) {
-        Ok(_) => true,
-        Err(e) => e.kind() == io::ErrorKind::WouldBlock, // so many wait there already
+fn something_answers_in(run: &Path) -> Result<bool, String> {
+    let entries = match std::fs::read_dir(run) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        entries => entries.map_err(|e| cant_tell(run, &e))?,
     };
-    let entries = std::fs::read_dir(run).into_iter().flatten().flatten();
-    entries.filter(|entry| is_holder_socket(&entry.file_name()) || entry.file_name() == CORE_SOCKET).any(|entry| answers(&entry.path()))
-}
-
-/// The runtime folder that belongs to a data folder. v2's part of it is [`RUN_V2`] below it.
-pub fn run_folder(data: &Path, home: &Path) -> PathBuf {
-    if cfg!(target_os = "linux") && data == data_folder(home) { home.join(".local/state/deckhand/run") } else { data.join("run") }
+    for entry in entries {
+        let entry = entry.map_err(|e| cant_tell(run, &e))?;
+        let is_one = is_holder_socket(&entry.file_name()) || entry.file_name() == CORE_SOCKET;
+        if is_one && sock::is_answered(&entry.path()).map_err(|e| cant_tell(&entry.path(), &e))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // ---- the sockets

@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use deckhand_os::places;
+use deckhand_os::places::{self, Folders};
 
 use crate::env::{Env, Hook};
 
@@ -61,36 +61,37 @@ fn data_home_of(env: &Env, account: impl FnOnce() -> Option<String>) -> Option<S
     home.filter(|h| h.starts_with('/'))
 }
 
-/// The data dir: DECKHAND_DATA_DIR (test hooks), else under data_home. None: no absolute home
-/// (the launch refuses to start).
+/// Where this user's Deckhand is, found out without making anything. An error: it can't be told, and nothing may begin. **To be
+/// asked once:** the answer can change when an old Deckhand ends. Test builds: DECKHAND_DATA_DIR and DECKHAND_RUNTIME_DIR (hooks)
+/// count first, and with the data dir given nobody asks for a home.
+pub fn folders(env: &Env) -> Result<Folders, String> {
+    let hook = |h| env.hook_lookup(h).filter(|d| !d.is_empty()).map(PathBuf::from);
+    let mut at = match hook(Hook::DataDir) {
+        Some(data) => Folders { run: data.join("run"), data },
+        None => places::folders(Path::new(&data_home(env).ok_or("This account has no home folder where Deckhand could keep its data.")?))?,
+    };
+    at.run = hook(Hook::RuntimeDir).unwrap_or(at.run);
+    for folder in [&at.data, &at.run] {
+        if !folder.is_absolute() {
+            return Err(format!("{} isn't a whole path", folder.display()));
+        }
+        not_this_users(folder);
+    }
+    Ok(at)
+}
+
+/// The data dir, for whoever only reads or names it.
 pub fn data_dir(env: &Env) -> Option<PathBuf> {
-    if let Some(d) = env.hook_lookup(Hook::DataDir).filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(d)).inspect(|dir| not_this_users(dir));
-    }
-    data_home(env).map(|home| places::data_folder(Path::new(&home)))
+    folders(env).ok().map(|at| at.data)
 }
 
-/// The runtime dir: DECKHAND_RUNTIME_DIR (test hooks), else the data dir's own. Nothing is made.
-pub fn run_dir(env: &Env, data: &Path) -> PathBuf {
-    match env.hook_lookup(Hook::RuntimeDir).filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => data_home(env).map_or_else(|| data.join("run"), |home| places::run_folder(data, Path::new(&home))),
-    }
-}
-
-/// [`run_dir`], made and checked (sock_runtime_dir_why): ours, a real directory, 0700, short enough
-/// for core.sock's sun_path.
-pub fn runtime_dir(env: &Env, data: &Path) -> Result<PathBuf, String> {
-    not_this_users(data);
-    if data.as_os_str().is_empty() {
-        return Err("no data dir to keep the runtime dir in".into());
-    }
-    let run = run_dir(env, data);
-    for folder in [Some(data), run.parent()].into_iter().flatten() {
+/// Makes both, and checks the runtime dir (sock_runtime_dir_why): ours, a real directory, 0700, short enough for core.sock's
+/// sun_path.
+pub fn runtime_dir_make(at: &Folders) -> Result<(), String> {
+    for folder in [Some(at.data.as_path()), at.run.parent()].into_iter().flatten() {
         let _ = fs::create_dir_all(folder);
     }
-    runtime_dir_prepare(&run, RUNTIME_CORE_NEED)?;
-    Ok(run)
+    runtime_dir_prepare(&at.run, RUNTIME_CORE_NEED)
 }
 
 /// Makes dir (its parent must exist) and checks it; need: the longest "/name" that goes in it.
@@ -114,7 +115,7 @@ pub fn runtime_dir_prepare(dir: &Path, need: usize) -> Result<(), String> {
 }
 
 pub fn own_uid() -> u32 {
-    deckhand_wire::trust::own_uid()
+    rustix::process::getuid().as_raw()
 }
 
 fn hex64_ok(s: &str) -> bool {
@@ -252,22 +253,30 @@ mod tests {
         let _core = std::os::unix::net::UnixListener::bind(new.join("run").join(CORE_SOCK)).unwrap();
         assert_eq!(data_dir(&env).unwrap(), new);
         assert_eq!(data_dir(&Env::fixed(true, &[("HOME", "relative")])), None);
-        assert_eq!(data_dir(&Env::fixed(true, &[("DECKHAND_DATA_DIR", "/x")])).unwrap(), PathBuf::from("/x"));
 
-        let data = t.path().join("d");
-        let run = runtime_dir(&env, &data).unwrap();
-        assert_eq!(run, data.join("run"));
+        // the hooks: nobody asks for a home then, and here it would be this user's own
+        let home = places::account().expect("this test's account has a home").home;
+        let hooked = |more: &[(&str, &str)]| folders(&Env::fixed(true, &[&[("HOME", home.to_str().unwrap()), ("DECKHAND_DATA_DIR", "/x")], more].concat()));
+        assert_eq!(hooked(&[]), Ok(Folders { data: "/x".into(), run: "/x/run".into() }));
+        assert_eq!(hooked(&[("DECKHAND_RUNTIME_DIR", "/r")]), Ok(Folders { data: "/x".into(), run: "/r".into() }));
+        assert!(hooked(&[("DECKHAND_RUNTIME_DIR", "r")]).is_err());
+        let mut own = folders(&env).unwrap();
+        assert_eq!(own, places::folders(Path::new(&env.get("HOME").unwrap())).unwrap());
+        own.run = t.path().join("r2");
+        assert_eq!(folders(&Env::fixed(true, &[("HOME", &env.get("HOME").unwrap()), ("DECKHAND_RUNTIME_DIR", own.run.to_str().unwrap())])), Ok(own));
+
+        let at = Folders { data: t.path().join("d"), run: t.path().join("d/run") };
+        let run = at.run.clone();
+        runtime_dir_make(&at).unwrap();
         assert_eq!(fs::metadata(&run).unwrap().mode() & 0o777, 0o700);
         fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
-        runtime_dir(&env, &data).unwrap();
+        runtime_dir_make(&at).unwrap();
         assert_eq!(fs::metadata(&run).unwrap().mode() & 0o777, 0o700, "made private again");
         let long = t.path().join("x".repeat(120));
         assert!(runtime_dir_prepare(&long, RUNTIME_CORE_NEED).unwrap_err().contains("too long"));
         let link = t.path().join("link");
         symlink(&run, &link).unwrap();
         assert!(runtime_dir_prepare(&link, RUNTIME_CORE_NEED).unwrap_err().contains("symlink"));
-        let hooked = t.path().join("r2");
-        assert_eq!(runtime_dir(&Env::fixed(true, &[("DECKHAND_RUNTIME_DIR", hooked.to_str().unwrap())]), &data).unwrap(), hooked);
     }
 
     // A release build never takes $HOME: the account database's home, whatever the environment says.
@@ -295,7 +304,7 @@ mod tests {
         assert!(stops(&|| drop(data_dir(&Env::fixed(true, &[("HOME", home)])))));
         assert!(stops(&|| drop(data_dir(&Env::fixed(true, &[("DECKHAND_DATA_DIR", own)])))));
         assert!(stops(&|| drop(data_dir(&Env::process(false)))));
-        // (as `runtime_dir`, which makes the folder, asks: not called here, were it ever to answer)
+        // (whatever is below it, too)
         assert!(stops(&|| not_this_users(&new.join("run"))));
         assert!(data_dir(&Env::fixed(true, &[("HOME", made_up)])).is_some());
     }

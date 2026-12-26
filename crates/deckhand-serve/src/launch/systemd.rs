@@ -64,11 +64,8 @@ fn text_for(run: &Path, data: &Path) -> Result<String, String> {
 /// same.
 pub(crate) fn install_unit(system: &System, systemctl: &Path, data: &Path, until: Instant) -> Result<(), String> {
     let no_unit = |why: String| format!("{why}, so the core gets no systemd unit, and is started without one");
-    let home = system.home_of(data).ok_or_else(|| match system.account {
-        None => no_unit("the system has no account for this user".into()),
-        Some(_) => no_unit(format!("{} isn't this account's own data folder", data.display())),
-    })?;
-    let (path, text) = (unit_path(system, home), text_for(&places::run_folder(data, home), data).map_err(no_unit)?);
+    let (home, run) = system.own(data).map_err(no_unit)?;
+    let (path, text) = (unit_path(system, home), text_for(&run, data).map_err(no_unit)?);
     let write = |text: &str| {
         std::fs::create_dir_all(path.parent().expect("it is in a folder")).map_err(|e| e.to_string())?;
         deckhand_files::write::write_atomic(&path, text.as_bytes(), 0o644, deckhand_files::write::Lasts::Crash).map_err(|e| e.to_string())
@@ -79,7 +76,7 @@ pub(crate) fn install_unit(system: &System, systemctl: &Path, data: &Path, until
 
 /// Whether the unit is there as this version writes it, for these folders. One that somebody else wrote isn't touched.
 pub(super) fn has_unit(system: &System, run: &Path, data: &Path) -> bool {
-    let there = system.home_of(data).and_then(|home| read_own(&unit_path(system, home), 64 << 10).ok()?);
+    let there = system.own(data).ok().and_then(|(home, _)| read_own(&unit_path(system, home), 64 << 10).ok()?);
     there.is_some_and(|there| text_for(run, data).is_ok_and(|text| text.as_bytes() == there))
 }
 

@@ -31,8 +31,8 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Activity, fits,
-    news::{By, Voice, changes, is_shown, room, tell, with_the_answer},
+    Activity, agents, fits,
+    news::{By, Voice, changes, is_shown, is_word, room, tell, with_the_answer},
     shown, watch,
 };
 use crate::{
@@ -197,6 +197,7 @@ fn opens(cx: &mut Cx<'_>, reader: Reader, open: Open) {
     if let Reader::Agent(agent) = reader {
         let before = changes(cx, agent, |queue, _| queue.open_wait(open.request));
         closed(cx, agent, before.flatten());
+        agents::stirs(cx, agent);
     }
     let any = open.any.clone();
     cx.model.activity.waits.insert(reader, open);
@@ -223,12 +224,14 @@ fn opens(cx: &mut Cx<'_>, reader: Reader, open: Open) {
 // ---- whether it is over
 
 /// Something is held that it is for, or nothing can come any more.
-fn is_over(model: &Model, reader: Reader) -> bool {
+pub(super) fn is_over(model: &Model, reader: Reader) -> bool {
     let its = &model.activity;
     let Some(open) = its.waits.get(&reader) else { return false };
     match reader {
         Reader::Request(_) => !open.said.is_empty(),
-        Reader::Agent(agent) => its.queues.get(&agent).is_some_and(|queue| queue.ends_wait(its.news_of(agent), |news| open.is_for(news))) || !can_come(model, agent, open),
+        Reader::Agent(agent) => {
+            its.queues.get(&agent).is_some_and(|queue| queue.ends_wait(its.news_of(agent), |news| open.is_for(news) || is_word(its, agent, &news.news))) || !can_come(model, agent, open)
+        }
     }
 }
 /// Whether anything of what it is for can still happen, as far as this agent may know. One that is to give it a result it is told of
@@ -307,7 +310,7 @@ impl Step for Waits {
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
         if cx.model.activity.waits.get(&self.reader).is_some_and(|open| open.request == self.request) {
-            cx.model.activity.waits.remove(&self.reader);
+            shuts(cx, self.reader);
             if let Reader::Agent(agent) = self.reader {
                 changes(cx, agent, |queue, _| queue.wait_dropped(self.request));
             }
@@ -327,13 +330,20 @@ fn answer(cx: &mut Cx<'_>, reader: Reader, request: RequestId) -> Result<WaitRep
             with_the_answer(cx, agent, |queue, its, by| queue.answer(its, by, request, says, room())).flatten().expect("it is open")
         }
     };
-    cx.model.activity.waits.remove(&reader);
+    shuts(cx, reader);
     Ok(cx.see().all(reply))
+}
+/// (Until now it was quiet because it waited.)
+fn shuts(cx: &mut Cx<'_>, reader: Reader) {
+    cx.model.activity.waits.remove(&reader);
+    if let Reader::Agent(agent) = reader {
+        agents::stirs(cx, agent);
+    }
 }
 /// Its queue has closed it, for a reason that its request is told.
 pub(super) fn closed(cx: &mut Cx<'_>, agent: AgentId, closed: Option<Closed>) {
     if let Some(closed) = closed {
-        cx.model.activity.waits.remove(&Reader::Agent(agent));
+        shuts(cx, Reader::Agent(agent));
         cx.end(&Err(closed.into()), |waits: &Waits| waits.request == closed.0);
     }
 }

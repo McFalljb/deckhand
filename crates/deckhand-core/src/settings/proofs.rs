@@ -88,6 +88,7 @@ fn others() -> Vec<Setting> {
         setting("tidy_projects", json!(false)),
         setting("atlas_notifications", json!(false)),
         setting("notifications", json!({ "finished": by, "waiting": by, "errors": by, "jobs": by, "dock_badge": false })),
+        setting("stall_minutes", json!(1440)),
         setting("close_confirm", json!({ "kind": "shell", "rule": "never" })),
         setting("close_confirm", json!({ "kind": "agent", "rule": "always", "harness": "pi" })),
     ]
@@ -112,6 +113,7 @@ fn a_new_deckhand_shows_every_setting_as_v1_begins() {
         json!({ "name": "notifications", "value": {
             "finished": by("never", "none"), "waiting": by("background", "tink"), "errors": by("background", "none"), "jobs": by("background", "none"), "dock_badge": true,
         } }),
+        json!({ "name": "stall_minutes", "value": 15 }),
     ];
     at_first.extend(["agent", "shell", "editor", "diff", "markdown", "image", "browser", "app", "changes"].map(|kind| json!({ "name": "close_confirm", "value": { "kind": kind, "rule": "auto" } })));
     assert_eq!(serde_json::to_value(&all).unwrap(), json!(at_first));
@@ -173,6 +175,9 @@ fn a_value_that_makes_no_sense_is_refused() {
     let (mut desk, mut window) = a_desk();
     for no in [json!(1), json!(8), json!(29), json!(u16::MAX)] {
         assert_eq!(sets(&mut desk, &mut window, setting("terminal_text_size", no.clone())), Refused(ErrorCode::BadArguments), "{no}");
+    }
+    for no in [json!(0), json!(1441)] {
+        assert_eq!(sets(&mut desk, &mut window, setting("stall_minutes", no.clone())), Refused(ErrorCode::BadArguments), "{no}");
     }
     for no in ["mine", "", "Deckhand", "../warm"] {
         assert_eq!(sets(&mut desk, &mut window, setting("theme", json!(no))), Refused(ErrorCode::BadArguments), "{no}");

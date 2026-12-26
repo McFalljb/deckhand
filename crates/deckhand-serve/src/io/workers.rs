@@ -16,7 +16,7 @@ use std::{
 
 use deckhand_core::{
     engine::io::{
-        Event, Job, Outside, Pool, ProcessId, Slot,
+        Event, Job, Lives, Outside, Pool, ProcessId, Slot,
         files::Files,
         git::{Git, Ran},
     },
@@ -246,6 +246,9 @@ impl Outside for Worker {
     /// (It isn't cancelled: it takes a few seconds, and half of it is worth nothing.)
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
         programs::end(program)
+    }
+    fn processes(&mut self) -> Result<Vec<Lives>, Refusal> {
+        programs::all()
     }
     fn cancelled(&self) -> bool {
         self.going.cancelled.load(Relaxed)

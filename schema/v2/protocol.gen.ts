@@ -752,7 +752,7 @@ export type AccountReply = { account: AccountName, tab?: TabId, };
 export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, can_remove: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: OnlyHere<HostPath>, problem?: Line, };
 export type AccountSetting = { account?: AccountName, };
 /**
- * A kind of change that can need a yes of its own, whatever the area.
+ * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
  */
 export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
 /**
@@ -828,10 +828,9 @@ export type AgentConfigureReset = Record<symbol, never>;
 export type AgentDismissBanner = { agent: AgentRef, };
 export type AgentExtension = { harness: HarnessId, extension: Line, on: boolean, };
 /**
- * Texts that wait in a tab until its agent is idle. `revision`: of the list that the user saw (`AgentTab`). If it is another one by
- * now, this is refused as `stale`.
+ * Texts that wait in a tab until its agent is idle.
  */
-export type AgentHeld = { agent: AgentRef, action: HeldAction, revision: Count, };
+export type AgentHeld = { agent: AgentRef, action: HeldAction, };
 export type AgentId = `agt_${number}` | `agt_${number}@${string}`;
 /**
  * What was sent to the caller. With `mail`: that one, and it counts as read.
@@ -856,8 +855,12 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
  * Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
  * harness it is.
  */
-export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind, runs?: Line, };
-export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, };
+export type AgentNeed = { offer: OfferKind, restart: boolean, state: NeedState, runs?: Line, };
+/**
+ * `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
+ * `stalled`: it stands still in its turn, since then.
+ */
+export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, unheard?: Line, stalled?: Wall, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
 /**
@@ -944,7 +947,10 @@ export type AgentRights = { role: AgentRole, opens_tabs: boolean, bounds: Bounds
  * What an agent is here for. Each has a policy of its own.
  */
 export type AgentRole = "atlas" | "tab_agent" | "job";
-export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
+/**
+ * `stalled`: one that an agent started stands still in its turn, since then.
+ */
+export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, stalled?: Wall, };
 export type AgentRuleApprove = { rule: RuleId, };
 export type AgentRuleList = Record<symbol, never>;
 export type AgentRuleListReply = { rules: Array<AgentRuleRow>, };
@@ -997,12 +1003,10 @@ export type AgentStatus = { agent: AgentRef, tail?: number, };
 export type AgentStatusReply = { agent: AgentRow, result?: Text, tail?: Array<SaidRow>, };
 export type AgentStop = { agent: AgentRef, };
 /**
- * `held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`.
- * `needs`: which of its harness's offers (`HarnessOffer`) are for it, and one without `offer` that waits until it is idle because
- * somebody said so. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers
- * that it doesn't have yet.
+ * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
+ * (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
  */
-export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, held_revision?: Count, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
 export type AgentUnwatch = { which: OrAll<OneAgent>, };
 export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin: Line, };
 /**
@@ -1179,7 +1183,7 @@ export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail
  * What is wrong with this agent alone, one at a time: what keeps it from working comes first.
  */
 export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
-export type BannerKind = "not_started" | "too_old" | "quota" | "signed_out" | "silent";
+export type BannerKind = "too_old" | "quota" | "signed_out" | "silent";
 /**
  * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
  * below: only at this machine.
@@ -1852,14 +1856,9 @@ export type FromApp = { tab: TabId, line: AppLine, };
 export type FromSource = { source: FileArg, };
 export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
 /**
- * `steer`: into the turn that runs, instead of after it. `expands`: a slash command at its beginning is run, as if the user had
- * typed it. Otherwise it is text like any other.
- *
- * `delivery` counts up from 1 for each agent, and is this prompt's own, whatever link it goes over. Whoever lost the answer asks again
- * with the same one. **An integration types each once:** the second is refused with `already_done`, or with `interrupted` if nobody
- * can tell whether the first was typed. It knows that for as long as its program runs.
+ * `steer`: into the turn that runs, instead of after it.
  */
-export type GivePrompt = { delivery: Positive, text: Text, wake: boolean, steer: boolean, expands: boolean, images?: Array<ImageData>, from?: MailId, };
+export type GivePrompt = { text: Text, wake: boolean, steer: boolean, images?: Array<ImageData>, from?: MailId, };
 export type GoTo = { tab: TabId, line?: Positive, column?: Positive, anchor?: Heading, };
 export type GrantAction = "layout" | "theme" | "keybinding" | "plugin_source" | "skill" | "agent_profile" | "instructions" | "memory";
 export type GrantCreate = { harness: HarnessId, profile: Line, actions: [GrantAction, ...Array<GrantAction>], targets: [Line, ...Array<Line>], lasts: GrantLasts, };
@@ -1928,15 +1927,11 @@ export type HeldAction = "send_first" | "drop_all";
  * The agent that has what was asked for, like a conversation. A window shows its tab.
  */
 export type HeldDetail = { agent: AgentId, tab?: TabId, };
-/**
- * `maybe_there`: it was typed there, and nobody knows whether its agent has it: it can still stand in the line. It isn't sent
- * again unless the user says so.
- */
-export type HeldText = { text: Text, at: Wall, from: Caller, maybe_there: boolean, };
+export type HeldText = { text: Text, at: Wall, from: Caller, };
 /**
  * Why a text for an agent isn't given to it now.
  */
-export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste" | "unknown" | "parked" | "maybe_there";
+export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
 /**
  * `version`: of the client's own program; a development build has none. `run`: from everybody who sends commands, on
  * the first link and on each later one. A link without it can send none.
@@ -2018,9 +2013,9 @@ export type InstructionsReply = { files: Array<InstructionRow>, native: Array<Na
  */
 export type Integration = { harness: HarnessId, version: Line, tools: Array<Line>, abilities: Array<IntegrationAbility>, failed?: Array<Line>, };
 /**
- * What an integration can do for Deckhand beyond reporting.
+ * What an integration can do for Deckhand beyond reporting. `Steer`: it puts what it is sent into the turn that runs.
  */
-export type IntegrationAbility = "prompt" | "notices" | "reload" | "rename" | "panels" | "images" | "interrupt";
+export type IntegrationAbility = "prompt" | "notices" | "steer" | "reload" | "rename" | "panels" | "images";
 /**
  * Deckhand's part inside an agent.
  */
@@ -2293,7 +2288,7 @@ export type MemoryOpen = { what: MemoryRef, tools?: boolean, after?: Line, };
 export type MemoryOpenReply = { what: MemoryRef, title: Line, text: string, date: Wall, note?: NoteRow, after?: Line, turns?: Array<TurnRow>, };
 export type MemoryPin = { note: NoteRef, pinned: boolean, };
 export type MemoryRebuild = { from_scratch?: boolean, };
-export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}`;
+export type MemoryRef = `note_${string}` | `skill_${string}` | `conv_${string}` | `sess_${string}`;
 /**
  * Without words: what is newest first, and only chats unless `only` says otherwise. `errors`: only chats in which a call failed.
  */
@@ -3182,11 +3177,11 @@ export type SetTitle = { title: Line, };
 /**
  * A setting and its new value.
  */
-export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm };
+export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm } | { "name": "stall_minutes", "value": number };
 /**
  * The settings that `setting.set` changes.
  */
-export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm";
+export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm" | "stall_minutes";
 /**
  * A setting that can lift a refusal. Each names something that exists, so a client can offer it as a
  * button.
@@ -3450,8 +3445,10 @@ export type Target = { "kind": "selector" } & AtSelector | { "kind": "point" } &
 /**
  * The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
  * `elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.
+ * `pid`: the process that it is here, if it has a process group of its own. Without one nobody can say that it stands still, nor
+ * end it if its agent's program is killed.
  */
-export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, elsewhere?: boolean, };
+export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, elsewhere?: boolean, pid?: Count, };
 /**
  * `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
  * `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
@@ -3471,9 +3468,10 @@ export type TaskNews = { task: TaskRow, };
  */
 export type TaskOutputFact = { task: Line, tool?: Line, matched?: Array<Line>, more_matched?: Count, };
 /**
- * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+ * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it. `stalled`: since then nothing
+ * happens in it.
  */
-export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
+export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, stalled?: Wall, };
 /**
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
  * `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still

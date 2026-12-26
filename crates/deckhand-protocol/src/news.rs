@@ -6,7 +6,8 @@
 //! is asked: whether a notice may go, what a `wait` is answered with, and whether somebody has to be told that there is something.
 //!
 //! 1. What happens is a [`Piece`], with a number that counts up for its agent.
-//! 2. While a turn runs or a `wait` is open no notice is sent: only `wait` takes some.
+//! 2. While a turn runs or a `wait` is open no notice is sent: only `wait` takes some. **What somebody says to this agent isn't a notice:**
+//!    a word goes into the turn that runs ([`Queue::into_turn`]), and what nobody was given yet stands behind it from then on.
 //! 3. When the turn ends, what is left goes out as one batch. While that is on its way, a `wait` gets the same batch, with
 //!    the same numbers, instead of "nothing".
 //! 4. Whoever shows a batch to the agent says up to which number it did. Only then those count as shown.
@@ -14,6 +15,11 @@
 //! **An attempt has an owner and an end.** It ends when its batch was shown, or some of it, when its owner says that it couldn't be, or
 //! when that owner is gone. Then what is left goes again: at once if some was shown, and else whoever is only told that there is something
 //! hears of it after a while, so that nobody goes round in a circle. Who comes by themselves gets it at once.
+//!
+//! **A batch that nobody confirms holds back nothing newer,** for whoever has it can have been stopped before it was shown. Once something
+//! that begins a turn has happened since, it goes over the same link too, and the batch once more with it. **What the batch had no room for**
+//! waits for the word that it was shown, as long as one is to come: the batch has something for which a turn begins (or, in a turn, a word),
+//! and no turn began or ended since. Else the rest goes right after it.
 //!
 //! **What is quiet** begins no turn, and ends no `wait` but one that is for it. It goes along with whatever goes next. **What isn't
 //! wanted any more** can be taken back until it was given to somebody (`withdraw`), and not after that.
@@ -115,8 +121,8 @@ enum Way<By> {
     Open,
     /// Whoever could take it there knows that there is something, up to this number.
     Offered(u64),
-    /// What was given from this number up to that one is on its way.
-    Goes { by: By, from: u64, upto: u64 },
+    /// What was given from this number up to that one is on its way. `knows`: what there was up to this one was left for later, or went.
+    Goes { by: By, from: u64, upto: u64, knows: u64 },
     /// The last attempt failed. Until then it isn't offered again.
     Rests { until: u64 },
 }
@@ -200,10 +206,13 @@ impl<By: Clone + PartialEq> Queue<By> {
         self.last()
     }
 
-    /// Its agent does something else now: a turn began or is over. So whoever was told that there is something is told once more.
+    /// Its agent does something else now: a turn began or is over. So whoever was told that there is something is told once more, and what a
+    /// batch had no room for waits for it no longer: nobody may ever say that it was shown.
     pub fn stirs(&mut self) {
-        if let Way::Offered(_) = self.way {
-            self.way = Way::Open;
+        match &mut self.way {
+            Way::Offered(_) => self.way = Way::Open,
+            Way::Goes { upto, knows, .. } => *knows = *upto,
+            Way::Open | Way::Rests { .. } => {}
         }
     }
 
@@ -250,16 +259,47 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// What to send the agent as a notice now, if anything. To look at after everything that `happened`, and whenever a
     /// turn or a `wait` ended. `in_turn`: one of its agent runs.
     pub fn notice(&mut self, pieces: &mut impl Pieces, in_turn: bool, by: By, room: usize) -> Option<Vec<News>> {
-        self.may_go(pieces.all(), in_turn).then(|| self.batch(pieces, by, room))
+        let sent = self.sent();
+        self.may_go(pieces.all(), in_turn, Some(&by)).then(|| self.gives(pieces, by, room, self.last, |piece| piece.seq() > sent && piece.is_loud()))
     }
-    /// Whether there would be a notice: something is held that isn't quiet, and no other way is open for it.
-    pub fn may_go<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, in_turn: bool) -> bool {
-        !in_turn && self.wait.is_none() && !self.is_under_way() && wakes(all)
+    /// Whether there would be a notice: something is held that isn't quiet, and no other way is open for it. `by`: the link that it would go
+    /// over, if there is one.
+    pub fn may_go<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, in_turn: bool, by: Option<&By>) -> bool {
+        !in_turn && self.is_free(all, by, Piece::is_loud)
+    }
+    fn is_free<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, by: Option<&By>, goes: impl Fn(&Piece) -> bool) -> bool {
+        let after = match &self.way {
+            Way::Goes { by: owner, knows, .. } if by == Some(owner) => *knows,
+            Way::Goes { .. } => return false,
+            _ => 0,
+        };
+        self.wait.is_none() && held(all).any(|piece| piece.seq() > after && goes(piece))
+    }
+    /// Whether something goes into the turn that runs. `is_word`: what somebody says to this agent.
+    pub fn may_go_into_turn<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, by: &By, is_word: impl Fn(&News) -> bool) -> bool {
+        self.is_free(all, Some(by), |piece| is_word(&piece.news))
+    }
+    /// The words that are held, for the turn that runs, and with them only what was given before: whoever says that it was shown a word says it
+    /// of all that has a lower number. So all else gets a number behind the words. Nobody has seen the one that it had.
+    pub fn into_turn(&mut self, pieces: &mut impl Pieces, by: By, room: usize, is_word: impl Fn(&News) -> bool) -> Option<Vec<News>> {
+        self.may_go_into_turn(pieces.all(), &by, &is_word).then(|| {
+            let is_other = |piece: &&Piece| piece.is == Is::Waits && !is_word(&piece.news);
+            let last = held(pieces.all()).rfind(|piece| is_word(&piece.news)).expect("just seen").seq();
+            let others: Vec<_> = pieces.all().filter(is_other).map(|piece| piece.news.seq).collect();
+            if others.first().is_some_and(|first| first.get() < last) {
+                others.into_iter().for_each(|seq| {
+                    let piece = pieces.take(seq).expect("just seen");
+                    self.adds(pieces, piece);
+                });
+            }
+            let sent = self.sent();
+            self.gives(pieces, by, room, last, |piece| piece.seq() > sent && is_word(&piece.news))
+        })
     }
     /// From when on somebody is to be told that there would be one, who can take it there and doesn't look by themselves. `None`: they know,
     /// or there is none.
     pub fn is_to_be_offered<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece> + Clone, in_turn: bool) -> Option<u64> {
-        let newest = held(all.clone()).rfind(|piece| piece.is_loud()).filter(|_| self.may_go(all, in_turn))?;
+        let newest = held(all.clone()).rfind(|piece| piece.is_loud()).filter(|_| self.may_go(all, in_turn, None))?;
         match self.way {
             Way::Offered(upto) if newest.seq() <= upto => None,
             Way::Rests { until } => Some(until),
@@ -280,12 +320,28 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// The batch that is on its way, or a new one of all there is: as much as there is room for, and one piece at least. From now on this one
     /// takes it.
     fn batch(&mut self, pieces: &mut impl Pieces, by: By, room: usize) -> Vec<News> {
-        let upto = if let Way::Goes { upto, .. } = self.way { upto } else { self.last };
-        let mut left = Room(room);
-        let there = held(pieces.all()).take_while(|piece| piece.seq() <= upto).enumerate();
-        let batch: Vec<_> = there.take_while(|(i, piece)| left.takes(&piece.news) || *i == 0).map(|(_, piece)| piece.clone()).collect();
-        if let [first, ..] = &batch[..] {
-            self.way = Way::Goes { by, from: first.seq(), upto: batch[batch.len() - 1].seq() };
+        let upto = if self.is_under_way() { self.sent() } else { self.last };
+        self.gives(pieces, by, room, upto, |_| true)
+    }
+    /// Up to this one all is on its way.
+    fn sent(&self) -> u64 {
+        if let Way::Goes { upto, .. } = self.way { upto } else { 0 }
+    }
+    /// `goes`: for such a one whoever gets the batch does something, and says then that it was shown.
+    fn gives(&mut self, pieces: &mut impl Pieces, by: By, room: usize, upto: u64, goes: impl Fn(&Piece) -> bool) -> Vec<News> {
+        let from = |after: u64| -> Vec<_> {
+            let mut left = Room(room);
+            let there = held(pieces.all()).filter(|piece| (after + 1..=upto).contains(&piece.seq())).enumerate();
+            there.take_while(|(i, piece)| left.takes(&piece.news) || *i == 0).map(|(_, piece)| piece.clone()).collect()
+        };
+        let mut batch = from(0);
+        // (what goes once more leaves no room for anything newer: whoever has it is given that alone)
+        let sent = self.sent();
+        if sent < upto && batch.last().is_some_and(|last| last.seq() <= sent) {
+            batch = from(sent);
+        }
+        if let (Some(first), Some(last)) = (batch.first(), batch.last()) {
+            self.way = Way::Goes { by, from: first.seq(), upto: last.seq(), knows: if batch.iter().any(goes) { upto } else { last.seq() } };
         }
         batch.iter().filter(|piece| piece.is == Is::Waits).for_each(|piece| pieces.put(Piece { is: Is::Given, ..piece.clone() }));
         batch.into_iter().map(|piece| piece.news).collect()
@@ -303,7 +359,7 @@ impl<By: Clone + PartialEq> Queue<By> {
         keeps_last(pieces);
         // (whoever says it of an older batch hasn't been given this one: that goes on)
         let ends = match &self.way {
-            Way::Goes { by: owner, from, upto: goes } => *goes <= upto.get() || owner == by && *from <= upto.get(),
+            Way::Goes { by: owner, from, upto: goes, .. } => *goes <= upto.get() || owner == by && *from <= upto.get(),
             Way::Rests { .. } => any,
             Way::Open | Way::Offered(_) => false,
         };

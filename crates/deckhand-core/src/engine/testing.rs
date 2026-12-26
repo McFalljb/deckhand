@@ -171,6 +171,8 @@ pub struct World {
     pub watched: BTreeSet<Place>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
+    /// What a worker finds that looks at all of them.
+    pub processes: Vec<Lives>,
     /// The system doesn't say which programs are there.
     pub cant_tell: bool,
     pub notes: Vec<String>,
@@ -504,7 +506,12 @@ impl Outside for Worker {
             return Err(Refusal::new(ErrorCode::Busy, "Nobody can tell whether it is there."));
         }
         world.holder.is_killed(program);
+        world.processes.retain(|it| it.id != program);
         Ok(())
+    }
+    fn processes(&mut self) -> Result<Vec<Lives>, Refusal> {
+        let world = self.there.0.borrow();
+        if world.cant_tell { Err(Refusal::new(ErrorCode::Busy, "Nobody can tell which are there.")) } else { Ok(world.processes.clone()) }
     }
     fn cancelled(&self) -> bool {
         self.steps.is_stopped()

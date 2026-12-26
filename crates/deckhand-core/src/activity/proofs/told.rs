@@ -5,7 +5,10 @@
 //! | Judged | What |
 //! |---|---|
 //! | after each step | one number is one event, for ever. What was taken back is never given to anybody, and nothing else is ever said not to have been given |
-//! | after each step | nothing comes as a notice while a turn runs or somebody waits. A `wait` that is open has nothing to say, and each has one answer |
+//! | after each step | nothing comes as a notice while a turn runs or somebody waits, but for what its starter says to it, and with that what it was given before. A `wait` that is open has nothing to say, and each has one answer |
+//! | after each step | whatever is given for the first time has a higher number than all that was said to be shown |
+//! | after each step | whoever said something can see whether it still waits |
+//! | when its program ends | its starter hears which of its words nobody said were shown |
 //! | after each step | with nobody in the way, all that is to begin a turn is on its way: over the link, or in the hands of a domain above |
 //! | after an attempt that failed | a domain above isn't asked again before 5 s are over |
 //! | with each answer | it says that there is nothing only if there is nothing |
@@ -21,16 +24,16 @@
 use std::collections::BTreeSet;
 
 use deckhand_protocol::{
-    agent::{Integration, IntegrationAbility, News as Told, TaskKind, TaskNews, TaskRow},
+    agent::{Integration, IntegrationAbility, MailNews, News as Told, Sender, TaskKind, TaskNews, TaskRow},
     command::{
         agents::{Wait, WaitReply},
         desk::RequestCancel,
     },
     hello::IntegrationHello,
-    id::{RequestId, TaskId},
+    id::{MailId, RequestId, TaskId},
     message::{ClientMessage, Final, Finally, Finished, NewsMessage, NewsSeen, ResultMessage, Said},
     number::{Count, Positive},
-    text::Wall,
+    text::{Text, Wall},
 };
 
 use super::*;
@@ -41,6 +44,9 @@ enum Step {
     /// Something happens that is to begin a turn, or that isn't.
     Happens,
     HappensQuietly,
+    /// Whoever started it says something to it.
+    IsToldAWord,
+    IsToldAWordQuietly,
     /// The last thing that happened isn't wanted any more.
     IsTakenBack,
     Waits,
@@ -75,11 +81,11 @@ enum Step {
     /// The next step comes before the core has looked at what is due.
     AtOnce,
 }
-const STEPS: [Step; 21] = {
+const STEPS: [Step; 23] = {
     use Step::*;
     #[rustfmt::skip]
     let all = [
-        Happens, HappensQuietly, IsTakenBack, Waits, TimesOut, Cancels, HangsUp, TurnBegins, TurnEnds, AToolReports, Prints, PrintsTheFirst, Confirms, Fails, ItRests, Reconnects,
+        Happens, HappensQuietly, IsToldAWord, IsToldAWordQuietly, IsTakenBack, Waits, TimesOut, Cancels, HangsUp, TurnBegins, TurnEnds, AToolReports, Prints, PrintsTheFirst, Confirms, Fails, ItRests, Reconnects,
         IsReplaced, Killed, KilledAndCantRead, AnotherProgram, AtOnce,
     ];
     all
@@ -95,6 +101,7 @@ enum By {
 #[derive(Debug, Default)]
 struct Event {
     quiet: bool,
+    is_word: bool,
     was_taken_back: bool,
     /// Its number, if anybody was given it.
     seq: Option<u64>,
@@ -107,6 +114,8 @@ type Row = ((String, String), String);
 struct Reader {
     team: Team,
     hooks: bool,
+    /// Its integration can put something into a turn.
+    steers: bool,
     command_line: Someone,
     turn: bool,
     /// Its program.
@@ -120,6 +129,8 @@ struct Reader {
     /// It is printed, and nobody has said so.
     printed: Option<(By, u64)>,
     all_printed: BTreeSet<u64>,
+    /// The highest number that was said to be shown.
+    known: u64,
     /// Who was given some last, and up to which number, as long as that attempt lasts.
     goes: Option<(By, u64, u64)>,
     /// It failed, and 5 s aren't over.
@@ -146,12 +157,20 @@ fn an_event(n: usize) -> NewsItem {
         outcome: None,
         last_output: None,
         agent: None,
+        stalled: None,
     };
     NewsItem::Task(TaskNews { task })
 }
+fn a_word(n: usize) -> NewsItem {
+    let from = Sender { agent: agent(2), harness: "pi".parse().unwrap(), title: Line::cleaned("no 2"), tab: None, conversation: None };
+    NewsItem::Mail(MailNews { mail: MailId::here(n as u64 + 1), from, text: Text::new(n.to_string()).unwrap(), expects_reply: false, images: None })
+}
 fn number(news: &NewsItem) -> usize {
-    let NewsItem::Task(it) = news else { panic!("{news:?}") };
-    it.task.title.as_str().parse().unwrap()
+    match news {
+        NewsItem::Task(it) => it.task.title.as_str().parse().unwrap(),
+        NewsItem::Mail(it) => it.text.as_str().parse().unwrap(),
+        _ => panic!("{news:?}"),
+    }
 }
 impl Team {
     /// Another program of this agent's.
@@ -160,27 +179,53 @@ impl Team {
     }
     /// The integration of this agent, which can show it a notice, with a link of its own. It hasn't said anything yet.
     pub(super) fn has_an_integration(&mut self, n: u64) {
+        self.has_an_integration_that(n, vec![IntegrationAbility::Notices]);
+    }
+    fn has_an_integration_that(&mut self, n: u64, abilities: Vec<IntegrationAbility>) {
         let mut token = None;
         self.desk.does(|cx| token = Some(tokens::give(cx, testing::for_agent(n))));
         let line = |text: &str| Line::new(text).unwrap();
-        let integration = Integration { harness: "pi".parse().unwrap(), version: line("1"), tools: vec![], abilities: vec![IntegrationAbility::Notices], failed: None };
+        let integration = Integration { harness: "pi".parse().unwrap(), version: line("1"), tools: vec![], abilities, failed: None };
         let hello = Client::Integration(IntegrationHello { token: token.unwrap(), integration });
         let link = self.desk.opens(Peer::Program { line: vec![testing::program(201)], ours: None }, hello).unwrap();
         self.links.insert(n, link);
     }
 }
 impl Reader {
-    fn new(hooks: bool) -> Self {
+    /// (Agent 2 has started it, and nobody speaks for that one.)
+    fn new(hooks: bool, steers: bool) -> Self {
         let mut team = Team::new();
-        team.starts(1, New { reporter: if hooks { Reporter::Hooks } else { Reporter::Link }, ..new(1) });
+        team.starts(2, new(2));
+        team.is_made(1, 1, Level::Free, New { reporter: if hooks { Reporter::Hooks } else { Reporter::Link }, ..child_of(2, 1, false) });
+        team.begins(1, KEY);
         if !hooks {
-            team.has_an_integration(1);
+            team.has_an_integration_that(1, abilities(steers));
         }
         let command_line = team.a_program(1);
         let (happened, numbers, came, all_printed, waits, reports) = Default::default();
         let (goes, unread, printed) = Default::default();
-        let mut it =
-            Self { team, hooks, command_line, turn: false, key: 1, happened, numbers, came, printed, all_printed, goes, rests: false, unread, waits, reports, ms: 0, is_ahead: false, has_due: false };
+        let mut it = Self {
+            team,
+            hooks,
+            steers,
+            command_line,
+            turn: false,
+            key: KEY,
+            known: 0,
+            happened,
+            numbers,
+            came,
+            printed,
+            all_printed,
+            goes,
+            rests: false,
+            unread,
+            waits,
+            reports,
+            ms: 0,
+            is_ahead: false,
+            has_due: false,
+        };
         it.says_how_it_is();
         it.is_right();
         it
@@ -219,6 +264,11 @@ impl Reader {
                 let (n, quiet) = (self.happened.len(), step == Step::HappensQuietly);
                 self.happened.push(Event { quiet, ..Event::default() });
                 self.team.desk.does(|cx| tell(cx, agent(1), an_event(n), if quiet { Voice::Quiet } else { Voice::Wakes }));
+            }
+            Step::IsToldAWord | Step::IsToldAWordQuietly => {
+                let (n, quiet) = (self.happened.len(), step == Step::IsToldAWordQuietly);
+                self.happened.push(Event { quiet, is_word: true, ..Event::default() });
+                self.team.desk.does(|cx| says(cx, agent(1), a_word(n), if quiet { Voice::Quiet } else { Voice::Wakes }).unwrap());
             }
             Step::IsTakenBack => {
                 let unread = self.unread.as_ref().map(|(n, _)| *n);
@@ -305,7 +355,7 @@ impl Reader {
                 self.takes_in();
                 let before = self.team.links[&1].clone();
                 self.fails(By::Integration);
-                self.team.has_an_integration(1);
+                self.team.has_an_integration_that(1, abilities(self.steers));
                 self.says_how_it_is();
                 self.team.waits(0);
                 // (what that one was given meanwhile has nothing to do with this)
@@ -319,7 +369,7 @@ impl Reader {
                     (n, key)
                 });
                 if step == Step::KilledAndCantRead {
-                    let first = store.iter().find(|((table, _), row)| table == "agent_news" && !row.contains("shown")).map(|(key, row)| (key.clone(), row.clone()));
+                    let first = store.iter().find(|((table, key), row)| table == "agent_news" && key.contains("agt_1\"") && !row.contains("shown")).map(|(key, row)| (key.clone(), row.clone()));
                     let Some((key, row)) = first else {
                         self.team.desk.there.0.borrow_mut().store = store;
                         return false;
@@ -351,6 +401,7 @@ impl Reader {
                 self.rests = false;
                 self.takes_in();
                 assert!(self.waits.is_empty(), "nobody is there any more who waits");
+                self.is_too_late();
                 self.team.goes_on(1);
                 self.team.begins(1, self.key);
                 self.says_how_it_is();
@@ -388,7 +439,10 @@ impl Reader {
     fn hears(&mut self, by: By, message: CoreMessage) {
         let (id, answer) = match message {
             CoreMessage::News(NewsMessage { news }) => {
-                assert!(!self.turn && self.waits.is_empty(), "it is sent {news:?} into a turn, or beside a `wait`");
+                let is_word = |it: &Told| self.happened[number(&it.news)].is_word;
+                let was_given = |it: &Told| self.happened[number(&it.news)].seq.is_some();
+                let is_for_a_turn = self.steers && news.iter().all(|it| is_word(it) || was_given(it)) && news.iter().any(|it| is_word(it) || it.seq < news[news.len() - 1].seq);
+                assert!((!self.turn || is_for_a_turn) && self.waits.is_empty(), "it is sent {news:?} into a turn, or beside a `wait`");
                 assert!(by == By::Integration && !news.is_empty(), "{by:?} is sent {news:?}");
                 return self.has(by, news);
             }
@@ -419,6 +473,7 @@ impl Reader {
             let (seq, n) = (it.seq.get(), number(&it.news));
             assert_eq!(*self.numbers.entry(seq).or_insert(n), n, "one number is two events");
             assert!(self.happened[n].seq.is_none_or(|its| its == seq), "one event has two numbers: {:?}", self.numbers);
+            assert!(self.happened[n].seq.is_some() || seq > self.known, "{n} comes for the first time as {seq}, and all up to {} counts as shown", self.known);
             self.happened[n].seq = Some(seq);
             assert!(!self.happened[n].was_taken_back, "{n} was taken back, and comes");
             assert!(!self.happened[n].is_known, "{n} comes again, though it is known to have been shown");
@@ -439,6 +494,7 @@ impl Reader {
     }
     /// Somebody says that all was shown up to this one.
     fn is_known(&mut self, says: By, upto: u64) {
+        self.known = self.known.max(upto);
         let unread = self.unread.as_ref().map(|(n, _)| *n);
         let is_new = |(n, it): &(usize, &Event)| it.seq.is_some_and(|seq| seq <= upto) && !it.is_known && Some(*n) != unread;
         let of: Vec<_> = self.happened.iter().enumerate().filter(is_new).map(|(n, _)| n).collect();
@@ -470,10 +526,31 @@ impl Reader {
         self.team.waits(0);
         self.takes_in();
         let is_to_begin_one = self.held().any(|n| !self.happened[n].quiet);
+        let has_a_word = self.held().any(|n| self.happened[n].is_word);
         assert!(self.waits.len() <= 1, "another `wait` takes the place of the one before");
-        assert!(self.waits.is_empty() || !is_to_begin_one, "it waits, and there is something for it");
+        assert!(self.waits.is_empty() || !is_to_begin_one && !has_a_word, "it waits, and there is something for it");
+        let is_under_way = !self.came.is_empty() || self.printed.is_some();
+        assert!(!(self.turn && self.steers && self.waits.is_empty() && has_a_word) || is_under_way, "a word of its starter's isn't in its turn");
+        for n in self.held() {
+            let held_up = held_up(self.team.desk.model(), agent(1), |news| number(news) == n);
+            assert_eq!(held_up.is_some(), self.happened[n].seq.is_none(), "{n} waits, or doesn't: {held_up:?}");
+        }
         let is_free = self.waits.is_empty() && !self.turn;
+        // (whoever has a batch over this link can have been stopped before it was shown: they stay, and say nothing)
+        let is_held_back = self.held().any(|n| !self.happened[n].quiet && self.happened[n].seq.is_none());
+        assert!(self.hooks || !is_free || !is_held_back || matches!(self.goes, Some((By::CommandLine, ..))), "what nobody confirms holds back what came later");
         assert!(!is_free || !is_to_begin_one || !self.came.is_empty() || self.printed.is_some() || self.hooks && (self.is_silent() || self.rests), "nothing takes it there");
+    }
+    /// Whoever says something now is told so, and its starter knows which of its words nobody said were shown.
+    fn is_too_late(&mut self) {
+        let mut said = None;
+        self.team.desk.does(|cx| said = Some(says(cx, agent(1), a_word(999), Voice::Wakes)));
+        assert!(said.unwrap().is_err_and(|why| why.code() == ErrorCode::Gone && why.message().contains("agent.resume")));
+        let Some(NewsItem::Agent(it)) = self.team.is_shown_all(2).pop() else { panic!("its starter isn't told how it ended") };
+        let named: BTreeSet<_> = it.unheard.iter().flat_map(|line| line.as_str().split([' ', ',', ':'])).filter(|word| word.starts_with("mail_")).map(str::to_string).collect();
+        let wanted = self.held().filter(|n| self.happened[*n].is_word).map(|n| MailId::here(n as u64 + 1).to_string()).collect();
+        assert_eq!(named, wanted, "{:?}", it.unheard);
+        assert!(it.unheard.is_none_or(|line| line.as_str().contains("agent.resume")));
     }
     /// After a restart, until its first hook, nobody knows whether a turn runs.
     fn is_silent(&self) -> bool {
@@ -506,28 +583,45 @@ const CAME_MAX: usize = 2;
 /// So long is an order at most, of all that there are. (With 5 it is 875 states over a link and 1195 with hooks, in some minutes. The long
 /// ones are drawn.)
 const MOST: usize = 4;
-fn in_every_order(hooks: bool) {
+/// Its first program.
+const KEY: u64 = 10;
+fn abilities(steers: bool) -> Vec<IntegrationAbility> {
+    [IntegrationAbility::Notices, IntegrationAbility::Steer].into_iter().take(1 + usize::from(steers)).collect()
+}
+/// What a word of its starter's meets: with all steps at once the search would take several times as long.
+const ABOUT_WORDS: [Step; 11] = {
+    use Step::*;
+    [Happens, IsToldAWord, IsToldAWordQuietly, Waits, TurnBegins, TurnEnds, Prints, Confirms, Reconnects, Killed, AnotherProgram]
+};
+fn in_every_order(hooks: bool, among: &[Step]) {
     let goes = |steps: &[Step]| {
-        let mut reader = Reader::new(hooks);
+        let mut reader = Reader::new(hooks, !hooks);
         let could = steps.iter().all(|step| reader.does(*step) && reader.held().count() <= HELD_MAX && reader.came.len() <= CAME_MAX);
         could.then(|| (reader.state(), reader))
     };
-    let (states, tried) = every_way(&STEPS, MOST, goes, Reader::comes_to_rest);
-    assert!(states > 100 && tried > 1_000, "{states} {tried}");
+    let (states, tried) = every_way(among, MOST, goes, Reader::comes_to_rest);
+    assert!(states > 100 && tried > 700, "{states} {tried}");
 }
 #[test]
 fn each_thing_reaches_an_agent_with_a_link_once_in_every_order() {
-    in_every_order(false);
+    in_every_order(false, &without_words());
 }
 #[test]
 fn each_thing_reaches_an_agent_with_hooks_once_in_every_order() {
-    in_every_order(true);
+    in_every_order(true, &without_words());
+}
+fn without_words() -> Vec<Step> {
+    STEPS.into_iter().filter(|it| !matches!(it, Step::IsToldAWord | Step::IsToldAWordQuietly)).collect()
+}
+#[test]
+fn a_word_of_its_starters_reaches_it_once_in_every_order() {
+    [false, true].into_iter().for_each(|hooks| in_every_order(hooks, &ABOUT_WORDS));
 }
 proptest! {
     #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 4_000, ..ProptestConfig::default() })]
     #[test]
-    fn each_thing_reaches_an_agent_once_in_long_orders(hooks in any::<bool>(), steps in vec(proptest::sample::select(STEPS.to_vec()), 5..60)) {
-        let mut reader = Reader::new(hooks);
+    fn each_thing_reaches_an_agent_once_in_long_orders((hooks, steers) in prop_oneof![Just((true, false)), Just((false, false)), Just((false, true))], steps in vec(proptest::sample::select(STEPS.to_vec()), 5..60)) {
+        let mut reader = Reader::new(hooks, steers);
         for step in steps {
             reader.does(step);
         }
@@ -580,6 +674,148 @@ fn nothing_is_sent_while_a_prompt_is_on_its_way_or_no_turn_can_begin() {
     team.desk.does(|cx| tell(cx, agent(1), an_event(1), Voice::Wakes));
     team.reports(1, &[turn_ends("finished")]);
     assert_eq!(notices(&mut team), [1, 2]);
+}
+
+/// The same as `an_event` and `a_word`, so long that no two go at once.
+fn long(mut item: NewsItem) -> NewsItem {
+    let text = Text::new("x".repeat(5_000)).unwrap();
+    match &mut item {
+        NewsItem::Task(it) => it.task.last_output = Some(text),
+        NewsItem::Mail(it) => it.text = text,
+        _ => panic!("{item:?}"),
+    }
+    item
+}
+#[test]
+fn what_fills_a_batch_and_begins_nothing_holds_back_nothing() {
+    // Something quiet, before something that begins a turn.
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.has_an_integration(1);
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| {
+        tell(cx, agent(1), long(an_event(0)), Voice::Quiet);
+        tell(cx, agent(1), long(an_event(1)), Voice::Wakes);
+    });
+    team.reports(1, &[turn_ends("finished")]);
+    assert_eq!(notices(&mut team), [1, 2]);
+
+    // Something that was given before, and is no word, before one that goes into the turn.
+    let mut team = Team::new();
+    team.starts(2, new(2));
+    team.is_made(1, 1, Level::Free, child_of(2, 1, false));
+    team.begins(1, KEY);
+    team.has_an_integration_that(1, abilities(true));
+    team.reports(1, &[now(false, &[])]);
+    team.desk.does(|cx| tell(cx, agent(1), long(an_event(0)), Voice::Wakes));
+    assert_eq!(notices(&mut team), [1]);
+    let link = team.links[&1].clone();
+    team.desk.leaves(&link);
+    team.desk.comes_back(team.links.get_mut(&1).unwrap());
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| says(cx, agent(1), long(a_word(1)), Voice::Wakes).unwrap());
+    assert_eq!(notices(&mut team), [1, 2]);
+}
+/// The user stops the turn before anything was shown in it, so nobody confirms the batch. What that had no room for goes all the same, and
+/// nothing else has to happen first.
+#[test]
+fn what_a_batch_had_no_room_for_goes_once_its_turn_was_stopped() {
+    for is_one_report in [false, true] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.has_an_integration(1);
+        team.reports(1, &[now(false, &[])]);
+        team.desk.does(|cx| (0..2).for_each(|n| tell(cx, agent(1), long(an_event(n)), Voice::Wakes)));
+        assert_eq!(notices(&mut team), [1]);
+        let stopped = [turn_begins(), turn_ends("interrupted")];
+        stopped.chunks(if is_one_report { 2 } else { 1 }).for_each(|facts| drop(team.reports(1, facts)));
+        assert_eq!(notices(&mut team), [2], "{is_one_report}");
+        team.reports(1, &[turn_begins(), turn_ends("interrupted")]);
+        assert_eq!(notices(&mut team), [0; 0], "the same again begins nothing");
+    }
+}
+/// Its row is a newer Deckhand's, so nothing can be kept for it.
+#[test]
+fn a_word_that_cant_be_kept_is_refused() {
+    let mut team = Team::new();
+    team.starts(2, new(2));
+    team.starts(1, child_of(2, 1, true));
+    team.desk.does(|cx| tell(cx, agent(1), an_event(0), Voice::Wakes));
+    for table in ["agent_told", "agents"] {
+        let row = team.desk.there.0.borrow_mut().store.insert((table.into(), "\"agt_1\"".into()), json!({ "last": "unknown" }).to_string());
+        team.restarts();
+        let mut said = Ok(());
+        team.desk.does(|cx| said = says(cx, agent(1), a_word(1), Voice::Wakes));
+        assert!(said.as_ref().is_err_and(|why| why.code() == ErrorCode::CoreOutdated), "{table}: {said:?}");
+        team.desk.there.0.borrow_mut().store.insert((table.into(), "\"agt_1\"".into()), row.unwrap());
+    }
+}
+#[test]
+fn many_words_that_came_too_late_still_say_how_to_go_on() {
+    let mut team = Team::new();
+    team.starts(2, new(2));
+    team.starts(1, child_of(2, 1, true));
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| (0..80).for_each(|n| says(cx, agent(1), a_word(n), Voice::Wakes).unwrap()));
+    team.ends(1, Some(Exit::Code(0)));
+    let Some(NewsItem::Agent(end)) = team.is_shown_all(2).pop() else { panic!("its starter wasn't told") };
+    let unheard = end.unheard.unwrap();
+    let (first, names) = unheard.as_str().split_once(": ").unwrap();
+    assert!(first.contains("80") && first.contains("agent.resume") && names.starts_with("mail_1, "), "{unheard}");
+}
+/// Wherever a child stands: a word goes into its turn (`Ok(None)`), or waits, and whoever said it is told for what, or is refused.
+#[test]
+fn a_word_to_a_child_goes_in_or_waits_or_is_refused() {
+    let until_it_says = "It waits until that agent says how it is.";
+    type Case = (&'static str, fn(&mut Team), Result<Option<&'static str>, ErrorCode>);
+    let cases: [Case; 7] = [
+        ("its first prompt is on its way, and it hasn't said anything", |team| team.desk.does(|cx| prompted(cx, agent(1))), Ok(Some(until_it_says))),
+        (
+            "its first prompt is on its way",
+            |team| {
+                team.reports(1, &[now(false, &[])]);
+                team.desk.does(|cx| prompted(cx, agent(1)));
+            },
+            Ok(Some("It waits for that agent's next turn.")),
+        ),
+        ("it works", |team| drop(team.reports(1, &[now(true, &[])])), Ok(None)),
+        ("it waits for the user", |team| drop(team.reports(1, &[now(true, &[]), dialog(true)])), Ok(None)),
+        ("it has given its result, and its program still runs", |team| drop(team.reports(1, &[now(true, &[]), gives("done")])), Err(ErrorCode::Gone)),
+        (
+            "it is parked",
+            |team| drop(team.reports(1, &[now(true, &[]), json!({ "fact": "quota_exhausted" }), turn_ends("failed")])),
+            Ok(Some("It waits until there is room in that agent's account again.")),
+        ),
+        (
+            "another core has begun",
+            |team| {
+                team.reports(1, &[now(true, &[])]);
+                team.restarts();
+            },
+            Ok(Some(until_it_says)),
+        ),
+    ];
+    for (stands, comes_there, wanted) in cases {
+        let mut team = Team::new();
+        team.starts(2, new(2));
+        team.is_made(1, 1, Level::Free, child_of(2, 1, true));
+        team.begins(1, KEY);
+        team.has_an_integration_that(1, abilities(true));
+        comes_there(&mut team);
+        let mut said = Ok(());
+        team.desk.does(|cx| said = says(cx, agent(1), a_word(0), Voice::Wakes));
+        for _ in 0..2 {
+            let waits = said.as_ref().map(|()| held_up(team.desk.model(), agent(1), |news| number(news) == 0)).map_err(Refusal::code);
+            assert_eq!(waits, wanted, "{stands}, {}", team.state(1));
+            team.waits(0);
+        }
+        assert_eq!(notices(&mut team).len(), usize::from(wanted == Ok(None)), "{stands}");
+        if let Ok(Some(_)) = wanted {
+            // (once it is at work, it is told)
+            team.reports(1, &[now(true, &[])]);
+            assert_eq!(notices(&mut team), [1], "{stands}");
+        }
+    }
 }
 
 // T2
@@ -832,7 +1068,7 @@ fn returning_to_an_unreadable_piece_when_the_queue_is_full_does_not_break_the_bo
 #[test]
 fn what_went_wrong_in_long_orders_doesnt_any_more() {
     use Step::*;
-    let orders: [&[Step]; 4] = [
+    let orders: [&[Step]; 5] = [
         // Somebody says of a part of what they have that it was shown, and another one had said so.
         &[Happens, Prints, Happens, Happens, Killed, Waits, Confirms, Prints, PrintsTheFirst, TurnBegins],
         // What a core in between couldn't read counted as shown with what that one gave.
@@ -840,9 +1076,10 @@ fn what_went_wrong_in_long_orders_doesnt_any_more() {
         &[Happens, KilledAndCantRead, Happens, Reconnects, Prints, Happens, Killed, Confirms, Reconnects],
         // It got another number then, and whoever took it back was told that nobody had been given it.
         &[Happens, Happens, KilledAndCantRead, TurnBegins, Killed, KilledAndCantRead, IsTakenBack],
+        &[IsToldAWord, TurnBegins, KilledAndCantRead, Happens, Happens],
     ];
     for steps in orders {
-        let mut reader = Reader::new(false);
+        let mut reader = Reader::new(false, false);
         steps.iter().for_each(|step| _ = reader.does(*step));
         reader.comes_to_rest();
     }
@@ -850,7 +1087,7 @@ fn what_went_wrong_in_long_orders_doesnt_any_more() {
 /// A core that can't read some says so for the next one, also if that can't either. Whoever can gives them another number, and then it is over.
 #[test]
 fn what_a_core_cant_read_is_written_down_until_one_can() {
-    let mut reader = Reader::new(false);
+    let mut reader = Reader::new(false, false);
     let missed = |reader: &Reader| {
         let store = &reader.team.desk.there.0.borrow().store;
         let row: Value = serde_json::from_str(&store[&("agent_told".to_string(), "\"agt_1\"".to_string())]).unwrap();

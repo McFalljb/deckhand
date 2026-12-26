@@ -99,6 +99,12 @@ pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey, start: &Start, so_long: Dur
     let ending = if let Which::Is { .. } = which { in_a_while(cx, so_long) } else { Ending::NotSaid };
     writes(cx, child, ToEnd { which, speaker: start.speaker }, ending);
 }
+/// No start has it, nor any holder: its key is only its name here. It was started by an agent's program, and is none itself.
+pub(super) fn left(cx: &mut Cx<'_>, child: ChildKey, program: ProcessId) {
+    let which = Which::Is { program, boot: Some(cx.model.engine.boot().into()) };
+    let at_once = in_a_while(cx, Duration::ZERO);
+    writes(cx, child, ToEnd { which, speaker: Some(Speaker::Script) }, at_once);
+}
 /// **Nobody else writes into `to_end`.** What a newer core has written there of this child stays.
 fn writes(cx: &mut Cx<'_>, child: ChildKey, row: ToEnd, ending: Ending) {
     if !matches!(written(cx.model, child).1, Some(Err(Unread))) {

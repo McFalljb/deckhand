@@ -38,6 +38,17 @@ pub struct ProcessId {
     pub started: u64,
 }
 
+/// One that lives, as `Outside::processes` finds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lives {
+    /// (`started` is 0 if that can't be told.)
+    pub id: ProcessId,
+    pub parent: u32,
+    pub group: u32,
+    /// The computing time that it has used. `None`: that can't be told.
+    pub cpu: Option<Duration>,
+}
+
 /// What a program's signature says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Signed {
@@ -386,6 +397,8 @@ pub trait Outside {
     /// one not there any more, nothing is done: its number, and its group's, may be anybody's. `Ok`: it is surely gone, whoever
     /// ended it. An error: something is left of it, **or nobody can tell**. The core doesn't look itself, and asks again later.
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal>;
+    /// Every process that lives, in one look. An error: one of them can't be looked at at all, so nobody knows whose it is.
+    fn processes(&mut self) -> Result<Vec<Lives>, Refusal>;
     /// Whether it should end: ask often.
     fn cancelled(&self) -> bool;
 }

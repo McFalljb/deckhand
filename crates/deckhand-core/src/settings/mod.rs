@@ -15,7 +15,7 @@ mod control;
 #[cfg(test)]
 pub(crate) mod proofs;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -84,6 +84,7 @@ fn at_first(name: SettingName) -> Option<Setting> {
         N::TidyProjects => Setting::TidyProjects(true),
         N::AtlasNotifications => Setting::AtlasNotifications(true),
         N::Notifications => Setting::Notifications(NotificationSettings::at_first()),
+        N::StallMinutes => Setting::StallMinutes(15),
         N::CloseConfirm => return None,
     })
 }
@@ -108,6 +109,7 @@ fn fitting(setting: Setting) -> Result<Setting, Refusal> {
         Setting::TerminalTextSize(points) if points != 0 && !TERMINAL_TEXT.contains(&points) => {
             refuse(format!("{points} points can't be read, or don't fit. It is 0 for the look's own size, or {} to {}.", TERMINAL_TEXT.start(), TERMINAL_TEXT.end()))
         }
+        Setting::StallMinutes(minutes) if !(1..=1440).contains(&minutes) => refuse(format!("{minutes} minutes can't be. It is 1 to 1440.")),
         Setting::Notifications(set) => Ok(Setting::Notifications(over(NotificationSettings::at_first(), set))),
         fits => Ok(fits),
     }
@@ -234,6 +236,10 @@ impl Settings {
     pub fn atlas_notifies(&self) -> bool {
         now!(self, AtlasNotifications)
     }
+}
+/// So long nothing happens in something before it stands still.
+pub fn stands_still_after(model: &Model) -> Duration {
+    Duration::from_secs(60 * u64::from(now!(model.settings, StallMinutes)))
 }
 /// Whether temporary and missing folders are left out of the list of projects, and the others nested.
 pub fn tidies_projects(model: &Model) -> bool {

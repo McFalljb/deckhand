@@ -95,8 +95,8 @@ choice! {
     /// What somebody has to do before it goes on.
     pub enum WaitsFor { Permission, Question, SignIn }
     pub enum TurnEnd { Finished, Question, Failed, Interrupted }
-    /// What an integration can do for Deckhand beyond reporting.
-    pub enum IntegrationAbility { Prompt, Notices, Reload, Rename, Panels, Images, Interrupt }
+    /// What an integration can do for Deckhand beyond reporting. `Steer`: it puts what it is sent into the turn that runs.
+    pub enum IntegrationAbility { Prompt, Notices, Steer, Reload, Rename, Panels, Images, Interrupt }
 }
 impl TaskKind {
     /// Whether it wakes its agent when it ends or matches, so that the agent isn't idle while it runs.
@@ -109,13 +109,15 @@ impl TaskKind {
 }
 
 wire! {
+    /// `stalled`: one that an agent started stands still in its turn, since then.
     pub struct AgentRow {
         agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement
         ; tab: TabId, session: SessionId, conversation: ConversationId, parent: AgentId, title: Line, folder: HostPath, model: Line, thinking: Line,
-          account: Line, muted: bool, context: ContextUse, tasks: Vec<TaskRow>, last_message: Line
+          account: Line, muted: bool, context: ContextUse, tasks: Vec<TaskRow>, last_message: Line, stalled: Wall
     }
-    /// `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
-    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit: Exit, outcome: Outcome, last_output: Text, agent: AgentId }
+    /// `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it. `stalled`: since then nothing
+    /// happens in it.
+    pub struct TaskRow { task: TaskId, kind: TaskKind, title: Line, started: Wall ; ended: Wall, exit: Exit, outcome: Outcome, last_output: Text, agent: AgentId, stalled: Wall }
     /// `estimated`: Deckhand counted, the harness didn't say.
     pub struct ContextUse { used: Count, window: Count, estimated: bool, at: Wall }
 }
@@ -136,7 +138,9 @@ args! {
     pub struct TurnEndedFact { ; how: TurnEnd, message: Line, result: Text }
     /// The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
     /// `elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.
-    pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: Count, schedule: Line, recurring: bool, elsewhere: bool }
+    /// `pid`: the process that it is here, if it has a process group of its own. Without one nobody can say that it stands still, nor
+    /// end it if its agent's program is killed.
+    pub struct TaskBeganFact { task: Line, kind: TaskKind, title: Line ; command: Text, agent_type: Line, model: Line, conversation: ConversationId, timeout_ms: Count, schedule: Line, recurring: bool, elsewhere: bool, pid: Count }
     /// A subagent is asked for and has no id yet: what is said here is of the next task of this type to begin, or
     /// of the one that just did.
     pub struct SubagentAskedFact { agent_type: Line, title: Line ; model: Line }
@@ -236,7 +240,9 @@ union! {
 
 wire! {
     pub struct TaskNews { task: TaskRow }
-    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text }
+    /// `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
+    /// `stalled`: it stands still in its turn, since then.
+    pub struct AgentNews { agent: AgentId, title: Line, activity: ActivityState ; result: Text, unheard: Line, stalled: Wall }
     /// Lines of a task that runs, which its agent watches for. `more`: so many others there were.
     pub struct MatchedNews { task: TaskRow, lines: Vec<Line> ; more: Count }
     /// `images`: how many pictures there are. `agent.inbox` has them.

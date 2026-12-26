@@ -128,6 +128,7 @@ fn long_texts(what: &mut NewsItem) -> Vec<Long<'_>> {
             if let ActivityState::Exited(it) = &mut it.activity {
                 all.extend(of_an_end(&mut it.outcome));
             }
+            all.extend(it.unheard.as_mut().map(Long::Line));
             all.extend(it.result.as_mut().map(|it| Long::Text(it, THERE)));
         }
         NewsItem::Watch(it) => {

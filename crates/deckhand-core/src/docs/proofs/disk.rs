@@ -1097,6 +1097,8 @@ impl Judge {
             assert!(recent.iter().any(is_there), "{texts:?} of {} is lost at {now}: {offered:?} is offered, and {files:?} is there", it.real);
             may.extend(recent.iter().map(|was| was.text.clone()));
         }
+        // (what was saved, and may not last, can be offered beside a newer one for as long as its copy is there: its file says the same)
+        may.extend(self.unsure.iter().filter(|text| !self.syncs && is_in_a_file(text)).cloned());
         let more: Vec<_> = offered.difference(&may).collect();
         assert!(more.is_empty(), "{more:?} is offered, and nobody misses it");
         (self.offered, self.given_up, self.unsure, self.open) = (offered, BTreeSet::new(), BTreeSet::new(), vec![]);

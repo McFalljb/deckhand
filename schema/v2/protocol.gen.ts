@@ -855,7 +855,7 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
  * Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
  * harness it is.
  */
-export type AgentNeed = { offer: OfferKind, restart: boolean, state: NeedState, runs?: Line, };
+export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind, runs?: Line, };
 export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
@@ -997,7 +997,7 @@ export type AgentStatusReply = { agent: AgentRow, result?: Text, tail?: Array<Sa
 export type AgentStop = { agent: AgentRef, };
 /**
  * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
- * (`HarnessOffer`) are for it. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.
+ * (`HarnessOffer`) are for it, and one without `offer` that waits until it is idle because somebody said so. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.
  */
 export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
 export type AgentUnwatch = { which: OrAll<OneAgent>, };

@@ -83,7 +83,7 @@ declare module "deckhand" {
    * Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
    * harness it is.
    */
-  export type AgentNeed = { offer: OfferKind, restart: boolean, state: NeedState, runs?: Line, };
+  export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind, runs?: Line, };
   export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
   /**
    * What an agent is here for. Each has a policy of its own.
@@ -92,7 +92,7 @@ declare module "deckhand" {
   export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
   /**
    * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
-   * (`HarnessOffer`) are for it. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.
+   * (`HarnessOffer`) are for it, and one without `offer` that waits until it is idle because somebody said so. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.
    */
   export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
   export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin: Line, };

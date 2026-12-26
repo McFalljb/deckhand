@@ -1196,7 +1196,14 @@
       "description": "`restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of\nDeckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the\nharness it is.",
       "properties": {
         "offer": {
-          "$ref": "#/$defs/OfferKind"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OfferKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "restart": {
           "type": "boolean"
@@ -1216,7 +1223,6 @@
         }
       },
       "required": [
-        "offer",
         "restart",
         "state"
       ],
@@ -2710,7 +2716,7 @@
       "type": "object"
     },
     "AgentTab": {
-      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.",
+      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it, and one without `offer` that waits until it is idle because somebody said so. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.",
       "properties": {
         "action_items": {
           "items": {

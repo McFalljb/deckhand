@@ -72,7 +72,10 @@ pub struct Wish {
     pub by: StartedBy,
     /// The user wants it, just now, and sees what comes of it.
     pub by_hand: bool,
-    /// Neither the user nor their script does it. Then flags that weaken it stay written down, and it is started without any.
+    /// Whoever begins it gives its flags themselves, and may give those that weaken it: the user, or their script.
+    pub gives_flags: bool,
+    /// It goes on, and it isn't the user who does it. Then flags that weaken it stay written down, and it is started without any, but
+    /// kept from all that it was kept from with them.
     pub unwatched: bool,
     /// The programs that the user has agreed to go on beside, whatever becomes of that. **Only `agreed` says which.** Nobody can be asked
     /// for a job: none.
@@ -349,7 +352,7 @@ fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusa
     }
     // (what an agent had stays its own: H3 knows who chose it)
     let (model, is_there) = (see.model, activity::is_there(see.model, wish.agent));
-    facts.takes(&wish.chosen.flags, wish.by_hand || is_there)?;
+    facts.takes(&wish.chosen.flags, wish.by_hand || wish.gives_flags || is_there)?;
     let account = account(wish)?;
     if model.harness.started.find(&wish.agent) == Some(Err(Unread)) || is_there && activity::does(model, wish.agent).is_none() {
         return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent is, and this one can't read it."));
@@ -440,9 +443,12 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     }
     // What it may have, whoever has it go on: as `policy` will say it once this agent has begun.
     let may = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?;
-    let (confine, shell) = (may.all().confinement, may.all().shell);
+    let (mut confine, mut shell) = (may.all().confinement, may.all().shell);
     let prompt = wish.prompt.as_ref().filter(|_| way.can.first_prompt == Can::Yes);
     let without = (wish.unwatched && facts.takes(&wish.chosen.flags, false).is_err()).then(|| Wish { chosen: Chosen { flags: vec![], ..wish.chosen.clone() }, ..wish.clone() });
+    if let Some(before) = without.as_ref().and_then(|_| policy::origin(see.model, &wish.agent)) {
+        (confine, shell) = (confine.max(before.confinement).min(Confinement::ReadOnly), shell && before.shell);
+    }
     let wish = without.as_ref().unwrap_or(wish);
     let mut own = adapter.plan(&Ready { wish, way, program, account: asked.account.as_ref(), prompt, confine, shell, fresh })?;
     if !keeps(own.confinement, confine) || own.shell && !shell {

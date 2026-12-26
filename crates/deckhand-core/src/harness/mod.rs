@@ -29,7 +29,7 @@ use deckhand_protocol::{
 
 pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Way, Which};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
-pub use started::{Started, can, started, tell};
+pub use started::{Started, begins, can, has_run, started, tell};
 
 use crate::{
     activity,

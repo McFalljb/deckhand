@@ -430,6 +430,9 @@ impl Workspace {
             self.own.insert((Held::ReadOnly, folder), ());
         }
     }
+    pub(crate) fn knows_session(&self, session: SessionId) -> bool {
+        self.open.get(&session).is_some()
+    }
     /// As if its project had been removed.
     pub(crate) fn forbid(&mut self, folder: &Place) {
         self.projects.remove_each(|_, it| it.folder == *folder);

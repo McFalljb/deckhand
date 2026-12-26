@@ -70,6 +70,7 @@ mod tests {
             redial.works();
             assert_eq!(waits(&mut redial, &mut now, 1), (n < 6).then_some(250), "{n}");
         }
+        redial.works();
         now += MINUTE;
         assert_eq!(waits(&mut redial, &mut now, 0), Some(250), "another minute");
     }

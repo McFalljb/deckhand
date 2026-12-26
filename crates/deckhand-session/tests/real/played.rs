@@ -17,11 +17,8 @@ use crate::rig::{Listens, Window, close};
 
 fn live(core: &Listens) -> (Window, crate::rig::Peer) {
     let mut window = core.window();
-    let (peer, _) = thread::scope(|scope| {
-        let peer = scope.spawn(|| core.welcomes());
-        window.is_live();
-        peer.join().unwrap()
-    });
+    let (peer, _) = window.while_it(|| core.welcomes());
+    window.is_live();
     (window, peer)
 }
 fn toast(n: u32) -> Value {
@@ -113,21 +110,18 @@ fn each_call_is_answered_once_and_only_on_its_own_link() {
     peer.calls(2, json!({ "do": "interrupt" }));
     peer.calls(3, json!({ "do": "copy_text", "text": "one" }));
     peer.calls(4, json!({ "do": "copy_text", "text": "two" }));
-    let codes: Vec<_> = (0..2).map(|_| peer.hears_a("answer")).map(|it| (it["call"].clone(), it["answer"]["refusal"]["code"].clone())).collect();
-    assert_eq!(codes, [(json!(1), json!("client_outdated")), (json!(2), json!("unsupported"))]);
     let calls = |window: &Window| window.news.iter().filter(|it| matches!(it, News::Call(_))).count();
     window.until(|it| calls(it) == 2);
+    let codes: Vec<_> = (0..2).map(|_| peer.hears_a("answer")).map(|it| (it["call"].clone(), it["answer"]["refusal"]["code"].clone())).collect();
+    assert_eq!(codes, [(json!(1), json!("client_outdated")), (json!(2), json!("unsupported"))]);
     let mut called: Vec<_> = window.news.extract_if(.., |it| matches!(it, News::Call(_))).map(|it| if let News::Call(it) = it { it } else { unreachable!() }).collect();
     let no = || Final::from(Refusal::new(ErrorCode::Unsupported, "Not here."));
     window.session.answer(called.remove(0), no());
     assert_eq!(peer.hears_a("answer")["call"], 3);
     // The other one is answered too late: nobody waits for it on the next link, and a number there is another call's.
     drop(peer);
-    let (mut peer, _) = thread::scope(|scope| {
-        let peer = scope.spawn(|| core.welcomes());
-        window.until(|it| it.news.iter().filter(|it| matches!(it, News::Link(LinkIs::Live))).count() == 2);
-        peer.join().unwrap()
-    });
+    let (mut peer, _) = window.while_it(|| core.welcomes());
+    window.is_live();
     window.session.answer(called.remove(0), no());
     window.session.panes(Panes { panes: vec![], room: None });
     assert_eq!(peer.hears()["type"], "panes");
@@ -165,11 +159,8 @@ fn all_that_is_open_ends_with_the_last_link() {
     assert!(window.session.views().is_some(), "what was shown stays");
     // The user tries again.
     window.session.start();
-    thread::scope(|scope| {
-        let peer = scope.spawn(|| core.welcomes());
-        window.is_live();
-        peer.join().unwrap()
-    });
+    let _peer = window.while_it(|| core.welcomes());
+    window.is_live();
 }
 
 fn compare(window: &mut Window) -> deckhand_protocol::id::RequestId {
@@ -215,17 +206,15 @@ fn on_a_new_link_the_panes_come_first_and_the_views_before_any_answer() {
     assert_eq!(peer.hears()["run"]["received"], 1);
     peer.welcome(json!({ "after": 1, "up_to": 1 }));
     peer.serial = 1;
-    window.until(|it| it.session.welcome().is_some());
-    window.takes();
+    let said = window.while_it(|| [0; 3].map(|_| peer.hears()));
     assert!(window.end_of(waits).is_none());
-    let kinds: Vec<_> = (0..2).map(|_| peer.hears()["type"].clone()).collect();
-    assert_eq!(kinds, ["view.subscribe", "panes"]);
-    let outcome = peer.hears();
+    assert_eq!([&said[0]["type"], &said[1]["type"]], ["view.subscribe", "panes"]);
+    let outcome = &said[2];
     assert_eq!((outcome["command"]["type"].clone(), outcome["command"]["request"].clone()), (json!("request.outcome"), json!(lost.to_string())));
     peer.shows();
     window.until(|it| it.end_of(waits).is_some());
     assert!(matches!(window.session.link(), LinkIs::Lost(_)), "it isn't known yet what became of the other");
-    peer.is_done(&outcome, json!({ "state": "not_run" }));
+    peer.is_done(outcome, json!({ "state": "not_run" }));
     window.is_live();
     assert_eq!(peer.hears_a("command")["id"], lost.to_string());
 }
@@ -239,11 +228,7 @@ fn a_yes_that_was_lost_is_not_given_again() {
     let id = window.session.ask(yes);
     peer.hears_a("command");
     drop(peer);
-    let mut peer = thread::scope(|scope| {
-        let peer = scope.spawn(|| core.welcomes().0);
-        window.until(|it| matches!(it.session.link(), LinkIs::Lost(_)));
-        peer.join().unwrap()
-    });
+    let (mut peer, _) = window.while_it(|| core.welcomes());
     let outcome = peer.hears_a("command");
     peer.is_done(&outcome, json!({ "state": "not_run" }));
     window.until(|it| it.end_of(id).is_some());
@@ -256,9 +241,7 @@ fn the_token_goes_only_to_whom_the_check_passes_and_is_read_anew() {
     // Nobody passes: not a byte is sent.
     let waits = Waits { again: Duration::from_millis(1), ..Waits::default() };
     let mut window = Window::new(Door { check: |_| Err("it is a stranger".into()), waits, ..core.place.door() });
-    for _ in 0..7 {
-        assert!(core.peer().next().is_none());
-    }
+    window.while_it(|| (0..7).for_each(|_| assert!(core.peer().next().is_none())));
     window.until(|it| *it.session.link() == LinkIs::Ended(Over::GaveUp("it is a stranger".into())));
 
     // A file that others can write isn't the core's: it is waited for one that is.
@@ -267,18 +250,20 @@ fn the_token_goes_only_to_whom_the_check_passes_and_is_read_anew() {
     thread::sleep(Duration::from_millis(250));
     core.place.has_token(&"2".repeat(64), 0o600);
     let token = |hello: &Value| hello["client"]["token"].as_str().unwrap()[..1].to_owned();
-    let mut peer = loop {
-        let mut peer = core.peer();
-        // (it looked, and hung up)
-        if let Some(crate::rig::Said::Message(hello)) = peer.next() {
-            assert_eq!(token(&hello), "2");
-            break peer;
+    let mut peer = window.while_it(|| {
+        loop {
+            let mut peer = core.peer();
+            // (it looked, and hung up)
+            if let Some(crate::rig::Said::Message(hello)) = peer.next() {
+                assert_eq!(token(&hello), "2");
+                return peer;
+            }
         }
-    };
+    });
     // The core was started anew just then, and has another one. That is no reason to stop.
     core.place.has_token(&"3".repeat(64), 0o600);
     peer.refuses_the_link("unknown_token");
-    let mut peer = core.peer();
+    let mut peer = window.while_it(|| core.peer());
     assert_eq!(token(&peer.hears()), "3");
     peer.refuses_the_link("unknown_token");
     window.until(|it| matches!(it.session.link(), LinkIs::Ended(Over::Refused(_))));
@@ -352,17 +337,14 @@ fn what_isnt_of_the_protocol_ends_the_link_and_not_the_session() {
         // (after the delta that didn't fit, nobody knows what there is: that isn't nothing)
         assert_eq!(window.session.views().is_none(), n == 4);
         window.news.clear();
-        peer = thread::scope(|scope| {
-            let next = scope.spawn(|| {
-                let (mut peer, _) = core.welcomes();
-                for _ in 0..=n {
-                    let outcome = peer.hears_a("command");
-                    peer.is_done(&outcome, json!({ "state": "running" }));
-                }
-                peer
-            });
-            window.is_live();
-            next.join().unwrap()
+        peer = window.while_it(|| {
+            let (mut peer, _) = core.welcomes();
+            for _ in 0..=n {
+                let outcome = peer.hears_a("command");
+                peer.is_done(&outcome, json!({ "state": "running" }));
+            }
+            peer
         });
+        window.is_live();
     }
 }

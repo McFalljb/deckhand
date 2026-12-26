@@ -38,7 +38,10 @@ const ASKED_BYTES_MAX: usize = 32 << 20;
 pub enum End {
     /// `texts`: what the reply only names, by its field there: a document's text, an image. `None`: it was lost on the way, and
     /// never comes again. Ask anew for it.
-    Done { reply: Typed, texts: Vec<(&'static str, Option<Vec<u8>>)> },
+    Done {
+        reply: Typed,
+        texts: Vec<(&'static str, Option<Vec<u8>>)>,
+    },
     /// It is done, by this or before it, and its answer isn't there any more.
     AlreadyDone,
     Refused(Refusal),

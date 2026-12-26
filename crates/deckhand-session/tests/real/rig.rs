@@ -9,6 +9,7 @@ use std::{
     },
     path::Path,
     sync::mpsc::{Receiver, Sender, channel},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -91,6 +92,18 @@ impl Window {
             assert!(self.comes.recv_timeout(left).is_ok(), "it never came: {:?}, {:#?}", self.session.link(), self.news);
         }
     }
+    /// Takes its news while somebody else does something.
+    pub fn while_it<T: Send>(&mut self, does: impl FnOnce() -> T + Send) -> T {
+        thread::scope(|scope| {
+            let does = scope.spawn(does);
+            while !does.is_finished() {
+                self.takes();
+                let _ = self.comes.recv_timeout(Duration::from_millis(5));
+            }
+            self.takes();
+            does.join().unwrap()
+        })
+    }
     #[track_caller]
     pub fn is_live(&mut self) {
         self.until(|it| *it.session.link() == LinkIs::Live);
@@ -117,7 +130,17 @@ impl Listens {
         Window::new(self.place.door())
     }
     pub fn peer(&self) -> Peer {
-        let (link, _) = self.listener.accept().unwrap();
+        // (whoever waits here for ever would hang)
+        self.listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + SOON;
+        let link = loop {
+            match self.listener.accept() {
+                Ok((link, _)) => break link,
+                Err(_) => assert!(Instant::now() < until, "nobody dialled"),
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        link.set_nonblocking(false).unwrap();
         link.set_read_timeout(Some(SOON)).unwrap();
         Peer { link, came: vec![], serial: 0 }
     }

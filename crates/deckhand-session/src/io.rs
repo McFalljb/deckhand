@@ -84,7 +84,10 @@ pub enum Came {
     Message(Box<FromCore>),
     Frame(Channel, Piece),
     /// Nothing follows. `never`: no core was there for as long as one can take to start.
-    Ended { why: String, never: bool },
+    Ended {
+        why: String,
+        never: bool,
+    },
 }
 /// What the core says on a stream, with bytes of its own.
 pub enum Piece {

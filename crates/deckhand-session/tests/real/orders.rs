@@ -108,16 +108,18 @@ impl Stage {
             .stdout(Stdio::piped())
             .spawn();
         let mut bridge = bridge.expect("it is built");
-        let (to, lines) = (bridge.stdin.take().unwrap(), BufReader::new(bridge.stdout.take().unwrap()).lines());
+        let (mut to, mut lines) = (bridge.stdin.take().unwrap(), BufReader::new(bridge.stdout.take().unwrap()).lines());
+        // (it knows who comes before the window dials: else that link is nobody's)
+        for line in [json!({ "do": "begin", "large_view": large_view }), json!({ "do": "comes", "peer": { "kind": "window" } })] {
+            writeln!(to, "{line}").unwrap();
+            assert_eq!(lines.next().unwrap().unwrap(), r#"{"is":"done"}"#);
+        }
         let (sender, comes) = std::sync::mpsc::channel();
         let says = sender.clone();
         // (it ends with the bridge)
         thread::spawn(move || lines.map_while(Result::ok).try_for_each(|line| says.send(Comes::Line(serde_json::from_str(&line).unwrap()))));
         let window = Window::with(place.door(), sender, comes);
-        let mut it = Self { window, bridge, to, asked: vec![], later: vec![], owes: [].into(), was_wrong: false, links: 0, looks: true, restarts: 0, rows: 0, place };
-        it.says(json!({ "do": "begin", "large_view": large_view }));
-        it.says(json!({ "do": "comes", "peer": { "kind": "window" } }));
-        it
+        Self { window, bridge, to, asked: vec![], later: vec![], owes: [].into(), was_wrong: false, links: 0, looks: true, restarts: 0, rows: 0, place }
     }
     fn says(&mut self, line: Value) {
         self.owes.push_back(None);
@@ -245,10 +247,25 @@ fn plays(steps: &[Step], large_view: u32) -> Result<Vec<&'static str>, String> {
     let mut stage = Stage::new(large_view);
     stage.until(SOON, |it| *it.window.session.link() == LinkIs::Live);
     steps.iter().for_each(|step| stage.does(*step));
-    if !stage.settles() {
+    // (a window can think that it is live, and its link is gone already: only what is done says that it isn't)
+    let is_done = |it: &Stage| matches!(it.asked.last().map(|last| it.window.end_of(last.id)), Some(Some(End::Done { .. })));
+    let mut is_settled = stage.settles();
+    for _ in 0..20 {
+        stage.does(Step::Asks(Does::AtOnce));
+        is_settled &= stage.settles();
+        if !is_settled || is_done(&stage) {
+            break;
+        }
+    }
+    if !is_settled || !is_done(&stage) {
         return Err(format!("it doesn't come to rest: {:?}, {} wait", stage.window.session.link(), stage.asked.iter().filter(|it| stage.window.end_of(it.id).is_none()).count()));
     }
-    let mut seen = stage.asked.iter().enumerate().map(|(at, it)| judge(it, stage.window.end_of(it.id).unwrap(), stage.restarts).map_err(|why| format!("command {}: {why}", at + 1))).collect::<Result<Vec<_>, _>>()?;
+    let mut seen = stage
+        .asked
+        .iter()
+        .enumerate()
+        .map(|(at, it)| judge(it, stage.window.end_of(it.id).unwrap(), stage.restarts).map_err(|why| format!("command {}: {why}", at + 1)))
+        .collect::<Result<Vec<_>, _>>()?;
     if stage.links > 1 {
         seen.push("a lost link");
     }
@@ -264,7 +281,7 @@ fn plays(steps: &[Step], large_view: u32) -> Result<Vec<&'static str>, String> {
     // (each has a row of its own in this one)
     let same = |views: Option<deckhand_protocol::view::Views>| views.map(|it| deckhand_protocol::view::Views { client: None, ..it });
     if copy.is_none() || same(copy.clone()) != same(theirs.clone()) {
-        return Err(format!("the copy is another one:\n{copy:?}\n{theirs:?}"));
+        return Err(format!("the copy is another one:\n{copy:?}\n{theirs:?}\n{:?}", other.session.link()));
     }
     Ok(seen)
 }
@@ -298,7 +315,9 @@ fn only_what_never_ran_goes_out_again() {
             assert!(stage.until(SOON, |it| it.owes.is_empty()));
         }
         stage.does(Step::Asks(does));
-        if matches!(cut, Step::Restart { .. }) {
+        if !matches!(cut, Step::Restart { .. }) {
+            assert!(stage.until(SOON, |it| it.links == 2));
+        } else {
             assert!(stage.until(SOON, |it| it.later.len() == 1));
             stage.does(cut);
             stage.later.clear();

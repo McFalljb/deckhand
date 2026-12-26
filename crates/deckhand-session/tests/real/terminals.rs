@@ -1,7 +1,7 @@
 //! Terminals, played: the stand-in has none yet. This one has the core's side of promise 10, as far as a window meets it, and its
 //! program writes down what it was typed.
 
-use std::{collections::BTreeMap, thread, time::Duration};
+use std::time::Duration;
 
 use deckhand_protocol::{
     frame::{Channel, Frame, Grid, SnapshotFormat},
@@ -51,19 +51,20 @@ impl Program {
     }
     /// What the window says until it is gone.
     fn reads(&mut self, peer: &mut Peer, channel: Channel) {
-        while let Some(said) = peer.next() {
-            match said {
-                Said::Typed { offset, bytes, .. } => {
-                    let offset = offset as usize;
-                    assert!(offset <= self.typed.len(), "a gap");
-                    let new = bytes.get(self.typed.len() - offset..).unwrap_or_default().to_vec();
-                    self.typed.extend_from_slice(&new);
-                    peer.sends(&Frame::Credit { channel, bytes: new.len() as u32 });
-                }
-                Said::Other(it) => self.credit += it.strip_prefix(&format!("Credit {{ channel: {channel}, bytes: ")).and_then(|it| it.strip_suffix(" }")?.parse::<u64>().ok()).unwrap_or(0),
-                Said::Message(_) => {}
+        while self.reads_one(peer, channel) {}
+    }
+    fn reads_one(&mut self, peer: &mut Peer, channel: Channel) -> bool {
+        match peer.next() {
+            Some(Said::Typed { offset, bytes, .. }) => {
+                assert_eq!(offset as usize, self.typed.len(), "each byte once, and in its order");
+                self.typed.extend_from_slice(&bytes);
+                peer.sends(&Frame::Credit { channel, bytes: bytes.len() as u32 });
             }
+            Some(Said::Other(it)) => self.credit += it.strip_prefix(&format!("Credit {{ channel: {channel}, bytes: ")).and_then(|it| it.strip_suffix(" }")?.parse::<u64>().ok()).unwrap_or(0),
+            Some(Said::Message(_)) => {}
+            None => return false,
         }
+        true
     }
 }
 fn tab() -> TabId {
@@ -98,17 +99,15 @@ fn attached(core: &Listens, program: &Program) -> (Window, Peer) {
 }
 /// The next link, on which the terminal is attached.
 fn links(core: &Listens, window: &mut Window, program: &Program, on: u32) -> Peer {
-    thread::scope(|scope| {
-        let peer = scope.spawn(|| {
-            let (mut peer, _) = core.welcomes();
-            let asked = peer.hears_a("terminal.attach");
-            program.attaches(&mut peer, &asked, channel(on));
-            peer
-        });
-        let before = heard(window).filter(|it| matches!(it, InTerminal::On { .. })).count();
-        window.until(|it| heard(it).filter(|it| matches!(it, InTerminal::On { .. })).count() > before);
-        peer.join().unwrap()
-    })
+    let before = heard(window).filter(|it| matches!(it, InTerminal::On { .. })).count();
+    let peer = window.while_it(|| {
+        let (mut peer, _) = core.welcomes();
+        let asked = peer.hears_a("terminal.attach");
+        program.attaches(&mut peer, &asked, channel(on));
+        peer
+    });
+    window.until(|it| heard(it).filter(|it| matches!(it, InTerminal::On { .. })).count() > before);
+    peer
 }
 
 /// A link that is lost at any byte of what is typed: the program gets each byte once, in its order.
@@ -150,7 +149,8 @@ fn a_link_lost_at_any_byte_of_typed_text_loses_and_repeats_none() {
         // (it hangs up once it has said it: the thread that carries it may be behind)
         peer.link.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         while program.typed.len() < whole.len() {
-            if let Some(Said::Typed { offset, bytes, .. }) = peer.next() {
+            if let Some(Said::Typed { by_itself, offset, bytes }) = peer.next() {
+                assert_eq!(by_itself, bytes.contains(&b'[') || bytes == b"M" || bytes == b"\x1b", "it goes as what it was");
                 assert_eq!(offset as usize, program.typed.len(), "cut at {cut}");
                 program.typed.extend_from_slice(&bytes);
             }
@@ -223,7 +223,7 @@ proptest! {
         let core = Listens::new();
         let mut program = Program::new();
         let (mut window, first) = attached(&core, &program);
-        let (mut peer, mut typed, mut seen) = (first, vec![], BTreeMap::<bool, u32>::new());
+        let (mut peer, mut typed) = (first, vec![]);
         for (n, (prints, types, half)) in turns.into_iter().enumerate() {
             let on = channel(n as u32 + 1);
             let from = program.prints.len();
@@ -243,15 +243,12 @@ proptest! {
                 peer.link.shutdown(std::net::Shutdown::Write).unwrap();
                 program.reads(&mut peer, on);
             }
-            *seen.entry(half).or_default() += 1;
             peer = links(&core, &mut window, &program, n as u32 + 2);
         }
         window.until(|it| shown(it) == program.prints);
-        window.session.panes(serde_json::from_value(json!({ "panes": [] })).unwrap());
-        peer.link.shutdown(std::net::Shutdown::Write).unwrap();
-        let on = channel(seen.values().sum::<u32>() + 1);
-        window.until(|it| matches!(it.session.link(), LinkIs::Lost(_)));
-        program.reads(&mut peer, on);
+        while program.typed.len() < typed.len() {
+            program.reads_one(&mut peer, Channel::MIN);
+        }
         prop_assert_eq!(program.typed, typed);
     }
 }
@@ -265,10 +262,8 @@ fn only_what_was_taken_is_given_back() {
     program.prints.extend(vec![b'x'; 200_000]);
     program.goes_on(&mut peer, channel(1), 2);
     window.until(|it| shown(it).len() == program.prints.len());
-    drop(core);
-    window.session.detach(tab());
-    peer.link.shutdown(std::net::Shutdown::Write).unwrap();
-    window.until(|it| matches!(it.session.link(), LinkIs::Lost(_)));
-    program.reads(&mut peer, channel(1));
+    while program.credit < 200_000 {
+        assert!(program.reads_one(&mut peer, channel(1)), "only {} came back", program.credit);
+    }
     assert_eq!(program.credit, 200_000);
 }

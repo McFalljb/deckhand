@@ -207,7 +207,7 @@ test("a save writes the revision that is seen; a file that another program chang
     await pass();
     // the file is another one: the user looks first
     core.on("doc.save", ({ rev, replacing }) => (replacing ? (core.show(row({ rev, saved: rev })), { saved: rev, disk: "11".repeat(32) }) : (core.show(row({ rev: 3, saved: 2, disk: "changed" })), refuse("conflict", "Another program changed a.txt."))));
-    core.on("doc.compare", () => ({ with: "disk", text: large("theirs\nx") }));
+    core.on("doc.compare", () => ({ rev: 1, with: "disk", text: large("theirs\nx") }));
     await press("Save");
     core.show(row({ rev: 3, saved: 2, disk: "changed" }));
     await pass();
@@ -498,7 +498,7 @@ test("a tab that compares shows only that", async () => {
   await connected().then(({ page }) => page.dispose());
   const rig = await connected({ views: { ...tabs(tab(diff)), ...row() } });
   rig.core.on("doc.open", () => ({ doc: DOC, rev: 1, line_end: "lf", readonly: false, serial: "5", oldest_base: 0, text: large("ab\nc\n") }));
-  rig.core.on("doc.compare", () => ({ with: "head", text: large("ab\n") }));
+  rig.core.on("doc.compare", () => ({ rev: 1, with: "head", text: large("ab\n") }));
   await onScreen(rig.core, rig.page, async ({ root, pass }) => {
     await pass();
     assert.deepEqual(sent(rig.core, "doc.compare"), [{ doc: DOC, with: "head" }]);
@@ -631,7 +631,7 @@ test("the disk comparison of identical CRLF texts has no inserted or deleted lin
   const text = "a\r\nb\r\n";
   await madeUp({ text, views: row({ line_end: "crlf", disk: "changed" }),
     opens: { line_end: "crlf" } }, async ({ root, core, press }) => {
-    core.on("doc.compare", () => ({ with: "disk", text: large(text) }));
+    core.on("doc.compare", () => ({ rev: 1, with: "disk", text: large(text) }));
     await press("Compare");
     assert.ok(root.one("ed-compare"));
     const changed = root.all("diff-line").filter((it) => it.getAttribute("data-op") !== " ");
@@ -642,7 +642,7 @@ test("the disk comparison of identical CRLF texts has no inserted or deleted lin
 test("a comparison cannot authorize writing a different revision than its plus lines", async () => {
   await madeUp({ text: "mine", views: row({ disk: "changed" }) },
     async ({ root, core, press, pass }) => {
-      core.on("doc.compare", () => ({ with: "disk", text: large("disk") }));
+      core.on("doc.compare", () => ({ rev: 1, with: "disk", text: large("disk") }));
       core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
       await press("Compare");
       assert.match(root.one("ed-compare")!.textContent, /\+mine/);
@@ -669,12 +669,12 @@ test("an older comparison cannot replace the newer comparison", async () => {
       const first = core.running("doc.compare");
       const another = root.button("Compare");
       if (another && !another.disabled) {
-        core.on("doc.compare", () => ({ with: "disk", text: large("newer") }));
+        core.on("doc.compare", () => ({ rev: 1, with: "disk", text: large("newer") }));
         another.click();
         await pass();
       }
       const newer = sent(core, "doc.compare").length === 2;
-      core.finish(first, { with: "disk", text: large("older") });
+      core.finish(first, { rev: 1, with: "disk", text: large("older") });
       await pass();
       if (newer) {
         assert.match(root.one("ed-compare")!.textContent, /newer/);
@@ -811,7 +811,7 @@ test("what an input method had marked is in the user's text, also if that is one
 
 test("nobody writes over a file by a comparison that is older than the text, not even before it is drawn again", async () => {
   await madeUp({ text: "mine", views: row({ disk: "changed" }) }, async ({ root, b, core, page, press, pass }) => {
-    core.on("doc.compare", () => ({ with: "disk", text: large("disk") }));
+    core.on("doc.compare", () => ({ rev: 1, with: "disk", text: large("disk") }));
     core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
     await press("Compare");
     core.on("doc.edit", () => ({ rev: 2, rebased: false }));
@@ -839,7 +839,7 @@ test("a text of very many lines is wrapped without their numbers, and its lines 
 test("a comparison cannot authorize a different text while its last edit is travelling", async () => {
   await madeUp({ text: "ab", views: row({ disk: "changed" }) },
     async ({ root, core, press, pass, types }) => {
-      core.on("doc.compare", () => ({ with: "disk", text: large("disk") }));
+      core.on("doc.compare", () => ({ rev: 1, with: "disk", text: large("disk") }));
       core.on("doc.edit", () => LATER);
       core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
       await types("abx");

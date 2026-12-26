@@ -21024,7 +21024,7 @@
     },
     "DocEdit": {
       "additionalProperties": false,
-      "description": "Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are\nundone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it\nwas taken.",
+      "description": "Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are\nundone together. `changes` can be none if it has one: others took away all that this step did, and an undo\nbehind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it\nwas taken.",
       "properties": {
         "base_rev": {
           "$ref": "#/$defs/Count"
@@ -21871,6 +21871,7 @@
       "type": "object"
     },
     "DocTarget": {
+      "description": "`path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a\nrestart either. So whoever has something of a document that isn't sent asks by that.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -21903,6 +21904,34 @@
           "required": [
             "kind",
             "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`for_tab`: the client's view of it is this tab's, if that still shows it.",
+          "properties": {
+            "doc": {
+              "$ref": "#/$defs/DocId"
+            },
+            "for_tab": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TabId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "doc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "doc"
           ],
           "type": "object"
         }

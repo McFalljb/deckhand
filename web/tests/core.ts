@@ -6,6 +6,7 @@
 //   core.on("tab.close", ({ tab }) => { core.show({ tabs: … }); return {}; });     what a command does
 //   core.asksFirst("file.trash", "3 files.");                                       the user is asked before
 //   core.on("agent.start", () => LATER);   core.finish(core.running("agent.start"), reply);
+//   core.files([{ path: "/home/ada/a.txt", text: "ab", tab: "tab_1" }]);            the documents are the core's own from now on
 //   browser.cut();   core.restart();   await core.clock.pass(100);
 //   core.check();                                                                   both kept to the protocol
 //
@@ -18,7 +19,7 @@ import { readFrame, textOf, writeFrame, type StreamFrame } from "../src/net/fram
 import { CHUNK_BYTES_MAX, PROTOCOL, type AskId, type ClientMessage, type Command, type CommandName, type Commands, type CoreMessage, type ErrorCode, type Hello, type Refusal, type RequestId, type Streamed, type ViewName, type Views } from "../src/net/protocol.ts";
 import { delta, full, NOTHING, type Replica } from "../src/net/replica.ts";
 import { Browser, Clock, Judge, turn, type Edge, type Wire } from "./browser.ts";
-import { Program, type Does as Done, type FromTest, type Runs, type Said, type Then } from "./stand_in.ts";
+import { Program, type Does as Done, type File, type FromTest, type Runs, type Said, type Then } from "./stand_in.ts";
 
 // ---- what a command does
 
@@ -127,6 +128,11 @@ export class StandInCore implements Edge {
   show(views: { readonly [V in ViewName]?: Views[V] | null }): void {
     if (this.changes) Object.assign(this.changes, views);
     else if (Object.keys(views).length) this.tell({ do: "show", views });
+  }
+  /** These files are there, each shown by a tab. From now on documents are the core's own: `doc.open`, `doc.edit`, `doc.undo`,
+   *  `doc.redo`, `doc.close`, what it tells of them, and the view `docs`. */
+  files(files: readonly File[]): void {
+    this.tell({ do: "files", files });
   }
   /** The id of the command that isn't over, for `finish`. */
   running(command: CommandName): RequestId {

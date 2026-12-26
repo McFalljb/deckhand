@@ -9766,7 +9766,7 @@ row = [
   { id = "web_client:link.ts", status = "kept", lane = "W5-C", fp = "1d6ede5bf4519dad" },
   { id = "web_client:main.ts", status = "kept", lane = "W5-C", fp = "c15e8845d0f2bc75" },
   { id = "web_client:net/client.ts", status = "changed by plan", lane = "W2-G", plan = "§3.7", fp = "70552b0201fdfb22" },
-  { id = "web_client:net/doc.ts", status = "kept", lane = "W2-G", fp = "c45d3f423968fa1b" },
+  { id = "web_client:net/doc.ts", status = "kept", lane = "W2-G", note = "Done and tested in web/tests/{document,editor,edits,colours}.test.ts, but for one thing: why a file has no colours (v1 shows \"Large file\"). The core says it from W3-A D2 on, and then this row can be closed.", fp = "c45d3f423968fa1b" },
   { id = "web_client:net/view.ts", status = "changed by plan", lane = "W2-G", plan = "§3.7", fp = "b63087b3b9d28bb4" },
   { id = "web_client:phoneinput.ts", status = "kept", lane = "W5-C", fp = "94683d9d09870731" },
   { id = "web_client:push.ts", status = "kept", lane = "W5-C", fp = "00b1da4f25461ed7" },

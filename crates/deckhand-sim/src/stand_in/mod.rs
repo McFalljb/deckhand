@@ -104,6 +104,7 @@ fn does(core: &mut Option<StandIn>, line: FromTest, talk: &Rc<RefCell<Talk>>) ->
         FromTest::Close { link, by_them } => core.close(LinkId(link), by_them),
         FromTest::Read { link, on } => core.read(LinkId(link), on),
         FromTest::Time { now } => core.time(now),
+        FromTest::Files { files } => core.has_files(files.into_iter().map(|it| (it.tab, it.path, it.text)).collect()),
         FromTest::Show { views } => {
             core.show(Shows::read(&views)?);
             Ok(())

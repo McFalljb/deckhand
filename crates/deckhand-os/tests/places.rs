@@ -331,3 +331,27 @@ fn a_choice_is_read_as_it_was_at_one_moment() {
         assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
     });
 }
+
+#[test]
+fn a_file_is_opened_only_if_nobody_else_can_have_put_it_there() {
+    let (_folder, home) = home();
+    let (own, shared) = (home.join("own"), home.join("shared"));
+    for (folder, mode) in [(&own, 0o700), (&shared, 0o777)] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("a.png"), "x").unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    symlink(own.join("a.png"), own.join("link.png")).unwrap();
+    symlink(&own, home.join("other name")).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, own.join("pipe.png"), rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap();
+    let _listener = UnixListener::bind(own.join("socket.png")).unwrap();
+    let opens = |path: PathBuf| open_own(&path).map(|mut file| std::io::read_to_string(&mut file).unwrap());
+    assert_eq!(opens(own.join("a.png")).as_deref(), Ok("x"));
+    // (the folder may have another name: where that leads is looked at)
+    assert_eq!(opens(home.join("other name/a.png")).as_deref(), Ok("x"));
+    for bad in ["shared/a.png", "own/link.png", "own/pipe.png", "own/socket.png", "own/gone.png", "own/..", "gone/a.png", "own"] {
+        let why = opens(home.join(bad)).unwrap_err();
+        assert!(why.contains(home.to_str().unwrap()) && !why.ends_with('.'), "{bad}: {why}");
+    }
+    assert!(opens("a.png".into()).unwrap_err().contains("whole path"));
+}

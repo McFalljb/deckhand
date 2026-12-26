@@ -304,9 +304,10 @@ fn a_choice_is_read_as_it_was_at_one_moment() {
             symlink(format!("../{version}"), choice(n).join(name)).unwrap();
         }
     }
-    // the next one, and at once nothing has the name any more that was followed until then. (It is the next but one then)
+    // the next one, and at once nothing has the name any more that was followed until then. (It is the next but one then. The link
+    // has a new name each time, as in `deckhand_files::programs::switch`: macOS 15 once said of one just renamed that it is there)
     let switch = |n: usize| {
-        let next = cores.folder().join("next");
+        let next = cores.folder().join(format!("next-{n}"));
         symlink(choice(n).file_name().unwrap(), &next).unwrap();
         fs::rename(&next, cores.folder().join("chosen")).unwrap();
         if n > 0 {

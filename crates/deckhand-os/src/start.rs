@@ -4,7 +4,7 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -40,7 +40,7 @@ impl Start<'_> {
     }
 
     /// The same, but it is stopped before its first instruction and goes on with a SIGCONT: whoever has to know its number
-    /// before it runs is told in between.
+    /// before it runs is told in between. If this process ends before that, it stays there, stopped.
     #[cfg(target_os = "macos")]
     pub fn stopped(&self) -> io::Result<Pid> {
         self.begin(FLAGS | libc::POSIX_SPAWN_START_SUSPENDED)
@@ -53,7 +53,12 @@ impl Start<'_> {
         let environment = self.environment.iter().map(|(name, value)| text(&[OsStr::new(name), value].join(OsStr::new("=")))).collect::<io::Result<Vec<_>>>()?;
         let pointers = |texts: &[CString]| texts.iter().map(|text| text.as_ptr().cast_mut()).chain([std::ptr::null_mut()]).collect::<Vec<_>>();
         let (arguments_at, environment_at) = (pointers(&arguments), pointers(&environment));
-        let how = How::new([self.input, self.output, self.errors].map(|stream| stream.as_raw_fd()), &text(self.folder.as_os_str())?, flags)?;
+        // (one that has one of the three numbers itself, as when this process was started without them, would be written over by
+        // another before it is used: a copy of it stands in, until the program is started)
+        let streams = [self.input, self.output, self.errors];
+        let copies = streams.iter().map(|stream| Ok(if stream.as_raw_fd() < 3 { Some(rustix::io::fcntl_dupfd_cloexec(stream, 3)?) } else { None })).collect::<io::Result<Vec<Option<OwnedFd>>>>()?;
+        let numbers = std::array::from_fn(|n| copies[n].as_ref().map_or(streams[n].as_raw_fd(), AsRawFd::as_raw_fd));
+        let how = How::new(numbers, &text(self.folder.as_os_str())?, flags)?;
         let mut pid = 0;
         // SAFETY: both lists end with a null, all that they point to lives until the call is over, and `how` was made.
         said(unsafe { libc::posix_spawn(&mut pid, program.as_ptr(), &how.actions, &how.attributes, arguments_at.as_ptr(), environment_at.as_ptr()) })?;

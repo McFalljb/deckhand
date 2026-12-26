@@ -16,7 +16,10 @@ use deckhand_core::{
     engine::io::{Save, files::*},
     model::place::Place,
 };
-use deckhand_files::save::Why;
+use deckhand_files::{
+    program::{End, RunError},
+    save::Why,
+};
 
 /// Longer than anything here takes.
 const LONG: Duration = Duration::from_secs(30);
@@ -308,9 +311,35 @@ fn nothing_is_written_once_the_core_has_ended() {
     assert!(ends(&workers, &wakes, 1)[0].1.is_ok(), "what was done is told");
 }
 
-/// Whoever quits Deckhand while an agent is asked for its version leaves nobody behind, and nobody is asked after that.
+/// Whoever quits Deckhand while an agent is asked for its version, or a skill's check runs, leaves nobody behind, and nobody begins after
+/// that. What was to change something says how it ended.
 #[test]
-fn no_program_that_looks_outlives_the_core() {
+fn no_program_of_a_workers_outlives_the_core() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("runs");
+    let script = format!("trap '' TERM; echo $$ > '{0}.new'; mv '{0}.new' '{0}'; i=0; while [ $i -lt 2000 ]; do i=$((i+1)); sleep 0.01; done", file.display());
+    let argv = ["/bin/sh", "-c", &script].map(String::from).to_vec();
+    let env = vec!["PATH=/usr/bin:/bin:/run/current-system/sw/bin".into()];
+    let launch = Arc::new(Launch { argv, env, cwd: "/".into(), label: String::new(), role: Role::Stdio, confinement: Confinement });
+    // (only the core's `launch` makes a `Look` or a `Run`, so this begins at what a worker does with one)
+    let looks = |worker: &Worker, launch: &Launch| worker.look_by(launch).map(|_| End::Code(0)).map_err(|why| why.code());
+    let changes = |worker: &Worker, launch: &Launch| {
+        let env = launch.env.iter().filter_map(|it| it.split_once('=')).map(|(name, is)| (name.into(), is.into())).collect();
+        let run = deckhand_files::program::Run { program: launch.argv[0].clone(), args: launch.argv[1..].into(), folder: "/".into(), env, within: LONG };
+        system::run(&run, &worker.going).map(|ran| ran.end).map_err(|why| if matches!(why, RunError::Stopped) { ErrorCode::Cancelled } else { ErrorCode::Internal })
+    };
+    type Runs = fn(&Worker, &Launch) -> Result<End, ErrorCode>;
+    let none = Launch { argv: vec!["/nowhere/none".into()], ..(*launch).clone() };
+    for (runs, wanted) in [(looks as Runs, Err(ErrorCode::Cancelled)), (changes, Ok(End::Stopped))] {
+        // (one that was begun would say that it isn't there)
+        let ((workers, wakes), none) = (workers(home.path()), none.clone());
+        let shared = workers.0.clone();
+        let begun = does(&workers, &wakes, move |_| runs(&Worker::new(Pool::Programs, shared, Arc::new(AtomicBool::new(true))), &none));
+        assert_eq!(begun, Err(ErrorCode::Cancelled));
+        outlives_nobody(home.path(), &file, &launch, runs, wanted);
+    }
+}
+fn outlives_nobody(home: &Path, file: &Path, launch: &Arc<Launch>, runs: fn(&Worker, &Launch) -> Result<End, ErrorCode>, wanted: Result<End, ErrorCode>) {
     /// For a test that fails. (The program ends by itself, too.)
     struct Left(Pid, u64);
     impl Drop for Left {
@@ -320,32 +349,28 @@ fn no_program_that_looks_outlives_the_core() {
             }
         }
     }
-    let home = tempfile::tempdir().unwrap();
-    let (workers, wakes) = workers(home.path());
-    let file = home.path().join("runs");
-    let script = format!("trap '' TERM; echo $$ > '{0}.new'; mv '{0}.new' '{0}'; i=0; while [ $i -lt 2000 ]; do i=$((i+1)); sleep 0.01; done", file.display());
-    let argv = ["/bin/sh", "-c", &script].map(String::from).to_vec();
-    let env = vec!["PATH=/usr/bin:/bin:/run/current-system/sw/bin".into()];
-    let launch = Arc::new(Launch { argv, env, cwd: "/".into(), label: String::new(), role: Role::Stdio, confinement: Confinement });
-    // (only the core's `launch` makes a `Look`, so this begins at what a worker does with one)
-    let (shared, slot, looks) = (workers.0.clone(), slot(Pool::Programs, 0, 0), launch.clone());
-    let does = move |_: &mut dyn Outside| {
-        let cancelled = shared.state().running[&slot].clone();
-        Worker::new(slot.pool, shared, cancelled).run(&looks).map(|looked| Box::new(looked) as _)
-    };
-    workers.start(slot, job(does));
+    let (workers, wakes) = workers(home);
+    let (shared, slot, it) = (workers.0.clone(), slot(Pool::Programs, 0, 0), launch.clone());
+    workers.start(
+        slot,
+        job(move |_| {
+            let cancelled = shared.state().running[&slot].clone();
+            says(runs(&Worker::new(slot.pool, shared, cancelled), &it))
+        }),
+    );
     let begun = Instant::now();
     while !file.exists() {
         assert!(begun.elapsed() < LONG);
         thread::yield_now();
     }
-    let pid = Pid::from_raw(fs::read_to_string(&file).unwrap().trim().parse().unwrap()).unwrap();
+    let pid = Pid::from_raw(fs::read_to_string(file).unwrap().trim().parse().unwrap()).unwrap();
     let left = Left(pid, born(pid).unwrap());
     assert!(workers.end(LONG));
     assert!(life(left.0, left.1) == Life::Ended, "the core is gone, and it still runs");
-    assert_eq!(code(&ends(&workers, &wakes, 1)[0].1), Some(ErrorCode::Cancelled));
+    let (_, made) = ends(&workers, &wakes, 1).remove(0);
+    assert_eq!(*made.unwrap().downcast::<Result<End, ErrorCode>>().unwrap(), wanted);
     // one that comes to it later
-    fs::remove_file(&file).unwrap();
-    let late = Worker::new(Pool::Programs, workers.0.clone(), Arc::default()).run(&launch);
-    assert!(late.is_err_and(|why| why.code() == ErrorCode::Cancelled) && !file.exists());
+    fs::remove_file(file).unwrap();
+    assert_eq!(runs(&Worker::new(Pool::Programs, workers.0.clone(), Arc::default()), launch), Err(ErrorCode::Cancelled));
+    assert!(!file.exists());
 }

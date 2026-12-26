@@ -234,7 +234,7 @@ impl Cx<'_> {
     }
     /// The model for whoever sent the command: to say something with a path or somebody else's words in it.
     pub fn see(&self) -> See<'_> {
-        See { model: self.model, who: self.caller }
+        See { model: self.model, who: self.caller, client: self.client() }
     }
     /// What the caller means by a path. `base`: the folder of their session.
     pub fn place(&self, arg: &FileArg, base: Option<&Place>) -> Result<Place, Refusal> {
@@ -250,6 +250,11 @@ impl Cx<'_> {
             let handle = hex(&self.io.random()[..16]);
             self.model.engine.folders.insert(handle, folder.clone());
         }
+    }
+    /// For the end of a name that nobody else may know, as in `task.removing-0123456789abcdef`. Whoever begins something with it stores it
+    /// before, so that a later core can find that.
+    pub fn nonce(&mut self) -> String {
+        hex(&self.io.random()[..8])
     }
     /// Nobody can guess it.
     pub fn random_secret(&mut self) -> Secret {

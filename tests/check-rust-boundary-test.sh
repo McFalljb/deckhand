@@ -86,7 +86,8 @@ docs/text.rs@impl engine::Handle for desk::TabClose {}@handlers: TabClose is han
 docs/text.rs@use desk::TabClose as It; impl Handle for It {}@handlers: TabClose is handled here
 engine/mod.rs@stubs! { files: DocSave; }@handlers: DocSave is handled here
 docs/text.rs@impl Handle for DocSave {} impl Unasked for TabClose {}@
-docs/text.rs@use deckhand_files::{git::Git as It, save::Saved};@files: deckhand_files::git::Git may reach files or programs
+docs/text.rs@use deckhand_files::{system::git as it, save::Saved};@files: deckhand_files::system::git may reach files or programs
+docs/text.rs@use deckhand_files::program::{Ran, act};@files: deckhand_files::program::act may reach files or programs
 docs/text.rs@use deckhand_files::save::{self, Why}; fn f() { save::save(it); save::save(it) }@files: deckhand_files::save::save may reach files or programs
 docs/text.rs@use deckhand_files::save::*;@files: deckhand_files::save::* may reach files or programs
 engine/mod.rs@fn f(deckhand_home: &Place) { deckhand_os::process::fork() }@files: deckhand_os::process::fork may reach files or programs
@@ -185,6 +186,7 @@ mkdir crates/deckhand-core/src/forgotten window/defaults
 echo '//! In a folder that nobody declares.' > crates/deckhand-core/src/forgotten/mod.rs
 echo '//! Beside modules that are declared.' > crates/deckhand-serve/src/edge/forgotten.rs
 sed -i.bak '/^pub mod jobs;$/d; s/^pub mod ledger;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
+echo '#[path = "elsewhere.rs"] mod elsewhere;' >> crates/deckhand-core/src/policy/matrix/mod.rs # which has one already
 echo 'use crate::toolset;' >> crates/deckhand-core/src/settings/mod.rs
 echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc
 FORK='fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }'
@@ -217,6 +219,8 @@ v1-names: in the sources, but not listed: 1 crates/deckhand-core/src/other.inc
 v1-names: in the sources, but not listed: 1 window/defaults/old.js
 v1-names: in the sources, but not listed: 1 window/src/os.rs
 modules: in the sources, but not listed: 1 crates/deckhand-core/src/lib.rs
+modules: in the sources, but not listed: 2 crates/deckhand-core/src/policy/matrix/mod.rs
+modules: listed in this script, but not so any more: 1 crates/deckhand-core/src/policy/matrix/mod.rs
 modules: crates/deckhand-core/src/forgotten/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-core/src/jobs/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-serve/src/edge/forgotten.rs is declared in none of: crates/deckhand-serve/src/edge/mod.rs crates/deckhand-serve/src/edge.rs

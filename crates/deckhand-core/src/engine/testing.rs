@@ -1,17 +1,20 @@
 //! A core in memory, with everything around it made up: a store, files, workers, a clock and clients. Nothing happens in
 //! it by itself: a test says when a job ends, a commit fails, a link is slow or the power goes.
 
+pub mod answers;
 pub mod disk;
 pub mod holder;
 
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    path::Path,
     rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
+use deckhand_files::{acts::Gate, system};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     agent::Confinement,
@@ -148,6 +151,8 @@ pub struct World {
     pub index: Option<Index>,
     /// Why they can't be opened. (No more fits into them as long as there is `trouble`.)
     pub index_refuses: Option<Refusal>,
+    /// What git says, and every program that a worker runs because it changes something.
+    pub answers: answers::Answers,
     /// Why nothing can be stored or written.
     pub trouble: Option<Refusal>,
     /// Whoever doesn't read lets it fill.
@@ -424,11 +429,14 @@ impl Log for There {
 struct Worker {
     pool: Pool,
     there: There,
-    cancelled: bool,
+    /// What happens in the middle of whatever it does, and whether its job is cancelled: one for its files, git and its programs.
+    steps: disk::Steps,
     disk: disk::Disk,
     /// Once it asks for them, as in `deckhand-serve`.
     files: Option<Box<dyn files::Files>>,
     index: Option<Index>,
+    /// It has this machine's git and programs.
+    is_real: bool,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -459,6 +467,12 @@ impl Outside for Worker {
         let said = look.launch().argv.join(" ");
         Ok(crate::launch::Looked { exit: deckhand_protocol::activity::Exit::Code(0), out: said.into(), err: vec![] })
     }
+    fn run(&mut self, run: &crate::launch::Run) -> Result<git::Ran, Refusal> {
+        if self.is_real { run.by(|run| system::run(run, &self.steps)) } else { self.answers().runs(&self.steps, run) }
+    }
+    fn git(&mut self, git: &crate::launch::UsersGit, within: Duration) -> Box<dyn git::Git> {
+        if self.is_real { Box::new(system::git(git.env().clone(), vec![], within, self.steps.clone())) } else { Box::new(self.answers().git(&self.steps)) }
+    }
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal> {
         let mut world = self.there.0.borrow_mut();
         if world.cant_tell {
@@ -468,16 +482,45 @@ impl Outside for Worker {
         Ok(())
     }
     fn cancelled(&self) -> bool {
-        self.cancelled
+        self.steps.is_stopped()
+    }
+}
+impl Worker {
+    fn answers(&self) -> answers::Answers {
+        self.there.0.borrow().answers.clone()
     }
 }
 /// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
 /// and programs as in a `Desk`.
-pub fn a_worker(files: impl files::Files + 'static) -> impl Outside {
-    a_worker_in(Pool::Files, files)
+pub fn a_worker(files: impl disk::Stepped + 'static) -> impl Outside {
+    a_worker_with(files, &answers::Answers::default())
 }
-pub fn a_worker_in(pool: Pool, files: impl files::Files + 'static) -> impl Outside {
-    Worker { pool, there: There::default(), cancelled: false, disk: disk::Disk::default(), files: Some(Box::new(files)), index: None }
+/// The same of another pool.
+pub fn a_worker_in<F: disk::Stepped + 'static>(pool: Pool, files: F) -> impl Outside + use<F> {
+    Worker { pool, there: There::default(), steps: files.steps(), disk: disk::Disk::default(), files: Some(Box::new(files)), index: None, is_real: false }
+}
+/// The same, and git and the programs that change something say this.
+pub fn a_worker_with<F: disk::Stepped + 'static>(files: F, answers: &answers::Answers) -> impl Outside + use<F> {
+    let there = There::default();
+    there.0.borrow_mut().answers = answers.clone();
+    Worker { pool: Pool::Files, there, steps: files.steps(), disk: disk::Disk::default(), files: Some(Box::new(files)), index: None, is_real: false }
+}
+/// The same with this machine's disk ([`disk::real`]), its git and its programs, for a `Work` in a temporary folder: what the program
+/// gives its workers. The git is [`users_git`].
+pub fn a_real_worker(home: &Path, steps: &disk::Steps) -> impl Outside + use<> {
+    Worker { pool: Pool::Files, there: There::default(), steps: steps.clone(), disk: disk::Disk::default(), files: Some(Box::new(disk::real(home, steps))), index: None, is_real: true }
+}
+/// The git of somebody whose home this is, without any of this machine's settings, or with these of theirs too. `path`: this machine's
+/// `PATH`.
+pub fn users_git(home: &Path, path: &str, more: &[(&str, &str)]) -> crate::launch::UsersGit {
+    let home = home.to_str().expect("text");
+    let theirs = [("HOME", home), ("PATH", path), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", &format!("{home}/.gitconfig"))];
+    let (mut desk, mut git) = (Desk::new(), None);
+    desk.does(|cx| {
+        crate::launch::users_environment(cx, theirs.iter().chain(more).map(|(name, is)| (name.to_string(), is.to_string())).collect());
+        git = Some(crate::launch::git(cx).unwrap());
+    });
+    git.expect("it was made")
 }
 pub fn on_disk(file: Option<&[u8]>) -> OnDisk {
     file.map_or(OnDisk::Nothing(DiskHasNothing {}), |file| OnDisk::File(DiskHas { hash: Sha256(sha2::Sha256::digest(file).into()) }))
@@ -557,11 +600,13 @@ pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
     Setup {
         home: Place::new(HOME).unwrap(),
+        home_said: None,
         name: text("desk"),
         os: text("linux"),
         arch: text("x86_64"),
         version: None,
         installed: Some(text("1.0-0123456789ab")),
+        temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
         managed: false,
         runs_without_login: true,
@@ -625,7 +670,7 @@ impl Desk {
     pub fn new() -> Self {
         Self::of(setup(), probe::handlers)
     }
-    pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
+    pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
         Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
     }
@@ -702,6 +747,15 @@ impl Desk {
         self.core.look_whether_it_rests();
         self.check();
     }
+    /// The same for a program that is at this link, as in a command of its own. (Which page of a browser it is only a command says: `asks`.)
+    pub fn does_as(&mut self, who: &Someone, what: impl FnOnce(&mut Cx<'_>)) {
+        let link = self.model().engine.links.get(&who.link).expect("they are there").clone();
+        let caller: &'static Caller = Box::leak(link.caller.expect("they were let in").into());
+        self.does(|cx| {
+            (cx.caller, cx.token) = (caller, link.token);
+            what(cx);
+        });
+    }
     /// Something that the world did, whatever the disk says: it can't be undone.
     pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
         self.core.news(None, what).unwrap();
@@ -751,7 +805,7 @@ impl Desk {
             (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), cancelled, disk: disk.clone(), files: None, index: None }));
+        let made = disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), steps: disk.steps().clone(), disk: disk.clone(), files: None, index: None, is_real: false }));
         disk.works(false, false);
         let Some(made) = made else {
             self.restart(Ends::Killed);

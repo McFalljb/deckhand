@@ -32,7 +32,7 @@ const OWNER: Users = Users { here: true, browser: InBrowser::May, elsewhere: fal
 const WINDOWS: Users = Users { here: true, browser: InBrowser::Never, elsewhere: true };
 /// For the core of the machine whose window the user is at: it sends this for them.
 const THROUGH_A_MACHINE: Users = Users { here: false, browser: InBrowser::Never, elsewhere: true };
-const NOBODY: Users = Users { here: false, browser: InBrowser::Never, elsewhere: false };
+pub(super) const NOBODY: Users = Users { here: false, browser: InBrowser::Never, elsewhere: false };
 
 const fn row(users: Users, about: About, agents: Agents) -> Row {
     Row { users, trust_root: false, about, agents, act: None, effect: Effect::None, asks: Asks::ByAct, scripts: false, as_in_do: false, plugins: Plugins::Never }
@@ -88,6 +88,9 @@ impl Row {
     }
     const fn may_start_programs(self) -> Self {
         Self { effect: Effect::MayStartPrograms, ..self }
+    }
+    const fn runs_again(self) -> Self {
+        Self { effect: Effect::RunsAgain, ..self }
     }
     const fn writes_files(self) -> Self {
         Self { effect: Effect::Files, ..self }
@@ -199,8 +202,10 @@ pub const fn of(command: CommandName) -> Row {
         AgentStart => own(Agents, NewAgent).plugin(RunProcess),
         AgentResume => workspace(Agents, NewAgent).plugin(RunProcess).or_what_it_started(),
         AgentStop => workspace(Agents, Agent).act(CloseTab).or_what_it_started(),
-        AgentRestart => workspace(Agents, Agent).act(RestartAgent).plugin(RunProcess),
-        AgentReload => workspace(Agents, Agent).act(RestartAgent).asks(Asks::Always).plugin(RunProcess),
+        // (those that run: they are ended first. One that has ended goes on with `agent.resume`. Scripts, plugins and the user
+        // elsewhere: only several at once)
+        AgentRestart => Row { scripts: true, ..deckhand(ALL, Workspace, Restart).act(RestartAgent).plugin(RunProcess) },
+        AgentReload => workspace(Agents, Reload).act(RestartAgent).plugin(RunProcess),
         AgentReloadLater | AgentDismissBanner | AgentHeld => user(ALL),
         AgentSend => own(Agents, Agent).act(MessageAgent).plugin(SendText),
         AgentReply | AgentMailCancel => itself(NOBODY),
@@ -245,13 +250,14 @@ pub const fn of(command: CommandName) -> Row {
         FileRevealOutside => workspace(Files, Thing).users(WINDOWS),
         FileCopyPath => workspace(Files, Thing),
         FileOpen => workspace(Files, Thing).plugin(Focus),
-        FileShow => own(Files, Thing).plugin(Focus),
+        FileShow => own(Workspace, Thing).plugin(Focus),
         FileTreeExpand | FileTreeCollapseAll | FileTreeReveal | FileTreeSetRoot | FileTreeFilter => workspace(Files, Thing).plugin(Display),
         FileTreeHideIgnored | FileTreePage => user(OWNER),
 
         DocOpen | DocCompare | DocClose => workspace(Files, Thing),
         DocEdit | DocUndo | DocRedo => workspace(Files, Thing).writes_files(),
-        DocSave => workspace(Files, Thing).act(WriteFiles).writes_files().plugin(FileWrite),
+        // (no act of its own: who may change the text may save it)
+        DocSave => workspace(Files, Thing).writes_files().plugin(FileWrite),
         DocReload => workspace(Files, Thing).act(CloseTab).plugin(FileWrite),
         DocKeep => workspace(Files, Thing).plugin(FileWrite),
         DocRecover | DocImage => user(ALL),
@@ -280,7 +286,7 @@ pub const fn of(command: CommandName) -> Row {
 
         AppOpen => own(AppTabs, App).starts_programs().plugin(RunProcess),
         AppList | AppEvents | AppScreenshot => own(AppTabs, Thing).plugin(ReadState),
-        AppRestart => own(AppTabs, App).starts_programs().plugin(RunProcess),
+        AppRestart => own(AppTabs, App).runs_again().plugin(RunProcess),
         AppInput => own(AppTabs, Thing).plugin(SendText),
         AppCall => own(AppTabs, Thing).plugin(RunProcess),
         AppInspect => workspace(AppTabs, Thing).plugin(Display),
@@ -292,7 +298,7 @@ pub const fn of(command: CommandName) -> Row {
         MemoryPin => own(Memory, Shared).act(CurateNotes).asks(Asks::UnlessFree).no_scripts().users(HERE),
         MemoryLock | MemorySetEnabled => user(HERE),
         MemoryMove => deckhand(HERE, Memory, Shared).act(CurateNotes),
-        MemorySql => deckhand(HERE, Memory, Deckhand),
+        MemorySql => deckhand(ALL, Memory, Deckhand),
         MemoryRebuild => workspace(Memory, Deckhand).plugin(RunProcess),
         MemorySetRetention | MemoryLinkProjects => deckhand(HERE, Memory, Deckhand).act(ChangeSettings),
 

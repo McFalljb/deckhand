@@ -44,6 +44,8 @@ pub struct Look<'a> {
     pub more: &'a dyn Fn(Option<&str>) -> Option<String>,
     /// What is said at the end of the reply, on its last page.
     pub then: Option<String>,
+    /// Of `catalogue::Entry`.
+    pub confirms: Option<(&'static str, &'static str)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +53,8 @@ pub struct Page {
     pub text: String,
     /// What to begin the next one with. `None`: this was the last one of this reply.
     pub rest: Option<String>,
+    /// Whoever has this page has read all up to this number (`Look::confirms`): each row before it stood here, whole.
+    pub read: Option<u64>,
 }
 
 /// A page of a reply, which is JSON as the core sent it. `is`: `catalogue::replies::of` its command.
@@ -67,10 +71,21 @@ pub fn page(reply: &str, is: &'static Is, look: &Look<'_>) -> Page {
     let shown = |to: Option<&[usize]>| {
         let rest = to.map(|to| pages::cursor(&data, to));
         let says = Says { anew, more: (look.more)(rest.as_deref()), then: look.then.clone().filter(|_| rest.is_none()) };
-        Page { text: look.shown(&pages::between(&data, &from, to), says), rest }
+        Page { text: look.shown(&pages::between(&data, &from, to), says), rest, read: look.confirms.and_then(|confirms| read(&data, confirms, &from, to)) }
     };
     let to = pages::furthest(&data, &from, look.budget, |to| shown(to).text.len() <= look.budget);
     shown(to.as_deref())
+}
+
+/// The number of the last row that stands between these two places with all before it.
+fn read(data: &Data, (list, number): (&str, &str), from: &[usize], to: Option<&[usize]>) -> Option<u64> {
+    let Data::Record(fields) = data else { return None };
+    let at = fields.iter().position(|field| field.name == list)?;
+    let Data::List(rows) = &fields[at].value else { return None };
+    let is_there = |row: usize| from <= &[at, 0][..] && to.is_none_or(|to| to >= &[at, row + 1][..]);
+    let Data::Record(last) = rows.iter().enumerate().take_while(|(row, _)| is_there(*row)).last()?.1 else { return None };
+    let number = last.iter().find(|field| field.name == number)?;
+    if let Data::Number(number) = &number.value { number.parse().ok() } else { None }
 }
 
 /// What a page says besides the reply.

@@ -1,6 +1,13 @@
-//! What `tests/formal` reads. `authority.json` is the authority table itself, with what `decide` answers. Three are
-//! examples of the rules in this crate: until the core has code of its own for them, a proof holds the rules, and the
-//! examples hold the proof to them. `tool_calls.json` has no proof: a validator holds the agents' tools to it.
+//! What `tests/formal` reads: answers of this crate, to which each proof holds its model before it proves something of it for all
+//! values. The core has no rules of its own beside these: its test `policy::matrix::formal` asks a running core the same, through
+//! its gate, and compares.
+//!
+//! | File | What is in it |
+//! |---|---|
+//! | `authority.json` | the authority table itself, with what `decide` answers |
+//! | `caps.json` | what a child gets: every value of every limit by itself, as `decide` shows it, and examples that mix them |
+//! | `safety_dial.json` | what each preset sets, and what every combination of v1's level and dials becomes |
+//! | `tool_calls.json` | no proof: a validator holds the agents' tools to it |
 
 use std::collections::BTreeMap;
 
@@ -18,10 +25,8 @@ use crate::{
 /// Where the files are, from the repository's root.
 pub const FOLDER: &str = "schema/smt";
 
-const CONFINEMENTS: &[Confinement] = &[Confinement::None, Confinement::Sandboxed, Confinement::ReadOnly, Confinement::NotKnown];
-
 pub(super) fn files() -> super::Files {
-    let files = [("authority.json", authority()), ("caps.json", capabilities()), ("scope.json", scope()), ("safety_dial.json", safety_dial()), ("tool_calls.json", super::agent::calls::calls())];
+    let files = [("authority.json", authority()), ("caps.json", capabilities()), ("safety_dial.json", safety_dial()), ("tool_calls.json", super::agent::calls::calls())];
     files.map(|(name, text)| (name.into(), text)).into()
 }
 
@@ -53,7 +58,7 @@ fn lines(head: Value, sections: &[(&str, Vec<String>)]) -> String {
 /// The words of each scale, least first, as `<` has them.
 fn scales() -> Value {
     json!({
-        "decision": Decision::ALL, "level": Level::ALL, "control": Control::ALL, "reach": Reach::ALL, "confinement": CONFINEMENTS, "role": AgentRole::ALL,
+        "decision": Decision::ALL, "level": Level::ALL, "control": Control::ALL, "reach": Reach::ALL, "confinement": Confinement::ALL, "role": AgentRole::ALL,
     })
 }
 
@@ -80,6 +85,7 @@ fn row_json(row: &Row) -> Value {
             Effect::Files => "files",
             Effect::Programs => "programs",
             Effect::MayStartPrograms => "may_start_programs",
+            Effect::RunsAgain => "runs_again",
         },
         "lasts": row.lasts(),
         "asks": match row.asks { Asks::ByAct => "by_act", Asks::UnlessFree => "unless_free", Asks::Always => "always" },
@@ -100,6 +106,7 @@ fn facts(is: Is) -> Vec<(&'static str, bool)> {
             vec![("started", started), ("taken_over", taken_over), ("muted", muted), ("other_account", other_account), ("atlas", atlas)]
         }
         Is::NewAgent { beside, started, other_account } => vec![("beside", beside), ("started", started), ("other_account", other_account)],
+        Is::Reload { several, other_account } | Is::Restart { several, other_account } => vec![("several", several), ("other_account", other_account)],
         Is::JobText { beyond_author } => vec![("beyond_author", beyond_author)],
         Is::App { listed } => vec![("listed", listed)],
         Is::Setting { guarded, window } => vec![("guarded", guarded), ("window", window)],
@@ -119,6 +126,8 @@ fn all_facts(about: About) -> Vec<Is> {
             About::LibraryItem => Is::LibraryItem { granted: bit(0) },
             About::Agent => Is::Agent { started: bit(0), taken_over: bit(1), muted: bit(2), other_account: bit(3), atlas: bit(4) },
             About::NewAgent => Is::NewAgent { beside: bit(0), started: bit(1), other_account: bit(2) },
+            About::Reload => Is::Reload { several: bit(0), other_account: bit(1) },
+            About::Restart => Is::Restart { several: bit(0), other_account: bit(1) },
             About::JobText => Is::JobText { beyond_author: bit(0) },
             About::App => Is::App { listed: bit(0) },
             About::Setting => Is::Setting { guarded: bit(0), window: bit(1) },
@@ -205,13 +214,17 @@ fn authority() -> String {
         let (capability, act) = (choices.of(&often), choices.of(&often));
         let (role, level) = (choices.of(AgentRole::ALL), choices.of(Level::ALL));
         let (control, reach) = (choices.of(Control::ALL).max(choices.of(Control::ALL)), choices.of(Reach::ALL).max(choices.of(Reach::ALL)));
-        let (confinement, shell) = (choices.of(CONFINEMENTS).min(choices.of(CONFINEMENTS)), choices.yes() || choices.yes());
+        let (confinement, shell) = (choices.of(Confinement::ALL).min(choices.of(Confinement::ALL)), choices.yes() || choices.yes());
         let opens_tabs = choices.yes();
         let target = Target { harmless: choices.yes(), ..Target::new(choices.of(Reach::ALL).min(choices.of(Reach::ALL)), choices.of(&all_facts(row(command).about))) };
         example(command, role, opens_tabs, &Bounds { confinement, shell, ..all_of(level, control, reach, capability, act) }, target)
     });
     let mut examples: Vec<_> = by_chance.collect();
-    // One command has a rule of its own, and chance doesn't get there.
+    // Two commands have a rule of their own, and chance doesn't get there.
+    for (confinement, shell) in Confinement::ALL.iter().flat_map(|confinement| [false, true].map(|shell| (*confinement, shell))) {
+        let to = Bounds { confinement, shell, ..all_of(Level::Free, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow) };
+        examples.extend(all_facts(About::App).into_iter().map(|is| example(CommandName::AppRestart, AgentRole::TabAgent, false, &to, Target::new(Reach::OwnSession, is))));
+    }
     for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(move |level| (*role, *level))) {
         let to = all_of(level, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow);
         examples.extend(all_facts(About::HarnessSetting).into_iter().map(|is| example(CommandName::AgentConfigure, role, false, &to, Target::new(Reach::AllLocal, is))));
@@ -225,7 +238,7 @@ fn user_examples() -> Vec<String> {
     for command in CommandName::ALL {
         for (at, is) in [Reach::OwnSession, Reach::PairedMachines].into_iter().flat_map(|at| all_facts(row(*command).about).into_iter().map(move |is| (at, is))) {
             let there: Vec<_> = facts(is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
-            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. }) || there.is_empty();
+            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. } | Is::Restart { .. }) || there.is_empty();
             for (place, asker) in [("here", Asker::UserHere), ("browser", Asker::UserInBrowser), ("elsewhere", Asker::UserElsewhere)] {
                 let answer = answer(&decide(asker, *command, &Target::new(at, is)));
                 if of_users {
@@ -242,10 +255,11 @@ fn some_bounds(choices: &mut Choices) -> Bounds {
     Bounds {
         level: choices.of(Level::ALL),
         control: choices.of(Control::ALL),
-        reach: choices.of(Reach::ALL),
+        // (only who reaches far gets to another machine, and to somebody there)
+        reach: choices.of(Reach::ALL).max(choices.of(Reach::ALL)),
         capabilities: [Capability::Files, Capability::Git].map(|it| (it, choices.of(&often))).into(),
         acts: [Act::Delete, Act::CloseTab].map(|it| (it, choices.of(&often))).into(),
-        confinement: choices.of(CONFINEMENTS),
+        confinement: choices.of(Confinement::ALL),
         shell: choices.yes(),
     }
 }
@@ -262,32 +276,169 @@ fn rights_json(rights: &AgentRights) -> Value {
     json
 }
 
-/// What `AgentRights::child` makes of a parent, the settings where the child works, and what was asked for. And what
-/// `AgentRights::visiting` makes of an agent and the settings of another machine.
+// ---- one limit by itself
+/// A limit of an agent, and what shows how much of it somebody has if nothing else is in their way.
+struct Limit {
+    name: &'static str,
+    asks: Vec<(CommandName, Target)>,
+    /// Every value it can have, and by hand what whoever has it hears of each of `asks`.
+    shows: Vec<(Value, Vec<&'static str>)>,
+    set: fn(&mut Bounds, usize),
+}
+fn limits() -> [Limit; 9] {
+    use CommandName as C;
+    const NO: &str = "refuse";
+    const YES: &str = "allow";
+    let near = |is| Target::new(Reach::OwnSession, is);
+    let thing = Is::Thing { started: false, taken_over: false };
+    let agent = |atlas| Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas };
+    let runs = (C::ShellOpen, near(thing));
+    [
+        Limit {
+            name: "level",
+            asks: vec![(C::AgentSend, near(agent(true))), (C::JobSave, near(Is::JobText { beyond_author: true }))],
+            shows: vec![(json!(Level::Strict), vec![NO, "ask"]), (json!(Level::Balanced), vec![YES, "ask"]), (json!(Level::Free), vec![YES, YES])],
+            set: |to, n| to.level = Level::ALL[n],
+        },
+        Limit {
+            name: "control",
+            asks: vec![(C::FileList, near(thing)), (C::LibraryTemplateSave, near(Is::LibraryItem { granted: false }))],
+            shows: vec![(json!(Control::OwnWork), vec![NO, NO]), (json!(Control::Workspace), vec![YES, NO]), (json!(Control::Deckhand), vec![YES, YES])],
+            set: |to, n| to.control = Control::ALL[n],
+        },
+        Limit {
+            name: "reach",
+            asks: Reach::ALL.iter().map(|at| (C::AgentStatus, Target::new(*at, agent(false)))).collect(),
+            shows: vec![
+                (json!(Reach::OwnSession), vec![YES, NO, NO, NO, NO]),
+                (json!(Reach::SameProject), vec![YES, YES, NO, NO, NO]),
+                (json!(Reach::LinkedProjects), vec![YES, YES, YES, NO, NO]),
+                (json!(Reach::AllLocal), vec![YES, YES, YES, YES, NO]),
+                (json!(Reach::PairedMachines), vec![YES, YES, YES, YES, YES]),
+            ],
+            set: |to, n| to.reach = Reach::ALL[n],
+        },
+        Limit {
+            name: "capability",
+            asks: vec![(C::DocKeep, near(thing))],
+            shows: vec![(json!(Decision::Deny), vec![NO]), (json!(Decision::Ask), vec!["ask"]), (json!(Decision::Allow), vec![YES])],
+            set: |to, n| {
+                to.capabilities.insert(Capability::Files, Decision::ALL[n]);
+            },
+        },
+        Limit {
+            name: "act",
+            asks: vec![(C::FileTrash, near(thing))],
+            shows: vec![(json!(Decision::Deny), vec![NO]), (json!(Decision::Ask), vec!["ask"]), (json!(Decision::Allow), vec![YES])],
+            set: |to, n| {
+                to.acts.insert(Act::Delete, Decision::ALL[n]);
+            },
+        },
+        Limit {
+            name: "confinement",
+            asks: vec![(C::DocEdit, near(thing)), runs],
+            // (one that nobody knows counts as the narrowest)
+            shows: vec![
+                (json!(Confinement::None), vec![YES, YES]),
+                (json!(Confinement::Sandboxed), vec![YES, NO]),
+                (json!(Confinement::ReadOnly), vec![NO, NO]),
+                (json!(Confinement::NotKnown), vec![NO, NO]),
+            ],
+            set: |to, n| to.confinement = Confinement::ALL[n],
+        },
+        Limit { name: "shell", asks: vec![runs], shows: vec![(json!(false), vec![NO]), (json!(true), vec![YES])], set: |to, n| to.shell = n == 1 },
+        // The two that no setting is about: whether it may open tabs, and whether anybody is there for it.
+        Limit {
+            name: "opens_tabs",
+            asks: vec![(C::AgentStart, near(Is::NewAgent { beside: true, started: false, other_account: false }))],
+            shows: vec![(json!(false), vec![NO]), (json!(true), vec![YES])],
+            set: |_, _| {},
+        },
+        Limit { name: "role", asks: vec![(C::JobRun, near(Is::Job))], shows: vec![(json!(AgentRole::Job), vec![NO]), (json!(AgentRole::TabAgent), vec![YES])], set: |_, _| {} },
+    ]
+}
+impl Limit {
+    /// How much of it somebody has: whoever has that hears just this.
+    fn of(&self, rights: &AgentRights) -> &Value {
+        let hears: Vec<_> = self.asks.iter().map(|(command, target)| answer(&decide(Asker::Agent(rights), *command, target))).collect();
+        &self.shows.iter().find(|(_, shows)| *shows == hears).unwrap_or_else(|| panic!("nobody with any {} hears {hears:?}", self.name)).0
+    }
+    fn json(&self) -> Value {
+        let asked = |(command, target): &(CommandName, Target)| {
+            let there: Vec<_> = facts(target.is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
+            json!([command, target.at, there])
+        };
+        json!({ "asks": self.asks.iter().map(asked).collect::<Vec<_>>(), "shows": self.shows })
+    }
+}
+/// What an agent with `parent` starts: `there` is what holds where it works.
+fn child(parent: &AgentRights, there: &Bounds, asked: Option<&Bounds>, place: Reach, beside: bool, for_job: bool) -> Option<AgentRights> {
+    let policies = Policies::new(set_to(there));
+    parent.child(&Starting { place, beside, for_job, policies: &policies, project: None, confinement: there.confinement, shell: there.shell, asked }).ok()
+}
+/// Every value of this limit that the parent, the settings and the wish of whoever starts it can have, where all else is open.
+fn whole(limit: &Limit) -> Vec<String> {
+    let with = |n: usize| {
+        let mut to = Bounds::none();
+        (limit.set)(&mut to, n);
+        to
+    };
+    let all = 0..limit.shows.len();
+    let places = if limit.name == "reach" { Reach::ALL } else { &Reach::ALL[..1] };
+    let mut cases = vec![];
+    for (parent, there, asked) in all.clone().flat_map(|parent| all.clone().flat_map(move |there| [None].into_iter().chain((0..limit.shows.len()).map(Some)).map(move |asked| (parent, there, asked))))
+    {
+        for place in places {
+            let made = child(&rights(AgentRole::TabAgent, &with(parent)), &with(there), asked.map(with).as_ref(), *place, false, false);
+            let value = |n: usize| &limit.shows[n].0;
+            cases.push(json!({ "parent": value(parent), "there": value(there), "asked": asked.map(value), "place": place, "child": made.as_ref().map(|made| limit.of(made)) }).to_string());
+        }
+    }
+    cases
+}
+
+/// What an agent gets that another one starts, and what an agent may do on another machine.
 fn capabilities() -> String {
+    let limits = limits();
+    let asks: BTreeMap<_, _> = limits.iter().map(|limit| (limit.name, limit.json())).collect();
+    let [set @ .., may_open, attended] = &limits;
+    let open = Bounds::none();
+    let opens_tabs = [false, true].into_iter().flat_map(|parent| [false, true].map(|beside| (parent, beside))).map(|(parent, beside)| {
+        let made = child(&AgentRights { opens_tabs: parent, ..rights(AgentRole::TabAgent, &open) }, &open, None, Reach::OwnSession, beside, false).expect("all is open");
+        json!({ "parent": parent, "beside": beside, "child": may_open.of(&made) }).to_string()
+    });
+    let roles = AgentRole::ALL.iter().flat_map(|parent| [false, true].map(|for_job| (*parent, for_job))).map(|(parent, for_job)| {
+        let made = child(&rights(parent, &open), &open, None, Reach::OwnSession, false, for_job).expect("all is open");
+        json!({ "parent": parent, "for_job": for_job, "child": attended.of(&made) }).to_string()
+    });
+    let (opens_tabs, roles) = (opens_tabs.collect(), roles.collect());
+
     let mut choices = Choices(7);
-    let examples: Vec<_> = (0..120)
+    let mixed: Vec<_> = (0..120)
         .map(|_| {
             let there = some_bounds(&mut choices);
-            let parent = AgentRights { opens_tabs: choices.yes(), ..rights(choices.of(AgentRole::ALL), &some_bounds(&mut choices)) };
+            let opens_tabs = choices.yes();
+            // (only whom another agent started can't open tabs, and that is never Atlas)
+            let role = choices.of(if opens_tabs { AgentRole::ALL } else { &[AgentRole::TabAgent, AgentRole::Job] });
+            let parent = AgentRights { opens_tabs, ..rights(role, &some_bounds(&mut choices)) };
             let asked = choices.yes().then(|| some_bounds(&mut choices));
             let (place, beside, for_job) = (choices.of(Reach::ALL), choices.yes(), choices.yes());
-            let policies = Policies::new(set_to(&there));
-            let child = parent.child(&Starting { place, beside, for_job, policies: &policies, project: None, confinement: there.confinement, shell: there.shell, asked: asked.as_ref() });
+            let visitor = parent.visiting(&Policies::new(set_to(&there))).ok();
+            // (it works in a project of this machine, where something else is set than for whoever is in none)
+            let within = some_bounds(&mut choices);
+            let visitors = visitor.as_ref().and_then(|visitor| child(visitor, &within, asked.as_ref(), Reach::AllLocal, beside, for_job));
+            let child = child(&parent, &there, asked.as_ref(), place, beside, for_job);
             json!({
                 "parent": rights_json(&parent), "there": bounds_json(&there), "asked": asked.as_ref().map(bounds_json), "place": place, "beside": beside, "for_job": for_job,
-                "child": child.as_ref().ok().map(rights_json), "visitor": parent.visiting(&policies).as_ref().ok().map(rights_json),
+                "child": child.as_ref().map(rights_json), "visitor": visitor.as_ref().map(rights_json),
+                "within": bounds_json(&within), "visitors": visitors.as_ref().map(rights_json),
             })
             .to_string()
         })
         .collect();
-    lines(json!({ "scales": scales() }), &[("examples", examples)])
-}
-
-/// How far an agent's reach goes when it is seen from somewhere it reaches.
-fn scope() -> String {
-    let examples = Reach::ALL.iter().flat_map(|reach| Reach::ALL.iter().map(move |place| json!({ "reach": reach, "place": place, "carried": reach.carried_to(*place) }).to_string()));
-    lines(json!({ "scales": scales() }), &[("examples", examples.collect())])
+    let mut sections: Vec<_> = set.iter().map(|limit| (limit.name, whole(limit))).collect();
+    sections.extend([("opens_tabs", opens_tabs), ("role", roles), ("examples", mixed)]);
+    lines(json!({ "scales": scales(), "limits": asks }), &sections)
 }
 
 /// What v1's level and its three dials become, and what each preset sets.

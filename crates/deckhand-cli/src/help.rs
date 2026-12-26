@@ -9,12 +9,13 @@ use deckhand_protocol::{
 
 use crate::show::text::quoted;
 
-/// `may`: what this caller may use, or why nobody could say. (The system or the core said that.)
-pub fn help(typed: &[String], may: Result<&dyn Fn(CommandName) -> bool, String>) -> Result<String, Refusal> {
+/// `may`: what this caller may use, or why nobody could say. (The system or the core said that.) `shell`: they can run this
+/// program, which does a few things by itself, for everybody.
+pub fn help(typed: &[String], may: Result<&dyn Fn(CommandName) -> bool, String>, shell: bool) -> Result<String, Refusal> {
     let text = help::help(typed, |named| match (named, &may) {
         (Named::Command(command), Ok(may)) => may(command),
-        // (what this program does by itself, it does for everybody)
-        (Named::Command(_), Err(_)) | (Named::Own(_), _) => true,
+        (Named::Command(_), Err(_)) => true,
+        (Named::Own(_), _) => shell,
     })?;
     Ok(match may {
         Ok(_) => text,

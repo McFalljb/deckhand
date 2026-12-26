@@ -28,6 +28,9 @@ PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """
     What Within""".split()]
 # Only its name may be used, and no function of it such as `open`: whoever has one got it from their `Outside`.
 GIVEN = ["deckhand_files::sqlite::memory::Index"]
+PURE += ["deckhand_files::credentials::SIGN_INS"]  # five names of files
+PURE += ["deckhand_files::git"]  # the same with the git that somebody gives them: only `system` makes one
+PURE += [f"deckhand_files::program::{it}" for it in ("AFTER", "Answer", "End", "Ran", "Run", "RunError")]
 
 failed = False
 

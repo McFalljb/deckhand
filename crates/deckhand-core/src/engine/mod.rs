@@ -42,7 +42,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     frame::Channel,
     hello::Refused,
-    id::{AskId, MachineId, RequestId, StoreEpoch},
+    id::{AskId, ClientId, Id, Kind, MachineId, RequestId, Seq, StoreEpoch},
     limits::FRAME_BYTES_MAX,
     message::{
         Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick, Waits,
@@ -124,7 +124,9 @@ struct Store {
 /// What the core is told of itself and its machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
+    /// The home folder as it is, and as the system says it if that is a link to it.
     pub home: Place,
+    pub home_said: Option<Place>,
     pub name: Line,
     pub os: Line,
     pub arch: Line,
@@ -132,6 +134,8 @@ pub struct Setup {
     /// The folder that it was installed in, `<version>-<hash>`. Each program that it starts says so (`Launch::label`): that
     /// version isn't removed as long as one of them runs.
     pub installed: Option<Line>,
+    /// Where this user's programs put what is thrown away (`TMPDIR`), as it is said and as it is.
+    pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.
     pub socket: Place,
     pub managed: bool,
@@ -216,6 +220,10 @@ impl Core {
         }
         if model.engine.store.unread().next().is_some() {
             return Err("a newer Deckhand has used this store".into());
+        }
+        if model.engine.ids.has_unread() {
+            let which: Vec<_> = model.engine.ids.unread().collect();
+            return Err(format!("this Deckhand can't read how far a newer one has counted {}, and would give a number twice", which.join(" and ")));
         }
         let may_lack = may_lack || marked.knows_of_more(model.engine.store.get(&()).map(|store| Mark { epoch: store.epoch, revision }));
         assert!(setup.large_view <= FRAME_BYTES_MAX as usize, "a message is one frame");
@@ -860,10 +868,13 @@ impl Core {
             self.cut(link, reads_nothing());
         }
     }
+    fn see(&self, link: LinkId) -> Option<See<'_>> {
+        See::over(&self.model, self.model.engine.links.get(&link)?)
+    }
     /// To whoever is there. If they may nothing any more, they aren't told anything either.
     fn send(&mut self, link: LinkId, message: CoreMessage) {
-        let Some(who) = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref()) else { return };
-        let message = See { model: &self.model, who }.message(message);
+        let Some(see) = self.see(link) else { return };
+        let message = see.message(message);
         self.send_bytes(link, write(&message));
     }
     /// The core asks somebody for something: about what is so now, whatever they were shown last.
@@ -901,7 +912,7 @@ impl Core {
         }
     }
     fn say(&mut self, id: RequestId, caller: &Caller, result: impl FnOnce(&See<'_>) -> Said) {
-        let result = result(&See { model: &self.model, who: caller });
+        let result = result(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) });
         self.numbered(id, caller, |serial, needs| CoreMessage::Result(ResultMessage { id, serial, needs, result }));
     }
     /// Sends an answer, and keeps it until the client says that it has it. `needs`: the view that shows what it speaks of.
@@ -913,7 +924,7 @@ impl Core {
         let Some(client) = self.clients.0.get_mut(&id.client) else { return };
         let needs = ViewRev { epoch: run, rev: shown.unwrap_or_else(|| crate::views::next(self.last_rev)) };
         let message = message(client.next(), needs);
-        let message = write(&See { model: &self.model, who: caller }.message(message));
+        let message = write(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) }.message(message));
         client.keep(id, &message);
         if let Some(link) = link {
             self.send_bytes(link, message);
@@ -956,15 +967,15 @@ impl Core {
     fn show(&mut self) {
         let (run, large) = (self.run(), self.large_view());
         for (link, shown) in &mut self.shown {
-            let Some(who) = self.model.engine.links.get(link).and_then(|link| link.caller.as_ref()) else { continue };
-            shown.moved(&See { model: &self.model, who }, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            let Some(see) = self.model.engine.links.get(link).and_then(|link| See::over(&self.model, link)) else { continue };
+            shown.moved(&see, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
     fn show_all(&mut self, link: LinkId) {
         let (run, large) = (self.run(), self.large_view());
-        let Some(who) = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref()) else { return };
+        let Some(see) = self.model.engine.links.get(&link).and_then(|link| See::over(&self.model, link)) else { return };
         if let Some(shown) = self.shown.get_mut(&link) {
-            shown.all(&See { model: &self.model, who }, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            shown.all(&see, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
 
@@ -983,8 +994,7 @@ impl Core {
             assert!(self.clients.0.contains_key(&id.client), "nobody comes for the answer of {id}");
         }
         for (id, shown) in &self.shown {
-            let who = own.links.get(id).and_then(|link| link.caller.as_ref()).expect("a view is of a link");
-            shown.check(&See { model: &self.model, who });
+            shown.check(&self.see(*id).expect("a view is of a link"));
         }
         for (id, link) in own.links.iter() {
             assert!(!link.waits() || link.caller.is_none() && link.until.is_some(), "{} waits for an answer to its hello, and has it", id.0);
@@ -1017,15 +1027,30 @@ impl Core {
 
 impl Own {
     fn count(&mut self, kind: &str) -> u64 {
-        let next = self.ids.get(&kind.to_string()).copied().unwrap_or_default() + 1;
+        let next = self.last(kind) + 1;
         self.ids.insert(kind.into(), next);
         next
+    }
+    fn last(&self, kind: &str) -> u64 {
+        self.ids.find(&kind.into()).map_or(0, |last| *last.expect("a core that can't read a count doesn't start"))
+    }
+    /// Whether `Cx::new_id` has given it, or may have.
+    pub(crate) fn has_given<K: Kind<Local = Seq>>(&self, id: Id<K>) -> bool {
+        id.machine.is_none() && (1..=self.last(K::PREFIX)).contains(&id.local.get())
     }
     fn setup(&self) -> &Setup {
         self.setup.get(&()).expect("a core was set up")
     }
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
+    }
+    /// By both its names.
+    pub(crate) fn homes(&self) -> [Option<&Place>; 2] {
+        let setup = self.setup.get(&());
+        [setup.map(|setup| &setup.home), setup.and_then(|setup| setup.home_said.as_ref())]
+    }
+    pub(crate) fn temporary(&self) -> &[Place] {
+        self.setup.get(&()).map_or(&[], |setup| &setup.temporary)
     }
     /// Why the last change didn't reach the disk, for the view `status`.
     pub fn not_saved(&self) -> Option<&Words> {

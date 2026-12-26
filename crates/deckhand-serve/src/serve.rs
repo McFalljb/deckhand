@@ -2,7 +2,7 @@
 //! ([`crate::holder`]).
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     time::{Duration, Instant},
@@ -118,10 +118,22 @@ fn installed(program: &Path, data: &Path) -> Option<Line> {
     let version = program.strip_prefix(cores).ok()?.components().next()?.as_os_str().to_str()?;
     is_version(version).then(|| Line::cleaned(version))
 }
+/// `TMPDIR`, as it is said and as it is.
+fn temporary(said: PathBuf) -> Vec<Place> {
+    let real = said.canonicalize().ok();
+    [Some(said), real].into_iter().flatten().filter_map(|path| Place::new(path.to_str()?).ok()).collect()
+}
+/// The home folder as it is, since so are the folders of all projects, and as it is said if that is a link.
+fn home(said: &Path) -> Option<(Place, Option<Place>)> {
+    let place = |path: &Path| Place::new(path.to_str()?).ok();
+    let real = place(&said.canonicalize().unwrap_or_else(|_| said.into()))?;
+    let said = place(said).filter(|said| *said != real);
+    Some((real, said))
+}
 /// What a core says of itself. (Its window's token isn't made yet.)
 fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let account = system.account.as_ref().ok_or("the system has no account for this user, so nobody knows where their files are")?;
-    let home = account.home.to_str().and_then(|home| Place::new(home).ok()).ok_or_else(|| format!("{} can't be a home", account.home.display()))?;
+    let (home, home_said) = home(&account.home).ok_or_else(|| format!("{} can't be a home", account.home.display()))?;
     let target = Target::HERE.map(|target| target.to_string()).unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
     let (os, arch) = target.split_once('-').expect("each has both");
     let program = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?;
@@ -131,15 +143,46 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let lingers = |loginctl: &Path| matches!(systemd::linger(system, loginctl, Instant::now() + LINGER_WAIT), Linger::On);
     Ok(Setup {
         home,
+        home_said,
         name: Line::cleaned(machine::name().as_deref().unwrap_or("this machine")),
         os: Line::cleaned(os),
         arch: Line::cleaned(arch),
         version: Some(Line::cleaned(VERSION)),
         managed: installed.is_some(),
         installed,
+        temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
         runs_without_login: matches!(&system.manager, Manager::Systemd { loginctl, .. } if lingers(loginctl)),
         window: Sha256([0; 32]),
         large_view: FRAME_BYTES_MAX as usize,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v1's `wt_homes`: what is above either of them is above the home folder.
+    #[test]
+    fn a_home_folder_that_is_a_link_is_known_by_both_its_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let (real, link) = (folder.path().canonicalize().unwrap().join("data/ada"), folder.path().join("home"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let place = |path: &Path| Place::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(home(&link), Some((place(&real), Some(place(&link)))));
+        assert_eq!(home(&real), Some((place(&real), None)));
+        let away = folder.path().join("away");
+        assert_eq!(home(&away), Some((place(&away), None)), "it can come later");
+    }
+    /// v1's `tidy_paths`: a project there can have been written down by either name.
+    #[test]
+    fn the_temporary_folder_is_known_by_both_its_names() {
+        let folder = tempfile::tempdir().unwrap();
+        let (real, link) = (folder.path().canonicalize().unwrap().join("real"), folder.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let known = temporary(link.clone());
+        assert_eq!(known, [link, real].map(|path| Place::new(path.to_str().unwrap()).unwrap()));
+    }
 }

@@ -6,11 +6,7 @@
 
 use deckhand_client::{Fate, Question, Unanswered, Why};
 use deckhand_protocol::{
-    catalogue::{
-        given::Named,
-        names::{Names, Reader},
-        replies::{self, By},
-    },
+    catalogue::replies::{self, By},
     command::CommandName,
     error::{ErrorCode, Refusal},
 };
@@ -24,11 +20,6 @@ use super::{
 
 /// How whoever reads it names a command. `None` for one that they haven't got: then it is the user's to do.
 pub type Says<'a> = &'a dyn Fn(CommandName) -> Option<String>;
-
-/// The names that this reader has for those that they `may` use.
-pub fn says<'a>(reader: Reader<'a>, may: &'a dyn Fn(CommandName) -> bool) -> impl Fn(CommandName) -> Option<String> + 'a {
-    move |command| may(command).then(|| reader.says(Names::Named(Named::Command(command)), &[])).flatten()
-}
 
 pub struct Failed {
     /// `code` or `fate`, and then what there is to know, the longest last.
@@ -76,8 +67,10 @@ impl Failed {
 
     /// The time was up, and the last that was heard is that the user is asked. They may have agreed since: only the end of a
     /// command is told, and not when it begins.
-    pub fn still_asked<R>(question: &Question<R>, outcome: &str, cancel: &str, hidden: &Hidden) -> Self {
-        let next = format!("See what came of it: {outcome}. If it still waits for them, this takes it back: {cancel}.");
+    /// `outcome`, `cancel`: how whoever reads it does that, if they can.
+    pub fn still_asked<R>(question: &Question<R>, outcome: Option<&str>, cancel: Option<&str>, hidden: &Hidden) -> Self {
+        let look = outcome.map_or("Ask the user what came of it.".into(), |outcome| format!("See what came of it: {outcome}."));
+        let next = look + &cancel.map_or(String::new(), |cancel| format!(" If it still waits for them, this takes it back: {cancel}."));
         let said = Data::Text(By::Deckhand, "No answer came. The user was asked first, and may have agreed already.".into());
         let asked = Data::Text(By::Others, hidden.out_of(question.summary.to_string()));
         Self { about: vec![word("fate", "asked"), word("ask", &question.ask.to_string()), word("request", &question.request.to_string()), field("message", said), field("question", asked)], next }

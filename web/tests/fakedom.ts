@@ -112,6 +112,9 @@ export class FakeNode {
   get parentElement(): FakeNode | null {
     return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
   }
+  get isConnected(): boolean {
+    return this.nodeType === 9 || !!this.parentNode?.isConnected;
+  }
   get firstChild(): FakeNode | null {
     return this.childNodes[0] ?? null;
   }
@@ -140,6 +143,9 @@ export class FakeNode {
     if (i >= 0) {
       this.childNodes.splice(i, 1);
       child.parentNode = null;
+      // what isn't in the page has no keyboard
+      const doc = child instanceof FakeElement ? child.ownerDocument : null;
+      if (doc?.activeElement && child.contains(doc.activeElement)) doc.activeElement = null;
     }
     return child;
   }

@@ -64,8 +64,7 @@ export class Terminals<S extends Draws = Screen> {
     this.trims();
   }
   hides(it: Terminal<S>): void {
-    if (this.shown === it) this.shown = null;
-    this.trims();
+    if (this.shown === it) this.shown = null; // (the next one is here already, so nobody goes before that is shown)
   }
   private lets(it: Terminal<S>): void {
     this.all.delete(it.tab);

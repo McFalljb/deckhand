@@ -49,13 +49,16 @@ export class TerminalsCore extends StandInCore {
   /** How often it sent a picture, and how many `terminal.attach` came. */
   pictures = 0;
   attaches = 0;
+  /** And how often a page went on without one. */
+  wentOn = 0;
   private numbers = 0;
+  private begun = 0;
 
   // ---- what the test says
 
   /** A program begins in this tab, in the place of the one that was there. */
   begins(tab: TabId, says?: string): Program {
-    const program = new Program(++this.numbers, says);
+    const program = new Program(++this.begun, says);
     this.programs.set(tab, program);
     for (const it of this.viewers.filter((it) => it.tab === tab)) this.tells(it, { channel: it.channel }, program);
     return program;
@@ -128,6 +131,7 @@ export class TerminalsCore extends StandInCore {
     [it.at, it.needsPicture] = goesOn ? [have!.offset, false] : [of.printed.length, true];
     // (which of the marks just there it had, nobody knows)
     it.marks = goesOn ? of.marks.filter(({ at }) => at < it.at).length : of.marks.length;
+    this.wentOn += Number(goesOn);
     this.saysWhere(it, to);
     if (typist && typist.refused > have!.refused) this.warns(it.wire);
     this.sends();

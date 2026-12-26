@@ -223,7 +223,7 @@ test("what the core never heard of goes once more, what it took doesn't, and the
     await core.clock.pass(10);
     assert.equal(page.hasUnsent(), false);
     types("b");
-    await core.clock.pass(1.5); // (it is there, and its credit is on its way)
+    await core.clock.pass(1); // (it is there, and its credit is on its way)
     types("c");
     assert.equal(page.hasUnsent(), true);
     browser.cut();
@@ -390,7 +390,7 @@ test("whatever happens: what is drawn is what the program wrote, and the program
     }
     assert.equal(it.page.hasUnsent(), false);
     seen.pictures += core.pictures;
-    seen.wentOn += core.attaches - core.pictures;
+    seen.wentOn += core.wentOn;
   }, { kept: 1 });
   for (const run of seeded(150)) await fc.assert(fc.asyncProperty(fc.array(step, { minLength: 5, maxLength: 60 }), history), run);
   for (const [what, times] of Object.entries(seen)) assert.ok(times > 20, `${what} happened ${times} times`);

@@ -3,16 +3,10 @@
 
 import { readFrame, textOf, writeMessage, type StreamFrame } from "./frames.ts";
 import { PROTOCOL, type CoreMessage, type ErrorCode, type ClientRun, type Refusal, type Welcome } from "./protocol.ts";
-import type { Socket, World } from "./world.ts";
+import type { Outside, Socket } from "./outside.ts";
 
-/** A link that was up for a while dials this soon once: most of what drops is a blip. */
-export const FIRST_RETRY_MS = 100;
-/** So long is a while. */
+/** How soon it dials again is `Outside.retry`. So long is a while there. */
 export const STEADY_MS = 1000;
-/** Else the next try is after this, and each one after twice as long, up to the most. A live link starts that anew, but one
- *  that the core ended, or that made no sense, only if it was up for a while. */
-export const RETRY_MS = 1000;
-export const RETRY_MOST_MS = 15_000;
 /** A page that is looked at and has heard nothing for so long asks, and a link that is silent for so long then is dead. */
 export const IDLE_MS = 22_000;
 export const IDLE_ANSWER_MS = 3000;
@@ -77,18 +71,19 @@ export class Link {
   /** Until `start`: before the first, and after what only the user can put right. */
   private held = true;
   private key: string | null = null;
-  private retryMs = RETRY_MS;
+  private retryMs: number;
   private heardAt = 0;
   private retryTimer = () => {};
   private idleTimer = () => {};
   /** The ping whose pong is waited for, and until when: `at`, or `ms` after whatever else comes, but not after `most`. */
   private asked: { readonly n: number; readonly ms: number; readonly most: number; readonly at: number; readonly off: () => void } | null = null;
   private readonly offSight: () => void;
-  private readonly world: World;
+  private readonly world: Outside;
   private readonly hooks: LinkHooks;
 
-  constructor(world: World, hooks: LinkHooks) {
+  constructor(world: Outside, hooks: LinkHooks) {
     this.world = world;
+    this.retryMs = world.retry.ms;
     this.hooks = hooks;
     this.offSight = world.onSight((what) => (what === "wake" ? this.wake() : this.sleep()));
   }
@@ -96,7 +91,7 @@ export class Link {
   /** Dials now: at first, after pairing, and when the user says try again. */
   start(): void {
     this.held = false;
-    this.retryMs = RETRY_MS;
+    this.retryMs = this.world.retry.ms;
     this.say("connecting");
     this.dial();
   }
@@ -176,7 +171,7 @@ export class Link {
     this.watch();
   }
   private hello(key: string): void {
-    this.socket!.send(writeMessage({ type: "hello", protocol: PROTOCOL, client: { kind: "browser", key }, run: this.hooks.run() }));
+    this.socket!.send(writeMessage({ type: "hello", protocol: PROTOCOL, client: this.world.client(key), run: this.hooks.run() }));
   }
   private drop(): void {
     this.retryTimer();
@@ -195,10 +190,10 @@ export class Link {
     this.drop();
     if (this.held) return;
     this.say("away", { why });
-    if (isDrop ? wasLive : wasSteady) this.retryMs = RETRY_MS;
+    if (isDrop ? wasLive : wasSteady) this.retryMs = this.world.retry.ms;
     const isSoon = isDrop && wasSteady;
-    this.retryTimer = this.world.after(isSoon ? FIRST_RETRY_MS : this.retryMs, () => this.dial());
-    if (!isSoon) this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS);
+    this.retryTimer = this.world.after(isSoon ? this.world.retry.first : this.retryMs, () => this.dial());
+    if (!isSoon) this.retryMs = Math.min(this.retryMs * 2, this.world.retry.most);
   }
 
   private closed(): void {
@@ -271,7 +266,7 @@ export class Link {
   private wake(): void {
     if (this.held) return;
     if (this.socket) return this.probe(WAKE_ANSWER_MS);
-    this.retryMs = RETRY_MS;
+    this.retryMs = this.world.retry.ms;
     this.dial();
   }
   /** Asks when nothing was heard for long, from the dial on. A core that says much, and nothing to what it was sent, is
@@ -296,7 +291,7 @@ export class Link {
     const at = Math.min(when, most);
     this.asked?.off();
     const off = this.world.after(at - this.world.now(), () => {
-      this.retryMs = RETRY_MS;
+      this.retryMs = this.world.retry.ms;
       this.say("away", { why: "Deckhand isn't answering." });
       this.dial();
     });

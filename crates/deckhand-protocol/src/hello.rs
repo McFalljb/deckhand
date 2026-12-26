@@ -191,9 +191,10 @@ mod tests {
         assert_eq!(refusal(hello(json!({ "speaks": 9, "accepts": 9, "new": true }), json!({ "kind": "unheard of" }))), ErrorCode::CoreOutdated);
         assert!(matches!(first(hello(json!({ "speaks": 9, "accepts": 2 }), client())), FirstMessage::Hello { protocol: 2, .. }));
         // One without a version is no older one.
-        for none in [json!(null), json!(1), json!({}), json!({ "speaks": 2 }), json!({ "accepts": 2 }), json!({ "speaks": "2", "accepts": 2 }), json!({ "speaks": 2, "accepts": -1 })] {
+        for none in [json!(null), json!(1), json!({}), json!({ "speaks": 1 }), json!({ "speaks": 2 }), json!({ "speaks": 9 }), json!({ "accepts": 2 }), json!({ "speaks": "2", "accepts": 2 })] {
             assert_eq!(refusal(hello(none.clone(), client())), ErrorCode::BadMessage, "{none}");
         }
+        assert_eq!(refusal(hello(json!({ "speaks": 2, "accepts": -1 }), client())), ErrorCode::BadMessage);
         assert_eq!(refusal(json!({ "type": "hello", "token": "t" })), ErrorCode::BadMessage);
     }
 

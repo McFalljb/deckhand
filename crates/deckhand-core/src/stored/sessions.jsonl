@@ -1,2 +1,3 @@
 ["ses_1",{"atlas":false,"layout":{"tabs":[{"tab":"tab_1","pane":"pane_1","preview":false},{"tab":"tab_3","pane":"pane_2","preview":false},{"tab":"tab_4","pane":"pane_3","preview":true}],"main":[{"split":{"id":"split_1","side_by_side":true,"per_mille":500}},{"pane":{"id":"pane_1"}},{"pane":{"id":"pane_2"}}],"files":[{"pane":{"id":"pane_3"}}]},"shown":[{"pane":"pane_2","tab":"tab_3"},{"pane":"pane_3","tab":"tab_4"},{"pane":"pane_1","tab":"tab_1"}]}]
 ["ses_2",{"layout":{"tabs":[],"main":[{"pane":{"id":"pane_4"}}]}}]
+["ses_3",{"works_in":{"folder":"/w/site","project":"prj_1","alone":false},"layout":{"tabs":[],"main":[{"pane":{"id":"pane_5"}}]}}]

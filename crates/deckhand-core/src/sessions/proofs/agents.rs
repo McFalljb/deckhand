@@ -498,6 +498,29 @@ fn one_writer_at_a_time() {
     assert_eq!(hand.argv()[1..], ["--go-on", &conversation]);
 }
 
+/// Nobody is asked about one that does nothing. Of one that hasn't said what it does nobody knows, so the user is asked.
+#[test]
+fn only_an_idle_one_starts_again_unasked() {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    let starts_again = |hand: &mut Hand| {
+        hand.looked();
+        hand.ends_as_told();
+        hand.looked();
+        hand.runs()
+    };
+    assert_eq!(hand.asks(restart(its.agent)), Done);
+    let (old, new) = (hand.child(its.agent), starts_again(&mut hand));
+    assert_ne!(old, new);
+    hand.again(Ends::Killed);
+    let asked = hand.asks(restart(its.agent));
+    assert!(matches!(&asked, Asks(_, words, _) if words.contains("may be at work")), "{asked:?}");
+    // (once that has ended there is nothing left to say yes to)
+    hand.exits(its.agent);
+    assert_eq!(hand.desk.heard(&mut hand.window), [finished(Refused(ErrorCode::NotNow))]);
+    assert!(!hand.has(its.agent) && !hand.is_looking());
+}
+
 /// It becomes idle and begins a turn before its program was found, twice. The third time nobody comes between.
 #[test]
 fn a_turn_that_begins_meanwhile_wins_and_it_starts_again_later() {

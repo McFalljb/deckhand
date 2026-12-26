@@ -263,7 +263,9 @@ pub struct Now {
 pub enum Report {
     /// It ended, and is to go on: its tab is there again, or somebody resumes it. Nothing of its last run counts any more, but for
     /// the conversation that was in it. `anew`: it begins another one, and it is still whose it was.
-    GoesOn { anew: bool },
+    GoesOn {
+        anew: bool,
+    },
     /// Its program was started. If another one still runs, this one takes its place: it has begun a while ago, and what its hooks
     /// have seen since counts. (So see to it that the other one can't say anything more.)
     Started,

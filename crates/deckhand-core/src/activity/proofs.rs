@@ -54,7 +54,8 @@ fn title(text: &str, by_user: bool) -> Option<Title> {
 }
 /// Agent `n` is in the tab and the session of that number, and reports over a link.
 pub(crate) fn new(n: u64) -> New {
-    let known = Known { tab: Some(TabId::here(n)), session: Some(SessionId::here(n)), placement: Placement::Host, account: None, folder: None, title: title(&format!("no {n}"), false), result_file: None };
+    let known =
+        Known { tab: Some(TabId::here(n)), session: Some(SessionId::here(n)), placement: Placement::Host, account: None, folder: None, title: title(&format!("no {n}"), false), result_file: None };
     New { role: AgentRole::TabAgent, harness: "pi".parse().unwrap(), parent: None, reporter: Reporter::Link, answers: false, known }
 }
 /// One that agent `parent` started: for a result, or in a tab of its own.

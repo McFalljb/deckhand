@@ -18,7 +18,8 @@ use crate::{
 
 // ---- starting and ending
 args! {
-    /// `key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user
+    /// `key`: the caller's own name for this agent. The same key again gives the one already running, and of the caller's own
+    /// subagents also one that has ended, as long as `agent.status` knows it (`already_running` is false then). `flags`: from the user
     /// and their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and
     /// asks less. `use_default_for_now`: if what the project chose can't be read (`choices_unreadable`), this one start does
     /// without it. Nothing else is passed by that: not an account that is gone (`project_choice_gone`).
@@ -28,7 +29,8 @@ args! {
           flags: Vec<String>, rights: Bounds, placement: Placement, required_tools: Vec<Line>, launch_revision: Line,
           use_default_for_now: bool, size: StartSize
     }
-    /// A subagent of the caller.
+    /// A subagent of the caller: it works for its result, and ends with that. It ends with the caller, too, but not with only the
+    /// caller's program. At most 16 run at once, and of those that may write one in each checkout.
     pub struct AsChild {}
     /// A tab beside others in a session.
     pub struct AsTab { ; session: SessionId, reason: Line }
@@ -36,8 +38,9 @@ args! {
     pub struct AsSession { ; project: ProjectId }
 
     /// `prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had. `pick_model`: its
-    /// model chooser opens once it is up.
-    pub struct AgentResume { what: Ended ; prompt: Text, model: Line, pick_model: bool, size: StartSize }
+    /// model chooser opens once it is up. `anew`: a subagent does what it was started for once more, from the beginning: with its first
+    /// prompt, model and folder, in a new conversation. Without a prompt it is told to go on where it stopped.
+    pub struct AgentResume { what: Ended ; prompt: Text, model: Line, pick_model: bool, size: StartSize, anew: bool }
     pub struct AgentStop { agent: AgentRef }
     /// Ends one that runs, and starts it anew where it was. One that has ended goes on with `agent.resume`.
     /// `losing_work`: it was seen to be at work. Scripts and plugins restart several at once and no certain one, and the user
@@ -99,6 +102,7 @@ union! {
     }
 }
 wire! {
+    /// `already_running`: there was one with this `key`. If it is false, that one has ended: `agent.status` has its result.
     pub struct AgentStarted { agent: AgentId ; tab: TabId, session: SessionId, conversation: ConversationId, already_running: bool, warnings: Vec<Line> }
     /// `now` are at it, `once_idle` follow, and `cant` have no way to.
     pub struct AgentSetReply { now: Vec<AgentId>, once_idle: Vec<AgentId>, cant: Vec<AgentId> }
@@ -144,8 +148,8 @@ choice! {
 wire! {
     /// `ahead`: how many wait before it, and `waits`: for what.
     pub struct AgentSendReply { mail: MailId, state: MailState ; ahead: u32, waits: Line, expires: Wall }
-    /// `tail`: the oldest first.
-    pub struct AgentStatusReply { agent: AgentRow ; result: Text, tail: Vec<SaidRow> }
+    /// `tail`: the oldest first. `result_file`: all of a `result` that is too long to stand here.
+    pub struct AgentStatusReply { agent: AgentRow ; result: Text, tail: Vec<SaidRow>, result_file: HostPath }
     /// `turn`: as `memory.open` counts them, which has the rest. Of a tool: its call, and how what it gave back begins.
     pub struct SaidRow { turn: u32, speaker: Speaker, text: Text }
     /// `watching`: what the caller watches. `level`: how much an agent like the caller may do where it is.

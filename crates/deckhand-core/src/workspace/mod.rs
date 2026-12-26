@@ -442,6 +442,36 @@ impl Mains {
         seen.or_else(|| self.known.get(real).cloned()).filter(|_| !self.chats.contains(real))
     }
 }
+/// The checkout that a program works in. **Two are the same if their folders are,** whatever those are called and however deep in one the
+/// program works.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorksIn {
+    /// Its top, or the program's own folder if that is in none.
+    pub top: Place,
+    /// That very folder. `None`: nobody could tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    is: Option<Id>,
+    /// It is a repository's.
+    git: bool,
+}
+impl WorksIn {
+    #[cfg(test)]
+    pub fn named(folder: &Place) -> Self {
+        Self { top: folder.clone(), is: None, git: false }
+    }
+    /// As a worker sees it. What can't be looked at is only known by its name.
+    pub fn look(files: &mut dyn Files, folder: &Place) -> Self {
+        let top = git::belongs(files, folder).ok().flatten().map(|(top, _)| top);
+        let (git, top) = (top.is_some(), top.unwrap_or_else(|| folder.clone()));
+        let is = files.at(&top, Last::Followed).ok().and_then(|found| found.is).map(|it| it.id);
+        Self { top, is, git }
+    }
+    /// (One that is in no repository has everything below it.)
+    pub fn is_same(&self, other: &Self) -> bool {
+        let is_in = |one: &Self, other: &Self| !one.git && one.top.way_to(&other.top).is_some();
+        self.top == other.top || self.is.is_some() && self.is == other.is || is_in(self, other) || is_in(other, self)
+    }
+}
 /// The last look saw the folder of this project, and what stands for it.
 pub fn is_here(model: &Model, project: ProjectId) -> bool {
     model.workspace.project(project).is_ok_and(|it| model.workspace.main_of(&it.folder).is_some())

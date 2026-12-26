@@ -22,9 +22,17 @@ use deckhand_protocol::{
     catalogue::tools::TOGETHER,
     command::library::ProfileFields,
     error::{ErrorCode, Refusal},
+    id::AgentId,
     policy::{AgentRights, Bounds},
     text::Line,
     which::{Everything, OrAll, Yes},
+};
+
+use super::{Wish, adapter, started::started};
+use crate::{
+    activity, library,
+    model::Model,
+    policy::{self, Origin, StartedBy},
 };
 
 pub struct Profile<'a> {
@@ -63,7 +71,7 @@ pub enum Models<'a> {
     Unread,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Picked {
     /// `None`: its starter's, or its harness's own if that is another one.
     pub model: Option<Line>,
@@ -72,12 +80,13 @@ pub struct Picked {
     /// What is asked of `policy` for it: `StartedBy::Agent::asked`, or for one that the user starts what its `Origin` says of confinement and
     /// shell. What that comes to follows the user's settings.
     pub bounds: Bounds,
-    /// `None`: there is no limit.
+    /// So long it may be at work. `None`: the profile doesn't say.
     pub at_most: Option<Duration>,
+    pub may_start_agents: bool,
     pub warnings: Vec<Line>,
 }
 /// By the harness's own names.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tools {
     /// `None`: whatever its harness gives it.
     pub only: Option<BTreeSet<String>>,
@@ -144,7 +153,34 @@ pub fn pick(profile: &Profile<'_>, asked: &Wants<'_>, starter: Option<&Line>, ha
     let model = model(fields, own, asked, starter, has.models, &mut warnings)?;
     let thinking = asked.thinking.into_iter().chain(&fields.thinking).find(|it| said(it).is_some()).cloned().or_else(|| own.map(|own| Line::cleaned(own.thinking)));
     let at_most = fields.timeout_ms.map(|ms| ms.get()).filter(|ms| *ms > 0).map(Duration::from_millis);
-    Ok(Picked { model, thinking, tools, bounds, at_most, warnings: warnings.iter().map(|it| Line::cleaned(it)).collect() })
+    let may_start_agents = fields.may_start_agents == Some(true);
+    Ok(Picked { model, thinking, tools, bounds, at_most, may_start_agents, warnings: warnings.iter().map(|it| Line::cleaned(it)).collect() })
+}
+/// **The wish with what its profile makes of it,** for whoever is about to start it, each time anew: what the profile says by now counts,
+/// and what whoever began it asked for (`Chosen`). Without a profile that is all.
+pub fn on(model: &Model, mut wish: Wish) -> Result<Wish, Refusal> {
+    let (rights, starter) = (wish.chosen.rights.clone(), if let StartedBy::Agent { agent, .. } = &wish.by { Some(*agent) } else { None });
+    let with = |bounds: Option<Box<Bounds>>| match wish.by.clone() {
+        StartedBy::Agent { agent, place, beside, for_job, .. } => StartedBy::Agent { agent, place, beside, for_job, asked: bounds },
+        StartedBy::User { role, .. } => StartedBy::User { role, asked: bounds },
+        elsewhere => elsewhere,
+    };
+    let picked = if let Some(role) = &wish.chosen.profile {
+        let its = library::profile(model, &wish.harness, wish.project, role)?;
+        // (one of another harness has none of its models)
+        let is_alike = |agent: &AgentId| started(model, *agent).is_some_and(|its| its.harness == wish.harness);
+        let starters = starter.filter(is_alike).and_then(|agent| activity::runs_on(model, agent));
+        let profile = Profile { role, builtin: its.builtin, fields: &its.fields };
+        let asked = Wants { by_user: starter.is_none(), model: wish.chosen.model.as_ref(), thinking: wish.chosen.thinking.as_ref(), tools: &wish.tools, rights: rights.as_deref() };
+        let would = |bounds: &Bounds| policy::would(model, &wish.agent, &Origin::new(with(Some(Box::new(bounds.clone()))), wish.project, Confinement::None, true));
+        let picked = pick(&profile, &asked, starters.as_ref(), &adapter::of(&wish.harness)?.has(), would)?;
+        Some(Picked { model: picked.model.or(starters), ..picked })
+    } else {
+        None
+    };
+    let by = with(picked.as_ref().map(|it| Box::new(it.bounds.clone())).or(rights));
+    (wish.by, wish.picked) = (by, picked);
+    Ok(wish)
 }
 /// What stands there, if anything does.
 fn said(line: &Line) -> Option<&str> {

@@ -1,6 +1,6 @@
 //! What sessions, tabs and panes promise, judged by what a client is shown and what is stored.
 
-mod agents;
+pub(crate) mod agents;
 mod every;
 mod hands;
 mod rooms;

@@ -173,7 +173,7 @@ fn after(store: &Store, it: It, met: &mut BTreeMap<&'static str, usize>) -> Opti
         }
         It::GoesOn(n, at) => {
             lives(store, n).filter(|there| ![at, NOWHERE].contains(there))?;
-            let by = StartedBy::User { role: AgentRole::Atlas };
+            let by = StartedBy::User { role: AgentRole::Atlas, asked: None };
             begins(n, Origin::new(by, Some(project(at)), Confinement::None, true), ["goes on elsewhere", "can't go on there"])
         }
         It::AtHome(level) => {
@@ -342,7 +342,7 @@ fn each_order(first: (AgentId, AgentRole), begun: &[It], steps: usize) -> BTreeM
     let mut room = Room::new(&[]);
     let (one, role) = first;
     room.desk.does(|cx| {
-        let (by, place) = if one == visitor() { (StartedBy::Elsewhere(AtHome::default()), None) } else { (StartedBy::User { role }, Some(project(1))) };
+        let (by, place) = if one == visitor() { (StartedBy::Elsewhere(AtHome::default()), None) } else { (StartedBy::User { role, asked: None }, Some(project(1))) };
         begins(cx, one, Origin::new(by, place, Confinement::None, true)).unwrap();
         visits(cx, &visitor(), at_home(role, Some(Level::Free)));
     });

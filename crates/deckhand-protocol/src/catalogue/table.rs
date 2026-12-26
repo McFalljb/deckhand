@@ -392,7 +392,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             may("reason", Line, "why the user should see a tab", "a `tab` is refused").into("place.reason").with(&[("place", "tab")]),
             SESSION.about("the session it opens in").into("place.session").may("your own session").with(&[("place", "tab")]),
             PROJECT.about("the new session's project").into("place.project").may("a chat, in no project").with(&[("place", "session")]),
-            may("key", Line, "your own name for it: the same again gives you the agent that already runs", "each call starts another one"),
+            may("key", Line, "your own name for it: the same again gives you that agent, and a `child` also once it has ended", "each call starts another one"),
             TITLE.may("the beginning of the prompt"),
             PROFILE.into("profile").may("an agent without a profile"),
             MODEL.may("the profile's, or the harness's own"),
@@ -404,12 +404,13 @@ pub(super) const fn of(command: CommandName) -> Offer {
         ]),
         AgentResume => gets!(Changes [
             AGENT.about("one that has ended, like `agt_5`. It stays what it was: yours, in its place, with its rights").into("what.agent").kind("agent").one_of(WHICH_ENDED).placed(),
-            may("prompt", Long, "what it is to do now", "it waits for a message").placed(),
+            may("prompt", Long, "what it is to do now", "a `child` goes on where it stopped, and any other waits for a message").placed(),
             CONVERSATION.about("an old conversation instead, by its id, which starts with `conv_`").into("what.conversation").kind("conversation").one_of(WHICH_ENDED),
             SESSION.about("the session it opens in").into("what.session").may("a session of its own").with(&[("conversation", "")]),
             ACCOUNT.into("what.account").may("the account it was with").with(&[("conversation", "")]),
             MODEL.may("the model it had"),
             on("pick_model", "open its model chooser once it is up", "it goes on with its model"),
+            on("anew", "a `child` of yours does what you started it for once more, in a new conversation", "it goes on in its conversation"),
         ] "agt_5 'The tests fail now. Repair what you changed.'").or(RESUMES),
         AgentStop => gets!(Changes [AGENT] "agt_5")
             .native()

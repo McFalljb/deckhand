@@ -46,7 +46,7 @@ fn choose(place: Option<ProjectId>, change: PolicyChange) -> PolicySet {
     PolicySet { change, place: place.map_or(Place::Default(Yes), Place::Project) }
 }
 fn by_user(role: AgentRole, at: u64) -> Origin {
-    Origin::new(StartedBy::User { role }, Some(project(at)), Confinement::None, true)
+    Origin::new(StartedBy::User { role, asked: None }, Some(project(at)), Confinement::None, true)
 }
 fn by_agent(parent: u64, place: Reach, at: u64) -> Origin {
     Origin::new(StartedBy::Agent { agent: agent(parent), place, beside: false, for_job: false, asked: None }, Some(project(at)), Confinement::None, true)
@@ -330,7 +330,7 @@ fn links(cx: &mut Cx<'_>) {
 fn how_far_an_agent_is_from_its_starter_goes_by_where_both_are() {
     use Reach::*;
     let from = |starter: u64, place| StartedBy::Agent { agent: agent(starter), place, beside: false, for_job: false, asked: None };
-    let user = || StartedBy::User { role: TAB };
+    let user = || StartedBy::User { role: TAB, asked: None };
     // 1 has 2 in its own session. Then somebody goes on elsewhere, and this far 1 has to reach.
     type Moves = Vec<(u64, u64, StartedBy)>;
     // (`None`: as far as their projects are)
@@ -500,7 +500,7 @@ mod whose_child_an_agent_is_is_kept {
                         there.retain(|other| *other != n);
                     }
                     BGoesOn if there.contains(&2) => {
-                        let now = Origin::new(StartedBy::User { role: AgentRole::Atlas }, Some(project(3)), Confinement::ReadOnly, false);
+                        let now = Origin::new(StartedBy::User { role: AgentRole::Atlas, asked: None }, Some(project(3)), Confinement::ReadOnly, false);
                         let mut then = origins.clone();
                         then[1] = Origin { by: origins[1].by.clone(), ..now.clone() };
                         let may = told(2, &then, &began, &set).is_some();

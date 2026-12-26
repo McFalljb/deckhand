@@ -85,10 +85,6 @@ fn of_tool(tool: Tool) -> Vec<(&'static str, Args)> {
         .map(object)
         .into(),
         Tool::Local(Local::BgControl) => [json!({ "action": "list" }), json!({ "action": "stop", "id": "task_3", "watch_only": true })].map(object).into(),
-        Tool::Local(Local::Workflow) => {
-            let review = json!({ "agent": "reviewer", "prompt": "Review {task}." });
-            [json!({ "steps": [review, [review, review]], "prompt": "the last commit", "folder": "web", "worktrees": true })].map(object).into()
-        }
     };
     let mut calls: Vec<_> = whole.iter().map(|call| ("as it is", call.clone())).collect();
     for arg in tool.args() {

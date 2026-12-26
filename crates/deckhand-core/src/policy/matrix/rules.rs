@@ -426,7 +426,7 @@ impl Settings {
     /// Lets the sender in, whoever started them.
     fn comes(&self, room: &mut Room, area: Option<Capability>, act: Option<Act>) -> Who {
         let Sender::Agent(role) = self.sender else { return room.comes(Caller::Script {}, Gets::Nothing) };
-        let from_user = Origin::new(StartedBy::User { role }, Some(project(1)), self.confinement, self.shell);
+        let from_user = Origin::new(StartedBy::User { role, asked: None }, Some(project(1)), self.confinement, self.shell);
         if self.from == From::User {
             room.desk.does(|cx| begins(cx, agent(1), from_user).unwrap());
             return room.agent(1, role);
@@ -743,7 +743,7 @@ fn workspace_ask_covers_restart_session_and_desk_show() {
     let mut room = Room::new(&[chosen(None, &to)]);
     let role = AgentRole::Atlas;
     room.desk.does(|cx| {
-        begins(cx, agent(1), Origin::new(StartedBy::User { role }, Some(project(1)), Confinement::None, true)).unwrap();
+        begins(cx, agent(1), Origin::new(StartedBy::User { role, asked: None }, Some(project(1)), Confinement::None, true)).unwrap();
     });
     let who = room.agent(1, role);
     for (name, is) in [(CommandName::AgentRestart, Is::Restart { several: false, other_account: false }), (CommandName::FileShow, Is::Thing { started: false, taken_over: false })] {

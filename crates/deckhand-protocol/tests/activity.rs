@@ -148,7 +148,7 @@ const STEPS: &[Step] = {
 impl Step {
     fn report(self) -> Report {
         match self {
-            Self::GoesOn => Report::GoesOn,
+            Self::GoesOn => Report::GoesOn { anew: false },
             Self::Started => Report::Started,
             Self::Clear => talks(Some(false)),
             Self::Now => saw(json!({ "fact": "now", "turn": false, "running": [], "dialogs": [] })),
@@ -165,7 +165,7 @@ impl Step {
             Self::Dialog => saw(json!({ "fact": "dialog_opened", "dialog": "d", "question": "May it?" })),
             Self::DialogClosed => saw(json!({ "fact": "dialog_closed", "dialog": "d" })),
             Self::Quota => saw(json!({ "fact": "quota_exhausted" })),
-            Self::Stopping => Report::Stopping { by: Caller::UserHere {} },
+            Self::Stopping => Report::Stopping { by: Caller::UserHere {}, why: None },
             Self::Exits(true) => Report::Ended { exit: Some(Exit::Code(0)) },
             Self::Exits(false) => Report::Ended { exit: Some(Exit::Code(3)) },
             Self::Vanishes => Report::Ended { exit: None },
@@ -392,6 +392,23 @@ fn a_program_that_never_ran_says_why() {
 }
 
 /// What the store has can be wrong: whatever it says, the next core goes on, and what its clock said before counts for nothing.
+/// It is to begin another conversation, so that this one comes is nothing that happened to it.
+#[test]
+fn whoever_begins_anew_is_still_the_same() {
+    let other = || match talks(Some(false)) {
+        Report::Saw(mut seen) => {
+            seen.conversation.as_mut().unwrap().conversation = "conv_other".parse().unwrap();
+            Report::Saw(seen)
+        }
+        other => panic!("{other:?}"),
+    };
+    for anew in [true, false] {
+        let (mut activity, _) = after(Reporter::Link, true, [Report::Started, talks(Some(false)), Report::Ended { exit: Some(Exit::Code(0)) }, Report::GoesOn { anew }, Report::Started]);
+        let came = activity.report(now(9_000), other(), &mut Ids::default()).unwrap();
+        assert_eq!(came.iter().any(|came| matches!(came, Came::Anew { .. })), !anew);
+        assert_eq!(activity.conversation().unwrap().to_string(), "conv_other");
+    }
+}
 #[test]
 fn a_new_core_takes_whatever_is_stored() {
     // (one of them has a name that was used before)

@@ -218,8 +218,12 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
     let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
         // (what the news before this one said had it let go of, or it is one of `sessions`)
-        let is_an_agents = matches!(whose, launch::Owner::Tab(tab) if cx.model.sessions.tab(*tab).is_ok_and(|tab| tab.agent.is_some()));
-        return assert!(is_an_agents || cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
+        let is_an_agents = match whose {
+            launch::Owner::Tab(tab) => cx.model.sessions.tab(*tab).is_ok_and(|tab| tab.agent.is_some()),
+            launch::Owner::Agent(agent) => cx.model.sessions.has_child(*agent),
+            _ => false,
+        };
+        return assert!(is_an_agents || cx.model.launch.get(child).is_none(), "nobody has {child:?} of {whose:?}, and it isn't let go of: {news:?}");
     };
     assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
     let goes = match (news, name.strip_prefix("next.")) {

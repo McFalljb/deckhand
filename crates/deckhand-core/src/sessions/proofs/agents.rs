@@ -1,5 +1,7 @@
 //! Agents in tabs, as the user, a script and another agent start, end and start them again. The programs are the made-up holder's.
 
+pub(crate) mod children;
+
 use std::time::Duration;
 
 use deckhand_protocol::{
@@ -247,7 +249,7 @@ fn one(agent: AgentId) -> OneAgent {
     OneAgent { agent: AgentRef::Agent(agent) }
 }
 fn resume(agent: AgentId) -> AgentResume {
-    AgentResume { what: Ended::Agent(one(agent)), prompt: None, model: None, pick_model: None, size: None }
+    AgentResume { what: Ended::Agent(one(agent)), prompt: None, model: None, pick_model: None, size: None, anew: None }
 }
 fn restart(agent: AgentId) -> AgentRestart {
     AgentRestart { which: AgentSet::One(one(agent)), losing_work: None }
@@ -342,10 +344,30 @@ fn the_same_key_gives_the_same_agent() {
     hand.looked();
     hand.runs();
     assert_eq!(hand.desk.answer(&mut agent), finished(Done));
-    // An agent gives no flags, and only an agent gives less than it has.
+    // An agent gives no flags.
     let flags = Some(vec!["--fast".to_string()]);
     assert_eq!(hand.said(&mut agent, AgentStart { flags, ..start(its.session) }), Refused(ErrorCode::UserOnly));
-    assert_eq!(hand.asks(AgentStart { rights: Some(deckhand_protocol::policy::Bounds::none()), ..start(None) }), Refused(ErrorCode::CantNarrow));
+}
+/// The user gives one less than theirs have, by its profile or by hand, and it has no more when it goes on.
+#[test]
+fn one_that_the_user_starts_can_have_less() {
+    use deckhand_protocol::policy::Bounds;
+    let mut hand = Hand::new();
+    hand.allows(Level::Free);
+    let level = |hand: &Hand, agent: &AgentId| policy::rights_of(hand.desk.model(), agent).unwrap().bounds.level;
+    let by_hand = AgentStart { rights: Some(Bounds { level: Level::Strict, ..Bounds::none() }), ..start(None) };
+    for (start, is) in [(start(None), Level::Free), (by_hand, Level::Strict), (AgentStart { profile: Some(Line::new("researcher").unwrap()), ..start(None) }, Level::Free)] {
+        let reads = start.profile.is_some();
+        let its = hand.starts(start);
+        let writes = |hand: &Hand| harness::writers(hand.desk.model()).any(|(agent, ..)| agent == its.agent);
+        assert_eq!((level(&hand, &its.agent), writes(&hand)), (is, !reads));
+        hand.exits(its.agent);
+        assert_eq!(hand.asks(resume(its.agent)), Pending);
+        hand.looked();
+        hand.runs();
+        hand.started();
+        assert_eq!((level(&hand, &its.agent), writes(&hand)), (is, !reads), "it goes on");
+    }
 }
 
 // ---- it goes on
@@ -1066,7 +1088,7 @@ fn a_prompt_with_which_it_goes_on_is_never_freer_than_a_message() {
     }
     all.push(("parent".into(), parent));
     let job = AgentId::here(990);
-    hand.desk.does(|cx| policy::begins(cx, job, policy::Origin::new(StartedBy::User { role: AgentRole::Job }, None, deckhand_protocol::agent::Confinement::None, true)).unwrap());
+    hand.desk.does(|cx| policy::begins(cx, job, policy::Origin::new(StartedBy::User { role: AgentRole::Job, asked: None }, None, deckhand_protocol::agent::Confinement::None, true)).unwrap());
     let elsewhere = AgentId::on(deckhand_protocol::id::MachineId([7; 8]), 1_u64);
     let nobodys = [
         Caller::Agent { agent: job, role: AgentRole::Job },

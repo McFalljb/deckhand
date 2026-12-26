@@ -391,7 +391,7 @@ fn a_text_with_a_wrong_name_is_found() {
         ("Use {policy.set}.", click, Kind::Sentences, "agents don't have `policy.set`"),
         // What a thing is said to be names nothing that its reader may lack.
         ("What {wait} ends.", click, Kind::Is, "not everybody who reads it has `wait`, so say it in a sentence of its own"),
-        ("What {bg_shell} started.", Is(Tool::Local(Local::Workflow)), Kind::Is, "not everybody who reads it has `bg_shell`"),
+        ("What {bg_shell} started.", click, Kind::Is, "not everybody who reads it has `bg_shell`"),
         ("As {app.list} has it.", click, Kind::Arg, "not everybody who reads it has `app list`"),
         ("As in {deckhand browser.read tab_7}.", click, Kind::Arg, "`browser read` is another command, so say it in a sentence of its own"),
         // And an argument's text no tool at all, since each harness has another name for one.

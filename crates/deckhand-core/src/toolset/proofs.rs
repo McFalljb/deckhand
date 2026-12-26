@@ -761,7 +761,7 @@ fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
     desk.does(|cx| {
         is_on(cx, AgentId::here(1), ProjectId::here(1), Level::Free, [controls(Control::Workspace)]);
         policy::forgotten(cx, &AgentId::here(1));
-        policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role: ROLE }, Some(ProjectId::here(1)), Confinement::None, false)).unwrap();
+        policy::begins(cx, AgentId::here(1), Origin::new(StartedBy::User { role: ROLE, asked: None }, Some(ProjectId::here(1)), Confinement::None, false)).unwrap();
     });
     let mut agent = desk.program(testing::for_agent(1));
     let told = names(&helps(&mut desk, &mut agent, ""));

@@ -8,3 +8,4 @@
 ["tidy_projects",{"name":"tidy_projects","value":false}]
 ["atlas_notifications",{"name":"atlas_notifications","value":false}]
 ["notifications",{"name":"notifications","value":{"finished":{"bell":true,"system":"always","sound":"glass"},"waiting":{"bell":true,"system":"background","sound":"tink"},"errors":{"bell":false,"system":"never","sound":"none"},"jobs":{"bell":true,"system":"background","sound":"none"},"dock_badge":false}}]
+["subagent_hours",{"name":"subagent_hours","value":12}]

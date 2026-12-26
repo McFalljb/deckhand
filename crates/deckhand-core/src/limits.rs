@@ -109,6 +109,8 @@ limits! {
     CLIENTS_KEPT_MAX: usize = 20_000, Wire DropOldest;
     /// Clients without a link that can still come back.
     CLIENTS_AWAY_MAX: usize = 4_096, Wire DropOldest;
+    /// Agents that work at once for one that no agent started for a result, those included that their own start, if they may.
+    CHILDREN_MAX: usize = 16, Workers Refuse;
     /// Agents that ended and have no tab, for each agent that started some: it can go on with those.
     ENDED_AGENTS_KEPT_MAX: usize = 32, Wire DropOldest;
     /// Documents that are saved and that nobody has open any more, with their history, in bytes. They are kept for a client that

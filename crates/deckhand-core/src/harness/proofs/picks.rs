@@ -324,27 +324,33 @@ fn a_provider_paid_for_by_use_is_only_taken_where_somebody_wrote_it() {
 
 // ---- what can't be held, and words that nobody knows
 
-/// An agent that goes on keeps what it was given at first. If its profile takes something away since, that can't be held yet.
+/// What its profile takes away by now an agent hasn't got when it goes on. **Where that can't be held it doesn't start,** and what it is is
+/// said: one whose rights nobody asked for has them from whoever started it.
 #[test]
-fn what_cant_be_taken_away_refuses_the_start_and_says_what_it_is() {
+fn what_its_profile_takes_away_is_gone_or_refuses_the_start_and_says_what_it_is() {
     let mut desk = desk();
     runs(&mut desk, &wish(1, Talk::New));
     let by = |asked: &Bounds| StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: false, for_job: false, asked: Some(Box::new(asked.clone())) };
-    let old = runs(&mut desk, &Wish { by: by(&Bounds::none()), ..wish(2, Talk::New) });
-    ends(&mut desk, old);
-    let goes_on = |fields: &ProfileFields, rights: Option<&Bounds>| {
+    let its = runs(&mut desk, &Wish { by: by(&Bounds::none()), ..wish(2, Talk::New) });
+    ends(&mut desk, its);
+    let users = runs(&mut desk, &wish(3, Talk::New));
+    ends(&mut desk, users);
+    let goes_on = |n: u64, fields: &ProfileFields, rights: Option<&Bounds>| {
         let (role, has) = (line("worker"), Has { words: WORDS, tools: None, models: Models::Any });
         let origin = |bounds: &Bounds| policy::Origin::new(by(bounds), Some(ProjectId::here(1)), Confinement::None, true);
-        pick(&Profile { role: &role, builtin: true, fields }, &Wants { rights, ..Wants::default() }, None, &has, |bounds| policy::would(desk.model(), &agent(2), &origin(bounds)))
+        pick(&Profile { role: &role, builtin: true, fields }, &Wants { rights, ..Wants::default() }, None, &has, |bounds| policy::would(desk.model(), &agent(n), &origin(bounds)))
     };
-    assert!(goes_on(&ProfileFields::default(), None).is_ok());
     let reads = ProfileFields { mode: name_of("read-only"), ..ProfileFields::default() };
     let no_shell = ProfileFields { without_tools: some(&["execute"]), ..ProfileFields::default() };
     let nearer = Bounds { reach: Reach::OwnSession, ..Bounds::none() };
-    for (fields, rights, word) in [(&reads, None, "write"), (&no_shell, None, "shell"), (&ProfileFields::default(), Some(&nearer), "rights")] {
-        let why = goes_on(fields, rights).expect_err(word);
-        assert_eq!(why.code(), ErrorCode::CantNarrow);
-        assert!(why.message().contains(word), "{word}: {}", why.message());
+    assert!(goes_on(3, &ProfileFields::default(), None).is_ok());
+    for (fields, rights, word) in [(&ProfileFields::default(), None, "nothing"), (&reads, None, "write"), (&no_shell, None, "shell"), (&ProfileFields::default(), Some(&nearer), "rights")] {
+        assert!(goes_on(2, fields, rights).is_ok(), "{word}");
+        if word != "nothing" {
+            let why = goes_on(3, fields, rights).expect_err(word);
+            assert_eq!(why.code(), ErrorCode::CantNarrow);
+            assert!(why.message().contains(word), "{word}: {}", why.message());
+        }
     }
 }
 

@@ -72,10 +72,10 @@ impl Somebody {
         let origin = |by| Origin::new(by, Some(project(n)), self.to.confinement, self.to.shell);
         room.desk.does(|cx| {
             let by = if self.opens_tabs || self.role == AgentRole::Atlas {
-                StartedBy::User { role: self.role }
+                StartedBy::User { role: self.role, asked: None }
             } else {
                 // Somebody who has everything started them.
-                let atlas = StartedBy::User { role: AgentRole::Atlas };
+                let atlas = StartedBy::User { role: AgentRole::Atlas, asked: None };
                 begins(cx, agent(n + 10_000), Origin::new(atlas, Some(project(10_000)), Confinement::None, true)).unwrap();
                 StartedBy::Agent { agent: agent(n + 10_000), place: Reach::OwnSession, beside: true, for_job: self.role == AgentRole::Job, asked: None }
             };

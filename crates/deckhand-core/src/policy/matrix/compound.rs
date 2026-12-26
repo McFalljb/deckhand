@@ -141,7 +141,7 @@ fn a_template_that_is_saved_and_written_out_takes_both_permissions() {
 #[test]
 fn each_start_of_a_workflow_is_asked_about_by_itself() {
     let mut room = Room::new(&[]);
-    room.desk.does(|cx| begins(cx, agent(1), Origin::new(StartedBy::User { role: AgentRole::TabAgent }, Some(project(1)), Confinement::None, true)).unwrap());
+    room.desk.does(|cx| begins(cx, agent(1), Origin::new(StartedBy::User { role: AgentRole::TabAgent, asked: None }, Some(project(1)), Confinement::None, true)).unwrap());
     let sender = room.agent(1, AgentRole::TabAgent);
     let asks = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Agents, decision: Decision::Ask });
     room.sets(PolicySet { change: asks, place: Place::Default(Yes) });
@@ -187,7 +187,7 @@ fn the_approver_gets_the_acceptance_and_the_sender_gets_the_result() {
     let mut room = Room::new(&[]);
     let role = AgentRole::TabAgent;
     room.desk.does(|cx| {
-        begins(cx, agent(1), Origin::new(StartedBy::User { role }, Some(project(1)), Confinement::None, true)).unwrap();
+        begins(cx, agent(1), Origin::new(StartedBy::User { role, asked: None }, Some(project(1)), Confinement::None, true)).unwrap();
     });
     let sender = room.agent(1, role);
     room.sets(PolicySet { place: Place::Default(Yes), change: PolicyChange::Capability(PolicyCapability { role, capability: Capability::Agents, decision: Decision::Ask }) });

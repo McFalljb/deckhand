@@ -749,9 +749,6 @@ fn value_of(of: Of<'_>, value: &Typed, in_session: bool, edge: &impl Edge) -> Re
     let arg = of.arg;
     let unread = |why: json::BadJson| of.bad(format!("can't be read: {why}."));
     if arg.takes == Takes::Json {
-        if arg.many == Many::Again && !value.text().starts_with('[') {
-            return Err(of.bad(format!("is a list: {}.", of.about())));
-        }
         return value.read().map(|json| Some(Part::Json(json))).map_err(unread);
     }
     let one = |value: Value| one_value(of, value, in_session, edge);

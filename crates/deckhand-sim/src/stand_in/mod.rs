@@ -61,6 +61,8 @@ pub fn run() {
                 Out::Message(LinkId(link), message) => ToTest::Message { link, text: String::from_utf8(message).expect("a message is JSON") },
                 Out::Stream(LinkId(link), channel, bytes) => ToTest::Stream { link, channel, bytes: BASE64_STANDARD.encode(bytes) },
                 Out::Ended(LinkId(link)) => ToTest::Ended { link },
+                Out::Did(request, command) => ToTest::Did { request, command },
+                Out::Answered(n, refusal) => ToTest::Answered { n, refusal },
             });
         }
         to.says(&ToTest::Done { due: core.as_ref().and_then(StandIn::due) });
@@ -121,6 +123,12 @@ fn does(core: &mut Option<StandIn>, line: FromTest, talk: &Rc<RefCell<Talk>>) ->
         FromTest::Decide { ask, yes } => core.decide(ask, yes),
         FromTest::Send { link, message } => core.send(LinkId(link), &message),
         FromTest::Happens { what } => core.happens(&what),
+        FromTest::Runs { agent } => {
+            core.runs(agent);
+            Ok(())
+        }
+        FromTest::Tell { agent, news, quiet } => core.tell(agent, &news, quiet == Some(true)),
+        FromTest::Asks { link, n, what } => core.asks(LinkId(link), n, &what),
         FromTest::EndLink { link, why } => core.end_link(LinkId(link), stand_in::read(&why)?),
         FromTest::Restart { keeps_store, version } => {
             core.restart(keeps_store, version);

@@ -1852,11 +1852,11 @@ export type GitState = "clean" | "modified" | "added" | "deleted" | "renamed" | 
  * `steer`: into the turn that runs, instead of after it. `expands`: a slash command at its beginning is run, as if the user had
  * typed it. Otherwise it is text like any other.
  *
- * `delivery` counts up for each agent, and is this prompt's own, whatever link it goes over. Whoever lost the answer asks again
+ * `delivery` counts up from 1 for each agent, and is this prompt's own, whatever link it goes over. Whoever lost the answer asks again
  * with the same one. **An integration types each once:** the second is refused with `already_done`, or with `interrupted` if nobody
  * can tell whether the first was typed. It knows that for as long as its program runs.
  */
-export type GivePrompt = { delivery: Count, text: Text, wake: boolean, steer: boolean, expands: boolean, images?: Array<ImageData>, from?: MailId, };
+export type GivePrompt = { delivery: Positive, text: Text, wake: boolean, steer: boolean, expands: boolean, images?: Array<ImageData>, from?: MailId, };
 export type GoTo = { tab: TabId, line?: Positive, column?: Positive, anchor?: Heading, };
 export type GrantAction = "layout" | "theme" | "keybinding" | "plugin_source" | "skill" | "agent_profile" | "instructions" | "memory";
 export type GrantCreate = { harness: HarnessId, profile: Line, actions: [GrantAction, ...Array<GrantAction>], targets: [Line, ...Array<Line>], lasts: GrantLasts, };

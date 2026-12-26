@@ -21,6 +21,8 @@ unused-allowed-license = "deny"
 exceptions = [
   # what changes in the user's folders; the window has it, too. CC0 gives up every right that it can, and asks for nothing
   { allow = ["CC0-1.0"], crate = "notify" },
+  # it comes with notify, for a watcher that polls, which we don't use. BSL is permissive, and asks for no notice in a program
+  { allow = ["BSL-1.0"], crate = "xxhash-rust" },
 ]
 
 [bans]

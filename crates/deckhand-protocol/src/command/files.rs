@@ -70,7 +70,8 @@ args! {
 // ---- documents
 checked! {
     /// Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are
-    /// undone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
+    /// undone together. `changes` can be none if it has one: others took away all that this step did, and an undo
+    /// behind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
     /// was taken.
     pub struct DocEdit { doc: DocId, base_rev: Count, changes: Vec<DocChange> ; group: Serial }
     /// An image the document shows, by the text that names it there. See `image`.
@@ -122,6 +123,8 @@ args! {
 
     pub struct DocAtPath { path: FileArg }
     pub struct DocInTab { tab: TabId }
+    /// `for_tab`: the client's view of it is this tab's, if that still shows it.
+    pub struct DocOfId { doc: DocId ; for_tab: TabId }
     pub struct DiskHas { hash: Sha256 }
     pub struct DiskHasNothing {}
 }
@@ -133,9 +136,12 @@ choice! {
 }
 union! {
     "kind"
+    /// `path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a
+    /// restart either. So whoever has something of a document that isn't sent asks by that.
     pub enum DocTarget {
         Path(DocAtPath) = "path",
         Tab(DocInTab) = "tab",
+        Doc(DocOfId) = "doc",
     }
     "kind"
     /// What is where the document's file should be.

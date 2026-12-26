@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-pub use deckhand_protocol::environment::{SOCKET, TOKEN};
 use deckhand_protocol::environment::{is_claudes, is_in, is_ours};
 
 /// The user's own environment, as their login shell has it.
@@ -70,7 +69,7 @@ pub(super) fn of(users: &UsersOwn, env: Env, own: BTreeMap<&str, String>) -> BTr
 
 #[cfg(test)]
 mod tests {
-    use deckhand_protocol::environment::{CLAUDES, OURS};
+    use deckhand_protocol::environment::{CLAUDES, OURS, TOKEN};
 
     use super::*;
 

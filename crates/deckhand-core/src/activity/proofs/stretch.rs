@@ -92,7 +92,7 @@ fn only_the_link_that_said_now_last_speaks() {
     team.reports(1, &[now(true, &[])]);
     let old = team.links[&1].clone();
     let caller = Caller::Agent { agent: agent(1), role: AgentRole::TabAgent };
-    let other = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let other = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
     team.links.insert(1, other);
     assert_eq!(team.tries(1, None, &[turn_begins()]), Heard::Refused(ErrorCode::NotNow), "it hasn't said how everything is");
     team.reports(1, &[now(true, &[])]);

@@ -1,14 +1,16 @@
 // A small, safe Markdown reader for the markdown node and surface: blocks (headings, paragraphs,
 // lists, fenced code, quotes, rules) and inlines (code, strong, emphasis, links) as plain data the
 // renderer turns into elements. No HTML passes through: raw tags are text, and a link keeps only
-// an http(s) or mailto target (anything else, javascript: included, is its text alone).
+// an http(s) or mailto target (anything else, javascript: included, is its text alone). A picture is
+// only what the text names it: whoever can show some asks for them (`images`).
 
 export type Inline =
   | { t: "text"; s: string }
   | { t: "code"; s: string }
   | { t: "strong"; c: Inline[] }
   | { t: "em"; c: Inline[] }
-  | { t: "link"; href: string; c: Inline[] };
+  | { t: "link"; href: string; c: Inline[] }
+  | { t: "image"; src: string; alt: string };
 
 export type Block =
   | { t: "h"; level: number; c: Inline[] }
@@ -23,7 +25,7 @@ export function safeHref(href: string): string | null {
   return /^(https?:\/\/|mailto:)[^\s<>"']+$/i.test(h) ? h : null;
 }
 
-export function parseInline(s: string): Inline[] {
+export function parseInline(s: string, images = false): Inline[] {
   const out: Inline[] = [];
   let text = "";
   const flush = () => {
@@ -50,7 +52,7 @@ export function parseInline(s: string): Inline[] {
       const j = s.indexOf(c + c, i + 2);
       if (j > i + 2) {
         flush();
-        out.push({ t: "strong", c: parseInline(s.slice(i + 2, j)) });
+        out.push({ t: "strong", c: parseInline(s.slice(i + 2, j), images) });
         i = j + 2;
         continue;
       }
@@ -59,8 +61,17 @@ export function parseInline(s: string): Inline[] {
       const j = s.indexOf(c, i + 1);
       if (j > i + 1) {
         flush();
-        out.push({ t: "em", c: parseInline(s.slice(i + 1, j)) });
+        out.push({ t: "em", c: parseInline(s.slice(i + 1, j), images) });
         i = j + 1;
+        continue;
+      }
+    }
+    if (images && c === "!") {
+      const m = /^!\[([^\]]*)\]\(\s*(?:<([^>]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"]*")?\s*\)/.exec(s.slice(i));
+      if (m) {
+        flush();
+        out.push({ t: "image", src: m[2] ?? m[3], alt: m[1] });
+        i += m[0].length;
         continue;
       }
     }
@@ -69,8 +80,8 @@ export function parseInline(s: string): Inline[] {
       if (m) {
         flush();
         const href = safeHref(m[2]);
-        if (href) out.push({ t: "link", href, c: parseInline(m[1]) });
-        else out.push(...parseInline(m[1]));
+        if (href) out.push({ t: "link", href, c: parseInline(m[1], images) });
+        else out.push(...parseInline(m[1], images));
         i += m[0].length;
         continue;
       }
@@ -82,12 +93,12 @@ export function parseInline(s: string): Inline[] {
   return out;
 }
 
-export function parseMarkdown(src: string): Block[] {
+export function parseMarkdown(src: string, images = false): Block[] {
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const out: Block[] = [];
   let para: string[] = [];
   const endPara = () => {
-    if (para.length) out.push({ t: "p", c: parseInline(para.join(" ")) });
+    if (para.length) out.push({ t: "p", c: parseInline(para.join(" "), images) });
     para = [];
   };
   for (let i = 0; i < lines.length; i++) {
@@ -107,7 +118,7 @@ export function parseMarkdown(src: string): Block[] {
     const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
     if (h) {
       endPara();
-      out.push({ t: "h", level: h[1].length, c: parseInline(h[2]) });
+      out.push({ t: "h", level: h[1].length, c: parseInline(h[2], images) });
       continue;
     }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
@@ -120,7 +131,7 @@ export function parseMarkdown(src: string): Block[] {
       const body: string[] = [];
       for (; i < lines.length && /^\s*>/.test(lines[i]); i++) body.push(lines[i].replace(/^\s*>\s?/, ""));
       i--;
-      out.push({ t: "quote", c: parseMarkdown(body.join("\n")) });
+      out.push({ t: "quote", c: parseMarkdown(body.join("\n"), images) });
       continue;
     }
     const li = /^\s*([-*+]|\d+[.)])\s+(.*)$/.exec(line);
@@ -131,7 +142,7 @@ export function parseMarkdown(src: string): Block[] {
       for (; i < lines.length; i++) {
         const m = /^\s*([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
         if (!m || /\d/.test(m[1]) !== ordered) break;
-        items.push(parseInline(m[2]));
+        items.push(parseInline(m[2], images));
       }
       i--;
       out.push({ t: ordered ? "ol" : "ul", items });

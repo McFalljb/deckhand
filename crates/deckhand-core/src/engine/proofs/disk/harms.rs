@@ -46,7 +46,12 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
                         let before = world(disk);
                         let Some(other) = as_done(disk, &other) else { return };
                         on_made(disk, &other);
-                        others.borrow_mut().push((before, world(disk)));
+                        // (whatever comes right before one call is one thing: the act can't look in between)
+                        let (call, mut others) = (disk.calls(), others.borrow_mut());
+                        match others.last_mut() {
+                            Some((at, (_, after))) if *at == call => *after = world(disk),
+                            _ => others.push((call, (before, world(disk)))),
+                        }
                     };
                     if matches!(what, Meanwhile::Does(_)) { disk.meanwhile(*after, does) } else { disk.at_call(*after, does) }
                 }
@@ -87,7 +92,7 @@ fn history(all: &History, reached: &mut Reached) -> Result<(), TestCaseError> {
             said.whys.iter().for_each(|why| note(reached, name(why)));
         }
         let only_killed = meanwhile.iter().all(|(_, what)| matches!(what, Meanwhile::Dies | Meanwhile::DiesAnywhere));
-        let case = Case { act: &act, named, to, said, was, others: others.take(), now: world(&disk), broke, only_killed };
+        let case = Case { act: &act, named, to, said, was, others: others.take().into_iter().map(|(_, it)| it).collect(), now: world(&disk), broke, only_killed };
         case.check(reached).map_err(|why| TestCaseError::fail(format!("{why}\nafter {act:?}, which says {:?}", case.said.as_ref().map(|said| &said.text))))?;
         super::same::sweep(&disk);
     }

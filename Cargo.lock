@@ -533,6 +533,7 @@ dependencies = [
  "deckhand-syntax",
  "ghostty-sys",
  "hkdf",
+ "itf",
  "jiff 1.1.1",
  "p256",
  "proptest",

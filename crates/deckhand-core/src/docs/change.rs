@@ -131,8 +131,8 @@ impl Handle for DocEdit {
         let bad = |why: &str| Refusal::new(ErrorCode::BadArguments, why);
         may_write(cx, self.doc)?;
         let (doc, author) = (cx.model.docs.doc(self.doc)?, Author::of(cx));
-        if self.changes.is_empty() {
-            return Err(bad("An edit has at least one change."));
+        if self.changes.is_empty() && self.group.is_none() {
+            return Err(bad("An edit without a step has at least one change."));
         }
         if self.base_rev > doc.rev {
             return Err(bad("The document has no such revision."));
@@ -173,8 +173,8 @@ pub fn takes_back(cx: &mut Cx<'_>, id: DocId, author: Author, redo: bool) -> Out
     }
     let doc = cx.model.docs.open.change(&id).expect("just seen");
     Arc::make_mut(if redo { &mut doc.redo } else { &mut doc.undo }).remove(at);
-    // (the others may have deleted all of it by now)
-    let rev = if edits.is_empty() { doc.rev } else { take(cx, id, author, edits, if redo { How::Redoes(revs) } else { How::Undoes(revs) })? };
+    // (the others may have deleted all of it by now. It is taken back all the same, and can be done again in its turn)
+    let rev = take(cx, id, author, edits, if redo { How::Redoes(revs) } else { How::Undoes(revs) })?;
     Ok(DocRevReply { rev }.into())
 }
 impl Handle for DocUndo {

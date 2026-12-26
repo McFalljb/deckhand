@@ -1,5 +1,7 @@
 //! What is waited for, and the workers.
 
+use deckhand_protocol::command::desk::Done as Did;
+
 use super::*;
 
 #[test]
@@ -72,6 +74,71 @@ pub fn whoever_gets_no_place_is_told_so() {
     desk.later(Duration::from_secs(1));
     assert_eq!((desk.answer(&mut agent), outcome(&mut desk, &mut agent, id)), (finished(Refused(ErrorCode::Timeout)), "refused"));
     assert_eq!(desk.there.0.borrow().jobs.len(), places);
+}
+
+/// Writes down what it hears of its work. (In the store only if that is sure.)
+#[derive(Debug, Clone, PartialEq)]
+struct Tells;
+impl Step for Tells {
+    type Came = String;
+    type Reply = Did;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Did> {
+        let how = match came {
+            Err(_) if cx.never_left() => "it never left",
+            Err(_) => "nobody knows",
+            Ok(_) => "done",
+        };
+        if how != "nobody knows" {
+            cx.model.probe.set("told", how);
+        }
+        cx.model.probe.set_live("told", how);
+        Ok(Did {}.into())
+    }
+}
+impl Unasked for Tells {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model.probe.row("unwanted").is_none()
+    }
+}
+/// Whoever begins something hears whether it ever left. Once a worker has it, or if the store can't take what they make of it, nobody says so.
+#[test]
+fn a_step_hears_whether_its_work_ever_left() {
+    /// Its place is free at once, or once another one is through.
+    fn begun(is_free: bool) -> Desk {
+        let (mut desk, places) = (Desk::new(), crate::limits::workers(io::Pool::Programs).0);
+        let taken = if is_free { 0 } else { places };
+        desk.does(|cx| (0..taken).for_each(|n| probe::begin(cx, &format!("n{n}."), "").unwrap()));
+        desk.does(|cx| cx.begin(on::work(probe::Acts("it".into())), Tells).unwrap());
+        desk
+    }
+    let told = |desk: Desk| desk.model().probe.live("told").map(String::from);
+    let tells = |how: &str| Some(how.to_string());
+
+    let mut desk = begun(true);
+    desk.works("it");
+    assert_eq!(told(desk), tells("done"));
+    // Told to end, a worker says itself that it did, or it says nothing.
+    for ends in [true, false] {
+        let mut desk = begun(true);
+        desk.later(Duration::from_secs(20));
+        if ends {
+            desk.works("it")
+        } else {
+            desk.later(crate::limits::CANCEL_WAIT)
+        }
+        assert_eq!(told(desk), tells("nobody knows"), "it ends: {ends}");
+    }
+
+    let mut desk = begun(false);
+    desk.later(crate::limits::QUEUE_WAIT);
+    assert_eq!(told(desk), tells("it never left"));
+    for is_full in [false, true] {
+        let mut desk = begun(false);
+        desk.does(|cx| cx.model.probe.set("unwanted", "1"));
+        desk.there.0.borrow_mut().trouble = is_full.then(full);
+        desk.works("n0.");
+        assert_eq!(told(desk), tells(if is_full { "nobody knows" } else { "it never left" }));
+    }
 }
 
 /// One turn does `UNITS_PER_TURN_MAX` units. Whoever begins itself again and again costs the others that, and no more.
@@ -277,4 +344,86 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
         assert_eq!((row(&desk, "f").is_some(), row(&desk, "g").is_some()), (!cancelled, !cancelled));
         desk.does(|cx| ["f", "g"].iter().for_each(|it| cx.model.probe.unset(it)));
     }
+}
+
+/// A domain does something in a job of its own, for whoever waits for the end of that. It leaves only if they still want it and may
+/// have it. Once it has left it goes to its end, and the domain knows whether anybody waits for that, and whether the worker is
+/// still at it.
+#[test]
+fn what_a_domain_does_for_somebody_leaves_only_if_they_still_may_have_it() {
+    let places = crate::limits::workers(io::Pool::Programs).0;
+    let live = |desk: &Desk, key: &str| desk.core.model.probe.live(key).map(String::from);
+    let is_at_work = |desk: &mut Desk| {
+        let mut is = false;
+        desk.does(|cx| is = cx.is_at_work(|step: &probe::Part| step.0 == "x"));
+        is
+    };
+    // While it waits for its place, somebody changes their mind, or it isn't theirs any more.
+    for (what, code) in [("nothing", None), ("cancel", Some(ErrorCode::Cancelled)), ("gone", Some(ErrorCode::NotFound)), ("hangs up", None)] {
+        let mut desk = Desk::new();
+        let mut agent = desk.agent(1, Level::Free);
+        desk.does(|cx| (0..places).for_each(|n| probe::begin(cx, &format!("before{n}."), "").unwrap()));
+        let id = desk.runs(&mut agent, "part x; set a 1");
+        assert_eq!(desk.answer(&mut agent), Pending);
+        match what {
+            "cancel" => _ = desk.asks(&mut agent, RequestCancel { request: id }),
+            "gone" => desk.does(|cx| cx.model.probe.set("gone", "x")),
+            "hangs up" => desk.hangs_up(&agent),
+            _ => {}
+        }
+        desk.works("before0.");
+        assert_eq!(desk.is_at_work("Acts(\"x\")"), code.is_none(), "{what}");
+        if let Some(code) = code {
+            assert!(desk.heard(&mut agent).contains(&finished(Refused(code))), "{what}");
+            assert_eq!(live(&desk, "x"), Some(format!("{}, awaited: {}", if what == "gone" { "not_found" } else { "cancelled" }, what == "gone")));
+        } else {
+            assert!(is_at_work(&mut desk));
+            desk.works("Acts(\"x\")");
+            assert_eq!((live(&desk, "x").as_deref(), row(&desk, "a").as_deref(), is_at_work(&mut desk)), (Some("done, awaited: true"), Some("1"), false), "{what}");
+        }
+    }
+    // It has left, and nobody wants it any more: they hear that at once, and it goes on to its end.
+    let mut desk = Desk::new();
+    let mut agent = desk.agent(1, Level::Free);
+    let id = desk.runs(&mut agent, "part x; set a 1");
+    desk.asks(&mut agent, RequestCancel { request: id });
+    assert_eq!(desk.heard(&mut agent), [Pending, Done, finished(Refused(ErrorCode::Cancelled))]);
+    assert!(is_at_work(&mut desk) && desk.there.0.borrow().cancelled.is_empty());
+    desk.works("Acts(\"x\")");
+    assert_eq!((live(&desk, "x").as_deref(), row(&desk, "a")), (Some("done, awaited: false"), None));
+    // A worker that hangs isn't gone because nobody waits for it any more.
+    desk.runs(&mut agent, "part x; set a 1");
+    desk.later(Duration::from_secs(25));
+    assert_eq!((live(&desk, "x").as_deref(), is_at_work(&mut desk)), (Some("interrupted, awaited: true"), true));
+    desk.works("Acts(\"x\")");
+    assert_eq!((row(&desk, "a"), is_at_work(&mut desk)), (None, false));
+}
+
+/// A command can take away the very thing that it is about. If its domain knows that, its next step goes on all the same, and no new
+/// command does.
+#[test]
+fn what_a_command_took_away_itself_doesnt_end_it() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.runs(&mut window, "set gone once begun; look x; set a 1");
+    desk.works("Looks");
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Done)], Some("1")));
+    desk.runs(&mut window, "set a 2");
+    assert_eq!((desk.answer(&mut window), row(&desk, "a").as_deref()), (Refused(ErrorCode::NotFound), Some("1")));
+    // (without that word it ends, whoever took it away)
+    desk.does(|cx| cx.model.probe.unset("gone"));
+    desk.runs(&mut window, "set gone 1; look x; set a 2");
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::Interrupted))], Some("1")));
+}
+
+/// The request that has it done was told that it waits. That says nothing of the command: at its own first look it hasn't begun.
+#[test]
+fn a_stored_command_has_a_first_look_of_its_own() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.does(|cx| cx.model.probe.set("gone.child", "once begun"));
+
+    desk.runs(&mut window, "do (of child; set ran yes)");
+    assert_eq!(row(&desk, "ran"), None);
+    assert_eq!(desk.heard(&mut window), [Pending, finished(Refused(ErrorCode::NotFound))]);
 }

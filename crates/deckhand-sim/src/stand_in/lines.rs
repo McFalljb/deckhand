@@ -21,13 +21,20 @@
 //! < {"is":"message","link":1,"text":"{\"type\":\"view.full\",\"at\":{\"epoch\":\"1\",\"rev\":2},\"views\":{\"tabs\":{}}}"}
 //! < {"is":"message","link":1,"text":"{\"type\":\"result\",\"id\":\"req_…_1\",…}"}
 //! < {"is":"done"}
+//! > {"do":"files","files":[{"path":"/home/ada/a.txt","text":"ab","tab":"tab_1"}]}
+//! < {"is":"done"}
+//! > {"do":"say","link":1,"text":"{\"type\":\"command\",\"id\":\"req_…_2\",\"command\":{\"type\":\"doc.open\",\"target\":{\"kind\":\"tab\",\"tab\":\"tab_1\"}}}"}
+//! < {"is":"message","link":1,"text":"{\"type\":\"result\",\"id\":\"req_…_2\",…\"pending\"…}"}
+//! < {"is":"message","link":1,"text":"{\"type\":\"finished\",\"id\":\"req_…_2\",…\"rev\":0,…}"}
+//! < {"is":"stream","link":1,"channel":1,"bytes":"YWI="}
+//! < {"is":"done"}
 //! ```
 //!
 //! A real core that nobody has needed for ten minutes ends. Something needs this one all the time, so that never comes.
 //!
 //! Links, requests, questions, streams, what is kept and what is told after a restart are the engine's own. What a command does
-//! and what the views show is the test's, all of it, but for the commands `confirm.*` and `request.*`, the view `client`, and
-//! the questions in `confirmations` that stand before a command. Whatever the test makes up is read by the protocol's own
+//! and what the views show is the test's, all of it, but for the commands `confirm.*` and `request.*`, the view `client`, the
+//! questions in `confirmations` that stand before a command, and the documents once there are `files`. Whatever the test makes up is read by the protocol's own
 //! types: one that can't exist is `wrong`, and the sentence names the field. So is a field that no type knows, also a `null`.
 //!
 //! What is too large for a message comes as a `stream` to every client, whatever it speaks. On a real link only frames carry
@@ -41,7 +48,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::{Command, CommandName},
     frame::Channel,
-    id::{AgentId, AskId, DeviceId, PluginId, RequestId},
+    id::{AgentId, AskId, DeviceId, PluginId, RequestId, TabId},
     plugin::PluginCapability,
     policy::Level,
     text::{Line, Secret, Sha256},
@@ -72,6 +79,9 @@ pub enum FromTest {
     /// It is so many milliseconds after `begin` now, and never earlier than before. What is due by then is done, each thing at
     /// its time.
     Time { now: u64 },
+    /// The core has these files, in `/home/ada`, and each is shown by a tab. Everybody may read and write them. From now on the
+    /// documents are its own: `doc.open`, `doc.edit`, `doc.undo`, `doc.redo`, `doc.close`, what is told of them, and the view `docs`.
+    Files { files: Vec<File> },
     /// What there is to see from now on, whatever the command: `Shows`.
     Show { views: Shows },
     /// From now on the user is asked before such a command is done. `words`: what would be lost. They stand at the end of the
@@ -99,6 +109,14 @@ pub enum FromTest {
     /// client has to get along with that (`deckhand_protocol::message`, 9). `version`: another one, after an update; if left
     /// out, it is as before.
     Restart { keeps_store: bool, version: Option<Line> },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    pub path: String,
+    pub text: String,
+    pub tab: TabId,
 }
 
 /// Views by their name, each whole, as in `view.full`. `null`: that one isn't there any more. Those that aren't named stay.

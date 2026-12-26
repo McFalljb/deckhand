@@ -98,6 +98,8 @@ state! {
         let_go: Kept<u64, LetGo> = "let_go",
         /// By their hash.
         tokens: Kept<Sha256, Token> = "tokens",
+        /// Those that the user copied, for no program: by their hash, and only here.
+        copied: Live<Sha256, ()>,
         /// The folders that somebody elsewhere can name, each by what stands for it: 32 digits of 0-9 a-f.
         folders: Kept<String, Place> = "folders",
         asks: Live<AskId, Question>,
@@ -126,6 +128,8 @@ struct Store {
 pub struct Setup {
     /// The home folder as it is, and as the system says it if that is a link to it.
     pub home: Place,
+    /// Deckhand's own folder. What this version writes there is in `v2/`.
+    pub data: Place,
     pub home_said: Option<Place>,
     pub name: Line,
     pub os: Line,
@@ -292,7 +296,7 @@ impl Core {
                 units += 1;
                 match goes {
                     Goes::Command(id) => self.does(id)?,
-                    Goes::Step { of, step, came, did } => self.go_on(of, &*step, came, did)?,
+                    Goes::Step { of, step, came, did, never_left } => self.go_on(of, &*step, came, did, never_left)?,
                 }
             }
             if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
@@ -541,12 +545,14 @@ impl Core {
             Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
     }
-    /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something.
-    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool) -> Ran {
+    /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something. `never_left`:
+    /// it is sure that it didn't.
+    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool, never_left: bool) -> Ran {
         // (else its step would take it that nothing was done)
         let said = |why: Refusal| if did { half_done(&why) } else { why };
-        let go_on = |core: &mut Self, came: Came| {
+        let go_on = |core: &mut Self, came: Came, never_left: bool| {
             core.attempt(of, None, IfNotStored::Undone, |cx| {
+                cx.never_left = never_left;
                 // (if it didn't come, that is the better reason)
                 if cx.asked.is_some()
                     && let Err(refusal) = cx.still()
@@ -556,9 +562,9 @@ impl Core {
                 step.go_on(cx, came)
             })
         };
-        let mut unit = go_on(self, came)?;
+        let mut unit = go_on(self, came, never_left)?;
         if let Some(why) = unit.not_stored.take() {
-            unit = go_on(self, Err(said(why)))?;
+            unit = go_on(self, Err(said(why)), false)?;
         }
         if let Some(why) = unit.not_stored.take() {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
@@ -579,8 +585,26 @@ impl Core {
         self.look(of, |cx| match cx.asked {
             Some(_) => cx.still(),
             None if cx.life.wait(id).step.still(cx) => Ok(()),
-            None => Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
+            None => Err(not_wanted()),
         })?;
+        if let Some(what) = self.life.wait(id).step.is_for() {
+            // (one of them is enough. A request is asked as if it left by itself)
+            let mut may = Err(not_wanted());
+            for (wait, of) in self.life.waits_for_end(&what) {
+                may = may.or_else(|_| {
+                    self.look(of, |cx| {
+                        if cx.asked.is_some() {
+                            cx.still()
+                        } else if cx.life.wait(wait).step.still(cx) {
+                            Ok(())
+                        } else {
+                            Err(not_wanted())
+                        }
+                    })
+                });
+            }
+            may?;
+        }
         match effect {
             Effect::Looks => return Ok(()),
             Effect::Acts if self.unsynced || self.model.owes() => self.pay(Lasts::PowerCut)?,
@@ -653,6 +677,7 @@ impl Core {
             token,
             asked,
             granted: false,
+            never_left: false,
             now,
             unit: self.unit,
             turn,
@@ -1044,6 +1069,9 @@ impl Own {
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
     }
+    pub(crate) fn data(&self) -> &Place {
+        &self.setup().data
+    }
     /// By both its names.
     pub(crate) fn homes(&self) -> [Option<&Place>; 2] {
         let setup = self.setup.get(&());
@@ -1103,6 +1131,9 @@ impl Domain for Own {
             }
         }
     }
+}
+fn not_wanted() -> Refusal {
+    Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")
 }
 fn not_this_run() -> Refusal {
     Refusal::new(ErrorCode::BadMessage, "The hello of this link named no run of a client, or another one than the id of this request does.")

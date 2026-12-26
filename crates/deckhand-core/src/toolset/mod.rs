@@ -2,7 +2,6 @@
 
 mod help;
 mod notices;
-mod pages;
 #[cfg(test)]
 mod proofs;
 mod state;

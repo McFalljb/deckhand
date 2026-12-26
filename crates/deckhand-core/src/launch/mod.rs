@@ -26,13 +26,14 @@ use deckhand_holder_wire::{ChildKey, Instance, Moment, launch::Role, message::Fa
 use deckhand_protocol::{
     activity::Exit,
     caller::{Caller, Placement},
+    environment,
     error::{ErrorCode, Refusal},
     id::{AgentId, ExecId, RunId, ServiceId, StoreEpoch, TabId},
     text::Sha256,
 };
 use serde::{Deserialize, Serialize};
 
-pub use env::{Env, For, SOCKET, TOKEN, UsersOwn};
+pub use env::{Env, For, UsersOwn};
 pub use plan::{LaunchPlan, Look, Looked, Program, Run, Speaker, Speaks, Spec, ToRun, UsersGit};
 
 use crate::{
@@ -170,8 +171,8 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
         let caller = speaks_as(cx.model, speaker)?;
         let secret = tokens::give(cx, Token { caller, gets: Gets::Nothing, tab, session, good: Good::Inside(vec![]) });
         token = Some(tokens::hash(&secret));
-        own.insert(env::SOCKET, cx.socket());
-        own.insert(env::TOKEN, secret.reveal().to_string());
+        own.insert(environment::SOCKET, cx.socket());
+        own.insert(environment::TOKEN, secret.reveal().to_string());
     }
     let too_large = |Fault(_, why)| Refusal::new(ErrorCode::TooLarge, format!("It can't be started like that: {why}."));
     let begun = spec.launch(&users, own, role, cx.installed()).and_then(|launch| cx.start_child(Sole(()), child, launch).map_err(too_large));

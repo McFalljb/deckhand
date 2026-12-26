@@ -8,14 +8,14 @@ use deckhand_protocol::{
     frame::{Channel, Frame, Grid, SnapshotFormat},
     id::TabId,
     limits::CHUNK_BYTES_MAX,
-    message::{ClientMessage, PictureFormat, TerminalAttach, TerminalAttached, TerminalDetach, TerminalGone, TerminalPlace, TerminalTo, write},
+    message::{ClientMessage, PictureFormat, TerminalAttach, TerminalAttached, TerminalDetach, TerminalGone, TerminalPlace, TerminalTo},
     number::Count,
 };
 
 use crate::{
     io::{Link, Piece},
     requests::Nonsense,
-    session::News,
+    session::{News, says},
 };
 
 /// So much can be typed that the core hasn't taken yet: a large paste, while a program reads slowly.
@@ -84,9 +84,6 @@ pub struct Terminals {
 fn count(n: u64) -> Count {
     Count::new(n).unwrap_or(Count::MAX)
 }
-fn says(link: &Link, message: &ClientMessage) {
-    link.send(&Frame::Message(&write(message)));
-}
 
 impl Terminals {
     // ---- what the window wants
@@ -105,12 +102,11 @@ impl Terminals {
     pub fn attach_all(&mut self, link: &Link) {
         self.all.keys().copied().collect::<Vec<_>>().into_iter().for_each(|tab| self.attach(Some(link), tab));
     }
-    pub fn detach(&mut self, link: Option<&Link>, tab: TabId) {
-        if self.all.remove(&tab).is_some()
-            && let Some(link) = link
-        {
-            says(link, &ClientMessage::TerminalDetach(TerminalDetach { tab }));
-        }
+    /// What was typed and isn't on its way on this link never will be: that is told.
+    pub fn detach(&mut self, link: Option<&Link>, tab: TabId) -> Option<News> {
+        let it = self.all.remove(&tab)?;
+        link.inspect(|link| says(link, &ClientMessage::TerminalDetach(TerminalDetach { tab })));
+        not_typed(it.channel.is_none().then_some((it.typed_bytes, false))).map(|what| News::Terminal(tab, what))
     }
     /// `false`: none of it was taken, and never will be.
     pub fn types(&mut self, link: &Link, tab: &TabId, by_itself: bool, bytes: &[u8]) -> bool {
@@ -147,6 +143,14 @@ impl Terminals {
 
     pub fn lost(&mut self) {
         self.all.values_mut().for_each(|it| (it.channel, it.owes) = (None, 0));
+    }
+    /// No link follows by itself. Where the core has taken only some of what was typed, the next one begins with a new picture.
+    pub fn gives_up(&mut self) -> impl Iterator<Item = News> {
+        self.all.iter_mut().filter(|(_, it)| it.typed_bytes > 0).filter_map(|(tab, it)| {
+            let was = std::mem::take(it);
+            (it.fits, it.has_keyboard) = (was.fits, was.has_keyboard);
+            not_typed(Some((was.typed_bytes, false))).map(|what| News::Terminal(*tab, what))
+        })
     }
 
     // ---- what comes

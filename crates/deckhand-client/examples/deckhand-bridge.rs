@@ -167,7 +167,7 @@ impl Bridge {
             Came::Said(link, _) if self.stopped.as_ref().is_some_and(|(of, _)| *of == link) => self.stopped.as_mut().expect("just seen").1.push(came),
             Came::Said(link, message) if self.links.contains_key(&link) => {
                 let mut text = String::from_utf8(message).expect("a client sends text");
-                if self.peer["kind"] == "window" {
+                if self.peer["kind"] == "window" && text.starts_with(r#"{"type":"hello""#) {
                     text = text.replace(&"0".repeat(64), "window"); // (a real token has 64 digits, and the stand-in's is this)
                 }
                 if self.stops.is_some() && self.stops == serde_json::from_str::<Value>(&text).ok().map(|it| it["type"].clone()) {

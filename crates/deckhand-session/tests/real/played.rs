@@ -59,32 +59,6 @@ fn a_window_that_takes_nothing_stops_the_reading() {
     assert_eq!(toasts(&window), whole as usize, "all that was whole, in order");
 }
 
-/// #718: the core says that another window is there, and hangs up. This one was sending just then, and hears it all the same: else
-/// it would dial again, and take the other's place.
-#[test]
-fn the_last_word_is_heard_though_nothing_can_be_sent_any_more() {
-    let core = Listens::new();
-    let (mut window, mut peer) = live(&core);
-    // It reads late: so much waits already that nothing is read now.
-    let mut said = vec![];
-    (0..4000).for_each(|n| Frame::Message(toast(n).to_string().as_bytes()).write(&mut said));
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            peer.link.write_all(&said).unwrap();
-            peer.refuses_the_link("already_exists");
-            peer.link.shutdown(Shutdown::Both).unwrap();
-        });
-        thread::sleep(Duration::from_millis(100));
-        for _ in 0..20 {
-            window.session.panes(Panes { panes: vec![], room: None });
-            window.session.news();
-            thread::sleep(Duration::from_millis(2));
-        }
-        window.until(|it| matches!(it.session.link(), LinkIs::Ended(Over::Refused(why)) if why.code() == ErrorCode::AlreadyExists));
-    });
-    assert!(window.comes.recv_timeout(Duration::from_millis(100)).is_err() || window.session.news().is_none(), "and it dials no more");
-}
-
 /// The owner never waits for the socket, and what it asks is bounded.
 #[test]
 fn a_core_that_reads_nothing_holds_nobody_up() {
@@ -347,4 +321,99 @@ fn what_isnt_of_the_protocol_ends_the_link_and_not_the_session() {
         });
         window.is_live();
     }
+}
+
+/// One of the two programs is too old: another build comes, and the core still knows what became of what was asked.
+#[test]
+fn a_refusal_of_the_build_ends_the_link_and_no_request() {
+    for code in ["client_outdated", "core_outdated", "window_too_old"] {
+        let core = Listens::new();
+        let (mut window, mut peer) = live(&core);
+        let id = window.session.ask(close(1));
+        let asked = peer.hears_a("command");
+        drop(peer);
+        window.until(|it| matches!(it.session.link(), LinkIs::Lost(_)));
+        let mut peer = core.peer();
+        let run = peer.hears()["run"]["id"].clone();
+        peer.refuses_the_link(code);
+        window.until(|it| !matches!(it.session.link(), LinkIs::Lost(_)));
+        assert!(matches!(window.session.link(), LinkIs::Ended(Over::Refused(_))) && window.end_of(id).is_none(), "{code}");
+        window.session.start();
+        let mut peer = core.peer();
+        assert_eq!(peer.hears()["run"]["id"], run);
+        peer.welcome(json!({ "after": 0, "up_to": 0 }));
+        let outcome = window.while_it(|| peer.hears_a("command"));
+        assert_eq!(outcome["command"]["request"], asked["id"]);
+        peer.is_done(&asked, json!({}));
+        peer.shows();
+        window.until(|it| matches!(it.end_of(id), Some(End::Done { .. })));
+    }
+}
+
+/// Else the first program would start with the size of before.
+#[test]
+fn sizes_that_change_before_the_link_is_live_go_out_too() {
+    let core = Listens::new();
+    let mut window = core.window();
+    let mut peer = core.peer();
+    peer.hears();
+    peer.welcome(json!(null));
+    window.while_it(|| peer.hears_a("view.subscribe"));
+    let panes = json!([{ "pane": "pane_1", "grid": { "cols": 101, "rows": 31, "width": 909, "height": 496 } }]);
+    window.session.panes(serde_json::from_value(json!({ "panes": panes })).unwrap());
+    window.session.facts(serde_json::from_value(json!({ "focused": true, "hidden": false, "scale": 2.0 })).unwrap());
+    peer.shows();
+    window.is_live();
+    window.session.ask(close(1));
+    let said = [0; 3].map(|_| peer.hears());
+    assert_eq!((&said[0]["panes"], &said[1]["scale"], &said[2]["type"]), (&panes, &json!(2.0), &json!("command")));
+}
+
+#[test]
+fn with_all_places_taken_the_user_can_still_say_yes_no_or_cancel() {
+    let core = Listens::new();
+    let (mut window, mut peer) = live(&core);
+    let first = window.session.ask(close(1));
+    (2..=64).for_each(|n| _ = window.session.ask(close(n)));
+    let says = [json!({ "type": "confirm.accept", "ask": "ask_1", "token": "x" }), json!({ "type": "confirm.cancel", "ask": "ask_1" }), json!({ "type": "request.cancel", "request": first })];
+    let ids: Vec<_> = says.iter().cycle().take(65).map(|it| window.session.ask(deckhand_protocol::message::read_command(it.to_string().as_bytes()).unwrap())).collect();
+    window.takes();
+    let refused: Vec<_> = ids.iter().map(|id| window.end_of(*id).cloned()).collect();
+    assert!(refused[..64].iter().all(Option::is_none) && refused[64] == Some(End::NotRun(WhyNot::TooMany)), "{refused:?}");
+    let heard = (0..128).map(|_| peer.hears_a("command")).last().unwrap();
+    assert_eq!(heard["id"], ids[63].to_string());
+}
+
+#[test]
+fn a_running_request_is_not_repeated_and_a_retry_is_not_acknowledged_early() {
+    let core = Listens::new();
+    let (mut window, mut peer) = live(&core);
+    let running = window.session.ask(close(1));
+    let first = peer.hears_a("command");
+    peer.answers(&first, json!({ "state": "pending" }));
+    window.while_it(|| assert_eq!(peer.hears_a("received")["serial"], 1));
+    let retry = window.session.ask(close(2));
+    drop(peer);
+    window.until(|it| matches!(it.session.link(), LinkIs::Lost(_)));
+    let mut peer = core.peer();
+    assert_eq!(peer.hears()["run"]["received"], 1);
+    peer.welcome(json!({ "after": 1, "up_to": 1 }));
+    peer.serial = 1;
+    let [one, two] = window.while_it(|| [0; 2].map(|_| peer.hears_a("command")));
+    assert_eq!([&one["command"]["request"], &two["command"]["request"]], [&json!(running), &json!(retry)]);
+    peer.is_done(&one, json!({ "state": "running" }));
+    peer.is_done(&two, json!({ "state": "not_run" }));
+    peer.says(toast(1));
+    window.until(|it| toasts(it) == 1);
+    assert_ne!(*window.session.link(), LinkIs::Live, "the views are still those of the link before");
+    let again = peer.hears();
+    assert_eq!((&again["type"], &again["id"]), (&json!("command"), &json!(retry)), "nothing is acknowledged yet, and only what never ran goes out again");
+    peer.shows();
+    window.is_live();
+    window.session.panes(Panes { panes: vec![], room: None });
+    assert_eq!(peer.hears()["type"], "panes", "it has no answer yet");
+    peer.is_done(&again, json!({}));
+    window.until(|it| it.end_of(retry).is_some());
+    assert_eq!(peer.hears_a("received")["serial"], 4);
+    assert!(window.end_of(running).is_none());
 }

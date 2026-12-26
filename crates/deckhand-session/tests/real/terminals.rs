@@ -1,8 +1,6 @@
 //! Terminals, played: the stand-in has none yet. This one has the core's side of promise 10, as far as a window meets it, and its
 //! program writes down what it was typed.
 
-use std::time::Duration;
-
 use deckhand_protocol::{
     frame::{Channel, Frame, Grid, SnapshotFormat},
     id::TabId,
@@ -33,7 +31,6 @@ impl Program {
     fn attaches(&self, peer: &mut Peer, asked: &Value, channel: Channel) {
         assert_eq!(asked["type"], "terminal.attach");
         let have = asked["have"].is_object().then(|| (asked["have"]["run"] == self.run, asked["have"]["offset"].as_u64().unwrap() as usize));
-        let is_same = have.is_some_and(|it| it.0);
         peer.says(json!({
             "type": "terminal.attached", "tab": asked["tab"], "to": { "attach": asked["attach"] }, "channel": channel, "run": self.run, "output": self.prints.len(),
             "input": self.typed.len(), "refused": self.refused, "takes": true, "grid": GRID
@@ -42,7 +39,6 @@ impl Program {
             Some((true, at)) => self.goes_on(peer, channel, at),
             _ => peer.sends(&Frame::Snapshot { channel, offset: self.prints.len() as u64, grid: GRID, format: SnapshotFormat::Vt, bytes: &self.prints }),
         }
-        assert!(is_same || self.typed.is_empty());
     }
     fn goes_on(&self, peer: &mut Peer, channel: Channel, at: usize) {
         for (n, piece) in self.prints[at..].chunks(1000).enumerate() {
@@ -103,6 +99,7 @@ fn links(core: &Listens, window: &mut Window, program: &Program, on: u32) -> Pee
     let peer = window.while_it(|| {
         let (mut peer, _) = core.welcomes();
         let asked = peer.hears_a("terminal.attach");
+        assert!(program.typed.is_empty() || asked["have"]["run"] == program.run);
         program.attaches(&mut peer, &asked, channel(on));
         peer
     });
@@ -146,10 +143,8 @@ fn a_link_lost_at_any_byte_of_typed_text_loses_and_repeats_none() {
         assert!(window.session.types(&tab(), false, b"next"));
         window.until(|it| shown(it) == program.prints);
         let whole = [&all[..], b"next"].concat();
-        // (it hangs up once it has said it: the thread that carries it may be behind)
-        peer.link.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         while program.typed.len() < whole.len() {
-            if let Some(Said::Typed { by_itself, offset, bytes }) = peer.next() {
+            if let Said::Typed { by_itself, offset, bytes } = peer.next().expect("the rest is sent") {
                 assert_eq!(by_itself, bytes.contains(&b'[') || bytes == b"M" || bytes == b"\x1b", "it goes as what it was");
                 assert_eq!(offset as usize, program.typed.len(), "cut at {cut}");
                 program.typed.extend_from_slice(&bytes);
@@ -157,6 +152,43 @@ fn a_link_lost_at_any_byte_of_typed_text_loses_and_repeats_none() {
         }
         assert_eq!(program.typed, whole, "cut at {cut}");
         assert!(!heard(&window).any(|it| matches!(it, InTerminal::NotTyped { .. })), "cut at {cut}");
+    }
+}
+
+/// Nobody will send it any more, and nobody knows whether the program has it: its owner hears that once.
+#[test]
+fn what_was_typed_never_goes_away_without_a_word() {
+    for how in ["the session ends", "detached without a link", "detached before it is attached again"] {
+        let core = Listens::new();
+        let mut program = Program::new();
+        let (mut window, mut peer) = attached(&core, &program);
+        assert!(window.session.types(&tab(), false, b"abcdef"));
+        assert!(matches!(peer.next(), Some(Said::Typed { .. })));
+        program.typed = b"ab".to_vec();
+        peer.sends(&Frame::Credit { channel: channel(1), bytes: 2 });
+        if how == "the session ends" {
+            peer.refuses_the_link("already_exists");
+            window.until(|it| matches!(it.session.link(), LinkIs::Ended(_)));
+            window.session.start();
+            let (mut peer, _) = window.while_it(|| core.welcomes());
+            let asked = window.while_it(|| peer.hears_a("terminal.attach"));
+            program.attaches(&mut peer, &asked, channel(2));
+            window.until(|it| matches!(heard(it).last(), Some(InTerminal::Picture { .. } | InTerminal::Gone(_))) && heard(it).filter(|it| matches!(it, InTerminal::On { .. })).count() == 2);
+            assert!(window.session.types(&tab(), false, b"x"));
+            assert!(matches!(peer.next(), Some(Said::Typed { offset: 2, bytes, .. }) if bytes == b"x"), "only what is typed from now on");
+        } else {
+            drop(peer);
+            window.until(|it| matches!(it.session.link(), LinkIs::Lost(_)));
+            let _next = (how != "detached without a link").then(|| {
+                let next = window.while_it(|| core.welcomes());
+                window.is_live();
+                next
+            });
+            window.session.detach(tab());
+            window.takes();
+        }
+        let told: Vec<_> = heard(&window).filter(|it| matches!(it, InTerminal::NotTyped { .. })).collect();
+        assert_eq!(told, [&InTerminal::NotTyped { bytes: 4, is_refused: false }], "{how}");
     }
 }
 
@@ -247,7 +279,7 @@ proptest! {
         }
         window.until(|it| shown(it) == program.prints);
         while program.typed.len() < typed.len() {
-            program.reads_one(&mut peer, Channel::MIN);
+            assert!(program.reads_one(&mut peer, Channel::MIN), "the rest is sent");
         }
         prop_assert_eq!(program.typed, typed);
     }

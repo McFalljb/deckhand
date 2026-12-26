@@ -22,7 +22,6 @@ rustix.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 deckhand-protocol = { workspace = true, features = ["export"] }
 proptest.workspace = true
 schemars.workspace = true

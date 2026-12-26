@@ -30,6 +30,7 @@
 //!
 //! 1. **Each [`Session::ask`] has one [`News::Ended`],** however long it takes and whatever becomes of the link. It comes once the
 //!    views show what it speaks of, with all the texts that belong to it. A question to the user ([`News::Asks`]) is no end.
+//!    When the core refuses this build (`client_outdated`, `core_outdated`, `window_too_old`), it comes after the next `start`.
 //! 2. **Nothing is done twice.** After a lost link the core is asked what became of each request, and only what it says never ran
 //!    is sent again. What nobody can tell is [`End::Unknown`]. A yes or a no to a question is only for the link that it was given
 //!    on.
@@ -37,7 +38,7 @@
 //!    new link the views come whole before any answer that waited, and before `Live`.
 //! 4. **What is typed is typed once, in its order, or its owner hears how much wasn't** ([`InTerminal::NotTyped`]). What was under
 //!    way when a link was lost goes on where the core has it, if it is the same program that still takes it. Nothing is taken
-//!    while there is no link.
+//!    while there is no link. When the session ends or a terminal is detached without one, nothing of it goes out later.
 //! 5. **It comes back by itself:** a little later each time, at most six times a minute. [`LinkIs::Ended`] says why it doesn't any
 //!    more. Then only [`Session::start`] dials.
 //! 6. The core's last word is heard, also if nothing could be sent any more. After `close_window` it never dials again.

@@ -150,7 +150,9 @@ impl Link {
         let shared = Arc::new(Shared { state: Mutex::default(), wake });
         let line = Lives { door, run, shared: shared.clone(), wakes };
         thread::Builder::new().name("deckhand-link".into()).spawn(move || {
-            if let Err(Stops { why, never }) = line.lives(after) {
+            let ended = line.lives(after);
+            line.shared.state().is_mute = true; // (nobody would take it any more)
+            if let Err(Stops { why, never }) = ended {
                 line.shared.push(vec![(Came::Ended { why, never }, 0)]);
             }
         })?;
@@ -374,4 +376,47 @@ fn token(run: &Path) -> Result<Secret, String> {
     let mut token = String::new();
     file.take(65).read_to_string(&mut token).map_err(|_| bad())?;
     if places::is_hex(&token, 64) { Ok(Secret::new(token)) } else { Err(bad()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, os::unix::net::UnixStream, sync::mpsc};
+
+    use deckhand_protocol::{id::ClientId, message::CoreMessage, number::Count};
+
+    use super::*;
+
+    const RUN: ClientRun = ClientRun { id: ClientId(1), received: Count::MAX };
+    fn door(run: &str) -> Arc<Door> {
+        Arc::new(Door { run: run.into(), version: None, check: |_| Err("nobody".into()), waits: Waits::default() })
+    }
+
+    /// #718: the core says that another window is there, and hangs up. This one was sending just then: if it didn't hear it, it
+    /// would dial again, and take the other's place.
+    #[test]
+    fn the_last_word_is_heard_though_a_write_failed_before() {
+        let (ours, mut core) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let (socket, (_waker, wakes)) = (OwnedFd::from(ours), wake::pair().unwrap());
+        let peer = peer_read(socket.as_raw_fd());
+        let mut said = vec![];
+        Frame::Message(br#"{"type":"refused","protocol":{"speaks":2,"accepts":2},"refusal":{"code":"already_exists","message":"x"}}"#).write(&mut said);
+        core.write_all(&said).unwrap();
+        drop(core);
+        let line = Lives { door: door(""), run: RUN, shared: Arc::new(Shared { state: Mutex::default(), wake: Arc::new(|| {}) }), wakes };
+        assert!(line.carries(&socket, peer, b"x".to_vec()).is_err());
+        let state = line.shared.state();
+        assert!(state.is_mute, "the write came first, and failed");
+        assert!(matches!(state.came.front(), Some((Came::Message(it), _)) if matches!(**it, FromCore::Message(CoreMessage::Refused(_)))));
+    }
+
+    #[test]
+    fn nothing_is_put_where_nobody_takes_it_any_more() {
+        let (woken, wakes) = mpsc::channel();
+        // (no socket can be below that, so its thread ends at once)
+        let link = Link::dial(door("/dev/null"), RUN, Duration::ZERO, Arc::new(move || woken.send(()).unwrap())).unwrap();
+        wakes.recv().unwrap();
+        link.send(&Frame::Message(b"{}"));
+        assert!(link.shared.state().out.is_empty());
+    }
 }

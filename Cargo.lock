@@ -691,7 +691,6 @@ dependencies = [
 name = "deckhand-session"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "deckhand-os",
  "deckhand-protocol",
  "deckhand-trust",

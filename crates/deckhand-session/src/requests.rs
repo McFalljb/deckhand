@@ -28,7 +28,8 @@ use crate::{
     session::News,
 };
 
-/// The core lets no more of one client wait.
+/// The core lets no more of one client wait. What ends one of them, or lets it go on, doesn't count there: here it has a bound of
+/// its own, as large.
 const ASKED_MAX: usize = 64;
 /// They are kept until they end, for they may have to be sent again.
 const ASKED_BYTES_MAX: usize = 32 << 20;
@@ -119,7 +120,7 @@ impl Requests {
         Self { run: ClientId(u64::from_ne_bytes(run)), epoch: StoreEpoch(0), last: 0, table: BTreeMap::new(), sent: 0, has: none, told: none, again: none }
     }
     fn check(&self) {
-        assert!(self.told <= self.has && self.table.len() <= ASKED_MAX, "the core is told only of answers that are here, and only so many wait");
+        assert!(self.told <= self.has && self.table.len() <= 2 * ASKED_MAX, "the core is told only of answers that are here, and only so many wait");
     }
 
     // ---- what is read from the table
@@ -159,8 +160,9 @@ impl Requests {
         if message.len() > CLIENT_BYTES_MAX as usize {
             return Err(WhyNot::TooLarge);
         }
-        let waits: usize = self.table.values().map(|it| it.message.len()).sum();
-        if self.table.len() >= ASKED_MAX || waits + message.len() > ASKED_BYTES_MAX {
+        let same = self.table.values().filter(|it| is_about_another(it.command) == is_about_another(name));
+        let (all, waits) = same.fold((0, 0), |(all, waits), it| (all + 1, waits + it.message.len()));
+        if all >= ASKED_MAX || waits + message.len() > ASKED_BYTES_MAX {
             return Err(WhyNot::TooMany);
         }
         link.send(&Frame::Message(&message));
@@ -371,6 +373,10 @@ impl Answer {
     }
 }
 
+/// The user's yes, no or cancel to one that waits.
+fn is_about_another(command: CommandName) -> bool {
+    matches!(command, CommandName::ConfirmAccept | CommandName::ConfirmCancel | CommandName::RequestCancel)
+}
 /// Two of the core's refusals aren't any: there was nothing left to do, or nobody can tell.
 fn refused(refusal: Refusal) -> End {
     match refusal.code() {

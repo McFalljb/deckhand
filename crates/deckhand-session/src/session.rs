@@ -77,7 +77,8 @@ pub enum LinkIs {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Over {
     /// The core lets this window in no more. By its code: `already_exists`: a newer window is there. `client_outdated` and
-    /// `core_outdated`: one of the two is too old for the other.
+    /// `core_outdated`: one of the two is too old for the other. `window_too_old`: a newer one was used here. These three end no
+    /// request: after `start` the core is asked what became of them.
     Refused(Refusal),
     /// The core has ended on purpose, and the window ends, too.
     Closed(Line),
@@ -259,12 +260,12 @@ impl Session {
     /// The size of every pane. Say it whenever one changes, with a link or without: each new link is told the last of them, before
     /// anything that could start a program.
     pub fn panes(&mut self, panes: Panes) {
-        self.says_live(&ClientMessage::Panes(panes.clone()));
+        self.says_welcomed(&ClientMessage::Panes(panes.clone()));
         self.panes = Some(panes);
     }
     /// The same for what the window knows of itself.
     pub fn facts(&mut self, facts: Facts) {
-        self.says_live(&ClientMessage::Facts(facts.clone()));
+        self.says_welcomed(&ClientMessage::Facts(facts.clone()));
         self.facts = Some(facts);
     }
     /// `false`: no link is live, and nothing was told. Whoever has something to tell on each link does it when that is live.
@@ -284,7 +285,8 @@ impl Session {
     /// It is shown no more, and forgotten.
     pub fn detach(&mut self, tab: TabId) {
         let link = self.link.as_ref().filter(|_| self.stage == Stage::Live);
-        self.terminals.detach(link, tab);
+        self.ready.extend(self.terminals.detach(link, tab));
+        (self.wake)();
     }
     /// What the user typed there or, `by_itself`, what the terminal says: the mouse, a wheel that turns into arrow keys. `false`:
     /// nothing is taken there now, and none of this ever will be.
@@ -307,6 +309,10 @@ impl Session {
     }
     fn says_live(&self, message: &ClientMessage) -> bool {
         self.live().map(|link| says(link, message)).is_some()
+    }
+    /// Also before the views are here: what goes out once they are could start a program.
+    fn says_welcomed(&self, message: &ClientMessage) {
+        self.link.iter().filter(|_| matches!(self.stage, Stage::Welcomed | Stage::Live)).for_each(|link| says(link, message));
     }
     fn dial(&mut self, after: Duration) {
         self.no += 1;
@@ -342,7 +348,11 @@ impl Session {
     }
     fn ends(&mut self, over: Over) {
         self.drops();
-        self.ready.extend(self.requests.gives_up());
+        self.ready.extend(self.terminals.gives_up());
+        // (another build can still ask what became of them)
+        if !matches!(&over, Over::Refused(it) if is_of_build(it.code())) {
+            self.ready.extend(self.requests.gives_up());
+        }
         self.is(LinkIs::Ended(over));
     }
     /// The core's last word. It ends the link, and not what was asked.
@@ -351,9 +361,8 @@ impl Session {
         let was_unknown = mem::replace(&mut self.was_unknown, refusal.code() == E::UnknownToken);
         match refusal.code() {
             E::UnknownToken if !was_unknown => self.lost(refusal.message().into(), false),
-            E::UnknownToken | E::SwitchedOff | E::NotAccepting | E::ClientOutdated | E::CoreOutdated | E::NotDeckhand | E::BadMessage | E::HelloFirst | E::TooLarge | E::AlreadyExists => {
-                self.ends(Over::Refused(refusal));
-            }
+            E::UnknownToken | E::SwitchedOff | E::NotAccepting | E::NotDeckhand | E::BadMessage | E::HelloFirst | E::TooLarge | E::AlreadyExists => self.ends(Over::Refused(refusal)),
+            code if is_of_build(code) => self.ends(Over::Refused(refusal)),
             _ => self.lost(refusal.message().into(), false),
         }
     }
@@ -468,7 +477,7 @@ impl Session {
         Ok(())
     }
     fn replies(&self, answer: Answer) {
-        self.link.iter().for_each(|link| says(link, &ClientMessage::Answer(answer.clone())));
+        self.link.as_ref().inspect(|link| says(link, &ClientMessage::Answer(answer)));
     }
     fn piece(&mut self, channel: Channel, piece: Piece) -> Result<(), Nonsense> {
         if self.large.as_ref().is_some_and(|it| it.1 == channel) {
@@ -528,8 +537,12 @@ impl Session {
     }
 }
 
-fn says(link: &Link, message: &ClientMessage) {
+pub fn says(link: &Link, message: &ClientMessage) {
     link.send(&Frame::Message(&write(message)));
+}
+/// One of the two programs is too old: another build comes.
+fn is_of_build(code: ErrorCode) -> bool {
+    matches!(code, ErrorCode::ClientOutdated | ErrorCode::CoreOutdated | ErrorCode::WindowTooOld)
 }
 fn all_views() -> Vec<Selector> {
     struct All(Vec<Selector>);

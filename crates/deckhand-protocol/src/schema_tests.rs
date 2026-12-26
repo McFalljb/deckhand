@@ -479,7 +479,7 @@ fn the_largest_prompt_can_be_given_as_a_line() {
     let room = CLIENT_BYTES_MAX as usize - send(0).len();
     assert_eq!(read_client(&send(room + 1)).unwrap_err().refusal.code(), ErrorCode::TooLarge);
     let Ok(ClientMessage::Command(Request { command: Command::AgentSend(sent), .. })) = read_client(&send(room)) else { panic!() };
-    let prompt = GivePrompt { delivery: Positive::MAX, text: sent.text.into(), wake: true, steer: false, expands: false, images: sent.images, from: Some(sample_of(7)) };
+    let prompt = GivePrompt { delivery: Positive::new(u32::MAX).unwrap(), text: sent.text.into(), wake: true, steer: false, expands: false, images: sent.images, from: Some(sample_of(7)) };
     let mut line = write(&CoreMessage::Call(Call { call: Count::MAX, what: CallWhat::Prompt(prompt) }));
     let bytes = line.len();
     line.push(b'\n');

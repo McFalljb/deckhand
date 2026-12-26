@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
+        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::Path,
@@ -43,7 +43,10 @@ impl Place {
     pub fn has_token(&self, token: &str, mode: u32) {
         let path = self.run().join("window.token");
         let _ = fs::remove_file(&path);
-        fs::File::options().write(true).create_new(true).mode(mode).open(path).unwrap().write_all(token.as_bytes()).unwrap();
+        // (nobody can read it until it is as it should be, whatever this process takes away from the mode of a new file)
+        let mut file = fs::File::options().write(true).create_new(true).mode(0o0).open(path).unwrap();
+        file.write_all(token.as_bytes()).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(mode)).unwrap();
     }
     pub fn door(&self) -> Door {
         let check = |socket| Ok(peer_read(socket));
@@ -141,7 +144,8 @@ impl Listens {
             thread::sleep(Duration::from_millis(1));
         };
         link.set_nonblocking(false).unwrap();
-        link.set_read_timeout(Some(SOON)).unwrap();
+        // (macOS refuses it if the window has hung up by now. Then a read ends at once anyway)
+        let _ = link.set_read_timeout(Some(SOON));
         Peer { link, came: vec![], serial: 0 }
     }
     /// The next link, as far as it is live. (Its owner has to take the news.)

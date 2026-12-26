@@ -20,11 +20,9 @@ export class Events {
 	private readonly held = new Map<number, Event>();
 	/** The ping behind the last question. */
 	private ping: number | null = null;
-	/** Tells the core, and sends a ping behind it whose number it gives back. `null`: there is no link. */
+	/** Tells the core. Behind a question it sends a ping, and gives back the number of that. `null`: there is no link. */
 	private readonly tell: (message: ClientMessage) => number | null;
-	constructor(tell: Events["tell"]) {
-		this.tell = tell;
-	}
+	constructor(tell: Events["tell"]) { this.tell = tell; }
 
 	/** In place of what was listened to before. `null`: to nothing any more. */
 	listen(asks: Asks | null, hears: Hears = () => {}): void {
@@ -69,7 +67,5 @@ export class Events {
 		this.last = event.place;
 		this.hears(event);
 	}
-	private isOld({ epoch, seq }: EventPlace): boolean {
-		return this.last !== null && this.last.epoch === epoch && seq <= this.last.seq;
-	}
+	private isOld({ epoch, seq }: EventPlace): boolean { return this.last?.epoch === epoch && seq <= this.last.seq; }
 }

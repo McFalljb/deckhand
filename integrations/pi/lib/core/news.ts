@@ -28,11 +28,9 @@ export class News {
 	/** Handed out before, and it didn't get there. The user can have stopped that turn, so these alone begin no other. */
 	private readonly rests = new Set<Count>();
 	private last = 0;
+	/** Tells the core that all up to this one was shown. */
 	private readonly seen: (upto: Count) => void;
-	/** `seen`: tells the core that all up to this one was shown. */
-	constructor(seen: (upto: Count) => void) {
-		this.seen = seen;
-	}
+	constructor(seen: News["seen"]) { this.seen = seen; }
 
 	/** Takes in what the core gives, and gives back what of it wasn't shown yet. (If it gives what was, it hasn't heard that.) */
 	came(news: readonly Piece[]): Piece[] {
@@ -44,15 +42,14 @@ export class News {
 	linked(): void { if (this.upto) this.seen(this.upto); }
 	/** Another conversation runs. What the one before wasn't told isn't for this one. */
 	anew(): void {
-		this.held.clear();
-		this.rests.clear();
+		for (const all of [this.held, this.above, this.rests]) all.clear();
 		this.begins();
 	}
 
 	/** Hands these out, or all that wasn't shown yet. */
 	goes(news: readonly Piece[] = [...this.held.values()].sort((one, other) => one.seq - other.seq)): Way {
 		this.ways.set(++this.last, { news, got: null });
-		if (this.ways.size > WAYS_MAX) this.ways.delete([...this.ways].find(([, it]) => it.got)?.[0] ?? 0);
+		if (this.ways.size > WAYS_MAX) this.ways.delete(([...this.ways].find(([, it]) => it.got) ?? [...this.ways][0])[0]);
 		return { way: this.last, news };
 	}
 	/** What nobody takes there now. Empty if it is worth no turn: all of it was tried before. `again`: that doesn't matter. */
@@ -84,7 +81,5 @@ export class News {
 		if (it) it.got ??= [];
 	}
 	/** Whoever took any of it there is gone, and their messages with them. */
-	begins(): void {
-		for (const it of this.ways.values()) it.got ??= [];
-	}
+	begins(): void { for (const it of this.ways.values()) it.got ??= []; }
 }

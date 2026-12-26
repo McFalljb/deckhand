@@ -75,11 +75,9 @@ export class Agent {
 	/** Tools that were on, and that the core didn't offer. */
 	private readonly switchedOff = new Set<string>();
 	private readonly news = new News((seq) => this.tells({ type: "news.seen", seq }));
-	private readonly events = new Events((message) => {
-		const n = this.tells(message) ? this.requests.mark() : null;
-		if (n) this.tells({ type: "ping", n });
-		return n;
-	});
+	private readonly events = new Events((message) => (this.tells(message) && message.type === "events.subscribe" ? this.pings() : null));
+	/** Once this pong is here the core has all that it was told on this link, and the next one can come. */
+	private readBy: number | null = null;
 	private readonly calls = new Calls((link, call, answer) => {
 		if (link === this.state.no) this.tells({ type: "answer", call, answer });
 		this.saysAnew();
@@ -123,17 +121,23 @@ export class Agent {
 		this.events.listen(null);
 		this.news.begins();
 		const loaded = (this.loaded = { pi, isReady: false });
+		this.stirs();
 		const each = ([name, instead]: [string, unknown]) => [name, (...args: never[]) => (this.loaded === loaded ? (this[name as keyof Loaded] as (...args: never[]) => unknown)(...args) : instead)];
 		return Object.fromEntries(Object.entries(INSTEAD).map(each)) as Loaded;
+	}
+	/** What was loaded does nothing any more, and nothing else is. What it saw still arrives. */
+	retires(): void {
+		this.loaded = null;
+		this.calls.retires();
+		this.stirs();
 	}
 	/** The program is about to end. It waits until the core has answered all that was reported, but not longer than this. Whether
 	 *  it did. (A result counts once its report was answered.) */
 	async ends(ms = ENDS_MS): Promise<boolean> {
-		if (!this.isLive) this.wake();
+		if (this.state.is === "away") this.wake();
 		await this.until(() => this.reports.isTold || this.reports.isHopeless || this.isOver, ms);
 		const { isTold } = this.reports;
-		this.loaded = null;
-		this.calls.retires();
+		this.retires();
 		this.link.dispose();
 		this.moves({ no: this.state.no, is: "stopped" });
 		this.requests.giveUp();
@@ -148,15 +152,18 @@ export class Agent {
 	/** No link comes any more by itself. */
 	private isOver = false;
 	private tells(message: ClientMessage): boolean { return this.link.send(writeMessage(message)); }
+	/** The number of a ping: its pong says that the core has read all before it. `null`: there is no link. */
+	private pings(): number | null {
+		const n = this.requests.mark();
+		return this.tells({ type: "ping", n }) ? n : null;
+	}
 	private moves(state: LinkState): void {
 		[this.state, this.isLive, this.isOver] = [state, state.is === "live", state.is === "unpaired" || state.is === "stopped"];
 		this.loaded?.pi.changed?.(state, this.welcome);
 		this.stirs();
 	}
 	/** Something is another way now: whoever waits for that looks again. */
-	private stirs(): void {
-		for (const look of [...this.waits]) look();
-	}
+	private stirs(): void { for (const look of [...this.waits]) look(); }
 	/** Whether it came to that in time. While somebody waits here, the program doesn't end by itself. */
 	private until(is: () => boolean, ms: number, signal?: AbortSignal): Promise<boolean> {
 		return new Promise((done) => {
@@ -183,7 +190,9 @@ export class Agent {
 			case "finished":
 				return this.requests.heard(message) ? undefined : this.link.broken("An answer of Deckhand's is missing, or is to nothing that was asked.");
 			case "pong":
-				return this.requests.proves(message.n) ? this.events.pong(message.n) : this.link.broken("Deckhand lost something that was asked.");
+				if (!this.requests.proves(message.n)) return this.link.broken("Deckhand lost something that was asked.");
+				this.events.pong(message.n);
+				return message.n === this.readBy && this.isOther ? this.link.start() : undefined;
 			case "call":
 				return this.calls.came({ link: this.state.no, ...message });
 			case "news":
@@ -218,10 +227,11 @@ export class Agent {
 		this.switches();
 	}
 	/** The core knows this extension by its hello. After a reload that can be another one, and then it needs a new link. Not while
-	 *  the core waits for an answer on this one. */
+	 *  the core waits for an answer on this one, or hasn't read it yet: with the new link it lets go of the old one. */
 	private saysAnew(): void {
-		if (this.said && this.said !== JSON.stringify(this.integration) && this.calls.isEmpty && !this.isOver) this.link.start();
+		if (this.isOther && (this.readBy = this.pings()) === null) this.link.start();
 	}
+	private get isOther(): boolean { return this.said !== "" && this.said !== JSON.stringify(this.integration) && this.calls.isEmpty && !this.isOver; }
 	/** Pi can take prompts, and `now` can be asked. */
 	ready(of: ConversationFact): void {
 		if (this.loaded!.isReady) return;
@@ -231,9 +241,7 @@ export class Agent {
 		this.offers();
 	}
 	/** Another conversation runs, or something of this one is another way. Say it before what is seen in it. */
-	conversation(of: ConversationFact): void {
-		if (this.reports.begins(of)) this.news.anew();
-	}
+	conversation(of: ConversationFact): void { if (this.reports.begins(of)) this.news.anew(); }
 	/** Has those of Deckhand's tools on that the core offers. That happens with each welcome. Say it when another extension has
 	 *  changed what is on. */
 	switches(): void {
@@ -270,9 +278,7 @@ export class Agent {
 		if (this.loaded !== loaded) return this.offers(), null;
 		return news.length ? this.news.goes(news) : null;
 	}
-	private takes(news: readonly Piece[]): Piece[] {
-		return this.reports.isBeginning ? [] : this.news.came(news);
-	}
+	private takes(news: readonly Piece[]): Piece[] { return this.reports.isBeginning ? [] : this.news.came(news); }
 	/** Brings the model what nobody takes there now. `again`: also if all of it was tried before. */
 	offers(again = false): void {
 		const pi = this.loaded?.isReady ? this.loaded.pi : null, news = pi?.notice ? this.news.loose(again) : [];
@@ -296,19 +302,18 @@ export class Agent {
 	 *  with the next that does, with `report` or `wait`, or once this says `offers(true)`. */
 	fails(way: number): void { this.news.fails(way); }
 	/** Hears of these events from now on, in place of those before. `null`: of none. */
-	listen(asks: Asks | null, hears?: Hears): void {
-		this.events.listen(asks, hears);
-	}
+	listen(asks: Asks | null, hears?: Hears): void { this.events.listen(asks, hears); }
 
 	// ---- commands
 
 	/** Runs a command as this agent. It never fails, and says how the command ended or what is known of it. It is sent once. Only if it
-	 *  is certain that it never ran, since its link went, it is sent anew, and only while its caller waits. */
+	 *  is certain that it never ran, since its link went, it is sent anew, and only while its caller waits and is still loaded. */
 	async run<C extends CommandName>(type: C, args: Commands[C]["arguments"], { ms = RUN_MS, signal }: RunOptions = {}): Promise<Ended<C>> {
-		const until = performance.now() + ms, left = () => until - performance.now();
+		const until = performance.now() + ms, left = () => until - performance.now(), { loaded } = this, isOld = () => this.loaded !== loaded;
 		for (;;) {
 			if (this.state.is === "away") this.wake();
-			const isThere = await this.until(() => this.isLive || this.isOver, left(), signal);
+			const isThere = await this.until(() => this.isLive || this.isOver || isOld(), left(), signal);
+			if (isOld()) return NOT_LOADED;
 			if (!isThere || this.isOver) return { end: "not_run", why: "offline" };
 			let ended: Ended | undefined, isLate = false;
 			const { no } = this.state, before = this.requests.size;
@@ -323,7 +328,7 @@ export class Agent {
 			if (isLate) return { end: "unknown" };
 			const isAgain = ended!.end === "not_run" && (ended!.why === "link_lost" || ended!.why === "offline");
 			// (a socket can be gone before its link knows it)
-			if (!isAgain || !(await this.until(() => this.state.no !== no || this.isOver, left(), signal))) return ended as Ended<C>;
+			if (!isAgain || !(await this.until(() => this.state.no !== no || this.isOver || isOld(), left(), signal))) return ended as Ended<C>;
 		}
 	}
 	/** (While its link is gone nobody can be told. One that the core never had can't be cancelled, and that is no harm.) */
@@ -337,8 +342,10 @@ export class Agent {
 	async wait(args: Omit<Commands["wait"]["arguments"], "seen"> = {}, options: RunOptions = {}): Promise<{ readonly ended: Ended<"wait">; readonly way: number | null }> {
 		const until = args.timeout_ms === undefined ? Infinity : performance.now() + args.timeout_ms, { loaded } = this;
 		for (;;) {
-			const { no } = this.state, timeout_ms = Math.max(Math.ceil(until - performance.now()), 1);
-			const ended = await this.run("wait", { ...args, ...(until < Infinity && { timeout_ms }), seen: this.news.upto }, { ms: Infinity, ...options });
+			const { no } = this.state, left = Math.max(Math.ceil(until - performance.now()), 1);
+			// (the core says itself when its time is up, if it has it)
+			const ms = left + (this.isLive ? ENDS_MS : 0);
+			const ended = await this.run("wait", { ...args, ...(until < Infinity && { timeout_ms: left }), seen: this.news.upto }, { ms, ...options });
 			const isOver = options.signal?.aborted || performance.now() >= until || this.isOver || this.loaded !== loaded;
 			// (it changes nothing, so if a link went and nobody can tell what became of it, or what it gave, it is asked again)
 			if ((ended.end === "unknown" || ended.end === "done") && !isOver && this.state.no !== no) continue;
@@ -354,14 +361,17 @@ export class Agent {
 /** For all copies of this file in the program: Pi loads the extension anew with each reload. */
 const agents = (): Map<string, Agent> => ((globalThis as { [key: symbol]: unknown })[Symbol.for("deckhand.core.agents")] ??= new Map()) as Map<string, Agent>;
 
-/** The agent of this name in this program. It is made once, by whoever has its place, and found without it later. `pid`: of the
- *  program that the token was made for, as its starter says. `null`: there is none, or the token is another program's. */
+/** The agent of this name in this program. It is made once, by whoever has its place, and found without it later. With another place
+ *  it is another one, and the one before ends. `pid`: of the program that the token was made for, as its starter says. `null`: there is
+ *  none, or the token is another program's. */
 export function agentOf(name: string, place?: Place & { readonly pid: number }): Agent | null {
 	const there = agents().get(name) ?? null;
 	if (!place) return there;
 	if (place.pid !== process.pid) return null;
-	const agent = [...agents().values()].find((it) => it.place.token === place.token && it.place.socket === place.socket) ?? new Agent(place);
-	if (there && there !== agent) void there.ends();
+	if (there?.place.token === place.token && there.place.socket === place.socket) return there;
+	there?.retires();
+	void there?.ends();
+	const agent = new Agent(place);
 	agents().set(name, agent);
 	return agent;
 }

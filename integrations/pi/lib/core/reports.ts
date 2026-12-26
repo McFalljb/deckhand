@@ -5,8 +5,8 @@
 // facts follow it. So the core comes to what is so now by the same steps, and hears of an end with what came of it, and not only
 // that something isn't there any more.
 //
-// A report is of one conversation. What is left of one that is over goes first, in a report of its own. `resumed` is said until a
-// report with it was answered, and until then nothing else is under way: said twice, it begins the conversation twice.
+// A report is of one conversation. What is left of one that is over goes first, in a report of its own. A conversation is new to the
+// core until it took a report that named it, and `resumed` is said only until then: said again, it begins the conversation again.
 
 import type { AgentReport, Commands, ConversationFact, Fact, NowFact, Refusal } from "./shared/net/protocol.ts";
 import type { Ended } from "./shared/net/requests.ts";
@@ -23,6 +23,8 @@ type Seen = { readonly fact: Fact; readonly bytes: number };
 /** What was seen in one conversation and hasn't been answered. */
 interface Chapter {
 	of: ConversationFact;
+	/** The core hasn't taken a report yet that named it. */
+	isNew: boolean;
 	seen: Seen[];
 	/** The link on which it was said how everything is. */
 	begunOn: number;
@@ -47,22 +49,20 @@ export class Reports {
 	/** On this link nothing more is said: somebody else speaks for this agent, or what we say can't be read. */
 	private quietOn: number | null = null;
 	private readonly around: Around;
-	constructor(around: Around) {
-		this.around = around;
-	}
+	constructor(around: Around) { this.around = around; }
 
 	/** Another conversation runs from now on, or the same one goes on (`resumed`). Whether that is something else than before. */
 	begins(of: ConversationFact): boolean {
 		const now = this.chapters.at(-1);
 		const isAnother = now?.of.conversation !== of.conversation || of.resumed !== undefined;
 		if (now && !isAnother) [now.of, now.begunOn] = [{ ...now.of, ...of }, 0];
-		else this.chapters.push({ of: { ...of }, seen: [], begunOn: 0, asks: [] });
+		else this.chapters.push({ of: { ...of }, isNew: true, seen: [], begunOn: 0, asks: [] });
 		this.chapters = this.chapters.filter((it) => it.seen.length > 0 || it === this.chapters.at(-1) || (this.isOpen && it === this.chapters[0]));
 		this.goes();
 		return isAnother;
 	}
-	/** The core hasn't said yet that it knows of the conversation. What it tells the agent until then was for the one before. */
-	get isBeginning(): boolean { return this.chapters.at(-1)?.of.resumed !== undefined; }
+	/** The core doesn't know yet of the conversation that runs. What it tells the agent until then was for the one before. */
+	get isBeginning(): boolean { return this.chapters.at(-1)?.isNew === true; }
 
 	/** `done`: hears what comes with the answer, or `null` if there is none. (Somebody has said by now which conversation runs.) */
 	say(facts: readonly Fact[], takesNews: boolean, done: (reply: Reply | null) => void): void {
@@ -81,13 +81,9 @@ export class Reports {
 	}
 
 	/** All that was seen was answered, and the core was told how everything is. */
-	get isTold(): boolean {
-		return !this.isOpen && this.chapters.every((it) => it.seen.length === 0 && it.begunOn === this.around.link());
-	}
+	get isTold(): boolean { return !this.isOpen && this.chapters.every((it) => it.seen.length === 0 && it.begunOn === this.around.link()); }
 	/** Whether waiting for that has any sense. */
-	get isHopeless(): boolean {
-		return this.chapters.length === 0 || (this.quietOn !== null && this.quietOn === this.around.link());
-	}
+	get isHopeless(): boolean { return this.chapters.length === 0 || (this.quietOn !== null && this.quietOn === this.around.link()); }
 
 	/** Says what there is to say: once a link is up, something was seen, or somebody can say how everything is. */
 	goes(): void {
@@ -100,7 +96,7 @@ export class Reports {
 		if (!now) return;
 		if (begins) facts.unshift({ ...before(now[0], facts), fact: "now" }, ...now.slice(1));
 		[this.isOpen, chapter.asks, chapter.begunOn] = [true, [], link];
-		const report: AgentReport = { facts, conversation: { ...chapter.of }, ...(asks.some((it) => it.takesNews) && { takes_news: true }) };
+		const report: AgentReport = { facts, conversation: { ...chapter.of, ...(!chapter.isNew && { resumed: undefined }) }, ...(asks.some((it) => it.takesNews) && { takes_news: true }) };
 		void this.around.send(report).then((ended) => {
 			this.isOpen = false;
 			this.ended(chapter, link, seen, ended);
@@ -112,19 +108,19 @@ export class Reports {
 	private ended(chapter: Chapter, link: number, seen: ReadonlySet<Seen>, ended: Ended<"agent.report">): void {
 		const isRefused = ended.end === "refused" ? ended.refusal.code !== "not_now" : ended.end === "not_run" && ended.why === "too_large";
 		// (it was read: whatever is wrong with these is wrong the next time, too)
-		if (ended.end === "ok" || ended.end === "done" || isRefused) chapter.seen = chapter.seen.filter((it) => !seen.has(it));
-		if (ended.end === "ok") delete chapter.of.resumed; // (one that begins once more has a chapter of its own)
+		const isTaken = ended.end === "ok" || ended.end === "done";
+		if (isTaken || isRefused) chapter.seen = chapter.seen.filter((it) => !seen.has(it));
+		// (after `done` its answer is lost, and with it what a conversation is told at its beginning. That is rare, and to begin it once
+		// more would cost it its news. Of a refused report the core took nothing, so the conversation is as new to it as before)
+		if (isTaken) chapter.isNew = false;
 		else {
-			// (after `done` without its answer it still has to hear what a conversation is told at its beginning)
-			if (ended.end !== "done" || chapter.of.resumed !== undefined) chapter.begunOn = 0;
-			if (ended.end !== "done" && !(isRefused && seen.size > 0)) this.quietOn = link;
+			chapter.begunOn = 0;
+			if (!(isRefused && seen.size > 0)) this.quietOn = link;
 		}
 		if (chapter !== this.chapters.at(-1) && !chapter.seen.length) this.chapters = this.chapters.filter((it) => it !== chapter);
 	}
 	/** Nobody will hear any of it. */
-	drops(): void {
-		for (const { done } of this.chapters.flatMap((it) => it.asks.splice(0))) done(null);
-	}
+	drops(): void { for (const { done } of this.chapters.flatMap((it) => it.asks.splice(0))) done(null); }
 }
 
 /** How it was before these happened, if it is so now. What they say of themselves isn't in it. */

@@ -3,8 +3,11 @@
 
 import type { CallWhat, ErrorCode, Final, GivePrompt, Refusal, SetTitle, UsePanel } from "./shared/net/protocol.ts";
 
+/** (A reload brings another copy of this file, whose `No` is another class.) */
+const NO = Symbol.for("deckhand.core.no");
 /** Thrown by whoever is asked to do something: nothing of it was done, and this is why. */
 export class No extends Error {
+	readonly [NO] = true;
 	readonly refusal: Refusal;
 	constructor(code: ErrorCode, message: string) {
 		super(message);
@@ -45,11 +48,9 @@ export class Calls {
 	private readonly prompts = new Map<number, Promise<Final>>();
 	/** Up to this number some may be forgotten. */
 	private forgotten = 0;
+	/** Over this link, if it is still the one. */
 	private readonly answer: (link: number, call: number, answer: Final) => void;
-	/** `answer`: over this link, if it is still the one. */
-	constructor(answer: (link: number, call: number, answer: Final) => void) {
-		this.answer = answer;
-	}
+	constructor(answer: Calls["answer"]) { this.answer = answer; }
 
 	/** Pi is ready for prompts. What has waited for that is done now, in its order. */
 	begins(does: Does): void {
@@ -62,9 +63,7 @@ export class Calls {
 		this.ends();
 	}
 	/** Nobody waits any more for what didn't begin. It isn't done: the core says of it that it wasn't, or asks again. */
-	lost(): void {
-		this.waits = [];
-	}
+	lost(): void { this.waits = []; }
 	get isEmpty(): boolean { return this.open === 0; }
 
 	came(asked: Asked): void {
@@ -98,7 +97,7 @@ export class Calls {
 		// (it begins at once, so nothing comes between two that were asked one after the other)
 		const done = (async () => how.call(does, what))().then(
 			(reply): Final => ({ end: "ok", reply: (reply ?? {}) as Extract<Final, { end: "ok" }>["reply"] }),
-			(why): Final => (why instanceof No ? { end: "refused", refusal: why.refusal } : NOBODY_KNOWS),
+			(why): Final => ((why as No | undefined)?.[NO] ? { end: "refused", refusal: (why as No).refusal } : NOBODY_KNOWS),
 		);
 		return what.do === "reload" ? done : Promise.race([done, over]);
 	}

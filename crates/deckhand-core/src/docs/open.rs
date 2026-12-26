@@ -52,6 +52,7 @@ fn attach(cx: &mut Cx<'_>, id: DocId, link: LinkId, tab: Option<TabId>, interact
     }
     docs.views.insert((id, link, tab), View { interactive });
     seen(cx, id);
+    sweep(cx);
 }
 /// Takes these views of a document away.
 pub fn forget(cx: &mut Cx<'_>, id: DocId, which: impl Fn(LinkId, Option<TabId>) -> bool) {
@@ -67,6 +68,7 @@ pub fn shows(cx: &mut Cx<'_>, tab: TabId, file: Place) {
             close_if_done(cx, id);
         }
     }
+    sweep(cx);
 }
 /// Notes whether anybody has it open, and if not, since when. After every change of either.
 pub fn seen(cx: &mut Cx<'_>, id: DocId) {
@@ -273,7 +275,8 @@ impl Handle for DocClose {
         if closed {
             close(cx, self.doc);
         }
-        let why = (!stays && is_unsure).then(|| Line::cleaned("It is saved, but this disk can't promise yet that it lasts. So Deckhand keeps a copy for now."));
+        sweep(cx);
+        let why = (!stays && is_unsure).then(|| Line::cleaned("It is saved, but this disk can't promise yet that it lasts. So Deckhand keeps the text for now."));
         Ok(DocCloseReply { closed, why }.into())
     }
 }
@@ -307,4 +310,5 @@ pub fn let_go(cx: &mut Cx<'_>, tab: TabId) {
         let stays = docs.is_had(id) || docs.doc(id).is_ok_and(|doc| !doc.is_unsaved() && doc.needs_copy());
         if stays { seen(cx, id) } else { close(cx, id) }
     }
+    sweep(cx);
 }

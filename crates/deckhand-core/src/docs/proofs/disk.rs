@@ -563,6 +563,23 @@ fn a_text_that_may_not_last_is_kept_also_once_it_was_read_again() {
     all_work(&mut desk);
     assert_eq!((text(&desk, page.doc).as_str(), texts(&desk)), ("my text", set(&["my text"])));
 }
+/// They have the same bound as all that nobody has open, and the first goes first.
+#[test]
+fn so_many_documents_stay_for_their_copies_and_no_more() {
+    let mut desk = desk_with("a.md", "text");
+    let docs = ["1.md", "2.md", "3.md", "4.md", "5.md"].map(|name| {
+        there_is(&mut desk, name, "x".repeat(DOCS_LEFT_BYTES_MAX / 5));
+        let mut page = Page::browser(&mut desk, name);
+        types(&mut desk, page.doc, "my ");
+        saves_for_now(&mut desk, &mut page);
+        desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: None });
+        desk.later(Duration::from_secs(1));
+        all_work(&mut desk);
+        mode(&desk, 0o755);
+        page.doc
+    });
+    assert_eq!(docs.map(|doc| is_open(&desk, doc)), [false, true, true, true, true]);
+}
 /// What is in its file takes no room from what is nowhere else.
 #[test]
 fn copies_of_saved_texts_leave_room_for_the_others() {

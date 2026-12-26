@@ -27,23 +27,30 @@ use crate::{
 };
 
 pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
-    let sessions = &see.model.sessions;
-    let may_see = |tab| agents::may_see(see, tab);
     let of = |id: SessionId| {
-        if !agents::may_see_session(see, id) {
-            return None;
-        }
-        let (layout, sight) = (sessions.layout(id).ok()?, sessions.sight(id, Viewer::of(see)).ok()?);
-        let told = |side| {
-            Some(layout.tree(side)?.told(
-                |pane| (layout.strip(pane).filter(|tab| may_see(*tab)).collect(), sight.shows(pane).filter(|tab| may_see(*tab))),
-                sight.last_used(&layout, side)?,
-                sight.covers[side as usize],
-            ))
-        };
+        let (layout, sight) = shown_to(see, id)?;
+        let told = |side| Some(layout.tree(side)?.told(|pane| (layout.strip(pane).collect(), sight.shows(pane)), sight.last_used(&layout, side)?, sight.covers[side as usize]));
         Some((id, SessionPanes { main: told(Side::Main)?, files: told(Side::Files) }))
     };
-    Table(sessions.sessions.iter().filter_map(|(id, _)| of(*id)).collect())
+    Table(see.model.sessions.sessions.iter().filter_map(|(id, _)| of(*id)).collect())
+}
+/// **A session as somebody is shown it:** without the tabs that aren't theirs to see, and without the panes and splits that only those need.
+/// Whatever they name there is looked for in this, so what they aren't shown is refused like what never was.
+fn shown_to<'a>(see: &See<'a>, session: SessionId) -> Option<(Cow<'a, Layout>, Sight)> {
+    if !agents::may_see_session(see, session) {
+        return None;
+    }
+    let (sessions, mut tabs) = (&see.model.sessions, see.model.sessions.tabs_of(session));
+    let mut sight = sessions.sight(session, Viewer::of(see)).ok()?;
+    let all = sessions.layout(session).ok()?;
+    tabs.known.retain(|tab, _| agents::may_see(see, *tab));
+    let layout = sessions.session(session).ok()?.layout.as_far_as(&tabs);
+    if layout != all {
+        sight.settle(&all, &layout);
+        let covers = |side| sight.covers[side as usize].filter(|pane| sight.last_used(&layout, side) == Some(*pane) && layout.panes_of(side).nth(1).is_some());
+        sight.covers = [Side::Main, Side::Files].map(covers);
+    }
+    Some((layout, sight))
 }
 
 // ---- whose it is, and what is meant
@@ -78,10 +85,19 @@ pub(super) fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
 pub(super) fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> {
     session.or_else(|| own_session(cx)).or_else(|| looks_at(cx)).ok_or_else(|| not_now("You have no session in front of you, so say which one."))
 }
+/// The session in which they are shown such a thing.
+fn with(cx: &Cx<'_>, what: impl std::fmt::Display, has: impl Fn(&Layout) -> bool) -> Result<SessionId, Refusal> {
+    let mut all = cx.model.sessions.sessions.iter().map(|(id, _)| *id);
+    let found = all.find(|id| shown_to(&cx.see(), *id).is_some_and(|(layout, _)| has(&layout)));
+    found.ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {what}.")))
+}
+fn with_pane(cx: &Cx<'_>, pane: PaneId) -> Result<SessionId, Refusal> {
+    with(cx, pane, |layout| layout.side_of(pane).is_some())
+}
 /// Without a pane: the one that had the keyboard last.
 fn meant_pane(cx: &Cx<'_>, pane: Option<PaneId>) -> Result<(SessionId, PaneId), Refusal> {
     match pane {
-        Some(pane) => Ok((cx.model.sessions.with_pane(pane)?, pane)),
+        Some(pane) => Ok((with_pane(cx, pane)?, pane)),
         None => meant(cx, None).and_then(|session| Ok((session, sight(cx, session)?.keyboard()))),
     }
 }
@@ -147,6 +163,7 @@ impl Handle for TabMove {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let session = agents::tab(cx, self.tab)?.session;
+        with_pane(cx, self.pane)?;
         let front = front(cx, None);
         done(cx, session, Change::Move { tab: self.tab, to: To::Pane { pane: self.pane, index: self.index }, front })
     }
@@ -157,6 +174,7 @@ impl Handle for TabMove {
 /// The pane to split. Without one, a tab that is there splits the pane of its own side.
 fn to_split(it: &PaneSplit, cx: &Cx<'_>) -> Result<(SessionId, PaneId), Refusal> {
     let PaneContent::Move(tab) = &it.content else { return meant_pane(cx, it.pane) };
+    it.pane.map(|pane| with_pane(cx, pane)).transpose()?;
     let session = agents::tab(cx, *tab)?.session;
     let layout = layout(cx, session)?;
     let own_side = || layout.pane_of(*tab).and_then(|pane| layout.side_of(pane)).and_then(|side| sight(cx, session).ok()?.last_used(&layout, side));
@@ -190,10 +208,10 @@ impl Handle for PaneSplit {
 }
 impl Handle for PaneClose {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        about(cx, cx.model.sessions.with_pane(self.pane)?)
+        about(cx, with_pane(cx, self.pane)?)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let session = cx.model.sessions.with_pane(self.pane)?;
+        let session = with_pane(cx, self.pane)?;
         done(cx, session, Change::Join(self.pane))
     }
 }
@@ -218,9 +236,7 @@ impl Handle for PaneFocus {
     }
 }
 fn with_split(cx: &Cx<'_>, split: SplitId) -> Result<SessionId, Refusal> {
-    let mut sessions = cx.model.sessions.sessions.iter().map(|(id, _)| *id);
-    let found = sessions.find(|id| layout(cx, *id).is_ok_and(|layout| layout.side_with(split).is_some()));
-    found.ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {split}.")))
+    with(cx, split, |layout| layout.side_with(split).is_some())
 }
 impl Handle for PaneResize {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {

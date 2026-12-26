@@ -1491,3 +1491,28 @@ fn two_failed_provisional_tabs_leave_no_session() {
     assert!(hand.desk.model().sessions.session(session).is_err());
     assert!(!hand.desk.model().workspace.knows_session(session));
 }
+
+#[test]
+fn a_hidden_pane_is_absent_by_name_and_from_a_mixed_tree() {
+    use deckhand_protocol::command::desk::PaneClose;
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    let (session, tab) = (its.session.unwrap(), its.tab.unwrap());
+    let mut reader = hand.agent(None, Level::Free);
+    let pane = hand.desk.model().sessions.layout(session).unwrap().pane_of(tab).unwrap();
+    on_another_account(&mut hand, its.agent);
+    hand.desk.asks(&mut reader, PaneClose { pane });
+    let said = format!("{:?}", hand.desk.hears(&mut reader));
+    assert!(said.contains(&format!("There is no {pane}.")), "{said}");
+    hand.desk.does(|cx| {
+        put(cx, tab_of(901), session, "sh", None);
+        change(cx, session, Change::Move {
+            tab: tab_of(901),
+            to: To::Edge { pane, at: Direction::Right },
+            front: Front::Shown,
+        }).unwrap();
+    });
+    hand.desk.watch(&mut reader, &[ViewName::Panes]);
+    let shown = drawn(&mut hand.desk, &mut reader, session);
+    assert!(shown.contains("901") && !shown.contains("across"), "{shown}");
+}

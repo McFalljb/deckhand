@@ -326,6 +326,25 @@ fn the_user_sends_the_first_one_now_or_drops_all() {
     it.drops_all().unwrap();
     assert_eq!((it.waits(), it.told()), (vec![], vec![(ids[0], How::Taken), (ids[1], How::Dropped)]));
 }
+/// v1: `claude_ready_after_dialog_says_working`, `claude_ready_needs_both_signals`. What its hooks say and what it says on its own
+/// terminal: whichever of them says that it is not in its line counts.
+#[test]
+fn the_hooks_and_the_terminal_both_have_to_say_that_it_is_idle() {
+    use HeldWhy::{WaitingForUser, Working};
+    let mut it = Seat::new();
+    let said = |it: &mut Seat| {
+        ["", "\x1b]7501;state=blocked:kind=permission\x07", "\x1b]7501;state=working\x07", "\x1b]7501;state=idle\x07"].map(|word| {
+            it.prints(word);
+            it.may()
+        })
+    };
+    assert_eq!(said(&mut it), [None, Some(WaitingForUser), Some(Working), None]);
+    it.turn_begins("x");
+    assert_eq!(said(&mut it), [Some(Working); 4], "its turn runs, whatever it asks there");
+    it.question(true);
+    // (answered: it works on, and its hook has nothing to say of that)
+    assert_eq!(said(&mut it), [Some(WaitingForUser), Some(WaitingForUser), Some(Working), Some(WaitingForUser)]);
+}
 /// One that may be there is typed again only if the user says so, and only where any other could go. Enter never comes behind a paste
 /// that somebody has typed after, and not behind one of another core.
 #[test]
@@ -517,7 +536,7 @@ fn a_turn_that_began_before_enter_isnt_that_of_the_text() {
 #[test]
 fn an_agent_is_idle_once_it_has_been_for_a_while_and_nothing_waits_for_it() {
     const WHILE: Duration = Duration::from_millis(300);
-    let mut it = Seat::new();
+    let mut it = Seat::silent("scripted");
     let waits = |it: &mut Seat, held: Option<HeldId>, name: &str| {
         let name = probe::Notes(name.into());
         it.desk.tries(|cx| {
@@ -527,6 +546,10 @@ fn an_agent_is_idle_once_it_has_been_for_a_while_and_nothing_waits_for_it() {
     };
     let end = |it: &Seat, name: &str| it.desk.model().probe.live(name).map(str::to_string);
     waits(&mut it, None, "a").unwrap();
+    it.later(Duration::from_secs(2));
+    assert_eq!((end(&it, "a"), it.may()), (None, Some(HeldWhy::Starting)));
+    it.prints("\x1b[?2004h");
+    it.begins_talk();
     it.later(WHILE - Duration::from_millis(1));
     assert_eq!(end(&it, "a"), None);
     // Anything in between, and it begins again.

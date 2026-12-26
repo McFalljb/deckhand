@@ -4,7 +4,7 @@ use deckhand_holder_wire::{ChildKey, message::Leave};
 use deckhand_protocol::{
     caller::Caller,
     command::{
-        desk::{DocDecision, SettingSet, UnsavedFate},
+        desk::{DocDecision, RequestCancel, SettingSet, UnsavedFate},
         files::{DiskHasNothing, OnDisk},
     },
     id::{DocId, TabId},
@@ -257,6 +257,32 @@ fn another_version_waits_for_text_and_work() {
         assert_eq!(desk.heard(&mut window), [finished(Refused(ErrorCode::Interrupted))]);
     }
     assert_eq!(stands(&desk), (true, false));
+}
+/// Whoever was told to end has its time to say how far it was, also if another version waits by then. What has begun later is told, too.
+#[test]
+fn giving_way_doesnt_cancel_an_acting_job_twice() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let id = desk.runs(&mut window, "act x; set a 1");
+    desk.asks(&mut window, RequestCancel { request: id });
+    desk.runs(&mut window, "act y; set b 1");
+    desk.heard(&mut window);
+    (0..2).for_each(|_| desk.core.interrupts_work());
+    desk.turn(Event::Deadline);
+    assert_eq!((desk.heard(&mut window), desk.there.0.borrow().cancelled.len()), (vec![], 2));
+    desk.works_in(slot(&desk, "x"), true);
+    assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![finished(Done)], Some("1")));
+}
+/// The disk is full: the next core wouldn't know of what has happened.
+#[test]
+fn an_unpaid_change_is_not_a_quiet_moment() {
+    let mut desk = Desk::new();
+    desk.there.0.borrow_mut().trouble = Some(full());
+    desk.happens(|cx| cx.model.probe.set("owed", "1"));
+    assert!(desk.core.is_at_work());
+    desk.there.0.borrow_mut().trouble = None;
+    desk.later(Duration::from_secs(6));
+    assert_eq!((desk.core.is_at_work(), row(&desk, "owed").as_deref()), (false, Some("1")));
 }
 fn slot(desk: &Desk, job: &str) -> crate::engine::io::Slot {
     let world = desk.there.0.borrow();

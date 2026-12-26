@@ -736,7 +736,8 @@ fn a_goodbye_is_heard() {
 }
 
 /// It becomes another version: nobody says goodbye. The link can be handed on once the holder has read all, and watches over that
-/// one. What it had said of this one doesn't count for that.
+/// one. What it had said of this one doesn't count for that. At the very end it goes on in any case: a holder that hears nothing more takes
+/// that for a crash, and may end what runs.
 #[test]
 fn a_link_is_handed_on_when_all_is_read() {
     let mut desk = Desk::new();
@@ -748,16 +749,16 @@ fn a_link_is_handed_on_when_all_is_read() {
         desk.rounds(holder);
     };
     watches(&mut desk, &mut holder);
-    assert_eq!(desk.link.handed_on().unwrap().unwrap().1, 1);
+    assert_eq!(desk.link.handed_on(), Ok(Some(1)));
     holder.takes();
     desk.tells(1, 5);
     desk.link.becomes("/x/next".into());
     desk.link.leave(None, Some(true));
     desk.rounds(&mut holder);
     assert_eq!(holder.takes(), ["said 1", "keep true", "watch /x/next"]);
-    assert!(!desk.link.has_left() && desk.link.handed_on().is_err());
+    assert!(!desk.link.has_left() && desk.link.handed_on().is_err() && desk.link.link().is_some());
     watches(&mut desk, &mut holder);
-    assert!(desk.link.has_left() && desk.link.handed_on().unwrap().is_some());
+    assert!(desk.link.has_left() && desk.link.handed_on().unwrap().is_some() && desk.link.link().is_some());
     // Another holder has said nothing of it. Without any there is nothing to hand on
     let mut desk = Desk::new();
     let mut holder = desk.attached();
@@ -765,7 +766,7 @@ fn a_link_is_handed_on_when_all_is_read() {
     watches(&mut desk, &mut holder);
     drop(holder);
     (0..4).for_each(|_| desk.round());
-    assert!(matches!(desk.link.handed_on(), Ok(None) | Err(_)));
+    assert!(matches!(desk.link.handed_on(), Ok(None) | Err(_)) && desk.link.link().is_none());
     let mut holder = desk.holder();
     desk.link.0.borrow_mut().pause = Duration::ZERO;
     desk.now = desk.now.after(PAUSE_MOST);

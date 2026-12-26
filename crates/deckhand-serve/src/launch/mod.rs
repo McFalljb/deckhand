@@ -31,7 +31,7 @@ use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
 use crate::{
-    handover::NOT_YET,
+    handover::{HAS_ENDED, NOT_YET},
     versions::{self, trial},
 };
 pub use answers::Found;
@@ -124,12 +124,16 @@ pub fn launch(system: &System, run: &Path, data: &Path, again: bool, until: Inst
     // (whoever gets by this starts something that then finds the other one)
     let path = place.join("launch.lock");
     let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
-    let _one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
-    Launch { system, run, data, place, proof, until, again, version: None, files: None, say }.everything()
+    let one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
+    let mut launch = Launch { system, run, data, place, proof, until, again, version: None, files: None, say };
+    let Some(core) = launch.everything()? else { return Ok(()) };
+    drop(one); // (this one starts nobody any more, and whoever does isn't kept waiting: the holder, if this core crashes)
+    launch.has_it_look(&core)
 }
 
 impl Launch<'_> {
-    fn everything(&mut self) -> Result<(), String> {
+    /// The core that runs already. `None`: it was started.
+    fn everything(&mut self) -> Result<Option<Found>, String> {
         if let Manager::Launchd { launchctl } = &self.system.manager {
             launchd::clean_up(self.system, launchctl, self.run, &self.place, self.until);
         }
@@ -140,46 +144,44 @@ impl Launch<'_> {
         if let Err(why) = self.ends_what_is_left(Part::Holder, holder) {
             (self.say)(why);
         }
-        // (nothing that takes time comes between this look and what is said of it)
-        let Some(core) = answers::core(&self.proof, &self.place)? else { return self.start(Part::Core).map(drop) };
-        // (`None`: it is the one that is to run, or it isn't installed, and somebody has started it by hand)
-        let cores = Cores::of(self.data);
-        let next = versions::that_runs(&cores, core.pid).and_then(|runs| Some((cores.choice().ok().flatten()?.comes_after(&runs)?.to_owned(), runs)));
-        let Some((next, runs)) = next else {
-            (self.say)(format!("the core runs already (process {})", core.pid));
-            return Ok(());
-        };
-        self.has_it_give_way(&core, &runs, &next)
+        let core = answers::core(&self.proof, &self.place)?;
+        if core.is_none() {
+            self.start(Part::Core)?;
+        }
+        Ok(core)
     }
 
-    /// Tells the core that serves to look at what is chosen, and says what comes of it. It decides by itself ([`crate::handover`]), and if
-    /// it stays, that is no error, and nobody ends it.
-    fn has_it_give_way(&mut self, core: &Found, before: &str, next: &str) -> Result<(), String> {
-        let why = self.place.join(NOT_YET);
-        let _ = std::fs::remove_file(&why); // (it can be about another version)
-        let (is_told, mut since) = (answers::tell(core, libc::SIGHUP), None);
+    /// Tells the core that answers to look at what is chosen, and says what comes of it. It knows best which version it is and what is in
+    /// the way ([`NOT_YET`]), and if it stays, that is no error, and nobody ends it. **From here on nobody is started, either:** the holder
+    /// does that for one that crashed, and a stop stays a stop.
+    fn has_it_look(&mut self, core: &Found) -> Result<(), String> {
+        let (path, cores) = (self.place.join(NOT_YET), Cores::of(self.data));
+        let who = |it: &Found| (it.pid, it.born, versions::that_runs(&cores, it.pid));
+        let (before, mut since) = (who(core), None);
+        let _ = std::fs::remove_file(&path); // (it is about an earlier look)
+        let until = if answers::tell(core, libc::SIGHUP) { self.until } else { Instant::now() };
         loop {
             let now = Instant::now();
-            let is_over = !is_told || now >= self.until;
-            // (the word of the one that has just gone can be there still, so whoever answers counts more. And most of what is in the way
-            // is gone in no time)
-            let said = std::fs::read_to_string(&why).ok().filter(|said| !said.is_empty() && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
-            let found = answers::core(&self.proof, &self.place)?;
-            match (found.as_ref().and_then(|core| versions::that_runs(&Cores::of(self.data), core.pid)), found) {
-                (Some(runs), Some(now)) if runs != before => {
-                    (self.say)(format!("the core gave its place to version {runs} (process {})", now.pid));
-                    self.says_what_is_on_trial(&runs, &Started::Child(now.pid), &self.place.join("core.log"));
+            // (a line, so one without an end is still being written. What is in the way is gone in no time mostly, and the word of one that
+            // has just gone can be there still: so whoever answers counts more)
+            let said = std::fs::read_to_string(&path).ok().filter(|said| said == "\n" || said.ends_with('\n') && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
+            match answers::core(&self.proof, &self.place)?.as_ref().map(who) {
+                Some(now) if now != before => {
+                    let (pid, _, runs) = now;
+                    let runs = runs.unwrap_or_else(|| "that isn't installed".into());
+                    (self.say)(format!("the core gave its place to version {runs} (process {pid})"));
+                    self.says_what_is_on_trial(&runs, &Started::Child(pid), &self.place.join("core.log"));
                     return Ok(());
                 }
-                // What it says is about this one, or it says nothing in time
-                (_, Some(_)) if said.is_some() || is_over => {
-                    let said = said.unwrap_or_else(|| format!("version {next} hasn't taken over yet, and may only need more time"));
-                    (self.say)(format!("the core runs already (process {}), of version {before}. {said}", core.pid));
+                Some(_) if said.is_some() || now >= until => {
+                    let said = said.unwrap_or_else(|| "It doesn't say yet whether another version is to run, and may only need more time".into());
+                    (self.say)(format!("the core runs already (process {})\n{said}", core.pid).trim_end().replace('\n', ". "));
                     return Ok(());
                 }
-                // It was counted, and then it ended all the same: whoever starts a core has one that works
-                (_, None) if process::life(core.pid, core.born) == process::Life::Ended => return self.start(Part::Core).map(drop),
-                (_, None) if is_over => return Err(format!("the core (process {}) gives its place to version {next}, but that doesn't answer yet. It goes on, and may only need more time", core.pid)),
+                None if said.as_deref() == Some(HAS_ENDED) || now >= until => {
+                    let how = if process::life(core.pid, core.born) == process::Life::Ended { "has ended" } else { "is about to become another one" };
+                    return Err(format!("the core (process {}) {how}, and nobody answers. Launch again", core.pid));
+                }
                 _ => std::thread::sleep(Duration::from_millis(10)),
             }
         }

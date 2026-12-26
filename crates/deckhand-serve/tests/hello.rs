@@ -55,7 +55,7 @@ use deckhand_protocol::{
 };
 use deckhand_serve::{
     holder::{self, Looks, There},
-    link::{Around, ByteStream, Door, End, Links, Parts, Way, serve, the_lock},
+    link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock},
 };
 use serde_json::{Value, json};
 
@@ -257,12 +257,11 @@ impl Home {
                     window,
                     large_view: FRAME_BYTES_MAX as usize,
                 }),
-                around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: Box::new(|_| Way::Stays(None)), holder },
+                around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder },
                 last: Box::new(move |within| {
                     lasts.lock().unwrap().push(within);
                     true
                 }),
-                ends: Box::new(|_, _| Ok(())),
             })
         })
     }

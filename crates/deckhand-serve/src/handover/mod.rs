@@ -23,7 +23,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc::channel},
     thread,
     time::{Duration, Instant},
 };
@@ -40,7 +40,7 @@ use crate::{
     io::logs,
     launch::system::System,
     link::Links,
-    serve::{is_to_look, look_again},
+    serve::look_again,
     versions::{
         self,
         trial::{self, About, Not, Step, ask},
@@ -48,7 +48,8 @@ use crate::{
 };
 pub use judge::{LIMITS, Limits};
 use judge::{Verdict, judge};
-pub use way::{At, GivesWay, NOT_YET};
+pub(crate) use way::At;
+pub use way::{GivesWay, HAS_ENDED, NOT_YET};
 
 /// Where the new core finds what it is handed. **This never changes:** each is another version than the one before it.
 const LOCK_AT: RawFd = 3;
@@ -76,11 +77,11 @@ pub fn handed_on(data: &Path) -> Option<(File, Option<OwnedFd>)> {
 
 /// For a core that has its lock and has begun nothing else. If another version is on trial, this process becomes that, and this
 /// never comes back. If it does, this core serves. An error: it was counted, and this process couldn't become it. That is a death
-/// like any other, so this one ends. What is left of the time to wait for a holder ([`FIRST`]).
-pub fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) -> Result<Duration, String> {
+/// like any other, so this one ends. What is left of the time to wait for a holder ([`FIRST`]), and what it knows of the next one.
+pub(crate) fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) -> Result<(Duration, At), String> {
     let mut left = FIRST;
     let choice = Cores::of(data).choice().ok().flatten().filter(|choice| versions::that_is_this(data).as_ref() == Some(&choice.current));
-    let Some((choice, version)) = choice.as_ref().and_then(|choice| Some((choice, choice.on_trial()?))) else { return Ok(left) };
+    let Some((choice, version)) = choice.as_ref().and_then(|choice| Some((choice, choice.on_trial()?))) else { return Ok((left, At::Rests(String::new()))) };
     let not = match comes(system, run, data, version, &mut left) {
         Ok((words, link)) => {
             let error = becomes(&words, lock, link, system.trial.answers_within, None);
@@ -90,8 +91,10 @@ pub fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) ->
     };
     HEARS.into_iter().for_each(process::let_through);
     logs::say(&format!("version {version} is on trial, but {} serves: {}", choice.current, turns_down(data, version, not)));
-    is_to_look(); // (it was asked just now, so not once more when this core begins)
-    Ok(left)
+    // (as if it was asked just now, so that isn't done again if it is still the one that was chosen)
+    let (tell, answer) = channel();
+    let _ = tell.send(Err("it couldn't when this core began".to_string().into()));
+    Ok((left, At::Asks(version.into(), answer)))
 }
 
 /// Writes down what it costs that version that it can't come. Why, for the log.
@@ -132,12 +135,12 @@ fn comes(system: &System, run: &Path, data: &Path, version: &str, left: &mut Dur
     link.notes().iter().for_each(|line| logs::say(line));
     let there = there?;
     match there {
-        Some((_, wire)) => about.speaks(wire)?,
+        Some(wire) => about.speaks(wire)?,
         // (that may be what the new version mends)
         None => logs::say("there is no session holder that could watch over the next core"),
     }
     trial::counts(data, version)?;
-    Ok((words, there.map(|(link, _)| link)))
+    Ok((words, link.link()))
 }
 
 /// If this comes back, that went wrong, and nothing that this process has open is what it was.
@@ -152,6 +155,9 @@ fn becomes(words: &[CString], lock: &File, link: Option<RawFd>, within: Duration
         libc::alarm(within.as_secs().max(1) as libc::c_uint);
         let above = |fd: RawFd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, LINK_AT + 1);
         let (lock, link) = (above(lock.as_raw_fd()), link.map(above));
+        if link.is_none() {
+            libc::close(LINK_AT); // (whatever has that number would be taken for a link)
+        }
         if libc::dup2(lock, LOCK_AT) != -1 && link.is_none_or(|link| libc::dup2(link, LINK_AT) != -1) {
             let _ = files.map(fd::may_open_only); // (last of all: these numbers can be above that)
             libc::execv(pointers[0], pointers.as_ptr());

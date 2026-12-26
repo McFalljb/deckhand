@@ -2,17 +2,15 @@
 //! ([`crate::holder`]).
 
 use std::{
-    cell::RefCell,
     path::{Path, PathBuf},
     ptr,
-    rc::Rc,
     sync::atomic::{AtomicBool, AtomicPtr, Ordering},
     time::{Duration, Instant},
 };
 
 use deckhand_core::{
     engine::{
-        Core, Setup,
+        Setup,
         io::{Found, Storage},
     },
     model::place::Place,
@@ -70,12 +68,12 @@ pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<
     };
     let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
     logs::mistakes_say_where();
-    let waits = if goes_on { holder::FIRST } else { handover::gives_its_place(system, run, data, &lock)? };
+    let (waits, at) = if goes_on { (holder::FIRST, At::Rests(String::new())) } else { handover::gives_its_place(system, run, data, &lock)? };
     let trial = Trial::begins(system, run, data, goes_on)?;
     let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
     link::serve(run, lock, |links| {
         tell_the_loop_of_signals(links.waker());
-        let ends_well = move || trial.iter().for_each(Trial::ends_well);
+        let ends_well = || trial.iter().for_each(Trial::ends_well);
         let about = about(system, run, data)?;
         let mut store = Store::of(data);
         let found = store.load()?;
@@ -100,19 +98,12 @@ pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<
         let world = World { store, found, workers: workers.clone(), logs: Logs::new(data, run), bus: links.clone(), holder: holder.clone() };
         let ends = workers.clone();
         let (limits, waker, this) = (system.trial, links.waker(), that_is_this(data));
-        let way = GivesWay { limits, run: run.into(), data: data.into(), this, holder: holder.clone(), workers: workers.clone(), waker, files, at: At::Rests(None) };
-        let way = Rc::new(RefCell::new(way));
-        let looks = way.clone();
-        let gives_way = Box::new(move |core: &mut Core| looks.borrow_mut().looks(core));
+        let gives_way = Some(GivesWay { limits, run: run.into(), data: data.into(), this, holder: holder.clone(), workers: workers.clone(), waker, files, trial, at });
         Ok(Parts {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
             around: Around { now: || Moment(machine::awake()), ended: Box::new(move || workers.take()), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder) },
             last: Box::new(move |within| ends.end(within)),
-            ends: Box::new(move |lock, is_through| {
-                ends_well();
-                way.borrow().ends(lock, is_through)
-            }),
         })
     })
 }
@@ -192,7 +183,7 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let own = data.to_str().and_then(|data| Place::new(data).ok()).ok_or_else(|| format!("{} can't hold Deckhand's data", data.display()))?;
     let target = Target::HERE.map(|target| target.to_string()).unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
     let (os, arch) = target.split_once('-').expect("each has both");
-    let version = that_is_this(data);
+    let (version, choice) = (that_is_this(data), Cores::of(data).choice().ok().flatten());
     let socket = run_v2(run).join(CORE_SOCKET);
     let socket = socket.to_str().ok_or_else(|| format!("{} isn't text", socket.display()))?;
     let lingers = |loginctl: &Path| matches!(systemd::linger(system, loginctl, Instant::now() + LINGER_WAIT), Linger::On);
@@ -205,9 +196,9 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
         arch: Line::cleaned(arch),
         version: Some(Line::cleaned(VERSION)),
         managed: version.is_some(),
-        // (what is chosen it hears before its first turn, and whenever that may have changed: `GivesWay::looks`)
-        failed_version: None,
-        is_tried: false,
+        // (and whenever that may have changed it hears so: `GivesWay::looks`)
+        failed_version: choice.as_ref().and_then(|choice| failed_version(choice, version.as_deref())),
+        is_tried: choice.zip(version.as_ref()).is_some_and(|(choice, version)| choice.is_tried(version)),
         installed: version.map(|version| Line::cleaned(&version)),
         temporary: temporary(std::env::temp_dir()),
         socket: Place::new(socket).map_err(|_| format!("{socket} can't be a socket"))?,
@@ -220,7 +211,8 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
 
 #[cfg(test)]
 mod tests {
-    use deckhand_os::places::{CHANCES, Trial as Tried};
+    use deckhand_files::programs;
+    use deckhand_os::places::{CHANCES, CHOICE, CHOSEN, Trial as Tried};
 
     use super::*;
 
@@ -232,6 +224,21 @@ mod tests {
         assert_eq!(failed_version(&failed, Some(&two)), None, "it runs just now, and nobody knows yet");
         assert_eq!(failed_version(&Choice { turned_away: Some(two.clone()), ..failed.clone() }, Some(&one)), None, "the user turned away from it");
         assert_eq!(failed_version(&Choice { trial: Some(Tried { version: two, tries: 1 }), ..failed }, Some(&one)), None, "it has a chance left");
+    }
+    /// Also if it was turned down just before, when this core began: nobody asks it again.
+    #[test]
+    fn a_core_knows_from_its_beginning_which_version_failed() {
+        let folder = tempfile::tempdir().unwrap();
+        let cores = Cores::of(folder.path());
+        cores.make().unwrap();
+        let trial = Some(Tried { version: "2.0.0-ba9876543210".into(), tries: CHANCES });
+        let choice = Choice { current: "1.0.0-0123456789ab".into(), previous: None, turned_away: None, trial };
+        let links: Vec<_> = choice.links().into_iter().filter_map(|(name, version)| Some((name, format!("../{}", version?)))).collect();
+        let next = programs::links(cores.folder(), CHOICE, &links).unwrap();
+        programs::switch(&cores.folder().join(CHOSEN), next.as_ref()).unwrap();
+        // (no program of the system's is asked anything)
+        let system = System { manager: Manager::Launchd { launchctl: "/nowhere".into() }, ..System::here() };
+        assert_eq!(about(&system, folder.path(), folder.path()).unwrap().failed_version, Some(Line::cleaned("2.0.0")));
     }
     /// v1's `wt_homes`: what is above either of them is above the home folder.
     #[test]

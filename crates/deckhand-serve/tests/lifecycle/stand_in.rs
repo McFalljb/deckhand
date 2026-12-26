@@ -18,7 +18,7 @@ use deckhand_os::framed::{Framed, Unreadable};
 use deckhand_os::places::{self, Account, Cores};
 use deckhand_os::{lock, poll, sock};
 use deckhand_serve::command::{Wish, obey};
-use deckhand_serve::handover::{LIMITS, Limits, Trial};
+use deckhand_serve::handover::{LIMITS, Limits, NOT_YET, Trial};
 use deckhand_serve::launch;
 use deckhand_serve::launch::system::{Manager, Names, System};
 use deckhand_serve::versions::Users;
@@ -140,7 +140,7 @@ pub fn system(data: &Path) -> System {
     let [answers_within, goes_on, asks_every] =
         serde_json::from_value(orders["trial"].clone()).map_or([LIMITS.answers_within, LIMITS.goes_on, LIMITS.asks_every], |all: [u64; 3]| all.map(Duration::from_millis));
     let works_most = orders["works_most"].as_u64().map_or(LIMITS.works_most, Duration::from_millis);
-    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every, works_most, ..LIMITS } }
+    System { names, account, manager, is_left_over, limit: Duration::from_millis(orders["limit"].as_u64().unwrap()), trial: Limits { answers_within, goes_on, asks_every, works_most } }
 }
 
 /// The test says whose login has ended.
@@ -155,8 +155,9 @@ fn is_left_over(system: &System, peer: &AuditToken) -> bool {
 // ---- the core
 
 static TOLD_TO_END: AtomicBool = AtomicBool::new(false);
-extern "C" fn told_to_end(_: libc::c_int) {
-    TOLD_TO_END.store(true, Ordering::Relaxed);
+static TOLD_TO_LOOK: AtomicBool = AtomicBool::new(false);
+extern "C" fn told(signal: libc::c_int) {
+    if signal == libc::SIGHUP { &TOLD_TO_LOOK } else { &TOLD_TO_END }.store(true, Ordering::Relaxed);
 }
 
 /// What the orders say of this version, or else of all. `all`: a word there. For one version it is that with an `s`.
@@ -226,9 +227,11 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
         }
         _ => panic!("no core does {how:?}"),
     }
-    let told: extern "C" fn(libc::c_int) = told_to_end;
-    // SAFETY: the handler only sets a flag.
-    unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
+    let told: extern "C" fn(libc::c_int) = told;
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only sets a flag.
+        unsafe { libc::signal(signal, told as libc::sighandler_t) };
+    }
     let say_it = &mut |line: String| println!("{line}");
     if matches!(launch::reach_holder(run, say_it), Ok(None)) {
         launch::start_holder(&system(data), run, data, None, Instant::now() + crate::rig::SOON, say_it).unwrap();
@@ -245,6 +248,9 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
         let ready = poll::wait(&wants, Some(Duration::from_millis(50))).unwrap();
         if ready.iter().any(|it| it.name == 0) {
             drop(sock::accept(&listener));
+        }
+        if TOLD_TO_LOOK.swap(false, Ordering::Relaxed) {
+            std::fs::write(place.join(NOT_YET), "\n").unwrap(); // (it is always the one that is to run)
         }
         if ready.iter().any(|it| it.name == 1) && next(&mut holder).is_none() {
             ended(data, 0) // the holder has said its last word, or was killed

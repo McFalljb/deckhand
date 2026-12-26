@@ -44,9 +44,16 @@ type Step = (libc::c_long, u64);
 
 /// Runs a program and kills it before its step number `last`, whichever of its threads does that. If it came to its end before
 /// that: all of its steps.
+pub fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
+    follow(command, last, false)
+}
+/// The same, and its end is where it becomes another program: there it is killed, too.
+pub fn kill_before_it_changes(command: &mut Command, last: usize) -> Option<Vec<Step>> {
+    follow(command, last, true)
+}
 #[expect(clippy::disallowed_methods, reason = "it only asks to be traced")]
 #[expect(clippy::zombie_processes, reason = "it is waited for as whoever traces it has to")]
-pub fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
+fn follow(command: &mut Command, last: usize, until_it_changes: bool) -> Option<Vec<Step>> {
     // SAFETY: one system call, which has no conditions.
     unsafe { command.pre_exec(|| if libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }) };
     let child = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -69,6 +76,11 @@ pub fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
     let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL | libc::PTRACE_O_TRACECLONE | libc::PTRACE_O_TRACEEXEC;
     // SAFETY: as above.
     assert_eq!(unsafe { libc::ptrace(libc::PTRACE_SETOPTIONS, pid, 0, options) }, 0);
+    let kill = || {
+        // SAFETY: as above. Nobody has waited for its end yet.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        while !matches!(wait(), (its, status) if its == pid && !libc::WIFSTOPPED(status)) {}
+    };
     let mut steps = vec![];
     let mut threads = BTreeSet::from([pid]);
     go_on(pid, 0);
@@ -81,6 +93,10 @@ pub fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
             continue;
         }
         let signal = libc::WSTOPSIG(status);
+        if until_it_changes && status >> 16 == libc::PTRACE_EVENT_EXEC {
+            kill();
+            return Some(steps);
+        }
         if signal != libc::SIGTRAP | 0x80 {
             // a new thread stands still at first, one that begins another has a word of its own, and everything else is a signal
             // for it, which it gets
@@ -100,9 +116,7 @@ pub fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
         let entry = unsafe { about.u.entry };
         if is_a_step(entry.nr as libc::c_long, entry.args[2]) {
             if steps.len() == last {
-                // SAFETY: as above. Nobody has waited for its end yet.
-                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-                while !matches!(wait(), (its, status) if its == pid && !libc::WIFSTOPPED(status)) {}
+                kill();
                 return None;
             }
             steps.push((entry.nr as libc::c_long, entry.args[0]));
@@ -161,6 +175,13 @@ impl State {
 pub fn trial(data: &Path, step: trial::Step) {
     let its = Cores::of(data).choice().unwrap().unwrap().trial.unwrap();
     trial::does(data, &its.version, step).unwrap();
+}
+
+/// As if the one on trial had been tried so often.
+pub fn was_tried(rig: &Rig, tries: u8) {
+    while let Some((_, now)) = rig.trial().filter(|(_, now)| *now != tries) {
+        trial(&rig.data, if now > tries { trial::Step::StartedForNothing } else { trial::Step::Starts });
+    }
 }
 
 /// The folder that is tried on, and three packages.

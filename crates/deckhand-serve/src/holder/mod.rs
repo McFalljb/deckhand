@@ -39,6 +39,7 @@ use deckhand_os::{
 use rustix::process::Pid;
 
 use crate::{io::HolderLink, link::Links};
+pub(crate) use look::beside;
 use look::{Looked, Looking};
 pub use look::{Looks, Not, There, looks};
 
@@ -219,9 +220,9 @@ impl Link {
     }
 
     /// For a core that is about to become the program that this was made with, instead of all else: has the holder watch for that one
-    /// from now on. Its link, which goes on to that program, and the version of the wire. `None`: there is no holder, and none can be
+    /// from now on. The version of the wire on its link, which goes on to that program. `None`: there is no holder, and none can be
     /// started. An error: one is there, or may be, and can't be used now.
-    pub fn watches_the_next(&self, most: Duration) -> Result<Option<(RawFd, u32)>, String> {
+    pub fn watches_the_next(&self, most: Duration) -> Result<Option<u32>, String> {
         let (late, clients) = (now().after(most), self.0.borrow().clients.clone());
         let sleeps = |most, want: Option<Want<'_, ()>>| clients.wait(most, want);
         let cant = |e: io::Error| format!("nothing can be waited for: {e}");
@@ -240,14 +241,19 @@ impl Link {
         }
     }
 
-    /// What a core that becomes another program gives that one of this: as with [`Self::watches_the_next`].
-    pub fn handed_on(&self) -> Result<Option<(RawFd, u32)>, String> {
+    /// Whether this can go on to another program now: as with [`Self::watches_the_next`].
+    pub fn handed_on(&self) -> Result<Option<u32>, String> {
         let all = self.0.borrow();
         match &all.state {
-            State::Attached(it) if all.is_watched => Ok(Some((it.link.as_fd().as_raw_fd(), it.wire))),
+            State::Attached(it) if all.is_watched => Ok(Some(it.wire)),
             State::Apart { .. } if !all.is_away => Ok(None),
             _ => Err("the session holder can't watch over it now".into()),
         }
+    }
+    /// What goes on to that program at the very end, whatever the holder has said to it by then: it reads what it was told, and with
+    /// nothing handed on it would take this for a crash. `None`: there is no holder.
+    pub fn link(&self) -> Option<RawFd> {
+        self.0.borrow_mut().state.link().map(|link| link.as_fd().as_raw_fd())
     }
     /// The core is about to become this program.
     pub fn becomes(&self, program: String) {

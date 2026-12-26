@@ -418,9 +418,9 @@ impl Life {
     pub fn wait(&self, id: u64) -> &Wait {
         &self.waits[&id]
     }
-    /// The jobs that do more than look, and have begun or are to.
-    pub fn acting(&self) -> impl Iterator<Item = u64> {
-        self.waits.iter().filter(|(_, wait)| wait.effect > Effect::Looks && matches!(wait.on, Held::Queued { .. } | Held::Running(_))).map(|(id, _)| *id)
+    /// The jobs that do more than look, and have begun or are to. And whether they were told to end.
+    pub fn acting(&self) -> impl Iterator<Item = (u64, bool)> {
+        self.waits.iter().filter(|(_, wait)| wait.effect > Effect::Looks && matches!(wait.on, Held::Queued { .. } | Held::Running(_))).map(|(id, wait)| (*id, wait.why.is_some()))
     }
     pub fn late(&self, now: Moment) -> Vec<u64> {
         self.waits.iter().filter(|(_, wait)| wait.is_late(now)).map(|(id, _)| *id).collect()

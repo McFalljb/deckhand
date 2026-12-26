@@ -98,13 +98,15 @@ impl Core {
     pub fn has_unsaved(&self) -> bool {
         self.model.docs.unsaved().next().is_some()
     }
-    /// A worker does something that shouldn't be cut short, or is about to.
+    /// A worker does something that shouldn't be cut short, or is about to. Or something is still to be stored: the next core wouldn't
+    /// know of it.
     pub fn is_at_work(&self) -> bool {
-        self.life.acting().next().is_some()
+        self.life.acting().next().is_some() || self.is_owed_something()
     }
-    /// All of that is cancelled, and whoever asked for it hears so.
+    /// All that isn't cancelled yet is, and whoever asked for it hears so. (To cancel something twice takes away its time to say how far it
+    /// was.)
     pub fn interrupts_work(&mut self) {
-        for wait in self.life.acting().collect::<Vec<_>>() {
+        for (wait, _) in self.life.acting().filter(|(_, is_told)| !is_told).collect::<Vec<_>>() {
             self.stop(wait, Refusal::new(ErrorCode::Interrupted, "Another version of Deckhand takes over, and this took too long."));
         }
     }

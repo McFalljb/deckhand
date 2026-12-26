@@ -49,6 +49,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_launch_doesnt_undo_a_stop", a_launch_doesnt_undo_a_stop),
     ("one_that_cant_work_here_is_never_started", one_that_cant_work_here_is_never_started),
     ("while_nobody_can_count_the_current_one_serves", while_nobody_can_count_the_current_one_serves),
+    ("what_is_chosen_while_a_core_begins_is_seen_when_it_serves", what_is_chosen_while_a_core_begins_is_seen_when_it_serves),
     ("without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt", without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt),
     ("if_the_current_one_cant_start_the_one_on_trial_does_without_it", if_the_current_one_cant_start_the_one_on_trial_does_without_it),
     ("what_the_user_has_left_meanwhile_isnt_started", what_the_user_has_left_meanwhile_isnt_started),
@@ -388,6 +389,19 @@ fn while_nobody_can_count_the_current_one_serves() {
     });
 }
 
+/// It has asked one version what it is, and has turned that away. So what it was told of before it could hear anything is another one.
+fn what_is_chosen_while_a_core_begins_is_seen_when_it_serves() {
+    let (rig, _, two) = with_two();
+    rig.play(json!({ "checks": { &two: "waits" }, "trial": LONG_TRIAL }));
+    let _core = Core::new(&rig);
+    rig.wait_until("its check runs", || rig.processes().iter().any(|(_, arguments)| arguments.ends_with(" check")));
+    let three = rig.install(&rig.package("three"));
+    fs::write(rig.data.join("go-on"), "").unwrap();
+    waits_for(&rig, &three);
+    assert_eq!((rig.trial(), rig.starts().len()), (tried(&three, 1), 3));
+    all_is_well(&rig, &[1]);
+}
+
 /// If there is none and none can be started, that may be what the new version mends.
 fn without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt() {
     let rig = Rig::new();
@@ -546,10 +560,7 @@ pub fn killed_at_any_step_on_trial(tries: u8) {
     let (mut step, mut kills, mut counted) = (usize::from(tries), 0, 0);
     loop {
         assert!(step < 400, "it never comes to its end");
-        while rig.trial() != tried(&two, 0) {
-            deckhand_serve::versions::use_previous(&rig.data, None).unwrap();
-        }
-        (0..tries).for_each(|_| crate::steps::trial(&rig.data, deckhand_serve::versions::trial::Step::Starts));
+        crate::steps::was_tried(&rig, tries);
         rig.play(json!({ "cores": { &two: "serves once" }, "trial": LONG_TRIAL }));
         let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step).is_some();
         rig.play(json!({ "cores": {} }));

@@ -63,25 +63,31 @@ pub(super) struct Looked {
     pub found: Result<Option<There>, Not>,
     pub notes: Vec<String>,
 }
+/// Has a thread of its own do this. `waker`: told at the end, also if it breaks off, or never begins.
+pub(crate) fn beside<T: Send + 'static>(name: &str, waker: Waker, does: impl FnOnce() -> T + Send + 'static) -> io::Result<Receiver<T>> {
+    struct WakesAtTheEnd(Waker);
+    impl Drop for WakesAtTheEnd {
+        fn drop(&mut self) {
+            self.0.wake();
+        }
+    }
+    let (wakes, (to, from)) = (WakesAtTheEnd(waker), mpsc::channel());
+    thread::Builder::new().name(name.into()).spawn(move || {
+        let (_wakes, to) = (wakes, to);
+        let _ = to.send(does()); // (an error: this core has ended)
+    })?;
+    Ok(from)
+}
 /// A look that is under way.
 pub(super) struct Looking(Receiver<Looked>);
 impl Looking {
-    /// `waker`: told at the end, also if whoever looks breaks off.
     pub fn begin(looks: Looks, starts: bool, waker: Waker) -> io::Result<Self> {
-        struct WakesAtTheEnd(Waker);
-        impl Drop for WakesAtTheEnd {
-            fn drop(&mut self) {
-                self.0.wake();
-            }
-        }
-        let (wakes, (to, from)) = (WakesAtTheEnd(waker), mpsc::channel());
-        thread::Builder::new().name("the session holder".into()).spawn(move || {
-            let (_wakes, to) = (wakes, to);
+        let looks = move || {
             let mut notes = vec![];
             let found = looks(starts, &mut |line| notes.push(line));
-            let _ = to.send(Looked { found, notes }); // (an error: this core has ended)
-        })?;
-        Ok(Self(from))
+            Looked { found, notes }
+        };
+        beside("the session holder", waker, looks).map(Self)
     }
     pub fn end(&self) -> Option<Looked> {
         match self.0.try_recv() {

@@ -379,9 +379,10 @@ pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
     Table(shown.map(|(ask, question)| (*ask, row(*ask, question))).collect())
 }
 
-/// Why the last change isn't on the disk.
+/// Why the last change isn't on the disk, and which version of Deckhand didn't work here.
 pub(crate) fn in_status(see: &See<'_>, status: &mut StatusView) {
     status.not_saved = see.model.engine.not_saved().map(|why| see.line(why));
+    status.failed_version = see.model.engine.setup().failed_version.clone();
 }
 
 fn answered() -> Refusal {

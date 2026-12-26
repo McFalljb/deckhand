@@ -21,7 +21,7 @@ use deckhand_protocol::{
     view::RecentFolder,
 };
 
-use super::{Held, Leads, Looked, Reading, Workspace, checkouts, git, projects, unsaved_in};
+use super::{Held, Leads, Looked, Reading, Workspace, checkouts, find, git, projects, tree, unsaved_in};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked, UnitNo, Warning,
@@ -242,6 +242,7 @@ impl Step for LooksAt {
         let found = came.unwrap_or_else(|why| self.looks.clone().nothing(&why));
         note(cx, &found, self.all);
         projects::settle(cx);
+        tree::settle(cx);
         checkouts::is_over(cx, &self.looks);
         if let Some((reading, end)) = self.ends {
             checkouts::want(cx, |_| true);
@@ -304,6 +305,9 @@ pub fn glance(cx: &mut Cx<'_>) {
     if last.is_none_or(|last| cx.now().mono.since(last) >= BETWEEN) {
         look_at_all(cx);
     }
+    // (a folder that nobody can watch shows by this what became of it)
+    tree::again(cx, |_| true);
+    find::again(cx, |_| true);
 }
 
 impl Handle for ProjectRescan {

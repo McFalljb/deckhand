@@ -9,6 +9,7 @@ use deckhand_protocol::{
         agents::Tone,
         desk::{Done, TokenCopyControl},
     },
+    environment::{SOCKET, TOKEN},
     error::{ErrorCode, Refusal},
     message::{CallWhat, CopySecret, CoreMessage, Toast},
     number::Count,
@@ -16,10 +17,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::{
-        Cx, Handle, Outcome, Step, on,
-        tokens::{self, SOCKET, TOKEN},
-    },
+    engine::{Cx, Handle, Outcome, Step, on, tokens},
     limits::CONTROL_TOKENS_MAX,
 };
 

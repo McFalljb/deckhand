@@ -74,6 +74,25 @@ fn it_waits_longer_each_time_and_gives_up_at_the_sixth_failure() {
     assert!(t.is_open(core) && starts(&t, asked) == [0], "one that is there isn't disturbed");
 }
 
+/// A core that keeps crashing gives its place to a newer version, which somebody has chosen because of that. So that one has all its
+/// tries, also with a holder that has given up. The same one again doesn't get them by saying its name.
+#[test]
+fn a_core_that_names_another_program_begins_with_no_failures() {
+    let (mut t, core) = watched();
+    t.hang_up(core);
+    t.pass(s(3600));
+    let core = attach(&mut t);
+    let status = |t: &mut Run| window(t, Supervise::Status);
+    assert_eq!(status(&mut t), Supervision { attached: true, failures: 6, gave_up: true, previous: false });
+    let said = t.ask(core, &ToHolder::Supervise(Supervise::Watch { program: "/newer" }));
+    let none = Supervision { attached: true, failures: 0, gave_up: false, previous: false };
+    assert!(matches!(said[..], [News::Supervision(said)] if said == none), "{said:?}");
+    let gone = t.world.now;
+    t.hang_up(core);
+    t.pass(s(3600));
+    assert_eq!((starts(&t, gone).len(), status(&mut t).failures), (5, 6));
+}
+
 #[test]
 fn one_that_couldnt_be_started_has_failed_at_once() {
     let (mut t, core) = watched();

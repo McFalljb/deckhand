@@ -54,7 +54,7 @@ impl Moment {
 }
 
 /// The wire versions a program speaks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Versions {
     pub oldest: u32,
     pub newest: u32,

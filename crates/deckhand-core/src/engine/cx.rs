@@ -3,7 +3,7 @@
 use std::{
     any::Any,
     cell::Cell,
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fmt::{Debug, Display},
     rc::Rc,
     sync::Arc,
@@ -12,7 +12,7 @@ use std::{
 
 use deckhand_holder_wire::{
     ChildKey,
-    launch::Launch,
+    launch::{Launch, Role},
     message::{Fault, ToHolder},
 };
 use deckhand_protocol::{
@@ -200,6 +200,8 @@ pub(super) struct Turn {
     pub to_clients: Vec<(LinkId, ForClient)>,
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
+    /// See `Cx::watches`.
+    pub watches: Option<BTreeSet<Place>>,
     /// After the answer.
     pub streams: Vec<(Option<LinkId>, Channel, Arc<[u8]>)>,
     /// Which links end, and why.
@@ -224,6 +226,7 @@ impl Turn {
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
             || self.ends.is_some()
+            || self.watches.is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.to_clients.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves, and so how well this unit has to be stored.
@@ -416,6 +419,10 @@ impl Cx<'_> {
     pub fn lasts(&mut self) {
         self.turn.lasts = true;
     }
+    /// From now on somebody wants to hear when something changes in these folders, and in no others. Only `workspace` calls this.
+    pub fn watches(&mut self, folders: BTreeSet<Place>) {
+        self.turn.watches = Some(folders);
+    }
     /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
     /// `terminal` can call this, and only for what neither starts a child nor lets it go.
     pub fn tell_holder(&mut self, _: terminal::Sole, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
@@ -429,7 +436,12 @@ impl Cx<'_> {
     }
     /// Starts this child, once its key is on the drive. Only `launch` can call this.
     pub fn start_child(&mut self, _: launch::Sole, child: ChildKey, launch: Launch) -> Result<(), Fault> {
-        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)
+        let is_terminal = matches!(launch.role, Role::Terminal(_));
+        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)?;
+        if is_terminal {
+            terminal::starts_with(self, child, None);
+        }
+        Ok(())
     }
     /// The holder forgets this child, and ends it if it runs: once it is stored that nobody wants it. Only `launch` can call this.
     pub fn release_child(&mut self, _: launch::Sole, child: ChildKey) {
@@ -466,7 +478,7 @@ impl Cx<'_> {
         it.until = None;
         it.waits_no_more();
         if it.caller.is_some() {
-            (it.caller, it.events) = (None, None);
+            (it.caller, it.events, it.views) = (None, None, vec![]);
             self.tell(links::News::Went(link));
         }
         self.turn.ended.push((link, why));

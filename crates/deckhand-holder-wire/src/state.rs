@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::launch::{Kind, Size, is_path};
 use crate::limits::{DESCRIPTORS_MAX, ERRORS_HELD_MAX, INPUT_HELD_MAX, MARK_MAX, OUTPUT_HELD_MAX, SERVICES_MAX, STATE_HEAD_MAX, STATE_MAX, STDIO_MAX, TERMINAL_LAST_MAX, TERMINALS_MAX, end_of};
-use crate::record::{ChildRecord, Input, InputState, Process, Program, is_yes, yes};
+use crate::record::{ChildRecord, Input, InputState, Process, Program, is_none_yet, is_yes, yes};
 use crate::secret::Secret;
 use crate::{ChildKey, Instance, Moment};
 
@@ -76,6 +76,8 @@ pub struct Child {
     /// them.
     pub queued_if_idle: usize,
     pub output_base: u64,
+    /// So far any core was sent it.
+    pub told: u64,
     pub output: Vec<u8>,
     pub errors_base: u64,
     pub errors: Vec<u8>,
@@ -142,6 +144,8 @@ struct ChildHead {
     queued: usize,
     queued_if_idle: usize,
     output_base: u64,
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    told: u64,
     output: usize,
     errors_base: u64,
     errors: usize,
@@ -273,6 +277,7 @@ impl Child {
             program: self.program,
             input: self.input,
             output_base: self.output_base,
+            told: self.told,
             age_ms: u64::try_from(now.since(self.launched).as_millis()).unwrap_or(u64::MAX),
             size: self.size,
             adopted: self.adopted,
@@ -295,6 +300,7 @@ impl Child {
             queued: self.queued.len(),
             queued_if_idle: self.queued_if_idle,
             output_base: self.output_base,
+            told: self.told,
             output: self.output.len(),
             errors_base: self.errors_base,
             errors: self.errors.len(),
@@ -310,6 +316,9 @@ impl Child {
             return Err(Refused("a child with more than a holder keeps"));
         }
         let output_end = end_of(self.output_base, self.output.len()).ok_or(Refused("output that no stream reaches"))?;
+        if self.told > output_end {
+            return Err(Refused("more was sent of its output than there is"));
+        }
         end_of(self.errors_base, self.errors.len()).ok_or(Refused("error output that no stream reaches"))?;
         let (writes, reads) = match kind {
             Kind::Terminal => (owned.contains(&Owner::Terminal(*key)), owned.contains(&Owner::Terminal(*key))),
@@ -364,6 +373,7 @@ impl ChildHead {
             queued: bytes(self.queued)?,
             queued_if_idle: self.queued_if_idle,
             output_base: self.output_base,
+            told: self.told,
             output: bytes(self.output)?,
             errors_base: self.errors_base,
             errors: bytes(self.errors)?,

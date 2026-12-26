@@ -340,7 +340,9 @@ pub fn install_guides(defaults: &Path, user: &Path) -> io::Result<()> {
     }
     // the types name the store's, by the path `tsconfig.json` gives `lib/`
     root.make("lib").map_err(|error| root.at("lib", error))?;
-    copy("lib/store.d.ts", &root.folder(OsStr::new("lib"))?, "store.d.ts")?;
+    let lib = root.folder(OsStr::new("lib"))?;
+    copy("lib/store.d.ts", &lib, "store.d.ts")?;
+    lib.install("protocol.gen.ts", crate::codegen::PROTOCOL.as_bytes())?;
     if root.is_file("tsconfig.json").map_err(|error| root.at("tsconfig.json", error))?.is_none() {
         copy("tsconfig.json", &root, "tsconfig.json")?;
     }

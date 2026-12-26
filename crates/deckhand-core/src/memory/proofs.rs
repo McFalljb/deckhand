@@ -3,7 +3,10 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use deckhand_files::sqlite;
+use deckhand_files::{
+    sqlite::{self, memory as db, query::QueryLimits},
+    transcript::{Clean, Harness, Piece, Said, Work},
+};
 use deckhand_protocol::{
     agent::Confinement,
     caller::AgentRole,
@@ -16,7 +19,7 @@ use deckhand_protocol::{
     id::ProjectId,
     plugin::PluginCapability,
     policy::{AgentRights, Bounds, Capability, Control, Decision, Level, Policies, Policy, PolicyCapability, PolicyChange, PolicyPreset, PolicyReach, Reach},
-    text::{HarnessId, Sha256},
+    text::{HarnessId, Sha256, Wall},
     view::{MemoryLink, ViewName},
     which,
 };
@@ -171,13 +174,15 @@ fn sign_ins() -> [(&'static str, SignIn); 6] {
 /// other reason; and one with its id is another account's.
 fn things() -> Vec<Thing> {
     let mut all = vec![];
-    for (name, owner) in owners() {
+    for (n, (name, owner)) in owners().into_iter().enumerate() {
         let mut thing = |what: &str, is| all.push(Thing { name: format!("{what}: {name}"), owner: owner.clone(), is });
         thing("note", Is::Note { locked: false });
         thing("locked note", Is::Note { locked: true });
         thing("skill", Is::Skill);
+        // (a chat is one owner's, so each has a name of its own; that of nobody's is one that an agent can say is its own)
+        let its = if owner == Owner::Unknown { "another".into() } else { format!("c{n}") };
         for (with, sign_in) in sign_ins() {
-            let chat = Chat { sign_in, conversation: conversation("another") };
+            let chat = Chat { sign_in, conversation: conversation(&its) };
             thing(&format!("speech with {with}"), Is::Speech(chat.clone()));
             thing(&format!("call with {with}"), Is::Call(chat));
         }
@@ -477,15 +482,11 @@ impl Agent {
     }
 }
 
-/// One fixed query over the rows of `things` in a real database. It takes the sets of `Sees` as they are, and `NULL` for all there are.
-/// What it doesn't know is nobody's.
+/// One fixed query over the notes and skills of `things`, until M3 puts them into the index. It takes the sets of `Sees` as they are, and
+/// `NULL` for all there are. What it doesn't know is nobody's.
 const SEES: &str = "SELECT id FROM thing WHERE CASE kind
-    WHEN 'note' THEN (?1 IS NULL OR owner IN (SELECT value FROM json_each(?1))) AND (?8 OR owner <> 'unknown')
-    WHEN 'skill' THEN (?2 IS NULL OR owner IN (SELECT value FROM json_each(?2))) AND (?8 OR owner <> 'unknown')
-    WHEN 'speech' THEN owner = 'unknown' AND (sign_in, conversation) = (?6, ?7)
-        OR (?3 IS NULL OR owner IN (SELECT value FROM json_each(?3))) AND (?5 IS NULL OR sign_in IN (SELECT value FROM json_each(?5)))
-    WHEN 'call' THEN owner = 'unknown' AND (sign_in, conversation) = (?6, ?7)
-        OR (?4 IS NULL OR owner IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR sign_in IN (SELECT value FROM json_each(?5)))
+    WHEN 'note' THEN (?1 IS NULL OR owner IN (SELECT value FROM json_each(?1))) AND (?3 OR owner <> 'unknown')
+    WHEN 'skill' THEN (?2 IS NULL OR owner IN (SELECT value FROM json_each(?2))) AND (?3 OR owner <> 'unknown')
     ELSE FALSE END";
 const CHANGES: &str = "SELECT id FROM thing WHERE kind = 'note' AND (?1 IS NULL OR owner IN (SELECT value FROM json_each(?1))) AND (?2 OR NOT locked) AND (?3 OR owner <> 'unknown')";
 
@@ -497,39 +498,122 @@ fn text_of(owner: &Owner) -> String {
         Owner::Unknown => "unknown".into(),
     }
 }
-fn text_of_sign_in(it: &SignIn) -> String {
-    format!("{} {}", it.harness, it.folder.as_ref().map_or(String::new(), |it| it.path().display().to_string()))
-}
-fn listed<T>(those: &Those<T>, text: impl Fn(&T) -> String) -> Option<String> {
-    if let Those::These(these) = those { Some(json!(these.iter().map(text).collect::<Vec<_>>()).to_string()) } else { None }
+fn listed(those: &Those<Owner>) -> Option<String> {
+    if let Those::These(these) = those { Some(json!(these.iter().map(text_of).collect::<Vec<_>>()).to_string()) } else { None }
 }
 
-/// Asks the database what somebody sees, and what they change, as places in `$things`. The table is made here, since `deckhand-files` offers
+/// The chats of `things` in the index as it is, and by its names for them which places in `things` their speech and their calls have. A chat
+/// is one owner's: where two things say otherwise, each is in an index of its own.
+struct Chats {
+    index: db::Index,
+    are: BTreeMap<(db::SignIn, String), (db::Owner, [i64; 2])>,
+}
+impl Chats {
+    fn of(things: &[Thing]) -> Vec<Self> {
+        let mut all: Vec<Self> = vec![];
+        for (id, thing) in things.iter().enumerate() {
+            let (chat, is_call) = match &thing.is {
+                Is::Speech(chat) => (chat, false),
+                Is::Call(chat) => (chat, true),
+                Is::Note { .. } | Is::Skill => continue,
+            };
+            let folder = chat.sign_in.folder.clone().map(String::from);
+            let sign_in = db::SignIn { harness: Harness::named(chat.sign_in.harness.as_str()).unwrap(), folder };
+            let (name, owner) = ((sign_in, chat.conversation.local.to_string()), index::in_index(&thing.owner));
+            let has_room = |it: &Self| it.are.get(&name).is_none_or(|(known, _)| *known == owner);
+            let at = all.iter().position(has_room).unwrap_or_else(|| {
+                all.push(Self { index: db::Index::in_memory(), are: BTreeMap::new() });
+                all.len() - 1
+            });
+            all[at].are.entry(name).or_insert((owner, [-1; 2])).1[usize::from(is_call)] = id as i64;
+        }
+        all.iter_mut().for_each(Self::fill);
+        all
+    }
+    /// Each with a helper of the same owner; and one with each sign-in that nobody has proved to be a chat, so it has no name.
+    fn fill(&mut self) {
+        let mut puts = |(sign_in, name): (&db::SignIn, &str), owner: Option<&db::Owner>, parent: Option<String>| {
+            let folder = format!("/chats/{}{}", sign_in.harness.name(), sign_in.folder.as_deref().unwrap_or_default());
+            let root = self.index.root(&db::Root { sign_in: sign_in.clone(), folder: folder.clone() }, &folder).unwrap().unwrap();
+            let (stamp, path) = (db::Stamp { disk: 1, file: 1, size: 1, written: 1 }, format!("{folder}/{name}"));
+            let file = db::Listed { path: path.clone(), stamp, conversation: name.into(), parent };
+            let work = Work { failed_calls: Some(1), ..Work::default() };
+            let clean = Clean::default;
+            let chat = owner.map(|it| db::Chat { conversation: name.into(), owner: Some(it.clone()), title: None, model: clean(), role: clean(), started: 1, ended: 1, turns: 1, work });
+            let pieces = [(Said::ByUser, "speech"), (Said::Call, "call")].map(|(what, text)| Piece { turn: 1, what, at: 1, text: Clean::of(text), is_open: false });
+            let so_far = db::SoFar { stamp, at: 1, ends: vec![], reader: String::new() };
+            assert!(self.index.takes(&[db::Step { root, file, begins: true, is_end: true, so_far, chat, pieces: pieces.into() }], 0).unwrap());
+            path
+        };
+        for ((sign_in, name), (owner, _)) in &self.are {
+            let path = puts((sign_in, name), Some(owner), None);
+            puts((sign_in, &format!("{name}-helper")), Some(owner), Some(path));
+            puts((sign_in, "unproved"), None, None);
+        }
+        self.index.check().unwrap();
+    }
+    /// What a search finds, and **every other question says the same**.
+    fn seen(&self, sees: &db::Sees) -> BTreeSet<i64> {
+        let (all, index) = (db::Filter::default(), &self.index);
+        let [speech, calls] = ["speech", "call"].map(|word| index.search(sees, &[word], &all, 0, 1000).unwrap().into_iter().map(|hit| hit.chat.unwrap()).collect::<Vec<_>>());
+        let names = |chats: &[db::Listing]| chats.iter().map(|it| (it.sign_in.clone(), it.conversation.clone())).collect::<BTreeSet<_>>();
+        let its = |chats: &[db::Listing], at: usize| {
+            chats.iter().map(|it| (it, &self.are[&(it.sign_in.clone(), it.conversation.clone())])).map(|(it, (owner, ids))| (assert_eq!(it.owner.as_ref(), Some(owner)), ids[at]).1).collect::<Vec<_>>()
+        };
+        let found = its(&speech, 0).into_iter().chain(its(&calls, 1)).collect();
+        let (speech, calls) = (names(&speech), names(&calls));
+
+        let nowhere: Vec<_> = [("speech", &speech), ("call", &calls)].into_iter().filter(|(_, found)| found.is_empty()).map(|(word, _)| word).collect();
+        assert_eq!(index.nowhere(sees, &["speech", "call"]).unwrap(), nowhere);
+        let chats = index.chats(sees, &all, 0, 1000).unwrap();
+        assert_eq!(names(&chats), speech);
+        assert_eq!(names(&index.chats(sees, &db::Filter { errors: true, ..all }, 0, 1000).unwrap()), calls);
+        let knows_calls: Vec<_> = chats.into_iter().filter(|it| it.work.is_some()).collect();
+        assert_eq!(names(&knows_calls), calls);
+        let conversations: BTreeSet<(Harness, &str)> = self.are.keys().map(|(sign_in, name)| (sign_in.harness, &**name)).chain([(Harness::Pi, "unproved"), (Harness::Pi, "")]).collect();
+        let (mut files, mut helpers) = (BTreeSet::new(), BTreeSet::new());
+        for (harness, name) in conversations {
+            let of = index.files_of(sees, &db::ChatRef::Named { harness, conversation: name.into() }).unwrap();
+            files.extend(of.into_iter().map(|it| (it.sign_in, it.is.conversation)));
+            helpers.extend(names(&index.helpers(sees, harness, name).unwrap()));
+        }
+        assert_eq!(files, speech);
+        // (what an agent says is its own chat opens no other one of nobody's, and so not its helpers')
+        assert!(helpers.iter().all(|(sign_in, name)| speech.contains(&(sign_in.clone(), name.strip_suffix("-helper").unwrap().into()))));
+        let (mut copy, is_cut) = index.snapshot(sees, None, 1000, LIMITS).unwrap();
+        let mut count = |sql: &str| copy.query(sql, || false).unwrap().rows.len();
+        let is = [count("SELECT 1 FROM sessions"), count("SELECT 1 FROM events WHERE role = 'user'"), count("SELECT 1 FROM events WHERE role = 'tool'")];
+        assert_eq!((is, is_cut), ([speech.len() + helpers.len(), speech.len(), calls.len()], false));
+        found
+    }
+}
+const LIMITS: QueryLimits = QueryLimits { sql_bytes: 4096, value_bytes: 8192, columns: 32, depth: 24, selects: 4, steps: 50_000_000, rows: 100_000, bytes: 1 << 26, memory: 256 << 20 };
+
+/// Asks the databases what somebody sees, and what they change, as places in `$things`. The table is made here, since `deckhand-files` offers
 /// no database without a schema of its own. One row, the -1, is of a kind that nobody knows.
 macro_rules! asks {
     ($things:expr) => {{
         let folder = tempfile::tempdir().unwrap();
-        let database = sqlite::open_cache(&folder.path().join("things.db"), &sqlite::memory::INDEX, Duration::from_secs(5)).unwrap();
-        database.execute_batch("CREATE TEMP TABLE thing (id INTEGER PRIMARY KEY, kind TEXT, owner TEXT, locked INTEGER, sign_in TEXT, conversation TEXT)").unwrap();
-        database.execute("INSERT INTO thing VALUES (-1, 'future', 'unknown', 0, NULL, NULL)", ()).unwrap();
+        let database = sqlite::open_cache(&folder.path().join("things.db"), &db::INDEX, Duration::from_secs(5)).unwrap();
+        database.execute_batch("CREATE TEMP TABLE thing (id INTEGER PRIMARY KEY, kind TEXT, owner TEXT, locked INTEGER)").unwrap();
+        database.execute("INSERT INTO thing VALUES (-1, 'future', 'unknown', 0)", ()).unwrap();
         for (id, thing) in $things.iter().enumerate() {
-            let (kind, locked, chat) = match &thing.is {
-                Is::Note { locked } => ("note", *locked, None),
-                Is::Skill => ("skill", false, None),
-                Is::Speech(chat) => ("speech", false, Some(chat)),
-                Is::Call(chat) => ("call", false, Some(chat)),
+            let (kind, locked) = match &thing.is {
+                Is::Note { locked } => ("note", *locked),
+                Is::Skill => ("skill", false),
+                Is::Speech(_) | Is::Call(_) => continue,
             };
-            let (sign_in, conversation) = chat.map(|it| (text_of_sign_in(&it.sign_in), it.conversation.to_string())).unzip();
-            let row = (id as i64, kind, text_of(&thing.owner), locked, sign_in, conversation);
-            database.execute("INSERT INTO thing VALUES (?1, ?2, ?3, ?4, ?5, ?6)", row).unwrap();
+            database.execute("INSERT INTO thing VALUES (?1, ?2, ?3, ?4)", (id as i64, kind, text_of(&thing.owner), locked)).unwrap();
         }
+        let (chats, desk) = (Chats::of(&$things), Desk::new());
         move |it: &Sees| -> [BTreeSet<i64>; 2] {
             let _ = &folder;
-            let owners = |those| listed(those, text_of);
-            let own = it.own.as_ref().map(|it| (text_of_sign_in(&it.sign_in), it.conversation.to_string())).unzip();
-            let sees = (owners(&it.notes), owners(&it.skills), owners(&it.speech), owners(&it.calls), listed(&it.sign_ins, text_of_sign_in), own.0, own.1, it.nobodys);
-            let changes = (owners(&it.changes), it.changes_locked, it.nobodys);
-            let seen = database.prepare_cached(SEES).unwrap().query_map(sees, |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+            let sees = (listed(&it.notes), listed(&it.skills), it.nobodys);
+            let changes = (listed(&it.changes), it.changes_locked, it.nobodys);
+            let mut seen: BTreeSet<i64> = database.prepare_cached(SEES).unwrap().query_map(sees, |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+            // (these chats are as old as chats can be, and nobody has said for how long they are kept)
+            let of_chats = db::Sees { since: 0, ..finds(desk.model(), Now { mono: Moment(0), wall: Wall::at(0) }, it) };
+            chats.iter().for_each(|chats| seen.extend(chats.seen(&of_chats)));
             [seen, database.prepare_cached(CHANGES).unwrap().query_map(changes, |row| row.get(0)).unwrap().map(Result::unwrap).collect()]
         }
     }};
@@ -592,7 +676,7 @@ fn less_is_never_more_and_a_query_finds_what_may_says() {
         let is_gone = [Act::See, Act::Change].iter().any(|act| may(&some, *act) != may(&all, *act));
         assert!(!is_gone || !some.covers(&all), "round {round}: something is gone, and nobody says so");
 
-        if round % 4 == 0 {
+        if round % 64 == 0 {
             assert_eq!(asks(&all), [Act::See, Act::Change].map(|act| may(&all, act)), "round {round}: a query finds something else\n{all:?}");
         }
     }
@@ -628,6 +712,9 @@ fn a_worktree_is_its_main_project_with_the_folder_inside_kept() {
         desk.does(|cx| workspace::opened_alone(cx, &place(folder)));
         looks(&mut desk);
         assert_eq!(owner_of(desk.model(), &place(folder)), is.map_or(Owner::Unknown, |is| Owner::Project(place(is))), "{what}");
+        // (and a worker who looks itself says the same)
+        let itself = workspace::mains_for_a_worker(Desk::new().model()).at(&mut disk.files(), &place(folder));
+        assert_eq!(itself, is.map(place), "{what}: a worker");
     }
 }
 

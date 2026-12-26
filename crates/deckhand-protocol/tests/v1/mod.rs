@@ -559,7 +559,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Tab], "@all_local", "agent.start", REACH),
     ("less", &[Tab], "started taken_over @all_local", "agent.send agent.status", REACH),
     ("less", &[Tab], "started @all_local", "agent.stop", REACH),
-    ("less", &[Here, Script], "@local", "agent.report", "Pi, Claude Code, Codex, Antigravity, Copilot and the `pi-subagents` fork send facts through one `activity::report`"),
+    ("less", &[Here, Script], "@local", "agent.report", "Pi, Claude Code, Codex, Antigravity and Copilot send facts through one `activity::report`"),
     ("less", &[Script], "@local", "comment.take", TO_BE_DECIDED),
     // ---- less on one preset
     ("less on Strict", &[Atlas], "atlas", "agent.send", "on `Strict`, no agent can message Atlas"),

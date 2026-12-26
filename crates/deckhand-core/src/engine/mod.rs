@@ -51,7 +51,7 @@ use deckhand_protocol::{
     number::{Count, Serial},
     text::{Line, Sha256},
     version::{PROTOCOL, WindowFloor},
-    view::{AskedToConfirm, Selector, ViewRev},
+    view::{AskedToConfirm, ViewName, ViewRev},
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +73,8 @@ use crate::{
     tabhost,
     tables::{self, handlers},
     terminal,
-    views::{See, Shown, To},
+    views::{self, See, Shown, To},
+    workspace,
 };
 use command::{AnyCommand, Told};
 use cx::{AnyStep, Begun, Came, Decided, ForClient, ForHolder, Turn};
@@ -138,6 +139,8 @@ pub struct Setup {
     /// The folder that it was installed in, `<version>-<hash>`. Each program that it starts says so (`Launch::label`): that
     /// version isn't removed as long as one of them runs.
     pub installed: Option<Line>,
+    /// The version that was chosen last and didn't work here, for which this one serves again.
+    pub failed_version: Option<Line>,
     /// Where this user's programs put what is thrown away (`TMPDIR`), as it is said and as it is.
     pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.
@@ -331,6 +334,7 @@ impl Core {
                 Ok(())
             }
             Event::Holder(said) => self.holder_said(said),
+            Event::OnDisk(place) => self.news(None, |cx| workspace::on_disk(cx, &place)),
             Event::Deadline => self.deadline(),
         }
     }
@@ -491,14 +495,8 @@ impl Core {
                 self.send(link, CoreMessage::Pong(Pong { n: ping.n }));
                 Ok(())
             }
-            M::ViewSubscribe(it) => {
-                self.watch(link, &it.views);
-                Ok(())
-            }
-            M::ViewUnsubscribe(_) => {
-                self.watch(link, &[]);
-                Ok(())
-            }
+            M::ViewSubscribe(it) => self.watch(link, views::named(&it.views)),
+            M::ViewUnsubscribe(_) => self.watch(link, vec![]),
             M::EventsSubscribe(it) => self.listen(link, Some(it)),
             M::EventsUnsubscribe(_) => self.listen(link, None),
             // What a client tells and gets no answer to. It is a hint, never a permission.
@@ -839,6 +837,9 @@ impl Core {
         }
         self.ending = self.ending.or(turn.ends);
         turn.to_holder.into_iter().for_each(|word| self.tell_holder(word, of));
+        if let Some(folders) = turn.watches {
+            self.io.watches(&folders);
+        }
         turn.streams.into_iter().for_each(|stream| self.stream(stream));
         turn.decided.into_iter().for_each(|it| self.decided(it));
     }
@@ -990,16 +991,25 @@ impl Core {
     }
 
     // ---- views
-    fn watch(&mut self, link: LinkId, views: &[Selector]) {
+    fn watch(&mut self, link: LinkId, views: Vec<ViewName>) -> Ran {
         let waits = self.hide(link);
-        if views.is_empty() {
-            return self.io.no_views(link);
+        let wants = !views.is_empty();
+        if self.model.engine.links.get(&link).is_some_and(|it| it.views != views) {
+            self.news(None, |cx| {
+                cx.model.engine.links.change(&link).expect("it is there").views = views;
+                cx.tell(links::News::Shows(link));
+            })?;
         }
-        self.shown.insert(link, Shown::of(views, self.last_rev, waits));
+        if !wants {
+            self.io.no_views(link);
+            return Ok(());
+        }
+        self.shown.insert(link, Shown::of(self.last_rev, waits));
         // (while its link has no room, there is a place for the views to come)
         if !waits {
             self.show_all(link);
         }
+        Ok(())
     }
     /// A link has no views any more. Whether one was to come once there is room.
     fn hide(&mut self, link: LinkId) -> bool {
@@ -1016,15 +1026,15 @@ impl Core {
     fn show(&mut self) {
         let (run, large) = (self.run(), self.large_view());
         for (link, shown) in &mut self.shown {
-            let Some(see) = self.model.engine.links.get(link).and_then(|link| See::over(&self.model, link)) else { continue };
-            shown.moved(&see, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            let Some((see, it)) = self.model.engine.links.get(link).and_then(|link| Some((See::over(&self.model, link)?, link))) else { continue };
+            shown.moved(&it.views, &see, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
     fn show_all(&mut self, link: LinkId) {
         let (run, large) = (self.run(), self.large_view());
-        let Some(see) = self.model.engine.links.get(&link).and_then(|link| See::over(&self.model, link)) else { return };
+        let Some((see, it)) = self.model.engine.links.get(&link).and_then(|link| Some((See::over(&self.model, link)?, link))) else { return };
         if let Some(shown) = self.shown.get_mut(&link) {
-            shown.all(&see, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            shown.all(&it.views, &see, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
 
@@ -1043,10 +1053,13 @@ impl Core {
             assert!(self.clients.0.contains_key(&id.client), "nobody comes for the answer of {id}");
         }
         for (id, shown) in &self.shown {
-            shown.check(&self.see(*id).expect("a view is of a link"));
+            let views = &own.links.get(id).expect("a view is of a link").views;
+            shown.check(views, &self.see(*id).expect("a view is of a link"));
         }
         for (id, link) in own.links.iter() {
             assert!(!link.waits() || link.caller.is_none() && link.until.is_some(), "{} waits for an answer to its hello, and has it", id.0);
+            // (one that was cut off, since it reads nothing, says it until its `Closed`)
+            assert!(self.shown.contains_key(id) <= !link.views.is_empty(), "{} is shown what its link doesn't say", id.0);
             assert!(link.app.is_some() || !matches!(link.caller, Some(Caller::App { .. })), "{} is an app's, and isn't answered as one", id.0);
         }
         let mut clients = vec![];

@@ -118,11 +118,15 @@ impl Start {
             let (by_hand, unwatched, prompt) = (self.by.is_user() && row.is_none(), !self.by.is_user(), self.prompt.clone());
             Wish { by_hand, unwatched, talk, chosen, prompt, ..plain(self.tab, self.agent, its.harness.clone(), origin.by.clone(), (its.folder.clone(), origin.project)) }
         };
-        let said = if let Some(StartSize::Pane(grid)) = self.size { Some(grid) } else { None };
-        let pane = sessions.layout(session)?.pane_of(self.tab);
         (wish.session, wish.warned) = (Some(session), row.map_or(vec![], |row| row.warned.clone()));
-        wish.size = Some(terminal::size_for(cx.model, cx.link(), said, pane, None).size);
+        wish.size = Some(self.starts_with(cx)?.size);
         Ok(wish)
+    }
+    fn starts_with(&self, cx: &Cx<'_>) -> Result<terminal::StartsWith, Refusal> {
+        let sessions = &cx.model.sessions;
+        let said = if let Some(StartSize::Pane(grid)) = self.size { Some(grid) } else { None };
+        let pane = sessions.layout(sessions.tab(self.tab)?.session)?.pane_of(self.tab);
+        Ok(terminal::size_for(cx.model, cx.link(), said, pane, None))
     }
     /// With all doubts that whoever asked has agreed to: **only in their own command and its steps,** where the engine has just compared
     /// those with what they read.
@@ -154,7 +158,8 @@ impl Start {
     }
     /// The holder is told to start it.
     fn began(&self, cx: &mut Cx<'_>, begun: &Begun) {
-        // (W2-E E3: `terminal::starts_with(cx, begun.child, …)` belongs exactly here, with all that `size_for` said in `wish`)
+        let with = self.starts_with(cx).ok();
+        terminal::starts_with(cx, begun.child, with);
         let sessions = &mut cx.model.sessions;
         let tab = sessions.tabs.change(&self.tab).expect("its wish has read it");
         let is_first = tab.child().is_none();

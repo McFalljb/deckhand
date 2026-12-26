@@ -68,9 +68,9 @@ HOOK_ONLY = {
 # longer there fails too.
 RUST_OK = {
     ("window/crates/deckhand-core-client/src/env.rs", "key"): "Env::get itself: its callers are checked here",
-    ("window/crates/deckhand-core-client/src/env.rs", "vars"): "Env::all: handed on to a child whole",
-    ("window/crates/deckhand-core-client/src/login.rs", "vars"): "launchctl's own environment",
-    ("window/crates/deckhand-core-client/src/login_env.rs", "vars"): "apply: compared with the one to set",
+    ("window/crates/deckhand-core-client/src/env.rs", "vars_os"): "Env::all: handed on to a child whole",
+    ("window/crates/deckhand-core-client/src/login_env.rs", "vars_os"): "of_this_process: all that a start from the Dock is compared with",
+    ("window/crates/deckhand-core-client/src/login_env.rs", "name"): "usual_folders: HOME and pi's folder, by literals below it",
     ("window/crates/deckhand-core-client/src/ctl.rs", "k"): "ctl_target: the socket and token, by literals",
     ("window/crates/deckhand-editor/src/local_images.rs", "name"): "HOME and the agents' folders, by literals below it",
     ("window/src/app.rs", "k"): "ctl_target: the socket and token, by literals",

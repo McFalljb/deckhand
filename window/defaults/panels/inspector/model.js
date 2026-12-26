@@ -2,9 +2,8 @@
 // Field names are those of src/core/ui_view*.odin.
 
 const HARNESSES = { pi: "pi", claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "Copilot" };
-const HARNESS_ICONS = { pi: "pi", claude: "claude", codex: "codex", agy: "antigravity", copilot: "copilot" };
 export const harnessName = (id) => HARNESSES[id] ?? (id || "Agent");
-export const harnessIcon = (id) => HARNESS_ICONS[id] ?? "terminal";
+export { harnessIcon } from "../../lib/words.js";
 
 const NONE = Object.freeze([]);
 const capital = (word) => (word ? word[0].toUpperCase() + word.slice(1) : "");

@@ -334,7 +334,7 @@ fn no_program_of_a_workers_outlives_the_core() {
         // (one that was begun would say that it isn't there)
         let ((workers, wakes), none) = (workers(home.path()), none.clone());
         let shared = workers.0.clone();
-        let begun = does(&workers, &wakes, move |_| runs(&Worker::new(shared, Arc::new(AtomicBool::new(true))), &none));
+        let begun = does(&workers, &wakes, move |_| runs(&Worker::new(Pool::Programs, shared, Arc::new(AtomicBool::new(true))), &none));
         assert_eq!(begun, Err(ErrorCode::Cancelled));
         outlives_nobody(home.path(), &file, &launch, runs, wanted);
     }
@@ -355,7 +355,7 @@ fn outlives_nobody(home: &Path, file: &Path, launch: &Arc<Launch>, runs: fn(&Wor
         slot,
         job(move |_| {
             let cancelled = shared.state().running[&slot].clone();
-            says(runs(&Worker::new(shared, cancelled), &it))
+            says(runs(&Worker::new(slot.pool, shared, cancelled), &it))
         }),
     );
     let begun = Instant::now();
@@ -371,6 +371,6 @@ fn outlives_nobody(home: &Path, file: &Path, launch: &Arc<Launch>, runs: fn(&Wor
     assert_eq!(*made.unwrap().downcast::<Result<End, ErrorCode>>().unwrap(), wanted);
     // one that comes to it later
     fs::remove_file(file).unwrap();
-    assert_eq!(runs(&Worker::new(workers.0.clone(), Arc::default()), launch), Err(ErrorCode::Cancelled));
+    assert_eq!(runs(&Worker::new(Pool::Programs, workers.0.clone(), Arc::default()), launch), Err(ErrorCode::Cancelled));
     assert!(!file.exists());
 }

@@ -410,9 +410,6 @@ export function installed(harness) {
   return ["success", harness.version ? `Installed ${harness.version}` : "Installed"];
 }
 
-/** An agent's icon: `agy` is Antigravity to the user. */
-export const iconOf = (id) => (id === "agy" ? "antigravity" : HARNESSES.some(([own]) => own === id) ? id : "terminal");
-
 /** How each agent is installed by hand (`src/core/harness_manifest.odin`). Google's agy the core installs itself. */
 const INSTALL = {
   pi: "curl --proto '=https' --proto-redir '=https' -fsSL https://pi.dev/install.sh | sh",

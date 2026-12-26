@@ -433,6 +433,34 @@ fn a_terminal_never_waits_for_a_core_that_isnt_there_and_its_last_output_is_kept
     assert_eq!(records[&key(1)].process, Process::Ended { code: Some(5), signal: None, out_end: all.len() as u64 });
 }
 
+/// A terminal is drawn anew by each core. What it asked before this offset was answered then, and nothing after it was.
+#[test]
+fn the_next_core_hears_how_far_any_was_sent_its_output() {
+    let mut t = Run::new(bounds());
+    let told = |t: &mut Run| t.records().1[&key(1)].told;
+    let (core, _) = t.attach();
+    t.spawn(core, 1, Kind::Terminal).print(b"0123456789");
+    t.settle();
+    t.hang_up(core);
+    t.kid(1).print(b"with nobody there");
+    t.settle();
+    assert_eq!(told(&mut t), 10);
+    // one that asks for none of it was sent none, and one that asks for it again and hangs up in the middle doesn't take it back
+    let (core, _) = t.attach();
+    t.world.links.get_mut(&core).unwrap().room = 0;
+    t.say(core, &ToHolder::Confirm { key: key(1), offset: 27 });
+    t.settle();
+    assert_eq!(told(&mut t), 10);
+    let core = t.attach().0;
+    assert_eq!(output(&t.ask(core, &ToHolder::Confirm { key: key(1), offset: 0 })).len(), 1);
+    let core = t.attach().0;
+    t.ask(core, &ToHolder::Upgrade { wire: SPOKEN, program: "/new" });
+    let (core, news) = t.attach();
+    assert_eq!(after(&news), After::Upgrade);
+    assert!(matches!(&news[..], [.., News::Child(_, _, r), _] if r.told == 27), "nor does another program of the holder's: {news:?}");
+    t.hang_up(core);
+}
+
 /// With a core that gets it but doesn't read, a terminal waits as before: what it hasn't been sent is never thrown away.
 #[test]
 fn a_terminal_waits_for_a_core_that_is_there() {

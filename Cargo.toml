@@ -23,6 +23,7 @@ deckhand-holder-wire = { path = "crates/deckhand-holder-wire" }
 deckhand-os = { path = "crates/deckhand-os" }
 deckhand-protocol = { path = "crates/deckhand-protocol" }
 deckhand-release = { path = "crates/deckhand-release" }
+deckhand-session = { path = "crates/deckhand-session" }
 deckhand-syntax = { path = "crates/deckhand-syntax" }
 deckhand-trust = { path = "crates/deckhand-trust" }
 ghostty-sys = { path = "crates/ghostty-sys" }
@@ -66,6 +67,7 @@ sha2 = "0.11.3"
 
 # the system
 libc = "0.2.192"
+notify = { version = "9.0.1", default-features = false, features = ["macos_fsevent"] } # what changes in the user's folders, as in the window
 process-wrap = { version = "11.1.0", default-features = false, features = ["process-group", "std"] }
 rustix = { version = "1.1.7", features = ["event", "fs", "net", "pipe", "process", "pty", "stdio", "termios", "time"] }
 security-framework = "3.7.0"
@@ -96,6 +98,10 @@ debug = "line-tables-only"
 # Tree-sitter with one line of ours: vendor/tree-sitter/VERSIONS says which, and when it can go.
 [patch.crates-io]
 tree-sitter = { path = "vendor/tree-sitter/rust" }
+
+# The core's tests go through very many orders of events: so they take 41% less of a computer's time, and building it takes no more.
+[profile.dev.package.deckhand-core]
+opt-level = 1
 
 # Its tests say how long a text written to hurt may take, which says something only for optimised C and Rust.
 [profile.dev.package.deckhand-syntax]

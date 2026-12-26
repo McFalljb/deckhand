@@ -409,52 +409,54 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
     let mut index = sqlite::open_cache(&folder.path().join("memory-index.db"), &memory::INDEX, WAIT).unwrap();
     index
         .execute_batch(
-            "INSERT INTO source (id, path, file, size, modified) VALUES (1, '/a', 1, 1, 1), (2, '/b', 2, 1, 1), (3, '/n', 3, 1, 1);
-             INSERT INTO chat (tag, source, owner, account, harness, started, ended) VALUES (x'01', 1, x'10', '', 'pi', 1, 1);
-             INSERT INTO chat (tag, source, parent, owner, account, harness, started, ended) VALUES (x'02', 2, x'01', x'10', '', 'pi', 1, 1);
-             INSERT INTO piece (id, source, kind, owner, account, chat, turn, at, title, body) VALUES (1, 1, 'speech', x'10', '', x'01', 1, 1, 'Café', 'ranking pages'), (2, 1, 'tool', x'10', '', x'01', 2, 1, '', 'ranked'), (3, 2, 'speech', x'10', '', x'02', 1, 1, '', 'ranks');
-             INSERT INTO piece (id, source, kind, owner, account, at, body) VALUES (4, 3, 'note', x'aa', '', 1, 'rank rank rank');
-             INSERT INTO note (piece, id, revision) VALUES (4, 'mem_1', zeroblob(32));",
+            "INSERT INTO root (id, harness, account, folder, real) VALUES (1, 'pi', '', '/', '/');
+             INSERT INTO reading (id, root, path, parent, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader, tag, conversation, title, model, role, started, ended, turns) VALUES
+               (1, 1, '/a', NULL, 1, 1, 1, 1, 1, x'', 1, 1, 3, '', x'01', 'a', 'Café', '', '', 1, 1, 2), (2, 1, '/b', NULL, 1, 2, 1, 1, 1, x'', 1, 1, 2, '', x'02', 'b', NULL, '', '', 1, 1, 1);
+             INSERT INTO reading (id, owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (3, x'aa', '/n', 1, 3, 1, 1, 1, x'', 1, 1, 2, '');
+             -- (its reading, its place in that, and its kind: speech, a call, a note)
+             INSERT INTO piece (id, turn, at, title, body) VALUES (1 << 20, 0, 1, 'Café', ''), (1 << 20 | 4, 1, 1, '', 'ranking pages'), (1 << 20 | 9, 2, 1, '', 'ranked'), (2 << 20 | 4, 1, 1, '', 'ranks');
+             INSERT INTO piece (id, at, body) VALUES (3 << 20 | 6, 1, 'rank rank rank');
+             INSERT INTO note (piece, id, revision) VALUES (3 << 20 | 6, 'mem_1', zeroblob(32));",
         )
         .unwrap();
     let found = |index: &Connection, words: &str| -> Vec<i64> {
-        let mut statement = index.prepare("SELECT piece.id FROM words JOIN piece ON piece.id = words.rowid WHERE words MATCH ?1 AND owner IN (x'aa', x'10') ORDER BY bm25(words), piece.id").unwrap();
+        let mut statement = index.prepare("SELECT piece.id FROM words JOIN piece ON piece.id = words.rowid WHERE words MATCH ?1 ORDER BY bm25(words), piece.id").unwrap();
         statement.query_map([words], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
     };
+    let of = |reading: i64, low: i64| reading << 20 | low;
     // by its stem, the best first, and without its accent
-    assert_eq!(found(&index, "rank")[0], 4);
-    assert_eq!((found(&index, "rank").len(), found(&index, "cafe")), (4, vec![1]));
+    assert_eq!(found(&index, "rank")[0], of(3, 6));
+    assert_eq!((found(&index, "rank").len(), found(&index, "cafe")), (4, vec![of(1, 0)]));
     refused(
         &mut index,
         &[
-            // it is a chat's with its turn, or it isn't
-            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (1, 'speech', x'10', '', 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, chat, at, body) VALUES (1, 'tool', x'10', '', x'01', 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, turn, at, body) VALUES (1, 'speech', x'10', '', 1, 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, chat, turn, at, body) VALUES (1, 'note', x'10', '', x'01', 1, 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, chat, at, body) VALUES (1, 'note', x'10', '', x'01', 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, turn, at, body) VALUES (1, 'skill', x'10', '', 1, 1, '')",
-            // and then its owner's and its account's
-            "INSERT INTO piece (source, kind, owner, account, chat, turn, at, body) VALUES (1, 'speech', x'aa', '', x'01', 1, 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, chat, turn, at, body) VALUES (1, 'speech', x'10', 'b', x'01', 1, 1, '')",
-            "UPDATE piece SET owner = x'aa' WHERE id = 1",
-            "UPDATE source SET read_to = 5 WHERE id = 1",
-            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (9, 'note', x'aa', '', 1, '')",
-            "INSERT INTO piece (source, kind, owner, account, at, body) VALUES (1, 'diary', x'aa', '', 1, '')",
+            // it is a chat's, or somebody's notes
+            "UPDATE reading SET root = NULL WHERE id = 1",
+            "UPDATE reading SET owner = x'aa' WHERE id = 1",
+            "UPDATE reading SET tag = x'03', conversation = 'n', model = '', role = '', started = 1, ended = 1, turns = 1 WHERE id = 3",
+            // what isn't proved has no name, and what is has all that a list says of it
+            "UPDATE reading SET tag = NULL WHERE id = 1",
+            "UPDATE reading SET ended = NULL WHERE id = 1",
+            "UPDATE reading SET title = ''",
+            // a helper is only on the lists
+            "UPDATE reading SET parent = '/a' WHERE id = 2",
+            // one for a file, and none has half of its text
+            "UPDATE reading SET path = '/a' WHERE id = 2",
+            "UPDATE reading SET has_text = 2 WHERE id = 1",
             "INSERT INTO note (piece, id, revision) VALUES (9, 'mem_1', zeroblob(32))",
-            "UPDATE chat SET parent = x'01'",
         ],
     );
-    index.execute("UPDATE piece SET body = 'other' WHERE id = 4", []).unwrap();
-    assert_eq!((found(&index, "rank").len(), found(&index, "other")), (3, vec![4]));
-    // a chat that gets another owner takes its pieces along
-    index.execute("UPDATE chat SET owner = x'bb' WHERE tag = x'02'", []).unwrap();
-    assert_eq!((number(&index, "SELECT count(*) FROM piece WHERE owner = x'bb'"), found(&index, "rank").len()), (1, 2));
-    index.execute("UPDATE chat SET owner = x'10' WHERE tag = x'02'", []).unwrap();
-    // a file that is gone takes all of its own along, and a helper stays without its parent
-    index.execute("DELETE FROM source WHERE id IN (1, 3)", []).unwrap();
-    assert_eq!((found(&index, "rank"), found(&index, "cafe"), found(&index, "other")), (vec![3], vec![], vec![]));
-    assert_eq!((number(&index, "SELECT count(*) FROM note"), number(&index, "SELECT count(*) FROM chat WHERE parent IS NULL")), (0, 1));
+    index.execute("UPDATE piece SET body = 'other' WHERE id = 3 << 20 | 6", []).unwrap();
+    assert_eq!((found(&index, "rank").len(), found(&index, "other")), (3, vec![of(3, 6)]));
+    // what a reading had is to be deleted once it goes, or its text does; and a chat is there as long as its folder is
+    index.execute("DELETE FROM reading WHERE id = 3", []).unwrap();
+    index.execute("UPDATE reading SET has_text = 0 WHERE id = 1", []).unwrap();
+    assert_eq!((number(&index, "SELECT count(*) FROM gone WHERE reading IN (1, 3)"), number(&index, "SELECT count(*) FROM chat")), (2, 2));
+    index.execute("DELETE FROM piece WHERE id >> 20 IN (SELECT reading FROM gone)", []).unwrap();
+    assert_eq!((found(&index, "rank"), found(&index, "cafe"), found(&index, "other")), (vec![of(2, 4)], vec![], vec![]));
+    assert_eq!(number(&index, "SELECT count(*) FROM note"), 0);
+    index.execute("DELETE FROM root", []).unwrap();
+    assert_eq!(number(&index, "SELECT count(*) FROM chat"), 0);
     // (it compares the words with the pieces)
     index.execute("INSERT INTO words (words, rank) VALUES ('integrity-check', 1)", []).unwrap();
     healthy(&index);

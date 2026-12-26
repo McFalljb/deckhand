@@ -1,6 +1,5 @@
 //! A terminal's colours: what a program hears when it asks for them, and whether they are light or dark. They are the
 //! core's own, from the looks that Deckhand is shipped with, whatever a client draws with.
-#![cfg_attr(not(test), expect(dead_code, reason = "`child` starts terminals with it"))]
 
 use ghostty_sys::Rgb;
 use serde::Deserialize;

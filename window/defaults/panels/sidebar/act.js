@@ -69,8 +69,7 @@ export async function startIn(project) {
   if (ok) setUi({ new_menu_open: true });
 }
 
-/** `1 folder`, `3 folders`. */
-export const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export { plural as count } from "../../lib/words.js";
 
 /** A number as a badge has room for it. */
 export const short = (n) => (n > 99 ? "99+" : String(n));

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use deckhand_files::sqlite;
 use deckhand_holder_wire::limits::WIRE;
-use deckhand_os::{fd, lock, process};
+use deckhand_os::{fd, lock, places, process};
 use deckhand_protocol::version::PROTOCOL;
 use deckhand_release::Target;
 
@@ -20,11 +20,14 @@ use crate::link::End;
 use crate::serve;
 use crate::versions::{self, Installed, VERSION};
 
-pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR           install this core and make it the current one
-       deckhand-core-serve use-previous --data DIR      make the core before this one the current one; again, and it is this one
+pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR           install this core and choose it
+       deckhand-core-serve use-previous --data DIR      go back: from the core that is on trial to the current one, or from that to the
+                                                        one before it. Again, and it is taken back. With --from VERSION: only if that
+                                                        is still the one that would be left
        deckhand-core-serve launch --run DIR --data DIR  have a core run, which has its session holder.
                                                         With --again: nobody asked for it, the last one crashed
-       deckhand-core-serve serve --run DIR --data DIR   be the core. If there is one already, it ends with 3
+       deckhand-core-serve serve --run DIR --data DIR   be the core. If there is one already, it ends with 3. With --goes-on: a core
+                                                        has become this one, and hands on its lock and its link to the holder
        deckhand-core-serve check                        what this core is, as JSON
        deckhand-core-serve linger [--enable]            whether programs go on after a logout (Linux)";
 
@@ -33,8 +36,10 @@ pub enum Wish {
     Install {
         data: PathBuf,
     },
+    /// `from`: only if that version is the one that is left by it.
     UsePrevious {
         data: PathBuf,
+        from: Option<String>,
     },
     /// `again`: the session holder does it by itself, since the last one crashed.
     Launch {
@@ -42,7 +47,9 @@ pub enum Wish {
         run: PathBuf,
         data: PathBuf,
     },
+    /// `goes_on`: in the place of a core that was this process until now ([`crate::handover`]).
     Serve {
+        goes_on: bool,
         run: PathBuf,
         data: PathBuf,
     },
@@ -58,10 +65,15 @@ impl Wish {
         let (what, rest) = arguments.split_first()?;
         match (what.to_str()?, rest) {
             ("install", _) => folders(rest, ["--data"]).map(|[data]| Self::Install { data }),
-            ("use-previous", _) => folders(rest, ["--data"]).map(|[data]| Self::UsePrevious { data }),
+            ("use-previous", [rest @ .., from, version]) if from == "--from" => {
+                let from = version.to_str().filter(|version| places::is_version(version))?.to_owned();
+                folders(rest, ["--data"]).map(|[data]| Self::UsePrevious { data, from: Some(from) })
+            }
+            ("use-previous", _) => folders(rest, ["--data"]).map(|[data]| Self::UsePrevious { data, from: None }),
             ("launch", [rest @ .., again]) if again == "--again" => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { again: true, run, data }),
             ("launch", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { again: false, run, data }),
-            ("serve", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Serve { run, data }),
+            ("serve", [rest @ .., goes_on]) if goes_on == "--goes-on" => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Serve { goes_on: true, run, data }),
+            ("serve", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Serve { goes_on: false, run, data }),
             ("check", []) => Some(Self::Check),
             ("linger", []) => Some(Self::Linger { enable: false }),
             ("linger", [enable]) if enable == "--enable" => Some(Self::Linger { enable: true }),
@@ -84,7 +96,7 @@ fn folders<const N: usize>(arguments: &[OsString], names: [&str; N]) -> Option<[
 pub fn obey(wish: &Wish, system: &System) -> ExitCode {
     let done = match wish {
         Wish::Install { data } => install(system, data).map(|installed| tell("install", &installed)),
-        Wish::UsePrevious { data } => versions::use_previous(data).map(|installed| tell("use-previous", &installed)),
+        Wish::UsePrevious { data, from } => versions::use_previous(data, from.as_deref()).map(|installed| tell("use-previous", &installed)),
         Wish::Launch { again, run, data } => {
             process::reset_signals();
             process::ignore_broken_pipes(); // one of the system's programs may have ended before it was told anything
@@ -96,7 +108,7 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
                 let _ = writeln!(std::io::stdout(), "{line}"); // (it goes on if nobody listens any more)
             })
         }
-        Wish::Serve { run, data } => match serve::serve(system, run, data) {
+        Wish::Serve { goes_on, run, data } => match serve::serve(system, run, data, *goes_on) {
             Ok(End::ThereIsOne) => return ExitCode::from(lock::THERE_IS_ONE),
             Ok(End::Over) => Ok(()),
             // (whoever started it can have stopped reading, and it ends all the same)
@@ -136,14 +148,17 @@ fn tell(word: &str, installed: &Installed) {
     println!("{}", installed.core.display());
 }
 
-/// For whoever wants to know before this core is started: another core that is about to hand over to it, or a release's checks.
+/// For whoever wants to know before this core is started: another core that is about to give it its place
+/// (`versions::trial::About`: **what is read there never changes**), or a release's checks.
 fn check() -> Result<(), String> {
     let (sqlite, options) = sqlite::build().map_err(|e| format!("SQLite doesn't work: {e}"))?;
     let about = serde_json::json!({
         "version": VERSION,
         "target": Target::HERE.map(|target| target.to_string()),
         "protocol": PROTOCOL,
-        "holder_wire": { "oldest": WIRE.oldest, "newest": WIRE.newest },
+        "holder_wire": WIRE,
+        "store": sqlite::rows::STEPS,
+        "goes_on": true, // it knows `serve --goes-on`
         "sqlite": { "version": sqlite, "options": options },
     });
     println!("{about}");
@@ -182,8 +197,11 @@ mod tests {
             assert_eq!((run.to_str(), data.to_str()), (Some("/r"), Some("/d")));
         }
         assert_eq!(read("launch --run /r --data /d --again"), Some(Wish::Launch { again: true, run: "/r".into(), data: "/d".into() }));
-        assert_eq!(read("serve --run /r --data /d"), Some(Wish::Serve { run: "/r".into(), data: "/d".into() }));
-        assert_eq!(read("use-previous --data /d"), Some(Wish::UsePrevious { data: "/d".into() }));
+        assert_eq!(read("serve --run /r --data /d"), Some(Wish::Serve { goes_on: false, run: "/r".into(), data: "/d".into() }));
+        // (this never changes: an older core says it to a newer one, and the other way round)
+        assert_eq!(read("serve --run /r --data /d --goes-on"), Some(Wish::Serve { goes_on: true, run: "/r".into(), data: "/d".into() }));
+        assert_eq!(read("use-previous --data /d"), Some(Wish::UsePrevious { data: "/d".into(), from: None }));
+        assert_eq!(read("use-previous --data /d --from 1.0-0123456789ab"), Some(Wish::UsePrevious { data: "/d".into(), from: Some("1.0-0123456789ab".into()) }));
         assert_eq!((read("check"), read("linger"), read("linger --enable")), (Some(Wish::Check), Some(Wish::Linger { enable: false }), Some(Wish::Linger { enable: true })));
         for wrong in [
             "",
@@ -193,6 +211,8 @@ mod tests {
             "install --data /d --run /r",
             "install --data /d x",
             "use-previous",
+            "use-previous --data /d --from",
+            "use-previous --data /d --from 1.0",
             "launch --run /r",
             "launch --run /r --run /r",
             "launch --run /r --data /d --ready x",

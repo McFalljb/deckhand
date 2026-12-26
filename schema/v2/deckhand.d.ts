@@ -261,6 +261,7 @@ declare module "deckhand" {
    * `path`: where it is saved. The core says it to the user here, and to an agent that may use the tab.
    */
   export type DownloadRow = { download: DownloadId, name: Line, received: Count, done: boolean, path?: HostPath, total?: Count, failed?: Line, asks_first?: boolean, };
+  export type EntryKind = "file" | "folder" | "link";
   /**
    * Why something was refused.
    */
@@ -290,11 +291,21 @@ declare module "deckhand" {
   export type Failed = { code: ErrorCode, message?: Line, };
   export type FileArg = string;
   /**
+   * `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its
+   * name isn't text, so nobody can name it: it is only shown.
+   */
+  export type FileRow = { name: string, kind: EntryKind, depth: number, expanded: boolean, path?: FileArg, git?: GitState, more?: Count, problem?: Line, };
+  /**
+   * What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
+   * fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
+   */
+  export type FileRows = { rows: Array<FileRow>, pages: number, loading: boolean, more?: Count, problem?: Line, };
+  /**
    * `selected`, `diff`, `search`: not for a plugin. `root` is one of `checkouts`, or a folder in one, which can't be
    * changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
    * git doesn't say what changed, and `loading`: it is being asked. `outline`: of the file in the active tab, if it is one of this machine's.
    */
-  export type FileTreeView = { root: FileArg, checkouts: Array<WorktreeRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, outline: Array<Symbol>, default_branch?: Line, problem?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
+  export type FileTreeView = { root: FileArg, checkouts: Array<WorktreeRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, tree: FileRows, changes: Array<ChangeRow>, loading: boolean, outline: Array<Symbol>, default_branch?: Line, problem?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
   /**
    * The folders Deckhand keeps the user's things in. `Atlas`: its instructions.
    */
@@ -744,7 +755,11 @@ declare module "deckhand" {
    */
   export type ScriptPolicy = { acts: { [key in Act]?: Decision }, };
   export type SearchHit = { path: string, line: number, text: string, };
-  export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
+  /**
+   * The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
+   * `loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.
+   */
+  export type SearchView = { text: Text, loading: boolean, hits: Array<SearchHit>, more: Count, problem?: Line, };
   export type SelectedChange = { file: ChangedFile, scope: ChangeScope, staged: boolean, };
   /**
    * Whoever sent a message, as they were then: they can be gone by now, or be somewhere else.
@@ -842,9 +857,10 @@ declare module "deckhand" {
    * `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
    * sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
    * folders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with
-   * `files`).
+   * `files`). `failed_version`: the one of Deckhand that was chosen last. It didn't work here, so `version`, the one before
+   * it, serves again, until the user tries that one once more or another one is installed.
    */
-  export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
+  export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, failed_version?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
   export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
   /**
    * Without `by` it was somebody whom the caller may not see.

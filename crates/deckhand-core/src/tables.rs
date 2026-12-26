@@ -93,7 +93,7 @@ domains! {
     policy: Policy [];
     terminal: Terminals [Settings];
     launch: Launches [Policy Terminals];
-    workspace: Workspace [Settings Policy];
+    workspace: Workspace [Settings Policy Launches];
     ledger: Ledger [Policy Workspace];
     docs: Docs [Workspace];
     activity: Activity [Settings Policy Terminals Launches];
@@ -169,7 +169,7 @@ views! {
     attention Attention: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
-    file_tree FileTree: workspace::file_tree + viewer::in_file_tree;
+    file_tree FileTree: workspace::file_tree + workspace::changes_in_file_tree;
     jobs Jobs: jobs::jobs;
     services Services: services::services;
     plugins Plugins: plugins::plugins;

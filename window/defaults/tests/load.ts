@@ -5,9 +5,15 @@
 // (`mock.module`, a plugin), and a script that two files import, is therefore every later file's too, and
 // which file is later differs from one machine to the next. load.test.ts holds the test files to this.
 
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const ROOT = new URL("..", import.meta.url).pathname;
+export const ROOT = new URL("..", import.meta.url).pathname;
+const UI = readFileSync(`${ROOT}types/deckhand-ui.d.ts`, "utf8");
+export const COMPONENTS = [...UI.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
+export const STATES = [...UI.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
+/** `deckhand-ui`, or a part of it, out of a test's own elements or states. */
+export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 
 /**
  * The exports of each of `files` (paths from window/defaults), which share what they import as they do in
@@ -33,7 +39,10 @@ export async function load(modules: Record<string, any>, ...files: string[]): Pr
 }
 
 /** An element of a stand-in's: what it was made with, and what was called on it. */
-type Drawn = { component: string; args: any[]; calls: { name: string; args: any[] }[] };
+export type Drawn = { component: string; args: any[]; calls: Call[] };
+export type Call = { name: string; args: any[] };
+/** What a method of it was given last. */
+export const last = (one: Drawn | undefined, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 
 /** Every element under one, itself first, wherever it was given. (Most of what a test does is this walk.) */
 export function all(root: { drawn: Drawn }): Drawn[] {

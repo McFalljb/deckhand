@@ -12,8 +12,6 @@ use std::{
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
 
 use deckhand_os::{places, sock};
@@ -61,7 +59,10 @@ impl Ours {
             Err(e) => return Err(format!("{}: {e}", path.display())),
             Ok(about) => {
                 if about.file_type().is_socket() {
-                    is_dead(&path)?;
+                    let listens = sock::is_answered(&path).map_err(|e| format!("nobody can tell whether a core listens on {}: {e}", path.display()))?;
+                    if listens {
+                        return Err(format!("another core listens on {}", path.display()));
+                    }
                 }
                 fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             }
@@ -96,21 +97,4 @@ impl Ours {
     pub fn leave(self) {
         self.names.into_iter().for_each(std::mem::forget);
     }
-}
-
-/// Whether nobody listens there any more. Only a refusal says so: whatever else goes wrong can be this process's own trouble.
-fn is_dead(path: &Path) -> Result<(), String> {
-    // (macOS refuses also if too many wait to be let in, and whoever lives lets them in soon)
-    const ASKED: u32 = if cfg!(target_os = "macos") { 5 } else { 1 };
-    for n in 1..=ASKED {
-        match sock::connect(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && n == ASKED => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => thread::sleep(Duration::from_millis(20)),
-            Ok(_) => break,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => return Err(format!("nobody can tell whether a core listens on {}: {e}", path.display())),
-        }
-    }
-    Err(format!("another core listens on {}", path.display()))
 }

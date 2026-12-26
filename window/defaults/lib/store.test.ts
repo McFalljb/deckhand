@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { applyViewDelta, applyViewFull, createDeckhandStore, createStore, shallow, type DeckhandState, type DeckhandStore, type ViewSlice } from "./store.js";
+import { applyViewDelta, applyViewFull, applyViews, createDeckhandStore, createStore, shallow, type DeckhandState, type DeckhandStore, type ViewSlice } from "./store.js";
 
 const full = (views: object, rev = 1) => ({ v: 1, type: "view.full", rev, profile: "desktop", platform: "macos", bundled_only: ["library"], views }) as const;
 const delta = (views: object, rev = 2) => ({ v: 1, type: "view.delta", rev, views }) as const;
@@ -191,6 +191,7 @@ describe("selector isolation", () => {
   });
 });
 
+// (goes with the old core)
 describe("the core's view stream", () => {
   test("a delta replaces a selector whole, and keeps what did not change inside it", () => {
     const store = ready();
@@ -283,6 +284,38 @@ describe("the core's view stream", () => {
   });
 });
 
+test("the views are what the core's own copy is, after every step that Rust made up, and a row that didn't move stays the same object", () => {
+  // (crates/deckhand-protocol/src/replica_cases.rs. A panel never gets the questions, so the store knows no rows of them.)
+  const cases: { of: string[]; steps: any[] }[] = JSON.parse(readFileSync(`${import.meta.dir}/../../../web/tests/replica.cases.json`, "utf8"));
+  const played = { whole: 0, moved: 0, same: 0 };
+  for (const { of, steps } of cases.filter(({ of }) => !of.includes("confirmations"))) {
+    const store = createDeckhandStore();
+    for (const { taken, full, bytes, delta, views } of steps) {
+      if (!taken) continue; // the window's copy refuses it, and asks for everything
+      const before = store.getState().views as any, kept = JSON.stringify(before), all = full?.views ?? (bytes && JSON.parse(bytes));
+      applyViews(all ?? delta.moved, Boolean(all), store);
+      const now = store.getState().views as any;
+      played[all ? "whole" : "moved"]++;
+      expect(now).toEqual(all ?? views);
+      expect(JSON.stringify(before)).toBe(kept);
+      const name = ["projects", "sessions", "tabs", "agents", "docs", "services", "chat", "plugins"].find((name) => !all && before[name] && delta.moved[name]);
+      for (const id of name ? Object.keys(before[name]) : []) if (!Object.hasOwn(delta.moved[name!], id)) (expect(now[name!][id]).toBe(before[name!][id]), played.same++);
+    }
+  }
+  for (const times of Object.values(played)) expect(times).toBeGreaterThan(10);
+  const store = createDeckhandStore();
+  applyViews(JSON.parse('{"docs":{"doc_1":{"rev":1},"doc_2":{"rev":1}},"start":{"last":1}}'), true, store);
+  const [one, two] = ["doc_1", "doc_2"].map((id) => watch(store, (s) => (s.views.docs as any)[id]));
+  applyViews(JSON.parse('{"docs":{"doc_2":{"rev":2},"__proto__":{"rev":3}}}'), false, store);
+  expect([one, two]).toEqual([[], [{ rev: 2 }]]);
+  expect([Object.keys(store.getState().views.docs!), Object.getPrototypeOf(store.getState().views.docs)]).toEqual([["doc_1", "doc_2", "__proto__"], Object.prototype]);
+  applyViews({ plugins: { tidy: { data: { k: 1 } } } } as any, false, store);
+  const { data } = store.getState().views.plugins!.tidy!;
+  applyViews({ plugins: { tidy: { shown: {} } } } as any, false, store);
+  expect(store.getState().views.plugins!.tidy!.data).toBe(data);
+});
+
+// (goes with the old core)
 test("the declared fields are the core's", () => {
   const odin = readFileSync(`${import.meta.dir}/../../../src/core/ui_view.odin`, "utf8");
   const types = readFileSync(`${import.meta.dir}/store.d.ts`, "utf8");

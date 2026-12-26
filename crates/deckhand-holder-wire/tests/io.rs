@@ -264,6 +264,7 @@ impl<Io: HolderIo> Loop<Io> {
             queued: self.input.clone(),
             queued_if_idle: 0,
             output_base: self.base,
+            told: 0,
             output: self.output.clone(),
             errors_base: 0,
             errors: vec![],

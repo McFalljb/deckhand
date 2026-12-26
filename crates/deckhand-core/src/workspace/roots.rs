@@ -153,6 +153,7 @@ pub fn is_here(who: &Caller) -> bool {
 pub fn tells(here: bool, at: &Place, real: &Place, is: SignIn) -> bool {
     here || at == real && !matches!(is, SignIn::Is | SignIn::Holds | SignIn::Agents)
 }
+pub const LEADS_AWAY: &str = "There is a link on the way to this folder. Only the user follows it, at this machine.";
 /// `.git` in any case: a disk that ignores it opens `.GIT` as `.git`.
 fn is_in_git(way: &str) -> bool {
     way.split('/').any(|part| part.eq_ignore_ascii_case(".git"))
@@ -319,7 +320,13 @@ impl Bounds {
         self.judge(files, &found)?;
         Ok(found)
     }
-    /// The same for what was just opened there. Something else can have been put in its place since.
+    /// The same for a folder in a tree, and whether everybody may be told of what is in there: only whoever sits here follows a link.
+    pub fn look_in_tree(&self, files: &mut dyn Files) -> Result<(Found, bool), Refusal> {
+        let found = self.look(files)?;
+        let for_all = found.real == self.place;
+        if for_all || self.here { Ok((found, for_all)) } else { Err(Refusal::new(ErrorCode::OutsideProject, LEADS_AWAY)) }
+    }
+    /// The same as `look` for what was just opened there. Something else can have been put in its place since.
     pub fn judge(&self, files: &mut dyn Files, found: &Found) -> Result<(), Refusal> {
         let real = self.root_at(files, found).unwrap_or(&found.real);
         let root = judge(&self.roots, self.everywhere, self.here, real, self.what)?;

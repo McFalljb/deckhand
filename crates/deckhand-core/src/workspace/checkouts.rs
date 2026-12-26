@@ -300,7 +300,7 @@ impl Handle for FileTreeSetRoot {
             return Err(Refusal::new(ErrorCode::BadArguments, "`base` has to be a project's or a session's own folder."));
         }
         let path = self.path.map(|path| cx.place(&path, Some(&base))).transpose()?.map(|path| cx.model.workspace.real_name(&path));
-        let key = (viewer(cx.caller), base.clone());
+        let key = (tree::whose(cx)?, base.clone());
         cx.model.workspace.wishes.remove(&key);
         let Some(path) = path.filter(|path| *path != base) else {
             cx.model.workspace.trees.remove(&key);
@@ -343,8 +343,7 @@ impl Step for Shows {
 }
 /// Only what is on record there is shown, whoever asks.
 fn may_show(cx: &Cx<'_>, base: &Place, path: &Place) -> bool {
-    let is_elsewhere = cx.see().is_elsewhere();
-    cx.model.workspace.others_of(cx.model.engine.homes(), base).any(|it| it.folder == *path && !(is_elsewhere && it.guarded))
+    told(cx.model, cx.caller, base).contains(path)
 }
 fn shows(cx: &mut Cx<'_>, base: Place, path: Place) -> Outcome<Done> {
     let trees = &mut cx.model.workspace.trees;

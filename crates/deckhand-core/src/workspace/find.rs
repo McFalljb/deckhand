@@ -9,7 +9,7 @@
 //!
 //! **A search goes on in steps.** One job finds the files. Then one after the other reads a few, and what it found shows.
 
-use std::{cmp::Reverse, sync::Arc, time::Duration};
+use std::{borrow::Cow, cmp::Reverse, sync::Arc, time::Duration};
 
 use deckhand_files::{acts::Over, credentials::is_secret_name, read::is_text, secrets};
 use deckhand_protocol::{
@@ -72,12 +72,12 @@ pub struct Hunt {
     text: String,
     /// `None`: it is over.
     sent: Option<Sent>,
-    found: Arc<Hits>,
+    pub found: Arc<Hits>,
     /// Where a search goes on.
     left: Option<Left>,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Hits {
+pub struct Hits {
     /// More than are shown, if there are more.
     hits: Vec<Hit>,
     /// Why there can be some that nobody saw, and whether everybody may be told of that.
@@ -110,20 +110,15 @@ impl Hits {
     fn failed(why: &Refusal) -> Self {
         Self { hits: vec![], problem: Some((Words::new(why.message()), true)) }
     }
-    fn told(&self, here: bool) -> impl Iterator<Item = &Hit> {
-        self.hits.iter().filter(move |hit| here || hit.for_all)
-    }
-    fn problem(&self, see: &See<'_>) -> Option<Line> {
-        self.problem.as_ref().filter(|(_, for_all)| *for_all || is_here(see.who)).map(|(why, _)| see.line(why))
+    /// What a reader is told of them, and why there can be more.
+    pub fn told(&self, see: &See<'_>) -> (Vec<&Hit>, Option<Line>) {
+        let may = |for_all| for_all || is_here(see.who);
+        (self.hits.iter().filter(|hit| may(hit.for_all)).collect(), self.problem.as_ref().filter(|it| may(it.1)).map(|(why, _)| see.line(why)))
     }
 }
 impl Hunt {
     pub fn is_over(&self) -> bool {
         self.sent.is_none()
-    }
-    /// What a reader is told of it, and why there can be more.
-    pub fn told(&self, see: &See<'_>) -> (Vec<&Hit>, Option<Line>) {
-        (self.found.told(is_here(see.who)).collect(), self.found.problem(see))
     }
 }
 
@@ -161,14 +156,14 @@ pub fn begin(cx: &mut Cx<'_>) {
         let step = Hunted { key: key.clone(), began };
         let what = if key.1 == What::Names { For::List } else { For::Read };
         let begins = bounds(cx.model, &tree::caller(&key.0), &hunt.root, what).map(|bounds| match (key.1, hunt.left) {
-            (what, None) => cx.begin(on::work(Finds { bounds, git, text: (what == What::Names).then_some(text) }), step),
+            (what, None) => cx.begin(on::work(Finds { bounds, git, in_tree: true, text: (what == What::Names).then_some(text) }), step),
             (_, Some(left)) => cx.begin(on::work(Searches { bounds, text, left, most: HITS_MAX + 1 - hunt.found.hits.len() }), step),
         });
         let it = cx.model.workspace.hunts.change(&key).expect("it is there");
         match begins {
             Ok(Ok(())) => it.sent = Some(Sent::at(began)),
             Ok(Err(_)) => {}
-            Err(why) => (it.sent, it.found) = (None, Hits::failed(&why).into()),
+            Err(why) => (it.sent, it.left, it.found) = (None, None, Hits::failed(&why).into()),
         }
     }
 }
@@ -216,11 +211,13 @@ struct Came {
     found: Hits,
     left: Option<Left>,
 }
-/// `text`: what their names have in them. Without it they are for a search.
+/// `in_tree`: for a tree at this root, and not for somebody who named the folder. `text`: what their names have in them. Without it they are
+/// for a search.
 #[derive(Debug, Clone, PartialEq)]
 struct Finds {
     bounds: Bounds,
     git: Option<UsersGit>,
+    in_tree: bool,
     text: Option<String>,
 }
 impl Work for Finds {
@@ -229,10 +226,11 @@ impl Work for Finds {
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(40);
     fn work(self, outside: &mut dyn Outside) -> Result<Came, Refusal> {
-        let root = self.bounds.look(outside.files())?;
+        let (root, for_all) = if self.in_tree { self.bounds.look_in_tree(outside.files())? } else { (self.bounds.look(outside.files())?, true) };
         let (files, problem) = gather(outside, self.git.as_ref(), &root.real)?;
+        let problem = problem.map(|(why, it)| (why, it && for_all));
         let (hits, left) = match self.text {
-            Some(text) => (names(outside, &self.bounds, &root.real, files, &text)?, None),
+            Some(text) => (names(outside, (&self.bounds, for_all), &root.real, files, &text)?, None),
             None => (vec![], Some(Left { root: root.is.map(|it| it.id), files: files.into(), from: 0 })),
         };
         Ok(Came { found: Hits { hits, problem }, left })
@@ -253,7 +251,7 @@ impl Work for Searches {
     /// Every line that has this text, exactly as it is written.
     fn work(self, outside: &mut dyn Outside) -> Result<Came, Refusal> {
         let Self { bounds, text, mut left, most } = self;
-        let root = bounds.look(outside.files())?;
+        let (root, _) = bounds.look_in_tree(outside.files())?;
         if root.is.map(|it| it.id) != left.root {
             return Err(Refusal::new(ErrorCode::Stale, "Another folder is in its place now. Search again."));
         }
@@ -276,14 +274,11 @@ impl Work for Searches {
                 continue;
             }
             let all = String::from_utf8_lossy(&read.bytes);
-            for (n, line) in all.lines().enumerate().filter(|(_, line)| line.contains(&text)) {
-                // (nobody finds out by searching what is hidden from them)
-                let line = if bounds.is_here() { line.into() } else { secrets::hidden(line) };
-                if hits.len() < most && line.contains(&text) {
-                    let line = (n as u32 + 1, line[..line.floor_char_boundary(HIT_TEXT_MAX)].into());
-                    hits.push(Hit { way: way.clone(), kind: EntryKind::File, for_all: true, line: Some(line) });
-                }
-            }
+            // (nobody finds out by searching what is hidden from them)
+            let shown = |line| if bounds.is_here() { Cow::from(line) } else { secrets::hidden(line) };
+            let lines = all.lines().enumerate().filter(|(_, line)| line.contains(&text)).map(|(n, line)| (n as u32 + 1, shown(line)));
+            let found = lines.filter(|(_, line)| line.contains(&text)).map(|(n, line)| (n, line[..line.floor_char_boundary(HIT_TEXT_MAX)].into()));
+            hits.extend(found.take(most - hits.len()).map(|line| Hit { way: way.clone(), kind: EntryKind::File, for_all: true, line: Some(line) }));
         }
         let is_over = hits.len() == most || left.from == left.files.len();
         Ok(Came { found: Hits { hits, problem }, left: (!is_over).then_some(left) })
@@ -328,8 +323,9 @@ fn gather(outside: &mut dyn Outside, users: Option<&UsersGit>, root: &Place) -> 
     let files = files.filter(|way| !way.rsplit('/').next().is_some_and(|name| name.starts_with('.')));
     Ok((files.map(String::from).collect(), if list.entries.len() < WALK_MAX { unread } else { Some(too_many()) }))
 }
-/// The files that fit every word, the best first. What isn't there any more, or is a sign-in, doesn't count.
-fn names(outside: &mut dyn Outside, bounds: &Bounds, root: &Place, ways: Vec<String>, query: &str) -> Result<Vec<Hit>, Refusal> {
+/// The files that fit every word, the best first. What isn't there any more, or is a sign-in, doesn't count. Of those that not everybody is
+/// told of there are enough, too.
+fn names(outside: &mut dyn Outside, (bounds, all): (&Bounds, bool), root: &Place, ways: Vec<String>, query: &str) -> Result<Vec<Hit>, Refusal> {
     let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut fit: Vec<_> = ways.into_iter().filter_map(|way| Some((score(&words, &way)?, way))).collect();
     fit.sort_by_key(|(score, _)| Reverse(*score));
@@ -338,8 +334,8 @@ fn names(outside: &mut dyn Outside, bounds: &Bounds, root: &Place, ways: Vec<Str
         goes_on(outside)?;
         let Some(at) = root.inside(&way) else { continue };
         let Ok(Found { real, is: Some(is) }) = outside.files().at(&at, Last::Itself) else { continue };
-        let for_all = tells(false, &at, &real, is.sign_in);
-        if is.kind == Kind::Folder || is.sign_in == SignIn::Is || !(for_all || bounds.is_here()) {
+        let for_all = all && tells(false, &at, &real, is.sign_in);
+        if is.kind == Kind::Folder || is.sign_in == SignIn::Is || !(for_all || bounds.is_here() && hits.len() - for_everybody < FOUND_MAX + OTHERS_MAX) {
             continue;
         }
         let kind = if is.kind == Kind::Link { EntryKind::Link } else { EntryKind::File };
@@ -401,7 +397,7 @@ impl Handle for FileFind {
         }
         let most = self.limit.map_or(FOUND_USUAL, |most| most.get() as usize).min(FOUND_MAX);
         let bounds = bounds(cx.model, cx.caller, &root, For::List)?;
-        cx.wait(on::work(Finds { bounds, git: launch::git(cx).ok(), text: Some(text) }), Answers { root, most })
+        cx.wait(on::work(Finds { bounds, git: launch::git(cx).ok(), in_tree: false, text: Some(text) }), Answers { root, most })
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -414,10 +410,10 @@ impl Step for Answers {
     type Reply = FileFindReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Came, Refusal>) -> Outcome<FileFindReply> {
         let (found, see) = (came?.found, cx.see());
-        let mut paths: Vec<_> = found.told(is_here(cx.caller)).map(|hit| hit.way.clone()).collect();
-        let more = some(paths.len().saturating_sub(self.most)).unwrap_or_default();
-        paths.truncate(self.most);
-        Ok(FileFindReply { root: see.file(&self.root), paths, more, loading: false, problem: found.problem(&see) }.into())
+        let (hits, problem) = found.told(&see);
+        let more = some(hits.len().saturating_sub(self.most)).unwrap_or_default();
+        let paths = hits.iter().take(self.most).map(|hit| hit.way.clone()).collect();
+        Ok(FileFindReply { root: see.file(&self.root), paths, more, loading: false, problem }.into())
     }
 }
 impl Handle for FileSearch {
@@ -429,15 +425,14 @@ impl Handle for FileSearch {
                 return Err(Refusal::new(ErrorCode::BadArguments, "Select a project folder. This one is too wide to search in."));
             }
         }
-        tree::searches(cx, self.text.as_str());
-        Ok(Done {}.into())
+        tree::searches(cx, self.text.as_str())
     }
 }
 
 /// Only for whoever searched: no plugin, script or agent is told what the user looks for.
 pub fn view(see: &See<'_>, viewer: &Viewer) -> Option<SearchView> {
     let hunt = see.model.workspace.hunts.get(&(viewer.clone(), What::Texts)).filter(|_| see.who.is_user())?;
-    let (hits, problem) = hunt.told(see);
+    let (hits, problem) = hunt.found.told(see);
     let more = some(hits.len().saturating_sub(HITS_MAX)).unwrap_or_default();
     let hit = |hit: &Hit| hit.line.as_ref().map(|(line, text)| SearchHit { path: hit.way.clone(), line: *line, text: text.clone() });
     Some(SearchView { text: Text::new(&*hunt.text).expect("it came as one"), loading: !hunt.is_over(), hits: hits.into_iter().take(HITS_MAX).filter_map(hit).collect(), more, problem })

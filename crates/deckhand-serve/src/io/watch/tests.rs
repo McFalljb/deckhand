@@ -69,13 +69,15 @@ impl Looks {
             thread::sleep(Duration::from_millis(5));
         }
     }
-    /// Until it has heard of all of these, and of no others.
+    /// Until it has heard of all of these, and of no others. (macOS says of a folder, too, that it was changed, so the one that it is in may be
+    /// looked at once more.)
     fn hears(&mut self, folders: &BTreeSet<Place>) {
         let mut left = folders.clone();
         while !left.is_empty() {
             match self.next(SOON).unwrap_or_else(|| panic!("nothing is heard of {left:?}")) {
                 Where::In(seen) => {
-                    assert!(seen.is_subset(folders), "{seen:?} isn't {folders:?}");
+                    let is_above = |at: &Place| cfg!(target_os = "macos") && folders.iter().any(|folder| folder.folder().as_ref() == Some(at));
+                    assert!(seen.iter().all(|at| folders.contains(at) || is_above(at)), "{seen:?} isn't {folders:?}");
                     left.retain(|at| !seen.contains(at));
                 }
                 Where::Anywhere => panic!("so little can't be too much"),

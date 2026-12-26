@@ -6,7 +6,7 @@ Facts about the build Mac are in a file outside the repository, named by the orc
 
 ## Rules of this run
 - The user ordered the whole build on 2026-12-22 and answers no questions on the way. Never merge to `main`, never publish a release.
-- Workers and simplifiers: Opus 5.6 xhigh (user, 2026-12-23; a resumed run keeps its old setting, so start new ones). Reviewers: Astra 6.3 high. Out of quota: wait for the reset.
+- Workers and simplifiers: Opus 5.6 xhigh (user, 2026-12-23; a resumed run keeps its old setting, so start new ones). **Reviewers: Astra 6.3 high and Gemini 4 Neon high, both as a matter of course** (user, 2026-12-25). A full piece gets both side by side in its first round, each by itself and with the same brief: one more on *is it right*, the other more on *what of v1 is missing*, in turns. A light piece gets one of the two, in turns. Out of quota: wait for the reset.
 - **If OpenAI's filter stops a review, Gemini 4 Neon high does it instead, whole and with the same brief** (user, 2026-12-23, for exactly this case). The orchestrator
   checks its findings before acting on them. So no lane stays *review incomplete*.
 - At most three lanes that build at once on the Mac. **At most six that build at once in all, and each run on the Linux machine gets 8 of its 24 cores** (user, 2026-12-24: more agents would load the machines even more; what can be done early is done early).

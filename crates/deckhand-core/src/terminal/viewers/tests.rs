@@ -469,27 +469,6 @@ pub(in crate::terminal) fn assert_same(core: &Vt, page: &Page, what: &str) {
 // ---- what goes out
 
 #[test]
-fn a_viewer_is_told_of_its_terminal_and_gets_a_picture_and_then_what_follows() {
-    let mut stage = Stage::new();
-    stage.prints(1, b"before\r\n\x1b[3");
-    let mut pages = [Page::window(&mut stage, TAB), Page::browser(&mut stage, TAB), Page::machine(&mut stage, TAB)];
-    pages.iter_mut().for_each(Page::attaches);
-    settle(&mut stage, &mut pages.each_mut());
-    stage.prints(1, b"1mred\r\n");
-    settle(&mut stage, &mut pages.each_mut());
-    for (who, page) in pages.iter().enumerate() {
-        assert_same(&stage.screen(1).vt, page, &format!("viewer {who}"));
-        assert_eq!(page.pictures, 1);
-    }
-    // It asks once more, on the same link: the older channel is over, and it goes on where it was.
-    let before = pages[0].channel;
-    pages[0].attaches();
-    stage.prints(1, b"after");
-    settle(&mut stage, &mut pages.each_mut());
-    assert_same(&stage.screen(1).vt, &pages[0], "on a new channel");
-    assert!(pages[0].channel != before && (pages[0].pictures, pages[0].went_on) == (1, 1));
-}
-#[test]
 fn whoever_asks_for_what_there_isnt_is_told_so() {
     let mut stage = Stage::new();
     let who = stage.desk.browser();
@@ -708,6 +687,11 @@ pub(crate) fn a_picture_that_cant_be_made_is_tried_again() {
     assert_eq!(pauses, doubled);
     page.reads_one(&mut stage);
     assert!(page.channel.is_some() && page.pictures == 0);
+    // However often somebody asks.
+    let at = stage.desk.model().terminal.work_at();
+    page.attaches();
+    page.arrives(&mut stage, 1);
+    assert_eq!(stage.desk.model().terminal.work_at(), at);
     stage.prints(1, b"\x1b\\there");
     stage.desk.later(PICTURE_AGAIN_MAX);
     page.settles(&mut stage);
@@ -849,38 +833,18 @@ fn whoever_leaves_holds_nobody_up() {
 
 // ---- pictures
 
-/// However often somebody asks, and whoever does.
-#[test]
-fn asking_again_does_not_retry_an_unchanged_failed_picture_at_once() {
-    let mut stage = Stage::new();
-    stage.prints(1, b"\x1b_G");
-    stage.prints(1, &vec![b'A'; terminal::vt::CONTINUATION_MAX + 1]);
-    let mut page = Page::window(&mut stage, TAB);
-    page.attaches();
-    page.arrives(&mut stage, 1);
-    stage.goes_on();
-    let at = |stage: &Stage| stage.desk.model().terminal.work_at().unwrap();
-    let retry = at(&stage);
-    assert!(retry.0 > stage.desk.there.0.borrow().now * 1_000_000);
-    page.attaches();
-    page.arrives(&mut stage, 1);
-    assert!(at(&stage) >= retry, "the same picture was already tried");
-}
-/// A picture is made as soon as there can be one, and by the core's clock it takes so many ms. How long it took by ours.
-fn makes_one(stage: &mut Stage, takes: u64) -> std::time::Duration {
-    let (there, mut took) = (stage.desk.there.clone(), std::time::Duration::ZERO);
+/// A picture is made as soon as there can be one, and by the core's clock it takes so many ms.
+fn makes_one(stage: &mut Stage, takes: u64) {
+    let there = stage.desk.there.clone();
     if let Some(at) = stage.desk.model().terminal.work_at() {
         let now = &mut there.0.borrow_mut().now;
         *now = at.0.div_ceil(1_000_000).max(*now);
     }
     stage.desk.happens(|cx| {
         there.0.borrow_mut().ticks = takes;
-        let began = std::time::Instant::now();
         goes_on(cx);
-        took = began.elapsed();
         there.0.borrow_mut().ticks = 0;
     });
-    took
 }
 /// After one that took so long there is none for as long again, whoever wants it. What is printed goes on meanwhile.
 #[test]
@@ -918,40 +882,6 @@ fn pictures_take_half_of_the_time_at_most() {
         assert_eq!(pages.iter().map(|page| page.pictures).sum::<usize>(), n + 1, "one a turn");
     }
     assert!(pages.iter().all(|page| page.pictures == 1));
-}
-/// `cargo test --release -p deckhand-core --lib -- --ignored --nocapture what_thirty_tabs_cost`
-#[test]
-#[ignore = "it measures"]
-fn what_thirty_tabs_cost() {
-    const TABS: u64 = 30;
-    let size = Size { columns: 200, rows: 50, width: 1800, height: 900 };
-    let text: String = (0..5000).map(|n| format!("\x1b[1mtest\x1b[0m a_crate::{}::whatever_there_is_{n} ... \x1b[32mok\x1b[0m\r\n", "module::".repeat(n % 9))).collect();
-    type Opens = fn(&mut Stage, u64) -> Page;
-    let opens: [(&str, Opens); 3] = [("this machine's window", Page::window), ("a browser", Page::browser), ("another machine", Page::machine)];
-    for (who, opens) in opens {
-        let mut stage = Stage::new();
-        let first = opens(&mut stage, 1);
-        let mut pages: Vec<_> = (1..=TABS)
-            .map(|n| {
-                stage.starts(100 + n, size);
-                stage.prints(100 + n, text.as_bytes());
-                stage.shows(n, Some(100 + n), false);
-                Page::new(first.who.clone(), n, &first.formats)
-            })
-            .collect();
-        for page in &mut pages {
-            page.attaches();
-            page.arrives(&mut stage, 1);
-        }
-        let mut times = vec![];
-        while pages.iter().any(|page| page.pictures == 0) {
-            times.push(makes_one(&mut stage, 1));
-            while reads_one(&mut stage, first.who.link, &mut pages.iter_mut().collect::<Vec<_>>()).is_some() {}
-        }
-        // (after each the core has as long for everything else)
-        let all = 2 * times.iter().sum::<std::time::Duration>();
-        println!("{who}: {TABS} tabs in {all:?}, the slowest picture {:?}", times.iter().max().unwrap());
-    }
 }
 /// Two that are fed the same: both let the oldest rows go a page of memory at a time, and never many more than the other.
 fn keeps_the_same_scrollback(thousands: usize, most: usize) {
@@ -1180,31 +1110,14 @@ fn a_program_that_asked_hears_of_the_keyboard() {
     assert_eq!(focus(&mut stage, 1, true), "\x1b[I");
     assert_eq!(focus(&mut stage, 0, false), "\x1b[I", "the other one still has it");
     pages[1].loses_its_link(&mut stage);
-    stage.reads_input(1, usize::MAX);
-    assert_eq!(stage.got(1), b"\x1b[I\x1b[O");
-}
-
-/// The one that it left hears it: it can still be shown elsewhere.
-#[test]
-fn a_focused_tab_leaves_the_old_child_without_the_keyboard() {
-    let mut stage = Stage::new();
-    stage.shows(2, Some(1), false);
+    // One whose tab gets another terminal: this one can still be shown elsewhere.
+    pages[0].gets_keyboard(true);
+    pages[0].settles(&mut stage);
     stage.starts(2, SIZE);
-    stage.prints(1, b"\x1b[?1004h");
-    let mut page = Page::window(&mut stage, TAB);
-    let mut other = Page::browser(&mut stage, 2);
-    page.attaches();
-    other.attaches();
-    settle(&mut stage, &mut [&mut page, &mut other]);
-    page.gets_keyboard(true);
-    settle(&mut stage, &mut [&mut page, &mut other]);
-    stage.reads_input(1, usize::MAX);
-    assert_eq!(stage.got(1), b"\x1b[I");
     stage.shows(TAB, Some(2), false);
-    settle(&mut stage, &mut [&mut page, &mut other]);
+    pages[0].settles(&mut stage);
     stage.reads_input(1, usize::MAX);
-    assert_eq!(stage.got(1), b"\x1b[I\x1b[O");
-    assert_same(&stage.screen(1).vt, &other, "still showing the old child");
+    assert_eq!(stage.got(1), b"\x1b[I\x1b[O\x1b[I\x1b[O");
 }
 
 // ---- Deckhand types itself

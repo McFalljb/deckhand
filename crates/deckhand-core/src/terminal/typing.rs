@@ -205,12 +205,9 @@ impl Typing {
             self.waits.shrink_to(PIECE_MAX);
         }
     }
-    /// It has refused a piece, and so every one after it. Its next word says from where on: that comes once some is written.
-    pub fn refused(&mut self) {
-        self.listens = false;
-    }
-    /// Its link is gone.
-    pub fn is_alone(&mut self) {
+    /// It has refused a piece, and so every one after it, or its link is gone. Its next word says from where on: that comes once some
+    /// is written, or over the next link.
+    pub fn waits_for_its_word(&mut self) {
         self.listens = false;
     }
 
@@ -226,11 +223,6 @@ impl Typing {
             let others = rest.chunks(PIECE_MAX).filter(|piece| **piece != [with; PIECE_MAX]).flatten();
             self.waits.extend(others.filter(|byte| **byte != with));
         }
-    }
-    /// How often something was refused that this one typed, if it is known.
-    #[cfg(test)]
-    pub fn refusals(&self, run: &str) -> Option<u64> {
-        Some(self.typists.get(run)?.refused)
     }
     pub fn check(&self) {
         assert!(self.written <= self.accepted && self.accepted <= self.told && self.told <= self.accepted + self.waits.len() as u64);

@@ -99,12 +99,9 @@ pub fn size_for(model: &Model, by: Option<LinkId>, said: Option<Grid>, pane: Opt
 pub(super) fn takes_over(cx: &mut Cx<'_>, at: At) {
     let terminals = &mut cx.model.terminal;
     let Some((viewer, child)) = terminals.viewers.get(&at).and_then(|it| Some((it, it.child()?))) else { return };
-    let decides = Some(Decides { who: viewer.who.clone(), at: Some(at) });
-    let fits = viewer.fits;
-    let Some(screen) = terminals.screens.get(&child) else { return };
-    if screen.decides != decides {
-        terminals.screens.get_mut(&child).expect("just there").decides = decides;
-    }
+    let (decides, fits) = (Decides { who: viewer.who.clone(), at: Some(at) }, viewer.fits);
+    let Some(screen) = terminals.screens.get_mut(&child) else { return };
+    screen.decides = Some(decides);
     if let Some(size) = fits {
         resize(cx, child, size);
     }
@@ -127,12 +124,11 @@ pub(super) fn lays_out(cx: &mut Cx<'_>, at: At) {
 /// in its terminal itself. Then that is put right, and the program knows its size already.)
 fn resize(cx: &mut Cx<'_>, child: ChildKey, size: Size) {
     let terminals = &mut cx.model.terminal;
-    let Some(is_known) = terminals.screens.get(&child).map(|screen| screen.vt.size() == size && screen.vt.has(size)) else { return };
-    if is_known {
+    let Some(screen) = terminals.screens.get_mut(&child) else { return };
+    let is_new = screen.vt.size() != size;
+    if !is_new && screen.vt.has(size) {
         return;
     }
-    let screen = terminals.screens.get_mut(&child).expect("just there");
-    let is_new = screen.vt.size() != size;
     // (it can fail for want of memory. Then the terminal is as it was)
     let Ok(answers) = screen.vt.resize(size, Read::First) else { return };
     screen.tail.marked(Mark::Size(grid(size)));

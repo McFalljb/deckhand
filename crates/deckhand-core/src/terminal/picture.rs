@@ -47,21 +47,18 @@ const ROWS_THAT_COME_BACK: usize = 300;
 pub(super) enum For {
     /// The exact one, for a reader that trusts it.
     Window,
-    /// For the same window, if it wants it as text.
-    WindowInText,
     Browser,
+    /// Another machine, and a window here that can't read the exact one.
     Machine,
 }
 impl For {
     /// `None`: they can't read any that they would get.
     pub fn of(who: &Caller, reads: &[PictureFormat]) -> Option<Self> {
-        let is_here = matches!(who, Caller::UserHere {});
         match who {
-            _ if is_here && reads.contains(&PictureFormat::Ghostty) => Some(Self::Window),
+            Caller::UserHere {} if reads.contains(&PictureFormat::Ghostty) => Some(Self::Window),
             _ if !reads.contains(&PictureFormat::Vt) => None,
             Caller::UserInBrowser { .. } => Some(Self::Browser),
-            Caller::UserElsewhere { .. } => Some(Self::Machine),
-            _ => Some(Self::WindowInText),
+            _ => Some(Self::Machine),
         }
     }
     pub fn format(self) -> SnapshotFormat {
@@ -70,7 +67,7 @@ impl For {
     /// How large all of it may be, in bytes. **And one that is of the screen alone:** in a browser that has no limit of its own.
     fn most(self) -> (usize, usize) {
         match self {
-            Self::Window | Self::WindowInText => (PICTURE_FOR_WINDOW_MAX, PICTURE_FOR_WINDOW_MAX),
+            Self::Window => (PICTURE_FOR_WINDOW_MAX, PICTURE_FOR_WINDOW_MAX),
             Self::Browser => (PICTURE_FOR_BROWSER_MAX, PICTURE_FOR_MACHINE_MAX),
             Self::Machine => (PICTURE_FOR_MACHINE_MAX, PICTURE_FOR_MACHINE_MAX),
         }

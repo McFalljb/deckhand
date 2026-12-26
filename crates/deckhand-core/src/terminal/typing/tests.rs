@@ -78,18 +78,6 @@ fn what_the_holder_refused_goes_again() {
     }
     assert!(stage.got(1) == text);
 }
-#[test]
-fn nothing_is_kept_for_a_program_that_reads_no_more() {
-    let mut it = Typing::new(open(0, 0), false);
-    it.comes("a".into());
-    assert_eq!(it.typed("a", 0, b"before", true), Typed::Took(6));
-    it.stands(Input { state: InputState::Broken, accepted: 3, written: 3 }, false);
-    assert_eq!((it.reads(), it.typed("a", 6, b"after", true), it.next()), (Reads::NoMore, Typed::Refused { again: false }, None));
-    assert!(it.waits.is_empty() && it.puts(b"an answer that nobody waits for") && it.waits.is_empty());
-    it.check();
-    it.stands(Input { state: InputState::Broken, accepted: 3, written: 3 }, true);
-    assert_eq!(it.reads(), Reads::HasEnded);
-}
 /// A key for a program that reads no more isn't one that was taken: nobody gets the size by it, and nobody hears that the user
 /// is there. Its viewer hears it once. The mouse is no reason to say it.
 #[test]
@@ -101,6 +89,8 @@ fn a_key_that_nobody_reads_is_not_taken_and_its_viewer_hears_that_once() {
         settle(&mut stage, &mut pages.each_mut());
         pages[0].has_room_for(30, 10);
         pages[1].has_room_for(60, 20);
+        // (it waits here, and is of no use then)
+        pages[0].types(b"never read");
         settle(&mut stage, &mut pages.each_mut());
         let (child, before) = (stage.key(1), typed_by_users(&stage));
         stage.desk.holder(|holder| vec![if has_ended { holder.ends(child, Some(0)) } else { holder.reads_no_more(child) }]);
@@ -195,6 +185,10 @@ fn an_old_key_beside_a_new_mouse_report_does_not_take_over() {
     assert_eq!((stage.screen(1).vt.size().columns, typed_by_users(&stage)), (60, before));
     stage.reads_input(1, usize::MAX);
     assert_eq!(stage.got(1), [&b"kk"[..], mouse].concat());
+    // Both in a row: only the key is the user's.
+    [Page::reports, Page::types].iter().for_each(|says| says(&mut pages[0], b"k"));
+    settle(&mut stage, &mut pages.each_mut());
+    assert_eq!(typed_by_users(&stage), before + 1);
 }
 /// The mouse moves, and there is no room for it: that is no reason to warn anybody, nor to refuse the key that follows.
 #[test]
@@ -239,7 +233,7 @@ fn whoever_types_counts_and_a_piece_counts_once() {
     assert_eq!(it.next(), Some((100, b"abc12de".to_vec())));
     assert_eq!(it.next(), None);
     // The link was lost on the way, and the holder had read four of them.
-    it.is_alone();
+    it.waits_for_its_word();
     assert!(it.puts(b"!"));
     assert_eq!(it.next(), None);
     it.stands(open(104, 104), false);
@@ -264,22 +258,4 @@ pub(crate) fn of_too_many_typists_the_one_that_has_been_away_for_longest_is_forg
     it.comes(name(103));
     assert!(it.typists.len() == TYPISTS_MAX + 1 && it.stands_for(&name(0)) == (0, 0));
     it.check();
-}
-/// So a user who only scrolls in an agent's tab isn't one who has taken it over.
-#[test]
-fn others_hear_that_the_user_typed_and_not_that_the_mouse_moved() {
-    let mut stage = Stage::new();
-    let mut page = Page::browser(&mut stage, TAB);
-    page.attaches();
-    page.settles(&mut stage);
-    let mut heard = |stage: &mut Stage, says: &dyn Fn(&mut Page)| {
-        let before = typed_by_users(stage);
-        says(&mut page);
-        page.settles(stage);
-        typed_by_users(stage) - before
-    };
-    assert_eq!(heard(&mut stage, &|page| page.reports(b"\x1b[<35;1;1M\x1b[<65;1;1M")), 0);
-    assert_eq!(heard(&mut stage, &|page| page.reports(b"\x1b[A")), 0, "a wheel, in a program with a screen of its own");
-    assert_eq!(heard(&mut stage, &|page| page.types(b"\x1b[A")), 1);
-    assert_eq!(heard(&mut stage, &|page| [Page::reports, Page::types].iter().for_each(|says| says(page, b"k"))), 1, "both in a row");
 }

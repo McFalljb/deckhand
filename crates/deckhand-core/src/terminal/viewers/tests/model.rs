@@ -204,8 +204,9 @@ fn run(acts: &[Act], seen: &mut Seen) {
             Act::Goes(who) => {
                 for who in of_client(who) {
                     saw(HAS_TO_HAPPEN[2], usize::from(pages[who].up.iter().any(|up| matches!(up, Up::OnChannel(_, OnChannel::Typed { .. })))));
-                    let refused = pages[who].run.as_ref().and_then(|run| (1..=2).find_map(|n| stage.screen(n).typing.refusals(run)));
-                    saw(HAS_TO_HAPPEN[7], usize::from(refused.is_some_and(|times| times > pages[who].refused)));
+                    let terminals = &stage.desk.model().terminal;
+                    let told = terminals.viewers.iter().filter_map(|(_, it)| it.of.as_ref()).find(|told| Some(&told.run) == pages[who].run.as_ref());
+                    saw(HAS_TO_HAPPEN[7], usize::from(told.is_some_and(|told| terminals.screens[&told.child].typing.stands_for(&told.run).1 > pages[who].refused)));
                     pages[who].loses_its_link(&mut stage);
                 }
             }

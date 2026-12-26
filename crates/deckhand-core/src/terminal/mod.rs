@@ -169,7 +169,7 @@ pub fn attached(cx: &mut Cx<'_>, it: Attached) {
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
     cx.model.terminal.holder.remove(&());
-    cx.model.terminal.screens.values_mut().for_each(|screen| screen.typing.is_alone());
+    cx.model.terminal.screens.values_mut().for_each(|screen| screen.typing.waits_for_its_word());
     cx.tell(News::HolderGone);
 }
 pub fn holder_has_room(cx: &mut Cx<'_>) {
@@ -186,7 +186,7 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
         }
         ToCore::Refused { key: Some(key), code: Code::InputFull | Code::Gap, .. } => {
             if let Some(screen) = cx.model.terminal.screens.get_mut(&key) {
-                screen.typing.refused();
+                screen.typing.waits_for_its_word();
             }
         }
         // (also of one that it was asked something else about: whoever waits for its start knows)

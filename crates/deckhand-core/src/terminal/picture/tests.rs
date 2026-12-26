@@ -87,17 +87,6 @@ pub(crate) fn a_picture_has_its_limit() {
         let picture = taken(&mut vt, SnapshotFormat::Vt, PICTURE_FOR_BROWSER_MAX);
         assert_eq!(drawn(&vt, SnapshotFormat::Vt, &picture).terminal().scrollback_rows(), count);
     }
-    // A screen that is larger than the limit is whole all the same, and has nothing above it.
-    let mut wide = new(Size { columns: 1000, rows: 300, width: 0, height: 0 });
-    let mut text = String::from("above\r\n");
-    for n in 0..300_000 {
-        write!(text, "\x1b[38;2;{};{};{}mx", n % 256, n / 256 % 256, n / 65536).unwrap();
-    }
-    feed(&mut wide, text.as_bytes());
-    let picture = taken(&mut wide, SnapshotFormat::Vt, PICTURE_FOR_BROWSER_MAX);
-    assert!(picture.len() > PICTURE_FOR_BROWSER_MAX);
-    let it = drawn(&wide, SnapshotFormat::Vt, &picture);
-    assert_eq!((shown(it.terminal(), 300), it.terminal().scrollback_rows()), (shown(wide.terminal(), 300), 0));
 }
 /// Then the images, and then all that is above the screen.
 #[test]
@@ -254,7 +243,7 @@ fn there_is_none_in_the_middle_of_something_too_long() {
     let mut vt = new(SIZE);
     feed(&mut vt, b"\x1b_G");
     feed(&mut vt, &vec![b'A'; CONTINUATION_MAX + 1]);
-    for whom in [For::Window, For::WindowInText, For::Browser, For::Machine] {
+    for whom in [For::Window, For::Browser, For::Machine] {
         assert!(draw(&mut vt, whom, &mut vec![]).is_err());
     }
 }

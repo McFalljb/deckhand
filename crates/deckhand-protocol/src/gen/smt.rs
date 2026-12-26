@@ -85,6 +85,7 @@ fn row_json(row: &Row) -> Value {
             Effect::Files => "files",
             Effect::Programs => "programs",
             Effect::MayStartPrograms => "may_start_programs",
+            Effect::RunsAgain => "runs_again",
         },
         "lasts": row.lasts(),
         "asks": match row.asks { Asks::ByAct => "by_act", Asks::UnlessFree => "unless_free", Asks::Always => "always" },

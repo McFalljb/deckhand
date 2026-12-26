@@ -387,9 +387,8 @@ const V1: [&str; 38] = [
     "peer reply",
     "peer cancel",
 ];
-/// These start a program, and the two tools can't. For one that isn't open yet the plan says so (§3.14 C). For one that is and
-/// starts anew only the authority table does: v1's tool could, so its row in the parity list stays open.
-const NEEDS_A_SHELL: [&str; 2] = ["app.open", "app.restart"];
+/// This starts a program, and the two tools can't (§3.14 C). One that is open they can have run again.
+const NEEDS_A_SHELL: [&str; 1] = ["app.open"];
 
 /// An agent with a shell types it. One without has the same through `deckhand_read` and `deckhand_run`, and what reaches the core
 /// is the same command.
@@ -631,10 +630,20 @@ fn a_broken_output_takes_back_the_question_too() {
 fn the_help_of_a_line_tool_names_only_lines_it_can_take() {
     let core = Core::of(agent("free"));
     let mut harness = Harness::new(&core.desk, "mcp --profile codex --no-shell");
-    harness.calls(1, "deckhand_read", &json!({ "command": "help app" }));
-    let (text, is_error) = harness.did(1);
-    assert!(!is_error && text.contains("app list"), "{text}");
-    assert!(!text.contains("app open"), "{text}");
+    for (id, tool, there, gone) in [(1, "deckhand_read", vec!["app list"], vec!["app open", "app restart"]), (2, "deckhand_run", vec!["app list", "app restart"], vec!["app open"])] {
+        harness.calls(id, tool, &json!({ "command": "help app" }));
+        let (text, is_error) = harness.did(id);
+        assert!(!is_error && there.iter().all(|line| text.contains(line)) && !gone.iter().any(|line| text.contains(line)), "{tool}: {text}");
+        assert_eq!(text.contains("`mcp__deckhand__deckhand_run`"), tool == "deckhand_read", "{text}");
+    }
+    // Of one that the other tool takes it says all, and which one that is.
+    harness.calls(3, "deckhand_read", &json!({ "command": "tab close --help" }));
+    harness.calls(4, "deckhand_read", &json!({ "command": "help tab close" }));
+    for id in [3, 4] {
+        let (text, is_error) = harness.did(id);
+        println!("{text}");
+        assert!(is_error == (id == 3) && text.contains("`mcp__deckhand__deckhand_run`") && !text.contains("You may not use this"), "{text}");
+    }
 }
 
 #[test]

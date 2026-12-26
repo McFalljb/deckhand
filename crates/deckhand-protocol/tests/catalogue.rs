@@ -170,6 +170,7 @@ const STARTS_NOTHING_OF_THE_CALLERS: &[(&str, &[CommandName])] = &[
     ("a harness that is asked for its limits", &[UsageRefresh]),
     ("it only ends or moves what is there", &[SessionClose, TabClose, TabMove, PaneClose, PaneResize, PaneEqualize, AgentStop, JobStop, JobPause, ServiceStop]),
     ("the app does it, and it runs already", &[AppCall]),
+    ("the same program again, which the user or somebody with a shell opened", &[AppRestart]),
     ("Deckhand does it itself", &[MemoryRebuild]),
     ("a plugin does it, with what the user approved it for", &[PluginAction]),
     ("Finder shows the folder", &[FileRevealOutside]),
@@ -192,7 +193,7 @@ fn a_command_that_can_start_a_program_is_marked() {
         assert!(name != "agent.start" || entry(*command).args.iter().all(|arg| arg.into != "flags"));
     }
     println!("{marked} are marked");
-    assert!(marked >= 13);
+    assert!(marked >= 12);
 }
 
 /// Whatever a refusal tells an agent to call, that agent can call. The rest it is told to ask the user for.
@@ -373,6 +374,8 @@ fn a_command_is_named_as_the_harness_shows_it() {
     // What only the user can do isn't named as if the agent could.
     assert_eq!(may_say(Harness::Pi, true, MachineUpdate), None);
     // Nor what starts a program, to an agent whose shell is off.
-    assert_eq!(says(Harness::Codex, true, AppRestart), "`deckhand app restart`");
-    assert_eq!(may_say(Harness::Codex, false, AppRestart), None);
+    assert_eq!(says(Harness::Codex, true, AppOpen), "`deckhand app open`");
+    assert_eq!(may_say(Harness::Codex, false, AppOpen), None);
+    // But one that is open runs again.
+    assert_eq!(says(Harness::Codex, false, AppRestart), "`mcp__deckhand__deckhand_run` with `deckhand app restart`");
 }

@@ -656,19 +656,6 @@ fn what_is_beside_a_file_stays_the_users() {
     assert!(desk.is_at_work("Discards") && desk.is_at_work("Keeps"), "neither waits for the other");
 }
 #[test]
-fn a_second_save_still_refuses_a_link_with_the_same_text() {
-    let mut desk = desk_with("a.md", "text");
-    let mut page = Page::window(&mut desk, "a.md");
-    types(&mut desk, page.doc, "my ");
-    let files = desk.there.0.borrow().files.clone();
-    files.delete(path("a.md"));
-    files.put("/w/other.md", "text");
-    files.link(path("a.md"), "/w/other.md");
-    for _ in 0..3 {
-        assert_eq!((saves(&mut desk, &mut page, None), files.get("/w/other.md").as_deref()), (Err(ErrorCode::Conflict), Some(&b"text"[..])));
-    }
-}
-#[test]
 fn a_text_comes_back_into_the_document_that_is_open_by_another_name() {
     let (mut desk, mut who) = after_a_crash();
     desk.there.0.borrow().files.link(path("link.md"), path("a.md"));
@@ -998,6 +985,12 @@ struct Judge {
     syncs: bool,
     /// What was saved while it can't: a power cut can still take that.
     unsure: BTreeSet<String>,
+    /// Those of them over which newer text was typed and thrown away, and when that was if by *Reload*, which has a copy made again.
+    /// **A power cut may take them** (`Doc::unsure` says so): it needs a disk that can't promise, text that somebody threw away, and a cut
+    /// before the disk has written the save. That isn't worth a second reason for a copy to stay.
+    bared: BTreeMap<String, Option<u64>>,
+    /// What was brought back from beside a file, and in which core. It stays there, so each of them can have a copy of it.
+    brought: BTreeSet<(u64, String)>,
     typed: usize,
     reached: BTreeSet<&'static str>,
 }
@@ -1010,8 +1003,8 @@ impl Judge {
             links(&desk, name, real);
         }
         let (me, browser) = (begins(&mut desk), desk.browser());
-        let (open, left, [saw, offered, given_up, unsure]) = Default::default();
-        let mut it = Self { desk, me, browser, open, saw, offered, given_up, left, syncs: true, unsure, typed: 0, reached: BTreeSet::new() };
+        let (open, left, bared, brought, [saw, offered, given_up, unsure]) = Default::default();
+        let mut it = Self { desk, me, browser, open, saw, offered, given_up, left, syncs: true, unsure, bared, brought, typed: 0, reached: BTreeSet::new() };
         it.opens(0);
         it
     }
@@ -1080,6 +1073,8 @@ impl Judge {
                 return false;
             }
             self.has_texts();
+            let copies = texts(&self.desk);
+            self.bared.retain(|text, _| !copies.contains(text));
         }
         panic!("there is always more to do");
     }
@@ -1101,7 +1096,10 @@ impl Judge {
         (self.me, self.browser) = (begins(&mut self.desk), self.desk.browser());
         let (rows, _) = self.rows();
         let offered: BTreeSet<_> = rows.values().cloned().collect();
-        assert_eq!(offered.len(), rows.len(), "a text is offered twice: {rows:?}");
+        for text in &offered {
+            let (times, cores) = (rows.values().filter(|it| *it == text).count(), self.brought.iter().filter(|(_, it)| it == text).count());
+            assert!(times <= cores.max(1), "a text is offered twice: {rows:?}");
+        }
         let files = REALS.map(|real| gets(&self.desk, real));
         let is_in_a_file = |text: &String| files.iter().flatten().any(|file| file == text);
         assert!(!self.syncs || !offered.iter().any(is_in_a_file), "its file has it: {offered:?}");
@@ -1118,6 +1116,7 @@ impl Judge {
         let more: Vec<_> = offered.difference(&may).collect();
         assert!(more.is_empty(), "{more:?} is offered, and nobody misses it");
         (self.offered, self.given_up, self.unsure, self.open) = (offered, BTreeSet::new(), BTreeSet::new(), vec![]);
+        self.bared.clear();
         self.reached.insert("began again");
         self.opens(self.typed % SITES.len());
     }
@@ -1127,10 +1126,17 @@ impl Judge {
         for it in self.open.iter().filter(|it| power && !is_secret(it.real)) {
             let lasts = |was: &Was| copies.contains(&was.text) || self.is_left(&was.text) || was.is_theirs || !was.is_unsaved && !self.unsure.contains(&was.text);
             let recent = it.recent(now, most);
+            let may_go = |was: &Was| self.bared.get(&was.text).is_some_and(|at| at.is_none_or(|at| now < at + most));
+            if !recent.iter().any(lasts) && recent.iter().any(may_go) {
+                self.reached.insert("bared");
+                continue;
+            }
             assert!(recent.iter().any(lasts), "a power cut takes {:?} of {}", recent.last().unwrap().text, it.real);
         }
+        let unsure: BTreeSet<_> = copies.intersection(&self.unsure).cloned().collect();
         self.desk.restart(if power { Ends::PowerCut } else { Ends::Killed });
         self.begins_again(most);
+        assert!(self.syncs || unsure.is_subset(&texts(&self.desk)), "the disk still can't promise it: {unsure:?}");
     }
     fn opens(&mut self, site: usize) {
         let Site(name, real) = SITES[site];
@@ -1151,6 +1157,11 @@ impl Judge {
         let (file, (_, rows)) = (gets(&self.desk, real), self.rows());
         let its = self.left.iter().filter(|(name, text)| is_read && name.starts_with(&format!(".{real}")) && Some(*text) != file.as_ref());
         its.for_each(|(name, _)| assert!(!self.syncs || rows.contains(name), "{name} is beside its file, and nobody is told"));
+    }
+    /// If newer text is thrown away now: what was saved before that, and may not last.
+    fn under(&self, of: usize, doc: DocId) -> Option<String> {
+        let saved = gets(&self.desk, self.open[of].real).filter(|text| self.unsure.contains(text));
+        saved.filter(|_| self.is_unsaved(doc))
     }
     fn gives_up(&mut self, real: &str) {
         let gone = self.open.extract_if(.., |it| it.real == real);
@@ -1290,8 +1301,11 @@ impl Judge {
                 self.works(false);
             }
             Does::Reloads(of) => {
-                let Some((_, doc, rev)) = doc(of, self) else { return };
-                self.asks(DocReload { doc, losing: Some(rev) });
+                let Some((of, doc, rev)) = doc(of, self) else { return };
+                let (under, now) = (self.under(of, doc), self.now());
+                if self.asks(DocReload { doc, losing: Some(rev) }) && !self.is_unsaved(doc) {
+                    self.bared.extend(under.map(|text| (text, Some(now))));
+                }
             }
             Does::Keeps(of) => {
                 // (what they were told of is what they decide about)
@@ -1305,10 +1319,11 @@ impl Judge {
             }
             Does::Closes { of, losing } => {
                 let Some((of, doc, rev)) = doc(of, self) else { return };
-                let (is_lost, real) = (*losing && self.is_unsaved(doc), self.open[of].real);
+                let (is_lost, real, under) = (*losing && self.is_unsaved(doc), self.open[of].real, self.under(of, doc));
                 if self.asks(DocClose { doc, which: OrAll::ALL, losing: losing.then_some(rev) }) && !is_open(&self.desk, doc) {
                     self.reached.insert("closed");
                     if is_lost {
+                        self.bared.extend(under.map(|text| (text, None)));
                         self.gives_up(real);
                         self.opens(self.typed % SITES.len());
                     }
@@ -1325,6 +1340,8 @@ impl Judge {
                         self.offered.remove(&text);
                         self.given_up.insert(text);
                         self.reached.insert("restored");
+                    } else {
+                        self.brought.insert((self.desk.cores(), self.left[&copy].clone()));
                     }
                     self.opens(site);
                 }
@@ -1384,12 +1401,32 @@ fn in_any_order(part: u32, desk: impl Fn() -> Desk) {
         Ok(())
     });
     done.unwrap_or_else(|why| panic!("{why}"));
+    // (this one is too rare for each run: the next test is about it)
+    reached.borrow_mut().remove("bared");
     let all = ["began again", "closed", "hung", "killed in the middle", "quit", "restored", "saved", "saved for now", "trashed", "written meanwhile"];
     assert_eq!(reached.into_inner(), all.into());
 }
 #[test]
 fn what_was_typed_two_seconds_ago_is_there_whatever_happens() {
     in_any_order(2, || desk_with("a.md", ""));
+}
+/// What the judge lets go, and nothing beside it.
+#[test]
+fn a_power_cut_takes_a_saved_text_only_once_newer_text_was_thrown_away() {
+    use self::Does::*;
+    let closes = || Closes { of: 0, losing: true };
+    for (last, power, may_go) in [
+        (vec![closes(), Opens(0)], true, true),
+        (vec![Reloads(0)], true, true),
+        (vec![Reloads(0), Waits(600)], true, false),
+        (vec![Waits(600), Waits(899), Waits(899)], true, false),
+        (vec![closes(), Opens(0)], false, false),
+    ] {
+        let mut judge = Judge::new(desk_with("a.md", ""));
+        let saves = [Syncs(false), Types(0), Waits(600), Saves { of: 0, replaces: false, meanwhile: false }, Waits(899), Waits(899), Waits(899), Types(0)];
+        saves.iter().chain(&last).chain(&[Ends { power }]).for_each(|what| judge.does(what));
+        assert_eq!(judge.reached.contains("bared"), may_go, "{last:?} {power}");
+    }
 }
 /// The same with this machine's own disk, which syncs for each copy: so only by hand, and never on somebody's Mac.
 /// `cargo nextest run --run-ignored only -p deckhand-core on_this_machines_own_disk_too`

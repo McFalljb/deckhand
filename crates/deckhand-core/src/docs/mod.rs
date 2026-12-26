@@ -131,7 +131,8 @@ pub struct Doc {
     saved: Option<Count>,
     /// It was saved, on a disk that can't promise to keep it (`Saved::NotKept`). So it needs a copy until it is another text. **What can still
     /// be lost:** once this core has ended the copy goes as soon as the file can be synced, and if the disk only says that it has it, or this
-    /// document has to go before that for want of room, a power cut right then takes the text.
+    /// document has to go before that for want of room, a power cut right then takes the text. The same goes
+    /// for the saved text once newer text was typed over it and thrown away: after *Reload* for a moment, after *Close* until the disk has it.
     unsure: Option<Count>,
     /// What its text began from, or what was saved last. Only that is ever replaced.
     disk: OnDisk,

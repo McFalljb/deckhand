@@ -1038,3 +1038,32 @@ fn a_linked_folder_that_goes_into_a_worktree_is_linked_by_its_main_one() {
     assert_eq!(desk.model().memory.linked_to(&place("/w/mono/site")), ["/w/mono/shop", "/w/mono/moved"].map(place).into());
     assert_eq!(links(&mut desk, &mut window, SITE, OTHER, false), Done);
 }
+
+/// And it stays at its place if another folder is there since: that is a worktree of a repository that nobody linked, which goes elsewhere
+/// later without it.
+#[test]
+fn a_worktree_in_the_place_of_a_linked_folder_takes_no_link_along() {
+    let (mut desk, mut window) = a_desk();
+    assert_eq!(links(&mut desk, &mut window, SITE, OTHER, true), Done);
+    let disk = files(&desk);
+    let is = |desk: &Desk| (workspace::folder_of(desk.model(), project(OTHER)).cloned(), workspace::main_of(desk.model(), project(OTHER)).cloned());
+    let linked = |desk: &Desk| desk.model().memory.linked_to(&place("/w/mono/site"));
+
+    disk.delete("/srv/other");
+    repository(&disk, "/w/mono", &["/srv/other"]);
+    // (it alone is looked at)
+    assert_eq!(adds(&mut desk, &mut window, "/srv/other"), Ok(project(OTHER)));
+    assert_eq!(is(&desk), (Ok(place("/srv/other")), Some(place("/w/mono"))));
+    assert_eq!(linked(&desk), ["/w/mono/shop", "/srv/other"].map(place).into());
+
+    looks_again(&mut desk);
+    // (as `git worktree move` does)
+    disk.rename("/srv/other", "/srv/elsewhere");
+    disk.put("/w/mono/.git/worktrees/other/gitdir", "/srv/elsewhere/.git\n");
+    disk.folder("/srv/other");
+    let opened = workspace::OpenIn { folder: place("/srv/elsewhere"), project: None, alone: true };
+    desk.does(|cx| workspace::works_in(cx, "ses_1".parse().unwrap(), Some(opened)));
+    looks_again(&mut desk);
+    assert_eq!(is(&desk), (Ok(place("/srv/elsewhere")), Some(place("/w/mono"))));
+    assert_eq!(linked(&desk), ["/w/mono/shop", "/srv/other"].map(place).into());
+}

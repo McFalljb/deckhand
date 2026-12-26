@@ -236,10 +236,10 @@ pub fn may_run(model: &Model, child: ChildKey) -> MayRun {
     match (own.endings.get(&child), own.get(child)) {
         (Some(Ending::NobodyKnows), _) => MayRun::NobodyKnows,
         (Some(_), _) => MayRun::Yes,
-        (None, Some(start)) if start.is_from_before(model) || matches!(start.how, How::Over(_)) => MayRun::No,
-        (None, Some(_)) => MayRun::Yes,
-        (None, None) if own.starts.unread().chain(own.to_end.unread()).any(|it| it == child) => MayRun::NobodyKnows,
-        (None, None) => MayRun::No,
+        (None, Some(start)) if !start.is_from_before(model) && !matches!(start.how, How::Over(_)) => MayRun::Yes,
+        // (a row of it that can't be read can say otherwise than the one that can. So nobody says no before they have looked for one)
+        _ if own.starts.unread().chain(own.to_end.unread()).any(|it| it == child) => MayRun::NobodyKnows,
+        _ => MayRun::No,
     }
 }
 /// It is to end, and its owner keeps its record and what it printed. `Over` follows, or `Failed` if it never ran: then `may_run`

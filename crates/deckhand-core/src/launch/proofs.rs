@@ -683,6 +683,19 @@ fn nothing_is_ended_by_a_number_from_nobody_knows_when() {
         assert_eq!((may_run(desk.model(), child), ending(&desk)), if its_holder { (MayRun::Yes, (1, 1, 1)) } else { (MayRun::NobodyKnows, (0, 0, 1)) });
     }
 }
+/// It has ended as far as its own record says, and that of its end is one of a newer core.
+#[test]
+fn an_unreadable_to_end_row_keeps_may_run_unknown_even_when_starts_is_over() {
+    let mut desk = desk();
+    desk.does(|cx| cx.model.probe.set("keeps", "1"));
+    let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+    desk.holder_dies();
+    desk.attaches();
+    assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+    desk.there.0.borrow_mut().store.insert(("to_end".into(), child.get().to_string()), r#"{"ghost":1}"#.into());
+    desk.restart(Ends::Killed);
+    assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+}
 /// It ends, and its owner keeps the record and the screen. Whoever waits to start another one needs no more than `Over`.
 #[test]
 fn a_program_is_ended_and_its_owner_keeps_what_it_printed() {

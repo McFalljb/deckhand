@@ -623,8 +623,10 @@ impl Judge {
         let tabs: Vec<_> = hand.desk.model().sessions.tabs.iter().filter_map(|(_, tab)| Some(tab.agent.as_ref()?.agent)).collect();
         for starter in tabs {
             for (agent, outcome) in hand.ends(starter) {
-                let run = *self.runs[&agent].last().unwrap();
-                assert!(self.heard.insert((agent, run)), "{starter} hears twice that {agent} ended: {outcome:?}");
+                // (that of an earlier run can come late: its starter was in a turn)
+                let run = self.runs[&agent].iter().copied().find(|run| !self.heard.contains(&(agent, *run)));
+                let run = run.unwrap_or_else(|| panic!("{starter} hears of more ends of {agent} than it had: {outcome:?}"));
+                self.heard.insert((agent, run));
             }
         }
     }
@@ -781,4 +783,23 @@ fn one_that_is_to_go_on_goes_with_its_starter() {
     let any = |now, which| (Goes::Any(now), which);
     let child = (Goes::Child { writes: false, keyed: false }, 114);
     any_order(&[child, any(Now::Looks, 0), any(Now::Holder, 0), (Goes::Gives, 0), (Goes::Exits, 0), (Goes::Resumes { anew: false }, 0), any(Now::Closes, 86)]);
+}
+/// It has ended, goes on, and is stopped before that runs: two ends, and each is said once.
+#[test]
+fn how_it_ended_before_it_goes_on_is_said_and_then_how_it_ended_again() {
+    let (mut hand, mut a) = family();
+    let its = hand.started_by(&mut a.who, reads());
+    hand.exits(its.agent);
+    assert_eq!(hand.ends(a.agent), [], "what it printed last is waited for");
+    assert_eq!(hand.asks(resume(its.agent)), Pending);
+    hand.looked();
+    let first = hand.ends(a.agent);
+    assert!(matches!(&first[..], [(agent, Outcome::Failed(why))] if *agent == its.agent && why.code == ErrorCode::NoResult), "{first:?}");
+    asks(&mut hand.desk, &mut hand.window, AgentStop { agent: AgentRef::Agent(its.agent) }.into());
+    hand.steps(&mut a.who, &mut (None, None), Now::Holder, 0);
+    hand.all_end();
+    let second = hand.ends(a.agent);
+    assert!(matches!(&second[..], [(agent, outcome)] if *agent == its.agent && stopped(outcome) == Some((Caller::UserHere {}, None))), "{second:?}");
+    hand.desk.later(Duration::from_secs(60));
+    assert_eq!(hand.ends(a.agent), []);
 }

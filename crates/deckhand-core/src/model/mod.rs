@@ -4,6 +4,7 @@ pub mod place;
 pub mod rows;
 
 use deckhand_holder_wire::Moment;
+use deckhand_protocol::id::ClientId;
 
 use crate::engine::{Cx, Now};
 pub use crate::tables::{Model, News};
@@ -24,6 +25,11 @@ pub trait Domain: State {
     /// Whether it needs a core, also with nobody there: a job that is to run tonight, web access that is on. Without anybody who
     /// does, the core ends after `limits::REST`. It is asked after every turn. Not of a program that runs: `launch` says that.
     fn keeps_awake(&self, now: Now) -> bool {
+        false
+    }
+    /// Whether it keeps something for this run of a client, who then finds it when they come back within the hour. Else, or once that
+    /// is over, it hears that they have left (`links::News::Left`), and lets go of it.
+    fn keeps_for(&self, client: ClientId) -> bool {
         false
     }
     /// Its invariants. After every turn of every test.

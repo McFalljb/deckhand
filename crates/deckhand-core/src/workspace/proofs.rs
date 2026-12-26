@@ -84,7 +84,7 @@ fn projects<const N: usize>(desk: &mut Desk, all: [&str; N]) -> [ProjectId; N] {
     })
 }
 fn rows(desk: &Desk) -> Vec<ProjectRow> {
-    super::projects::rows(&See { model: desk.model(), who: &Caller::UserHere {} }).0.into_values().collect()
+    super::projects::rows(&See { model: desk.model(), who: &Caller::UserHere {}, client: None }).0.into_values().collect()
 }
 fn row(desk: &Desk, id: ProjectId) -> ProjectRow {
     rows(desk).into_iter().find(|row| row.project == id).unwrap_or_else(|| panic!("{id} isn't listed"))
@@ -205,7 +205,7 @@ fn a_browser_is_told_no_path_of_a_project() {
     adds(&mut desk, &mut browser, &format!("{HOME}/deep/two/site")).unwrap();
     assert_eq!(adds(&mut desk, &mut browser, "/w/typo"), Err(ErrorCode::NotFound));
     let who = desk.caller(&browser).unwrap();
-    let seen = super::projects::rows(&See { model: desk.model(), who: &who }).0;
+    let seen = super::projects::rows(&See { model: desk.model(), who: &who, client: None }).0;
     let texts = serde_json::to_string(&seen.values().collect::<Vec<_>>()).unwrap();
     assert!(!texts.contains("/deep") && !texts.contains("ada") && texts.contains("one/site") && texts.contains("two/site"), "{texts}");
     let here: Vec<_> = rows(&desk).into_iter().map(|row| row.name.to_string()).collect();
@@ -649,7 +649,7 @@ pub(crate) fn the_first_recent_folder_goes_when_there_are_too_many() {
         desk.does(|cx| super::opened_alone(cx, &place(&folder(n))));
     }
     looks(&mut desk);
-    let recent = |desk: &Desk| folders::recent(&See { model: desk.model(), who: &Caller::UserHere {} }).into_iter().map(|it| it.name.to_string()).collect::<Vec<_>>();
+    let recent = |desk: &Desk| folders::recent(&See { model: desk.model(), who: &Caller::UserHere {}, client: None }).into_iter().map(|it| it.name.to_string()).collect::<Vec<_>>();
     let newest_first: Vec<_> = (1..=RECENT_FOLDERS_MAX).rev().map(|n| format!("{n:02}")).collect();
     assert_eq!(recent(&desk), newest_first);
     // Opened again it is the first, and there once.

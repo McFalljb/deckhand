@@ -690,7 +690,7 @@ fn help_says_what_the_gate_does() {
         let rows = helps(&mut desk, it, "").commands;
         assert!(rows.iter().all(|row| row.arguments.is_none() && row.reply.is_none() && row.example.is_none()));
         for command in &commands {
-            desk.does(|cx| cx.model.sessions.put(TabId::here(1), sessions::Tab { session: SessionId::here(1), title: Line::new("sh").unwrap(), child: None }));
+            desk.does(|cx| sessions::put(cx, TabId::here(1), SessionId::here(1), "sh", None));
             desk.asks(it, command.clone());
             let became = match desk.answer(it) {
                 Heard::Done => "done",
@@ -764,7 +764,7 @@ fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
         let (tool, named) = (if name.entry().unwrap().does == Does::Reads { Tool::Read } else { Tool::Run }, Named::Command(name));
         let line = format!("{} {}", named.words(), name.entry().unwrap().example);
         let sent = tools::line(tool, &line, Some("the text"), &Nowhere(Reader::Line)).unwrap_or_else(|why| panic!("{line}: {why:?}"));
-        assert_eq!(sent.name(), name);
+        assert_eq!(sent.name, name);
     }
 }
 

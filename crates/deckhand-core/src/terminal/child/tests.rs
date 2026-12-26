@@ -112,6 +112,25 @@ fn a_line_stands_where_something_is_missing_and_nothing_is_shown_twice() {
     stage.desk.happens(|cx| printed(cx, child, Piece { offset, bytes: b"end. And more" }));
     assert_eq!(rows(&stage.screen(1).vt).last().unwrap(), "the end. And more");
 }
+/// What had come before the link was lost is still read, also if much is missing behind it: a question in it has its answer, and
+/// the line stands where something is missing.
+#[test]
+fn what_waits_is_read_before_the_line_that_stands_behind_it() {
+    let mut stage = Stage::new();
+    let child = stage.key(1);
+    stage.desk.there.0.borrow_mut().holder.output_held = Some(10);
+    takes(&stage, 4);
+    stage.prints(1, &[b'.'; 2 * SLICE]);
+    stage.prints(1, b"\r\nwaits\x1b[?3001$p");
+    stage.desk.cuts(0);
+    stage.desk.there.0.borrow_mut().holder.prints(child, b"nobody ever reads this\r\n1234567890");
+    stage.desk.attaches();
+    takes(&stage, 0);
+    turn(&mut stage);
+    stage.desk.holder(|holder| holder.reads_all());
+    assert_eq!(rows(&stage.screen(1).vt)[13..], ["waits", "[Deckhand: 24 B of the output are missin", "g here]", "1234567890"]);
+    assert_eq!(stage.got(1), b"\x1b[?3001;0$y");
+}
 /// Exactly at the limit nothing is missing.
 #[test]
 pub(crate) fn of_what_a_slow_terminal_hasnt_read_the_oldest_goes_and_it_says_so() {

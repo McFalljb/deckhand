@@ -53,6 +53,9 @@ pub(super) struct Child {
     read: u64,
     /// See above.
     told: u64,
+    /// The holder has more, from here on, and isn't asked for it before all is read that waits: what is missing in between has its
+    /// place behind that.
+    rest: Option<u64>,
     /// The line that says how it ended is there.
     has_last_line: bool,
 }
@@ -103,12 +106,21 @@ pub(super) fn listed(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
     } else {
         let vt = Vt::new(size, &Look::now(cx.model)).expect("there is memory for an empty terminal");
         super::begins(cx, key, vt, 0, record, starts);
-        cx.model.terminal.children.insert(key, Child { record: record.clone(), read: 0, told: record.told, has_last_line: false });
+        cx.model.terminal.children.insert(key, Child { record: record.clone(), read: 0, told: record.told, rest: None, has_last_line: false });
     }
-    if cx.model.terminal.has(key) < record.output_base {
-        misses(cx, key, record.output_base);
+    cx.model.terminal.children.change(&key).expect("just there").rest = Some(record.output_base);
+    asks_for_the_rest(cx, key);
+}
+fn asks_for_the_rest(cx: &mut Cx<'_>, key: ChildKey) {
+    let terminals = &mut cx.model.terminal;
+    if terminals.waits.contains_key(&key) || terminals.holder().is_none() {
+        return;
     }
-    let offset = cx.model.terminal.has(key);
+    let Some(base) = terminals.children.change(&key).and_then(|child| child.rest.take()) else { return };
+    if terminals.child(key).read < base {
+        misses(cx, key, base);
+    }
+    let offset = cx.model.terminal.child(key).read;
     cx.tell_holder(Sole(()), &ToHolder::Confirm { key, offset }, Effect::Looks).expect("it always fits");
 }
 /// How it stands with it now. (Of one that `launch` has let go of, that can still be on its way.)
@@ -214,6 +226,7 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     }
     cx.model.terminal.children.change(&key).expect("just there").read = read;
     super::shows_new(cx, key);
+    asks_for_the_rest(cx, key);
     super::tell_end(cx, key, &record);
 }
 

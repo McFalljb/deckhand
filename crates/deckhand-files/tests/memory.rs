@@ -8,7 +8,12 @@ use deckhand_files::{
 };
 use proptest::prelude::*;
 use serde_json::json;
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet,
+    io::{Read, Write},
+    path::Path,
+    time::Duration,
+};
 
 const DAY: i64 = 86_400;
 const NANOS: i64 = 1_000_000_000;
@@ -388,6 +393,8 @@ fn whoever_may_see_nothing_gets_nothing_from_any_question() {
 /// So many chats, and each is read in so many steps, one piece in each.
 const CHATS: usize = 40;
 const STEPS: u64 = 8;
+/// One builder does at most this many of them, and then waits for its end. So none gets through before it is killed, however fast.
+const IN_A_LIFE: u64 = 32;
 const BUILDER: &str = "DECKHAND_TEST_MEMORY_BUILDER";
 fn theirs() -> (Root, Vec<Listed>) {
     let pi = root(Harness::Pi, "");
@@ -402,13 +409,20 @@ fn a_builder_of_its_own() {
     let mut index = Index::open(folder.as_ref(), Duration::from_secs(20)).unwrap();
     let (pi, files) = theirs();
     let id = index.root(&pi, &pi.folder).unwrap().unwrap();
+    let mut done = 0;
     for file in files.iter().rev() {
         while index.listed(id, file, 0).unwrap().1 {
+            if done == IN_A_LIFE {
+                std::thread::sleep(Duration::from_secs(60));
+                return;
+            }
             let at = index.so_far(id, file).unwrap().map_or(0, |so_far| so_far.at);
             let name = &file.conversation;
             let step = whole(id, file, chat(name, Some(project(name)), 10), vec![piece(Said::ByUser, at as u32 + 1, 10, &format!("word{at}"))]);
             let so_far = SoFar { at: at + 1, ..step.so_far };
             assert!(index.takes(&[Step { so_far, begins: at == 0, is_end: at + 1 == STEPS, ..step }], 0).unwrap());
+            done += 1;
+            std::io::stderr().write_all(b".").unwrap(); // (that isn't held back, as a line on the output would be)
         }
     }
 }
@@ -418,14 +432,17 @@ fn whoever_is_killed_leaves_whole_steps() {
     let start = || {
         let mut builder = std::process::Command::new(std::env::current_exe().unwrap());
         builder.args(["--exact", "a_builder_of_its_own"]).env(BUILDER, folder.path());
-        builder.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap()
+        builder.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap()
     };
     let (mut killed_at_work, mut n) = (0, 0);
     loop {
         let mut builder = start();
-        // (at another moment each time, and in the end it may finish)
-        std::thread::sleep(Duration::from_millis(15 + n * 13 % 60 + n));
-        builder.kill().unwrap();
+        // (after another number of steps each time, so in the middle of the next one. In the end there are fewer, and it finishes)
+        let steps = 1 + n * 13 % (IN_A_LIFE - 1);
+        let mut says = builder.stderr.take().unwrap();
+        if says.read_exact(&mut vec![0; steps as usize]).is_ok() {
+            builder.kill().unwrap();
+        }
         let was_through = builder.wait().unwrap().success();
         let mut index = Index::open(folder.path(), Duration::from_secs(20)).unwrap();
         index.check().unwrap();

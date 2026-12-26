@@ -1,6 +1,7 @@
 //! The loop that the core lives in, and one life of a core around it: from its lock to the last thing that it takes away.
 
 use std::{
+    fs::File,
     path::Path,
     time::{Duration, Instant},
 };
@@ -10,7 +11,6 @@ use deckhand_holder_wire::Moment;
 use deckhand_os::{
     lock,
     places::{self, Cores},
-    process,
 };
 use deckhand_protocol::text::{Secret, Sha256};
 
@@ -166,18 +166,20 @@ impl From<String> for Instead {
     }
 }
 
-/// A core's life. `core.sock` is there only while it answers, and with it the token that lets its window in.
+/// The lock that a core has for its whole life. `None`: there is another one.
+pub fn the_lock(data: &Path) -> Result<Option<File>, String> {
+    Cores::of(data).make()?;
+    lock::be_the_one(&places::data_v2(data))
+}
+
+/// A core's life, with [`the_lock`]. `core.sock` is there only while it answers, and with it the token that lets its window in.
 ///
 /// **How it ends:** nobody comes in any more · its last turn, which stores what is owed ([`Core::end`]) · everybody reads their
 /// last words and workers finish what they are in the middle of, both in the same [`LAST_WORDS`], and the session holder hears the
 /// goodbye, in [`GOODBYE`] · its lock goes, last of all. **So nothing of a core outlives its lock:** whoever has it knows that
 /// nobody else says anything as the core. Whoever goes on an error says no goodbye: that is a crash, and the holder starts the
 /// next one.
-pub fn serve(run: &Path, data: &Path, make: impl FnOnce(&Links) -> Result<Parts, Instead>) -> Result<End, String> {
-    process::ignore_broken_pipes();
-    Cores::of(data).make()?;
-    // (whatever comes after this goes before it)
-    let Some(lock) = lock::be_the_one(&places::data_v2(data))? else { return Ok(End::ThereIsOne) };
+pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, Instead>) -> Result<End, String> {
     let place = places::prepare_run(run)?;
     // Another core can have this runtime folder, too. From here until this one listens nobody else begins in it.
     let Some(starts) = lock::be_the_one(run)? else { return Err(format!("another core has been starting in {} for a while. Try again", run.display())) };

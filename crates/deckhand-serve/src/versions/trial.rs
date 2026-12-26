@@ -1,117 +1,93 @@
-//! A version that was just chosen is on trial until it is known whether it works here. Each of its cores reads that at its start,
-//! first of all, and counts itself. After [`CHANCES`] of them that came to nothing, the next one takes the version before it
-//! again. All of this stands in the choice ([`Choice::trial`]), so it doesn't matter who starts a core, or what was killed.
+//! What becomes of the version that is on trial ([`Choice::trial`]): how often it was started, whether it has worked, and what it
+//! says of itself before that.
 //!
-//! **Only a core that has the core's lock comes here,** so there are never two that count. It needs the lock of an install, too,
-//! and never waits for it. A start that nobody could count is a chance more, never one less.
+//! All of it stands in the choice, and each change is one step there. So it doesn't matter who starts a core, or what was killed.
+//! Whoever changes it needs the lock of an install, and never waits for it.
 
 use std::path::Path;
-use std::time::Instant;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
-use deckhand_os::places::{CHANCES, Choice, Cores, Trial};
+use deckhand_files::program::{GRACE, RunError, RunLimits, run};
+use deckhand_holder_wire::Versions;
+use deckhand_os::places::{self, CHANCES, Choice, Cores, Trial};
+use serde::Deserialize;
 
-use super::{alone, check, choose};
-use crate::io::logs;
+use super::{STILL_AT_IT, alone, check_folder, choose};
 
-/// What a core that starts is to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Begins {
-    /// Its version isn't on trial.
-    Plainly,
-    /// `is_counted`: this start stands in the choice as one that hasn't gone well.
-    OnTrial { is_counted: bool },
-    /// Its version has used up its chances, and isn't the current one any more.
-    GivesWay,
+pub enum Step {
+    /// It is about to be started. That counts as a start that came to nothing, until something else is known of it.
+    Starts,
+    /// It ended as it was told to before it had worked. So that start counts no more.
+    StartedForNothing,
+    /// It can't work here, so nobody starts it.
+    CantWork,
+    /// It is the current one from now on.
+    Works,
 }
 
-/// How a core on trial went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Went {
-    Well,
-    /// It ended as it was told to before anybody could know. So it is as if it had never started.
-    Nowhere,
-}
-
-/// Whether a core of this version has anything to do here: [`begins`]. If that can't be read, it says why.
-pub fn concerns(data: &Path, version: &str) -> bool {
-    Cores::of(data).choice().map_or(true, |choice| choice.is_some_and(|choice| !matches!(starts(&choice, version), Start::Plainly)))
-}
-
-/// For a core of this version, once it has the core's lock. An error: nothing was counted.
-pub fn begins(data: &Path, version: &str) -> Result<Begins, String> {
+/// Does this step for the version that is on trial. `false`: it isn't any more, or has no chance left. An error: nothing was
+/// written. **What can be read then is what counts,** and not how writing went: the disk may have refused only the last of it.
+pub fn does(data: &Path, version: &str, step: Step) -> Result<bool, String> {
     let cores = Cores::of(data);
-    let look = || Ok::<_, String>(cores.choice()?.map_or(Start::Plainly, |choice| starts(&choice, version)));
-    match look()? {
-        Start::Plainly => return Ok(Begins::Plainly),
-        Start::IsOver => return Ok(Begins::GivesWay),
-        Start::Tries(_) | Start::GoesBack(_) => {}
+    let _alone = alone(&cores, Instant::now())?.ok_or(STILL_AT_IT)?;
+    let Some(after) = cores.choice()?.and_then(|choice| after(&choice, version, step)) else { return Ok(false) };
+    let written = choose(&cores, &after);
+    if cores.choice()?.as_ref() == Some(&after) {
+        return Ok(true);
     }
-    let Some(_alone) = alone(&cores, Instant::now())? else { return Ok(Begins::OnTrial { is_counted: false }) };
-    let write = |choice: &Choice| choose(&cores, choice).map_err(|e| format!("{}: {e}", cores.folder().display()));
-    match look()? {
-        Start::Plainly => Ok(Begins::Plainly),
-        Start::IsOver => Ok(Begins::GivesWay),
-        Start::Tries(counted) => write(&counted).map(|()| Begins::OnTrial { is_counted: true }),
-        Start::GoesBack(back) => {
-            if let Err(why) = check(&cores, &back.current) {
-                logs::say(&format!("version {version} hasn't worked here, but there is no other one to go back to: {why}"));
-                write(&Choice { current: version.into(), previous: Some(back.current), turned_away: None, trial: None })?;
-                return Ok(Begins::Plainly);
-            }
-            write(&back)?;
-            Ok(Begins::GivesWay)
-        }
+    Err(format!("{}: {}", cores.folder().display(), written.map_or_else(|e| e.to_string(), |()| "somebody else has changed what is chosen".into())))
+}
+
+fn after(before: &Choice, version: &str, step: Step) -> Option<Choice> {
+    // (the user may have turned away from it while it ran)
+    let Trial { tries, .. } = before.trial.as_ref().filter(|trial| trial.version == version && before.turned_away.as_deref() != Some(version))?;
+    let with = |tries| Some(Choice { trial: Some(Trial { version: version.into(), tries }), ..before.clone() });
+    match step {
+        Step::Starts if *tries < CHANCES => with(tries + 1),
+        Step::Starts => None,
+        Step::StartedForNothing => with(tries.saturating_sub(1)),
+        Step::CantWork => with(CHANCES),
+        Step::Works => Some(Choice { current: version.into(), previous: Some(before.current.clone()), turned_away: None, trial: None }),
     }
 }
 
-/// `false`: an install is at work, and nothing was written down.
-pub fn went(data: &Path, version: &str, how: Went) -> Result<bool, String> {
-    let cores = Cores::of(data);
-    let Some(_alone) = alone(&cores, Instant::now())? else { return Ok(false) };
-    if let Some(after) = cores.choice()?.and_then(|choice| after(&choice, version, how)) {
-        choose(&cores, &after).map_err(|e| format!("{}: {e}", cores.folder().display()))?;
+/// What a version says of itself (`deckhand-core-serve check`). Whatever else it says is for others.
+#[derive(Debug, Deserialize)]
+pub struct About {
+    pub holder_wire: Versions,
+    /// The newest step of the store that it knows. It brings a store there, and refuses one that is further.
+    pub store: usize,
+    /// It can take the place of a core that has the lock: `serve --goes-on`.
+    #[serde(default)]
+    goes_on: bool,
+}
+/// Why a version isn't started now.
+#[derive(Debug)]
+pub enum Not {
+    /// It can't be known now whether it could be.
+    Now(String),
+    /// Its program didn't do what it should. That is no better than a start that came to nothing.
+    Runs(String),
+    /// It can't work here.
+    Ever(String),
+}
+
+/// Whether this version is there as it was installed, and what it says of itself, within this time.
+pub fn ask(cores: &Cores, version: &str, within: Duration) -> Result<About, Not> {
+    check_folder(&cores.folder().join(version), version).map_err(|flaw| if flaw.is_unknown { Not::Now(flaw.why) } else { Not::Ever(flaw.why) })?;
+    let mut command = Command::new(cores.program(version, places::CORE));
+    command.arg("check");
+    let said = run(command, &[], RunLimits { time: within, grace: GRACE, output: 1 << 16 }, &|| false).map_err(|e| match e {
+        RunError::TimedOut | RunError::Stopped => Not::Now(format!("its `check` takes longer than {within:?}")),
+        e => Not::Runs(format!("its `check` fails: {e}")),
+    })?;
+    if said.code != 0 {
+        return Err(Not::Runs(format!("its `check` fails ({}): {}", said.code, said.errors.trim())));
     }
-    Ok(true)
-}
-
-// ---- the same without a disk: what follows from what is written down
-
-enum Start {
-    Plainly,
-    /// This is written down first.
-    Tries(Choice),
-    /// The version before it is the current one again.
-    GoesBack(Choice),
-    /// That was done already.
-    IsOver,
-}
-
-fn starts(choice: &Choice, version: &str) -> Start {
-    let Some(trial) = choice.trial.as_ref().filter(|trial| trial.version == version) else { return Start::Plainly };
-    if !choice.is_on_trial() {
-        return Start::IsOver;
-    }
-    if trial.tries < CHANCES {
-        return Start::Tries(Choice { trial: Some(Trial { tries: trial.tries + 1, ..trial.clone() }), ..choice.clone() });
-    }
-    let its = Some(version.to_owned());
-    // (nobody writes a trial without one to go back to)
-    choice.previous.clone().map_or(Start::Plainly, |previous| Start::GoesBack(Choice { current: previous, previous: its.clone(), turned_away: its, trial: choice.trial.clone() }))
-}
-
-/// `None`: it isn't on trial any more, since something else was chosen meanwhile.
-fn after(choice: &Choice, version: &str, how: Went) -> Option<Choice> {
-    let trial = choice.trial.as_ref().filter(|trial| trial.version == version && choice.is_on_trial())?;
-    let tries = trial.tries.saturating_sub(1);
-    let trial = (how == Went::Nowhere).then(|| Trial { tries, ..trial.clone() });
-    Some(Choice { trial, ..choice.clone() })
-}
-
-/// For a version that is about to be the current one: its trial, if there is one to go back to. While another one is on trial,
-/// the one before that is the last that worked, so it needs none.
-pub(super) fn of_a_new_one(before: &Choice, version: &str, previous: Option<&str>) -> Option<Trial> {
-    let works = before.is_on_trial() && before.previous.as_deref() == Some(version);
-    (previous.is_some() && !works).then(|| Trial { version: version.into(), tries: 0 })
+    let about: About = serde_json::from_slice(&said.bytes).map_err(|e| Not::Runs(format!("its `check` says something odd: {e}")))?;
+    if about.goes_on { Ok(about) } else { Err(Not::Ever("it can't take the place of a core that runs".into())) }
 }
 
 #[cfg(test)]
@@ -123,119 +99,134 @@ mod tests {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Act {
-        Install(&'static str),
-        UsePrevious,
-        /// Whoever starts a core starts the current one, and it ends like this.
-        Runs(End),
-        /// Somebody has looked which one is current, and starts it only now. It dies at once.
-        StartsLate(&'static str),
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum End {
+        /// How many of the two that worked are damaged by then: none, the current one, both.
+        Install(&'static str, u8),
+        /// What they say that they want to leave: nothing, or one of them.
+        UsePrevious(Option<&'static str>),
+        /// A core of the current version begins, and gives its place away if it can. Not, if nobody can write that down.
+        Starts,
+        Refuses,
+        /// The one on trial ends like this.
         Dies,
-        /// While an install is at work, so nobody can count it.
-        DiesUncounted,
-        Went(Went),
+        IsToldToEnd,
+        /// Or it goes on.
+        Works,
     }
 
-    /// What has happened, written down beside it.
-    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    struct Seen {
-        /// The last version that was the current one and not on trial: it has worked, or there was no other one.
-        good: String,
-        /// So often the current one has died since it was chosen, or since it has worked.
+    /// What is chosen, which one runs on trial, and what has happened, written down beside it.
+    #[derive(Clone, Debug)]
+    struct State {
+        choice: Choice,
+        runs: Option<String>,
+        /// Those that have worked, or were installed when there was no other one.
+        good: BTreeSet<String>,
+        /// So often the one on trial has died since it was chosen.
         deaths: u8,
+        /// It was found out before a start that it can't work.
+        cant_work: bool,
     }
-
     const ALL: [&str; 3] = ["1-a", "2-b", "3-c"];
-    type State = (Choice, Seen);
 
-    /// One step, and all that is promised of it.
-    fn step((choice, seen): &State, act: Act) -> State {
-        let (mut after_it, mut seen_then) = (choice.clone(), seen.clone());
-        match act {
-            Act::Install(version) => {
-                after_it = after_install(&|_| true, Some(choice), version, &mut vec![]);
-                if version == choice.current && choice.is_on_trial() {
-                    assert_eq!((&after_it.previous, &after_it.trial), (&choice.previous, &choice.trial), "it says nothing of how that one went");
+    impl State {
+        fn key(&self) -> impl Ord + use<> {
+            let links = self.choice.links().map(|(name, version)| (name, version.map(str::to_owned)));
+            (links, self.runs.clone(), self.good.clone(), self.deaths, self.cant_work)
+        }
+        /// One step, and all that is promised of it. `None`: that can't be here.
+        fn after(&self, act: Act) -> Option<Self> {
+            let (before, mut now) = (&self.choice, self.clone());
+            let does = |version: &str, step| after(before, version, step).unwrap_or(before.clone());
+            match act {
+                Act::Install(version, damaged) => {
+                    let is_whole = |it: &str| damaged == 0 || damaged == 1 && it != before.current;
+                    now.choice = after_install(&is_whole, Some(before), version, &mut vec![]);
+                    let stays = [Some(&*before.current), before.on_trial(), before.has_failed(), before.turned_away.as_deref()].contains(&Some(version));
+                    assert!(damaged > 0 || (now.choice == *before) == stays, "only one that is new here is chosen, and it is");
+                    if now.choice.current == version && before.current != version {
+                        assert!(damaged > 0, "nobody is current without having worked, if there is one that has");
+                        now.good.insert(version.into());
+                    }
+                    assert!(damaged == 0 || version == before.current || is_whole(&now.choice.current) || now.choice.current == version, "what is damaged isn't started");
                 }
-                if choice.has_failed() == Some(version) {
-                    assert_eq!(after_it, *choice, "nobody has to see it fail again");
+                Act::UsePrevious(from) => {
+                    now.choice = after_use_previous(before, from).ok()?;
+                    if from.is_some() {
+                        assert!(after_use_previous(&now.choice, from).is_err(), "two who ask at once don't undo each other");
+                    }
+                    let away = from.or(before.on_trial()).filter(|_| from == before.trial.as_ref().map(|trial| &*trial.version) || from.is_none() && before.on_trial().is_some());
+                    assert!(away.is_none_or(|away| now.choice.turned_away.as_deref() == Some(away) && now.choice.on_trial().is_none()), "it isn't started any more");
                 }
-            }
-            Act::UsePrevious => after_it = choice.previous.as_ref().map_or(choice.clone(), |previous| after_use_previous(choice, previous)),
-            Act::StartsLate(version) if version != choice.current => {
-                let start = starts(choice, version);
-                assert_eq!(matches!(start, Start::IsOver), choice.has_failed() == Some(version), "one that didn't work doesn't serve");
-                assert!(matches!(start, Start::IsOver | Start::Plainly), "whoever isn't the current one changes nothing");
-            }
-            Act::Runs(_) | Act::StartsLate(_) => {
-                let how = if let Act::Runs(how) = act { how } else { End::Dies };
-                match starts(choice, &choice.current) {
-                    Start::Plainly => assert!(!choice.is_on_trial()),
-                    Start::IsOver => panic!("the current one serves"),
-                    _ if how == End::DiesUncounted => {}
-                    Start::Tries(counted) => {
-                        assert!(seen.deaths < CHANCES, "it had its chances");
-                        after_it = counted;
-                        match how {
-                            End::Went(how) => after_it = after(&after_it, &choice.current, how).unwrap(),
-                            _ => seen_then.deaths += 1,
+                Act::Starts if self.runs.is_none() => {
+                    let version = before.on_trial()?;
+                    now.choice = does(version, Step::Starts);
+                    assert!(now.choice != *before, "it is counted first of all");
+                    now.runs = Some(version.into());
+                }
+                Act::Refuses if self.runs.is_none() => (now.choice, now.cant_work) = (does(before.on_trial()?, Step::CantWork), true),
+                Act::Dies | Act::IsToldToEnd | Act::Works => {
+                    let version = now.runs.take()?;
+                    match act {
+                        Act::Dies => now.deaths = CHANCES.min(self.deaths + u8::from(before.trial.as_ref().is_some_and(|trial| trial.version == version))),
+                        Act::IsToldToEnd => now.choice = does(&version, Step::StartedForNothing),
+                        _ => {
+                            now.choice = does(&version, Step::Works);
+                            let was_wanted = before.trial.as_ref().is_some_and(|trial| trial.version == version) && before.turned_away.as_ref() != Some(&version);
+                            assert_eq!(now.choice.current == version, was_wanted || before.current == version);
+                            now.good.extend(was_wanted.then_some(version));
                         }
                     }
-                    Start::GoesBack(back) => {
-                        assert_eq!(seen.deaths, CHANCES, "not before it had its chances");
-                        assert_eq!((&back.current, back.has_failed(), back.turned_away.as_ref()), (&seen.good, Some(&*choice.current), Some(&choice.current)));
-                        after_it = back;
-                    }
                 }
-                let goes_back = after_it.current != choice.current;
-                assert!(goes_back == (choice.is_on_trial() && seen.deaths == CHANCES && how != End::DiesUncounted), "only so");
+                Act::Starts | Act::Refuses => return None,
+            }
+            // (chosen anew, or again)
+            let of = |choice: &Choice| choice.trial.as_ref().map(|trial| trial.version.clone());
+            if of(&now.choice) != of(before) || now.choice.on_trial().is_some() && before.on_trial().is_none() && act != Act::IsToldToEnd {
+                (now.deaths, now.cant_work) = (0, false);
+            }
+            now.check();
+            Some(now)
+        }
+        fn check(&self) {
+            let Self { choice, runs, good, deaths, cant_work } = self;
+            choice.check();
+            assert!([Some(&choice.current), choice.previous.as_ref()].into_iter().flatten().all(|version| good.contains(version)), "each has worked here");
+            if let Some(trial) = choice.trial.as_ref().filter(|trial| !cant_work && choice.turned_away.as_ref() != Some(&trial.version)) {
+                assert!(trial.tries <= deaths + u8::from(runs.as_ref() == Some(&trial.version)), "it has lost chances only by its deaths");
             }
         }
-        after_it.check();
-        if after_it.current != choice.current || !after_it.is_on_trial() {
-            seen_then.deaths = 0;
-        }
-        if after_it.is_on_trial() {
-            assert_eq!(after_it.previous.as_ref(), Some(&seen.good), "the way back leads to the last one that worked");
-        } else {
-            seen_then.good = after_it.current.clone();
-        }
-        (after_it, seen_then)
     }
 
     /// From one install on, every order of everything that can happen, however long.
     #[test]
-    fn whatever_happens_the_way_back_leads_to_the_last_version_that_worked() {
-        let first = Choice { current: ALL[0].into(), previous: None, turned_away: None, trial: None };
-        let acts = ALL
+    fn whatever_happens_the_current_version_is_one_that_worked() {
+        let acts: Vec<_> = ALL
             .into_iter()
-            .flat_map(|version| [Act::Install(version), Act::StartsLate(version)])
-            .chain([Act::UsePrevious])
-            .chain([End::Dies, End::DiesUncounted, End::Went(Went::Well), End::Went(Went::Nowhere)].map(Act::Runs));
-        let acts: Vec<_> = acts.collect();
-        let key = |(choice, seen): &State| (choice.links().map(|(name, version)| (name, version.map(str::to_owned))), seen.clone());
-        let mut all = vec![(first, Seen { good: ALL[0].into(), deaths: 0 })];
-        let mut known = BTreeSet::from([key(&all[0])]);
-        let (mut n, mut went_back) = (0, 0);
+            .flat_map(|version| [Act::Install(version, 0), Act::Install(version, 1), Act::Install(version, 2), Act::UsePrevious(Some(version))])
+            .chain([Act::UsePrevious(None), Act::Starts, Act::Refuses, Act::Dies, Act::IsToldToEnd, Act::Works])
+            .collect();
+        let first = after_install(&|_| true, None, ALL[0], &mut vec![]);
+        let mut all = vec![State { choice: first, runs: None, good: [ALL[0].into()].into(), deaths: 0, cant_work: false }];
+        let mut known = BTreeSet::from([all[0].key()]);
+        let (mut n, mut failed, mut worked) = (0, 0, 0);
         while let Some(state) = all.get(n).cloned() {
             for act in &acts {
-                let next = step(&state, *act);
-                went_back += usize::from(next.0.has_failed().is_some() && state.0.is_on_trial());
-                if known.insert(key(&next)) {
+                let Some(next) = state.after(*act) else { continue };
+                failed += usize::from(next.choice.has_failed().is_some() && *act == Act::Dies);
+                worked += usize::from(next.choice.current != state.choice.current && *act == Act::Works);
+                if known.insert(next.key()) {
                     all.push(next);
                 }
             }
-            // whatever it is: a few starts later one serves that isn't on trial, though all others die
+            // whatever it is: a few starts later the current one serves, though all others die
             let mut now = state;
             for _ in 0..=CHANCES {
-                now = step(&now, Act::Runs(End::Dies));
+                now = now.after(Act::Dies).unwrap_or(now);
+                now = now.after(Act::Starts).unwrap_or(now);
             }
-            assert!(!now.0.is_on_trial(), "{now:?}");
+            assert!(now.runs.is_none(), "{now:?}");
             n += 1;
         }
-        println!("{} states, and {went_back} ways back", all.len());
-        assert!(all.len() > 50 && went_back > 5);
+        println!("{} states, {failed} that failed and {worked} that worked", all.len());
+        assert!(all.len() > 500 && failed > 20 && worked > 20);
     }
 }

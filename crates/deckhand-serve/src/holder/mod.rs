@@ -106,8 +106,9 @@ struct All {
     /// Nothing can be written there any more, for good. What it still says is read out, and then the link has ended.
     is_deaf: bool,
     events: VecDeque<FromHolder>,
-    /// A holder that this process has started.
-    child: Option<Pid>,
+    /// Holders that this process has started, or that it may have started when it was another program still. Whoever is a child of it
+    /// has to be reaped by it.
+    children: Vec<Pid>,
     /// One is there, or may be, and couldn't be used the last time.
     is_away: bool,
     /// For the core's log.
@@ -176,7 +177,7 @@ impl Link {
             is_ready: false,
             is_deaf: false,
             events: VecDeque::new(),
-            child: None,
+            children: vec![],
             is_away: false,
             notes: vec![],
         })))
@@ -414,7 +415,8 @@ impl All {
             Ok(None) => return self.state = State::Over { reserved: false },
             Err(Not::IsAway(why) | Not::IsNone(why)) => return self.ends(&why, None, now),
         };
-        self.child = there.child.or(self.child);
+        self.children.extend(there.child.into_iter().chain(Pid::from_raw(there.who.pid.cast_signed())));
+        self.reap(); // (the system says of the others at once that they aren't its children)
         self.clients.starts_no_window(there.who);
         match Framed::new(there.link, HEADER_BYTES, HEADER_BYTES + DATA_MAX, WAITS_MOST) {
             Ok(link) => {
@@ -533,6 +535,6 @@ impl All {
         }
     }
     fn reap(&mut self) {
-        self.child = self.child.filter(|child| matches!(process::reap(*child), Ok(None)));
+        self.children.retain(|child| matches!(process::reap(*child), Ok(None)));
     }
 }

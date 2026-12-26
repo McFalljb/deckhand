@@ -83,7 +83,7 @@ fn from_nothing_a_holder_and_a_core_run() {
 fn a_core_that_crashed_is_started_again_with_what_it_had() {
     let rig = Rig::new();
     let one = rig.install(&rig.package("one"));
-    let two = rig.install(&rig.package("two"));
+    let two = rig.update(&rig.package("two"));
     rig.launch().unwrap();
     rig.check_one_of_each();
     let (holder, core) = (rig.holder(), rig.core());
@@ -420,14 +420,13 @@ fn the_first_version_of_deckhand_stays_as_it_is() {
     let before = all();
     let one = rig.install(&rig.package("one"));
     rig.launch().unwrap();
-    let two = rig.install(&rig.package("two"));
+    let two = rig.update(&rig.package("two"));
     rig.kill(rig.core());
     rig.wait_for_starts(2);
     rig.check_one_of_each();
     assert_eq!(rig.use_previous().unwrap(), one);
     assert_eq!(rig.use_previous().unwrap(), two);
-    rig.works();
-    rig.install(&rig.package("three"));
+    rig.update(&rig.package("three"));
     deckhand_serve::versions::remove_unused(&rig.data, &deckhand_serve::versions::Users { processes: &[rig.holder(), rig.core()], children: &[] }).unwrap();
     assert_eq!(rig.links()[1], Some(two));
     assert!(rig.versions().contains(&one), "the holder is from there");

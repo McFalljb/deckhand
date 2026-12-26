@@ -193,6 +193,7 @@ fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
 
 const ONE: &str = "1.0-00000000000a";
 const TWO: &str = "2.0-beta-00000000000b";
+const THREE: &str = "3.0-00000000000c";
 
 const NAMES: [&str; 6] = ["current", "previous", "turned-away", "trial-0", "trial-1", "trial-2"];
 
@@ -224,18 +225,31 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
     choose(&cores, FIRST, &[&to(ONE), &to(TWO), &to(TWO)]);
     let choice = Choice { current: ONE.into(), previous: some(TWO), turned_away: some(TWO), trial: None };
     assert_eq!(cores.choice(), Ok(Some(choice.clone())));
-    assert!(!choice.is_on_trial() && choice.has_failed().is_none());
-    // how often the one that was chosen last was tried
-    for (tries, version, is_on_trial, has_failed) in [(0, ONE, true, None), (1, ONE, true, None), (2, ONE, true, None), (2, TWO, false, Some(TWO))] {
-        let mut links = [&to(ONE), &to(TWO), &to(TWO), "", "", ""];
-        let trial = to(version);
-        links[3 + usize::from(tries)] = &trial;
-        choose(&cores, FIRST, &links);
-        let read = cores.choice().unwrap().unwrap();
-        assert_eq!(read, Choice { trial: Some(Trial { version: version.into(), tries }), ..choice.clone() });
-        assert_eq!((read.is_on_trial(), read.has_failed()), (is_on_trial, has_failed));
-        assert_eq!(read.links()[3], (NAMES[3 + usize::from(tries)], Some(version)), "and it is written as it was read");
-        read.check();
+    assert_eq!((choice.on_trial(), choice.has_failed()), (None, None));
+    choose(&cores, FIRST, &[&to(ONE), &to(ONE)]);
+    assert_eq!(cores.choice(), Ok(Some(Choice { previous: None, turned_away: None, ..choice.clone() })), "nobody goes back to the same one");
+    // how often the one that was chosen last was tried. Beside each what the links before it say, and what is read then
+    let three = to(THREE);
+    for (before, trials, read, on_trial, has_failed) in [
+        (["", ""], ["", "", ""], None, None, None),
+        (["", ""], [&three, "", ""], Some(0), Some(THREE), None),
+        ([&to(TWO), &to(TWO)], ["", &three, ""], Some(1), Some(THREE), None),
+        ([&to(TWO), ""], ["", "", &three], Some(2), None, Some(THREE)),
+        (["", &three], ["", "", &three], Some(2), None, None),
+        // what contradicts itself: the user turned away from it, two at once, the current one, the one before it
+        (["", &three], [&three, "", ""], None, None, None),
+        (["", ""], [&three, "", &three], None, None, None),
+        (["", ""], ["", &three, &to(TWO)], None, None, None),
+        (["", ""], [&to(ONE), "", ""], None, None, None),
+        ([&to(TWO), ""], ["", "", &to(TWO)], None, None, None),
+    ] {
+        choose(&cores, FIRST, &[&to(ONE), before[0], before[1], trials[0], trials[1], trials[2]]);
+        let now = cores.choice().unwrap().unwrap();
+        now.check();
+        assert_eq!((now.trial.as_ref().map(|trial| trial.tries), now.on_trial(), now.has_failed()), (read, on_trial, has_failed), "{before:?} {trials:?}");
+        assert_eq!(&*now.current, ONE);
+        let written = now.links()[3];
+        assert!(read.is_none_or(|tries| written == (NAMES[3 + usize::from(tries)], Some(THREE))), "and it is written as it was read");
     }
     // systemd's unit goes the same way, through the links
     fs::create_dir_all(cores.program(ONE, "x").parent().unwrap()).unwrap();
@@ -294,7 +308,7 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(program, "").unwrap();
     }
-    for (current, previous, has) in [(TWO, ONE, true), (TWO, "3.0-00000000000c", false)] {
+    for (current, previous, has) in [(TWO, ONE, true), (TWO, THREE, false)] {
         choose(&cores, FIRST, &[&to(current), &to(previous)]);
         assert_eq!(cores.has_previous(), has, "{current} {previous}");
     }

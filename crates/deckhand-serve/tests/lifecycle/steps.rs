@@ -10,9 +10,9 @@ use std::{fs, io};
 
 use deckhand_core::engine::io::{Lasts, Storage};
 use deckhand_core::model::rows::Change;
-use deckhand_os::places::{self, Cores};
+use deckhand_os::places::{self, CHANCES, Cores};
 use deckhand_serve::io::store::Store;
-use deckhand_serve::versions::trial::{Went, begins, went};
+use deckhand_serve::versions::trial;
 use deckhand_serve::versions::{Users, check, install, remove_unused, use_previous};
 use rustix::process::Pid;
 
@@ -144,9 +144,9 @@ enum Act {
     /// Of the current version, by somebody else.
     Damage,
     Remove,
-    /// A core of the current version starts, and only that.
+    /// The one on trial is about to be started, and only that.
     Starts,
-    /// It works.
+    /// It has worked.
     Works,
 }
 
@@ -159,39 +159,41 @@ impl State {
     fn after(mut self, act: Act) -> Option<Self> {
         let [current, previous, turned_away] = self.links;
         let is_whole = |n: Option<usize>| n.is_some_and(|n| self.versions[n] == Now::Whole);
-        let is_on_trial = self.trial.is_some_and(|(version, _)| Some(version) == current);
-        // the last one that worked needs no trial, and with nothing to go back to there is none
-        let trial = |links: [Option<usize>; 3]| links[1].filter(|_| !(is_on_trial && links[0] == previous)).and(links[0]).map(|version| (version, 0));
+        let (its, tries) = self.trial.unzip();
+        let is_away = its.is_some() && turned_away == its;
         match act {
             Act::Install(n) => {
                 let other = previous.filter(|previous| *previous != n);
-                match current {
-                    Some(current) if current == n => (self.links, self.trial) = ([Some(n), previous, None], self.trial.filter(|_| is_on_trial)),
-                    Some(_) if is_whole(current) && turned_away == Some(n) => {}
-                    _ => {
-                        let worked = if is_on_trial { other.or(current.filter(|_| is_whole(current))) } else { current.filter(|_| is_whole(current)).or(other) };
-                        self.links = [Some(n), worked, None];
-                        self.trial = trial(self.links);
-                    }
+                if current.is_some_and(|current| current != n) && !is_whole(current) {
+                    // the last one that worked is the current one again, and if there is none, this one is
+                    let last = other.filter(|_| is_whole(other));
+                    (self.links, self.trial) = ([last.or(Some(n)), None, None], last.map(|_| (n, 0)));
+                } else if current.is_none() {
+                    self.links[0] = Some(n);
+                } else if ![current, its, turned_away].contains(&Some(n)) {
+                    (self.links[1], self.trial) = (other, Some((n, 0)));
                 }
                 self.versions[n] = Now::Whole;
             }
-            Act::UsePrevious if is_whole(previous) => {
-                self.links = [previous, current, current];
-                self.trial = trial(self.links);
+            Act::UsePrevious => {
+                let (links, trial) = match its {
+                    Some(n) if is_away || tries == Some(CHANCES) => ([current, previous, turned_away.filter(|_| !is_away)], Some((n, 0))),
+                    Some(n) => ([current, previous, its], Some((n, CHANCES))),
+                    None => ([previous, current, current], None),
+                };
+                let is_started = trial.filter(|(_, tries)| *tries == 0).map_or(links[0], |(n, _)| Some(n));
+                if !is_whole(is_started) {
+                    return None;
+                }
+                (self.links, self.trial) = (links, trial);
             }
-            Act::UsePrevious => return None,
-            Act::Starts => match self.trial.filter(|_| is_on_trial) {
-                Some((version, tries @ 0..=1)) => self.trial = Some((version, tries + 1)),
-                Some(_) if is_whole(previous) => self.links = [previous, current, current],
-                Some(_) => (self.links, self.trial) = ([current, previous, None], None),
-                None => {}
-            },
-            Act::Works => self.trial = self.trial.filter(|_| !is_on_trial),
+            Act::Starts => self.trial = self.trial.map(|(n, tries)| (n, CHANCES.min(tries + 1))),
+            Act::Works if is_away => {}
+            Act::Works => (self.links, self.trial) = ([its, current, None], None),
             Act::Damage => self.versions[current?] = Now::Damaged,
             Act::Remove => {
                 current?;
-                for n in (0..3).filter(|n| !self.links.contains(&Some(*n))) {
+                for n in (0..3).filter(|n| !self.links.contains(&Some(*n)) && its != Some(*n)) {
                     self.versions[n] = Now::Gone;
                 }
             }
@@ -200,14 +202,10 @@ impl State {
     }
 }
 
-/// What a core of the current version does with its trial, once it has its lock.
-pub fn trial(data: &Path, works: bool) {
-    let version = Cores::of(data).choice().unwrap().unwrap().current;
-    if works {
-        assert!(went(data, &version, Went::Well).unwrap(), "nobody else is at work");
-    } else {
-        begins(data, &version).unwrap();
-    }
+/// What a core does with the trial, once it has its lock.
+pub fn trial(data: &Path, step: trial::Step) {
+    let its = Cores::of(data).choice().unwrap().unwrap().trial.unwrap();
+    trial::does(data, &its.version, step).unwrap();
 }
 
 /// The folder that is tried on, and three packages.
@@ -270,11 +268,11 @@ impl Orders {
     fn act(&self, act: Act) -> bool {
         match act {
             Act::Install(n) => install(&system(&self.rig.data), &self.rig.data, &self.packages[n]).is_ok(),
-            Act::UsePrevious => use_previous(&self.rig.data).is_ok(),
+            Act::UsePrevious => use_previous(&self.rig.data, None).is_ok(),
             Act::Damage => self.rig.links()[0].as_ref().map(|current| damage(&self.rig, current)).is_some(),
             Act::Remove => remove_unused(&self.rig.data, &Users { processes: &[], children: &[] }).is_ok(),
             Act::Starts | Act::Works => {
-                trial(&self.rig.data, act == Act::Works);
+                trial(&self.rig.data, if act == Act::Works { trial::Step::Works } else { trial::Step::Starts });
                 true
             }
         }
@@ -282,7 +280,7 @@ impl Orders {
     /// What can follow there. A version that was never there is as good as any other such one.
     fn acts(&self, state: State) -> Vec<Act> {
         let installs = (0..3).filter(|n| *n == 0 || state.versions[..*n].iter().all(|before| *before != Now::Gone) || state.versions[*n] != Now::Gone);
-        let of_its_core = [Act::Starts, Act::Works].into_iter().filter(|_| state.trial.is_some_and(|(version, _)| Some(version) == state.links[0]));
+        let of_its_core = [Act::Starts, Act::Works].into_iter().filter(|_| state.trial.is_some());
         installs.map(Act::Install).chain([Act::UsePrevious, Act::Damage, Act::Remove]).chain(of_its_core).collect()
     }
 

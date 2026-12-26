@@ -55,7 +55,7 @@ use deckhand_protocol::{
 };
 use deckhand_serve::{
     holder::{self, Looks, There},
-    link::{Around, ByteStream, Door, End, Links, Parts, serve},
+    link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock},
 };
 use serde_json::{Value, json};
 
@@ -223,7 +223,8 @@ impl Home {
 
     /// A life of a core, on this thread.
     fn lives(&self, begun: impl FnOnce(&Links), is_over: Box<dyn Fn() -> bool>) -> Result<End, String> {
-        serve(&self.run, &self.data, |links| {
+        let Some(lock) = the_lock(&self.data)? else { return Ok(End::ThereIsOne) };
+        serve(&self.run, lock, |links| {
             begun(links);
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();

@@ -240,22 +240,22 @@ pub fn is_choice(name: &OsStr) -> bool {
 /// Which of the installed versions are meant. The folder of one can be gone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
-    /// **The one that is started, always.** Nobody who starts a core looks at anything else.
+    /// **The one that is started, always:** the last version that worked here. Nobody who starts a core looks at anything else.
     pub current: String,
-    /// The other one that is kept.
+    /// The one before it.
     pub previous: Option<String>,
-    /// The one that the user turned away from, or that didn't work here: an install of it leaves the current one alone.
+    /// The one that the user turned away from: an install of it changes nothing.
     pub turned_away: Option<String>,
     pub trial: Option<Trial>,
 }
 
-/// The version that was chosen last, until it is known whether it works here. It stands in the choice itself, so whoever starts
-/// a core after another one has ended takes part in the way back, and nobody has to watch.
+/// The version that was chosen last, beside the current one until it is known whether it works here. A core of the current version
+/// gives it its place ([`Choice::on_trial`]), and so whoever starts a core after a death starts one that works.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trial {
-    /// The current one. If it is another one, this one has used up its [`CHANCES`], and the one before it was taken again.
+    /// Never the current one: it becomes that by having worked.
     pub version: String,
-    /// So often it was started, and none of these has gone well yet.
+    /// So often it was started, and none of these has gone well yet. After [`CHANCES`] it isn't started any more.
     pub tries: u8,
 }
 
@@ -272,20 +272,24 @@ impl Choice {
         let trial = self.trial.as_ref().map_or((TRIALS[0], None), |trial| (TRIALS[usize::from(trial.tries)], Some(&*trial.version)));
         [(current, Some(&self.current)), (previous, self.previous.as_deref()), (turned_away, self.turned_away.as_deref()), trial]
     }
-    /// Nobody knows yet whether the current one works.
-    pub fn is_on_trial(&self) -> bool {
-        self.trial.as_ref().is_some_and(|trial| trial.version == self.current)
+    /// The version that is to be started in the place of the current one, since it has a chance left.
+    pub fn on_trial(&self) -> Option<&str> {
+        self.trial.as_ref().filter(|trial| trial.tries < CHANCES).map(|trial| &*trial.version)
     }
-    /// The version that didn't work here, for which the current one was taken again.
+    /// The version that was chosen last and has used up its chances here, unless the user has turned away from it. (Its last start
+    /// counts from its beginning. So whoever runs it knows better.)
     pub fn has_failed(&self) -> Option<&str> {
-        self.trial.as_ref().map(|trial| &*trial.version).filter(|version| *version != self.current)
+        let trial = self.trial.as_ref().filter(|trial| trial.tries == CHANCES)?;
+        Some(&*trial.version).filter(|version| self.turned_away.as_deref() != Some(version))
     }
-    /// Every invariant of one that Deckhand writes.
+    /// Every invariant of one that Deckhand writes. What is read holds them, too ([`Cores::choice`]).
     pub fn check(&self) {
         assert!(self.previous.as_ref() != Some(&self.current), "nobody can go back to the same one");
-        let Some(trial) = &self.trial else { return };
-        assert!(trial.tries <= CHANCES && self.previous.is_some(), "it is on trial only if there is one to go back to");
-        assert!(self.is_on_trial() || trial.tries == CHANCES && self.turned_away.as_ref() == Some(&trial.version), "one that failed has used up its chances, and stays away");
+        assert!(self.trial.as_ref().is_none_or(|trial| self.can_be_tried(trial)), "one is on trial beside those that worked, and the user hasn't turned away from it");
+    }
+    fn can_be_tried(&self, trial: &Trial) -> bool {
+        let version = Some(&trial.version);
+        ![Some(&self.current), self.previous.as_ref()].contains(&version) && trial.tries <= CHANCES && (trial.tries == CHANCES || self.turned_away.as_ref() != version)
     }
 }
 const LINKS: [&str; 3] = ["current", "previous", "turned-away"];
@@ -357,8 +361,8 @@ impl Cores {
         to.ok_or_else(|| format!("{} isn't a link to what is chosen. Install Deckhand again", link.display()))
     }
 
-    /// What is chosen, all of it as it was at one moment. `None`: nothing is installed. An error: nobody can tell what is meant,
-    /// or [the folder](Self::is_there) isn't ours.
+    /// What is chosen, all of it as it was at one moment. A trial that contradicts the rest is none. `None`: nothing is installed.
+    /// An error: nobody can tell what is meant, or [the folder](Self::is_there) isn't ours.
     pub fn choice(&self) -> Result<Option<Choice>, String> {
         if !self.is_there()? {
             return Ok(None);
@@ -376,11 +380,15 @@ impl Cores {
                 continue; // something else is chosen by now, and what was read may have been about to go
             }
             let current = current?.ok_or_else(|| format!("{} leads to no version. Install Deckhand again", self.folder.join(CURRENT).display()))?;
-            let mut trial = None;
+            let mut tried = vec![];
             for (tries, version) in (0..).zip(trials) {
-                trial = version?.map(|version| Trial { version, tries }).or(trial);
+                tried.extend(version?.map(|version| Trial { version, tries }));
             }
-            return Ok(Some(Choice { current, previous: previous?, turned_away: turned_away?, trial }));
+            let previous = previous?.filter(|previous| *previous != current);
+            let choice = Choice { current, previous, turned_away: turned_away?, trial: None };
+            // (whoever has written two, or one that can't be, has made a mistake. The current one works all the same)
+            let trial = tried.pop().filter(|trial| tried.is_empty() && choice.can_be_tried(trial));
+            return Ok(Some(Choice { trial, ..choice }));
         }
     }
 

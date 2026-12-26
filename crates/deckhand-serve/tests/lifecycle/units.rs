@@ -8,7 +8,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
@@ -18,7 +18,7 @@ use rustix::process::Pid;
 use serde_json::{Value, json};
 
 use crate::installs::{said, small};
-use crate::rig::{Rig, SOON};
+use crate::rig::Rig;
 use crate::stand_in::system;
 
 pub const TESTS: &[(&str, fn())] = &[
@@ -65,21 +65,12 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
         ExitCode::FAILURE
     };
     let is = |name: &str, how: &str| orders[name].as_str() == Some(how);
-    // (`waits`: until the test has done what it has to do meanwhile, however long that takes. It doesn't outlive a test that failed)
-    let waits = || {
-        let begin = Instant::now();
-        while !data.join("tools/go-on").exists() && begin.elapsed() < SOON {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
+    // (`waits`: until the test has done what it has to do meanwhile, however long that takes)
+    let waits = is("unit", "waits") && !data.join("go-on").exists();
     match (tool, words) {
         ("systemd-run", _) if is("scope", "fails") => fails("Failed to connect to bus: No medium found"),
         ("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--unit", _, "--", program, rest @ ..]) if is("scope", "is slow") => {
             std::thread::sleep(Duration::from_millis(1500));
-            panic!("{}", Command::new(program).args(rest).exec())
-        }
-        ("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--unit", _, "--", program, rest @ ..]) if is("scope", "waits") => {
-            waits();
             panic!("{}", Command::new(program).args(rest).exec())
         }
         ("systemd-run", _) if is("scope", "hangs") => {
@@ -106,15 +97,19 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
             ["show", ..] if is("unit", "starts and fails") => fails("Failed to connect to bus: No medium found"),
             // (as the real one: that is done if it runs, or seems to)
             ["start", _] => {
-                if is("unit", "waits") {
-                    waits();
-                }
-                if !data.join("tools/unit").exists() || end_of_the_unit(data, is("unit", "notices late")).is_some() {
+                if !waits && (!data.join("tools/unit").exists() || end_of_the_unit(data, is("unit", "notices late")).is_some()) {
                     start_the_unit(data);
                 }
                 ExitCode::SUCCESS
             }
+            ["show", "--property=ActiveState,MainPID,ExecMainStatus", _] if waits => {
+                println!("ActiveState=activating\nMainPID=0\nExecMainStatus=0");
+                ExitCode::SUCCESS
+            }
             ["show", "--property=ActiveState,MainPID,ExecMainStatus", _] => {
+                if !data.join("tools/unit").exists() {
+                    start_the_unit(data); // (it has waited)
+                }
                 let (state, pid, code) = match end_of_the_unit(data, is("unit", "notices late")) {
                     None => ("active", fs::read_to_string(data.join("tools/unit")).unwrap(), 0),
                     Some(code) => (if code == 0 { "inactive" } else { "failed" }, "0".into(), code),
@@ -240,7 +235,7 @@ fn the_unit_is_for_the_accounts_own_folder_only() {
 fn the_core_is_the_unit_if_that_is_ours() {
     let rig = with_tools(Rig::at_home());
     let one = rig.install(&rig.package("one"));
-    rig.install(&rig.package("two"));
+    rig.update(&rig.package("two"));
     calls(&rig);
     // Whoever launches wants a core, however many have crashed in the last minute. (That fails here each time, as with a unit that
     // never ran.) And it is asked whose the core is that answers
@@ -322,18 +317,20 @@ fn a_start_that_does_nothing_since_the_unit_still_ends_is_made_again() {
 }
 
 /// The user goes back to the core before while one is being started. The unit starts what is current then, a scope what was when it
-/// was asked for, and it is told which one runs. The holder that it starts is of the current version.
+/// was asked for, and it is told which one runs. Its holder is of the same version.
 fn each_is_started_as_it_is_chosen_at_that_moment() {
     for has_unit in [true, false] {
         let rig = with_tools(if has_unit { Rig::at_home() } else { Rig::new() });
-        let [one, two] = ["one", "two"].map(|mark| rig.install(&rig.package(mark)));
-        rig.play(json!({ "scope": "waits", "unit": "waits" }));
+        let one = rig.install(&rig.package("one"));
+        let two = rig.update(&rig.package("two"));
+        rig.play(if has_unit { json!({ "unit": "waits" }) } else { json!({ "core": "waits" }) });
         calls(&rig);
         let said = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());
-            rig.wait_until("the core is being started", || !calls(&rig).is_empty());
+            let is_asked_for = || fs::read_to_string(rig.data.join("tools/calls")).is_ok_and(|calls| calls.contains(" start "));
+            rig.wait_until("the core is being started", || if has_unit { is_asked_for() } else { !rig.starts().is_empty() });
             assert_eq!(rig.use_previous().unwrap(), one);
-            fs::write(rig.data.join("tools/go-on"), "").unwrap();
+            fs::write(rig.data.join("go-on"), "").unwrap();
             launch.join().unwrap()
         });
         rig.check_one_of_each();
@@ -342,7 +339,7 @@ fn each_is_started_as_it_is_chosen_at_that_moment() {
         assert!(start["program"].as_str().unwrap().contains(core) && (start["environment"].get("BY").is_some() == has_unit), "{start}");
         assert!(said.contains(&format!("started the core of version {core} (process {}", rig.core())), "{said}");
         let holder = fs::read_link(format!("/proc/{}/exe", rig.holder())).unwrap();
-        assert_eq!(holder, rig.cores().program(&one, places::HOLDER));
+        assert_eq!(holder, rig.cores().program(core, places::HOLDER));
     }
 }
 

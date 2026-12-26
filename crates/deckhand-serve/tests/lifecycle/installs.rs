@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use deckhand_os::lock;
-use deckhand_os::places::{self, Cores};
+use deckhand_os::places::{self, CHANCES, Cores};
 use deckhand_serve::versions::{Users, VERSION, check, remove_unused};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
@@ -112,75 +112,85 @@ fn an_install_is_whole_and_the_current_one() {
 fn the_core_before_the_current_one_is_kept_and_can_be_chosen() {
     let rig = Rig::new();
     let some = |versions: [&str; 3]| versions.map(|version| Some(version.to_owned()).filter(|version| !version.is_empty()));
+    let on_trial = |version: &str, tries| Some((version.to_owned(), tries));
     assert!(rig.use_previous().unwrap_err().contains("no core is installed"));
     let packages = ["one", "two", "three"].map(|mark| small(&rig, mark));
     let one = &put(&rig, &packages[0]).unwrap();
     assert!(rig.use_previous().unwrap_err().contains(&format!("no other core than {one}")));
     let two = &put(&rig, &packages[1]).unwrap();
-    assert_eq!(rig.links(), some([two, one, ""]));
+    assert_eq!((rig.links(), rig.trial()), (some([one, "", ""]), on_trial(two, 0)), "it has worked first of all");
     assert_eq!(&put(&rig, &packages[1]).unwrap(), two); // (it takes away the links that nobody follows any more)
     let before = picture(rig.cores().folder());
     assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
     assert_eq!(picture(rig.cores().folder()), before, "the same one again changes nothing at all");
+    rig.works();
+    assert_eq!(rig.links(), some([two, one, ""]));
 
-    assert_eq!(&rig.use_previous().unwrap(), one);
+    // Two windows whose user asks for the way back: they saw version two, and that is what they leave, once
+    let from = |version: &str| rig.use_previous_from(&["--from", version]);
+    assert_eq!(&from(two).unwrap(), one);
     assert_eq!(rig.links(), some([one, two, two]));
-    // Deckhand installs its own core at every start
-    put(&rig, &packages[1]).unwrap();
+    let why = from(two).unwrap_err();
+    assert!(why.contains(&format!("something else was chosen meanwhile: version {one} is the current one")) && rig.links() == some([one, two, two]), "{why}");
+    // Deckhand installs its own core at every start, also while that is chosen
+    for n in [1, 0, 1] {
+        put(&rig, &packages[n]).unwrap();
+        assert_eq!((rig.links(), rig.trial()), (some([one, two, two]), None), "{n}");
+    }
     let before = picture(rig.cores().folder());
     let (version, note) = put_and_notes(&rig, &packages[1]);
-    assert!(&version == two && note.contains(&format!("{one} stays the current one")), "{note}");
+    assert!(&version == two && note.contains(&format!("{one} stays the current one, since {two} is the one that you turned away from")), "{note}");
     assert_eq!(picture(rig.cores().folder()), before, "the user has decided");
     fs::remove_dir_all(rig.cores().folder().join(two)).unwrap();
     put(&rig, &packages[1]).unwrap();
     assert_eq!(rig.links(), some([one, two, two]));
     check(&rig.cores(), two).unwrap();
-
     assert_eq!(&rig.use_previous().unwrap(), two);
-    assert_eq!(rig.links(), some([two, one, one]), "and back");
-    assert_eq!(&rig.use_previous().unwrap(), one);
-    let three = &put(&rig, &packages[2]).unwrap();
-    assert_eq!(rig.links(), some([three, one, ""]), "another version ends it, and what was current is the one before");
-    assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
-    assert_eq!(rig.links(), some([two, one, ""]), "nobody goes back to one that was never seen to work");
-    put(&rig, &packages[2]).unwrap();
-    rig.works();
-    assert_eq!(&put(&rig, &packages[1]).unwrap(), two);
-    assert_eq!(rig.links(), some([two, three, ""]), "what was said of it long ago is over");
-    assert_eq!(rig.versions().len(), 3, "an install removes nothing");
+    assert_eq!((rig.links(), rig.trial()), (some([two, one, one]), None), "and back, without a trial: it has worked here");
 
-    // one that isn't whole is nothing to go back to, and stays nobody's previous one
-    damage(&rig, three);
-    rig.use_previous().unwrap_err();
+    let three = &put(&rig, &packages[2]).unwrap();
+    assert_eq!((rig.links(), rig.trial()), (some([two, one, one]), on_trial(three, 0)));
+    assert_eq!(&rig.use_previous().unwrap(), two, "whoever leaves one on trial stays with what they have");
+    let left = (some([two, one, three]), on_trial(three, CHANCES));
+    assert_eq!((rig.links(), rig.trial()), left);
+    put(&rig, &packages[2]).unwrap();
+    assert_eq!((rig.links(), rig.trial()), left);
+    assert_eq!(&rig.use_previous().unwrap(), three, "it is tried again");
+    assert_eq!((rig.links(), rig.trial()), (some([two, one, ""]), on_trial(three, 0)));
+    let four = &put(&rig, &small(&rig, "four")).unwrap();
+    assert_eq!((rig.links(), rig.trial()), (some([two, one, ""]), on_trial(four, 0)), "nobody goes back to one that was never seen to work");
+    rig.works();
+    assert_eq!(rig.links(), some([four, two, ""]));
+    assert_eq!(rig.versions().len(), 4, "an install removes nothing");
+
+    // one that isn't whole is nothing to go back to
+    damage(&rig, two);
+    rig.use_previous().unwrap_err(); // (it takes away the links that nobody follows any more)
     let before = picture(rig.cores().folder());
     let why = rig.use_previous().unwrap_err();
-    assert!(why.contains(three.as_str()) && why.contains("was changed") && why.contains(&format!("{two} stays")), "{why}");
+    assert!(why.contains(two.as_str()) && why.contains("was changed") && why.contains(&format!("{four} stays")), "{why}");
     assert_eq!(picture(rig.cores().folder()), before);
-    fs::remove_dir_all(rig.cores().folder().join(two)).unwrap();
-    assert_eq!(&put(&rig, &packages[0]).unwrap(), one);
-    assert_eq!(rig.links(), some([one, three, ""]));
 }
 
-/// Else installing Deckhand again would never help, though that is what a person is told to do.
+/// Else installing Deckhand again would never help, though that is what a person is told to do. If there is another one that has
+/// worked here, that one is the current one until the new one has.
 fn a_choice_that_was_damaged_is_over() {
-    let rig = Rig::new();
-    let packages = ["one", "two"].map(|mark| small(&rig, mark));
-    let [one, two] = [0, 1].map(|n| put(&rig, &packages[n]).unwrap());
     for damaged in [true, false] {
-        assert_eq!(rig.use_previous().unwrap(), one);
-        if damaged {
-            damage(&rig, &one)
-        } else {
-            fs::remove_dir_all(rig.cores().folder().join(&one)).unwrap()
-        }
-        let (version, note) = put_and_notes(&rig, &packages[1]);
-        assert!(version == two && note.contains(&format!("{two} is the current one again, since {one} was damaged")), "{note}");
-        assert_eq!(rig.links(), [Some(two.clone()), None, None]);
-        assert!(!rig.cores().has_previous() && rig.use_previous().unwrap_err().contains(&format!("no other core than {two}")));
-        // (and all is as it was)
-        put(&rig, &packages[0]).unwrap();
-        put(&rig, &packages[1]).unwrap();
-        assert_eq!(rig.links(), [Some(two.clone()), Some(one.clone()), None]);
+        let rig = Rig::new();
+        let packages = ["one", "two", "three"].map(|mark| small(&rig, mark));
+        let breaks = |version: &str| if damaged { damage(&rig, version) } else { fs::remove_dir_all(rig.cores().folder().join(version)).unwrap() };
+        let one = put(&rig, &packages[0]).unwrap();
+        let two = put(&rig, &packages[1]).unwrap();
+        rig.works();
+        breaks(&two);
+        let (three, note) = put_and_notes(&rig, &packages[2]);
+        assert!(note.contains(&format!("{one} is the current one now, since {two} was damaged")), "{note}");
+        assert_eq!((rig.links(), rig.trial()), ([Some(one.clone()), None, None], Some((three.clone(), 0))));
+        breaks(&one);
+        let (version, note) = put_and_notes(&rig, &packages[2]);
+        assert!(version == three && note.contains(&format!("{three} is the current one now, since {one} was damaged")), "{note}");
+        assert_eq!((rig.links(), rig.trial()), ([Some(three.clone()), None, None], None));
+        assert!(!rig.cores().has_previous() && rig.use_previous().unwrap_err().contains(&format!("no other core than {three}")));
     }
 }
 
@@ -350,10 +360,10 @@ fn installs_at_once_end_as_one_after_the_other() {
     for round in 0..if cfg!(target_os = "macos") { 1 } else { 4 } {
         let all: Vec<_> = (0..8).map(|n| copy(&rig, &packages[n % 2]).stdout(std::process::Stdio::piped()).spawn().unwrap()).collect();
         let versions: Vec<_> = all.into_iter().map(|one| said(one.wait_with_output().unwrap()).unwrap()).collect();
-        let [Some(current), Some(previous), None] = rig.links() else { panic!("round {round}: {:?}", rig.links()) };
-        assert!(current != previous && versions.contains(&current) && versions.contains(&previous), "round {round}: {versions:?} {current} {previous}");
+        let ([Some(current), None, None], Some((other, 0))) = (rig.links(), rig.trial()) else { panic!("round {round}: {:?} {:?}", rig.links(), rig.trial()) };
+        assert!(current != other && versions.contains(&current) && versions.contains(&other), "round {round}: {versions:?} {current} {other}");
         assert_eq!(rig.versions().len(), 2, "round {round}: {:?}", rig.versions());
-        [current, previous].iter().for_each(|version| check(&rig.cores(), version).unwrap());
+        [current, other].iter().for_each(|version| check(&rig.cores(), version).unwrap());
     }
 }
 
@@ -376,12 +386,12 @@ fn an_install_that_is_killed_leaves_the_old_state_or_the_new_one() {
         let _ = install.kill();
         install.wait().unwrap();
 
-        let links = rig.links();
-        links.iter().flatten().for_each(|version| check(&rig.cores(), version).unwrap());
-        let new = put(&rig, &package).unwrap();
-        assert!([&old[0], &Some(new.clone())].contains(&&links[0]) && [&old[1], &old[0]].contains(&&links[1]), "{old:?} {links:?} {new}");
-        println!("killed after {}/256: {}", random[0], if links[0] == old[0] { "the old one" } else { "the new one" });
-        assert_eq!((rig.links(), rig.versions().len()), ([Some(new), old[0].clone(), None], round + 2));
+        let (links, trial) = (rig.links(), rig.trial());
+        links.iter().flatten().chain(trial.iter().map(|(version, _)| version)).for_each(|version| check(&rig.cores(), version).unwrap());
+        let new = Some((put(&rig, &package).unwrap(), 0));
+        assert!(links == old && (trial.is_none() || trial == new), "{old:?} {links:?} {trial:?} {new:?}");
+        println!("killed after {}/256: {}", random[0], if trial.is_none() { "nothing is on trial" } else { "the new one is on trial" });
+        assert_eq!((rig.links(), rig.trial(), rig.versions().len()), (old, new, round + 2));
     }
 }
 
@@ -399,7 +409,7 @@ fn a_disk_that_takes_no_more_leaves_what_was_there() {
     assert!(why.contains("can't be copied to") && why.contains("large"), "{why}");
     assert_eq!(picture(rig.cores().folder()), before);
     let two = put(&rig, &two).unwrap();
-    assert_eq!(rig.links(), [Some(two), Some(version), None]);
+    assert_eq!((rig.links(), rig.trial()), ([Some(version), None, None], Some((two, 0))));
 }
 
 /// Versions one to four: the fourth is current, the third the one before. A holder runs from the first, and a child names the

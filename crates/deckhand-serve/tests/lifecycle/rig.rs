@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use deckhand_os::places::{self, Choice, Cores};
 use deckhand_os::process::{self, Life};
 use deckhand_os::sock;
-use deckhand_serve::versions::trial::{Went, went};
+use deckhand_serve::versions::trial::{Step, does};
 use rustix::process::Pid;
 use serde_json::{Value, json};
 
@@ -153,6 +153,13 @@ impl Rig {
     pub fn cores(&self) -> Cores {
         Cores::of(&self.data)
     }
+    /// The same, and it has worked here by now. (Before that it isn't the current one, unless there was none.)
+    pub fn update(&self, package: &Path) -> String {
+        let version = self.install(package);
+        self.works();
+        assert_eq!(self.links()[0].as_ref(), Some(&version));
+        version
+    }
     /// `current`, `previous` and `turned-away`.
     pub fn links(&self) -> [Option<String>; 3] {
         self.cores().choice().unwrap().map_or([None, None, None], |choice| [Some(choice.current), choice.previous, choice.turned_away])
@@ -161,10 +168,11 @@ impl Rig {
     pub fn trial(&self) -> Option<(String, u8)> {
         self.cores().choice().unwrap()?.trial.map(|trial| (trial.version, trial.tries))
     }
-    /// As if the current one had answered for long enough.
+    /// As if the one on trial, if there is one, had answered for long enough.
     pub fn works(&self) {
-        let version = self.links()[0].clone().unwrap();
-        assert!(went(&self.data, &version, Went::Well).unwrap(), "no install is at work");
+        if let Some((version, _)) = self.trial() {
+            assert!(does(&self.data, &version, Step::Works).unwrap());
+        }
         assert_eq!(self.trial(), None);
     }
     /// Has this chosen, as whoever writes the links by hand.
@@ -180,12 +188,17 @@ impl Rig {
         symlink(&name, folder.join("new")).unwrap();
         fs::rename(folder.join("new"), folder.join(places::CHOSEN)).unwrap();
     }
-    /// Asks for the core before the current one, and gets the version that is current now.
+    /// Asks for the way back, and gets the version that is started then.
     pub fn use_previous(&self) -> Result<String, String> {
-        let path = crate::installs::said(self.ask(&std::env::current_exe().unwrap(), &["use-previous"]))?;
-        let version = self.links()[0].clone().unwrap();
-        assert_eq!(Path::new(&path), self.cores().program(&version, places::CORE));
-        Ok(version)
+        self.use_previous_from(&[])
+    }
+    pub fn use_previous_from(&self, from: &[&str]) -> Result<String, String> {
+        let mut command = self.command(&std::env::current_exe().unwrap(), &["use-previous"]);
+        let path = PathBuf::from(crate::installs::said(command.args(from).output().unwrap())?);
+        let choice = self.cores().choice().unwrap().unwrap();
+        let version = choice.on_trial().unwrap_or(&choice.current);
+        assert_eq!(path, self.cores().program(version, places::CORE));
+        Ok(version.to_owned())
     }
     /// What is in the folder of the versions, but for what says which are chosen.
     pub fn versions(&self) -> Vec<String> {
@@ -314,6 +327,14 @@ impl Drop for Rig {
         let _ = fs::set_permissions(self.root.path(), fs::Permissions::from_mode(0o700));
         let _ = self.guard.kill();
         let _ = self.guard.wait();
+    }
+}
+
+/// For a program that is played, until the test has written this. (It doesn't outlive a test that failed.)
+pub fn wait_for(path: &Path) {
+    let begin = Instant::now();
+    while !path.exists() && begin.elapsed() < SOON {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

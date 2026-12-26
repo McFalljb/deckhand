@@ -36,12 +36,11 @@ pub const LIMITS: Limits = Limits { answers_within: Duration::from_secs(30), goe
 
 /// It looks at the clock this often, or whenever there is an answer.
 const LOOKS_EVERY: Duration = Duration::from_secs(1);
-/// More than this between two looks doesn't count: then nobody ran here, the core neither.
+/// More than this between two looks, and none of it counts: then nobody ran here, the core neither.
 const LOOK_MOST: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    Undecided,
     Works,
     /// It hasn't answered for too long.
     Hangs,
@@ -49,7 +48,7 @@ pub enum Verdict {
 
 /// What follows from the answers and the time. **The time that counts is the time in which this thread ran.** The clock stands
 /// still while the machine sleeps (macOS: `CLOCK_UPTIME_RAW`, Linux: `CLOCK_MONOTONIC`), and a process that was stopped, or a
-/// virtual machine that was, comes back with one long step, of which only a little counts.
+/// virtual machine that was, comes back with one long step, which doesn't count.
 struct Judge {
     limits: Limits,
     looked: Moment,
@@ -64,17 +63,18 @@ impl Judge {
     fn new(limits: Limits, now: Moment) -> Self {
         Self { limits, looked: now, time: Duration::ZERO, asks_at: Duration::ZERO, first: None, last: Duration::ZERO }
     }
-    fn looks(&mut self, now: Moment, has_answered: bool) -> Verdict {
-        self.time += now.since(self.looked).min(LOOK_MOST);
+    /// `None`: nobody knows yet. An answer counts even if it is found only at the look at which it would be too late.
+    fn looks(&mut self, now: Moment, has_answered: bool) -> Option<Verdict> {
+        self.time += Some(now.since(self.looked)).filter(|step| *step <= LOOK_MOST).unwrap_or_default();
         self.looked = now;
         if has_answered {
             self.last = self.time;
             self.first.get_or_insert(self.time);
         }
         match self.first {
-            Some(first) if self.last - first >= self.limits.goes_on => Verdict::Works,
-            _ if self.time - self.last > self.limits.answers_within => Verdict::Hangs,
-            _ => Verdict::Undecided,
+            Some(first) if self.last - first >= self.limits.goes_on => Some(Verdict::Works),
+            _ if self.time - self.last > self.limits.answers_within => Some(Verdict::Hangs),
+            _ => None,
         }
     }
     /// Whether it is time for the next question. Until the first answer that is at each look: it may not even listen yet.
@@ -87,13 +87,13 @@ impl Judge {
     }
 }
 
-/// Asks until it knows. `heard`: it has answered once. It ends early with [`Verdict::Undecided`] when `is_over` says so.
-pub fn judge(socket: &Path, limits: Limits, heard: impl Fn(), is_over: impl Fn() -> bool) -> Verdict {
+/// Asks until it knows.
+pub fn judge(socket: &Path, limits: Limits) -> Verdict {
     let now = || Moment(machine::awake());
     let mut judge = Judge::new(limits, now());
     let mut question = None;
     let pause = LOOKS_EVERY.min(limits.asks_every);
-    while !is_over() {
+    loop {
         if question.is_none() && judge.asks() {
             question = Question::new(socket).ok();
         }
@@ -109,15 +109,10 @@ pub fn judge(socket: &Path, limits: Limits, heard: impl Fn(), is_over: impl Fn()
         if answer.is_err() || has_answered {
             question = None;
         }
-        if has_answered {
-            heard();
-        }
-        let verdict = judge.looks(now(), has_answered);
-        if verdict != Verdict::Undecided {
+        if let Some(verdict) = judge.looks(now(), has_answered) {
             return verdict;
         }
     }
-    Verdict::Undecided
 }
 
 /// A hello, until there is an answer to it. It is of a program with a token that nobody gave it: so the core has to look at it
@@ -175,7 +170,7 @@ mod tests {
     const SECOND: Duration = Duration::from_secs(1);
 
     /// Looks at these times after its beginning, and each time whether there was an answer.
-    fn judged(looks: impl IntoIterator<Item = (Duration, bool)>) -> Vec<Verdict> {
+    fn judged(looks: impl IntoIterator<Item = (Duration, bool)>) -> Vec<Option<Verdict>> {
         let begin = Moment(5_000_000_000);
         let mut judge = Judge::new(LIMITS, begin);
         looks.into_iter().map(|(at, has_answered)| judge.looks(begin.after(at), has_answered)).collect()
@@ -183,8 +178,8 @@ mod tests {
     /// The first verdict that is one, and when.
     fn decides(answers: impl Fn(u64) -> bool) -> (Verdict, u64) {
         let all = judged((1..500).map(|n| (SECOND * n as u32, answers(n))));
-        let at = all.iter().position(|verdict| *verdict != Verdict::Undecided).expect("it decides at some time");
-        (all[at], at as u64 + 1)
+        let at = all.iter().position(Option::is_some).expect("it decides at some time");
+        (all[at].unwrap(), at as u64 + 1)
     }
 
     #[test]
@@ -192,6 +187,8 @@ mod tests {
         assert_eq!(decides(|n| n % 5 == 0), (Verdict::Works, 65));
         assert_eq!(decides(|_| false), (Verdict::Hangs, 31));
         assert_eq!(decides(|n| n == 30), (Verdict::Hangs, 61), "one that is slow at its beginning has as long again");
+        assert_eq!(decides(|n| n == 31), (Verdict::Hangs, 62), "an answer is one also when it is found at the last look");
+        assert_eq!(decides(|n| n == 32), (Verdict::Hangs, 31), "and after that nobody looks");
         assert_eq!(decides(|n| n % 30 == 0), (Verdict::Works, 90), "and one that is always slow works");
         assert_eq!(decides(|n| n % 5 == 0 && n < 65), (Verdict::Hangs, 91), "it has to answer after that minute");
     }
@@ -204,12 +201,19 @@ mod tests {
             let (mut slept, mut awake) = (vec![], vec![]);
             for (step, has_answered, sleeps) in steps {
                 with += sleeps.map_or(SECOND * step as u32, Duration::from_secs);
-                without += sleeps.map_or(SECOND * step as u32, |_| LOOK_MOST);
+                without += sleeps.map_or(SECOND * step as u32, |_| Duration::ZERO);
                 slept.push((with, has_answered));
                 awake.push((without, has_answered));
             }
             prop_assert_eq!(judged(slept), judged(awake));
         }
+    }
+
+    /// It was silent for 29 s, and then nobody ran here for an hour. So it still has its last second.
+    #[test]
+    fn a_stop_is_not_the_last_two_seconds_of_a_timeout() {
+        let looks = (1..=29).map(|n| (SECOND * n, false)).chain([(SECOND * 3600, false), (SECOND * 3600 + SECOND / 10, true)]);
+        assert!(judged(looks).iter().all(Option::is_none));
     }
 
     #[test]

@@ -146,6 +146,10 @@ impl Domain for Probe {
                 let before = cx.model.probe.live("memory").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.live.insert("memory".into(), format!("{before}{news:?}"));
             }
+            AnyNews::Settings(news) if cx.model.probe.row("listens").is_some() => {
+                let before = cx.model.probe.live("settings").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.set_live("settings", &format!("{before}{news:?}"));
+            }
             AnyNews::Activity(activity::News::Rang { notice, again, .. }) if cx.model.probe.row("listens").is_some() => {
                 let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));

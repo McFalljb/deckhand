@@ -214,7 +214,7 @@ fn what_a_program_left_behind_goes_with_its_token() {
         let mut desk = Desk::new();
         let mut window = desk.window();
         let mut program = if caller == (Caller::Script {}) {
-            desk.program(Token { caller: caller.clone(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere })
+            desk.program(Token { caller: caller.clone(), gets: tokens::Gets::Nothing, tab: None, session: None, good: always() })
         } else {
             desk.agent(1, Level::Free)
         };

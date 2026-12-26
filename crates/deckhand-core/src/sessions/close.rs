@@ -174,8 +174,8 @@ mod tests {
     use crate::{
         comments,
         engine::{
-            testing::{Desk, Heard::*, Someone, finished, may, on_disk},
-            tokens::{Gets, Good, Token},
+            testing::{Desk, Heard::*, Someone, always, finished, may, on_disk},
+            tokens::{Gets, Token},
         },
         model::place::Place,
         policy::{self, Origin, StartedBy},
@@ -261,7 +261,7 @@ mod tests {
         let tabs = [1, 2, 3].map(TabId::here);
         desk.does(|cx| tabs.iter().for_each(|tab| sessions::put(cx, *tab, SessionId::here(1), "sh", None)));
         for own in &tabs[..2] {
-            let token = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: Some(*own), session: None, good: Good::Anywhere };
+            let token = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: Some(*own), session: None, good: always() };
             let mut script = desk.program(token);
             let mut closes = |tab: TabId| {
                 desk.asks(&mut script, TabClose { tab, comments: None, unsaved: None });
@@ -297,7 +297,7 @@ mod tests {
                 cx.model.terminal.put(child(), "npm");
                 sessions::put(cx, TabId::here(TAB), SessionId::here(1), "site", runs.then_some(5));
             });
-            let mut job = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(1), role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+            let mut job = desk.program(Token { caller: Caller::Agent { agent: AgentId::here(1), role }, gets: Gets::Nothing, tab: None, session: None, good: always() });
             desk.asks(&mut job, TabClose { tab: TabId::here(TAB), comments: None, unsaved: None });
             let said = desk.hears(&mut job);
             let what = format!("{decision:?}, {reaches}, {runs}: {said:?}");
@@ -319,7 +319,7 @@ mod tests {
         });
         types(&mut desk, "typed", 3);
         let caller = Caller::Agent { agent: AgentId::here(1), role: AgentRole::TabAgent };
-        let mut agent = desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+        let mut agent = desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
         let mut window = desk.window();
         desk.watch(&mut window, &[ViewName::Confirmations]);
         let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 3_u32.into(), then: UnsavedFate::Discard }]);
@@ -380,7 +380,7 @@ mod tests {
         for by_agent in [false, true] {
             for (before_yes, after_yes) in [(None, None), (Some(new), None), (Some(edited), None), (None, Some(new)), (None, Some(edited))] {
                 let mut desk = Desk::new();
-                let (mut window, mut agent) = (desk.window(), desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+                let (mut window, mut agent) = (desk.window(), desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() }));
                 commented(&mut desk, true);
                 let who = if by_agent { &mut agent } else { &mut window };
                 let said = closes_with(&mut desk, who, Some(CommentsFate::Drop));

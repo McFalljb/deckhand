@@ -28,11 +28,11 @@ use crate::{
         testing::{
             Desk, Ends,
             Heard::{self, *},
-            Someone,
+            Someone, always,
             disk::Disk,
             finished,
         },
-        tokens::{self, Gets, Good, Token},
+        tokens::{self, Gets, Token},
     },
     policy::{Origin, StartedBy},
     workspace::proofs::{adds, files, looks, projects, repository},
@@ -308,7 +308,7 @@ fn plugin(may: Vec<PluginCapability>) -> Box<dyn Fn(&mut Cx<'_>) -> Caller> {
     Box::new(move |cx| {
         let caller = Caller::Plugin { plugin: "keel".parse().unwrap() };
         let gets = Gets::Plugin { package: Sha256([1; 32]), may: may.clone() };
-        tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: Good::Anywhere });
+        tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: always() });
         caller
     })
 }
@@ -780,7 +780,7 @@ fn a_link_is_taken_away_by_what_was_known_of_its_folders() {
 
 fn an_atlas(desk: &mut Desk) -> Someone {
     let caller = an_agent(desk, AgentId::here(9), AgentRole::Atlas, None);
-    desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })
+    desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() })
 }
 /// The question says all that the user agrees to: both folders and what becomes of them, or the days. A yes to that is none to another
 /// folder in the place of one.

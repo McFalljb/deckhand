@@ -6,7 +6,7 @@ pub mod see;
 use std::collections::BTreeMap;
 
 use deckhand_protocol::{
-    authority::{Is, Target, Verdict, decide},
+    authority::{Is, Target, Verdict, decide, offers},
     caller::Caller,
     command::CommandName,
     frame::Channel,
@@ -14,6 +14,7 @@ use deckhand_protocol::{
     number::{Count, Serial},
     policy::Reach,
     stream::Streamed,
+    version::OrNew,
     view::{ActionsView, ClientView, MIRROR, Selector, ViewDelta, ViewFull, ViewLarge, ViewName, ViewRev, Views, ViewsDelta},
 };
 
@@ -62,7 +63,8 @@ type Read = Vec<(usize, u64)>;
 
 /// Whether somebody may be shown a view at all. What of it is each view's own matter.
 fn may_see(see: &See<'_>, view: ViewName) -> bool {
-    is_for(see.who, view) && (see.who.is_user() || may_look_everywhere(see))
+    let is_their_own = matches!(view, ViewName::Client | ViewName::Actions);
+    is_for(see.who, view) && (is_their_own || see.who.is_user() || may_look_everywhere(see))
 }
 /// Whether there is a view for such a caller, however far they may look. (`state.get` has its rows for those who may not look
 /// everywhere, too, each asked by itself.)
@@ -86,9 +88,16 @@ pub(crate) fn may_look(see: &See<'_>, at: Reach) -> bool {
 pub(crate) fn client(see: &See<'_>) -> ClientView {
     ClientView { caller: see.who.clone() }
 }
-/// What they may do.
-pub(crate) fn actions(_: &See<'_>) -> Option<ActionsView> {
-    None
+/// What they may do now. A user can always do the same. What an agent, a script or a plugin can do changes with the policy, and
+/// whoever has its tools switches them by this.
+pub(crate) fn actions(see: &See<'_>) -> ActionsView {
+    ActionsView { can: offered(see.model, see.who) }
+}
+/// The commands that they can do something with, at once or after the user's yes. `Welcome` says the same.
+pub(crate) fn offered(model: &Model, who: &Caller) -> Vec<OrNew<CommandName>> {
+    let given = Given(model);
+    let asker = who.asker(&given);
+    CommandName::ALL.iter().filter(|name| offers(asker, **name)).map(|name| OrNew::Known(*name)).collect()
 }
 
 impl Shown {

@@ -23,7 +23,7 @@
 
 mod choice;
 #[cfg(test)]
-mod matrix;
+pub(crate) mod matrix;
 mod origin;
 #[cfg(test)]
 mod proofs;

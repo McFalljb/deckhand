@@ -13,7 +13,7 @@
 //! Everything before and after that is the core's own: the link, the token, the policy, the gate, the question and its answer.
 
 mod chains;
-mod commands;
+pub mod commands;
 mod compound;
 mod formal;
 mod rules;
@@ -54,8 +54,8 @@ use crate::{
         command::{AnyCommand, Told, told},
         io::{Lasts, Peer, Storage as _},
         on,
-        testing::{Desk, Ends, Heard, Someone, a_machine, done, program, setup},
-        tokens::{self, Gets, Good, Token},
+        testing::{Desk, Ends, Heard, Someone, a_machine, always, done, program, setup},
+        tokens::{self, Gets, Token},
     },
     model::rows::Change,
     tables,
@@ -213,7 +213,7 @@ impl Room {
         let (peer, mut kind) = (Peer::Program { line: vec![program(200)], ours: None }, None);
         self.desk.does(|cx| {
             let package = if let Gets::Plugin { package, .. } = &gets { Some(*package) } else { None };
-            let token = tokens::give(cx, Token { caller, gets, tab: None, session: None, good: Good::Anywhere });
+            let token = tokens::give(cx, Token { caller, gets, tab: None, session: None, good: always() });
             kind = Some(package.map_or_else(|| Client::Program(ProgramHello { token: token.clone() }), |package| Client::Plugin(PluginHello { token: token.clone(), package })));
         });
         self.desk.opens(peer, kind.expect("just made"))

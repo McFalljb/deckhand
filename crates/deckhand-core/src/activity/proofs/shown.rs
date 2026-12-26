@@ -44,7 +44,7 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
     team.starts(5, on(new(5), "work"));
     team.starts(6, on(new(6), "third"));
     team.desk.does(|cx| [5, 6].into_iter().for_each(|n| testing::may(cx, n, Level::Free, Some(Reach::AllLocal))));
-    let given = |caller, gets| Token { caller, gets, tab: None, session: None, good: Good::Anywhere };
+    let given = |caller, gets| Token { caller, gets, tab: None, session: None, good: always() };
     let package = Sha256([1; 32]);
     let mut token = None;
     let plugin = given(Caller::Plugin { plugin: "notes".parse().unwrap() }, Gets::Plugin { package, may: vec![PluginCapability::ReadState] });

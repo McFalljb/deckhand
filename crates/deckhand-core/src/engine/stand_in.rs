@@ -30,8 +30,8 @@ use super::{
     io::Peer,
     on,
     outbox::{Next, Sending},
-    testing::{Desk, Ends, HOME, is_on, program, setup, signed},
-    tokens::{self, Gets, Good, Token},
+    testing::{Desk, Ends, HOME, always, is_on, program, setup, signed},
+    tokens::{self, Gets, Token},
 };
 use crate::{
     docs,
@@ -319,7 +319,7 @@ impl Who {
     /// Lets them in from now on, and says what the edge would of them.
     fn comes(self, cx: &mut Cx<'_>) -> Peer {
         let mut has = |caller, gets, token: &Secret| {
-            cx.model.engine.tokens.insert(tokens::hash(token), Token { caller, gets, tab: None, session: None, good: Good::Anywhere });
+            cx.model.engine.tokens.insert(tokens::hash(token), Token { caller, gets, tab: None, session: None, good: always() });
         };
         match self {
             Self::Browser(device, key) => {

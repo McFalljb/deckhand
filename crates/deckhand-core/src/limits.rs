@@ -113,6 +113,10 @@ limits! {
     FOLDER_ENTRIES_MAX: usize = 2_048, Wire Refuse;
     /// Folders within folders in it.
     FOLDER_DEPTH_MAX: usize = 16, Wire Refuse;
+    /// Rules for closing that the user has for the agents of a single harness.
+    CLOSE_RULES_MAX: usize = 32, Wire Refuse;
+    /// Tokens that the user has copied. Each one is good until its core ends.
+    CONTROL_TOKENS_MAX: usize = 32, Wire Refuse;
     /// Entries of the bell.
     NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.

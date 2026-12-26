@@ -10,13 +10,14 @@
 //! | an agent that another one started, in a turn | its program, and all below it | it is parked, it waits (for the user, an answer, or with `wait`), nobody says what it does, or a task as above holds it up |
 //!
 //! One look is for everything that is due, and there is none as long as nothing is. The first comes once something was quiet for a minute.
-//! What a look can't tell, one process that is there and wasn't before, or a time that is less than before: all of that is no evidence.
+//! What a look can't tell, one process that is there and wasn't before, or a time that is less than before: all of that is no evidence. A look
+//! that failed says nothing at all.
 //!
 //! Its owner is told once, and so is the bell. Only once something happened in it is it told again.
 //!
 //! **Which process a task is, its harness only says.** It is believed if that is below the agent's own program, and kept with when it began.
 //! A command has a process group of its own, so it outlives a program that was killed. Whatever wasn't said to be over by then is ended
-//! as `launch` ends its own, but for what was started to stay. **What a command left in its group after it ended itself stays,
+//! as `launch` ends its own. What was started to stay isn't kept here at all. **What a command left in its group after it ended itself stays,
 //! too:** with its first process gone nobody can know for sure whose group that is.
 
 use std::{collections::BTreeMap, time::Duration};
@@ -60,8 +61,6 @@ pub(super) struct Runs {
     program: Which,
     /// In which start of the machine.
     boot: String,
-    /// It was started to go on without its agent.
-    stays: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,11 +116,11 @@ pub(super) fn saw(cx: &mut Cx<'_>, agent: AgentId, facts: &[Fact]) {
     });
     // (one that ended in this very report can have had the same name: what was said last is of the one that runs)
     let named: BTreeMap<_, _> = named.map(|it| (&it.task, it)).collect();
-    for it in named.into_values() {
+    for it in named.into_values().filter(|it| it.kind != TaskKind::Detached) {
         if let Some((pid, task)) = it.pid.and_then(|pid| u32::try_from(pid.get()).ok()).zip(doing.activity.task(&it.task))
             && its.programs.get(&(agent, task)).is_none()
         {
-            its.programs.insert((agent, task), Runs { program: Which::Named(pid), boot: boot.clone(), stays: it.kind == TaskKind::Detached });
+            its.programs.insert((agent, task), Runs { program: Which::Named(pid), boot: boot.clone() });
         }
     }
 }
@@ -139,7 +138,7 @@ pub(super) fn program_ended(cx: &mut Cx<'_>, agent: AgentId) {
     let left: Vec<_> = cx.model.activity.programs.iter().filter(|((of, _), _)| *of == agent).map(|(key, it)| (*key, it.clone())).collect();
     for (key, it) in left {
         cx.model.activity.programs.remove(&key);
-        if let Some(program) = it.program.is().filter(|_| !it.stays && it.boot == cx.model.engine.boot()) {
+        if let Some(program) = it.program.is().filter(|_| it.boot == cx.model.engine.boot()) {
             launch::ends_what_is_left(cx, program);
         }
     }
@@ -213,17 +212,18 @@ impl Step for Looked {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Vec<Lives>, Refusal>) -> Outcome<Done> {
         let now = cx.now();
-        cx.model.activity.looks.remove(&());
-        if let Ok(all) = &came {
-            believes(cx, all, self.named);
-        } else {
+        let Ok(all) = came else {
             cx.model.activity.looks.insert((), Looks::Again(now.mono.after(AGAIN)));
-        }
+            return Ok(Done {}.into());
+        };
+        cx.model.activity.looks.remove(&());
+        believes(cx, &all, self.named);
+        let under = under(&all);
         let quiet = quiet(cx.model);
         cx.model.activity.evidence.remove_each(|who, _| quiet.iter().all(|(there, ..)| there != who));
         for (who, quiet, program) in quiet {
             if look_at(cx.model, who, quiet, now) <= now.mono {
-                looked(cx, who, quiet, came.as_ref().ok().and_then(|all| used(all, program)));
+                looked(cx, who, quiet, used(&all, &under, program));
             }
         }
         Ok(Done {}.into())
@@ -251,14 +251,22 @@ fn below(all: &[Lives], pid: u32, program: ProcessId) -> Option<ProcessId> {
     let mut above = std::iter::successors(find(it.parent), |it| find(it.parent)).take(all.len());
     above.any(|it| it.id == program).then_some(it.id)
 }
-/// Of this program and all that belongs to it: what is below it, and in a group that one of those leads. `None`: that can't be told.
-fn used(all: &[Lives], program: ProcessId) -> Option<Used> {
-    all.iter().find(|it| it.id == program)?;
-    let mut its = std::collections::BTreeSet::from([program.pid]);
-    while let Some(more) = all.iter().find(|it| !its.contains(&it.id.pid) && (its.contains(&it.parent) || its.contains(&it.group))) {
-        its.insert(more.id.pid);
+/// By the number of each process those that it has started, and those in the group that it leads.
+type Under<'a> = BTreeMap<u32, Vec<&'a Lives>>;
+fn under(all: &[Lives]) -> Under<'_> {
+    let mut under = Under::new();
+    all.iter().for_each(|it| [it.parent, it.group].into_iter().for_each(|above| under.entry(above).or_default().push(it)));
+    under
+}
+/// Of this program and all that is under it. `None`: that can't be told.
+fn used(all: &[Lives], under: &Under<'_>, program: ProcessId) -> Option<Used> {
+    let (mut its, mut next) = (Used::new(), vec![all.iter().find(|it| it.id == program)?]);
+    while let Some(it) = next.pop() {
+        if its.insert(it.id, it.cpu?).is_none() {
+            next.extend(under.get(&it.id.pid).into_iter().flatten());
+        }
     }
-    all.iter().filter(|it| its.contains(&it.id.pid)).map(|it| Some((it.id, it.cpu?))).collect()
+    Some(its)
 }
 
 /// It was due, and this is what its processes have used by now.

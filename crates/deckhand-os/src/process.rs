@@ -539,13 +539,16 @@ mod macos {
     }
 
     pub fn lives(group: Pid) -> Vec<Life> {
-        members(group).into_iter().map(|process| life(process, 0)).collect()
+        members(group).map_or(vec![Life::Unknown], |all| all.into_iter().map(|process| life(process, 0)).collect())
     }
 
     /// Every process that lives, in one look. An error: one of them can't be looked at, so nobody knows whose it is.
     pub fn all() -> io::Result<Vec<Process>> {
         // SAFETY: it writes no more than it is told.
-        let pids = pids(|to, size| unsafe { libc::proc_listallpids(to, size) });
+        let pids = pids(|to, size| unsafe { libc::proc_listallpids(to, size) })?;
+        if pids.is_empty() {
+            return Err(io::Error::last_os_error()); // whoever asks lives
+        }
         pids.into_iter().filter_map(|process| one(process.as_raw_nonzero().get()).transpose()).collect()
     }
     /// `None`: it has ended.
@@ -576,17 +579,17 @@ mod macos {
         (done == 0).then_some(it.ri_child_user_time + it.ri_child_system_time)
     }
 
-    fn members(group: Pid) -> Vec<Pid> {
+    fn members(group: Pid) -> io::Result<Vec<Pid>> {
         // SAFETY: it writes no more than it is told.
         pids(|to, size| unsafe { libc::proc_listpgrppids(group.as_raw_nonzero().get(), to, size) })
     }
-    fn pids(list: impl Fn(*mut c_void, c_int) -> c_int) -> Vec<Pid> {
+    pub(super) fn pids(list: impl Fn(*mut c_void, c_int) -> c_int) -> io::Result<Vec<Pid>> {
         let mut pids = vec![0 as c_int; 64];
         loop {
             let n = list(pids.as_mut_ptr().cast(), size_of_val(&pids[..]) as c_int);
-            let n = usize::try_from(n).unwrap_or(0);
+            let n = usize::try_from(n).map_err(|_| io::Error::last_os_error())?;
             if n < pids.len() {
-                return pids[..n].iter().filter_map(|p| Pid::from_raw(*p)).collect();
+                return Ok(pids[..n].iter().filter_map(|p| Pid::from_raw(*p)).collect());
             }
             pids.resize(2 * n, 0);
         }
@@ -600,6 +603,12 @@ mod macos {
         let ticks = u128::from(task.pti_total_user) + u128::from(task.pti_total_system) + u128::from(of_children);
         Duration::from_nanos((ticks * u128::from(tick[0]) / u128::from(tick[1].max(1))) as u64)
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn a_list_that_cant_be_had_isnt_an_empty_one() {
+    assert!(macos::pids(|_, _| -1).is_err() && macos::pids(|_, _| 0).unwrap().is_empty());
 }
 
 #[cfg(all(test, target_os = "linux"))]

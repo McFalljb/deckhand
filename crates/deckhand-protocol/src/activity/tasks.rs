@@ -65,9 +65,6 @@ struct Task {
     elsewhere: bool,
     #[serde(skip)]
     active: Active,
-    /// Since when it was said to be quiet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    told: Option<Wall>,
 }
 /// When it last showed that something happens in it. Every line that it prints does, so this isn't stored, and makes no other row of it.
 /// `matched`: when it printed what its agent watches for, by each hook that can still come a second time.
@@ -128,7 +125,7 @@ impl Tasks {
     /// The one that is spoken of by that name.
     fn named(&mut self, name: &Line) -> &mut Task {
         let there = self.all.iter().rposition(|task| task.name == *name).unwrap_or_else(|| {
-            self.all.push(Task { name: name.clone(), began: None, listed: None, ended: None, row: None, agent_type: None, until: None, elsewhere: false, active: Active::default(), told: None });
+            self.all.push(Task { name: name.clone(), began: None, listed: None, ended: None, row: None, agent_type: None, until: None, elsewhere: false, active: Active::default() });
             self.all.len() - 1
         });
         &mut self.all[there]
@@ -188,7 +185,7 @@ impl Tasks {
         let until = says.timeout_ms.map(|ms| Wall::at(at.wall.ms().saturating_add_unsigned(ms.get())));
         let before = self.all[there].clone();
         let is_first = before.row.is_none();
-        let task = Task { row: Some(row), agent_type, until, elsewhere: says.elsewhere == Some(true), active: Active::since(at.wall), told: None, ..before };
+        let task = Task { row: Some(row), agent_type, until, elsewhere: says.elsewhere == Some(true), active: Active::since(at.wall), ..before };
         if is_first { self.all[there] = task } else { self.all.push(task) }
     }
     /// What a list says is gone.
@@ -212,8 +209,8 @@ impl Tasks {
     /// Something happens in it. Its row, if everybody was told of it: a line that was printed at the end can come after that. Not if it is
     /// what its agent watches for (`matched`) and this very hook has said so before.
     pub fn output(&mut self, at: At, name: &Line, matched: bool) -> Option<&TaskRow> {
-        let Task { active, row, told, .. } = self.all.iter_mut().rfind(|task| task.name == *name)?;
-        (active.at, *told) = (active.at.max(at.wall), None);
+        let Task { active, row, .. } = self.all.iter_mut().rfind(|task| task.name == *name)?;
+        active.at = active.at.max(at.wall);
         row.iter_mut().for_each(|row| row.stalled = None);
         let again = matched && active.matched.contains(&at.clock);
         if at.hook && matched && !again {
@@ -230,16 +227,11 @@ impl Tasks {
         let task = self.all.iter_mut().find(|there| there.is_open() && there.row.as_ref().is_some_and(|row| row.task == task))?;
         let since = task.active.at.max(computed);
         let quiet = now.ms().saturating_sub(since.ms()) >= quiet_ms.into() && task.until.is_none_or(|until| now >= until);
-        if task.told.is_some_and(|told| told < since) {
-            // (what it did since is kept by this: whoever has seen it can be gone by the next time)
-            task.told = None;
-            task.row.iter_mut().for_each(|row| row.stalled = None);
-        }
-        let stalled = quiet && task.row.as_ref()?.kind.holds() && !task.elsewhere && task.told.is_none();
-        stalled.then(|| {
-            task.row.iter_mut().for_each(|row| row.stalled = Some(since));
-            *task.told.insert(since)
-        })
+        let row = task.row.as_mut()?;
+        // (what it did since is kept by this: whoever has seen it can be gone by the next time)
+        row.stalled = row.stalled.filter(|told| *told >= since);
+        let stalled = quiet && row.kind.holds() && !task.elsewhere && row.stalled.is_none();
+        stalled.then(|| *row.stalled.insert(since))
     }
     /// Since when nothing happened in it, or its own limit is over: `None` if it may be quiet for as long as it likes, or doesn't run.
     pub fn quiet_since(&self, task: TaskId) -> Option<Wall> {
@@ -318,7 +310,7 @@ impl Tasks {
     /// The next core has them, whoever wrote that: what can't be is left out. Nobody saw whether something happened in them meanwhile,
     /// and a stall that was told isn't told again for the core's sake.
     pub fn go_on(&mut self, now: At) {
-        self.all.iter_mut().for_each(|task| task.active = Active::since(task.told.unwrap_or(now.wall)));
+        self.all.iter_mut().for_each(|task| task.active = Active::since(task.row.as_ref().and_then(|row| row.stalled).unwrap_or(now.wall)));
         if self.check().is_err() {
             self.asked_for.clear();
             for task in std::mem::take(&mut self.all).into_iter().take(2 * RUNNING_MAX) {

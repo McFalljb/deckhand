@@ -1873,6 +1873,51 @@ fn a_large_file_of_somebody_elses_goes_and_comes_back_whole() {
         is_at_rest(&desk);
     }
 }
+/// The disk fails from any call on while a folder comes back out of the ledger, or while it goes there again since nobody wants it any more, and
+/// works again later. What couldn't be looked at then isn't taken for a change of somebody else's: all goes back by itself, and can still be
+/// undone.
+#[test]
+fn a_disk_that_fails_makes_nobody_else_of_us() {
+    for goes_back in [false, true] {
+        let mut count = 0;
+        for call in 0..2000 {
+            let mut desk = Desk::new();
+            let mut user = desk.window();
+            let files = desk.there.0.borrow().files.clone();
+            // (the folder in it is the last thing on a list. So a list can lack only what is in there)
+            puts(&desk, "/w/s/x", "x");
+            puts(&desk, "/w/s/z/y", "y");
+            runs(&mut desk, &mut user, "change /w/s:{x=x,z/y=y}>-").unwrap();
+            let (removed, gone) = (last(&desk), tree(&desk));
+            let request = desk.asks(&mut user, LedgerUndo { what: one(removed) });
+            if goes_back {
+                desk.works("Prepare");
+                desk.asks(&mut user, RequestCancel { request });
+                let act = *desk.there.0.borrow().jobs.keys().next().unwrap();
+                desk.works_in(act, true);
+                assert!(desk.is_at_work("Back"));
+            }
+            files.fails(call, usize::MAX / 2);
+            rests(&mut desk);
+            if files.is_well() {
+                break;
+            }
+            count += 1;
+            for _ in 0..3 {
+                desk.later(BACK_AGAIN);
+                rests(&mut desk);
+            }
+            if finished(&mut desk, &mut user, request).read::<LedgerUndo>().is_err() {
+                let open: Vec<_> = changes(&desk).into_iter().filter(|(_, row)| row.is_under_way()).collect();
+                assert!(open.is_empty(), "{goes_back} {call}: {open:?}");
+                assert_eq!(tree(&desk), gone, "{goes_back} {call}");
+                assert_eq!(undoes(&mut desk, &mut user, one(removed)).unwrap().undone, [removed], "{goes_back} {call}");
+            }
+            assert_eq!([text(&desk, "/w/s/x"), text(&desk, "/w/s/z/y")], ["x", "y"], "{goes_back} {call}");
+        }
+        assert!((20..2000).contains(&count), "{goes_back} {count}");
+    }
+}
 /// Each limit, and right under it.
 #[test]
 pub fn what_is_too_large_to_be_kept_isnt_changed() {

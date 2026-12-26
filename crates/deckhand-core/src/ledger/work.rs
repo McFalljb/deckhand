@@ -44,7 +44,7 @@ use super::{
 use crate::{
     engine::io::{
         Effect, Outside, Pool, Save, Work,
-        files::{Copied, DEPTH_MAX, Files, Found, Hitch, Id, Item, Kind, Last, Listed, New, NewFile, NewFolder, NotDone, Reach, Thing, folders_above},
+        files::{Copied, DEPTH_MAX, Files, Found, Hitch, Id, Inside, Item, Kind, Last, Listed, New, NewFile, NewFolder, NotDone, Reach, Thing, folders_above},
     },
     limits::{FOLDER_DEPTH_MAX, FOLDER_ENTRIES_MAX, HASHED_FILE_BYTES_MAX, KEPT_TEXT_BYTES_MAX},
     model::place::{Place, Way},
@@ -807,7 +807,15 @@ fn listed(files: &mut dyn Files, item: &Item) -> Result<Listed, Hitch> {
         return Ok(Listed::only(item.clone()));
     }
     let list = files.list(&item.at, &Reach { entries: FOLDER_ENTRIES_MAX, depth: FOLDER_DEPTH_MAX, enters: &|_| true }).map_err(|_| Hitch::NoAccess)?;
-    if list.item.is.id == item.is.id { Ok(list) } else { Err(Hitch::Changed) }
+    if list.item.is.id != item.is.id {
+        return Err(Hitch::Changed);
+    }
+    // (what couldn't be listed isn't gone)
+    match list.entries.iter().filter_map(|entry| entry.inside).chain([list.inside]).find(|inside| *inside != Inside::All) {
+        None => Ok(list),
+        Some(Inside::Unreadable) => Err(Hitch::NoAccess),
+        Some(_) => Err(Hitch::Unlisted),
+    }
 }
 /// All of it, or nothing. What was copied, and the copy: whoever lets go of the first can, for the drive has the other.
 fn copied(files: &mut dyn Files, item: &Item, to: &Place) -> Result<(Listed, Item), NotDone> {
@@ -857,14 +865,23 @@ fn put_off(files: &mut dyn Files, ours: &Item, is: Image, from: Option<&Place>, 
     }
     if let Some(from) = from {
         let from = real(files, from)?;
+        // (it got there the last time, and nobody could tell whether it was all right. It is)
+        if ours.at == from {
+            return Ok(());
+        }
         match moved(files, ours, &from) {
             Err(NotDone { why: Hitch::Taken | Hitch::OtherDisk | Hitch::NoFolder, left: None }) => {}
             Err(why) => return Err(not(why)),
-            Ok(now) if listed(files, &now).is_ok_and(|now| holds(&now) == holds(&list)) && look(files, &from, Last::Itself).is_ok_and(|now| now.image == is) => return Ok(()),
-            // (somebody was at it in the last moment. So it is theirs, and goes back to where they had it)
             Ok(now) => {
+                let is_same = listed(files, &now).map_err(|why| refused(&now.at, &why.into())).and_then(|now| Ok(holds(&now) == holds(&list) && look(files, &from, Last::Itself)?.image == is));
+                let why = match is_same {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => changed(&ours.at),
+                    Err(why) => why,
+                };
+                // (somebody was at it in the last moment, or nobody can tell. So it goes back to where it was, and is theirs, or tried again)
                 let astray = moved(files, &now, &ours.at).err().map(|_| Came::Astray(now.at));
-                return Err(NotBack { why: changed(&ours.at), theirs: true, came: astray });
+                return Err(NotBack { came: astray, ..why.into() });
             }
         }
     }

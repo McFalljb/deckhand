@@ -24,7 +24,7 @@ import { after, composed, moved, transform, type Edits } from "./edits.ts";
 import * as layered from "./layers.ts";
 import { isBatch, type Act as Wish, type Batch, type Layers } from "./layers.ts";
 import { bytesIn, heard, taken, told, typed } from "./text.ts";
-import { words } from "./words.ts";
+import { words } from "../words.ts";
 
 /** Places in the text. If both are one, it is the caret. */
 export interface Selection {

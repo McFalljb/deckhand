@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::rig::{Core, Running, TOKEN};
 
 /// v1's line, v2's, and the command.
-fn lines() -> Vec<(&'static str, &'static str, Value)> {
+pub fn lines() -> Vec<(&'static str, &'static str, Value)> {
     let selector = |selector: &str| json!({ "kind": "selector", "selector": selector });
     let folder = "/x";
     vec![

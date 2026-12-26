@@ -146,21 +146,14 @@ fn a_link_leads_to_the_old_one_or_the_new_one() {
     assert_eq!(names(&place.to), ["current", "folder"]);
 
     // somebody who looks all the time never finds none
-    let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let looks = scope.spawn(|| {
-            let mut seen = [0; 2];
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                seen[usize::from(read_link(&link).unwrap().expect("there is always one") == "1.0")] += 1;
-            }
-            seen
-        });
-        for _ in 0..500 {
-            switch(&link, OsStr::new("1.0")).unwrap();
-            switch(&link, OsStr::new("2.0")).unwrap();
+        let switches = scope.spawn(|| (0..1_000).for_each(|n| switch(&link, OsStr::new(["1.0", "2.0"][n % 2])).unwrap()));
+        let mut seen = [0; 2];
+        while !switches.is_finished() {
+            seen[usize::from(read_link(&link).unwrap().expect("there is always one") == "1.0")] += 1;
         }
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(looks.join().unwrap().iter().all(|count| *count > 0));
+        switches.join().unwrap();
+        assert!(seen.iter().all(|count| *count > 0), "{seen:?}");
     });
 }
 

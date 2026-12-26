@@ -27,7 +27,7 @@ use crate::{
     },
     launch,
     limits::{OUTPUT_KEPT_MAX, PICTURE_AGAIN, PICTURE_AGAIN_MAX},
-    probe,
+    probe::{self, Probe},
     terminal::{
         self,
         look::Look,
@@ -85,20 +85,20 @@ impl Stage {
     pub(in crate::terminal) fn closes(&mut self, n: u64) {
         let child = self.key(n);
         self.desk.does(|cx| {
-            cx.model.probe.unset(&format!("child.{n}"));
+            cx.model[Probe].unset(&format!("child.{n}"));
             launch::let_go(cx, child);
         });
     }
     /// A tab stays when its program has ended.
     pub(in crate::terminal) fn keeps_tabs(&mut self) {
-        self.desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        self.desk.does(|cx| cx.model[Probe].set("keeps", "1"));
     }
     /// Its screen is another one from now on, as if some of the output were missing.
     fn makes_anew(&mut self, n: u64) {
         let (child, screen) = (self.key(n), self.screen(n));
         let (size, offset) = (screen.vt.size(), screen.tail.end().offset);
         self.desk.happens(|cx| {
-            cx.model.terminal.screens.get_mut(&child).unwrap().vt = Vt::new(size, &look()).unwrap();
+            cx.model[Terminals].screens.get_mut(&child).unwrap().vt = Vt::new(size, &look()).unwrap();
             terminal::is_anew(cx, child, offset);
         });
     }
@@ -125,7 +125,7 @@ impl Stage {
         self.desk.later(std::time::Duration::ZERO);
     }
     pub(in crate::terminal) fn screen(&self, n: u64) -> &terminal::Screen {
-        &self.desk.model().terminal.screens[&self.key(n)]
+        &self.desk.model()[Terminals].screens[&self.key(n)]
     }
     /// The holder reads all that it was told, and the program so much of it.
     pub(in crate::terminal) fn reads_input(&mut self, n: u64, most: usize) {
@@ -692,7 +692,7 @@ pub(crate) fn a_picture_that_cant_be_made_is_tried_again() {
     let mut pauses = vec![];
     for _ in 0..9 {
         let now = stage.desk.there.0.borrow().now;
-        let at = stage.desk.model().terminal.work_at().expect("it is tried again").0.div_ceil(1_000_000);
+        let at = stage.desk.model()[Terminals].work_at().expect("it is tried again").0.div_ceil(1_000_000);
         pauses.push(at - now);
         stage.desk.later(std::time::Duration::from_millis(at - now));
     }
@@ -701,10 +701,10 @@ pub(crate) fn a_picture_that_cant_be_made_is_tried_again() {
     page.reads_one(&mut stage);
     assert!(page.channel.is_some() && page.pictures == 0);
     // However often somebody asks.
-    let at = stage.desk.model().terminal.work_at();
+    let at = stage.desk.model()[Terminals].work_at();
     page.attaches();
     page.arrives(&mut stage, 1);
-    assert_eq!(stage.desk.model().terminal.work_at(), at);
+    assert_eq!(stage.desk.model()[Terminals].work_at(), at);
     stage.prints(1, b"\x1b\\there");
     stage.desk.later(PICTURE_AGAIN_MAX);
     page.settles(&mut stage);
@@ -849,7 +849,7 @@ fn whoever_leaves_holds_nobody_up() {
 /// A picture is made as soon as there can be one, and by the core's clock it takes so many ms.
 fn makes_one(stage: &mut Stage, takes: u64) {
     let there = stage.desk.there.clone();
-    if let Some(at) = stage.desk.model().terminal.work_at() {
+    if let Some(at) = stage.desk.model()[Terminals].work_at() {
         let now = &mut there.0.borrow_mut().now;
         *now = at.0.div_ceil(1_000_000).max(*now);
     }
@@ -880,7 +880,7 @@ fn pictures_take_half_of_the_time_at_most() {
     let now = |stage: &Stage| stage.desk.there.0.borrow().now;
     let mut last = 0;
     for n in 0..pages.len() {
-        let at = stage.desk.model().terminal.work_at().expect("somebody waits").0.div_ceil(1_000_000);
+        let at = stage.desk.model()[Terminals].work_at().expect("somebody waits").0.div_ceil(1_000_000);
         if n > 0 {
             assert!(at >= last + TAKES, "it rests from {last} until {at}");
             stage.prints(1, b"meanwhile ");
@@ -903,7 +903,7 @@ fn keeps_the_same_scrollback(thousands: usize, most: usize) {
     page.attaches();
     page.settles(&mut stage);
     let child = stage.key(1);
-    stage.desk.happens(|cx| cx.model.terminal.screens.get_mut(&child).unwrap().vt.keeps(most));
+    stage.desk.happens(|cx| cx.model[Terminals].screens.get_mut(&child).unwrap().vt.keeps(most));
     page.vt.as_mut().unwrap().keeps(most);
     for block in 0..thousands {
         let lines: String = (block * 1000..(block + 1) * 1000).map(|n| format!("\x1b[3{}m{n:06}\x1b[0m some text\r\n", n % 8)).collect();
@@ -1035,11 +1035,11 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     let third = stage.key(3);
     stage.desk.does(|cx| {
         terminal::shows(cx, tab(TAB), Some(third), false);
-        cx.model.probe.unset("child.2");
+        cx.model[Probe].unset("child.2");
         launch::let_go(cx, second);
     });
     settle(&mut stage, &mut pages.each_mut());
-    assert!(pages[0].heard.is_empty() && !stage.desk.model().terminal.screens.contains_key(&second));
+    assert!(pages[0].heard.is_empty() && !stage.desk.model()[Terminals].screens.contains_key(&second));
     stage.begins(3, None);
     stage.prints(3, b"the third");
     settle(&mut stage, &mut pages.each_mut());
@@ -1049,7 +1049,7 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     for page in &pages {
         assert!(matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == ErrorCode::Gone), "{:?}", page.heard);
     }
-    assert!(stage.desk.model().terminal.viewers.iter().next().is_none());
+    assert!(stage.desk.model()[Terminals].viewers.iter().next().is_none());
 }
 #[test]
 fn a_setup_is_for_everybodys_eyes_and_for_nobodys_hands_but_here() {
@@ -1124,7 +1124,7 @@ fn a_program_that_asked_hears_of_the_keyboard() {
 
 /// Whoever types for the user in E4 and W4-A, in short: into the program's input, and then it says so.
 fn types_for_somebody(cx: &mut Cx<'_>, child: ChildKey, text: &[u8]) {
-    assert!(cx.model.terminal.screens.get_mut(&child).unwrap().typing.puts(text));
+    assert!(cx.model[Terminals].screens.get_mut(&child).unwrap().typing.puts(text));
     typing::send(cx, child);
     terminal::scrolls_down(cx, child);
 }

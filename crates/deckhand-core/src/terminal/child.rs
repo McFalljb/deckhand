@@ -89,7 +89,7 @@ impl Terminals {
 
 /// It is on the holder's list, or its program has just begun. Its output comes from where it was read last.
 pub(super) fn listed(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let (starts, rest) = (terminals.starts.remove(&key), Some(record.output_base));
     if record.size.is_some() && record.process == Process::Starting {
         terminals.starts.insert(key, starts.flatten());
@@ -102,12 +102,12 @@ pub(super) fn listed(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
         let told = if starts.is_some() { 0 } else { record.told };
         let vt = Vt::new(size, &Look::now(cx.model)).expect("there is memory for an empty terminal");
         super::begins(cx, key, vt, 0, record, starts.flatten());
-        cx.model.terminal.children.insert(key, Child { record: record.clone(), told, rest, has_last_line: false });
+        cx.model[Terminals].children.insert(key, Child { record: record.clone(), told, rest, has_last_line: false });
     }
     asks_for_the_rest(cx, key);
 }
 fn asks_for_the_rest(cx: &mut Cx<'_>, key: ChildKey) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     if terminals.waits.contains_key(&key) || terminals.holder().is_none() {
         return;
     }
@@ -115,35 +115,35 @@ fn asks_for_the_rest(cx: &mut Cx<'_>, key: ChildKey) {
     if terminals.read(key) < base {
         misses(cx, key, base);
     }
-    let offset = cx.model.terminal.read(key);
+    let offset = cx.model[Terminals].read(key);
     cx.tell_holder(Sole(()), &ToHolder::Confirm { key, offset }, Effect::Looks).expect("it always fits");
 }
 /// How it stands with it now. (Of one that `launch` has let go of, that can still be on its way.)
 pub(super) fn said(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
-    if let Some(child) = cx.model.terminal.children.change(&key) {
+    if let Some(child) = cx.model[Terminals].children.change(&key) {
         child.record = record.clone();
-    } else if cx.model.terminal.starts.get(&key).is_some() {
+    } else if cx.model[Terminals].starts.get(&key).is_some() {
         listed(cx, key, record);
     }
 }
 pub(super) fn printed(cx: &mut Cx<'_>, key: ChildKey, piece: Piece<'_>) {
-    if cx.model.terminal.children.get(&key).is_none() {
+    if cx.model[Terminals].children.get(&key).is_none() {
         return;
     }
-    if cx.model.terminal.has(key) < piece.offset {
+    if cx.model[Terminals].has(key) < piece.offset {
         misses(cx, key, piece.offset);
     }
     // (and what it has already isn't read twice)
-    let new = piece.bytes.get((cx.model.terminal.has(key) - piece.offset) as usize..).unwrap_or_default();
+    let new = piece.bytes.get((cx.model[Terminals].has(key) - piece.offset) as usize..).unwrap_or_default();
     if new.is_empty() {
         return;
     }
-    let waits = cx.model.terminal.waits.entry(key).or_default();
+    let waits = cx.model[Terminals].waits.entry(key).or_default();
     let is_behind = !waits.is_empty();
     waits.extend(new);
     if waits.len() > OUTPUT_WAITS_MAX {
         // (half of it, or there would be a line for each piece from now on)
-        let to = cx.model.terminal.has(key) - OUTPUT_WAITS_MAX as u64 / 2;
+        let to = cx.model[Terminals].has(key) - OUTPUT_WAITS_MAX as u64 / 2;
         misses(cx, key, to);
     }
     if !is_behind {
@@ -155,7 +155,7 @@ pub(super) fn printed(cx: &mut Cx<'_>, key: ChildKey, piece: Piece<'_>) {
 
 /// Its terminal never gets what comes before `to`, and says so. Half a sequence ends there, and so do its colours.
 fn misses(cx: &mut Cx<'_>, key: ChildKey, to: u64) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let missing = to - terminals.read(key);
     terminals.waits.entry(key).and_modify(|waits| drop(waits.drain(..waits.len().min(missing as usize))));
     terminals.waits.retain(|_, waits| !waits.is_empty());
@@ -168,9 +168,9 @@ fn misses(cx: &mut Cx<'_>, key: ChildKey, to: u64) {
 }
 /// All is read. How it ended is the last that its terminal shows, as in v1.
 pub(super) fn says_its_end(cx: &mut Cx<'_>, key: ChildKey, exit: Option<Exit>) {
-    let Some(child) = cx.model.terminal.children.change(&key).filter(|child| !child.has_last_line) else { return };
+    let Some(child) = cx.model[Terminals].children.change(&key).filter(|child| !child.has_last_line) else { return };
     child.has_last_line = true;
-    let read = cx.model.terminal.read(key);
+    let read = cx.model[Terminals].read(key);
     let how = match exit {
         None => String::new(),
         Some(Exit::Code(code)) => format!(": code {code}"),
@@ -180,12 +180,12 @@ pub(super) fn says_its_end(cx: &mut Cx<'_>, key: ChildKey, exit: Option<Exit>) {
         }
     };
     writes(cx, key, &format!("\r\n\x1b[2m[process exited{how}]\x1b[0m"), read);
-    cx.model.terminal.screen_mut(key).expect("whoever asks has looked").vt.marks_mut().ended();
+    cx.model[Terminals].screen_mut(key).expect("whoever asks has looked").vt.marks_mut().ended();
 }
 /// Something of our own, also in the middle of a sequence. It isn't in the output, so whoever looks gets a picture.
 fn writes(cx: &mut Cx<'_>, key: ChildKey, text: &str, read: u64) {
     let now = cx.now().wall;
-    let screen = cx.model.terminal.screen_mut(key).expect("whoever asks has looked");
+    let screen = cx.model[Terminals].screen_mut(key).expect("whoever asks has looked");
     let _ = screen.vt.feed(format!("\x18{text}").as_bytes(), Read::Again, now);
     super::is_anew(cx, key, read);
 }
@@ -211,16 +211,16 @@ fn a_slice(waits: &VecDeque<u8>) -> usize {
 fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     wears(cx);
     let now = cx.now().wall;
-    let Child { told, record, .. } = cx.model.terminal.children.get(&key).expect("whoever asks has looked").clone();
+    let Child { told, record, .. } = cx.model[Terminals].children.get(&key).expect("whoever asks has looked").clone();
     loop {
-        let read = cx.model.terminal.read(key);
-        let Some(waits) = cx.model.terminal.waits.get_mut(&key) else { break };
+        let read = cx.model[Terminals].read(key);
+        let Some(waits) = cx.model[Terminals].waits.get_mut(&key) else { break };
         let (how, most) = if read < told { (Read::Again, told - read) } else { (Read::First, u64::MAX) };
         let slice: Vec<u8> = waits.drain(..a_slice(waits).min(most as usize)).collect();
         if waits.is_empty() {
-            cx.model.terminal.waits.remove(&key);
+            cx.model[Terminals].waits.remove(&key);
         }
-        let screen = cx.model.terminal.screen_mut(key).expect("whoever asks has looked");
+        let screen = cx.model[Terminals].screen_mut(key).expect("whoever asks has looked");
         let heard = screen.vt.feed(&slice, how, now);
         screen.tail.printed(&slice);
         screen.answers(&heard.answers);
@@ -236,15 +236,15 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
 
 /// What is left to do, a part of it each turn.
 pub(super) fn goes_on(cx: &mut Cx<'_>) {
-    let gone: Vec<_> = cx.model.terminal.let_go().collect();
+    let gone: Vec<_> = cx.model[Terminals].let_go().collect();
     for key in gone {
         viewers::ends(cx, key);
-        cx.model.terminal.screens.remove(&key);
-        cx.model.terminal.waits.remove(&key);
-        cx.model.terminal.no_picture.retain(|(of, _), _| *of != key);
+        cx.model[Terminals].screens.remove(&key);
+        cx.model[Terminals].waits.remove(&key);
+        cx.model[Terminals].no_picture.retain(|(of, _), _| *of != key);
     }
     wears(cx);
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let after = terminals.read_last.get(&()).map_or(Bound::Unbounded, |last| Bound::Excluded(*last));
     let next = terminals.waits.range((after, Bound::Unbounded)).next().or(terminals.waits.first_key_value()).map(|(key, _)| *key);
     if let Some(key) = next {
@@ -254,12 +254,12 @@ pub(super) fn goes_on(cx: &mut Cx<'_>) {
 }
 /// All terminals have the colours of now, before any of them reads on, and whichever program asked for that hears of it.
 fn wears(cx: &mut Cx<'_>) {
-    if cx.model.terminal.repaints.remove(&()).is_none() {
+    if cx.model[Terminals].repaints.remove(&()).is_none() {
         return;
     }
     let look = Look::now(cx.model);
-    for key in cx.model.terminal.all() {
-        let screen = cx.model.terminal.screen_mut(key).expect("it is there");
+    for key in cx.model[Terminals].all() {
+        let screen = cx.model[Terminals].screen_mut(key).expect("it is there");
         let says = screen.vt.wear(&look);
         screen.answers(says);
         typing::send(cx, key);

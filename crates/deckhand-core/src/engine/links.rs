@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, APP_EARLY_BYTES_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, INBOX_MESSAGES_MAX, LINKS_MAX},
-    machines, tabhost, views, web,
+    views,
 };
 
 /// Somebody who is connected.
@@ -137,8 +137,12 @@ fn who(cx: &mut Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sh
                 _ => refuse(ErrorCode::UnknownToken, "This isn't the token of this Deckhand's window."),
             };
         }
-        (Kind::Browser(browser), Peer::Browser { device }) => return web::lets_in(cx.model, device, &browser.key).map(|()| (Caller::UserInBrowser { device: device.clone() }, None)),
-        (Kind::Machine(it), Peer::Machine { machine }) if it.machine == *machine => return machines::lets_in(cx.model, *machine).map(|()| (Caller::UserElsewhere { machine: *machine }, None)),
+        (Kind::Browser(browser), Peer::Browser { device }) => {
+            return (cx.model.above().browsers.lets_in)(cx.model, device, &browser.key).map(|()| (Caller::UserInBrowser { device: device.clone() }, None));
+        }
+        (Kind::Machine(it), Peer::Machine { machine }) if it.machine == *machine => {
+            return (cx.model.above().machines.lets_in)(cx.model, *machine).map(|()| (Caller::UserElsewhere { machine: *machine }, None));
+        }
         (Kind::Program(it), _) => (&it.token, |caller| matches!(caller, Caller::Agent { .. } | Caller::Script {} | Caller::Sandboxed { .. })),
         (Kind::Integration(it), _) => (&it.token, |caller| matches!(caller, Caller::Agent { .. })),
         (Kind::Plugin(it), _) => (&it.token, |caller| matches!(caller, Caller::Plugin { .. })),
@@ -403,7 +407,7 @@ impl Core {
     fn door(&self, token: &Secret) -> Option<Option<(TabId, AppDoor)>> {
         let token = tokens::get(&self.model, &tokens::hash(token));
         let Some(Token { caller: Caller::App { tab }, good, .. }) = token else { return Some(None) };
-        tabhost::door(&self.model, *tab).filter(|_| !good.is_for_nobody_yet()).map(|door| Some((*tab, door)))
+        (self.model.above().apps.door)(&self.model, *tab).filter(|_| !good.is_for_nobody_yet()).map(|door| Some((*tab, door)))
     }
 
     pub(super) fn client_of(&self, link: LinkId) -> Option<u64> {

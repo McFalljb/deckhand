@@ -28,7 +28,7 @@ use deckhand_protocol::{
 
 use crate::{
     engine::{Cx, Handle, Outcome},
-    policy, tables,
+    policy,
     views::{
         self, See, may_look,
         pages::{Page, Row},
@@ -169,7 +169,7 @@ pub(super) fn none(what: impl fmt::Display) -> Refusal {
 /// These views, as far as they are for such a caller at all.
 pub(super) fn build(see: &See<'_>, which: &[ViewName]) -> Views {
     let mut all = Views::default();
-    which.iter().filter(|view| views::is_for(see.who, **view)).for_each(|view| tables::build(*view, see, &mut all));
+    which.iter().filter(|view| views::is_for(see.who, **view)).for_each(|view| (see.model.domains().views)(*view, see, &mut all));
     all
 }
 

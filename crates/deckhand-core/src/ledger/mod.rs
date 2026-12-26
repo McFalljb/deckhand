@@ -358,7 +358,7 @@ impl Domain for Ledger {
         change::start(cx);
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        model.ledger.due.iter().map(|(_, at)| *at).min()
+        model[Ledger].due.iter().map(|(_, at)| *at).min()
     }
     fn due(cx: &mut Cx<'_>) {
         change::due(cx);

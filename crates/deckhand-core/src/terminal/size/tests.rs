@@ -170,9 +170,9 @@ fn a_new_terminal_has_the_size_of_its_pane() {
     assert_eq!(size(&stage, None, None, Some(PaneId::here(6)), Some(tab(2))), (40, None), "nobody shows that one");
     assert_eq!(size(&stage, Some(&browser), Some(said), Some(pane()), Some(tab(2))), (44, link(&browser)), "what the command says goes before all");
     // What it says replaces all that it said, and goes with it.
-    assert!(stage.desk.model().terminal.shows_pane(window.who.link, pane()));
+    assert!(stage.desk.model()[Terminals].shows_pane(window.who.link, pane()));
     lays_out(&mut stage, &window, None, None);
-    assert!(!stage.desk.model().terminal.shows_pane(window.who.link, pane()));
+    assert!(!stage.desk.model()[Terminals].shows_pane(window.who.link, pane()));
     assert_eq!(size(&stage, None, None, Some(pane()), None), (50, link(&browser)));
     stage.desk.hangs_up(&browser.who);
     assert_eq!(size(&stage, None, None, Some(pane()), None), (70, link(&machine)));

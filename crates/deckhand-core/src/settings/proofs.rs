@@ -18,10 +18,11 @@ use crate::engine::testing::{
     Heard::{self, Done as Did, Refused},
     Someone, for_script, may,
 };
+use crate::probe::Probe;
 
 fn a_desk() -> (Desk, Someone) {
     let mut desk = Desk::new();
-    desk.does(|cx| cx.model.probe.set("listens", "x"));
+    desk.does(|cx| cx.model[Probe].set("listens", "x"));
     let window = watches(&mut desk, Desk::window);
     (desk, window)
 }
@@ -44,8 +45,8 @@ fn shown(desk: &mut Desk, who: &mut Someone) -> Vec<Setting> {
 }
 /// What the domains that listen heard since this was last asked.
 fn news(desk: &mut Desk) -> Vec<String> {
-    let heard = desk.model().probe.live("settings").unwrap_or_default().lines().filter(|line| !line.is_empty()).map(String::from).collect();
-    desk.does(|cx| cx.model.probe.set_live("settings", ""));
+    let heard = desk.model()[Probe].live("settings").unwrap_or_default().lines().filter(|line| !line.is_empty()).map(String::from).collect();
+    desk.does(|cx| cx.model[Probe].set_live("settings", ""));
     heard
 }
 /// The rows of this domain in the store.
@@ -194,7 +195,7 @@ fn a_value_that_makes_no_sense_is_refused() {
     for (name, is) in [("graphite", "standard"), ("study06", "deckhand"), ("ghostty", "ghostty")] {
         assert_eq!(sets(&mut desk, &mut window, setting("theme", json!(name))), Did);
         assert!(shown(&mut desk, &mut window).contains(&setting("theme", json!(is))), "{name}");
-        assert_eq!(desk.model().settings.colours().0, is);
+        assert_eq!(desk.model()[Settings].colours().0, is);
     }
 }
 
@@ -218,7 +219,7 @@ fn of_the_notices_only_what_is_named_changes() {
         assert!(shown(&mut desk, &mut window).contains(&Setting::Notifications(is.clone())), "{is:?}");
     }
     desk.restart(Ends::Killed);
-    let (its, waiting, errors) = (&desk.model().settings, first.waiting.unwrap(), first.errors.unwrap());
+    let (its, waiting, errors) = (&desk.model()[Settings], first.waiting.unwrap(), first.errors.unwrap());
     use NoticeKind as K;
     let reaches = [(K::Finished, &glass), (K::Waiting, &waiting), (K::Error, &errors), (K::Exited, &errors), (K::Job, &silent), (K::Service, &errors), (K::Plugin, &errors), (K::Agent, &errors)];
     reaches.into_iter().for_each(|(kind, by)| assert_eq!(its.notifies(kind), *by, "{kind:?}"));
@@ -233,7 +234,7 @@ fn the_rule_for_one_harness_goes_before_that_for_all() {
     let (mut desk, mut window) = a_desk();
     let pi: HarnessId = "pi".parse().unwrap();
     let asks = |desk: &Desk| {
-        let its = &desk.model().settings;
+        let its = &desk.model()[Settings];
         [
             its.asks_to_close(TabKind::Agent, Some(&pi)),
             its.asks_to_close(TabKind::Agent, Some(&"codex".parse().unwrap())),
@@ -340,7 +341,7 @@ fn what_a_later_version_set_stays_until_the_user_decides_anew() {
     }
     assert_eq!(is_there(&desk), [false, false, false, true, true, false, true]);
     desk.restart(Ends::Killed);
-    assert_eq!((desk.model().settings.colours(), desk.model().settings.asks_to_close(TabKind::Shell, None)), (("deckhand", false), CloseRule::Always));
+    assert_eq!((desk.model()[Settings].colours(), desk.model()[Settings].asks_to_close(TabKind::Shell, None)), (("deckhand", false), CloseRule::Always));
 }
 
 /// v1's `appearance_resolution`. One of all who look says what the system is, since a terminal has the same colours for each of them:
@@ -349,7 +350,7 @@ fn what_a_later_version_set_stays_until_the_user_decides_anew() {
 fn with_the_system_it_is_as_light_as_this_machines_window_says() {
     let (mut desk, mut window) = a_desk();
     let browser = desk.browser();
-    let light = |desk: &Desk| desk.model().settings.colours().1;
+    let light = |desk: &Desk| desk.model()[Settings].colours().1;
     let appears = |desk: &mut Desk, window: &mut Someone, is: &str| assert_eq!(sets(desk, window, setting("appearance", json!(is))), Did);
     // (a new Deckhand is dark whatever the system is, and as long as nobody has said what that is)
     appears(&mut desk, &mut window, "system");
@@ -386,7 +387,7 @@ fn whether_the_system_is_light_now_goes_before_what_a_later_version_wrote() {
         let (mut desk, mut window) = after_a_later_version(&[("system_light", json!(null), json!("dusk"))]);
         assert_eq!(sets(&mut desk, &mut window, setting("appearance", json!("system"))), Did);
         says(&mut desk, &window, light);
-        assert_eq!(desk.model().settings.colours().1, light);
+        assert_eq!(desk.model()[Settings].colours().1, light);
         assert!(stored(&desk).contains(&("system_light".into(), "null".into(), light.to_string())), "{light}: {:?}", stored(&desk));
     }
 }

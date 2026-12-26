@@ -15,7 +15,7 @@ fn a_call_is_answered_by_the_one_who_was_asked_and_once() {
     assert_eq!((desk.answer(&mut agent), row(&desk, "a")), (Pending, None), "somebody else can't answer it");
     desk.answers(&window, call, done());
     assert_eq!((desk.answer(&mut agent), row(&desk, "a").as_deref()), (finished(Done), Some("1")));
-    desk.does(|cx| cx.model.probe.unset("a"));
+    desk.does(|cx| cx.model[Probe].unset("a"));
     desk.answers(&window, call, done());
     assert_eq!((desk.hears(&mut agent), row(&desk, "a")), (vec![], None), "again");
 }
@@ -89,15 +89,15 @@ impl Step for Tells {
             Ok(_) => "done",
         };
         if how != "nobody knows" {
-            cx.model.probe.set("told", how);
+            cx.model[Probe].set("told", how);
         }
-        cx.model.probe.set_live("told", how);
+        cx.model[Probe].set_live("told", how);
         Ok(Did {}.into())
     }
 }
 impl Unasked for Tells {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.probe.row("unwanted").is_none()
+        cx.model[Probe].row("unwanted").is_none()
     }
 }
 /// Whoever begins something hears whether it ever left. Once a worker has it, or if the store can't take what they make of it, nobody says so.
@@ -111,7 +111,7 @@ fn a_step_hears_whether_its_work_ever_left() {
         desk.does(|cx| cx.begin(on::work(probe::Acts("it".into())), Tells).unwrap());
         desk
     }
-    let told = |desk: Desk| desk.model().probe.live("told").map(String::from);
+    let told = |desk: Desk| desk.model()[Probe].live("told").map(String::from);
     let tells = |how: &str| Some(how.to_string());
 
     let mut desk = begun(true);
@@ -134,7 +134,7 @@ fn a_step_hears_whether_its_work_ever_left() {
     assert_eq!(told(desk), tells("it never left"));
     for is_full in [false, true] {
         let mut desk = begun(false);
-        desk.does(|cx| cx.model.probe.set("unwanted", "1"));
+        desk.does(|cx| cx.model[Probe].set("unwanted", "1"));
         desk.there.0.borrow_mut().trouble = is_full.then(full);
         desk.works("n0.");
         assert_eq!(told(desk), tells(if is_full { "nobody knows" } else { "it never left" }));
@@ -152,12 +152,12 @@ impl Step for Hears {
         Err(Refusal::new(why.code(), format!("{} {}", self.0, why.message())))
     }
     fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
-        cx.model.probe.set_live(self.0, &format!("{why:?} {}: {}", said.code(), said.message()));
+        cx.model[Probe].set_live(self.0, &format!("{why:?} {}: {}", said.code(), said.message()));
     }
 }
 impl Unasked for Hears {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.probe.row("unwanted").is_none()
+        cx.model[Probe].row("unwanted").is_none()
     }
 }
 /// A domain ends a wait with its own words, whatever that is for: at once, once, and also for the step that hears how it was given up.
@@ -165,7 +165,7 @@ impl Unasked for Hears {
 #[test]
 fn a_wait_ends_with_the_refusal_that_a_domain_has_for_it() {
     let why = || Refusal::new(ErrorCode::Gone, "Its tab closed.");
-    let heard = |desk: &Desk| desk.model().probe.live("it").map(String::from);
+    let heard = |desk: &Desk| desk.model()[Probe].live("it").map(String::from);
     let said = Some("Refused gone: it Its tab closed.".to_string());
     for on in ["word", "end of", "looks", "waits for a place", "acts, and waits for a place"] {
         let mut desk = Desk::new();
@@ -185,7 +185,7 @@ fn a_wait_ends_with_the_refusal_that_a_domain_has_for_it() {
         desk.does(|cx| (0..2).for_each(|_| cx.end_with(&why(), |step: &Hears| step.0 == "it")));
         assert_eq!(heard(&desk), said, "{on}");
         desk.does(|cx| {
-            cx.model.probe.forget("it");
+            cx.model[Probe].forget("it");
             cx.end_with(&why(), |_: &Hears| true);
         });
         if on == "looks" {
@@ -209,7 +209,7 @@ fn a_wait_ends_with_the_refusal_that_a_domain_has_for_it() {
     }
     // A step that isn't wanted any more hears that, too.
     let mut desk = Desk::new();
-    desk.does(|cx| cx.model.probe.set("unwanted", "1"));
+    desk.does(|cx| cx.model[Probe].set("unwanted", "1"));
     desk.does(|cx| cx.begin(on::work(probe::Looks("it".into())), Hears("it")).unwrap());
     assert!(heard(&desk).is_some_and(|it| it.starts_with("Refused cancelled")), "{:?}", heard(&desk));
 }
@@ -293,7 +293,7 @@ fn a_job_that_waited_for_its_place_is_looked_at_again() {
         desk.does(|cx| (0..places).for_each(|n| probe::begin(cx, &format!("n{n}."), "").unwrap()));
         desk.does(|cx| probe::begin(cx, "unwanted", "").unwrap());
         desk.runs(&mut agent, script);
-        desk.does(|cx| ["unwanted", change].iter().for_each(|it| cx.model.probe.set(it, "1")));
+        desk.does(|cx| ["unwanted", change].iter().for_each(|it| cx.model[Probe].set(it, "1")));
         assert_eq!(desk.heard(&mut agent), [Pending]);
         desk.works("n0.");
         let started = desk.there.0.borrow().trail.iter().any(|it| it == "start Acts(\"q\")");
@@ -308,7 +308,7 @@ fn a_part_goes_on_only_with_its_whole() {
     let mut desk = Desk::new();
     let mut agent = desk.agent(1, Level::Free);
     desk.runs(&mut agent, "of a; do (of b; look x; act y)");
-    desk.does(|cx| cx.model.probe.set("gone.a", "1"));
+    desk.does(|cx| cx.model[Probe].set("gone.a", "1"));
     desk.works("x");
     assert_eq!((desk.heard(&mut agent), desk.there.0.borrow().jobs.len()), (vec![Pending, finished(Refused(ErrorCode::NotFound))], 0));
 }
@@ -372,7 +372,7 @@ pub fn work_that_nobody_asked_for_is_done_once_and_a_failing_disk_doesnt_make_it
     assert_eq!(desk.there.0.borrow().jobs.len(), 1);
     desk.works("x");
 
-    desk.does(|cx| cx.model.probe.set("due", "set a 1"));
+    desk.does(|cx| cx.model[Probe].set("due", "set a 1"));
     desk.there.0.borrow_mut().trouble = Some(full());
     desk.later(Duration::from_secs(20)); // (it would panic if it were tried all the time)
     assert_eq!((row(&desk, "a"), row(&desk, "due").as_deref()), (None, Some("set a 1")));
@@ -421,7 +421,7 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
         };
         assert_eq!(desk.heard(&mut window), [Done, finished(end)]);
         assert_eq!((row(&desk, "d").is_some(), row(&desk, "e").is_some(), outcome(&mut desk, &mut window, id)), (yes, yes, if yes { "done" } else { "refused" }));
-        desk.does(|cx| ["d", "e", "lost"].iter().for_each(|it| cx.model.probe.unset(it)));
+        desk.does(|cx| ["d", "e", "lost"].iter().for_each(|it| cx.model[Probe].unset(it)));
     }
     for (script, cancelled) in [("do (act y; set f 1); set g 1", false), ("do (act y; set f 1); set g 1", true)] {
         let id = desk.runs(&mut agent, script);
@@ -432,7 +432,7 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
         let end = if cancelled { finished(Refused(ErrorCode::Interrupted)) } else { finished(Done) };
         assert_eq!(desk.heard(&mut agent).pop(), Some(end));
         assert_eq!((row(&desk, "f").is_some(), row(&desk, "g").is_some()), (!cancelled, !cancelled));
-        desk.does(|cx| ["f", "g"].iter().for_each(|it| cx.model.probe.unset(it)));
+        desk.does(|cx| ["f", "g"].iter().for_each(|it| cx.model[Probe].unset(it)));
     }
 }
 
@@ -442,7 +442,7 @@ fn a_stored_command_is_done_by_the_rights_of_whoever_has_it_done() {
 #[test]
 fn what_a_domain_does_for_somebody_leaves_only_if_they_still_may_have_it() {
     let places = crate::limits::workers(io::Pool::Programs).0;
-    let live = |desk: &Desk, key: &str| desk.core.model.probe.live(key).map(String::from);
+    let live = |desk: &Desk, key: &str| desk.core.model[Probe].live(key).map(String::from);
     let is_at_work = |desk: &mut Desk| {
         let mut is = false;
         desk.does(|cx| is = cx.is_at_work(|step: &probe::Part| step.0 == "x"));
@@ -457,7 +457,7 @@ fn what_a_domain_does_for_somebody_leaves_only_if_they_still_may_have_it() {
         assert_eq!(desk.answer(&mut agent), Pending);
         match what {
             "cancel" => _ = desk.asks(&mut agent, RequestCancel { request: id }),
-            "gone" => desk.does(|cx| cx.model.probe.set("gone", "x")),
+            "gone" => desk.does(|cx| cx.model[Probe].set("gone", "x")),
             "hangs up" => desk.hangs_up(&agent),
             _ => {}
         }
@@ -501,7 +501,7 @@ fn what_a_command_took_away_itself_doesnt_end_it() {
     desk.runs(&mut window, "set a 2");
     assert_eq!((desk.answer(&mut window), row(&desk, "a").as_deref()), (Refused(ErrorCode::NotFound), Some("1")));
     // (without that word it ends, whoever took it away)
-    desk.does(|cx| cx.model.probe.unset("gone"));
+    desk.does(|cx| cx.model[Probe].unset("gone"));
     desk.runs(&mut window, "set gone 1; look x; set a 2");
     assert_eq!((desk.heard(&mut window), row(&desk, "a").as_deref()), (vec![Pending, finished(Refused(ErrorCode::Interrupted))], Some("1")));
 }
@@ -511,7 +511,7 @@ fn what_a_command_took_away_itself_doesnt_end_it() {
 fn a_stored_command_has_a_first_look_of_its_own() {
     let mut desk = Desk::new();
     let mut window = desk.window();
-    desk.does(|cx| cx.model.probe.set("gone.child", "once begun"));
+    desk.does(|cx| cx.model[Probe].set("gone.child", "once begun"));
 
     desk.runs(&mut window, "do (of child; set ran yes)");
     assert_eq!(row(&desk, "ran"), None);

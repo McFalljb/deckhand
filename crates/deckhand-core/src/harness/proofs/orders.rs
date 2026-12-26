@@ -17,6 +17,7 @@ use super::*;
 use crate::{
     engine::testing,
     launch::proofs::orders::{World, by_place, search},
+    probe::Probe,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +103,7 @@ impl Seen {
         }
     }
     fn child(&self, row: &str, tab: usize) -> Option<ChildKey> {
-        self.desk.model().probe.row(&format!("{row}.{tab}")).map(|key| ChildKey::new(key.parse().unwrap()).unwrap())
+        self.desk.model()[Probe].row(&format!("{row}.{tab}")).map(|key| ChildKey::new(key.parse().unwrap()).unwrap())
     }
     fn running(&self) -> Vec<ChildKey> {
         let world = self.desk.there.0.borrow();
@@ -117,7 +118,7 @@ impl Seen {
     }
     /// The agent that runs with this child, as the core knows it.
     fn known(&self, child: ChildKey) -> Option<AgentId> {
-        self.desk.model().harness.started.iter().find(|(_, row)| [&row.runs, &row.begins].into_iter().flatten().any(|its| its.child == child)).map(|(agent, _)| *agent)
+        self.desk.model()[Harnesses].started.iter().find(|(_, row)| [&row.runs, &row.begins].into_iter().flatten().any(|its| its.child == child)).map(|(agent, _)| *agent)
     }
     fn wish(&self, tab: usize) -> Wish {
         let its = self.tabs[tab - 1].unwrap_or(self.agents + 1);
@@ -181,7 +182,7 @@ impl Seen {
         self.desk.restart(how);
         knows(&mut self.desk);
         // (the drive can lack that a tab was closed)
-        self.tabs = [1, 2].map(|n| Some(self.desk.model().probe.row(&format!("agent.{n}"))?.parse().unwrap()));
+        self.tabs = [1, 2].map(|n| Some(self.desk.model()[Probe].row(&format!("agent.{n}"))?.parse().unwrap()));
     }
     /// What an older store lacks, a holder still has. Or nobody does.
     fn lacks(&mut self) {
@@ -236,7 +237,7 @@ impl World for Seen {
                 let its = self.tabs[n - 1].take().expect("just seen");
                 self.desk.does(|cx| {
                     ["child", "next"].iter().for_each(|row| _ = probe::closes(cx, &format!("{row}.{n}")));
-                    cx.model.probe.unset(&format!("agent.{n}"));
+                    cx.model[Probe].unset(&format!("agent.{n}"));
                     activity::forgotten(cx, agent(its));
                 });
             }
@@ -292,7 +293,7 @@ impl World for Seen {
                 self.came.insert("an older store is put back");
             }
             Unread => {
-                let its = self.desk.model().harness.started.get(&agent(1)).unwrap();
+                let its = self.desk.model()[Harnesses].started.get(&agent(1)).unwrap();
                 self.unread.extend(its.runs.iter().chain(&its.begins).map(|its| its.child));
                 let mut world = self.desk.there.0.borrow_mut();
                 let row = (row_of_the_first(), UNREADABLE.to_string());
@@ -350,7 +351,7 @@ impl World for Seen {
         assert_eq!(may(&mut self.desk, &agreed), expected.filter(|why| *why == ErrorCode::StillRunning), "the user agrees");
         // Of an agent that is forgotten nothing is left, but where nobody knows.
         let model = self.desk.model();
-        for (its, row) in model.harness.started.iter() {
+        for (its, row) in model[Harnesses].started.iter() {
             let may_run = row.runs.iter().chain(&row.begins).any(|its| launch::may_run(model, its.child) != MayRun::No);
             assert!(may_run || self.tabs.iter().flatten().any(|there| agent(*there) == *its), "{its} is forgotten, and its row is still there");
         }

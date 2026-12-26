@@ -56,7 +56,7 @@ pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, more_comes, tab_changed, tab_went};
 
 use crate::{
-    engine::{Cx, Now, command::stubs, links},
+    engine::{Cx, Now, above, command::stubs, links},
     model::{self, Domain, Model, rows::state},
 };
 
@@ -112,6 +112,8 @@ pub enum News {
     /// Something for a banner or a sound. `again`: the same thing rang for the same a moment ago.
     Rang { id: NoticeId, notice: Box<Notice>, again: bool },
 }
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Agents = above::Agents { in_tab, is_shown, is_tab_shown, event_for, asked, answered, news_seen };
 impl Domain for Activity {
     fn start(cx: &mut Cx<'_>) {
         agents::start(cx);
@@ -119,12 +121,12 @@ impl Domain for Activity {
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         agents::hear(cx, news);
-        if let model::News::Links(links::News::Went(link)) = news {
+        if let Some(links::News::Went(link)) = news.of() {
             news::went(cx, *link);
         }
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
-        let its = &model.activity;
+        let its = &model[Activity];
         [agents::next(its, now), asks::next(its), wait::next(model, now), news::next(its, now)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {

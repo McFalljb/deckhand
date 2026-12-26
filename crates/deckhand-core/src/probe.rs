@@ -46,14 +46,15 @@ use crate::{
         on,
     },
     harness,
-    launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
-    ledger,
+    launch::{self, Env, For, LaunchPlan, Launches, Speaker, Speaks, Spec},
+    ledger, memory,
     model::{
         Domain, Model, News as AnyNews,
         place::{Place, Way, Words},
         rows::{Rows, state},
     },
-    tables,
+    sessions::Sessions,
+    settings, tables, terminal,
     views::See,
 };
 
@@ -81,6 +82,11 @@ impl Probe {
     }
     pub fn set_live(&mut self, key: &str, row: &str) {
         self.live.insert(key.into(), row.into());
+    }
+    /// One more line.
+    pub fn adds(&mut self, key: &str, line: &str) {
+        let before = self.live(key).map_or(String::new(), |all| format!("{all}\n"));
+        self.set_live(key, &format!("{before}{line}"));
     }
     pub fn unset(&mut self, key: &str) {
         self.rows.remove(&key.into());
@@ -122,53 +128,48 @@ impl Probe {
 impl Domain for Probe {
     /// Work of its own: `live["due"]` is a job that it wants to begin.
     fn next(model: &Model, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
-        model.probe.rows.get(&"due".into()).map(|_| now.mono)
+        model[Probe].rows.get(&"due".into()).map(|_| now.mono)
     }
     fn keeps_awake(&self, _: crate::engine::Now) -> bool {
         self.row("awake").is_some()
     }
     fn due(cx: &mut Cx<'_>) {
-        if let Some(script) = cx.model.probe.rows.remove(&"due".into()) {
+        if let Some(script) = cx.model[Probe].rows.remove(&"due".into()) {
             does(cx, &script);
         }
     }
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
-        match news {
-            AnyNews::Links(news) => {
-                if let Came(link) = news
-                    && cx.model.probe.row("greets").is_some()
-                {
-                    cx.send(*link, CoreMessage::Toast(Toast { text: Line::new("Hello").unwrap(), tone: Tone::Info }));
-                }
-                cx.model.probe.live.insert("links".into(), format!("{news:?}"));
+        if let Some(news) = news.of() {
+            if let Came(link) = news
+                && cx.model[Probe].row("greets").is_some()
+            {
+                cx.send(*link, CoreMessage::Toast(Toast { text: Line::new("Hello").unwrap(), tone: Tone::Info }));
             }
-            AnyNews::Terminals(news) => {
-                let before = cx.model.probe.live("holder").map_or(String::new(), |all| format!("{all}\n"));
-                cx.model.probe.live.insert("holder".into(), format!("{before}{news:?}"));
-            }
-            AnyNews::Launches(news) => launched(cx, news),
-            AnyNews::Ledger(news) => {
-                let before = cx.model.probe.live("ledger").map_or(String::new(), |all| format!("{all}\n"));
-                cx.model.probe.live.insert("ledger".into(), format!("{before}{news:?}"));
-            }
-            AnyNews::Memory(news) => {
-                let before = cx.model.probe.live("memory").map_or(String::new(), |all| format!("{all}\n"));
-                cx.model.probe.live.insert("memory".into(), format!("{before}{news:?}"));
-            }
-            AnyNews::Settings(news) if cx.model.probe.row("listens").is_some() => {
-                let before = cx.model.probe.live("settings").map_or(String::new(), |all| format!("{all}\n"));
-                cx.model.probe.set_live("settings", &format!("{before}{news:?}"));
-            }
-            AnyNews::Activity(activity::News::Rang { notice, again, .. }) if cx.model.probe.row("listens").is_some() => {
-                let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
-                cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
-            }
-            AnyNews::Harnesses(harness::News::Composed { held, how }) => {
-                let before = cx.model.probe.live("composed").map_or(String::new(), |all| format!("{all}\n"));
-                cx.model.probe.set_live("composed", &format!("{before}{} {how:?}", held.1));
-            }
-            AnyNews::Activity(activity::News::Untold(agent)) => cx.model.probe.set_live("untold", &agent.to_string()),
+            cx.model[Probe].live.insert("links".into(), format!("{news:?}"));
+        }
+        if let Some(news) = news.of::<terminal::News>() {
+            cx.model[Probe].adds("holder", &format!("{news:?}"));
+        }
+        if let Some(news) = news.of() {
+            launched(cx, news);
+        }
+        if let Some(news) = news.of::<ledger::News>() {
+            cx.model[Probe].adds("ledger", &format!("{news:?}"));
+        }
+        if let Some(news) = news.of::<memory::News>() {
+            cx.model[Probe].adds("memory", &format!("{news:?}"));
+        }
+        let listens = cx.model[Probe].row("listens").is_some();
+        if let Some(news) = news.of::<settings::News>().filter(|_| listens) {
+            cx.model[Probe].adds("settings", &format!("{news:?}"));
+        }
+        match news.of() {
+            Some(activity::News::Rang { notice, again, .. }) if listens => cx.model[Probe].adds("rang", &format!("{:?}{}", notice.kind, if *again { " again" } else { "" })),
+            Some(activity::News::Untold(agent)) => cx.model[Probe].set_live("untold", &agent.to_string()),
             _ => {}
+        }
+        if let Some(harness::News::Composed { held, how }) = news.of() {
+            cx.model[Probe].adds("composed", &format!("{} {how:?}", held.1));
         }
     }
 }
@@ -193,18 +194,18 @@ pub fn plan(speaker: Speaker) -> LaunchPlan {
 /// `child.2`: tab 2 has a program from now on. `next.2`: it has another as soon as that runs. `child.u/web`: a service has it.
 pub fn launch(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
     let child = launch::start(cx, owner(row), plan)?;
-    cx.model.probe.set(row, &child.get().to_string());
+    cx.model[Probe].set(row, &child.get().to_string());
     Ok(child)
 }
 /// Whoever has a program here doesn't want it any more: `child.2`. Whether there was one.
 pub fn closes(cx: &mut Cx<'_>, row: &str) -> bool {
-    let Some(child) = cx.model.probe.rows.remove(&row.into()) else { return false };
+    let Some(child) = cx.model[Probe].rows.remove(&row.into()) else { return false };
     launch::let_go(cx, ChildKey::new(child.parse().unwrap()).unwrap());
     true
 }
 /// Of whom this core has said that there is no program any more.
 pub fn gone(model: &Model) -> impl Iterator<Item = ChildKey> {
-    model.probe.live("gone").unwrap_or_default().lines().map(|child| ChildKey::new(child.parse().unwrap()).unwrap())
+    model[Probe].live("gone").unwrap_or_default().lines().map(|child| ChildKey::new(child.parse().unwrap()).unwrap())
 }
 /// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs,
 /// and only then. With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is
@@ -218,20 +219,20 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
         L::Over { child, owner, exit } => (*child, owner, format!("over {exit:?}"), Err(nobody_knows())),
         L::Gone(child) => {
             assert_eq!(launch::may_run(cx.model, *child), launch::MayRun::No, "it is gone, they say");
-            let before = cx.model.probe.live("gone").map_or(String::new(), |all| format!("{all}\n"));
-            return cx.model.probe.set_live("gone", &format!("{before}{}", child.get()));
+            let before = cx.model[Probe].live("gone").map_or(String::new(), |all| format!("{all}\n"));
+            return cx.model[Probe].set_live("gone", &format!("{before}{}", child.get()));
         }
     };
-    let before = cx.model.probe.live("launched").map_or(String::new(), |all| format!("{all}\n"));
-    cx.model.probe.live.insert("launched".into(), format!("{before}{} {how}", child.get()));
+    let before = cx.model[Probe].live("launched").map_or(String::new(), |all| format!("{all}\n"));
+    cx.model[Probe].live.insert("launched".into(), format!("{before}{} {how}", child.get()));
     cx.end(&came, |step: &Started| step.0 == child);
 
-    let rows = &mut cx.model.probe.rows;
+    let rows = &mut cx.model[Probe].rows;
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
     let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
         // (what the news before this one said had it let go of, or it is one of `sessions`)
-        let is_an_agents = matches!(whose, launch::Owner::Tab(tab) if cx.model.sessions.tab(*tab).is_ok_and(|tab| tab.agent.is_some()));
-        return assert!(is_an_agents || cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
+        let is_an_agents = matches!(whose, launch::Owner::Tab(tab) if cx.model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some()));
+        return assert!(is_an_agents || cx.model[Launches].get(child).is_none(), "nobody has it, and it isn't let go of");
     };
     assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
     let goes = match (news, name.strip_prefix("next.")) {
@@ -286,14 +287,14 @@ pub fn does(cx: &mut Cx<'_>, script: &str) {
 
 /// A question of its own, beside the engine's.
 pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
-    let Some(ask) = see.model.probe.row("question").map(|id| id.parse().unwrap()) else { return };
+    let Some(ask) = see.model[Probe].row("question").map(|id| id.parse().unwrap()) else { return };
     let asked = Asked::Terminal(AskedInTerminal { question: Line::new("Go on?").unwrap() });
     all.0.insert(ask, AskRow { ask, by: Caller::Core {}, at: Wall::at(0), asked, until: None, project: None, session: None, tab: None });
 }
 
 /// Each with its answer, if that has come.
 fn questions_of(model: &Model, agent: AgentId) -> impl Iterator<Item = (String, Option<String>)> {
-    let all = model.probe.live("owed").unwrap_or_default().to_string();
+    let all = model[Probe].live("owed").unwrap_or_default().to_string();
     let its: Vec<_> =
         all.lines().filter_map(|line| line.strip_prefix(&format!("{agent} "))).map(|line| line.split_once(' ').map_or((line.into(), None), |(mail, said)| (mail.into(), Some(said.into())))).collect();
     its.into_iter()
@@ -303,7 +304,7 @@ fn questions_of(model: &Model, agent: AgentId) -> impl Iterator<Item = (String, 
 pub struct Above;
 impl activity::Tabs for Above {
     fn look(&self, see: &See<'_>, tab: TabId) -> Option<activity::Tab> {
-        let (mark, title) = see.model.probe.live(&tab.to_string())?.split_once(' ').expect("a dot and a title");
+        let (mark, title) = see.model[Probe].live(&tab.to_string())?.split_once(' ').expect("a dot and a title");
         let is = Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false };
         Some(activity::Tab { mark: serde_json::from_value(mark.into()).unwrap(), title: Line::new(title).unwrap(), target: Target::new(Reach::OwnSession, is) })
     }
@@ -325,7 +326,7 @@ impl activity::Answered for Above {
 pub fn comes_or_goes(view: ViewName, see: &See<'_>, into: &mut Views) {
     engine::stand_in::shows(view, see, into);
     if view == ViewName::Recoverable
-        && let Some(is_there) = see.model.probe.row("recoverable")
+        && let Some(is_there) = see.model[Probe].row("recoverable")
     {
         into.recoverable = (is_there == "yes").then(Table::default);
     }
@@ -348,7 +349,7 @@ struct Script;
 fn found<'a>(cx: &'a Cx<'_>, what: &str) -> Option<&'a str> {
     let script = cx.command_text();
     let of = script.strip_prefix("of ").and_then(|rest| rest.split(';').next());
-    cx.model.probe.row(&of.map_or(what.into(), |of| format!("{what}.{of}")))
+    cx.model[Probe].row(&of.map_or(what.into(), |of| format!("{what}.{of}")))
 }
 impl AnyCommand for Script {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -361,7 +362,7 @@ impl AnyCommand for Script {
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
         // `lost` is what would be lost, and `title` what it is called just now
         let lost = found(cx, "lost")?;
-        Some(Warning::new(&lost, format!("{} would be lost.", cx.model.probe.row("title").unwrap_or(lost))))
+        Some(Warning::new(&lost, format!("{} would be lost.", cx.model[Probe].row("title").unwrap_or(lost))))
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
         // `is`: what stands behind the name that it was given
@@ -377,7 +378,7 @@ impl AnyCommand for Script {
 struct Granted;
 impl AnyCommand for Granted {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: cx.model.probe.row("grant").is_some() }))
+        Ok(Target::new(Reach::OwnSession, Is::LibraryItem { granted: cx.model[Probe].row("grant").is_some() }))
     }
     fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
         None
@@ -430,7 +431,7 @@ impl Step for Part {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<String, Refusal>) -> Outcome<Done> {
         let how = came.as_ref().map_or_else(|why| why.code().as_str(), |_| "done");
         let is_awaited = cx.is_awaited::<String>(&self.0);
-        cx.model.probe.set_live(&self.0, &format!("{how}, awaited: {is_awaited}"));
+        cx.model[Probe].set_live(&self.0, &format!("{how}, awaited: {is_awaited}"));
         cx.end_of(&self.0, &came);
         Ok(Done {}.into())
     }
@@ -465,7 +466,7 @@ impl Step for Notes {
     type Came = ();
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        cx.model.probe.set_live(&self.0, &came.map_or_else(|why| why.code().to_string(), |()| "ok".into()));
+        cx.model[Probe].set_live(&self.0, &came.map_or_else(|why| why.code().to_string(), |()| "ok".into()));
         Ok(Done {}.into())
     }
 }
@@ -476,7 +477,7 @@ impl Unasked for Notes {
 }
 impl<C: Debug + 'static> Unasked for Rest<C> {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.probe.row("unwanted").is_none()
+        cx.model[Probe].row("unwanted").is_none()
     }
 }
 
@@ -491,21 +492,21 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
         let (what, with) = this.trim().split_once(' ').unwrap_or((this.trim(), ""));
         let two = || with.split_once(' ').unwrap_or((with, ""));
         match what {
-            "set" => drop(cx.model.probe.rows.insert(two().0.into(), two().1.into())),
-            "unset" => drop(cx.model.probe.rows.remove(&with.into())),
-            "live" => drop(cx.model.probe.live.insert(two().0.into(), two().1.into())),
-            "loose" => drop(cx.model.probe.loose.insert(two().0.into(), two().1.into())),
+            "set" => drop(cx.model[Probe].rows.insert(two().0.into(), two().1.into())),
+            "unset" => drop(cx.model[Probe].rows.remove(&with.into())),
+            "live" => drop(cx.model[Probe].live.insert(two().0.into(), two().1.into())),
+            "loose" => drop(cx.model[Probe].loose.insert(two().0.into(), two().1.into())),
             "bell" => activity::post(cx, NoticeKind::Finished, with, None),
             "see" => drop(cx.see().file(&Place::new(with).unwrap())),
             "of" => {}
             "lasts" => cx.lasts(),
             "granted" => {
                 let granted = cx.granted().to_string();
-                cx.model.probe.set(with, &granted);
+                cx.model[Probe].set(with, &granted);
             }
             "after" => {
                 let after = format!("{:?}", cx.came_after());
-                cx.model.probe.set(with, &after);
+                cx.model[Probe].set(with, &after);
             }
             // (it begins itself again, in the same turn)
             "round" => {
@@ -542,8 +543,8 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
             "change" | "purge" => return changes(cx, what == "change", with, vec![], rest),
             // (something that is only in the store, and that an undo sets back)
             "choose" => {
-                let before = cx.model.probe.row(two().0).unwrap_or("-").to_string();
-                cx.model.probe.set(two().0, two().1);
+                let before = cx.model[Probe].row(two().0).unwrap_or("-").to_string();
+                cx.model[Probe].set(two().0, two().1);
                 let what = Line::new(two().0).unwrap();
                 ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, a_script(&format!("choose {} {before}", two().0)));
             }
@@ -601,7 +602,7 @@ fn new(text: &str) -> Option<New> {
 }
 /// The rest of a script that changes files. The row `kind` says what they are.
 fn changes(cx: &mut Cx<'_>, is_kept: bool, text: &str, saw: Vec<Item>, rest: &str) -> Outcome<Done> {
-    let kind = if cx.model.probe.row("kind") == Some("settings") { LedgerKind::Settings } else { LedgerKind::Skill };
+    let kind = if cx.model[Probe].row("kind") == Some("settings") { LedgerKind::Settings } else { LedgerKind::Skill };
     let (action, summary) = (Line::new("saved").unwrap(), Some(Words::new(text)));
     let on = ledger::change(cx, ledger::Change { kind, action, summary, why: None, parts: parts(text, saw), is_kept })?;
     go_on(cx, on, rest)

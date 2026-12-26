@@ -15,6 +15,7 @@ use crate::engine::{
     io::{Event, Slot, files::Id},
     testing::a_worker,
 };
+use crate::workspace::Workspace;
 
 /// Those that have looked and haven't said it yet.
 pub(super) type Looked = Vec<(Slot, Result<Box<dyn Any + Send>, Refusal>)>;
@@ -228,7 +229,7 @@ impl World {
             Does::Tells(which, whole) => self.tells(which, whole),
             Does::Names(n) => {
                 // (nobody names one that isn't in the list)
-                let workspace = &self.desk.model().workspace;
+                let workspace = &self.desk.model()[Workspace];
                 if let Some(id) = workspace.project_at(&place(&site(n))).filter(|id| workspace.listed(*id).is_ok()) {
                     let name = format!("named {n}");
                     self.desk.does(|cx| super::super::projects::change(cx, id, |it| it.name = Line::new(&*name).ok()).unwrap());
@@ -293,7 +294,7 @@ impl World {
             let at = self.asked.iter().position(|it| *it == id).expect("each is answered once");
             self.asked.remove(at);
         }
-        let projects = &self.desk.model().workspace.projects;
+        let projects = &self.desk.model()[Workspace].projects;
         for (id, name) in &self.names {
             assert_eq!(projects.get(id).and_then(|it| it.name.as_ref()).map(Line::as_str), Some(&**name), "{id} is lost");
         }
@@ -467,7 +468,7 @@ fn a_name_leads_where_the_later_look_saw_it_lead() {
         disk.delete("/aliases/it");
     }
     come_backwards(&mut desk, &mut looked);
-    assert_eq!(desk.model().workspace.real_name(&name), place("/w/new"));
+    assert_eq!(desk.model()[Workspace].real_name(&name), place("/w/new"));
     assert_eq!(rows(&desk).iter().map(|row| row.folder.as_str()).collect::<Vec<_>>(), ["/w/new"]);
 }
 #[test]
@@ -579,7 +580,7 @@ fn what_nobody_can_tell_now_gives_nothing_and_is_not_forgotten() {
             assert_eq!(rescan.is_err(), is_closed && base.starts_with(closed), "what couldn't be looked at is said");
             desk.later(Duration::from_secs(3));
             let list = lists(desk, window, Some(base)).unwrap();
-            let it = &desk.model().workspace;
+            let it = &desk.model()[Workspace];
             let gets = it.others_of(desk.model().engine.homes(), &place(base)).any(|it| it.folder == place(to));
             (list.worktrees.iter().any(|it| it.path.as_str() == to), list.problem.is_some(), gets)
         };
@@ -844,7 +845,7 @@ fn a_project_that_returns_takes_its_recent_folder_back() {
     shows(&mut desk, &mut window, "/w/site", Some("/w/fix")).unwrap();
     let result = does(&mut desk, &mut window, WorkspaceForget { path: arg("/w/site") });
 
-    assert!(desk.model().workspace.recent.get(&place("/w/site")).is_none());
+    assert!(desk.model()[Workspace].recent.get(&place("/w/site")).is_none());
     assert_eq!(super::super::tree_root(desk.model(), &Caller::UserHere {}, &place("/w/site")), &place("/w/fix"));
     assert!(result.is_err(), "the folder belongs to its project again");
 }

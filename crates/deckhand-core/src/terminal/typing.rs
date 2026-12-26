@@ -20,7 +20,7 @@ use deckhand_holder_wire::{
 };
 use deckhand_protocol::view::ReportedState;
 
-use super::{Screen, Sole, picture::Lacks, vt::Vt};
+use super::{Screen, Sole, Terminals, picture::Lacks, vt::Vt};
 use crate::{
     engine::{Cx, io::Effect},
     limits::{INPUT_AHEAD_MAX, INPUT_WAITS_MAX, TYPISTS_MAX},
@@ -262,7 +262,7 @@ impl Typing {
 pub(super) fn send(cx: &mut Cx<'_>, child: ChildKey) {
     counts(cx, child);
     while cx.holder_has_room()
-        && let Some((offset, bytes)) = cx.model.terminal.screen_mut(child).and_then(|screen| screen.typing.next())
+        && let Some((offset, bytes)) = cx.model[Terminals].screen_mut(child).and_then(|screen| screen.typing.next())
     {
         // (it follows from nothing that is stored, so it goes also while the disk is full)
         cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes: &bytes } }, Effect::Looks).expect("a piece fits");
@@ -291,11 +291,11 @@ pub struct Stands {
 }
 /// `None`: this core has no terminal of it, or the holder doesn't listen now.
 pub fn stands(model: &Model, child: ChildKey) -> Option<Stands> {
-    model.terminal.holder()?;
-    let Screen { typing: it, vt, .. } = model.terminal.screen(child).filter(|screen| screen.typing.listens)?;
-    let sends = it.ours > 0 || model.terminal.typed.get(&child).is_some();
+    model[Terminals].holder()?;
+    let Screen { typing: it, vt, .. } = model[Terminals].screen(child).filter(|screen| screen.typing.listens)?;
+    let sends = it.ours > 0 || model[Terminals].typed.get(&child).is_some();
     let is_read = it.reads == Reads::Yes && it.waits.is_empty() && it.written == it.accepted && !sends;
-    let is_behind = model.terminal.is_behind(child);
+    let is_behind = model[Terminals].is_behind(child);
     let says = |state| vt.marks().says(state);
     let (works, waits, is_idle) = (says(ReportedState::Working), says(ReportedState::Waiting), says(ReportedState::Idle));
     Some(Stands { accepted: it.accepted, is_read, sends, is_behind, takes_pastes: vt.terminal().dec_mode(2004) == Some(true), works, waits, is_idle })
@@ -306,12 +306,12 @@ pub fn types(cx: &mut Cx<'_>, child: ChildKey, text: &str) -> bool {
     let Some(Stands { accepted: offset, .. }) = stands(cx.model, child).filter(|it| it.is_read && cx.holder_has_room() && !cx.has_happened()) else { return false };
     cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes: text.as_bytes() } }, Effect::Acts).expect("a piece fits");
     // (`screens` can't be undone, and this unit can)
-    cx.model.terminal.typed.insert(child, text.into());
+    cx.model[Terminals].typed.insert(child, text.into());
     true
 }
 /// What `types` has sent counts now, before anything else becomes of this child's input. Whoever looks is taken to where it shows.
 pub(super) fn counts(cx: &mut Cx<'_>, child: ChildKey) {
-    let its = &mut cx.model.terminal;
+    let its = &mut cx.model[Terminals];
     if let Some(text) = its.typed.get(&child).cloned() {
         its.typed.remove(&child);
         its.screen_mut(child).expect("what is let go of takes this along").typing.sent(text.as_bytes());

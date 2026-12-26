@@ -11,6 +11,7 @@ use super::{
     *,
 };
 use crate::engine::{Event, io::Where};
+use crate::workspace::Workspace;
 
 fn hunts(desk: &mut Desk) {
     lists(desk);
@@ -142,14 +143,14 @@ fn a_search_finds_each_line_and_tells_only_whoever_searched() {
         assert!(seen.is_none_or(|it| it.search.is_none() && it.diff.is_none()));
     }
     // It stops at 200.
-    let other = desk.model().workspace.projects.iter().find(|(_, it)| it.folder == place("/w/other")).map(|(id, _)| *id).unwrap();
+    let other = desk.model()[Workspace].projects.iter().find(|(_, it)| it.folder == place("/w/other")).map(|(id, _)| *id).unwrap();
     does(&mut desk, &mut window, ProjectSelect { project: other }).unwrap();
     let found = search(&mut desk, &mut window, "needle").unwrap();
     assert_eq!((found.hits.len(), found.more.get()), (200, 1));
     disk.put("/w/other/many.txt", "needles\n".repeat(200));
     assert_eq!(search(&mut desk, &mut window, "needles").map(|it| (it.hits.len(), it.more.get())), Some((200, 0)));
     assert_eq!(search(&mut desk, &mut window, ""), None);
-    assert!(desk.model().workspace.hunts.is_empty());
+    assert!(desk.model()[Workspace].hunts.is_empty());
 }
 
 /// A file with a secret name isn't searched for anybody. Whoever isn't at this window finds no password by searching for it, and gets the
@@ -282,7 +283,7 @@ fn a_script_reads_no_more_in_the_windows_filter_than_it_finds() {
     assert_eq!([&mut window, &mut browser].map(|who| search(&mut desk, who, "needle").unwrap().hits.len()), [2, 0]);
     // It keeps nothing of the window's, either.
     [window, browser].iter().for_each(|who| desk.leaves(who));
-    assert!(desk.model().workspace.looks.is_empty() && desk.model().workspace.hunts.is_empty());
+    assert!(desk.model()[Workspace].looks.is_empty() && desk.model()[Workspace].hunts.is_empty());
 }
 /// The project went off the list while its folder was away: then nothing waits for it.
 #[test]
@@ -297,8 +298,8 @@ fn at_rest_nothing_is_asked_for_that_cant_come() {
     looks(&mut desk);
     desk.turn(Event::OnDisk(Where::Anywhere));
     hunts(&mut desk);
-    assert!(super::super::tree::next(&desk.model().workspace).is_none() && !desk.is_at_work("Finds"));
-    assert!(!desk.model().workspace.hunts.is_empty(), "it is over, with why");
+    assert!(super::super::tree::next(&desk.model()[Workspace]).is_none() && !desk.is_at_work("Finds"));
+    assert!(!desk.model()[Workspace].hunts.is_empty(), "it is over, with why");
 }
 #[test]
 fn what_is_searched_for_can_be_as_long_as_in_v1() {

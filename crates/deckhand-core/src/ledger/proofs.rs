@@ -123,7 +123,7 @@ fn row(desk: &mut Desk, who: &mut Someone, id: ChangeId) -> LedgerRow {
     list(desk, who).changes.into_iter().find(|row| row.change == id).expect("it is listed")
 }
 fn ledger(desk: &Desk) -> &Ledger {
-    &desk.model().ledger
+    &desk.model()[Ledger]
 }
 fn changes(desk: &Desk) -> Vec<(ChangeId, Row)> {
     ledger(desk).changes.iter().map(|(id, row)| (*id, row.clone())).collect()

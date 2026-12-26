@@ -19,6 +19,8 @@ use crate::{
         testing::{Ends, holder::Asked},
     },
     launch::How,
+    launch::Launches,
+    probe::Probe,
     terminal::{
         holder_has_room,
         viewers::tests::{Page, SIZE, Stage, TAB, assert_same, settle},
@@ -32,7 +34,7 @@ fn rows(vt: &Vt) -> Vec<String> {
     String::from_utf8(vt.terminal().plain_text().unwrap()).unwrap().trim_end().lines().map(|row| row.trim_end().to_string()).collect()
 }
 fn waits(stage: &Stage, n: u64) -> usize {
-    stage.desk.model().terminal.waits.get(&stage.key(n)).map_or(0, VecDeque::len)
+    stage.desk.model()[Terminals].waits.get(&stage.key(n)).map_or(0, VecDeque::len)
 }
 /// So much time goes by at each look at the clock.
 fn takes(stage: &Stage, ms: u64) {
@@ -40,11 +42,11 @@ fn takes(stage: &Stage, ms: u64) {
 }
 /// One turn in which nothing else happens.
 fn turn(stage: &mut Stage) {
-    assert!(stage.desk.model().terminal.work_at().is_some(), "something is left to do");
+    assert!(stage.desk.model()[Terminals].work_at().is_some(), "something is left to do");
     stage.desk.turn(Event::Deadline);
 }
 fn how(stage: &Stage, n: u64) -> How {
-    stage.desk.model().launch.get(stage.key(n)).expect("somebody wants it").how
+    stage.desk.model()[Launches].get(stage.key(n)).expect("somebody wants it").how
 }
 /// A new core, that has a link and reads what the holder has.
 fn begins_again(stage: &mut Stage) {
@@ -193,7 +195,7 @@ fn an_end_is_told_once_all_was_read() {
     stage.desk.holder_dies();
     assert!(matches!(how(&stage, 1), How::Runs(_)), "half of it waits");
     stage.desk.attaches();
-    let news = stage.desk.model().probe.live("launched").unwrap();
+    let news = stage.desk.model()[Probe].live("launched").unwrap();
     assert_eq!((how(&stage, 1), news.matches(" over ").count()), (How::Over(Some(Exit::Code(3))), 1), "{news}");
 
     // One that ended with no core there, and of whose output nothing is left, is over at once.
@@ -283,7 +285,7 @@ fn a_terminal_that_was_let_go_of_stays_away() {
             assert!(page.taken == 0 && matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == code), "{:?}", page.heard);
         }
         let is_only_let_go_of = |stage: &Stage| {
-            let (it, there) = (&stage.desk.model().terminal, stage.desk.there.0.borrow());
+            let (it, there) = (&stage.desk.model()[Terminals], stage.desk.there.0.borrow());
             assert_eq!((there.holder.on_its_way(), &there.holder.confirms[..]), (vec![Asked::Release(child)], &[][..]));
             assert!(it.screens.is_empty() && it.waits.is_empty() && it.children.is_empty() && it.viewers.iter().next().is_none() && it.work_at().is_none());
         };
@@ -317,12 +319,12 @@ fn a_terminal_begins_when_its_program_runs() {
             stage.desk.holder(|holder| holder.reads().unwrap());
         }
         page.settles(&mut stage);
-        let is_none = |stage: &Stage| stage.desk.model().terminal.screens.is_empty() && stage.desk.there.0.borrow().holder.confirms.is_empty();
+        let is_none = |stage: &Stage| stage.desk.model()[Terminals].screens.is_empty() && stage.desk.there.0.borrow().holder.confirms.is_empty();
         assert!(is_none(&stage) && page.heard.is_empty(), "it only starts");
         stage.desk.holder(|holder| vec![if is_refused { holder.turns_away(Code::NoRoom) } else { holder.fails(child, Step::Program, 2) }]);
         page.settles(&mut stage);
         assert!(is_none(&stage) && matches!(&page.heard[..], [CoreMessage::TerminalGone(_)]), "{:?}", page.heard);
-        assert!(stage.desk.model().launch.get(child).is_none() && stage.desk.model().terminal.starts.get(&child).is_none());
+        assert!(stage.desk.model()[Launches].get(child).is_none() && stage.desk.model()[Terminals].starts.get(&child).is_none());
     }
 }
 /// Whoever finds it while it only starts can answer it first, and so can a core whose link was lost before it heard a word of it.
@@ -335,7 +337,7 @@ fn nobody_has_answered_what_only_starts() {
         if is_found {
             stage.desk.holder(|holder| holder.reads().unwrap());
             begins_again(&mut stage);
-            assert!(!stage.desk.model().terminal.screens.contains_key(&child) && stage.desk.there.0.borrow().holder.confirms.is_empty());
+            assert!(!stage.desk.model()[Terminals].screens.contains_key(&child) && stage.desk.there.0.borrow().holder.confirms.is_empty());
         }
         stage.desk.holder(|holder| {
             holder.reads();

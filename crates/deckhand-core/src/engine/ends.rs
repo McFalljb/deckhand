@@ -13,7 +13,7 @@
 //!
 //! From the commit on that says so, this core takes no message any more ([`Core::turn`]), whatever comes in the same round.
 //!
-//! **Whether something is to be kept, the holder knows** (`terminal::says_whether_to_keep`), and that is all that it goes by. That
+//! **Whether something is to be kept, the holder knows** (`above::Terminals::says_whether_to_keep`), and that is all that it goes by. That
 //! something couldn't be stored lets go of no program.
 
 use deckhand_holder_wire::message::Leave;
@@ -25,7 +25,7 @@ use deckhand_protocol::{
 };
 
 use super::{Core, Cx, Setup, io::Lasts, links::Closes, on};
-use crate::{docs, limits::REST, terminal};
+use crate::limits::REST;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
@@ -75,9 +75,9 @@ pub fn stop_all(cx: &mut Cx<'_>, unsaved: &[DocDecision]) -> Result<(), Refusal>
     end(cx, unsaved, Ending::StopAll)
 }
 fn end(cx: &mut Cx<'_>, unsaved: &[DocDecision], how: Ending) -> Result<(), Refusal> {
-    let all: Vec<_> = cx.model.docs.unsaved().collect();
+    let all = (cx.model.above().texts.unsaved)(cx.model);
     for doc in all {
-        if docs::decided(cx, doc, unsaved)? == UnsavedFate::Save {
+        if (cx.model.above().texts.decided)(cx, doc, unsaved)? == UnsavedFate::Save {
             return Err(Refusal::new(ErrorCode::UnsavedChanges, "Something is still to be saved."));
         }
     }
@@ -92,11 +92,11 @@ impl Core {
     }
     /// What the holder has to know with the goodbye, if there is no link just now: the setting can have changed since the last one.
     pub fn keeps_sessions(&self) -> bool {
-        self.model.settings.keeps_sessions()
+        (self.model.above().keeping.keeps_sessions)(&self.model)
     }
     /// Text that is only here, and would be lost with this core.
     pub fn has_unsaved(&self) -> bool {
-        self.model.docs.unsaved().next().is_some()
+        !(self.model.above().texts.unsaved)(&self.model).is_empty()
     }
     /// A worker does something that shouldn't be cut short, or is about to. Or something is still to be stored: the next core wouldn't
     /// know of it.
@@ -117,7 +117,7 @@ impl Core {
             // (an error is a mistake in there, and the next turn says so again)
             let _ = self.news(None, |cx| {
                 *cx.model.engine.setup.change(&()).expect("a core was set up") = setup;
-                terminal::says_whether_to_keep(cx);
+                (cx.model.above().terminals.says_whether_to_keep)(cx);
             });
         }
     }
@@ -125,7 +125,7 @@ impl Core {
     pub fn end(&mut self, how: Ending) {
         // (another one can have been asked for in the same moment)
         self.ending = Some(how);
-        let unsaved = self.model.docs.unsaved().count();
+        let unsaved = (self.model.above().texts.unsaved)(&self.model).len();
         let window = if self.model.engine.window().is_some() { ", but for what its window hasn't sent yet" } else { "" };
         self.io.note(&format!("this core ends, since {}. {unsaved} documents have text that isn't in their files{window}", how.why()));
         if self.is_owed_something() && self.pay(Lasts::PowerCut).is_err() {

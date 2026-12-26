@@ -1,6 +1,7 @@
 //! One turn at a time: who asks, whether they may, what the user has to agree to, the change, the store, the views, the
 //! answer. Nothing here waits.
 
+pub mod above;
 pub mod command;
 pub mod cx;
 pub mod ends;
@@ -38,7 +39,6 @@ use deckhand_holder_wire::{
 use deckhand_protocol::{
     bridge,
     caller::Caller,
-    command::Command,
     error::{ErrorCode, Refusal},
     frame::Channel,
     hello::Refused,
@@ -62,21 +62,15 @@ pub use on::On;
 pub(crate) use requests::{in_status, questions};
 
 use crate::{
-    activity,
     limits::{self, CLIENT_WAIT, REST, UNITS_PER_TURN_MAX, WRITE_AGAIN},
-    machines,
     model::{
-        Domain, Model,
+        Domain, Domains, Model,
         place::{Place, Words},
         rows::{Change, state},
     },
-    tabhost,
-    tables::{self, handlers},
-    terminal,
     views::{self, See, Shown, To},
-    workspace,
 };
-use command::{AnyCommand, Told};
+use command::Told;
 use cx::{AnyStep, Begun, Came, Decided, ForClient, ForHolder, Turn};
 use ends::Ending;
 use events::{About, Events};
@@ -192,7 +186,6 @@ enum IfNotStored {
 pub struct Core {
     model: Model,
     io: Box<dyn Io>,
-    handlers: Handlers,
     life: Life,
     clients: Clients,
     shown: BTreeMap<LinkId, Shown>,
@@ -217,13 +210,12 @@ pub struct Core {
 }
 
 type Ran = Result<(), Broken>;
-type Handlers = fn(&Command) -> &dyn AnyCommand;
 
 impl Core {
     /// Reads the store. An error: it can't be read, and nothing was changed. It never counts as empty.
-    pub fn start(mut io: Box<dyn Io>, setup: Setup) -> Result<Self, String> {
+    pub fn start(mut io: Box<dyn Io>, setup: Setup, domains: &'static Domains) -> Result<Self, String> {
         let Found { rows, revision, may_lack, marked } = io.load()?;
-        let mut model = Model::default();
+        let mut model = Model::new(domains);
         for row in rows {
             let table = model.tables_mut().into_iter().find(|table| table.kept() == Some(&row.table));
             let read = table.is_none_or(|table| table.load(&row.key, &row.row));
@@ -245,7 +237,6 @@ impl Core {
         let mut core = Self {
             model,
             io,
-            handlers,
             life: Life::default(),
             clients: Clients::default(),
             shown: BTreeMap::new(),
@@ -278,8 +269,8 @@ impl Core {
     fn first_units(&mut self, may_lack: bool) -> Ran {
         self.news(None, |cx| begin_run(cx, may_lack))?;
         (self.life, self.events) = (Life::of(self.io.random()), Events::of(self.run()));
-        for start in tables::STARTS {
-            self.news(None, start)?;
+        for part in self.model.domains().parts {
+            self.news(None, part.start)?;
         }
         self.go_on_with_all()
     }
@@ -323,7 +314,7 @@ impl Core {
             Event::Opened { link, peer } => self.opened(link, peer),
             Event::Said { link, bytes } => self.said(link, &bytes),
             Event::OnChannel { link, channel, said } => self.said_on(link, channel, said),
-            Event::Flows { link } => self.news(None, |cx| terminal::flows(cx, link)),
+            Event::Flows { link } => self.news(None, |cx| (cx.model.above().terminals.flows)(cx, link)),
             Event::Closed { link, by_them } => self.closed(link, by_them),
             Event::Room { link } => {
                 // (a call can have taken its view with it meanwhile)
@@ -338,7 +329,7 @@ impl Core {
                 Ok(())
             }
             Event::Holder(said) => self.holder_said(said),
-            Event::OnDisk(place) => self.news(None, |cx| workspace::on_disk(cx, &place)),
+            Event::OnDisk(place) => self.news(None, |cx| (cx.model.above().folders.on_disk)(cx, &place)),
             Event::Deadline => self.deadline(),
         }
     }
@@ -348,15 +339,16 @@ impl Core {
             // (it was for the link before)
             self.held.clear();
         }
+        let terminals = &self.model.above().terminals;
         let frame = match said {
-            FromHolder::Attached(it) => return self.news(None, |cx| terminal::attached(cx, it)),
-            FromHolder::Room => return self.news(None, terminal::holder_has_room),
-            FromHolder::Gone => return self.news(None, terminal::holder_gone),
+            FromHolder::Attached(it) => return self.news(None, |cx| (terminals.attached)(cx, it)),
+            FromHolder::Room => return self.news(None, terminals.holder_has_room),
+            FromHolder::Gone => return self.news(None, terminals.holder_gone),
             FromHolder::Said(frame) => frame,
         };
         let read = Frame::parse(&frame, false).map_err(|Unframed| Fault(Code::Message, "not a frame")).and_then(|frame| ToCore::read(&frame));
         match read {
-            Ok(said) => self.news(None, |cx| terminal::holder_said(cx, said)),
+            Ok(said) => self.news(None, |cx| (terminals.holder_said)(cx, said)),
             // (it costs that frame, and nothing else)
             Err(Fault(_, why)) => {
                 self.io.note(&format!("the session holder said something that can't be read: {why}"));
@@ -384,7 +376,7 @@ impl Core {
         let owed = self.is_owed_something().then_some(self.not_before);
         let rested = self.rests.map(|since| since.after(REST));
         let clients = self.clients.0.values().filter_map(|client| client.until);
-        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).chain(self.model.terminal.work_at()).min()
+        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).chain((self.model.above().terminals.work_at)(&self.model)).min()
     }
     fn deadline(&mut self) -> Ran {
         let now = self.io.now();
@@ -400,8 +392,8 @@ impl Core {
         }
         // A part of it, and then whatever else has happened. (It changes nothing that is stored, so a full disk is no reason to
         // wait.)
-        if self.model.terminal.work_at().is_some_and(|at| at <= now.mono) {
-            self.news(None, terminal::goes_on)?;
+        if (self.model.above().terminals.work_at)(&self.model).is_some_and(|at| at <= now.mono) {
+            self.news(None, self.model.above().terminals.goes_on)?;
         }
         if now.mono < self.not_before {
             return Ok(());
@@ -411,7 +403,9 @@ impl Core {
             return Ok(());
         }
         // Each in a unit of its own: what goes wrong in one costs the others nothing.
-        for (next, due) in tables::DUES {
+        let dues = self.model.domains().parts.iter().map(|part| (part.next, part.due));
+        let own: (fn(&Model, Now) -> _, fn(&mut Cx<'_>)) = (Own::next, Own::due);
+        for (next, due) in [own].into_iter().chain(dues) {
             if next(&self.model, now).is_some_and(|at| at <= now.mono) {
                 self.unit(None, |cx| {
                     due(cx);
@@ -435,7 +429,7 @@ impl Core {
         let Some(caller) = it.caller.clone() else { return if it.waits() { self.app_goes_on(link, bytes) } else { self.hello(link, bytes) } };
         let of = By { caller: caller.clone(), token: it.token };
         if let Caller::App { tab } = caller {
-            return self.news(Some(&of), |cx| tabhost::app_said(cx, tab, bytes));
+            return self.news(Some(&of), |cx| (cx.model.above().apps.app_said)(cx, tab, bytes));
         }
         let read = if matches!(it.peer, Peer::Machine { .. }) { read_passed_on(bytes) } else { read_client(bytes) };
         match read {
@@ -459,7 +453,7 @@ impl Core {
         let Some(it) = self.model.engine.links.get(&link) else { return Ok(()) };
         let Some(caller) = it.caller.clone().filter(Caller::is_user) else { return Ok(()) };
         let of = By { caller, token: it.token };
-        self.news(Some(&of), |cx| terminal::said_on(cx, link, channel, said))
+        self.news(Some(&of), |cx| (cx.model.above().terminals.said_on)(cx, link, channel, said))
     }
 
     fn heard(&mut self, link: LinkId, of: By, message: ClientMessage) -> Ran {
@@ -477,7 +471,7 @@ impl Core {
                     return self.end_link(link, not_this_run());
                 }
                 let mut agent = Err(Refusal::new(ErrorCode::Internal, "Deckhand made a mistake, and did nothing."));
-                self.news(None, |cx| agent = machines::agent_command(cx, &caller, &it))?;
+                self.news(None, |cx| agent = (cx.model.above().machines.agent_command)(cx, &caller, &it))?;
                 match agent {
                     Ok(agent) => self.command(Asked::new(&self.model, it.id, agent, None, it.command, self.unit)),
                     Err(refusal) => {
@@ -504,14 +498,14 @@ impl Core {
             M::EventsSubscribe(it) => self.listen(link, Some(it)),
             M::EventsUnsubscribe(_) => self.listen(link, None),
             // What a client tells and gets no answer to. It is a hint, never a permission.
-            M::Panes(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::panes(cx, link, it)),
-            M::Facts(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::facts(cx, link, it)),
-            M::TerminalAttach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::attach(cx, link, it)),
-            M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| terminal::detach(cx, link, it)),
-            M::NewsSeen(it) if let Caller::Agent { agent, .. } = caller => self.news(Some(&of), |cx| activity::news_seen(cx, agent, link, it)),
-            M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::report(cx, it.what)),
-            M::AppStarts(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::starts(cx, it.tab)),
-            M::AppLine(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| tabhost::to_app(cx, it)),
+            M::Panes(it) if caller.is_user() => self.news(Some(&of), |cx| (cx.model.above().terminals.panes)(cx, link, it)),
+            M::Facts(it) if caller.is_user() => self.news(Some(&of), |cx| (cx.model.above().terminals.facts)(cx, link, it)),
+            M::TerminalAttach(it) if caller.is_user() => self.news(Some(&of), |cx| (cx.model.above().terminals.attach)(cx, link, it)),
+            M::TerminalDetach(it) if caller.is_user() => self.news(Some(&of), |cx| (cx.model.above().terminals.detach)(cx, link, it)),
+            M::NewsSeen(it) if let Caller::Agent { agent, .. } = caller => self.news(Some(&of), |cx| (cx.model.above().agents.news_seen)(cx, agent, link, it)),
+            M::TabReport(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| (cx.model.above().apps.report)(cx, it.what)),
+            M::AppStarts(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| (cx.model.above().apps.starts)(cx, it.tab)),
+            M::AppLine(it) if caller == (Caller::UserHere {}) => self.news(None, |cx| (cx.model.above().apps.to_app)(cx, it)),
             M::AppStarts(_) => self.end_link(link, Refusal::new(ErrorCode::BadMessage, "Only the window of this machine starts an app.")),
             // (whoever attaches waits for a terminal, and gets none)
             M::TerminalAttach(_) => self.end_link(link, Refusal::new(ErrorCode::BadMessage, "Only a client of the user's can show a terminal.")),
@@ -560,7 +554,7 @@ impl Core {
     /// The command of a request, or of its part, from its beginning.
     fn does(&mut self, id: RequestId) -> Ran {
         self.unit(Some(id), |cx| match cx.wanted().and_then(|()| cx.may()).map_err(|why| cx.because(why))? {
-            None => Whose::of(&cx.asked.expect("a request").command, cx.handlers)?.it().run(cx),
+            None => Whose::of(&cx.asked.expect("a request").command, cx.model.domains().commands)?.it().run(cx),
             Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
     }
@@ -692,21 +686,8 @@ impl Core {
         let caller = asked.map(|asked| &asked.caller).or(by.map(|by| &by.caller)).unwrap_or(&Caller::Core {});
         let token = asked.map_or(by.and_then(|by| by.token), |asked| asked.token);
         let now = self.io.now();
-        let mut cx = Cx {
-            model: &mut self.model,
-            caller,
-            token,
-            asked,
-            granted: false,
-            never_left: false,
-            now,
-            unit: self.unit,
-            turn,
-            io: &mut *self.io,
-            life: &self.life,
-            handlers: self.handlers,
-            last_channel: &self.last_channel,
-        };
+        let mut cx =
+            Cx { model: &mut self.model, caller, token, asked, granted: false, never_left: false, now, unit: self.unit, turn, io: &mut *self.io, life: &self.life, last_channel: &self.last_channel };
         let ran = catch_unwind(AssertUnwindSafe(|| run(&mut cx)));
         self.ended.append(&mut turn.dead);
         ran
@@ -730,7 +711,7 @@ impl Core {
         let ran = self.with(of, by, &mut turn, |cx| {
             let told = run(cx);
             while let Some(news) = cx.turn.news.pop_front() {
-                tables::hear(cx, &news);
+                cx.model.domains().parts.iter().for_each(|part| (part.hear)(cx, &news));
             }
             assert!(!matches!(told, Ok(Told::Reply(_))) || cx.turn.waiting.is_none(), "it answers, and waits for something: `return cx.wait(…)`");
             told

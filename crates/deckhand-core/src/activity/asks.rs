@@ -82,9 +82,9 @@ impl Question {
 impl Handle for AskUser {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AskUserReply> {
         let Self { mut question, options, several, only_options, timeout_ms } = self;
-        let agent = shown::itself(cx.caller).filter(|agent| cx.model.activity.doing.get(agent).is_some_and(|doing| doing.runs()));
+        let agent = shown::itself(cx.caller).filter(|agent| cx.model[Activity].doing.get(agent).is_some_and(|doing| doing.runs()));
         let agent = agent.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "Deckhand doesn't know this agent any more."))?;
-        if cx.model.activity.asks.iter().filter(|(_, ask)| ask.agent == agent).count() >= ASKS_PER_CALLER_MAX {
+        if cx.model[Activity].asks.iter().filter(|(_, ask)| ask.agent == agent).count() >= ASKS_PER_CALLER_MAX {
             return Err(Refusal::new(ErrorCode::QueueFull, "The user has too many of your questions to answer already."));
         }
         let mut options = options.unwrap_or_default();
@@ -100,7 +100,7 @@ impl Handle for AskUser {
         let ask = cx.new_id();
         cx.is_noticed();
         let it = Question { agent, by: cx.caller.clone(), request: cx.request(), question, options, several: is(several), only_options: is(only_options), at: now.wall, until };
-        cx.model.activity.asks.insert(ask, it);
+        cx.model[Activity].asks.insert(ask, it);
         asked(cx, agent, NeedsUser { ask, waits_for: Some(WaitsFor::Question) });
         cx.wait(on::word(at_most.unwrap_or(FOR_USER_MAX)), Asks { ask })
     }
@@ -120,19 +120,19 @@ impl Step for Asks {
     fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, _: &Refusal) {
         match why {
             GivenUp::Refused => _ = ends(cx, self.ask),
-            GivenUp::Unheard => cx.model.activity.asks.change(&self.ask).into_iter().for_each(|it| it.request = None),
+            GivenUp::Unheard => cx.model[Activity].asks.change(&self.ask).into_iter().for_each(|it| it.request = None),
         }
     }
 }
 /// The user isn't asked it any more.
 fn ends(cx: &mut Cx<'_>, ask: AskId) -> Option<Question> {
-    let it = cx.model.activity.asks.remove(&ask)?;
+    let it = cx.model[Activity].asks.remove(&ask)?;
     answered(cx, it.agent, ask);
     Some(it)
 }
 /// All that this agent asks: nobody is there any more who wants to know.
 pub(super) fn end(cx: &mut Cx<'_>, agent: AgentId, why: &str) {
-    let all: Vec<_> = cx.model.activity.asks.iter().filter(|(_, it)| it.agent == agent).map(|(ask, _)| *ask).collect();
+    let all: Vec<_> = cx.model[Activity].asks.iter().filter(|(_, it)| it.agent == agent).map(|(ask, _)| *ask).collect();
     for ask in all {
         ends(cx, ask);
         cx.answers(&Err(Refusal::new(ErrorCode::Cancelled, why)), |waits: &Asks| waits.ask == ask);
@@ -142,7 +142,7 @@ pub(super) fn end(cx: &mut Cx<'_>, agent: AgentId, why: &str) {
 impl Handle for AskAnswer {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let Self { ask, chosen, text } = self;
-        let it = cx.model.activity.asks.get(&ask).ok_or_else(|| Refusal::new(ErrorCode::AlreadyAnswered, "This was answered, or isn't asked any more."))?;
+        let it = cx.model[Activity].asks.get(&ask).ok_or_else(|| Refusal::new(ErrorCode::AlreadyAnswered, "This was answered, or isn't asked any more."))?;
         let (chosen, text) = it.takes(chosen.unwrap_or_default(), text)?;
         let Question { agent, request, question, .. } = ends(cx, ask).expect("just seen");
         let is_heard = request.is_some_and(|request| cx.is_there(request));
@@ -167,7 +167,7 @@ pub fn in_confirmations(see: &See<'_>, all: &mut Table<AskId, AskRow>) {
     if !shown::is_told_all(see) {
         return;
     }
-    let its = &see.model.activity;
+    let its = &see.model[Activity];
     let row = |agent: AgentId, ask: AskId, by: Caller, at: Wall, asked: Asked, until: Option<Wall>| {
         let known = its.agents.get(&agent).filter(|_| shown::is_shown(see, agent)).map(|row| &row.known)?;
         let row = AskRow { ask, by, at, asked, until, project: shown::project_of(see.model, agent), session: known.session, tab: known.tab };
@@ -192,11 +192,11 @@ pub(super) fn next(its: &Activity) -> Option<Moment> {
 }
 pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
     let is_late = |it: &Question| it.request.is_none() && it.until.is_some_and(|(until, _)| until <= now.mono);
-    let late: Vec<_> = cx.model.activity.asks.iter().filter(|(_, it)| is_late(it)).map(|(ask, _)| *ask).collect();
+    let late: Vec<_> = cx.model[Activity].asks.iter().filter(|(_, it)| is_late(it)).map(|(ask, _)| *ask).collect();
     late.into_iter().for_each(|ask| _ = ends(cx, ask));
 }
 pub(super) fn check(model: &Model) {
-    let its = &model.activity;
+    let its = &model[Activity];
     for (ask, it) in its.asks.iter() {
         assert!(its.doing.get(&it.agent).is_some_and(|doing| doing.runs()), "{ask} is asked by nobody");
     }

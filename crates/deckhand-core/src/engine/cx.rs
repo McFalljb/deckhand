@@ -30,7 +30,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Handlers,
+    above::{SpeaksForTerminals, StartsPrograms},
     command::{Answer, Later, Outcome, Told, told},
     ends::Ending,
     events::About,
@@ -43,9 +43,7 @@ use super::{
     requests::Asked,
 };
 use crate::{
-    launch,
     model::{Model, News, place::Place},
-    terminal,
     views::See,
 };
 
@@ -253,7 +251,6 @@ pub struct Cx<'a> {
     pub(super) turn: &'a mut Turn,
     pub(super) io: &'a mut dyn Io,
     pub(super) life: &'a Life,
-    pub(super) handlers: Handlers,
     pub(super) last_channel: &'a Cell<u32>,
 }
 
@@ -298,7 +295,7 @@ impl Cx<'_> {
     }
     /// The program whose token this is, if Deckhand started it.
     pub fn child(&self) -> Option<ChildKey> {
-        launch::whose(self.model, self.token.as_ref()?)
+        (self.model.above().programs.whose)(self.model, self.token.as_ref()?)
     }
     /// Which run of a client that is. It is the same over every link that it has.
     pub fn client(&self) -> Option<ClientId> {
@@ -367,8 +364,8 @@ impl Cx<'_> {
         self.io.runs(process)
     }
     /// To the domains that use this one: each hears it in this turn, after the handler.
-    pub fn tell(&mut self, news: impl Into<News>) {
-        self.turn.news.push_back(news.into());
+    pub fn tell(&mut self, news: impl Any) {
+        self.turn.news.push_back(News::new(news));
     }
     /// An event, for whoever listens. Say it before you take away what it is about: whose that was is noted here.
     pub fn happened(&mut self, what: Happened) {
@@ -387,7 +384,7 @@ impl Cx<'_> {
     }
     /// A frame of a terminal for one client, behind all that this unit has said to it before. Only `terminal` can call this, and
     /// only if the link `flows`: so no link ever has more of them than its limit and one frame.
-    pub fn show(&mut self, _: terminal::Sole, link: LinkId, frame: Vec<u8>) {
+    pub fn show(&mut self, _: impl SpeaksForTerminals, link: LinkId, frame: Vec<u8>) {
         assert!(self.flows(link), "whoever has a frame asks first");
         self.turn.to_clients.push((link, ForClient::Frame(frame)));
     }
@@ -425,7 +422,7 @@ impl Cx<'_> {
     }
     /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
     /// `terminal` can call this, and only for what neither starts a child nor lets it go.
-    pub fn tell_holder(&mut self, _: terminal::Sole, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
+    pub fn tell_holder(&mut self, _: impl SpeaksForTerminals, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
         use ToHolder as T;
         let child = match message {
             T::Spawn { .. } | T::Release { .. } => panic!("that is `launch`'s to say"),
@@ -435,16 +432,16 @@ impl Cx<'_> {
         self.say_to_holder(child, message, effect)
     }
     /// Starts this child, once its key is on the drive. Only `launch` can call this.
-    pub fn start_child(&mut self, _: launch::Sole, child: ChildKey, launch: Launch) -> Result<(), Fault> {
+    pub fn start_child(&mut self, _: impl StartsPrograms, child: ChildKey, launch: Launch) -> Result<(), Fault> {
         let is_terminal = matches!(launch.role, Role::Terminal(_));
         self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)?;
         if is_terminal {
-            terminal::starts_with(self, child, None);
+            (self.model.above().terminals.starts)(self, child);
         }
         Ok(())
     }
     /// The holder forgets this child, and ends it if it runs: once it is stored that nobody wants it. Only `launch` can call this.
-    pub fn release_child(&mut self, _: launch::Sole, child: ChildKey) {
+    pub fn release_child(&mut self, _: impl StartsPrograms, child: ChildKey) {
         self.say_to_holder(Some(child), &ToHolder::Release { key: child }, Effect::Writes).expect("a frame without anything in it");
     }
     fn say_to_holder(&mut self, child: Option<ChildKey>, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {

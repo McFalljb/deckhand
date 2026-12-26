@@ -13,7 +13,7 @@ use crate::{
         testing::answers::{answer, repository as a_repository},
     },
     limits::FOLDERS_OPEN_MAX,
-    workspace::{listing, tree},
+    workspace::{Workspace, listing, tree},
 };
 
 /// Whoever is sent to list folders has come back.
@@ -78,7 +78,7 @@ fn folders_come_first_and_what_is_open_stays_open() {
     // One in a folder that is closed is open again with that.
     opens(&mut desk, &mut window, "zdir", false).unwrap();
     assert_eq!(rows(&mut desk, &mut window), closed);
-    assert_eq!(desk.model().workspace.listings.len(), 1, "what nobody sees isn't kept");
+    assert_eq!(desk.model()[Workspace].listings.len(), 1, "what nobody sees isn't kept");
     opens(&mut desk, &mut window, "zdir", true).unwrap();
     assert_eq!(rows(&mut desk, &mut window), open);
 
@@ -312,7 +312,7 @@ fn a_tree_is_there_only_for_whoever_shows_it() {
         let folders: Vec<_> = shown.iter().map(|it| place(it)).collect();
         let world = desk.there.0.borrow();
         assert_eq!(world.watched.iter().cloned().collect::<Vec<_>>(), folders);
-        assert_eq!(desk.model().workspace.listings.iter().map(|(at, _)| at.clone()).collect::<Vec<_>>(), folders);
+        assert_eq!(desk.model()[Workspace].listings.iter().map(|(at, _)| at.clone()).collect::<Vec<_>>(), folders);
     };
     let mut window = desk.window();
     desk.watch(&mut window, &[ViewName::Sessions]);
@@ -349,7 +349,7 @@ fn a_tree_is_there_only_for_whoever_shows_it() {
     does(&mut desk, &mut window, FileTreeFilter { text: Line::new("a").unwrap() }).unwrap();
     desk.turn(Event::Closed { link: window.link, by_them: true });
     costs(&mut desk, &[]);
-    assert!(desk.model().workspace.looks.is_empty());
+    assert!(desk.model()[Workspace].looks.is_empty());
 }
 #[test]
 pub fn a_tree_is_kept_and_has_a_bound() {
@@ -362,7 +362,7 @@ pub fn a_tree_is_kept_and_has_a_bound() {
     }
     lists(&mut desk);
     does(&mut desk, &mut window, FileTreePage { page: 1 }).unwrap();
-    let is_open = |desk: &Desk, n: usize| desk.model().workspace.listings.get(&place(&format!("/w/site/d{n}"))).is_some();
+    let is_open = |desk: &Desk, n: usize| desk.model()[Workspace].listings.get(&place(&format!("/w/site/d{n}"))).is_some();
     assert_eq!([0, 1, FOLDERS_OPEN_MAX].map(|n| is_open(&desk, n)), [false, true, true], "the first one closes");
     // And so many trees of one viewer: the one that was used first shows its folders closed.
     for n in 0..=TREE_ROOTS_MAX {
@@ -371,7 +371,7 @@ pub fn a_tree_is_kept_and_has_a_bound() {
         let mut window = desk.window();
         does(&mut desk, &mut window, FileTreeExpand { path: arg("x"), expanded: true }).unwrap();
     }
-    assert_eq!(desk.model().workspace.opened.len(), TREE_ROOTS_MAX);
+    assert_eq!(desk.model()[Workspace].opened.len(), TREE_ROOTS_MAX);
 }
 /// How long one row more takes in a folder of 20,000, and that more than those are counted.
 #[test]

@@ -60,7 +60,7 @@ use self::{
 };
 use crate::{
     docs,
-    engine::{Cx, Now, UnitNo, command::stubs, links},
+    engine::{Cx, Now, UnitNo, above, command::stubs, links},
     model::{self, Domain, Model, place::Words, rows::state},
     terminal,
     views::See,
@@ -214,13 +214,13 @@ impl Sessions {
 /// A shell for a test that is about something else. Its session is there from then on.
 #[cfg(test)]
 pub(crate) fn put(cx: &mut Cx<'_>, tab: TabId, session: SessionId, title: &str, child: Option<u64>) {
-    if cx.model.sessions.session(session).is_err() {
+    if cx.model[Sessions].session(session).is_err() {
         let empty = Session::empty(false, cx.new_id());
-        cx.model.sessions.sessions.insert(session, empty);
+        cx.model[Sessions].sessions.insert(session, empty);
     }
     let row = Tab { session, title: Words::new(title), child, kind: Kind::Shell, stays: false, agent: None };
-    if cx.model.sessions.tab(tab).is_ok() {
-        cx.model.sessions.tabs.insert(tab, row);
+    if cx.model[Sessions].tab(tab).is_ok() {
+        cx.model[Sessions].tabs.insert(tab, row);
     } else {
         change(cx, session, Change::New { tab, row, to: To::Side(Side::Main), front: Front::Shown, preview: false }).unwrap();
     }
@@ -230,7 +230,7 @@ pub(crate) fn put(cx: &mut Cx<'_>, tab: TabId, session: SessionId, title: &str, 
 /// program starts. (If a client has laid that pane out by then, what it says of it is better.) Nothing, if nobody knows how large
 /// the panes are.
 pub fn size_of(see: &See<'_>, pane: PaneId) -> Option<(u16, u16)> {
-    let sessions = &see.model.sessions;
+    let sessions = &see.model[Sessions];
     let session = sessions.with_pane(pane).ok()?;
     let covers = sessions.sight(session, Viewer::of(see)).ok()?.covers.contains(&Some(pane));
     let layout = sessions.layout(session).ok()?;
@@ -239,6 +239,8 @@ pub fn size_of(see: &See<'_>, pane: PaneId) -> Option<(u16, u16)> {
     tree.size_of(pane, &terminal::room_for(see)?)
 }
 
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Tabs = above::Tabs { session_of: |model, tab| Some(model[Sessions].tab(tab).ok()?.session), project_of };
 impl Domain for Sessions {
     fn start(cx: &mut Cx<'_>) {
         repair::repair(cx);
@@ -264,34 +266,35 @@ impl Domain for Sessions {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         start::hear(cx, news);
         again::hear(cx, news);
-        match news {
-            model::News::Terminals(terminal::News::Exited { child, exit }) => {
-                let sessions = &mut cx.model.sessions;
-                let Some(tab) = sessions.tabs.iter().find(|(_, tab)| tab.child() == Some(*child)).map(|(id, _)| *id) else { return };
-                sessions.exits.insert(tab, *exit);
-                close::program_ended(cx, tab, exit);
-            }
-            model::News::Links(links::News::Left(client)) => _ = cx.model.sessions.sights.remove_each(|(_, of), _| of == client),
-            model::News::Docs(docs::News::Saved { doc, rev }) => close::text_saved(cx, *doc, rev.clone().map(drop)),
-            _ => {}
+        if let Some(terminal::News::Exited { child, exit }) = news.of() {
+            let sessions = &mut cx.model[Sessions];
+            let Some(tab) = sessions.tabs.iter().find(|(_, tab)| tab.child() == Some(*child)).map(|(id, _)| *id) else { return };
+            sessions.exits.insert(tab, *exit);
+            close::program_ended(cx, tab, exit);
+        }
+        if let Some(links::News::Left(client)) = news.of() {
+            cx.model[Sessions].sights.remove_each(|(_, of), _| of == client);
+        }
+        if let Some(docs::News::Saved { doc, rev }) = news.of() {
+            close::text_saved(cx, *doc, rev.clone().map(drop));
         }
     }
 }
 
 /// The project that a session is in.
 pub fn project_of(model: &Model, session: SessionId) -> Option<ProjectId> {
-    model.sessions.sessions.get(&session)?.works_in.as_ref()?.project
+    model[Sessions].sessions.get(&session)?.works_in.as_ref()?.project
 }
 /// A session works there from now on.
 pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: OpenIn) {
-    if let Some(row) = cx.model.sessions.sessions.change(&session) {
+    if let Some(row) = cx.model[Sessions].sessions.change(&session) {
         row.works_in = Some(folder.clone());
         workspace::works_in(cx, session, Some(folder));
     }
 }
 
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
-    let sessions = &see.model.sessions;
+    let sessions = &see.model[Sessions];
     let row = |id: TabId, tab: &Tab, session: &Session| {
         let exit = sessions.exits.get(&id).copied();
         let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };

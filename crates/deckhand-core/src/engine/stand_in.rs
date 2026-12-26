@@ -39,7 +39,8 @@ use super::{
 use crate::{
     activity::{self, Known, New, Voice},
     docs,
-    model::{Model, place::Place},
+    model::{Domains, Model, place::Place},
+    probe::Probe,
     tables,
     views::See,
     workspace::{self, Seen},
@@ -93,10 +94,10 @@ impl Shows {
     }
     /// What is there now, for the next core.
     pub fn of(model: &Model) -> Self {
-        Self(model.probe.shows().iter().map(|(view, it)| (*view, Some(it.clone()))).collect())
+        Self(model[Probe].shows().iter().map(|(view, it)| (*view, Some(it.clone()))).collect())
     }
     fn show(self, model: &mut Model) {
-        self.0.into_iter().for_each(|(view, it)| model.probe.show(view, it));
+        self.0.into_iter().for_each(|(view, it)| model[Probe].show(view, it));
     }
 }
 impl Done {
@@ -202,6 +203,7 @@ thread_local! {
 }
 
 /// The engine's own stay as they are.
+static STAND_IN: Domains = Domains { commands: handlers, ..tables::OF_ALL };
 fn handlers(command: &Command) -> &dyn AnyCommand {
     match command.name() {
         CommandName::ConfirmAccept | CommandName::ConfirmCancel | CommandName::RequestCancel | CommandName::RequestOutcome => tables::handlers(command),
@@ -214,7 +216,7 @@ struct MadeUp;
 fn own<'a>(cx: &Cx<'a>) -> Option<&'a dyn AnyCommand> {
     let command = &cx.asked.expect("a request").command;
     let is_own = match command.name() {
-        CommandName::DocOpen | CommandName::DocEdit | CommandName::DocUndo | CommandName::DocRedo | CommandName::DocClose => cx.model.probe.live(HAS_FILES).is_some(),
+        CommandName::DocOpen | CommandName::DocEdit | CommandName::DocUndo | CommandName::DocRedo | CommandName::DocClose => cx.model[Probe].live(HAS_FILES).is_some(),
         _ => is_an_agents(cx),
     };
     is_own.then(|| tables::handlers(command))
@@ -235,7 +237,7 @@ impl AnyCommand for MadeUp {
         own(cx).map_or_else(|| Ok(Target::easiest(asked(cx))), |it| it.about(cx))
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
-        let words = cx.model.probe.row(&asks_first(asked(cx)))?;
+        let words = cx.model[Probe].row(&asks_first(asked(cx)))?;
         Some(Warning::new(&words, words))
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
@@ -266,7 +268,7 @@ pub(crate) fn does(cx: &mut Cx<'_>, known: Option<Does>) -> Outcome<Typed> {
         Then::Refused(refusal) => Err(refusal),
         Then::Later { did } => {
             if did {
-                cx.model.probe.set(&format!("did {}", request.id), "");
+                cx.model[Probe].set(&format!("did {}", request.id), "");
             }
             cx.wait(on::word(FOR_EVER), Rest(request.id))
         }
@@ -303,23 +305,23 @@ impl Unasked for Answered {
 
 // ---- views
 pub(crate) fn is_one(model: &Model) -> bool {
-    model.probe.live(IS_ONE).is_some()
+    model[Probe].live(IS_ONE).is_some()
 }
 const IS_ONE: &str = "stand-in";
 /// What the test shows, in place of what the domains would. The questions before a command are the engine's, and so is
 /// `client`, and `docs` once there are files.
 pub(crate) fn shows(view: ViewName, see: &See<'_>, into: &mut Views) {
-    if !is_one(see.model) || view == ViewName::Client || view == ViewName::Docs && see.model.probe.live(HAS_FILES).is_some() {
+    if !is_one(see.model) || view == ViewName::Client || view == ViewName::Docs && see.model[Probe].live(HAS_FILES).is_some() {
         return;
     }
-    let mut its = see.model.probe.shows().get(&view).cloned().unwrap_or_default();
+    let mut its = see.model[Probe].shows().get(&view).cloned().unwrap_or_default();
     if let (Some(all), Some(its)) = (&mut into.confirmations, its.confirmations.take()) {
         all.0.extend(its.0);
         return;
     }
     if view != ViewName::Confirmations {
-        tables::take(view, into, &mut Views::default());
-        tables::take(view, &mut its, into);
+        into.take(view, &mut Views::default());
+        its.take(view, into);
     }
 }
 
@@ -362,7 +364,7 @@ impl Who {
         };
         match self {
             Self::Browser(device, key) => {
-                cx.model.probe.pair(&device, key.as_ref().map(Secret::reveal));
+                cx.model[Probe].pair(&device, key.as_ref().map(Secret::reveal));
                 return Peer::Browser { device };
             }
             Self::Window => return Peer::Program { line: vec![program(100)], ours: signed("a build") },
@@ -403,7 +405,7 @@ impl StandIn {
             Some(Ok(bytes)) if bytes <= FRAME_BYTES_MAX as usize => bytes,
             Some(_) => return wrong(format_args!("a message has at most {FRAME_BYTES_MAX} bytes, so `large_view` isn't more")),
         };
-        let desk = Desk::of(Setup { version, large_view, window: tokens::hash(&Secret::new("window")), ..setup() }, handlers);
+        let desk = Desk::of(Setup { version, large_view, window: tokens::hash(&Secret::new("window")), ..setup() }, &STAND_IN);
         let mut it = Self { desk, links: BTreeMap::new(), last: LinkId(0), out: vec![], shown: BTreeMap::new() };
         it.begins(Shows::default());
         Ok(it)
@@ -412,10 +414,10 @@ impl StandIn {
     fn begins(&mut self, shows: Shows) {
         self.desk.is_needed();
         self.desk.does(|cx| {
-            cx.model.probe.set_live(IS_ONE, "");
+            cx.model[Probe].set_live(IS_ONE, "");
             shows.show(cx.model);
             if !self.shown.is_empty() {
-                cx.model.probe.set_live(HAS_FILES, "");
+                cx.model[Probe].set_live(HAS_FILES, "");
                 lets_everybody_in(cx);
             }
         });
@@ -555,8 +557,8 @@ impl StandIn {
     /// `words`: what would be lost. `None`: the user isn't asked any more.
     pub fn ask_first(&mut self, command: CommandName, words: Option<&str>) {
         self.desk.does(|cx| match words {
-            Some(words) => cx.model.probe.set(&asks_first(command), words),
-            None => cx.model.probe.unset(&asks_first(command)),
+            Some(words) => cx.model[Probe].set(&asks_first(command), words),
+            None => cx.model[Probe].unset(&asks_first(command)),
         });
     }
     /// The command of a request that was told `Later`, and isn't over.

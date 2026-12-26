@@ -45,7 +45,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::{Cx, Handle, Outcome},
+    engine::{Cx, Handle, Outcome, above},
     model::{
         Domain, Model,
         rows::{State as _, Unread, state},
@@ -216,17 +216,17 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
 }
 /// The same for `authority`. An error: it may nothing, and hears why if somebody knows.
 pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> {
-    model.policy.rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
+    model[Policy].rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
 }
 /// **How far two projects of this machine are from each other,** for whoever asks how far an agent has to reach. One is near to nobody that
 /// is in none.
 pub fn between(model: &Model, one: Option<ProjectId>, other: Option<ProjectId>) -> Reach {
-    model.policy.between(one, other)
+    model[Policy].between(one, other)
 }
 /// `memory` says which projects are nearer to each other than others, all of them each time: those that the user linked, and several that
 /// are one, like a repository and its worktrees. It holds for every agent from now on.
 pub fn near(cx: &mut Cx<'_>, all: BTreeMap<(ProjectId, ProjectId), Reach>) {
-    let policy = &mut cx.model.policy;
+    let policy = &mut cx.model[Policy];
     if policy.near.iter().eq(&all) {
         return;
     }
@@ -239,16 +239,16 @@ pub fn near(cx: &mut Cx<'_>, all: BTreeMap<(ProjectId, ProjectId), Reach>) {
 }
 /// All that `near` said.
 pub fn all_near(model: &Model) -> impl Iterator<Item = (&(ProjectId, ProjectId), &Reach)> {
-    model.policy.near.iter()
+    model[Policy].near.iter()
 }
 /// Whether the user chose something for this project alone, or somebody works there: then it stays the one that it is, by its id.
 pub fn knows(model: &Model, project: ProjectId) -> bool {
-    let policy = &model.policy;
+    let policy = &model[Policy];
     policy.chosen.get(&Some(project)).is_some() || policy.chosen.has_unread() || policy.origins.iter().any(|(_, origin)| origin.project == Some(project) && !origin.forgotten)
 }
 /// Where an agent works and what confines it, as whoever started it said. `None`: nobody knows it.
 pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
-    model.policy.origins.get(agent)
+    model[Policy].origins.get(agent)
 }
 /// **This comes first, whoever starts an agent:** it writes down where its rights come from, in the unit that makes the agent and
 /// before `launch::start`. Without it the agent may nothing. Refused if whoever starts it may not start one there: it says which
@@ -263,7 +263,7 @@ pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
 /// may nothing.
 pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Refusal> {
     let expected = cfg!(debug_assertions).then(|| would(cx.model, &agent, &origin).ok());
-    let policy = &mut cx.model.policy;
+    let policy = &mut cx.model[Policy];
     let goes = policy.origins.get(&agent).is_some_and(|before| before.project != origin.project);
     let origin = policy.row_of(&agent, &origin)?;
     let is_visitor = matches!(origin.by, StartedBy::Elsewhere(_));
@@ -283,7 +283,7 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
 /// What the agent would have if it began, or went on, like this: what `begins` comes to, and nothing is written down. An error: why
 /// that would refuse it.
 pub fn would(model: &Model, agent: &AgentId, origin: &Origin) -> Result<AgentRights, Refusal> {
-    let policy = &model.policy;
+    let policy = &model[Policy];
     let row = policy.row_of(agent, origin)?;
     // (whoever would come from themselves has nothing)
     let mut found = BTreeMap::from([(*agent, None)]);
@@ -300,7 +300,7 @@ fn given_less() -> Refusal {
 /// take it away at any time by their own settings). Whoever has the link says this with each new one *before* it passes anything on,
 /// and whenever something changed at home.
 pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: AgentRights) {
-    let policy = &mut cx.model.policy;
+    let policy = &mut cx.model[Policy];
     if let Some(StartedBy::Elsewhere(at_home)) = policy.origins.change(agent).map(|origin| &mut origin.by) {
         at_home.rights = Some(Box::new(rights));
         policy.work_out();
@@ -309,7 +309,7 @@ pub fn visits(cx: &mut Cx<'_>, agent: &AgentId, rights: AgentRights) {
 /// It can never go on. **Whoever keeps its record calls this,** in the unit in which that goes, and nobody when only its program
 /// ends.
 pub fn forgotten(cx: &mut Cx<'_>, agent: &AgentId) {
-    let policy = &mut cx.model.policy;
+    let policy = &mut cx.model[Policy];
     if let Some(origin) = policy.origins.change(agent) {
         origin.forgotten = true;
         policy.work_out();
@@ -318,17 +318,20 @@ pub fn forgotten(cx: &mut Cx<'_>, agent: &AgentId) {
 /// What the user approves of, for an agent of this role in this project: to be told to it when it starts, and after each
 /// compaction. It is told, and decides nothing.
 pub fn standing<'a>(model: &'a Model, project: &'a ProjectId, role: AgentRole) -> impl Iterator<Item = &'a StandingApproval> {
-    model.policy.set().standing(project, role)
+    model[Policy].set().standing(project, role)
 }
+
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Rights = above::Rights { stands, everywhere: |model| model[Policy].everywhere() };
 
 impl Domain for Policy {
     fn start(cx: &mut Cx<'_>) {
-        cx.model.policy.work_out();
+        cx.model[Policy].work_out();
     }
     /// (Working it all out once more would take most of the time of a turn that is about something else.)
     fn check(model: &Model) {
-        if model.policy.tables().iter().filter(|table| table.take_moved()).count() > 0 {
-            model.policy.check_all();
+        if model[Policy].tables().iter().filter(|table| table.take_moved()).count() > 0 {
+            model[Policy].check_all();
         }
     }
 }
@@ -336,7 +339,7 @@ impl Domain for Policy {
 impl Handle for PolicySet {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let place = if let Place::Project(project) = &self.place { Some(*project) } else { None };
-        cx.model.policy.choose(&place, self.change.clone())?;
+        cx.model[Policy].choose(&place, self.change.clone())?;
         // (most choices give one more and another less, so none is told apart)
         cx.lasts();
         cx.tell(News::Set(self));
@@ -345,26 +348,26 @@ impl Handle for PolicySet {
 }
 impl Handle for StandingApprovalAdd {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let mut set = cx.model.policy.set().clone();
+        let mut set = cx.model[Policy].set().clone();
         set.approve(self, cx.now().wall)?;
         let new = set.approvals.pop().expect("just approved");
-        cx.model.policy.approvals.insert(new.id, Some(new));
-        cx.model.policy.work_out();
+        cx.model[Policy].approvals.insert(new.id, Some(new));
+        cx.model[Policy].work_out();
         Ok(Done {}.into())
     }
 }
 impl Handle for StandingApprovalRevoke {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        cx.model.policy.set().clone().revoke(&self)?;
-        cx.model.policy.approvals.insert(self.approval, None);
-        cx.model.policy.work_out();
+        cx.model[Policy].set().clone().revoke(&self)?;
+        cx.model[Policy].approvals.insert(self.approval, None);
+        cx.model[Policy].work_out();
         cx.lasts();
         Ok(Done {}.into())
     }
 }
 
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
-    let set = see.model.policy.set();
+    let set = see.model[Policy].set();
     let names = |rules: &Rules| AgentRole::ALL.iter().map(|role| (*role, rules.name(*role))).collect();
     let within = |project: ProjectId| {
         let rules = set.within(Some(&project));

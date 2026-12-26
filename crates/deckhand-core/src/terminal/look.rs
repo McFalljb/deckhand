@@ -5,6 +5,7 @@ use ghostty_sys::Rgb;
 use serde::Deserialize;
 
 use crate::model::Model;
+use crate::settings::Settings;
 
 /// The files that the window and the web page draw with, by `settings::LOOKS`.
 const SHIPPED: [(&str, &str); 4] = [
@@ -55,7 +56,7 @@ pub struct Look {
 impl Look {
     /// That of all terminals now. It is another one after `settings::News::Colours`.
     pub fn now(model: &Model) -> Self {
-        let (theme, light) = model.settings.colours();
+        let (theme, light) = model[Settings].colours();
         Self::of(theme, light)
     }
     /// `theme`: one of `settings::LOOKS`. The core doesn't read a look that the user made: here it has the colours of the shipped one

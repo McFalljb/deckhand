@@ -18,6 +18,7 @@ use deckhand_protocol::{
 
 use super::{super::Does, *};
 use crate::engine::testing::{answers, disk::Steps, users_git};
+use crate::workspace::Workspace;
 
 /// The user's machine: `/w/site` is a repository and a project, and session 1 is there.
 pub struct Machine {
@@ -106,7 +107,7 @@ impl Machine {
     fn confined(&mut self, folder: &str) -> Someone {
         let folder = self.at(folder);
         let (role, session) = (AgentRole::TabAgent, SessionId::here(3));
-        let project = self.desk.model().workspace.projects.iter().find(|(_, it)| it.folder == folder).map(|(id, _)| *id);
+        let project = self.desk.model()[Workspace].projects.iter().find(|(_, it)| it.folder == folder).map(|(id, _)| *id);
         self.desk.does(|cx| {
             crate::sessions::put(cx, TabId::here(93), session, "sh", None);
             super::super::works_in(cx, session, Some(OpenIn { folder, project, alone: false }));
@@ -705,7 +706,7 @@ fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
     it.desk.is_needed();
     it.desk.hangs_up(&window);
     it.desk.later(Duration::from_secs(2 * 60 * 60));
-    assert_eq!((reads(&mut it), it.desk.model().workspace.chosen.len()), (0, 0));
+    assert_eq!((reads(&mut it), it.desk.model()[Workspace].chosen.len()), (0, 0));
     assert_eq!(it.opens(None), tab);
     assert_ne!(reads(&mut it), 0);
     it.does(deckhand_protocol::command::desk::TabClose { tab, comments: None, unsaved: None }).unwrap();

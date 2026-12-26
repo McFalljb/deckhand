@@ -213,7 +213,7 @@ fn outside() -> Refusal {
 /// Whether this caller gets at a place at all, for this, by its path alone. `place` is a real one, or one that a worker has yet to look
 /// at with [`bounds`].
 pub fn reach(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Reached, Refusal> {
-    let it = &model.workspace;
+    let it = &model[Workspace];
     let place = it.real_name(place);
     let roots = it.roots(model.engine.homes(), who, what);
     let own = own_project(model, who);
@@ -305,7 +305,7 @@ pub struct Bounds {
 /// The same as [`reach`], and for the worker.
 pub fn bounds(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Bounds, Refusal> {
     let at = reach(model, who, place, what)?.at;
-    let roots = model.workspace.roots(model.engine.homes(), who, what);
+    let roots = model[Workspace].roots(model.engine.homes(), who, what);
     Ok(Bounds { place: place.clone(), what, roots, everywhere: places(who, what) & ELSE != 0, here: is_here(who), own: own_project(model, who), at })
 }
 impl Bounds {

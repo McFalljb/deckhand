@@ -1,6 +1,7 @@
 //! Each limit when it is full.
 
 use super::*;
+use crate::probe::Probe;
 
 #[test]
 fn one_client_too_many_is_told_so() {
@@ -35,7 +36,7 @@ fn a_client_and_a_caller_have_so_many_things_open_at_once() {
     assert_eq!(desk.heard(&mut agent), [Done, finished(Refused(ErrorCode::Cancelled)), Pending]);
 
     // A caller that comes with new clients doesn't get more questions to the user by that.
-    desk.does(|cx| cx.model.probe.set("lost", "x"));
+    desk.does(|cx| cx.model[Probe].set("lost", "x"));
     let mut first = desk.agent(3, Level::Free);
     (0..ASKS_PER_CALLER_MAX).for_each(|n| _ = desk.runs(&mut first, &format!("set a {n}")));
     assert!(desk.heard(&mut first).iter().all(|it| matches!(it, Asks(..))));
@@ -60,7 +61,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
     assert_eq!([ids[0], ids[1]].map(|id| outcome_of(&desk, &agent, id)), ["unknown", "done"]);
 
     // One that is too large for the store is said once, and later only that it was done.
-    let asked = |id| Asked::new(&Model::default(), id, agent.welcome.caller.clone(), None, a_script("x"), UnitNo::default());
+    let asked = |id| Asked::new(&Model::new(&crate::tables::ALL), id, agent.welcome.caller.clone(), None, a_script("x"), UnitNo::default());
     let answer = |bytes: usize| Final::Ok(deckhand_protocol::message::WithReply { reply: deckhand_protocol::json::Typed::of(&"x".repeat(bytes)) });
     let id = RequestId { epoch: StoreEpoch(1), client: 1, seq: 1.into() };
     for (bytes, end) in [(ANSWER_STORED_BYTES_MAX - 2, false), (ANSWER_STORED_BYTES_MAX, true)] {
@@ -68,7 +69,7 @@ fn answers_are_kept_for_so_long_and_no_longer() {
         assert_eq!((record.end == requests::End::Untold, matches!(record.again(), Final::Refused(it) if it.refusal.code() == ErrorCode::AlreadyDone)), (end, end));
     }
     // A code that pairs a browser isn't written down at all.
-    let pairs = Asked::new(&Model::default(), id, agent.welcome.caller.clone(), None, deckhand_protocol::command::desk::WebPair {}.into(), UnitNo::default());
+    let pairs = Asked::new(&Model::new(&crate::tables::ALL), id, agent.welcome.caller.clone(), None, deckhand_protocol::command::desk::WebPair {}.into(), UnitNo::default());
     assert_eq!(Record::over(&pairs, &answer(1), true).end, requests::End::Untold);
 }
 fn outcome_of(desk: &Desk, client: &Someone, id: RequestId) -> &'static str {

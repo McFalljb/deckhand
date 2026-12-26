@@ -18,6 +18,7 @@ use deckhand_protocol::{
     view::{DiffView, FileTreeView, ViewName},
 };
 
+use super::Workspace;
 use super::changes::{self, File, InCheckout, List, Part};
 use crate::{
     engine::{
@@ -85,32 +86,32 @@ impl Chosen {
 
 /// Some client shows this checkout's changes now. One that is away, or has the panel closed, doesn't.
 pub fn is_looked_at(model: &Model, top: &Place) -> bool {
-    let shows = |link: &Link| link.views.contains(&ViewName::FileTree) && link.client().and_then(|client| model.workspace.chosen.get(&client)).is_some_and(|it| it.of.top == *top);
+    let shows = |link: &Link| link.views.contains(&ViewName::FileTree) && link.client().and_then(|client| model[Workspace].chosen.get(&client)).is_some_and(|it| it.of.top == *top);
     model.engine.links().any(|(_, link)| shows(link))
 }
 /// Somebody came, went, or shows something else than before: a choice goes with its client, and what is shown now is as it is now.
 pub fn settle(cx: &mut Cx<'_>) {
     let here: Vec<_> = cx.model.engine.links().filter_map(|(_, link)| link.client()).collect();
-    cx.model.workspace.chosen.remove_each(|client, _| !here.contains(client));
-    let shown: Vec<_> = cx.model.workspace.chosen.iter().filter(|(_, it)| is_looked_at(cx.model, &it.of.top)).map(|(_, it)| it.of.clone()).collect();
+    cx.model[Workspace].chosen.remove_each(|client, _| !here.contains(client));
+    let shown: Vec<_> = cx.model[Workspace].chosen.iter().filter(|(_, it)| is_looked_at(cx.model, &it.of.top)).map(|(_, it)| it.of.clone()).collect();
     for of in shown {
-        if !cx.model.workspace.changes.get(&of.top).is_some_and(|known| known.is_new(cx)) {
+        if !cx.model[Workspace].changes.get(&of.top).is_some_and(|known| known.is_new(cx)) {
             changes::want(cx, &of);
         }
     }
 }
 /// No tab shows this checkout's changes any more.
 pub fn let_go(cx: &mut Cx<'_>, top: &Place) {
-    cx.model.workspace.chosen.remove_each(|_, chosen| chosen.of.top == *top);
+    cx.model[Workspace].chosen.remove_each(|_, chosen| chosen.of.top == *top);
 }
 /// This client has a checkout's changes in front of it from now on, and wants to see that of this file, or else the first one.
 pub fn looks_at(cx: &mut Cx<'_>, of: &InCheckout, file: Option<String>) {
     // (what an agent opens is read, too: it asks for the list next)
     changes::want(cx, of);
     let Some(client) = cx.client().filter(|_| cx.caller.is_user()) else { return };
-    let is_there = cx.model.workspace.chosen.get(&client).is_some_and(|it| it.of.top == of.top);
+    let is_there = cx.model[Workspace].chosen.get(&client).is_some_and(|it| it.of.top == of.top);
     if !is_there || file.is_some() {
-        cx.model.workspace.chosen.insert(client, Chosen { of: of.clone(), wish: file, who: cx.caller.clone(), change: None, diff: Diff::default(), reads: None });
+        cx.model[Workspace].chosen.insert(client, Chosen { of: of.clone(), wish: file, who: cx.caller.clone(), change: None, diff: Diff::default(), reads: None });
     }
 }
 /// The user chooses a change that is listed. (Their view has it before they have the answer.)
@@ -122,19 +123,19 @@ pub fn select(cx: &mut Cx<'_>, of: &InCheckout, change: SelectedChange) -> Outco
         return Err(Refusal::new(ErrorCode::Stale, format!("{} isn't among the changes any more.", change.file.path)));
     }
     let is_same = |it: &Chosen| it.of == *of && it.change.as_ref() == Some(&change);
-    if !cx.model.workspace.chosen.get(&client).is_some_and(is_same) {
-        cx.model.workspace.chosen.insert(client, Chosen { of: of.clone(), wish: None, who: cx.caller.clone(), change: Some(change), diff: Diff::default(), reads: None });
+    if !cx.model[Workspace].chosen.get(&client).is_some_and(is_same) {
+        cx.model[Workspace].chosen.insert(client, Chosen { of: of.clone(), wish: None, who: cx.caller.clone(), change: Some(change), diff: Diff::default(), reads: None });
     }
     read(cx, client);
     Ok(Done {}.into())
 }
 /// A new list of this checkout is there.
 pub fn follow(cx: &mut Cx<'_>, top: &Place) {
-    let Some(list) = cx.model.workspace.changes.get(top).and_then(|known| known.list.clone()) else { return };
-    let clients: Vec<_> = cx.model.workspace.chosen.iter().filter(|(_, it)| it.of.top == *top).map(|(client, _)| *client).collect();
+    let Some(list) = cx.model[Workspace].changes.get(top).and_then(|known| known.list.clone()) else { return };
+    let clients: Vec<_> = cx.model[Workspace].chosen.iter().filter(|(_, it)| it.of.top == *top).map(|(client, _)| *client).collect();
     for client in clients {
-        let part = cx.model.workspace.chosen.get(&client).and_then(|it| Part::of(cx.model, &it.who, &it.of).ok());
-        let chosen = cx.model.workspace.chosen.change(&client).expect("just seen");
+        let part = cx.model[Workspace].chosen.get(&client).and_then(|it| Part::of(cx.model, &it.who, &it.of).ok());
+        let chosen = cx.model[Workspace].chosen.change(&client).expect("just seen");
         let now = part.and_then(|part| chosen.goes_to(&list, &part));
         let path = |it: &Option<SelectedChange>| it.as_ref().map(|it| it.file.path.clone());
         if path(&now) != path(&chosen.change) {
@@ -184,7 +185,7 @@ pub fn side(file: &File, list: &List, staged: bool) -> Side {
 }
 /// What this client was shown of the change, with these two sides. Nothing, if it looks at another one.
 pub fn shown(cx: &Cx<'_>, of: &InCheckout, change: &SelectedChange) -> Option<Diff> {
-    let chosen = cx.model.workspace.chosen.get(&cx.client()?)?;
+    let chosen = cx.model[Workspace].chosen.get(&cx.client()?)?;
     let (_, list) = changes::listed(cx.model, of).ok()?;
     let sides = |it: &SelectedChange| Some(side(list.find(&it.file, it.scope)?, list, it.staged));
     let is_it = chosen.of == *of && chosen.change.as_ref().is_some_and(|it| it.file == change.file && it.scope == change.scope && sides(it) == sides(change));
@@ -194,7 +195,7 @@ pub fn shown(cx: &Cx<'_>, of: &InCheckout, change: &SelectedChange) -> Option<Di
 /// Has the text of its change read.
 fn read(cx: &mut Cx<'_>, client: ClientId) {
     let began = cx.unit();
-    let Some((of, change)) = cx.model.workspace.chosen.get(&client).and_then(|it| Some((it.of.clone(), it.change.clone()?))) else { return };
+    let Some((of, change)) = cx.model[Workspace].chosen.get(&client).and_then(|it| Some((it.of.clone(), it.change.clone()?))) else { return };
     let Ok((_, list)) = changes::listed(cx.model, &of) else { return };
     let Some(file) = list.find(&change.file, change.scope).cloned() else { return };
     let side = side(&file, list, change.staged);
@@ -208,7 +209,7 @@ fn read(cx: &mut Cx<'_>, client: ClientId) {
         let begun = launch::git(cx).and_then(|git| cx.begin(on::work(Reads { git, of, file, side }), HasRead { client, change, began }));
         begun.map_err(|why| Diff::says(why.message()))
     };
-    let chosen = cx.model.workspace.chosen.change(&client).expect("just seen");
+    let chosen = cx.model[Workspace].chosen.change(&client).expect("just seen");
     match now {
         Ok(()) => chosen.reads = Some(began),
         Err(diff) => (chosen.diff, chosen.reads) = (diff, None),
@@ -229,7 +230,7 @@ impl Step for HasRead {
     type Came = Diff;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Diff, Refusal>) -> Outcome<Done> {
-        if let Some(chosen) = cx.model.workspace.chosen.change(&self.client).filter(|it| self.is_wanted(it)) {
+        if let Some(chosen) = cx.model[Workspace].chosen.change(&self.client).filter(|it| self.is_wanted(it)) {
             chosen.diff = came.unwrap_or_else(|why| Diff::says(why.message()));
             chosen.reads = None;
         }
@@ -238,7 +239,7 @@ impl Step for HasRead {
 }
 impl Unasked for HasRead {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.workspace.chosen.get(&self.client).is_some_and(|it| self.is_wanted(it))
+        cx.model[Workspace].chosen.get(&self.client).is_some_and(|it| self.is_wanted(it))
     }
 }
 

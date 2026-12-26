@@ -13,7 +13,7 @@ use super::*;
 #[test]
 fn every_row_that_was_ever_written_can_be_read() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/stored");
-    let mut model = Model::default();
+    let mut model = Model::new(&crate::tables::ALL);
     let mut names = std::collections::BTreeSet::new();
     for table in model.tables_mut() {
         let Some(name) = table.kept().filter(|name| *name != "probe") else { continue };
@@ -100,7 +100,7 @@ fn what_the_world_did_stays_and_no_command_does_it() {
     let mut window = desk.window();
     desk.there.0.borrow_mut().trouble = Some(full());
     desk.core.news(None, |cx| probe::does(cx, "loose screen x; set a 1")).unwrap();
-    assert_eq!((desk.core.model.probe.loose("screen"), row(&desk, "a").as_deref()), (Some("x"), Some("1")));
+    assert_eq!((desk.core.model[Probe].loose("screen"), row(&desk, "a").as_deref()), (Some("x"), Some("1")));
     desk.there.0.borrow_mut().trouble = None;
     desk.hears(&mut window);
     assert!(quietly(&mut desk, &window, "loose screen y").0, "a mistake of whoever wrote it");

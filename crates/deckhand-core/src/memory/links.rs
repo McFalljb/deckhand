@@ -73,7 +73,7 @@ fn ends(cx: &Cx<'_>, MemoryLinkProjects { project, other, linked }: &MemoryLinkP
     let one_project = || Refusal::new(ErrorCode::BadArguments, "These are one project already: a worktree has the notes and chats of its main one.");
     let pair = Pair::of(end(*project)?, end(*other)?).ok_or_else(one_project)?;
     // (one that a newer Deckhand wrote can be there: `find`)
-    if !linked && cx.model.memory.links.find(&pair).is_none() {
+    if !linked && cx.model[Memory].links.find(&pair).is_none() {
         return Err(Refusal::new(ErrorCode::NotFound, format!("{project} and {other} aren't linked.")));
     }
     Ok(pair)
@@ -93,7 +93,7 @@ impl Handle for MemoryLinkProjects {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let pair = ends(cx, &self)?;
-        let links = &mut cx.model.memory.links;
+        let links = &mut cx.model[Memory].links;
         links.let_go_of(|key| key == Some(&pair));
         if self.linked != links.get(&pair).is_some() {
             match self.linked {
@@ -111,7 +111,7 @@ impl Handle for MemoryLinkProjects {
 fn near(model: &Model) -> BTreeMap<(ProjectId, ProjectId), Reach> {
     let mut homes: BTreeMap<&Place, Vec<ProjectId>> = BTreeMap::new();
     workspace::mains(model).for_each(|(project, main)| homes.entry(main).or_default().push(project));
-    let linked = model.memory.links.iter().filter_map(|(Pair(one, other), _)| Some((homes.get(one)?, homes.get(other)?, Reach::LinkedProjects)));
+    let linked = model[Memory].links.iter().filter_map(|(Pair(one, other), _)| Some((homes.get(one)?, homes.get(other)?, Reach::LinkedProjects)));
     let all = homes.values().map(|all| (all, all, Reach::SameProject)).chain(linked);
     let pairs = all.flat_map(|(ones, others, at)| ones.iter().flat_map(move |one| others.iter().map(move |other| ((*one.min(other), *one.max(other)), at))));
     pairs.filter(|((one, other), _)| one != other).collect()
@@ -146,6 +146,6 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
         let there = workspace::mains(see.model).filter(|(project, main)| *main == home && workspace::is_listed(see.model, *project).is_ok());
         there.map(|(project, _)| project).min_by_key(|project| (workspace::folder_of(see.model, *project) != Ok(home), *project))
     };
-    let links = see.model.memory.links.iter();
+    let links = see.model[Memory].links.iter();
     view.memory_links = links.filter_map(|(Pair(one, other), _)| Some(MemoryLink { project: named(one)?, other: named(other)? })).collect();
 }

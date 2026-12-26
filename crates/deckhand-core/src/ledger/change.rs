@@ -75,7 +75,7 @@ pub(super) enum Begun {
 }
 /// Whoever changes a change, or judges what is at its places, holds it before that. So there is only ever one.
 fn holds(cx: &mut Cx<'_>, id: ChangeId, who: Begun) -> Result<(), Refusal> {
-    let is_free = match cx.model.ledger.begun.get(&id) {
+    let is_free = match cx.model[Ledger].begun.get(&id) {
         None => true,
         // (the same one goes on)
         Some(Begun::Draft(_)) => matches!(who, Begun::Acts { .. }),
@@ -83,7 +83,7 @@ fn holds(cx: &mut Cx<'_>, id: ChangeId, who: Begun) -> Result<(), Refusal> {
         Some(Begun::GoesBack { .. } | Begun::Settled(_)) => false,
     };
     if is_free {
-        cx.model.ledger.begun.insert(id, who);
+        cx.model[Ledger].begun.insert(id, who);
         return Ok(());
     }
     Err(isnt_over())
@@ -218,7 +218,7 @@ pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<Chang
     let order = Arc::new(Order { change, folder: Ledger::folder(cx.model, &name), todo, tidies });
     cx.begin(on::work(Prepare(order.clone())), Preparing(change))?;
     // (else a power cut could forget the folder, with old texts in it for ever)
-    cx.model.ledger.unneeded.insert(name.clone(), ());
+    cx.model[Ledger].unneeded.insert(name.clone(), ());
     cx.lasts();
     let draft = Draft { order, row: Arc::new(row), name, is_kept, takes_from, instead_of, settles };
     holds(cx, change, Begun::Draft(draft)).expect("nobody knows of it yet");
@@ -233,10 +233,10 @@ pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<Chang
 pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back: impl Into<Command>) -> ChangeId {
     let change = cx.new_id();
     let parts = vec![Piece::Choice { what, back: Box::new(back.into()) }];
-    let is_same = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(|row| parts[0].covers(&row.parts[0]));
+    let is_same = |id: &ChangeId| cx.model[Ledger].changes.get(id).is_some_and(|row| parts[0].covers(&row.parts[0]));
     let undoes = undo::undone_by_this(cx).map(|(id, _)| id).filter(is_same);
     let row = Row { parts, undoes, ..Row::new(cx, kind, action.as_str()) };
-    cx.model.ledger.changes.insert(change, row);
+    cx.model[Ledger].changes.insert(change, row);
     undo::takes_effect(cx, change);
     drop_oldest(cx);
     cx.tell(News::Changed(change));
@@ -250,7 +250,7 @@ pub fn is_open(model: &Model, place: &Place) -> bool {
 }
 /// All places that somebody is at, each with the change and with what is known of it.
 fn open(model: &Model) -> impl Iterator<Item = (ChangeId, &Place, &Known)> {
-    let ledger = &model.ledger;
+    let ledger = &model[Ledger];
     let drafts = ledger.begun.iter().filter_map(|(id, begun)| Some((*id, &begun.draft()?.order)));
     // (nobody has looked yet which things those are)
     let drafted = drafts.flat_map(|(id, order)| order.todo.iter().flat_map(Todo::places).map(move |place| (id, place, &UNSEEN)));
@@ -302,16 +302,16 @@ impl Step for Preparing {
         let id = self.0;
         let ready = came.unwrap_or_else(|why| Err(why.into()));
         if let Err(NotReady { why, found }) = ready.and_then(|ready| Ok(prepared(cx, id, ready)?)) {
-            let Some(Begun::Draft(draft)) = cx.model.ledger.begun.remove(&id) else { unreachable!("it is only looked at") };
-            draft.settles.map(|broken| cx.model.ledger.begun.remove(&broken));
+            let Some(Begun::Draft(draft)) = cx.model[Ledger].begun.remove(&id) else { unreachable!("it is only looked at") };
+            draft.settles.map(|broken| cx.model[Ledger].begun.remove(&broken));
             let (end, seen) = if let Some(found) = found { is_there(cx, id, draft, *found, why) } else { (Err(why), None) };
             wakes(cx, Due::Clear, Duration::ZERO);
-            cx.model.ledger.unbegun.insert(id, seen);
+            cx.model[Ledger].unbegun.insert(id, seen);
             cx.end_of::<ChangeId>(&id, &end);
         }
         // (whoever has to hear it still waits then, also if that has come. All others never will)
         let hear: BTreeSet<_> = undo::begun_by_all(cx).chain(check::begun_by_all(cx)).collect();
-        cx.model.ledger.unbegun.remove_each(|id, _| !hear.contains(id));
+        cx.model[Ledger].unbegun.remove_each(|id, _| !hear.contains(id));
         Ok(Done {}.into())
     }
 }
@@ -342,33 +342,33 @@ fn is_there(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, found: Instead, why: Re
 /// That is a change by nobody that is known, with the number of the one that looked: nobody was ever told of that. The same thing seen again
 /// is the same change. Which one it is, and what it says: with too many newer ones it is pushed out at once.
 fn is_theirs(cx: &mut Cx<'_>, id: ChangeId, draft: Draft, piece: Piece, is_kept: bool) -> (ChangeId, Row) {
-    if let Some((last, row)) = draft.instead_of.and_then(|last| Some((last, cx.model.ledger.changes.get(&last)?))) {
+    if let Some((last, row)) = draft.instead_of.and_then(|last| Some((last, cx.model[Ledger].changes.get(&last)?))) {
         if row.parts[..] == [piece.clone()] && (row.kept.is_some() || !is_kept) {
             return (last, row.clone());
         }
         retire(cx, last);
     }
     if is_kept {
-        cx.model.ledger.unneeded.remove(&draft.name);
+        cx.model[Ledger].unneeded.remove(&draft.name);
     }
     let row = Row { by: None, summary: None, why: None, undoes: None, parts: vec![piece], kept: is_kept.then_some(draft.name), ..Row::new(cx, draft.row.kind, "changed") };
-    cx.model.ledger.changes.insert(id, row.clone());
+    cx.model[Ledger].changes.insert(id, row.clone());
     undo::takes_effect(cx, id);
     drop_oldest(cx);
     (id, row)
 }
 /// What somebody else had done isn't so any more. Its number undoes nothing from now on.
 pub(super) fn retire(cx: &mut Cx<'_>, id: ChangeId) {
-    if cx.model.ledger.changes.get(&id).is_some_and(|row| row.is_theirs() && row.stands == Stands::Done) {
+    if cx.model[Ledger].changes.get(&id).is_some_and(|row| row.is_theirs() && row.stands == Stands::Done) {
         forget_kept(cx, id);
-        cx.model.ledger.changes.change(&id).expect("just found").stands = Stands::Undone { by: None };
+        cx.model[Ledger].changes.change(&id).expect("just found").stands = Stands::Undone { by: None };
         undo::sets_right(cx);
-        cx.model.ledger.changes.remove(&id);
+        cx.model[Ledger].changes.remove(&id);
     }
 }
 /// It is stored with all its places, and then workers do it, one part after the other.
 fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> {
-    let Some(Begun::Draft(draft)) = cx.model.ledger.begun.get(&id).cloned() else { unreachable!("it is only looked at") };
+    let Some(Begun::Draft(draft)) = cx.model[Ledger].begun.get(&id).cloned() else { unreachable!("it is only looked at") };
     if !cx.is_awaited::<ChangeId>(&id) {
         return Err(not_wanted());
     }
@@ -377,18 +377,18 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
     is_free(cx.model, &its, ready.pieces.iter().flat_map(Piece::places), &ready.known)?;
     // (as are the names: `begin` knew those that it was told, and a link leads elsewhere. The later of two has the higher number, always)
     let is_older = |row: &Row| row.parts.iter().any(|part| ready.pieces.iter().any(|its| its.covers(part)));
-    if cx.model.ledger.changes.iter().rev().take_while(|(other, _)| **other > id).any(|(_, row)| is_older(row)) {
+    if cx.model[Ledger].changes.iter().rev().take_while(|(other, _)| **other > id).any(|(_, row)| is_older(row)) {
         return Err(Refusal::new(ErrorCode::Stale, "It was changed again in the meantime."));
     }
     let row = Row { parts: ready.pieces.clone(), kept: Some(draft.name.clone()), ..(*draft.row).clone() };
     if draft.order.todo.iter().all(|todo| matches!(todo, Todo::Right { .. })) {
         // (nothing of it is ever put back: so this is all of it, in one unit)
-        let ledger = &mut cx.model.ledger;
+        let ledger = &mut cx.model[Ledger];
         ledger.unneeded.remove(&draft.name);
         ledger.begun.remove(&id);
         ledger.changes.insert(id, row);
         if let Some(broken) = draft.settles {
-            cx.model.ledger.begun.remove(&broken);
+            cx.model[Ledger].begun.remove(&broken);
             ready.pieces[0].places().for_each(|at| settle(cx, broken, at));
         }
         if let Some(theirs) = draft.instead_of {
@@ -399,8 +399,8 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
     }
     let row = Row { stands: Stands::UnderWay { came: BTreeMap::from([(0, Came::Begun)]), left: vec![], known: ready.known.clone() }, ..row };
     does(cx, draft.order, Arc::new(ready), 0)?;
-    cx.model.ledger.unneeded.remove(&draft.name);
-    cx.model.ledger.changes.insert(id, row);
+    cx.model[Ledger].unneeded.remove(&draft.name);
+    cx.model[Ledger].changes.insert(id, row);
     holds(cx, id, Begun::Acts { is_kept: draft.is_kept })
 }
 /// A worker does this part. **In the same unit the row has to say that it begins:** the worker leaves once the drive has that ([`Act`] acts).
@@ -411,7 +411,7 @@ fn does(cx: &mut Cx<'_>, order: Arc<Order>, ready: Arc<Ready>, part: u32) -> Res
 /// power cut the way back goes by what the row says. If it can't be stored, that is what the row said before.
 fn came_to(cx: &mut Cx<'_>, id: ChangeId, part: u32, now: Option<Came>) {
     cx.lasts();
-    let Some(Row { stands: Stands::UnderWay { came, .. }, .. }) = cx.model.ledger.changes.change(&id) else { unreachable!("it is under way") };
+    let Some(Row { stands: Stands::UnderWay { came, .. }, .. }) = cx.model[Ledger].changes.change(&id) else { unreachable!("it is under way") };
     match now {
         Some(now) => _ = came.insert(part, now),
         None => _ = came.remove(&part),
@@ -477,8 +477,8 @@ impl Acting {
     }
 }
 fn is_done(cx: &mut Cx<'_>, id: ChangeId) {
-    let Some(Begun::Acts { is_kept }) = cx.model.ledger.begun.remove(&id) else { unreachable!("this core does it") };
-    let row = cx.model.ledger.changes.change(&id).expect("it is under way");
+    let Some(Begun::Acts { is_kept }) = cx.model[Ledger].begun.remove(&id) else { unreachable!("this core does it") };
+    let row = cx.model[Ledger].changes.change(&id).expect("it is under way");
     let Stands::UnderWay { came, .. } = std::mem::replace(&mut row.stands, Stands::Done) else { unreachable!("it is under way") };
     // (each has its place as the disk writes it)
     for (n, came) in came {
@@ -493,9 +493,9 @@ fn is_done(cx: &mut Cx<'_>, id: ChangeId) {
 }
 /// It can't be undone any more.
 pub(super) fn forget_kept(cx: &mut Cx<'_>, id: ChangeId) {
-    let name = cx.model.ledger.changes.change(&id).and_then(|row| row.kept.take());
+    let name = cx.model[Ledger].changes.change(&id).and_then(|row| row.kept.take());
     if let Some(name) = name {
-        cx.model.ledger.unneeded.insert(name, ());
+        cx.model[Ledger].unneeded.insert(name, ());
         wakes(cx, Due::Clear, Duration::ZERO);
     }
 }
@@ -503,10 +503,10 @@ pub(super) fn forget_kept(cx: &mut Cx<'_>, id: ChangeId) {
 /// a thing has room of its own,** so a thousand others don't push it out. What a change under way needs, or an undo of many, isn't counted
 /// and doesn't go.
 fn drop_oldest(cx: &mut Cx<'_>) {
-    if cx.model.ledger.changes.len() <= CHANGES_KEPT_MAX.min(LAST_CHANGES_MAX) {
+    if cx.model[Ledger].changes.len() <= CHANGES_KEPT_MAX.min(LAST_CHANGES_MAX) {
         return;
     }
-    let ledger = &cx.model.ledger;
+    let ledger = &cx.model[Ledger];
     let mut needed: BTreeSet<_> = undo::all_to_be_undone(cx).into_iter().chain(undo::undone_by_this(cx).map(|(id, _)| id)).collect();
     needed.extend(ledger.changes.iter().filter(|(_, row)| row.is_under_way()).flat_map(|(id, row)| [*id].into_iter().chain(row.undoes)));
     needed.extend(ledger.begun.iter().filter_map(|(_, begun)| begun.draft()).flat_map(|draft| draft.takes_from.iter().chain(&draft.instead_of)));
@@ -514,7 +514,7 @@ fn drop_oldest(cx: &mut Cx<'_>) {
     let too_many = |all: Vec<(&ChangeId, &Row)>, most: usize| all[..all.len().saturating_sub(most)].iter().map(|(id, _)| **id).collect::<Vec<_>>();
     for id in [too_many(over, CHANGES_KEPT_MAX), too_many(last, LAST_CHANGES_MAX)].concat() {
         forget_kept(cx, id);
-        cx.model.ledger.changes.remove(&id);
+        cx.model[Ledger].changes.remove(&id);
     }
 }
 
@@ -522,13 +522,13 @@ fn drop_oldest(cx: &mut Cx<'_>) {
 /// A worker puts back what was there before. The same if it has never begun.
 fn goes_back(cx: &mut Cx<'_>, id: ChangeId, why: Refusal) {
     // (the first reason is the one that somebody wants to hear)
-    if !matches!(cx.model.ledger.begun.get(&id), Some(Begun::GoesBack { .. })) && holds(cx, id, Begun::GoesBack { why }).is_err() {
+    if !matches!(cx.model[Ledger].begun.get(&id), Some(Begun::GoesBack { .. })) && holds(cx, id, Begun::GoesBack { why }).is_err() {
         // (the user is just saying what is right there)
         return wakes(cx, Due::Back(id), BACK_AGAIN);
     }
     // (one that didn't end in time may still be at it)
     let is_at_it = cx.is_at_work(|step: &Acting| step.order.change == id) || cx.is_at_work(|step: &GoingBack| step.0 == id);
-    let row = cx.model.ledger.changes.get(&id).expect("it is under way");
+    let row = cx.model[Ledger].changes.get(&id).expect("it is under way");
     let folder = Ledger::folder(cx.model, row.kept.as_ref().expect("it is under way"));
     let job = Back { change: id, folder, which: row.came().map(|(n, came)| (n, row.parts[n as usize].clone(), came.clone())).collect() };
     if is_at_it || cx.begin(on::work(job), GoingBack(id)).is_err() {
@@ -547,7 +547,7 @@ impl Step for GoingBack {
         let id = self.0;
         match came {
             Ok(left) => {
-                let Some(Begun::GoesBack { why }) = cx.model.ledger.begun.get(&id).cloned() else { unreachable!("it goes back") };
+                let Some(Begun::GoesBack { why }) = cx.model[Ledger].begun.get(&id).cloned() else { unreachable!("it goes back") };
                 went_back(cx, id, &why, left);
             }
             // (nobody knows how far that came, and it can be done again)
@@ -558,18 +558,18 @@ impl Step for GoingBack {
 }
 /// All of it is as it was before, but for what is left. What that changes in the row, or that it goes, lasts: as in [`came_to`].
 fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotBack)>) {
-    cx.model.ledger.begun.remove(&id);
+    cx.model[Ledger].begun.remove(&id);
     if stays.is_empty() {
         cx.lasts();
         forget_kept(cx, id);
-        cx.model.ledger.changes.remove(&id);
+        cx.model[Ledger].changes.remove(&id);
         cx.tell(News::WentBack(id));
         return cx.end_of::<ChangeId>(&id, &Err(why.clone()));
     }
     if stays.iter().any(|(_, it)| !it.theirs) {
         wakes(cx, Due::Back(id), BACK_AGAIN);
     }
-    let row = cx.model.ledger.changes.change(&id).expect("it is under way");
+    let row = cx.model[Ledger].changes.change(&id).expect("it is under way");
     let named: Vec<_> = stays.iter().map(|(_, it)| it.why.message()).collect();
     let told = Refusal::new(ErrorCode::Interrupted, format!("{} Not all of it could be put back: {} It is in the list of changes as {id}.", why.message(), named.join(" ")));
     let Stands::UnderWay { came, known, .. } = &row.stands else { unreachable!("it is under way") };
@@ -584,10 +584,10 @@ fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotB
 }
 /// Tries once more to put back what is left. It never ends well: its row is gone, if nothing is left then.
 pub(super) fn again(cx: &mut Cx<'_>, id: ChangeId) -> Result<On<ChangeId>, Refusal> {
-    match cx.model.ledger.begun.get(&id) {
+    match cx.model[Ledger].begun.get(&id) {
         Some(Begun::GoesBack { .. }) => {}
         None => {
-            cx.model.ledger.due.remove(&Due::Back(id));
+            cx.model[Ledger].due.remove(&Due::Back(id));
             goes_back(cx, id, interrupted());
         }
         // (whoever waits for the end of one that goes on would keep it alive, and take that for the end of its undo)
@@ -607,16 +607,16 @@ pub(super) fn isnt_over() -> Refusal {
 
 /// Whether the core is at it now, or will be by itself.
 pub(super) fn is_at_work(model: &Model, id: ChangeId) -> bool {
-    model.ledger.begun.get(&id).is_some()
+    model[Ledger].begun.get(&id).is_some()
 }
 /// The change that broke off and left something at this place, if nobody is at it now: only the user can say what is right there.
 pub(super) fn broken_at(model: &Model, at: &Place) -> Option<ChangeId> {
     let is_it = |(id, row): &(&ChangeId, &Row)| matches!(&row.stands, Stands::UnderWay { left, .. } if !left.is_empty()) && !is_at_work(model, **id) && row.open().any(|its| its == at);
-    model.ledger.changes.iter().find(is_it).map(|(id, _)| *id)
+    model[Ledger].changes.iter().find(is_it).map(|(id, _)| *id)
 }
 /// The user has said that what is at this place is right. So that change needs nothing more there.
 pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
-    let Some(row) = cx.model.ledger.changes.get(&id).cloned() else { return };
+    let Some(row) = cx.model[Ledger].changes.get(&id).cloned() else { return };
     let Stands::UnderWay { mut came, mut left, known } = row.stands else { return };
     cx.lasts();
     came.retain(|n, came| !row.parts[*n as usize].places().chain(came.at()).any(|its| its == right));
@@ -624,12 +624,12 @@ pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
     if left.is_empty() {
         // (what it kept of that place is what the user doesn't want back)
         forget_kept(cx, id);
-        cx.model.ledger.changes.remove(&id);
-        cx.model.ledger.due.remove(&Due::Back(id));
+        cx.model[Ledger].changes.remove(&id);
+        cx.model[Ledger].due.remove(&Due::Back(id));
         cx.tell(News::WentBack(id));
     } else {
         // (the next try passes it over)
-        cx.model.ledger.changes.change(&id).expect("just found").stands = Stands::UnderWay { came, left, known };
+        cx.model[Ledger].changes.change(&id).expect("just found").stands = Stands::UnderWay { came, left, known };
     }
 }
 
@@ -637,28 +637,28 @@ pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
 /// What the core before this one left in the middle.
 pub(super) fn start(cx: &mut Cx<'_>) {
     undo::sets_right(cx);
-    let open: Vec<_> = cx.model.ledger.changes.iter().filter(|(_, row)| row.is_under_way()).map(|(id, _)| *id).collect();
+    let open: Vec<_> = cx.model[Ledger].changes.iter().filter(|(_, row)| row.is_under_way()).map(|(id, _)| *id).collect();
     open.into_iter().for_each(|id| wakes(cx, Due::Back(id), Duration::ZERO));
-    if !cx.model.ledger.unneeded.is_empty() {
+    if !cx.model[Ledger].unneeded.is_empty() {
         wakes(cx, Due::Clear, Duration::ZERO);
     }
 }
 fn wakes(cx: &mut Cx<'_>, what: Due, after: Duration) {
     let at = cx.now().mono.after(after);
-    cx.model.ledger.due.insert(what, at);
+    cx.model[Ledger].due.insert(what, at);
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
-    for what in cx.model.ledger.due.remove_each(|_, at| *at <= now) {
+    for what in cx.model[Ledger].due.remove_each(|_, at| *at <= now) {
         match what {
-            Due::Back(id) if cx.model.ledger.changes.get(&id).is_some_and(Row::is_under_way) => goes_back(cx, id, interrupted()),
+            Due::Back(id) if cx.model[Ledger].changes.get(&id).is_some_and(Row::is_under_way) => goes_back(cx, id, interrupted()),
             Due::Back(_) => {}
             Due::Clear => clears(cx),
         }
     }
 }
 fn clears(cx: &mut Cx<'_>) {
-    let ledger = &cx.model.ledger;
+    let ledger = &cx.model[Ledger];
     let begun: BTreeSet<_> = ledger.begun.iter().filter_map(|(_, begun)| Some(begun.draft()?.name.clone())).collect();
     // (one whose worker didn't end in time can still make it)
     let is_made = |name: &String| cx.is_at_work(|step: &Preparing| name.starts_with(&format!("{}-", step.0)));
@@ -686,7 +686,7 @@ impl Step for Clearing {
         // (what couldn't go is tried again by the next core, or with the next one that goes)
         for (name, is_gone) in self.0.iter().zip(came.unwrap_or_default()) {
             if is_gone {
-                cx.model.ledger.unneeded.remove(name);
+                cx.model[Ledger].unneeded.remove(name);
             }
         }
         Ok(Done {}.into())
@@ -695,7 +695,7 @@ impl Step for Clearing {
 
 /// What always holds.
 pub(super) fn check(model: &Model) {
-    let ledger = &model.ledger;
+    let ledger = &model[Ledger];
     // (an undo of many can need all there are, and makes as many new ones)
     assert!(ledger.changes.len() <= 2 * (CHANGES_KEPT_MAX + LAST_CHANGES_MAX) + ledger.begun.len(), "more changes than are kept");
     let mut kept = BTreeSet::new();

@@ -12,6 +12,7 @@ use deckhand_protocol::{
 };
 
 use super::*;
+use crate::probe::Probe;
 
 /// Agent 1 watches agent 2, or doesn't, and a script waits for it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,7 +207,7 @@ impl Watching {
     }
     /// All that the next steps can depend on.
     fn state(&self) -> String {
-        let its = &self.team.desk.model().activity;
+        let its = &self.team.desk.model()[Activity];
         let kept = its.watches.get(&agent(1)).map(|all| format!("{all:?}"));
         let waits = its.waits.iter().count();
         format!("{:?} {} {} {:?} {} {kept:?} {waits} {}", self.does, self.turn, self.is_hidden, self.watched, self.waits, stands(&self.team, 2))
@@ -306,7 +307,7 @@ fn a_wait_ends_with_what_it_is_for() {
     let nothing = team.waited(&mut own).unwrap().unwrap();
     assert_eq!((nothing.news, nothing.running.len(), nothing.last, nothing.timed_out), (vec![], 0, Some(vec![]), None));
     // An answer. What became of one that was told already is said again, and one that it never asked for never comes.
-    team.desk.does(|cx| cx.model.probe.set_live("owed", "agt_1 mail_2 Port 80.\nagt_1 mail_3\nagt_3 mail_4"));
+    team.desk.does(|cx| cx.model[Probe].set_live("owed", "agt_1 mail_2 Port 80.\nagt_1 mail_3\nagt_3 mail_4"));
     team.desk.asks(&mut own, wait(json!([{ "kind": "reply", "mail": "mail_2" }])));
     let again = team.waited(&mut own).unwrap().unwrap().news;
     assert!(matches!(&again[..], [Told { news: NewsItem::Reply(ReplyNews { reply: Reply::Text(it), .. }), .. }] if it.as_str() == "Port 80."), "{again:?}");
@@ -380,7 +381,7 @@ fn whoever_else_waits_has_as_many_as_they_want() {
         team.reports(n, &[turn_ends("finished")]);
         assert_eq!(said(&team.waited(&mut script).unwrap().unwrap().news), [format!("finished no {n}")]);
     }
-    assert_eq!(team.desk.model().activity.queues.len(), 2, "nothing is left of what they waited for");
+    assert_eq!(team.desk.model()[Activity].queues.len(), 2, "nothing is left of what they waited for");
 }
 
 // ---- how much of it
@@ -448,7 +449,7 @@ fn a_tab_without_an_agent_is_followed_by_its_dot() {
     let changes = |team: &mut Team, to: Mark| {
         team.desk.does(|cx| {
             let to_say = serde_json::to_value(to).unwrap();
-            cx.model.probe.set_live("tab_9", &format!("{} The shell", to_say.as_str().unwrap()));
+            cx.model[Probe].set_live("tab_9", &format!("{} The shell", to_say.as_str().unwrap()));
             tab_changed(cx, tab);
         });
     };
@@ -694,7 +695,7 @@ fn a_wait_on_a_tab_that_is_done_answers_at_once() {
         let mut team = Team::new();
         team.starts(1, new(1));
         team.reports(1, &[now(true, &[])]);
-        team.desk.does(|cx| cx.model.probe.set_live("tab_9", &format!("{mark} The shell")));
+        team.desk.does(|cx| cx.model[Probe].set_live("tab_9", &format!("{mark} The shell")));
         let mut own = team.a_program(1);
         team.desk.asks(&mut own, wait(json!([{"kind":"agent","agent":"tab_9"}])));
         let reply = team.waited(&mut own).expect("already so").unwrap();

@@ -1,21 +1,37 @@
-//! What Deckhand knows: one value, and what the engine asks of each part of it.
+//! What Deckhand knows: one value, and what the engine asks of each part of it. **Nothing here names a domain:** a core is given all of
+//! them once, at its start ([`Domains`]).
 
 pub mod place;
 pub mod rows;
 
-use deckhand_holder_wire::Moment;
-use deckhand_protocol::id::ClientId;
+use std::{
+    any::{Any, TypeId, type_name},
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+    marker::PhantomData,
+    ops::{Index, IndexMut},
+};
 
-use crate::engine::{Cx, Now};
-pub use crate::tables::{Model, News};
-use rows::{Change, State};
+use deckhand_holder_wire::Moment;
+use deckhand_protocol::{
+    command::Command,
+    id::ClientId,
+    view::{ViewName, Views},
+};
+
+use crate::{
+    engine::{Cx, Now, Own, above::Above, command::AnyCommand},
+    views::See,
+};
+use rows::{Change, State, Table};
 
 /// What the engine asks of a domain. All of it may be left out.
 #[allow(unused_variables, reason = "the names say what each is given")]
 pub trait Domain: State {
     /// The core has read its store, and nobody is connected yet.
     fn start(cx: &mut Cx<'_>) {}
-    /// Something happened in a domain that this one uses. In the same turn, after the handler.
+    /// Something happened in a domain that this one uses. In the same turn, after the handler. It is told everything, and only those
+    /// that stand above a domain can name its news.
     fn hear(cx: &mut Cx<'_>, news: &News) {}
     /// When it wants to be woken, worked out from what it and those below it know. `due` is called then, in a unit of its own.
     fn next(model: &Model, now: Now) -> Option<Moment> {
@@ -36,7 +52,157 @@ pub trait Domain: State {
     fn check(model: &Model) {}
 }
 
+/// What a domain, or the engine's links, tells those that use it: `if let Some(settings::News::Colours) = news.of()`.
+pub struct News(Box<dyn Any>);
+impl News {
+    pub(crate) fn new(news: impl Any) -> Self {
+        Self(Box::new(news))
+    }
+    pub fn of<N: Any>(&self) -> Option<&N> {
+        self.0.downcast_ref()
+    }
+}
+
+/// All that a core is put together of, below whom nobody knows of it. The program has one of these, and a domain's tests have one with
+/// only that domain and those that it uses.
+pub struct Domains {
+    /// In their order: each hears, starts and is woken after those that it uses.
+    pub parts: &'static [Part],
+    /// Whoever does it.
+    pub commands: fn(&Command) -> &dyn AnyCommand,
+    /// Builds one view. What a domain has no view of yet is left out.
+    pub views: fn(ViewName, &See<'_>, &mut Views),
+    /// Whether it can name an agent, or a tab that one is in.
+    pub names_agents: fn(ViewName) -> bool,
+    pub above: Above,
+}
+/// One domain, for `Domains::parts`.
+pub struct Part {
+    new: fn() -> Box<dyn Slot>,
+    pub(crate) start: fn(&mut Cx<'_>),
+    pub(crate) hear: fn(&mut Cx<'_>, &News),
+    pub(crate) next: fn(&Model, Now) -> Option<Moment>,
+    pub(crate) due: fn(&mut Cx<'_>),
+    check: fn(&Model),
+}
+impl Part {
+    pub const fn of<D: Domain>() -> Self {
+        Self { new: || Box::new(D::default()), start: D::start, hear: D::hear, next: D::next, due: D::due, check: D::check }
+    }
+}
+/// A domain's state, whatever is in it.
+trait Slot: Any {
+    fn its_tables(&self) -> Vec<&dyn Table>;
+    fn its_tables_mut(&mut self) -> Vec<&mut dyn Table>;
+    fn is_awake(&self, now: Now) -> bool;
+    fn keeps_some(&self, client: ClientId) -> bool;
+}
+impl<D: Domain> Slot for D {
+    fn its_tables(&self) -> Vec<&dyn Table> {
+        self.tables()
+    }
+    fn its_tables_mut(&mut self) -> Vec<&mut dyn Table> {
+        self.tables_mut()
+    }
+    fn is_awake(&self, now: Now) -> bool {
+        self.keeps_awake(now)
+    }
+    fn keeps_some(&self, client: ClientId) -> bool {
+        self.keeps_for(client)
+    }
+}
+
+/// Names a domain's state: `cx.model[Settings]`. `state!` makes one beside each, of the same name.
+pub struct Key<S>(PhantomData<fn() -> S>);
+impl<S> Key<S> {
+    #[allow(clippy::new_without_default, reason = "there is one of each, a constant")]
+    pub const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+/// Every domain's state, each in a slot of its own that is found by its type. Its tables are the domain's own: others use what its
+/// `mod.rs` offers.
+pub struct Model {
+    pub engine: Own,
+    domains: &'static Domains,
+    slots: Vec<Box<dyn Slot>>,
+    at: Places,
+}
+/// Where each slot is.
+#[allow(clippy::disallowed_types, reason = "nobody goes through it, so its order is never seen")]
+type Places = HashMap<TypeId, usize, BuildHasherDefault<Itself>>;
+/// (A type's id is a hash already.)
+#[derive(Default)]
+struct Itself(u64);
+impl Hasher for Itself {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("a type's id is one number")
+    }
+    fn write_u64(&mut self, id: u64) {
+        self.0 = id;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl<S: Domain> Index<Key<S>> for Model {
+    type Output = S;
+    #[inline]
+    fn index(&self, _: Key<S>) -> &S {
+        self.slot(TypeId::of::<S>()).and_then(<dyn Any>::downcast_ref).unwrap_or_else(|| isnt_here(type_name::<S>()))
+    }
+}
+impl<S: Domain> IndexMut<Key<S>> for Model {
+    #[inline]
+    fn index_mut(&mut self, _: Key<S>) -> &mut S {
+        self.slot_mut(TypeId::of::<S>()).and_then(<dyn Any>::downcast_mut).unwrap_or_else(|| isnt_here(type_name::<S>()))
+    }
+}
+fn isnt_here(state: &str) -> ! {
+    panic!("this core was put together without {state}: `Domains::parts`")
+}
+
 impl Model {
+    pub(crate) fn new(domains: &'static Domains) -> Self {
+        let slots: Vec<_> = domains.parts.iter().map(|part| (part.new)()).collect();
+        let at: Places = slots.iter().enumerate().map(|(at, slot)| ((&**slot as &dyn Any).type_id(), at)).collect();
+        assert_eq!(at.len(), slots.len(), "a domain is in there twice");
+        Self { engine: Own::default(), domains, slots, at }
+    }
+    /// (Not generic: only the thin shells around it are compiled in each package that uses them.)
+    fn slot(&self, state: TypeId) -> Option<&dyn Any> {
+        self.at.get(&state).map(|at| &*self.slots[*at] as &dyn Any)
+    }
+    fn slot_mut(&mut self, state: TypeId) -> Option<&mut dyn Any> {
+        self.at.get(&state).map(|at| &mut *self.slots[*at] as &mut dyn Any)
+    }
+    pub(crate) fn domains(&self) -> &'static Domains {
+        self.domains
+    }
+    /// What the engine and the views ask of the domains.
+    pub(crate) fn above(&self) -> &'static Above {
+        &self.domains.above
+    }
+    pub(crate) fn tables(&self) -> Vec<&dyn Table> {
+        self.engine.tables().into_iter().chain(self.slots.iter().flat_map(|slot| slot.its_tables())).collect()
+    }
+    pub(crate) fn tables_mut(&mut self) -> Vec<&mut dyn Table> {
+        self.engine.tables_mut().into_iter().chain(self.slots.iter_mut().flat_map(|slot| slot.its_tables_mut())).collect()
+    }
+    pub(crate) fn next(&self, now: Now) -> Option<Moment> {
+        Own::next(self, now).into_iter().chain(self.domains.parts.iter().filter_map(|part| (part.next)(self, now))).min()
+    }
+    pub(crate) fn keeps_awake(&self, now: Now) -> bool {
+        self.slots.iter().any(|slot| slot.is_awake(now)) || self.engine.keeps_awake(now)
+    }
+    pub(crate) fn keeps_for(&self, client: ClientId) -> bool {
+        self.slots.iter().any(|slot| slot.keeps_some(client))
+    }
+    pub(crate) fn check(&self) {
+        self.domains.parts.iter().for_each(|part| (part.check)(self));
+    }
     pub(crate) fn is_touched(&self) -> bool {
         self.tables().iter().any(|table| table.touched())
     }

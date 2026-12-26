@@ -93,6 +93,14 @@ macro_rules! views {
         }
 
         impl Views {
+            /// Which there are.
+            pub fn there(&self) -> Vec<ViewName> {
+                [$( self.$field.is_some().then_some(ViewName::$v) ),*].into_iter().flatten().collect()
+            }
+            /// Moves one view to others, if it is there.
+            pub fn take(&mut self, view: ViewName, to: &mut Self) {
+                match view { $( ViewName::$v => to.$field = self.$field.take().or_else(|| to.$field.take()), )* }
+            }
             /// What turns these into `new`. `None` if nothing moved.
             ///
             /// Which views there are is settled when a client subscribes, and `new` has the same ones.

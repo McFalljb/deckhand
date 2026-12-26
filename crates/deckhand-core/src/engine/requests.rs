@@ -38,7 +38,6 @@ use super::{
     tokens::{self, Given},
 };
 use crate::{
-    activity,
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
     model::{Model, place::Words, rows::Unread},
     views::See,
@@ -333,14 +332,14 @@ impl Cx<'_> {
         let (ask, at, token) = (self.new_id(), self.now().wall, self.random_secret());
         self.model.engine.asks.insert(ask, Question { asked: asked.clone(), seen, words: Words::new(&words), at, token });
         if let Caller::Agent { agent, .. } = &asked.caller {
-            activity::asked(self, *agent, NeedsUser { ask, waits_for: Some(WaitsFor::Permission) });
+            (self.model.above().agents.asked)(self, *agent, NeedsUser { ask, waits_for: Some(WaitsFor::Permission) });
         }
         Ok(Told::Asks(ask))
     }
     /// Whoever asked for this isn't held up by the question any more.
     fn waits_no_more(&mut self, who: &Caller, ask: AskId) {
         if let Caller::Agent { agent, .. } = who {
-            activity::answered(self, *agent, ask);
+            (self.model.above().agents.answered)(self, *agent, ask);
         }
     }
 }
@@ -372,7 +371,7 @@ impl Question {
 pub(crate) fn questions(see: &See<'_>) -> Table<AskId, AskRow> {
     let row = |ask: AskId, it: &Question| {
         let (tab, session) = see.model.engine.at(it.asked.token);
-        let tab = tab.filter(|tab| activity::is_tab_shown(see, *tab));
+        let tab = tab.filter(|tab| (see.model.above().agents.is_tab_shown)(see, *tab));
         AskRow { ask, by: it.asked.caller.clone(), at: it.at, asked: AskedOf::Confirm(it.told(see)), until: None, project: None, session, tab }
     };
     let shown = see.model.engine.asks.iter().filter(|(_, question)| see.knows(&question.asked.caller));

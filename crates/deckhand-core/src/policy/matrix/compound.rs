@@ -55,7 +55,7 @@ fn what_is_passed_on_passes_this_sides_rules_first() {
     let wrong: Vec<_> = nothing.iter().filter(|command| !machines(command).is_empty()).collect();
     assert!(wrong.is_empty(), "these name something, and not of that machine: {wrong:?}");
     // (some are about what is shown here, and done here)
-    let (here, far): (Vec<_>, Vec<_>) = far.into_iter().partition(|command| tables::stays_here(command.name()));
+    let (here, far): (Vec<_>, Vec<_>) = far.into_iter().partition(|command| stays_here(command.name()));
     let names = |all: &[Command]| all.iter().map(Command::name).collect::<Vec<_>>();
     let names_nothing = |name: &CommandName| NAMES_NOTHING.split_whitespace().any(|it| if it.ends_with('.') { name.as_str().starts_with(it) } else { name.as_str() == it });
     assert_eq!(names(&nothing), CommandName::ALL.iter().copied().filter(names_nothing).collect::<Vec<_>>());

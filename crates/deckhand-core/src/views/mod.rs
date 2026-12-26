@@ -23,13 +23,11 @@ pub use see::See;
 use serde_json::Value;
 
 use crate::{
-    activity,
     engine::{
         io::{Io, LinkId, Sent},
         tokens::Given,
     },
     model::Model,
-    tables,
 };
 
 /// Where the views of a client go.
@@ -145,17 +143,17 @@ impl Shown {
         if self.read.get(&None).is_some_and(has_moved) {
             let before = std::mem::take(&mut self.views);
             self.build_all(wanted, see);
-            let moved = (tables::there(&before) == tables::there(&self.views)).then(|| before.diff(&self.views));
+            let moved = (before.there() == self.views.there()).then(|| before.diff(&self.views));
             return self.send_moved(moved, to);
         }
         let (mut old, mut new) = (Views::default(), Views::default());
         let views: Vec<_> = self.read.iter().filter(|(_, read)| has_moved(read)).filter_map(|(view, _)| *view).collect();
         for view in views {
             self.build(view, see, &mut new);
-            tables::take(view, &mut self.views, &mut old);
+            self.views.take(view, &mut old);
         }
-        let moved = (tables::there(&old) == tables::there(&new)).then(|| old.diff(&new));
-        self.read.keys().flatten().for_each(|view| tables::take(*view, &mut new, &mut self.views));
+        let moved = (old.there() == new.there()).then(|| old.diff(&new));
+        self.read.keys().flatten().for_each(|view| new.take(*view, &mut self.views));
         self.send_moved(moved, to);
     }
 
@@ -170,7 +168,7 @@ impl Shown {
     fn build(&mut self, view: ViewName, see: &See<'_>, into: &mut Views) {
         #[cfg(test)]
         self.built.push(view);
-        self.read.insert(Some(view), noting(see.model, || tables::build(view, see, into)));
+        self.read.insert(Some(view), noting(see.model, || (see.model.domains().views)(view, see, into)));
     }
     /// `moved`: `None` if that can't be said as a change.
     fn send_moved(&mut self, moved: Option<Option<ViewsDelta>>, to: &mut To<'_>) {
@@ -210,20 +208,20 @@ impl Shown {
         }
         let mut fresh = Views::default();
         for view in wanted.iter().filter(|view| may_see(see, **view)) {
-            tables::build(*view, see, &mut fresh);
+            (see.model.domains().views)(*view, see, &mut fresh);
         }
         assert_eq!(self.views, fresh, "{:?} sees something old", see.who);
         #[cfg(any(test, feature = "sim"))]
         if crate::engine::stand_in::is_one(see.model) {
             return; // (what a stand-in shows is its test's, and no domain knows the agents in it)
         }
-        tables::there(&fresh).into_iter().for_each(|view| check_names(view, see, &mut fresh));
+        fresh.there().into_iter().for_each(|view| check_names(view, see, &mut fresh));
     }
 }
 /// Whoever looks is told of no agent that `activity` hides from them, nor of the tab that it is in.
 fn check_names(view: ViewName, see: &See<'_>, of: &mut Views) {
-    let (mut one, can_name) = (Views::default(), tables::names_agents(view));
-    tables::take(view, of, &mut one);
+    let (mut one, can_name) = (Views::default(), (see.model.domains().names_agents)(view));
+    of.take(view, &mut one);
     if can_name && !matches!(see.who, Caller::Agent { .. }) {
         return; // (nobody is hidden from them)
     }
@@ -231,13 +229,13 @@ fn check_names(view: ViewName, see: &See<'_>, of: &mut Views) {
     each_word(&serde_json::to_value(&one).expect("it is JSON"), &mut |word| {
         let agent = match word.get(..4) {
             Some("agt_") => word.parse().ok(),
-            Some("tab_") => word.parse().ok().and_then(|tab| activity::in_tab(see.model, tab)),
+            Some("tab_") => word.parse().ok().and_then(|tab| (see.model.above().agents.in_tab)(see.model, tab)),
             _ => None,
         };
         named.extend(agent.map(|agent| (agent, word.to_string())));
     });
     for (agent, word) in named {
-        assert!(can_name && activity::is_shown(see, agent), "`{view:?}` names {word} to {:?}. Ask `activity::is_shown` for each, and say so in `tables`", see.who);
+        assert!(can_name && (see.model.above().agents.is_shown)(see, agent), "`{view:?}` names {word} to {:?}. Ask `activity::is_shown` for each, and say so in `tables`", see.who);
     }
 }
 fn each_word(value: &Value, see: &mut impl FnMut(&str)) {

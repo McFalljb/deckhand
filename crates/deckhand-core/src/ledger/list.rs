@@ -12,7 +12,7 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Piece, Row, Stands, change::is_at_work, undo};
+use super::{Ledger, Piece, Row, Stands, change::is_at_work, undo};
 use crate::{
     engine::{Cx, Handle, Outcome},
     model::place::{Place, Words},
@@ -33,7 +33,7 @@ impl pages::Row for LedgerRow {
 }
 impl Handle for LedgerList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<LedgerReply> {
-        let changes = &cx.model.ledger.changes;
+        let changes = &cx.model[Ledger].changes;
         let is_wanted = |(_, row): &(&ChangeId, &Row)| self.kind.is_none_or(|kind| kind == row.kind);
         let see = cx.see();
         let line = |(id, row): (&ChangeId, &Row)| {

@@ -29,7 +29,7 @@ use deckhand_protocol::{
 use serde::de::DeserializeOwned;
 
 use crate::{
-    engine::{Cx, Handle, Outcome},
+    engine::{Cx, Handle, Outcome, above},
     limits::CLOSE_RULES_MAX,
     model::{
         Domain, Model,
@@ -65,7 +65,7 @@ pub enum News {
 }
 impl Domain for Settings {
     fn check(model: &Model) {
-        let of_one_harness = model.settings.of_one_harness().count();
+        let of_one_harness = model[Settings].of_one_harness().count();
         assert!(of_one_harness <= CLOSE_RULES_MAX, "{of_one_harness} rules for closing are of one harness");
     }
 }
@@ -235,21 +235,23 @@ impl Settings {
         now!(self, AtlasNotifications)
     }
 }
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Keeping = above::Keeping { keeps_sessions: |model| model[Settings].keeps_sessions() };
 /// Whether temporary and missing folders are left out of the list of projects, and the others nested.
 pub fn tidies_projects(model: &Model) -> bool {
-    now!(model.settings, TidyProjects)
+    now!(model[Settings], TidyProjects)
 }
 
 /// The system is light or dark, as this machine's window says.
 pub fn system_is(cx: &mut Cx<'_>, light: bool) {
-    let its = &mut cx.model.settings;
+    let its = &mut cx.model[Settings];
     let (before, there) = (its.colours(), its.system_light.find(&()).map(|light| light.copied()));
     if put(&mut its.system_light, (), there, Some(false), light) {
         tell_colours(cx, before);
     }
 }
 fn tell_colours(cx: &mut Cx<'_>, before: (&str, bool)) {
-    if cx.model.settings.colours() != before {
+    if cx.model[Settings].colours() != before {
         cx.tell(News::Colours);
     }
 }
@@ -259,8 +261,8 @@ impl Handle for SettingSet {
         Ok(Target::new(Reach::AllLocal, Is::setting(self.setting.name())))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let (name, before) = (self.setting.name(), cx.model.settings.colours());
-        if cx.model.settings.choose(self.setting)? {
+        let (name, before) = (self.setting.name(), cx.model[Settings].colours());
+        if cx.model[Settings].choose(self.setting)? {
             cx.tell(News::Set(name));
             tell_colours(cx, before);
         }
@@ -271,7 +273,7 @@ impl Handle for SettingSet {
 /// Each part is whose it is: they fill it in (`tables::views!`), and until then it is empty.
 pub fn settings(see: &See<'_>) -> SettingsView {
     SettingsView {
-        settings: Values(see.model.settings.all()),
+        settings: Values(see.model[Settings].all()),
         policy: PolicyView { level: Level::Strict, names: BTreeMap::new(), within: vec![], unread: vec![], set: None },
         accounts: vec![],
         choices: vec![],

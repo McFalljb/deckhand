@@ -4,6 +4,7 @@ use deckhand_protocol::command::desk::Done as Did;
 
 use super::*;
 use crate::limits;
+use crate::probe::Probe;
 
 /// Nobody's, and it does nothing: for a long line of what goes on next.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,7 +65,7 @@ fn had_answers(d: &mut Desk, all: impl Iterator<Item = (u64, u64)>) {
 fn between_the_yes_and_its_start_it_runs() {
     let mut d = Desk::new();
     let mut w = d.window();
-    d.does(|cx| cx.model.probe.set("lost", "npm"));
+    d.does(|cx| cx.model[Probe].set("lost", "npm"));
     let id = d.runs(&mut w, "act x");
     let q = d.answer(&mut w);
     backlog(&mut d);
@@ -80,7 +81,7 @@ fn between_the_yes_and_its_start_it_runs() {
 fn it_can_be_cancelled_there() {
     let mut d = Desk::new();
     let mut w = d.window();
-    d.does(|cx| cx.model.probe.set("lost", "npm"));
+    d.does(|cx| cx.model[Probe].set("lost", "npm"));
     let id = d.runs(&mut w, "act x");
     let q = d.answer(&mut w);
     backlog(&mut d);
@@ -210,7 +211,7 @@ fn a_cancel_counts_on_a_full_disk() {
 fn a_question_about_a_part_that_is_cancelled_begins_nothing() {
     let mut d = Desk::new();
     let mut w = d.window();
-    d.does(|cx| cx.model.probe.set("lost", "npm"));
+    d.does(|cx| cx.model[Probe].set("lost", "npm"));
     let id = d.runs(&mut w, "of whole; do (set a 1); set c 1 or act y");
     assert_eq!((d.heard(&mut w), d.core.model.engine.asks.len()), (vec![Pending], 1));
     d.asks(&mut w, RequestCancel { request: id });
@@ -343,7 +344,7 @@ fn the_no_is_stored_with_the_end_of_the_question() {
     for script in ["set a 1", "of whole; do (set a 1)", "of whole; set b 1; do (set a 1)"] {
         let mut d = Desk::new();
         let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
-        d.does(|cx| cx.model.probe.set("lost", "npm"));
+        d.does(|cx| cx.model[Probe].set("lost", "npm"));
         let id = d.runs(&mut a, script);
         let ask = *d.core.model.engine.asks.iter().next().unwrap().0;
         d.there.0.borrow_mut().snapshots = Some(vec![]);
@@ -365,7 +366,7 @@ fn the_no_is_stored_with_the_end_of_the_question() {
 fn a_no_counts_on_a_full_disk() {
     let mut d = Desk::new();
     let (mut w, mut a) = (d.window(), d.agent(1, Level::Free));
-    d.does(|cx| cx.model.probe.set("lost", "npm"));
+    d.does(|cx| cx.model[Probe].set("lost", "npm"));
     let id = d.runs(&mut a, "set a 1");
     let Asks(ask, ..) = d.answer(&mut a) else { panic!() };
     trouble(&d, true);
@@ -386,7 +387,7 @@ fn a_part_came_when_its_whole_did() {
     let mut w = d.window();
     let before = format!("{:?}", d.core.unit);
     d.runs(&mut w, "after whole; look x; do (after part)");
-    d.does(|cx| cx.model.probe.set("newer", "1"));
+    d.does(|cx| cx.model[Probe].set("newer", "1"));
     d.works("x");
     assert_eq!((d.heard(&mut w), row(&d, "whole"), row(&d, "part")), (vec![Pending, finished(Done)], Some(before.clone()), Some(before.clone())));
     d.runs(&mut w, "after next");
@@ -416,7 +417,7 @@ fn nothing_that_was_done_is_called_undone() {
             if is_full {
                 trouble(&d, true)
             } else {
-                d.does(|cx| cx.model.probe.set("gone", "1"))
+                d.does(|cx| cx.model[Probe].set("gone", "1"))
             }
             match d.heard(&mut w).pop() {
                 Some(Called(call)) => d.answers(&w, call, done()),
@@ -436,11 +437,11 @@ fn nothing_that_was_done_is_called_undone() {
 #[test]
 fn what_an_earlier_step_did_isnt_called_undone_either() {
     type Then = fn(&mut Desk, &mut Someone);
-    let gone: Then = |d, _| d.does(|cx| cx.model.probe.set("gone", "1"));
+    let gone: Then = |d, _| d.does(|cx| cx.model[Probe].set("gone", "1"));
     let is_full: Then = |d, _| trouble(d, true);
     let nobody: Then = |_, _| ();
     let window_leaves: Then = |d, w| d.leaves(w);
-    let (no_place, asked): (Then, Then) = (|d, _| fill(d), |d, _| d.does(|cx| cx.model.probe.set("lost.y", "npm")));
+    let (no_place, asked): (Then, Then) = (|d, _| fill(d), |d, _| d.does(|cx| cx.model[Probe].set("lost.y", "npm")));
     let no_room: Then = |d, _| fill_queue(d);
     let side_ends: Then = |d, _| {
         d.works("side");
@@ -501,7 +502,7 @@ fn what_was_done_before_one_question_too_many_is_said() {
     for (first, does) in [("act x", true), ("look x", false)] {
         let mut d = Desk::new();
         let mut a = d.agent(1, Level::Free);
-        d.does(|cx| ["lost.y", "lost.q"].into_iter().for_each(|key| cx.model.probe.set(key, "npm")));
+        d.does(|cx| ["lost.y", "lost.q"].into_iter().for_each(|key| cx.model[Probe].set(key, "npm")));
         let script = format!("{first}; do (of y; act y); set a 1");
         let id = d.runs(&mut a, &script);
         (0..limits::ASKS_PER_CALLER_MAX).for_each(|n| _ = d.runs(&mut a, &format!("of q; set q {n}")));
@@ -519,7 +520,7 @@ fn what_was_done_before_one_question_too_many_is_said() {
     }
     let mut d = Desk::new();
     let mut a = d.agent(1, Level::Free);
-    d.does(|cx| cx.model.probe.set("lost.y", "npm"));
+    d.does(|cx| cx.model[Probe].set("lost.y", "npm"));
     (0..limits::PENDING_PER_CLIENT_MAX).for_each(|_| _ = d.runs(&mut a, "wait"));
     d.hears(&mut a);
     d.runs(&mut a, "of y; act y");

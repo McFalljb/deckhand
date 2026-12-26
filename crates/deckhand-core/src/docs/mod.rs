@@ -39,7 +39,7 @@ use sha2::Digest;
 
 use crate::{
     engine::{
-        Cx, Now, Outcome, Step, Unasked, Warning,
+        Cx, Now, Outcome, Step, Unasked, Warning, above,
         command::stubs,
         io::{LinkId, Save, files::SignIn},
         links, on,
@@ -69,14 +69,16 @@ pub enum News {
     /// A save is over: which revision its file has now, or why it has something else.
     Saved { doc: DocId, rev: Result<Count, Refusal> },
 }
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Texts = above::Texts { unsaved: |model| model[Docs].unsaved().collect(), decided };
 impl Domain for Docs {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let model::News::Links(links::News::Went(link)) = news {
+        if let Some(links::News::Went(link)) = news.of() {
             open::went(cx, *link);
         }
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        model.docs.open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT))
+        model[Docs].open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT))
     }
     /// What isn't in its file is nowhere else.
     fn keeps_awake(&self, _: Now) -> bool {
@@ -86,7 +88,7 @@ impl Domain for Docs {
         open::sweep(cx);
     }
     fn check(model: &Model) {
-        model.docs.check();
+        model[Docs].check();
     }
 }
 
@@ -232,7 +234,7 @@ fn target(reached: Reached) -> Target {
     Target::new(reached.at, Is::Thing { started: false, taken_over: false })
 }
 fn about(cx: &Cx<'_>, id: DocId, what: For) -> Result<Target, Refusal> {
-    cx.model.docs.doc(id)?.reach(cx.model, cx.caller, what).map(target)
+    cx.model[Docs].doc(id)?.reach(cx.model, cx.caller, what).map(target)
 }
 fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
     doc.lossy || doc.reach(see.model, see.who, For::Write).map_or(true, |it| it.readonly)
@@ -240,7 +242,7 @@ fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
 
 /// What was decided about a document's unsaved text. Only for the very text they saw, and only by whoever `may_decide`.
 pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate, Refusal> {
-    let doc = cx.model.docs.doc(id)?;
+    let doc = cx.model[Docs].doc(id)?;
     let then = by.iter().find(|it| it.doc == id && it.rev == doc.rev).map(|it| it.then);
     may_decide(cx, id, then)?;
     then.ok_or_else(|| Refusal::new(ErrorCode::UnsavedChanges, format!("{} has changes that aren't saved.", cx.see().named(&doc.place))))
@@ -249,7 +251,7 @@ pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate
 /// and to throw it away is to change the text, so they have to be somebody who may. And only the user throws away what somebody else
 /// wrote. **Whoever sits here can always give up what is open here,** whatever has become of its project: else nothing would close it.
 fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), Refusal> {
-    let doc = cx.model.docs.doc(id)?;
+    let doc = cx.model[Docs].doc(id)?;
     let is_here = *cx.caller == Caller::UserHere {};
     if !is_here {
         about(cx, id, For::Read)?;
@@ -260,7 +262,7 @@ fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), R
     // (a link is another client each time, and an agent is still the same one. All scripts have one name)
     let run = matches!(cx.caller, Caller::Script {}).then(|| Author::of(cx).by);
     let is_theirs = |batch: &Batch| batch.caller == *cx.caller && run.is_none_or(|run| batch.by == run);
-    let wrote_all = |saved: Count| saved >= doc.oldest && cx.model.docs.since(id, saved).iter().all(|(_, batch)| is_theirs(batch));
+    let wrote_all = |saved: Count| saved >= doc.oldest && cx.model[Docs].since(id, saved).iter().all(|(_, batch)| is_theirs(batch));
     if then != Some(UnsavedFate::Discard) || cx.caller.is_user() || doc.saved.is_some_and(wrote_all) {
         return Ok(());
     }
@@ -271,7 +273,7 @@ fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), R
 pub struct InFolders;
 impl workspace::Above for InFolders {
     fn unsaved_in(&self, cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
-        let docs = cx.model.docs.open.iter().filter(|(_, doc)| doc.is_unsaved() && folder.way_to(&doc.place).is_some());
+        let docs = cx.model[Docs].open.iter().filter(|(_, doc)| doc.is_unsaved() && folder.way_to(&doc.place).is_some());
         let warning = |(id, doc): (&DocId, &Doc)| Warning::new(&(id, doc.rev), format!("{} has changes that aren't saved.", cx.see().named(&doc.place)));
         Warning::all(docs.map(warning))
     }
@@ -282,7 +284,7 @@ pub const SAVE_WAIT: Duration = Duration::from_secs(120);
 
 /// Writes its text to its file. `News::Saved` follows, maybe of an older revision that is being saved already.
 pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
-    let Some(doc) = cx.model.docs.open.get(&id).filter(|doc| doc.saving.is_none()) else { return Ok(()) };
+    let Some(doc) = cx.model[Docs].open.get(&id).filter(|doc| doc.saving.is_none()) else { return Ok(()) };
     if doc.lossy {
         return Err(Refusal::new(ErrorCode::NoAccess, format!("{} isn't all UTF-8, so it can only be read here.", cx.see().named(&doc.place))));
     }
@@ -290,17 +292,17 @@ pub fn save(cx: &mut Cx<'_>, id: DocId) -> Result<(), Refusal> {
     let hash = Sha256(sha2::Sha256::digest(&text).into());
     let work = Save { to: doc.place.clone(), text, instead_of: doc.disk.clone(), within: None };
     cx.begin(on::work(work), Saving { doc: id, rev, hash })?;
-    cx.model.docs.open.change(&id).expect("just seen").saving = Some(rev);
+    cx.model[Docs].open.change(&id).expect("just seen").saving = Some(rev);
     Ok(())
 }
 /// Its text isn't wanted any more. A save that waits for its place is taken back, and whoever waits for it is told. Whether
 /// there is one that has begun: `News::Saved` follows then.
 pub fn discard(cx: &mut Cx<'_>, id: DocId) -> bool {
-    let Some(saving) = cx.model.docs.open.get(&id).and_then(|doc| doc.saving) else { return false };
+    let Some(saving) = cx.model[Docs].open.get(&id).and_then(|doc| doc.saving) else { return false };
     if !cx.is_queued(|step: &Saving| step.doc == id && step.rev == saving) {
         return true;
     }
-    cx.model.docs.open.change(&id).expect("just seen").saving = None;
+    cx.model[Docs].open.change(&id).expect("just seen").saving = None;
     cx.tell(News::Saved { doc: id, rev: Err(Refusal::new(ErrorCode::Cancelled, "Its text was discarded.")) });
     false
 }
@@ -315,11 +317,11 @@ impl Step for Saving {
     type Came = Saved;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saved, Refusal>) -> Outcome<Done> {
-        if cx.model.docs.open.get(&self.doc).is_some_and(|doc| doc.saving != Some(self.rev)) {
+        if cx.model[Docs].open.get(&self.doc).is_some_and(|doc| doc.saving != Some(self.rev)) {
             // (it was taken back)
             return Ok(Done {}.into());
         }
-        let name = cx.model.docs.open.get(&self.doc).map_or(String::new(), |doc| cx.see().named(&doc.place));
+        let name = cx.model[Docs].open.get(&self.doc).map_or(String::new(), |doc| cx.see().named(&doc.place));
         let rev = match came {
             // (what may not survive a power cut stays in the crash journal, too)
             Ok(Saved::Saved(_) | Saved::NotKept(..)) => Ok(self.rev),
@@ -330,7 +332,7 @@ impl Step for Saving {
             Ok(Saved::KeptBeside(beside, _)) => Err(Refusal::new(ErrorCode::Conflict, format!("Another program wrote {name} at the same moment. The other text is in {}.", beside.display()))),
             Err(refusal) => Err(refusal),
         };
-        if let Some(doc) = cx.model.docs.open.change(&self.doc) {
+        if let Some(doc) = cx.model[Docs].open.change(&self.doc) {
             doc.saving = None;
             if rev.is_ok() {
                 (doc.saved, doc.disk) = (Some(self.rev), OnDisk::File(DiskHas { hash: self.hash }));
@@ -344,7 +346,7 @@ impl Step for Saving {
 
 impl Unasked for Saving {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model.docs.open.get(&self.doc).is_some_and(|doc| doc.saving == Some(self.rev))
+        cx.model[Docs].open.get(&self.doc).is_some_and(|doc| doc.saving == Some(self.rev))
     }
 }
 
@@ -366,7 +368,7 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
             disk: DiskState::Same,
             line_end: doc.line_end,
             readonly,
-            tabs: see.model.docs.tabs(*id).collect(),
+            tabs: see.model[Docs].tabs(*id).collect(),
             // (there is no crash journal yet, so nothing is kept)
             recovery: if readonly { Recovery::ReadOnly } else { Recovery::NoRoom },
             saved: doc.saved,
@@ -375,7 +377,7 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
         };
         Some((*id, row))
     };
-    Some(Table(see.model.docs.open.iter().filter_map(row).collect()))
+    Some(Table(see.model[Docs].open.iter().filter_map(row).collect()))
 }
 pub fn recoverable(_: &See<'_>) -> Option<Table<String, RecoverableRow>> {
     None

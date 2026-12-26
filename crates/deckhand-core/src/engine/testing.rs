@@ -20,6 +20,7 @@ use deckhand_protocol::{
     agent::Confinement,
     caller::AgentRole,
     command::{
+        Command,
         desk::PolicySet,
         files::{DiskHas, DiskHasNothing, OnDisk},
     },
@@ -48,8 +49,9 @@ use super::{
 };
 use crate::{
     model::rows::Change,
-    policy::{self, Origin, StartedBy},
-    probe::{self, a_script},
+    policy::{self, Origin, Policy, StartedBy},
+    probe::{Probe, a_script},
+    tables::WITH_SCRIPTS,
 };
 
 /// Folders that nobody elsewhere may be told of: the user's own, and others.
@@ -619,7 +621,7 @@ impl Someone {
 }
 
 pub fn start(there: &There) -> Result<Core, String> {
-    start_as(there, setup(), probe::handlers)
+    start_as(there, setup(), &WITH_SCRIPTS)
 }
 pub fn setup() -> Setup {
     let text = |text: &str| Line::new(text).unwrap();
@@ -644,9 +646,8 @@ pub fn setup() -> Setup {
         large_view: FRAME_BYTES_MAX as usize,
     }
 }
-fn start_as(there: &There, setup: Setup, handlers: Handlers) -> Result<Core, String> {
-    let mut core = Core::start(Box::new(there.clone()), setup)?;
-    core.handlers = handlers;
+fn start_as(there: &There, setup: Setup, domains: &'static Domains) -> Result<Core, String> {
+    let core = Core::start(Box::new(there.clone()), setup, domains)?;
     core.check();
     Ok(core)
 }
@@ -691,7 +692,7 @@ pub fn program(pid: u32) -> ProcessId {
 impl Drop for Desk {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            self.model().policy.check_all();
+            self.model()[Policy].check_all();
         }
     }
 }
@@ -702,18 +703,18 @@ impl Default for Desk {
 }
 impl Desk {
     pub fn new() -> Self {
-        Self::of(setup(), probe::handlers)
+        Self::of(setup(), &WITH_SCRIPTS)
     }
     /// Its files are real ones, in this folder. The store and all else is made up as ever.
     pub fn on_this_machine(root: &Path) -> Self {
         let home = Place::new(root.join(&HOME[1..]).to_str().expect("a folder for tests")).unwrap();
-        let desk = Self::of(Setup { data: home.inside(".local/share/deckhand").unwrap(), home, ..setup() }, probe::handlers);
+        let desk = Self::of(Setup { data: home.inside(".local/share/deckhand").unwrap(), home, ..setup() }, &WITH_SCRIPTS);
         desk.there.0.borrow_mut().machine = Some((root.into(), disk::Steps::default()));
         desk
     }
-    pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
+    pub(crate) fn of(setup: Setup, domains: &'static Domains) -> Self {
         let there = There::default();
-        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
+        Self { core: start_as(&there, setup.clone(), domains).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -747,7 +748,7 @@ impl Desk {
         if how == Ends::PowerCut {
             self.setup.boot = format!("that of core {}", self.cores);
         }
-        self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
+        self.core = start_as(&self.there, self.setup.clone(), self.core.model.domains()).unwrap();
         self.check();
     }
     /// What the core holds of itself, and what the world saw it do: nobody is ever told that such a request never ran.
@@ -847,7 +848,7 @@ impl Desk {
 
     /// Something needs this core from now on, also with nobody there. Else it ends after `REST`, and hears nobody any more.
     pub fn is_needed(&mut self) {
-        self.does(|cx| cx.model.probe.set("awake", "a schedule"));
+        self.does(|cx| cx.model[Probe].set("awake", "a schedule"));
     }
 
     // ---- workers
@@ -953,8 +954,8 @@ impl Desk {
     /// A browser or a machine that is let in from now on. (Pairing isn't the engine's.)
     pub fn pairs(&mut self, (peer, kind): (Peer, Kind)) -> Result<Someone, Refusal> {
         match &peer {
-            Peer::Browser { device } => self.does(|cx| cx.model.probe.pair(device, Some("k"))),
-            Peer::Machine { machine } => self.does(|cx| cx.model.probe.pair(machine, Some(""))),
+            Peer::Browser { device } => self.does(|cx| cx.model[Probe].pair(device, Some("k"))),
+            Peer::Machine { machine } => self.does(|cx| cx.model[Probe].pair(machine, Some(""))),
             Peer::Program { .. } => {}
         }
         self.opens(peer, kind)
@@ -1160,7 +1161,7 @@ impl Desk {
     }
     /// What `tabhost` heard of apps.
     pub fn app_said(&self) -> Option<&str> {
-        self.model().probe.live("app said")
+        self.model()[Probe].live("app said")
     }
     /// The lines that an app was sent: its link has them instead of messages.
     pub fn lines(&mut self, link: LinkId) -> Vec<serde_json::Value> {

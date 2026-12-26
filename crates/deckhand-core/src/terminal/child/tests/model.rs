@@ -9,7 +9,7 @@ use proptest::{
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::{engine::io::FromHolder, terminal::vt::tests as emulator};
+use crate::{engine::io::FromHolder, launch::Launches, terminal::vt::tests as emulator};
 
 /// The first number is whose.
 #[derive(Debug, Clone)]
@@ -222,9 +222,9 @@ impl Run<'_> {
         for of in 0..2 {
             let (n, key) = (of as u64 + 1, self.key(of));
             let is_there = self.has(of);
-            let terminals = &self.stage.desk.model().terminal;
+            let terminals = &self.stage.desk.model()[Terminals];
             let program = &mut self.programs[of];
-            let Some(start) = self.stage.desk.model().launch.get(key) else {
+            let Some(start) = self.stage.desk.model()[Launches].get(key) else {
                 assert!(program.is_closed && terminals.children.get(&key).is_none(), "a terminal that nobody wants any more");
                 continue;
             };
@@ -296,7 +296,7 @@ impl Run<'_> {
             Reads => self.holder(|holder| holder.reads_all(), usize::MAX),
             Attaches if !self.is_linked() => self.attaches(),
             NewCore => {
-                if !self.stage.desk.model().terminal.waits.is_empty() {
+                if !self.stage.desk.model()[Terminals].waits.is_empty() {
                     (self.saw)(7);
                 }
                 self.stage.desk.restart(crate::engine::testing::Ends::Killed);
@@ -313,7 +313,7 @@ impl Run<'_> {
             }
             Slow(is_slow) => takes(&self.stage, is_slow.into()),
             Turn => {
-                if !self.stage.desk.model().terminal.waits.is_empty() {
+                if !self.stage.desk.model()[Terminals].waits.is_empty() {
                     (self.saw)(6);
                 }
                 self.stage.desk.later(Duration::ZERO);
@@ -360,7 +360,7 @@ fn run(acts: &[Act], seen: &mut Seen) {
     let core = run.stage.desk.cores();
     for of in 0..2 {
         let (n, key) = (of as u64 + 1, run.key(of));
-        let terminals = &run.stage.desk.model().terminal;
+        let terminals = &run.stage.desk.model()[Terminals];
         assert!(terminals.waits.is_empty());
         if !run.has(of) || run.programs[of].is_closed {
             assert!(!terminals.screens.contains_key(&key), "nobody has it or wants it");

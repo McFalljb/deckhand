@@ -51,13 +51,13 @@ use vt::Vt;
 
 use crate::{
     engine::{
-        Cx, LinkId,
+        Cx, LinkId, above,
         command::stubs,
         io::{Effect, ProcessId},
         links,
     },
     model::{self, Domain, Model, rows::state},
-    settings,
+    settings::{self, Settings},
 };
 
 state! {
@@ -148,16 +148,18 @@ pub enum Fate {
 }
 impl Domain for Terminals {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        match news {
-            model::News::Links(links::News::Went(link)) => viewers::went(cx, *link),
+        if let Some(links::News::Went(link)) = news.of() {
+            viewers::went(cx, *link);
+        }
+        match news.of() {
             // (a command can do this, and still be refused)
-            model::News::Settings(settings::News::Colours) => _ = cx.model.terminal.repaints.insert((), ()),
-            model::News::Settings(settings::News::Set(SettingName::KeepSessions)) => says_whether_to_keep(cx),
+            Some(settings::News::Colours) => _ = cx.model[Terminals].repaints.insert((), ()),
+            Some(settings::News::Set(SettingName::KeepSessions)) => says_whether_to_keep(cx),
             _ => {}
         }
     }
     fn check(model: &Model) {
-        let it = &model.terminal;
+        let it = &model[Terminals];
         for screen in it.screens.values() {
             screen.tail.check();
             screen.typing.check();
@@ -166,8 +168,26 @@ impl Domain for Terminals {
         it.check_children();
     }
 }
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Terminals = above::Terminals {
+    attached,
+    holder_said,
+    holder_has_room,
+    holder_gone,
+    says_whether_to_keep,
+    starts: |cx, child| starts_with(cx, child, None),
+    work_at: |model| model[Terminals].work_at(),
+    goes_on,
+    attach,
+    detach,
+    said_on,
+    flows,
+    panes,
+    facts,
+};
 /// Says that it is `terminal` that speaks to the holder: nobody else can make one.
 pub struct Sole(());
+impl above::SpeaksForTerminals for Sole {}
 #[cfg(test)]
 impl Sole {
     pub(crate) fn of_a_test() -> Self {
@@ -181,14 +201,14 @@ impl Sole {
 /// what it was told on another one may be from before.
 pub fn says_whether_to_keep(cx: &mut Cx<'_>) {
     let setup = cx.model.engine.setup();
-    let sessions = cx.model.settings.keeps_sessions() || setup.is_tried || setup.gives_way;
-    if cx.model.terminal.holder().is_some() {
+    let sessions = cx.model[Settings].keeps_sessions() || setup.is_tried || setup.gives_way;
+    if cx.model[Terminals].holder().is_some() {
         cx.tell_holder(Sole(()), &ToHolder::Keep { sessions }, Effect::Writes).expect("it always fits");
     }
 }
 
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
-    cx.model.terminal.holder.insert((), it.instance);
+    cx.model[Terminals].holder.insert((), it.instance);
     says_whether_to_keep(cx);
     cx.tell(News::Attached { holder: it.instance, children: it.children });
 }
@@ -196,10 +216,10 @@ pub fn attached(cx: &mut Cx<'_>, it: Attached) {
 /// nothing is typed there: it is only news that it has ended. Whatever isn't on the list is gone.
 pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: impl Fn(&Model, ChildKey) -> bool) {
     let is_gone = |key: &ChildKey| !all.iter().any(|(listed, ..)| listed == key);
-    cx.model.terminal.starts.remove_each(|key, _| is_gone(key));
-    cx.model.terminal.children.remove_each(|key, _| is_gone(key));
-    cx.model.terminal.typed.remove_each(|key, _| is_gone(key));
-    cx.model.terminal.shown.remove_each(|_, shown| is_gone(&shown.child));
+    cx.model[Terminals].starts.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].children.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].typed.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].shown.remove_each(|_, shown| is_gone(&shown.child));
     for (key, _, record) in all {
         if wants(cx.model, *key) {
             child::listed(cx, *key, record);
@@ -210,12 +230,12 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
     }
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
-    cx.model.terminal.holder.remove(&());
-    cx.model.terminal.all().into_iter().for_each(|child| stops_listening(cx, child));
+    cx.model[Terminals].holder.remove(&());
+    cx.model[Terminals].all().into_iter().for_each(|child| stops_listening(cx, child));
     cx.tell(News::HolderGone);
 }
 pub fn holder_has_room(cx: &mut Cx<'_>) {
-    cx.model.terminal.all().into_iter().for_each(|child| typing::send(cx, child));
+    cx.model[Terminals].all().into_iter().for_each(|child| typing::send(cx, child));
     cx.tell(News::HolderHasRoom);
 }
 pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
@@ -237,13 +257,13 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
 }
 fn stops_listening(cx: &mut Cx<'_>, child: ChildKey) {
     typing::counts(cx, child);
-    if let Some(screen) = cx.model.terminal.screen_mut(child) {
+    if let Some(screen) = cx.model[Terminals].screen_mut(child) {
         screen.typing.waits_for_its_word();
     }
 }
 fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     typing::counts(cx, child);
-    if let Some(screen) = cx.model.terminal.screen_mut(child) {
+    if let Some(screen) = cx.model[Terminals].screen_mut(child) {
         screen.typing.stands(record.input, record.process != Process::Running);
         typing::send(cx, child);
         cx.tell(News::Accepted(child));
@@ -269,7 +289,7 @@ fn exit(record: &ChildRecord) -> Option<Option<Exit>> {
 fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     let (Some(exit), Process::Ended { out_end, .. }) = (exit(record), &record.process) else { return };
     // (of one that has no terminal here nobody reads any output)
-    if cx.model.terminal.children.get(&child).is_none() || *out_end <= cx.model.terminal.read(child) {
+    if cx.model[Terminals].children.get(&child).is_none() || *out_end <= cx.model[Terminals].read(child) {
         child::says_its_end(cx, child, exit);
         cx.tell(News::Exited { child, exit });
     }
@@ -280,13 +300,13 @@ fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
 pub fn shows(cx: &mut Cx<'_>, tab: TabId, child: Option<ChildKey>, only_here: bool) {
     // (a request can do this, and still be refused. So whoever looks is told in the next turn: `goes_on`)
     match child {
-        Some(child) => _ = cx.model.terminal.shown.insert(tab, Shown { child, only_here }),
-        None => _ = cx.model.terminal.shown.remove(&tab),
+        Some(child) => _ = cx.model[Terminals].shown.insert(tab, Shown { child, only_here }),
+        None => _ = cx.model[Terminals].shown.remove(&tab),
     }
 }
 /// How a client has laid its panes out. It says all of it each time.
 pub fn panes(cx: &mut Cx<'_>, link: LinkId, it: Panes) {
-    cx.model.terminal.panes.insert(link, LaidOut::of(it));
+    cx.model[Terminals].panes.insert(link, LaidOut::of(it));
     cx.tell(News::Panes(link));
 }
 /// What only a client knows of itself.
@@ -304,17 +324,17 @@ pub fn facts(cx: &mut Cx<'_>, _: LinkId, it: Facts) {
 fn begins(cx: &mut Cx<'_>, child: ChildKey, vt: Vt, offset: u64, record: &ChildRecord, starts: Option<StartsWith>) {
     let shown_by = starts.and_then(|it| it.shown_by);
     if shown_by.is_some() {
-        size::was_given(&mut cx.model.terminal, vt.size());
+        size::was_given(&mut cx.model[Terminals], vt.size());
     }
     let who = shown_by.and_then(|link| cx.model.engine.links().find(|(id, _)| **id == link)).and_then(|(_, link)| link.caller.clone());
     let decides = who.map(|who| size::Decides { who, at: None });
     let typing = Typing::new(record.input, record.process != Process::Running);
-    cx.model.terminal.screens.insert(child, Screen { vt, tail: Tail::new(offset), typing, decides, has_keyboard: false, unanswered: 0 });
+    cx.model[Terminals].screens.insert(child, Screen { vt, tail: Tail::new(offset), typing, decides, has_keyboard: false, unanswered: 0 });
 }
 /// What its terminal shows doesn't follow from what was printed before `offset`: whoever looks gets a picture of it. What was typed
 /// stays, and how much of it was taken, and who decides over the size.
 fn is_anew(cx: &mut Cx<'_>, child: ChildKey, offset: u64) {
-    let screen = cx.model.terminal.screen_mut(child).expect("whoever asks has looked");
+    let screen = cx.model[Terminals].screen_mut(child).expect("whoever asks has looked");
     screen.tail = Tail::new(offset);
     screen.typing.is_shown_anew();
     viewers::is_shown_anew(cx, child);
@@ -323,14 +343,14 @@ fn is_anew(cx: &mut Cx<'_>, child: ChildKey, offset: u64) {
 /// The holder is asked to start this terminal: only then does anybody here listen to what it says of it. `it`: what `size_for` said,
 /// if anybody asked. Whoever shows its pane decides over its size.
 pub fn starts_with(cx: &mut Cx<'_>, child: ChildKey, it: Option<StartsWith>) {
-    cx.model.terminal.starts.insert(child, it);
+    cx.model[Terminals].starts.insert(child, it);
 }
 /// Nobody wants it any more: it isn't there from now on, and no tab shows it. (Its memory goes in the next turn: `goes_on`.)
 pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
-    cx.model.terminal.shown.remove_each(|_, shown| shown.child == child);
-    cx.model.terminal.starts.remove(&child);
-    cx.model.terminal.children.remove(&child);
-    cx.model.terminal.typed.remove(&child);
+    cx.model[Terminals].shown.remove_each(|_, shown| shown.child == child);
+    cx.model[Terminals].starts.remove(&child);
+    cx.model[Terminals].children.remove(&child);
+    cx.model[Terminals].typed.remove(&child);
 }
 /// What is left to do, a part of it each turn.
 pub fn goes_on(cx: &mut Cx<'_>) {
@@ -388,7 +408,7 @@ impl Terminals {
 
 /// Ends it. `Exited` follows.
 pub fn stop(cx: &mut Cx<'_>, child: ChildKey) {
-    if let Some(front) = cx.model.terminal.fronts.change(&child) {
+    if let Some(front) = cx.model[Terminals].fronts.change(&child) {
         front.stopping = true;
     }
 }
@@ -399,7 +419,7 @@ stubs! {
 
 #[cfg(test)]
 pub(crate) fn exited(cx: &mut Cx<'_>, child: ChildKey, exit: Exit) {
-    cx.model.terminal.fronts.remove(&child);
+    cx.model[Terminals].fronts.remove(&child);
     cx.tell(News::Exited { child, exit: Some(exit) });
 }
 /// For tests of whoever types.
@@ -409,13 +429,13 @@ pub(crate) mod testing {
 
     /// So many bytes were ever typed for it, by all that this core knows.
     pub(crate) fn end_of_input(model: &Model, child: ChildKey) -> Option<u64> {
-        let of = &model.terminal;
+        let of = &model[Terminals];
         Some(of.screen(child)?.typing.end() + of.typed.get(&child).map_or(0, |text| text.len() as u64))
     }
     /// Somebody who looks at it types. (How that comes over a link, `viewers` has its own tests for.)
     pub(crate) fn user_types(cx: &mut Cx<'_>, child: ChildKey, bytes: &str) {
         typing::counts(cx, child);
-        let typing = &mut cx.model.terminal.screen_mut(child).expect("somebody looks at it").typing;
+        let typing = &mut cx.model[Terminals].screen_mut(child).expect("somebody looks at it").typing;
         let run = "a user";
         if !typing.knows(run) {
             typing.comes(run.into());

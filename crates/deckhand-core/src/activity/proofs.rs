@@ -42,7 +42,8 @@ use crate::{
     launch,
     model::place::{Place, Words},
     policy::{self, Origin, StartedBy},
-    probe,
+    probe::{self, Probe},
+    terminal::Terminals,
     views::See,
 };
 
@@ -137,7 +138,7 @@ impl Team {
     /// One that ended is to run once more.
     fn goes_on(&mut self, n: u64) {
         self.desk.does(|cx| {
-            let known = cx.model.activity.agents.get(&agent(n)).unwrap().known.clone();
+            let known = cx.model[Activity].agents.get(&agent(n)).unwrap().known.clone();
             again(cx, agent(n), known);
         });
     }
@@ -263,7 +264,7 @@ fn every_way<S: Copy + std::fmt::Debug, T>(steps: &[S], most: usize, goes: impl 
 /// How things stand with what an agent is told, whichever numbers that has: of each piece that nobody has said was shown, how far it is, and
 /// whether it is quiet. And who takes some there.
 fn stands(team: &Team, n: u64) -> String {
-    let its = &team.desk.model().activity;
+    let its = &team.desk.model()[Activity];
     let queue = its.queues.get(&agent(n)).unwrap();
     let held: Vec<_> = its.news_of(agent(n)).filter(|it| it.is != Is::Shown).map(|it| (it.is, it.news.quiet)).collect();
     let (way, waits) = (format!("{queue:?}"), its.waits.get(&Reader::Agent(agent(n))).is_some());
@@ -457,7 +458,7 @@ fn no_secret_of_a_conversation_gets_any_further() {
     }
     team.desk.does(|cx| {
         known(cx, agent(1), |its| its.title = title(&says, true));
-        heard.push(format!("{:?} {:?}", cx.model.activity.news.iter().collect::<Vec<_>>(), cx.model.activity.gave.iter().collect::<Vec<_>>()));
+        heard.push(format!("{:?} {:?}", cx.model[Activity].news.iter().collect::<Vec<_>>(), cx.model[Activity].gave.iter().collect::<Vec<_>>()));
     });
     heard.push(format!("{:?} {:?}", team.desk.hears(&mut script), team.looks_at(1, "agt_2")));
     heard.push(format!("{:?}", team.desk.there.0.borrow().store));
@@ -691,12 +692,12 @@ fn the_next_core_claims_nothing_and_has_every_task() {
 
 /// Agent `probe::AGENT` has a real start behind it, in a tab, and its program runs.
 fn has_a_program(team: &mut Team) -> ChildKey {
-    if team.desk.model().terminal.holder().is_none() {
+    if team.desk.model()[Terminals].holder().is_none() {
         team.desk.attaches();
     }
     team.desk.does(|cx| {
         launch::users_environment(cx, [("HOME".into(), "/home/ada".into())].into());
-        cx.model.probe.set("keeps", "1");
+        cx.model[Probe].set("keeps", "1");
     });
     let mut child = None;
     team.desk.does(|cx| {
@@ -838,7 +839,7 @@ fn nothing_is_sent_into_a_turn() {
     let mut team = Team::new();
     team.starts(1, new(1));
     let sent = |team: &Team| {
-        let its = &team.desk.model().activity;
+        let its = &team.desk.model()[Activity];
         let goes = its.queues.get(&agent(1)).unwrap().may_go(its.news_of(agent(1)), its.in_turn(agent(1)));
         goes.then(|| its.news_of(agent(1)).map(|piece| short_news(&piece.news.news)).collect::<Vec<_>>())
     };
@@ -998,14 +999,14 @@ pub(crate) fn those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_
         team.links.remove(&n);
         team.ends(n, Some(Exit::Code(0)));
     }
-    let there: Vec<_> = team.desk.model().activity.agents.iter().map(|(agent, _)| agent.local.get()).collect();
+    let there: Vec<_> = team.desk.model()[Activity].agents.iter().map(|(agent, _)| agent.local.get()).collect();
     assert_eq!(there, [1].into_iter().chain(5..=max + 4).collect::<Vec<_>>(), "the last of them");
     assert!(policy::origin(team.desk.model(), &agent(2)).is_none() && policy::origin(team.desk.model(), &agent(5)).is_some(), "whoever is gone may nothing");
     // One in a tab stays until its tab goes, whoever started it.
     team.starts(100, child_of(1, 100, false));
     team.starts(101, child_of(1, 101, true));
     team.desk.does(|cx| forgotten(cx, agent(1)));
-    let there: Vec<_> = team.desk.model().activity.agents.iter().map(|(agent, _)| agent.local.get()).collect();
+    let there: Vec<_> = team.desk.model()[Activity].agents.iter().map(|(agent, _)| agent.local.get()).collect();
     assert_eq!(there, [100, 101], "and one that still runs");
     assert_eq!(team.row(100).parent, None);
     assert!(team.stored(1).is_none());
@@ -1190,7 +1191,7 @@ fn a_question_about_its_command_is_one_that_it_waits_for() {
     team.desk.does(|cx| testing::may(cx, 1, Level::Free, None));
     team.reports(1, &[now(true, &[])]);
     for yes in [true, false] {
-        team.desk.does(|cx| cx.model.probe.set("lost", "work"));
+        team.desk.does(|cx| cx.model[Probe].set("lost", "work"));
         team.desk.runs(team.links.get_mut(&1).unwrap(), "set a 1");
         let Heard::Asks(ask, ..) = team.desk.answer(team.links.get_mut(&1).unwrap()) else { panic!() };
         let ActivityState::NeedsUser(it) = team.row(1).activity else { panic!("{:?}", team.row(1).activity) };
@@ -1263,9 +1264,9 @@ fn somebody_whose_record_is_gone_reports_to_nobody() {
     let mut team = Team::new();
     team.starts(1, new(1));
     team.desk.does(|cx| {
-        cx.model.activity.agents.remove(&agent(1));
-        cx.model.activity.doing.remove(&agent(1));
-        cx.model.activity.queues.remove(&agent(1));
+        cx.model[Activity].agents.remove(&agent(1));
+        cx.model[Activity].doing.remove(&agent(1));
+        cx.model[Activity].queues.remove(&agent(1));
     });
     assert_eq!(team.tries(1, None, &[now(false, &[])]), Heard::Refused(ErrorCode::NotFound));
 }

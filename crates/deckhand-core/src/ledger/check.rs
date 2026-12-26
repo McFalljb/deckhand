@@ -59,7 +59,7 @@ impl Handle for LedgerCheck {
 }
 /// What the ledger knows to be ours in that place.
 fn expected(model: &Model, (id, n): Part) -> Option<(Place, Ours)> {
-    let row = model.ledger.changes.get(&id)?;
+    let row = model[Ledger].changes.get(&id)?;
     let folder = row.kept.as_ref().map(|kept| Ledger::folder(model, kept));
     undo::ours(folder.as_ref(), row, n)
 }
@@ -74,7 +74,7 @@ fn is_same(one: &Piece, other: &Piece) -> bool {
 }
 /// Every part that counts now, and what it says is there.
 fn all(model: &Model, kind: Option<LedgerKind>, only: Option<&Place>) -> Vec<(Part, (Place, Ours))> {
-    let its = |(id, n): Part| &model.ledger.changes.get(&id).expect("it is in effect").parts[n as usize];
+    let its = |(id, n): Part| &model[Ledger].changes.get(&id).expect("it is in effect").parts[n as usize];
     let is_asked = |its: LedgerKind, at: &Place| kind.is_none_or(|kind| kind == its) && only.is_none_or(|only| is_within(only, at) || is_within(at, only));
     let mut last: Vec<Part> = vec![];
     for part in undo::in_effect(model).into_iter().rev() {
@@ -84,7 +84,7 @@ fn all(model: &Model, kind: Option<LedgerKind>, only: Option<&Place>) -> Vec<(Pa
     }
     last.sort();
     let all = last.into_iter().filter_map(|part| Some((part, expected(model, part)?)));
-    all.filter(|((id, _), (at, _))| is_asked(model.ledger.changes.get(id).expect("it is in effect").kind, at)).collect()
+    all.filter(|((id, _), (at, _))| is_asked(model[Ledger].changes.get(id).expect("it is in effect").kind, at)).collect()
 }
 /// Which of all places somebody has to look at more closely. **That look says nothing for sure:** it held no place, so it can have seen the
 /// middle of a change, and they can have changed it again since. So nothing is written because of it.
@@ -97,7 +97,7 @@ impl Step for Checks {
         let mut notes = Notes { checked: 0, told: vec![], unreadable: vec![], rest: vec![], looks: None };
         let in_effect = undo::in_effect(cx.model);
         for (part, differs) in self.0.into_iter().zip(came?).filter(|(part, _)| in_effect.contains(part)) {
-            let row = cx.model.ledger.changes.get(&part.0).expect("it is in effect");
+            let row = cx.model[Ledger].changes.get(&part.0).expect("it is in effect");
             let at = row.parts[part.1 as usize].places().next().expect("it is a place").clone();
             match differs {
                 // (it is neither gone nor changed, as far as anybody knows)
@@ -145,7 +145,7 @@ impl Notes {
 }
 /// What somebody else did there, and the change that says so, if it wasn't pushed out by newer ones in the meantime.
 fn told(cx: &Cx<'_>, theirs: ChangeId, row: &Row) -> ChangedOutside {
-    let change = cx.model.ledger.changes.get(&theirs).map(|_| theirs);
+    let change = cx.model[Ledger].changes.get(&theirs).map(|_| theirs);
     let (path, (before, is)) = (cx.see().named(row.parts[0].places().next().expect("it is a place")), row.parts[0].hashes());
     let nothing = Image::Nothing.hash();
     ChangedOutside { path: Line::cleaned(&path), kind: row.kind, expected: before.unwrap_or(nothing), now: (is != nothing).then_some(is), change }
@@ -156,7 +156,7 @@ fn told(cx: &Cx<'_>, theirs: ChangeId, row: &Row) -> ChangedOutside {
 pub(super) fn note(cx: &mut Cx<'_>, part: Part) -> Result<(ChangeId, On<ChangeId>), Refusal> {
     let expected = undo::in_effect(cx.model).contains(&part).then(|| expected(cx.model, part)).flatten();
     let Some((at, ours)) = expected else { return Err(Refusal::new(ErrorCode::Stale, "It was changed again in the meantime.")) };
-    let row = cx.model.ledger.changes.get(&part.0).expect("it is in effect");
+    let row = cx.model[Ledger].changes.get(&part.0).expect("it is in effect");
     let (kind, theirs) = (row.kind, row.is_theirs().then_some(part.0));
     begin(cx, Start { takes_from: vec![part.0], instead_of: theirs, ..Start::new(Row::new(cx, kind, "changed"), vec![Todo::Look { at, ours }]) })
 }
@@ -165,7 +165,7 @@ impl Step for Notes {
     type Reply = LedgerCheckReply;
     fn go_on(mut self, cx: &mut Cx<'_>, came: Result<ChangeId, Refusal>) -> Outcome<LedgerCheckReply> {
         let (_, at) = self.rest.pop().expect("it waited for this one");
-        let seen = self.looks.take().and_then(|looks| cx.model.ledger.unbegun.remove(&looks)).flatten();
+        let seen = self.looks.take().and_then(|looks| cx.model[Ledger].unbegun.remove(&looks)).flatten();
         match came {
             Ok(theirs) => {
                 self.checked += 1;
@@ -204,7 +204,7 @@ impl Work for Finds {
 struct Records(LedgerRecord);
 /// The last change that says what all of this place is.
 pub(super) fn last_of(model: &Model, at: &Place) -> Option<Part> {
-    let is_it = |(id, n): &Part| matches!(&model.ledger.changes.get(id).expect("it is in effect").parts[*n as usize], Piece::Whole { at: its, .. } if its == at);
+    let is_it = |(id, n): &Part| matches!(&model[Ledger].changes.get(id).expect("it is in effect").parts[*n as usize], Piece::Whole { at: its, .. } if its == at);
     undo::in_effect(model).into_iter().rev().find(is_it)
 }
 impl Step for Records {
@@ -220,7 +220,7 @@ impl Step for Records {
         let row = Row { summary: words(self.0.summary), why: words(self.0.why), ..Row::new(cx, self.0.kind, "recorded") };
         let known = last.and_then(|part| expected(cx.model, part)).map(|(_, ours)| ours);
         let last = last.map(|(id, _)| id);
-        let is_theirs = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(Row::is_theirs);
+        let is_theirs = |id: &ChangeId| cx.model[Ledger].changes.get(id).is_some_and(Row::is_theirs);
         let start = Start { takes_from: last.into_iter().collect(), instead_of: last.filter(is_theirs), settles, ..Start::new(row, vec![Todo::Right { at, known }]) };
         let (_, on) = begin(cx, start)?;
         cx.wait(on, Recorded)

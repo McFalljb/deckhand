@@ -25,7 +25,7 @@ use crate::{
         testing::{Heard::*, *},
         tokens::{self, Gets, Token},
     },
-    probe::{Rest, a_script},
+    probe::{Probe, Rest, a_script},
 };
 
 const TAB: AgentRole = AgentRole::TabAgent;
@@ -117,7 +117,7 @@ fn a_choice_of_a_newer_deckhand_counts_as_a_no() {
         finds(&mut desk, "policy", &json!(null), &row);
         let mut want = Policies::new(Rules::preset(Level::Free));
         counts.into_iter().for_each(|change| want.change(None, change).unwrap());
-        assert_eq!(desk.model().policy.everywhere(), &want.everywhere, "{choice}");
+        assert_eq!(desk.model()[Policy].everywhere(), &want.everywhere, "{choice}");
         assert_eq!(desk.there.0.borrow().notes, Vec::<String>::new());
 
         // The user chooses something else there, and the newer Deckhand finds its own again. Unless a preset covers that.
@@ -162,10 +162,10 @@ fn what_cant_be_read_never_allows_more() {
         let unreadable = &unreadable()[nth % 5];
         let mut desk = Desk::new();
         desk.does(|cx| {
-            cx.model.policy.choose(&None, preset(Level::Free)).unwrap();
-            cx.model.policy.choose(&Some(project(1)), PolicyChange::Reach(PolicyReach { role: TAB, reach: Reach::AllLocal })).unwrap();
+            cx.model[Policy].choose(&None, preset(Level::Free)).unwrap();
+            cx.model[Policy].choose(&Some(project(1)), PolicyChange::Reach(PolicyReach { role: TAB, reach: Reach::AllLocal })).unwrap();
             // The project says no to one thing itself.
-            cx.model.policy.choose(&Some(project(1)), PolicyChange::Act(PolicyAct { role: TAB, act: Act::Quit, decision: Decision::Deny })).unwrap();
+            cx.model[Policy].choose(&Some(project(1)), PolicyChange::Act(PolicyAct { role: TAB, act: Act::Quit, decision: Decision::Deny })).unwrap();
             (1..=3).for_each(|n| begins(cx, agent(n), by_user(role(n), 1)).unwrap());
         });
         let mut window = desk.window();
@@ -196,10 +196,10 @@ fn what_cant_be_read_never_allows_more() {
                     let row = a_row(&desk, "policy", &key(place));
                     assert!(!unread.contains(&place) || row == Some(unreadable.to_string()), "{what}");
                     // (the same as what the protocol says that one choice does)
-                    let mut want = desk.model().policy.set().clone();
+                    let mut want = desk.model()[Policy].set().clone();
                     want.change(place.map(project).as_ref(), allow.change.clone()).unwrap();
                     desk.asks(&mut window, allow);
-                    assert_eq!((desk.answer(&mut window), desk.model().policy.set()), (Done, &want), "{what}");
+                    assert_eq!((desk.answer(&mut window), desk.model()[Policy].set()), (Done, &want), "{what}");
                     if unread.remove(&place) && unread.is_empty() && place == Some(1) {
                         was_opened += 1;
                         for (n, (now, before)) in (1..).zip(now(&desk).iter().zip(&before)) {
@@ -212,7 +212,7 @@ fn what_cant_be_read_never_allows_more() {
                     }
                 }
             }
-            assert_eq!(desk.model().policy.unread(), unread.iter().map(|place| place.map(project)).collect(), "{what}");
+            assert_eq!(desk.model()[Policy].unread(), unread.iter().map(|place| place.map(project)).collect(), "{what}");
             for place in &unread {
                 assert_eq!(a_row(&desk, "policy", &key(*place)), Some(unreadable.to_string()), "nothing is written over it: {what}");
             }
@@ -224,7 +224,7 @@ fn what_cant_be_read_never_allows_more() {
                 assert_eq!(now.act(Act::Quit), if denies { Decision::Deny } else { Decision::Ask }, "what the project denies stays denied: {what}");
             }
             if unread.contains(&None) {
-                assert_eq!(desk.model().policy.everywhere(), &Rules::unread(), "scripts ask, too: {what}");
+                assert_eq!(desk.model()[Policy].everywhere(), &Rules::unread(), "scripts ask, too: {what}");
             }
         }
     }
@@ -254,7 +254,7 @@ fn what_a_refusal_names_lifts_it() {
             desk.hears(&mut window);
         }
         desk.runs(&mut client, "set a 1");
-        assert_eq!((desk.answer(&mut client), desk.model().probe.row("a")), (Done, Some("1")), "{unread:?}");
+        assert_eq!((desk.answer(&mut client), desk.model()[Probe].row("a")), (Done, Some("1")), "{unread:?}");
     }
 }
 
@@ -849,8 +849,8 @@ fn a_change_holds_for_whatever_waits() {
             let mut window = desk.window();
             let mut client = desk.agent(1, Level::Free);
             desk.does(|cx| {
-                cx.model.probe.set("lost.c", "npm");
-                cx.model.probe.set("a", "0");
+                cx.model[Probe].set("lost.c", "npm");
+                cx.model[Probe].set("a", "0");
             });
             if waits == "for a place" {
                 (0..4).for_each(|n| _ = desk.runs(&mut window, &format!("look other {n}")));
@@ -875,7 +875,7 @@ fn a_change_holds_for_whatever_waits() {
                 desk.says(&client, &ClientMessage::Command(Request { id, command: a_script(script) }));
                 // (what was refused before stays refused)
                 let want = if restored && !asks { Pending } else { Refused(ErrorCode::NotPermitted) };
-                assert_eq!((desk.answer(&mut client), desk.model().probe.row("a")), (want, Some("0")), "{waits}, {restored}");
+                assert_eq!((desk.answer(&mut client), desk.model()[Probe].row("a")), (want, Some("0")), "{waits}, {restored}");
                 continue;
             }
             match waits {
@@ -897,7 +897,7 @@ fn a_change_holds_for_whatever_waits() {
             if !asks {
                 assert_eq!(desk.heard(&mut client), [want], "{waits}, {restored}");
             }
-            assert_eq!(desk.model().probe.row("a"), Some(if restored && !asks { "1" } else { "0" }), "{waits}");
+            assert_eq!(desk.model()[Probe].row("a"), Some(if restored && !asks { "1" } else { "0" }), "{waits}");
         }
     }
 }
@@ -1047,7 +1047,7 @@ fn what_v1_saved_is_taken_over() {
         desk.there.0.borrow_mut().store.clear();
         desk.there.commit(&[matrix::imported(&file)], Lasts::PowerCut).unwrap();
         desk.restart(Ends::Killed);
-        assert_eq!(desk.model().policy.everywhere(), &matrix::v1::rights::Settings::read(&file).policy(), "{file}");
+        assert_eq!(desk.model()[Policy].everywhere(), &matrix::v1::rights::Settings::read(&file).policy(), "{file}");
         assert_eq!(desk.there.0.borrow().notes, Vec::<String>::new());
     }
 }
@@ -1070,7 +1070,7 @@ fn what_doesnt_follow_is_seen() {
         let mut desk = Desk::new();
         desk.does(|cx| begins(cx, agent(1), by_user(TAB, 1)).unwrap());
         desk.core.check();
-        let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| desk.does(|cx| breaks(&mut cx.model.policy)))).expect_err(what);
+        let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| desk.does(|cx| breaks(&mut cx.model[Policy])))).expect_err(what);
         let seen = seen.downcast_ref::<String>().map(String::as_str).or(seen.downcast_ref::<&str>().copied()).unwrap();
         assert!(seen.contains(what), "{what}: {seen}");
         // (it would look once more)

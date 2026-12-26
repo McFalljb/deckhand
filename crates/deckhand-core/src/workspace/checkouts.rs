@@ -21,7 +21,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    For, Shown, folders,
+    For, Shown, Workspace, folders,
     git::{Checkout, Lacks, Repository},
     reach,
     roots::viewer,
@@ -92,7 +92,7 @@ impl Known {
 
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     let now = cx.unit();
-    cx.model.workspace.repositories.change_each(|common, known| {
+    cx.model[Workspace].repositories.change_each(|common, known| {
         if common.way_to(place).is_some() || known.checkouts.iter().any(|it| it.folder.way_to(place).is_some()) {
             known.rounds.changed = Some(now);
         }
@@ -100,7 +100,7 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
 }
 /// A tree shows its own folder again once the checkout that it showed surely isn't one any more.
 pub fn drop_lost(cx: &mut Cx<'_>) {
-    let (it, homes) = (&cx.model.workspace, cx.model.engine.homes());
+    let (it, homes) = (&cx.model[Workspace], cx.model.engine.homes());
     let is_lost = |base: &Place, shown: &Shown| {
         let Some(looked) = it.looked(base).filter(|looked| it.is_git_sure(base) && looked.is.is_some()) else { return false };
         let Some((_, common)) = &looked.git.of else { return true };
@@ -108,7 +108,7 @@ pub fn drop_lost(cx: &mut Cx<'_>) {
         known.is_some() && !it.on_record(homes, base).any(|it| it.folder == shown.folder)
     };
     let lost: Vec<_> = it.trees.iter().filter(|((_, base), shown)| is_lost(base, shown)).map(|(key, _)| key.clone()).collect();
-    lost.iter().for_each(|key| drop(cx.model.workspace.trees.remove(key)));
+    lost.iter().for_each(|key| drop(cx.model[Workspace].trees.remove(key)));
 }
 
 // ---- looking
@@ -120,7 +120,7 @@ pub fn next(it: &super::Workspace) -> Option<Moment> {
 /// to it.
 pub fn begin(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     let repositories: BTreeSet<Place> = it.repositories.iter().filter(|(_, known)| known.rounds.next().is_some_and(|at| at <= now)).map(|(common, _)| common.clone()).collect();
     if repositories.is_empty() {
         return;
@@ -130,13 +130,13 @@ pub fn begin(cx: &mut Cx<'_>) {
     let looks = folders::Looks::at(cx, folders, repositories.clone());
     let sent = folders::begin(cx, looks).is_ok().then(|| (cx.unit(), now));
     for common in &repositories {
-        let known = cx.model.workspace.repositories.change(common).expect("just seen");
+        let known = cx.model[Workspace].repositories.change(common).expect("just seen");
         known.rounds.begin(sent, now.after(GAP));
     }
 }
 /// Somebody wants to know what these repositories have now. A look that is under way says it, if nothing changed since it began.
 pub fn want(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
-    cx.model.workspace.repositories.change_each(|common, known| {
+    cx.model[Workspace].repositories.change_each(|common, known| {
         if which(common) {
             known.rounds.want();
         }
@@ -144,13 +144,13 @@ pub fn want(cx: &mut Cx<'_>, which: impl Fn(&Place) -> bool) {
     begin(cx);
 }
 fn repository_of<'a>(cx: &'a Cx<'_>, base: &Place) -> Option<(&'a Place, &'a Known)> {
-    let (_, common) = cx.model.workspace.looked(base)?.git.of.as_ref()?;
-    Some((common, cx.model.workspace.repositories.get(common)?))
+    let (_, common) = cx.model[Workspace].looked(base)?.git.of.as_ref()?;
+    Some((common, cx.model[Workspace].repositories.get(common)?))
 }
 /// What is known of the repository of this folder is only moments old.
 fn is_new(cx: &Cx<'_>, base: &Place) -> bool {
     let is_new = |known: &Known| known.lacks != Some(Lacks::Unread) && known.rounds.is_new(cx.now().mono, GAP);
-    cx.model.workspace.is_git_sure(base) && repository_of(cx, base).is_some_and(|(_, known)| is_new(known))
+    cx.model[Workspace].is_git_sure(base) && repository_of(cx, base).is_some_and(|(_, known)| is_new(known))
 }
 
 /// Whoever waits to hear what the repository of a folder has now.
@@ -173,10 +173,10 @@ impl Wants {
     }
     /// What they waited for has come. Whether they wait on, since only now it is known which repository it is.
     fn goes_on(&mut self, cx: &mut Cx<'_>) -> bool {
-        self.base = cx.model.workspace.real_name(&self.base);
+        self.base = cx.model[Workspace].real_name(&self.base);
         let Some(common) = repository_of(cx, &self.base).map(|(common, _)| common.clone()).filter(|now| self.of.as_ref() != Some(now)) else { return false };
         want(cx, |it| *it == common);
-        let looks = cx.model.workspace.repositories.get(&common).and_then(|known| known.rounds.still(known.rounds.looks));
+        let looks = cx.model[Workspace].repositories.get(&common).and_then(|known| known.rounds.still(known.rounds.looks));
         (self.from, self.of) = (looks.map_or(cx.unit(), |(began, _)| began), Some(common));
         true
     }
@@ -202,12 +202,12 @@ pub fn usual_base(cx: &Cx<'_>) -> Option<Place> {
 }
 /// That of the caller's own session.
 pub fn own_base(cx: &Cx<'_>) -> Option<Place> {
-    cx.model.workspace.open.get(&cx.at().1?).map(|it| it.folder.clone())
+    cx.model[Workspace].open.get(&cx.at().1?).map(|it| it.folder.clone())
 }
 fn base_of(cx: &Cx<'_>, named: Option<&FileArg>) -> Result<Place, Refusal> {
     let usual = usual_base(cx);
     match named {
-        Some(named) => cx.place(named, usual.as_ref()).map(|place| cx.model.workspace.real_name(&place)),
+        Some(named) => cx.place(named, usual.as_ref()).map(|place| cx.model[Workspace].real_name(&place)),
         None => usual.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "No project is chosen. Name a folder.")),
     }
 }
@@ -271,7 +271,7 @@ impl Step for HasSaid {
         reach(cx.model, cx.caller, &self.base, For::List)?;
         let why = came.as_ref().err().cloned();
         if let Ok(said) = came
-            && let Some(known) = cx.model.workspace.repositories.change(&self.common).filter(|known| known.is == Some(self.is))
+            && let Some(known) = cx.model[Workspace].repositories.change(&self.common).filter(|known| known.is == Some(self.is))
         {
             known.said(said, self.after);
         }
@@ -294,7 +294,7 @@ impl Known {
 }
 /// `why`: git was asked, and said nothing.
 fn reply(cx: &mut Cx<'_>, base: &Place, why: Option<&Refusal>) -> Result<WorktreeListReply, Refusal> {
-    let is_sure = cx.model.workspace.is_git_sure(base);
+    let is_sure = cx.model[Workspace].is_git_sure(base);
     let Some((_, known)) = repository_of(cx, base) else {
         let named = cx.see().named(base);
         return Err(match is_sure {
@@ -326,11 +326,11 @@ fn reply(cx: &mut Cx<'_>, base: &Place, why: Option<&Refusal>) -> Result<Worktre
 /// gets no others.)
 pub fn told(model: &Model, who: &Caller, base: &Place) -> Vec<Place> {
     let is_elsewhere = is_elsewhere(who);
-    model.workspace.others_of(model.engine.homes(), base).filter(|it| !(is_elsewhere && it.guarded)).map(|it| it.folder.clone()).collect()
+    model[Workspace].others_of(model.engine.homes(), base).filter(|it| !(is_elsewhere && it.guarded)).map(|it| it.folder.clone()).collect()
 }
 /// Those of the repository of this folder, as its last look had them.
 pub fn rows(see: &See<'_>, base: &Place) -> Vec<WorktreeRow> {
-    let it = &see.model.workspace;
+    let it = &see.model[Workspace];
     let of = it.looked(base).and_then(|it| it.git.of.as_ref());
     let Some((common, known)) = of.and_then(|(_, common)| Some((common, it.repositories.get(common)?))) else { return vec![] };
     let bare = known.says.bare.clone().map(|git| Checkout::bare(common.clone(), git));
@@ -350,15 +350,15 @@ impl Handle for FileTreeSetRoot {
     /// Of what somebody chooses for one folder only the last counts, also over an answer that comes late.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let base = base_of(cx, self.base.as_ref())?;
-        let it = &cx.model.workspace;
+        let it = &cx.model[Workspace];
         if it.project_at(&base).is_none() && !it.open.iter().any(|(_, it)| it.folder == base) {
             return Err(Refusal::new(ErrorCode::BadArguments, "`base` has to be a project's or a session's own folder."));
         }
-        let path = self.path.map(|path| cx.place(&path, Some(&base))).transpose()?.map(|path| cx.model.workspace.real_name(&path));
+        let path = self.path.map(|path| cx.place(&path, Some(&base))).transpose()?.map(|path| cx.model[Workspace].real_name(&path));
         let key = (tree::whose(cx)?, base.clone());
-        cx.model.workspace.wishes.remove(&key);
+        cx.model[Workspace].wishes.remove(&key);
         let Some(path) = path.filter(|path| *path != base) else {
-            cx.model.workspace.trees.remove(&key);
+            cx.model[Workspace].trees.remove(&key);
             tree::settle(cx);
             return Ok(Done {}.into());
         };
@@ -367,7 +367,7 @@ impl Handle for FileTreeSetRoot {
         }
         let wish = cx.unit();
         let wants = Wants::new(cx, base)?;
-        cx.model.workspace.wishes.insert(key, wish);
+        cx.model[Workspace].wishes.insert(key, wish);
         cx.wait(on::word(wants.left(cx)), Shows { wants, path, wish })
     }
 }
@@ -382,7 +382,7 @@ impl Step for Shows {
     type Reply = Done;
     fn go_on(mut self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
         let key = (viewer(cx.caller), self.wants.base.clone());
-        if cx.model.workspace.wishes.get(&key) != Some(&self.wish) {
+        if cx.model[Workspace].wishes.get(&key) != Some(&self.wish) {
             return Err(Refusal::new(ErrorCode::Stale, "Something else was chosen for this folder meanwhile."));
         }
         came?;
@@ -392,7 +392,7 @@ impl Step for Shows {
         if !may_show(cx, &self.wants.base, &self.path) {
             return Err(Refusal::new(ErrorCode::NotFound, "That is no other checkout of this project's repository. Only a project at the top of its repository shows them."));
         }
-        cx.model.workspace.wishes.remove(&key);
+        cx.model[Workspace].wishes.remove(&key);
         shows(cx, self.wants.base, self.path)
     }
 }
@@ -401,7 +401,7 @@ fn may_show(cx: &Cx<'_>, base: &Place, path: &Place) -> bool {
     told(cx.model, cx.caller, base).contains(path)
 }
 fn shows(cx: &mut Cx<'_>, base: Place, path: Place) -> Outcome<Done> {
-    let trees = &mut cx.model.workspace.trees;
+    let trees = &mut cx.model[Workspace].trees;
     let whose = viewer(cx.caller);
     let last = trees.iter().map(|(_, it)| it.at.get()).max().unwrap_or_default();
     trees.insert((whose.clone(), base), Shown { folder: path.clone(), at: Count::new(last + 1).unwrap_or(Count::MAX) });

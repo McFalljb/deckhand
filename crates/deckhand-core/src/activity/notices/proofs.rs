@@ -23,6 +23,7 @@ use crate::{
         tokens::{Gets, Token},
     },
     policy::{self, Origin, StartedBy},
+    probe::Probe,
 };
 
 fn rings(desk: &mut Desk, notice: Notice) {
@@ -132,7 +133,7 @@ fn the_newest_of_a_session_or_a_job_takes_the_place_of_its_last_one() {
     let mut window = desk.window();
     let job = |title: &str, job: &str, ended| Notice { job: Some(job.parse().unwrap()), ended: Some(ended), ..Notice::new(NoticeKind::Job, title) };
     let (finished, waiting) = (NoticeKind::Finished, NoticeKind::Waiting);
-    desk.does(|cx| cx.model.probe.set("listens", "yes"));
+    desk.does(|cx| cx.model[Probe].set("listens", "yes"));
     let almost = REPLACES - Duration::from_millis(1);
     for (after, notice, then) in [
         (Duration::ZERO, of_session(finished, "1", 1), &["1*"][..]),
@@ -156,15 +157,15 @@ fn the_newest_of_a_session_or_a_job_takes_the_place_of_its_last_one() {
         assert_eq!(titles(&mut desk, &mut window), then);
     }
     // Whoever plays a sound does it for the first of a kind, and not again a moment later.
-    assert_eq!(desk.model().probe.live("rang"), Some("Finished\nFinished again\nWaiting\nWaiting\nWaiting\nJob\nJob\nJob\nJob again\nFinished\nFinished"));
+    assert_eq!(desk.model()[Probe].live("rang"), Some("Finished\nFinished again\nWaiting\nWaiting\nWaiting\nJob\nJob\nJob\nJob again\nFinished\nFinished"));
 
     let mut desk = Desk::new();
     let mut window = desk.window();
     let (mut notes, mut clock) = (plugin(&mut desk, "notes"), plugin(&mut desk, "clock"));
     let session = SessionId::here(1);
     desk.does(|cx| {
-        cx.model.probe.set_live("stand-in", "");
-        cx.model.probe.show(ViewName::Sessions, Some(a_session(session)));
+        cx.model[Probe].set_live("stand-in", "");
+        cx.model[Probe].show(ViewName::Sessions, Some(a_session(session)));
     });
     rings(&mut desk, of_session(finished, "its own", 1));
     for (is_later, title) in [(false, "of notes"), (false, "of clock"), (true, "of notes again")] {

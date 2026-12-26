@@ -1,6 +1,7 @@
 //! The one end of each request, and who comes back for it.
 
 use super::*;
+use crate::probe::Probe;
 
 #[test]
 fn after_a_kill_every_request_has_one_true_end() {
@@ -194,7 +195,7 @@ fn what_a_program_only_waits_for_ends_with_it() {
 fn a_question_stays_when_the_program_that_asked_has_ended() {
     let mut desk = Desk::new();
     let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
-    desk.does(|cx| cx.model.probe.set("lost", "npm"));
+    desk.does(|cx| cx.model[Probe].set("lost", "npm"));
     let id = desk.runs(&mut agent, "set a 1; bell Done");
     desk.hangs_up(&agent);
     let (ask, _, token) = desk.question(&mut window).unwrap();
@@ -219,7 +220,7 @@ fn what_a_program_left_behind_goes_with_its_token() {
             desk.agent(1, Level::Free)
         };
         desk.does(|cx| (0..places).for_each(|n| probe::begin(cx, &format!("n{n}."), "").unwrap()));
-        desk.does(|cx| cx.model.probe.set("lost.r", "npm"));
+        desk.does(|cx| cx.model[Probe].set("lost.r", "npm"));
         desk.runs(&mut program, "act q");
         desk.runs(&mut program, "of r; act r");
         desk.hangs_up(&program);
@@ -258,7 +259,7 @@ fn a_client_with_nothing_to_come_back_for_is_forgotten_at_once() {
     for (script, reads, stays) in [("set a 1", true, false), ("set a 1", false, true), ("wait", true, true), ("of lost; set a 1", true, true)] {
         let mut desk = Desk::new();
         let mut agent = desk.agent(1, Level::Free);
-        desk.does(|cx| cx.model.probe.set("lost.lost", "x"));
+        desk.does(|cx| cx.model[Probe].set("lost.lost", "x"));
         let id = desk.runs(&mut agent, script);
         if reads {
             desk.hears(&mut agent);
@@ -292,7 +293,7 @@ pub fn of_too_many_that_are_away_the_first_goes() {
 fn a_full_disk_keeps_nobody() {
     let mut desk = Desk::new();
     let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
-    desk.does(|cx| cx.model.probe.set("lost.x", "npm"));
+    desk.does(|cx| cx.model[Probe].set("lost.x", "npm"));
     desk.runs(&mut agent, "set b 1");
     desk.runs(&mut agent, "of x; set a 1");
     desk.hears(&mut window);
@@ -325,9 +326,9 @@ pub fn nothing_is_kept_of_a_client_that_doesnt_come_back() {
     let mut desk = Desk::new();
     desk.is_needed();
     let mut agent = desk.agent(1, Level::Free);
-    desk.does(|cx| cx.model.probe.set("lost", "x"));
+    desk.does(|cx| cx.model[Probe].set("lost", "x"));
     desk.runs(&mut agent, "set a 1");
-    desk.does(|cx| cx.model.probe.unset("lost"));
+    desk.does(|cx| cx.model[Probe].unset("lost"));
     desk.runs(&mut agent, "act x; set b 1");
     desk.leaves(&agent);
     desk.later(crate::limits::CLIENT_WAIT);

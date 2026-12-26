@@ -148,7 +148,7 @@ pub fn note(cx: &mut Cx<'_>, found: &Found, all: bool) {
     // (first: what was found just now can be about to become a project)
     forget_facts(cx);
     let began = found.began;
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     for (asked, saw) in &found.folders {
         let is_newer = |it: &Workspace, at: &Place| it.looked.get(at).is_some_and(|known| known.at > began);
         if is_newer(it, asked) || it.names.get(asked).is_some_and(|known| known.at > began) {
@@ -198,13 +198,13 @@ pub fn note(cx: &mut Cx<'_>, found: &Found, all: bool) {
 fn forget_facts(cx: &mut Cx<'_>) {
     /// More than that, and those go that nobody has. (v1: `WT_WHERE_MAX`)
     const MORE: usize = 256;
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     if it.looked.len() <= it.projects.len() + it.open.len() + it.recent.len() + it.talks.len() + MORE {
         return;
     }
     let mut had = known(it);
     had.extend(it.names.iter().filter(|(name, _)| had.contains(name)).map(|(_, leads)| leads.to.clone()).collect::<Vec<_>>());
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     it.looked.remove_each(|folder, _| !had.contains(folder));
     it.names.remove_each(|_, leads| !had.contains(&leads.to));
     let used: BTreeSet<Place> = it.looked.iter().filter_map(|(_, it)| it.git.of.as_ref().map(|(_, common)| common.clone())).collect();
@@ -225,7 +225,7 @@ pub fn begin(cx: &mut Cx<'_>, looks: Looks) -> Result<(), Refusal> {
 }
 /// Looks at all folders that somebody has. `ends`: the scan of that reading, which had this end.
 pub fn looks(cx: &mut Cx<'_>, ends: Option<(Reading, Result<(), Refusal>)>) -> Result<(), Refusal> {
-    let looks = Looks::at(cx, known(&cx.model.workspace), BTreeSet::new());
+    let looks = Looks::at(cx, known(&cx.model[Workspace]), BTreeSet::new());
     cx.begin(on::work(looks.clone()), LooksAt { looks, all: true, ends })
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -246,7 +246,7 @@ impl Step for LooksAt {
         checkouts::is_over(cx, &self.looks);
         if let Some((reading, end)) = self.ends {
             checkouts::want(cx, |_| true);
-            if let Some(scan) = cx.model.workspace.scan.change(&()).filter(|scan| scan.reading == reading) {
+            if let Some(scan) = cx.model[Workspace].scan.change(&()).filter(|scan| scan.reading == reading) {
                 scan.running = false;
             }
             cx.end(&end.and(failed.map_or_else(|| found.is_whole(), Err)), |step: &Rescans| step.0 == reading);
@@ -279,14 +279,14 @@ pub struct Scan {
 /// and there is no folder to look at. Then no worker is sent.
 fn scans(cx: &mut Cx<'_>) -> Result<Option<Reading>, Refusal> {
     let now = cx.now().mono;
-    if let Some(scan) = cx.model.workspace.scan.get(&()).filter(|scan| scan.running && now.since(scan.at) <= SCAN_WAIT) {
+    if let Some(scan) = cx.model[Workspace].scan.get(&()).filter(|scan| scan.running && now.since(scan.at) <= SCAN_WAIT) {
         return Ok(Some(scan.reading));
     }
     let reading = super::reads(cx);
-    cx.model.workspace.scan.insert((), Scan { reading, at: now, running: true });
+    cx.model[Workspace].scan.insert((), Scan { reading, at: now, running: true });
     if !ABOVE_FOLDERS.iter().any(|it| it.reads_again(cx, reading)) {
-        if known(&cx.model.workspace).is_empty() {
-            cx.model.workspace.scan.insert((), Scan { reading, at: now, running: false });
+        if known(&cx.model[Workspace]).is_empty() {
+            cx.model[Workspace].scan.insert((), Scan { reading, at: now, running: false });
             return Ok(None);
         }
         // (the folders are looked at all the same)
@@ -297,11 +297,11 @@ fn scans(cx: &mut Cx<'_>) -> Result<Option<Reading>, Refusal> {
 pub fn look_at_all(cx: &mut Cx<'_>) {
     // (without room, the next one who comes begins it)
     if scans(cx).is_err() {
-        cx.model.workspace.scan.remove(&());
+        cx.model[Workspace].scan.remove(&());
     }
 }
 pub fn glance(cx: &mut Cx<'_>) {
-    let last = cx.model.workspace.scan.get(&()).map(|scan| scan.at);
+    let last = cx.model[Workspace].scan.get(&()).map(|scan| scan.at);
     if last.is_none_or(|last| cx.now().mono.since(last) >= BETWEEN) {
         look_at_all(cx);
     }
@@ -335,7 +335,7 @@ impl Step for Rescans {
 pub fn opened_alone(cx: &mut Cx<'_>, folder: &Place) {
     // (without room, the next look at everything finds it)
     let _ = look_at(cx, folder);
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     if it.projects.iter().any(|(_, project)| !project.forgotten && project.folder.way_to(folder).is_some()) {
         return;
     }
@@ -348,10 +348,10 @@ pub fn opened_alone(cx: &mut Cx<'_>, folder: &Place) {
 }
 /// This is a project's folder now, or the checkout that is shown for it: nothing in it was opened by itself.
 pub fn is_project_now(cx: &mut Cx<'_>, folder: &Place) {
-    cx.model.workspace.recent.remove_each(|recent, _| folder.way_to(recent).is_some());
+    cx.model[Workspace].recent.remove_each(|recent, _| folder.way_to(recent).is_some());
 }
 pub fn recent(see: &See<'_>) -> Vec<RecentFolder> {
-    let it = &see.model.workspace;
+    let it = &see.model[Workspace];
     let mut all: Vec<_> = it.recent.iter().collect();
     all.sort_by_key(|(_, at)| std::cmp::Reverse(**at));
     all.into_iter().map(|(folder, _)| RecentFolder { folder: see.file(folder), name: Line::cleaned(folder.name()), missing: it.is_there(folder) == Some(false) }).collect()
@@ -359,14 +359,14 @@ pub fn recent(see: &See<'_>) -> Vec<RecentFolder> {
 impl Handle for WorkspaceForget {
     /// Its texts stay open. Only whoever sits here can still save them then.
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
-        let folder = cx.model.workspace.real_name(&cx.place(&self.path, None).ok()?);
-        cx.model.workspace.recent.get(&folder)?;
+        let folder = cx.model[Workspace].real_name(&cx.place(&self.path, None).ok()?);
+        cx.model[Workspace].recent.get(&folder)?;
         unsaved_in(cx, &folder)
     }
     /// One that isn't there is forgotten already.
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let folder = cx.model.workspace.real_name(&cx.place(&self.path, None)?);
-        let it = &mut cx.model.workspace;
+        let folder = cx.model[Workspace].real_name(&cx.place(&self.path, None)?);
+        let it = &mut cx.model[Workspace];
         if it.listed_at(&folder).is_some() {
             return Err(Refusal::new(ErrorCode::WrongKind, "That is a project, and no recent folder. Take the project off the list instead."));
         }
@@ -379,7 +379,7 @@ impl Handle for WorkspaceForget {
 
 /// Why this folder can't be a project. (v1: `commands.odin:1616`)
 pub fn no_project(cx: &Cx<'_>, is: &There) -> Result<(), Refusal> {
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     if it.own.iter().any(|((of, folder), ())| *of == Held::Chats && *folder == is.real) {
         return Err(Refusal::new(ErrorCode::WrongKind, "Chats run in that folder. They have their own place in the list."));
     }

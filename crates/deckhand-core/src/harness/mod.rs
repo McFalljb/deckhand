@@ -73,7 +73,7 @@ pub enum News {
 impl Domain for Harnesses {
     /// (Of a program from before the machine was started anew it is certain only now.)
     fn start(cx: &mut Cx<'_>) {
-        let begins = cx.model.harness.started.iter().filter_map(|(_, row)| Some(row.begins.as_ref()?.child));
+        let begins = cx.model[Harnesses].started.iter().filter_map(|(_, row)| Some(row.begins.as_ref()?.child));
         let gone: Vec<_> = begins.filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
         // (a loss is told with the name of its harness)
         composer::start(cx);
@@ -87,15 +87,18 @@ impl Domain for Harnesses {
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         composer::hear(cx, news);
-        match news {
-            model::News::Activity(activity::News::Saw { agent, seen }) => {
+        match news.of() {
+            Some(activity::News::Saw { agent, seen }) => {
                 if let Some(it) = &seen.conversation {
                     started::is_in(cx, *agent, &it.conversation);
                 }
             }
-            model::News::Launches(launch::News::Runs { child, .. }) => started::runs(cx, *child),
-            model::News::Launches(launch::News::Gone(gone)) => started::sweeps(cx, &[*gone]),
-            model::News::Activity(activity::News::Gone(_)) => started::sweeps(cx, &[]),
+            Some(activity::News::Gone(_)) => started::sweeps(cx, &[]),
+            _ => {}
+        }
+        match news.of() {
+            Some(launch::News::Runs { child, .. }) => started::runs(cx, *child),
+            Some(launch::News::Gone(gone)) => started::sweeps(cx, &[*gone]),
             _ => {}
         }
     }
@@ -109,7 +112,7 @@ impl Domain for Harnesses {
 /// whoever sees that files or versions change says it.
 pub fn needs(model: &Model, agent: AgentId, offer: OfferKind) -> Option<bool> {
     #[cfg(test)]
-    return model.probe.row(&format!("needs {offer:?} {agent}")).map(|how| how == "restart");
+    return model[crate::probe::Probe].row(&format!("needs {offer:?} {agent}")).map(|how| how == "restart");
     #[cfg(not(test))]
     {
         let _ = (model, agent, offer);

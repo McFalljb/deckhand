@@ -21,7 +21,7 @@ use super::{
     Cx, Own,
     io::{Io, ProcessId},
 };
-use crate::{model::Model, policy};
+use crate::model::Model;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Token {
@@ -150,10 +150,10 @@ impl Own {
 pub(crate) struct Given<'a>(pub &'a Model);
 impl Holds for Given<'_> {
     fn agent(&self, agent: &AgentId) -> Result<&AgentRights, Option<&Stranded>> {
-        policy::stands(self.0, agent)
+        (self.0.above().rights.stands)(self.0, agent)
     }
     fn everywhere(&self) -> &Policy {
-        self.0.policy.everywhere()
+        (self.0.above().rights.everywhere)(self.0)
     }
     fn plugin(&self, plugin: &PluginId) -> Option<&[PluginCapability]> {
         self.0.engine.tokens.iter().find_map(|(_, token)| match (&token.caller, &token.gets) {

@@ -21,7 +21,7 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::{engine::testing::holder::Ran, launch::to_end::Ending};
+use crate::{engine::testing::holder::Ran, launch::to_end::Ending, probe::Probe};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
@@ -89,7 +89,7 @@ impl Seen {
     fn new(keeps: bool) -> Self {
         let mut desk = desk();
         if keeps {
-            desk.does(|cx| cx.model.probe.set("keeps", "1"));
+            desk.does(|cx| cx.model[Probe].set("keeps", "1"));
         }
         let user = desk.window();
         Self {
@@ -108,7 +108,7 @@ impl Seen {
         }
     }
     fn has(&self, row: &str) -> Option<ChildKey> {
-        self.desk.model().probe.row(row).map(|key| ChildKey::new(key.parse().unwrap()).unwrap())
+        self.desk.model()[Probe].row(row).map(|key| ChildKey::new(key.parse().unwrap()).unwrap())
     }
     fn of_tab(&self, n: usize) -> Vec<ChildKey> {
         [format!("child.{n}"), format!("next.{n}")].iter().filter_map(|row| self.has(row)).collect()
@@ -149,7 +149,7 @@ impl Seen {
     /// A tab that is started again has its old program, or how that ended, until the new one runs. `heard_of`: the first word of
     /// each in this step.
     fn old_ones_stay(&mut self, then: Then, heard_of: &BTreeMap<ChildKey, String>) {
-        let stands: BTreeMap<_, _> = self.desk.model().launch.starts.iter().map(|(child, start)| (*child, start.how)).collect();
+        let stands: BTreeMap<_, _> = self.desk.model()[Launches].starts.iter().map(|(child, start)| (*child, start.how)).collect();
         // (a new core has what the drive has)
         if !matches!(then, Closes(_) | CoreDies(_) | PowerGoes) {
             let holder = &self.desk.there.0.borrow().holder;
@@ -223,7 +223,7 @@ impl World for Seen {
             Closes(n) => {
                 let all = self.of_tab(n);
                 self.desk.does(|cx| {
-                    ["child", "next"].iter().for_each(|row| cx.model.probe.unset(&format!("{row}.{n}")));
+                    ["child", "next"].iter().for_each(|row| cx.model[Probe].unset(&format!("{row}.{n}")));
                     all.into_iter().for_each(|child| let_go(cx, child));
                 });
             }
@@ -317,7 +317,7 @@ impl World for Seen {
         let ran: BTreeMap<_, _> = world.holder.ran.iter().map(|it| (it.key, it)).collect();
         assert_eq!(ran.len(), world.holder.ran.len(), "one start, and two programs");
         assert!(!ran.keys().any(|child| self.never_ran.contains(child)), "somebody was told that it never ran");
-        for (child, start) in model.launch.starts.iter() {
+        for (child, start) in model[Launches].starts.iter() {
             let good = start.token.as_ref().and_then(|it| tokens::get(model, it)).map(|it| &it.good);
             let is_for = |programs: &[ProcessId]| matches!(good, Some(Good::Inside(bound)) if bound.iter().eq(programs));
             assert!(
@@ -333,7 +333,7 @@ impl World for Seen {
         }
         for it in &world.holder.ran {
             let has_token = tokens::get(model, &tokens::hash(&secret(&it.launch))).is_some();
-            assert!(!has_token || model.launch.get(it.key).is_some(), "a token of a start that nobody wants");
+            assert!(!has_token || model[Launches].get(it.key).is_some(), "a token of a start that nobody wants");
         }
         for it in world.holder.ran.iter().filter(|it| it.runs) {
             let is_in = |table: &str| world.store.contains_key(&(table.into(), it.key.get().to_string()));
@@ -344,7 +344,7 @@ impl World for Seen {
         assert!(!world.holder.ran.iter().any(|it| it.runs && self.is_none.contains(&it.key)), "there is none, they say, and it runs");
         // Whoever wants a start has it, and nobody else.
         let owned = self.owned();
-        assert_eq!(model.launch.starts.iter().map(|(child, _)| *child).collect::<BTreeSet<_>>(), owned);
+        assert_eq!(model[Launches].starts.iter().map(|(child, _)| *child).collect::<BTreeSet<_>>(), owned);
         for child in owned {
             assert!(world.on_drive.contains_key(&("starts".into(), child.get().to_string())), "the holder was told, and the drive doesn't know of it");
         }
@@ -369,10 +369,10 @@ impl World for Seen {
         let all_ran = {
             let (world, model) = (self.desk.there.0.borrow(), self.desk.model());
             let holder = &world.holder;
-            let of = |runs: bool| model.launch.starts.iter().filter(|(_, it)| matches!(it.how, How::Runs(_)) == runs).map(|(child, _)| *child).collect::<BTreeSet<_>>();
+            let of = |runs: bool| model[Launches].starts.iter().filter(|(_, it)| matches!(it.how, How::Runs(_)) == runs).map(|(child, _)| *child).collect::<BTreeSet<_>>();
             let runs: BTreeSet<_> = holder.ran.iter().filter(|it| it.runs && !self.unknown.contains(&it.key)).map(|it| it.key).collect();
             assert_eq!(runs, of(true), "what runs is what somebody owns");
-            assert!(of(false).iter().all(|child| matches!(model.launch.get(*child).unwrap().how, How::Over(_))), "somebody waits for ever");
+            assert!(of(false).iter().all(|child| matches!(model[Launches].get(*child).unwrap().how, How::Over(_))), "somebody waits for ever");
             assert!(holder.starting().is_empty() && holder.over().iter().all(|child| owned.contains(child)), "the holder keeps something for nobody");
             assert!(world.jobs.is_empty() && self.waits.is_empty() && self.desk.owes_nothing(), "somebody still has something to do");
             // Of each it is certain by now, but where its holder took that along.
@@ -409,10 +409,10 @@ impl World for Seen {
             model.engine.epoch().to_string(),
             format!("{:?} {:?}", [self.of_tab(1), self.of_tab(2)], policy::rights_of(model, &AgentId::here(AGENT)).is_some()),
             format!("{:?} {:?} {:?} {:?} {:?}", self.waits.values(), self.told, self.never_ran, self.unknown, self.not_said),
-            format!("{:?}", model.launch.starts.iter().collect::<Vec<_>>()),
+            format!("{:?}", model[Launches].starts.iter().collect::<Vec<_>>()),
             format!(
                 "{:?}",
-                model.launch.endings.iter().map(|(child, it)| (child, if let Ending::Waits(until) = it { Ending::Waits(Moment(until.0.saturating_sub(now))) } else { *it })).collect::<Vec<_>>()
+                model[Launches].endings.iter().map(|(child, it)| (child, if let Ending::Waits(until) = it { Ending::Waits(Moment(until.0.saturating_sub(now))) } else { *it })).collect::<Vec<_>>()
             ),
             format!("{:?} {} {:?} {:?}", holder.instance(), holder.linked, holder.on_its_way(), holder.unsaid()),
             format!("{:?} {:?} {:?}", holder.starting(), holder.running(), holder.over()),

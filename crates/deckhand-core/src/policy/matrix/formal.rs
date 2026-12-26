@@ -314,14 +314,14 @@ fn what_the_proofs_read_of_the_presets_is_what_holds() {
     let mut room = Room::new(&[]);
     for (level, preset) in presets {
         room.sets(set(&json!(level), None));
-        let now = json!(room.desk.model().policy.everywhere());
+        let now = json!(room.desk.model()[crate::policy::Policy].everywhere());
         assert_eq!((&now["level"], &now["roles"], &now["scripts"]), (&json!(level), &preset["roles"], &preset["scripts"]));
     }
     for case in all(&dial["chosen"]) {
         let chosen = &case["chosen"];
         room.sets(set(&case["before"], None));
         room.sets(set(&chosen["preset"], Some(&chosen["role"]).filter(|it| !it.is_null()).map(is)));
-        let now = room.desk.model().policy.everywhere();
+        let now = room.desk.model()[crate::policy::Policy].everywhere();
         assert_eq!(json!(AgentRole::ALL.iter().map(|role| (*role, now.name(*role))).collect::<BTreeMap<_, _>>()), case["roles"], "{case}");
         assert_eq!((json!(now.level), json!(now.scripts)), (case["level"].clone(), presets[case["scripts"].as_str().expect("a level")]["scripts"].clone()), "{case}");
     }

@@ -20,6 +20,7 @@ use crate::engine::{
         disk::{Steps, real},
     },
 };
+use crate::probe::Probe;
 
 /// As a domain does it: it looks, decides, and names what it means. (docs/plans/rust-core-engine.md has it as the example.)
 #[derive(Debug, PartialEq)]
@@ -56,7 +57,7 @@ impl Step for IsAway {
     type Came = Result<Item, NotDone>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
-        cx.model.probe.set("put away", &came.map_or_else(|why| why.to_string(), |made| made.map_or_else(|not| format!("{:?}", not.why), |it| it.at.name().into())));
+        cx.model[Probe].set("put away", &came.map_or_else(|why| why.to_string(), |made| made.map_or_else(|not| format!("{:?}", not.why), |it| it.at.name().into())));
         Ok(Done {}.into())
     }
 }

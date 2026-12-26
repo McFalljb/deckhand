@@ -19,10 +19,8 @@ use serde_json::Value;
 
 use super::{Own, command::only_looks, links::Link, requests::Asked};
 use crate::{
-    activity,
     limits::{EVENTS_KEPT_BYTES_MAX, EVENTS_KEPT_MAX},
     model::Model,
-    sessions, toolset,
     views::{See, may_look, may_look_everywhere},
 };
 
@@ -130,9 +128,9 @@ impl About {
     }
     /// An agent is in its tab, a tab is of its session, and a session of its project.
     fn with_whose(mut self, model: &Model) -> Self {
-        self.agents.extend(self.tabs.iter().filter_map(|tab| activity::in_tab(model, *tab)));
-        self.sessions.extend(self.tabs.iter().filter_map(|tab| Some(model.sessions.tab(*tab).ok()?.session)));
-        self.projects.extend(self.sessions.iter().filter_map(|session| sessions::project_of(model, *session)));
+        self.agents.extend(self.tabs.iter().filter_map(|tab| (model.above().agents.in_tab)(model, *tab)));
+        self.sessions.extend(self.tabs.iter().filter_map(|tab| (model.above().tabs.session_of)(model, *tab)));
+        self.projects.extend(self.sessions.iter().filter_map(|session| (model.above().tabs.project_of)(model, *session)));
         self
     }
 }
@@ -157,7 +155,7 @@ impl Named {
 
 /// Which events somebody hears of, now or later.
 pub(super) fn hears<'a>(model: &'a Model, link: &'a Link) -> impl Fn(&Kept) -> bool + 'a {
-    let shows = See::over(model, link).map(|see| toolset::shows(see, model.engine.at(link.token).1, Reach::OwnSession));
+    let shows = See::over(model, link).map(|see| (model.above().bell.shows)(see, model.engine.at(link.token).1, Reach::OwnSession));
     move |kept| shows.as_ref().is_some_and(|shows| kept.is_for(model, link, shows))
 }
 impl Kept {
@@ -188,7 +186,7 @@ impl Kept {
         let about_them = tab.is_some_and(|tab| about.tabs.contains(&tab))
             || session.is_some_and(|session| about.sessions.contains(&session))
             || matches!(who, Caller::Agent { agent, .. } if about.agents.contains(agent));
-        let is_shown = || reaches && may_look_everywhere(&see) && about.agents.iter().all(|agent| activity::is_shown(&see, *agent));
+        let is_shown = || reaches && may_look_everywhere(&see) && about.agents.iter().all(|agent| (model.above().agents.is_shown)(&see, *agent));
         let may_hear = about.notice.as_ref().map_or_else(is_shown, |it| shows(it));
         wanted && !theirs && !about_them && may_hear
     }

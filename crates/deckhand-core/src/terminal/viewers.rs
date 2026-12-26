@@ -166,11 +166,11 @@ impl Terminals {
 pub fn attach(cx: &mut Cx<'_>, link: LinkId, it: TerminalAttach) {
     let TerminalAttach { tab, attach, formats, have } = it;
     leaves_tab(cx, link, tab);
-    let refusal = if cx.model.terminal.shown.get(&tab).is_none() {
+    let refusal = if cx.model[Terminals].shown.get(&tab).is_none() {
         Refusal::new(ErrorCode::NotFound, format!("There is no terminal in {tab}."))
     } else if let Some(whom) = For::of(cx.caller, &formats) {
         let (at, who) = ((link, cx.new_channel()), cx.caller.clone());
-        cx.model.terminal.viewers.insert(at, Viewer { tab, who, whom, asked: Some(attach), have, of: None, fits: None, has_keyboard: false, turn: 0 });
+        cx.model[Terminals].viewers.insert(at, Viewer { tab, who, whom, asked: Some(attach), have, of: None, fits: None, has_keyboard: false, turn: 0 });
         return tell(cx, at);
     } else {
         Refusal::new(ErrorCode::Unsupported, "Another machine or a browser has to be able to draw a terminal from text.")
@@ -181,7 +181,7 @@ pub fn detach(cx: &mut Cx<'_>, link: LinkId, it: TerminalDetach) {
     leaves_tab(cx, link, it.tab);
 }
 fn leaves_tab(cx: &mut Cx<'_>, link: LinkId, tab: TabId) {
-    let before = cx.model.terminal.viewers.iter().find(|((its, _), it)| *its == link && it.tab == tab).map(|(at, _)| *at);
+    let before = cx.model[Terminals].viewers.iter().find(|((its, _), it)| *its == link && it.tab == tab).map(|(at, _)| *at);
     if let Some(at) = before
         && let Some(attach) = leaves(cx, at).asked
     {
@@ -191,16 +191,16 @@ fn leaves_tab(cx: &mut Cx<'_>, link: LinkId, tab: TabId) {
 }
 /// Its link is gone.
 pub(super) fn went(cx: &mut Cx<'_>, link: LinkId) {
-    let its: Vec<_> = cx.model.terminal.viewers.iter().filter(|((of, _), _)| *of == link).map(|(at, _)| *at).collect();
-    cx.model.terminal.full.insert(link, ()); // nothing goes there any more
+    let its: Vec<_> = cx.model[Terminals].viewers.iter().filter(|((of, _), _)| *of == link).map(|(at, _)| *at).collect();
+    cx.model[Terminals].full.insert(link, ()); // nothing goes there any more
     its.into_iter().for_each(|at| _ = leaves(cx, at));
-    cx.model.terminal.panes.remove(&link);
-    cx.model.terminal.full.remove(&link);
+    cx.model[Terminals].panes.remove(&link);
+    cx.model[Terminals].full.remove(&link);
 }
 /// It looks no more. What it had typed is remembered: it can come back. If the room on its link was held for its picture, the
 /// others there have it now.
 fn leaves(cx: &mut Cx<'_>, at: At) -> Viewer {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let viewer = terminals.viewers.remove(&at).expect("whoever asks has looked");
     if let Some(told) = &viewer.of {
         let child = told.child;
@@ -221,15 +221,15 @@ fn is_gone(cx: &mut Cx<'_>, at: At) {
 /// There is nothing of this child any more, so nobody looks at it. In the same turn `goes_on` tells them so, or what their tab shows by
 /// now; if that is only starting, they wait for it.
 pub(super) fn ends(cx: &mut Cx<'_>, child: ChildKey) {
-    for at in cx.model.terminal.of(child) {
+    for at in cx.model[Terminals].of(child) {
         let viewer = Viewer { of: None, ..leaves(cx, at) };
-        cx.model.terminal.viewers.insert(at, viewer);
+        cx.model[Terminals].viewers.insert(at, viewer);
     }
 }
 
 /// Tells a viewer what its tab shows, if it doesn't know.
 fn tell(cx: &mut Cx<'_>, at: At) {
-    let terminals = &cx.model.terminal;
+    let terminals = &cx.model[Terminals];
     let Some(viewer) = terminals.viewers.get(&at).filter(|it| terminals.is_behind_its_tab(it)) else { return };
     let Some(child) = terminals.shown.get(&viewer.tab).map(|shown| shown.child) else { return is_gone(cx, at) };
     if viewer.child() == Some(child) {
@@ -237,29 +237,29 @@ fn tell(cx: &mut Cx<'_>, at: At) {
         return;
     }
     let (mut viewer, new) = if viewer.asked.is_some() {
-        (cx.model.terminal.viewers.remove(&at).expect("just there"), at)
+        (cx.model[Terminals].viewers.remove(&at).expect("just there"), at)
     } else {
         // (a frame that was for the other terminal can be on its way, so this one has a channel of its own)
         (leaves(cx, at), (at.0, cx.new_channel()))
     };
     let have = viewer.have.take();
-    let back = have.as_ref().and_then(|have| cx.model.terminal.screen_mut(child).expect("its tab shows it").typing.comes_back(&have.run));
+    let back = have.as_ref().and_then(|have| cx.model[Terminals].screen_mut(child).expect("its tab shows it").typing.comes_back(&have.run));
     let run = if back.is_some() { have.as_ref().expect("it is back").run.clone() } else { cx.random_secret().reveal()[..16].to_string() };
     if back.is_none() {
-        cx.model.terminal.screen_mut(child).expect("its tab shows it").typing.comes(run.clone());
+        cx.model[Terminals].screen_mut(child).expect("its tab shows it").typing.comes(run.clone());
     }
     let since = cx.unit();
-    let tail = &cx.model.terminal.screen(child).expect("its tab shows it").tail;
+    let tail = &cx.model[Terminals].screen(child).expect("its tab shows it").tail;
     // (what it has of another run is of no use: that can be another program)
     let goes_on = back.flatten().zip(have.as_ref().and_then(|have| tail.at(have.offset.get())));
     let (place, needs) = (goes_on.map_or(tail.end(), |(_, place)| place), goes_on.is_none().then_some(since));
     let lacks = Some(goes_on.map_or(Lacks::default(), |(lacks, _)| lacks));
     viewer.of = Some(Told { child, run, takes: false, credit: 0, place, on_their_way: 0, needs, lacks, may_have_older: back == Some(None) });
     let to = viewer.asked.take().map_or(TerminalTo::Channel(at.1), TerminalTo::Attach);
-    cx.model.terminal.viewers.insert(new, viewer);
+    cx.model[Terminals].viewers.insert(new, viewer);
     say_where(cx, new, to);
     // (what it typed may have been refused, and it lost its link before it heard that)
-    if back.is_some() && have.is_some_and(|have| cx.model.terminal.screen_mut(child).expect("its tab shows it").typing.stands_for(&have.run).1 > have.refused.get()) {
+    if back.is_some() && have.is_some_and(|have| cx.model[Terminals].screen_mut(child).expect("its tab shows it").typing.stands_for(&have.run).1 > have.refused.get()) {
         warns(cx, new);
     }
     keyboard(cx, child);
@@ -268,7 +268,7 @@ fn tell(cx: &mut Cx<'_>, at: At) {
 }
 /// From where on it is sent what is printed, and what it types is taken.
 fn say_where(cx: &mut Cx<'_>, at: At, to: TerminalTo) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let viewer = terminals.viewers.get(&at).expect("it is there");
     let (tab, takes) = (viewer.tab, terminals.takes_from(viewer));
     let told = terminals.told(at);
@@ -282,7 +282,7 @@ fn say_where(cx: &mut Cx<'_>, at: At, to: TerminalTo) {
 }
 /// Its user hears that what they typed didn't get there. (If the program has ended they see that.)
 fn warns(cx: &mut Cx<'_>, at: At) {
-    let terminals = &cx.model.terminal;
+    let terminals = &cx.model[Terminals];
     let Some(child) = terminals.viewers.get(&at).filter(|it| terminals.may_touch(it)).and_then(Viewer::child) else { return };
     let text = match terminals.screen(child).expect("somebody may type there").typing.reads() {
         Reads::Yes => "The program in this terminal isn't reading. The end of what you typed or pasted didn't get there.",
@@ -296,7 +296,7 @@ fn warns(cx: &mut Cx<'_>, at: At) {
 
 pub fn said_on(cx: &mut Cx<'_>, link: LinkId, channel: Channel, said: OnChannel) {
     let at = (link, channel);
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     // (one that is over, or was for a terminal that its tab doesn't show any more)
     let Some(viewer) = terminals.viewers.change(&at) else { return };
     let Some(told) = viewer.of.as_mut().filter(|told| terminals.children.get(&told.child).is_some()) else { return };
@@ -314,7 +314,7 @@ pub fn said_on(cx: &mut Cx<'_>, link: LinkId, channel: Channel, said: OnChannel)
             let child = told.child;
             viewer.has_keyboard = gained;
             keyboard(cx, child);
-            if gained && cx.model.terminal.viewers.get(&at).is_some_and(|it| cx.model.terminal.may_touch(it)) {
+            if gained && cx.model[Terminals].viewers.get(&at).is_some_and(|it| cx.model[Terminals].may_touch(it)) {
                 size::takes_over(cx, at);
             }
         }
@@ -323,7 +323,7 @@ pub fn said_on(cx: &mut Cx<'_>, link: LinkId, channel: Channel, said: OnChannel)
 }
 /// The program hears of it if it asked (mode 1004): it has the keyboard for as long as anybody has it there who may type.
 fn keyboard(cx: &mut Cx<'_>, child: ChildKey) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let has = terminals.viewers.iter().any(|(_, it)| it.has_keyboard && it.child() == Some(child) && terminals.may_touch(it));
     let Some(screen) = terminals.screen_mut(child).filter(|screen| screen.has_keyboard != has) else { return };
     screen.has_keyboard = has;
@@ -334,10 +334,10 @@ fn keyboard(cx: &mut Cx<'_>, child: ChildKey) {
 }
 fn typed(cx: &mut Cx<'_>, at: At, by_user: bool, offset: u64, bytes: &[u8]) {
     // (what Deckhand typed itself stands before this)
-    if let Some(child) = cx.model.terminal.viewers.get(&at).and_then(Viewer::child) {
+    if let Some(child) = cx.model[Terminals].viewers.get(&at).and_then(Viewer::child) {
         typing::counts(cx, child);
     }
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let viewer = terminals.viewers.get(&at).expect("whoever asks has looked");
     let (may_touch, takes, who) = (terminals.may_touch(viewer), terminals.takes_from(viewer), viewer.who.clone());
     let Told { child, run, takes: was_told, .. } = viewer.of.as_ref().expect("whoever asks has looked");
@@ -374,7 +374,7 @@ fn typed(cx: &mut Cx<'_>, at: At, by_user: bool, offset: u64, bytes: &[u8]) {
 /// What it has sent and wasn't taken is dropped: on another channel it goes on where the core is.
 fn begins_anew(cx: &mut Cx<'_>, at: At) -> At {
     let new = (at.0, cx.new_channel());
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let mut viewer = terminals.viewers.remove(&at).expect("it is there");
     let told = viewer.of.as_mut().expect("it was told");
     told.on_their_way = 0;
@@ -393,15 +393,15 @@ fn begins_anew(cx: &mut Cx<'_>, at: At) -> At {
 
 /// Whether something can go to it now. If not, `flows` comes.
 fn has_room(cx: &mut Cx<'_>, link: LinkId) -> bool {
-    let has_room = cx.model.terminal.full.get(&link).is_none() && cx.flows(link);
-    if !has_room && cx.model.terminal.full.get(&link).is_none() {
-        cx.model.terminal.full.insert(link, ());
+    let has_room = cx.model[Terminals].full.get(&link).is_none() && cx.flows(link);
+    if !has_room && cx.model[Terminals].full.get(&link).is_none() {
+        cx.model[Terminals].full.insert(link, ());
     }
     has_room
 }
 /// The link has room again.
 pub fn flows(cx: &mut Cx<'_>, link: LinkId) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     terminals.full.remove(&link);
     let children: BTreeSet<_> = terminals.viewers.iter().filter(|((of, _), _)| *of == link).filter_map(|(_, it)| it.child()).collect();
     goes(cx, link);
@@ -411,7 +411,7 @@ pub fn flows(cx: &mut Cx<'_>, link: LinkId) {
 /// picture, the room is theirs: `goes_on` makes it at once.
 fn goes(cx: &mut Cx<'_>, link: LinkId) {
     loop {
-        let (terminals, now) = (&cx.model.terminal, cx.now().mono);
+        let (terminals, now) = (&cx.model[Terminals], cx.now().mono);
         let its = terminals.viewers.iter().filter(|((of, _), _)| *of == link);
         let Some((_, at, owed)) = its.filter_map(|(at, it)| Some((it.turn, *at, terminals.owes(it, now)?))).min_by_key(|(turn, at, _)| (*turn, *at)) else { return };
         if !has_room(cx, link) {
@@ -426,13 +426,13 @@ fn goes(cx: &mut Cx<'_>, link: LinkId) {
 }
 fn sends_credit(cx: &mut Cx<'_>, at: At, count: usize) {
     let now = u32::try_from(count).unwrap_or(u32::MAX);
-    cx.model.terminal.told(at).credit -= now as usize;
+    cx.model[Terminals].told(at).credit -= now as usize;
     let mut frame = Vec::new();
     Frame::Credit { channel: at.1, bytes: now }.write(&mut frame);
     cx.show(Sole(()), at.0, frame); // (beside what is its turn: it is a few bytes)
 }
 fn sends_next(cx: &mut Cx<'_>, at: At, next: Next) {
-    let (channel, terminals) = (at.1, &mut cx.model.terminal);
+    let (channel, terminals) = (at.1, &mut cx.model[Terminals]);
     let Told { child, place, .. } = *terminals.told(at);
     let (offset, mut frame) = (place.offset, Vec::new());
     match next {
@@ -448,7 +448,7 @@ fn sends_next(cx: &mut Cx<'_>, at: At, next: Next) {
 }
 /// Makes a picture for this one, and sends it. If there is none now, its terminal has a time for the next attempt.
 fn sends_picture(cx: &mut Cx<'_>, at: At) {
-    let (now, terminals) = (cx.now().mono, &mut cx.model.terminal);
+    let (now, terminals) = (cx.now().mono, &mut cx.model[Terminals]);
     let viewer = terminals.viewers.get(&at).expect("it needs one");
     let (child, whom) = (viewer.child().expect("it was told"), viewer.whom);
     let Some((frame, lacks)) = picture::make(terminals, (child, whom), at.1, now) else { return };
@@ -459,21 +459,21 @@ fn sends_picture(cx: &mut Cx<'_>, at: At) {
     takes_turn(cx, at, frame);
 }
 fn takes_turn(cx: &mut Cx<'_>, at: At, frame: Vec<u8>) {
-    let viewers = &mut cx.model.terminal.viewers;
+    let viewers = &mut cx.model[Terminals].viewers;
     let last = viewers.iter().filter(|((link, _), _)| *link == at.0).map(|(_, it)| it.turn).max();
     viewers.change(&at).expect("it was sent something").turn = last.unwrap_or(0) + 1;
     cx.show(Sole(()), at.0, frame);
 }
 /// Everybody who looks at it is sent what is new, and those whose picture doesn't do any more get another.
 pub(super) fn show(cx: &mut Cx<'_>, child: ChildKey) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let Some(screen) = terminals.screen_mut(child) else { return };
     screen.typing.shows(&screen.vt);
     let its = terminals.of(child);
     its.iter().map(|(link, _)| *link).collect::<BTreeSet<_>>().into_iter().for_each(|link| goes(cx, link));
     let since = cx.unit();
     for at in its {
-        let terminals = &mut cx.model.terminal;
+        let terminals = &mut cx.model[Terminals];
         let screen = terminals.screen(child).expect("just there");
         let is_behind = |told: &Told| told.needs.is_none() && (told.lacks.is_none_or(|lacks| lacks.shows(&screen.vt)) || screen.tail.lacks(told.place) > VIEWER_BEHIND_MAX);
         if terminals.viewers.get(&at).and_then(|it| it.of.as_ref()).is_some_and(is_behind) {
@@ -483,7 +483,7 @@ pub(super) fn show(cx: &mut Cx<'_>, child: ChildKey) {
     let_go(cx, child);
 }
 fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let its = terminals.viewers.iter().filter_map(|(_, it)| it.of.as_ref()).filter(|told| told.child == child && told.needs.is_none());
     let first = its.map(|told| told.place).min_by_key(|place| place.offset);
     if let Some(screen) = terminals.screen_mut(child) {
@@ -493,7 +493,7 @@ fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
 /// The terminal is another one from now on, so everybody gets a picture of it.
 pub(super) fn is_shown_anew(cx: &mut Cx<'_>, child: ChildKey) {
     let since = cx.unit();
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     terminals.no_picture.retain(|(of, _), _| *of != child);
     for at in terminals.of(child) {
         let told = terminals.told(at);
@@ -504,24 +504,24 @@ pub(super) fn is_shown_anew(cx: &mut Cx<'_>, child: ChildKey) {
 /// What is left to do, a part of it each turn: whoever doesn't know what its tab shows is told, and one picture is made, for
 /// whoever has waited longest.
 pub fn goes_on(cx: &mut Cx<'_>) {
-    let terminals = &cx.model.terminal;
+    let terminals = &cx.model[Terminals];
     let behind: Vec<_> = terminals.viewers.iter().filter(|(_, it)| terminals.is_behind_its_tab(it)).map(|(at, _)| *at).collect();
     behind.into_iter().for_each(|at| tell(cx, at));
     let now = cx.now().mono;
-    let waits = cx.model.terminal.need_pictures().filter(|(when, ..)| *when <= now).map(|(_, since, at)| (since, at)).min();
+    let waits = cx.model[Terminals].need_pictures().filter(|(when, ..)| *when <= now).map(|(_, since, at)| (since, at)).min();
     let Some((_, at)) = waits.filter(|(_, (link, _))| has_room(cx, *link)) else { return };
     sends_picture(cx, at);
     let rest = now.after(2 * cx.took());
-    cx.model.terminal.pictures_from.insert((), rest);
+    cx.model[Terminals].pictures_from.insert((), rest);
     // (what was held for a picture goes meanwhile)
-    let links: BTreeSet<_> = cx.model.terminal.viewers.iter().map(|((link, _), _)| *link).collect();
+    let links: BTreeSet<_> = cx.model[Terminals].viewers.iter().map(|((link, _), _)| *link).collect();
     links.into_iter().for_each(|link| goes(cx, link));
 }
 
 /// Deckhand itself has typed or pasted into this terminal for somebody. **Whoever does that calls this, too:** every view of it
 /// goes down to where it shows, as it does where the user types. It has its place behind all that was printed before.
 pub fn scrolls_down(cx: &mut Cx<'_>, child: ChildKey) {
-    if let Some(screen) = cx.model.terminal.screen_mut(child) {
+    if let Some(screen) = cx.model[Terminals].screen_mut(child) {
         screen.tail.marked(Mark::Scroll);
         show(cx, child);
     }

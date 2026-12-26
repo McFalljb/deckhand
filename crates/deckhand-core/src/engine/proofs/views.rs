@@ -13,8 +13,8 @@ fn a_view_can_be_of_several_domains() {
     let asks = |window: &Someone| window.views.views().confirmations.as_ref().unwrap().0.keys().copied().collect::<Vec<_>>();
     desk.does(|cx| {
         let ask: AskId = cx.new_id();
-        cx.model.probe.set("question", &ask.to_string());
-        cx.model.probe.set("lost", "x");
+        cx.model[Probe].set("question", &ask.to_string());
+        cx.model[Probe].set("lost", "x");
     });
     desk.hears(&mut window);
     let [its] = asks(&window)[..] else { panic!() };
@@ -23,7 +23,7 @@ fn a_view_can_be_of_several_domains() {
     assert!(asks(&window).len() == 2 && asks(&window).contains(&its));
     desk.asks(&mut window, ConfirmCancel { ask: its });
     assert_eq!((desk.answer(&mut window), asks(&window).len()), (Refused(ErrorCode::AlreadyAnswered), 2));
-    desk.does(|cx| cx.model.probe.unset("question"));
+    desk.does(|cx| cx.model[Probe].unset("question"));
     desk.hears(&mut window);
     assert!(asks(&window).len() == 1 && !asks(&window).contains(&its));
 }
@@ -32,7 +32,7 @@ fn a_view_can_be_of_several_domains() {
 #[test]
 fn the_version_that_didnt_work_here_is_in_the_status() {
     for failed in [None, Some(Line::cleaned("2.0.0"))] {
-        let mut desk = Desk::of(Setup { failed_version: failed.clone(), ..setup() }, probe::handlers);
+        let mut desk = Desk::of(Setup { failed_version: failed.clone(), ..setup() }, &crate::tables::WITH_SCRIPTS);
         let window = desk.window();
         let update = serde_json::json!({ "state": "up_to_date", "checks": true, "later": false, "signed": true });
         let mut status = serde_json::from_value(serde_json::json!({ "version": "1.0.0", "holder": "connected", "update": update, "offers": [] })).unwrap();
@@ -47,14 +47,14 @@ fn a_view_that_wasnt_there_and_now_is_comes_whole() {
     let mut desk = Desk::new();
     let (window, agent) = (desk.window(), desk.agent(1, Level::Free));
     let mut all = [window, agent];
-    desk.does(|cx| cx.model.probe.set("recoverable", "no"));
+    desk.does(|cx| cx.model[Probe].set("recoverable", "no"));
     // (who sees what is looked at again for the agent, when its rights change)
     for rights_too in [false, true] {
         desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
         all.iter_mut().for_each(|client| desk.watch(client, &[ViewName::Recoverable, ViewName::Notifications]));
         for (is_there, bells) in [("yes", 1), ("yes", 2), ("no", 3), ("yes", 4), ("no", 5)] {
             desk.does(|cx| {
-                cx.model.probe.set("recoverable", is_there);
+                cx.model[Probe].set("recoverable", is_there);
                 crate::activity::post(cx, NoticeKind::Finished, "x", None);
                 if rights_too {
                     may(cx, 1, Level::Free, Some([Reach::AllLocal, Reach::PairedMachines][bells as usize % 2]));
@@ -163,7 +163,7 @@ fn only_what_moved_is_built_again() {
     assert_eq!(built(&mut desk, &tab), [], "nobody looks at tabs here");
     assert_eq!(built(&mut desk, &bell), [ViewName::Notifications]);
     // (a domain that only fills something in counts as well)
-    assert_eq!(built(&mut desk, &|cx| cx.model.probe.set("a", "1")), [ViewName::Confirmations]);
+    assert_eq!(built(&mut desk, &|cx| cx.model[Probe].set("a", "1")), [ViewName::Confirmations]);
 
     // It is sent once for each time that it moved, and not when nothing did.
     let mut agent = desk.agent(1, Level::Free);

@@ -134,7 +134,7 @@ fn comes(stage: &mut Stage, pages: &mut [Page; PAGES], who: usize) {
 
 fn fills(stage: &mut Stage, of: usize, room: Option<usize>) {
     let child = stage.key(of as u64 + 1);
-    stage.desk.happens(|cx| cx.model.terminal.screens.get_mut(&child).unwrap().typing.fills(FILLS, room));
+    stage.desk.happens(|cx| cx.model[Terminals].screens.get_mut(&child).unwrap().typing.fills(FILLS, room));
 }
 
 fn run(acts: &[Act], seen: &mut Seen) {
@@ -204,7 +204,7 @@ fn run(acts: &[Act], seen: &mut Seen) {
             Act::Goes(who) => {
                 for who in of_client(who) {
                     saw(HAS_TO_HAPPEN[2], usize::from(pages[who].up.iter().any(|up| matches!(up, Up::OnChannel(_, OnChannel::Typed { .. })))));
-                    let terminals = &stage.desk.model().terminal;
+                    let terminals = &stage.desk.model()[Terminals];
                     let told = terminals.viewers.iter().filter_map(|(_, it)| it.of.as_ref()).find(|told| Some(&told.run) == pages[who].run.as_ref());
                     saw(HAS_TO_HAPPEN[7], usize::from(told.is_some_and(|told| terminals.screens[&told.child].typing.stands_for(&told.run).1 > pages[who].refused)));
                     pages[who].loses_its_link(&mut stage);

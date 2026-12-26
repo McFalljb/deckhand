@@ -307,7 +307,7 @@ impl Lives {
             is_tried: false,
             gives_way: false,
         };
-        let mut core = Core::start(Box::new(world), setup).unwrap();
+        let mut core = Core::start(Box::new(world), setup, &deckhand_core::ALL).unwrap();
         let me = rustix::process::getpid();
         let me = ProcessId { pid: me.as_raw_nonzero().get() as u32, started: deckhand_os::process::born(me).unwrap() };
         core.turn(Event::Opened { link: LinkId(1), peer: Peer::Program { line: vec![me], ours: Some(Signed { version: Release::parse("1.0.0") }) } }).unwrap();

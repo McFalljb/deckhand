@@ -51,13 +51,13 @@ use super::{AtHome, Origin, StartedBy, begins, near};
 use crate::{
     engine::{
         Cx, Outcome, Step, Warning,
-        command::{AnyCommand, Told, told},
+        command::{AnyCommand, Told, stays_here, told},
         io::{Lasts, Peer, Storage as _},
         on,
         testing::{Desk, Ends, Heard, Someone, a_machine, always, done, program, setup},
         tokens::{self, Gets, Token},
     },
-    model::rows::Change,
+    model::{Domains, rows::Change},
     tables,
 };
 
@@ -101,6 +101,7 @@ thread_local! {
     static PLAYS: RefCell<BTreeMap<CommandName, Play>> = const { RefCell::new(BTreeMap::new()) };
 }
 /// What the test says of a command, for as long as it says something. Every other is the core's own.
+static PLAYED: Domains = Domains { commands: handlers, ..tables::OF_ALL };
 fn handlers(command: &Command) -> &dyn AnyCommand {
     if PLAYS.with_borrow(|plays| plays.contains_key(&command.name())) { command } else { tables::handlers(command) }
 }
@@ -184,7 +185,7 @@ impl Room {
     /// Only the window is there. `store`: what a core before it left.
     fn new(store: &[Change]) -> Self {
         PLAYS.take();
-        let mut desk = Desk::of(setup(), handlers);
+        let mut desk = Desk::of(setup(), &PLAYED);
         if !store.is_empty() {
             desk.there.0.borrow_mut().store.clear();
             desk.there.commit(store, Lasts::PowerCut).unwrap();

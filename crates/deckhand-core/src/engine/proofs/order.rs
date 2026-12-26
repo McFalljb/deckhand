@@ -62,12 +62,12 @@ fn what_doesnt_fit_together_is_seen() {
         ("too many questions", &many_ask),
         ("too many clients are away", &many_away),
         ("too many links", &many_links),
-        ("sees something old", &|core| core.model.probe.set("question", "ask_9")),
+        ("sees something old", &|core| core.model[Probe].set("question", "ask_9")),
     ];
     for (what, breaks) in breaks {
         let mut desk = Desk::new();
         let (mut window, mut agent) = (desk.window(), desk.agent(1, Level::Free));
-        desk.does(|cx| cx.model.probe.set("lost.x", "npm"));
+        desk.does(|cx| cx.model[Probe].set("lost.x", "npm"));
         desk.runs(&mut window, "do (act a)");
         desk.runs(&mut agent, "of x; set a 1");
         desk.core.check();
@@ -195,7 +195,7 @@ mod every_order {
                 }
                 TargetGone => {
                     // (a disk that is full keeps this out of the model, too)
-                    desk.does(|cx| cx.model.probe.set("gone", "1"));
+                    desk.does(|cx| cx.model[Probe].set("gone", "1"));
                     self.gone |= row(desk, "gone").is_some();
                 }
                 WindowLeaves => {

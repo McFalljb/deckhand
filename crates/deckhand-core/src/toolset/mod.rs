@@ -9,7 +9,7 @@ mod state;
 pub use notices::{bell, shows};
 
 use crate::{
-    engine::command::stubs,
+    engine::{above, command::stubs},
     model::{Domain, rows::state},
 };
 
@@ -19,6 +19,9 @@ state! {
 #[derive(Debug)]
 pub enum News {}
 impl Domain for Toolset {}
+
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Bell = above::Bell { shows: |see, own, about| Box::new(shows(see, own, about)) };
 
 stubs! {
     desk: AtlasOverview;

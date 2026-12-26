@@ -11,12 +11,11 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Cx, Handlers,
-    command::{AnyCommand, Elsewhere},
+    Cx,
+    command::{AnyCommand, Elsewhere, stays_here},
     life::Task,
     tokens::Given,
 };
-use crate::tables;
 
 /// What the user is asked about. They agree to all of it by its value: if anything is another by now, it is another question.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,9 +39,9 @@ pub(super) enum Whose<'a> {
     Elsewhere(Elsewhere),
 }
 impl<'a> Whose<'a> {
-    pub fn of(command: &'a Rc<Command>, handlers: Handlers) -> Result<Self, Refusal> {
+    pub fn of(command: &'a Rc<Command>, handlers: fn(&Command) -> &dyn AnyCommand) -> Result<Self, Refusal> {
         // (first: what is done here may name things of two machines, like a copy that goes from one to the other)
-        if tables::stays_here(command.name()) {
+        if stays_here(command.name()) {
             return Ok(Self::Ours(handlers(command)));
         }
         match machine_of(&mut (**command).clone()) {
@@ -78,7 +77,7 @@ impl<'a> Cx<'a> {
             self.turn.dead.extend(asked.token);
             return Err(Refusal::new(ErrorCode::UnknownToken, "Whoever asked for this may do nothing any more."));
         }
-        let whose = Whose::of(&asked.command, self.handlers)?;
+        let whose = Whose::of(&asked.command, self.model.domains().commands)?;
         let command = whose.it();
         let about = command.about(self)?;
         let warning = command.warns(self);

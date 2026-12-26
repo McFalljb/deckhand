@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::io::OnChannel;
+use crate::probe::Probe;
 use crate::terminal::viewers::tests::{Page, Stage, TAB, assert_same, settle};
 use deckhand_protocol::{limits::CHUNK_BYTES_MAX, message::CoreMessage};
 
@@ -12,7 +13,7 @@ fn told(page: &Page) -> usize {
     page.heard.iter().filter(|it| matches!(it, CoreMessage::Toast(_))).count()
 }
 fn typed_by_users(stage: &Stage) -> usize {
-    stage.desk.model().probe.live("holder").map_or(0, |all| all.lines().filter(|line| line.starts_with("Typed")).count())
+    stage.desk.model()[Probe].live("holder").map_or(0, |all| all.lines().filter(|line| line.starts_with("Typed")).count())
 }
 
 /// A paste that is too long ends somewhere, without a hole, and whoever pasted is told once. What another one types goes in once

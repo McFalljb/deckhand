@@ -35,6 +35,7 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::engine::tokens;
+use crate::probe::Probe;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
@@ -231,7 +232,7 @@ impl Reader {
             Step::Waits if self.waits.len() < 2 => {
                 let wait = Wait { any: None, timeout_ms: Positive::new(50_000), seen: None };
                 // (one that it goes on with: `may_come`)
-                self.team.desk.does(|cx| cx.model.probe.set_live("owed", "agt_1 mail_1"));
+                self.team.desk.does(|cx| cx.model[Probe].set_live("owed", "agt_1 mail_1"));
                 let id = self.team.desk.asks(&mut self.command_line, wait);
                 self.waits.push(id);
             }
@@ -374,12 +375,12 @@ impl Reader {
             all.into_iter().for_each(|message| self.hears(by, message));
         }
         // (a domain above that speaks with the harness)
-        let untold = self.team.desk.model().probe.live("untold").is_some();
+        let untold = self.team.desk.model()[Probe].live("untold").is_some();
         if untold {
             assert!(!self.rests, "it is asked again at once, though it couldn't be shown");
             let mut news = vec![];
             self.team.desk.does(|cx| {
-                cx.model.probe.forget("untold");
+                cx.model[Probe].forget("untold");
                 news = takes(cx, agent(1));
             });
             self.has(By::Above, news);
@@ -663,13 +664,13 @@ fn whoever_speaks_with_a_harness_hears_again_after_failure_and_after_a_prefix() 
         // (what failed isn't tried again at once)
         if (number, succeeds) == (1, true) {
             team.waits(4_900);
-            assert_eq!(team.desk.model().probe.live("untold"), None);
+            assert_eq!(team.desk.model()[Probe].live("untold"), None);
             team.waits(100);
         }
         team.waits(0);
-        assert_eq!(team.desk.model().probe.live("untold"), Some("agt_1"));
+        assert_eq!(team.desk.model()[Probe].live("untold"), Some("agt_1"));
         team.desk.does(|cx| {
-            cx.model.probe.forget("untold");
+            cx.model[Probe].forget("untold");
             let batch = takes(cx, agent(1));
             assert_eq!(batch.len(), 1);
             assert_eq!(batch[0].seq.get(), number);
@@ -681,7 +682,7 @@ fn whoever_speaks_with_a_harness_hears_again_after_failure_and_after_a_prefix() 
         });
     }
     team.waits(0);
-    assert_eq!(team.desk.model().probe.live("untold"), None);
+    assert_eq!(team.desk.model()[Probe].live("untold"), None);
     // (nor does anything go into the middle of a turn, whoever asks for it)
     team.reports(1, &[turn_begins()]);
     team.desk.does(|cx| {

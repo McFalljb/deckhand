@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use deckhand_protocol::{
     command::{
-        CommandName,
+        Command, CommandName,
         desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestCancel, RequestOutcome, RequestOutcomeReply},
     },
     policy::{Level, Reach},
@@ -35,9 +35,10 @@ use super::{
     testing::{Heard::*, *},
     *,
 };
+use crate::probe::Probe;
 
 fn row(desk: &Desk, key: &str) -> Option<String> {
-    desk.core.model.probe.row(key).map(String::from)
+    desk.core.model[Probe].row(key).map(String::from)
 }
 fn unread(client: &Someone) -> u64 {
     client.views.views().notifications.as_ref().unwrap().unread.get()

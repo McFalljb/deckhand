@@ -61,7 +61,7 @@ impl LaidOut {
 /// What `of` finds in the layout of whoever asks. Else in that of this machine's window, else in anybody's.
 fn laid_out<T>(model: &Model, by: Option<LinkId>, of: impl Fn(&LaidOut) -> Option<T>) -> Option<(LinkId, T)> {
     let is_window = |link: LinkId| model.engine.links().any(|(id, it)| *id == link && matches!(it.caller, Some(Caller::UserHere {})));
-    let all = model.terminal.panes.iter().filter_map(|(link, it)| Some((*link, of(it)?)));
+    let all = model[Terminals].panes.iter().filter_map(|(link, it)| Some((*link, of(it)?)));
     all.min_by_key(|(link, _)| (Some(*link) != by, !is_window(*link)))
 }
 /// How much room all panes of a session have together, for whoever looks. The one whose layout `size_for` would go by says it.
@@ -83,7 +83,7 @@ pub struct StartsWith {
 /// If the command said that the pane isn't laid out yet, ask this again at each `News::Panes` until `by` shows that pane
 /// (`Terminals::shows_pane`), for as long as you want to wait.
 pub fn size_for(model: &Model, by: Option<LinkId>, said: Option<Grid>, pane: Option<PaneId>, beside: Option<TabId>) -> StartsWith {
-    let terminals = &model.terminal;
+    let terminals = &model[Terminals];
     if let Some(grid) = said {
         return StartsWith { size: of(grid), shown_by: by };
     }
@@ -99,7 +99,7 @@ pub fn size_for(model: &Model, by: Option<LinkId>, said: Option<Grid>, pane: Opt
 
 /// This viewer typed, or got the keyboard.
 pub(super) fn takes_over(cx: &mut Cx<'_>, at: At) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let Some((viewer, child)) = terminals.viewers.get(&at).and_then(|it| Some((it, it.child()?))) else { return };
     let (decides, fits) = (Decides { who: viewer.who.clone(), at: Some(at) }, viewer.fits);
     let Some(screen) = terminals.screen_mut(child) else { return };
@@ -110,7 +110,7 @@ pub(super) fn takes_over(cx: &mut Cx<'_>, at: At) {
 }
 /// This viewer has another place for it, or has only just come.
 pub(super) fn lays_out(cx: &mut Cx<'_>, at: At) {
-    let terminals = &cx.model.terminal;
+    let terminals = &cx.model[Terminals];
     let Some((viewer, child)) = terminals.viewers.get(&at).and_then(|it| Some((it, it.child()?))) else { return };
     let Some(screen) = terminals.screen(child).filter(|_| terminals.may_touch(viewer)) else { return };
     let decides = match &screen.decides {
@@ -125,7 +125,7 @@ pub(super) fn lays_out(cx: &mut Cx<'_>, at: At) {
 /// The program, the emulator and all who look get it, each in its place among the bytes. (The program may have set other columns
 /// in its terminal itself. Then that is put right, and the program knows its size already.)
 fn resize(cx: &mut Cx<'_>, child: ChildKey, size: Size) {
-    let terminals = &mut cx.model.terminal;
+    let terminals = &mut cx.model[Terminals];
     let Some(screen) = terminals.screen_mut(child) else { return };
     let is_new = screen.vt.size() != size;
     if !is_new && screen.vt.has(size) {
@@ -150,7 +150,7 @@ pub(super) fn was_given(terminals: &mut Terminals, size: Size) {
 }
 /// There is a link to the holder again, and the program has this size there. If it was given another one meanwhile, that is lost.
 pub(super) fn stands(cx: &mut Cx<'_>, child: ChildKey, has: Option<Size>) {
-    let Some(size) = cx.model.terminal.screen(child).map(|screen| screen.vt.size()).filter(|size| has != Some(*size)) else { return };
+    let Some(size) = cx.model[Terminals].screen(child).map(|screen| screen.vt.size()).filter(|size| has != Some(*size)) else { return };
     cx.tell_holder(Sole(()), &ToHolder::Resize { key: child, size }, Effect::Looks).expect("a size that was read");
 }
 

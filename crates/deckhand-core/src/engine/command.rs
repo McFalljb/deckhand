@@ -13,7 +13,6 @@ use serde::Serialize;
 use std::rc::Rc;
 
 use super::cx::Cx;
-use crate::machines;
 
 /// What a command, or a step of one, comes to. **Refused, it has changed nothing:** the engine takes back what it did.
 pub type Outcome<R> = Result<Answer<R>, Refusal>;
@@ -78,6 +77,14 @@ const _: () = {
     }
 };
 
+/// What names another machine's things is done there (`above::Machines::pass_on`), but for these: they are about what is shown at
+/// this one, or copied and opened here, or go from this one to the other. Each looks itself whether what it names fits
+/// together. (W4-G completes the list.)
+pub(crate) const fn stays_here(command: CommandName) -> bool {
+    use CommandName::*;
+    matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy)
+}
+
 /// What a domain writes for each of its commands.
 pub trait Handle: CommandArgs {
     /// What it is about, as the core knows it. The policy decides by it, before the first step and before each later one.
@@ -101,13 +108,13 @@ pub trait Handle: CommandArgs {
 }
 
 /// An answer, whatever command it is of.
-pub(crate) enum Told {
+pub enum Told {
     Reply(Final),
     Later,
     /// The user is asked first.
     Asks(AskId),
 }
-pub(crate) trait AnyCommand {
+pub trait AnyCommand {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal>;
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning>;
     fn asks(&self, cx: &Cx<'_>) -> String;
@@ -183,7 +190,7 @@ pub(super) struct Elsewhere {
 }
 impl AnyCommand for Elsewhere {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        Ok(machines::about(cx.model, self.machine, &self.command))
+        Ok((cx.model.above().machines.about)(cx.model, self.machine, &self.command))
     }
     fn warns(&self, _: &Cx<'_>) -> Option<Warning> {
         None
@@ -192,7 +199,7 @@ impl AnyCommand for Elsewhere {
         self.command.name().about().into()
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        machines::pass_on(cx, self.machine, &self.command).map(told)
+        (cx.model.above().machines.pass_on)(cx, self.machine, &self.command).map(told)
     }
 }
 

@@ -13,7 +13,6 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
-    activity,
     engine::links::Link,
     model::{
         Model,
@@ -52,8 +51,8 @@ impl See<'_> {
     /// Whether they may be told that it was this one who did something, or asks for it.
     pub fn knows(&self, who: &Caller) -> bool {
         match who {
-            Caller::Agent { agent, .. } => activity::is_shown(self, *agent),
-            Caller::App { tab } | Caller::TabHost { tab } => activity::is_tab_shown(self, *tab),
+            Caller::Agent { agent, .. } => (self.model.above().agents.is_shown)(self, *agent),
+            Caller::App { tab } | Caller::TabHost { tab } => (self.model.above().agents.is_tab_shown)(self, *tab),
             _ => true,
         }
     }
@@ -98,7 +97,7 @@ impl See<'_> {
     pub fn message(&self, mut message: CoreMessage) -> CoreMessage {
         use CoreMessage as M;
         if let M::Event(it) = &mut message {
-            activity::event_for(self, &mut it.what);
+            (self.model.above().agents.event_for)(self, &mut it.what);
         }
         if !self.is_elsewhere() {
             return message;

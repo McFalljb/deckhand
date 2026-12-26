@@ -121,34 +121,34 @@ struct Listed<'a> {
 }
 /// A command that names a project is about it, as far as it is from whoever sent it.
 fn about(cx: &Cx<'_>, id: ProjectId) -> Result<Target, Refusal> {
-    cx.model.workspace.listed(id)?;
+    cx.model[Workspace].listed(id)?;
     let is_own = matches!(cx.caller, Caller::Agent { agent, .. } if policy::origin(cx.model, agent).is_some_and(|it| it.project == Some(id)));
     Ok(Target::new(if is_own { Reach::SameProject } else { Reach::AllLocal }, Is::Thing { started: false, taken_over: false }))
 }
 
 /// The project at this real folder. If there is none, there is now.
 fn at(cx: &mut Cx<'_>, folder: &Place) -> ProjectId {
-    if let Some(id) = cx.model.workspace.project_at(folder) {
+    if let Some(id) = cx.model[Workspace].project_at(folder) {
         return id;
     }
     let id = cx.new_id();
-    let is = cx.model.workspace.looked(folder).and_then(|it| it.is);
-    let project = Project { since: Some(cx.now().wall), is, main: cx.model.workspace.main_of(folder), ..Project::at(folder.clone()) };
-    cx.model.workspace.projects.insert(id, project);
+    let is = cx.model[Workspace].looked(folder).and_then(|it| it.is);
+    let project = Project { since: Some(cx.now().wall), is, main: cx.model[Workspace].main_of(folder), ..Project::at(folder.clone()) };
+    cx.model[Workspace].projects.insert(id, project);
     cx.show_folder(folder);
     folders::is_project_now(cx, folder);
     cx.tell(News::Added(id));
     id
 }
 pub fn change(cx: &mut Cx<'_>, id: ProjectId, change: impl FnOnce(&mut Project)) -> Result<(), Refusal> {
-    cx.model.workspace.project(id)?;
-    cx.model.workspace.projects.change(&id).map(change);
+    cx.model[Workspace].project(id)?;
+    cx.model[Workspace].projects.change(&id).map(change);
     Ok(())
 }
 
 /// Somebody tells of conversations in these folders, as they are named there, and began to read them then. `whole`: these are all.
 pub fn told(cx: &mut Cx<'_>, found: Vec<Seen>, at: Reading, whole: bool) {
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     // (a reading of all that began later knew of these. What it hadn't is gone)
     if it.read.get(&()).is_some_and(|last| at < *last) {
         return;
@@ -167,10 +167,10 @@ pub fn told(cx: &mut Cx<'_>, found: Vec<Seen>, at: Reading, whole: bool) {
 /// **Which projects there are is worked out** from the conversations as they are named, and from where these names lead. This is all of
 /// it, after every look: as long as one name isn't sure, nobody goes, and the next look does what this one couldn't.
 pub fn settle(cx: &mut Cx<'_>) {
-    if !counts(cx) || cx.model.workspace.read.get(&()).is_none() {
+    if !counts(cx) || cx.model[Workspace].read.get(&()).is_none() {
         return;
     }
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     let ids = it.projects.iter().filter(|(id, project)| it.talked.get(id).is_none() && !is_wanted(cx.model, **id, project));
     for id in ids.map(|(id, _)| *id).collect::<Vec<_>>() {
         goes(cx, id);
@@ -179,7 +179,7 @@ pub fn settle(cx: &mut Cx<'_>) {
 /// Its part that takes nobody away: when somebody talked in each project, and a row for each folder that surely is here, where somebody
 /// talks. Whether every name is sure. News of a project count at once by the last that is known of their name.
 fn counts(cx: &mut Cx<'_>) -> bool {
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     let (mut talks, mut is_all_sure) = (BTreeMap::<Place, (Talked, bool)>::new(), true);
     for (name, talk) in it.talks.iter() {
         let (folder, is_sure) = it.leads(name, talk.told);
@@ -194,7 +194,7 @@ fn counts(cx: &mut Cx<'_>) -> bool {
     for folder in &new {
         at(cx, folder);
     }
-    let Workspace { projects, talked, .. } = &mut cx.model.workspace;
+    let Workspace { projects, talked, .. } = &mut cx.model[Workspace];
     for (id, project) in projects.iter() {
         match talks.get(&project.folder) {
             Some((talk, _)) if talked.get(id) != Some(talk) => drop(talked.insert(*id, *talk)),
@@ -211,7 +211,7 @@ fn counts(cx: &mut Cx<'_>) -> bool {
 /// another one it stays where it is: a folder can be gone and come back, or be put back from a backup, and is a new one then. From where
 /// to where those went that stood for themselves. `None`: each has the folder that it had.
 pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Option<Vec<(Place, Place)>> {
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     let here: BTreeMap<Id, &Place> = found.here(it).collect();
     let now: BTreeMap<&Place, Id> = here.iter().map(|(id, at)| (*at, *id)).collect();
     let mut moves: BTreeMap<&Place, ProjectId> = BTreeMap::new();
@@ -230,7 +230,7 @@ pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Option<Vec<(Place, Place)>> {
     for (to, id) in moves {
         cx.show_folder(&to);
         folders::is_project_now(cx, &to);
-        let project = cx.model.workspace.projects.change(&id).expect("just seen");
+        let project = cx.model[Workspace].projects.change(&id).expect("just seen");
         let from = std::mem::replace(&mut project.folder, to.clone());
         if project.main.as_ref() == Some(&from) {
             project.main = Some(to.clone());
@@ -238,10 +238,10 @@ pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Option<Vec<(Place, Place)>> {
         }
     }
     let is_new = |project: &Project| now.get(&project.folder).copied().filter(|now| project.is != Some(*now));
-    let new: Vec<_> = cx.model.workspace.projects.iter().filter_map(|(id, project)| Some((*id, is_new(project)?))).collect();
+    let new: Vec<_> = cx.model[Workspace].projects.iter().filter_map(|(id, project)| Some((*id, is_new(project)?))).collect();
     let is_any_new = !new.is_empty();
     for (id, is) in new {
-        let project = cx.model.workspace.projects.change(&id).expect("just seen");
+        let project = cx.model[Workspace].projects.change(&id).expect("just seen");
         (project.is, project.main) = (Some(is), None);
     }
     (has_moved || is_any_new).then_some(went)
@@ -249,7 +249,7 @@ pub fn moved(cx: &mut Cx<'_>, found: &Found) -> Option<Vec<(Place, Place)>> {
 /// What stands for each in its repository's main checkout, as far as somebody could tell. What nobody could tell now stays as it was, but
 /// for a folder that is another one since. `went`: what [`moved`] says.
 pub fn stand(cx: &mut Cx<'_>, went: Option<Vec<(Place, Place)>>) {
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     let is_same = |project: &Project| it.looked(&project.folder).is_none_or(|looked| looked.is.is_none() || looked.is == project.is);
     let now = |project: &Project| it.main_of(&project.folder).or_else(|| project.main.clone().filter(|_| is_same(project)));
     let new = it.projects.iter().map(|(id, project)| (*id, now(project), project)).filter(|(_, now, project)| *now != project.main);
@@ -259,7 +259,7 @@ pub fn stand(cx: &mut Cx<'_>, went: Option<Vec<(Place, Place)>>) {
     }
     let mut went = went.unwrap_or_default();
     for (id, main, is_same) in new {
-        let project = cx.model.workspace.projects.change(&id).expect("just seen");
+        let project = cx.model[Workspace].projects.change(&id).expect("just seen");
         let was = std::mem::replace(&mut project.main, main.clone());
         // (it stood for itself, and is in a worktree now)
         if let (Some(was), Some(main), true) = (was, main, is_same)
@@ -275,12 +275,12 @@ pub fn stand(cx: &mut Cx<'_>, went: Option<Vec<(Place, Place)>>) {
 }
 /// Whether somebody decided something about it, or is in it.
 fn is_wanted(model: &Model, id: ProjectId, project: &Project) -> bool {
-    let it = &model.workspace;
+    let it = &model[Workspace];
     let is_decided = project.by_hand || project.name.is_some() || project.hidden || project.dock.is_some();
     is_decided || it.used.get(&id).is_some_and(|it| it.pinned.is_some() || it.waits) || it.is_open(id) || policy::knows(model, id) || ABOVE_FOLDERS.iter().any(|above| above.needs(model, id))
 }
 fn goes(cx: &mut Cx<'_>, id: ProjectId) {
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     it.projects.remove(&id);
     it.used.remove(&id);
     it.talked.remove(&id);
@@ -289,15 +289,15 @@ fn goes(cx: &mut Cx<'_>, id: ProjectId) {
 }
 /// Those come back that were forgotten, and whose folder is there again.
 pub fn came_back(cx: &mut Cx<'_>) {
-    let it = &cx.model.workspace;
+    let it = &cx.model[Workspace];
     let back = it.projects.iter().filter(|(_, project)| project.forgotten && it.is_there(&project.folder) == Some(true));
     for (id, folder) in back.map(|(id, project)| (*id, project.folder.clone())).collect::<Vec<_>>() {
-        cx.model.workspace.projects.change(&id).expect("just seen").forgotten = false;
+        cx.model[Workspace].projects.change(&id).expect("just seen").forgotten = false;
         folders::is_project_now(cx, &folder);
     }
 }
 pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<ProjectId> {
-    let it = &mut cx.model.workspace;
+    let it = &mut cx.model[Workspace];
     let ids: Vec<_> = it.list().filter(|row| row.missing && !row.in_use && which.is_none_or(|which| which.contains(&row.id))).map(|row| row.id).collect();
     for id in &ids {
         it.projects.change(id).expect("just seen").forgotten = true;
@@ -338,7 +338,7 @@ impl Step for Adds {
         let is = came.one()?;
         // What the user names has to be there: they wouldn't see it in the list, as if nothing had happened. An agent can name one that
         // it is about to make.
-        let is_known = cx.model.workspace.listed_at(&is.real).is_some();
+        let is_known = cx.model[Workspace].listed_at(&is.real).is_some();
         if is.folder().is_none() && !is_known && (cx.caller.is_user() || is.is.is_some()) {
             let named = cx.see().named(&is.real);
             return Err(match is.is {
@@ -359,7 +359,7 @@ impl Step for Adds {
 /// (The window of another machine chooses among its own: here nothing moves for it.)
 fn selects(cx: &mut Cx<'_>, project: ProjectId) {
     if !matches!(cx.caller, Caller::UserElsewhere { .. }) {
-        cx.model.workspace.selected.insert(viewer(cx.caller), project);
+        cx.model[Workspace].selected.insert(viewer(cx.caller), project);
     }
     tree::settle(cx);
 }
@@ -387,7 +387,7 @@ impl Handle for ProjectRename {
 // ---- the list
 
 pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
-    let (it, home) = (&see.model.workspace, see.model.engine.home());
+    let (it, home) = (&see.model[Workspace], see.model.engine.home());
     let tidies = settings::tidies_projects(see.model);
     let mut all: Vec<Listed<'_>> = Vec::with_capacity(it.projects.len());
     all.extend(it.list().map(|row| {

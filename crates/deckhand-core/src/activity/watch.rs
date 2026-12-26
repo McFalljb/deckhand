@@ -75,7 +75,7 @@ pub(super) fn target_of(see: &See<'_>, which: AgentRef) -> Result<Target, Refusa
 /// something becomes of it. As long as it hasn't `Finished`, something can still come of it.
 pub(super) fn so_now(model: &Model, what: Watched) -> Vec<WatchedFor> {
     let of_an_agent = |agent| {
-        let its = &model.activity;
+        let its = &model[Activity];
         let is = its.doing.get(&agent).map(|doing| &doing.is);
         let gone = matches!(is, Some(ActivityState::Exited(_)));
         let comes = its.to_come.range((agent, "")..).next().is_some_and(|((of, _), ())| *of == agent);
@@ -102,12 +102,12 @@ fn first(so: &[WatchedFor], on: &[WatchedFor]) -> Option<WatchedFor> {
 }
 /// What this reader is told at once of what it begins to wait for.
 pub(super) fn already(model: &Model, reader: Reader, what: Watched) -> Option<NewsItem> {
-    let happened = first(&so_now(model, what), wait::wants(&model.activity, reader, what))?;
+    let happened = first(&so_now(model, what), wait::wants(&model[Activity], reader, what))?;
     Some(news_of(model, reader, what, Some(happened)))
 }
 /// What a reader is told of it. `happened`: nothing of it, if they can't follow it any more.
 pub(super) fn news_of(model: &Model, reader: Reader, what: Watched, happened: Option<WatchedFor>) -> NewsItem {
-    let its = &model.activity;
+    let its = &model[Activity];
     let who = match reader {
         Reader::Agent(agent) => shown::as_reader(model, agent),
         Reader::Request(_) => its.waits.get(&reader).map(|open| open.who.clone()),
@@ -135,7 +135,7 @@ pub(super) fn looks(cx: &mut Cx<'_>, agent: AgentId, told: Option<AgentId>) {
 /// **Whoever stands above and has something for an agent that it will hear of by itself says so,** each under its own name (`what`), and
 /// says when that is over. Until then the agent isn't done, however idle it is.
 pub fn more_comes(cx: &mut Cx<'_>, agent: AgentId, what: &'static str, comes: bool) {
-    let its = &mut cx.model.activity.to_come;
+    let its = &mut cx.model[Activity].to_come;
     if its.get(&(agent, what)).is_some() == comes {
         return;
     }
@@ -163,11 +163,11 @@ pub fn tab_went(cx: &mut Cx<'_>, tab: TabId) {
 /// stays.
 fn tells(cx: &mut Cx<'_>, what: Watched, so: &[WatchedFor], is_over: bool, told: Option<AgentId>) {
     let is_over = is_over || so.contains(&WatchedFor::Exited);
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     let watching = its.watches.iter().filter(|(_, rows)| rows.iter().any(|row| row.what == what)).map(|(agent, _)| Reader::Agent(*agent));
     let waiting = its.waits.iter().filter(|(_, open)| open.is_about(what)).map(|(reader, _)| *reader);
     for reader in watching.chain(waiting).collect::<BTreeSet<_>>() {
-        let its = &mut cx.model.activity;
+        let its = &mut cx.model[Activity];
         let own = if let Reader::Agent(agent) = reader { Some(agent) } else { None };
         let row = own.and_then(|own| its.watches.get(&own)?.iter().find(|row| row.what == what).cloned());
         let waits = its.waits.get(&reader).is_some_and(|open| open.is_about(what));
@@ -184,7 +184,7 @@ fn tells(cx: &mut Cx<'_>, what: Watched, so: &[WatchedFor], is_over: bool, told:
 }
 /// It watches nothing any more.
 pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId) {
-    cx.model.activity.watches.remove(&agent);
+    cx.model[Activity].watches.remove(&agent);
 }
 impl Activity {
     fn is_watched_no_more(&mut self, by: AgentId, what: Watched) {
@@ -203,7 +203,7 @@ pub(super) fn watched_by(see: &See<'_>, agent: AgentId) -> Vec<WatchRow> {
         Watched::Agent(agent) => shown::is_shown(see, agent),
         Watched::Tab(tab) => shown::is_tab_shown(see, tab),
     };
-    see.model.activity.watches.get(&agent).into_iter().flatten().filter(|row| is_shown(row)).cloned().collect()
+    see.model[Activity].watches.get(&agent).into_iter().flatten().filter(|row| is_shown(row)).cloned().collect()
 }
 
 // ---- the commands
@@ -211,7 +211,7 @@ pub(super) fn watched_by(see: &See<'_>, agent: AgentId) -> Vec<WatchRow> {
 /// The caller, if it is an agent of this machine.
 fn itself(cx: &Cx<'_>) -> Result<AgentId, Refusal> {
     match cx.caller {
-        Caller::Agent { agent, .. } if cx.model.activity.agents.get(agent).is_some() => Ok(*agent),
+        Caller::Agent { agent, .. } if cx.model[Activity].agents.get(agent).is_some() => Ok(*agent),
         _ => Err(Refusal::new(ErrorCode::Unsupported, "Only an agent of this machine can be told of another one later.")),
     }
 }
@@ -232,7 +232,7 @@ impl Handle for AgentWatch {
         }
         // (each once, in one order, however it was asked)
         let (already, on): (Vec<WatchedFor>, Vec<_>) = WatchedFor::ALL.iter().filter(|wish| on.contains(wish)).partition(|wish| so.contains(wish));
-        let its = &mut cx.model.activity;
+        let its = &mut cx.model[Activity];
         let mut rows = its.watches.get(&own).cloned().unwrap_or_default();
         rows.retain(|row| row.what != what);
         if !on.is_empty() {
@@ -253,7 +253,7 @@ impl Handle for AgentUnwatch {
             // (one that is gone by now isn't watched any more either)
             OrAll::This(OneAgent { agent }) => {
                 if let Ok(what) = find(&cx.see(), agent) {
-                    cx.model.activity.is_watched_no_more(own, what);
+                    cx.model[Activity].is_watched_no_more(own, what);
                 }
             }
         }
@@ -262,7 +262,7 @@ impl Handle for AgentUnwatch {
 }
 
 pub(super) fn check(model: &Model) {
-    let its = &model.activity;
+    let its = &model[Activity];
     for (agent, rows) in its.watches.iter() {
         assert!(its.agents.get(agent).is_some() || its.agents.has_unread(), "{agent} is gone, and watches somebody");
         assert!(!rows.is_empty() && rows.len() <= WATCHES_MAX, "{agent} watches nobody, or too many");

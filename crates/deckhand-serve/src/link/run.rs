@@ -201,7 +201,7 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
     // (what is ours goes before the lock does, also if this ends early)
     let lives = |starts, mut ours: Ours| {
         let token = Secret::new(io.random().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
-        let mut core = Core::start(io, setup(tokens::hash(&token)))?;
+        let mut core = Core::start(io, setup(tokens::hash(&token)), &deckhand_core::ALL)?;
         ours.publish(&token)?;
         links.listen(Some(ours.listen()?));
         drop(starts);

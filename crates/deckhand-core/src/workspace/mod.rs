@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     engine::{
-        Cx, Now, UnitNo, Warning,
+        Cx, Now, UnitNo, Warning, above,
         command::stubs,
         io::{
             Where,
@@ -232,13 +232,15 @@ pub enum News {
     /// Something may have changed right in these folders, which somebody shows. It is only a hint.
     OnDisk(Vec<Place>),
 }
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Folders = above::Folders { on_disk };
 impl Domain for Workspace {
     fn start(cx: &mut Cx<'_>) {
         folders::look_at_all(cx);
     }
     /// Somebody comes to look, who may have worked in a terminal meanwhile.
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        let model::News::Links(news) = news else { return };
+        let Some(news) = news.of() else { return };
         tree::settle(cx);
         diff::settle(cx);
         let links::News::Came(link) = news else { return };
@@ -249,7 +251,7 @@ impl Domain for Workspace {
     }
     /// A repository that somebody wants to have looked at again so soon has to wait.
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        let it = &model.workspace;
+        let it = &model[Workspace];
         checkouts::next(it).into_iter().chain(it.changes_next()).chain(tree::next(it)).min()
     }
     fn due(cx: &mut Cx<'_>) {
@@ -258,7 +260,7 @@ impl Domain for Workspace {
         tree::begin(cx);
     }
     fn check(model: &Model) {
-        model.workspace.check();
+        model[Workspace].check();
         tree::check(model);
     }
 }
@@ -288,23 +290,23 @@ pub fn works_in(cx: &mut Cx<'_>, session: SessionId, folder: Option<OpenIn>) {
         Some(it) => {
             // (without room, the next look at everything finds it)
             let _ = folders::look_at(cx, &it.folder);
-            cx.model.workspace.open.insert(session, it);
+            cx.model[Workspace].open.insert(session, it);
         }
         None => {
-            cx.model.workspace.open.remove(&session);
+            cx.model[Workspace].open.remove(&session);
         }
     }
 }
 /// Of one that has gone meanwhile it is nothing.
 pub fn uses(cx: &mut Cx<'_>, project: ProjectId, used: Used) {
-    if cx.model.workspace.projects.get(&project).is_some() {
-        cx.model.workspace.used.insert(project, used);
+    if cx.model[Workspace].projects.get(&project).is_some() {
+        cx.model[Workspace].used.insert(project, used);
     }
 }
 /// All of them, in place of those before.
 pub fn holds(cx: &mut Cx<'_>, all: impl IntoIterator<Item = (Held, Place)>) {
     let all: BTreeSet<_> = all.into_iter().collect();
-    let own = &mut cx.model.workspace.own;
+    let own = &mut cx.model[Workspace].own;
     own.remove_each(|it, ()| !all.contains(it));
     for it in all {
         own.insert(it, ());
@@ -361,7 +363,7 @@ fn watched(model: &Model) -> BTreeSet<Place> {
 }
 /// What git said of this checkout, and of no other one that has its place meanwhile. It counts for as long as it is that one.
 pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {
-    if let Some(it) = cx.model.workspace.still(of) {
+    if let Some(it) = cx.model[Workspace].still(of) {
         match says {
             GitSays::Git(says) => it.git = Some(says),
             GitSays::Work(says) => it.work = Some(says),
@@ -374,7 +376,7 @@ pub fn opened_alone(cx: &mut Cx<'_>, folder: &Place) {
 }
 /// The user hides a project that is in the list, or shows it again.
 pub fn hide(cx: &mut Cx<'_>, project: ProjectId, hidden: bool) -> Result<(), Refusal> {
-    cx.model.workspace.listed(project)?;
+    cx.model[Workspace].listed(project)?;
     projects::change(cx, project, |it| it.hidden = hidden)
 }
 /// Takes those off the list whose folder is gone, as somebody has just looked: of these, or of all. None that is pinned, open, or where
@@ -389,12 +391,12 @@ pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<Proje
 
 /// The real folder of a project.
 pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
-    model.workspace.project(project).map(|it| &it.folder)
+    model[Workspace].project(project).map(|it| &it.folder)
 }
 /// Whether an agent may work here (a real place) for a session that works there: in its folder, in its project, or in another
 /// checkout of that.
 pub fn is_part_of(model: &Model, of: &OpenIn, place: &Place) -> Result<(), Refusal> {
-    let it = &model.workspace;
+    let it = &model[Workspace];
     let project = of.project.and_then(|project| folder_of(model, project).ok());
     let checkouts = project.into_iter().flat_map(|project| it.others_of(model.engine.homes(), project)).map(|it| &it.folder);
     let is_in = [Some(&of.folder), project].into_iter().flatten().chain(checkouts).any(|folder| it.real_name(folder).way_to(place).is_some());
@@ -402,27 +404,27 @@ pub fn is_part_of(model: &Model, of: &OpenIn, place: &Place) -> Result<(), Refus
 }
 /// The folder of an open session.
 pub fn worked_in(model: &Model, session: SessionId) -> Option<&Place> {
-    model.workspace.open.get(&session).map(|it| &it.folder)
+    model[Workspace].open.get(&session).map(|it| &it.folder)
 }
 /// Whether it is in the list of projects, which is all that anybody is shown of them. If not, it is refused like one that isn't there.
 pub fn is_listed(model: &Model, project: ProjectId) -> Result<(), Refusal> {
-    model.workspace.listed(project).map(drop)
+    model[Workspace].listed(project).map(drop)
 }
 /// **What stands for a project:** itself, or for one in a worktree the same folder in the main checkout of its repository. `repo-fix/web` is
 /// `repo/web`, and not all of `repo`. It is the last that could be told of the very folder that it has, also when that is gone or nobody
 /// can look; and it is the same whoever asks. `None`: nobody could tell yet.
 pub fn main_of(model: &Model, project: ProjectId) -> Option<&Place> {
-    model.workspace.projects.get(&project)?.main.as_ref()
+    model[Workspace].projects.get(&project)?.main.as_ref()
 }
 /// The same for any real folder. If nobody can tell now, a project that has it still knows. Where chats run is no project.
 pub fn main_at(model: &Model, folder: &Place) -> Option<Place> {
-    let it = &model.workspace;
+    let it = &model[Workspace];
     let known = || main_of(model, it.project_at(folder)?).cloned();
     it.main_of(folder).or_else(known).filter(|_| !it.is_where_chats_run(folder))
 }
 /// [`main_at`] for a worker, who comes to folders that nobody has looked at: it looks itself.
 pub fn mains_for_a_worker(model: &Model) -> Mains {
-    let it = &model.workspace;
+    let it = &model[Workspace];
     let known = it.projects.iter().filter_map(|(_, project)| Some((project.folder.clone(), project.main.clone()?))).collect();
     Mains { known, chats: it.own.iter().filter(|((of, _), ())| *of == Held::Chats).map(|((_, folder), ())| folder.clone()).collect() }
 }
@@ -444,32 +446,32 @@ impl Mains {
 }
 /// The last look saw the folder of this project, and what stands for it.
 pub fn is_here(model: &Model, project: ProjectId) -> bool {
-    model.workspace.project(project).is_ok_and(|it| model.workspace.main_of(&it.folder).is_some())
+    model[Workspace].project(project).is_ok_and(|it| model[Workspace].main_of(&it.folder).is_some())
 }
 /// Every project of which somebody knows what stands for it, listed or not.
 pub fn mains(model: &Model) -> impl Iterator<Item = (ProjectId, &Place)> {
-    model.workspace.projects.iter().filter_map(|(id, it)| Some((*id, it.main.as_ref()?)))
+    model[Workspace].projects.iter().filter_map(|(id, it)| Some((*id, it.main.as_ref()?)))
 }
 /// Where chats run, that are in no project.
 pub fn chats(model: &Model) -> Option<&Place> {
-    model.workspace.own.iter().find(|((of, _), ())| *of == Held::Chats).map(|((_, folder), ())| folder)
+    model[Workspace].own.iter().find(|((of, _), ())| *of == Held::Chats).map(|((_, folder), ())| folder)
 }
 /// The project that has this very folder.
 pub fn project_at(model: &Model, folder: &Place) -> Option<ProjectId> {
-    model.workspace.project_at(folder)
+    model[Workspace].project_at(folder)
 }
 /// The one that this viewer has chosen, or the first of the list.
 pub fn selected(model: &Model, who: &Caller) -> Option<ProjectId> {
-    let chosen = model.workspace.selected.get(&roots::viewer(who)).copied();
-    chosen.filter(|id| model.workspace.listed(*id).is_ok()).or_else(|| model.workspace.first_listed())
+    let chosen = model[Workspace].selected.get(&roots::viewer(who)).copied();
+    chosen.filter(|id| model[Workspace].listed(*id).is_ok()).or_else(|| model[Workspace].first_listed())
 }
 /// What this viewer's Files tree shows for a project's or a session's folder.
 pub fn tree_root<'a>(model: &'a Model, who: &Caller, base: &'a Place) -> &'a Place {
-    model.workspace.tree_root(roots::viewer(who), base).unwrap_or(base)
+    model[Workspace].tree_root(roots::viewer(who), base).unwrap_or(base)
 }
 /// The checkout that this folder is the top of, for whoever has git look at it. `None`: none is known there.
 pub fn one_checkout(model: &Model, folder: &Place) -> Option<OneCheckout> {
-    model.workspace.one_checkout(folder)
+    model[Workspace].one_checkout(folder)
 }
 /// What would be lost with a folder that is taken off a list, for the question to the user.
 pub fn unsaved_in(cx: &Cx<'_>, folder: &Place) -> Option<Warning> {

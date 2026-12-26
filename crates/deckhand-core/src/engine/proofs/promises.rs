@@ -300,7 +300,7 @@ fn what_cant_be_read_says_nothing_of_a_request_that_runs() {
     };
     for client in [&mut agent, &mut machine] {
         for (place, nth) in (0..3).flat_map(|place| (0..unreadable.len() + 2).map(move |nth| (place, nth))) {
-            desk.does(|cx| if place == 0 { cx.model.probe.unset("lost") } else { cx.model.probe.set("lost", "npm") });
+            desk.does(|cx| if place == 0 { cx.model[Probe].unset("lost") } else { cx.model[Probe].set("lost", "npm") });
             let id = desk.runs(client, "look x; set a 1");
             assert!(matches!((place, desk.answer(client)), (0, Pending) | (1 | 2, Asks(..))));
             let mut yes = desk.question(&mut window).map(|(ask, _, token)| ConfirmAccept { ask, token });
@@ -737,7 +737,7 @@ fn an_answer_that_names_a_stream_isnt_said_again_without_it() {
 #[test]
 fn the_welcome_and_what_comes_again_are_the_first() {
     let mut desk = Desk::new();
-    desk.does(|cx| cx.model.probe.set("greets", "1"));
+    desk.does(|cx| cx.model[Probe].set("greets", "1"));
     let mut browser = desk.browser();
     desk.runs(&mut browser, "set a 1");
     desk.leaves(&browser);
@@ -1011,7 +1011,7 @@ fn kinds() -> impl Iterator<Item = Caller> {
 #[test]
 fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
     let mut desk = Desk::new();
-    desk.does(|cx| cx.model.probe.set("lost", "x"));
+    desk.does(|cx| cx.model[Probe].set("lost", "x"));
     desk.does(|cx| may(cx, 1, Level::Free, None));
     let mut runs = BTreeMap::new();
     for (run, caller) in (1..).zip(kinds()) {
@@ -1269,7 +1269,7 @@ impl Watcher {
     fn step(&mut self, step: Moves) {
         match step {
             Moves::Bell => self.desk.does(|cx| crate::activity::post(cx, NoticeKind::Finished, "x", None)),
-            Moves::Comes(is_there) => self.desk.does(|cx| cx.model.probe.set("recoverable", if is_there { "yes" } else { "no" })),
+            Moves::Comes(is_there) => self.desk.does(|cx| cx.model[Probe].set("recoverable", if is_there { "yes" } else { "no" })),
             Moves::Asks if self.is_here => _ = self.desk.runs(&mut self.client, "bell y"),
             Moves::Watches(n) if self.is_here => self.watches(SETS[n]),
             Moves::Unsubscribes if self.is_here => {
@@ -1301,7 +1301,7 @@ impl Watcher {
                 }
                 self.desk.restart(Ends::Killed);
                 let Peer::Browser { device } = a_browser().0 else { panic!() };
-                self.desk.does(|cx| cx.model.probe.pair(&device, Some("k")));
+                self.desk.does(|cx| cx.model[Probe].pair(&device, Some("k")));
                 self.is_here = false;
                 if self.desk.core.run() <= before {
                     assert!(self.was_set_back && !matches!(finds, Finds::ItsStore), "{before:?} was higher");

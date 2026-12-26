@@ -47,3 +47,5 @@ pub mod viewer;
 pub mod views;
 pub mod web;
 pub mod workspace;
+
+pub use tables::ALL;

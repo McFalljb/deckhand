@@ -370,7 +370,7 @@ impl<K: Ord + Clone, V: Clone + PartialEq> Table for Live<K, V> {
 }
 
 /// A domain's part of the model: its tables.
-pub trait State {
+pub trait State: Default + 'static {
     fn tables(&self) -> Vec<&dyn Table>;
     fn tables_mut(&mut self) -> Vec<&mut dyn Table>;
 }
@@ -380,6 +380,9 @@ macro_rules! state {
     ($(#[$m:meta])* pub struct $state:ident { $( $(#[$fm:meta])* $field:ident : $kind:ident<$($t:ty),*> $(= $name:literal)? ),* $(,)? }) => {
         $(#[$m])*
         pub struct $state { $( $(#[$fm])* $field: $crate::model::rows::$kind<$($t),*> ),* }
+        /// It in the model: `cx.model[…]`.
+        #[allow(non_upper_case_globals, reason = "the name of the state")]
+        pub const $state: $crate::model::Key<$state> = $crate::model::Key::new();
         impl Default for $state {
             fn default() -> Self {
                 Self { $( $field: $crate::model::rows::state!(@new $kind $($name)?) ),* }

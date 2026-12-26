@@ -338,13 +338,13 @@ pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
     known.loses_secrets();
     let (now, task) = (cx.now(), cx.new_id());
     let doing = Doing::new(activity::Activity::new(agent, role, harness, reporter, answers), now);
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     assert!(its.agents.get(&agent).is_none(), "{agent} is there already, and stays who it is");
     let row = Agent { kept: doing.activity.kept().clone(), known, program: None, muted: false, taken_over: false, whose: Whose::TheUsers, owes: false, ended: None };
     its.agents.insert(agent, row);
     its.doing.insert(agent, doing);
     news::comes(cx, agent);
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     if let Some(parent) = parent {
         let since = its.doing.get(&parent).map_or(0, |doing| doing.activity.moment(both_clocks(now)));
         its.is_whose(agent, Whose::Of(Starter { agent: parent, since, task, began: now.wall }));
@@ -355,19 +355,19 @@ pub fn comes(cx: &mut Cx<'_>, agent: AgentId, new: New) {
 pub fn again(cx: &mut Cx<'_>, agent: AgentId, known: Known) {
     reads_no_more(cx, agent);
     self::known(cx, agent, |its| *its = known);
-    if !cx.model.activity.runs(agent) {
+    if !cx.model[Activity].runs(agent) {
         happens(cx, agent, Report::GoesOn);
     }
 }
 /// This child is its program from now on: in the unit of `launch::start`. If it takes the place of one that runs, in the unit in
 /// which `launch` says that the new one does, and that lets go of the other one, too.
 pub fn began(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
-    if cx.model.activity.agents.get(&agent).is_none_or(|row| row.child() == Some(child)) {
+    if cx.model[Activity].agents.get(&agent).is_none_or(|row| row.child() == Some(child)) {
         return;
     }
     reads_no_more(cx, agent);
     let (began, task) = (cx.now().wall, cx.new_id());
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     its.change(agent, |row| {
         let is_next = row.ended.take().is_some();
         if let Whose::Of(starter) = &mut row.whose
@@ -381,19 +381,19 @@ pub fn began(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
     its.change_doing(agent, |doing| (doing.link, doing.asked, doing.was_read) = (None, None, false));
     happens(cx, agent, Report::Started);
     waits_no_more(cx, agent);
-    if let Some(parent) = cx.model.activity.parent(agent) {
+    if let Some(parent) = cx.model[Activity].parent(agent) {
         looks(cx, parent);
     }
 }
 /// Somebody ends it. How that went, `launch` says.
 pub fn stops(cx: &mut Cx<'_>, agent: AgentId, by: Caller) {
-    if let Some(Program::Runs(_)) = cx.model.activity.program(agent) {
+    if let Some(Program::Runs(_)) = cx.model[Activity].program(agent) {
         happens(cx, agent, Report::Stopping { by });
     }
 }
 /// Its program was let go of (`launch::let_go`), so nobody will hear how it ended, nor will a result come that was on its way.
 pub fn ended(cx: &mut Cx<'_>, agent: AgentId) {
-    match cx.model.activity.program(agent) {
+    match cx.model[Activity].program(agent) {
         Some(Program::Runs(_)) => settles(cx, agent, Report::Ended { exit: None }),
         _ => reads_no_more(cx, agent),
     }
@@ -401,12 +401,12 @@ pub fn ended(cx: &mut Cx<'_>, agent: AgentId) {
 /// It can never go on: its tab went. **Its record is kept here,** so nobody else calls `policy::forgotten` for it.
 pub fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
     ended(cx, agent);
-    let children: Vec<_> = cx.model.activity.children(agent).collect();
+    let children: Vec<_> = cx.model[Activity].children(agent).collect();
     children.into_iter().for_each(|child| is_apart(cx, child));
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     its.is_whose(agent, Whose::Apart);
     watch::went(cx, agent);
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     if its.agents.remove(&agent).is_some() {
         its.doing.remove(&agent);
         its.results.remove(&agent);
@@ -426,63 +426,63 @@ pub fn answered(cx: &mut Cx<'_>, agent: AgentId, ask: AskId) {
 }
 /// Deckhand gave it a prompt that begins a turn. (One whose program is over has none any more.)
 pub fn prompted(cx: &mut Cx<'_>, agent: AgentId) {
-    if let Some(Program::Runs(_)) = cx.model.activity.program(agent) {
+    if let Some(Program::Runs(_)) = cx.model[Activity].program(agent) {
         happens(cx, agent, Report::Prompted);
     }
 }
 /// It has to do without something, like a tool that isn't there. That can be known before it starts.
 pub fn warned(cx: &mut Cx<'_>, agent: AgentId, of: Line) {
     let is_over = |doing: &Doing| matches!(doing.is, ActivityState::Exited(_));
-    if !cx.model.activity.doing.get(&agent).is_some_and(is_over) {
+    if !cx.model[Activity].doing.get(&agent).is_some_and(is_over) {
         happens(cx, agent, Report::Warned(of));
     }
 }
 /// Whoever reads what this child prints is at its end: nothing more comes.
 pub fn was_read(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey) {
-    match cx.model.activity.program(agent) {
+    match cx.model[Activity].program(agent) {
         Some(Program::Over(its, _)) if its == child => reads_no_more(cx, agent),
-        Some(Program::Runs(its)) if its == child => cx.model.activity.change_doing(agent, |doing| doing.was_read = true),
+        Some(Program::Runs(its)) if its == child => cx.model[Activity].change_doing(agent, |doing| doing.was_read = true),
         _ => {}
     }
 }
 /// It is somewhere else now, or is called otherwise.
 pub fn known(cx: &mut Cx<'_>, agent: AgentId, change: impl FnOnce(&mut Known)) {
-    cx.model.activity.change(agent, |row| {
+    cx.model[Activity].change(agent, |row| {
         change(&mut row.known);
         row.known.loses_secrets();
     });
 }
 pub fn mute(cx: &mut Cx<'_>, agent: AgentId, muted: bool) {
-    cx.model.activity.change(agent, |row| row.muted = muted);
+    cx.model[Activity].change(agent, |row| row.muted = muted);
 }
 /// The user has typed in its tab. Whoever started it still hears of it, and can't close it any more.
 pub fn taken_over(cx: &mut Cx<'_>, agent: AgentId) {
-    cx.model.activity.change(agent, |row| row.taken_over = true);
+    cx.model[Activity].change(agent, |row| row.taken_over = true);
 }
 /// What it does, and since when. **That is a fact with a time:** whoever goes by it asks again right before they act. (Nobody is told
 /// its texts from here: `agents` and `agent.status` are for that.)
 pub fn does(model: &Model, agent: AgentId) -> Option<(ActivityState, Wall)> {
-    model.activity.doing.get(&agent).map(|doing| (doing.is.clone(), doing.since))
+    model[Activity].doing.get(&agent).map(|doing| (doing.is.clone(), doing.since))
 }
 
 /// Whether its own screen asks the user something, as its hooks say. (It can do something else beside that, and `does` says the louder.)
 pub fn asks_there(model: &Model, agent: AgentId) -> bool {
-    model.activity.doing.get(&agent).is_some_and(|doing| doing.activity.dialogs().next().is_some())
+    model[Activity].doing.get(&agent).is_some_and(|doing| doing.activity.dialogs().next().is_some())
 }
 /// What it does now, also behind a quota that it waits for: then a turn, or something in the background, can still run. **Whoever would
 /// end it goes by this.**
 pub fn does_behind(model: &Model, agent: AgentId, now: Wall) -> Option<ActivityState> {
-    let its = &model.activity;
+    let its = &model[Activity];
     Some(its.doing.get(&agent)?.activity.state_behind(now, &its.held(agent)))
 }
 
 /// Whether there is a record of it, also one that this core can't read.
 pub fn is_there(model: &Model, agent: AgentId) -> bool {
-    model.activity.agents.get(&agent).is_some() || model.activity.agents.unread().any(|it| it == agent)
+    model[Activity].agents.get(&agent).is_some() || model[Activity].agents.unread().any(|it| it == agent)
 }
 /// Whether its integration has a link now, and has said over it how everything is.
 pub fn is_linked(model: &Model, agent: AgentId) -> bool {
-    model.activity.doing.get(&agent).is_some_and(|doing| doing.link.is_some())
+    model[Activity].doing.get(&agent).is_some_and(|doing| doing.link.is_some())
 }
 
 // ---- what is said of it
@@ -491,7 +491,7 @@ pub fn is_linked(model: &Model, agent: AgentId) -> bool {
 /// loaded before, or hasn't said yet what happened meanwhile. `begins`: this report does say it, before all else.
 pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result<(), Refusal> {
     let (link, shows_notices) = (cx.link(), cx.can(IntegrationAbility::Notices));
-    let Some(doing) = cx.model.activity.doing.get(&agent) else { return Ok(()) };
+    let Some(doing) = cx.model[Activity].doing.get(&agent) else { return Ok(()) };
     if doing.activity.reporter() == Reporter::Hooks || link.is_some() && doing.link == link {
         return Ok(());
     }
@@ -500,7 +500,7 @@ pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result
     }
     if doing.runs() {
         let before = doing.link;
-        cx.model.activity.change_doing(agent, |doing| (doing.link, doing.shows_notices) = (link, shows_notices));
+        cx.model[Activity].change_doing(agent, |doing| (doing.link, doing.shows_notices) = (link, shows_notices));
         // (the one before may still be connected, and shows it nothing any more)
         before.into_iter().for_each(|before| news::broke(cx, agent, By::Link(before)));
     }
@@ -516,7 +516,7 @@ enum Turn {
 const PROMPT_TOLD_MAX: usize = 64;
 /// All of one report, and then what follows from it. Whether what an integration says counts.
 pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<Did, Odd> {
-    let Some(mut doing) = cx.model.activity.doing.get(&agent).cloned() else { return Ok(Did::default()) };
+    let Some(mut doing) = cx.model[Activity].doing.get(&agent).cloned() else { return Ok(Did::default()) };
     let ran = doing.activity.in_turn();
     let (mut turns, mut told, mut another, mut gives) = (vec![], vec![], None, None);
     let mut was_given = matches!(report, Report::Prompted);
@@ -545,7 +545,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     let harness = doing.activity.harness().clone();
     // (an end that comes while a turn runs is that of an earlier one)
     let is_edge = another.is_some() || runs != ran || turns.iter().any(|turn| matches!(turn, Turn::Began(_)) || !runs);
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     its.doing.insert(agent, doing);
     its.change(agent, |row| row.kept = kept);
     if let Some(result) = gives {
@@ -560,7 +560,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
         news::stirs(cx, agent);
     }
     told.into_iter().for_each(|what| tell(cx, agent, what, Voice::Wakes));
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     let is_for_somebody = its.parent(agent).is_some();
     its.change(agent, |row| row.owes |= was_given && is_for_somebody);
     let Known { tab, session, .. } = its.agents.get(&agent).expect("it has both").known.clone();
@@ -592,7 +592,7 @@ fn happens(cx: &mut Cx<'_>, agent: AgentId, report: Report) {
 /// one that it started begins, ends, or isn't its own any more.
 fn looks(cx: &mut Cx<'_>, agent: AgentId) {
     let now = cx.now().wall;
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     let (Some(to), Some(doing)) = (its.state(agent, now), its.doing.get(&agent)) else { return };
     let from = doing.is.clone();
     if from != to {
@@ -609,7 +609,7 @@ fn looks(cx: &mut Cx<'_>, agent: AgentId) {
 }
 /// Whoever started it hears what they have to know, while it runs. Who that is, if they are told of this.
 fn tells_home(cx: &mut Cx<'_>, agent: AgentId, from: &ActivityState, to: &ActivityState) -> Option<AgentId> {
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     let parent = its.parent(agent)?;
     let owes = its.agents.get(&agent).is_some_and(|row| row.owes);
     let is_news = match to {
@@ -632,7 +632,7 @@ fn tells_home(cx: &mut Cx<'_>, agent: AgentId, from: &ActivityState, to: &Activi
 }
 /// If it may not see that one any more, it hears that it ended, and nothing else. Whether it hears anything.
 fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     let Some(activity) = its.doing.get(&agent).map(|doing| doing.is.clone()) else { return false };
     if shown::is_shown_to(cx.model, parent, agent) {
         let news = AgentNews { agent, title: its.title(agent), activity: shown::state_to(cx.model, parent, activity), result: its.result(agent) };
@@ -649,7 +649,7 @@ fn tells_of(cx: &mut Cx<'_>, parent: AgentId, agent: AgentId) -> bool {
 
 /// What it printed last isn't read any longer, if it is still being read.
 fn reads_no_more(cx: &mut Cx<'_>, agent: AgentId) {
-    if let Some(Program::Over(_, exit)) = cx.model.activity.program(agent) {
+    if let Some(Program::Over(_, exit)) = cx.model[Activity].program(agent) {
         settles(cx, agent, Report::Ended { exit });
     }
 }
@@ -661,7 +661,7 @@ fn waits_no_more(cx: &mut Cx<'_>, agent: AgentId) {
 /// Nothing more comes of its program. **Only now it is over for everybody,** and whoever started it hears how it ended.
 fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
     let now = cx.now().wall;
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     let parent = its.parent(agent);
     let siblings: Vec<_> = parent.into_iter().flat_map(|parent| its.children(parent)).collect();
     let nth = |its: &Activity, child: AgentId| its.agents.get(&child).and_then(|row| row.ended).map(|(_, nth)| nth);
@@ -674,11 +674,11 @@ fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
     }
     happens(cx, agent, over);
     waits_no_more(cx, agent);
-    cx.model.activity.change(agent, |row| row.owes = false);
+    cx.model[Activity].change(agent, |row| row.owes = false);
     let Some(parent) = parent else { return is_left(cx, agent) };
     looks(cx, parent);
     let _ = tells_of(cx, parent, agent);
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     let mut old: Vec<_> = siblings.into_iter().filter(|child| its.is_only_kept(*child)).collect();
     old.sort_by_key(|child| nth(its, *child));
     let too_many = old.len().saturating_sub(ENDED_AGENTS_KEPT_MAX);
@@ -686,7 +686,7 @@ fn settles(cx: &mut Cx<'_>, agent: AgentId, over: Report) {
 }
 /// Whoever started it can't have it go on any more, and it is in no tab: then nobody can.
 fn is_left(cx: &mut Cx<'_>, agent: AgentId) {
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     if its.agents.get(&agent).is_some_and(|row| row.whose == Whose::Apart) && its.is_only_kept(agent) {
         forgotten(cx, agent);
     }
@@ -696,14 +696,14 @@ fn is_left(cx: &mut Cx<'_>, agent: AgentId) {
 
 /// Another conversation runs in it since then.
 fn begins_anew(cx: &mut Cx<'_>, agent: AgentId, since: u64) {
-    if let Some(parent) = cx.model.activity.parent(agent) {
+    if let Some(parent) = cx.model[Activity].parent(agent) {
         // (it can't be followed any more)
-        let title = shown::is_shown_to(cx.model, parent, agent).then(|| cx.model.activity.title(agent));
+        let title = shown::is_shown_to(cx.model, parent, agent).then(|| cx.model[Activity].title(agent));
         is_apart(cx, agent);
         looks(cx, parent);
         tell(cx, parent, NewsItem::Watch(WatchNews { what: Watched::Agent(agent), title, happened: None, result: None }), Voice::Wakes);
     }
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     // (one that it started since then is its own: the hook that says it came late)
     let before: Vec<_> = its.children(agent).filter(|child| its.starter(*child).is_some_and(|starter| starter.since < since)).collect();
     before.into_iter().for_each(|child| is_apart(cx, child));
@@ -712,7 +712,7 @@ fn begins_anew(cx: &mut Cx<'_>, agent: AgentId, since: u64) {
 }
 /// It has nothing to do any more with whoever started it.
 fn is_apart(cx: &mut Cx<'_>, agent: AgentId) {
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     its.is_whose(agent, Whose::Apart);
     its.change(agent, |row| row.owes = false);
     is_left(cx, agent);
@@ -723,7 +723,7 @@ fn is_apart(cx: &mut Cx<'_>, agent: AgentId) {
 /// Whose program ended meanwhile, `launch` says once there is a link to the holder.
 pub(super) fn start(cx: &mut Cx<'_>) {
     let now = cx.now();
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     let all: Vec<_> = its.agents.iter().map(|(agent, row)| (*agent, row.clone())).collect();
     for (agent, row) in &all {
         let mut doing = Doing::new(activity::Activity::again(row.kept.clone(), both_clocks(now)), now);
@@ -747,20 +747,21 @@ fn is_read_above(owner: &Owner) -> bool {
     !matches!(owner, Owner::Tab(_))
 }
 pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     let whose = |child: &ChildKey| its.agents.iter().find(|(_, row)| row.program == Some(Program::Runs(*child))).map(|(agent, _)| *agent);
-    match news {
-        model::News::Links(links::News::Went(link)) => {
-            let gone: Vec<_> = its.doing.iter().filter(|(_, doing)| doing.link == Some(*link)).map(|(agent, _)| *agent).collect();
-            for agent in gone {
-                cx.model.activity.change_doing(agent, |doing| doing.link = None);
-                happens(cx, agent, Report::LinkLost);
-            }
+    if let Some(links::News::Went(link)) = news.of() {
+        let gone: Vec<_> = its.doing.iter().filter(|(_, doing)| doing.link == Some(*link)).map(|(agent, _)| *agent).collect();
+        for agent in gone {
+            cx.model[Activity].change_doing(agent, |doing| doing.link = None);
+            happens(cx, agent, Report::LinkLost);
         }
-        model::News::Launches(launch::News::Over { child, owner, exit }) => {
+        return;
+    }
+    match news.of() {
+        Some(launch::News::Over { child, owner, exit }) => {
             let Some(agent) = whose(child) else { return };
             let until = cx.now().mono.after(RESULT_WAIT);
-            let its = &mut cx.model.activity;
+            let its = &mut cx.model[Activity];
             let doing = its.doing.get(&agent).expect("it has both");
             if is_read_above(owner) && doing.activity.answers() && !doing.activity.has_result() && !doing.was_read {
                 its.change(agent, |row| row.program = Some(Program::Over(*child, *exit)));
@@ -769,7 +770,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
                 settles(cx, agent, Report::Ended { exit: *exit });
             }
         }
-        model::News::Launches(launch::News::Failed { child, why, .. }) => {
+        Some(launch::News::Failed { child, why, .. }) => {
             if let Some(agent) = whose(child) {
                 settles(cx, agent, Report::NeverRan(Failed { code: why.code(), message: Some(Line::cleaned(why.message())) }));
             }
@@ -783,14 +784,14 @@ pub(super) fn next(its: &Activity, now: Now) -> Option<Moment> {
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now();
-    let its = &cx.model.activity;
+    let its = &cx.model[Activity];
     let changed: Vec<_> = its.doing.iter().map(|(agent, _)| *agent).filter(|agent| its.changes_at(*agent).is_some_and(|at| at <= now.wall)).collect();
     let late: Vec<_> = its.doing.iter().filter(|(_, doing)| doing.until.is_some_and(|until| until <= now.mono)).map(|(agent, _)| *agent).collect();
     changed.into_iter().for_each(|agent| looks(cx, agent));
     late.into_iter().for_each(|agent| reads_no_more(cx, agent));
 }
 pub(super) fn check(model: &Model) {
-    let its = &model.activity;
+    let its = &model[Activity];
     assert!(its.agents.iter().map(|(agent, _)| agent).eq(its.doing.iter().map(|(agent, _)| agent)), "an agent has only one half of its record");
     // (that of a row which this core can't read stays, for one that can)
     assert!(its.results.iter().all(|(agent, _)| its.agents.get(agent).is_some() || its.agents.has_unread()), "there is a result of nobody");

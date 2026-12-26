@@ -11,6 +11,7 @@ use deckhand_protocol::{
 use serde_json::json;
 
 use super::*;
+use crate::probe::Probe;
 
 #[test]
 fn only_who_proves_it_gets_in() {
@@ -140,7 +141,7 @@ fn an_app_is_let_in_once_its_window_has_said_which_it_is_and_where_it_draws() {
                 }
                 // (a wrapper, which starts the one that connects)
                 IsKnown => desk.does(|cx| tokens::bind(cx, &tokens::hash(&token), program(200))),
-                HasADoor => desk.does(|cx| cx.model.probe.set("door tab_1", "frames.1")),
+                HasADoor => desk.does(|cx| cx.model[Probe].set("door tab_1", "frames.1")),
             }
             let is_in = desk.model().engine.links().any(|(id, _)| *id == link);
             assert_eq!((is_in, desk.app_said().is_some()), (n == 2, n == 2), "{order:?}");
@@ -173,7 +174,7 @@ fn an_app_that_isnt_let_in_hears_why() {
     let ended = desk.app_token(tokens::Good::While(vec![program(201)]));
     let mut agents = None;
     desk.does(|cx| agents = Some(tokens::give(cx, Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: always() })));
-    desk.does(|cx| cx.model.probe.set("door tab_1", "frames.1"));
+    desk.does(|cx| cx.model[Probe].set("door tab_1", "frames.1"));
     desk.there.0.borrow_mut().runs.remove(&program(201));
     for (n, (peer, line, why)) in (80..).zip([
         (here(200), hello(&Secret::new("guess"), 1), "unknown_token"),
@@ -194,7 +195,7 @@ fn an_app_that_isnt_let_in_hears_why() {
         assert!(desk.there.0.borrow().dropped.contains(&link) && desk.app_said().is_none(), "{n}");
     }
     // Its window doesn't say it in time.
-    desk.does(|cx| cx.model.probe.unset("door tab_1"));
+    desk.does(|cx| cx.model[Probe].unset("door tab_1"));
     let link = LinkId(90);
     desk.app_says_hello(link, &ours);
     desk.later(crate::limits::HELLO_WAIT - std::time::Duration::from_millis(1));
@@ -202,7 +203,7 @@ fn an_app_that_isnt_let_in_hears_why() {
     desk.later(std::time::Duration::from_millis(1));
     let [late] = &desk.lines(link)[..] else { panic!() };
     assert_eq!((&late["id"], &late["result"]["code"]), (&json!("h"), &json!("timeout")));
-    desk.does(|cx| cx.model.probe.set("door tab_1", "frames.1"));
+    desk.does(|cx| cx.model[Probe].set("door tab_1", "frames.1"));
     assert_eq!(desk.lines(link), [json!(null); 0], "it has ended");
 }
 

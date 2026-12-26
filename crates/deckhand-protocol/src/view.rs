@@ -346,7 +346,8 @@ choice! {
         Unknown,
         /// Its account has nothing left until later.
         Parked,
-        /// The first of them may be in its terminal already: `HeldText.maybe_there`.
+        /// Something that was sent there may stand in its line still. That is the first of them (`HeldText.maybe_there`), or no turn has
+        /// begun since the last one was sent off, by the user or by Deckhand.
         MaybeThere,
     }
     /// How far an agent is with something it needs.

@@ -87,15 +87,13 @@ pub struct Typing {
     gone: u64,
     /// So much at the front of `waits` Deckhand typed itself for somebody: the holder was told of it once, and is never told again.
     ours: usize,
-    /// How often the holder has stopped listening.
-    breaks: u64,
 }
 
 impl Typing {
     /// `input`: as the holder has it now.
     pub fn new(input: Input, has_ended: bool) -> Self {
         let Input { accepted, written, .. } = input;
-        Self { accepted, written, told: accepted, waits: VecDeque::new(), listens: true, reads: Reads::of(input, has_ended), typists: BTreeMap::new(), gone: 0, ours: 0, breaks: 0 }
+        Self { accepted, written, told: accepted, waits: VecDeque::new(), listens: true, reads: Reads::of(input, has_ended), typists: BTreeMap::new(), gone: 0, ours: 0 }
     }
     pub fn reads(&self) -> Reads {
         self.reads
@@ -179,7 +177,7 @@ impl Typing {
         has_room
     }
 
-    #[cfg(test)]
+    /// Where all that was ever typed for it ends, by the holder's count.
     pub(super) fn end(&self) -> u64 {
         self.accepted + self.waits.len() as u64
     }
@@ -236,7 +234,6 @@ impl Typing {
     /// is written, or over the next link.
     pub fn waits_for_its_word(&mut self) {
         self.listens = false;
-        self.breaks += 1;
     }
 
     /// So much of this waits that there is room for only so many bytes more. `None`: what the holder wasn't told of it is gone.
@@ -281,8 +278,8 @@ pub struct Stands {
     pub accepted: u64,
     /// The program has read all that was ever typed, and can be typed more.
     pub is_read: bool,
-    /// How often the holder has stopped listening. If that is another number, only `accepted` says what it has of what was sent before.
-    pub breaks: u64,
+    /// Something of what `types` sent is still on its way. If not, `accepted` says whether the holder has it.
+    pub sends: bool,
     /// It takes a pasted text as one (mode 2004).
     pub takes_pastes: bool,
     /// Whether any part of it says this.
@@ -294,17 +291,14 @@ pub struct Stands {
 pub fn stands(model: &Model, child: ChildKey) -> Option<Stands> {
     model.terminal.holder()?;
     let Screen { typing: it, vt, .. } = model.terminal.screens.get(&child).filter(|screen| screen.typing.listens)?;
-    let is_read = it.reads == Reads::Yes && it.waits.is_empty() && it.written == it.accepted && model.terminal.typed.get(&child).is_none();
+    let sends = it.ours > 0 || model.terminal.typed.get(&child).is_some();
+    let is_read = it.reads == Reads::Yes && it.waits.is_empty() && it.written == it.accepted && !sends;
     let says = |state| vt.marks().says(state);
     let (works, waits, is_idle) = (says(ReportedState::Working), says(ReportedState::Waiting), says(ReportedState::Idle));
-    Some(Stands { accepted: it.accepted, is_read, breaks: it.breaks, takes_pastes: vt.terminal().dec_mode(2004) == Some(true), works, waits, is_idle })
-}
-/// Whether the holder was told of all that a user has typed and refused none of it, as far as this core knows of any.
-pub fn is_all_told(model: &Model, child: ChildKey) -> bool {
-    model.terminal.screens.get(&child).is_none_or(|Screen { typing: it, .. }| it.listens && it.told == it.accepted + it.waits.len() as u64)
+    Some(Stands { accepted: it.accepted, is_read, sends, takes_pastes: vt.terminal().dec_mode(2004) == Some(true), works, waits, is_idle })
 }
 /// **It leaves with this unit, once that is on the drive, or not at all:** `false`, and nothing of it stays here. If its link goes before the
-/// holder has it, nobody sends it again: `Stands::breaks`.
+/// holder has it, nobody sends it again. What became of it is known once `News::Accepted` comes and nothing `sends` any more.
 pub fn types(cx: &mut Cx<'_>, child: ChildKey, text: &str) -> bool {
     let Some(Stands { accepted: offset, .. }) = stands(cx.model, child).filter(|it| it.is_read && cx.holder_has_room() && !cx.has_happened()) else { return false };
     cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes: text.as_bytes() } }, Effect::Acts).expect("a piece fits");

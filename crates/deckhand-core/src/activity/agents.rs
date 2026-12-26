@@ -463,6 +463,10 @@ pub fn does(model: &Model, agent: AgentId) -> Option<(ActivityState, Wall)> {
     model.activity.doing.get(&agent).map(|doing| (doing.is.clone(), doing.since))
 }
 
+/// Whether its own screen asks the user something, as its hooks say. (It can do something else beside that, and `does` says the louder.)
+pub fn asks_there(model: &Model, agent: AgentId) -> bool {
+    model.activity.doing.get(&agent).is_some_and(|doing| doing.activity.dialogs().next().is_some())
+}
 /// Whether there is a record of it, also one that this core can't read.
 pub fn is_there(model: &Model, agent: AgentId) -> bool {
     model.activity.agents.get(&agent).is_some() || model.activity.agents.unread().any(|it| it == agent)

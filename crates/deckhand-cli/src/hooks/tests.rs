@@ -34,6 +34,7 @@ const UUID: &str = "01a1d0d6-5353-7ff3-9308-ff91070ad530";
 fn claudes_turns() {
     says("prompt-submit", json!({ "prompt": "\n  Fix the login\nSECRET second line" }), json!([{ "fact": "turn_began", "prompt": "Fix the login" }]));
     says("prompt-submit", json!({ "prompt": "é".repeat(99) }), json!([{ "fact": "turn_began", "prompt": "é".repeat(99) }]));
+    says("prompt-submit", json!({ "prompt": "\n \n" }), json!([{ "fact": "turn_began" }]));
     let none = json!({ "fact": "tasks", "running": [] });
     for (message, how) in [("SECRET Which one?  \n", "question"), ("SECRET Done.", "finished")] {
         says("stop", json!({ "last_assistant_message": message }), json!([none, { "fact": "turn_ended", "how": how }]));

@@ -333,6 +333,10 @@ fn keyboard(cx: &mut Cx<'_>, child: ChildKey) {
     }
 }
 fn typed(cx: &mut Cx<'_>, at: At, by_user: bool, offset: u64, bytes: &[u8]) {
+    // (what Deckhand typed itself stands before this)
+    if let Some(child) = cx.model.terminal.viewers.get(&at).and_then(Viewer::child) {
+        typing::counts(cx, child);
+    }
     let terminals = &mut cx.model.terminal;
     let viewer = terminals.viewers.get(&at).expect("whoever asks has looked");
     let (may_touch, takes, who) = (terminals.may_touch(viewer), terminals.takes_from(viewer), viewer.who.clone());
@@ -346,13 +350,15 @@ fn typed(cx: &mut Cx<'_>, at: At, by_user: bool, offset: u64, bytes: &[u8]) {
         return;
     }
     let child = *child;
-    match terminals.screens.get_mut(&child).expect("it has a viewer").typing.typed(run, offset, bytes, by_user) {
+    let typing = &mut terminals.screens.get_mut(&child).expect("it has a viewer").typing;
+    match typing.typed(run, offset, bytes, by_user) {
         Typed::Took(new) => {
+            let sent_off = typing::is_sent_off(bytes).then(|| typing.end());
             terminals.told(at).credit += new;
             if by_user && new > 0 {
                 // (the program hears of the size before the key)
                 size::takes_over(cx, at);
-                cx.tell(News::Typed { child, by: who, sent_off: typing::is_sent_off(bytes) });
+                cx.tell(News::Typed { child, by: who, sent_off });
             }
             typing::send(cx, child);
             goes(cx, at.0);

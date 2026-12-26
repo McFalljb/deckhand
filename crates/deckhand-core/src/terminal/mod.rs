@@ -5,7 +5,7 @@
 //! - `shows`: which child a tab shows, whenever that changes. Whoever looks at the tab is told, and moves on with it.
 //! - `size_for`: what a new terminal starts with. If the command said that its pane isn't laid out yet, wait for `News::Panes`.
 //! - `room_for`: how much room all panes together have, chosen the same way.
-//! - `stands`, `is_all_told`, `types`: only for `harness::composer`, which types for somebody.
+//! - `stands`, `types`: only for `harness::composer`, which types for somebody.
 //!
 //! **For the child behind a terminal** (`child`, which comes next): `begins` with an emulator, and once more if that is made anew;
 //! `prints` for every slice of its output, `shows_new` after so many of them, and `ends`. How the holder stands with its input is
@@ -41,7 +41,7 @@ use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
 use tail::Tail;
 use typing::Typing;
-pub use typing::{Stands, is_all_told, stands, types};
+pub use typing::{Stands, stands, types};
 use viewers::{At, Shown, Viewer};
 pub use viewers::{attach, detach, flows, goes_on, said_on, scrolls_down};
 use vt::{Read, Vt};
@@ -113,8 +113,10 @@ pub enum News {
     Exited { child: ChildKey, exit: Option<Exit> },
     /// The user has typed something there: a key, and not what the terminal says of the mouse or of the keyboard.
     ///
-    /// `sent_off`: it ended with Enter.
-    Typed { child: ChildKey, by: Caller, sent_off: bool },
+    /// `sent_off`: it ended with Enter. The holder has that once it has accepted so many bytes (`Stands::accepted`).
+    Typed { child: ChildKey, by: Caller, sent_off: Option<u64> },
+    /// The holder has said how much it has of what was typed for this child: `stands`.
+    Accepted(ChildKey),
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
 }
@@ -214,6 +216,7 @@ fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     if let Some(screen) = cx.model.terminal.screens.get_mut(&child) {
         screen.typing.stands(record.input, has_ended(record));
         typing::send(cx, child);
+        cx.tell(News::Accepted(child));
     }
 }
 fn has_ended(record: &ChildRecord) -> bool {
@@ -364,6 +367,7 @@ pub(crate) mod testing {
     pub(crate) fn begins_for(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
         let size = Size { columns: 80, rows: 24, width: 0, height: 0 };
         begins(cx, child, Vt::new(size, &look::Look::of("deckhand", false)).unwrap(), 0, record, None);
+        input_stands(cx, child, record);
     }
     pub(crate) fn prints_for(cx: &mut Cx<'_>, child: ChildKey, bytes: &str) {
         prints(cx, child, bytes.as_bytes(), Read::First, Wall::at(1));
@@ -376,6 +380,7 @@ pub(crate) mod testing {
     }
     /// Somebody who looks at it types. (How that comes over a link, `viewers` has its own tests for.)
     pub(crate) fn user_types(cx: &mut Cx<'_>, child: ChildKey, bytes: &str) {
+        typing::counts(cx, child);
         let typing = &mut cx.model.terminal.screens.get_mut(&child).expect("somebody looks at it").typing;
         let run = "a user";
         if !typing.knows(run) {
@@ -383,7 +388,8 @@ pub(crate) mod testing {
         }
         let (offset, _) = typing.stands_for(run);
         assert_eq!(typing.typed(run, offset, bytes.as_bytes(), true), typing::Typed::Took(bytes.len()));
-        cx.tell(News::Typed { child, by: Caller::UserHere {}, sent_off: typing::is_sent_off(bytes.as_bytes()) });
+        let sent_off = typing::is_sent_off(bytes.as_bytes()).then(|| typing.end());
+        cx.tell(News::Typed { child, by: Caller::UserHere {}, sent_off });
         typing::send(cx, child);
     }
 }

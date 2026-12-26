@@ -173,9 +173,10 @@ checked! {
     pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, output: Text, warnings: Vec<Line>, file: HostPath }
 }
 impl TurnBeganFact {
-    /// Its first line says which prompt it is, and no more of it goes anywhere. **Whoever compares two makes both of them here.**
+    /// The first line that says something says which prompt it is, and no more of it goes anywhere. **Whoever compares two makes both of
+    /// them here.**
     pub fn of(prompt: &str) -> Self {
-        Self { prompt: prompt.split(['\r', '\n']).next().and_then(Line::of_words) }
+        Self { prompt: prompt.split(['\r', '\n']).find_map(Line::of_words) }
     }
 }
 impl TaskOutputFact {

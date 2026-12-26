@@ -47,7 +47,10 @@ state! {
         held: Kept<composer::HeldId, composer::Held> = "held_texts",
         /// What is so of the line in which its user writes.
         lines: Kept<AgentId, composer::Line> = "agent_lines",
-        hands: Live<AgentId, composer::Hand>,
+        /// Something of its first text was sent, or tried. With a moment: when the next step is due. It is so on this link only.
+        hands: Live<AgentId, Option<Moment>>,
+        /// The user has pressed Enter there: up to where the holder has it (`terminal::News::Typed`), and when that was.
+        enters: Live<AgentId, (u64, Moment)>,
     }
 }
 #[derive(Debug)]

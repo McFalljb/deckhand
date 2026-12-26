@@ -17,7 +17,7 @@ use deckhand_protocol::{
 use super::*;
 use crate::{
     engine::testing,
-    harness::composer::{self, Give, HeldId, How, What},
+    harness::composer::{self, Draft, Give, HeldId, How, What},
     limits::{HELD_TEXT_BYTES_MAX, HELD_TEXTS_MAX},
     terminal::testing::{begins_for, prints_for, user_types},
     views::See,
@@ -32,19 +32,47 @@ struct Seat {
     child: ChildKey,
     /// So much of its input the program has looked at.
     read: usize,
+    program: Program,
+    /// The conversation's name.
+    talk: u32,
+}
+#[derive(Debug, Default, Clone)]
+struct Program {
     line: String,
     /// Each line that was sent off.
     sent: Vec<String>,
     asks: bool,
-    /// The conversation's name.
-    talk: u32,
+}
+impl Program {
+    fn takes(&mut self, mut rest: &str) {
+        while let Some(sign) = rest.chars().next() {
+            if let Some(paste) = rest.strip_prefix("\x1b[200~") {
+                let (text, after) = paste.split_once("\x1b[201~").expect("half a paste");
+                self.line += text;
+                rest = after;
+                continue;
+            }
+            rest = &rest[sign.len_utf8()..];
+            match sign {
+                '\r' if self.asks => self.asks = false,
+                '\r' => self.sent.push(std::mem::take(&mut self.line)),
+                _ => self.line.push(sign),
+            }
+        }
+    }
+}
+impl std::ops::Deref for Seat {
+    type Target = Program;
+    fn deref(&self) -> &Program {
+        &self.program
+    }
 }
 impl Seat {
     /// It runs, and nobody has heard of it.
     fn silent(harness: &str) -> Self {
         let mut desk = desk();
         let child = runs(&mut desk, &Wish { harness: harness.parse().unwrap(), ..wish(1, Talk::New) });
-        let mut it = Self { desk, child, read: 0, line: String::new(), sent: vec![], asks: false, talk: 1 };
+        let mut it = Self { desk, child, read: 0, program: Program::default(), talk: 1 };
         it.has_terminal();
         it
     }
@@ -92,7 +120,7 @@ impl Seat {
         self.hook(false, vec![Fact::TurnEnded(TurnEndedFact { how: Some(TurnEnd::Finished), message: None, result: None })]);
     }
     fn question(&mut self, opens: bool) {
-        self.asks = opens;
+        self.program.asks = opens;
         let dialog = line("d");
         self.hook(false, vec![if opens { Fact::DialogOpened(DialogOpenedFact { dialog, question: line("May I?"), waits_for: None }) } else { Fact::DialogClosed(DialogClosedFact { dialog }) }]);
     }
@@ -111,21 +139,7 @@ impl Seat {
             self.desk.there.0.borrow_mut().holder.reads_input(child, usize::MAX);
         }
         let got = self.got();
-        let mut rest = &got[self.read..];
-        while let Some(sign) = rest.chars().next() {
-            if let Some(paste) = rest.strip_prefix("\x1b[200~") {
-                let (text, after) = paste.split_once("\x1b[201~").expect("half a paste");
-                self.line += text;
-                rest = after;
-                continue;
-            }
-            rest = &rest[sign.len_utf8()..];
-            match sign {
-                '\r' if self.asks => self.asks = false,
-                '\r' => self.sent.push(std::mem::take(&mut self.line)),
-                _ => self.line.push(sign),
-            }
-        }
+        self.program.takes(&got[self.read..]);
         self.read = got.len();
     }
     fn got(&self) -> String {
@@ -190,7 +204,11 @@ impl Seat {
         if all_arrives {
             self.desk.there.0.borrow_mut().holder.reads_all();
         }
-        self.desk.restart(Ends::Killed);
+        self.starts_again(Ends::Killed, modes);
+    }
+    /// The same, with the store as it is said.
+    fn starts_again(&mut self, how: Ends, modes: &str) {
+        self.desk.restart(how);
         knows(&mut self.desk);
         self.desk.attaches();
         self.has_terminal();
@@ -223,6 +241,7 @@ fn a_text_waits_until_its_agent_can_take_it_and_goes_as_one_paste_and_enter() {
         }),
         (HeldWhy::Working, {
             it.types("raft\r");
+            it.reads();
             it.turn_begins("draft");
             it.tab().held_why
         }),
@@ -311,7 +330,7 @@ pub(crate) fn so_many_texts_wait_and_none_is_too_long() {
 #[test]
 fn the_user_sends_the_first_one_now_or_drops_all() {
     let mut it = Seat::new();
-    assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow), "none waits");
+    assert_eq!(code(&it.sends_first()), Some(ErrorCode::Stale), "none waits");
     it.types("a draft, ");
     let ids = ["one", "two"].map(|text| it.gives(text).unwrap().1.get());
     it.later(RESTS);
@@ -390,9 +409,9 @@ fn what_is_only_for_now_is_refused_with_the_reason_or_goes() {
     assert_eq!((why.code(), why.message()), (ErrorCode::NotNow, composer::words(HeldWhy::UserTyping)));
     assert_eq!((it.waits(), it.told()), (vec![], vec![]));
     it.types("\r");
+    it.reads();
     it.turn_begins("d");
     it.turn_ends();
-    it.reads();
     it.gives_within("Here are my comments.", now).unwrap();
     assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "it left with the answer");
     assert_eq!(it.gives_within("and more", now).unwrap_err().code(), ErrorCode::NotNow, "one at a time");
@@ -419,9 +438,9 @@ fn a_command_goes_once_and_in_time_and_what_waits_behind_it_waits_for_the_user()
     assert_eq!((it.waits(), it.tab().held_why), (vec!["go on".into()], Some(HeldWhy::WaitingForUser)), "the user may be choosing there");
     assert_eq!(code(&it.sends_first()), Some(ErrorCode::NotNow), "that isn't their own text that this passes over");
     it.types("opus\r");
+    it.reads();
     it.turn_begins("x");
     it.turn_ends();
-    it.reads();
     it.later(RESTS);
     assert_eq!(it.sent.last().unwrap(), "go on");
 }
@@ -450,12 +469,13 @@ fn a_name_of_a_text_is_never_used_again() {
 #[test]
 fn where_what_waits_cant_be_read_nothing_is_typed() {
     const LATER: &str = "{\"later\":1}";
-    for (table, key) in [("agent_lines", "\"agt_1\""), ("held_texts", "[\"agt_1\",1]")] {
+    for table in ["agent_lines", "held_texts", "started"] {
         let mut it = Seat::new();
-        it.gives("one").unwrap();
+        let id = it.gives("one").unwrap();
+        let key = if table == "held_texts" { serde_json::to_string(&id).unwrap() } else { "\"agt_1\"".into() };
         it.gives("two").unwrap();
         it.later(TICK);
-        let key = (table.to_string(), key.to_string());
+        let key = (table.to_string(), key);
         assert!(it.desk.there.0.borrow_mut().store.insert(key.clone(), LATER.into()).is_some());
         it.next_core(true, "\x1b[?2004h");
         it.turn_ends();
@@ -562,9 +582,9 @@ fn a_draft_is_gone_only_once_it_was_sent_off() {
     it.turn_ends();
     assert_eq!(it.may(), Some(HeldWhy::UserTyping));
     it.types("\r");
+    it.reads();
     it.turn_begins("next");
     it.turn_ends();
-    it.reads();
     assert_eq!(it.may(), None);
 }
 
@@ -669,6 +689,7 @@ fn before_enter_only_what_the_user_sent_off_with_the_same_words_takes_a_text() {
         it.gives("one").unwrap();
         it.later(TICK);
         it.types("\r");
+        it.reads();
         it.turn_begins(prompt);
         assert_eq!(it.told().iter().any(|(_, how)| *how == How::Taken), takes, "{prompt}");
         it.later(Duration::from_secs(30));
@@ -758,19 +779,7 @@ fn an_older_store_never_gives_an_old_click_a_new_text() {
     assert_eq!(code(&late), Some(ErrorCode::Stale));
     assert_eq!(it.waits(), ["two"]);
 }
-/// The drive lacks what wasn't made to be there before the paste left.
-#[test]
-fn a_power_cut_cant_make_a_sent_prompt_one_that_was_dropped() {
-    let mut it = Seat::new();
-    let id = it.gives("one").unwrap().1.get();
-    let before = it.desk.there.0.borrow().store.clone();
-    it.desk.there.0.borrow_mut().on_drive = before;
-    it.later(RESTS);
-    assert_eq!(it.sent, ["one"]);
-    it.desk.restart(Ends::PowerCut);
-    assert_eq!(it.told(), [(id, How::Unsure)]);
-}
-/// It begins like it, or the text's first line is empty: neither proves anything.
+/// It begins like it, or like neither: that proves nothing.
 #[test]
 fn another_turn_doesnt_take_a_paste_without_enter() {
     for text in ["go", "\nfix the typo"] {
@@ -801,11 +810,15 @@ fn a_command_that_is_late_when_the_core_wakes_is_dropped() {
 fn the_view_hides_what_the_agent_itself_has_to_receive() {
     let mut it = Seat::new();
     let secret = ["hun", "ter2"].concat();
-    let text = format!("my {} is {secret}", "password");
+    let text = format!("\nmy {} is {secret}", "password");
     it.gives(&text).unwrap();
     assert!(!format!("{:?}", it.tab()).contains(&secret));
     it.later(RESTS);
-    assert_eq!(it.sent, [text]);
+    assert_eq!(it.sent, std::slice::from_ref(&text));
+    // (its hook has it without the empty line. By that it is known again, and what is kept of it says no more than the view.)
+    it.turn_begins(text.trim());
+    assert!(it.waits().is_empty());
+    assert!(!format!("{:?}", activity::as_it_is_kept(Fact::TurnBegan(TurnBeganFact::of(&text)))).contains(&secret));
 }
 #[test]
 fn only_the_user_sees_held_texts_and_never_with_host_paths_elsewhere() {
@@ -887,4 +900,225 @@ fn an_enter_that_the_holder_hasnt_got_sent_nothing_off() {
         it.later(RESTS);
         assert_eq!((it.line.as_str(), it.sent.len(), it.may()), ("draft", 0, Some(HeldWhy::UserTyping)), "{refuses}");
     }
+}
+#[test]
+fn an_enter_still_on_the_link_does_not_clear_a_draft_even_across_a_crash() {
+    for hook_before_crash in [false, true] {
+        let mut it = Seat::new();
+        it.types("draft");
+        it.reads();
+        it.gives("one").unwrap();
+        it.types("\r");
+        assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
+        if hook_before_crash {
+            it.turn_begins("a loop");
+            it.turn_ends();
+        }
+        it.next_core(false, "\x1b[?2004h");
+        if !hook_before_crash {
+            it.turn_begins("a loop");
+        }
+        it.turn_ends();
+        it.later(RESTS);
+        assert_eq!(it.line, "draft", "{hook_before_crash}");
+        assert!(it.sent.is_empty(), "{hook_before_crash}");
+        assert_eq!(it.waits(), ["one"]);
+    }
+}
+
+#[test]
+fn a_turn_does_not_take_enter_that_never_reaches_the_holder() {
+    for prompt in ["a loop", "one"] {
+        let mut it = Seat::new();
+        let id = it.gives("one").unwrap().1.get();
+        it.later(TICK);
+        it.desk.later(RESTS);
+        assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
+        it.desk.later(Duration::from_millis(1));
+        it.turn_begins_now(prompt);
+        it.desk.cuts(0);
+        it.desk.attaches();
+        it.later(TICK);
+        assert!(it.sent.is_empty());
+        assert_eq!(it.line, "one");
+        assert_eq!(it.waits(), ["one?"], "{prompt}");
+        assert_eq!(it.told(), [(id, How::Unsure)], "{prompt}");
+    }
+}
+
+#[test]
+fn a_matching_hook_older_than_the_manual_submission_takes_nothing() {
+    let mut it = Seat::new();
+    it.desk.later(Duration::from_millis(10));
+    it.gives("one").unwrap();
+    it.later(TICK);
+    it.types("\r");
+    it.reads();
+    it.hook_of(Some(5_000_000), false, vec![Fact::TurnBegan(TurnBeganFact::of("one"))]);
+    assert!(!it.told().iter().any(|(_, how)| *how == How::Taken));
+    assert!(!it.waits().is_empty());
+}
+
+#[test]
+fn dropping_a_paste_whose_enter_was_lost_does_not_empty_the_line() {
+    let mut it = Seat::new();
+    it.types("draft ");
+    it.reads();
+    it.gives("one").unwrap();
+    it.sends_first().unwrap();
+    it.later(TICK);
+    assert_eq!(it.line, "draft one");
+    it.desk.later(RESTS);
+    assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
+    it.desk.cuts(0);
+    it.desk.attaches();
+    it.later(TICK);
+    assert_eq!(it.waits(), ["one?"]);
+    it.drops_all().unwrap();
+    it.turn_ends();
+    it.gives("two").unwrap();
+    it.later(RESTS);
+    assert_eq!(it.line, "draft one");
+    assert!(it.sent.is_empty());
+    assert_eq!(it.waits(), ["two"]);
+}
+
+#[test]
+fn losing_enter_does_not_leave_a_wait_for_a_turn_that_will_never_begin() {
+    let mut it = Seat::new();
+    let mut script = it.desk.program(testing::for_script());
+    it.gives("one").unwrap();
+    it.desk.asks(
+        &mut script,
+        serde_json::from_value::<Wait>(serde_json::json!({
+            "any": [{ "kind": "agent", "agent": agent(1) }]
+        }))
+        .unwrap(),
+    );
+    let answered = |it: &mut Seat, script: &mut testing::Someone| {
+        it.desk.hears(script).iter().any(|message| matches!(message, CoreMessage::Result(ResultMessage { result: Said::Final(_), .. }) | CoreMessage::Finished(_)))
+    };
+    it.later(TICK);
+    assert!(!answered(&mut it, &mut script));
+    it.desk.later(RESTS);
+    assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
+    it.desk.cuts(0);
+    it.desk.attaches();
+    it.later(TICK);
+    assert_eq!(it.waits(), ["one?"]);
+    it.drops_all().unwrap();
+    it.later(Duration::from_secs(21));
+    assert!(it.sent.is_empty());
+    assert!(answered(&mut it, &mut script));
+}
+
+#[test]
+fn a_working_record_does_not_make_a_dialog_answer_submit_the_draft() {
+    let mut it = Seat::new();
+    it.types("draft");
+    it.reads();
+    it.question(true);
+    it.prints("\x1b]7501;state=working:id=task\x07");
+    it.types("\r");
+    it.reads();
+    assert!(!it.asks);
+    assert_eq!(it.line, "draft");
+    it.question(false);
+    it.prints("\x1b]7501;state=idle:id=task\x07");
+    it.turn_begins("a loop");
+    it.turn_ends();
+    it.gives("one").unwrap();
+    it.later(RESTS);
+    assert_eq!(it.line, "draft");
+    assert!(it.sent.is_empty());
+    assert_eq!(it.waits(), ["one"]);
+}
+
+#[test]
+fn an_older_store_without_a_line_does_not_mean_an_empty_terminal() {
+    let mut it = Seat::new();
+    let before = it.desk.there.0.borrow().store.clone();
+    it.types("draft");
+    it.reads();
+    assert_eq!(it.line, "draft");
+    it.desk.there.0.borrow_mut().copy = Some(before);
+    it.desk.restart(Ends::PutBack);
+    knows(&mut it.desk);
+    it.desk.attaches();
+    it.has_terminal();
+    it.prints("\x1b[?2004h");
+    it.turn_ends();
+    it.gives("one").unwrap();
+    it.later(RESTS);
+    assert_eq!(it.line, "draft");
+    assert!(it.sent.is_empty());
+    assert_eq!(it.waits(), ["one"]);
+}
+
+#[test]
+fn a_clock_correction_and_an_older_store_do_not_reuse_a_click() {
+    let mut it = Seat::new();
+    it.desk.there.0.borrow_mut().wall = 1_000_000;
+    it.types("draft");
+    it.reads();
+    let before = it.desk.there.0.borrow().store.clone();
+    it.gives("one").unwrap();
+    let old = it.gives("two").unwrap();
+    let revision = it.revision();
+    {
+        let mut world = it.desk.there.0.borrow_mut();
+        world.copy = Some(before);
+        world.wall -= 60_000;
+    }
+    it.desk.restart(Ends::PutBack);
+    knows(&mut it.desk);
+    it.desk.attaches();
+    it.has_terminal();
+    it.prints("\x1b[?2004h");
+    it.turn_ends();
+    let new = it.gives("three").unwrap();
+    let late = it.desk.tries(|cx| composer::drop_all(cx, agent(1), revision));
+    assert_eq!(code(&late), Some(ErrorCode::Stale));
+    assert_ne!(old, new);
+    assert_eq!(it.waits(), ["three"]);
+}
+
+#[test]
+fn loss_with_an_unreadable_start_does_not_break_the_core() {
+    let mut it = Seat::new();
+    let id = it.gives("one").unwrap().1.get();
+    let key = ("started".to_string(), "\"agt_1\"".to_string());
+    let later = r#"{"new":1}"#;
+    assert!(it.desk.there.0.borrow_mut().store.insert(key.clone(), later.into()).is_some());
+    it.next_core(true, "\x1b[?2004h");
+    let child = it.child;
+    ends(&mut it.desk, child);
+    assert_eq!(it.told(), [(id, How::Dropped)]);
+    assert!(it.waits().is_empty());
+    assert_eq!(it.desk.there.0.borrow().store[&key], later);
+    let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
+    assert!(activity::bell(&see).next().is_some());
+}
+
+#[test]
+fn each_automated_piece_has_its_attempt_on_the_drive_before_it_leaves() {
+    let mut it = Seat::new();
+    let id = it.gives("one").unwrap().1.get();
+    it.desk.later(TICK);
+    {
+        let world = it.desk.there.0.borrow();
+        assert_eq!(world.holder.unread(), 1);
+        assert!(world.on_drive == world.store, "the paste left before its attempt was durable");
+    }
+    it.reads();
+    it.desk.later(RESTS);
+    {
+        let world = it.desk.there.0.borrow();
+        assert_eq!(world.holder.unread(), 1);
+        assert!(world.on_drive == world.store, "Enter left before its attempt was durable");
+    }
+    it.reads();
+    assert_eq!(it.sent, ["one"]);
+    it.desk.restart(Ends::PowerCut);
+    assert_eq!(it.told(), [(id, How::Unsure)]);
 }

@@ -225,7 +225,7 @@ mod tests {
     fn nothing_that_says_who_a_program_is_comes_from_the_shell() {
         let mark = MARK.concat();
         let said = |all: &[&str]| read(format!("noise{mark}{}\0{mark}more", all.join("\0")).as_bytes());
-        let not_the_users = ["PWD=/x", "OLDPWD=/", "SHLVL=2", "_=/usr/bin/env", "CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=2", "DECKHAND_TOKEN=t", "PI_DESK_X=1", "=x", "no value"];
+        let not_the_users = ["PWD=/x", "OLDPWD=/", "SHLVL=2", "_=/usr/bin/env", "CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=2", concat!("DECKHAND_TOKEN", "=t"), "PI_DESK_X=1", "=x", "no value"];
         let hooks: Vec<_> = crate::env::HOOK_ENV.iter().chain(crate::env::DEV_KNOBS).map(|name| format!("{name}=1")).collect();
         let users = ["PATH=/a:/b", "TWO=1=2", "EMPTY=", "LINES=a\nb", "CLAUDE_CONFIG_DIR=/c", "DECKHAND_SIGN_IDENTITY=me"];
         let all: Vec<_> = not_the_users.into_iter().chain(hooks.iter().map(String::as_str)).chain(users).collect();

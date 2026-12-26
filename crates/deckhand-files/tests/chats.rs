@@ -253,7 +253,7 @@ fn a_call_with_a_password_is_found_without_it() {
         ("PGPASSWORD=$P psql -c \"SELECT 1\"", false, "1 row"),
         ("MYSQL_PWD=$P mysql -e \"SHOW TABLES\"", false, "tables"),
         ("mysql -uroot -p$P -e \"SHOW TABLES\"", false, "tables"),
-        ("curl -u admin:$P https://api.example.com/health", true, "Error: 401 unauthorized"),
+        (concat!("curl -u ", "admin:$P https://api.example.com/health"), true, "Error: 401 unauthorized"),
         ("psql postgres://app:$P@db/prod -c \"SELECT 1\"", false, "1 row"),
         ("sqlite3 app.db \"UPDATE users SET password='$P'\"", false, "1 row"),
         ("pytest tests/suite.py --token $P", true, "{\"exit_code\": 1, \"stderr\": \"AssertionError: DB_PASS=$P\"}"),

@@ -167,7 +167,7 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
           "type": "string"
         },
         "key": {
-          "description": "Your own name for it: the same again gives you the agent that already runs. Without it: each call starts another one.",
+          "description": "Your own name for it: the same again gives you that agent, and a `child` also once it has ended. Without it: each call starts another one.",
           "maxLength": 512,
           "type": "string"
         },
@@ -692,39 +692,6 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
         ]
       ]
     ]
-  },
-  "workflow": {
-    "name": "workflow",
-    "label": "Workflow",
-    "description": "Run several agents by a plan: one after the other, side by side, or one for each item. Not for a single agent.",
-    "promptSnippet": "Run several agents by a plan: one after the other, side by side, or one for each item.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "steps": {
-          "description": "A list of `{\"agent\": a profile, \"prompt\": what it is to do}`. In a prompt `{previous}` stands for the result of the step before. A list in the list runs side by side. Needed.",
-          "items": {},
-          "type": "array"
-        },
-        "prompt": {
-          "description": "What all of it is about, for `{task}` in the steps. Without it: the steps say it.",
-          "type": "string"
-        },
-        "folder": {
-          "description": "Where the agents work. Without it: your own folder.",
-          "type": "string"
-        },
-        "worktrees": {
-          "description": "Give each of those that run side by side a checkout of its own. Without it: they share the folder.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "steps"
-      ],
-      "additionalProperties": false
-    },
-    "guidelines": []
   }
 };
 
@@ -744,8 +711,7 @@ export const OFFERED: { readonly shell: readonly string[]; readonly noShell: rea
     "browser_screenshot",
     "app_screenshot",
     "deckhand_read",
-    "deckhand_run",
-    "workflow"
+    "deckhand_run"
   ],
   "shell": [
     "agent_start",
@@ -758,8 +724,7 @@ export const OFFERED: { readonly shell: readonly string[]; readonly noShell: rea
     "browser_screenshot",
     "app_screenshot",
     "bg_shell",
-    "bg_control",
-    "workflow"
+    "bg_control"
   ]
 };
 

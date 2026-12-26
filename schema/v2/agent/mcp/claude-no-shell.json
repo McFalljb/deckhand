@@ -38,7 +38,7 @@
             "type": "string"
           },
           "key": {
-            "description": "Your own name for it: the same again gives you the agent that already runs. Without it: each call starts another one.",
+            "description": "Your own name for it: the same again gives you that agent, and a `child` also once it has ended. Without it: each call starts another one.",
             "maxLength": 512,
             "type": "string"
           },

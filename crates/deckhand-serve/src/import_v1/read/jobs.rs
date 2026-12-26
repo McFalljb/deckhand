@@ -9,7 +9,7 @@ use deckhand_files::parsers::frontmatter::{self, BlankFirst, Split, Value};
 use deckhand_files::read::Links;
 
 use super::fields::{At, stored};
-use super::{Entry, Folder, Found, Here, Kind, Lost, MIB, Not, Unread, bytes, each, folder_names, here, json_at};
+use super::{Entry, Folder, Found, Kind, Lost, MIB, Not, Unread, bytes, each, each_folder, folder_names, here, in_folder, json_at};
 
 const KIND: Kind = Kind { links: Links::Follow, most: MIB, version: ("v", None) };
 
@@ -24,8 +24,7 @@ pub struct Note {
 
 /// `folder`: the one that the workspace names.
 pub fn notes(folder: &Path) -> Found<Folder<Note>> {
-    let Here { it: files, lost, left } = each(folder, |name| name.ends_with(".md") && !name.starts_with('.'), note)?;
-    Ok(Here { it: Folder { path: folder.into(), files }, lost, left })
+    in_folder(folder, each(folder, |name| name.ends_with(".md") && !name.starts_with('.'), note))
 }
 
 fn note(file: &Path, at: &mut At) -> Result<Note, Not> {
@@ -145,11 +144,6 @@ pub fn read(data: &Path) -> Found<Vec<Entry<Job>>> {
         folder_names(folder, at)?; // (one that can't be listed isn't a job without anything)
         Ok(Job { state: state(&folder.join("state.json")), runs: each_folder(&folder.join("runs"), run) })
     })
-}
-
-fn each_folder<T>(folder: &Path, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
-    // (nor is one that can't be looked at a file)
-    each(folder, |name| folder.join(name).metadata().map_or(true, |about| about.is_dir()), one)
 }
 
 fn state(file: &Path) -> Found<State> {

@@ -7,6 +7,7 @@ mod database;
 mod fields;
 pub mod jobs;
 pub mod ledger;
+pub mod library;
 pub mod notes;
 pub mod recovery;
 pub mod stores;
@@ -85,10 +86,12 @@ pub struct V1 {
     pub timelines: Found<timelines::Timelines>,
     pub ledger: Found<ledger::Ledger>,
     pub stores: stores::Stores,
+    pub library: library::Library,
 }
 
 pub fn read(places: &Places) -> V1 {
     let data = &places.folders.data;
+    let stores = stores::read(data);
     let workspace = here(|at| workspace::read(&data.join(workspace::FILE), &places.home, at));
     V1 {
         workspaces_aside: workspace::aside(data, &places.home),
@@ -99,7 +102,8 @@ pub fn read(places: &Places) -> V1 {
         notes: part_of_main_folder(&workspace, "memory", None).and_then(|folder| notes::read(&folder)),
         timelines: timelines::read(data, &places.scratch),
         ledger: ledger::read(data),
-        stores: stores::read(data),
+        library: library::read(data, part_of_main_folder(&workspace, "skills", None), &stores),
+        stores,
         workspace,
     }
 }
@@ -150,9 +154,11 @@ impl<T: Unread> Unread for Found<T> {
         }
     }
 }
+/// `name`: `jobs`, or `mods/*/mod.toml` if one file of each is what counts.
 impl<T: Unread> Unread for Vec<Entry<T>> {
     fn unread(&self, name: &str, to: &mut Vec<Lost>) {
-        self.iter().for_each(|entry| entry.holds.unread(&format!("{name}/{}", entry.name), to));
+        let (folder, file) = name.split_once("/*/").map_or((name, String::new()), |(folder, file)| (folder, format!("/{file}")));
+        self.iter().for_each(|entry| entry.holds.unread(&format!("{folder}/{}{file}", entry.name), to));
     }
 }
 impl<T: Unread> Unread for Folder<T> {
@@ -174,6 +180,7 @@ impl V1 {
         self.timelines.unread(timelines::FILE, &mut to);
         self.ledger.unread(ledger::FILE, &mut to);
         self.stores.unread(&mut to);
+        self.library.unread(&mut to);
         to
     }
 
@@ -261,6 +268,24 @@ pub struct Entry<T> {
 /// Each thing in a folder whose name is one of those.
 fn each<T>(folder: &Path, is_one: impl Fn(&str) -> bool, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
     here(|at| unchanged(folder, is_one, at, |names| names.iter().map(|name| Entry { name: name.clone(), holds: here(|at| one(&folder.join(name), at)) }).collect()))
+}
+
+/// The folders in one.
+fn each_folder<T>(folder: &Path, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
+    // (one that can't be looked at is no file)
+    each(folder, |name| folder.join(name).metadata().map_or(true, |about| about.is_dir()), one)
+}
+
+/// [`each`] of a folder that is v1's own. Every other name in it is in `left`.
+fn each_own<T>(folder: &Path, is_one: impl Fn(&str) -> bool, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
+    own(folder)?;
+    let mut found = each(folder, &is_one, one)?;
+    found.left = folder_names(folder, &mut At::default())?.into_iter().filter(|name| !is_one(name)).collect();
+    Ok(found)
+}
+
+fn in_folder<T>(path: &Path, found: Found<Vec<Entry<T>>>) -> Found<Folder<T>> {
+    found.map(|Here { it: files, lost, left }| Here { it: Folder { path: path.into(), files }, lost, left })
 }
 
 /// What `read` makes of the names in a folder that are one of those, if they are the same ones before and after.

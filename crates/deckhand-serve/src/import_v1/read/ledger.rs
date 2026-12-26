@@ -171,7 +171,7 @@ fn undos(register: &str, things: &[Thing], changes: &[Change]) -> Option<Vec<Und
     if hash(groups) == sum { groups.split(';').map(&mut undo).collect() } else { None }
 }
 
-pub fn hash(text: &str) -> String {
+pub fn hash(text: impl AsRef<[u8]>) -> String {
     Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 fn is_hex(byte: u8) -> bool {

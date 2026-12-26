@@ -12,6 +12,8 @@ use super::{Found, Kind, Lost, MIB, Unread, here, json_at};
 /// Each with its file, whether v1 follows a link there, and the key of its version with the one that v1 reads.
 macro_rules! stores {
     ($($(#[$about:meta])* $name:ident: $type:ty = $file:literal $links:ident $key:literal $version:expr $(, $then:expr)?;)*) => {
+        pub const FILES: &[&str] = &[$($file),*];
+
         #[derive(Clone, Debug, PartialEq)]
         pub struct Stores { $($(#[$about])* pub $name: Found<$type>,)* }
 

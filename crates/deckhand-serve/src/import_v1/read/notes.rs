@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use deckhand_files::read::Links;
 
 use super::fields::At;
-use super::{Entry, Found, Lost, MIB, Not, Unread, bytes, each, folder_names, here, own, unchanged};
+use super::{Entry, Found, Lost, MIB, Not, Unread, bytes, each_own, here, own, unchanged};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notes {
@@ -56,7 +56,10 @@ pub fn read(folder: &Path) -> Found<Notes> {
     let file = |name: &str| here(|at| notes(&folder.join(name), at));
     let read = |_: &[String]| Notes {
         user: file("USER.md"),
-        recall: recall(&folder.join("recall")),
+        recall: {
+            let recall = folder.join("recall");
+            each_own(&recall, |name| name.to_ascii_lowercase().ends_with(".md") && !recall.join(name).is_dir(), notes)
+        },
         archive: here(|at| {
             let archive = notes(&folder.join("ARCHIVE.md"), at)?;
             for note in archive.iter().filter(|note| !note.end.ends_with(')')) {
@@ -68,15 +71,6 @@ pub fn read(folder: &Path) -> Found<Notes> {
         folder: folder.into(),
     };
     here(|at| own(folder).and_then(|()| unchanged(folder, |name| name.ends_with(".md"), at, read)))
-}
-
-/// Every name in it is of notes, whatever its letters, or is in `left`.
-fn recall(folder: &Path) -> Found<Vec<Entry<Vec<Note>>>> {
-    own(folder)?;
-    let is_notes = |name: &str| name.to_ascii_lowercase().ends_with(".md") && !folder.join(name).is_dir();
-    let mut found = each(folder, is_notes, notes)?;
-    found.left = folder_names(folder, &mut At::default())?.into_iter().filter(|name| !is_notes(name)).collect();
-    Ok(found)
 }
 
 /// What `one` makes of each line that isn't empty. A line has its end, unless it is the last one and has none.

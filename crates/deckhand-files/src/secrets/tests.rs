@@ -5,7 +5,7 @@ use super::{
     Begins::{Cut, There},
     Found,
     Kind::{self, Jwt, Plain, PrivateKey},
-    found, hidden, last_lines, plain,
+    found, hidden, hidden_in_a_prompt, last_lines, plain,
 };
 use proptest::{prelude::*, sample::select, strategy::Union};
 use std::{borrow::Cow, fs, ops::Range, path::Path, time::Duration};
@@ -207,6 +207,56 @@ fn v1s_cases_in_one_text_are_all_hidden() {
     let text = all.iter().map(|(before, secret, after)| format!("{before}{secret}{after}")).collect::<Vec<_>>().join("\n雪 ");
     let without = all.iter().map(|(before, _, after)| format!("{before}{PLAIN}{after}")).collect::<Vec<_>>().join("\n雪 ");
     assert_eq!(hidden(&text), without);
+}
+
+/// Each case of v1's `events_prompt_preview_redaction_and_truncation`: what goes, and how it reads then.
+#[test]
+fn what_somebody_tells_in_words_is_hidden_in_a_prompt() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("Use key ", concat!("sk-", "ant-api03-abcdefghijklmnopqrst"), " please"),
+        ("API_KEY=", "supersecretvalue123", " check auth"),
+        ("password: ", "my-secret-password", ""),
+        ("token ", concat!("ghp_", "1234567890abcdefghijklmnop"), ""),
+        ("Authorization: Bearer ", "abc123def456", ""),
+        ("connect postgres://admin:", "s3cretpw", "@db:5432/app"),
+        ("aws secret ", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ""),
+        ("login --password ", "hunter2", " now"),
+        ("my password is ", "hunter2", ""),
+        ("[reset](https://app.example/reset?", "token=Ab3xYz", ")"),
+        ("(postgres://db/app?", "password=hunter2", ")"),
+        ("redis://h/0?", "password=short", ""),
+        ("https://app.example/cb#", "access_token=xyz123", ""),
+        // and what its rules say beside them
+        ("the token is ", "missing", " here"),
+        ("my \"password\" is = ", "swordfish", ", try it"),
+        ("API key is bearer ", "swordfish", ""),
+        ("password: ", "swordfish", " for ada"),
+        ("Token ", "abc123", " works"),
+        ("https://a.example/login?", "code=swordfish&state=1", " fails"),
+        ("npm says ", concat!("npm_", "abcd1234"), ""),
+        ("deploy with ", "0123456789abcdef01234567", " now"),
+    ];
+    for (before, secret, after) in cases {
+        let without = format!("{before}{PLAIN}{after}");
+        assert_eq!(hidden_in_a_prompt(&format!("{before}{secret}{after}")), without);
+        assert_eq!(hidden_in_a_prompt(&without), without, "hidden twice");
+    }
+    assert_eq!(hidden_in_a_prompt(concat!("Bearer eyJ", "hbGciOiJIUzI1NiJ9.payload.sig")), format!("Bearer {}", word(Jwt)));
+    for stays in [
+        "Fix the sidebar sort bug",
+        "Edit src/core/events.odin please",
+        "fix(auth): refresh the token first",
+        "Session: restore the tabs of 2 windows",
+        "Basic auth, a token bucket and the key bindings",
+        "See https://a.example/docs#install and /Users/ada/Projects/Some-Thing/README2",
+        "Password::new is slow",
+    ] {
+        assert_eq!(hidden_in_a_prompt(stays), stays);
+    }
+    // Any other text says that in words, and is read as it is.
+    for stays in ["the token is missing", "password is required", "https://a.example/search?q=tea"] {
+        assert_eq!(hidden(stays), stays);
+    }
 }
 
 /// `is_secret_next_token_flag` of the CLI's hooks: whatever stands after one of these.

@@ -752,6 +752,9 @@ pub(crate) fn what_a_piece_promises_is_there() {
     team.reports(1, &[now(true, &names.iter().map(String::as_str).collect::<Vec<_>>())]);
     let ended: Vec<_> = names.iter().enumerate().map(|(n, name)| task_ended(name, &gave(n))).collect();
     team.reports(1, &ended);
+    // (until then something that comes late could still name them)
+    team.waits(3_600_000);
+    team.reports(1, &[now(true, &[])]);
     for restarts in [false, true] {
         if restarts {
             team.restarts();

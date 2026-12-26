@@ -705,9 +705,9 @@ fn a_whole_answer_fits_with_multibyte_matches_and_running_tasks() {
     for many in [false, true] {
         let mut team = Team::new();
         team.starts(1, new(1));
-        let names: Vec<_> = (0..100).map(|n| format!("build-{n}")).collect();
-        let names: Vec<_> = names.iter().map(String::as_str).collect();
-        team.reports(1, &[now(true, if many { &names } else { &["w"] })]);
+        let names: Vec<_> = (0..500).map(|n| format!("build-{n}")).collect();
+        let names: Vec<_> = if many { names.iter().map(String::as_str).collect() } else { vec!["w"] };
+        team.reports(1, &[now(true, &names)]);
         let lines = if many { vec!["done".to_string()] } else { vec!["雪".repeat(300); 20] };
         team.reports(
             1,
@@ -721,6 +721,7 @@ fn a_whole_answer_fits_with_multibyte_matches_and_running_tasks() {
         team.desk.asks(&mut own, wait(json!([])));
         let reply = team.waited(&mut own).unwrap().unwrap();
         assert!(!reply.news.is_empty());
+        assert_eq!(reply.running.len() + reply.more_running.unwrap_or_default() as usize, names.len());
         let bytes = serde_json::to_vec(&reply).unwrap().len();
         assert!(bytes <= 8 << 10, "{bytes} bytes, many={many}");
     }

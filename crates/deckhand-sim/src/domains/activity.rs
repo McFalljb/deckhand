@@ -59,7 +59,9 @@ impl Lane for Activity {
 
     fn always(&mut self, run: &mut Run) {
         if self.lost != run.lost {
-            *self = Self { happened: there(run).into_iter().map(|(_, n)| n).collect(), all: self.all, lost: run.lost, ..Self::default() };
+            // (what it was told by that store can go from there at any time)
+            let (happened, came) = (there(run).into_iter().map(|(_, n)| n).collect(), rows_that_are(run, "shown").into_iter().collect());
+            *self = Self { happened, came, all: self.all, lost: run.lost, ..Self::default() };
         }
         let over: Vec<_> = self.asked.extract_if(.., |n| run.judge.book[*n].is_heard).collect();
         for n in over {
@@ -142,7 +144,11 @@ fn numbers(news: &[News]) -> impl Iterator<Item = (u64, u64)> {
 }
 /// What the store has to tell it, or told it last.
 fn there(run: &Run) -> Vec<(u64, u64)> {
-    let rows: Vec<_> = run.rows("agent_news").into_values().map(|mut row| serde_json::from_value(row["news"].take()).expect("a row")).collect();
+    ["shown", "given", "waits"].into_iter().flat_map(|is| rows_that_are(run, is)).collect()
+}
+fn rows_that_are(run: &Run, is: &str) -> Vec<(u64, u64)> {
+    let rows = run.rows("agent_news").into_values().filter(|row| row["is"] == is);
+    let rows: Vec<_> = rows.map(|mut row| serde_json::from_value(row["news"].take()).expect("a row")).collect();
     numbers(&rows).collect()
 }
 fn is_there(run: &Run, n: u64) -> bool {
@@ -152,6 +158,10 @@ impl Activity {
     /// It is there, and its program runs. (An older store may have nothing of it.)
     fn runs(run: &mut Run) -> Did {
         if activity::does(run.desk.model(), agent()).is_none() {
+            // (an agent comes before it can ask for anything. In this world it could since the beginning)
+            if run.judge.book.iter().any(|asked| asked.who == AGENT && asked.lives()) {
+                return None;
+            }
             let new = New { role: AgentRole::TabAgent, harness: "claude".parse().expect("a harness"), parent: None, reporter: Reporter::Hooks, answers: false, known: known() };
             run.does(|cx| {
                 activity::comes(cx, agent(), new);

@@ -1,258 +1,11 @@
-// The work area against a `deckhand-ui` that writes down what it is told, on the window's real store.
-// Every command it sends is checked against the core's own list (types/deckhand.d.ts). The real
-// runtime loads the panel in `cargo test -p deckhand-shell` and `deckhand check`.
-
+// The work area. (What draws them: work.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
-
-const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-const { createDeckhandStore } = lib;
-const ROOT = new URL("..", import.meta.url).pathname;
-const PANEL = `${ROOT}panels/work`;
-const DECLARED = readFileSync(`${ROOT}types/deckhand-ui.d.ts`, "utf8");
-const HOST = readFileSync(`${ROOT}types/deckhand.d.ts`, "utf8");
-const COMPONENTS = [...DECLARED.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
-
-type Call = { name: string; args: any[] };
-type Drawn = { component: string; args: any[]; calls: Call[] };
-
-/** A handler, which may not give a promise back: the runtime says that the panel failed. */
-const answered = (name: string, handler: any) => (...given: any[]) => {
-  const said = handler(...given);
-  if (typeof said === "object" && said !== null) wrong.push(`${name} gave back ${said}`);
-  return said;
-};
-
-/** An element: every method is written down and gives it back; `when` runs its branch, as the real one. */
-function element(component: string, args: any[]): any {
-  const drawn: Drawn = { component, args, calls: [] };
-  const self: any = new Proxy({}, {
-    get: (_, name) =>
-      name === "drawn" ? drawn : (...given: any[]) => {
-        given = given.map((one) => (String(name).startsWith("on_") && typeof one === "function" ? answered(`${component}.${String(name)}`, one) : one));
-        drawn.calls.push({ name: String(name), args: given });
-        if (name === "when" && given[0]) given[1](self);
-        if (name === "on_close") args[0].closed = given[0];
-        return self;
-      },
-  });
-  return self;
-}
-
-/** The overlays, in the order they opened. */
-let layers: any[] = [];
-
-/** A state; an overlay's tells the form that was drawn with it when it closes, as the real one. */
-function state(kind: string, args: any[]) {
-  const heard: ((event: any, cx: any) => void)[] = [];
-  const shut = (committed: boolean) => {
-    if (!self.shown) return false;
-    Object.assign(self, { shown: false, dirty: false });
-    self.closed?.(committed, cx);
-    return true;
-  };
-  const self = {
-    kind, args, shown: false, dirty: false, options: [] as any[], current: "", closed: null as any,
-    value: () => self.current,
-    set_value(value: string) {
-      self.current = value;
-      for (const handler of heard) handler({}, cx);
-    },
-    set_options: (options: any[]) => void (self.options = options),
-    set_items: (items: any[]) => void (self.options = items),
-    on: (_: string, handler: (event: any, cx: any) => void) => heard.push(handler) > 0,
-    focus() {},
-    open: () => void ((self.shown = true), (layers = [...layers.filter((one) => one !== self), self])),
-    is_open: () => self.shown,
-    set_dirty: (dirty: boolean) => void (self.dirty = dirty),
-    // with all that is over it, and not while one of those holds a draft: the user is asked about that
-    close() {
-      const over = layers.slice(layers.indexOf(self)).filter((one) => one.shown);
-      if (over.every((one) => !one.dirty)) for (const one of over.reverse()) one.dismiss();
-    },
-    dismiss: () => void shut(false),
-    commit: () => shut(true),
-    release: () => !(self.shown = false),
-  };
-  return self;
-}
-
-// ---- the host ----
-
-let store: ReturnType<typeof createDeckhandStore>;
-let watching: { selector: any; equality: any; value: any }[];
-/** How often a change of the store would have drawn the panel again. */
-let refreshed: number;
-let sent: any[];
-/** What was wrong with any of it, by the core's list: nothing, after every test. */
-let wrong: string[];
-let ran: string[];
-let toasted: any[][];
-/** What the core says to a command, by its type; `ok` to the others. */
-let answers: Record<string, any>;
-let pending: Promise<unknown>[];
-
-const cx: any = { notify() {}, theme: () => ({ colors: { primary: "primary", border: "border" } }), spawn: (task: (cx: any) => Promise<unknown>) => void pending.push(task(cx)) };
-const setUi = (partial: any) => store.setState((s: any) => ({ ui: { ...s.ui, ...partial } }));
-
-/** As src/js/deckhand.js of the shell has it: asks each selector, then its equality, and refreshes. */
-function tell() {
-  for (const one of watching) {
-    const next = one.selector(store.getState());
-    if (one.equality(one.value, next)) continue;
-    one.value = next;
-    refreshed++;
-  }
-}
-
-const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
-const DECKHAND = {
-  ...made(["Surface", "ModSlot"], element),
-  store: { getState: () => store.getState() },
-  watch(selector: any, equality = Object.is) {
-    const one = { selector, equality, value: selector(store.getState()) };
-    watching.push(one);
-    return { get value() { return one.value; } };
-  },
-  command: async (request: any) => (sent.push(request), wrong.push(...faults(request)), answers[request.type] ?? { ok: true }),
-  run: (id: string) => void ran.push(id),
-  toast: (...args: any[]) => void toasted.push(args),
-  setUi,
-};
-
-const [{ default: Work }, { iconOf, inIde, panesOf, statusOf, surfaceKindOf }, { targetsOf }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
-  "panels/work/main.js", "panels/work/model.js", "panels/work/handoff.js",
-);
-
-// ---- the core's lists ----
-
-const COMMANDS = new Map([...HOST.matchAll(/^    "([\w.]+)": \{(.*)\};$/gm)].map(([, type, fields]) => [type, [...fields.matchAll(/"(\w+)"(\??):/g)].map(([, name, optional]) => ({ name, optional: optional === "?" }))]));
-const ACTIONS = new Set([...HOST.slice(HOST.indexOf("type ActionId")).split(";")[0].matchAll(/"(\w+)"/g)].map(([, id]) => id));
-/** What the core's parser takes and its list does not say (`harness_ct`, src/core/claude.odin). */
-const UNLISTED: Record<string, string[]> = { new_claude_tab: ["harness"], focus_session: ["reopen"] };
-/** What the window sends to the core as its own when a panel asks it (`as_the_windows`, window/src/host.rs). */
-const WINDOWS = { claude_status_dismiss: ["tab_id"] };
-/** The commands the panel sends that are newer than that list, with their fields: the core's table has them, for the user here. */
-const SINCE = { ...WINDOWS, peer_approve: ["mail_id"], peer_drop: ["mail_id"], peer_set_mute: ["tab_id", "muted"] };
-const TABLE = readFileSync(`${ROOT}../../src/core/command_table.odin`, "utf8").split("\n");
-for (const [type, fields] of Object.entries(SINCE)) COMMANDS.set(type, fields.map((name) => ({ name, optional: false })));
-
-/** What is wrong with a command, by the core's list. */
-function faults({ type, ...given }: any): string[] {
-  const fields = COMMANDS.get(type);
-  if (!fields) return [`no command ${type}`];
-  const known = [...fields.map(({ name }) => name), ...(UNLISTED[type] ?? [])];
-  return [
-    ...fields.filter(({ name, optional }) => !optional && given[name] === undefined).map(({ name }) => `${type} without ${name}`),
-    ...Object.keys(given).filter((name) => !known.includes(name) || given[name] === undefined).map((name) => `${type} with ${name}: ${given[name]}`),
-  ];
-}
-
-// ---- what is on screen ----
-
-const tab = (id: number, kind: string, title: string, more = {}) => ({ id, session: 7, kind, title, set: "session", pane: 1, status: "running", harness: "", agent: "idle", ...more });
-const SESSION = { id: 7, title: "Fix the release", agent: "claude", harness: "codex", project: 2, pi_session_id: "abc", pinned: false, working: true, active_tab: 70, cwd: "/w/deckhand", machine: 0 };
-const TABS = [
-  tab(70, "claude", "Fix the release", { harness: "codex", agent: "working" }),
-  tab(71, "shell", "zsh"),
-  tab(72, "browser", "localhost", { pane: 2 }),
-  tab(73, "markdown", "PLAN.md", { pane: 3 }),
-  tab(80, "editor", "main.odin", { set: "ide", pane: 5 }),
-  tab(81, "editor", "logo.png", { set: "ide", pane: 5 }),
-  tab(90, "shell", "another session's", { session: 8 }),
-];
-const IDE = { active: 80, focused: 5, zoomed: 0, panes: [{ id: 5, active: 80 }], layout: { pane: 5 } };
-const ONE = { session: 7, active: 70, focused: 1, zoomed: 0, panes: [{ id: 1, active: 70 }], layout: { pane: 1 }, ide: IDE };
-const SPLIT = {
-  ...ONE,
-  panes: [{ id: 1, active: 70 }, { id: 2, active: 72 }, { id: 3, active: 73 }],
-  layout: { split: 50, dir: "right", per_mille: 600, per_100k: 60_000, a: { pane: 1 }, b: { split: 51, dir: "down", per_mille: 300, per_100k: 30_000, a: { pane: 2 }, b: { pane: 3 } } },
-};
-
-const put = (partial: any) => store.setState(partial);
-const putPanes = (tree: any) => put({ panes: { sessions: [tree] } });
-const putSession = (more: any) => put({ sessions: { open: [{ ...SESSION, ...more }] } });
-const putTab = (id: number, more: any) => put((s: any) => ({ tabs: { ...s.tabs, items: s.tabs.items.map((one: any) => (one.id === id ? { ...one, ...more } : one)) } }));
-const showSet = (left_tab: string) => put((s: any) => ({ desk: { ...s.desk, left_tab } }));
-
-let work: any;
-function start(partial: any = {}) {
-  layers = [];
-  store = createDeckhandStore();
-  watching = [];
-  put({
-    desk: { current_session: 7, left_tab: "sessions" },
-    sessions: { open: [SESSION] },
-    workspaces: { items: [{ id: 2, name: "deckhand", group: "projects" }] },
-    files: { worktrees: [{ branch: "feat/x", current: true, main: false }] },
-    settings: { harnesses: [{ id: "pi", installed: true }, { id: "claude", installed: true }, { id: "codex", installed: true }, { id: "agy", installed: false }] },
-    tabs: { main_tab: 70, items: TABS },
-    panes: { sessions: [ONE] },
-    ...partial,
-  });
-  store.subscribe(tell);
-  work = new Work();
-  work.init(undefined, cx);
-  refreshed = 0;
-}
-
-const draw = () => all(work.render(cx));
-const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
-const last = (one: Drawn, method: string) => one.calls.findLast((call) => call.name === method)?.args[0];
-const button = (id: string) => [...named("Button", id), ...named("IconButton", id)][0];
-const has = (id: string) => button(id) !== undefined;
-const box = (id: string) => named("div").find((one) => last(one, "id") === id)!;
-const label = (title: string) => named("Row").find((one) => String(last(one, "label") ?? "").split(", ")[0] === title)!;
-
-/** Everything a press started, and what that started. */
-async function settle() {
-  await new Promise((done) => setTimeout(done, 0));
-  while (pending.length) await pending.shift();
-}
-async function press(id: string) {
-  expect([id, last(button(id), "disabled") ?? false]).toEqual([id, false]);
-  last(button(id), "on_click")({ click_count: 1 }, cx);
-  await settle();
-}
-async function submit(form: string, title: string) {
-  const one = draw().find((it) => it.component === form && it.args[1] === title)!;
-  expect(last(one, "submit_disabled") ?? false).toBe(false);
-  last(one, "on_submit")(cx);
-  await settle();
-}
-/** What was sent since the last look, but for the count the + asks for. */
-const took = () => sent.splice(0).filter(({ type }) => type !== "changes_list");
-/** What the menu that was opened last offers, and what of it can be chosen. */
-const items = () => work.menus.palette.options as any[];
-const offered = () => items().filter((one) => !one.disabled).map((one) => one.id);
-/** Runs an entry of the open menu. */
-async function run(entry: string) {
-  last(named("CommandPalette")[0], "on_run")(entry, cx);
-  work.menus.palette.shown = false;
-  await settle();
-}
-/** Opens the menu of a button and chooses from it. */
-async function pick(id: string, entry: string) {
-  await press(id);
-  expect([work.menus.palette.shown, offered()]).toEqual([true, expect.arrayContaining([entry])]);
-  await run(entry);
-}
-/** The tabs in front, as they are called. */
-const inFront = () => named("Row").map((one) => String(last(one, "label") ?? "")).filter((said) => said.endsWith(", in front")).map((said) => said.replace(", in front", ""));
-
-beforeEach(() => {
-  [sent, wrong, ran, toasted, pending, answers] = [[], [], [], [], [], {}];
-  start();
-});
-
-afterEach(() => {
-  expect(wrong).toEqual([]);
-  expect(ran.filter((id) => !ACTIONS.has(id))).toEqual([]);
-});
+import { all } from "./load";
+import { ACTIONS, answers, begin, box, button, type Call, COMMANDS, createDeckhandStore, cx, draw, end, faults, has, HOST, iconOf, IDE, inFront, inIde, items, label, last, made, named, offered, ONE, PANEL, panesOf, pick, press, put, putPanes, putSession, putTab, ran, refreshed, rig, ROOT, run, sent, SESSION, settle, setUi, showSet, SINCE, SPLIT, start, state, statusOf, store, submit, surfaceKindOf, tab, TABLE, TABS, targetsOf, toasted, took, WINDOWS, Work, work, wrong } from "./work";
+beforeEach(begin);
+afterEach(end);
 
 describe("the panel's files", () => {
   test("the manifest names the work slot, which the layout has", () => {
@@ -876,7 +629,7 @@ describe("the strip", () => {
       answers[type] = { ok: false, error: "no such file" };
       await submit("FormModal", title);
       expect([work.adding.fileForm.shown, work.adding.path.value()]).toEqual([true, " docs/A.md "]);
-      answers = {};
+      rig.answers = {};
       await submit("FormModal", title);
       expect(work.adding.fileForm.shown).toBe(false);
       expect(took()).toEqual(Array(2).fill({ type, session: 7, path: "docs/A.md" }));
@@ -982,7 +735,7 @@ describe("the header", () => {
     answers.claude_rename = { ok: false, error: "busy" };
     await submit("FormModal", "Rename session");
     expect([work.renaming.shown, toasted]).toEqual([true, [["busy", "danger"]]]); // and the name is not lost
-    answers = {};
+    rig.answers = {};
     await submit("FormModal", "Rename session");
     expect(work.renaming.shown).toBe(false);
     const rename = { type: "claude_rename", claude_session_id: "abc", title: "Ship it" };
@@ -1003,7 +756,7 @@ describe("the header", () => {
       answer(said);
       await settle();
       expect([work.renaming.shown, work.renaming.dirty, work.name.value(), toasted]).toEqual([true, true, "Second", []]);
-      answers = {};
+      rig.answers = {};
       await submit("FormModal", "Rename session");
       expect(work.renaming.shown).toBe(false);
       expect(took().map((one) => one.title)).toEqual(["First", "Second"]);
@@ -1101,7 +854,7 @@ describe("closing", () => {
     answers.close_session = { ok: false, error: "pending_comments" };
     await pick("session-menu", "close-session");
     expect([work.unsent.shown, toasted]).toEqual([true, []]);
-    answers = {};
+    rig.answers = {};
     took();
     await submit("FormModal", "Drop this session's comments?");
     expect(took()).toContainEqual({ type: "close_session", session: 7, comments: "drop" });
@@ -1128,327 +881,6 @@ describe("closing", () => {
     draw();
     work.unsent.dismiss();
     expect(took()).toEqual([{ type: "comments_ask_cancel" }]);
-  });
-});
-
-test("comments that were asked about before the panel was there are asked about", async () => {
-  start({ tabs: { main_tab: 70, items: TABS.map((one) => (one.id === 71 ? { ...one, comments_ask: true } : one)) } });
-  expect(work.unsent.shown).toBe(true);
-  await submit("FormModal", "Send this tab's comments first?");
-  expect(took()).toEqual([{ type: "close_tab", tab_id: 71, comments: "send" }]);
-  start();
-  expect(work.unsent.shown).toBe(false);
-});
-
-describe("the notices", () => {
-  const putTabs = (more: any) => put((s: any) => ({ tabs: { ...s.tabs, ...more } }));
-  const says = (text: string) => named("Text", text).length > 0;
-  /** An answer that is given when the test wants to. */
-  const hold = (type: string) => {
-    let answer!: (result: any) => void;
-    answers[type] = new Promise((done) => (answer = done));
-    return async (result: any = { ok: true }) => (answer(result), settle());
-  };
-
-  test("there are none while the core has nothing to say", () => {
-    expect(work.notices.render(work.session.value, work.focusedTab())).toBeNull();
-  });
-
-  test("why the tab in front ended is said, with the ways to start it again", async () => {
-    putTab(70, { exit_message: "Codex ended: exit code 1", status: "exited" });
-    expect([says("Codex ended: exit code 1"), has("exit-restart-model")]).toEqual([true, false]);
-    await press("exit-restart");
-    putTab(70, { kind: "pi", pick_model: true });
-    await press("exit-restart-model");
-    expect(took()).toEqual([{ type: "claude_restart", tab_id: 70 }, { type: "pi_restart", tab_id: 70, pick_model: true }]);
-    putPanes({ ...ONE, active: 71, panes: [{ id: 1, active: 71 }] });
-    expect(says("Codex ended: exit code 1")).toBe(false);
-  });
-
-  test("what other agents ask of the tab in front is approved or dropped", async () => {
-    const ask = { mail_id: "m1", ask_id: "a", from_tab: 80, from_harness: "pi", from_title: "Reviewer", awaiting: true, bytes: 2048 };
-    putTab(70, { peer_notices: [ask, { mail_id: "m2", from_tab: 81, from_harness: "codex", from_title: "Codex", awaiting: false, bytes: 12 }] });
-    expect(["Peer ask from Reviewer (pi, tab 80) · 2.0 KB · Awaiting approval", "Peer message from Codex (tab 81) · 12 B · Queued"].map(says)).toEqual([true, true]);
-    expect(has("peer-approve-m2")).toBe(false);
-    await press("peer-approve-m1");
-    await press("peer-drop-m2");
-    expect(took()).toEqual([{ type: "peer_approve", mail_id: "m1" }, { type: "peer_drop", mail_id: "m2" }]);
-    putTab(70, { peer_muted: true });
-    expect(last(button("peer-approve-m1"), "disabled")).toBe(true);
-  });
-
-  test("files whose unsaved text was kept are said until they are put off, and again when there are more", async () => {
-    const kept = (recoverable: number) => put({ docs: { recoverable } });
-    kept(2);
-    expect(says("Deckhand kept unsaved text of 2 files when it stopped.")).toBe(true);
-    await press("recovered-show");
-    expect(ran).toEqual(["recovered_files"]);
-    await press("recovered-later");
-    expect(has("recovered-show")).toBe(false);
-    kept(3);
-    expect(has("recovered-show")).toBe(true);
-    kept(0);
-    expect(has("recovered-show")).toBe(false);
-  });
-
-  test("a browser that has the desk is said, and it is taken back", async () => {
-    put({ notifications: { web: { listening: true, viewer: "Safari" } } });
-    expect(says("Viewed in Safari")).toBe(true);
-    await press("viewer-take-back");
-    expect(took()).toEqual([{ type: "focus_session", session: 7 }]);
-  });
-
-  test("each reload and update has its own commands, on a session and without one", async () => {
-    const bars: [string, any, any][] = [
-      ["pi_update", { type: "pi_restart_updated" }, { type: "pi_reload_later", restart: true }],
-      ["pi_reload", { type: "pi_reload_all", only_changed: true }, { type: "pi_reload_later" }],
-      ["claude_reload", { type: "claude_restart_changed" }, { type: "claude_reload_later" }],
-      ["claude_update", { type: "claude_restart_changed", update: true }, { type: "claude_reload_later", update: true }],
-    ];
-    for (const desk of [{ current_session: 7 }, {}]) {
-      put({ desk });
-      for (const [key, now, later] of bars) {
-        putTabs({ [key]: { message: `${key} says`, can: true, details: ["one tab"] } });
-        expect([key, says(`${key} says`), says("one tab")]).toEqual([key, true, false]);
-        await press(`${key}-details`);
-        expect([key, says("one tab")]).toEqual([key, true]);
-        await press(`${key}-now`);
-        await press(`${key}-later`);
-        expect(took()).toEqual([now, later]);
-        putTabs({ [key]: { message: "busy", can: false } });
-        expect([key, has(`${key}-now`), has(`${key}-later`)]).toEqual([key, false, true]);
-        putTabs({ [key]: undefined });
-        expect([key, has(`${key}-later`)]).toEqual([key, false]);
-      }
-    }
-  });
-
-  test("the files that changed for Claude Code are listed", async () => {
-    putTabs({ claude_reload: { message: "2 files changed", can: true, files: ["~/a.md", "~/b.md"] } });
-    await press("claude_reload-details");
-    expect(["~/a.md", "~/b.md"].filter(says)).toEqual(["~/a.md", "~/b.md"]);
-  });
-
-  test("the tab in front is reloaded alone, by its own agent's command", async () => {
-    putTab(70, { reload: "changed" });
-    await press("tab-reload");
-    putTab(70, { kind: "pi", harness: "pi" });
-    await press("tab-reload");
-    expect(took()).toEqual([{ type: "claude_restart_changed", harness: "codex" }, { type: "pi_reload", tab_id: 70 }]);
-    for (const other of [{ reload: "update" }, { reload: "" }, { reload: "changed", kind: "claude", harness: "claude" }]) {
-      putTab(70, other);
-      expect(has("tab-reload")).toBe(false);
-    }
-  });
-
-  test("a warning is dismissed in the core, which says it no more", async () => {
-    putTab(70, { harness_warnings: ["Hooks missing"], update_command: "claude update", hooks_silent: true });
-    let copied = "";
-    last(button("warning-copy"), "on_click")({}, { ...cx, write_to_clipboard: (text: string) => void (copied = text) });
-    expect([copied, toasted.length]).toEqual(["claude update", 1]);
-    await press("warning-settings");
-    expect(took()).toEqual([{ type: "set_focus", widget: "settings:claude_status" }]);
-    await press("warning-dismiss");
-    expect(took()).toEqual([{ type: "claude_status_dismiss", tab_id: 70 }]);
-    putTab(70, { harness_warnings: ["Too old"], kind: "pi" }); // pi's goes when it is put right
-    expect([says("Too old"), has("warning-dismiss")]).toEqual([true, false]);
-  });
-
-  test("messages that wait are sent or dropped", async () => {
-    putTab(70, { held_texts: { count: 2, who: "Atlas" } });
-    expect(says("2 messages from Atlas waiting")).toBe(true);
-    await press("held-send");
-    await press("held-drop");
-    expect(took()).toEqual([{ type: "claude_held", tab_id: 70, op: "send" }, { type: "claude_held", tab_id: 70, op: "drop" }]);
-  });
-
-  describe("comments", () => {
-    beforeEach(() => {
-      putTabs({ pending_comments: 2, session_comments: [{ id: 5, text: "Review layout", resolved: false }] });
-      putTab(70, { comment_list: [{ id: 6, text: "Rename it", file: "a.ts", line: 3, resolved: false }, { id: 8, text: "hidden", resolved: false, redacted: true }] });
-    });
-
-    test("a click on a page's marker goes to its tab and opens that comment", async () => {
-      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 1 } });
-      await settle();
-      expect(took()).toEqual([{ type: "focus_tab", tab_id: 70 }]);
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Rename it"]);
-      // the same again leaves what is typed; anything else of `ui` asks for nothing
-      work.notices.text.set_value("Rename it to site");
-      expect(store.getState().ui.comment_ask).toBeFalsy(); // that it goes is what draws the list with the field
-      setUi({ ide_open: true });
-      await settle();
-      expect(took()).toEqual([]);
-      setUi({ comment_ask: { tab_id: 70, comment_id: 6, n: 2 } });
-      await settle();
-      expect([took().length, work.notices.text.value()]).toEqual([1, "Rename it to site"]);
-      // one whose words are not all here is not opened
-      await press("comment-cancel");
-      setUi({ comment_ask: { tab_id: 70, comment_id: 8, n: 3 } });
-      await settle();
-      expect(has("comment-save")).toBe(false);
-    });
-
-    test("are listed when asked for, sent now, and deleted", async () => {
-      expect([says("2 comments not sent yet"), has("comment-delete-5")]).toEqual([true, false]);
-      await press("comments-send");
-      await press("comments-show");
-      expect(["a.ts:3 · Rename it", "Review layout"].filter(says)).toHaveLength(2);
-      expect([5, 6, 8].map((id) => has(`comment-edit-${id}`))).toEqual([true, true, false]); // a shortened text would be saved as it is shown
-      await press("comment-delete-8");
-      expect(took()).toEqual([{ type: "comments_send_now", session: 7 }, { type: "comment_delete", comment_id: 8 }]);
-      await press("comments-show");
-      expect(has("comment-delete-5")).toBe(false);
-    });
-
-    const pageInFront = (id = 72) => putPanes({ ...SPLIT, panes: SPLIT.panes.map((pane) => (pane.id === 2 ? { ...pane, active: id } : pane)), focused: 2, active: id });
-    const words = (id: string) => last(button(id), "label");
-
-    test("a page's go to pi without the others", async () => {
-      putSession({ agent: "pi" });
-      pageInFront();
-      putTab(72, { comments: 1, comment_list: [{ id: 9, text: "Too wide", resolved: false }] });
-      expect([words("comments-send-tab"), words("comments-send")]).toEqual(["Send this page's", "Send now"]);
-      await press("comments-send-tab");
-      expect(took()).toEqual([{ type: "comments_send_now", session: 7, tab_id: 72 }]);
-    });
-
-    test("without pi a page's take all of the session's along, and the button says so", async () => {
-      put((s: any) => ({ tabs: { ...s.tabs, session_comments: [], items: [...s.tabs.items.map((one: any) => ({ ...one, comments: 0, comment_list: [] })), tab(74, "browser", "docs", { pane: 2 })] } }));
-      const on = (id: number, resolved = false) => ({ comments: 1, comment_list: [{ id, text: "Too wide", resolved }] });
-      putTab(72, on(9));
-      putTab(74, on(10));
-      for (const id of [72, 74]) {
-        pageInFront(id);
-        expect([id, words("comments-send-tab"), has("comments-send")]).toEqual([id, "Send all 2 pending", false]); // the core refuses the session's own while a page is in front
-        await press("comments-send-tab");
-        expect(took()).toEqual([{ type: "comments_send_now", session: 7, tab_id: id }]);
-      }
-      // one that is resolved is not sent
-      putTab(72, on(9, true));
-      putTabs({ pending_comments: 1 });
-      expect(words("comments-send-tab")).toBe("Send this page's");
-    });
-
-    test("one is written again, not as nothing, and stays with the words when it is refused", async () => {
-      await press("comments-show");
-      await press("comment-edit-6");
-      expect(work.notices.text.value()).toBe("Rename it");
-      work.notices.text.set_value("  ");
-      expect(last(button("comment-save"), "disabled")).toBe(true);
-      work.notices.text.set_value(" Rename both ");
-      answers.comment_edit = { ok: false, error: "gone" };
-      await press("comment-save");
-      expect([toasted, work.notices.text.value()]).toEqual([[["gone", "danger"]], " Rename both "]);
-      answers = {};
-      await press("comment-save");
-      expect(took()).toEqual(Array(2).fill({ type: "comment_edit", comment_id: 6, text: "Rename both" }));
-      expect(has("comment-save")).toBe(false);
-    });
-
-    test("Esc leaves it as it was, and Command-Enter saves", async () => {
-      const key = (keystroke: string) => last(box("comment-field"), "on_key_down")({ keystroke }, { ...cx, stop_propagation() {} });
-      await press("comments-show");
-      await press("comment-edit-6");
-      work.notices.text.set_value("Rename both");
-      key("escape");
-      expect([has("comment-save"), took()]).toEqual([false, []]);
-      await press("comment-edit-6");
-      work.notices.text.set_value("Rename both");
-      key("cmd-enter");
-      expect(took()).toEqual([{ type: "comment_edit", comment_id: 6, text: "Rename both" }]);
-    });
-
-    test("an answer to one that was left does not close the one after it", async () => {
-      await press("comments-show");
-      await press("comment-edit-6");
-      const answer = hold("comment_edit");
-      last(button("comment-save"), "on_click")({}, cx); // (`press` would wait for the answer)
-      last(button("comment-cancel"), "on_click")({}, cx);
-      last(button("comment-edit-5"), "on_click")({}, cx);
-      work.notices.text.set_value("Half typed");
-      await answer();
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "Half typed"]);
-    });
-
-    test("nor does it take what was typed since, in the same field or in that comment's opened again", async () => {
-      const save = () => last(button("comment-save"), "on_click")({}, cx);
-      await press("comments-show");
-      await press("comment-edit-6");
-      work.notices.text.set_value("First");
-      const first = hold("comment_edit");
-      save();
-      work.notices.text.set_value("First, and more");
-      await first();
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "First, and more"]);
-      const second = hold("comment_edit");
-      save();
-      last(button("comment-cancel"), "on_click")({}, cx);
-      last(button("comment-edit-6"), "on_click")({}, cx);
-      work.notices.text.set_value("First, and more"); // the very words that were sent: it is another edit all the same
-      await second();
-      expect([has("comment-save"), work.notices.text.value()]).toEqual([true, "First, and more"]);
-      const third = hold("comment_edit");
-      save();
-      await third();
-      expect(has("comment-save")).toBe(false);
-      expect(took().map(({ text }) => text)).toEqual(["First", "First, and more", "First, and more"]);
-    });
-  });
-});
-
-describe("the project's apps", () => {
-  const form = () => named("FormModal").find((one) => one.args[1] === "New app tab")!;
-  const rows = () => all({ drawn: form() }).filter((one) => one.component === "Row").map((one) => last(one, "label"));
-  const APPS = [{ name: "board", argv: ["bun", "board.ts"] }, { name: "docs", argv: ["docs"] }, { name: "board", argv: ["rm", "board.ts"] }];
-
-  test("are read when asked for; the first that fits opens in the session they were read for", async () => {
-    answers.app_declared = { ok: true, data: { apps: APPS } };
-    await pick("new-tab-1", "app");
-    // of two with one name only the first is offered: the core opens that one for either
-    expect([work.adding.appForm.shown, rows()]).toEqual([true, ["board, bun board.ts", "docs, docs"]]);
-    work.adding.app.set_value("DO");
-    expect([rows(), last(form(), "submit_label")]).toEqual([["docs, docs", "Run as a command, DO"], "Open docs"]);
-    put({ desk: { current_session: 8 } });
-    await submit("FormModal", "New app tab");
-    expect(took()).toEqual([{ type: "app_declared", session: 7 }, { type: "new_app_tab", session: 7, name: "docs" }]);
-    expect(work.adding.appForm.shown).toBe(false);
-  });
-
-  test("a command opens one where none is declared", async () => {
-    answers.app_declared = { ok: true, data: { apps: [] } };
-    await pick("new-tab-1", "app");
-    expect([last(form(), "submit_disabled"), rows()]).toEqual([true, []]);
-    work.adding.app.set_value(" bun x.ts ");
-    expect(last(form(), "submit_label")).toBe("Run command");
-    answers.new_app_tab = { ok: false, error: "not found" };
-    await submit("FormModal", "New app tab");
-    expect([work.adding.appForm.shown, work.adding.app.value(), toasted]).toEqual([true, " bun x.ts ", [["not found", "danger"]]]);
-    answers = {};
-    await submit("FormModal", "New app tab");
-    expect(took().slice(1)).toEqual(Array(2).fill({ type: "new_app_tab", session: 7, command: "bun x.ts" }));
-  });
-
-  test("an answer for a form that was left is not for the one after it", async () => {
-    const waiting: ((said: any) => void)[] = [];
-    const ask = async () => { // (`press` would wait for the answer)
-      answers.app_declared = new Promise((done) => waiting.push(done));
-      last(button("new-tab-1"), "on_click")({ click_count: 1 }, cx);
-      last(named("CommandPalette")[0], "on_run")("app", cx);
-      draw();
-    };
-    await ask();
-    work.adding.appForm.dismiss();
-    await ask();
-    waiting[0]({ ok: true, data: { apps: APPS } });
-    await new Promise((done) => setTimeout(done, 0));
-    expect(rows()).toEqual([]);
-    waiting[1]({ ok: true, data: { apps: APPS.slice(1, 2) } });
-    await settle();
-    expect(rows()).toEqual(["docs, docs"]);
-    putSession({ machine: 1 });
-    await press("new-tab-1");
-    expect(offered()).not.toContain("app");
   });
 });
 
@@ -1485,9 +917,9 @@ describe("nothing on screen", () => {
   });
 
   test("an empty store draws", () => {
-    store = createDeckhandStore();
-    watching = [];
-    work = new Work();
+    rig.store = createDeckhandStore();
+    rig.watching = [];
+    rig.work = new Work();
     work.init(undefined, cx);
     expect(named("EmptyState", "Nothing is open")).toHaveLength(1);
   });
@@ -1677,7 +1109,7 @@ describe("the handoff", () => {
 });
 
 describe("what draws it again", () => {
-  const again = (change: () => void) => ((refreshed = 0), change(), refreshed);
+  const again = (change: () => void) => ((rig.refreshed = 0), change(), refreshed);
 
   test("nothing of the other panels", () => {
     putPanes(SPLIT);

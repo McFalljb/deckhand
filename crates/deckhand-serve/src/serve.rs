@@ -134,6 +134,7 @@ fn home(said: &Path) -> Option<(Place, Option<Place>)> {
 fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let account = system.account.as_ref().ok_or("the system has no account for this user, so nobody knows where their files are")?;
     let (home, home_said) = home(&account.home).ok_or_else(|| format!("{} can't be a home", account.home.display()))?;
+    let own = data.to_str().and_then(|data| Place::new(data).ok()).ok_or_else(|| format!("{} can't hold Deckhand's data", data.display()))?;
     let target = Target::HERE.map(|target| target.to_string()).unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
     let (os, arch) = target.split_once('-').expect("each has both");
     let program = std::env::current_exe().map_err(|e| format!("this program can't be found: {e}"))?;
@@ -143,6 +144,7 @@ fn about(system: &System, run: &Path, data: &Path) -> Result<Setup, String> {
     let lingers = |loginctl: &Path| matches!(systemd::linger(system, loginctl, Instant::now() + LINGER_WAIT), Linger::On);
     Ok(Setup {
         home,
+        data: own,
         home_said,
         name: Line::cleaned(machine::name().as_deref().unwrap_or("this machine")),
         os: Line::cleaned(os),

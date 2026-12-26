@@ -8,7 +8,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { Socket } from "node:net";
 import { join } from "node:path";
-import type { AskId, Caller, Command, CommandName, DeviceId, Refusal, RequestId } from "../src/net/protocol.ts";
+import type { AskId, Caller, Command, CommandName, DeviceId, Refusal, RequestId, TabId } from "../src/net/protocol.ts";
 
 export type Peer = { kind: "browser"; device: DeviceId; key: string | null } | { kind: "window" };
 /** Views by their name, each whole. `null`: it isn't there any more. */
@@ -18,6 +18,12 @@ export interface Does {
   readonly views: Shows;
   readonly then: Then;
 }
+/** `path`: in /home/ada. A browser is told of it from there on. */
+export interface File {
+  readonly path: string;
+  readonly text: string;
+  readonly tab: TabId;
+}
 export type FromTest =
   | { do: "begin"; version: string | null; large_view: number | null }
   | { do: "open"; link: number; peer: Peer }
@@ -25,6 +31,7 @@ export type FromTest =
   | { do: "close"; link: number; by_them: boolean }
   | { do: "read"; link: number; on: boolean }
   | { do: "time"; now: number }
+  | { do: "files"; files: readonly File[] }
   | { do: "show"; views: Shows }
   | { do: "ask_first"; command: CommandName; words: string | null }
   | ({ do: "does" } & Does)

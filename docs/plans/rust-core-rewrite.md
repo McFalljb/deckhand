@@ -863,14 +863,16 @@ Memory tells the next agent **what happened here**: what was said, decided, trie
 | An agent in a project | Chats and notes of its project and of projects linked directly to it; notes for everyone; notes of a folder that holds its project. **From a linked project's chats only what was said, never tool output,** as in v1 | Notes of its own project that aren't locked |
 | Atlas | Everything on this machine | Everything that isn't locked |
 | The user, in the window | Everything | Everything, locks included |
-| A paired browser or machine | What its permissions allow, never more than the user | As its permissions allow |
-| A job's agent | As an agent of the job's project. Without a project: notes for everyone | The same, but nothing if it is read-only |
-| A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes for everyone | Nothing |
+| A paired browser, or the user of a paired machine | Notes and skills of which somebody knows whose they are. Of chats what is said, with the accounts that the user has chosen, **never tool output,** as in v1 | Such notes, if they aren't locked, as its permissions allow |
+| A job's agent | As an agent of the job's project. Without a project: notes and skills for everyone | The same, but nothing if it is read-only |
+| A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes and skills for everyone | Nothing |
 
 - **One function decides:** `memory::may(caller, action, row)`, where a row says its owner, account, conversation, and whether it is a note, speech, tool output or a skill. Search, open (its neighbours too), start-up text, error hints, note, forget, the window's page, SQL snapshots and jobs that run without a connection all go through it, and no query runs before it. The index stores those facts with each row, so the filter is in the query, not after it. Every field that leaves is cleaned of secrets and fenced as data, as in v1. No score leaves either, only an order: BM25 counts how common a word is in all texts, also in those that the caller may not see.
 - **The narrowest rule wins:** this table, the capability and the reach of [§3.13](#313-configurable-agent-policy--scope) (`SameProject` leaves linked projects out), and for a call from another machine both machines' policies. *Atlas* and *the user* here mean this machine's own. On `Ask`, start-up text and error hints are left out, because an automatic route can't ask.
 - **Every job run has an identity of its own,** with the job's project and access, set by the core. The core writes a job's start-up text when it launches it, so a job without a connection gets it too. The Pi extension's reading of `USER.md` by itself goes.
-- Links go both ways between two projects and aren't passed on. A linked project's notes can be found and never land in the start-up text. v1's account limits on chats stay.
+- **Whoever sees notes for everyone sees skills for everyone, too.** That holds for each row of the table.
+- **The chat that an agent says is its own is only its word.** It opens that chat, calls and all, only if it is in no project. One that is in a project goes by that project's row.
+- Links go both ways between two projects and aren't passed on. One is made only between two folders that somebody has just seen, and stays with them when they go elsewhere. It is taken away by what is stored, also when a disk is away. With it goes what an agent had that was started over it, at once. A linked project's notes can be found and never land in the start-up text. v1's account limits on chats stay.
 - **Honest limit:** this keeps projects out of each other's way. It doesn't stop planted text inside one project, and an agent with a shell can open the files until sandboxes exist (#625).
 
 **D. How it reaches an agent**

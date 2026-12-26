@@ -1,4 +1,4 @@
-["131f30b9abc035cf24c03df53106b9f3627dbaca3deda2825f91612d554c36a7",{"caller":{"kind":"script"},"gets":"Nothing","tab":"tab_1","session":"ses_1","good":"Anywhere"}]
+["131f30b9abc035cf24c03df53106b9f3627dbaca3deda2825f91612d554c36a7",{"caller":{"kind":"script"},"gets":"Nothing","tab":"tab_1","session":"ses_1","good":{"While":[{"pid":7,"started":1}]}}]
 ["14c12bbacc34bb0b886ce5f22d0fbc6bd3c896b0424af0a6cbc25560b1b04336",{"caller":{"kind":"plugin","plugin":"notes"},"gets":{"Plugin":{"package":"0505050505050505050505050505050505050505050505050505050505050505","may":["display"]}},"tab":"tab_1","session":"ses_1","good":{"While":[{"pid":7,"started":1}]}}]
-["4fd110405543bac30089a846f11485ee6dd708c136689bd7e4d94784fddcd34a",{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"gets":"Nothing","tab":null,"session":null,"good":"Anywhere"}]
+["4fd110405543bac30089a846f11485ee6dd708c136689bd7e4d94784fddcd34a",{"caller":{"kind":"agent","agent":"agt_1","role":"tab_agent"},"gets":"Nothing","tab":null,"session":null,"good":{"While":[{"pid":7,"started":1}]}}]
 ["59bf64d0deec32c7103b3a9b4d168370c93802be5871892f85f6fe32bf5dce8c",{"caller":{"kind":"app","tab":"tab_1"},"gets":"Nothing","tab":"tab_1","session":"ses_1","good":{"Inside":[]}}]

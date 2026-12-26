@@ -383,7 +383,7 @@ impl<'a> Side<'a> {
         format!("{} {}", self.path(it.at.path()), self.thing(&it.is))
     }
     fn not(&self, not: NotDone) -> Said {
-        let left = not.left.map(|left| left.path().to_owned());
+        let left = not.left.map(|left| left.at.path().to_owned());
         let text = format!("not done: {:?}, left {:?}", not.why, left.as_ref().map(|left| self.path(left)));
         Said { text, left, whys: vec![not.why], ..Said::default() }
     }
@@ -454,7 +454,7 @@ impl<'a> Side<'a> {
             },
             Act::Save(at, text, _) => {
                 let to = place(at)?;
-                match files.save(&Save { to: to.clone(), text: text.as_slice().into(), instead_of: instead_of.clone() }) {
+                match files.save(&Save { to: to.clone(), text: text.as_slice().into(), instead_of: instead_of.clone(), within: None }) {
                     Saved::Saved(stamp) => Said::saved(format!("saved {} {:o}", stamp.size, stamp.mode), at, stamp),
                     Saved::NotKept(stamp, why) => Said::saved(format!("saved {} {:o}, and not kept: {why}", stamp.size, stamp.mode), at, stamp),
                     Saved::Untouched(Why::Failed(why)) => Said::only(format!("not saved: {why}")),

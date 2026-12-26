@@ -38,7 +38,7 @@ pub use rustix::io::Errno;
 
 pub use self::{
     copy::Copied,
-    drive::{Bin, Drive, Open, Whole},
+    drive::{Bin, Drive, Open, Was, Whole},
     look::{Entry, Found, Inside, Item, Listed, Page, Reach},
     make::New,
     trash::InTrash,
@@ -178,14 +178,21 @@ impl From<Errno> for Hitch {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NotDone<P = PathBuf> {
     pub why: Hitch,
-    /// Where something is now that wasn't there. It can be whole:
-    /// - the thing itself, in a folder that somebody moved in the last moment;
-    /// - or what somebody put in its place then, which went in its stead;
-    /// - or what is left of a thing that was being removed, under another name;
-    /// - or what the act was making, under a name that nobody is shown ([`crate::tree::is_unfinished`]).
-    ///
-    /// Whoever wants to do something with it looks first what it is.
-    pub left: Option<P>,
+    pub left: Option<Left<P>>,
+}
+/// Something is there now that wasn't. It can be whole:
+/// - the thing itself, in a folder that somebody moved in the last moment;
+/// - or what somebody put in its place then, which went in its stead;
+/// - or what is left of a thing that was being removed, under another name;
+/// - or what the act was making, under a name that nobody is shown ([`crate::tree::is_unfinished`]).
+///
+/// Whoever wants to do something with it looks first whether that is the one that the act means.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Left<P = PathBuf> {
+    pub at: P,
+    /// The one that the act was at, or has made, as it knows it from what it had open. If another is there, that is somebody else's.
+    /// `None`: that couldn't be told, so nobody can say whose it is.
+    pub id: Option<Id>,
 }
 impl<P, E: Into<Hitch>> From<E> for NotDone<P> {
     fn from(why: E) -> Self {
@@ -267,9 +274,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     fn aside(&mut self) -> OsString {
         format!(".tmp-{}", self.drive.nonce()).into()
     }
-    /// For what was there before and is about to go: everybody sees it, and what it was called.
+    /// For what was there before and is about to go: everybody sees it, and what it was called. (What has such a name already, since
+    /// somebody was killed while they removed it, gets another number, and never a second ending.)
     fn beside(&mut self, name: &OsStr) -> OsString {
-        let mut beside = cut(name);
+        let mut beside = cut(first_name(name));
         beside.push(format!("{REMOVING}{}", self.drive.nonce()));
         beside
     }
@@ -282,12 +290,12 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
         // (there is nothing else that is wrong with such a rename)
         self.drive.rename(from, to).map_err(|why| if why == Errno::INVAL { Hitch::IntoItself } else { why.into() })?;
-        self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.left(to) })
+        self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.left(to, Some(is.id)) })
     }
-    /// Where that is which has this name. `None`: nothing has it any more.
-    fn left(&mut self, at: At<'_, D::Folder>) -> Option<PathBuf> {
+    /// Where that is which has this name. `id`: which one the act was at. `None`: nothing has it any more.
+    fn left(&mut self, at: At<'_, D::Folder>, id: Option<Id>) -> Option<Left> {
         let is_gone = matches!(self.drive.about(at.0, at.1), Err(Errno::NOENT));
-        (!is_gone).then(|| self.drive.path(at.0).join(at.1))
+        (!is_gone).then(|| Left { at: self.drive.path(at.0).join(at.1), id })
     }
 
     /// All of a file, by the rules of [`crate::read`]: links are followed, and a sign-in is never read.
@@ -295,16 +303,20 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         self.drive.read_whole(path, most, over)
     }
     /// [`Drive::save`]. `None`: it is too late for it.
-    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Option<Saved> {
-        self.through(|it| Some(it.drive.save(to, text, instead_of, most)), || None)
+    pub fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Option<Saved> {
+        self.through(|it| Some(it.drive.save(to, text, instead_of, within, most)), || None)
     }
 }
 
 const REMOVING: &str = ".removing-";
 /// Whether an act gave something this name, with a number in it that nobody else knows: only by such a name does anything go for good.
 pub fn is_own(name: &OsStr) -> bool {
+    is_unfinished(name) || first_name(name) != name
+}
+/// What something was called before somebody began to remove it. Any other name is its own first one.
+pub fn first_name(name: &OsStr) -> &OsStr {
     let (start, number) = name.as_bytes().split_at(name.len().saturating_sub(16));
-    is_unfinished(name) || (start.ends_with(REMOVING.as_bytes()) && is_nonce(number))
+    start.strip_suffix(REMOVING.as_bytes()).filter(|_| is_nonce(number)).map_or(name, OsStr::from_bytes)
 }
 
 /// So much of a name that there is room for what comes after it.

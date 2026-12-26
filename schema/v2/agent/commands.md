@@ -3828,7 +3828,7 @@ deckhand setting set <name> <value>
 Change a setting.
 
   <name>   `theme`, `appearance`, `text_size`, `terminal_text_size`, `reduce_motion` or `dim_panes`. Needed.
-  <value>  Its new value. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`. `-` reads it from the input. Needed.
+  <value>  Its new value. For `theme`: deckhand, standard, warm or ghostty. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`. For `terminal_text_size`: 9 to 28, or 0 for the look's own. `-` reads it from the input. Needed.
 
 Example:
   deckhand setting set appearance dark

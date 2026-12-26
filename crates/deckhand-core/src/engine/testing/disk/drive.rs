@@ -8,7 +8,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Bin, Drive, Errno, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Whole, is_own},
+    acts::{Bin, Drive, Errno, Id, Kind, Open, Over, ReadError, SignIn, Sync, Thing, Was, Whole, is_own},
     save::{Saved, Why},
 };
 
@@ -38,6 +38,10 @@ impl Disk {
     pub fn at_call(&self, after: usize, does: impl FnOnce(&Self) + 'static) {
         let breaks = &mut *self.breaks.borrow_mut();
         breaks.others.push((breaks.calls + after, Box::new(does)));
+    }
+    /// How many calls there were since all was well.
+    pub fn calls(&self) -> usize {
+        self.breaks.borrow().calls
     }
     /// After so many calls from now on so many fail.
     pub fn fails(&self, after: usize, times: usize) {
@@ -123,6 +127,11 @@ impl Drive for Disk {
         let Holds::Folder { names, .. } = &tree.nodes[&folder.node].holds else { return Err(Errno::NOTDIR) };
         let mut names = names.keys().filter(|name| after.is_none_or(|after| ***name > *after));
         Ok((names.by_ref().take(most).cloned().collect(), names.next().is_some()))
+    }
+
+    fn ignores_case(&mut self, _: &Folder) -> bool {
+        self.is_called();
+        self.tree.borrow().ignores_case
     }
 
     fn path(&mut self, folder: &Folder) -> PathBuf {
@@ -294,8 +303,8 @@ impl Drive for Disk {
         let from = text.len().min(from as usize);
         Ok(text[from..text.len().min(from.saturating_add(most))].into())
     }
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved {
-        let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, most));
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Saved {
+        let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, within, most));
         saved.unwrap_or_else(Saved::Untouched)
     }
     fn bin(&mut self) -> Result<Bin, Errno> {
@@ -319,6 +328,10 @@ impl Drive for Disk {
         Ok(says.then_some(into))
     }
 
+    fn is_secret(&self, path: &Path) -> bool {
+        let credentials = &self.tree.borrow().credentials;
+        credentials.is_credential(path) || credentials.is_secret_place(path)
+    }
     fn nonce(&mut self) -> String {
         format!("{:016x}", self.tree.borrow_mut().tick())
     }

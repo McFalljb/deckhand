@@ -652,6 +652,29 @@ fn what_acts_leaves_once_and_only_when_it_is_known() {
     holds("whatever acts leaves once", |t| acted(t, true, 1), |t| acted(t, true, 2));
     holds("the store knows that it runs before anything of it acts", |t| acted(t, true, 1), |t| acted(t, false, 1));
 }
+/// One of two that are out at once was too late, and the other one is in time: the request can still be refused for the first.
+#[test]
+fn what_is_in_time_says_nothing_of_what_is_out_beside_it() {
+    fn both_are_out(t: &mut Told) -> usize {
+        let n = t.asks(vec![Does::acts(Leaves::Job("g".into())).beside(), Does::acts(Leaves::Job("a".into()))]);
+        t.stores([t.runs(n)]);
+        t.leaves("g");
+        t.now = 1;
+        t.leaves("a");
+        n
+    }
+    let is_late: History = |t| {
+        let n = both_are_out(t);
+        t.judge.waits(1 + CALL_WAIT.as_millis() as u64);
+        t.judge.came(At::Client(0), 2 + CALL_WAIT.as_millis() as u64, true, |_| true);
+        t.stores([t.over(n, &no(ErrorCode::Interrupted))]);
+    };
+    holds("nobody knows only if something came between", is_late, |t| {
+        let n = both_are_out(t);
+        t.judge.came(At::Client(0), 2, true, |_| true);
+        t.stores([t.over(n, &no(ErrorCode::Interrupted))]);
+    });
+}
 /// What a request begins beside itself can leave when it is over. By then it counts as done.
 #[test]
 fn what_is_begun_beside_a_request_is_done_by_it() {
@@ -688,4 +711,32 @@ fn a_welcome_says_what_comes_again() {
         t.judge.comes(RUN, count(0), again, &[count(1)][..usize::from(is_known)]);
     }
     holds("whoever comes back within the hour finds all that is theirs", |t| finds(t, true), |t| finds(t, false));
+}
+
+/// What it began beside itself is out, and nobody waits for that: so it says nothing of whether there was time.
+#[test]
+fn an_outstanding_beside_job_is_not_a_timeout_of_the_foreground() {
+    fn foreground_came(t: &mut Told) -> usize {
+        let n = t.asks(vec![Does::acts(Leaves::Job("g".into())).beside(), Does::acts(Leaves::Job("a".into()))]);
+        t.stores([t.runs(n)]);
+        t.leaves("g");
+        t.now = 1;
+        t.leaves("a");
+        t.now += CALL_WAIT.as_millis() as u64;
+        t.judge.waits(t.now);
+        assert_eq!(t.judge.came(At::Client(1), t.now, true, |_| true), Some(n));
+        n
+    }
+
+    holds(
+        "nobody knows only if something came between",
+        |t| {
+            let n = foreground_came(t);
+            t.stores([t.over(n, &done())]);
+        },
+        |t| {
+            let n = foreground_came(t);
+            t.stores([t.over(n, &no(ErrorCode::Interrupted))]);
+        },
+    );
 }

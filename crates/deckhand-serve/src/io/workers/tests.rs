@@ -148,7 +148,7 @@ fn on_disk(text: Option<&[u8]>) -> OnDisk {
     text.map_or(OnDisk::Nothing(DiskHasNothing {}), |text| OnDisk::File(DiskHas { hash: Sha256(Hash::digest(text).into()) }))
 }
 fn a_save(to: &Path, instead_of: Option<&[u8]>) -> Save {
-    Save { to: Place::new(to.to_str().unwrap()).unwrap(), text: (*b"ours").into(), instead_of: on_disk(instead_of) }
+    Save { to: Place::new(to.to_str().unwrap()).unwrap(), text: (*b"ours").into(), instead_of: on_disk(instead_of), within: None }
 }
 fn does<T: Send + 'static>(workers: &Workers, wakes: &Wakes, work: impl FnOnce(&mut dyn Outside) -> T + Send + 'static) -> T {
     workers.start(slot(Pool::Files, 0, 0), job(move |outside| says(work(outside))));

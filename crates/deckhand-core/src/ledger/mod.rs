@@ -1,24 +1,376 @@
-//! What agents changed: undo, grants and standing approvals.
+//! What was changed for the user, by whom, and how it goes back: undo, proposals, grants.
+//!
+//! **There is one way to change a file here: [`change`].** Whoever wants it says all parts at once, each with what they saw there, and
+//! waits. It is done whole or not at all, also if the core is killed or the disk is full in the middle. An undo is such a change, too,
+//! whose *after* is the old *before*.
+//!
+//! | When | The store | The disk |
+//! |---|---|---|
+//! | [`change`] | the name of its folder, among those that go | |
+//! | everything was looked at | | the folder, with every text that is about to be replaced, and each new one |
+//! | then | the change as *under way*, with all its places, and that its first part begins: on the drive before the work leaves | |
+//! | the work | | the first part, by a job of its own. What is to go is moved into the folder |
+//! | then | what that put there, and that the next part begins: on the drive before that | |
+//! | after the last one | the change as *done* | |
+//!
+//! **The row says how far a change is, and nothing else does** ([`Came`]). Whatever ends it in the middle, `work::back` puts back what the
+//! change wrote, and the core does that by itself when it starts. What somebody else changed meanwhile stays: then the change stays open and
+//! says so, until the user undoes it once more or says that it is right as it is (`ledger.record`).
+//!
+//! **Whoever changes something, or judges it, holds it:** a change by `change::holds`, and a place by being the only one that is open there
+//! ([`is_open`]). A look without that, as `ledger.check` begins with, only says where to look again.
+//!
+//! **If somebody changes a file later, past Deckhand, that is a change like any other** once a look has found it: a row of its own, by nobody
+//! that is known. It lies over ours in that one place, so it is undone first, by its own number, and nothing of theirs is lost by it. The
+//! same thing seen again is the same row, something new takes its place, and if ours is there again the row is gone.
+//!
+//! **Each part says which later change lies over it** (`Row::over`). So an undo knows what has to go first, and a look knows what should be
+//! there.
+//!
+//! What is kept is in `<data>/v2/ledger/<change>-<number>/`, and goes with the change's row. Nothing there is ever the only copy of
+//! something that a user may still look for elsewhere: what was taken away can be undone as long as the row says so.
 
-use deckhand_protocol::view::AttentionView;
+mod change;
+mod check;
+mod image;
+mod line;
+mod list;
+#[cfg(test)]
+pub(crate) mod proofs;
+mod purge;
+mod spot;
+mod undo;
+mod work;
+
+use std::{collections::BTreeMap, os::unix::ffi::OsStrExt};
+
+use deckhand_holder_wire::Moment;
+use deckhand_protocol::{
+    caller::Caller,
+    command::{Command, library::LedgerKind},
+    id::ChangeId,
+    text::{Line, Sha256, Wall},
+    view::AttentionView,
+};
+use serde::{Deserialize, Serialize};
+
+pub use change::{Change, Part, change, chosen, is_open};
+pub use image::{Image, Seen, look};
+pub use undo::undo;
 
 use crate::{
-    engine::command::stubs,
-    model::{Domain, rows::state},
+    engine::{
+        Cx, Now, UnitNo,
+        command::stubs,
+        io::files::{Id, Kind},
+    },
+    model::{
+        Domain, Model,
+        place::{Place, Words},
+        rows::state,
+    },
     views::See,
 };
+use line::Stood;
+use spot::Known;
 
 state! {
-    pub struct Ledger {}
+    pub struct Ledger {
+        /// Every change that is remembered, by its number.
+        changes: Kept<ChangeId, Row> = "changes",
+        /// Folders in the ledger's own that no change needs, by their names. A row goes once its folder is gone.
+        unneeded: Kept<String, ()> = "ledger_unneeded",
+        /// Changes that this core is at. Each has one who is at it, who holds it: `change::holds`.
+        begun: Live<ChangeId, change::Begun>,
+        /// When something is to be tried again.
+        due: Live<Due, Moment>,
+        /// Changes that couldn't begin, as long as somebody still has to hear of it: nothing of them was done. With what a look found at its
+        /// place, as a change of whoever did that. (That one's own row can be gone by then.)
+        unbegun: Live<ChangeId, Option<Row>>,
+    }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Due {
+    /// This change goes back.
+    Back(ChangeId),
+    /// What no change needs goes.
+    Clear,
+}
+
+/// A change, as it is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Row {
+    kind: LedgerKind,
+    /// A word for what was done: *saved*, *archived*.
+    action: Line,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary: Option<Words>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<Words>,
+    /// Nobody: somebody has changed this one place past Deckhand, and `at` is when that was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<Caller>,
+    at: Wall,
+    stands: Stands,
+    parts: Vec<Piece>,
+    /// Its folder in the ledger's own, as long as it can be undone from that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept: Option<String>,
+    /// The change that this one undid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undoes: Option<ChangeId>,
+    /// A choice that a command has set back: in which unit the undo that has this done began to wait for it. That one goes on, and any other
+    /// that waits is refused. (None waits any more once the core has ended.)
+    #[serde(skip)]
+    undone_for: Option<UnitNo>,
+    /// What it left is what was there before that change: the one that it undid, or, if that was such an undo itself, none. So it lies over
+    /// nothing that was there before that one. (The other one can be forgotten by now.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    as_before: Option<ChangeId>,
+    /// Which later change lies over which part, so that what is there now is what that one left. It is written once that one is done, and
+    /// taken away once it is undone, or turns out to be no more. If it is forgotten, it still lies there: nobody says any more what it left.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    over: BTreeMap<u32, ChangeId>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Stands {
+    /// A worker can have written some of it. `came`: how far each part is. **One that isn't there never began, or is back,** and nobody
+    /// touches its place. `left`: why those didn't go back when it was last tried.
+    UnderWay {
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        came: BTreeMap<u32, Came>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left: Vec<Left>,
+        /// Which things were at its places when it began.
+        #[serde(default, skip_serializing_if = "Known::is_empty")]
+        known: Known,
+    },
+    Done,
+    /// By which change, if that is still known.
+    Undone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<ChangeId>,
+    },
+}
+/// How far a part came.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Came {
+    /// Nobody has heard what became of it. Here, and only here, content decides what is ours. At most one part is so.
+    Begun,
+    /// It is done, and this is what it put there, if anything was to come.
+    Did(Option<Box<Put>>),
+    /// It broke off, and something is where nobody meant it: somebody moved a folder in that very moment.
+    Astray(Box<Put>),
+}
+/// Something that a part put somewhere.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Put {
+    at: Place,
+    /// **That very one goes back, and nothing else that is there by then.** `None`: nobody could tell which it is. So whatever is there stays,
+    /// and is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<Id>,
+    /// Which things are in it, if it is a folder: the digest of their names and ids. (Somebody can put their own file into it, with the very
+    /// text that ours had.) Not of one that was only moved: with that goes whatever is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holds: Option<Sha256>,
+}
+impl Came {
+    fn put(&self) -> Option<&Put> {
+        match self {
+            Self::Astray(put) => Some(put),
+            Self::Did(put) => put.as_deref(),
+            Self::Begun => None,
+        }
+    }
+    /// Where something of it was last seen.
+    fn at(&self) -> Option<&Place> {
+        self.put().map(|put| &put.at)
+    }
+}
+/// A part that couldn't go back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Left {
+    part: u32,
+    why: Words,
+    /// Somebody else changed it: only they, or the user, can say what is to be there. Else it is tried again.
+    theirs: bool,
+}
+/// One part, as it is stored. Each place is the real one, without a link on the way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Piece {
+    /// All of what is at a place. If it `was` as it `is`, nobody knows what was there before.
+    Whole {
+        at: Place,
+        was: Image,
+        is: Image,
+        how: How,
+        /// The place in the ledger's keeping where that came from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Place>,
+        /// Folders above it that weren't there, the outermost first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<Place>,
+    },
+    /// By the hashes of the line.
+    Line {
+        at: Place,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<Sha256>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is: Option<Sha256>,
+        /// Of the old one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stood: Option<Stood>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<Place>,
+    },
+    Moved {
+        from: Place,
+        to: Place,
+        id: Id,
+        kind: Kind,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<Place>,
+    },
+    /// Nothing on the disk: something in the store.
+    Choice {
+        what: Line,
+        /// It sets that back, by the rights of whoever undoes it.
+        back: Box<Command>,
+    },
+}
+/// How one thing came to be in the place of another, and so what is kept of the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum How {
+    /// A text took the place of a text, and the file stays. The old text is kept.
+    Saved,
+    /// What was there was moved into the ledger, if anything was, and something new came.
+    Moved,
+    /// Nobody here did it: it was seen there. The text that was there before is kept, if it is known.
+    Seen,
+}
+impl Piece {
+    fn places(&self) -> impl Iterator<Item = &Place> {
+        let (one, other) = match self {
+            Self::Whole { at, .. } | Self::Line { at, .. } => (Some(at), None),
+            Self::Moved { from, to, .. } => (Some(from), Some(to)),
+            Self::Choice { .. } => (None, None),
+        };
+        one.into_iter().chain(other)
+    }
+    fn folders(&self) -> &[Place] {
+        match self {
+            Self::Whole { folders, .. } | Self::Line { folders, .. } | Self::Moved { folders, .. } => folders,
+            Self::Choice { .. } => &[],
+        }
+    }
+    /// What it was before, if anything was there, and what it is since. For whoever is told of numbers.
+    fn hashes(&self) -> (Option<Sha256>, Sha256) {
+        let none = Image::Nothing.hash();
+        match self {
+            Self::Whole { was, is, .. } => ((*was != Image::Nothing && was != is).then(|| was.hash()), is.hash()),
+            Self::Line { was, is, .. } => (*was, is.unwrap_or(none)),
+            Self::Moved { .. } | Self::Choice { .. } => (None, none),
+        }
+    }
+    /// What it is about: the way to what that is in, and its name there. A line is in its file, as a file is in its folder.
+    fn subjects(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        fn way(at: &Place) -> &[u8] {
+            at.path().as_os_str().as_bytes()
+        }
+        fn one(at: &Place) -> (&[u8], &[u8]) {
+            let (outer, name) = way(at).split_at(way(at).iter().rposition(|byte| *byte == b'/').expect("a whole path"));
+            (outer, &name[1..])
+        }
+        let (one, other) = match self {
+            Self::Whole { at, .. } => (Some(one(at)), None),
+            Self::Line { at, was, is, .. } => (was.as_ref().map(|line| (way(at), &line.0[..])), is.as_ref().map(|line| (way(at), &line.0[..]))),
+            Self::Moved { from, to, .. } => (Some(one(from)), Some(one(to))),
+            Self::Choice { what, .. } => (Some((&b"a choice"[..], what.as_str().as_bytes())), None),
+        };
+        one.into_iter().chain(other)
+    }
+    /// Whether the later of two parts takes the ground from under the earlier one's undo: both are about the same, or one is about something in
+    /// what the other is about.
+    fn covers(&self, other: &Self) -> bool {
+        let names = |(outer, name)| <[u8]>::split(outer, |byte| *byte == b'/').chain([name]);
+        self.subjects().any(|one| other.subjects().any(|other| names(one).zip(names(other)).all(|(one, other)| one == other)))
+    }
+}
+fn is_within(folder: &Place, other: &Place) -> bool {
+    folder.way_to(other).is_some()
+}
+impl Row {
+    fn is_under_way(&self) -> bool {
+        matches!(self.stands, Stands::UnderWay { .. })
+    }
+    /// How far each part of a change under way is.
+    fn came(&self) -> impl Iterator<Item = (u32, &Came)> {
+        let came = if let Stands::UnderWay { came, .. } = &self.stands { Some(came) } else { None };
+        came.into_iter().flatten().map(|(n, came)| (*n, came))
+    }
+    /// The places that a change under way still has to see to: all of them, or once it went back those of what is left. (The others are free
+    /// since, and somebody can have changed them.) And wherever something of it is.
+    fn open(&self) -> impl Iterator<Item = &Place> {
+        let is_open = |n: u32| match &self.stands {
+            Stands::UnderWay { came, left, .. } => left.is_empty() || came.contains_key(&n),
+            _ => false,
+        };
+        let parts = (0..).zip(&self.parts).filter(move |(n, _)| is_open(*n)).flat_map(|(_, part)| part.places());
+        parts.chain(self.came().filter_map(|(_, came)| came.at()))
+    }
+    /// Its parts that no later change lies over, if it is done.
+    fn in_effect(&self) -> impl Iterator<Item = u32> {
+        (0..self.parts.len() as u32).filter(|n| self.stands == Stands::Done && !self.over.contains_key(n))
+    }
+    /// Somebody past Deckhand did it.
+    fn is_theirs(&self) -> bool {
+        self.by.is_none()
+    }
+}
+impl Ledger {
+    /// Where this change's folder is.
+    fn folder(model: &Model, name: &str) -> Place {
+        folder(model).inside(name).expect("a short name")
+    }
+}
+/// The ledger's own.
+fn folder(model: &Model) -> Place {
+    model.engine.data().inside("v2/ledger").expect("a short name")
+}
+
 #[derive(Debug)]
-pub enum News {}
-impl Domain for Ledger {}
+pub enum News {
+    /// It is done, in this very unit.
+    Changed(ChangeId),
+    /// This change isn't in effect any more. `by`: the one that undid it, which is one that can be undone like any other.
+    Undone { change: ChangeId, by: Option<ChangeId> },
+    /// It broke off and all went back. Whoever looked at its places meanwhile looks again.
+    WentBack(ChangeId),
+}
+impl Domain for Ledger {
+    fn start(cx: &mut Cx<'_>) {
+        change::start(cx);
+    }
+    fn next(&self, _: Now) -> Option<Moment> {
+        self.due.iter().map(|(_, at)| *at).min()
+    }
+    fn due(cx: &mut Cx<'_>) {
+        change::due(cx);
+    }
+    fn check(model: &Model) {
+        change::check(model);
+    }
+}
 
 /// How many proposals wait.
 pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 
 stubs! {
-    library: LedgerList LedgerCheck LedgerRecord LedgerUndo ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate
-        GrantList GrantPause GrantResume GrantRevoke GrantNarrow;
+    library: ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList GrantPause GrantResume GrantRevoke GrantNarrow;
 }

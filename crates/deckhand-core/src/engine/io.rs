@@ -354,6 +354,9 @@ pub struct Save {
     pub text: Arc<[u8]>,
     /// What the text began from. That nothing was there has to be said, too.
     pub instead_of: OnDisk,
+    /// Only in this very folder: whoever has looked at a file says in which one that was (`Files::at` of its folder). One on the way can have
+    /// become a link since, and then the place leads to somebody else's file. `None`: wherever it leads.
+    pub within: Option<files::Id>,
 }
 impl Work for Save {
     type Made = Saved;

@@ -5999,8 +5999,18 @@
       "type": "object"
     },
     "ChangedOutside": {
-      "description": "Without `now` the file is gone.",
+      "description": "Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.",
       "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "expected": {
           "$ref": "#/$defs/Sha256"
         },
@@ -21014,7 +21024,7 @@
     },
     "DocEdit": {
       "additionalProperties": false,
-      "description": "Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are\nundone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it\nwas taken.",
+      "description": "Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are\nundone together. `changes` can be none if it has one: others took away all that this step did, and an undo\nbehind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it\nwas taken.",
       "properties": {
         "base_rev": {
           "$ref": "#/$defs/Count"
@@ -21861,6 +21871,7 @@
       "type": "object"
     },
     "DocTarget": {
+      "description": "`path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a\nrestart either. So whoever has something of a document that isn't sent asks by that.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -21893,6 +21904,34 @@
           "required": [
             "kind",
             "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "`for_tab`: the client's view of it is this tab's, if that still shows it.",
+          "properties": {
+            "doc": {
+              "$ref": "#/$defs/DocId"
+            },
+            "for_tab": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TabId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "doc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "doc"
           ],
           "type": "object"
         }
@@ -27673,6 +27712,7 @@
       "type": "object"
     },
     "LedgerCheckReply": {
+      "description": "`unreadable`: what nobody can say anything of, and why. It isn't among those that were checked.",
       "properties": {
         "changed_outside": {
           "items": {
@@ -27682,6 +27722,15 @@
         },
         "checked": {
           "$ref": "#/$defs/Count"
+        },
+        "unreadable": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -27820,7 +27869,7 @@
       "type": "object"
     },
     "LedgerRow": {
-      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that\n`ledger.undo` takes back with it.",
+      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that\n`ledger.undo` takes back with it. `paths`: all of its places, if there are several. `path` says how many, also if there is no\nroom for all. Without `by` somebody changed it past Deckhand, and `at` is when that was seen.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -27839,7 +27888,14 @@
           ]
         },
         "by": {
-          "$ref": "#/$defs/Caller"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "change": {
           "$ref": "#/$defs/ChangeId"
@@ -27869,6 +27925,15 @@
         },
         "path": {
           "$ref": "#/$defs/Line"
+        },
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "state": {
           "$ref": "#/$defs/LedgerState"
@@ -27912,7 +27977,6 @@
         "action",
         "state",
         "path",
-        "by",
         "at",
         "undoable"
       ],

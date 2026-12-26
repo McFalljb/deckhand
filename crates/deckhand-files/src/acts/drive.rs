@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Errno, Over, ReadError, Saved, Sync, Thing};
+use super::{Errno, Id, Over, ReadError, Saved, Sync, Thing};
 
 /// A folder that is open stays the same one, whatever has its name by then, and no name in it is
 /// followed if it is a link. Opening one asks nothing of it: only reading its names needs the permission to read.
@@ -25,6 +25,9 @@ pub trait Drive {
     }
     /// The same of those that come after this one.
     fn names_after(&mut self, folder: &Self::Folder, after: Option<&OsStr>, most: usize) -> Result<(Vec<OsString>, bool), Errno>;
+
+    /// Whether two names in it that differ only in their case are one. When in doubt, as the system usually has it.
+    fn ignores_case(&mut self, folder: &Self::Folder) -> bool;
 
     /// Where an open folder is by now, whoever has moved it. If that can't be told: where it was when it was opened.
     fn path(&mut self, folder: &Self::Folder) -> PathBuf;
@@ -61,19 +64,30 @@ pub trait Drive {
     fn chat(&mut self, path: &Path, root: &Path) -> Result<Self::File, ReadError>;
     /// So much of an open file from this byte on. Fewer only at its end.
     fn part(&mut self, file: &Self::File, from: u64, most: usize) -> Result<Vec<u8>, ReadError>;
-    /// [`crate::save`], if what is there has this SHA-256. `None`: if nothing is there. Neither may be larger than `most`.
-    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<[u8; 32]>, most: usize) -> Saved;
+    /// [`crate::save`], if this is there, and `within` this very folder. `None`: if nothing is, and whatever folder that is. Neither text may
+    /// be larger than `most`.
+    fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Saved;
     /// (Its folders stay, once they are made. `EXIST`: something else is in the place of one.)
     fn bin(&mut self) -> Result<Bin, Errno>;
     /// Into the [`Bin::Systems`], and where it is there, if that is said.
     fn trash(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno>;
 
+    /// Whether a path is a sign-in's, or that of a key or another secret ([`crate::credentials`]), whatever is there.
+    fn is_secret(&self, path: &Path) -> bool;
     /// A name that nothing here has.
     fn nonce(&mut self) -> String;
     /// The user's day and hour, as `2026-12-24T18:30:00`.
     fn local_time(&self) -> String;
 }
 
+/// The file that a save replaces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Was {
+    /// The SHA-256 of its text.
+    pub hash: [u8; 32],
+    /// Only this very one, and not another with the same text.
+    pub is: Option<Id>,
+}
 /// Something that is open.
 pub enum Open<'a, D: Drive + ?Sized> {
     Folder(&'a D::Folder),

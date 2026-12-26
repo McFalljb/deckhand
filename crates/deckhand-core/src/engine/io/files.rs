@@ -20,7 +20,8 @@
 //!
 //! **An act names no place where the thing isn't.** It looks there once it is done. If the thing isn't there, somebody else was at
 //! work in the same moment: [`Hitch::Changed`]. It puts nothing back then, as that could undo what they did, and says what is `left`:
-//! [`NotDone::left`] can be the whole thing, or one of theirs. So whoever does anything with it looks first.
+//! [`NotDone::left`] can be the whole thing, or one of theirs. So whoever does anything with it looks first, and it says which one the act
+//! was at.
 //!
 //! **If the core is killed in the middle,** nothing of the user's is lost, or under a name that nobody is shown. What was there
 //! before is where it was, or where it was to go, or beside that as `Notes.md.removing-…`. What an act was making is under a name like
@@ -36,7 +37,7 @@
 //!   very moment before it does. It is lost. If the core is killed in that moment, an empty file has the name.
 //!
 //! **Places are real ones** in all acts that change something but `save`: [`Found::real`]. A folder on the way that has become a
-//! link is refused.
+//! link is refused. A `save` follows it, unless it is said which folder it is `within`.
 //!
 //! **A name that isn't text** is in no [`Place`], so nobody can name such a file by itself: only the folder that it is in. It is
 //! moved, copied and trashed with that. A list has it ([`Way`]), so that somebody can show it.
@@ -47,7 +48,7 @@
 use std::{fmt, io, path::Path, sync::Arc};
 
 use deckhand_files::{
-    acts::{self, Acts, Drive, Errno, Gate, Open, ReadError},
+    acts::{self, Acts, Drive, Errno, Gate, Open, ReadError, Was},
     save::Why,
 };
 pub use deckhand_files::{
@@ -72,8 +73,17 @@ pub trait Files {
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced. The one way to change a file, and to make
     /// a new one with the permissions that the user gives new files.
     fn save(&mut self, save: &Save) -> Saved;
+    /// The same, if this very thing is still there, and not another with the same text.
+    fn save_over(&mut self, is: &Thing, save: &Save) -> Saved;
     /// What is at a place, and where that really is. Its folders' links are followed. An error if that can't be told.
     fn at(&mut self, place: &Place, last: Last) -> Result<Found, Refusal>;
+    /// Whether a place is a sign-in's, a key's or another secret's by its name, whatever is there. [`read`](Files::read) refuses only
+    /// sign-ins: whoever remembers a text, or shows it to somebody else, asks this first.
+    fn is_secret(&self, place: &Place) -> bool;
+    /// Whether two names in this folder that differ only in their case are one: the disk says so.
+    fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal>;
+    /// Where an item is, with its name as its folder has it: a disk can take several for one, or write a new one in another way.
+    fn spelled(&mut self, item: &Item) -> Result<Place, Refusal>;
     /// What is in a folder, and in those in it. An error if the folder itself can't be read, or isn't one.
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal>;
     /// The first `most` things in one folder that come after this name: for whoever goes through a large one in small steps. The place is
@@ -89,11 +99,14 @@ pub trait Files {
     /// domain took out of them, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
     /// full disk ends it, and what was copied by then stays. It gets its name last.
     fn copy(&mut self, what: &Listed, to: &Place) -> Result<Copied, NotDone>;
+    /// Waits until the drive has the item, the `entries` that [`Files::list`] said were in it, and its name, as far as that can promise it.
+    /// Nobody else waits for a copy or a move: so whoever lets go of the only other copy of something asks for this first.
+    fn keep(&mut self, what: &Listed) -> Result<(), NotDone>;
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone>;
     /// To where it was, if nothing is there now, and it is still that one.
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone>;
-    /// For good: the item and exactly the `entries` that [`Files::list`] said were in it. Only for what Deckhand made itself: all that is a
-    /// user's goes into the [`trash`](Files::trash).
+    /// For good: the item and exactly the `entries` that [`Files::list`] said were in it. Only for what Deckhand made itself, and for what
+    /// it has a copy of that the drive [keeps](Files::keep): all else that is a user's goes into the [`trash`](Files::trash).
     ///
     /// The list has to be whole, with no other disk in it. If anything is more than on it, or was changed since, nothing goes
     /// ([`Hitch::Changed`]). [`Listed::only`] is a file, or an empty folder. What comes into it once it is being removed stays, and `left` says
@@ -119,6 +132,7 @@ pub struct Page {
 /// Something at a place, and not another that has its name.
 pub type Item = acts::Item<Place>;
 pub type NotDone = acts::NotDone<Place>;
+pub type Left = acts::Left<Place>;
 
 pub struct Read {
     pub bytes: Vec<u8>,
@@ -230,16 +244,23 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         Ok(Box::new(OpenChat { drive: &mut self.drive, file, at: chat.clone() }))
     }
     fn save(&mut self, save: &Save) -> Saved {
-        let instead_of = match &save.instead_of {
-            OnDisk::Nothing(_) => None,
-            OnDisk::File(file) => Some(file.hash.0),
-        };
-        let saved = Acts::save(self, save.to.path(), &save.text, instead_of, DOC_BYTES_MAX as usize);
-        saved.unwrap_or_else(|| Saved::Untouched(Why::Failed(io::Error::other("This core of Deckhand is ending."))))
+        saved(self, None, save)
+    }
+    fn save_over(&mut self, is: &Thing, save: &Save) -> Saved {
+        saved(self, Some(is.id), save)
     }
     fn at(&mut self, at: &Place, last: Last) -> Result<Found, Refusal> {
         let found = Acts::at(self, at.path(), last == Last::Followed).map_err(|why| refusal(at, why))?;
         Ok(Found { real: place(&found.real, at)?, is: found.is })
+    }
+    fn is_secret(&self, place: &Place) -> bool {
+        Acts::is_secret(self, place.path())
+    }
+    fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal> {
+        Acts::ignores_case(self, folder.path()).map_err(|why| refusal(folder, why))
+    }
+    fn spelled(&mut self, item: &Item) -> Result<Place, Refusal> {
+        place(&Acts::spelled(self, item.at.path(), &item.is).map_err(|why| refusal(&item.at, why))?, &item.at)
     }
     fn list(&mut self, folder: &Place, reach: &Reach<'_>) -> Result<Listed, Refusal> {
         let Reach { entries, depth, enters } = *reach;
@@ -274,6 +295,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let missing = missing.into_iter().map(|(way, why)| (Way::new(way).expect("it came from one"), why)).collect();
         Ok(Copied { is: Item { at: to.clone(), is }, reached, missing, stopped })
     }
+    fn keep(&mut self, what: &Listed) -> Result<(), NotDone> {
+        Acts::keep(self, what).map_err(not_done)
+    }
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone> {
         let now = Acts::trash(self, item.at.path(), &item.is).map_err(not_done)?;
         let there = |it: acts::Item| Some(Item { at: place(&it.at, &item.at).ok()?, is: it.is });
@@ -303,7 +327,14 @@ impl<D: Drive> Chat for OpenChat<'_, D> {
         self.drive.part(&self.file, from, most).map_err(|why| unread(&self.at, &why))
     }
 }
-
+fn saved<D: Drive, G: Gate>(files: &mut Acts<D, G>, is: Option<Id>, save: &Save) -> Saved {
+    let instead_of = match &save.instead_of {
+        OnDisk::Nothing(_) => None,
+        OnDisk::File(file) => Some(Was { hash: file.hash.0, is }),
+    };
+    let saved = files.save(save.to.path(), &save.text, instead_of, save.within, DOC_BYTES_MAX as usize);
+    saved.unwrap_or_else(|| Saved::Untouched(Why::Failed(io::Error::other("This core of Deckhand is ending."))))
+}
 /// Where something really is, that somebody asked about by this place.
 fn place(path: &Path, asked: &Place) -> Result<Place, Refusal> {
     let place = path.to_str().and_then(|path| Place::new(path).ok());
@@ -311,7 +342,7 @@ fn place(path: &Path, asked: &Place) -> Result<Place, Refusal> {
 }
 /// (Somebody can have moved it into a folder whose name isn't text. Then this is for the user to read, who finds it.)
 fn not_done(not: acts::NotDone) -> NotDone {
-    NotDone { why: not.why, left: not.left.and_then(|path| Place::new(&path.to_string_lossy()).ok()) }
+    NotDone { why: not.why, left: not.left.and_then(|it| Some(Left { at: Place::new(&it.at.to_string_lossy()).ok()?, id: it.id })) }
 }
 fn refusal(at: &Place, why: Errno) -> Refusal {
     let name = at.name();
@@ -334,7 +365,7 @@ pub fn not_made(name: &str, not: &NotDone) -> Refusal {
         Hitch::Full => (ErrorCode::DiskFull, "the disk is full"),
         why => (ErrorCode::NoAccess, &*format!("the system refuses it ({why:?})")),
     };
-    let left = not.left.as_ref().map_or(String::new(), |left| format!(" {} is left of it.", left.name()));
+    let left = not.left.as_ref().map_or(String::new(), |left| format!(" {} is left of it.", left.at.name()));
     Refusal::new(code, format!("{name} can't be made: {why}.{left}"))
 }
 fn code_of(why: &ReadError) -> ErrorCode {

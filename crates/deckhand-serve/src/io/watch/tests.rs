@@ -283,6 +283,7 @@ impl Lives {
             socket: place(&data.join("core.sock")),
             boot: "one".into(),
             failed_version: None,
+            is_tried: false,
         };
         let mut core = Core::start(Box::new(world), setup).unwrap();
         let me = rustix::process::getpid();

@@ -23,7 +23,7 @@ pub struct Children {
     names: BTreeMap<usize, String>,
     /// Which store it is: another one after somebody has put an older one back.
     store: Option<Value>,
-    /// Since then no holder has said what it has, or the disk was full. So nobody can know what that store lacks.
+    /// Since then no holder has said what it has, or the disk was full. So nobody could write down what that store lacks.
     is_older: bool,
     /// Programs that nobody can know of: that store lacks them, and their holder was gone by then. And those that the user gave up.
     unknown: BTreeSet<ChildKey>,
@@ -73,7 +73,8 @@ impl Lane for Children {
         if self.is_older && !unwritten.is_empty() {
             run.reached("an older store lacked a program that ran");
         }
-        if Self::is_linked(run) && !may_lack && std::mem::take(&mut self.is_older) {
+        // (what the disk doesn't take, the core has, and no holder is told anything of it before)
+        if Self::is_linked(run) && !may_lack && run.desk.owes_nothing() && std::mem::take(&mut self.is_older) {
             let its = run.desk.there.0.borrow().holder.running();
             self.unknown.extend(unwritten.iter().filter(|child| !its.contains(child)));
         }

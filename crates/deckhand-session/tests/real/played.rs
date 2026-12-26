@@ -69,7 +69,9 @@ fn why_it_was_refused_is_known_though_the_core_is_gone_at_once() {
     window.until(|it| !matches!(it.session.link(), LinkIs::Live));
     let LinkIs::Ended(Over::Refused(why)) = window.session.link() else { panic!("{:?}", window.session.link()) };
     assert_eq!(why.code(), ErrorCode::AlreadyExists);
-    assert!(window.comes.recv_timeout(Duration::from_millis(1500)).is_err(), "it stays so");
+    // (it would dial after 32 ms at most; the old link may still wake it, which does nothing)
+    window.while_it(|| thread::sleep(Duration::from_millis(500)));
+    assert!(core.nobody_dials() && matches!(window.session.link(), LinkIs::Ended(Over::Refused(_))), "it stays so");
 }
 
 /// The owner never waits for the socket, and what it asks is bounded.

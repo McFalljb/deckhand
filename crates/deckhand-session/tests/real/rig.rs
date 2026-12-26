@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::{
         fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -147,6 +147,10 @@ impl Listens {
         // (macOS refuses it if the window has hung up by now. Then a read ends at once anyway)
         let _ = link.set_read_timeout(Some(SOON));
         Peer { link, came: vec![], serial: 0 }
+    }
+    pub fn nobody_dials(&self) -> bool {
+        self.listener.set_nonblocking(true).unwrap();
+        self.listener.accept().is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
     }
     /// The next link, as far as it is live. (Its owner has to take the news.)
     pub fn welcomes(&self) -> (Peer, Vec<Value>) {

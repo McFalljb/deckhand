@@ -3,6 +3,7 @@
 //! | Who | Calls |
 //! |---|---|
 //! | whoever wants an agent: a command, a job, Atlas | `looks`, then `start` in its step (`start.rs`). A command: `warns` in its `Handle::warns`, and `agreed` in its `run` |
+//! | whoever starts one with a profile | `pick` first: model, tools and bounds for its `Wish` (`pick.rs`) |
 //! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
@@ -10,6 +11,7 @@
 
 mod adapter;
 mod manifest;
+mod pick;
 #[cfg(test)]
 mod proofs;
 #[cfg(test)]
@@ -23,6 +25,7 @@ use deckhand_protocol::{
 };
 
 pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Way, Which};
+pub use pick::{Has, Models, Picked, Profile, Tools, Wants, pick};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
 pub use started::{Started, can, started, tell};
 

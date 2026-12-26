@@ -125,7 +125,7 @@ jobs:
   # of the panels' tests is the web client's: the new one's engine (window/defaults/tests/core.ts).
   window-defaults:
     needs: paths
-    if: needs.paths.outputs.window == 'true' || needs.paths.outputs.native == 'true'
+    if: needs.paths.outputs.window == 'true' || needs.paths.outputs.web == 'true' || needs.paths.outputs.native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

@@ -33,9 +33,13 @@
 
 import type { CommandName, Commands, Refusal, Views, ViewsDelta } from "./protocol.gen.js";
 
-/** What answers a question, or decides for the user what only Deckhand's own prompt may ask. */
+/**
+ * What answers a question, or decides for the user what only Deckhand's own prompt may ask; and what the window says for
+ * itself. From T1 on the window itself refuses them, whatever a panel's types say.
+ */
 export type NeverFromAPanel =
   | "confirm.accept" | "confirm.cancel" | "ask.answer" | "plugin.approve" | "plugin.propose" | "plugin.prompt_reply" | "holder.replace"
+  | "plugin.approve_remote_panel" | "plugin.report" | "browser.take_over" | "request.cancel" | "request.outcome"
   | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.download";
 export type PanelCommandName = Exclude<CommandName, NeverFromAPanel>;
 export type PanelCommand<T extends PanelCommandName = PanelCommandName> = { readonly type: T } & Commands[T]["arguments"];

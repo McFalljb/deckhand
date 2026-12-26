@@ -28,7 +28,8 @@ declare module "deckhand" {
    *
    *     await command({ type: "session.close", session });
    *
-   * As long as the window is on the old core it takes that one's instead: `close_session`. (goes with the old core: the first of these two)
+   * As long as the window is on the old core it takes that one's instead: `close_session`. (goes with the old core: the first of these two.
+   * `quit` is in both, and has that one's types until then.)
    */
   export function command(command: Command): Promise<Result>;
   export function command<T extends PanelCommandName>(command: PanelCommand<T>): Promise<Ended<T>>;

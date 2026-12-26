@@ -42,7 +42,7 @@ export async function standIn(begins: ConstructorParameters<typeof StandInCore>[
   /** What the panel sent that can't be. */
   const wrong: string[] = [];
   const command = async ({ type, ...args }: any) => {
-    if (NEVER.includes(`"${type}"`)) wrong.push(`a panel may not send ${type}`);
+    if (NEVER.includes(`"${type}"`)) return wrong.push(`a panel may not send ${type}`), { end: "not_run", why: "not_allowed" };
     const ended = await window.run(type, args);
     const code = ended.end === "refused" ? ended.refusal.code : ended.end === "not_run" ? ended.why : "";
     if (["bad_message", "bad_arguments", "unknown_command", "not_allowed"].includes(code)) wrong.push(`${JSON.stringify({ type, ...args })}: ${code}`);

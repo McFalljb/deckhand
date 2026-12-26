@@ -39,7 +39,7 @@ const rows = (before, moved, made = (_, row) => row) => {
   for (const [id, row] of Object.entries(moved)) row === null ? all.delete(id) : all.set(id, made(all.get(id), row));
   return Object.fromEntries(all);
 };
-const plugin = (before, { data, ...moved }) => ({ ...before, ...moved, data: rows(before?.data, data ?? EMPTY) });
+const plugin = (before, { data, ...moved }) => ({ ...before, ...moved, data: data ? rows(before?.data, data) : (before?.data ?? EMPTY) });
 /** The views that move entry by entry. All others come whole. */
 const BY_ID = {
   ...Object.fromEntries(["projects", "sessions", "tabs", "panes", "agents", "history", "docs", "recoverable", "services"].map((name) => [name, (before, moved) => rows(before, moved)])),

@@ -309,6 +309,10 @@ test("the views are what the core's own copy is, after every step that Rust made
   applyViews(JSON.parse('{"docs":{"doc_2":{"rev":2},"__proto__":{"rev":3}}}'), false, store);
   expect([one, two]).toEqual([[], [{ rev: 2 }]]);
   expect([Object.keys(store.getState().views.docs!), Object.getPrototypeOf(store.getState().views.docs)]).toEqual([["doc_1", "doc_2", "__proto__"], Object.prototype]);
+  applyViews({ plugins: { tidy: { data: { k: 1 } } } } as any, false, store);
+  const { data } = store.getState().views.plugins!.tidy!;
+  applyViews({ plugins: { tidy: { shown: {} } } } as any, false, store);
+  expect(store.getState().views.plugins!.tidy!.data).toBe(data);
 });
 
 // (goes with the old core)

@@ -25,7 +25,9 @@ test("what can't be fails the test: a view, a command, and one that is Deckhand'
   await expect(sends({ type: "tab.close", tabs: "tab_1" })).rejects.toThrow("bad_arguments");
   await expect(sends({ type: "close_tab", tab_id: 1 })).rejects.toThrow("not_allowed");
   await expect(sends({ type: "confirm.accept", ask: "ask_1", token: "x" })).rejects.toThrow("may not send confirm.accept");
-  const { core, settle } = await standIn({ views: { docs: {} } });
+  const { core, deckhand, settle } = await standIn({ views: { docs: {} } });
+  expect([await deckhand.command({ type: "holder.replace", stop: true }), core.did.length]).toEqual([{ end: "not_run", why: "not_allowed" }, 0]);
+  await expect(settle()).rejects.toThrow("may not send holder.replace");
   core.show({ docs: { doc_1: { title: "a" } } } as any);
   await expect(settle()).rejects.toThrow("title");
 });

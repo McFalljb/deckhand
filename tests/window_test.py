@@ -150,6 +150,7 @@ class Window(unittest.TestCase):
             self.assertEqual(self.lanes(changed)["web"], "true", f"{changed}: ci-lanes.sh")
         for changed in ["crates/deckhand-cli/src/main.rs", "clippy.toml", "docs/TESTING.md"]:
             self.assertEqual(self.lanes(changed)["web"], "false", changed)
+        self.assertRegex((top / ".github/workflows/ci.yml").read_text(), r"\n  window-defaults:\n    needs: paths\n    if: .*outputs\.web == 'true'", "the panels' tests have the same core")
 
     def test_all_run_in_their_crate_and_it_passes(self):
         done = self.run_with({"one": "echo in $PWD", "two": "echo two"})

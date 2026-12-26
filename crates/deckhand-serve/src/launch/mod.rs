@@ -165,12 +165,14 @@ impl Launch<'_> {
             // (a line, so one without an end is still being written. What is in the way is gone in no time mostly, and the word of one that
             // has just gone can be there still: so whoever answers counts more)
             let said = std::fs::read_to_string(&path).ok().filter(|said| said == "\n" || said.ends_with('\n') && now >= *since.get_or_insert(now) + IS_IN_THE_WAY);
-            match answers::core(&self.proof, &self.place)?.as_ref().map(who) {
+            // (nobody knocks as long as nothing has changed: one that stands still would soon let nobody in any more, and that isn't said here)
+            let is_as_before = said.is_none() && now < until && process::life(core.pid, core.born) == process::Life::Runs && who(core) == before;
+            match if is_as_before { None } else { answers::core(&self.proof, &self.place)?.as_ref().map(who) } {
                 Some(now) if now != before => {
                     let (pid, _, runs) = now;
-                    let runs = runs.unwrap_or_else(|| "that isn't installed".into());
-                    (self.say)(format!("the core gave its place to version {runs} (process {pid})"));
-                    self.says_what_is_on_trial(&runs, &Started::Child(pid), &self.place.join("core.log"));
+                    let which = runs.as_ref().map_or("one that isn't installed".into(), |runs| format!("version {runs}"));
+                    (self.say)(format!("the core gave its place to {which} (process {pid})"));
+                    runs.iter().for_each(|runs| self.says_what_is_on_trial(runs, &Started::Child(pid), &self.place.join("core.log")));
                     return Ok(());
                 }
                 Some(_) if said.is_some() || now >= until => {

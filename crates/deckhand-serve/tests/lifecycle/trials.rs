@@ -46,7 +46,6 @@ pub const TESTS: &[(&str, fn())] = &[
     ("a_version_that_failed_is_tried_again_only_if_the_user_says_so", a_version_that_failed_is_tried_again_only_if_the_user_says_so),
     ("a_version_that_works_stays_whatever_becomes_of_it_later", a_version_that_works_stays_whatever_becomes_of_it_later),
     ("a_core_that_ends_as_it_is_told_has_used_up_no_chance", a_core_that_ends_as_it_is_told_has_used_up_no_chance),
-    ("a_launch_doesnt_undo_a_stop", a_launch_doesnt_undo_a_stop),
     ("one_that_cant_work_here_is_never_started", one_that_cant_work_here_is_never_started),
     ("while_nobody_can_count_the_current_one_serves", while_nobody_can_count_the_current_one_serves),
     ("what_is_chosen_while_a_core_begins_is_seen_when_it_serves", what_is_chosen_while_a_core_begins_is_seen_when_it_serves),
@@ -319,23 +318,6 @@ fn a_core_that_ends_as_it_is_told_has_used_up_no_chance() {
     assert_eq!((rig.links(), rig.trial()), ([some(&one), None, some(&two)], tried(&two, 2)));
 }
 
-/// Whoever waits for a core that is told to end doesn't start another one.
-fn a_launch_doesnt_undo_a_stop() {
-    let (rig, one, two) = with_two();
-    let before = rig.starts().len();
-    // (no core comes further than to this lock, so it is told before it can serve)
-    let starts_here = lock::take(&rig.run, Instant::now()).unwrap().unwrap();
-    let why = std::thread::scope(|scope| {
-        let launch = scope.spawn(|| rig.launch());
-        rig.wait_until("it is counted", || rig.trial() == tried(&two, 1));
-        process::signal(rig.core(), libc::SIGTERM).unwrap();
-        drop(starts_here);
-        launch.join().unwrap().unwrap_err()
-    });
-    assert!(why.contains("ended at once (exit code 0)") && rig.running("serve").is_empty(), "{why}");
-    assert_eq!((starts(&rig)[before..].iter().map(|(version, _)| &**version).collect::<Vec<_>>(), rig.trial()), (vec![&*one, &two], tried(&two, 0)));
-}
-
 /// What it says of itself, or that it doesn't say it, and how often it counts as tried after one start and after the next.
 fn one_that_cant_work_here_is_never_started() {
     let all = [
@@ -389,16 +371,18 @@ fn while_nobody_can_count_the_current_one_serves() {
     });
 }
 
-/// It has asked one version what it is, and has turned that away. So what it was told of before it could hear anything is another one.
+/// It has asked one version what it is, and nobody could tell it anything meanwhile: so the user has gone back twice, to the one before.
 fn what_is_chosen_while_a_core_begins_is_seen_when_it_serves() {
-    let (rig, _, two) = with_two();
-    rig.play(json!({ "checks": { &two: "waits" }, "trial": LONG_TRIAL }));
+    let (rig, one, _) = with_two();
+    rig.works();
+    let three = rig.install(&rig.package("three"));
+    rig.play(json!({ "checks": { &three: "waits" } }));
     let _core = Core::new(&rig);
     rig.wait_until("its check runs", || rig.processes().iter().any(|(_, arguments)| arguments.ends_with(" check")));
-    let three = rig.install(&rig.package("three"));
+    (0..2).for_each(|_| drop(deckhand_serve::versions::use_previous(&rig.data, None).unwrap()));
     fs::write(rig.data.join("go-on"), "").unwrap();
-    waits_for(&rig, &three);
-    assert_eq!((rig.trial(), rig.starts().len()), (tried(&three, 1), 3));
+    waits_for(&rig, &one);
+    assert_eq!((rig.links()[0].as_ref(), rig.starts().len()), (Some(&one), 3));
     all_is_well(&rig, &[1]);
 }
 
@@ -562,7 +546,7 @@ pub fn killed_at_any_step_on_trial(tries: u8) {
         assert!(step < 400, "it never comes to its end");
         crate::steps::was_tried(&rig, tries);
         rig.play(json!({ "cores": { &two: "serves once" }, "trial": LONG_TRIAL }));
-        let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step).is_some();
+        let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step, false).is_some();
         rig.play(json!({ "cores": {} }));
         let now = rig.cores().choice().unwrap().unwrap();
         assert!([choice(tries), choice(tries + 1)].contains(&now), "killed before step {step}: {now:?}");

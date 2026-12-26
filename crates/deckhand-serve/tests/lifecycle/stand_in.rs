@@ -155,9 +155,8 @@ fn is_left_over(system: &System, peer: &AuditToken) -> bool {
 // ---- the core
 
 static TOLD_TO_END: AtomicBool = AtomicBool::new(false);
-static TOLD_TO_LOOK: AtomicBool = AtomicBool::new(false);
-extern "C" fn told(signal: libc::c_int) {
-    if signal == libc::SIGHUP { &TOLD_TO_LOOK } else { &TOLD_TO_END }.store(true, Ordering::Relaxed);
+extern "C" fn told_to_end(_: libc::c_int) {
+    TOLD_TO_END.store(true, Ordering::Relaxed);
 }
 
 /// What the orders say of this version, or else of all. `all`: a word there. For one version it is that with an `s`.
@@ -227,17 +226,17 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
         }
         _ => panic!("no core does {how:?}"),
     }
-    let told: extern "C" fn(libc::c_int) = told;
-    for signal in [libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: the handler only sets a flag.
-        unsafe { libc::signal(signal, told as libc::sighandler_t) };
-    }
+    let told: extern "C" fn(libc::c_int) = told_to_end;
+    // SAFETY: the handler only sets a flag.
+    unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
     let say_it = &mut |line: String| println!("{line}");
     if matches!(launch::reach_holder(run, say_it), Ok(None)) {
         launch::start_holder(&system(data), run, data, None, Instant::now() + crate::rig::SOON, say_it).unwrap();
     }
     let place = places::run_v2(run);
     let _ = std::fs::remove_file(place.join(places::CORE_SOCKET));
+    // SAFETY: a system call without conditions. (By that a launch says that it has taken the file away)
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
     let listener = sock::listen(&place.join(places::CORE_SOCKET)).unwrap();
     let mut holder = attach(run, None).0;
     let program = std::env::current_exe().unwrap();
@@ -249,8 +248,8 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
         if ready.iter().any(|it| it.name == 0) {
             drop(sock::accept(&listener));
         }
-        if TOLD_TO_LOOK.swap(false, Ordering::Relaxed) {
-            std::fs::write(place.join(NOT_YET), "\n").unwrap(); // (it is always the one that is to run)
+        if !place.join(NOT_YET).exists() {
+            std::fs::write(place.join(NOT_YET), "\n").unwrap(); // (somebody launches, and it is always the one that is to run)
         }
         if ready.iter().any(|it| it.name == 1) && next(&mut holder).is_none() {
             ended(data, 0) // the holder has said its last word, or was killed

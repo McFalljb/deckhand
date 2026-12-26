@@ -53,10 +53,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("nobody_takes_over_while_text_isnt_saved", nobody_takes_over_while_text_isnt_saved),
     ("what_a_worker_does_is_waited_for_and_the_rest_isnt", what_a_worker_does_is_waited_for_and_the_rest_isnt),
     ("whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts", whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts),
-    ("a_stop_stays_one_whoever_launches", a_stop_stays_one_whoever_launches),
-    ("a_holder_that_is_silent_at_the_last_step_still_has_the_link", a_holder_that_is_silent_at_the_last_step_still_has_the_link),
-    #[cfg(target_os = "linux")]
-    ("a_core_whose_install_was_repaired_still_gives_way", a_core_whose_install_was_repaired_still_gives_way),
+    ("a_launch_doesnt_undo_a_stop", a_launch_doesnt_undo_a_stop),
 ];
 
 /// It prints a number after the other, a few at a time, for longer than any test. (Each `sleep` is a program that the machine has to start.)
@@ -191,12 +188,20 @@ fn becomes_it(what: &str, rig: &Rig, one: &str, two: &str) {
     let done = client.begins(post);
     client.is_there();
     let waits = client.begins(Wait { any: None, timeout_ms: Positive::new(600_000), seen: None });
-    client.is_there(); // (so that was taken in before)
+    rig.wait_until("the holder watches over it", || rig.log("holder.log").matches("without a word, this is started").count() >= 2);
+    client.is_there(); // (so all of that was taken in before)
+    if what == NOTHING_IS_KEPT {
+        // (it says nothing at the last step, and has to have the link all the same: else it takes that for a crash)
+        process::signal(holder, libc::SIGSTOP).unwrap();
+    }
     let said = watches(rig, || {
         std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch().unwrap());
             while !launch.is_finished() {
                 assert!(lock::take(&places::data_v2(&rig.data), Instant::now()).unwrap().is_none(), "somebody else could have become the core");
+                if rig.starts().len() == 3 {
+                    process::signal(holder, libc::SIGCONT).unwrap();
+                }
             }
             launch.join().unwrap()
         })
@@ -362,11 +367,16 @@ fn what_a_worker_does_is_waited_for_and_the_rest_isnt() {
 }
 
 /// While the core asks one version what it is, another one is chosen. That is asked once the first one has answered, and never beside it:
-/// what still runs when the core becomes another program would be nobody's. Several launch at once. Later the user goes back to the one
-/// before: that isn't on trial, since it has worked.
+/// what still runs when the core becomes another program would be nobody's. (And its own version was repaired since it began. So its folder
+/// has other files, and only the core itself knows which one it is.) Several launch at once. Later the user goes back to the one before:
+/// that isn't on trial, since it has worked.
 fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     let (rig, one, two) = serving(true, json!({}), &no_rows);
     rig.play(json!({ "checks": { &two: "waits" } }));
+    if cfg!(target_os = "linux") {
+        damage(&rig, &one);
+        assert_eq!((rig.install(&rig.package("one")), rig.trial()), (one.clone(), tried(&two, 0)));
+    }
     let core = rig.core();
     let asks_only_two = || {
         let said = rig.launch_within(Duration::from_secs(3)).unwrap();
@@ -377,7 +387,7 @@ fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     asks_only_two();
     let three = rig.install(&rig.package("three"));
     asks_only_two();
-    assert_eq!((rig.core(), rig.trial(), serves(&rig)), (core, tried(&three, 0), some(&one)));
+    assert_eq!((rig.core(), rig.trial()), (core, tried(&three, 0)));
     let said = watches(&rig, || {
         std::thread::scope(|scope| {
             let all = [0; 3].map(|_| scope.spawn(|| rig.launch().unwrap()));
@@ -403,52 +413,29 @@ fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     all_is_well(&rig, &[1]);
 }
 
-/// The core is told to end while it asks the other version what it is, or when that was just counted. Nobody starts another one, and the
-/// launch says so.
-fn a_stop_stays_one_whoever_launches() {
-    for is_counted in [false, true] {
+/// The core is told to end: when it was just launched, while it asks the other version what it is, or when that was just counted. Nobody
+/// starts another one, and the launch says so.
+fn a_launch_doesnt_undo_a_stop() {
+    for (when, is_told, starts) in
+        [("begins", "ended at once (exit code 0)", 4), ("asks", "has ended, and nobody answers. Launch again", 2), ("counts", "has ended, and nobody answers. Launch again", 3)]
+    {
         let (rig, _, two) = serving(true, json!({}), &no_rows);
-        let core = rig.core();
-        // (nobody comes further than to this lock, or than to this check)
-        let starts_here = is_counted.then(|| lock::take(&rig.run, Instant::now()).unwrap().unwrap());
-        rig.play(json!({ "checks": if is_counted { json!({}) } else { json!({ &two: "waits" }) } }));
+        if when == "begins" {
+            end(&rig);
+        }
+        // (nobody comes further than to this check, or than to this lock)
+        rig.play(json!({ "checks": { if when == "asks" { &two } else { "nobody" }: "waits" } }));
+        let starts_here = (when != "asks").then(|| lock::take(&rig.run, Instant::now()).unwrap().unwrap());
         let why = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch_within(Duration::from_secs(8)));
-            rig.wait_until("it is so far", || if is_counted { rig.trial() == tried(&two, 1) } else { asked(&rig).len() == 1 });
-            process::signal(core, libc::SIGTERM).unwrap();
+            rig.wait_until("it is so far", || if when == "asks" { asked(&rig).len() == 1 } else { rig.trial() == tried(&two, 1) });
+            process::signal(rig.core(), libc::SIGTERM).unwrap();
             drop(starts_here);
             launch.join().unwrap().unwrap_err()
         });
-        assert!(why.contains(&format!("the core (process {core}) has ended, and nobody answers. Launch again")), "{why}");
-        assert_eq!((rig.running("serve"), rig.trial(), rig.starts().len()), (vec![], tried(&two, 0), 2 + usize::from(is_counted)), "{why}");
+        assert!(why.contains(is_told), "{when}: {why}");
+        assert_eq!((rig.running("serve"), rig.trial(), rig.starts().len()), (vec![], tried(&two, 0), starts), "{when}: {why}");
     }
-}
-/// If it was handed nothing, it would take the change for a crash as soon as it goes on, and here nothing is to outlive one.
-fn a_holder_that_is_silent_at_the_last_step_still_has_the_link() {
-    let (rig, _, two) = serving(false, json!({}), &no_rows);
-    let (core, holder) = (rig.core(), rig.holder());
-    rig.wait_until("it watches over this core", || rig.log("holder.log").matches("without a word, this is started").count() >= 2);
-    (0..2).for_each(|seq| Client::new(&rig, seq).is_there());
-    process::signal(holder, libc::SIGSTOP).unwrap();
-    process::signal(core, libc::SIGHUP).unwrap();
-    rig.wait_until("it is the other one", || rig.starts().len() == 3);
-    process::signal(holder, libc::SIGCONT).unwrap();
-    waits_for(&rig, &two);
-    all_is_well(&rig, &[1]);
-    assert_eq!((rig.core(), rig.holder(), rig.trial()), (core, holder, tried(&two, 1)));
-    let all = rig.starts();
-    is_as_launched("beside a silent holder", &all[1], &all[2]);
-}
-/// Its folder has other files by now, and it still knows which version it is.
-#[cfg(target_os = "linux")]
-fn a_core_whose_install_was_repaired_still_gives_way() {
-    let (rig, one, two) = serving(true, json!({}), &no_rows);
-    let core = rig.core();
-    damage(&rig, &one);
-    assert_eq!((rig.install(&rig.package("one")), rig.trial(), serves(&rig)), (one, tried(&two, 0), None));
-    let said = rig.launch().unwrap();
-    assert!(said.contains(&format!("the core gave its place to version {two} (process {core})")), "{said}");
-    all_is_well(&rig, &[1]);
 }
 
 /// Every other step of a core that serves, until it becomes the one on trial: from its last one or the one before that on, backwards, up
@@ -470,7 +457,7 @@ pub fn killed_at_any_step_of_giving_way(skips: usize) {
     let killed_before = |step| {
         crate::steps::was_tried(&rig, 0);
         let mut core = rig.command(&rig.cores().program(&three, places::CORE), &["serve", "--run", rig.run.to_str().unwrap()]);
-        let whole = crate::steps::kill_before_it_changes(&mut core, step).map(|steps| steps.len());
+        let whole = crate::steps::kill_before(&mut core, step, true).map(|steps| steps.len());
         let seen = (whole, rig.trial(), socket.exists());
         rig.launch().unwrap_or_else(|why| panic!("killed before step {step}: {why}"));
         waits_for(&rig, &two);

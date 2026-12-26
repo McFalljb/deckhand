@@ -223,22 +223,15 @@ mod tests {
         assert_eq!(failed_version(&failed, Some(&one)), Some(Line::cleaned("2.0.0-beta.1")));
         assert_eq!(failed_version(&failed, Some(&two)), None, "it runs just now, and nobody knows yet");
         assert_eq!(failed_version(&Choice { turned_away: Some(two.clone()), ..failed.clone() }, Some(&one)), None, "the user turned away from it");
-        assert_eq!(failed_version(&Choice { trial: Some(Tried { version: two, tries: 1 }), ..failed }, Some(&one)), None, "it has a chance left");
-    }
-    /// Also if it was turned down just before, when this core began: nobody asks it again.
-    #[test]
-    fn a_core_knows_from_its_beginning_which_version_failed() {
-        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(failed_version(&Choice { trial: Some(Tried { version: two, tries: 1 }), ..failed.clone() }, Some(&one)), None, "it has a chance left");
+        // A core knows it from its beginning. (No program of the system's is asked anything)
+        let (folder, system) = (tempfile::tempdir().unwrap(), System { manager: Manager::Launchd { launchctl: "/nowhere".into() }, ..System::here() });
         let cores = Cores::of(folder.path());
         cores.make().unwrap();
-        let trial = Some(Tried { version: "2.0.0-ba9876543210".into(), tries: CHANCES });
-        let choice = Choice { current: "1.0.0-0123456789ab".into(), previous: None, turned_away: None, trial };
-        let links: Vec<_> = choice.links().into_iter().filter_map(|(name, version)| Some((name, format!("../{}", version?)))).collect();
+        let links: Vec<_> = failed.links().into_iter().filter_map(|(name, version)| Some((name, format!("../{}", version?)))).collect();
         let next = programs::links(cores.folder(), CHOICE, &links).unwrap();
         programs::switch(&cores.folder().join(CHOSEN), next.as_ref()).unwrap();
-        // (no program of the system's is asked anything)
-        let system = System { manager: Manager::Launchd { launchctl: "/nowhere".into() }, ..System::here() };
-        assert_eq!(about(&system, folder.path(), folder.path()).unwrap().failed_version, Some(Line::cleaned("2.0.0")));
+        assert_eq!(about(&system, folder.path(), folder.path()).unwrap().failed_version, Some(Line::cleaned("2.0.0-beta.1")));
     }
     /// v1's `wt_homes`: what is above either of them is above the home folder.
     #[test]

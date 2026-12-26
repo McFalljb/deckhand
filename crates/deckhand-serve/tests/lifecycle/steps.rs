@@ -43,17 +43,10 @@ fn is_a_step(call: libc::c_long, flags: u64) -> bool {
 type Step = (libc::c_long, u64);
 
 /// Runs a program and kills it before its step number `last`, whichever of its threads does that. If it came to its end before
-/// that: all of its steps.
-pub fn kill_before(command: &mut Command, last: usize) -> Option<Vec<Step>> {
-    follow(command, last, false)
-}
-/// The same, and its end is where it becomes another program: there it is killed, too.
-pub fn kill_before_it_changes(command: &mut Command, last: usize) -> Option<Vec<Step>> {
-    follow(command, last, true)
-}
+/// that: all of its steps. `until_it_changes`: that end is where it becomes another program, which is killed before its first step.
 #[expect(clippy::disallowed_methods, reason = "it only asks to be traced")]
 #[expect(clippy::zombie_processes, reason = "it is waited for as whoever traces it has to")]
-fn follow(command: &mut Command, last: usize, until_it_changes: bool) -> Option<Vec<Step>> {
+pub fn kill_before(command: &mut Command, mut last: usize, until_it_changes: bool) -> Option<Vec<Step>> {
     // SAFETY: one system call, which has no conditions.
     unsafe { command.pre_exec(|| if libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }) };
     let child = command.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -76,12 +69,7 @@ fn follow(command: &mut Command, last: usize, until_it_changes: bool) -> Option<
     let options = libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL | libc::PTRACE_O_TRACECLONE | libc::PTRACE_O_TRACEEXEC;
     // SAFETY: as above.
     assert_eq!(unsafe { libc::ptrace(libc::PTRACE_SETOPTIONS, pid, 0, options) }, 0);
-    let kill = || {
-        // SAFETY: as above. Nobody has waited for its end yet.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-        while !matches!(wait(), (its, status) if its == pid && !libc::WIFSTOPPED(status)) {}
-    };
-    let mut steps = vec![];
+    let (mut steps, mut has_changed) = (vec![], false);
     let mut threads = BTreeSet::from([pid]);
     go_on(pid, 0);
     loop {
@@ -94,8 +82,7 @@ fn follow(command: &mut Command, last: usize, until_it_changes: bool) -> Option<
         }
         let signal = libc::WSTOPSIG(status);
         if until_it_changes && status >> 16 == libc::PTRACE_EVENT_EXEC {
-            kill();
-            return Some(steps);
+            (last, has_changed) = (steps.len(), true);
         }
         if signal != libc::SIGTRAP | 0x80 {
             // a new thread stands still at first, one that begins another has a word of its own, and everything else is a signal
@@ -116,8 +103,10 @@ fn follow(command: &mut Command, last: usize, until_it_changes: bool) -> Option<
         let entry = unsafe { about.u.entry };
         if is_a_step(entry.nr as libc::c_long, entry.args[2]) {
             if steps.len() == last {
-                kill();
-                return None;
+                // SAFETY: as above. Nobody has waited for its end yet.
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+                while !matches!(wait(), (its, status) if its == pid && !libc::WIFSTOPPED(status)) {}
+                return has_changed.then_some(steps);
             }
             steps.push((entry.nr as libc::c_long, entry.args[0]));
         }
@@ -274,7 +263,7 @@ impl Orders {
     /// done next does with that what it does where nobody was killed. (Whether that is right, `versions/trial.rs` and `installs.rs` say)
     fn is_killed_at_any_step(&self, before: State, act: Act, seen: &mut Seen) {
         self.set("before");
-        let steps = kill_before(&mut self.command(act), usize::MAX).unwrap();
+        let steps = kill_before(&mut self.command(act), usize::MAX, false).unwrap();
         let after = self.state();
         let copies = matches!(act, Act::Install(_)) && before.versions != after.versions;
         if act != Act::Remove && before != after {
@@ -289,7 +278,7 @@ impl Orders {
         let mut followed = BTreeSet::new();
         for step in first..steps.len() {
             self.set("before");
-            kill_before(&mut self.command(act), step);
+            kill_before(&mut self.command(act), step, false);
             let state = self.state();
             seen.kills += 1;
             let at = format!("{before:?}, {act:?}, killed before step {step} of {}", steps.len());
@@ -435,7 +424,7 @@ fn a_launcher_that_is_killed_at_any_step_leaves_nothing_in_the_way() {
     let mut cores = 0;
     for step in 0.. {
         assert!(step < 200, "it never comes to its end");
-        let whole = kill_before(&mut rig.command(&program, &["launch"]), step);
+        let whole = kill_before(&mut rig.command(&program, &["launch"]), step, false);
         rig.launch().unwrap_or_else(|why| panic!("{step}: {why}"));
         rig.check_one_of_each();
         cores += 1;
@@ -489,7 +478,7 @@ fn a_core_that_is_killed_at_any_step_has_stored_what_it_said() {
             if before > 0 {
                 assert!(command.status().unwrap().success());
             }
-            let is_through = kill_before(&mut command, step).is_some();
+            let is_through = kill_before(&mut command, step, false).is_some();
             let said: usize = fs::read_to_string(rig.data.join("said")).unwrap().parse().unwrap_or(0);
             let mut store = Store::of(&rig.data);
             let found = store.load().unwrap();

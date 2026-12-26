@@ -537,7 +537,7 @@ fn killed_at_any_step(has_holder: bool) {
         assert!(step < 400, "it never comes to its end");
         rig.play(json!({ "core": "serves once" }));
         let program = rig.cores().program(places::CURRENT, places::CORE);
-        let whole = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step);
+        let whole = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), step, false);
         rig.play(json!({ "core": "serves" }));
         if has_holder {
             assert_eq!(running(&rig).len(), children.len(), "killed before step {step}");
@@ -659,6 +659,7 @@ fn a_core_that_stood_still_finds_its_holder_again() {
     let core = Core::settled(&rig);
     let told = |what: &str| rig.log("holder.log").matches(what).count();
     let attached = told("a core attached");
+    rig.play(json!({ "limit": 3000 })); // (as long as a launch waits for a word of the one that is there)
     process::signal(core.pid(), libc::SIGSTOP).unwrap();
     rig.wait_until("the holder wants another one", || rig.log("core.log").contains("the core runs already"));
     process::signal(core.pid(), libc::SIGCONT).unwrap();

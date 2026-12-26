@@ -85,12 +85,14 @@ IGNORED = """
 1 crates/deckhand-core/src/activity/proofs/told.rs
 1 crates/deckhand-core/src/docs/edit_cases.rs
 4 crates/deckhand-core/src/docs/proofs.rs
+1 crates/deckhand-core/src/docs/proofs/disk.rs
 1 crates/deckhand-core/src/engine/proofs/disk/harms.rs
 1 crates/deckhand-core/src/engine/proofs/disk/same.rs
 1 crates/deckhand-core/src/ledger/proofs/meddles.rs
 1 crates/deckhand-core/src/ledger/proofs/single.rs
 1 crates/deckhand-core/src/ledger/proofs/whole.rs
 2 crates/deckhand-core/src/memory/index/proofs.rs
+1 crates/deckhand-core/src/memory/proofs/orders.rs
 3 crates/deckhand-core/src/policy/matrix/chains.rs
 2 crates/deckhand-core/src/policy/matrix/formal.rs
 3 crates/deckhand-core/src/policy/matrix/rules.rs

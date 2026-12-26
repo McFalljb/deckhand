@@ -111,7 +111,7 @@ impl Own {
     pub fn links(&self) -> impl Iterator<Item = (&LinkId, &Link)> {
         self.links.iter().filter(|(_, link)| link.caller.is_some())
     }
-    pub(super) fn link_of(&self, client: u64) -> Option<LinkId> {
+    pub fn link_of(&self, client: u64) -> Option<LinkId> {
         self.links().find(|(_, link)| link.client == Some(client)).map(|(id, _)| *id)
     }
     /// This machine's own window: the only one that has tabs in it.

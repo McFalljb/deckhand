@@ -64,6 +64,30 @@ limits! {
     OUTBOX_VIEW_BYTES_MAX: usize = 4 << 20, Wire Replace;
     /// Everything else that waits for one link, in bytes. The message that fills it still goes.
     OUTBOX_BYTES_MAX: usize = 32 << 20, Wire DropLink;
+    /// What terminals show, and waits for one link, in bytes. The frame that fills it still goes, however large its picture is:
+    /// so there are never more than this and one frame. The rest waits in the core, where a picture can take its place.
+    OUTBOX_FRAMES_BYTES_MAX: usize = 128 << 10, Wire Wait;
+    /// Output of a terminal that a viewer was sent and hasn't said that it took, in bytes. The rest waits until it has.
+    VIEWER_CREDIT: usize = 256 << 10, Wire Wait;
+    /// Output that a viewer lacks, in bytes. If it is more, it gets a picture instead.
+    VIEWER_BEHIND_MAX: usize = 4 << 20, Wire Replace;
+    /// A terminal's last output that is kept for a viewer that comes back, in bytes. If that isn't enough, it gets a picture.
+    OUTPUT_KEPT_MAX: usize = 256 << 10, Wire DropOldest;
+    /// A terminal's picture for a browser, in bytes. What has scrolled away gives way, and never what can be seen.
+    PICTURE_FOR_BROWSER_MAX: usize = 256 << 10, Wire DropOldest;
+    /// The same for another machine. Neither gets a larger one, also if what can be seen now is more: then there is none.
+    PICTURE_FOR_MACHINE_MAX: usize = 2 << 20, Wire DropOldest;
+    /// The same for this machine's window: one frame has room for it.
+    PICTURE_FOR_WINDOW_MAX: usize = client::FRAME_BYTES_MAX as usize - 17, Wire DropOldest;
+    /// What is typed for a program that doesn't read it, in bytes. A piece for which there is no room is dropped, and whoever
+    /// typed it is told.
+    INPUT_WAITS_MAX: usize = 8 << 20, Wire Refuse;
+    /// What the holder is told of that before the program has taken what was before it, in bytes: less than the holder has room
+    /// for.
+    INPUT_AHEAD_MAX: usize = 256 << 10, Wire Wait;
+    /// Viewers of one terminal of which it is remembered how much of their typing was taken, so that they can come back. With
+    /// more, those that have been away for longest are forgotten: they begin anew. One that is there doesn't go.
+    TYPISTS_MAX: usize = 64, Wire DropOldest;
     /// Requests of one client that wait for something, questions to the user among them.
     PENDING_PER_CLIENT_MAX: usize = 64, Wire Refuse;
     /// Questions to the user that one caller has open, unless it is the user.
@@ -153,6 +177,9 @@ limits! {
     RESULT_WAIT: Duration = Duration::from_secs(5), Wait GiveUp;
     /// For a client whose link was lost: its questions and answers are kept so long.
     CLIENT_WAIT: Duration = Duration::from_secs(60 * 60), Wait GiveUp;
+    /// Before a terminal's picture is tried again that couldn't be made. It doubles each time, up to the second one.
+    PICTURE_AGAIN: Duration = Duration::from_millis(50), Wait Wait;
+    PICTURE_AGAIN_MAX: Duration = Duration::from_secs(2), Wait Wait;
     /// Nobody is connected and nothing needs a core (`Domain::keeps_awake`) for so long without a break: it ends. As in v1. While
     /// the machine sleeps, that time stands still.
     REST: Duration = Duration::from_secs(10 * 60), Wait GiveUp;

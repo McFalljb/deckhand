@@ -21,7 +21,7 @@ use super::{
     sight::{Covers, Shown, Sight, Viewer, shown},
     tree::Tree,
 };
-use crate::{docs, engine::Cx, model::Model, tables::IN_TABS};
+use crate::{docs, engine::Cx, model::Model, tables::IN_TABS, terminal};
 
 /// Where a session's tabs are, for everybody who looks at it. What a pane's strip has is worked out from this and written down
 /// nowhere, and what a tab is stands in its own row.
@@ -202,7 +202,7 @@ pub fn change(cx: &mut Cx<'_>, session: SessionId, change: Change) -> Result<(),
     if let Change::New { tab, row, .. } = &change {
         tabs.known.insert(*tab, row.what());
     }
-    let room = sessions.room();
+    let room = terminal::room_for(&cx.see());
     let now = was.after(&tabs, &change, by, room.as_ref(), cx)?;
     if let Err(why) = now.check(&tabs) {
         panic!("{change:?} leaves {session} wrong: {why}\n{was:?}\n{now:?}");

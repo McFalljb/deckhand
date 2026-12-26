@@ -6992,8 +6992,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Shows a terminal on this client. `have`: what it still has of it.",
+          "description": "Shows a terminal on this client. `attach`: a number of the client's own, another one each time on a link. The answer\nnames it. `have`: what it still has of it.",
           "properties": {
+            "attach": {
+              "$ref": "#/$defs/Count"
+            },
             "formats": {
               "items": {
                 "$ref": "#/$defs/PictureFormat"
@@ -7003,7 +7006,7 @@
             "have": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/StreamPlace"
+                  "$ref": "#/$defs/TerminalPlace"
                 },
                 {
                   "type": "null"
@@ -7021,6 +7024,7 @@
           "required": [
             "type",
             "tab",
+            "attach",
             "formats"
           ],
           "type": "object"
@@ -25329,38 +25333,38 @@
     },
     "Grid": {
       "additionalProperties": false,
-      "description": "A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.",
+      "description": "A terminal's size: columns and rows, 1 to `COLUMNS_MAX` and `ROWS_MAX`, and the pixels of the screen that all of\nthem together take: a cell needn't be whole pixels. 0 pixels: nobody knows.",
       "properties": {
-        "cell_h": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "cell_w": {
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 1,
-          "type": "integer"
-        },
         "cols": {
           "format": "uint16",
-          "maximum": 4096,
+          "maximum": 2000,
           "minimum": 1,
+          "type": "integer"
+        },
+        "height": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "rows": {
           "format": "uint16",
-          "maximum": 4096,
+          "maximum": 1000,
           "minimum": 1,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
         "cols",
         "rows",
-        "cell_w",
-        "cell_h"
+        "width",
+        "height"
       ],
       "type": "object"
     },
@@ -48318,7 +48322,7 @@
       "type": "object"
     },
     "TerminalAttached": {
-      "description": "The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user\ntypes goes on at `input`, so nothing that had arrived is typed again.",
+      "description": "The terminal is on `channel` now. Its bytes go on at `output`, or a snapshot comes first. What was typed there was taken\nup to `input`, and something was refused so many times. `takes`: whether anything typed is taken from now on. If not, the\nprogram reads no more, or only the window of its own machine may type.",
       "properties": {
         "channel": {
           "format": "uint32",
@@ -48334,19 +48338,31 @@
         "output": {
           "$ref": "#/$defs/Count"
         },
+        "refused": {
+          "$ref": "#/$defs/Count"
+        },
         "run": {
           "type": "string"
         },
         "tab": {
           "$ref": "#/$defs/TabId"
+        },
+        "takes": {
+          "type": "boolean"
+        },
+        "to": {
+          "$ref": "#/$defs/TerminalTo"
         }
       },
       "required": [
         "tab",
+        "to",
         "channel",
         "run",
         "output",
         "input",
+        "refused",
+        "takes",
         "grid"
       ],
       "type": "object"
@@ -48371,10 +48387,14 @@
         },
         "tab": {
           "$ref": "#/$defs/TabId"
+        },
+        "to": {
+          "$ref": "#/$defs/TerminalTo"
         }
       },
       "required": [
         "tab",
+        "to",
         "refusal"
       ],
       "type": "object"
@@ -48399,6 +48419,27 @@
       "required": [
         "tab",
         "url"
+      ],
+      "type": "object"
+    },
+    "TerminalPlace": {
+      "additionalProperties": false,
+      "description": "The `run` that `terminal.attached` named, how far the client has read, and how often it has heard that something typed\nwas refused.",
+      "properties": {
+        "offset": {
+          "$ref": "#/$defs/Count"
+        },
+        "refused": {
+          "$ref": "#/$defs/Count"
+        },
+        "run": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "offset",
+        "refused"
       ],
       "type": "object"
     },
@@ -48430,6 +48471,37 @@
         "text"
       ],
       "type": "object"
+    },
+    "TerminalTo": {
+      "description": "Whom this is for: whoever sent that `terminal.attach`, or, if nobody asked, whoever has the terminal on that channel,\nwhich is over with it.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attach": {
+              "$ref": "#/$defs/Count"
+            }
+          },
+          "required": [
+            "attach"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "format": "uint32",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "channel"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Text": {
       "pattern": "",
@@ -55628,11 +55700,11 @@
     "app_line_bytes": 1052672,
     "app_params_bytes": 262144,
     "chunk_bytes": 65536,
+    "columns": 2000,
     "doc_bytes": 20971520,
     "doc_edit_bytes": 1048576,
     "doc_edit_ops": 1000,
     "frame_bytes": 16777216,
-    "grid": 4096,
     "hello_bytes": 16384,
     "image_bytes": 20971520,
     "image_source_bytes": 4096,
@@ -55643,6 +55715,7 @@
     "message_bytes": 16711680,
     "message_depth": 80,
     "message_keys": 65536,
+    "rows": 1000,
     "text_bytes": 8388608,
     "views_bytes": 268435456
   },

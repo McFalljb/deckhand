@@ -249,7 +249,7 @@ impl Domain for Launches {
             // (it answers in order. So once it has the child, this is about something else that it was asked for it.)
             T::Refused { child, code } if cx.model.launch.get(*child).is_some_and(|start| start.how == How::Sent) => failed(cx, *child, why::refused(*code)),
             T::Exited { child, exit } => over(cx, *child, *exit),
-            T::Refused { .. } | T::HolderGone | T::HolderHasRoom => {}
+            T::Refused { .. } | T::HolderGone | T::HolderHasRoom | T::Typed { .. } | T::Panes(_) => {}
         }
     }
     fn check(model: &Model) {

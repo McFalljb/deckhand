@@ -148,7 +148,7 @@ fn what_isnt_of_the_protocol_ends_the_call_at_once() {
         }),
         ("a text that nobody asked for", |peer, _| peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"x" })),
         ("a text that nobody asked for", |peer, _| peer.sends(&Frame::Close { channel: Channel::MIN })),
-        ("a terminal that nobody asked for", |peer, _| peer.sends(&Frame::Resize { channel: Channel::MIN, offset: 0, grid: Grid { cols: 1, rows: 1, cell_w: 1, cell_h: 1 } })),
+        ("a terminal that nobody asked for", |peer, _| peer.sends(&Frame::Resize { channel: Channel::MIN, offset: 0, grid: Grid { cols: 1, rows: 1, width: 1, height: 1 } })),
     ];
     for (says, does) in cases {
         let server = server(move |next| {

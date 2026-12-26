@@ -18,9 +18,10 @@ export interface Listener {
   /** The link went. */
   lost?(): void;
 }
-/** What a browser says on a terminal's channel: what was typed, how much of the output is dealt with, the size, the focus. */
+/** What a browser says on a terminal's channel: what was typed, or said by the terminal itself (`report`), how much of the output
+ *  is dealt with, the size, the focus. */
 export type ToTerminal =
-  | { readonly kind: "data"; readonly offset: number; readonly bytes: Uint8Array }
+  | { readonly kind: "data" | "report"; readonly offset: number; readonly bytes: Uint8Array }
   | { readonly kind: "credit"; readonly bytes: number }
   | { readonly kind: "resize"; readonly offset: number; readonly grid: Grid }
   | { readonly kind: "focus"; readonly gained: boolean };

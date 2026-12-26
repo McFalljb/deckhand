@@ -176,6 +176,13 @@ pub(super) struct ForHolder {
     pub effect: Effect,
 }
 
+/// What a client is told, beside its views.
+pub(super) enum ForClient {
+    Message(Box<CoreMessage>),
+    /// Of a terminal, as it is on the wire.
+    Frame(Vec<u8>),
+}
+
 /// What was done besides changing the model. It leaves once that is stored.
 #[derive(Default)]
 pub(super) struct Turn {
@@ -186,7 +193,8 @@ pub(super) struct Turn {
     pub begun: Vec<Begun>,
     pub decided: Vec<Decided>,
     pub events: Vec<(About, Happened)>,
-    pub messages: Vec<(LinkId, CoreMessage)>,
+    /// It leaves in this order.
+    pub to_clients: Vec<(LinkId, ForClient)>,
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
     /// After the answer.
@@ -213,7 +221,7 @@ impl Turn {
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
             || self.ends.is_some()
-            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.messages.is_empty() && self.streams.is_empty() && self.ended.is_empty())
+            || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.to_clients.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves, and so how well this unit has to be stored.
     pub fn effect(&self) -> Effect {
@@ -246,6 +254,10 @@ pub struct Cx<'a> {
 impl Cx<'_> {
     pub fn now(&self) -> Now {
         self.now
+    }
+    /// How long this unit has taken until now.
+    pub fn took(&self) -> Duration {
+        self.io.now().mono.since(self.now.mono)
     }
     /// This unit: for whatever a user may decide about later, when it changes.
     pub fn unit(&self) -> UnitNo {
@@ -365,7 +377,18 @@ impl Cx<'_> {
         let who = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref());
         assert!(!message.is_for_window() || matches!(who, None | Some(Caller::UserHere {})), "{who:?} is sent something of the apps in this machine's window");
         assert!(!matches!(who, Some(Caller::App { .. })), "an app is sent lines of its own protocol, and nothing else");
-        self.turn.messages.push((link, message));
+        self.turn.to_clients.push((link, ForClient::Message(Box::new(message))));
+    }
+    /// A frame of a terminal for one client, behind all that this unit has said to it before. Only `terminal` can call this, and
+    /// only if the link `flows`: so no link ever has more of them than its limit and one frame.
+    pub fn show(&mut self, _: terminal::Sole, link: LinkId, frame: Vec<u8>) {
+        assert!(self.flows(link), "whoever has a frame asks first");
+        self.turn.to_clients.push((link, ForClient::Frame(frame)));
+    }
+    /// Whether the link has room for one more frame of its terminals. If not, `terminal` is told when.
+    pub fn flows(&self, link: LinkId) -> bool {
+        let of_this_unit = self.turn.to_clients.iter().filter(|(to, _)| *to == link).map(|(_, what)| if let ForClient::Frame(frame) = what { frame.len() } else { 0 }).sum();
+        self.io.flows(link, of_this_unit)
     }
     /// What to say in a reply, or in a message, of something too large for it. Its bytes follow the answer, on a channel that no
     /// link has used. `to`: `link()`, for a reply. If nobody is there, they hear of it without the bytes, and an answer that

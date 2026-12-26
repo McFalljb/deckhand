@@ -15,7 +15,8 @@ use crate::{
     frame::Grid,
     id::{ClientId, Id, Kind, Local, MachineId, Name, RequestId, SandboxId, Seq, StoreEpoch},
     json::{Json, Typed},
-    limits::GRID_MAX,
+    limits::{COLUMNS_MAX, ROWS_MAX},
+    message::PaneRoom,
     number::{Count, Positive, Serial, TimerMs},
     plugin::{ServiceSpec, StyledKind},
     settings::{CloseConfirm, TabKind},
@@ -37,7 +38,14 @@ impl<T> Mend for T {}
 
 impl Grid {
     pub fn mended(self) -> Self {
-        Self { cols: self.cols.clamp(1, GRID_MAX), rows: self.rows.clamp(1, GRID_MAX), cell_w: self.cell_w.max(1), cell_h: self.cell_h.max(1) }
+        Self { cols: self.cols.clamp(1, COLUMNS_MAX), rows: self.rows.clamp(1, ROWS_MAX), ..self }
+    }
+}
+impl PaneRoom {
+    pub fn mended(self) -> Self {
+        let Self { width, height, cell_w, cell_h, around_w, around_h } = self;
+        let room = |points: f64| points.min(65_535.);
+        Self { width: width.min(65_535), height: height.min(65_535), cell_w: cell_w.clamp(1., 1000.), cell_h: cell_h.clamp(1., 1000.), around_w: room(around_w), around_h: room(around_h) }
     }
 }
 impl TaskOutputFact {

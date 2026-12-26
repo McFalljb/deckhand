@@ -89,5 +89,6 @@ pub const APP_PARAMS_BYTES_MAX: usize = 256 << 10;
 /// around it. A larger one is refused, and ends the link of an app that sends it. `text::AppLine`, `split_line`.
 pub const APP_LINE_BYTES_MAX: u32 = JSON_BYTES_MAX as u32 + 4096;
 
-/// Columns and rows of a terminal. Outside of these a size is refused. `Grid::check`.
-pub const GRID_MAX: u16 = 4096;
+/// Columns and rows of a terminal, as the session holder has them. Outside of these a size is refused. `Grid::check`.
+pub const COLUMNS_MAX: u16 = 2000;
+pub const ROWS_MAX: u16 = 1000;

@@ -76,11 +76,11 @@ use crate::{
     views::{See, Shown, To},
 };
 use command::{AnyCommand, Told};
-use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
+use cx::{AnyStep, Begun, Came, Decided, ForClient, ForHolder, Turn};
 use ends::Ending;
 use events::{About, Events};
 use gate::Whose;
-use io::{Effect, Found, FromHolder, Lasts, Mark, Peer, Pool, Sent};
+use io::{Effect, Found, FromHolder, Lasts, Mark, OnChannel, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
 use links::{Client, Clients, Link};
 use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, half_done};
@@ -313,6 +313,8 @@ impl Core {
         match event {
             Event::Opened { link, peer } => self.opened(link, peer),
             Event::Said { link, bytes } => self.said(link, &bytes),
+            Event::OnChannel { link, channel, said } => self.said_on(link, channel, said),
+            Event::Flows { link } => self.news(None, |cx| terminal::flows(cx, link)),
             Event::Closed { link, by_them } => self.closed(link, by_them),
             Event::Room { link } => {
                 // (a call can have taken its view with it meanwhile)
@@ -372,7 +374,7 @@ impl Core {
         let owed = self.is_owed_something().then_some(self.not_before);
         let rested = self.rests.map(|since| since.after(REST));
         let clients = self.clients.0.values().filter_map(|client| client.until);
-        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).min()
+        self.life.deadline().into_iter().chain(by_itself).chain(owed).chain(rested).chain(clients).chain(self.model.terminal.work_at()).min()
     }
     fn deadline(&mut self) -> Ran {
         let now = self.io.now();
@@ -385,6 +387,11 @@ impl Core {
         if self.has_rested() {
             self.ending = Some(Ending::Rest);
             return Ok(());
+        }
+        // A part of it, and then whatever else has happened. (It changes nothing that is stored, so a full disk is no reason to
+        // wait.)
+        if self.model.terminal.work_at().is_some_and(|at| at <= now.mono) {
+            self.news(None, terminal::goes_on)?;
         }
         if now.mono < self.not_before {
             return Ok(());
@@ -435,6 +442,14 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Only a client of the user's can have a terminal, and only that is about one.
+    fn said_on(&mut self, link: LinkId, channel: Channel, said: OnChannel) -> Ran {
+        let Some(it) = self.model.engine.links.get(&link) else { return Ok(()) };
+        let Some(caller) = it.caller.clone().filter(Caller::is_user) else { return Ok(()) };
+        let of = By { caller, token: it.token };
+        self.news(Some(&of), |cx| terminal::said_on(cx, link, channel, said))
     }
 
     fn heard(&mut self, link: LinkId, of: By, message: ClientMessage) -> Ran {
@@ -797,8 +812,12 @@ impl Core {
             self.life.did(id);
         }
         self.show();
-        for (link, message) in turn.messages {
-            self.send(link, message);
+        for (link, what) in turn.to_clients {
+            match what {
+                ForClient::Message(message) => self.send(link, *message),
+                // (whoever may nothing any more is shown nothing. A link that is over doesn't take it, and is told why already)
+                ForClient::Frame(frame) => _ = self.model.engine.links.get(&link).is_some_and(|it| it.caller.is_some()).then(|| self.io.frame(link, frame)),
+            }
         }
         self.publish(turn.events, of);
         self.begin(turn.waiting, turn.begun, of);

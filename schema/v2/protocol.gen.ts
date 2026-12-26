@@ -10,7 +10,8 @@ export const CHUNK_BYTES_MAX = 65536;
 export const VIEWS_BYTES_MAX = 268435456;
 export const DOC_BYTES_MAX = 20971520;
 export const IMAGE_BYTES_MAX = 20971520;
-export const GRID_MAX = 4096;
+export const COLUMNS_MAX = 2000;
+export const ROWS_MAX = 1000;
 export const DOC_EDIT_BYTES_MAX = 1048576;
 export const DOC_OPS_MAX = 1000;
 
@@ -1860,9 +1861,10 @@ export type GrantUndoGroup = { group: ChangeId, };
  */
 export type GrantsReply = { grants: Array<GrantRow>, groups: Array<GrantGroupRow>, propose_only?: Line, problem?: Line, };
 /**
- * A terminal's size: columns and rows, 1 to `GRID_MAX`, and a cell in pixels of the screen.
+ * A terminal's size: columns and rows, 1 to `COLUMNS_MAX` and `ROWS_MAX`, and the pixels of the screen that all of
+ * them together take: a cell needn't be whole pixels. 0 pixels: nobody knows.
  */
-export type Grid = { cols: number, rows: number, cell_w: number, cell_h: number, };
+export type Grid = { cols: number, rows: number, width: number, height: number, };
 /**
  * One item handed to a session of its own. `key`: the job's own name for it.
  */
@@ -3459,29 +3461,41 @@ export type TemplateReply = { template: TemplateId, rev: number, change?: Change
  */
 export type TemplateRow = { template: TemplateId, rev: number, name: Line, harness: HarnessId, choices: Array<ToolChoice>, model?: Line, };
 /**
- * Shows a terminal on this client. `have`: what it still has of it.
+ * Shows a terminal on this client. `attach`: a number of the client's own, another one each time on a link. The answer
+ * names it. `have`: what it still has of it.
  */
-export type TerminalAttach = { tab: TabId, formats: Array<PictureFormat>, have?: StreamPlace, };
+export type TerminalAttach = { tab: TabId, attach: Count, formats: Array<PictureFormat>, have?: TerminalPlace, };
 /**
- * The terminal is on `channel` now. Its bytes go on at `output` or a snapshot comes first; what the user
- * types goes on at `input`, so nothing that had arrived is typed again.
+ * The terminal is on `channel` now. Its bytes go on at `output`, or a snapshot comes first. What was typed there was taken
+ * up to `input`, and something was refused so many times. `takes`: whether anything typed is taken from now on. If not, the
+ * program reads no more, or only the window of its own machine may type.
  */
-export type TerminalAttached = { tab: TabId, channel: number, run: string, output: Count, input: Count, grid: Grid, };
+export type TerminalAttached = { tab: TabId, to: TerminalTo, channel: number, run: string, output: Count, input: Count, refused: Count, takes: boolean, grid: Grid, };
 export type TerminalCopySelection = { tab: TabId, };
 export type TerminalDetach = { tab: TabId, };
 /**
  * It can't be shown, or not any more.
  */
-export type TerminalGone = { tab: TabId, refusal: Refusal, };
+export type TerminalGone = { tab: TabId, to: TerminalTo, refusal: Refusal, };
 /**
  * `outside`: in the default browser instead of a tab.
  */
 export type TerminalOpenLink = { tab: TabId, url: WebAddress, outside?: boolean, };
 /**
+ * The `run` that `terminal.attached` named, how far the client has read, and how often it has heard that something typed
+ * was refused.
+ */
+export type TerminalPlace = { run: string, offset: Count, refused: Count, };
+/**
  * `generated`: by the client, like the path of a dropped file, not typed or pasted by the user. An agent's
  * input takes it only while nothing else could be meant by it.
  */
 export type TerminalSendText = { tab: TabId, text: Text, submit?: boolean, generated?: boolean, };
+/**
+ * Whom this is for: whoever sent that `terminal.attach`, or, if nobody asked, whoever has the terminal on that channel,
+ * which is over with it.
+ */
+export type TerminalTo = { "attach": Count } | { "channel": number };
 export type Text = string;
 export type TextEvent = { text: SomeLine, };
 export type TextSize = "small" | "medium" | "default" | "large";

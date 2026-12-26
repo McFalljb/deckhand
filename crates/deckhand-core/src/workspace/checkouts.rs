@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, time::Duration};
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     authority::{Is, Target},
+    caller::Caller,
     command::{
         desk::{BranchRow, Done, WorktreeGit, WorktreeList, WorktreeListReply, WorktreeRow},
         files::FileTreeSetRoot,
@@ -26,13 +27,14 @@ use super::{
     roots::viewer,
     rounds::Rounds,
     says::{Asks, Said},
+    tree,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, Step, UnitNo, io::files::Id, on},
     launch,
     limits::TREE_ROOTS_MAX,
-    model::place::Place,
-    views::See,
+    model::{Model, place::Place},
+    views::{See, see::is_elsewhere},
 };
 
 /// What is known of a repository, and how far somebody is with looking at it.
@@ -191,7 +193,7 @@ pub fn is_over(cx: &mut Cx<'_>, looks: &folders::Looks) {
 // ---- commands
 
 /// The project's or session's folder that a command without one is about.
-fn usual_base(cx: &Cx<'_>) -> Option<Place> {
+pub fn usual_base(cx: &Cx<'_>) -> Option<Place> {
     let it = &cx.model.workspace;
     let own = cx.at().1.and_then(|session| it.open.get(&session));
     let chosen = || super::selected(cx.model, cx.caller).and_then(|id| it.projects.get(&id));
@@ -288,7 +290,7 @@ impl Known {
 /// `why`: git was asked, and said nothing.
 fn reply(cx: &mut Cx<'_>, base: &Place, why: Option<&Refusal>) -> Result<WorktreeListReply, Refusal> {
     let is_sure = cx.model.workspace.is_git_sure(base);
-    let Some((common, known)) = repository_of(cx, base) else {
+    let Some((_, known)) = repository_of(cx, base) else {
         let named = cx.see().named(base);
         return Err(match is_sure {
             true => Refusal::new(ErrorCode::NotFound, format!("{named} is in no git repository.")),
@@ -296,21 +298,15 @@ fn reply(cx: &mut Cx<'_>, base: &Place, why: Option<&Refusal>) -> Result<Worktre
         });
     };
     let (says, lacks) = (known.says.clone(), if is_sure { known.lacks } else { Some(Lacks::Unread) });
-    let bare = says.bare.map(|git| Checkout::bare(common.clone(), git));
-    let known: Vec<_> = bare.into_iter().chain(known.checkouts.iter().cloned()).collect();
-    let is_elsewhere = cx.see().is_elsewhere();
-    // (a browser can name one of those that a project may show, and gets no others)
-    let others: Vec<Place> = cx.model.workspace.others_of(cx.model.engine.homes(), base).filter(|it| !it.guarded).map(|it| it.folder.clone()).collect();
-    let is_told = |it: &&Checkout| !is_elsewhere || it.folder == *base || others.contains(&it.folder);
-    if is_elsewhere {
-        others.iter().for_each(|folder| cx.show_folder(folder));
+    if cx.see().is_elsewhere() {
+        told(cx.model, cx.caller, base).iter().for_each(|folder| cx.show_folder(folder));
     }
     let see = cx.see();
     let root = super::tree_root(cx.model, cx.caller, base);
     Ok(WorktreeListReply {
         root: see.file(root),
         loading: false,
-        worktrees: known.iter().filter(is_told).map(|it| row(&see, it)).collect(),
+        worktrees: rows(&see, base),
         branches: says.branches,
         base: Some(see.file(base)),
         default_branch: says.default_branch,
@@ -320,6 +316,21 @@ fn reply(cx: &mut Cx<'_>, base: &Place, why: Option<&Refusal>) -> Result<Worktre
             None => why.map(|why| Line::cleaned(see.refusal(why.clone()).message())),
         },
     })
+}
+/// The other checkouts of this folder's repository that somebody is told of. (A browser can name one of those that a project may show, and
+/// gets no others.)
+pub fn told(model: &Model, who: &Caller, base: &Place) -> Vec<Place> {
+    let is_elsewhere = is_elsewhere(who);
+    model.workspace.others_of(model.engine.homes(), base).filter(|it| !(is_elsewhere && it.guarded)).map(|it| it.folder.clone()).collect()
+}
+/// Those of the repository of this folder, as its last look had them.
+pub fn rows(see: &See<'_>, base: &Place) -> Vec<WorktreeRow> {
+    let it = &see.model.workspace;
+    let of = it.looked(base).and_then(|it| it.git.of.as_ref());
+    let Some((common, known)) = of.and_then(|(_, common)| Some((common, it.repositories.get(common)?))) else { return vec![] };
+    let bare = known.says.bare.clone().map(|git| Checkout::bare(common.clone(), git));
+    let others = if see.is_elsewhere() { told(see.model, see.who, base) } else { vec![] };
+    bare.iter().chain(&known.checkouts).filter(|it| !see.is_elsewhere() || it.folder == *base || others.contains(&it.folder)).map(|it| row(see, it)).collect()
 }
 fn row(see: &See<'_>, it: &Checkout) -> WorktreeRow {
     // (P5: whether it can be removed)
@@ -343,6 +354,7 @@ impl Handle for FileTreeSetRoot {
         cx.model.workspace.wishes.remove(&key);
         let Some(path) = path.filter(|path| *path != base) else {
             cx.model.workspace.trees.remove(&key);
+            tree::settle(cx);
             return Ok(Done {}.into());
         };
         if is_new(cx, &base) && may_show(cx, &base, &path) {
@@ -394,6 +406,7 @@ fn shows(cx: &mut Cx<'_>, base: Place, path: Place) -> Outcome<Done> {
         trees.remove(&first.expect("there are some"));
     }
     folders::is_project_now(cx, &path);
+    tree::settle(cx);
     Ok(Done {}.into())
 }
 

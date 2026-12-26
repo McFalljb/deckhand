@@ -14,7 +14,7 @@ use crate::{
 
 // ---- files on disk
 args! {
-    pub struct FileList { path: FileArg ; ignored: bool, unless: Sha256 }
+    pub struct FileList { path: FileArg ; ignored: bool }
     pub struct FileFind { query: Line ; root: FileArg, limit: Positive }
     /// In the checkout this client shows. An empty text clears the results.
     pub struct FileSearch { text: Line }
@@ -43,9 +43,10 @@ choice! {
     pub enum GitState { Clean, Modified, Added, Deleted, Renamed, Untracked, Ignored, Conflicted }
 }
 wire! {
-    /// `entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.
-    pub struct FileListReply { path: FileArg, hash: Sha256, git_pending: bool ; entries: Vec<FileEntry> }
+    /// `git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.
+    pub struct FileListReply { path: FileArg, git_pending: bool, entries: Vec<FileEntry> ; more: Count }
     pub struct FileEntry { name: String, kind: EntryKind ; git: GitState }
+    /// `paths`: from `root`, the best first. `more`: so many others fit by their names.
     pub struct FileFindReply { root: FileArg, paths: Vec<String>, more: Count, loading: bool }
     /// `skipped`: what is never copied, like a socket. `failed`: what should have been.
     pub struct FileCopyReply { path: FileArg, copied: Count, skipped: Vec<PathProblem>, failed: Vec<PathProblem> }

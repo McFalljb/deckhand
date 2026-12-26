@@ -27,7 +27,7 @@ use crate::{
         agents::{ActionItem, AskOption, HarnessRow, MailRow, OfferKind, PanelRow},
         automation::{BrokenNote, JobRow, JobSetLimits, PluginRow, ServiceRow},
         desk::{DetailPage, FolderKind, LeftTab, ListenAt, NoticeKind, SidebarSection, SidebarView, SortBy, WorktreeRow},
-        files::{ChangeRow, CompareWith, DiskState, DockRow, LineEnd, RecipeRow, SelectedChange},
+        files::{ChangeRow, CompareWith, DiskState, DockRow, EntryKind, GitState, LineEnd, RecipeRow, SelectedChange},
         library::{ManagedOnly, NativeRow, ProfileRow, ProposalRow, SkillRow, TemplateLink, TemplateRow, ToolRow},
         pages::PageState,
     },
@@ -670,13 +670,19 @@ wire! {
     /// changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
     /// git doesn't say what changed, and `loading`: it is being asked. `outline`: of the file in the active tab, if it is one of this machine's.
     pub struct FileTreeView {
-        root: FileArg, checkouts: Vec<WorktreeRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, changes: Vec<ChangeRow>, loading: bool, outline: Vec<Symbol>
+        root: FileArg, checkouts: Vec<WorktreeRow>, expanded: Vec<FileArg>, hide_ignored: bool, filter: Line, page: u32, tree: FileRows, changes: Vec<ChangeRow>, loading: bool, outline: Vec<Symbol>
         ; default_branch: Line, problem: Line, selected: SelectedChange, diff: DiffView, search: SearchView
     }
+    /// What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
+    /// fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
+    pub struct FileRows { rows: Vec<FileRow>, pages: u32, loading: bool ; more: Count, problem: Line }
+    /// `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read.
+    pub struct FileRow { path: FileArg, name: String, kind: EntryKind, depth: u32, expanded: bool ; git: GitState, more: Count, problem: Line }
     /// `line`: where it begins, from 1. `depth`: how deep it is inside others; 0 is the top.
     pub struct Symbol { name: Line, kind: SymbolKind, line: u32, depth: u32 }
     /// `note`: why it isn't all of it.
     pub struct DiffView { text: String, loading: bool ; note: Line }
+    /// The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
     pub struct SearchView { text: Line, loading: bool, hits: Vec<SearchHit>, more: Count }
     pub struct SearchHit { path: String, line: u32, text: String }
 

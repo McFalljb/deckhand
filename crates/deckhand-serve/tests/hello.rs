@@ -5,7 +5,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::{
@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         Setup,
-        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored},
+        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -145,6 +145,9 @@ impl Process for World {
     fn runs(&self, it: ProcessId) -> bool {
         rustix::process::Pid::from_raw(it.pid as i32).and_then(process::born) == Some(it.started)
     }
+}
+impl Watch for World {
+    fn watches(&mut self, _: &BTreeSet<Place>) {}
 }
 impl Log for World {
     fn note(&mut self, line: &str) {

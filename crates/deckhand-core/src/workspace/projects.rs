@@ -23,7 +23,7 @@ use super::{
     Held, Looked, News, Reading, Seen, Talked, Workspace,
     folders::{self, Found},
     roots::viewer,
-    tidy,
+    tidy, tree,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, Step, io::files::Id, on},
@@ -357,6 +357,7 @@ impl Step for Adds {
 fn selects(cx: &mut Cx<'_>, project: ProjectId) {
     if !matches!(cx.caller, Caller::UserElsewhere { .. }) {
         cx.model.workspace.selected.insert(viewer(cx.caller), project);
+        tree::settle(cx);
     }
 }
 impl Handle for ProjectSelect {

@@ -11279,16 +11279,6 @@
             "type": {
               "const": "file.list",
               "type": "string"
-            },
-            "unless": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Sha256"
-                },
-                {
-                  "type": "null"
-                }
-              ]
             }
           },
           "required": [
@@ -24044,6 +24034,7 @@
       "type": "object"
     },
     "FileFindReply": {
+      "description": "`paths`: from `root`, the best first. `more`: so many others fit by their names.",
       "properties": {
         "loading": {
           "type": "boolean"
@@ -24080,16 +24071,6 @@
         },
         "path": {
           "$ref": "#/$defs/FileArg"
-        },
-        "unless": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Sha256"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -24098,22 +24079,26 @@
       "type": "object"
     },
     "FileListReply": {
-      "description": "`entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.",
+      "description": "`git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.",
       "properties": {
         "entries": {
           "items": {
             "$ref": "#/$defs/FileEntry"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "git_pending": {
           "type": "boolean"
         },
-        "hash": {
-          "$ref": "#/$defs/Sha256"
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "$ref": "#/$defs/FileArg"
@@ -24121,8 +24106,8 @@
       },
       "required": [
         "path",
-        "hash",
-        "git_pending"
+        "git_pending",
+        "entries"
       ],
       "type": "object"
     },
@@ -24227,6 +24212,111 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "FileRow": {
+      "description": "`depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read.",
+      "properties": {
+        "depth": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expanded": {
+          "type": "boolean"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "$ref": "#/$defs/FileArg"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "kind",
+        "depth",
+        "expanded"
+      ],
+      "type": "object"
+    },
+    "FileRows": {
+      "description": "What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that\nfit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.",
+      "properties": {
+        "loading": {
+          "type": "boolean"
+        },
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pages": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/FileRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "pages",
+        "loading"
       ],
       "type": "object"
     },
@@ -24561,6 +24651,9 @@
               "type": "null"
             }
           ]
+        },
+        "tree": {
+          "$ref": "#/$defs/FileRows"
         }
       },
       "required": [
@@ -24570,6 +24663,7 @@
         "hide_ignored",
         "filter",
         "page",
+        "tree",
         "changes",
         "loading",
         "outline"
@@ -43278,6 +43372,7 @@
       "type": "object"
     },
     "SearchView": {
+      "description": "The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.",
       "properties": {
         "hits": {
           "items": {

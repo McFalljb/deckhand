@@ -14,13 +14,16 @@
 //! - What stands above this domain and is asked by it: `Above`.
 //!
 //! `projects` has the list, `tidy` how it is nested, `folders` what a worker finds of a folder, `git` which repository that belongs
-//! to, `checkouts` a repository's other folders, `says` what git itself says of these, and `roots` who gets where.
+//! to, `checkouts` a repository's other folders, `says` what git itself says of these, and `roots` who gets where. `tree` is what somebody
+//! sees of the files, and `listing` what is in a folder. `find` finds files by their names, and what is in them.
 
 mod changes;
 mod checkouts;
 mod diff;
+mod find;
 mod folders;
 mod git;
+mod listing;
 mod projects;
 #[cfg(test)]
 pub(crate) mod proofs;
@@ -29,6 +32,9 @@ mod rounds;
 mod says;
 mod stage;
 mod tidy;
+mod tree;
+
+use std::sync::Arc;
 
 pub use self::{
     changes::{Finds, InCheckout, IsIn, in_file_tree as changes_in_file_tree, list as list_changes},
@@ -50,7 +56,12 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    engine::{Cx, Now, UnitNo, Warning, command::stubs, io::files::Id, links},
+    engine::{
+        Cx, Now, UnitNo, Warning,
+        command::stubs,
+        io::{Where, files::Id},
+        links,
+    },
     model::{self, Domain, Model, place::Place, rows::state},
     views::See,
 };
@@ -66,6 +77,10 @@ state! {
         selected: Kept<Option<DeviceId>, ProjectId> = "selected_projects",
         /// The checkout that somebody's Files tree shows instead of a project's or a session's own folder.
         trees: Kept<(Option<DeviceId>, Place), Shown> = "file_tree_roots",
+        /// Which folders are open in a tree, by its root.
+        opened: Kept<(Option<DeviceId>, Place), tree::Opened> = "file_tree_opened",
+        /// Whose trees leave out what git ignores.
+        hides_ignored: Kept<Option<DeviceId>, ()> = "file_tree_hides_ignored",
         /// The folders that were opened by themselves: which came last has the highest number.
         recent: Kept<Place, Count> = "recent_folders",
 
@@ -96,6 +111,15 @@ state! {
         chosen: Live<ClientId, diff::Chosen>,
         /// The last time that all folders were looked at.
         scan: Live<(), folders::Scan>,
+
+        /// What each viewer does with their tree now.
+        looks: Live<Option<DeviceId>, tree::Looks>,
+        /// Seen: what is in each folder that is open in a tree that somebody shows, as it is written there.
+        listings: Live<Place, Arc<listing::Listing>>,
+        /// Those of them where somebody looks just now.
+        sent: Live<Place, tree::Sent>,
+        /// What each of them filters their tree by, or searches for in it, and what was found.
+        hunts: Live<(Option<DeviceId>, find::What), find::Hunt>,
     }
 }
 
@@ -199,6 +223,8 @@ pub enum News {
     /// Something else stands for some project than before (`main_of`), or somebody can tell now, or nobody can any more. `went`: from where
     /// to where what stood for itself went. Whoever keeps such a place goes along.
     Stands { went: Vec<(Place, Place)> },
+    /// Something may have changed right in these folders, which somebody shows. It is only a hint.
+    OnDisk(Vec<Place>),
 }
 impl Domain for Workspace {
     fn start(cx: &mut Cx<'_>) {
@@ -206,10 +232,12 @@ impl Domain for Workspace {
     }
     /// Somebody comes to look, who may have worked in a terminal meanwhile.
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        if let model::News::Links(links::News::Left(client)) = news {
+        let model::News::Links(news) = news else { return };
+        if let links::News::Left(client) = news {
             cx.model.workspace.chosen.remove(client);
         }
-        let model::News::Links(links::News::Came(link)) = news else { return };
+        tree::settle(cx);
+        let links::News::Came(link) = news else { return };
         let who = cx.model.engine.links().find(|(id, _)| *id == link).and_then(|(_, link)| link.caller.clone());
         if matches!(who, Some(Caller::UserHere {} | Caller::UserInBrowser { .. })) {
             glance(cx);
@@ -217,17 +245,19 @@ impl Domain for Workspace {
     }
     /// A repository that somebody wants to have looked at again so soon has to wait.
     fn next(&self, _: Now) -> Option<Moment> {
-        checkouts::next(self).into_iter().chain(self.changes_next()).min()
+        checkouts::next(self).into_iter().chain(self.changes_next()).chain(tree::next(self)).min()
     }
     fn due(cx: &mut Cx<'_>) {
         checkouts::begin(cx);
         changes::begin(cx);
+        tree::begin(cx);
     }
     fn keeps_for(&self, client: ClientId) -> bool {
         self.chosen.get(&client).is_some()
     }
     fn check(model: &Model) {
         model.workspace.check();
+        tree::check(model);
     }
 }
 
@@ -303,6 +333,18 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     checkouts::changed(cx, place);
     changes::changed(cx, place);
 }
+/// The same from whoever watches the folders that somebody shows. They are listed anew.
+pub fn on_disk(cx: &mut Cx<'_>, place: &Where) {
+    let is_there = |it: &Place| if let Where::In(folders) = place { folders.contains(it) } else { true };
+    let folders: Vec<_> = tree::shown(cx.model).into_iter().filter(|it| is_there(it)).collect();
+    if folders.is_empty() {
+        return;
+    }
+    folders.iter().for_each(|folder| changed(cx, folder));
+    tree::again(cx, |it| is_there(&it.at));
+    find::again(cx, |root| folders.iter().any(|folder| root.way_to(folder).is_some()));
+    cx.tell(News::OnDisk(folders));
+}
 /// What git said of this checkout, and of no other one that has its place meanwhile. It counts for as long as it is that one.
 pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {
     if let Some(it) = cx.model.workspace.still(of) {
@@ -324,7 +366,9 @@ pub fn hide(cx: &mut Cx<'_>, project: ProjectId, hidden: bool) -> Result<(), Ref
 /// Takes those off the list whose folder is gone, as somebody has just looked: of these, or of all. None that is pinned, open, or where
 /// work waits. They come back once their folder is there again, or when somebody adds them. Which.
 pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<ProjectId> {
-    projects::forget_missing(cx, which)
+    let gone = projects::forget_missing(cx, which);
+    tree::settle(cx);
+    gone
 }
 
 // ---- what others ask
@@ -435,8 +479,9 @@ impl Workspace {
 pub fn projects(see: &See<'_>) -> Option<Table<ProjectId, ProjectRow>> {
     Some(projects::rows(see))
 }
-pub fn file_tree(_: &See<'_>) -> Option<FileTreeView> {
-    None
+/// Without git's part, which `viewer` fills in.
+pub fn file_tree(see: &See<'_>) -> Option<FileTreeView> {
+    tree::view(see)
 }
 /// The recent folders and the Dry Docks.
 pub fn in_workspaces(see: &See<'_>, view: &mut WorkspacesView) {
@@ -465,6 +510,5 @@ impl Workspace {
 }
 
 stubs! {
-    files: FileList FileFind FileSearch FileCreate FileCreateFolder FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath FileTreeExpand
-        FileTreeCollapseAll FileTreeFilter FileTreeHideIgnored FileTreePage DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
+    files: FileCreate FileCreateFolder FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
 }

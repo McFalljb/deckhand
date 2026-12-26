@@ -181,7 +181,7 @@ impl Machine {
         let caller = self.desk.caller(it).unwrap();
         let see = See { model: self.desk.model(), who: &caller, client: Some(ClientId(it.run)) };
         let mut view: FileTreeView = serde_json::from_value(serde_json::json!({
-            "root": "/", "checkouts": [], "expanded": [], "hide_ignored": false, "filter": "", "page": 0, "changes": [], "loading": false, "outline": []
+            "root": "/", "checkouts": [], "expanded": [], "hide_ignored": false, "filter": "", "page": 0, "tree": { "rows": [], "pages": 1, "loading": false }, "changes": [], "loading": false, "outline": []
         }))
         .unwrap();
         super::super::changes::in_file_tree(&see, &mut view);

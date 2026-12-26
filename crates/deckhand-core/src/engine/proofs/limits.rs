@@ -152,6 +152,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::CHECKOUTS_MAX => crate::workspace::proofs::of_a_repository_only_so_many_checkouts_are_known,
         W::RECENT_FOLDERS_MAX => crate::workspace::proofs::the_first_recent_folder_goes_when_there_are_too_many,
         W::TREE_ROOTS_MAX => crate::workspace::proofs::of_too_many_trees_the_first_shows_its_own_folder_again,
+        W::FOLDERS_OPEN_MAX => crate::workspace::proofs::trees::a_tree_is_kept_and_has_a_bound,
         W::CLOSE_RULES_MAX => crate::settings::proofs::only_so_many_harnesses_have_a_rule_of_their_own,
         W::CONTROL_TOKENS_MAX => crate::settings::proofs::control::only_so_many_control_tokens_are_good_at_once,
         W::NOTICES_MAX | W::NOTICE_POSTS_EVERY => crate::activity::the_bell_holds_so_many_and_takes_one_post_in_so_long,

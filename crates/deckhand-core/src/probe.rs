@@ -162,6 +162,12 @@ pub fn launch(cx: &mut Cx<'_>, row: &str, plan: LaunchPlan) -> Result<ChildKey, 
     cx.model.probe.set(row, &child.get().to_string());
     Ok(child)
 }
+/// Whoever has a program here doesn't want it any more: `child.2`. Whether there was one.
+pub fn closes(cx: &mut Cx<'_>, row: &str) -> bool {
+    let Some(child) = cx.model.probe.rows.remove(&row.into()) else { return false };
+    launch::let_go(cx, ChildKey::new(child.parse().unwrap()).unwrap());
+    true
+}
 /// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs,
 /// and only then. With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is
 /// all that was heard.

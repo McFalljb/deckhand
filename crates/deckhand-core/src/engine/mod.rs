@@ -134,6 +134,8 @@ pub struct Setup {
     pub installed: Option<Line>,
     /// Where its programs reach it: `core.sock`.
     pub socket: Place,
+    /// A name for this start of the machine: no program outlives that.
+    pub boot: String,
     pub managed: bool,
     pub runs_without_login: bool,
     /// The hash of the token that this run's window was given.
@@ -1026,6 +1028,9 @@ impl Own {
     }
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
+    }
+    pub(crate) fn boot(&self) -> &str {
+        &self.setup().boot
     }
     /// Why the last change didn't reach the disk, for the view `status`.
     pub fn not_saved(&self) -> Option<&Words> {

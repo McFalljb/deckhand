@@ -496,6 +496,204 @@ fn what_a_dead_holder_left_running_is_ended() {
         assert!(way != Service || !world.trail.iter().any(|it| it.contains("End(")), "that finds itself again");
     }
 }
+/// Whether anything is written down of this program.
+fn is_written(desk: &Desk, child: ChildKey) -> bool {
+    let world = desk.there.0.borrow();
+    ["starts", "to_end"].iter().any(|table| world.store.contains_key(&(table.to_string(), child.get().to_string())))
+}
+/// Its tab closes, or its holder dies, before anybody has said which process it is. It runs all the same.
+#[test]
+fn a_program_that_nobody_knows_yet_is_written_down() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Then {
+        Nothing,
+        LinkGoes,
+        CoreDies,
+        HolderDies,
+        BothDie,
+    }
+    use Then::*;
+    // (how far its start is when the tab closes, or that it closes after what comes then)
+    for (when, then) in ["sent", "read", "begun", "later"].into_iter().flat_map(|when| [Nothing, LinkGoes, CoreDies, HolderDies, BothDie].map(|then| (when, then))) {
+        let mut desk = desk();
+        let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+        if when == "sent" {
+            closes(&mut desk, 1, child);
+        }
+        desk.holder(|holder| holder.reads().unwrap());
+        if when == "read" {
+            closes(&mut desk, 1, child);
+        }
+        desk.there.0.borrow_mut().holder.begins(child);
+        if when == "begun" {
+            closes(&mut desk, 1, child);
+        }
+        let runs = |desk: &Desk| desk.there.0.borrow().holder.ran[0].runs;
+        assert!(runs(&desk) && is_written(&desk, child), "{when}, {then:?}");
+        match then {
+            Nothing => {}
+            LinkGoes => desk.cuts(0),
+            HolderDies => desk.holder_dies(),
+            CoreDies | BothDie => {
+                desk.restart(Ends::Killed);
+                if then == BothDie {
+                    desk.there.0.borrow_mut().holder.dies();
+                }
+            }
+        }
+        assert!(!runs(&desk) || is_written(&desk, child), "{when}, {then:?}");
+        if when == "later" && desk.model().launch.get(child).is_some() {
+            closes(&mut desk, 1, child);
+        }
+        assert!(!runs(&desk) || is_written(&desk, child), "{when}, {then:?}");
+    }
+}
+/// A start that nobody wants any more, and whose holder was never heard to say anything of it.
+fn never_heard_of(desk: &mut Desk) -> ChildKey {
+    let child = begins(desk, 1, plan(Speaker::Script)).unwrap();
+    closes(desk, 1, child);
+    child
+}
+/// The holder says that it has no such child once it has read that it is to let go of it. Then it may still be at it. If the link
+/// goes before its time is over, only the next list says that it didn't die at that.
+#[test]
+fn what_nobody_knew_is_gone_once_its_holder_had_its_time() {
+    for link_goes in [false, true] {
+        let mut desk = desk();
+        let child = never_heard_of(&mut desk);
+        desk.later(Duration::from_secs(60));
+        assert_eq!(may_run(desk.model(), child), MayRun::Yes, "the holder hasn't read it");
+        desk.holder(|holder| holder.reads_all());
+        if link_goes {
+            desk.later(Duration::from_secs(9));
+            desk.cuts(0);
+            desk.later(Duration::from_secs(60));
+            desk.attaches();
+        }
+        desk.later(Duration::from_millis(9_999));
+        assert_eq!(may_run(desk.model(), child), MayRun::Yes);
+        desk.later(Duration::from_millis(1));
+        assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::No, (0, 0, 0)));
+    }
+}
+/// Its holder is gone, so it stays written down, through any link and any core. Nothing outlives the machine's own start, and the
+/// user can go on without knowing.
+#[test]
+fn what_nobody_will_ever_know_stays_until_the_machine_was_started_anew_or_the_user_goes_on() {
+    #[derive(Debug, PartialEq)]
+    enum Then {
+        GivenUp,
+        NewStart,
+    }
+    for (closed, then) in [false, true].into_iter().flat_map(|closed| [Then::GivenUp, Then::NewStart].map(|then| (closed, then))) {
+        let mut desk = desk();
+        desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        let child = if closed { never_heard_of(&mut desk) } else { begins(&mut desk, 1, plan(Speaker::Script)).unwrap() };
+        desk.does(|cx| given_up(cx, child));
+        desk.holder_dies();
+        assert_eq!(may_run(desk.model(), child), MayRun::Yes, "nobody has said yet that it is another one");
+        for _ in 0..2 {
+            desk.attaches();
+            desk.later(Duration::from_secs(3_600));
+            assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::NobodyKnows, (0, 0, 1)));
+            desk.cuts(0);
+            assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+            desk.restart(Ends::Killed);
+        }
+        desk.attaches();
+        match then {
+            Then::GivenUp => desk.does(|cx| given_up(cx, child)),
+            Then::NewStart => {
+                desk.restart(Ends::PowerCut);
+                assert_eq!(may_run(desk.model(), child), MayRun::No, "nobody has to say that");
+            }
+        }
+        assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::No, (0, 0, 0)), "{closed} {then:?}");
+    }
+    // The record of a start from before that. Nor is anything ended by a number that is somebody else's by then.
+    for runs in [false, true] {
+        let mut desk = desk();
+        let child = if runs { running(&mut desk, 1, Speaker::Script) } else { begins(&mut desk, 1, plan(Speaker::Script)).unwrap() };
+        heard(&mut desk);
+        desk.restart(Ends::PowerCut);
+        desk.attaches();
+        assert_eq!((heard(&mut desk), may_run(desk.model(), child), ending(&desk)), (vec![says(child, "over None")], MayRun::No, (0, 0, 0)));
+    }
+}
+/// It ends, and its owner keeps the record and the screen. Whoever waits to start another one needs no more than `Over`.
+#[test]
+fn a_program_is_ended_and_its_owner_keeps_what_it_printed() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Way {
+        Runs,
+        NoLink,
+        StartsYet,
+        NeverRuns,
+        EndsItselfMeanwhile,
+    }
+    use Way::*;
+    for way in [Runs, NoLink, StartsYet, NeverRuns, EndsItselfMeanwhile] {
+        let mut desk = desk();
+        desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        let has_begun = !matches!(way, StartsYet | NeverRuns);
+        let child = if has_begun { running(&mut desk, 1, Speaker::Script) } else { begins(&mut desk, 1, plan(Speaker::Script)).unwrap() };
+        desk.does(|cx| end(cx, child));
+        if !has_begun {
+            desk.later(Duration::from_secs(60));
+            assert_eq!(ending(&desk), (0, 0, 1), "nothing is ended by a guess");
+            desk.holder(|holder| holder.reads_all());
+            desk.holder(|holder| vec![if way == NeverRuns { holder.fails(child, At::Program, 2) } else { holder.starts(child) }]);
+        }
+        if way == NeverRuns {
+            assert_eq!((heard(&mut desk), may_run(desk.model(), child), ending(&desk)), (vec![says(child, "failed not_found")], MayRun::No, (0, 0, 0)));
+            continue;
+        }
+        if way == NoLink {
+            desk.cuts(0);
+        }
+        heard(&mut desk);
+        desk.later(Duration::ZERO);
+        assert_eq!((ending(&desk), may_run(desk.model(), child)), ((1, 1, 1), MayRun::Yes), "{way:?}");
+        if way == EndsItselfMeanwhile {
+            desk.holder(|holder| vec![holder.ends(child, None)]);
+            assert_eq!((heard(&mut desk), may_run(desk.model(), child)), (vec![says(child, "over None")], MayRun::No));
+            desk.there.0.borrow_mut().cant_tell = true;
+        }
+        desk.works("End(");
+        match way {
+            NoLink => {
+                desk.there.0.borrow_mut().holder.says(child); // (the list has it as the holder saw it last)
+                desk.attaches();
+            }
+            EndsItselfMeanwhile => {}
+            _ => desk.holder(|holder| vec![holder.says(child)]),
+        }
+        desk.later(Duration::from_secs(60));
+        let world = desk.there.0.borrow();
+        assert!(!world.holder.ran[0].runs || way == EndsItselfMeanwhile);
+        assert!(world.holder.over().contains(&child) && desk.model().launch.get(child).is_some_and(|it| matches!(it.how, How::Over(_))), "its owner keeps it: {way:?}");
+        drop(world);
+        assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::No, (1, 0, 0)), "{way:?}");
+    }
+}
+/// An older core can't read what a newer one has written down of it. So it can't tell, and the user can go on.
+#[test]
+fn of_a_record_that_cant_be_read_nobody_knows() {
+    let mut desk = desk();
+    let children = [1, 2].map(|n| running(&mut desk, n, Speaker::Script));
+    closes(&mut desk, 2, children[1]);
+    for (table, child) in [("starts", children[0]), ("to_end", children[1])] {
+        desk.there.0.borrow_mut().store.insert((table.into(), child.get().to_string()), r#"{"ghost":1}"#.into());
+    }
+    desk.restart(Ends::Killed);
+    desk.attaches();
+    desk.does(|cx| given_up(cx, ChildKey::new(77).unwrap()));
+    assert_eq!(children.map(|child| may_run(desk.model(), child)), [MayRun::NobodyKnows; 2]);
+    desk.does(|cx| children.into_iter().for_each(|child| given_up(cx, child)));
+    assert_eq!(children.map(|child| may_run(desk.model(), child)), [MayRun::No; 2]);
+    desk.holder(|holder| holder.reads_all());
+    assert!(desk.there.0.borrow().holder.ran.iter().all(|it| !it.runs) && !children.iter().any(|child| is_written(&desk, *child)));
+}
 /// How many jobs that end a program have begun, how many of them aren't over, and how many programs are still to be ended.
 fn ending(desk: &Desk) -> (usize, usize, usize) {
     let world = desk.there.0.borrow();

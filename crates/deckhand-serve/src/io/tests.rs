@@ -80,6 +80,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             large_view: FRAME_BYTES_MAX as usize,
             installed: None,
             socket: Place::new("/run/core.sock").unwrap(),
+            boot: "one".into(),
         };
         let mut core = Core::start(Box::new(world(data.path(), &marks)), setup).unwrap();
         core.turn(Event::Deadline).unwrap();

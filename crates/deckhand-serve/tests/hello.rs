@@ -239,6 +239,7 @@ impl Home {
                     version: None,
                     installed: None,
                     socket: Place::new("/run/core.sock").unwrap(),
+                    boot: "one".into(),
                     managed: false,
                     runs_without_login: true,
                     window,

@@ -78,6 +78,10 @@ struct Seen {
     never_ran: BTreeSet<ChildKey>,
     /// Those that ran when their holder died, before it could tell anybody which process that is. Nobody can end them.
     unknown: BTreeSet<ChildKey>,
+    /// Those that were sent to a holder that died, and of which nobody had heard by then what became of them.
+    not_said: BTreeSet<ChildKey>,
+    /// Those of which `may_run` has said that there is none and never will be.
+    is_none: BTreeSet<ChildKey>,
     /// What came about, in short.
     came: BTreeSet<&'static str>,
 }
@@ -98,6 +102,8 @@ impl Seen {
             told: BTreeMap::new(),
             never_ran: BTreeSet::new(),
             unknown: BTreeSet::new(),
+            not_said: BTreeSet::new(),
+            is_none: BTreeSet::new(),
             came: BTreeSet::new(),
         }
     }
@@ -172,6 +178,8 @@ impl Seen {
             HolderDies => {
                 let was_told = |child: &ChildKey| self.told.get(child).is_some_and(|told| told.starts_with("runs"));
                 self.unknown.extend(desk.there.0.borrow().holder.running().into_iter().filter(|child| !was_told(child)));
+                let is_open = |child: &&ChildKey| !was_told(child) && !self.never_ran.contains(child) && may_run(desk.model(), **child) != MayRun::No;
+                self.not_said.extend(self.children.iter().filter(is_open));
                 if linked { desk.holder_dies() } else { desk.there.0.borrow_mut().holder.dies() }
             }
             CoreDies(arrives) => {
@@ -185,6 +193,7 @@ impl Seen {
             }
             PowerGoes => {
                 self.told.clear(); // the same
+                self.not_said.clear(); // (nothing outlives that)
                 self.next_core(Ends::PowerCut);
             }
             DiskFull => {
@@ -281,6 +290,13 @@ impl Seen {
             let has_token = tokens::get(model, &tokens::hash(&secret(&it.launch))).is_some();
             assert!(!has_token || model.launch.get(it.key).is_some(), "a token of a start that nobody wants");
         }
+        for it in world.holder.ran.iter().filter(|it| it.runs) {
+            let is_in = |table: &str| world.store.contains_key(&(table.into(), it.key.get().to_string()));
+            assert!(is_in("starts") || is_in("to_end"), "a program runs of which nothing is written down");
+        }
+        // Once there is none, there never is.
+        self.is_none.extend(self.children.iter().filter(|child| may_run(model, **child) == MayRun::No));
+        assert!(!world.holder.ran.iter().any(|it| it.runs && self.is_none.contains(&it.key)), "there is none, they say, and it runs");
         // Whoever wants a start has it, and nobody else.
         let owned = self.owned();
         assert_eq!(model.launch.starts.iter().map(|(child, _)| *child).collect::<BTreeSet<_>>(), owned);
@@ -352,8 +368,17 @@ impl Seen {
             assert_eq!(runs, of(true), "what runs is what somebody owns");
             assert!(of(false).iter().all(|child| matches!(model.launch.get(*child).unwrap().how, How::Over(_))), "somebody waits for ever");
             assert!(holder.starting().is_empty() && holder.over().iter().all(|child| owned.contains(child)), "the holder keeps something for nobody");
-            let nothing_to_do = world.jobs.is_empty() && !world.store.keys().any(|(table, _)| table == "to_end") && self.waits.is_empty();
-            assert!(nothing_to_do && self.desk.owes_nothing(), "somebody still has something to do");
+            assert!(world.jobs.is_empty() && self.waits.is_empty() && self.desk.owes_nothing(), "somebody still has something to do");
+            // Of each it is certain by now, but where its holder took that along.
+            for child in &self.children {
+                let runs = holder.ran.iter().any(|it| it.key == *child && it.runs);
+                let is_so = match may_run(model, *child) {
+                    MayRun::Yes => runs && !self.unknown.contains(child),
+                    MayRun::No => !runs,
+                    MayRun::NobodyKnows => self.not_said.contains(child),
+                };
+                assert!(is_so, "it runs: {runs}, and they say {:?}", may_run(model, *child));
+            }
             holder.ran.clone()
         };
         // Its token lets in whatever runs, also after another core came, and nobody else.
@@ -376,9 +401,12 @@ impl Seen {
         let now = world.now * 1_000_000;
         let mut state = [
             format!("{:?} {:?}", [self.of_tab(1), self.of_tab(2)], policy::rights_of(model, &AgentId::here(AGENT)).is_some()),
-            format!("{:?} {:?} {:?} {:?}", self.waits.values(), self.told, self.never_ran, self.unknown),
+            format!("{:?} {:?} {:?} {:?} {:?}", self.waits.values(), self.told, self.never_ran, self.unknown, self.not_said),
             format!("{:?}", model.launch.starts.iter().collect::<Vec<_>>()),
-            format!("{:?}", model.launch.endings.iter().map(|(child, it)| (child, if let Ending::Waits(until) = it { Some(until.0.saturating_sub(now)) } else { None })).collect::<Vec<_>>()),
+            format!(
+                "{:?}",
+                model.launch.endings.iter().map(|(child, it)| (child, if let Ending::Waits(until) = it { Ending::Waits(Moment(until.0.saturating_sub(now))) } else { *it })).collect::<Vec<_>>()
+            ),
             format!("{:?} {} {:?} {:?}", holder.instance(), holder.linked, holder.on_its_way(), holder.unsaid()),
             format!("{:?} {:?} {:?}", holder.starting(), holder.running(), holder.over()),
             format!("{:?}", holder.ran.iter().map(|it| (it.key, it.id(), it.runs, it.code)).collect::<Vec<_>>()),
@@ -390,6 +418,7 @@ impl Seen {
         for (n, child) in self.children.iter().enumerate() {
             state = state.replace(&child.get().to_string(), &format!("start {n}"));
         }
+        state = state.replace(model.engine.boot(), "now");
         self.tokens(state)
     }
     /// (A token is another one each time: here it is its place among all of them.)

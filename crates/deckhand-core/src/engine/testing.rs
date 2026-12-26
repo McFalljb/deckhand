@@ -574,6 +574,7 @@ pub fn setup() -> Setup {
         version: None,
         installed: Some(text("1.0-0123456789ab")),
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
+        boot: "the first".into(),
         managed: false,
         runs_without_login: true,
         window: tokens::hash(&Secret::new(WINDOW)),
@@ -669,6 +670,9 @@ impl Desk {
         }
         (self.inbox, self.round) = Default::default();
         self.cores += 1;
+        if how == Ends::PowerCut {
+            self.setup.boot = format!("that of core {}", self.cores);
+        }
         self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
     }

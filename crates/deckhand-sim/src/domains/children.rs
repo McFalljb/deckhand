@@ -1,15 +1,16 @@
 //! The session holder's link, and the programs that it starts for a script (`deckhand_core::probe`): the holder loses frames
 //! with its link, turns a start away, fails, or is gone and another one has come. What becomes of them in a domain is `launch`'s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_core::{
     engine::testing::{self, Ends, What as Left, holder::Asked},
     launch,
-    probe::{AGENT, a_script},
+    probe::{self, AGENT, a_script},
 };
-use deckhand_holder_wire::{message::Code, record};
+use deckhand_holder_wire::{ChildKey, message::Code, record};
 use deckhand_protocol::{error::ErrorCode, policy::Level};
+use serde_json::Value;
 
 use crate::{
     lane::{Dice, Did, Does, Lane, Step},
@@ -20,6 +21,10 @@ use crate::{
 pub struct Children {
     /// What each request's program is called.
     names: BTreeMap<usize, String>,
+    /// Which store it is: another one after somebody has put an older one back.
+    store: Option<Value>,
+    /// What ran then, and that one lacks.
+    lost: BTreeSet<ChildKey>,
 }
 impl Lane for Children {
     const STEPS: &[Step<Self>] = &[
@@ -34,12 +39,26 @@ impl Lane for Children {
         ("fails", 1, Self::fails),
         ("turns_away", 1, Self::turns_away),
         ("ends", 3, Self::ends),
+        ("closes", 5, Self::closes),
     ];
-    const SOMETIMES: &[&str] = &["killed at a frame for the holder", "a start never came there", "the holder was gone"];
+    const SOMETIMES: &[&str] = &["killed at a frame for the holder", "a start never came there", "the holder was gone", "nobody wants a program that isn't known yet"];
 
     /// The core ends a program that the holder ran once: whatever became of the holder, nobody else's is ended.
     fn claims(&mut self, run: &Run, left: &Left) -> bool {
         run.desk.there.0.borrow().holder.ran.iter().any(|it| *left == Left::Job(format!("End({:?})", it.id())))
+    }
+    /// No program runs of which nothing is written down.
+    fn always(&mut self, run: &mut Run) {
+        let written: BTreeSet<_> = ["starts", "to_end"].iter().flat_map(|table| run.rows(table).into_keys()).collect();
+        let running: Vec<_> = run.desk.there.0.borrow().holder.ran.iter().filter(|it| it.runs).map(|it| it.key).collect();
+        let mut unwritten = running.into_iter().filter(|child| !written.contains(&child.get().to_string()));
+        let store = run.rows("store").into_values().next().map(|row| row["epoch"].clone());
+        if store != self.store {
+            self.store = store;
+            self.lost = unwritten.collect();
+        } else if let Some(child) = unwritten.find(|child| !self.lost.contains(child)) {
+            panic!("a program runs of which nothing is written down: {child:?}");
+        }
     }
     fn heals(&mut self, run: &mut Run) {
         run.desk.there.0.borrow_mut().holder.full = false;
@@ -155,6 +174,17 @@ impl Children {
         let key = dice.one_of(run.desk.there.0.borrow().holder.running())?;
         let code = (dice.below(4) != 0).then_some(0);
         run.holder_says(|holder| holder.ends(key, code));
+        Some(())
+    }
+    /// Its tab closes, however far its start is.
+    fn closes(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        let row = dice.one_of(run.rows("probe").into_keys().filter(|row| row.contains("child.")))?;
+        let row: String = serde_json::from_str(&row).expect("a name");
+        let was: ChildKey = ChildKey::new(run.rows("probe")[&crate::lane::json(&row)].as_str()?.parse().ok()?)?;
+        if run.desk.there.0.borrow().holder.starting().contains(&was) {
+            run.reached("nobody wants a program that isn't known yet");
+        }
+        run.does(|cx| _ = probe::closes(cx, &row));
         Some(())
     }
 }

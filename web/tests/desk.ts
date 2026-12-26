@@ -8,8 +8,10 @@ import { Core } from "../src/net/core.ts";
 import type { Browser } from "./browser.ts";
 import type { Documents } from "../src/page/doc/documents.ts";
 import type { Page } from "../src/page/store/page.ts";
-import { StandInCore } from "./core.ts";
+import type { StandInCore } from "./core.ts";
 import { FakeEvent, flush, loadBundle, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
+import { TerminalsCore } from "./terminals.ts";
+import { XTERM } from "./xterm.ts";
 
 export const LINUX = "1".repeat(16);
 /** Of the first tab in session n. */
@@ -59,12 +61,15 @@ export const crashed = (): Views => ({ agents: { ...desk().agents, agt_1: agent(
 /** The engine counts a mark into `notifications` with each command, so what a bell shows is put there after it. */
 export const bell = (...rows: NonNullable<Views["notifications"]>["rows"]): Views => ({ notifications: { unread: rows.filter((it) => !it.read).length, rows } });
 
-const pageBundle = () => loadBundle(`export { App } from "../page/app/App.tsx";\nexport { usePage } from "../page/app/context.ts";\nexport { Documents } from "../page/doc/documents.ts";`);
+const PAGE = `export { App } from "../page/app/App.tsx";\nexport { usePage } from "../page/app/context.ts";\nexport { Documents } from "../page/doc/documents.ts";`;
+/** `hasTerminals`: the page's own, over xterm.js without a layout. */
+const pageBundle = (hasTerminals: boolean) => (hasTerminals ? loadBundle(`${PAGE}\nexport { Terminal } from "../page/terminal/Terminal.tsx";\nexport { gridOf } from "../page/terminal/ofpage.ts";`, undefined, [XTERM]) : loadBundle(PAGE));
 const TERMINAL = "terminal of ";
 const parts = (b: Bundle, reaches: (page: Page) => void) => ({
   Terminal: ({ tab, isShown }: { tab: TabId; isShown: boolean }) => (reaches(b.usePage()), b.h("div", { class: "a-terminal", "data-shown": String(isShown) }, TERMINAL + tab)),
   Document: ({ tab }: { tab: TabId }) => b.h("div", null, `document of ${tab}`),
   gridOf: () => ({ cols: 80, rows: 24, width: 640, height: 384 }),
+  ...(b.Terminal && { Terminal: (props: object) => (reaches(b.usePage()), b.h(b.Terminal, props)), gridOf: b.gridOf }),
 });
 
 /** Everything that a hand and an eye do on the page. */
@@ -129,9 +134,13 @@ export interface Opens {
   readonly isPhone?: boolean;
   /** Where the browser opened it. */
   readonly hash?: string;
+  /** With the page's own terminals. */
+  readonly hasTerminals?: boolean;
+  /** The first pointer is a finger. Else what a phone has. */
+  readonly isFinger?: boolean;
 }
 export interface OnScreen {
-  readonly core: StandInCore;
+  readonly core: TerminalsCore;
   readonly browser: Browser;
   readonly page: Core;
   readonly hand: Hand;
@@ -140,10 +149,10 @@ export interface OnScreen {
   readonly documents: Documents;
   /** What a terminal can ask of the page around it, once there was one. */
   readonly ui: () => Page;
-  readonly win: { location: { hash: string }; send(event: string): void };
+  readonly win: { location: { hash: string }; send(type: string, event?: FakeEvent): void };
 }
-export async function onScreen({ views = {}, isPhone = false, hash = "" }: Opens, run: (it: OnScreen) => Promise<void>): Promise<void> {
-  const b = await pageBundle(), core = new StandInCore({ views: { ...desk(), ...views } }), browser = core.browser(), page = new Core(browser);
+export async function onScreen({ views = {}, isPhone = false, hash = "", hasTerminals = false, isFinger = isPhone }: Opens, run: (it: OnScreen) => Promise<void>): Promise<void> {
+  const b = await pageBundle(hasTerminals), core = new TerminalsCore({ views: { ...desk(), ...views } }), browser = core.browser(), page = new Core(browser);
   let project: ProjectId | undefined;
   const goes = <C extends "session.focus" | "tab.focus" | "session.show_none" | "project.select">(type: C, to: (args: Commands[C]["arguments"]) => Views) =>
     core.on(type, (args) => {
@@ -162,15 +171,15 @@ export async function onScreen({ views = {}, isPhone = false, hash = "" }: Opens
   core.on("shell.open", () => ({ session: "ses_4", tab: "tab_40" }));
   core.on("file.trash", () => ({ trashed: [], failed: [] }));
   await withDom(b, async ({ root }) => {
-    const g = globalThis as any, listeners = new Map<string, Set<() => void>>(), { document: doc, window: win } = g;
+    const g = globalThis as any, listeners = new Map<string, Set<(event?: FakeEvent) => void>>(), { document: doc, window: win } = g;
     doc.hasFocus = () => true;
     Object.assign(win, {
       location: { hash, pathname: "/", search: "" },
       history: { replaceState: (_: unknown, __: string, url: string) => (win.location.hash = url.split("#")[1] ?? "") },
-      matchMedia: (query: string) => ({ matches: isPhone && query.includes("max-width"), addEventListener() {}, removeEventListener() {} }),
+      matchMedia: (query: string) => ({ matches: (isPhone && query.includes("max-width")) || (isFinger && query.includes("(pointer: coarse")), addEventListener() {}, removeEventListener() {} }),
       addEventListener: (type: string, does: () => void) => (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(does),
       removeEventListener: (type: string, does: () => void) => listeners.get(type)?.delete(does),
-      send: (type: string) => listeners.get(type)?.forEach((does) => does()),
+      send: (type: string, event?: FakeEvent) => listeners.get(type)?.forEach((does) => does(event)),
     });
     const hand = new Hand(root, core);
     let reached: Page;

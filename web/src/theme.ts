@@ -16,11 +16,16 @@ export function resolveMode(appearance: unknown, systemLight: boolean): ThemeMod
   return appearance === "light" || appearance === "dark" ? appearance : systemLight ? "light" : "dark";
 }
 
+const looks = new Set<() => void>();
+// Whoever paints by itself hears of each new look (page/terminal).
+export const onLook = (paints: () => void): void => void looks.add(paints);
+
 export function applyLook(theme: ThemeName, mode: ThemeMode, el = document.documentElement): void {
   el.dataset.theme = theme;
   el.dataset.mode = mode;
   // the phone's status bar and the browser's own bars
   document.querySelectorAll?.('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", THEMES[theme][mode].base));
+  looks.forEach((paints) => paints());
 }
 
 export function termColors(): TermColors {

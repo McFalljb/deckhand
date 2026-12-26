@@ -6,8 +6,8 @@ import type { StoreApi } from "zustand/vanilla";
 import { createStore } from "zustand/vanilla";
 import type { AgentId, AskId, TabId, Views } from "../../net/protocol.ts";
 
-/** What it is for. `rev`: of the action item that the user read. */
-export type For = { readonly ask: AskId } | { readonly agent: AgentId; readonly tab: TabId; readonly item: string; readonly rev: number } | { readonly agent: AgentId; readonly tab: TabId };
+/** What it is for. `rev`: of the action item that the user read. `terminal`: the tab that has it. */
+export type For = { readonly terminal: TabId } | { readonly ask: AskId } | { readonly agent: AgentId; readonly tab: TabId; readonly item: string; readonly rev: number } | { readonly agent: AgentId; readonly tab: TabId };
 export interface Draft {
   readonly of: For;
   /** What the user knows that by. */
@@ -25,7 +25,7 @@ export interface Draft {
 export type Drafts = StoreApi<ReadonlyMap<string, Draft>>;
 export const newDrafts = (): Drafts => createStore<ReadonlyMap<string, Draft>>(() => new Map());
 
-export const keyOf = (of: For): string => ("ask" in of ? of.ask : "item" in of ? `${of.agent} ${of.rev} ${of.item}` : of.agent);
+export const keyOf = (of: For): string => ("ask" in of ? of.ask : "terminal" in of ? of.terminal : "item" in of ? `${of.agent} ${of.rev} ${of.item}` : of.agent);
 export const isEmpty = ({ chosen, text }: Draft): boolean => !chosen.length && !text.trim();
 export function change(drafts: Drafts, key: string, to: Draft | null): void {
   const all = new Map(drafts.getState());
@@ -42,6 +42,7 @@ export function allOver(drafts: Drafts): void {
 /** Whether the page still has the place where it was typed. */
 function isAsked({ confirmations, tabs, attention }: Views, of: For): boolean {
   if ("ask" in of) return confirmations?.[of.ask] !== undefined;
+  if ("terminal" in of) return tabs?.[of.terminal] !== undefined;
   const shows = tabs?.[of.tab]?.shows;
   if (shows?.kind !== "agent" || shows.agent !== of.agent) return false;
   if ("item" in of) return shows.action_items?.some(({ asked, rev }) => asked.item === of.item && rev === of.rev) ?? false;

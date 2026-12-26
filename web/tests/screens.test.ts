@@ -17,7 +17,7 @@ const isSorted = (places: number[]) => places.every((it, n) => it >= 0 && (n ===
 test("Now: who needs the user comes first, in the core's order, and each is answered in place", async () => {
   await onScreen({ isPhone: true }, async ({ hand, core }) => {
     assert.ok(isSorted(order(hand.text, "Needs you", "Session 2", "Session 3", "Session 4", "Working", "Session 1")), hand.text);
-    assert.doesNotMatch(hand.text, /Put away|Atlas/, "hidden, and on a page of its own");
+    assert.doesNotMatch(hand.root.find((it) => it.localName === "main")!.textContent, /Put away|Atlas/, "hidden, and on a page of its own");
     await hand.press(/^Blue/);
     assert.deepEqual(hand.last(), { type: "ask.answer", ask: "ask_1003", chosen: [1] });
     await hand.types("Your answer to Say more", " because ");

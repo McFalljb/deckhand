@@ -15,6 +15,7 @@
 #             could hide one
 #   lints     a crate without the workspace's lints
 # and what the domains of deckhand-core use of each other: scripts/check-rust-domains.py, whose head names its rules
+# and what once went wrong is written again: scripts/check-rust-lessons.py
 #
 #   scripts/check-rust-boundary.sh [ROOT]   ROOT: the tree to check (default: this one; the test,
 #                                           tests/check-rust-boundary-test.sh, passes a copy)
@@ -97,6 +98,7 @@ for manifest in crates/*/Cargo.toml; do
 done
 
 python3 -I "$scripts/check-rust-domains.py" || failed=1
+python3 -I "$scripts/check-rust-lessons.py" || failed=1
 
 [ $failed != 0 ] || echo "check-rust-boundary: ok"
 exit $failed

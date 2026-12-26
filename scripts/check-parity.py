@@ -80,7 +80,7 @@ RUNNER = "tests/parity"
 TRUNK = "feat/rust-core"
 # What a lane may not touch, because it would be judging itself; and what is told when it does.
 JUDGES = [INVENTORY, LOGIC, "scripts/check-parity.py", "scripts/parity_inventory.py"]
-TOLD = [PLAN, RUNNER]
+TOLD = [PLAN, RUNNER, "crates/deckhand-protocol/tests/v1", "crates/deckhand-sim/scenarios", "tests/fixtures.lock"]
 
 STATUSES = ("kept", "merged", "changed by plan", "legacy", "lost")
 FIELDS = {"id", "status", "lane", "v2", "into", "plan", "reason", "proposed", "progress", "test",
@@ -113,8 +113,8 @@ def said(row, field):
 # Every rule by name. The self-test plants a fault for each; --mutants switches each off to see that it does.
 RULES = """
 files.unreadable item.twice item.collision item.reworded item.two-answers item.no-row row.no-id row.twice row.for-nothing
-group.gone group.covers group.mixed behaviour.words behaviour.reworded approval.words row.field row.status row.lane
-row.progress row.proposed scene.files merged.target legacy.reason legacy.authority plan.place lost.unapproved logic.held-by done.no-test test.missing
+group.gone group.covers group.mixed behaviour.words behaviour.reworded approval.words row.field row.status row.lane row.command
+row.progress row.proposed scene.files merged.target legacy.reason legacy.authority plan.place lost.unapproved logic.held-by done.no-test test.missing test.gone
 test.no-pass test.no-v2-pass test.not-tied test.not-passed test.v1-reason test.v1-cases lane.unknown lane.open lane.judge lane.known lane.approves
 lane.group lane.removed lane.other lane.moved lane.reworded gate.question final.open final.not-frozen
 source.unreadable source.too-few source.new source.gone source.changed
@@ -235,12 +235,40 @@ def check_scenes(p, report):
             report.fault("scene.files", f"{file} is {row['lane']}'s, but its scenes are not: {', '.join(f'{s} ({lanes[s][0]})' for s in sorted(users))}")
 
 
+def written(root):
+    """has(test): whether its suite's own code still has a test of that name. Nothing is run, so this costs every check of the list
+    a second, and a test that somebody deletes or renames is missed at once, not when its lane is closed or at the release."""
+    root, words = pathlib.Path(root), {}
+
+    def code(files):
+        lines = (line for file in files if file.is_file() for line in file.read_text(errors="replace").splitlines())
+        # a comment that still speaks of it is no test
+        return {word for line in lines if not line.lstrip().startswith("//") for word in re.findall(r"\w+", line)}
+
+    def has(test):
+        suite, _, name = test[3:].partition("::")
+        if suite.startswith("web/"):
+            file = root / "web/tests" / suite[4:]
+            return file.is_file() and name in file.read_text()
+        if suite == "formal-smt":
+            file = root / "tests/formal/smt/run.mjs"
+            return file.is_file() and f"'{name.partition('::')[0]}'" in file.read_text()
+        if suite not in words:
+            words[suite] = code(f for top in ("crates", "window/crates") for f in sorted((root / top / suite).rglob("*.rs")))
+        return name.rpartition("::")[2] in words[suite]
+    return has
+
+
+COMMANDS = "schema/v2/commands.schema.json"
+
+
 def check_rows(p, report, ran, closing):
     """Each answer's own words: status, lane, plan, approvals and tests. ran: what the runners wrote.
     closing(row): whether this run is the one that lets it count as done, so its tests have to be in there."""
-    plan, parity, approved = Plan(p.plan), Scenarios(p), set()
+    plan, parity, approved, has = Plan(p.plan), Scenarios(p), set(), written(p.root)
     rows, owners = {r.get("id"): r for r in p.rows}, p.owners()
     ids = {i["id"] for i in p.items} | rows.keys()
+    commands = json.loads((pathlib.Path(p.root) / COMMANDS).read_text()).keys()
     for a in p.approvals:
         if not all(str(a.get(f, "")).strip() for f in ("id", "who", "date", "what")):
             report.fault("approval.words", f"an approval needs id, who, date and what: {a}")
@@ -251,6 +279,9 @@ def check_rows(p, report, ran, closing):
             report.fault("row.field", f"{who}: has no field {field}")
         if status not in STATUSES:
             report.fault("row.status", f"{who}: unknown status {status!r}")
+        for name in re.split(r",\s*", row.get("v2", "")) if str(who).startswith("command:") else ():
+            if re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", name) and name not in commands:
+                report.fault("row.command", f"{who}: v2 has no command {name} (yet). Say what does it now; who builds that one changes the row")
         if row.get("lane") not in plan.lanes:
             report.fault("row.lane", f"{who}: unknown lane {row.get('lane')!r}")
         if row.get("progress", "done") != "done":
@@ -298,7 +329,10 @@ def check_rows(p, report, ran, closing):
                     report.fault("test.no-v2-pass", f"{who}: {test} {why}")
             elif not re.fullmatch(r"v2:\S.*::\S.*", test):
                 report.fault("test.missing", f'{who}: {test} is not "parity:<scenario>#<step>" or "v2:<suite>::<name>"')
-            elif closing(row) and not ran.get(test):
+                continue
+            elif not has(test):
+                report.fault("test.gone", f"{who}: {test} isn't in the code any more. Name the test that shows this now; if there is none, write it, or the row is open again")
+            if test.startswith("v2:") and closing(row) and not ran.get(test):
                 report.fault("test.not-passed", f"{who}: {test} " + ("failed" if test in ran else "isn't among the results: --ran FILE"))
         if tests and v1 and not any(t.startswith("parity:") for t in tests):
             if not said(row, "no_v1_pass"):
@@ -705,6 +739,8 @@ cases = pathlib.Path(__file__).parent / "cases"
 print("\\n".join(f.stem for f in cases.iterdir()) if sys.argv[1] == "--list" else hashlib.sha256((cases / (sys.argv[2] + ".toml")).read_bytes()).hexdigest())
 """
 A_TEST = "v2:deckhand-core::it_works"
+CORE, WEB, SMT = "crates/deckhand-core/src/lib.rs", "web/tests/link.test.ts", "tests/formal/smt/run.mjs"
+CODE = {CORE: "#[test]\nfn it_works() {}\n#[test]\nfn it_fails() {}\nsays! { not_yet 7; }\n", WEB: "test('it says so', () => {});\n", SMT: "const SUITES = [\n  ['scope', scope],\n];\n"}
 A_CASE = '[[step]]\ndo = "stage it"\nsee = { "what is staged" = 1 }\n'
 A_STEP = "#stage it"
 RAN = """<testsuites><testsuite name="deckhand-core">
@@ -748,6 +784,9 @@ class Tree:
         real.approvals = [{"id": lost["id"], "who": "the user", "date": "2027-01-01", "what": "it may go"}]
         (at / "docs/plans").mkdir(parents=True)
         (at / "scripts").mkdir()
+        for path, text in {**CODE, COMMANDS: json.dumps(dict.fromkeys(json.loads((REPO / COMMANDS).read_text())))}.items():
+            (at / path).parent.mkdir(parents=True)
+            (at / path).write_text(text)
         (at / "ran.xml").write_text(RAN)
         (at / PLAN).write_text(real.plan)
         for judge in JUDGES[2:]:
@@ -905,6 +944,7 @@ def planted():
         # its words
         ("an unknown lane", set_(lane="W9-Z"), {}, [("row.lane", "unknown lane 'W9-Z'")]),
         ("an unknown status", set_(status="replaced"), {}, [("row.status", "unknown status 'replaced'")]),
+        ("a command that v2 hasn't got", lambda t, p: first(p, "kept", ids_from="command:").update(v2="tab.close, memory.log_nothing"), {}, [("row.command", "v2 has no command memory.log_nothing")]),
         ("a misspelled field", set_(reasn="x"), {}, [("row.field", "has no field reasn")]),
         ("a row with a pattern", set_(covers="logic:"), {}, [("row.field", "has no field covers")]),
         ("half done", set_(progress="almost"), {}, [("row.progress", 'progress is "done" or left out')]),
@@ -932,6 +972,11 @@ def planted():
         ("done without a test", set_(progress="done"), {}, [("done.no-test", "done without a test: ")]),
         ("a test in words", finished("tested by hand", **excuse), {}, [("test.missing", 'tested by hand is not "parity:<scenario>#<step>"')]),
         ("a v2 test", finished(A_TEST, **excuse), {}, []),
+        ("a web test and a proof", finished(["v2:web/link.test.ts::it says so", "v2:formal-smt::scope", "v2:formal-smt::scope::never::nobody"], **excuse), {}, []),
+        ("a v2 test that was renamed", both(finished(A_TEST, **excuse), edit(CORE, lambda s: s.replace("fn it_works", "/// `it_works` was here\nfn it_does_better"))), {}, [("test.gone", "it_works isn't in the code any more")]),
+        ("a v2 test of a crate that is gone", finished("v2:deckhand-other::it_works", **excuse), {}, [("test.gone", "deckhand-other::it_works isn't in the code")]),
+        ("a web test that was renamed", both(finished("v2:web/link.test.ts::it says so", **excuse), edit(WEB, lambda s: s.replace("so", "more"))), {}, [("test.gone", "it says so isn't in the code")]),
+        ("a proof that was taken out", both(finished("v2:formal-smt::scope", **excuse), edit(SMT, lambda s: s.replace("'scope'", "'scopes'"))), {}, [("test.gone", "formal-smt::scope isn't in the code")]),
         ("a kept row whose test never ran on v1", finished(A_TEST, v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1 nor the reason there is none")]),
         ("a blank for why it never ran on v1", finished(A_TEST, **{**excuse, "no_v1_pass": " "}), {}, [("test.v1-reason", "neither a pass on v1")]),
         ("a merged row whose test never ran on v1", finished(A_TEST, "merged", v1_cases=excuse["v1_cases"]), {}, [("test.v1-reason", "neither a pass on v1")]),
@@ -958,7 +1003,7 @@ def planted():
         ("a base from before there was a list", lambda t, p: None, {"lane": "W3-A", "base": "HEAD~1"}, [("no-base", "there is nothing to compare a lane with")]),
         ("a lane without results", in_lane(lambda t, p: None), {**lane, "ran": []}, [("test.not-passed", "it_works isn't among the results"), *USUAL]),
         ("results that can't be read", edit("ran.xml", lambda s: s[:-9]), lane, [("files.unreadable", "can't read the parity files")]),
-        ("a test nobody wrote", in_lane(lambda t, p: behaviour(p).update(test=A_TEST + "_too")), lane, [("test.not-passed", "it_works_too isn't among the results"), *USUAL]),
+        ("a test nobody wrote", in_lane(lambda t, p: behaviour(p).update(test=A_TEST + "_too")), lane, [("test.gone", "it_works_too isn't in the code any more"), ("test.not-passed", "it_works_too isn't among the results"), *USUAL]),
         ("an ignored test", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::not_yet")), lane, [("test.not-passed", "not_yet isn't among the results"), *USUAL]),
         ("a test that fails", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::it_fails")), lane, [("test.not-passed", "it_fails failed"), *USUAL]),
         ("the same test, failed on another machine", both(in_lane(lambda t, p: None), edit("ran.xml", lambda s: s.replace("</testsuite>", '<testcase name="it_works"><error/></testcase></testsuite>'))), lane, [("test.not-passed", "it_works failed"), *USUAL]),

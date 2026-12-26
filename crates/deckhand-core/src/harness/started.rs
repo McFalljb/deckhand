@@ -97,6 +97,19 @@ pub fn started(model: &Model, agent: AgentId) -> Option<&Started> {
     model.harness.started.get(&agent)?.runs.as_ref()
 }
 
+/// The program that it is about to run with: from its start until that runs.
+pub fn begins(model: &Model, agent: AgentId) -> Option<ChildKey> {
+    model.harness.started.get(&agent)?.begins.as_ref().map(|its| its.child)
+}
+/// Whether this one is known to have run, or nobody can tell.
+pub fn has_run(model: &Model, agent: AgentId, child: ChildKey) -> bool {
+    match model.harness.started.find(&agent) {
+        Some(Ok(row)) => row.runs.as_ref().is_some_and(|its| its.child == child),
+        Some(Err(_)) => true,
+        None => false,
+    }
+}
+
 /// Who can be at the conversation that a wish goes on with, and what can still run of the wish's own agent.
 #[derive(Debug, Default)]
 pub(super) struct Others {

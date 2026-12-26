@@ -112,7 +112,8 @@ says_to "Let \`sessions\` call \`activity\`"
 # ---- the boundary check, on a copy
 
 copy() {
-  rm -rf "$T/tree"; mkdir -p "$T/tree/window" "$T/tree/vendor/tree-sitter"
+  rm -rf "$T/tree"; mkdir -p "$T/tree/window" "$T/tree/vendor/tree-sitter" "$T/tree/tests"
+  cp -R "$ROOT/tests/fixtures.lock" "$ROOT/tests/readonly-corpus" "$ROOT/tests/import-v1" "$T/tree/tests/"
   cp -R "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" "$ROOT/rust-toolchain.toml" "$ROOT/crates" "$T/tree/"
   cp -R "$ROOT/vendor/tree-sitter/rust" "$T/tree/vendor/tree-sitter/" # (the root Cargo.toml's [patch] names it)
   cp "$ROOT/window/Cargo.lock" "$T/tree/window/"
@@ -198,10 +199,23 @@ echo "$FORK" >> window/src/os.rs
 echo 'const OLD = "PI_DESK_HOME";' > window/defaults/old.js
 echo 'const OLD: &str = "workspace.json";' >> window/src/os.rs
 echo 'const OLD: &str = "workspace.json";' >> crates/deckhand-serve/src/import_v1/mod.rs # the importer may
+cat >> crates/deckhand-serve/src/edge/mod.rs <<'RUST'
+fn f() { rustix::io::read(it, room); std::fs::copy(a, b); File::create(a); file.sync_all(); File::options().append(true); libc::waitid(it) }
+fn goes_on() { process::reset_signals(); goes(on) }
+fn does_right() { process::reset_signals_but(&[1]); process::ignore_broken_pipes(); }
+// std::fs::copy(a, b)
+const SAID: &str = "std::fs::copy(a, b)";
+#[cfg(test)] mod planted { fn f() { std::fs::copy(a, b); } #[test] #[ignore = "it fails"]
+#[ignore = "it fails"] fn it_fails() {} }
+RUST
+echo 'fn f(it: &str) { it.parse::<jiff::ZonedDateTime>() }' >> crates/deckhand-core/src/settings/mod.rs
+sed -i.bak 's/waitid/waits/' window/src/git/run.rs
+echo more >> tests/readonly-corpus/words.txt; rm tests/import-v1/box.py
 sed -i.bak '/^\[lints\]$/,/^workspace/d' crates/deckhand-os/Cargo.toml
 sed -i.bak 's/^deckhand-core\.workspace = true$/deckhand-core = { workspace = true, features = ["sim"] }/' crates/deckhand-serve/Cargo.toml
 sed -i.bak 's/^sim = \[\]$/&\ndefault = ["sim"]/' crates/deckhand-core/Cargo.toml
 cd "$ROOT"
+EDGE=crates/deckhand-serve/src/edge/mod.rs LIST='and the list in check-rust-lessons.py'
 says "one of each" "\
 sqlite: deckhand-cli leads to it
 appkit: deckhand-cli leads to it
@@ -223,6 +237,17 @@ modules: crates/deckhand-core/src/forgotten/mod.rs is declared in none of: crate
 modules: crates/deckhand-core/src/jobs/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-serve/src/edge/forgotten.rs is declared in none of: crates/deckhand-serve/src/edge/mod.rs crates/deckhand-serve/src/edge.rs
 domains: crates/deckhand-core/src/settings/mod.rs: \`settings\` uses \`toolset\`, which comes after it in \`domains!\` (tables.rs)
+raw-read: $EDGE has 1, $LIST says 0
+file-acts: $EDGE has 1, $LIST says 0
+waitid: $EDGE has 1, $LIST says 0
+waitid: window/src/git/run.rs has 0, $LIST still says 1
+program-copy: $EDGE has 1, $LIST says 0
+log-append: $EDGE has 1, $LIST says 0
+drive-flush: $EDGE has 1, $LIST says 0
+signals-pair: $EDGE has 1, $LIST says 0
+zoned-parse: crates/deckhand-core/src/settings/mod.rs has 1, $LIST says 0
+ignored: $EDGE has 1, $LIST says 0
+fixtures: not as tests/fixtures.lock says: tests/import-v1/box.py tests/readonly-corpus/words.txt
 lints: crates/deckhand-os/Cargo.toml lacks: [lints] workspace = true"
 
 # ---- Clippy: the core's list counts in the core only, the short one everywhere, the window included

@@ -16,6 +16,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+from rust_source import PUB, blank, end_of, read
+
 CORE = Path("crates/deckhand-core/src")
 # What the core may use of our other crates: it is data, or works only on what it is given. All else may read, write, lock,
 # connect or start something, and so may whatever is new.
@@ -45,42 +49,14 @@ def fail(rule, where, what, instead):
 
 # ---- the sources, as text
 
-NOT_CODE = re.compile(r"""//[^\n]*|/\*.*?\*/|\bb?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.[^']*|[^'\\])'""", re.S)
-PUB = r"\bpub\b\s*(?:\([^)]*\)\s*)?"
-
-
-def blank(text):  # (every line keeps its number)
-    return re.sub(r"[^\n]", " ", text)
-
-
-def end_of(code, at):
-    """Where the item ends that begins here: at its `;`, or at the end of its braces."""
-    depth = 0
-    for at in range(at, len(code)):
-        depth += (code[at] in "([{") - (code[at] in ")]}")
-        if depth < 0 or depth == 0 and code[at] in ";}":
-            return at + (depth == 0)
-    return len(code)
-
-
-def without_tests(code):
-    while test := re.search(r"#\[cfg\((all\()?test\b", code):
-        end = end_of(code, test.start())
-        code = code[: test.start()] + blank(code[test.start() : end]) + code[end:]
-    return code
-
-
 class Source:
     def __init__(self, file):
         self.file = file
         path = file.relative_to(CORE).with_suffix("").parts
         self.module = path[:-1] if path[-1] in ("mod", "lib") else path
         self.home = path[0]  # a domain, or another folder or file beside them
-        # (`sim` is the tests' own world for another crate's tests. No program that is released has it: src/lib.rs)
-        text = file.read_text(encoding="utf-8").replace('any(test, feature = "sim")', "test")
-        code = NOT_CODE.sub(lambda it: blank(it[0]), text)
-        self.test_modules = {(*self.module, name) for name in re.findall(rf"#\[cfg\(test\)\]\s*(?:{PUB})?mod\s+(\w+)\s*;", code)}
-        self.code = without_tests(code)
+        self.code, test_modules = read(file)
+        self.test_modules = {(*self.module, name) for name in test_modules}
         self.names = {}  # what this file calls something, and its path
         self.passed_on = []  # what others can name through it: where, and its path
         self.paths = []  # everything that it names: where, and its path

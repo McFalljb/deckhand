@@ -35,10 +35,12 @@ libc.workspace = true
 notify.workspace = true
 process-wrap.workspace = true
 quinn.workspace = true
+rusqlite.workspace = true
 rustix.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio-rustls.workspace = true
 tokio.workspace = true
 yamux.workspace = true
@@ -48,6 +50,5 @@ cc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

@@ -8,7 +8,7 @@ name: CI
 on:
   push:
     branches: [main, feat/rust-core]
-    paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md", "docs/plans/rust-core-parity.toml", "docs/plans/v1-*.json"]
+    paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md", "docs/plans/rust-core-parity.toml", "docs/plans/rust-core-rewrite.md", "docs/plans/v1-*.json"]
   pull_request:
   workflow_dispatch:
     inputs:

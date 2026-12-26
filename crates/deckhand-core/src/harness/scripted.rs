@@ -106,6 +106,7 @@ impl Harness for Scripted {
             Do::Model(model) => format!("{agent} has {model}"),
         };
         cx.model.probe.set("told", &what);
-        Ok(on::word(Duration::from_secs(1)))
+        // (a test says how it went with `Cx::end_of`, or lets the time go by)
+        Ok(on::end_of(&agent, Duration::from_secs(1)))
     }
 }

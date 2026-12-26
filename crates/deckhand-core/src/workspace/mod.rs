@@ -49,7 +49,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
     command::desk::{WorktreeGit, WorktreeWork},
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{ClientId, DeviceId, ProjectId, SessionId},
     number::Count,
     table::Table,
@@ -154,7 +154,7 @@ pub enum Held {
     Shown,
 }
 /// The folder that a session is in. `alone`: it was opened by itself, and belongs to no project.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenIn {
     pub folder: Place,
     pub project: Option<ProjectId>,
@@ -391,6 +391,15 @@ pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<Proje
 pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
     model.workspace.project(project).map(|it| &it.folder)
 }
+/// Whether an agent may work here (a real place) for a session that works there: in its folder, in its project, or in another
+/// checkout of that.
+pub fn is_part_of(model: &Model, of: &OpenIn, place: &Place) -> Result<(), Refusal> {
+    let it = &model.workspace;
+    let project = of.project.and_then(|project| folder_of(model, project).ok());
+    let checkouts = project.into_iter().flat_map(|project| it.others_of(model.engine.homes(), project)).map(|it| &it.folder);
+    let is_in = [Some(&of.folder), project].into_iter().flatten().chain(checkouts).any(|folder| it.real_name(folder).way_to(place).is_some());
+    if is_in { Ok(()) } else { Err(Refusal::new(ErrorCode::OutsideProject, "An agent works in the project of its session, or in a checkout of that. Start it there.")) }
+}
 /// The folder of an open session.
 pub fn worked_in(model: &Model, session: SessionId) -> Option<&Place> {
     model.workspace.open.get(&session).map(|it| &it.folder)
@@ -440,6 +449,10 @@ pub fn is_here(model: &Model, project: ProjectId) -> bool {
 /// Every project of which somebody knows what stands for it, listed or not.
 pub fn mains(model: &Model) -> impl Iterator<Item = (ProjectId, &Place)> {
     model.workspace.projects.iter().filter_map(|(id, it)| Some((*id, it.main.as_ref()?)))
+}
+/// Where chats run, that are in no project.
+pub fn chats(model: &Model) -> Option<&Place> {
+    model.workspace.own.iter().find(|((of, _), ())| *of == Held::Chats).map(|((_, folder), ())| folder)
 }
 /// The project that has this very folder.
 pub fn project_at(model: &Model, folder: &Place) -> Option<ProjectId> {
@@ -536,6 +549,9 @@ impl Workspace {
         if readonly {
             self.own.insert((Held::ReadOnly, folder), ());
         }
+    }
+    pub(crate) fn knows_session(&self, session: SessionId) -> bool {
+        self.open.get(&session).is_some()
     }
     /// As if its project had been removed.
     pub(crate) fn forbid(&mut self, folder: &Place) {

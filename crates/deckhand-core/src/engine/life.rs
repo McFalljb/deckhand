@@ -391,6 +391,19 @@ impl Life {
         };
         self.refused(id, why);
     }
+    /// A domain ends it, in its own words. What acts isn't ended like that: it is only stopped.
+    pub fn end_with(&mut self, id: u64, why: Refusal, now: Moment, io: &mut dyn Io) {
+        let Some(wait) = self.waits.get(&id) else { return };
+        match wait.on {
+            Held::Part => {}
+            Held::Running(_) | Held::Call { .. } if wait.effect > Effect::Looks => self.stop(id, why, now, io),
+            Held::Running(slot) => {
+                io.cancel(slot);
+                self.came(id, Err(why));
+            }
+            _ => self.came(id, Err(why)),
+        }
+    }
     /// The engine ends it, and not whoever was to do it.
     pub fn refused(&mut self, id: u64, why: Refusal) {
         self.because(self.waits.get(&id).and_then(|wait| wait.of), &why);

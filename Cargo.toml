@@ -89,6 +89,7 @@ unsafe_op_in_unsafe_fn = "deny"
 disallowed_macros = "deny"
 disallowed_methods = "deny"
 disallowed_types = "deny"
+ignore_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 
 # Enough for a backtrace's lines, not for a debugger's variables: a smaller `target` in every worktree.

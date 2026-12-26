@@ -484,7 +484,7 @@ impl Tried {
         // The core starts anew. What is stored is right, so nothing is changed, nothing covers anything, and nobody else is there: who
         // comes then has what the window has.
         let (_, window) = &state.whole.sights[0];
-        let stored = Session { atlas: state.tabs.atlas, layout: state.whole.layout.clone(), shown: window.panes.clone() };
+        let stored = Session { atlas: state.tabs.atlas, works_in: None, unkept: false, layout: state.whole.layout.clone(), shown: window.panes.clone() };
         assert_eq!(All::default().mended(&stored, &state.tabs, &mut Next(20)), stored);
         (self.steps, self.orders) = (self.steps + 1, self.orders + orders);
         if goes_on {

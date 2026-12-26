@@ -217,8 +217,9 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     let rows = &mut cx.model.probe.rows;
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
     let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
-        // (what the news before this one said had it let go of)
-        return assert!(cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
+        // (what the news before this one said had it let go of, or it is one of `sessions`)
+        let is_an_agents = matches!(whose, launch::Owner::Tab(tab) if cx.model.sessions.tab(*tab).is_ok_and(|tab| tab.agent.is_some()));
+        return assert!(is_an_agents || cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
     };
     assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
     let goes = match (news, name.strip_prefix("next.")) {
@@ -261,6 +262,11 @@ pub fn begin_to_open(cx: &mut Cx<'_>, url: &str, then: &str) -> Result<(), Refus
 }
 fn a_new_file(to: &str, text: &str) -> Save {
     Save { to: Place::new(to).unwrap(), text: text.as_bytes().into(), instead_of: OnDisk::Nothing(DiskHasNothing {}), within: None }
+}
+/// Whatever a script waits for ends with this, if the rest of it is this.
+pub fn ends_with(cx: &mut Cx<'_>, rest: &str, why: &Refusal) {
+    cx.end_with(why, |step: &Rest<String>| step.0.contains(rest));
+    cx.end_with(why, |step: &Rest<deckhand_protocol::json::Typed>| step.0.contains(rest));
 }
 pub fn does(cx: &mut Cx<'_>, script: &str) {
     run(cx, script).map(drop).expect("nobody hears of a refusal");
@@ -604,7 +610,7 @@ impl Work for Sees {
 }
 
 #[derive(Debug, PartialEq)]
-struct Looks(String);
+pub struct Looks(pub String);
 impl Work for Looks {
     type Made = String;
     const POOL: Pool = Pool::Files;

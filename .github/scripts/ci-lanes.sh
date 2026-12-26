@@ -38,7 +38,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in
-        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
+        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|docs/plans/rust-core-rewrite.md|tests/agy-sqlite/*|tests/authority/*|tests/codex-zst/*|tests/credential-paths/*|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
         window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
       esac
       # the core that the web client's tests talk to (`deckhand-sim stand-in`): the crates it is built from, and

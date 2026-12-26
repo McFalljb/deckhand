@@ -10,12 +10,11 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{SessionId, TabId},
     policy::Reach,
-    text::Line,
 };
 
 use crate::{
     engine::{Cx, Handle, Outcome, Step, Warning, on},
-    model::place::Place,
+    model::place::{Place, Words},
     sessions::{self, Change, Front, Kind, Side, Tab, To},
     workspace::{self, Does, Finds, For, InCheckout, IsIn},
 };
@@ -87,9 +86,9 @@ impl Step for Opens {
         let tab = open.unwrap_or_else(|| cx.new_id());
         if open.is_none() {
             let is_own = workspace::worked_in(cx.model, session).is_some_and(|folder| checkout.top.way_to(folder).is_some());
-            let title = if is_own { Line::cleaned("Changes") } else { Line::cleaned(&format!("Changes · {}", checkout.folder.name())) };
+            let title = if is_own { Words::new("Changes") } else { Words::new(&format!("Changes · {}", checkout.folder.name())) };
             let front = if is_shown { Front::Shown } else { Front::Behind };
-            let row = Tab { session, title, child: None, kind: Kind::Changes, stays: false };
+            let row = Tab { session, title, child: None, kind: Kind::Changes, stays: false, agent: None };
             sessions::change(cx, session, Change::New { tab, row, to: To::Side(Side::Files), front, preview: false })?;
             cx.model.viewer.changes.insert(tab, checkout.clone());
         } else if is_shown {

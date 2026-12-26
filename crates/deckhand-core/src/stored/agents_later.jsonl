@@ -1,0 +1,2 @@
+["agt_1",{"restarts":true,"which":{"kind":"changed","harness":"claude","offer":"version"},"by":{"kind":"user_here"},"yes":false,"loses":true,"warned":[5],"begun":true}]
+["agt_2",{"restarts":false,"which":{"kind":"one","agent":"agt_2"},"by":{"kind":"script"}}]

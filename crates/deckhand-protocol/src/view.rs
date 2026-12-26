@@ -381,7 +381,7 @@ wire! {
 
     pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit: Exit }
     /// `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
-    /// (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
+    /// (`HarnessOffer`) are for it, and one without `offer` that waits until it is idle because somebody said so. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.
     pub struct AgentTab { agent: AgentId ; needs: Vec<AgentNeed>, held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
     /// `compared_with`: what a `diff` compares the text with.
     pub struct DocTab { view: DocView, path: FileArg ; doc: DocId, compared_with: CompareWith }
@@ -397,7 +397,7 @@ wire! {
     /// `restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of
     /// Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
     /// harness it is.
-    pub struct AgentNeed { offer: OfferKind, restart: bool, state: NeedState ; runs: Line }
+    pub struct AgentNeed { restart: bool, state: NeedState ; offer: OfferKind, runs: Line }
 }
 args! {
     /// The window says it of a page in `tab.report`, and the core everybody else. `doing`: what the agent does there,
@@ -445,6 +445,8 @@ choice! {
         FailedToStart,
     }
     pub enum BannerKind {
+        /// It couldn't be started, and isn't tried again by itself. The text says why.
+        NotStarted,
         /// Its version is too old for Deckhand. `view.start` has what installs a newer one.
         TooOld,
         /// Its account is at its limit, `until` then.

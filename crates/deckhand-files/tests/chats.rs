@@ -167,6 +167,27 @@ fn a_chat_goes_on_after_any_line() {
     assert_eq!(Indexer::of_state("{\"another\": 1}"), None);
 }
 
+/// Whatever stands between two lines and is none: the rest is there as if it weren't.
+#[test]
+fn a_broken_line_costs_only_itself() {
+    for harness in FOUR {
+        let lines: Vec<String> = same_chat(harness).iter().map(ToString::to_string).collect();
+        let half = &lines[1][..lines[1].floor_char_boundary(lines[1].len() / 2)];
+        for broken in [half.as_bytes(), &lines[1].as_bytes()[1..], b"not json", b"[]", b"{}", b"\xff\xfe\0", b"{\"type\": 7}"] {
+            let (mut indexer, mut pieces) = (Indexer::new(harness, 1, None), vec![]);
+            for (n, line) in lines.iter().enumerate() {
+                // (Codex's file begins with its own line, or it is none of its)
+                if n > 0 {
+                    indexer.line(broken, &mut pieces);
+                }
+                indexer.line(line.as_bytes(), &mut pieces);
+            }
+            let (whole, wanted) = read(harness, &same_chat(harness));
+            assert_eq!((indexer.reader().about(), pieces), (whole.reader().about(), wanted), "{harness:?}: {}", String::from_utf8_lossy(broken));
+        }
+    }
+}
+
 #[test]
 fn a_chat_has_the_title_that_says_most() {
     let title = |harness, lines: &[Value]| read(harness, lines).0.reader().title().map(ToString::to_string);

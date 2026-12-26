@@ -84,6 +84,8 @@ disallowed-methods = [
   # The machine's time zone files
   { path = "jiff::Timestamp::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
   { path = "jiff::ZonedDateTime::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::ZonedDateTime::strptime", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
+  { path = "jiff::fmt::temporal::DateTimeParser::parse_zoned_datetime", reason = "the time zone files are the machine's: `parse_zoned_datetime_with` and `TimeZoneDatabase::bundled`" },
   { path = "jiff::civil::Date::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
   { path = "jiff::civil::DateTime::in_tz", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },
   { path = "jiff::tz::TimeZone::get", reason = "the time zone files are the machine's: take a `TimeZone` as an input, or `TimeZoneDatabase::bundled`" },

@@ -48,7 +48,6 @@ BY_PLACE = {"<name>.log": ("window/crates/deckhand-app-tab/src/view.rs:", "data/
             "<name>.txt": ("window/src/script_host.rs:", None)}  # tree_dump: only a test asks for it, in a folder it names
 # Files of the fixture that no table names, and why that is right.
 UNNAMED = {
-    "data/{core,instance}.lock": "§4.4 step 1: the importer takes them",
     "data/{jobs,services}/*/run.lock": "§4.5: held while one runs",
     "data/jobs/scheduler.log": "§4.2, in v2's column: the same file",
     "data/run/{core,holder,diagnostics}.log": "§4.3 says only: logs",

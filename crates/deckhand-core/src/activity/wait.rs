@@ -305,7 +305,7 @@ impl Step for Waits {
         }
         Ok(answer(cx, self.reader, self.request)?.into())
     }
-    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp) {
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
         if cx.model.activity.waits.get(&self.reader).is_some_and(|open| open.request == self.request) {
             cx.model.activity.waits.remove(&self.reader);
             if let Reader::Agent(agent) = self.reader {

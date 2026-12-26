@@ -169,6 +169,9 @@ impl From<String> for Instead {
 /// The lock that a core has for its whole life. `None`: there is another one.
 pub fn the_lock(data: &Path) -> Result<Option<File>, String> {
     Cores::of(data).make()?;
+    if places::close_to_others(data)? {
+        logs::say("others could enter Deckhand's own folder in the data folder. Now they can't any more");
+    }
     lock::be_the_one(&places::data_v2(data))
 }
 

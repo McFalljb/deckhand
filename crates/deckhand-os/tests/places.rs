@@ -225,6 +225,26 @@ fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
     }
 }
 
+#[test]
+fn others_cant_enter_what_is_deckhands_own() {
+    let (_guard, home) = home();
+    let (data, v2) = (home.join("data"), home.join("data/v2"));
+    assert!(close_to_others(&data).is_err(), "there is none");
+    Cores::of(&data).make().unwrap();
+    assert_eq!(close_to_others(&data), Ok(false));
+    for open in [0o755, 0o701, 0o770] {
+        fs::set_permissions(&v2, fs::Permissions::from_mode(open)).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((close_to_others(&data), mode(&v2), close_to_others(&data)), (Ok(true), 0o700, Ok(false)));
+        assert_eq!(mode(&data), 0o755, "that one is the user's business");
+    }
+    fs::rename(&v2, home.join("elsewhere")).unwrap();
+    fs::set_permissions(home.join("elsewhere"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(home.join("elsewhere"), &v2).unwrap();
+    assert!(close_to_others(&data).unwrap_err().contains("a folder of yours"));
+    assert_eq!(mode(&home.join("elsewhere")), 0o755, "nothing is changed behind a link");
+}
+
 const ONE: &str = "1.0-00000000000a";
 const TWO: &str = "2.0-beta-00000000000b";
 const THREE: &str = "3.0-00000000000c";

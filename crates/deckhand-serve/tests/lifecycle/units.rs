@@ -160,14 +160,16 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
 /// What the unit's `ExecStart` says.
 fn start_the_unit(data: &Path) {
     let system = system(data);
-    let run = places::run_folder(data, &system.account.unwrap().home);
+    let run = places::folders(&system.account.unwrap().home).unwrap().run;
     let nothing = fs::File::options().read(true).write(true).open("/dev/null").unwrap();
     let unit = Start {
         program: &Cores::of(data).program(places::CURRENT, places::CORE),
         arguments: &["serve".as_ref(), "--run".as_ref(), run.as_ref(), "--data".as_ref(), data.as_ref()],
         environment: &[("BY", "the unit".as_ref())],
+        folder: Path::new("/"),
         input: nothing.as_fd(),
         output: nothing.as_fd(),
+        errors: nothing.as_fd(),
     }
     .alone()
     .unwrap();

@@ -198,7 +198,7 @@ impl Kids {
             }
             let Some(process) = kid.process else { continue };
             // (an error: it isn't there any more)
-            let has_ended = if kid.ours { process::has_ended(process).unwrap_or(true) } else { told || process::life(process, kid.born) == Life::Ended };
+            let has_ended = if kid.ours { process::ended(process).map_or(true, |exit| exit.is_some()) } else { told || process::life(process, kid.born) == Life::Ended };
             if has_ended {
                 return Some(key);
             }

@@ -93,7 +93,7 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
     }
     drop(alone); // (what follows is the same for every version, and systemd may take its time)
 
-    let own_home = system.home_of(data);
+    let own_home = system.own(data).ok().map(|(home, _)| home);
     if let Some(home) = own_home.filter(|home| places::has_two_data_folders(home)) {
         let [new, old] = places::data_folders(home);
         let (other, why) = if data == old { (new, "something of Deckhand's still runs in it") } else { (old, "nothing of Deckhand's runs in the other one") };

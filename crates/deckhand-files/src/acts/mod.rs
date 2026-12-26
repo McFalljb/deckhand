@@ -39,7 +39,7 @@ pub use rustix::io::Errno;
 pub use self::{
     copy::Copied,
     drive::{Bin, Drive, Open, Was, Whole},
-    look::{Entry, Found, Inside, Item, Listed, Reach},
+    look::{Entry, Found, Inside, Item, Listed, Page, Reach},
     make::New,
     trash::InTrash,
 };

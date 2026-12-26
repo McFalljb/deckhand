@@ -152,6 +152,20 @@ fn main_of(files: &mut dyn Files, common: &Place) -> Result<Option<Place>, Refus
     }
 }
 
+/// What stands for this real folder in the main checkout of its repository, or itself: as `Workspace::main_of` has it once somebody looked.
+pub fn stands_for(files: &mut dyn Files, folder: &Place) -> Result<Option<Place>, Refusal> {
+    let Some((top, common)) = belongs(files, folder)? else { return Ok(Some(folder.clone())) };
+    if within(&top, ".git") == common {
+        return Ok(Some(folder.clone()));
+    }
+    let main = match main_of(files, &common)? {
+        Some(main) => checkout(files, main, &common, None)?.folder,
+        // (those of a repository without a main one come together where that is itself)
+        None => common,
+    };
+    Ok(top.way_to(folder).and_then(|way| main.inside(way)))
+}
+
 /// The repository that this real folder is a checkout of, if both sides say so.
 pub fn checkout_of(files: &mut dyn Files, top: &Place) -> Result<Option<Place>, Refusal> {
     let git = within(top, ".git");

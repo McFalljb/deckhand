@@ -50,8 +50,8 @@ impl Rig {
     pub fn at_home() -> Self {
         Self::with(|root| {
             let home = root.join("home");
-            let data = places::data_folder(&home);
-            (data.clone(), places::run_folder(&data, &home))
+            let own = places::folders(&home).unwrap();
+            (own.data, own.run)
         })
     }
     pub fn with(place: impl FnOnce(&Path) -> (PathBuf, PathBuf)) -> Self {

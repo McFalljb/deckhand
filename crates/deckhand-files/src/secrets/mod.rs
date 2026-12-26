@@ -49,6 +49,19 @@ pub fn hidden(text: &str) -> Cow<'_, str> {
     if found.is_empty() { text } else { Cow::Owned(replaced(&text, 0, &found)) }
 }
 
+/// [`hidden`], and mail addresses, too: for what Deckhand keeps of somebody's chats and notes, or gives a model of them. As in v1,
+/// also what only looks like one, such as `git@example.com`.
+pub fn hidden_with_addresses(text: &str) -> Cow<'_, str> {
+    /// (no `\b`: an address can stand right after a letter of another alphabet)
+    static ADDRESS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").expect("a pattern of ours"));
+    const WORD: &str = concat!("[REDA", "CTED EMAIL]");
+    let text = hidden(text);
+    match ADDRESS.replace_all(&text, WORD) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(clean) => Cow::Owned(clean),
+    }
+}
+
 /// The same for what somebody typed for an agent, and a title that was made of it: there one is told in words, too, like *my password is
 /// hunter2*. **Not for any other text:** in what a program prints, *the token is missing* has to stay readable.
 pub fn hidden_in_a_prompt(text: &str) -> Cow<'_, str> {

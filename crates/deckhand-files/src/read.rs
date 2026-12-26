@@ -8,6 +8,7 @@ use std::{
     fmt,
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
+    os::unix::fs::FileExt,
     os::{
         fd::{AsFd, BorrowedFd},
         unix::fs::MetadataExt,
@@ -252,6 +253,22 @@ impl Opened {
         }
         Ok(contents.bytes)
     }
+}
+
+/// At most `most` bytes of an open file from this one on. Fewer only at its end.
+pub fn part(file: &File, from: u64, most: usize) -> Result<Vec<u8>, ReadError> {
+    let mut bytes = vec![0; most.min(usize::try_from(file.metadata()?.len().saturating_sub(from)).unwrap_or(most))];
+    let mut read = 0;
+    while read < bytes.len() {
+        match file.read_at(&mut bytes[read..], from + read as u64) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+            Err(why) => return Err(why.into()),
+        }
+    }
+    bytes.truncate(read);
+    Ok(bytes)
 }
 
 /// Deckhand's own file, whole. `None` if there is none.

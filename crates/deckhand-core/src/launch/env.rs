@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::engine::tokens::{SOCKET, TOKEN};
+use deckhand_protocol::environment::{is_claudes, is_in, is_ours};
 
 /// The user's own environment, as their login shell has it.
 pub type UsersOwn = BTreeMap<String, String>;
@@ -29,60 +29,10 @@ const PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// Which terminal Deckhand itself was started from.
 const TERMINALS: [&str; 11] = ["TERM", "COLORTERM", "STY", "TERM_PROGRAM*", "LC_TERMINAL*", "TMUX*", "KITTY_*", "GHOSTTY_*", "ITERM_*", "WEZTERM_*", "VTE_*"];
-/// What a running Claude Code tells the programs that it starts: which session they are in, and how to reach it.
-const CLAUDES: [&str; 11] = [
-    "CLAUDECODE",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_PID",
-    "CLAUDE_CODE_SSE_PORT",
-    "CLAUDE_CODE_BRIDGE_SESSION_ID",
-    "CLAUDE_CODE_REMOTE_SESSION_ID",
-    "CLAUDE_JOB_DIR",
-    "CLAUDE_CODE_SESSION_*",
-    "CLAUDE_CODE_MESSAGING_*",
-];
-/// What Deckhand sets for its own, and an earlier one did. **Exactly these:** the user can have a `DECKHAND_…` of their own.
-const OURS: [&str; 28] = [
-    SOCKET,
-    TOKEN,
-    "DECKHAND_CONTROL_TOKEN",
-    "DECKHAND_SHOTS_DIR",
-    "DECKHAND_CLAUDE_TOKEN",
-    "DECKHAND_CLAUDE_TAB",
-    "DECKHAND_CLAUDE_ACCOUNT",
-    "DECKHAND_CLAUDE_READONLY",
-    "DECKHAND_CLI",
-    "DECKHAND_CODEX_ACCOUNT",
-    "DECKHAND_COPILOT_SESSION",
-    "DECKHAND_STATUSLINE_USER",
-    "DECKHAND_STATUSLINE_DEPTH",
-    "DECKHAND_APP",
-    "DECKHAND_NOTES_DIR",
-    "DECKHAND_EXPECT_CWD",
-    "DECKHAND_EXPECT_DEV_INO",
-    "DECKHAND_JOB",
-    "DECKHAND_RUN",
-    "DECKHAND_RUN_DIR",
-    "DECKHAND_SCHEDULED_AT",
-    "DECKHAND_STEPS_DIR",
-    "DECKHAND_PREV",
-    "DECKHAND_NO_TOOLS",
-    "DECKHAND_AGY_MANAGED_ONLY",
-    "DECKHAND_GUI_LAUNCH",
-    "PI_KIT_READONLY",
-    "PI_KIT_NOTES_DIR",
-];
-
-/// Whether a list has this name. One that ends in `*` stands for all that begin so.
-fn is_in(names: &[&str], name: &str) -> bool {
-    names.iter().any(|it| it.strip_suffix('*').map_or(*it == name, |begins| name.starts_with(begins)))
-}
 
 /// All of a program's environment. `own` is what `launch` gives it, and nobody else can.
 pub(super) fn of(users: &UsersOwn, env: Env, own: BTreeMap<&str, String>) -> BTreeMap<String, String> {
-    let users_have = |name: &str| users.get(name).filter(|_| !is_in(&CLAUDES, name) && !is_in(&OURS, name)).cloned();
+    let users_have = |name: &str| users.get(name).filter(|_| !is_claudes(name) && !is_ours(name)).cloned();
     let is_for_user = env.is_for == For::User;
     let mut all = BTreeMap::new();
     match env.is_for {
@@ -119,6 +69,8 @@ pub(super) fn of(users: &UsersOwn, env: Env, own: BTreeMap<&str, String>) -> BTr
 
 #[cfg(test)]
 mod tests {
+    use deckhand_protocol::environment::{CLAUDES, OURS, TOKEN};
+
     use super::*;
 
     fn map(all: &[(&str, &str)]) -> UsersOwn {

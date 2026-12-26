@@ -364,7 +364,7 @@ impl Launch<'_> {
         let lowered: Vec<&OsStr> =
             files.iter().flat_map(|files| ["-c", "ulimit -S -n \"$0\"; exec \"$@\"", files]).map(OsStr::new).chain([program.as_os_str()]).chain(arguments.iter().copied()).collect();
         let (program, arguments) = if files.is_some() { (Path::new("/bin/sh"), &lowered[..]) } else { (program, arguments) };
-        Start { program, arguments, environment: &environment, input: nothing.as_fd(), output: output.as_fd() }.alone()
+        Start { program, arguments, environment: &environment, folder: Path::new("/"), input: nothing.as_fd(), output: output.as_fd(), errors: output.as_fd() }.alone()
     }
 
     /// An error: no such program runs.

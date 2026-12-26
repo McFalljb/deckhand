@@ -1,0 +1,848 @@
+//! The memory's index: a chat goes in by steps, and everybody finds in it what they may see, and nothing more.
+
+use deckhand_files::{
+    secrets::hidden_with_addresses,
+    sqlite::memory::{Chat, ChatRef, Filter, Index, Keeps, Listed, MADE_BY, Own, Owner, Root, Sees, SignIn, SoFar, Stamp, Step, Those, What},
+    sqlite::query::QueryLimits,
+    transcript::{Clean, Harness, Indexer, Piece, Said, Work, antigravity},
+};
+use proptest::prelude::*;
+use serde_json::json;
+use std::{collections::BTreeSet, path::Path, time::Duration};
+
+const DAY: i64 = 86_400;
+const NANOS: i64 = 1_000_000_000;
+const LIMITS: QueryLimits = QueryLimits { sql_bytes: 4096, value_bytes: 8192, columns: 32, depth: 24, selects: 4, steps: 500_000, rows: 1000, bytes: 1 << 20, memory: 64 << 20 };
+
+fn sign_in(harness: Harness, account: &str) -> SignIn {
+    SignIn { harness, folder: Some(account.to_owned()).filter(|it| !it.is_empty()) }
+}
+fn root(harness: Harness, account: &str) -> Root {
+    Root { sign_in: sign_in(harness, account), folder: format!("{account}/{}", harness.name()) }
+}
+fn file(root: &Root, conversation: &str, written: i64) -> Listed {
+    let path = format!("{}/{conversation}.jsonl", root.folder);
+    // (the inode follows from the path, so that no two have the same)
+    let id = path.bytes().fold(7u64, |id, byte| id.wrapping_mul(31).wrapping_add(byte.into())) >> 1;
+    Listed { path, stamp: Stamp { disk: 1, file: id, size: 100, written: written * NANOS }, conversation: conversation.into(), parent: None }
+}
+fn chat(conversation: &str, owner: Option<Owner>, ended: i64) -> Chat {
+    Chat {
+        conversation: conversation.into(),
+        owner,
+        title: Some(format!("title {conversation}").into()),
+        model: "anthropic/Opus-4".into(),
+        role: Clean::default(),
+        started: ended - 5,
+        ended,
+        turns: 2,
+        work: Work::default(),
+    }
+}
+fn fails(calls: u64) -> Work {
+    Work { failed_calls: Some(calls), ..Work::default() }
+}
+fn piece(what: Said, turn: u32, at: i64, text: &str) -> Piece {
+    Piece { what, turn, at, text: text.into(), is_open: false }
+}
+fn project(name: &str) -> Owner {
+    Owner::Project(format!("/{name}"))
+}
+/// All of it in one step.
+fn whole(root: i64, file: &Listed, chat: Chat, pieces: Vec<Piece>) -> Step {
+    let so_far = SoFar { stamp: file.stamp, at: file.stamp.size, ends: vec![0; 64], reader: "{}".into() };
+    Step { root, file: file.clone(), begins: true, is_end: true, so_far, chat: Some(chat), pieces }
+}
+const ALL: Keeps = Keeps { since: 0, pieces: u64::MAX };
+/// What a round does with these folders, which are all that there are and have nothing else in them. `with`: what is said in a chat. Which
+/// it has read, by their paths.
+fn round(index: &mut Index, folders: &[(&Root, &[Listed])], keeps: Keeps, mut with: impl FnMut(&str, &SignIn) -> (Chat, Vec<Piece>)) -> Vec<String> {
+    let named: Vec<Root> = folders.iter().map(|(root, _)| (*root).clone()).collect();
+    let checked = |index: &Index| index.check().unwrap();
+    let since = index.begins(&named, &keeps, false).unwrap();
+    checked(index);
+    let mut behind = vec![];
+    for (root, files) in folders {
+        let (id, mut seen) = (index.root(root, &root.folder).unwrap().unwrap(), BTreeSet::new());
+        for file in *files {
+            let (known, is_behind) = index.listed(id, file, since).unwrap();
+            seen.extend(known);
+            behind.extend(is_behind.then_some((id, file, &root.sign_in)));
+        }
+        while index.lets_go(id, &seen).unwrap() {}
+        checked(index);
+    }
+    behind.sort_by_key(|(_, file, _)| std::cmp::Reverse(file.stamp.written));
+    for (id, file, sign_in) in &behind {
+        let (chat, pieces) = with(&file.conversation, sign_in);
+        assert!(index.takes(&[whole(*id, file, chat, pieces)], since).unwrap());
+        checked(index);
+    }
+    let since = index.since(&keeps).unwrap();
+    while index.sweeps(since, 250).unwrap() {
+        checked(index);
+    }
+    behind.into_iter().map(|(_, file, _)| file.path.clone()).collect()
+}
+fn found(index: &Index, sees: &Sees, words: &[&str], filter: &Filter) -> Vec<(String, u32)> {
+    index.search(sees, words, filter, 0, 100).unwrap().into_iter().map(|hit| (hit.chat.unwrap().conversation, hit.turn)).collect()
+}
+/// In so many chats, as far as they see.
+fn finds(index: &Index, sees: &Sees, word: &str) -> usize {
+    found(index, sees, &[word], &Filter::default()).len()
+}
+fn listed(index: &Index, sees: &Sees, filter: &Filter) -> Vec<String> {
+    index.chats(sees, filter, 0, 100).unwrap().into_iter().map(|chat| chat.conversation).collect()
+}
+fn all_listed(index: &Index, sees: &Sees) -> Vec<String> {
+    listed(index, sees, &Filter::default())
+}
+fn of_account(account: &str) -> Sees {
+    Sees { sign_ins: Those::These(vec![sign_in(Harness::Claude, account)]), ..Sees::everything() }
+}
+fn of_project(name: &str) -> Sees {
+    Sees { speech: Those::These(vec![project(name)]), ..Sees::everything() }
+}
+
+#[test]
+fn a_chat_is_found_by_its_words_and_opened_by_any_name_it_had() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    round(&mut index, &[(&pi, &[file(&pi, "one", 10), file(&pi, "two", 20)])], ALL, |name, _| {
+        let pieces = vec![piece(Said::ByUser, 1, 10, "why does ranking fail"), piece(Said::Call, 1, 11, "bash: cargo test ranked"), piece(Said::ByAgent, 2, 12, name)];
+        (chat(name, Some(project("p")), if name == "one" { 10 } else { 20 }), pieces)
+    });
+    let sees = Sees::everything();
+    // one hit of each chat, also by its title, its stem and in any case; and what is in nothing
+    assert_eq!(finds(&index, &sees, "Rank"), 2);
+    assert_eq!(found(&index, &sees, &["two", "nothing"], &Filter::default())[0].0, "two");
+    assert_eq!(index.nowhere(&sees, &["rank", "nothing", "\"", "title"]).unwrap(), ["nothing", "\""]);
+    assert_eq!(found(&index, &sees, &[], &Filter::default()), []);
+    // (an empty one is no word)
+    assert_eq!((finds(&index, &sees, ""), found(&index, &sees, &["", "two"], &Filter::default()).len(), index.nowhere(&sees, &["", "nothing"]).unwrap()), (0, 1, vec!["nothing".into()]));
+    // what a query means to SQLite is only a word here
+    for words in ["ranking NOT fail", "*", "body : x", "NEAR(a b)", "a\0b", "\"\""] {
+        index.search(&sees, &[words], &Filter::default(), 0, 5).unwrap();
+    }
+    let hit = &index.search(&sees, &["cargo"], &Filter::default(), 0, 5).unwrap()[0];
+    assert_eq!((hit.what, hit.owner.clone(), &*hit.text, hit.title.is_some()), (What::Call, Some(project("p")), "bash: cargo test ranked", true));
+    // pages
+    let page = |skip| index.search(&sees, &["rank"], &Filter::default(), skip, 1).unwrap().into_iter().map(|hit| hit.chat.unwrap().conversation).collect::<Vec<_>>();
+    assert!(page(0) != page(1) && page(1).len() == 1 && page(2).is_empty());
+    assert_eq!(all_listed(&index, &sees), ["two", "one"]);
+    // by its name, and by what v1 called it: the first 16 digits of the SHA-256 of `/pi/one.jsonl`
+    let files = |chat: &ChatRef| index.files_of(&sees, chat).unwrap().into_iter().map(|file| file.is.path).collect::<Vec<_>>();
+    assert_eq!(files(&ChatRef::Named { harness: Harness::Pi, conversation: "one".into() }), ["/pi/one.jsonl"]);
+    assert_eq!(files(&ChatRef::V1("77c55bf5bd7042ab".into())), files(&ChatRef::Named { harness: Harness::Pi, conversation: "one".into() }));
+}
+
+#[test]
+fn two_accounts_with_one_name_for_two_chats_never_see_each_others() {
+    let mut index = Index::in_memory();
+    let (a, b) = (root(Harness::Claude, "/a"), root(Harness::Claude, "/b"));
+    // (also after it was built again)
+    for _ in 0..2 {
+        index.begin_again().unwrap();
+        assert_eq!(finds(&index, &Sees::everything(), "word"), 0);
+        round(&mut index, &[(&a, &[file(&a, "same", 10)]), (&b, &[file(&b, "same", 10)])], ALL, |_, sign_in| {
+            let account = sign_in.folder.as_deref().unwrap();
+            (chat("same", Some(project("p")), 10), vec![piece(Said::ByUser, 1, 10, &format!("word only {}", &account[1..]))])
+        });
+        for (account, own, other) in [("/a", "a", "b"), ("/b", "b", "a")] {
+            let sees = of_account(account);
+            let texts: Vec<_> = index.search(&sees, &["word"], &Filter::default(), 0, 9).unwrap().into_iter().map(|hit| hit.text).collect();
+            assert_eq!(texts, [format!("word only {own}")]);
+            assert_eq!(index.nowhere(&sees, &[other]).unwrap(), [other]);
+            assert_eq!(index.files_of(&sees, &ChatRef::Named { harness: Harness::Claude, conversation: "same".into() }).unwrap().len(), 1);
+        }
+        assert_eq!(finds(&index, &Sees::everything(), "word"), 2);
+        // and in a query their names are two
+        let joined = "SELECT s.session_id, e.body FROM sessions s JOIN events e ON s.session_id = e.session_id AND s.harness = e.harness";
+        assert_eq!(index.snapshot(&Sees::everything(), None, 10, LIMITS).unwrap().0.query(joined, || false).unwrap().rows.len(), 2);
+    }
+}
+
+#[test]
+fn the_file_with_more_of_a_chat_counts_and_a_copy_under_another_account_is_another_chat() {
+    let mut index = Index::in_memory();
+    let (a, b) = (root(Harness::Claude, "/a"), root(Harness::Claude, "/b"));
+    let sized = |file: Listed, size: u64| Listed { conversation: "one".into(), stamp: Stamp { size, ..file.stamp }, ..file };
+    let (plain, copy, other) = (sized(file(&a, "one", 20), 100), sized(file(&a, "copy", 10), 200), sized(file(&b, "one", 5), 100));
+    let reads = |index: &mut Index, in_a: &[Listed], owner: Option<Owner>| {
+        let with = |_: &str, _: &SignIn| (chat("one", owner.clone(), 10), vec![piece(Said::ByUser, 1, 10, "word")]);
+        round(index, &[(&a, in_a), (&b, std::slice::from_ref(&other))], ALL, with)
+    };
+    assert_eq!(reads(&mut index, &[plain.clone(), copy.clone()], Some(project("p"))), ["/a/claude/one.jsonl", "/a/claude/copy.jsonl", "/b/claude/one.jsonl"]);
+    let named = ChatRef::Named { harness: Harness::Claude, conversation: "one".into() };
+    let files = |index: &Index, sees: &Sees| index.files_of(sees, &named).unwrap().into_iter().map(|it| it.is.path).collect::<Vec<_>>();
+    assert_eq!(files(&index, &of_account("/a")), ["/a/claude/copy.jsonl", "/a/claude/one.jsonl"]);
+    assert_eq!(files(&index, &of_account("/b")), ["/b/claude/one.jsonl"]);
+    assert_eq!(files(&index, &Sees::everything()).len(), 3);
+    assert_eq!(finds(&index, &Sees::everything(), "word"), 2);
+    // and v1's names for its files are names of the same chat
+    let v1 = |path: &str| ChatRef::V1(sha2_16(path));
+    assert_eq!(index.files_of(&of_account("/a"), &v1("/a/claude/one.jsonl")).unwrap().len(), 2);
+    assert!(index.files_of(&of_account("/b"), &v1("/a/claude/one.jsonl")).unwrap().is_empty());
+    // The one with more goes, and the other one counts at once. Its worktree is gone, too, and nobody can say any more whose it is.
+    assert_eq!(reads(&mut index, std::slice::from_ref(&plain), None), [""; 0]);
+    assert_eq!((files(&index, &of_account("/a")), finds(&index, &of_account("/a"), "word")), (vec!["/a/claude/one.jsonl".to_owned()], 1));
+    assert_eq!(reads(&mut index, &[sized(plain.clone(), 101)], None), ["/a/claude/one.jsonl"]);
+    assert_eq!(index.chats(&of_account("/a"), &Filter::default(), 0, 9).unwrap()[0].owner, Some(project("p")));
+    // nobody has an account in one of the folders any more: that holds as the round begins
+    index.begins(std::slice::from_ref(&a), &ALL, false).unwrap();
+    assert_eq!(["/a", "/b"].map(|account| all_listed(&index, &of_account(account)).len()), [1, 0]);
+}
+fn sha2_16(path: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(path)[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What nobody has proved is no chat, whoever asks. And whose it is can be said at a later step, and holds for all of it.
+#[test]
+fn a_chat_is_there_once_it_is_proved_and_then_with_all_that_was_read() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    let (id, one) = (index.root(&pi, &pi.folder).unwrap().unwrap(), file(&pi, "one", 10));
+    let early = whole(id, &one, chat("one", None, 10), vec![piece(Said::ByUser, 1, 10, "early")]);
+    let mut then = |step: Step| {
+        assert!(index.takes(&[step], 0).unwrap());
+        index.check().unwrap();
+        [&Sees::everything(), &of_project("p")].map(|sees| (all_listed(&index, sees).len(), finds(&index, sees, "early"), finds(&index, sees, "late")))
+    };
+    assert_eq!(then(Step { is_end: false, chat: None, ..early.clone() }), [(0, 0, 0), (0, 0, 0)]);
+    assert_eq!(then(Step { is_end: false, begins: false, pieces: vec![], ..early.clone() }), [(1, 1, 0), (0, 0, 0)]);
+    let late = whole(id, &one, chat("one", Some(project("p")), 10), vec![piece(Said::ByUser, 2, 10, "late")]);
+    assert_eq!(then(Step { begins: false, ..late }), [(1, 1, 1), (1, 1, 1)]);
+    // another state of the file begins anew, and nothing of the one before is there from then on
+    assert_eq!(then(Step { is_end: false, chat: None, ..early }), [(0, 0, 0), (0, 0, 0)]);
+}
+
+#[test]
+fn what_is_too_old_goes_and_comes_back_when_the_user_keeps_more() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    let files = [file(&pi, "old", DAY), file(&pi, "new", 9 * DAY)];
+    let mut pass = |since: i64| {
+        let ended = |name: &str| if name == "old" { DAY } else { 9 * DAY };
+        let read = round(&mut index, &[(&pi, &files)], Keeps { since, ..ALL }, |name, _| (chat(name, None, ended(name)), vec![piece(Said::ByUser, 1, 10, "word")]));
+        let sees = Sees { since, ..Sees::everything() };
+        (read.len(), finds(&index, &sees, "word"), finds(&index, &sees, "title"), all_listed(&index, &sees).len())
+    };
+    // it is on the list, and nothing of it is found, not by its title either
+    assert_eq!(pass(5 * DAY), (2, 1, 1, 2));
+    assert_eq!(pass(5 * DAY), (0, 1, 1, 2));
+    assert_eq!(pass(0), (1, 2, 2, 2));
+    assert_eq!(pass(20 * DAY), (0, 0, 0, 2));
+    assert_eq!(pass(5 * DAY), (1, 1, 1, 2));
+}
+
+/// Its text went as it was too old, and now it isn't: what was added alone would be half a chat.
+#[test]
+fn a_step_that_goes_on_where_nothing_is_kept_is_refused() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    let (id, one) = (index.root(&pi, &pi.folder).unwrap().unwrap(), file(&pi, "one", 10));
+    let step = |begins: bool| Step { begins, ..whole(id, &one, chat("one", None, 10), vec![piece(Said::ByUser, 1, 10, "word")]) };
+    assert!(index.takes(&[step(true)], 20).unwrap());
+    assert!(!index.takes(&[step(false)], 0).unwrap());
+    assert_eq!((finds(&index, &Sees::everything(), "word"), index.listed(id, &one, 0).unwrap().1), (0, true));
+    assert!(index.takes(&[step(true)], 0).unwrap());
+    index.check().unwrap();
+    assert_eq!((finds(&index, &Sees::everything(), "word"), index.listed(id, &one, 0).unwrap().1), (1, false));
+}
+
+#[test]
+fn a_helper_hangs_below_the_chat_that_started_it() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    // (by the file of the one that started it, whatever that is called itself)
+    let run = Listed { parent: Some("/pi/file.jsonl".into()), ..file(&pi, "run", 20) };
+    round(&mut index, &[(&pi, &[file(&pi, "file", 10), run])], ALL, |name, _| {
+        (Chat { role: "worker".into(), ..chat(if name == "file" { "one" } else { name }, None, 10) }, vec![piece(Said::ByUser, 1, 10, "title")])
+    });
+    let sees = Sees::everything();
+    assert_eq!((all_listed(&index, &sees), finds(&index, &sees, "title")), (vec!["one".to_owned()], 1));
+    let helpers = index.helpers(&sees, Harness::Pi, "one").unwrap();
+    assert_eq!((helpers.len(), &*helpers[0].conversation, &*helpers[0].role, helpers[0].parent.as_deref()), (1, "run", "worker", Some("one")));
+    assert_eq!((index.helpers(&sees, Harness::Claude, "one").unwrap(), index.helpers(&Sees::nothing(), Harness::Pi, "one").unwrap()), (vec![], vec![]));
+}
+
+#[test]
+fn helpers_never_reveal_an_out_of_scope_parent_chat() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    let parent = file(&pi, "secret-parent", 10);
+    let helper = Listed { parent: Some(parent.path.clone()), ..file(&pi, "helper", 11) };
+    round(&mut index, &[(&pi, &[parent, helper])], ALL, |name, _| (chat(name, Some(project(if name == "helper" { "a" } else { "b" })), 10), vec![]));
+    assert_eq!(index.helpers(&of_project("a"), Harness::Pi, "secret-parent").unwrap(), []);
+    assert_eq!(index.helpers(&Sees::everything(), Harness::Pi, "secret-parent").unwrap().len(), 1);
+}
+
+/// The two databases are two files: a power cut can take the end of one, and somebody can put back an older copy of the store.
+#[test]
+fn what_the_store_lacks_is_nobodys_until_it_is_read_anew() {
+    let folder = tempfile::tempdir().unwrap();
+    let open = || Index::open(folder.path(), Duration::ZERO).unwrap();
+    let pi = root(Harness::Pi, "");
+    let (first, both) = ([file(&pi, "one", 10)], [file(&pi, "one", 10), file(&pi, "two", 20)]);
+    let reads = |index: &mut Index, files: &[Listed]| round(index, &[(&pi, files)], ALL, |name, _| (chat(name, Some(project("p")), 10), vec![piece(Said::ByUser, 1, 10, name)])).len();
+    assert_eq!(reads(&mut open(), &first), 1);
+    let store = folder.path().join("memory.db");
+    let yesterday = std::fs::read(&store).unwrap();
+    assert_eq!(reads(&mut open(), &both), 1);
+    ["memory.db-wal", "memory.db-shm"].iter().for_each(|name| drop(std::fs::remove_file(folder.path().join(name))));
+    std::fs::write(&store, yesterday).unwrap();
+    // (the project is one that the store knows, and the chat isn't)
+    let mut index = open();
+    let mine = Sees { sign_ins: Those::These(vec![pi.sign_in.clone()]), ..of_project("p") };
+    assert_eq!((all_listed(&index, &mine), all_listed(&index, &Sees::everything()).len()), (vec!["one".to_owned()], 2));
+    assert_eq!(index.nowhere(&mine, &["two"]).unwrap(), ["two"]);
+    assert_eq!((reads(&mut index, &both), all_listed(&index, &mine).len()), (1, 2));
+    drop(index);
+    // and one that is broken is made anew
+    std::fs::write(folder.path().join("memory-index.db"), "broken").unwrap();
+    assert_eq!(reads(&mut open(), &both), 2);
+}
+
+/// **Whose a chat is, is asked in every query, never by what was cleaned up** (rule 4). So here nothing is cleaned up: each of these has a
+/// text that is there, and nobody but the user finds it, or not even they.
+#[test]
+fn whoever_may_see_nothing_gets_nothing_from_any_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut index = Index::open(folder.path(), Duration::from_secs(5)).unwrap();
+    let (pi, gone) = (root(Harness::Pi, ""), Root { folder: "/gone".into(), ..root(Harness::Pi, "") });
+    let ids = [&pi, &gone].map(|root| index.root(root, &root.folder).unwrap().unwrap());
+    let ended = 10 * DAY;
+    let mut takes = |id: usize, root: &Root, name: &str, chat: Option<Chat>| {
+        let failed = piece(Said::Call, 1, ended, "marker call");
+        let file = Listed { parent: (name == "helper").then(|| "/pi/known.jsonl".into()), ..file(root, name, 10) };
+        let step = whole(ids[id], &file, self::chat(name, None, ended), vec![piece(Said::ByUser, 1, ended, "marker"), failed]);
+        assert!(index.takes(&[Step { chat, ..step }], 0).unwrap());
+    };
+    let its = |name: &str, owner: Option<Owner>| Some(Chat { work: fails(1), ..chat(name, owner, ended) });
+    takes(0, &pi, "known", its("known", Some(project("p"))));
+    takes(0, &pi, "helper", its("helper", Some(project("p"))));
+    takes(0, &pi, "unknown", its("unknown", None));
+    takes(0, &pi, "forgotten", its("forgotten", Some(project("p"))));
+    takes(0, &pi, "unproved", None);
+    takes(0, &pi, "old", Some(Chat { ended: DAY, ..its("old", Some(project("p"))).unwrap() }));
+    takes(1, &gone, "gone", its("gone", Some(project("p"))));
+    index.begins(std::slice::from_ref(&pi), &ALL, false).unwrap();
+    // Notes come with M3. One is everyone's, one nobody's, and one of somebody whom the store doesn't know.
+    let sql = |name: &str| rusqlite::Connection::open(folder.path().join(name)).unwrap();
+    let store = sql("memory.db");
+    store.execute("DELETE FROM chat WHERE conversation = 'forgotten'", []).unwrap();
+    let tags = ["'everyone'", "'unknown'"].map(|kind| store.query_row(&format!("SELECT hex(tag) FROM owner WHERE kind = {kind}"), [], |row| row.get::<_, String>(0)).unwrap());
+    for (n, tag) in [&*tags[0], &tags[1], "0011223344556677"].into_iter().enumerate() {
+        let insert = format!(
+            "INSERT INTO reading (id, owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES ({0}, x'{tag}', '/notes/{0}', 0, 0, 0, 0, 0, x'', 1, 1, 1, '');
+             INSERT INTO piece (id, at, title, body) VALUES ({0} << 20 | 2, 0, 'note {0}', 'marker')",
+            900 + n
+        );
+        sql("memory-index.db").execute_batch(&insert).unwrap();
+    }
+
+    // every question, and how many answers it gives in all: words, titles, names and numbers
+    let everything = ["search", "nowhere", "chats", "helpers", "files_of", "snapshot"];
+    let asks = |sees: &Sees| {
+        let names = ["known", "helper", "unknown", "forgotten", "unproved", "old", "gone", ""];
+        let refs = names.iter().flat_map(|name| [ChatRef::Named { harness: Harness::Pi, conversation: (*name).into() }, ChatRef::V1(sha2_16(&format!("/pi/{name}.jsonl")))]);
+        let snapshots = [None].into_iter().chain(names.iter().map(|name| Some((Harness::Pi, *name)))).map(|only| {
+            let (mut copy, is_cut) = index.snapshot(sees, only, 100, LIMITS).unwrap();
+            let rows = ["SELECT * FROM sessions", "SELECT * FROM events"].map(|sql| copy.query(sql, || false).unwrap().rows.len());
+            rows[0] + rows[1] + usize::from(is_cut)
+        });
+        everything.map(|question| match question {
+            "search" => ["marker", "title", "call", "note"].iter().map(|word| index.search(sees, &[word], &Filter::default(), 0, 100).unwrap().len()).sum(),
+            "nowhere" => 4 - index.nowhere(sees, &["marker", "title", "call", "note"]).unwrap().len(),
+            "chats" => [false, true].iter().map(|errors| listed(&index, sees, &Filter { errors: *errors, ..Filter::default() }).len()).sum(),
+            "helpers" => names.iter().map(|name| index.helpers(sees, Harness::Pi, name).unwrap().len()).sum::<usize>(),
+            "files_of" => refs.clone().map(|chat| index.files_of(sees, &chat).unwrap().len()).sum(),
+            _ => snapshots.clone().sum(),
+        })
+    };
+    // (whoever adds a question adds it here)
+    let source = include_str!("../src/sqlite/memory/ask.rs");
+    let questions: Vec<&str> =
+        source.split("    pub fn ").skip(1).filter(|it| it.contains("(&self")).filter_map(|it| it.split_once("(&self").filter(|(name, _)| !name.contains('('))).map(|it| it.0).collect();
+    assert_eq!(questions, everything);
+
+    assert_eq!(asks(&Sees::nothing()), [0; 6]);
+    // neither does a chat of one's own open anything if nobody has it, or if it is a project's
+    for conversation in ["", "nobody has it", "known", "helper", "forgotten", "unproved", "old", "gone"] {
+        let own = Some(Own { sign_in: pi.sign_in.clone(), conversation: conversation.into() });
+        assert_eq!(asks(&Sees { own, since: 0, ..Sees::nothing() }), [0; 6], "{conversation}");
+    }
+    let own = Own { sign_in: pi.sign_in.clone(), conversation: "unknown".into() };
+    assert_eq!(asks(&Sees { own: Some(own), since: 0, ..Sees::nothing() }), [3, 3, 2, 0, 2, 6]);
+    // the notes: everyone's, and what is nobody's only for who sees that, too
+    let notes = |sees: Sees| index.search(&sees, &["note"], &Filter::default(), 0, 9).unwrap().len();
+    let these = |owner| Sees { notes: Those::These(vec![owner]), ..Sees::nothing() };
+    assert_eq!([these(Owner::Everyone), these(Owner::Unknown), Sees { notes: Those::All, ..Sees::nothing() }, Sees::everything()].map(notes), [1, 0, 1, 3]);
+    // The user: everything that there is, but what isn't a chat, or is in a folder of nobody's. What is too old is only on the lists.
+    let user = Sees { since: 5 * DAY, ..Sees::everything() };
+    assert_eq!(all_listed(&index, &user).into_iter().collect::<BTreeSet<_>>(), ["forgotten", "known", "old", "unknown"].map(String::from).into());
+    assert_eq!((finds(&index, &user, "call"), index.helpers(&user, Harness::Pi, "known").unwrap().len()), (3, 1));
+}
+
+/// So many chats, and each is read in so many steps, one piece in each.
+const CHATS: usize = 40;
+const STEPS: u64 = 8;
+const BUILDER: &str = "DECKHAND_TEST_MEMORY_BUILDER";
+fn theirs() -> (Root, Vec<Listed>) {
+    let pi = root(Harness::Pi, "");
+    let files = (0..CHATS).map(|n| file(&pi, &format!("c{n}"), n as i64 + 1)).collect();
+    (pi, files)
+}
+
+/// Not a test: the program that [`whoever_is_killed_leaves_whole_steps`] starts, by this name.
+#[test]
+fn a_builder_of_its_own() {
+    let Ok(folder) = std::env::var(BUILDER) else { return };
+    let mut index = Index::open(folder.as_ref(), Duration::from_secs(20)).unwrap();
+    let (pi, files) = theirs();
+    let id = index.root(&pi, &pi.folder).unwrap().unwrap();
+    for file in files.iter().rev() {
+        while index.listed(id, file, 0).unwrap().1 {
+            let at = index.so_far(id, file).unwrap().map_or(0, |so_far| so_far.at);
+            let name = &file.conversation;
+            let step = whole(id, file, chat(name, Some(project(name)), 10), vec![piece(Said::ByUser, at as u32 + 1, 10, &format!("word{at}"))]);
+            let so_far = SoFar { at: at + 1, ..step.so_far };
+            assert!(index.takes(&[Step { so_far, begins: at == 0, is_end: at + 1 == STEPS, ..step }], 0).unwrap());
+        }
+    }
+}
+#[test]
+fn whoever_is_killed_leaves_whole_steps() {
+    let folder = tempfile::tempdir().unwrap();
+    let start = || {
+        let mut builder = std::process::Command::new(std::env::current_exe().unwrap());
+        builder.args(["--exact", "a_builder_of_its_own"]).env(BUILDER, folder.path());
+        builder.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap()
+    };
+    let (mut killed_at_work, mut n) = (0, 0);
+    loop {
+        let mut builder = start();
+        // (at another moment each time, and in the end it may finish)
+        std::thread::sleep(Duration::from_millis(15 + n * 13 % 60 + n));
+        builder.kill().unwrap();
+        let was_through = builder.wait().unwrap().success();
+        let mut index = Index::open(folder.path(), Duration::from_secs(20)).unwrap();
+        index.check().unwrap();
+        let (pi, files) = theirs();
+        let id = index.root(&pi, &pi.folder).unwrap().unwrap();
+        let (all, left) = (CHATS, files.iter().filter(|file| index.listed(id, file, 0).unwrap().1).count());
+        killed_at_work += u32::from(!was_through && left < all);
+        if was_through && left == 0 {
+            break;
+        }
+        n += 1;
+        assert!(n < 2000, "it gets nowhere");
+    }
+    assert!(killed_at_work > 3, "it was killed at work {killed_at_work} times");
+    let index = Index::open(folder.path(), Duration::ZERO).unwrap();
+    let chats = index.chats(&Sees::everything(), &Filter::default(), 0, 100).unwrap();
+    assert!(chats.len() == CHATS && chats.iter().all(|it| it.owner == Some(project(&it.conversation))));
+    let mut all = index.snapshot(&Sees::everything(), None, 100, LIMITS).unwrap().0;
+    // (of each chat, also of one that has none)
+    let rows = all.query("SELECT s.session_id, count(e.seq), count(DISTINCT e.seq) FROM sessions s LEFT JOIN events e ON e.session_id = s.session_id GROUP BY 1 HAVING count(e.seq) <> 8 OR count(DISTINCT e.seq) <> 8", || false).unwrap().rows;
+    assert_eq!(rows.len(), 0, "{rows:?}");
+}
+
+// ---- who sees what: against a plain reference
+
+#[derive(Clone, Debug)]
+struct Made {
+    owner: usize,
+    account: usize,
+    harness: usize,
+    model: bool,
+    failed: bool,
+    /// Which word was said, and which was called, in which day.
+    said: usize,
+    called: usize,
+    day: i64,
+}
+const OWNERS: usize = 4;
+fn owner(n: usize) -> Owner {
+    [project("p"), project("q"), Owner::Folder("/p".into()), Owner::Unknown][n].clone()
+}
+const ACCOUNTS: [&str; 2] = ["/a", "/b"];
+const HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Codex];
+const WORDS: [&str; 3] = ["alpha", "beta", "gamma"];
+
+fn some<T: Clone + std::fmt::Debug + 'static>(all: Vec<T>) -> impl Strategy<Value = Those<T>> {
+    let len = all.len();
+    prop_oneof![1 => Just(Those::All), 3 => prop::sample::subsequence(all, 0..=len).prop_map(Those::These)]
+}
+fn has<T: PartialEq>(those: &Those<T>, it: &T) -> bool {
+    match those {
+        Those::All => true,
+        Those::These(these) => these.contains(it),
+    }
+}
+fn anyone() -> impl Strategy<Value = Sees> {
+    let owners = || some((0..OWNERS).map(owner).collect());
+    let sign_ins = some(HARNESSES.iter().flat_map(|harness| ACCOUNTS.map(|account| sign_in(*harness, account))).collect());
+    let own = prop::option::of((0..8usize, 0..2usize, 0..2usize));
+    (owners(), owners(), sign_ins, own, 0..9i64).prop_map(|(speech, calls, sign_ins, own, since)| {
+        let own = own.map(|(n, harness, account)| Own { sign_in: sign_in(HARNESSES[harness], ACCOUNTS[account]), conversation: format!("c{n}") });
+        Sees { speech, calls, sign_ins, own, since: since * DAY, ..Sees::everything() }
+    })
+}
+fn made() -> impl Strategy<Value = Vec<Made>> {
+    let one = (0..OWNERS, 0..2usize, 0..2usize, any::<bool>(), any::<bool>(), 0..3usize, 0..3usize, 1..9i64);
+    prop::collection::vec(one.prop_map(|(owner, account, harness, model, failed, said, called, day)| Made { owner, account, harness, model, failed, said, called, day }), 1..8)
+}
+fn filter() -> impl Strategy<Value = Filter> {
+    let parts = (prop::option::of(0..OWNERS), prop::option::of(0..2usize), any::<bool>(), prop::option::of(1..9i64), any::<bool>());
+    parts.prop_map(|(of, harness, model, since, errors)| Filter {
+        owner: of.map(owner),
+        harness: harness.map(|n| HARNESSES[n]),
+        model: model.then(|| "oPUs".to_owned()),
+        since: since.map(|day| day * DAY),
+        errors,
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
+    #[test]
+    fn everybody_finds_exactly_what_they_may_see(all in made(), sees in anyone(), filter in filter()) {
+        let mut index = Index::in_memory();
+        for (n, it) in all.iter().enumerate() {
+            let root = Root { folder: format!("/root{n}"), ..root(HARNESSES[it.harness], ACCOUNTS[it.account]) };
+            let name = format!("c{n}");
+            let id = index.root(&root, &root.folder).unwrap().unwrap();
+            let model = if it.model { "claude-opus-5" } else { "gpt" }.into();
+            let chat = Chat { title: None, model, work: fails(it.failed.into()), ..chat(&name, Some(owner(it.owner)), it.day * DAY) };
+            let pieces = vec![piece(Said::ByUser, 1, it.day * DAY, WORDS[it.said]), piece(Said::Call, 1, it.day * DAY, WORDS[it.called])];
+            assert!(index.takes(&[whole(id, &file(&root, &name, it.day * DAY), chat, pieces)], 0).unwrap());
+        }
+        index.check().unwrap();
+        // the reference: a row by itself. (Its own chat is only its own word, and opens nothing of a project.)
+        let is_own = |n: usize, it: &Made| owner(it.owner) == Owner::Unknown && sees.own.as_ref().is_some_and(|own| own.conversation == format!("c{n}") && own.sign_in == sign_in(HARNESSES[it.harness], ACCOUNTS[it.account]));
+        let is_under = |it: &Made| has(&sees.sign_ins, &sign_in(HARNESSES[it.harness], ACCOUNTS[it.account]));
+        let sees_speech = |n: usize, it: &Made| is_own(n, it) || is_under(it) && has(&sees.speech, &owner(it.owner));
+        let sees_calls = |n: usize, it: &Made| is_own(n, it) || is_under(it) && has(&sees.speech, &owner(it.owner)) && has(&sees.calls, &owner(it.owner));
+        let passes = |filter: &Filter, n: usize, it: &Made| filter.owner.as_ref().is_none_or(|of| *of == owner(it.owner))
+            && filter.harness.is_none_or(|of| of == HARNESSES[it.harness])
+            && (filter.model.is_none() || it.model)
+            && filter.since.is_none_or(|since| it.day * DAY >= since)
+            && (!filter.errors || it.failed && sees_calls(n, it));
+        let wanted = |filter: &Filter, is: &dyn Fn(usize, &Made) -> bool| {
+            let mut names: Vec<String> = all.iter().enumerate().filter(|(n, it)| passes(filter, *n, it) && is(*n, it)).map(|(n, _)| format!("c{n}")).collect();
+            names.sort();
+            names
+        };
+        let sorted = |mut names: Vec<String>| { names.sort(); names };
+        for (at, word) in WORDS.iter().enumerate() {
+            let has_word = |n: usize, it: &Made| it.day * DAY >= sees.since && (it.said == at && sees_speech(n, it) || it.called == at && sees_calls(n, it));
+            let names = |filter: &Filter| sorted(found(&index, &sees, &[word], filter).into_iter().map(|(name, _)| name).collect());
+            prop_assert_eq!(names(&filter), wanted(&filter, &has_word));
+            // a filter only takes away
+            let without = names(&Filter::default());
+            prop_assert!(names(&filter).iter().all(|name| without.contains(name)));
+            prop_assert_eq!(index.nowhere(&sees, &[word]).unwrap().is_empty(), !without.is_empty());
+        }
+        prop_assert_eq!(sorted(listed(&index, &sees, &filter)), wanted(&filter, &sees_speech));
+        for (n, it) in all.iter().enumerate() {
+            let chat = ChatRef::Named { harness: HARNESSES[it.harness], conversation: format!("c{n}") };
+            prop_assert_eq!(index.files_of(&sees, &chat).unwrap().len(), usize::from(sees_speech(n, it)));
+        }
+        // and the same in what a query of theirs runs over
+        let (mut snapshot, is_cut) = index.snapshot(&sees, None, 100, LIMITS).unwrap();
+        let rows = snapshot.query("SELECT session_id, role, body FROM events ORDER BY 1, 2", || false).unwrap().rows.len();
+        let events: usize = all.iter().enumerate().filter(|(_, it)| it.day * DAY >= sees.since).map(|(n, it)| usize::from(sees_speech(n, it)) + usize::from(sees_calls(n, it))).sum();
+        prop_assert_eq!((rows, is_cut), (events, false));
+    }
+}
+
+#[test]
+fn a_query_runs_over_the_newest_chats_or_over_one() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    round(&mut index, &[(&pi, &[file(&pi, "one", 10), file(&pi, "two", 20)])], ALL, |name, _| {
+        (chat(name, Some(project("p")), if name == "one" { 10 } else { 20 }), vec![piece(Said::ByUser, 1, 10, "word")])
+    });
+    let query = |only, most| {
+        let (mut snapshot, is_cut) = index.snapshot(&Sees::everything(), only, most, LIMITS).unwrap();
+        let answer = snapshot.query("SELECT session_id, project, date FROM sessions ORDER BY date DESC", || false).unwrap();
+        (answer.rows.len(), format!("{:?}", answer.rows), is_cut)
+    };
+    let (rows, text, is_cut) = query(None, 1);
+    assert!(rows == 1 && is_cut && text.contains("two") && text.contains("/p") && text.contains("1970-01-01 00:00:20"), "{text}");
+    let (rows, text, is_cut) = query(Some((Harness::Pi, "one")), 1);
+    assert!(rows == 1 && !is_cut && text.contains("one"), "{text}");
+}
+
+// ---- the reviews
+
+#[test]
+fn speech_alone_says_nothing_about_failed_calls() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    round(&mut index, &[(&pi, &[file(&pi, "one", 10)])], ALL, |name, _| {
+        (Chat { work: fails(1), ..chat(name, Some(project("p")), 10) }, vec![piece(Said::ByUser, 1, 10, "alpha"), piece(Said::Call, 1, 10, "failure")])
+    });
+    let linked = Sees { calls: Those::These(vec![]), ..of_project("p") };
+    let errors = Filter { errors: true, ..Filter::default() };
+    assert_eq!(listed(&index, &Sees::everything(), &errors), ["one"]);
+    assert_eq!(index.chats(&linked, &Filter::default(), 0, 5).unwrap()[0].work, None);
+    assert!(listed(&index, &linked, &errors).is_empty());
+    assert!(found(&index, &linked, &["alpha"], &errors).is_empty());
+    let mut snapshot = index.snapshot(&linked, None, 5, LIMITS).unwrap().0;
+    assert!(snapshot.query("SELECT 1 FROM sessions WHERE failed_calls > 0", || false).unwrap().rows.is_empty());
+}
+
+#[test]
+fn a_failed_rebuild_never_turns_the_disk_index_into_a_ram_index() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().join("home");
+    let away = folder.path().join("away");
+    std::fs::create_dir(&home).unwrap();
+    let mut index = Index::open(&home, Duration::ZERO).unwrap();
+    std::fs::rename(&home, &away).unwrap();
+    let failed = index.begin_again().is_err();
+    std::fs::rename(&away, &home).unwrap();
+    let pi = root(Harness::Pi, "");
+    assert!(failed && index.is_lost() && index.root(&pi, &pi.folder).is_err());
+}
+
+/// Whoever has it built anew wants nothing of the old one left: it is what they do when something is in it that mustn't be. (Its `-shm` has
+/// numbers alone, and is looked at all the same.)
+#[test]
+fn a_rebuild_leaves_nothing_of_the_old_file_wherever_it_is_killed() {
+    const ENDS: [&str; 3] = ["", "-wal", "-shm"];
+    let has = |folder: &Path| {
+        let has = |end: &&str| std::fs::read(folder.join(format!("memory-index.db{end}"))).is_ok_and(|bytes| bytes.windows(6).any(|part| part == b"quartz"));
+        ENDS.iter().filter(|end| has(end)).count()
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut index = Index::open(folder.path(), Duration::ZERO).unwrap();
+    let pi = root(Harness::Pi, "");
+    let mut n = 0;
+    // (until it is in the file and in its log)
+    while has(folder.path()) < 2 {
+        n += 1;
+        assert!(n < 50, "its log is never moved into the file");
+        let text = format!("quartz {}", "some other words ".repeat(20_000));
+        round(&mut index, &[(&pi, &[file(&pi, "one", n)])], ALL, |name, _| (chat(name, None, 10), vec![piece(Said::ByUser, 1, 10, &text)]));
+    }
+    // killed after each of them, in their order
+    for gone in 1..=ENDS.len() {
+        let killed = tempfile::tempdir().unwrap();
+        let name = |end: &str| format!("memory-index.db{end}");
+        ENDS[gone..].iter().for_each(|end| assert!(std::fs::copy(folder.path().join(name(end)), killed.path().join(name(end))).is_ok()));
+        let index = Index::open(killed.path(), Duration::ZERO).unwrap();
+        index.check().unwrap();
+        assert_eq!((has(killed.path()), finds(&index, &Sees::everything(), "quartz")), (0, 0), "after {gone}");
+    }
+    index.begin_again().unwrap();
+    index.check().unwrap();
+    assert_eq!((has(folder.path()), finds(&index, &Sees::everything(), "quartz")), (0, 0));
+}
+
+#[test]
+fn the_previous_hiding_rules_are_not_good_enough_for_an_unchanged_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let pi = root(Harness::Pi, "");
+    let reads = |index: &mut Index| round(index, &[(&pi, &[file(&pi, "one", 10)])], ALL, |name, _| (chat(name, Some(project("p")), 10), vec![piece(Said::ByUser, 1, 10, "ada@canary.example")])).len();
+    let open = || Index::open(folder.path(), Duration::ZERO).unwrap();
+    assert_eq!((reads(&mut open()), reads(&mut open())), (1, 0));
+    let old = rusqlite::Connection::open(folder.path().join("memory-index.db")).unwrap();
+    old.pragma_update(None, "user_version", 1).unwrap();
+    drop(old);
+    let mut index = open();
+    assert_eq!((finds(&index, &Sees::everything(), "canary"), reads(&mut index)), (0, 1));
+}
+
+/// Also before anybody has made room: with the next question.
+#[test]
+fn age_belongs_to_the_chat_not_its_file_and_holds_for_every_word_of_it() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    let mut reads = |since: i64| {
+        round(&mut index, &[(&pi, &[file(&pi, "old", 10 * DAY), file(&pi, "recent", DAY)])], Keeps { since, ..ALL }, |name, _| {
+            let ended = if name == "old" { DAY } else { 10 * DAY };
+            let chat = Chat { title: Some(format!("{name}title").into()), ..chat(name, None, ended) };
+            (chat, vec![piece(Said::Call, 0, ended, &format!("{name}tool")), piece(Said::ByUser, 1, ended, &format!("{name}body"))])
+        });
+        let sees = Sees { since: 5 * DAY, ..Sees::everything() };
+        assert_eq!(all_listed(&index, &sees), ["recent", "old"]);
+        for suffix in ["title", "tool", "body"] {
+            let words = ["old", "recent"].map(|name| format!("{name}{suffix}"));
+            assert_eq!(words.each_ref().map(|word| finds(&index, &sees, word)), [0, 1], "{suffix}");
+            assert_eq!(index.nowhere(&sees, &[&words[0], &words[1]]).unwrap(), [&*words[0]]);
+        }
+        assert_eq!(index.snapshot(&sees, None, 9, LIMITS).unwrap().0.query("SELECT 1 FROM events", || false).unwrap().rows.len(), 2);
+    };
+    reads(0);
+    reads(5 * DAY);
+}
+
+/// Its file is new, and its last word isn't. (Whoever sees everything finds nothing either: its text was never kept.)
+#[test]
+fn a_known_expired_chat_is_never_published_by_a_recent_copy() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    round(&mut index, &[(&pi, &[file(&pi, "old", 10 * DAY)])], Keeps { since: 5 * DAY, ..ALL }, |name, _| (chat(name, None, DAY), vec![piece(Said::ByUser, 1, DAY, "expiredmarker")]));
+    let all = Sees::everything();
+    assert_eq!((all_listed(&index, &all), finds(&index, &all, "expiredmarker")), (vec!["old".to_owned()], 0));
+    assert_eq!(index.nowhere(&all, &["expiredmarker"]).unwrap(), ["expiredmarker"]);
+}
+
+/// The oldest go first, and what isn't at the end of its line yet counts like anything else.
+#[test]
+fn no_more_pieces_are_kept_than_the_ceiling_says() {
+    let mut index = Index::in_memory();
+    let pi = root(Harness::Pi, "");
+    let files: Vec<_> = (1..=20).map(|n| file(&pi, &format!("c{n}"), n)).collect();
+    let mut reads = |pieces: u64| {
+        let keeps = Keeps { since: 0, pieces };
+        let read = round(&mut index, &[(&pi, &files)], keeps, |name, _| {
+            let pieces = (1..=9).map(|turn| Piece { is_open: turn == 9, ..piece(Said::ByUser, turn, 10, "word") }).collect();
+            (Chat { title: None, ..chat(name, None, name[1..].parse().unwrap()) }, pieces)
+        });
+        let sees = Sees { since: index.since(&keeps).unwrap(), ..Sees::everything() };
+        let all = found(&index, &sees, &["word"], &Filter::default());
+        assert!(all.iter().all(|(name, _)| name[1..].parse::<usize>().unwrap() > 20 - all.len()), "{all:?}");
+        (read.len(), all.len(), all_listed(&index, &sees).len())
+    };
+    // (each has nine, and the place of a title)
+    assert_eq!(reads(200), (20, 20, 20));
+    assert_eq!(reads(199), (0, 19, 20));
+    assert_eq!(reads(50), (0, 5, 20));
+    // and what there is no room for isn't read again each time
+    assert_eq!(reads(50), (0, 5, 20));
+    assert_eq!(reads(65), (1, 6, 20));
+    assert_eq!(reads(9), (0, 0, 20));
+}
+
+/// The folders that nobody has any more take no place from the others, also while their texts are there. And what is in none, like a note, is
+/// nothing that they had.
+#[test]
+fn a_folder_that_went_counts_for_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut index = Index::open(folder.path(), Duration::ZERO).unwrap();
+    let (pi, x) = (root(Harness::Pi, ""), root(Harness::Codex, "/x"));
+    let (old, new) = ([file(&pi, "old", 10)], [file(&x, "new", 20)]);
+    let keeps = Keeps { since: 0, pieces: 3 };
+    round(&mut index, &[(&pi, &old), (&x, &new)], keeps, |name, _| (chat(name, None, if name == "old" { 10 } else { 20 }), vec![piece(Said::ByUser, 1, 10, "word")]));
+    assert!(index.since(&keeps).unwrap() > 10);
+    assert_eq!(index.begins(std::slice::from_ref(&pi), &keeps, false).unwrap(), 0);
+    let note = "INSERT INTO reading (owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (x'0011223344556677', '/notes', 0, 0, 0, 0, 0, x'', 1, 1, 90000, '')";
+    rusqlite::Connection::open(folder.path().join("memory-index.db")).unwrap().execute(note, []).unwrap();
+    index.begins(&[], &keeps, false).unwrap();
+    assert_eq!(all_listed(&index, &Sees::everything()), [""; 0]);
+    let notes: i64 = rusqlite::Connection::open(folder.path().join("memory-index.db")).unwrap().query_row("SELECT count(*) FROM reading WHERE root IS NULL", [], |row| row.get(0)).unwrap();
+    assert_eq!(notes, 1, "it was thrown away with them");
+}
+
+/// More goes than stays: then the file goes, before anybody deletes any of it row by row. (`begins` says so once.)
+#[test]
+fn if_most_of_it_goes_all_is_made_anew() {
+    let (pi, x) = (root(Harness::Pi, ""), root(Harness::Codex, "/x"));
+    // so many thousand pieces in the folder that goes, and in the one that stays
+    for (goes, stays, is_anew) in [(50, 1, false), (51, 52, false), (51, 10, true)] {
+        let mut index = Index::in_memory();
+        let many = |name: &str, _: &SignIn| {
+            let thousands = if name == "goes" { goes } else { stays };
+            (Chat { title: None, ..chat(name, None, 10) }, vec![piece(Said::ByUser, 1, 10, "word"); thousands * 1000 - 1])
+        };
+        let (a, b) = ([file(&pi, "goes", 10)], [file(&x, "stays", 10)]);
+        let ids = [&pi, &x].map(|root| index.root(root, &root.folder).unwrap().unwrap());
+        for (id, file) in [(ids[0], &a[0]), (ids[1], &b[0])] {
+            let (chat, pieces) = many(&file.conversation, &pi.sign_in);
+            assert!(index.takes(&[whole(id, file, chat, pieces)], 0).unwrap());
+        }
+        // (it is said once more as the next round begins, whoever has begun with it)
+        for _ in 0..2 {
+            index.begins(std::slice::from_ref(&x), &ALL, false).unwrap();
+            assert_eq!(finds(&index, &Sees::everything(), "word"), usize::from(!is_anew), "{goes} {stays}");
+            assert_eq!(index.sweeps(0, 250).unwrap(), !is_anew);
+        }
+    }
+}
+
+/// **An index is as good as the rules that made it.** If one of these changes, whoever has an older index has to get a new one.
+#[test]
+fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
+    /// The number, and what the rules give: it goes with that number alone.
+    const RULES: (usize, &str) = (6, "915cae1fcb82cc56");
+    let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
+    // a chat of each harness, with something of all that is told apart in it
+    let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
+    let texts = ["<command-name>/clear</command-name>".into(), format!("Why does {secret} stop? Ask ada@canary.example"), "It has no table. ".repeat(200)];
+    let calls = [
+        ("sqlite3 app.db .schema", true, "Error: no such table: widgets"),
+        ("psql app -c 'ALTER TABLE a ADD b int'", false, "start\nALTER TABLE\nend"),
+        ("cargo test", false, "running 3 tests\ntest result: ok. 3 passed\nbye"),
+        ("git commit -m 'Fix it'", false, "[main 1a2b3c4] Fix it"),
+        ("git commit -m 'Settings: export the table'", false, "[main 1a2b3c4] Settings: export the table"),
+        ("cat .env", true, "Error: denied"),
+        ("docker exec app env", true, "Error: no such container"),
+        ("rg nothing", true, ""),
+        ("ls", false, "a b c"),
+    ];
+    const TIME: &str = "2026-12-01T10:00:00Z";
+    let said = |by_user: bool, text: &str| [by_user.to_string(), text.to_owned()];
+    let turns = [said(true, &texts[0]), said(true, &texts[1]), said(false, &texts[2])];
+    let line = |harness: Harness, turn: &[String; 2]| {
+        let (role, text) = (if turn[0] == "true" { "user" } else { "assistant" }, &turn[1]);
+        match harness {
+            Harness::Claude => {
+                json!({"type": role, "cwd": "/work/app", "timestamp": TIME, "message": {"role": role, "id": text.len().to_string(), "model": "opus-5", "usage": {"input_tokens": 7, "output_tokens": 5}, "content": text}})
+            }
+            Harness::Codex => json!({"type": "response_item", "timestamp": TIME, "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}),
+            Harness::Copilot => json!({"type": format!("{role}.message"), "timestamp": TIME, "data": {"content": text}}),
+            Harness::Pi | Harness::Antigravity => {
+                json!({"type": "message", "timestamp": TIME, "message": {"role": role, "model": "gpt-5", "usage": {"input": 7, "output": 5, "cost": {"total": 0.5}}, "content": text}})
+            }
+        }
+    };
+    let call = |harness: Harness, id: usize, (command, failed, output): (&str, bool, &str)| {
+        let (id, input) = (id.to_string(), json!({"command": command}));
+        match harness {
+            Harness::Claude => vec![
+                json!({"type": "assistant", "timestamp": TIME, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": input}]}}),
+                json!({"type": "user", "timestamp": TIME, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": output}]}}),
+            ],
+            Harness::Codex => vec![
+                json!({"type": "response_item", "timestamp": TIME, "payload": {"type": "function_call", "call_id": id, "name": "shell_command", "arguments": input.to_string()}}),
+                json!({"type": "response_item", "timestamp": TIME, "payload": {"type": "function_call_output", "call_id": id, "output": json!({"exit_code": i32::from(failed), "stderr": output}).to_string()}}),
+            ],
+            Harness::Copilot => vec![
+                json!({"type": "tool.execution_start", "timestamp": TIME, "data": {"toolCallId": id, "toolName": "bash", "arguments": input}}),
+                json!({"type": "tool.execution_complete", "timestamp": TIME, "data": {"toolCallId": id, "success": !failed, "result": {"content": output}}}),
+            ],
+            Harness::Pi | Harness::Antigravity => vec![
+                json!({"type": "message", "timestamp": TIME, "message": {"role": "assistant", "content": [{"type": "toolCall", "id": id, "name": "bash", "arguments": input}]}}),
+                json!({"type": "message", "timestamp": TIME, "message": {"role": "toolResult", "toolCallId": id, "toolName": "bash", "isError": failed, "content": [{"type": "text", "text": output}]}}),
+            ],
+        }
+    };
+    let begins = |harness: Harness| match harness {
+        Harness::Codex => Some(json!({"type": "session_meta", "timestamp": TIME, "payload": {"id": "own", "cwd": "/work/app", "source": "cli"}})),
+        Harness::Copilot => Some(json!({"type": "session.start", "timestamp": TIME, "data": {"sessionId": "own", "context": {"cwd": "/work/app"}}})),
+        Harness::Pi => Some(json!({"type": "session", "id": "own", "cwd": "/work/app", "timestamp": TIME})),
+        Harness::Claude | Harness::Antigravity => None,
+    };
+    for harness in [Harness::Claude, Harness::Codex, Harness::Copilot, Harness::Pi] {
+        let (mut indexer, mut pieces) = (Indexer::new(harness, 5, None), vec![]);
+        let done = calls.iter().enumerate().flat_map(|(n, it)| call(harness, n, *it));
+        let lines = begins(harness).into_iter().chain(turns.iter().map(|turn| line(harness, turn))).chain(done);
+        lines.for_each(|line| indexer.line(line.to_string().as_bytes(), &mut pieces));
+        assert!(pieces.len() > 5 && indexer.reader().is_a_persons() == Some(true), "{harness:?}: {pieces:?}");
+        gives.push(format!("{pieces:?} {:?} {:?} {}", indexer.reader().title(), indexer.reader().about(), indexer.state()));
+    }
+    let list = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/agy-sqlite/summaries.db")).unwrap();
+    gives.push(format!("{:?}", antigravity::chats(list).unwrap()));
+    // each example of a secret, as it stands in their tests: there it is in parts, so that nobody finds one
+    gives.push(hidden_with_addresses(&include_str!("../src/secrets/tests.rs").replace("\", \"", "")).into_owned());
+    assert!(gives.iter().all(|it| !it.contains(secret)));
+
+    let hash = gives.iter().fold(sha2_16(""), |before, it| sha2_16(&format!("{before}{it}")));
+    let is = (MADE_BY, &*hash);
+    assert!(is == RULES, "what goes into the index has changed: count up `MADE_BY`, and put the number and {hash:?} here. (If only an example is new, the number stays: {is:?}, {RULES:?})");
+}

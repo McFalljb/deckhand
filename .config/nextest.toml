@@ -4,9 +4,9 @@ nextest-version = "0.9.146"
 [profile.default]
 # every result, also after a failure: scripts/check-parity.py --ran reads them
 fail-fast = false
-# a test that hangs ends after three minutes. (Those that go through every order of things need up to 42 s on GitHub's
-# Linux and more than a minute on a machine that is busy: this limit is for what hangs, not for what is slow)
-slow-timeout = { period = "20s", terminate-after = 9 }
+# a test that hangs ends after five minutes. (Those that go through every order of things need up to 85 s on GitHub's
+# Linux and three minutes on a machine that is busy: this limit is for what hangs, not for what is slow)
+slow-timeout = { period = "30s", terminate-after = 10 }
 
 # it compiles programs that must be refused, in a build folder of its own: from nothing on a new machine
 [[profile.default.overrides]]

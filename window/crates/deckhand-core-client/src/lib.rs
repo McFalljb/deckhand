@@ -6,6 +6,8 @@
 //! - [`ctl`]: `deckhand --ctl`, a control socket's client.
 //! - [`env`]: the environment and the test hooks it reads.
 //! - [`paths`]: the data and runtime dirs, core.sock, the window token, the installed cores.
+//! - [`gate`]: whether the window may begin at all; [`programs`]: the check, `install`, `launch` and `use-previous` of the core
+//!   that the app brings along. What follows up to `successor` starts v1's core, until the window's link is v2's.
 //! - [`launch`]: core install and launch (launchd, systemd, or directly).
 //! - [`client`]: the dial, the framed hello, the skew handover and the reconnect policy.
 //! - [`supervise`]: the question to the holder's supervisor when no core comes up.
@@ -22,6 +24,8 @@ pub mod client;
 #[cfg(unix)]
 pub mod ctl;
 #[cfg(unix)]
+pub mod gate;
+#[cfg(unix)]
 pub mod launch;
 #[cfg(unix)]
 pub mod login;
@@ -32,6 +36,8 @@ pub mod paths;
 #[cfg(all(test, unix))]
 #[path = "../../tests/program.rs"]
 mod program;
+#[cfg(unix)]
+pub mod programs;
 #[cfg(unix)]
 pub mod run;
 #[cfg(unix)]

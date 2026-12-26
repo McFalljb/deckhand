@@ -111,9 +111,7 @@ pub fn launch_way(env: &Env, spec: &LaunchSpec<'_>) -> LaunchWay {
 pub fn core_launch(bin: &Path, run: &Path, data: &Path, env: &Env, spec: &LaunchSpec<'_>) -> Result<Option<u32>, String> {
     let child_env = core_launch_env(env, spec.from_tab, spec.gui);
     match launch_way(env, spec) {
-        LaunchWay::Launcher => {
-            run_tool(bin, &["launch".as_ref(), "--run".as_ref(), run, "--data".as_ref(), data], &child_env).map(|_| None)
-        }
+        LaunchWay::Launcher => run_tool(bin, &["launch".as_ref(), "--run".as_ref(), run, "--data".as_ref(), data], &child_env).map(|_| None),
         LaunchWay::Direct => launch_direct(bin, run, data, &child_env, spec.secret).map(Some),
     }
 }

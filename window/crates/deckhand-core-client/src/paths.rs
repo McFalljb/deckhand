@@ -70,25 +70,27 @@ pub fn data_dir(env: &Env) -> Option<PathBuf> {
     data_home(env).map(|home| places::data_folder(Path::new(&home)))
 }
 
-/// The runtime dir (sock_runtime_dir_why): DECKHAND_RUNTIME_DIR (test hooks), else <data>/run
-/// (Linux, for the default data dir: ~/.local/state/deckhand/run). Made and checked: ours, a real
-/// directory, 0700, short enough for core.sock's sun_path.
+/// The runtime dir: DECKHAND_RUNTIME_DIR (test hooks), else the data dir's own. Nothing is made.
+pub fn run_dir(env: &Env, data: &Path) -> PathBuf {
+    match env.hook_lookup(Hook::RuntimeDir).filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => data_home(env).map_or_else(|| data.join("run"), |home| places::run_folder(data, Path::new(&home))),
+    }
+}
+
+/// [`run_dir`], made and checked (sock_runtime_dir_why): ours, a real directory, 0700, short enough
+/// for core.sock's sun_path.
 pub fn runtime_dir(env: &Env, data: &Path) -> Result<PathBuf, String> {
     not_this_users(data);
-    let dir = match env.hook_lookup(Hook::RuntimeDir).filter(|d| !d.is_empty()) {
-        Some(d) => PathBuf::from(d),
-        None => {
-            if data.as_os_str().is_empty() {
-                return Err("no data dir to keep the runtime dir in".into());
-            }
-            let _ = fs::create_dir_all(data);
-            let run = data_home(env).map_or_else(|| data.join("run"), |home| places::run_folder(data, Path::new(&home)));
-            let _ = run.parent().map(fs::create_dir_all);
-            run
-        }
-    };
-    runtime_dir_prepare(&dir, RUNTIME_CORE_NEED)?;
-    Ok(dir)
+    if data.as_os_str().is_empty() {
+        return Err("no data dir to keep the runtime dir in".into());
+    }
+    let run = run_dir(env, data);
+    for folder in [Some(data), run.parent()].into_iter().flatten() {
+        let _ = fs::create_dir_all(folder);
+    }
+    runtime_dir_prepare(&run, RUNTIME_CORE_NEED)?;
+    Ok(run)
 }
 
 /// Makes dir (its parent must exist) and checks it; need: the longest "/name" that goes in it.

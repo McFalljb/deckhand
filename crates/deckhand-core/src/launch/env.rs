@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use deckhand_protocol::environment::{is_claudes, is_in, is_ours};
 pub use deckhand_protocol::environment::{SOCKET, TOKEN};
+use deckhand_protocol::environment::{is_claudes, is_in, is_ours};
 
 /// The user's own environment, as their login shell has it.
 pub type UsersOwn = BTreeMap<String, String>;

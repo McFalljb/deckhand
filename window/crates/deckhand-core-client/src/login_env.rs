@@ -100,10 +100,13 @@ pub fn ask(shell: &Path, with: &Variables, within: Duration) -> Option<Variables
     let says = format!("printf '%s%s' {a} {b}; /usr/bin/env -0; printf '%s%s' {a} {b}");
     // As in a terminal first. A start file that becomes another shell (`exec zsh` in `~/.bashrc`) forgets what was asked, and then
     // only the login's own files are read. One that took too long isn't asked again.
-    [&["-i", "-l", "-c"][..], &["-l", "-c"]].into_iter().map_while(|how| {
-        let arguments: Vec<_> = how.iter().copied().chain([says.as_str()]).map(OsStr::new).collect();
-        run(shell, &arguments, with, false, within).ok()
-    }).find_map(|said| read(&said.out))
+    [&["-i", "-l", "-c"][..], &["-l", "-c"]]
+        .into_iter()
+        .map_while(|how| {
+            let arguments: Vec<_> = how.iter().copied().chain([says.as_str()]).map(OsStr::new).collect();
+            run(shell, &arguments, with, false, within).ok()
+        })
+        .find_map(|said| read(&said.out))
 }
 
 /// What stands between the marks. `None`: not all of it is there, or no `PATH`.

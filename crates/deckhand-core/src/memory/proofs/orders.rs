@@ -1,7 +1,7 @@
 //! In whatever order notes are saved, replaced, forgotten, pinned, locked, moved and undone, by whomever, with a full disk and a core that is
 //! killed: what is there is what a plain list says that was only told what each command said of itself.
 
-use deckhand_protocol::command::library::{LedgerUndo, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, NoteOwner};
+use deckhand_protocol::command::library::{LedgerUndo, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteOwner};
 
 use super::{notes::*, *};
 use crate::ledger::proofs::{one, rests};
@@ -137,11 +137,13 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
             if let Some(forgot) = did.forgot {
                 after.forgotten[forgot].2 ^= true
             }
-            after.did[of].is_undone = true;
+            // (an undo of the ledger's, or the command itself: that is a change like any other. No agent of a project may do the first)
+            let by_ledger = who == 3 || is_user && on;
+            after.did[of].is_undone = by_ledger;
             let is_newest = judge.did[of + 1..].iter().all(|later| later.note != did.note || later.is_undone || later.as_before.is_some_and(|before| before > of));
             assert!(!is_newest || did.is_undone || judge.all.get(&did.note) == did.is.as_ref(), "{at}: what the newest change left is what stands");
-            undoes = Some(of).filter(|_| did.as_before.is_none());
-            let may = is_user || judge.decided().is_none_or(|last| did.change > last) && (did.by == who || who == 3);
+            undoes = (by_ledger && did.as_before.is_none()).then_some(of);
+            let may = is_user || judge.decided().is_none_or(|last| did.change > last);
             let is_theirs = did.was.iter().chain(&did.is).all(|it| may_change(who, it));
             let stays = |it: &It| did.is.as_ref().is_some_and(|is| (is.owner, &is.text) == (it.owner, &it.text));
             let cant =
@@ -151,7 +153,7 @@ fn in_some_order(seed: u64, seen: &mut Seen) {
             } else {
                 drop(after.all.remove(&did.note))
             }
-            ("undo", LedgerUndo { what: one(did.change) }.into(), cant)
+            ("undo", if by_ledger { LedgerUndo { what: one(did.change) }.into() } else { MemoryUndo { change: did.change }.into() }, cant)
         } else {
             let it = It { owner: to, text: text.into(), pinned: false, locked: false, from_job: who == 4 };
             let not_so = (!may_change(who, &it)).then_some(None);
@@ -260,7 +262,6 @@ fn whatever_the_order_what_is_there_is_what_was_said() {
         "and forgotten again",
         "undo, none: done",
         "move, none: done",
-        "undo: Forgotten",
         "undo: AlreadyExists",
         "move: Forgotten",
         "save: AlreadyExists",
@@ -285,4 +286,5 @@ fn whatever_the_order_for_long() {
     let mut seen = Seen::new();
     (1_000..1_000 + 4 * 240).for_each(|seed| in_some_order(seed, &mut seen));
     println!("{seen:#?}");
+    assert!(["undo: Forgotten", "undo: AlreadyExists", "move: AlreadyExists", "job undo: true"].iter().all(|it| seen.contains_key(*it)), "{seen:#?}");
 }

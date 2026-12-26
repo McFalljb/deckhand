@@ -126,13 +126,15 @@ impl Lane for Activity {
             numbers(&news).for_each(|(seq, n)| self.comes(run, seq, n));
         }
     }
-    /// Whoever has a bell sees what the disk has: all of it, newest first. And whatever happened came to its agent, or is there for it.
+    /// Whoever has a bell sees what the disk has, newest first: the user all of it, and an agent nothing of what a harness did without a tab,
+    /// for that is somebody's of whom it isn't told. And whatever happened came to its agent, or is there for it.
     fn at_rest(&mut self, run: &mut Run) {
         let stored = run.rows("notices");
-        let unread = stored.values().filter(|row| row["read"] == false).count();
         for (who, views) in run.who_see(ViewName::Notifications) {
             let bell = views.notifications.as_ref().expect("they asked for it");
-            assert_eq!((bell.rows.len(), bell.unread.get()), (stored.len(), unread as u64), "{who} has another bell than the disk");
+            let its = || stored.values().filter(|row| who != AGENT || row["harness"].is_null() || !row["tab"].is_null());
+            let unread = its().filter(|row| row["read"] == false).count();
+            assert_eq!((bell.rows.len(), bell.unread.get()), (its().count(), unread as u64), "{who} has another bell than the disk");
         }
         let there = there(run);
         for n in &self.happened {

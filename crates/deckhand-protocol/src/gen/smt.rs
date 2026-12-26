@@ -101,6 +101,7 @@ fn facts(is: Is) -> Vec<(&'static str, bool)> {
     match is {
         Is::Itself | Is::Deckhand | Is::Shared | Is::Job => vec![],
         Is::Thing { started, taken_over } => vec![("started", started), ("taken_over", taken_over)],
+        Is::NewNote { pinned } => vec![("pinned", pinned)],
         Is::LibraryItem { granted } => vec![("granted", granted)],
         Is::Agent { started, taken_over, muted, other_account, atlas } => {
             vec![("started", started), ("taken_over", taken_over), ("muted", muted), ("other_account", other_account), ("atlas", atlas)]
@@ -123,6 +124,7 @@ fn all_facts(about: About) -> Vec<Is> {
             About::Shared => Is::Shared,
             About::Job => Is::Job,
             About::Thing => Is::Thing { started: bit(0), taken_over: bit(1) },
+            About::NewNote => Is::NewNote { pinned: bit(0) },
             About::LibraryItem => Is::LibraryItem { granted: bit(0) },
             About::Agent => Is::Agent { started: bit(0), taken_over: bit(1), muted: bit(2), other_account: bit(3), atlas: bit(4) },
             About::NewAgent => Is::NewAgent { beside: bit(0), started: bit(1), other_account: bit(2) },

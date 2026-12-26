@@ -1,5 +1,8 @@
 //! Notes and chats: files, search, start-up text and forgetting.
 //!
+//! **A note that was forgotten is never found, told or written again, by nobody and on no way back** (an undo, a move, a kill in the middle,
+//! a full disk, another machine's text); **and one that wasn't is never lost, or changed by a byte.**
+//!
 //! **What others use** is in this file.
 //! - **Who may see and change what** is `Sees`, for every route. A command has it from `asked`; whoever tells an agent something by itself
 //!   from `unasked` or `at_start`. A query takes its sets, and `Sees::may` answers for a single row. It holds for one step. After a wait it
@@ -8,12 +11,23 @@
 //!   in which chat (`works_as`).
 //! - **The index of the chats** is told where they are (`chats_are_in`) and that somebody says more (`has_more`). What is asked of it, it
 //!   is asked with `finds`.
+//! - **Notes** are read by a worker with `Reads`, which gives a `Book`. `Book::notes` has all of them but the forgotten ones, each with its
+//!   owner, and `Note::may` says whether the asker sees it. Nobody reads the files in another way. What each pinned one takes at a start is
+//!   `takes_at_start`, and `owner_told` says whose a note is. `Line` is how one is written.
+//! - **Whoever brings notes in** says first what was forgotten (`brings_forgotten`), asks of each note whether it may
+//!   (`may_be_brought_in`), and says if they may not be in the main folder (`notes_stay_apart`).
 
 mod access;
+mod book;
+mod close;
+mod forget;
 mod index;
+mod line;
 mod links;
+mod note;
 #[cfg(test)]
-mod proofs;
+pub(crate) mod proofs;
+mod scan;
 
 use std::collections::BTreeSet;
 
@@ -24,13 +38,13 @@ use deckhand_protocol::{
         desk::Done,
         library::{MemorySetEnabled, MemorySetRetention},
     },
-    id::{AgentId, ConversationId},
+    id::{AgentId, ChangeId, ConversationId},
     view::SettingsView,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{
-    engine::{Cx, Handle, Now, Outcome, command::stubs, tokens::Given},
+    engine::{Cx, Handle, Now, Outcome, UnitNo, command::stubs, tokens::Given},
     model::{self, Domain, Model, place::Place, rows::state},
     policy,
     views::See,
@@ -38,9 +52,13 @@ use crate::{
 };
 pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What};
 use access::{At, Route, Who};
+pub use book::{Book, Note, Reads, Shelf};
+pub use forget::{Forgotten, brings_forgotten, may_be_brought_in};
 pub use index::{chats_are_in, finds, has_more, indexed, searched};
+pub use line::Line;
 pub use links::in_projects;
 use links::{Link, Pair};
+pub use note::{takes_at_start, told as owner_told};
 
 state! {
     pub struct Memory {
@@ -49,6 +67,10 @@ state! {
         links: Kept<Pair, Link> = "memory_links",
         /// What the next round of the index has to do first.
         owed: Kept<(), index::Owed> = "memory_index",
+        /// Whose the notes in each file are, by its name without what comes after the first dot. Everyone's and nobody's aren't here.
+        note_files: Kept<String, Owner> = "note_files",
+        /// What was forgotten, by the change that did it.
+        forgotten: Kept<ChangeId, Forgotten> = "forgotten_notes",
 
         /// Told: the sign-in that the user has chosen for each harness.
         chosen: Live<SignIn, ()>,
@@ -56,6 +78,10 @@ state! {
         runs: Live<AgentId, RunsAs>,
         /// How it stands with the index.
         index: Live<(), index::Builds>,
+        /// The last change of notes that was begun.
+        writes: Live<(), ChangeId>,
+        /// When something was last changed by way of the ledger.
+        changed: Live<(), UnitNo>,
     }
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +91,9 @@ struct Set {
     /// How long chats stay in the index, in days, and 0 is for ever. `None`: the user hasn't said.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "not_too_many")]
     days: Option<u32>,
+    /// The notes are in Deckhand's own folder, whatever the main one is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    apart: bool,
 }
 /// (A row that says more was never written here: it can't be read.)
 fn not_too_many<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
@@ -94,8 +123,12 @@ pub enum News {
 impl Domain for Memory {
     fn start(cx: &mut Cx<'_>) {
         links::tells(cx);
+        forget::start(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let model::News::Ledger(news) = news {
+            cx.model.memory.heard_of(news, cx.unit());
+        }
         let model::News::Workspace(news) = news else { return };
         if let workspace::News::Stands { went } = news {
             cx.model.memory.go_along(went);
@@ -111,6 +144,7 @@ impl Domain for Memory {
     }
     fn check(model: &Model) {
         links::check(model);
+        forget::check(model);
     }
 }
 
@@ -122,6 +156,10 @@ impl Memory {
     /// For how many days a chat stays in the index. 0: for ever.
     pub fn days(&self) -> u32 {
         self.set.get(&()).and_then(|set| set.days).unwrap_or(DAYS)
+    }
+    /// Whether the notes are in Deckhand's own folder. If nobody can read that, they aren't where another program finds them.
+    fn are_apart(&self) -> bool {
+        self.set.has_unread() || self.set.get(&()).is_some_and(|set| set.apart)
     }
     /// (Of a row that nobody can read here nothing is left: the user has just decided anew.)
     fn sets(&mut self, change: impl FnOnce(&mut Set)) {
@@ -150,6 +188,10 @@ pub fn works_as(cx: &mut Cx<'_>, agent: AgentId, runs: Option<RunsAs>) {
     let told = &mut cx.model.memory.runs;
     if let Some(runs) = runs { drop(told.insert(agent, runs)) } else { drop(told.remove(&agent)) }
 }
+/// Another program reads all that is in the main folder, for every project. So notes are never there, from the first one on.
+pub fn notes_stay_apart(cx: &mut Cx<'_>) {
+    cx.model.memory.sets(|set| set.apart = true);
+}
 
 // ---- what others ask
 
@@ -172,7 +214,7 @@ fn sees(model: &Model, who: &Caller, route: Route) -> Sees {
     let mut place = At::default();
     if let Caller::Agent { agent, .. } = who {
         // (where nobody can say which project it is, it is none: a note would go astray)
-        place.project = policy::origin(model, agent).and_then(|origin| workspace::main_of(model, origin.project?)).cloned();
+        place.project = own_project(model, agent);
         place.linked = place.project.as_ref().map(|project| memory.linked_to(project)).unwrap_or_default();
         if let Some(runs) = memory.runs.get(agent) {
             (place.sign_in, place.conversation) = (Some(runs.sign_in.clone()), runs.conversation.clone());
@@ -180,6 +222,9 @@ fn sees(model: &Model, who: &Caller, route: Route) -> Sees {
     }
     let chosen = memory.chosen.iter().map(|(it, ())| it.clone()).collect();
     Sees::of(&Who { caller: who, asker: who.asker(&Given(model)), route, is_on: memory.is_on(), chosen, place })
+}
+fn own_project(model: &Model, agent: &AgentId) -> Option<Place> {
+    policy::origin(model, agent).and_then(|origin| workspace::main_of(model, origin.project?)).cloned()
 }
 /// Whose the chats and notes are of somebody who works in this real folder. It is the same whoever asks, and says nothing of whether they
 /// get in there.
@@ -225,6 +270,6 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
 }
 
 stubs! {
-    library: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql;
+    library: MemorySearch MemoryOpen MemorySql;
     desk: ConversationSearch;
 }

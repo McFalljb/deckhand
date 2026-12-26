@@ -35,6 +35,7 @@ const FACTS = {
   reload: ['several', 'other_account'],
   restart: ['several', 'other_account'],
   job_text: ['beyond_author'],
+  new_note: ['pinned'],
   app: ['listed'],
   setting: ['guarded', 'window'],
   harness_setting: ['guarded', 'weakens'],
@@ -130,7 +131,7 @@ export async function authority(table = load('authority')) {
     const ownAgent = And(row.about === 'agent' ? yes : no, fact('started'), act('close_tab', 'message_agent'));
     const acts = And(row.act === null ? no : yes, Not(ownAgent), Not(And(t.harmless, canBeHarmless)));
     const denied = Or(r.capability.eq(on('decision', 'deny')), And(acts, r.act.eq(on('decision', 'deny'))));
-    const lasting = when('lasting', And(Or(row.asks === 'unless_free' ? yes : no, fact('beyond_author')), Not(free)));
+    const lasting = when('lasting', And(Or(row.asks === 'unless_free' ? yes : no, fact('beyond_author'), fact('pinned')), Not(free)));
     const asks = Or(lasting, r.capability.eq(on('decision', 'ask')), And(acts, r.act.eq(on('decision', 'ask'))));
     const granted = And(fact('granted'), Not(strict));
     const unattended = when('unattended', And(job, asks, Not(granted)));
@@ -140,7 +141,7 @@ export async function authority(table = load('authority')) {
     // What agents share: notes and chats as far as the links go, and the rest in one's own project. Farther than that, and
     // for every change, it takes one that looks after all of Deckhand.
     const notes = row.agents.capability === 'memory' && row.act === null;
-    const shared = And(row.about === 'shared' && row.agents.capability !== 'agents' && off !== 'links' ? yes : no, t.at.gt(on('reach', notes ? 'linked_projects' : 'same_project')));
+    const shared = And((row.about === 'shared' || row.about === 'new_note') && row.agents.capability !== 'agents' && off !== 'links' ? yes : no, t.at.gt(on('reach', notes ? 'linked_projects' : 'same_project')));
     const beyond = Int.val(on('control', row.act === null && !notes ? 'workspace' : 'deckhand'));
     const takes = If(others, p.max(base, Int.val(on('control', 'workspace'))), If(shared, p.max(base, beyond), base));
 
@@ -250,6 +251,7 @@ export async function authority(table = load('authority')) {
 
   const lasting = (off) => And(Not(r.level.eq(on('level', 'free'))), Or(
     among('about what a job will do', (row) => row.about === 'job_text', (row) => And(t.beyond_author, agent(row, r, t, off).eq(ALLOW))),
+    among('a note with a pin', (row) => row.about === 'new_note', (row) => And(t.pinned, agent(row, r, t, off).eq(ALLOW))),
     among('one that asks except on Free', (row) => row.asks === 'unless_free', (row) => agent(row, r, t, off).eq(ALLOW))));
   await p.never('a job that can do more than its author asks, except on Free', world, lasting());
   await p.caught('a job that can do more than its author, without that rule', world, lasting('lasting'));
@@ -276,7 +278,7 @@ export async function authority(table = load('authority')) {
   await p.sometimes('the rest of what a harness is started with is set without a question', world, ofHarness((row) => agent(row, r, t).eq(ALLOW)));
 
   const notes = (off) => And(at.gt(on('reach', 'same_project')), r.control.lt(on('control', 'deckhand')),
-    among('a change of what is shared', (row) => row.about === 'shared' && row.act !== null, (row) => agent(row, r, t, off).gt(REFUSE)));
+    among('a change of what is shared', (row) => (row.about === 'shared' || row.about === 'new_note') && row.act !== null, (row) => agent(row, r, t, off).gt(REFUSE)));
   await p.never('outside its own project only who looks after all of Deckhand changes notes', world, notes());
   await p.caught('outside its own project nobody else changes notes, without that rule', world, notes('links'));
 

@@ -35,6 +35,7 @@ fn target(command: CommandName, at: &Value, there: &Value) -> Target {
     let it = match Target::easiest(command).is {
         it @ (Is::Itself | Is::Deckhand | Is::Shared | Is::Job) => it,
         Is::Thing { .. } => Is::Thing { started, taken_over },
+        Is::NewNote { .. } => Is::NewNote { pinned: of("pinned") },
         Is::LibraryItem { .. } => Is::LibraryItem { granted: of("granted") },
         Is::Agent { .. } => Is::Agent { started, taken_over, muted: of("muted"), other_account, atlas: of("atlas") },
         Is::NewAgent { .. } => Is::NewAgent { beside: of("beside"), started, other_account },

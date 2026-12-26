@@ -15,7 +15,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Came, Due, Ledger, Left, News, Piece, Put, Row, Stands, check, folder,
+    Came, Due, Ledger, Left, News, Piece, Put, Row, Stands, UndoneBy, check, folder,
     image::{Image, hash},
     is_within, purge,
     spot::{Known, Spot, UNSEEN},
@@ -45,6 +45,7 @@ pub struct Change {
     pub why: Option<Words>,
     /// No two of them are about the same place, but for two lines of one file.
     pub parts: Vec<Part>,
+    pub undone_by: UndoneBy,
     /// `false`: nothing of what was there before stays anywhere in the ledger, not from earlier changes either. It can't be undone.
     pub is_kept: bool,
 }
@@ -106,7 +107,7 @@ impl Begun {
     }
 }
 
-/// Begins a change. `C` of the `On` is the same number once it is done, and it is the last thing of its unit that is stored: news says it in
+/// Begins a change, and says its number. `C` of the `On` is the same number once it is done, and it is the last thing of its unit that is stored: news says it in
 /// that very unit. A refusal instead: nothing was changed, or it says what is left. Whoever stops waiting for it doesn't have it.
 ///
 /// What a caller keeps to. **It panics** before anything is changed if a program is wrong, and refuses what only the disk can show:
@@ -117,11 +118,11 @@ impl Begun {
 /// - A [`Move`](Part::Move) stays on its disk, and goes to where nothing is.
 /// - A line is known by its text, in whatever file has that path by then. A whole file goes into whatever folder has the path then, if what is
 ///   said to be there is there: what is compared is the text, and not which folder it is.
-pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> {
-    let Change { kind, action, summary, why, parts, is_kept } = change;
-    let row = Row { summary, why, ..Row::new(cx, kind, action.as_str()) };
+pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<(ChangeId, On<ChangeId>), Refusal> {
+    let Change { kind, action, summary, why, parts, undone_by, is_kept } = change;
+    let row = Row { summary, why, undone_by, ..Row::new(cx, kind, action.as_str()) };
     let todo = parts.into_iter().map(todo).collect::<Result<_, _>>()?;
-    begin(cx, Start { is_kept, ..Start::new(row, todo) }).map(|(_, on)| on)
+    begin(cx, Start { is_kept, ..Start::new(row, todo) })
 }
 fn todo(part: Part) -> Result<Todo, Refusal> {
     Ok(match part {
@@ -179,6 +180,7 @@ impl Row {
             action,
             summary: None,
             why: None,
+            undone_by: UndoneBy::Anybody,
             by: Some(cx.caller.clone()),
             at: cx.now().wall,
             stands: Stands::Done,
@@ -307,6 +309,7 @@ impl Step for Preparing {
             let (end, seen) = if let Some(found) = found { is_there(cx, id, draft, *found, why) } else { (Err(why), None) };
             wakes(cx, Due::Clear, Duration::ZERO);
             cx.model.ledger.unbegun.insert(id, seen);
+            cx.tell(News::WentBack(id));
             cx.end_of::<ChangeId>(&id, &end);
         }
         // (whoever has to hear it still waits then, also if that has come. All others never will)

@@ -252,7 +252,7 @@ pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusa
 }
 /// The same for a change of files that a script can't say.
 pub fn begin_to_change(cx: &mut Cx<'_>, change: ledger::Change, then: &str) -> Result<(), Refusal> {
-    let on = ledger::change(cx, change)?;
+    let (_, on) = ledger::change(cx, change)?;
     cx.begin(on, Rest(then.into(), PhantomData))
 }
 /// The same for a page that the window opens outside.
@@ -569,7 +569,7 @@ fn new(text: &str) -> Option<New> {
 fn changes(cx: &mut Cx<'_>, is_kept: bool, text: &str, saw: Vec<Item>, rest: &str) -> Outcome<Done> {
     let kind = if cx.model.probe.row("kind") == Some("settings") { LedgerKind::Settings } else { LedgerKind::Skill };
     let (action, summary) = (Line::new("saved").unwrap(), Some(Words::new(text)));
-    let on = ledger::change(cx, ledger::Change { kind, action, summary, why: None, parts: parts(text, saw), is_kept })?;
+    let (_, on) = ledger::change(cx, ledger::Change { kind, action, summary, why: None, parts: parts(text, saw), undone_by: ledger::UndoneBy::Anybody, is_kept })?;
     go_on(cx, on, rest)
 }
 #[derive(Debug, Clone, PartialEq)]

@@ -1,6 +1,9 @@
 //! Who sees and changes what is as plan §3.16 C says it, for every kind of row and everybody who can ask; a query with the same sets
 //! finds the same; nobody gets more by having less; and what the user set lasts.
 
+pub mod notes;
+mod orders;
+
 use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_files::{
@@ -18,7 +21,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::ProjectId,
     plugin::PluginCapability,
-    policy::{AgentRights, Bounds, Capability, Control, Decision, Level, Policies, Policy, PolicyCapability, PolicyChange, PolicyPreset, PolicyReach, Reach},
+    policy::{AgentRights, Bounds, Capability, Control, Decision, Level, Policies, Policy, PolicyAct, PolicyCapability, PolicyChange, PolicyPreset, PolicyReach, Reach},
     text::{HarnessId, Sha256, Wall},
     view::{MemoryLink, ViewName},
     which,

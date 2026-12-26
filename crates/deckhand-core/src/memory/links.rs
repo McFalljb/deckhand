@@ -59,6 +59,9 @@ impl Memory {
                 self.links.insert(pair, Link {});
             }
         }
+        // (their notes and what they had forgotten go along)
+        self.note_files.change_each(|_, owner| owner.went(went));
+        self.forgotten.change_each(|_, it| it.owner.iter_mut().for_each(|owner| owner.went(went)));
     }
 }
 

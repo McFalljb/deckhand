@@ -2122,7 +2122,7 @@ fn no_secret_that_somebody_tells_is_stored() {
         let part = Part::Whole { at: Place::new(&format!("/w/b{cut}")).unwrap(), was: Image::Nothing, to: Some(New::File(NewFile { text: b"b".as_slice().into(), mode: 0o644 })) };
         let long = format!("{}{}", words(LINE_CHARS_MAX - 2 - cut), "y".repeat(LINE_CHARS_MAX));
         let [summary, why] = [long, words(5)].map(|text| Some(crate::model::place::Words::new(&text)));
-        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], is_kept: true };
+        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary, why, parts: vec![part], undone_by: UndoneBy::Anybody, is_kept: true };
         desk.does(|cx| probe::begin_to_change(cx, change, "live came done or live came WHY").unwrap());
         rests(&mut desk);
     }
@@ -2341,7 +2341,7 @@ pub fn what_is_too_large_to_be_kept_isnt_changed() {
     let new = |text: &[u8]| Some(New::File(NewFile { text: text.into(), mode: 0o644 }));
     let mut tries = |part: Part| {
         let parts = vec![whole("/w/a", Image::of_text(b"a"), new(b"b")), part];
-        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary: None, why: None, parts, is_kept: true };
+        let change = Change { kind: LedgerKind::Skill, action: Line::new("saved").unwrap(), summary: None, why: None, parts, undone_by: UndoneBy::Anybody, is_kept: true };
         let mut begun = Ok(());
         desk.does(|cx| begun = probe::begin_to_change(cx, change, "live came done or live came WHY"));
         rests(&mut desk);

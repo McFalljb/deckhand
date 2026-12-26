@@ -49,7 +49,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
     command::desk::{WorktreeGit, WorktreeWork},
-    error::Refusal,
+    error::{ErrorCode, Refusal},
     id::{ClientId, DeviceId, ProjectId, SessionId},
     number::Count,
     table::Table,
@@ -390,6 +390,14 @@ pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<Proje
 /// The real folder of a project.
 pub fn folder_of(model: &Model, project: ProjectId) -> Result<&Place, Refusal> {
     model.workspace.project(project).map(|it| &it.folder)
+}
+/// The first folder that is held as this, as it was named. `None`: there is none. Refused: this core hasn't been told of any yet.
+pub fn held(model: &Model, what: Held) -> Result<Option<&Place>, Refusal> {
+    let own = &model.workspace.own;
+    if own.is_empty() {
+        return Err(Refusal::new(ErrorCode::NotNow, "Deckhand has only just started, and doesn't know its folders yet. Try again."));
+    }
+    Ok(own.iter().find(|((of, _), ())| *of == what).map(|((_, folder), ())| folder))
 }
 /// The folder of an open session.
 pub fn worked_in(model: &Model, session: SessionId) -> Option<&Place> {

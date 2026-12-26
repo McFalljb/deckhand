@@ -14,11 +14,13 @@ use deckhand_protocol::{
     policy::{AgentRights, Control, Reach},
     text::HarnessId,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::model::place::Place;
 
 /// Whose a note, a chat or a skill is.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Owner {
     Everyone,
     /// A folder's, with all projects in it.
@@ -27,6 +29,25 @@ pub enum Owner {
     Project(Place),
     /// Nobody can say whose.
     Unknown,
+}
+impl Owner {
+    /// Whether whoever works for the other one gets this one's, too, at a start and when they search: one's own, everyone's, and that of
+    /// a folder around it.
+    pub fn is_for(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Everyone, _) => true,
+            (Self::Folder(folder), Self::Folder(at) | Self::Project(at)) => folder.way_to(at).is_some(),
+            _ => self == other,
+        }
+    }
+    /// Projects went from one place to another, all at once.
+    pub fn went(&mut self, went: &[(Place, Place)]) {
+        if let Self::Folder(at) | Self::Project(at) = self
+            && let Some((_, to)) = went.iter().find(|(from, _)| from == at)
+        {
+            *at = to.clone();
+        }
+    }
 }
 /// An account of a harness, by the real folder of its sign-in and never by its name. `None`: the harness's own, and the only one that
 /// Pi and Copilot have.

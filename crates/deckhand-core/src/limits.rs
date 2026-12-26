@@ -135,6 +135,15 @@ limits! {
     CHANGES_KEPT_MAX: usize = 500, Wire DropOldest;
     /// Changes that are the last ones of something. With more the oldest goes, too.
     LAST_CHANGES_MAX: usize = 512, Wire DropOldest;
+    /// Files with notes: at most one or two for each project.
+    NOTE_FILES_MAX: usize = 2_000, Wire Refuse;
+    /// One of them, in bytes.
+    NOTE_FILE_BYTES_MAX: usize = 2 << 20, Wire Refuse;
+    /// What the pinned notes take that one agent gets at its start, in characters. The rest of the 3,000 is for the last chats.
+    PINNED_CHARS_MAX: usize = 2_600, Wire Refuse;
+    /// How often all agents together change notes within a day, on two of the levels.
+    NOTES_A_DAY_STRICT: usize = 50, Wire Refuse;
+    NOTES_A_DAY_BALANCED: usize = 200, Wire Refuse;
     /// Files, lines and folders that one change is about.
     PARTS_MAX: usize = 64, Wire Refuse;
     /// A text that a change replaces, in bytes: it is kept, to put it back.

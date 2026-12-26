@@ -68,6 +68,8 @@ choice! {
         Thing,
         /// What agents share: notes, old chats, the library and the checkouts a project has, and which agents there are.
         Shared,
+        /// A note that is to be saved.
+        NewNote,
         LibraryItem,
         Agent,
         /// One that is to be started, or to go on.
@@ -206,6 +208,8 @@ impl Row {
         match self.asks {
             // It will run outside its author's limits (D19).
             Asks::ByAct if target.is == (Is::JobText { beyond_author: true }) => Asks::UnlessFree,
+            // Every agent there would get it at its start, as with `memory.pin`.
+            Asks::ByAct if target.is == (Is::NewNote { pinned: true }) => Asks::UnlessFree,
             // Who agrees to this isn't asked by the harness any more.
             _ if matches!(target.is, Is::HarnessSetting { weakens: true, .. }) => Asks::Always,
             // As in v1: agents go by what is set for one that restarts several, and scripts for one that reloads them.
@@ -293,6 +297,10 @@ pub enum Is {
         taken_over: bool,
     },
     Shared,
+    /// `pinned`: agents are to get it at every start.
+    NewNote {
+        pinned: bool,
+    },
     /// `granted`: a saved grant of the user covers this agent, this act and this item, and isn't paused.
     LibraryItem {
         granted: bool,
@@ -360,6 +368,7 @@ impl Is {
             Self::Deckhand => About::Deckhand,
             Self::Thing { .. } => About::Thing,
             Self::Shared => About::Shared,
+            Self::NewNote { .. } => About::NewNote,
             Self::LibraryItem { .. } => About::LibraryItem,
             Self::Agent { .. } => About::Agent,
             Self::NewAgent { .. } => About::NewAgent,
@@ -380,6 +389,7 @@ impl Is {
             About::Deckhand => Self::Deckhand,
             About::Thing => Self::Thing { started: true, taken_over: false },
             About::Shared => Self::Shared,
+            About::NewNote => Self::NewNote { pinned: false },
             About::LibraryItem => Self::LibraryItem { granted: true },
             About::Agent => Self::Agent { started: true, taken_over: false, muted: false, other_account: false, atlas: false },
             About::NewAgent => Self::NewAgent { beside: false, started: true, other_account: false },
@@ -397,6 +407,7 @@ impl Is {
     const fn asked_most(about: About) -> Self {
         match about {
             About::Thing => Self::Thing { started: false, taken_over: false },
+            About::NewNote => Self::NewNote { pinned: true },
             About::LibraryItem => Self::LibraryItem { granted: false },
             About::Agent => Self::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false },
             About::Reload => Self::Reload { several: true, other_account: false },
@@ -825,7 +836,7 @@ fn takes(row_says: Control, capability: Capability, row: &Row, target: &Target) 
     match target.is {
         // What isn't in its own session is the user's.
         Is::Thing { .. } | Is::App { .. } if target.at > Reach::OwnSession => row_says.max(Control::Workspace),
-        Is::Shared => {
+        Is::Shared | Is::NewNote { .. } => {
             // Beyond its own project an agent reads the notes and chats of linked ones, and nothing else of theirs.
             // Only who looks after all of Deckhand sees more of those, or changes any (§3.16 C).
             let (shared_with, beyond) = match capability {

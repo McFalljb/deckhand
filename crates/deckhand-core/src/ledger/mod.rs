@@ -97,6 +97,30 @@ enum Due {
     Clear,
 }
 
+/// Who may undo a change, of those that may undo any.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoneBy {
+    #[default]
+    Anybody,
+    /// No agent: the user decided it, or was asked.
+    User,
+    /// Only the user at this machine, as nobody else could have made it.
+    UserHere,
+}
+impl UndoneBy {
+    fn is_anybody(&self) -> bool {
+        *self == Self::Anybody
+    }
+    fn allows(self, who: &Caller) -> bool {
+        match self {
+            Self::Anybody => true,
+            Self::User => who.is_user(),
+            Self::UserHere => *who == Caller::UserHere {},
+        }
+    }
+}
+
 /// A change, as it is stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Row {
@@ -107,6 +131,8 @@ struct Row {
     summary: Option<Words>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<Words>,
+    #[serde(default, skip_serializing_if = "UndoneBy::is_anybody")]
+    undone_by: UndoneBy,
     /// Nobody: somebody has changed this one place past Deckhand, and `at` is when that was seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     by: Option<Caller>,
@@ -350,7 +376,7 @@ pub enum News {
     Changed(ChangeId),
     /// This change isn't in effect any more. `by`: the one that undid it, which is one that can be undone like any other.
     Undone { change: ChangeId, by: Option<ChangeId> },
-    /// It broke off and all went back. Whoever looked at its places meanwhile looks again.
+    /// It broke off and all went back, or it never began. Whoever looked at its places meanwhile looks again.
     WentBack(ChangeId),
 }
 impl Domain for Ledger {
@@ -366,6 +392,22 @@ impl Domain for Ledger {
     fn check(model: &Model) {
         change::check(model);
     }
+}
+
+// ---- what others ask
+
+/// Whether there is such a change, under way or done or undone. (One that a worker only looks at isn't there yet.)
+pub fn is_there(model: &Model, change: ChangeId) -> bool {
+    model.ledger.changes.find(&change).is_some()
+}
+/// Whether this core is at it now, or will be by itself: it isn't over yet.
+pub fn is_at_work(model: &Model, change: ChangeId) -> bool {
+    change::is_at_work(model, change)
+}
+/// How many changes of this kind agents and programs have made since then. What was undone counts, and an undo doesn't.
+pub fn made_since(model: &Model, kind: LedgerKind, since: Wall) -> usize {
+    let is_one = |row: &Row| row.kind == kind && row.at >= since && row.undoes.is_none() && row.by.as_ref().is_some_and(|by| !by.is_user());
+    model.ledger.changes.iter().filter(|(_, row)| is_one(row)).count()
 }
 
 /// How many proposals wait.

@@ -39,7 +39,7 @@ use deckhand_protocol::{
     view::{Asked, ViewName},
 };
 
-use super::{Change, Image, Ledger, Part, Row, chosen, is_open};
+use super::{Change, Image, Ledger, Part, Row, UndoneBy, chosen, is_open};
 use crate::{
     engine::{
         io::{
@@ -57,7 +57,7 @@ use crate::{
 const KEEPING: &str = ".local/share/deckhand/v2/ledger";
 
 /// Every worker ends, and what is due now is done, until nothing is left to do.
-fn rests(desk: &mut Desk) {
+pub fn rests(desk: &mut Desk) {
     for _ in 0..200 {
         let next: Option<Slot> = desk.there.0.borrow().jobs.keys().next().copied();
         match next {
@@ -104,15 +104,15 @@ fn runs(desk: &mut Desk, who: &mut Someone, script: &str) -> Result<(), ErrorCod
     rests(desk);
     answered(desk, who).expect("it is answered").map(drop)
 }
-fn undoes(desk: &mut Desk, who: &mut Someone, what: UndoWhat) -> Result<UndoReply, ErrorCode> {
+pub fn undoes(desk: &mut Desk, who: &mut Someone, what: UndoWhat) -> Result<UndoReply, ErrorCode> {
     desk.asks(who, LedgerUndo { what });
     rests(desk);
     answered(desk, who).expect("it is answered").map(|answer| answer.read::<LedgerUndo>().unwrap())
 }
-fn one(change: ChangeId) -> UndoWhat {
+pub fn one(change: ChangeId) -> UndoWhat {
     UndoWhat::Change(UndoChange { change })
 }
-fn since(since: Wall) -> UndoWhat {
+pub fn since(since: Wall) -> UndoWhat {
     UndoWhat::Since(UndoSince { since })
 }
 fn list(desk: &mut Desk, who: &mut Someone) -> LedgerReply {
@@ -190,7 +190,7 @@ fn kept(desk: &Desk) -> BTreeSet<String> {
     folders.into_iter().filter(|way| !is_nothing(way)).collect()
 }
 /// What holds once nothing is left to do: the ledger has a folder for each change that needs one, and no other.
-fn is_at_rest(desk: &Desk) {
+pub fn is_at_rest(desk: &Desk) {
     let ledger = ledger(desk);
     assert!(ledger.begun.is_empty() && ledger.unneeded.is_empty(), "something is still begun: {:?} {:?}", ledger.begun.iter().collect::<Vec<_>>(), ledger.unneeded.iter().collect::<Vec<_>>());
     let needed: BTreeSet<_> = ledger.changes.iter().filter_map(|(_, row)| row.kept.clone()).collect();

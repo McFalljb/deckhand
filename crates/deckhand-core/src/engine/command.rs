@@ -159,6 +159,7 @@ pub(crate) const fn unknown(command: CommandName) -> Is {
         About::Deckhand => Is::Deckhand,
         About::Thing => Is::Thing { started: false, taken_over: true },
         About::Shared => Is::Shared,
+        About::NewNote => Is::NewNote { pinned: true },
         About::LibraryItem => Is::LibraryItem { granted: false },
         About::Agent => Is::Agent { started: false, taken_over: true, muted: false, other_account: true, atlas: false },
         // (only one that goes on has an account already)

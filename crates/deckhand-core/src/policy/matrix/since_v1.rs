@@ -55,6 +55,10 @@ const BY_HAND: &[ByHand] = {
         (Level::ALL, &[Plugin], "beyond_author", "job.create", Ask, "no preset is about plugins, so none lets one do it without a yes"),
         (&[Strict, Balanced], &[Atlas], "", "memory.pin", Ask, "§3.16 B: asks, except on Free"),
         (&[Balanced], &[Tab], "", "memory.pin", Ask, "the same"),
+        (&[Balanced], &[Atlas, Tab], "pinned @own_session..same_project", "memory.note", Ask, "the same: a note that is saved pinned"),
+        (&[Balanced], &[Atlas], "pinned @linked_projects..all_local", "memory.note", Ask, "the same"),
+        (&[Free], &[Atlas, Job, Tab], "pinned @own_session..same_project", "memory.note", Allow, "the same: except on Free"),
+        (&[Free], &[Atlas], "pinned @linked_projects..all_local", "memory.note", Allow, "the same"),
         (&[Balanced], &[Job], "", "memory.pin", Deny, "§3.16 B, and nobody is there to say yes to a job"),
         (&[Strict], &[Job, Tab], "", "memory.pin memory.forget", Deny, "as in v1, where they wrote no notes on Strict, and had neither of these"),
     ]

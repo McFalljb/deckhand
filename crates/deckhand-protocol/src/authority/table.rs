@@ -293,7 +293,7 @@ pub const fn of(command: CommandName) -> Row {
 
         // Memory and the library
         MemorySearch | MemoryOpen => own(Memory, Shared).plugin(ReadState),
-        MemoryNote => own(Memory, Shared).act(WriteNote).no_scripts(),
+        MemoryNote => own(Memory, NewNote).act(WriteNote).no_scripts(),
         MemoryForget => own(Memory, Shared).act(CurateNotes).no_scripts().users(HERE),
         MemoryPin => own(Memory, Shared).act(CurateNotes).asks(Asks::UnlessFree).no_scripts().users(HERE),
         MemoryLock | MemorySetEnabled => user(HERE),

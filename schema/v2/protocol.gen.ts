@@ -2857,6 +2857,9 @@ export type ProjectSelect = { project: ProjectId, };
 export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
 export type PromptKind = "text" | "confirm" | "choice";
 export type PromptReply = { path: HostPath, change: ChangeId, };
+/**
+ * `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
+ */
 export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
 /**
  * `scope`: all of it, instead of the one it was proposed with. Without it, that one.

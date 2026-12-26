@@ -671,6 +671,9 @@ declare module "deckhand" {
    * Where a project chose otherwise.
    */
   export type ProjectStart = { project: ProjectId, rows: Array<StartRow>, };
+  /**
+   * `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
+   */
   export type PromptSubmitted = { agent: AgentId, harness: HarnessId, tab?: TabId, session?: SessionId, title?: Line, };
   export type ProposalId = `prop_${string}` | `prop_${string}@${string}`;
   /**

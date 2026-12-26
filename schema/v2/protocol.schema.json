@@ -36127,6 +36127,7 @@
       "type": "object"
     },
     "PromptSubmitted": {
+      "description": "`title`: how the prompt begins, at most 64 bytes and without what is secret in it.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentId"

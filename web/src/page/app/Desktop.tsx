@@ -8,7 +8,7 @@ import { Inspector } from "../screens/Inspector.tsx";
 import { Dot } from "../screens/look.tsx";
 import { TabStrip, Work } from "../screens/Session.tsx";
 import type { PageName } from "../store/page.ts";
-import { CHATS, projects, sessionsIn, spaceName, type Space } from "../store/select.ts";
+import { CHATS, everyProject, sessionsIn, spaceName, type Space } from "../store/select.ts";
 import { Bell, PAGE_NAMES, PAGES, useCount } from "./Compact.tsx";
 import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "./context.ts";
 
@@ -33,15 +33,15 @@ function TopBar() {
     <header class="flex shrink-0 items-center gap-1 border-b border-default bg-panel px-2 py-1">
       <Button intent="ghost" icon="sidebar" label={hasSidebar ? "Hide sidebar" : "Show sidebar"} onClick={() => ui.setState({ hasSidebar: !hasSidebar })} />
       <span class="min-w-0 flex-1 truncate px-1 text-md font-semibold">{useHost()}</span>
-      <Bell />
+      <Bell hasNumber />
       <Button intent="ghost" icon="panel" label={hasInspector ? "Hide inspector" : "Show inspector"} class="max-lg:hidden" onClick={() => ui.setState({ hasInspector: !hasInspector })} />
     </header>
   );
 }
 
-/** Of the projects only those with something open. The page of them has the rest. */
+/** Of the projects only those with something open, also hidden ones. The page of them has the rest. */
 function Sidebar() {
-  const all = useViews((views): Space[] => [...projects(views).map((it) => it.project), CHATS]);
+  const all = useViews((views): Space[] => [...everyProject(views).map((it) => it.project), CHATS]);
   return (
     <aside aria-label="Sessions" class="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto border-r border-default bg-panel p-2">
       <nav aria-label="Deckhand" class="flex flex-col">{PAGE_NAMES.map((it) => <PageLink key={it} name={it} />)}</nav>

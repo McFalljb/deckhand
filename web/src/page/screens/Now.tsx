@@ -4,7 +4,7 @@ import type { AttentionRow } from "../../net/protocol.ts";
 import { Button, Card, Empty, Section } from "../../ui/kit.tsx";
 import { useGoes, useViews } from "../app/context.ts";
 import { atRest } from "../store/select.ts";
-import { FromAgent, Waiting } from "./Answer.tsx";
+import { FromAgent, There, Waiting } from "./Answer.tsx";
 import { about, MarkBadge, SessionLine } from "./look.tsx";
 
 /** `isFirst`: of those about its tab. What the agent there says stands only in that one. */
@@ -21,7 +21,7 @@ function Needing({ row, isFirst }: { row: AttentionRow; isFirst: boolean }) {
         <MarkBadge mark={row.mark} />
         {goes ? <Button intent="ghost" icon="terminal" label={`Open ${row.title || "the session"}`} onClick={goes} /> : null}
       </div>
-      {asked ? <Waiting row={asked} /> : null}
+      {asked ? <Waiting row={asked} /> : tab && row.mark === "waiting" ? <There goes={goes} /> : null}
       {tab && isFirst ? <FromAgent tab={tab} title={row.title} waits={asked !== undefined || row.mark === "waiting"} /> : null}
     </Card>
   );

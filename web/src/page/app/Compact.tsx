@@ -2,7 +2,7 @@
 
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Badge, Button, cx } from "../../ui/kit.tsx";
-import { Dot } from "../screens/look.tsx";
+import { Dot, tabName } from "../screens/look.tsx";
 import { Now } from "../screens/Now.tsx";
 import { More, Work } from "../screens/Session.tsx";
 import { Spaces } from "../screens/Spaces.tsx";
@@ -48,18 +48,19 @@ function Header() {
     </header>
   );
 }
-export function Bell() {
+export function Bell({ hasNumber = false }: { hasNumber?: boolean }) {
   const page = usePage(), unread = useViews((views) => views.notifications?.unread ?? 0);
   return (
     <span class="relative flex">
-      <Button intent="ghost" icon="bell" label={unread ? `Notifications, ${unread} not read` : "Notifications"} onClick={() => page.opens("notices")} />
-      {unread ? <span class="pointer-events-none absolute right-2 top-2 size-2 rounded-full bg-warning" /> : null}
+      <Button intent="ghost" icon="bell" label={unread ? `Notifications, ${unread} not read` : "Notifications"} onClick={() => page.opens("notices")}>{(hasNumber && unread) || null}</Button>
+      {unread && !hasNumber ? <span class="pointer-events-none absolute right-2 top-2 size-2 rounded-full bg-warning" /> : null}
     </span>
   );
 }
 
 function OpenSession() {
-  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), tab = useViews((views) => views.tabs?.[place?.tab!]?.title), { page: name, space } = page.ui.getState();
+  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), name = useUi((it) => it.page), space = useUi((it) => it.space);
+  const tab = useViews((views) => { const it = views.tabs?.[place?.tab!]; return it && tabName(it)(views); });
   return (
     <>
       <header class="flex shrink-0 items-center border-b border-subtle bg-panel px-1 pt-(--safe-top)">

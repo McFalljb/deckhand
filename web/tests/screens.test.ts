@@ -137,6 +137,13 @@ test("nobody knows of an answer, and then its question is gone: the page doesn't
     assert.match(says(), /isn't known whether this was sent/);
     core.show({ tabs: desk().tabs });
     await hand.pass();
+    // that a second try was refused says nothing of the first
+    core.on("action_item.answer", () => refuse("gone", "That question is gone."));
+    await hand.sends("Your answer to Say more");
+    await gone();
+    assert.match(says(), /isn't known whether this was sent/);
+    core.show({ tabs: desk().tabs });
+    await hand.pass();
     await hand.types("Your answer to Say more", "because of that");
     await gone();
     assert.match(says(), /wasn't sent/);
@@ -268,6 +275,23 @@ test("closing: unsent comments and unsaved texts are decided about, each for wha
   });
 });
 
+test("a close that waited for a document closes nothing in another store, and asks nothing there", async () => {
+  await onScreen({}, async ({ hand, core, documents }) => {
+    core.on("doc.open", () => LATER);
+    const leaves = documents.open("doc_1", "tab_12").enters("tab_12", true);
+    await hand.press(/^Session 1/);
+    await hand.press("Close Title tab_12");
+    assert.deepEqual(hand.sent().filter((it) => it.type === "tab.close"), [], "it waits");
+    core.restart({ store: false });
+    await hand.pass(1100);
+    core.on("doc.open", () => refuse("not_found"));
+    await hand.pass(1100);
+    leaves();
+    assert.deepEqual(hand.sent().filter((it) => it.type === "tab.close"), []);
+    assert.doesNotMatch(hand.text, /stays open/);
+  });
+});
+
 test("the whole session: pinned, marked as not seen, its agent started anew; Atlas can't be closed", async () => {
   await onScreen({}, async ({ hand, core }) => {
     await hand.press(/^Session 1/);
@@ -318,6 +342,44 @@ test("an agent that has ended is resumed and not restarted, also from the menu, 
     await hand.press("Session actions");
     await hand.press(/^Restart its agent/);
     assert.match(hand.text, /couldn't restart/);
+  });
+});
+
+test("what v1's page had, too: an agent that waits elsewhere, a tab that hasn't started, one without a title, a stale machine, a hidden project's session, a number on the bell", async () => {
+  const { tabs, agents, workspaces, sessions, projects } = desk(), notice = { notice: "ntc_1", kind: "finished", title: "Done", at: 1, read: false } as const;
+  const views: Views = {
+    agents: { ...agents, agt_1: { ...agents!.agt_1!, activity: { state: "not_started" } } },
+    tabs: { ...tabs, tab_10: { ...tabs!.tab_10!, title: "" }, tab_15: tab("tab_15", "ses_1", { kind: "shell", state: "not_started" }) },
+    sessions: { ...sessions, ses_4: { ...sessions!.ses_4!, project: "prj_2" } },
+    workspaces: { ...workspaces!, machines: workspaces!.machines.map((it) => ({ ...it, state: "stale" as const })) },
+    attention: { rows: [needs(2, { mark: "waiting" })], proposals: 0, mail: 0 },
+  };
+  assert.ok(projects!.prj_2!.hidden);
+  await onScreen({ views, isPhone: true }, async ({ hand, core }) => {
+    await hand.press("Spaces");
+    await hand.press("Connect");
+    assert.deepEqual(hand.last(), { type: "machine.connect", machine: LINUX });
+    await hand.press(/^Now/);
+    await hand.press("Answer in its terminal");
+    assert.deepEqual(hand.last(), { type: "tab.focus", tab: "tab_20" });
+    core.show(at("ses_1", "tab_10"));
+    await hand.pass();
+    assert.match(hand.button("Switch session").textContent, /pi$/, "its harness");
+    assert.match(hand.text, /Not started yet\./);
+    await hand.press("Start again");
+    assert.deepEqual(hand.last(), { type: "agent.resume", what: { kind: "agent", agent: "agt_1" }, size: SIZE });
+    core.show({ tabs: { ...views.tabs, tab_10: { ...tabs!.tab_10!, title: "Named" } } });
+    await hand.pass();
+    assert.match(hand.button("Switch session").textContent, /Named$/);
+    core.show(at("ses_1", "tab_15"));
+    await hand.pass();
+    assert.match(hand.text, /Not started yet\./);
+  });
+  await onScreen({ views }, async ({ hand, core }) => {
+    assert.match(hand.text, /secret.*Session 4/s);
+    core.show(bell(notice));
+    await hand.pass();
+    assert.equal(hand.button(/^Notifications/).textContent, "1");
   });
 });
 

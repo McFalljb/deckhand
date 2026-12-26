@@ -20,7 +20,7 @@ import type { Commands, ConversationId, ProjectId, SessionId, StartSize, TabId, 
 import type { Ended } from "../../net/requests.ts";
 import type { Parts } from "../parts.ts";
 import { words } from "../words.ts";
-import { close, type Asks, type Closes } from "./closing.ts";
+import { close, sameStore, type Asks, type Closes } from "./closing.ts";
 import { allOver, isEmpty, newDrafts } from "./drafts.ts";
 import type { CHATS, Space } from "./select.ts";
 
@@ -179,11 +179,11 @@ export class Page {
     if (said) this.says(said, !(ended.end === "refused" && ended.refusal.code === "declined"));
   }
   /** Goes on with a conversation that isn't open. */
-  async resumes(conversation: ConversationId): Promise<void> {
-    this.shows(await this.run("session.open", { conversation, size: this.size() }));
+  resumes(conversation: ConversationId): Promise<void> {
+    return this.shows(this.run("session.open", { conversation, size: this.size() }));
   }
-  async newShell(session: SessionId): Promise<void> {
-    this.shows(await this.run("shell.open", { session, size: this.size() }));
+  newShell(session: SessionId): Promise<void> {
+    return this.shows(this.run("shell.open", { session, size: this.size() }));
   }
   /** One that has ended goes on with its conversation. */
   async resumesAgent(agent: `agt_${string}`): Promise<void> {
@@ -194,8 +194,9 @@ export class Page {
     if (ended.end === "ok" && ended.reply.cant.length) this.says("Deckhand couldn't restart this agent.", true);
   }
   /** What was opened comes to the front, if the core hasn't put it there. */
-  private shows(opened: Ended<"session.open" | "shell.open">): void {
-    if (opened.end !== "ok") return;
+  private async shows(opens: Promise<Ended<"session.open" | "shell.open">>): Promise<void> {
+    const isSame = sameStore(this.core), opened = await opens;
+    if (opened.end !== "ok" || !isSame()) return;
     this.ui.setState({ drawer: null });
     const { session, tab = null } = opened.reply, { desk } = this.core.shown.getState().views;
     if ((desk?.session !== session || (tab && desk.tab !== tab)) && this.core.can(goesBy(tab))) this.toSession(session, tab);
@@ -207,8 +208,8 @@ export class Page {
   }
   async closes(it: Closes, decided?: Parameters<typeof close>[2]): Promise<void> {
     this.asks(null);
-    const { pairing } = this, closed = await close(this.core, it, decided);
-    if (pairing !== this.pairing) return;
+    const { pairing } = this, isSame = sameStore(this.core), closed = await close(this.core, it, decided);
+    if (pairing !== this.pairing || !isSame()) return;
     if (closed.is === "asks") this.asks({ is: "closing", asks: closed.asks });
     else if (closed.is === "ended") this.tells(closed.ended);
     else this.says("Not all that you typed there is in Deckhand yet, so it stays open.", true);

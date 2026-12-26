@@ -17,11 +17,12 @@ const byUse = (a: Used, b: Used) => (a.pinned ?? Infinity) - (b.pinned ?? Infini
 const lastUse = ({ used, created }: Used) => used ?? created ?? 0;
 
 /** The core has its own order for them, of all machines. */
-export function projects({ projects, workspaces }: Views): ProjectRow[] {
+export function everyProject({ projects, workspaces }: Views): ProjectRow[] {
   const places = new Map(workspaces?.order.map((id, place) => [id, place]));
   const place = (it: ProjectRow) => places.get(it.project) ?? Infinity;
-  return rowsOf(projects).filter((it) => !it.hidden).sort((a, b) => place(a) - place(b) || 0);
+  return rowsOf(projects).sort((a, b) => place(a) - place(b) || 0);
 }
+export const projects = (views: Views): ProjectRow[] => everyProject(views).filter((it) => !it.hidden);
 
 // ---- sessions
 

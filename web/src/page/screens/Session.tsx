@@ -7,7 +7,7 @@ import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "../app/con
 import type { Page } from "../store/page.ts";
 import { agentOf, agentTab, canClose, hasUnsaved, isClosable, machineName, tabsOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
-import { Dot, MarkBadge, May, nameOf, Press, wordOf } from "./look.tsx";
+import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
 
 const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
 const TabMark = ({ row }: { row: TabRow }) => (row.mark === "quiet" ? <Icon name={ICONS[row.shows.kind]} size={16} class="text-muted" /> : <Dot mark={row.mark} />);
@@ -15,8 +15,8 @@ const TabMark = ({ row }: { row: TabRow }) => (row.mark === "quiet" ? <Icon name
 /** What is said of a tab, wherever it is listed. */
 function useTab(row: TabRow) {
   const page = usePage(), goes = useGoes(row.session, row.tab), harness = useViews((views) => nameOf(agentOf(views, row.tab)?.harness)), mayClose = useMayEver(page.core, "tab.close");
-  const canClose = useViews((views) => isClosable(views, row)) && mayClose, isUnsaved = useViews((views) => hasUnsaved(views, row));
-  return { page, goes, harness, title: row.title || harness || row.shows.kind, canClose, isUnsaved, closes: () => page.closes({ tab: row.tab }) };
+  const title = useViews(tabName(row)), canClose = useViews((views) => isClosable(views, row)) && mayClose, isUnsaved = useViews((views) => hasUnsaved(views, row));
+  return { page, goes, harness, title, canClose, isUnsaved, closes: () => page.closes({ tab: row.tab }) };
 }
 const Unsaved = () => <span class="size-2 shrink-0 rounded-full bg-warning" role="img" aria-label="Unsaved changes" />;
 
@@ -40,6 +40,7 @@ function Tab({ row, isOn }: { row: TabRow; isOn: boolean }) {
         role="tab"
         aria-selected={isOn}
         class={cx(TAP, "flex max-w-56 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-hover", isOn ? "text-primary" : "text-secondary")}
+        disabled={!goes}
         onClick={goes}
         onAuxClick={(event) => event.button === 1 && canClose && void closes()}
       >
@@ -85,7 +86,7 @@ function TabLine({ row, isOn }: { row: TabRow; isOn: boolean }) {
 /** What the user can do with the whole session. */
 export function SessionActions() {
   const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), agent = useViews((views) => agentTab(views, row?.main)?.agent) as `agt_${string}` | undefined;
-  const hasEnded = useViews((views) => agentOf(views, row?.main)?.activity.state === "exited");
+  const isOff = useViews((views) => ["exited", "not_started"].includes(agentOf(views, row?.main)?.activity.state ?? ""));
   const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
   if (!row) return <Empty>No session is open.</Empty>;
   const { session } = row, isPinned = row.pinned !== undefined;
@@ -95,8 +96,8 @@ export function SessionActions() {
       <p class="flex items-center gap-2 px-3 pb-2 text-md text-secondary"><span class="min-w-0 truncate">{row.title}</span><MarkBadge mark={row.mark} /></p>
       <May command="session.pin"><Row title={isPinned ? "Unpin" : "Pin"} onClick={does(() => page.run("session.pin", { what: { kind: "session", session }, pinned: !isPinned }))} /></May>
       <May command="session.mark_unread"><Row title="Mark as not seen" onClick={does(() => page.run("session.mark_unread", { session, unread: true }))} /></May>
-      {agent && hasEnded ? <May command="agent.resume"><Row title="Start its agent again" sub="It goes on with the conversation" onClick={does(() => page.resumesAgent(agent))} /></May> : null}
-      {agent && !hasEnded ? <May command="agent.restart"><Row title="Restart its agent" sub="The conversation is kept" onClick={does(() => page.restarts(agent))} /></May> : null}
+      {agent && isOff ? <May command="agent.resume"><Row title="Start its agent again" sub="It goes on with the conversation" onClick={does(() => page.resumesAgent(agent))} /></May> : null}
+      {agent && !isOff ? <May command="agent.restart"><Row title="Restart its agent" sub="The conversation is kept" onClick={does(() => page.restarts(agent))} /></May> : null}
       {mayBeClosed ? <May command="session.close"><Row title={<span class="text-danger">Close session</span>} sub="Stops its tabs. The conversation stays in Earlier" onClick={does(() => page.closes({ session }))} /></May> : null}
     </div>
   );
@@ -118,7 +119,7 @@ function Shown({ row }: { row: TabRow }) {
       return (
         <div class="flex min-h-0 flex-1 flex-col">
           <parts.Terminal core={core} tab={tab} isShown={isFree} />
-          <Ended row={row} />
+          <NotRunning row={row} />
         </div>
       );
     case "doc":
@@ -128,15 +129,16 @@ function Shown({ row }: { row: TabRow }) {
   }
 }
 
-/** The bar under the terminal of a program that has ended. */
-function Ended({ row }: { row: TabRow }) {
+/** The bar under the terminal of a program that has ended, or that has yet to start after Deckhand did. */
+function NotRunning({ row }: { row: TabRow }) {
   const { page, canClose, closes } = useTab(row), { shows } = row, activity = useViews((views) => agentOf(views, row.tab)?.activity);
   const agent = shows.kind === "agent" ? (shows.agent as `agt_${string}`) : null;
-  if (shows.kind === "shell" ? shows.state !== "exited" : activity?.state !== "exited") return null;
+  const state = shows.kind === "shell" ? shows.state : activity?.state;
+  if (state !== "exited" && state !== "not_started") return null;
   const why = activity?.state === "exited" && activity.outcome.result === "failed" ? activity.outcome.message : undefined;
   return (
     <div class="flex shrink-0 flex-wrap items-center gap-2 border-t border-default bg-panel p-2">
-      <span class="min-w-0 flex-1 text-md text-secondary">{why ?? "This tab's program ended."}</span>
+      <span class="min-w-0 flex-1 text-md text-secondary">{why ?? (state === "exited" ? "This tab's program ended." : "Not started yet.")}</span>
       {agent ? <Press command="agent.resume" intent="primary" icon="reload" does={() => page.resumesAgent(agent)}>Start again</Press> : null}
       {canClose ? <Press command="tab.close" does={closes}>Close tab</Press> : null}
     </div>

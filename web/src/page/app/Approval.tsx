@@ -1,6 +1,7 @@
-// The bar with the oldest command that waits for the user's yes. **A yes is for what they read.** So each question is a bar of its
-// own, and another one over another link: a key that was put down on one can't be let go on the next. A finger can,
-// for a browser gives its press to what lies there when it goes up. So a press with a pointer counts only for what that went down on.
+// The bar with the oldest command that waits for the user's yes. **A yes is for what they read.** So all that is
+// read makes the bar what it is, and other words or another link make another one: a key that was put down on one can't be let go on
+// the next. A finger can, for a browser gives its press to what lies there when it goes up. So a press with a pointer counts only for
+// what that went down on. (What this browser can say nothing to stands among what needs the user, without a button: `Waiting`.)
 
 import { useRef, useState } from "preact/hooks";
 import { shallow } from "zustand/vanilla/shallow";
@@ -9,12 +10,11 @@ import { Button } from "../../ui/kit.tsx";
 import { useStore } from "../use.ts";
 import { useHost, usePage } from "./context.ts";
 
-/** Those that this browser can say something to. The others stand among what needs the user, without a button. */
 export function Approval() {
   const all = useStore(usePage().core.shown, (it) => asks(it).filter(isInBar), shallow), first = all.at(0);
   if (!first) return null;
-  const { row, link } = first;
-  return <Bar key={`${row.ask} ${row.asked.token} ${link}`} it={first} after={all.length - 1} />;
+  const { row, link, may } = first;
+  return <Bar key={JSON.stringify([link, row.ask, row.asked, may])} it={first} after={all.length - 1} />;
 }
 function Bar({ it, after }: { it: Confirm; after: number }) {
   const page = usePage(), host = useHost(), wentDown = useRef<Confirm | null>(null), [isBusy, set] = useState(false), { summary, detail } = it.row.asked;

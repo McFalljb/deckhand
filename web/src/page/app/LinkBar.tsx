@@ -4,6 +4,7 @@
 import { Button } from "../../ui/kit.tsx";
 import { Icon } from "../../app/icons.tsx";
 import type { Core, Shown } from "../../net/core.ts";
+import { Documents } from "../doc/documents.ts";
 import { useStore } from "../use.ts";
 import { usePage, useShown } from "./context.ts";
 
@@ -30,7 +31,8 @@ function says({ link, otherVersion }: Shown, core: Core): Says | null {
 }
 export function useLinkSays(): Says | null {
   const { core, drafts } = usePage();
-  useStore(drafts, (it) => it); // (what is unsent)
+  useStore(drafts, (it) => it); // (what is unsent, here and of documents)
+  useStore(Documents.get(core).all, (it) => it);
   return says(useShown((it) => it), core);
 }
 

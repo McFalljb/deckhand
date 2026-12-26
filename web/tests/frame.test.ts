@@ -3,14 +3,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fc from "fast-check";
 import type { AskRow, CommandName, Refusal, Views } from "../src/net/protocol.ts";
 import { destination } from "../src/page/app/routes.ts";
 import { inBrowser } from "./browser.ts";
-import { LATER } from "./core.ts";
+import { large, LATER, refuse } from "./core.ts";
 import { agentIn, asked, at, bell, crashed, desk, keyed, needs, onScreen, tab, type Hand, type OnScreen } from "./desk.ts";
 import { FakeEvent, type FakeElement } from "./fakedom.ts";
-import { seeded } from "./seeds.ts";
 
 // ---- approvals
 
@@ -45,62 +43,43 @@ test("an approval: the oldest first and how many more; yes and no go to the core
   });
 });
 
-test("an approval agrees to what was shown when the finger went down: if the row changes under it, nothing is sent and the new words are there", async () => {
+test("an approval agrees to what was shown when the finger or the key went down: if anything else stands there by then, nothing is sent and the new words are there", async () => {
   await onScreen({}, async ({ hand, core }) => {
-    const decided = () => core.heard.filter((it) => it.type === "command" && it.command.type.startsWith("confirm."));
-    const show = (n: number, words: string) => (core.show(confirmations(wants(n, words))), hand.pass());
-    const all = ["the same row with other words", "another row", "none"] as const;
-    let id = 0;
-    for (const options of seeded(9)) {
-      await fc.assert(
-        fc.asyncProperty(fc.constantFrom(...all), fc.constantFrom("Confirm", "Cancel"), fc.boolean(), async (becomes, name, hitsNew) => {
-          const n = (id += 2), before = decided().length;
-          await show(n, `Do ${n}?`);
+    const decided = () => core.heard.filter((it) => it.type === "command" && it.command.type.startsWith("confirm.")).length;
+    let n = 0;
+    for (const becomes of ["the same row with other words", "another row", "a row before it", "none"])
+      for (const how of ["a finger, on what is there now", "a finger, on what was", "a key"])
+        for (const name of ["Confirm", "Cancel"]) {
+          n += 3;
+          const what = `${becomes}, ${how}, ${name}`, before = decided(), first = wants(n, `Do ${n}?`), worse = (n: number) => wants(n, "Do something worse?");
+          core.show(confirmations(first));
+          await hand.pass();
           const button = hand.button(name);
-          puts(button);
-          if (becomes === "none") core.show(confirmations());
-          else core.show(confirmations(wants(becomes === "another row" ? n + 1 : n, "Do something worse?")));
+          if (how !== "a key") puts(button);
+          core.show(becomes === "none" ? confirmations() : becomes === "another row" ? confirmations(worse(n + 1)) : becomes === "a row before it" ? confirmations(worse(n - 1), first) : confirmations(worse(n)));
           await hand.pass();
-          // (a browser gives the tap to what is there now, or to what was)
-          lifts(hitsNew ? (hand.buttons(name)[0] ?? button) : button);
+          const now = hand.buttons(name)[0] ?? button;
+          // (a key that comes up presses the button that still has the focus: one that is gone has none)
+          if (how !== "a key") lifts(how === "a finger, on what was" ? button : now);
+          else if (now === button) button.click();
           await hand.pass();
-          assert.equal(decided().length, before);
-          assert.equal(hand.dialog("Confirm")?.textContent.includes("Do something worse?") ?? false, becomes !== "none");
-          if (becomes === "none") return;
+          assert.equal(decided(), before, what);
+          assert.equal(hand.dialog("Confirm")?.textContent.includes("Do something worse?") ?? false, becomes !== "none", what);
+          if (becomes === "none") continue;
           // and what is read now can be decided
           puts(hand.button(name));
           lifts(hand.button(name));
           await hand.pass();
-          assert.equal(decided().length, before + 1);
+          assert.equal(decided(), before + 1, what);
           core.show(confirmations());
           await hand.pass();
-        }),
-        options,
-      );
-    }
+        }
   });
 });
 
-test("a press decides only what stands first when it ends: not what a key was put down on, nor a row that is second now, nor over another link", async () => {
-  const [first, other] = [wants(2, "First question"), wants(1, "Different question")];
-  for (const [how, then] of [["key", [other]], ["finger", [other, first]], ["key", [other, first]]] as const) {
-    await onScreen({}, async ({ hand, core }) => {
-      core.show(confirmations(first));
-      await hand.pass();
-      const button = hand.button("Confirm");
-      if (how === "finger") puts(button);
-      core.show(confirmations(...then));
-      await hand.pass();
-      assert.match(hand.dialog("Confirm")!.textContent, /Different question/);
-      // (a key that comes up presses the button that still has the focus: one that is gone has none)
-      if (how === "finger") lifts(button);
-      else if (hand.button("Confirm") === button) button.click();
-      await hand.pass();
-      assert.deepEqual(hand.sent(), []);
-    });
-  }
+test("an approval over another link is another one, and a key or a screen reader needs no pointer", async () => {
   await onScreen({}, async ({ hand, core, browser }) => {
-    core.show(confirmations(first));
+    core.show(confirmations(wants(2, "First question")));
     await hand.pass();
     const button = hand.button("Confirm");
     puts(button);
@@ -109,7 +88,6 @@ test("a press decides only what stands first when it ends: not what a key was pu
     lifts(hand.button("Confirm"));
     await hand.pass();
     assert.deepEqual([hand.sent(), hand.button("Confirm") === button], [[], false]);
-    // what has no pointer counts as it is: a key, a screen reader
     await hand.press("Confirm");
     assert.equal(hand.sent().length, 1);
   });
@@ -168,51 +146,50 @@ test("another version: the page loads itself anew, but not while something typed
     await hand.press("Reload anyway");
     assert.equal(browser.reloads, 1);
   });
-});
-
-test("unpaired: nothing of what was shown or typed is left, the page says why and asks for a code; then it begins with Now", async () => {
-  await onScreen({}, async ({ hand, core, browser, page }) => {
-    await hand.types("Reply", "a secret");
-    await hand.press(/^Session 1/);
-    core.endLinks(refused("not_accepting", "It takes nobody."));
+  // a document's text is unsent, too, until the user doesn't need it
+  await onScreen({}, async ({ hand, core, documents }) => {
+    core.on("doc.open", () => ({ doc: "doc_1", rev: 3, line_end: "lf", readonly: false, serial: "5", oldest_base: 0, saved: 1, text: large("ab") }));
+    core.on("doc.edit", () => refuse("internal"));
+    const file = documents.open("doc_1", "tab_12"), leaves = file.enters("tab_12", true);
     await hand.pass();
-    assert.match(hand.text, /doesn't let this browser in any more/);
-    assert.doesNotMatch(hand.text, /Session|secret/);
-    assert.ok(hand.field("Pairing code") && hand.buttons("Pair").length === 1);
-    assert.deepEqual([page.hasUnsent(), browser.stored], [false, null]);
-
-    browser.stored = browser.paired;
-    core.show(at("ses_1", "tab_10"));
-    page.start();
+    file.types([{ at: 0, delete: 0, insert: "mine" }], { from: 4, to: 4 }, 0);
+    await hand.pass(100);
+    core.endLinks(refused("client_outdated", "This page is too old."));
     await hand.pass();
-    assert.match(hand.text, /Needs you/);
-    assert.equal(hand.field("Reply").value, "");
+    assert.ok(hand.buttons("Reload anyway").length);
+    leaves();
+    file.drops();
+    await hand.pass();
+    assert.ok(hand.buttons("Reload page").length);
   });
 });
 
-test("with a pairing go its messages, where the user was going and what it still ran: nothing of them shows over the next one", async () => {
+test("unpaired: nothing of what was shown, typed, said, still ran or was to come is left, the page says why and asks for a code; then it begins with Now", async () => {
   await onScreen({}, async ({ hand, core, browser, page, win, ui }) => {
+    await hand.types("Reply", "a secret");
     core.on("shell.open", () => LATER);
     await hand.press(/^Session 1/);
     await hand.press("New shell");
-    core.say({ type: "toast", text: "Private project finished", tone: "success" });
+    core.say({ type: "toast", text: "Private project finished", tone: "warning" });
     await hand.pass();
     assert.match(hand.text, /Private project finished/);
-    core.isDown = true;
     browser.cut();
-    await hand.pass();
     win.location.hash = "#s/ses_4";
     win.send("hashchange");
-    page.unpaired();
-    await hand.pass();
-    assert.doesNotMatch(hand.text, /Private project finished|Nobody can tell/);
-    assert.deepEqual(ui().ui.getState().toasts, []);
+    browser.paired = null;
+    await hand.pass(1100);
+    assert.match(hand.text, /doesn't let this browser in any more/);
+    assert.doesNotMatch(hand.text, /Session|secret|Private project finished|Nobody can tell/);
+    assert.ok(hand.field("Pairing code") && hand.buttons("Pair").length === 1);
+    assert.deepEqual([page.hasUnsent(), browser.stored, ui().ui.getState().toasts], [false, null, []]);
+
     browser.stored = browser.paired = "2".repeat(64);
-    core.isDown = false;
+    core.show(at("ses_1", "tab_10"));
     page.start();
     await hand.pass();
     assert.deepEqual(hand.last(), { type: "session.show_none" });
     assert.match(hand.text, /Needs you/);
+    assert.equal(hand.field("Reply").value, "");
   });
 });
 

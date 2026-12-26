@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import type { AgentRow, AgentTab, AskRow, AttentionRow, Command, CommandName, Commands, ProjectId, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../src/net/protocol.ts";
 import { Core } from "../src/net/core.ts";
 import type { Browser } from "./browser.ts";
+import type { Documents } from "../src/page/doc/documents.ts";
 import type { Page } from "../src/page/store/page.ts";
 import { StandInCore } from "./core.ts";
 import { FakeEvent, flush, loadBundle, withDom, type Bundle, type FakeElement } from "./fakedom.ts";
@@ -58,7 +59,7 @@ export const crashed = (): Views => ({ agents: { ...desk().agents, agt_1: agent(
 /** The engine counts a mark into `notifications` with each command, so what a bell shows is put there after it. */
 export const bell = (...rows: NonNullable<Views["notifications"]>["rows"]): Views => ({ notifications: { unread: rows.filter((it) => !it.read).length, rows } });
 
-const pageBundle = () => loadBundle(`export { App } from "../page/app/App.tsx";\nexport { usePage } from "../page/app/context.ts";`);
+const pageBundle = () => loadBundle(`export { App } from "../page/app/App.tsx";\nexport { usePage } from "../page/app/context.ts";\nexport { Documents } from "../page/doc/documents.ts";`);
 const TERMINAL = "terminal of ";
 const parts = (b: Bundle, reaches: (page: Page) => void) => ({
   Terminal: ({ tab, isShown }: { tab: TabId; isShown: boolean }) => (reaches(b.usePage()), b.h("div", { class: "a-terminal", "data-shown": String(isShown) }, TERMINAL + tab)),
@@ -135,6 +136,8 @@ export interface OnScreen {
   readonly page: Core;
   readonly hand: Hand;
   readonly isPhone: boolean;
+  /** The page's own. */
+  readonly documents: Documents;
   /** What a terminal can ask of the page around it, once there was one. */
   readonly ui: () => Page;
   readonly win: { location: { hash: string }; send(event: string): void };
@@ -175,7 +178,7 @@ export async function onScreen({ views = {}, isPhone = false, hash = "" }: Opens
     await flush();
     page.start();
     await hand.pass();
-    await run({ core, browser, page, hand, win, isPhone, ui: () => reached });
+    await run({ core, browser, page, hand, win, isPhone, documents: b.Documents.get(page), ui: () => reached });
     b.render(null, root as unknown as Element);
     await flush();
   });

@@ -22,7 +22,7 @@ function useDraft(of: For, title: string, send: (page: Page, draft: Draft) => Pr
     change(page.drafts, key, now);
     const { end } = await send(page, now);
     // (nobody can change it meanwhile. If it isn't there any more, its pairing or its store has ended)
-    if (page.drafts.getState().get(key) === now) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, isSending: false, mayBeSent: end === "unknown" });
+    if (page.drafts.getState().get(key) === now) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, isSending: false, mayBeSent: now.mayBeSent || end === "unknown" });
   };
   return { draft, set, sends };
 }
@@ -72,11 +72,15 @@ export function Waiting({ row }: { row: AskRow }) {
   return (
     <>
       <p class="whitespace-pre-wrap break-words text-md">{words}</p>
-      {asked.kind === "terminal" && tab && goes ? <Button intent="primary" icon="terminal" onClick={goes}>Answer in its terminal</Button> : <AtTheMachine />}
+      <There goes={asked.kind === "terminal" && tab ? goes : undefined} />
     </>
   );
 }
-const AtTheMachine = () => <p class="text-sm text-muted">Only {useHost()} itself can answer this.</p>;
+/** What can't be answered here can be in its terminal, if this browser may go there. */
+export function There({ goes }: { goes: (() => void) | undefined }) {
+  const host = useHost();
+  return goes ? <Button intent="primary" icon="terminal" onClick={goes}>Answer in its terminal</Button> : <p class="text-sm text-muted">Only {host} itself can answer this.</p>;
+}
 
 /** What an agent would like to know while it goes on. One that is asked anew is another question, and begins empty. */
 export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {

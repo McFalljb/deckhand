@@ -26,9 +26,15 @@ const tabsIn = ({ sessions }: Views, closes: Closes): readonly TabId[] => ("tab"
 const unsavedIn = (views: Views, tabs: readonly TabId[]): DocRow[] =>
   rowsOf(views.docs).filter((it) => it.saved !== it.rev && it.tabs.length > 0 && it.tabs.every((tab) => tabs.includes(tab)));
 
+/** Whether what was begun now still goes on in the same store: in another one the same id is something else. */
+export function sameStore(core: Core): () => boolean {
+  const epoch = () => core.shown.getState().welcome?.store_epoch, begun = epoch();
+  return () => epoch() === begun;
+}
 export async function close(core: Core, closes: Closes, decided: Decided = {}): Promise<Closed> {
-  const views = () => core.shown.getState().views, documents = Documents.get(core);
+  const views = () => core.shown.getState().views, documents = Documents.get(core), isSame = sameStore(core);
   const settled = await Promise.all(tabsIn(views(), closes).map((tab) => documents.settled(tab)));
+  if (!isSame()) return { is: "ended", ended: { end: "not_run", why: "changed" } };
   if (settled.includes(false)) return { is: "unsent" };
   const ended: Ended = "tab" in closes ? await core.run("tab.close", { ...closes, ...decided }) : await core.run("session.close", { ...closes, ...decided });
   const code = ended.end === "refused" ? ended.refusal.code : null;

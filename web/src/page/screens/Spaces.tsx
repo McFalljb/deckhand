@@ -44,7 +44,7 @@ const STATES: { readonly [S in MachineState]: string } = {
   needs_login: "Needs a login", needs_update: "Needs an update", not_installed: "Deckhand isn't installed", refused: "Lets nobody in", unsupported: "Not supported",
 };
 /** What else a machine can need is done at the computer itself. */
-const CONNECTS: readonly MachineState[] = ["offline", "refused"];
+const CONNECTS: readonly MachineState[] = ["stale", "offline", "refused"];
 function Machine({ row }: { row: MachineRow }) {
   const page = usePage();
   return (

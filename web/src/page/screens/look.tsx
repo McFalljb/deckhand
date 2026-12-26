@@ -2,7 +2,7 @@
 
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useState } from "preact/hooks";
-import type { CommandName, Mark, SessionRow } from "../../net/protocol.ts";
+import type { CommandName, Mark, SessionRow, TabRow, Views } from "../../net/protocol.ts";
 import { ago as since, Badge, Button, cx, harnessName as nameOf, Row, type Tone } from "../../ui/kit.tsx";
 import { useGoes, usePage, useViews } from "../app/context.ts";
 import { agentOf, machineName, spaceName, spaceOf } from "../store/select.ts";
@@ -26,6 +26,8 @@ export function Dot({ mark }: { mark: Mark }) {
   const it = MARKS[mark];
   return <span class={cx("size-2 shrink-0 rounded-full", it?.dot)} role={it ? "img" : undefined} aria-label={it?.word} />;
 }
+/** What a tab is called, wherever it is. */
+export const tabName = ({ tab, title, shows }: TabRow) => (views: Views): string => title || nameOf(agentOf(views, tab)?.harness) || shows.kind;
 export const ago = (at: number | undefined): string => since(at && at / 1000);
 export { nameOf };
 

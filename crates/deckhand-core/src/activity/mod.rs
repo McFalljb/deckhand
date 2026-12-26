@@ -31,6 +31,7 @@ mod notices;
 pub(crate) mod proofs;
 mod report;
 mod shown;
+mod stall;
 mod wait;
 mod watch;
 
@@ -59,7 +60,6 @@ use crate::{
     model::{self, Domain, Model, rows::state},
 };
 
-// (`stall` is still to be built, which reads a setting and what a program in a terminal does)
 stubs! {}
 
 state! {
@@ -89,6 +89,11 @@ state! {
         /// When each came that is there since a moment ago.
         rang: Live<NoticeId, Moment>,
         posted: Live<(), notices::Posted>,
+        /// The process that a task of its harness is.
+        programs: Kept<(AgentId, TaskId), stall::Runs> = "agent_task_programs",
+        /// What the last look at each of those found that could stand still. And whether somebody looks now.
+        evidence: Live<stall::Who, stall::Evidence>,
+        looks: Live<(), stall::Looks>,
     }
 }
 #[derive(Debug)]
@@ -122,13 +127,14 @@ impl Domain for Activity {
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let its = &model.activity;
-        [agents::next(its, now), asks::next(its), wait::next(model, now), news::next(its, now)].into_iter().flatten().min()
+        [agents::next(its, now), asks::next(its), wait::next(model, now), news::next(its, now), stall::next(model, now)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let now = cx.now();
         agents::due(cx);
         asks::due(cx, now);
         wait::due(cx, now);
+        stall::due(cx, now);
         // (last: so what has just happened goes along)
         news::due(cx, now);
     }
@@ -138,5 +144,6 @@ impl Domain for Activity {
         asks::check(model);
         watch::check(model);
         notices::check(model);
+        stall::check(model);
     }
 }

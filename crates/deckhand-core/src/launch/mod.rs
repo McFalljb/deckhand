@@ -314,6 +314,20 @@ pub fn end(cx: &mut Cx<'_>, child: ChildKey) {
         to_end::ends(cx, child, &start, Duration::ZERO);
     }
 }
+/// A program that is over had this one running, and it has a group of its own. It is ended like one of ours, also by the next core.
+pub fn ends_what_is_left(cx: &mut Cx<'_>, program: ProcessId) {
+    let child = cx.new_child();
+    to_end::left(cx, child, program);
+}
+/// Tab `n` of `probe` has this child from now on, and it is this program, as if a holder had said so.
+#[cfg(any(test, feature = "sim"))]
+pub fn runs_as(cx: &mut Cx<'_>, n: u64, child: ChildKey, program: ProcessId) {
+    let name = format!("child.{n}");
+    cx.model.probe.set(&name, &child.get().to_string());
+    let boot = Some(cx.model.engine.boot().into());
+    let start = Start { owner: crate::probe::owner(&name), how: How::Runs(program), holder: Instance([1; 16]), epoch: None, boot, speaker: None, token: None };
+    cx.model.launch.starts.insert(child, start);
+}
 /// The user goes on without knowing whether it still runs, and nobody is asked again: what can't be read of it goes, and if its start
 /// says which process it is, that is ended. **Only for an earlier program of whoever goes on, and for one that `is_lost`:** whoever goes
 /// on beside somebody else's program agrees to nothing else.

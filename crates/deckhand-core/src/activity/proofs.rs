@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 mod asked;
 mod shown;
+mod stall;
 mod stretch;
 pub(crate) mod told;
 pub(crate) mod watched;

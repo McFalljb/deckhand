@@ -89,7 +89,10 @@ declare module "deckhand" {
    * What an agent is here for. Each has a policy of its own.
    */
   export type AgentRole = "atlas" | "tab_agent" | "job";
-  export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
+  /**
+   * `stalled`: one that an agent started stands still in its turn, since then.
+   */
+  export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, stalled?: Wall, };
   /**
    * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
    * (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
@@ -804,11 +807,11 @@ declare module "deckhand" {
   /**
    * A setting and its new value.
    */
-  export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm };
+  export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm } | { "name": "stall_minutes", "value": number };
   /**
    * The settings that `setting.set` changes.
    */
-  export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm";
+  export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm" | "stall_minutes";
   /**
    * A setting that can lift a refusal. Each names something that exists, so a client can offer it as a
    * button.
@@ -910,9 +913,10 @@ declare module "deckhand" {
   export type TaskId = `task_${number}` | `task_${number}@${string}`;
   export type TaskKind = "command" | "watch" | "subagent" | "timer" | "detached";
   /**
-   * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+   * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it. `stalled`: since then nothing
+   * happens in it.
    */
-  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
+  export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, stalled?: Wall, };
   /**
    * `set`: to what, and `inherit` for a tool that the template doesn't set any more. `why_not`: it isn't changed.
    */

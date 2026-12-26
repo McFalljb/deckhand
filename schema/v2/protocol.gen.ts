@@ -858,8 +858,9 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
 export type AgentNeed = { offer: OfferKind, restart: boolean, state: NeedState, runs?: Line, };
 /**
  * `unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.
+ * `stalled`: it stands still in its turn, since then.
  */
-export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, unheard?: Line, };
+export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, unheard?: Line, stalled?: Wall, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
 /**
@@ -946,7 +947,10 @@ export type AgentRights = { role: AgentRole, opens_tabs: boolean, bounds: Bounds
  * What an agent is here for. Each has a policy of its own.
  */
 export type AgentRole = "atlas" | "tab_agent" | "job";
-export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
+/**
+ * `stalled`: one that an agent started stands still in its turn, since then.
+ */
+export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, stalled?: Wall, };
 export type AgentRuleApprove = { rule: RuleId, };
 export type AgentRuleList = Record<symbol, never>;
 export type AgentRuleListReply = { rules: Array<AgentRuleRow>, };
@@ -3173,11 +3177,11 @@ export type SetTitle = { title: Line, };
 /**
  * A setting and its new value.
  */
-export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm };
+export type Setting = { "name": "theme", "value": Line } | { "name": "appearance", "value": Appearance } | { "name": "text_size", "value": TextSize } | { "name": "terminal_text_size", "value": number } | { "name": "reduce_motion", "value": boolean } | { "name": "dim_panes", "value": boolean } | { "name": "keep_sessions", "value": boolean } | { "name": "tidy_projects", "value": boolean } | { "name": "atlas_notifications", "value": boolean } | { "name": "notifications", "value": NotificationSettings } | { "name": "close_confirm", "value": CloseConfirm } | { "name": "stall_minutes", "value": number };
 /**
  * The settings that `setting.set` changes.
  */
-export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm";
+export type SettingName = "theme" | "appearance" | "text_size" | "terminal_text_size" | "reduce_motion" | "dim_panes" | "keep_sessions" | "tidy_projects" | "atlas_notifications" | "notifications" | "close_confirm" | "stall_minutes";
 /**
  * A setting that can lift a refusal. Each names something that exists, so a client can offer it as a
  * button.
@@ -3441,8 +3445,10 @@ export type Target = { "kind": "selector" } & AtSelector | { "kind": "point" } &
 /**
  * The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.
  * `elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.
+ * `pid`: the process that it is here, if it has a process group of its own. Without one nobody can say that it stands still, nor
+ * end it if its agent's program is killed.
  */
-export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, elsewhere?: boolean, };
+export type TaskBeganFact = { task: Line, kind: TaskKind, title: Line, command?: Text, agent_type?: Line, model?: Line, conversation?: ConversationId, timeout_ms?: Count, schedule?: Line, recurring?: boolean, elsewhere?: boolean, pid?: Count, };
 /**
  * `file`: a subagent's own conversation. `result`: what it was started for. With one it is done, whatever `exit` and
  * `failed` say, and `warnings` has what went wrong besides, in at most 32 lines: a tool that wasn't there. `stopped`: its own
@@ -3462,9 +3468,10 @@ export type TaskNews = { task: TaskRow, };
  */
 export type TaskOutputFact = { task: Line, tool?: Line, matched?: Array<Line>, more_matched?: Count, };
 /**
- * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.
+ * `agent`: the one that this is, if it is one that Deckhand started, and the caller may see it. `stalled`: since then nothing
+ * happens in it.
  */
-export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, };
+export type TaskRow = { task: TaskId, kind: TaskKind, title: Line, started: Wall, ended?: Wall, exit?: Exit, outcome?: Outcome, last_output?: Text, agent?: AgentId, stalled?: Wall, };
 /**
  * Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
  * `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still

@@ -1223,7 +1223,7 @@
       "type": "object"
     },
     "AgentNews": {
-      "description": "`unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.",
+      "description": "`unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.\n`stalled`: it stands still in its turn, since then.",
       "properties": {
         "activity": {
           "$ref": "#/$defs/ActivityState"
@@ -1235,6 +1235,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stalled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
             },
             {
               "type": "null"
@@ -1842,6 +1852,7 @@
       ]
     },
     "AgentRow": {
+      "description": "`stalled`: one that an agent started stands still in its turn, since then.",
       "properties": {
         "account": {
           "anyOf": [
@@ -1941,6 +1952,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stalled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
             },
             {
               "type": "null"
@@ -23439,7 +23460,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.",
+          "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.\n`pid`: the process that it is here, if it has a process group of its own. Without one nobody can say that it stands still, nor\nend it if its agent's program is killed.",
           "properties": {
             "agent_type": {
               "anyOf": [
@@ -23488,6 +23509,16 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/Line"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pid": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Count"
                 },
                 {
                   "type": "null"
@@ -45111,6 +45142,27 @@
             "value"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "So many minutes nothing happens in an agent, or in what it runs, before somebody is told that it stands still. 1 to 1440.",
+          "properties": {
+            "name": {
+              "const": "stall_minutes",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "value"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -45159,6 +45211,11 @@
         {
           "const": "atlas_notifications",
           "description": "Atlas may send notifications while Deckhand is in the background.",
+          "type": "string"
+        },
+        {
+          "const": "stall_minutes",
+          "description": "So many minutes nothing happens in an agent, or in what it runs, before somebody is told that it stands still. 1 to 1440.",
           "type": "string"
         }
       ]
@@ -48102,7 +48159,7 @@
     },
     "TaskBeganFact": {
       "additionalProperties": false,
-      "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.",
+      "description": "The harness's own id, since it knows no other. A timer has a `schedule`, and its prompt is its `command`.\n`elsewhere`: another program does the work, like Docker or a build on a server, so it may be quiet here for long.\n`pid`: the process that it is here, if it has a process group of its own. Without one nobody can say that it stands still, nor\nend it if its agent's program is killed.",
       "properties": {
         "agent_type": {
           "anyOf": [
@@ -48147,6 +48204,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
             },
             {
               "type": "null"
@@ -48247,7 +48314,7 @@
       "type": "object"
     },
     "TaskRow": {
-      "description": "`agent`: the one that this is, if it is one that Deckhand started, and the caller may see it.",
+      "description": "`agent`: the one that this is, if it is one that Deckhand started, and the caller may see it. `stalled`: since then nothing\nhappens in it.",
       "properties": {
         "agent": {
           "anyOf": [
@@ -48296,6 +48363,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stalled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wall"
             },
             {
               "type": "null"

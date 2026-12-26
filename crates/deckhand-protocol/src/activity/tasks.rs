@@ -183,7 +183,8 @@ impl Tasks {
             (asked.used, agent_type) = (true, None);
             &asked.fact.title
         });
-        let row = TaskRow { task: ids.task(&says.task), kind: says.kind, title: title.clone(), started: at.wall, ended: None, exit: None, outcome: None, last_output: None, agent: None };
+        let row =
+            TaskRow { task: ids.task(&says.task), kind: says.kind, title: title.clone(), started: at.wall, ended: None, exit: None, outcome: None, last_output: None, agent: None, stalled: None };
         let until = says.timeout_ms.map(|ms| Wall::at(at.wall.ms().saturating_add_unsigned(ms.get())));
         let before = self.all[there].clone();
         let is_first = before.row.is_none();
@@ -211,8 +212,9 @@ impl Tasks {
     /// Something happens in it. Its row, if everybody was told of it: a line that was printed at the end can come after that. Not if it is
     /// what its agent watches for (`matched`) and this very hook has said so before.
     pub fn output(&mut self, at: At, name: &Line, matched: bool) -> Option<&TaskRow> {
-        let Task { active, row, .. } = self.all.iter_mut().rfind(|task| task.name == *name)?;
-        active.at = active.at.max(at.wall);
+        let Task { active, row, told, .. } = self.all.iter_mut().rfind(|task| task.name == *name)?;
+        (active.at, *told) = (active.at.max(at.wall), None);
+        row.iter_mut().for_each(|row| row.stalled = None);
         let again = matched && active.matched.contains(&at.clock);
         if at.hook && matched && !again {
             active.matched.retain(|before| may_still_come(*before, at.clock));
@@ -228,8 +230,26 @@ impl Tasks {
         let task = self.all.iter_mut().find(|there| there.is_open() && there.row.as_ref().is_some_and(|row| row.task == task))?;
         let since = task.active.at.max(computed);
         let quiet = now.ms().saturating_sub(since.ms()) >= quiet_ms.into() && task.until.is_none_or(|until| now >= until);
-        let stalled = quiet && task.row.as_ref()?.kind.holds() && !task.elsewhere && task.told.is_none_or(|told| told < since);
-        stalled.then(|| *task.told.insert(since))
+        if task.told.is_some_and(|told| told < since) {
+            // (what it did since is kept by this: whoever has seen it can be gone by the next time)
+            task.told = None;
+            task.row.iter_mut().for_each(|row| row.stalled = None);
+        }
+        let stalled = quiet && task.row.as_ref()?.kind.holds() && !task.elsewhere && task.told.is_none();
+        stalled.then(|| {
+            task.row.iter_mut().for_each(|row| row.stalled = Some(since));
+            *task.told.insert(since)
+        })
+    }
+    /// Since when nothing happened in it, or its own limit is over: `None` if it may be quiet for as long as it likes, or doesn't run.
+    pub fn quiet_since(&self, task: TaskId) -> Option<Wall> {
+        let task = self.all.iter().find(|there| there.is_open() && there.row.as_ref().is_some_and(|row| row.task == task))?;
+        (task.row.as_ref()?.kind.holds() && !task.elsewhere).then(|| task.until.map_or(task.active.at, |until| until.max(task.active.at)))
+    }
+    /// Whoever waits for one of them may be quiet until then, or, with `None`, for as long as that takes.
+    pub fn held_up_until(&self) -> Option<Wall> {
+        let open = || self.all.iter().filter(|task| task.is_open() && task.row.as_ref().is_some_and(|row| row.kind.holds()));
+        (!open().any(|task| task.elsewhere)).then(|| open().filter_map(|task| task.until).max().unwrap_or(Wall::at(0)))
     }
 
     /// A subagent is asked for and has no name yet. Which one it becomes nobody says: the first of its type that has no
@@ -334,7 +354,7 @@ impl Task {
     }
     fn ends(&mut self, at: Wall, how: Option<End>) -> Option<TaskRow> {
         let row = self.row.as_mut()?;
-        (row.ended, row.started) = (Some(at), row.started.min(at));
+        (row.ended, row.started, row.stalled) = (Some(at), row.started.min(at), None);
         let mut last_output = None;
         if let Some(End { exit, outcome, output, .. }) = how {
             (row.exit, row.outcome, last_output) = (exit, Some(outcome), output);

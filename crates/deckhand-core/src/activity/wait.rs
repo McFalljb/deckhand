@@ -31,7 +31,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Activity, fits,
+    Activity, agents, fits,
     news::{By, Voice, changes, is_shown, is_word, room, tell, with_the_answer},
     shown, watch,
 };
@@ -197,6 +197,7 @@ fn opens(cx: &mut Cx<'_>, reader: Reader, open: Open) {
     if let Reader::Agent(agent) = reader {
         let before = changes(cx, agent, |queue, _| queue.open_wait(open.request));
         closed(cx, agent, before.flatten());
+        agents::stirs(cx, agent);
     }
     let any = open.any.clone();
     cx.model.activity.waits.insert(reader, open);
@@ -309,7 +310,7 @@ impl Step for Waits {
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp) {
         if cx.model.activity.waits.get(&self.reader).is_some_and(|open| open.request == self.request) {
-            cx.model.activity.waits.remove(&self.reader);
+            shuts(cx, self.reader);
             if let Reader::Agent(agent) = self.reader {
                 changes(cx, agent, |queue, _| queue.wait_dropped(self.request));
             }
@@ -329,13 +330,20 @@ fn answer(cx: &mut Cx<'_>, reader: Reader, request: RequestId) -> Result<WaitRep
             with_the_answer(cx, agent, |queue, its, by| queue.answer(its, by, request, says, room())).flatten().expect("it is open")
         }
     };
-    cx.model.activity.waits.remove(&reader);
+    shuts(cx, reader);
     Ok(cx.see().all(reply))
+}
+/// (Until now it was quiet because it waited.)
+fn shuts(cx: &mut Cx<'_>, reader: Reader) {
+    cx.model.activity.waits.remove(&reader);
+    if let Reader::Agent(agent) = reader {
+        agents::stirs(cx, agent);
+    }
 }
 /// Its queue has closed it, for a reason that its request is told.
 pub(super) fn closed(cx: &mut Cx<'_>, agent: AgentId, closed: Option<Closed>) {
     if let Some(closed) = closed {
-        cx.model.activity.waits.remove(&Reader::Agent(agent));
+        shuts(cx, Reader::Agent(agent));
         cx.end(&Err(closed.into()), |waits: &Waits| waits.request == closed.0);
     }
 }

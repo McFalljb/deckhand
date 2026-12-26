@@ -157,6 +157,7 @@ fn an_event(n: usize) -> NewsItem {
         outcome: None,
         last_output: None,
         agent: None,
+        stalled: None,
     };
     NewsItem::Task(TaskNews { task })
 }

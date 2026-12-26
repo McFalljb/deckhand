@@ -73,7 +73,7 @@ pub fn over(how: Option<TurnEnd>) -> Fact {
     Fact::TurnEnded(TurnEndedFact { how, message: None, result: None })
 }
 pub fn task(task: Line, kind: TaskKind, title: Line) -> TaskBeganFact {
-    TaskBeganFact { task, kind, title, command: None, agent_type: None, model: None, conversation: None, timeout_ms: None, schedule: None, recurring: None, elsewhere: None }
+    TaskBeganFact { task, kind, title, command: None, agent_type: None, model: None, conversation: None, timeout_ms: None, schedule: None, recurring: None, elsewhere: None, pid: None }
 }
 pub fn ended(task: Line) -> TaskEndedFact {
     TaskEndedFact { task, exit: None, failed: None, stopped: None, message: None, result: None, output: None, warnings: None, file: None }

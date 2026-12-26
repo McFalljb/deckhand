@@ -460,6 +460,7 @@ impl Talk {
         let link = self.link;
         let of = |out: &Out| match out {
             Out::Message(link, _) | Out::Stream(link, ..) | Out::Ended(link) => *link,
+            Out::Did(..) | Out::Answered(..) => unreachable!("no agent runs"),
         };
         self.on_its_way.extend(self.core.out().into_iter().filter(|out| Some(of(out)) == link));
     }

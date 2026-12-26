@@ -5,16 +5,19 @@
 
 use std::{cell::RefCell, collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
+    activity::Reporter,
+    agent::NewsItem,
     authority::Target,
-    caller::{AgentRole, Caller},
-    command::{Command, CommandName, Replied},
+    caller::{AgentRole, Caller, Placement},
+    command::{Command, CommandName, Replied, desk},
     error::{ErrorCode, Refusal},
     frame::Channel,
     id::{AgentId, AskId, DeviceId, PluginId, ProjectId, RequestId, TabId},
     json::Typed,
     limits::FRAME_BYTES_MAX,
-    message::{CoreMessage, FromCore, Happened, read_core, write},
+    message::{CallWhat, CoreMessage, FromCore, Happened, read_core, write},
     plugin::PluginCapability,
     policy::Level,
     stream::Streamed,
@@ -24,7 +27,7 @@ use deckhand_protocol::{
 use serde_json::{Map, Value};
 
 use super::{
-    Cx, Event, LinkId, Outcome, Setup, Step, Warning,
+    Cx, Event, LinkId, Outcome, Setup, Step, Unasked, Warning,
     command::{AnyCommand, Told, told},
     cx::Decided,
     io::Peer,
@@ -34,6 +37,7 @@ use super::{
     tokens::{self, Gets, Token},
 };
 use crate::{
+    activity::{self, Known, New, Voice},
     docs,
     model::{Model, place::Place},
     tables,
@@ -194,6 +198,7 @@ pub type Asks = Box<dyn FnMut(RequestId, &Caller, &Command) -> Does>;
 thread_local! {
     // (a handler has nothing but the core)
     static ASKS: RefCell<Option<Asks>> = const { RefCell::new(None) };
+    static TELLS: RefCell<Vec<Out>> = const { RefCell::new(vec![]) };
 }
 
 /// The engine's own stay as they are.
@@ -204,11 +209,18 @@ fn handlers(command: &Command) -> &dyn AnyCommand {
     }
 }
 struct MadeUp;
-/// What `StandIn::has_files` makes the core's own. The rest of the documents' commands isn't built yet.
+/// What `StandIn::has_files` makes the core's own (the rest of the documents' commands isn't built yet), and what an agent says that is
+/// really there.
 fn own<'a>(cx: &Cx<'a>) -> Option<&'a dyn AnyCommand> {
     let command = &cx.asked.expect("a request").command;
-    let is_own = matches!(command.name(), CommandName::DocOpen | CommandName::DocEdit | CommandName::DocUndo | CommandName::DocRedo | CommandName::DocClose);
-    (is_own && cx.model.probe.live(HAS_FILES).is_some()).then(|| tables::handlers(command))
+    let is_own = match command.name() {
+        CommandName::DocOpen | CommandName::DocEdit | CommandName::DocUndo | CommandName::DocRedo | CommandName::DocClose => cx.model.probe.live(HAS_FILES).is_some(),
+        _ => is_an_agents(cx),
+    };
+    is_own.then(|| tables::handlers(command))
+}
+fn is_an_agents(cx: &Cx<'_>) -> bool {
+    matches!(asked(cx), CommandName::AgentReport | CommandName::Wait) && matches!(cx.caller, Caller::Agent { agent, .. } if activity::is_there(cx.model, *agent))
 }
 const HAS_FILES: &str = "files";
 fn asked(cx: &Cx<'_>) -> CommandName {
@@ -230,7 +242,13 @@ impl AnyCommand for MadeUp {
         asked(cx).about().into()
     }
     fn run(&self, cx: &mut Cx<'_>) -> Result<Told, Refusal> {
-        if let Some(it) = own(cx) { it.run(cx) } else { does(cx, None).map(told) }
+        let Some(it) = own(cx) else { return does(cx, None).map(told) };
+        let did = it.run(cx)?;
+        if is_an_agents(cx) {
+            let request = cx.asked.expect("a request");
+            TELLS.with_borrow_mut(|all| all.push(Out::Did(request.id, Box::new((*request.command).clone()))));
+        }
+        Ok(did)
     }
 }
 /// `known`: what the test has said already.
@@ -266,6 +284,23 @@ impl Step for Rest {
     }
 }
 
+/// What an integration was asked for a test.
+#[derive(Debug, Clone, PartialEq)]
+struct Answered(u32);
+impl Step for Answered {
+    type Came = desk::Done;
+    type Reply = desk::Done;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<desk::Done, Refusal>) -> Outcome<desk::Done> {
+        TELLS.with_borrow_mut(|all| all.push(Out::Answered(self.0, came.err())));
+        Ok(desk::Done {}.into())
+    }
+}
+impl Unasked for Answered {
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
+}
+
 // ---- views
 pub(crate) fn is_one(model: &Model) -> bool {
     model.probe.live(IS_ONE).is_some()
@@ -295,6 +330,10 @@ pub enum Out {
     Message(LinkId, Vec<u8>),
     Stream(LinkId, Channel, Arc<[u8]>),
     Ended(LinkId),
+    /// An agent that `runs` did this, and wasn't refused.
+    Did(RequestId, Box<Command>),
+    /// What `asks` asked under this number was done, or why not.
+    Answered(u32, Option<Refusal>),
 }
 /// Who is at the other end of a link. What their hello has to say is the test's: a browser's key, everybody else's token.
 #[derive(Debug, Clone, PartialEq)]
@@ -392,7 +431,10 @@ impl StandIn {
     /// All that has left since the last time, in its order for each link.
     pub fn out(&mut self) -> Vec<Out> {
         self.works();
+        let now = self.desk.there.0.borrow().now;
+        self.time(now).expect("it is now");
         self.flush();
+        self.out.append(&mut TELLS.take());
         std::mem::take(&mut self.out)
     }
     fn flush(&mut self) {
@@ -557,6 +599,25 @@ impl StandIn {
         self.let_in(link)?;
         self.desk.does(|cx| cx.send(link, made));
         Ok(())
+    }
+    /// This agent's program runs: what it reports and waits for is the core's own from now on.
+    pub fn runs(&mut self, agent: AgentId) {
+        let known = Known { tab: Some(TabId::here(agent.local)), session: None, placement: Placement::Host, account: None, folder: None, title: None };
+        let new = New { role: AgentRole::TabAgent, harness: "pi".parse().expect("it is one"), parent: None, reporter: Reporter::Link, answers: false, known };
+        self.desk.does(|cx| activity::comes(cx, agent, new));
+        self.desk.does(|cx| activity::began(cx, agent, ChildKey::new(agent.local.get()).expect("from 1 on")));
+    }
+    /// Something happened that this agent is to be told, by whichever way is open for it.
+    pub fn tell(&mut self, agent: AgentId, news: &Value, quiet: bool) -> Made<()> {
+        let news: NewsItem = read(news)?;
+        self.desk.does(|cx| activity::tell(cx, agent, news, if quiet { Voice::Quiet } else { Voice::Wakes }));
+        Ok(())
+    }
+    /// An integration is asked something. `n`: for its answer (`Tells`).
+    pub fn asks(&mut self, link: LinkId, n: u32, what: &Value) -> Made<()> {
+        let what: CallWhat = read(what)?;
+        self.let_in(link)?;
+        self.desk.tries(|cx| cx.begin(on::call(Some(link), what), Answered(n))).or_else(|why| wrong(why.message()))
     }
     /// Something that a domain tells whoever listens.
     pub fn happens(&mut self, what: &Value) -> Made<()> {

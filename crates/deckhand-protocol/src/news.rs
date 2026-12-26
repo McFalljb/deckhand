@@ -17,7 +17,9 @@
 //! hears of it after a while, so that nobody goes round in a circle. Who comes by themselves gets it at once.
 //!
 //! **A batch that nobody confirms holds back nothing newer,** for whoever has it can have been stopped before it was shown. Once something
-//! that begins a turn has happened since, it goes over the same link too, and the batch once more with it.
+//! that begins a turn has happened since, it goes over the same link too, and the batch once more with it. **What the batch had no room for**
+//! waits for the word that it was shown, as long as one is to come: the batch has something for which a turn begins (or, in a turn, a word),
+//! and no turn began or ended since. Else the rest goes right after it.
 //!
 //! **What is quiet** begins no turn, and ends no `wait` but one that is for it. It goes along with whatever goes next. **What isn't
 //! wanted any more** can be taken back until it was given to somebody (`withdraw`), and not after that.
@@ -204,10 +206,13 @@ impl<By: Clone + PartialEq> Queue<By> {
         self.last()
     }
 
-    /// Its agent does something else now: a turn began or is over. So whoever was told that there is something is told once more.
+    /// Its agent does something else now: a turn began or is over. So whoever was told that there is something is told once more, and what a
+    /// batch had no room for waits for it no longer: nobody may ever say that it was shown.
     pub fn stirs(&mut self) {
-        if let Way::Offered(_) = self.way {
-            self.way = Way::Open;
+        match &mut self.way {
+            Way::Offered(_) => self.way = Way::Open,
+            Way::Goes { upto, knows, .. } => *knows = *upto,
+            Way::Open | Way::Rests { .. } => {}
         }
     }
 
@@ -254,7 +259,8 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// What to send the agent as a notice now, if anything. To look at after everything that `happened`, and whenever a
     /// turn or a `wait` ended. `in_turn`: one of its agent runs.
     pub fn notice(&mut self, pieces: &mut impl Pieces, in_turn: bool, by: By, room: usize) -> Option<Vec<News>> {
-        self.may_go(pieces.all(), in_turn, Some(&by)).then(|| self.gives(pieces, by, room, self.last))
+        let sent = self.sent();
+        self.may_go(pieces.all(), in_turn, Some(&by)).then(|| self.gives(pieces, by, room, self.last, |piece| piece.seq() > sent && piece.is_loud()))
     }
     /// Whether there would be a notice: something is held that isn't quiet, and no other way is open for it. `by`: the link that it would go
     /// over, if there is one.
@@ -286,7 +292,8 @@ impl<By: Clone + PartialEq> Queue<By> {
                     self.adds(pieces, piece);
                 });
             }
-            self.gives(pieces, by, room, last)
+            let sent = self.sent();
+            self.gives(pieces, by, room, last, |piece| piece.seq() > sent && is_word(&piece.news))
         })
     }
     /// From when on somebody is to be told that there would be one, who can take it there and doesn't look by themselves. `None`: they know,
@@ -313,10 +320,15 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// The batch that is on its way, or a new one of all there is: as much as there is room for, and one piece at least. From now on this one
     /// takes it.
     fn batch(&mut self, pieces: &mut impl Pieces, by: By, room: usize) -> Vec<News> {
-        let upto = if let Way::Goes { upto, .. } = self.way { upto } else { self.last };
-        self.gives(pieces, by, room, upto)
+        let upto = if self.is_under_way() { self.sent() } else { self.last };
+        self.gives(pieces, by, room, upto, |_| true)
     }
-    fn gives(&mut self, pieces: &mut impl Pieces, by: By, room: usize, upto: u64) -> Vec<News> {
+    /// Up to this one all is on its way.
+    fn sent(&self) -> u64 {
+        if let Way::Goes { upto, .. } = self.way { upto } else { 0 }
+    }
+    /// `goes`: for such a one whoever gets the batch does something, and says then that it was shown.
+    fn gives(&mut self, pieces: &mut impl Pieces, by: By, room: usize, upto: u64, goes: impl Fn(&Piece) -> bool) -> Vec<News> {
         let from = |after: u64| -> Vec<_> {
             let mut left = Room(room);
             let there = held(pieces.all()).filter(|piece| (after + 1..=upto).contains(&piece.seq())).enumerate();
@@ -324,14 +336,12 @@ impl<By: Clone + PartialEq> Queue<By> {
         };
         let mut batch = from(0);
         // (what goes once more leaves no room for anything newer: whoever has it is given that alone)
-        if let Way::Goes { upto: before, knows, .. } = self.way
-            && knows < upto
-            && batch.last().is_some_and(|last| last.seq() <= before)
-        {
-            batch = from(before);
+        let sent = self.sent();
+        if sent < upto && batch.last().is_some_and(|last| last.seq() <= sent) {
+            batch = from(sent);
         }
-        if let [first, ..] = &batch[..] {
-            self.way = Way::Goes { by, from: first.seq(), upto: batch[batch.len() - 1].seq(), knows: upto };
+        if let (Some(first), Some(last)) = (batch.first(), batch.last()) {
+            self.way = Way::Goes { by, from: first.seq(), upto: last.seq(), knows: if batch.iter().any(goes) { upto } else { last.seq() } };
         }
         batch.iter().filter(|piece| piece.is == Is::Waits).for_each(|piece| pieces.put(Piece { is: Is::Given, ..piece.clone() }));
         batch.into_iter().map(|piece| piece.news).collect()

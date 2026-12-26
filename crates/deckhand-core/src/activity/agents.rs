@@ -569,7 +569,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     if let Some(since) = another {
         begins_anew(cx, agent, since);
     }
-    if another.is_some() || runs != ran {
+    if is_edge {
         news::stirs(cx, agent);
     }
     told.into_iter().for_each(|what| tell(cx, agent, what, Voice::Wakes));

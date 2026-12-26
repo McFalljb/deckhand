@@ -358,9 +358,15 @@ pub(super) fn next(its: &Activity, now: Now) -> Option<Moment> {
     its.queues.iter().filter_map(|(agent, queue)| way(its, *agent, queue)).map(|(_, from)| from.max(now.mono)).min()
 }
 pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
-    let its = &cx.model.activity;
-    let all: Vec<_> = its.queues.iter().filter_map(|(agent, queue)| Some((*agent, way(its, *agent, queue)?))).collect();
-    for (agent, (way, _)) in all.into_iter().filter(|(_, (_, from))| *from <= now.mono) {
+    let all: Vec<_> = cx.model.activity.queues.iter().map(|(agent, _)| *agent).collect();
+    for agent in all {
+        goes(cx, agent, now);
+    }
+}
+/// All that may go to this agent now: also what a batch had no room for, if that goes right after it.
+fn goes(cx: &mut Cx<'_>, agent: AgentId, now: Now) {
+    let goes = |its: &Activity| way(its, agent, its.queues.get(&agent)?).filter(|(_, from)| *from <= now.mono);
+    while let Some((way, _)) = goes(&cx.model.activity) {
         match way {
             Way::Notice(link) => {
                 let news = changes(cx, agent, |queue, its| queue.notice(its, false, By::Link(link), room())).flatten().expect("it may go");

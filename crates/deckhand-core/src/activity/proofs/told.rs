@@ -676,6 +676,65 @@ fn nothing_is_sent_while_a_prompt_is_on_its_way_or_no_turn_can_begin() {
     assert_eq!(notices(&mut team), [1, 2]);
 }
 
+/// The same as `an_event` and `a_word`, so long that no two go at once.
+fn long(mut item: NewsItem) -> NewsItem {
+    let text = Text::new("x".repeat(5_000)).unwrap();
+    match &mut item {
+        NewsItem::Task(it) => it.task.last_output = Some(text),
+        NewsItem::Mail(it) => it.text = text,
+        _ => panic!("{item:?}"),
+    }
+    item
+}
+#[test]
+fn what_fills_a_batch_and_begins_nothing_holds_back_nothing() {
+    // Something quiet, before something that begins a turn.
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.has_an_integration(1);
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| {
+        tell(cx, agent(1), long(an_event(0)), Voice::Quiet);
+        tell(cx, agent(1), long(an_event(1)), Voice::Wakes);
+    });
+    team.reports(1, &[turn_ends("finished")]);
+    assert_eq!(notices(&mut team), [1, 2]);
+
+    // Something that was given before, and is no word, before one that goes into the turn.
+    let mut team = Team::new();
+    team.starts(2, new(2));
+    team.is_made(1, 1, Level::Free, child_of(2, 1, false));
+    team.begins(1, KEY);
+    team.has_an_integration_that(1, abilities(true));
+    team.reports(1, &[now(false, &[])]);
+    team.desk.does(|cx| tell(cx, agent(1), long(an_event(0)), Voice::Wakes));
+    assert_eq!(notices(&mut team), [1]);
+    let link = team.links[&1].clone();
+    team.desk.leaves(&link);
+    team.desk.comes_back(team.links.get_mut(&1).unwrap());
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| says(cx, agent(1), long(a_word(1)), Voice::Wakes).unwrap());
+    assert_eq!(notices(&mut team), [1, 2]);
+}
+/// The user stops the turn before anything was shown in it, so nobody confirms the batch. What that had no room for goes all the same, and
+/// nothing else has to happen first.
+#[test]
+fn what_a_batch_had_no_room_for_goes_once_its_turn_was_stopped() {
+    for is_one_report in [false, true] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.has_an_integration(1);
+        team.reports(1, &[now(false, &[])]);
+        team.desk.does(|cx| (0..2).for_each(|n| tell(cx, agent(1), long(an_event(n)), Voice::Wakes)));
+        assert_eq!(notices(&mut team), [1]);
+        let stopped = [turn_begins(), turn_ends("interrupted")];
+        stopped.chunks(if is_one_report { 2 } else { 1 }).for_each(|facts| drop(team.reports(1, facts)));
+        assert_eq!(notices(&mut team), [2], "{is_one_report}");
+        team.reports(1, &[turn_begins(), turn_ends("interrupted")]);
+        assert_eq!(notices(&mut team), [0; 0], "the same again begins nothing");
+    }
+}
+
 // T2
 #[test]
 fn a_core_that_cannot_read_one_piece_never_confirms_it() {

@@ -23,6 +23,10 @@ fn time() -> NewsItem {
 fn mail(expects_reply: bool) -> NewsItem {
     item(json!({ "kind": "mail", "mail": "mail_1", "from": { "agent": "agt_2", "harness": "pi", "title": "a" }, "text": "b", "expects_reply": expects_reply }))
 }
+/// What a `wait` is for. (About as long as the others: `TWO`.)
+fn wanted() -> NewsItem {
+    item(json!({ "kind": "reply", "mail": "mail_1", "from": "agt_2", "text": "c".repeat(70) }))
+}
 fn runs() -> Vec<TaskRow> {
     vec![serde_json::from_value(json!({ "task": "task_1", "kind": "command", "title": "a build", "started": 0 })).unwrap()]
 }
@@ -128,6 +132,7 @@ const STEPS: &[Step] = &[
     Step::Dropped(2),
     Step::NoticeGoes { by: SENT, room: ALL },
     Step::NoticeGoes { by: SENT, room: 0 },
+    Step::NoticeGoes { by: SENT, room: TWO },
     Step::NoticeGoes { by: ANOTHER, room: ALL },
     Step::Hook,
     Step::Offers,
@@ -141,7 +146,20 @@ const STEPS: &[Step] = &[
     Step::Restarts { new: false },
     Step::Restarts { new: true },
 ];
+/// What a full batch leaves behind takes more steps than there can be of all kinds.
+const ABOUT_ROOMS: &[Step] = &[
+    Step::Happens { is_for: false, quiet: false },
+    Step::Happens { is_for: false, quiet: true },
+    Step::Turn(false),
+    Step::NoticeGoes { by: SENT, room: 0 },
+    Step::NoticeGoes { by: SENT, room: TWO },
+    Step::NoticeGoes { by: SENT, room: ALL },
+    Step::Shown { part: false },
+    Step::Shown { part: true },
+];
 const ALL: usize = 1 << 20;
+/// Room for two, whatever they are.
+const TWO: usize = 400;
 const LATER: u64 = 5;
 const SENT: By = 1;
 const ANOTHER: By = 2;
@@ -175,7 +193,8 @@ struct Truth {
     said: Vec<u64>,
     /// Who takes some to it now, from which on and up to which.
     goes: Option<(By, u64, u64)>,
-    /// What there was when that went.
+    /// What there was when something that begins a turn last went, if no turn has begun or ended since: whoever has that says that it was
+    /// shown, and then the rest goes.
     knew: u64,
     /// Who gave up, and had shown it.
     late: Option<(By, u64)>,
@@ -194,22 +213,49 @@ impl Truth {
     fn is_over(&self) -> bool {
         self.waits.is_some_and(|(_, comes, after)| !comes || self.there().any(|held| held.is_for || held.asks || !held.quiet && held.seq <= after))
     }
-    /// `by`: whoever it would go to. Over the link that has a batch only for something newer.
-    fn may_go(&self, by: Option<By>) -> bool {
-        let after = self.goes.map_or(0, |(owner, ..)| if Some(owner) == by { self.knew } else { u64::MAX });
-        !self.turn && self.waits.is_none() && self.there().any(|held| !held.quiet && held.seq > after)
+    /// Up to which one all is on its way.
+    fn sent(&self) -> u64 {
+        self.goes.map_or(0, |(.., upto)| upto)
+    }
+    /// Something that begins a turn isn't on its way, and could go. `by`: over which link. Nobody else has a batch then.
+    fn can_go(&self, by: Option<By>) -> bool {
+        self.begins_one_after(by, self.sent())
+    }
+    /// And nothing that begins one is on its way before it. So nobody would come and ask for it.
+    fn has_to_go(&self, by: By) -> bool {
+        self.begins_one_after(Some(by), self.goes.map_or(0, |_| self.sent().max(self.knew)))
+    }
+    fn begins_one_after(&self, by: Option<By>, after: u64) -> bool {
+        let is_free = self.goes.is_none_or(|(owner, ..)| Some(owner) == by);
+        is_free && !self.turn && self.waits.is_none() && self.there().any(|held| !held.quiet && held.seq > after)
     }
     /// It is given these: the oldest that it holds, as many as there is room for, and the very batch that is on its way.
     fn takes(&mut self, by: By, news: &[News], room: usize, path: &[Step]) {
-        self.takes_upto(by, news, room, self.goes.map_or(self.last, |(_, _, upto)| upto), path);
+        self.takes_upto(by, news, room, self.goes.map_or(self.last, |(.., upto)| upto), path);
     }
     fn takes_upto(&mut self, by: By, news: &[News], room: usize, upto: u64, path: &[Step]) {
-        // (with room for one the batch that goes once more would be all of it)
-        let after = self.goes.filter(|(.., before)| room == 0 && self.knew < upto && self.there().next().is_some_and(|held| held.seq <= *before)).map_or(0, |(.., before)| before);
-        self.knew = upto;
-        let there: Vec<_> = self.there().filter(|held| after < held.seq && held.seq <= upto).copied().take(if room == 0 { 1 } else { usize::MAX }).collect();
+        let sent = self.sent();
+        let from = |after: u64| -> Vec<Held> {
+            let there = self.there().filter(|held| after < held.seq && held.seq <= upto);
+            there
+                .take(if room == 0 {
+                    1
+                } else if room == TWO {
+                    2
+                } else {
+                    usize::MAX
+                })
+                .copied()
+                .collect()
+        };
+        // (nobody is sent only what they have, if there is more)
+        let has_it_all = |there: &Vec<Held>| there.last().is_some_and(|last| last.seq <= sent);
+        let there = Some(from(0)).filter(|there| !has_it_all(there) || from(sent).is_empty()).unwrap_or_else(|| from(sent));
         assert_eq!(news.iter().map(|it| (it.seq.get(), it.at.ms())).collect::<Vec<_>>(), there.iter().map(|held| (held.seq, held.at)).collect::<Vec<_>>(), "{path:?}");
         assert!(news.iter().zip(&there).all(|(news, held)| news.quiet == held.quiet.then_some(true)), "{path:?}");
+        if there.iter().any(|held| !held.quiet && held.seq > sent) {
+            self.knew = self.last;
+        }
         if let (Some(first), Some(last)) = (there.first(), there.last()) {
             (self.goes, self.knows, self.rests) = (Some((by, first.seq, last.seq)), None, false);
             self.held.iter_mut().filter(|held| !held.unread && held.seq <= last.seq).for_each(|held| held.given = true);
@@ -230,9 +276,7 @@ impl Truth {
     /// Everything given up to there. Whether that was any.
     fn sees(&mut self, by: By, upto: u64) {
         let seen: Vec<_> = self.held.extract_if(.., |held| !held.unread && held.seq <= upto).map(|held| held.seq).collect();
-        if self.goes.is_some_and(|(owner, from, goes)| goes <= upto || owner == by && from <= upto) {
-            self.goes = None;
-        }
+        self.goes = self.goes.filter(|(owner, from, goes)| *goes > upto && (*owner != by || *from > upto));
         self.rests &= seen.is_empty();
         self.said.extend(seen);
         self.said.drain(..self.said.len().saturating_sub(LAST_MAX));
@@ -265,13 +309,13 @@ impl Now<'_> {
         match step {
             Step::Happens { is_for, quiet } => {
                 count(if quiet && self.truth.waits.is_some() && !is_for { "something quiet lets it wait" } else { "something happens" });
-                self.tells(if is_for { time() } else { mail(false) }, Held { is_for, quiet, ..new }, quiet);
+                self.tells(if is_for { wanted() } else { mail(false) }, Held { is_for, quiet, ..new }, quiet);
             }
             Step::Asks => self.tells(mail(true), Held { asks: true, ..new }, true),
             Step::Withdraws => {
                 let held = self.truth.held.iter().position(|held| held.is_for && !held.unread && !held.given && !held.was_given);
                 let is_there = self.truth.there().any(|held| held.is_for);
-                assert_eq!(self.queue.withdraw(self.store, |news| *news == time()).is_some(), held.is_some(), "{path:?}");
+                assert_eq!(self.queue.withdraw(self.store, |news| *news == wanted()).is_some(), held.is_some(), "{path:?}");
                 count(if held.is_some() {
                     "taken back"
                 } else if is_there {
@@ -283,7 +327,7 @@ impl Now<'_> {
             }
             Step::Turn(runs) => {
                 self.queue.stirs();
-                (self.truth.turn, self.truth.knows) = (runs, None);
+                (self.truth.turn, self.truth.knows, self.truth.knew) = (runs, None, 0);
             }
             Step::Waits { request: id, comes } => {
                 let before = self.truth.waits.replace((id, comes, self.truth.last)).map(|(before, ..)| before).filter(|before| *before != id);
@@ -311,7 +355,8 @@ impl Now<'_> {
             }
             Step::NoticeGoes { by, room } => {
                 let notice = self.queue.notice(self.store, self.truth.turn, by, room);
-                assert_eq!(notice.is_some(), self.truth.may_go(Some(by)), "{path:?}");
+                assert!(notice.is_none() || self.truth.can_go(Some(by)), "{path:?}: it is woken by what it was woken by before, or by nothing");
+                assert!(notice.is_some() || !self.truth.has_to_go(by), "{path:?}: something that begins a turn stays, and nobody would come for it");
                 if let Some(news) = notice {
                     if self.truth.goes.is_some() {
                         count("what nobody confirmed goes once more, with something newer");
@@ -321,7 +366,7 @@ impl Now<'_> {
                 }
             }
             Step::Offers => {
-                let newest = self.truth.there().rfind(|held| !held.quiet).filter(|_| self.truth.may_go(None)).map(|held| held.seq);
+                let newest = self.truth.there().rfind(|held| !held.quiet).filter(|_| self.truth.can_go(None)).map(|held| held.seq);
                 let wanted = newest.filter(|newest| self.truth.knows < Some(*newest)).map(|_| if self.truth.rests { LATER } else { 0 });
                 assert_eq!(self.queue.is_to_be_offered(self.store.all(), self.truth.turn), wanted, "{path:?}");
                 if let Some(at) = wanted {
@@ -382,7 +427,7 @@ impl Now<'_> {
             }
         }
         assert_eq!(self.queue.waits(), self.truth.waits.map(|(open, ..)| request(open)), "{path:?}");
-        let ends = self.queue.ends_wait(self.store.all(), |news| news.news == time());
+        let ends = self.queue.ends_wait(self.store.all(), |news| news.news == wanted());
         assert_eq!(ends || self.truth.waits.is_some_and(|(_, comes, _)| !comes), self.truth.is_over(), "{path:?}");
         if let Some((id, ..)) = self.truth.waits.filter(|_| self.truth.is_over()) {
             let (reply, says) = self.answers(id).expect("it is open");
@@ -427,22 +472,21 @@ fn nothing_is_lost(queue: &Queue<By>, store: &Store, truth: &Truth, path: &[Step
     assert_eq!(news.len(), truth.held.len(), "{path:?}: lost, or told again after it was seen");
 }
 
-#[test]
-fn each_event_arrives_and_by_one_way() {
-    const LONG: usize = 5;
-    let mut counts = BTreeMap::<&str, usize>::new();
+/// Each order of so many `steps`, with so many things at a time that aren't shown. How often each thing was reached.
+fn in_every_order(steps: &[Step], long: usize, held: usize) -> BTreeMap<&'static str, usize> {
+    let mut counts = BTreeMap::new();
     let mut now = vec![(Queue::default(), Store::default(), Truth::default(), vec![])];
     let mut seen = HashSet::new();
-    for _ in 0..LONG {
+    for _ in 0..long {
         let mut next = vec![];
         for (queue, store, truth, path) in &now {
-            for step in STEPS {
+            for step in steps {
                 for running in [vec![], runs()] {
                     let (mut queue, mut store, mut truth, mut path) = (queue.clone(), store.clone(), truth.clone(), Vec::clone(path));
                     path.push(*step);
                     Now { queue: &mut queue, store: &mut store, truth: &mut truth, running: &running, path: &path }.goes(*step, &mut |what| *counts.entry(what).or_default() += 1);
                     nothing_is_lost(&queue, &store, &truth, &path);
-                    if truth.held.len() <= 3 && truth.last <= 5 && seen.insert(format!("{queue:?} {truth:?}")) {
+                    if truth.held.len() <= held && truth.last <= held as u64 + 2 && seen.insert(format!("{queue:?} {truth:?}")) {
                         next.push((queue, store, truth, path));
                     }
                 }
@@ -451,6 +495,16 @@ fn each_event_arrives_and_by_one_way() {
         now = next;
     }
     println!("{counts:?}, {} states", seen.len());
+    counts
+}
+#[test]
+fn what_a_full_batch_leaves_behind_goes_too() {
+    let counts = in_every_order(ABOUT_ROOMS, 9, 4);
+    assert!(["a notice goes with what there is room for", "what nobody confirmed goes once more, with something newer"].iter().all(|it| counts[it] > 1_000), "{counts:?}");
+}
+#[test]
+fn each_event_arrives_and_by_one_way() {
+    let counts = in_every_order(STEPS, 5, 3);
     let all = [
         "a hook",
         "a hook ends a wait",

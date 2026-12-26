@@ -14,7 +14,7 @@ export function takesStyles(): void {
   isIn = true;
   const { setAttribute } = Element.prototype;
   Element.prototype.setAttribute = function (this: Element, name: string, value: string) {
-    if (name.toLowerCase() === "style" && this instanceof HTMLElement) this.style.cssText = String(value);
+    if (name.toLowerCase() === "style" && "style" in this) (this as HTMLElement).style.cssText = String(value);
     else setAttribute.call(this, name, value);
   };
   if (!("adoptedStyleSheets" in Document.prototype) || typeof CSSStyleSheet === "undefined") return;

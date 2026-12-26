@@ -189,8 +189,6 @@ echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc
 FORK='fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }'
 echo "$FORK" >> crates/deckhand-serve/src/login_agent/mod.rs
 echo "$FORK" >> window/src/os.rs
-echo "$FORK" >> window/crates/deckhand-core-client/src/launch.rs # which has one already
-: > window/crates/deckhand-app-tab/src/process.rs                # which had one
 echo 'const OLD = "PI_DESK_HOME";' > window/defaults/old.js
 echo 'const OLD: &str = "workspace.json";' >> window/src/os.rs
 echo 'const OLD: &str = "workspace.json";' >> crates/deckhand-serve/src/import_v1/mod.rs # the importer may
@@ -209,9 +207,6 @@ engines: Cargo.lock has quickjs-jit@99.0.0
 engines: window/Cargo.lock has deckhand-plugin-host quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-stdlib quickjs-jit-sys rquickjs-sys
 pre_exec: in the sources, but not listed: 1 crates/deckhand-serve/src/login_agent/mod.rs
 pre_exec: in the sources, but not listed: 1 window/src/os.rs
-pre_exec: in the sources, but not listed: 2 window/crates/deckhand-core-client/src/launch.rs
-pre_exec: listed in this script, but not so any more: 1 window/crates/deckhand-core-client/src/launch.rs
-pre_exec: listed in this script, but not so any more: 1 window/crates/deckhand-app-tab/src/process.rs
 v1-names: in the sources, but not listed: 1 crates/deckhand-core/src/other.inc
 v1-names: in the sources, but not listed: 1 window/defaults/old.js
 v1-names: in the sources, but not listed: 1 window/src/os.rs

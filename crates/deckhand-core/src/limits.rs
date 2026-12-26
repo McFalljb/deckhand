@@ -97,6 +97,26 @@ limits! {
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
+    /// Changes in the ledger that were undone, or that later ones cover. With more the oldest goes, and what is kept to undo it.
+    CHANGES_KEPT_MAX: usize = 500, Wire DropOldest;
+    /// Changes that are the last ones of something. With more the oldest goes, too.
+    LAST_CHANGES_MAX: usize = 512, Wire DropOldest;
+    /// Files, lines and folders that one change is about.
+    PARTS_MAX: usize = 64, Wire Refuse;
+    /// A text that a change replaces, in bytes: it is kept, to put it back.
+    KEPT_TEXT_BYTES_MAX: usize = 4 << 20, Wire Refuse;
+    /// A file that is read to tell whether it was changed, in bytes.
+    HASHED_FILE_BYTES_MAX: usize = 16 << 20, Wire Refuse;
+    /// The same for all files of a folder.
+    FOLDER_BYTES_MAX: usize = 32 << 20, Wire Refuse;
+    /// Files and folders in such a folder.
+    FOLDER_ENTRIES_MAX: usize = 2_048, Wire Refuse;
+    /// Folders within folders in it.
+    FOLDER_DEPTH_MAX: usize = 16, Wire Refuse;
+    /// Rules for closing that the user has for the agents of a single harness.
+    CLOSE_RULES_MAX: usize = 32, Wire Refuse;
+    /// Tokens that the user has copied. Each one is good until its core ends.
+    CONTROL_TOKENS_MAX: usize = 32, Wire Refuse;
     /// Entries of the bell.
     NOTICES_MAX: usize = 200, Wire DropOldest;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
@@ -128,6 +148,10 @@ limits! {
     REST: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
     /// After a write that failed, before the core does something by itself again.
     WRITE_AGAIN: Duration = Duration::from_secs(5), Wait GiveUp;
+    /// For a change of files, from its first look to its end or all the way back. Each of its jobs has a time of its own.
+    CHANGE_WAIT: Duration = Duration::from_secs(10 * 60), Wait GiveUp;
+    /// After a change couldn't go back, or its folder couldn't go, before the core tries that again by itself.
+    BACK_AGAIN: Duration = Duration::from_secs(60), Wait GiveUp;
 }
 
 /// How many jobs of a kind run at once, and how many more wait. One more is refused with `queue_full`.

@@ -1292,9 +1292,9 @@ export type ChangedFile = { path: string, state: GitState, };
  */
 export type ChangedFiles = { count: number, names?: OnlyHere<Array<Line>>, };
 /**
- * Without `now` the file is gone.
+ * Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.
  */
-export type ChangedOutside = { path: Line, kind: LedgerKind, expected: Sha256, now?: Sha256, };
+export type ChangedOutside = { path: Line, kind: LedgerKind, expected: Sha256, now?: Sha256, change?: ChangeId, };
 export type ChangesCommit = { tab: TabId, message: Text, };
 export type ChangesDiffFile = { tab: TabId, with: CompareWith, };
 /**
@@ -2058,7 +2058,10 @@ export type JobsView = { jobs: Array<JobRow>, broken: Array<BrokenNote>, paused:
 export type Json = unknown;
 export type LayerKind = "shared" | "project" | "harness" | "native";
 export type LedgerCheck = { kind?: LedgerKind, path?: FileArg, };
-export type LedgerCheckReply = { checked: Count, changed_outside: Array<ChangedOutside>, };
+/**
+ * `unreadable`: what nobody can say anything of, and why. It isn't among those that were checked.
+ */
+export type LedgerCheckReply = { checked: Count, changed_outside: Array<ChangedOutside>, unreadable?: Array<Line>, };
 export type LedgerKind = "plugin" | "skill" | "memory" | "prompt" | "tools" | "grant" | "settings";
 export type LedgerList = { kind?: LedgerKind, limit?: Positive, after?: ChangeId, };
 export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summary?: Line, };
@@ -2069,9 +2072,10 @@ export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summar
 export type LedgerReply = { changes: Array<LedgerRow>, after?: ChangeId, unreadable?: Line, recovered?: Line, };
 /**
  * `group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that
- * `ledger.undo` takes back with it.
+ * `ledger.undo` takes back with it. `paths`: all of its places, if there are several. `path` says how many, also if there is no
+ * room for all. Without `by` somebody changed it past Deckhand, and `at` is when that was seen.
  */
-export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, undone_with?: Array<ChangeId>, };
+export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, at: Wall, undoable: boolean, by?: Caller, paths?: Array<Line>, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, undone_with?: Array<ChangeId>, };
 export type LedgerState = "active" | "pending" | "reverted" | "changed_outside";
 export type LedgerUndo = { what: UndoWhat, };
 export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";

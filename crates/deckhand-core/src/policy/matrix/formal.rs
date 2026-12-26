@@ -122,6 +122,7 @@ fn have(commands: &BTreeMap<CommandName, Command>, limit: &Value, starts: Vec<St
     let mut found = vec![];
     for some in starts.chunks(IN_ONE_CORE) {
         let mut room = with((1..).zip(some).flat_map(|(n, start)| [(2 * n, start.parent.to.clone()), (2 * n + 1, start.there.clone())]));
+        room.near((1..).zip(some).map(|(n, start)| (2 * n, 2 * n + 1, start.place)));
         for (n, start) in (1..).zip(some) {
             let (parent, child) = (2 * n, 2 * n + 1);
             start.parent.begins(&mut room, parent);
@@ -212,9 +213,10 @@ fn what_the_proofs_read_of_mixed_limits_is_what_a_child_has() {
     let caps = file(CAPS);
     for case in all(&caps["examples"]) {
         let (there, parent) = (bounds(&case["there"]), Somebody { role: is(&case["parent"]["role"]), to: bounds(&case["parent"]), opens_tabs: is(&case["parent"]["opens_tabs"]) });
-        // (the child is in no project, and whoever the visitor starts is in the second)
+        // (the child is in the third project, for which nothing is chosen, and whoever the visitor starts is in the second)
         let within = bounds(&case["within"]);
         let mut room = Room::new(&[chosen(None, &there), chosen(Some(project(1)), &parent.to), chosen(Some(project(2)), &within), chosen(Some(project(10_000)), &Bounds::none())]);
+        room.near([(1, 3, is(&case["place"]))]);
         parent.begins(&mut room, 1);
         let at_home = rights_of(room.desk.model(), &agent(1)).expect("the user started it").clone();
         assert_eq!(has(Some(&at_home)), case["parent"]);
@@ -225,9 +227,9 @@ fn what_the_proofs_read_of_mixed_limits_is_what_a_child_has() {
             visits(cx, &visitor(), at_home);
         });
         assert_eq!(has(rights_of(room.desk.model(), &visitor())), case["visitor"], "{case}");
-        for (n, by, place, to, right) in [(2, by(agent(1)), None, &there, &case["child"]), (4, by(visitor()), Some(project(2)), &within, &case["visitors"])] {
+        for (n, by, at, to, right) in [(2, by(agent(1)), 3, &there, &case["child"]), (4, by(visitor()), 2, &within, &case["visitors"])] {
             let mut began = false;
-            room.desk.does(|cx| began = begins(cx, agent(n), Origin::new(by, place, to.confinement, to.shell)).is_ok());
+            room.desk.does(|cx| began = begins(cx, agent(n), Origin::new(by, Some(project(at)), to.confinement, to.shell)).is_ok());
             let rights = rights_of(room.desk.model(), &agent(n));
             assert_eq!((began, &has(rights)), (!right.is_null(), right), "{case}");
         }

@@ -5999,8 +5999,18 @@
       "type": "object"
     },
     "ChangedOutside": {
-      "description": "Without `now` the file is gone.",
+      "description": "Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.",
       "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "expected": {
           "$ref": "#/$defs/Sha256"
         },
@@ -27702,6 +27712,7 @@
       "type": "object"
     },
     "LedgerCheckReply": {
+      "description": "`unreadable`: what nobody can say anything of, and why. It isn't among those that were checked.",
       "properties": {
         "changed_outside": {
           "items": {
@@ -27711,6 +27722,15 @@
         },
         "checked": {
           "$ref": "#/$defs/Count"
+        },
+        "unreadable": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -27849,7 +27869,7 @@
       "type": "object"
     },
     "LedgerRow": {
-      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that\n`ledger.undo` takes back with it.",
+      "description": "`group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that\n`ledger.undo` takes back with it. `paths`: all of its places, if there are several. `path` says how many, also if there is no\nroom for all. Without `by` somebody changed it past Deckhand, and `at` is when that was seen.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -27868,7 +27888,14 @@
           ]
         },
         "by": {
-          "$ref": "#/$defs/Caller"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "change": {
           "$ref": "#/$defs/ChangeId"
@@ -27898,6 +27925,15 @@
         },
         "path": {
           "$ref": "#/$defs/Line"
+        },
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "state": {
           "$ref": "#/$defs/LedgerState"
@@ -27941,7 +27977,6 @@
         "action",
         "state",
         "path",
-        "by",
         "at",
         "undoable"
       ],

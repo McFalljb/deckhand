@@ -377,7 +377,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
 
         SettingSet => gets!(Changes [
             NAME.takes(Text).about("`theme`, `appearance`, `text_size`, `terminal_text_size`, `reduce_motion` or `dim_panes`").into("setting.name"),
-            must("value", Json, "its new value. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`").into("setting.value"),
+            must("value", Json, "its new value. For `theme`: deckhand, standard, warm or ghostty. For `appearance`: `system`, `light` or `dark`. For `text_size`: `small`, `medium`, `default` or `large`. For `terminal_text_size`: 9 to 28, or 0 for the look's own").into("setting.value"),
         ] "appearance dark"),
         SetupRefreshShellEnv => gets!(Changes [] ""),
         Quit => gets!(Changes [on("stop_sessions", "end what runs in the sessions, too", "as the user's settings say")] "").or(&[E::UnsavedChanges]),

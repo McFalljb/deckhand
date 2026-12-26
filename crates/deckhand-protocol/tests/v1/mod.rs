@@ -405,7 +405,7 @@ const TYPED: &str = "once the user has typed in such a tab, only the user closes
 const REACH: &str = "how far from its own session an agent may go";
 const SQL: &str = "is for the user and Atlas only";
 const NOBODYS_NOTES: &str =
-    "A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes for everyone | Nothing |";
+    "A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes and skills for everyone | Nothing |";
 const BEYOND_AUTHOR: &str = "So creating or changing one asks the user, except on `Free` (D19).";
 pub const TO_BE_DECIDED: &str = "to be decided";
 pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[

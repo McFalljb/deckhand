@@ -17,13 +17,16 @@ use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
         Command,
-        desk::{ConfirmAccept, FolderProject, NewProject, ProjectAdd, ProjectRename, ProjectRescan, ProjectSelect, WorkspaceForget, WorktreeGit, WorktreeList, WorktreeListReply, WorktreeWork},
+        desk::{
+            ConfirmAccept, FolderProject, NewProject, ProjectAdd, ProjectRename, ProjectRescan, ProjectSelect, SettingSet, WorkspaceForget, WorktreeGit, WorktreeList, WorktreeListReply, WorktreeWork,
+        },
         files::FileTreeSetRoot,
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, DocId, ProjectId, SessionId, TabId},
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
+    settings::Setting,
     text::{FileArg, Line, Wall},
     view::{ProjectRow, ViewName},
 };
@@ -43,11 +46,11 @@ use crate::{
 fn place(path: &str) -> Place {
     Place::new(path).unwrap()
 }
-fn files(desk: &Desk) -> Disk {
+pub(crate) fn files(desk: &Desk) -> Disk {
     desk.there.0.borrow().files.clone()
 }
 /// Whoever looks at folders just now has finished.
-fn looks(desk: &mut Desk) {
+pub(crate) fn looks(desk: &mut Desk) {
     while desk.is_at_work("Looks {") {
         desk.works("Looks {");
     }
@@ -71,12 +74,12 @@ fn does<C: deckhand_protocol::command::CommandArgs + Into<Command>>(desk: &mut D
     let [answer] = &answers[..] else { panic!("no answer, or two: {answers:?}") };
     answer.clone().read::<C>().map_err(|why| why.code())
 }
-fn adds(desk: &mut Desk, who: &mut Someone, folder: &str) -> Result<ProjectId, ErrorCode> {
+pub(crate) fn adds(desk: &mut Desk, who: &mut Someone, folder: &str) -> Result<ProjectId, ErrorCode> {
     let what = NewProject::Folder(FolderProject { folder: FileArg::new(folder).unwrap(), machine: None });
     does(desk, who, ProjectAdd { what }).map(|it| it.project)
 }
 /// Each folder is there, and is a project that the user added, in a window that is new. (The one before is over then.)
-fn projects<const N: usize>(desk: &mut Desk, all: [&str; N]) -> [ProjectId; N] {
+pub(crate) fn projects<const N: usize>(desk: &mut Desk, all: [&str; N]) -> [ProjectId; N] {
     let mut window = desk.window();
     all.map(|folder| {
         files(desk).folder(folder);
@@ -117,7 +120,7 @@ fn works(desk: &mut Desk, session: u64, folder: &str, project: Option<ProjectId>
     looks(desk);
 }
 /// What git makes: a repository, and other checkouts of it, each on a branch with its folder's name.
-fn repository(disk: &Disk, main: &str, others: &[&str]) {
+pub(crate) fn repository(disk: &Disk, main: &str, others: &[&str]) {
     disk.put(format!("{main}/.git/HEAD"), "ref: refs/heads/main\n");
     disk.put(format!("{main}/a.txt"), "a");
     for other in others {
@@ -635,6 +638,36 @@ fn a_row_stands_under_one_that_is_shown() {
     assert_eq!(row(&desk, sub).parent, Some(run), "work that waits is never out of sight");
     desk.does(|cx| super::uses(cx, sub, Used { pinned: Some(3), waits: false }));
     assert_eq!((row(&desk, sub).parent, row(&desk, sub).pinned), (None, Some(3)), "what is pinned stands at the top");
+}
+/// v1's `tidy_hiding`, its end. Only what the user has hidden stays so, and each row is a line of its own. The view moves with the
+/// setting.
+#[test]
+fn a_list_that_isnt_tidied_shows_what_was_found() {
+    let mut desk = Desk::new();
+    let all = ["/w/site", "/w/site/docs", "/w/many/a", "/w/many/b", "/w/tmp/run", "/w/gone", "/w/hidden"];
+    all.iter().for_each(|folder| files(&desk).folder(folder));
+    projects(&mut desk, ["/w/gone"]);
+    files(&desk).delete("/w/gone");
+    talked(&mut desk, &all);
+    let hidden = super::project_at(desk.model(), &place("/w/hidden")).unwrap();
+    desk.does(|cx| super::hide(cx, hidden, true).unwrap());
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::Projects]);
+    // (what is said of a row beside its folder)
+    let mut listed = |desk: &mut Desk, tidy: bool| {
+        does(desk, &mut window, SettingSet { setting: Setting::TidyProjects(tidy) }).unwrap();
+        let rows = &window.views.views().projects.as_ref().unwrap().0;
+        let of = |folder: &str| rows.values().find(|row| row.folder.as_str() == folder).unwrap_or_else(|| panic!("{folder} isn't listed"));
+        all.map(|folder| {
+            let row = of(folder);
+            let says = [("temporary", row.temporary), ("missing", row.missing), ("hidden", row.hidden), ("under another", row.parent.is_some()), ("in a group", row.group.is_some())];
+            says.into_iter().filter_map(|(what, is)| is.then_some(what)).collect::<Vec<_>>().join(", ")
+        })
+    };
+    let tidy = ["", "under another", "in a group", "in a group", "temporary", "missing", "hidden"];
+    assert_eq!(listed(&mut desk, true), tidy);
+    assert_eq!(listed(&mut desk, false), ["", "", "", "", "", "missing", "hidden"]);
+    assert_eq!(listed(&mut desk, true), tidy);
 }
 
 // ---- recent folders

@@ -44,7 +44,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         match (self.found(to, is), is_listed) {
             (Some(now), Ok(true)) => Ok(now),
             (Some(_), Ok(false)) => Err(Hitch::Taken.into()),
-            _ => Err(NotDone { why: Hitch::Changed, left: self.left((folder, new)) }),
+            _ => Err(NotDone { why: Hitch::Changed, left: self.left((folder, new), Some(is.id)) }),
         }
     }
 }

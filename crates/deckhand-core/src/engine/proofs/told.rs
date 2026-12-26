@@ -173,8 +173,7 @@ fn nobody_hears_of_themselves() {
         view::Mark,
     };
     let mut desk = Desk::new();
-    let script =
-        |tab: u64, session: u64| Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(tab)), session: Some(SessionId::here(session)), good: tokens::Good::Anywhere };
+    let script = |tab: u64, session: u64| Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(tab)), session: Some(SessionId::here(session)), good: always() };
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, ..script(1, 1) };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     // (the agent has two clients: its CLI is another one than its integration)
@@ -311,9 +310,9 @@ fn a_command_is_about_what_was_there_when_it_came() {
     let mut desk = Desk::new();
     let session = SessionId::here(1);
     desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| crate::sessions::put(cx, tab, session, "sh", None)));
-    let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: tokens::Good::Anywhere };
+    let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: always() };
     // (it is in no tab)
-    let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
+    let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: always() };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     desk.does(|cx| [1, 2].into_iter().for_each(|n| activity::comes(cx, AgentId::here(n), activity::proofs::new(n))));
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];

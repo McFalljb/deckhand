@@ -13,7 +13,7 @@
 //! Everything before and after that is the core's own: the link, the token, the policy, the gate, the question and its answer.
 
 mod chains;
-mod commands;
+pub mod commands;
 mod compound;
 mod formal;
 mod rules;
@@ -42,20 +42,20 @@ use deckhand_protocol::{
     json::Typed,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     plugin::PluginCapability,
-    policy::{Bounds, Policy, RolePolicy},
+    policy::{Bounds, Policy, Reach, RolePolicy},
     text::Sha256,
     view::{Asked, ViewName},
 };
 
-use super::{AtHome, Origin, StartedBy, begins};
+use super::{AtHome, Origin, StartedBy, begins, near};
 use crate::{
     engine::{
         Cx, Outcome, Step, Warning,
         command::{AnyCommand, Told, told},
         io::{Lasts, Peer, Storage as _},
         on,
-        testing::{Desk, Ends, Heard, Someone, a_machine, done, program, setup},
-        tokens::{self, Gets, Good, Token},
+        testing::{Desk, Ends, Heard, Someone, a_machine, always, done, program, setup},
+        tokens::{self, Gets, Token},
     },
     model::rows::Change,
     tables,
@@ -195,6 +195,10 @@ impl Room {
         assert_eq!([browser, machine].map(|it| room.lets_in(it)), [BROWSER, MACHINE]);
         room
     }
+    /// These projects are so far from each other from now on, the lower number first. Every other two are as far as can be.
+    fn near(&mut self, all: impl IntoIterator<Item = (u64, u64, Reach)>) {
+        self.desk.does(|cx| near(cx, all.into_iter().map(|(one, other, at)| ((project(one), project(other)), at)).collect()));
+    }
     fn lets_in(&mut self, mut it: Someone) -> Who {
         self.desk.watch(&mut it, &[ViewName::Confirmations]);
         self.all.push(it);
@@ -209,7 +213,7 @@ impl Room {
         let (peer, mut kind) = (Peer::Program { line: vec![program(200)], ours: None }, None);
         self.desk.does(|cx| {
             let package = if let Gets::Plugin { package, .. } = &gets { Some(*package) } else { None };
-            let token = tokens::give(cx, Token { caller, gets, tab: None, session: None, good: Good::Anywhere });
+            let token = tokens::give(cx, Token { caller, gets, tab: None, session: None, good: always() });
             kind = Some(package.map_or_else(|| Client::Program(ProgramHello { token: token.clone() }), |package| Client::Plugin(PluginHello { token: token.clone(), package })));
         });
         self.desk.opens(peer, kind.expect("just made"))

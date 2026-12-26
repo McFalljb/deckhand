@@ -535,6 +535,9 @@ impl Reader {
             assert_eq!(held_up.is_some(), self.happened[n].seq.is_none(), "{n} waits, or doesn't: {held_up:?}");
         }
         let is_free = self.waits.is_empty() && !self.turn;
+        // (whoever has a batch over this link can have been stopped before it was shown: they stay, and say nothing)
+        let is_held_back = self.held().any(|n| !self.happened[n].quiet && self.happened[n].seq.is_none());
+        assert!(self.hooks || !is_free || !is_held_back || matches!(self.goes, Some((By::CommandLine, ..))), "what nobody confirms holds back what came later");
         assert!(!is_free || !is_to_begin_one || !self.came.is_empty() || self.printed.is_some() || self.hooks && (self.is_silent() || self.rests), "nothing takes it there");
     }
     /// Whoever says something now is told so, and its starter knows which of its words nobody said were shown.

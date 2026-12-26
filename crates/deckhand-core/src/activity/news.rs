@@ -342,13 +342,13 @@ enum Way {
 fn way(its: &Activity, agent: AgentId, queue: &Queue<By>) -> Option<(Way, Moment)> {
     let doing = its.doing.get(&agent)?;
     if let Some(link) = doing.link.filter(|_| doing.steers && its.in_turn(agent)) {
-        let goes = !matches!(doing.is, ActivityState::Parked(_)) && queue.may_go_into_turn(its.news_of(agent), |news| is_word(its, agent, &news.news));
+        let goes = !matches!(doing.is, ActivityState::Parked(_)) && queue.may_go_into_turn(its.news_of(agent), &By::Link(link), |news| is_word(its, agent, &news.news));
         return goes.then_some((Way::IntoTurn(link), Moment(0)));
     }
     if let Some(link) = doing.link.filter(|_| doing.shows_notices) {
         // (a prompt is on its way to it, or a turn would fail at once: its account has nothing left)
         let can_begin = !matches!(doing.is, ActivityState::Working(_) | ActivityState::Parked(_));
-        return (can_begin && queue.may_go(its.news_of(agent), its.in_turn(agent))).then_some((Way::Notice(link), Moment(0)));
+        return (can_begin && queue.may_go(its.news_of(agent), its.in_turn(agent), Some(&By::Link(link)))).then_some((Way::Notice(link), Moment(0)));
     }
     let sits_there = matches!(doing.is, ActivityState::Idle(_) | ActivityState::WaitingOnBackground(_));
     let from = sits_there.then(|| queue.is_to_be_offered(its.news_of(agent), false))??;

@@ -7,31 +7,25 @@
 //! | a refusal, no answer, the user still asked, or an answer that couldn't be printed | 1 |
 //! | words that are no command, or arguments that it doesn't take: nothing was sent | 2 |
 
-use std::{
-    io::ErrorKind,
-    time::{Duration, Instant},
-};
+use std::{io::ErrorKind, time::Instant};
 
-use deckhand_client::{Answer, Client, Done, Fate, Place, Unanswered, Why};
+use deckhand_client::{Fate, Unanswered};
 use deckhand_protocol::{
     catalogue::{
-        self, ANSWER_BYTES, Does, GROUPS,
-        given::{self, Named, Next},
+        self, ANSWER_BYTES, GROUPS,
+        given::{self, Called, Named},
         names::{self, Reader},
-        patience, replies,
     },
     command::{Command, CommandName},
     error::{ErrorCode, Refusal},
-    json::Typed,
-    text::Line,
 };
 
 use crate::{
+    ask::{Asker, HELLO, connect, hidden, patience, reads},
     edge::{self, Here},
-    help,
+    help, mcp,
     show::{
-        self, Form, Look,
-        data::Hidden,
+        Form,
         failed::{self, Failed},
     },
 };
@@ -40,19 +34,20 @@ pub const DONE: u8 = 0;
 pub const FAILED: u8 = 1;
 pub const USAGE: u8 = 2;
 
-/// For the link and the hello. A core that is there answers in a few milliseconds.
-const HELLO: Duration = Duration::from_secs(5);
-
 pub fn run(typed: &[String]) -> u8 {
     if let Some(why) = typed.iter().find_map(|word| edge::may_say(word).err()) {
         return refused(&Refusal::new(ErrorCode::BadArguments, why), "", form(typed));
     }
     let typed = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed);
-    // (it is the same before the command and behind it)
-    let (first, words) = typed.split_at(typed.iter().take_while(|word| word.split('=').next() == Some("--json")).count());
-    match given::find(words) {
-        Some((Named::Own(own), rest)) => by_itself(own, rest),
-        Some((Named::Command(name), rest)) => one(name, &[first, rest].concat()),
+    // (for a harness: it is in no help)
+    if let Some((word, rest)) = typed.split_first()
+        && word == mcp::WORD
+    {
+        return mcp::run(rest);
+    }
+    match given::found(typed) {
+        Some((Named::Own(own), rest)) => by_itself(own, &rest),
+        Some((Named::Command(name), rest)) => one(name, &rest),
         None => no_command(typed),
     }
 }
@@ -80,10 +75,6 @@ fn no_command(typed: &[String]) -> u8 {
 /// The form that was asked for, by whoever made a mistake: everything that stands there can have been meant.
 fn form(typed: &[String]) -> Form {
     if given::asks(typed, "json") { Form::Json } else { Form::Text }
-}
-/// `typed`: into a page.
-fn hidden(typed: Option<String>) -> Hidden {
-    Hidden { token: edge::token(), typed }
 }
 
 /// How the command is typed, with these words behind its own.
@@ -120,89 +111,36 @@ fn print(text: &str) -> u8 {
 fn explain(about: &[String]) -> u8 {
     let core = connect(Instant::now() + HELLO);
     let may = core.as_ref().map(|core| |command| core.welcome().has(command));
-    let help = help::help(about, may.as_ref().map(|may| may as &dyn Fn(CommandName) -> bool).map_err(|why| hidden(None).out_of(why.to_string())));
+    let help = help::help(about, may.as_ref().map(|may| may as &dyn Fn(CommandName) -> bool).map_err(|why| hidden(None).out_of(why.to_string())), true);
     help.map_or_else(|refusal| refused(&refusal, "", Form::Text), |text| print(&text))
-}
-
-fn connect(until: Instant) -> Result<Client, Why> {
-    Client::connect(Place::of_this_program(Line::new(env!("CARGO_PKG_VERSION")).ok())?, until)
 }
 
 /// `rest`: what stands behind the command's words.
 fn one(name: CommandName, rest: &[String]) -> u8 {
-    let entry = name.entry().expect("only such a command is found");
-    let about = name.words();
-    let reads = entry.does == Does::Reads;
-    let understood = given::line(entry.args, rest, &Here).and_then(|line| {
-        if line.rest.is_some() && !reads {
-            let why = format!("`--rest` is for the next page of an answer, and `deckhand {about}` would do it all again.");
-            return Err(Refusal::new(ErrorCode::BadArguments, why));
-        }
-        // (whoever asks for help gets it, whatever else is missing)
-        let command = if line.help { None } else { Some(given::command(name, line.given.clone(), &Here)?) };
-        Ok((line, command))
-    });
-    let (line, command) = match understood {
-        Ok((line, Some(Command::Help(it)))) if !line.json => return explain(&it.command.iter().map(ToString::to_string).collect::<Vec<_>>()),
-        Ok((line, Some(command))) => (line, command),
-        Ok((_, None)) => return explain(&[about]),
-        Err(refusal) => return refused(&refusal, &about, form(rest)),
+    let (line, command) = match given::called(name, rest, &Here) {
+        Ok(Called { line, command: Some(Command::Help(it)), .. }) if !line.json => return explain(&it.command.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        Ok(Called { line, command: Some(command), .. }) => (line, command),
+        Ok(Called { command: None, .. }) => return explain(&[name.words()]),
+        Err(refusal) => return refused(&refusal, &name.words(), form(rest)),
     };
-    let form = if line.json { Form::Json } else { Form::Text };
-    let budget = entry.budget as usize;
-    let patience = line.wait_ms.map_or_else(|| patience(&command), Duration::from_millis);
-    let hidden = hidden(if let Command::BrowserType(it) = &command { Some(it.text.to_string()) } else { None });
+    let hidden = hidden(Some(&command));
+    let hears = |question: &_| edge::complain(&failed::asked(question, &hidden));
+    let asker = |may| Asker { reader: Reader::Line, may, hidden: &hidden, hears: &hears, is_gone: &|| false };
+    let (begun, patience) = (Instant::now(), patience(&command, &line));
+    let failed = |failed: Failed| {
+        fail(&failed, if line.json { Form::Json } else { Form::Text }, name.entry().map_or(ANSWER_BYTES, |entry| entry.budget) as usize);
+        FAILED
+    };
     // (it stays until everything is printed: whoever tells the core what was read needs it then)
-    let mut core = None;
-    match ask(&mut core, command, reads, patience, &hidden) {
-        Ok(reply) => {
-            let after = entry.after(&reply);
-            let more = |rest: Option<&str>| {
-                let next = rest.map(|cursor| Next::Rest(cursor.into())).or_else(|| after.clone().map(Next::After))?;
-                Some(line.again(name, &next, budget / 4))
-            };
-            let look = Look {
-                form,
-                budget: if reads { budget } else { usize::MAX },
-                now: edge::now(),
-                from: line.rest.as_deref(),
-                hidden: &hidden,
-                more: &more,
-                then: entry.said_with(&reply).map(|text| Reader::Line.sentences(text, entry.args)),
-            };
-            print(&show::page(reply.text(), replies::of(name), &look).text)
-        }
-        Err(failed) => {
-            fail(&failed, form, budget);
-            FAILED
-        }
-    }
-}
-
-/// The reply, as the core sent it. The user is waited for as long as the command itself would be. `link`: where the client
-/// stays.
-fn ask(link: &mut Option<Client>, command: Command, reads: bool, patience: Duration, hidden: &Hidden) -> Result<Typed, Failed> {
-    let begun = Instant::now();
-    let not_run = |why| Unanswered { fate: Fate::NotRun, why };
-    let core = link.insert(connect(begun + HELLO.min(patience)).map_err(|why| Failed::unanswered(&not_run(why), reads, &failed::says(Reader::Line, &|_| true), hidden))?);
+    let mut core = match connect(begun + HELLO.min(patience)) {
+        Ok(core) => core,
+        Err(why) => return failed(asker(&|_| true).unanswered(&Unanswered { fate: Fate::NotRun, why }, reads(name), "")),
+    };
     let commands = core.welcome().clone();
     let may = |command| commands.has(command);
-    let others = failed::says(Reader::Line, &may);
-    let about = command.name().words();
-    let says = |command| if command == CommandName::Help { Some(typed(command, &about)) } else { others(command) };
-    let until = begun + patience;
-    let mut answer = core.call_any(command, until);
-    if let Ok(Answer::Asks(question)) = answer {
-        edge::complain(&failed::asked(&question, hidden));
-        answer = core.wait_on(question, until);
-    }
-    match answer {
-        Ok(Answer::Done(done)) => Done::whole(done).ok_or_else(|| Failed::unanswered(&Unanswered { fate: Fate::Done, why: Why::Lost }, reads, &says, hidden)),
-        Ok(Answer::Refused(refusal)) => Err(Failed::refused(&refusal, &says, hidden)),
-        Ok(Answer::Asks(question)) => {
-            let [outcome, cancel] = [(CommandName::RequestOutcome, question.request.to_string()), (CommandName::ConfirmCancel, question.ask.to_string())].map(|(command, id)| typed(command, &id));
-            Err(Failed::still_asked(&question, &outcome, &cancel, hidden))
-        }
-        Err(end) => Err(Failed::unanswered(&end, reads, &says, hidden)),
+    let asker = asker(&may);
+    match asker.ask(&mut core, command, begun + patience) {
+        Ok(reply) => print(&asker.page(name, &line, &reply, None).text),
+        Err(why) => failed(why),
     }
 }

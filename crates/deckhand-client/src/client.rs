@@ -81,6 +81,14 @@ impl Why {
             Self::NoToken | Self::Late | Self::Stopped | Self::Nonsense(_) | Self::Stranger(_) | Self::AnotherCore => false,
         }
     }
+    /// Whether this program is let in no more, or never was: trying again helps only once somebody has changed something.
+    pub fn is_final(&self) -> bool {
+        match self {
+            Self::NoToken | Self::Stranger(_) => true,
+            Self::Refused(refusal) => after(refusal.code()) == After::Stop,
+            Self::Lost | Self::NotThere(_) | Self::Late | Self::Stopped | Self::Nonsense(_) | Self::AnotherCore => false,
+        }
+    }
 }
 
 impl Client {

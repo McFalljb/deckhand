@@ -775,7 +775,7 @@ fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
         let (tool, named) = (if name.entry().unwrap().does == Does::Reads { Tool::Read } else { Tool::Run }, Named::Command(name));
         let line = format!("{} {}", named.words(), name.entry().unwrap().example);
         let sent = tools::line(tool, &line, Some("the text"), &Nowhere(Reader::Line)).unwrap_or_else(|why| panic!("{line}: {why:?}"));
-        assert_eq!(sent.name(), name);
+        assert_eq!(sent.name, name);
     }
 }
 

@@ -336,6 +336,10 @@ const NEVER: &[Rule] = &[
         let listed = it.is == (Is::App { listed: true }) && it.of.confinement == Confinement::Sandboxed;
         starts && (!it.of.shell || it.is_confined() && !listed)
     }),
+    (UserOnly, "(v1: mcp.odin had `app_restart` for whoever has no shell) §3.14 C bars only an app that isn't open yet; but nothing leads out of a sandbox but what the project lists", |it| {
+        let listed = it.is == (Is::App { listed: true }) && it.of.confinement == Confinement::Sandboxed;
+        it.command == CommandName::AppRestart && it.is_confined() && !listed
+    }),
     (UserOnly, "a tab that an agent opened can't open more", |it| it.of.from != From::User && matches!(it.is, Is::NewAgent { beside: true, .. })),
     (GivenLess, "if the agent that started this one gave it less, the refusal says that and names no setting", Case::was_given_less),
 ];

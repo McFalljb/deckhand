@@ -185,6 +185,12 @@ fn things() -> Vec<Thing> {
             thing(&format!("call with {with}"), Is::Call(chat));
         }
     }
+    // What somebody says is its own chat is only a word: one that is another project's stays that one's.
+    for (name, owner) in owners().into_iter().filter(|(name, _)| ["a linked one", "another project"].contains(name)) {
+        let chat = Chat { sign_in: sign_in("claude", Some("/acc/own")), conversation: conversation("mine") };
+        all.push(Thing { name: format!("speech with own: {name}"), owner: owner.clone(), is: Is::Speech(chat.clone()) });
+        all.push(Thing { name: format!("call with own: {name}"), owner, is: Is::Call(chat) });
+    }
     for (name, folder) in [("own chat", "/acc/own"), ("another account's chat with its id", "/acc/chosen")] {
         let chat = Chat { sign_in: sign_in("claude", Some(folder)), conversation: conversation("mine") };
         all.push(Thing { name: format!("speech in {name}"), owner: Owner::Unknown, is: Is::Speech(chat.clone()) });
@@ -210,9 +216,9 @@ impl May {
     fn says(&self, act: Act, name: &str) -> bool {
         let has = |list: &str, it: &str| list == "*" || list.split(", ").any(|one| one == it);
         let Some((what, owner)) = name.split_once(": ") else {
-            let is_own = name.ends_with("in own chat");
+            let (is_own, whose) = (name.ends_with("in own chat"), if name.starts_with("speech") { self.speech } else { self.calls });
             // (whoever sees everything sees nobody's chats, too)
-            return act == Act::See && (is_own && self.own_chat || self.speech == "*" && (self.with == "*" || !is_own && has(self.with, "claude")));
+            return act == Act::See && (is_own && self.own_chat || whose == "*" && (self.with == "*" || !is_own && has(self.with, "claude")));
         };
         match (act, what) {
             (Act::See, "note" | "locked note") => has(self.notes, owner),
@@ -251,14 +257,16 @@ const WITHOUT_LINKS: May = May { notes: "everyone, a folder around it, the folde
 const ATLAS: May = May { notes: "*", skills: "*", speech: "*", calls: "*", with: "*", own_chat: true, changes: "*", changes_locked: "" };
 /// "Everything", and it changes "everything, locks included".
 const USER: May = May { changes_locked: "*", ..ATLAS };
-/// "What its permissions allow, never more than the user." Of chats those of the accounts that the user has chosen, as in v1.
-const ELSEWHERE: May = May { with: "claude, codex, pi", own_chat: false, ..ATLAS };
+/// "What is said in chats of the accounts that the user has chosen, and nothing of tools; notes and skills of which somebody knows whose
+/// they are." The same of what they change, but for what is locked.
+const ELSEWHERE: May = May { notes: KNOWN, skills: KNOWN, speech: "*", calls: "", with: "claude, codex, pi", own_chat: false, changes: KNOWN, changes_locked: "" };
+const KNOWN: &str = "everyone, a folder around it, the folder above, another folder, the worktree's folder, its project, the whole repository, the worktree itself, a linked one, one linked to that, another project";
 const NOTHING: May = May { notes: "", skills: "", speech: "", calls: "", with: "", own_chat: false, changes: "", changes_locked: "" };
-/// "Nothing, unless the matrix gives it memory, and then notes for everyone."
-const OUTSIDE: May = May { notes: "everyone", ..NOTHING };
-/// "Without a project: notes for everyone." (Skills for everyone are none of any project's, either.)
-const JOB_NOWHERE: May = May { skills: "everyone", ..OUTSIDE };
-const AGENT_NOWHERE: May = May { own_chat: true, ..JOB_NOWHERE };
+/// "Nothing, unless the matrix gives it memory, and then notes for everyone", and "whoever sees notes for everyone sees skills for
+/// everyone, too". The same for a job without a project.
+const OUTSIDE: May = May { notes: "everyone", skills: "everyone", ..NOTHING };
+/// The chat that it is in is in no project, either.
+const AGENT_NOWHERE: May = May { own_chat: true, ..OUTSIDE };
 /// It is in a project and may change nothing.
 const READS: May = May { changes: "", ..IN_A_PROJECT };
 
@@ -280,9 +288,10 @@ fn guest(role: AgentRole, changes: Vec<PolicyChange>) -> Box<dyn Fn(&mut Cx<'_>)
         let mut there = Policies::new(Policy::preset(Level::Free));
         let gets_here = PolicyChange::Reach(PolicyReach { role, reach: Reach::PairedMachines });
         [&gets_here].into_iter().chain(&changes).for_each(|change| there.change(None, change.clone()).unwrap());
-        let rights = Box::new(there.rights(None, role, Confinement::None, true).unwrap());
+        let rights = there.rights(None, role, Confinement::None, true).unwrap();
         let agent: AgentId = "agt_1@0707070707070707".parse().unwrap();
-        policy::begins(cx, agent, Origin::new(StartedBy::Elsewhere { rights }, None, Confinement::None, true)).unwrap();
+        policy::begins(cx, agent, Origin::new(StartedBy::Elsewhere(policy::AtHome::default()), None, Confinement::None, true)).unwrap();
+        policy::visits(cx, &agent, rights);
         // (also if somebody took it for one of this machine)
         let mut world = cx.model.memory.world.get(&()).unwrap().clone();
         world.agents.insert(agent, project(SITE));
@@ -320,7 +329,7 @@ fn cases() -> Vec<Case> {
     agent("Atlas", Atlas, None, free, vec![], [ATLAS, ATLAS, AGENT_NOWHERE]);
     agent("a job in a project", Job, in_site, free, vec![], near);
     agent("a job in a worktree of it", Job, Some(SITE_FIX), free, vec![], near);
-    agent("a job in no project", Job, None, free, vec![], [JOB_NOWHERE; 3]);
+    agent("a job in no project", Job, None, free, vec![], [OUTSIDE; 3]);
     agent("a job that only reads", Job, in_site, Confinement::ReadOnly, vec![], only_reads);
     agent("a job of which nobody knows whether it only reads", Job, in_site, Confinement::NotKnown, vec![], only_reads);
     // The capability
@@ -345,6 +354,10 @@ fn cases() -> Vec<Case> {
     other("a browser", Box::new(|_| Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }), ELSEWHERE);
     other("the user of another machine", Box::new(|_| Caller::UserElsewhere { machine: "0707070707070707".parse().unwrap() }), ELSEWHERE);
     other("a plugin that reads", plugin(vec![PluginCapability::ReadState]), OUTSIDE);
+    // (nobody can be asked on its behalf)
+    let asks = guest(TabAgent, vec![memory(TabAgent, Decision::Ask)]);
+    all.push(Case { name: "an agent of another machine that asks first", set: vec![], who: asks, asked: OUTSIDE, unasked: NOTHING, at_start: NOTHING });
+    let mut other = |name, who, may| all.push(Case { name, set: vec![], who, asked: may, unasked: may, at_start: may });
     other("a plugin that doesn't", plugin(vec![PluginCapability::SendText]), NOTHING);
     other("a script", Box::new(|_| Caller::Script {}), OUTSIDE);
     other("an agent of another machine", guest(TabAgent, vec![]), OUTSIDE);
@@ -648,7 +661,7 @@ fn shown(desk: &mut Desk, window: &mut Someone) -> Shown {
         (project, serde_json::from_value(row).unwrap())
     });
     let mut rows = Table(rows.collect());
-    in_projects(&See { model: desk.model(), who: &Caller::UserHere {} }, &mut rows);
+    in_projects(&See { model: desk.model(), who: &Caller::UserHere {}, client: None }, &mut rows);
     let linked = rows.0.into_iter().filter_map(|(project, row)| Some((number(project), row.linked?.into_iter().map(number).collect())));
     (settings.memory_links.iter().map(|MemoryLink { project, other }| (number(*project), number(*other))).collect(), linked.collect())
 }
@@ -892,4 +905,353 @@ fn what_was_found_with_more_is_not_shown() {
         let shown = if is_shown { many.to_string() } else { "less".into() };
         assert_eq!(desk.model().probe.live("found"), Some(&*shown), "{what}");
     }
+}
+
+// ---- A1 to A14
+
+#[test]
+fn an_unidentified_replacement_does_not_inherit_the_old_worktree() {
+    let (mut desk, _) = a_desk();
+    desk.does(|cx| {
+        drop(begins(cx, me(), AgentRole::TabAgent, Some(SITE_FIX), Confinement::None));
+    });
+    let folder = place("/w/mono-fix/site");
+    finds(&mut desk, |world| {
+        world.projects.remove(&project(SITE_FIX));
+        world.looked.remove(&folder);
+        world.projects.insert(project(20), folder.clone());
+    });
+
+    let mut who = None;
+    desk.does(|cx| {
+        who = Some(begins(cx, AgentId::here(2), AgentRole::TabAgent, Some(20), Confinement::None));
+    });
+    let now = sees(desk.model(), &who.unwrap(), Route::Asked);
+    for path in ["/w/mono/site", "/w/mono/shop"] {
+        let owner = Owner::Project(place(path));
+        let row = Row { owner: &owner, what: What::Note { locked: false } };
+        assert!(!now.may(Act::See, &row), "{path}");
+        assert!(!now.may(Act::Change, &row), "{path}");
+    }
+}
+
+#[test]
+fn an_unlink_does_not_succeed_against_a_different_folder() {
+    let (mut desk, mut window) = a_desk();
+    let site = place("/w/mono/site");
+    let other = place("/srv/other");
+    assert_eq!(links(&mut desk, &mut window, SITE_FIX, OTHER, true), Done);
+    assert!(desk.model().memory.linked_to(&site).contains(&other));
+
+    finds(&mut desk, |world| {
+        world.looked.remove(&place("/w/mono-fix/site"));
+    });
+    let answer = links(&mut desk, &mut window, SITE_FIX, OTHER, false);
+    if answer == Done {
+        assert!(!desk.model().memory.linked_to(&site).contains(&other));
+    } else {
+        assert!(matches!(answer, Refused(_)));
+    }
+}
+
+#[test]
+fn agreeing_to_a_link_does_not_link_a_replacement_folder() {
+    use deckhand_protocol::command::desk::ConfirmAccept;
+
+    let (mut desk, mut window) = a_desk();
+    let agent = AgentId::here(9);
+    desk.does(|cx| {
+        drop(begins(cx, agent, AgentRole::Atlas, None, Confinement::None));
+    });
+    let mut atlas = desk.program(Token {
+        caller: Caller::Agent { agent, role: AgentRole::Atlas },
+        gets: Gets::Nothing,
+        tab: None,
+        session: None,
+        good: Good::Anywhere,
+    });
+    desk.asks(&mut atlas, MemoryLinkProjects {
+        project: project(SITE_FIX),
+        other: project(OTHER),
+        linked: true,
+    });
+    assert!(matches!(desk.answer(&mut atlas), Asks(..)));
+    let (ask, _, token) = desk.question(&mut window).unwrap();
+
+    let replacement = place("/w/mono-fix/site");
+    finds(&mut desk, |world| {
+        world.looked.insert(replacement.clone(), Looked::default());
+    });
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    let _ = desk.answer(&mut window);
+    assert!(!desk.model().memory.linked_to(&replacement).contains(&place("/srv/other")));
+}
+
+#[test]
+fn paired_readers_get_chosen_prose_not_private_notes_or_calls() {
+    let (desk, _) = a_desk();
+    let chat = Chat { sign_in: sign_in("pi", None), conversation: conversation("another") };
+    let site = Owner::Project(place("/w/mono/site"));
+    let unknown = Row { owner: &Owner::Unknown, what: What::Note { locked: false } };
+    let speech = Row { owner: &site, what: What::Speech(&chat) };
+    let call = Row { owner: &site, what: What::Call(&chat) };
+    for caller in [
+        Caller::UserInBrowser { device: "dev_a1".parse().unwrap() },
+        Caller::UserElsewhere { machine: "0707070707070707".parse().unwrap() },
+    ] {
+        let reader = sees(desk.model(), &caller, Route::Asked);
+        assert!(reader.may(Act::See, &speech));
+        assert!(!reader.may(Act::See, &call));
+        assert!(!reader.may(Act::See, &unknown));
+        assert!(!reader.may(Act::Change, &unknown));
+    }
+    let local = sees(desk.model(), &Caller::UserHere {}, Route::Asked);
+    assert!(local.may(Act::See, &unknown));
+    assert!(local.may(Act::See, &call));
+}
+
+#[test]
+fn a_moved_session_does_not_make_linked_calls_its_own() {
+    let (mut desk, mut window) = a_desk();
+    let role = AgentRole::TabAgent;
+    let mut who = None;
+    desk.does(|cx| who = Some(begins(cx, me(), role, Some(SITE), Confinement::None)));
+    let who = who.unwrap();
+    let site = Owner::Project(place("/w/mono/site"));
+    let chat = Chat {
+        sign_in: sign_in("claude", Some("/acc/own")),
+        conversation: conversation("mine"),
+    };
+    let call = Row { owner: &site, what: What::Call(&chat) };
+    let speech = Row { owner: &site, what: What::Speech(&chat) };
+    assert!(sees(desk.model(), &who, Route::Asked).may(Act::See, &call));
+
+    desk.does(|cx| {
+        policy::begins(cx, me(), Origin::new(
+            StartedBy::User { role }, Some(project(SHOP)), Confinement::None, true,
+        )).unwrap();
+        drop(begins(cx, me(), role, Some(SHOP), Confinement::None));
+    });
+    let linked = sees(desk.model(), &who, Route::Asked);
+    assert!(linked.may(Act::See, &speech));
+    assert!(!linked.may(Act::See, &call));
+
+    assert_eq!(links(&mut desk, &mut window, SITE, SHOP, false), Done);
+    assert!(!sees(desk.model(), &who, Route::Asked).may(Act::See, &speech));
+}
+
+#[test]
+fn automatic_routes_never_answer_a_foreign_agents_question() {
+    let (mut desk, _) = a_desk();
+    let role = AgentRole::TabAgent;
+    let ask = PolicyChange::Capability(PolicyCapability {
+        role, capability: Capability::Memory, decision: Decision::Ask,
+    });
+    let mut who = None;
+    desk.does(|cx| who = Some(guest(role, vec![ask])(cx)));
+    let who = who.unwrap();
+    let note = Row { owner: &Owner::Everyone, what: What::Note { locked: false } };
+    assert!(sees(desk.model(), &who, Route::Asked).may(Act::See, &note));
+    for route in [Route::Unasked, Route::AtStart] {
+        assert!(!sees(desk.model(), &who, route).may(Act::See, &note));
+    }
+}
+
+#[test]
+fn a_child_does_not_keep_a_projects_notes_after_its_starter_loses_the_link() {
+    let (mut desk, mut window) = a_desk();
+    let role = AgentRole::TabAgent;
+    let child = AgentId::here(2);
+    let mut callers = None;
+    desk.does(|cx| {
+        let parent = begins(cx, me(), role, Some(SITE), Confinement::None);
+        let by = StartedBy::Agent {
+            agent: me(),
+            place: Reach::LinkedProjects,
+            beside: true,
+            for_job: false,
+            asked: None,
+        };
+        policy::begins(cx, child, Origin::new(
+            by, Some(project(SHOP)), Confinement::None, true,
+        )).unwrap();
+        let child = begins(cx, child, role, Some(SHOP), Confinement::None);
+        callers = Some((parent, child));
+    });
+    let (parent, child) = callers.unwrap();
+    let shop = Owner::Project(place("/w/mono/shop"));
+    let row = Row { owner: &shop, what: What::Note { locked: false } };
+    let before = sees(desk.model(), &child, Route::Asked);
+    assert!(before.may(Act::See, &row));
+    assert!(sees(desk.model(), &parent, Route::Asked).may(Act::See, &row));
+
+    assert_eq!(links(&mut desk, &mut window, SITE, SHOP, false), Done);
+    assert!(!sees(desk.model(), &parent, Route::Asked).may(Act::See, &row));
+    let after = sees(desk.model(), &child, Route::Asked);
+    assert!(!after.may(Act::See, &row));
+    assert!(!after.may(Act::Change, &row));
+    assert!(!after.covers(&before));
+}
+
+#[test]
+fn a_readable_but_invalid_link_is_not_a_grant() {
+    for key in [
+        json!(["/w/mono/site", "/srv/other"]),
+        json!(["/w/mono/site", "/w/mono/site"]),
+    ] {
+        let (mut desk, _) = a_desk();
+        desk.there.0.borrow_mut().store.insert(
+            ("memory_links".into(), key.to_string()), json!({}).to_string(),
+        );
+        desk.restart(Ends::Killed);
+        desk.does(tells);
+        assert_eq!(
+            desk.model().memory.linked_to(&place("/w/mono/site")),
+            [place("/w/mono/shop")].into(),
+        );
+    }
+}
+
+#[test]
+fn a_stored_retention_is_bounded_too() {
+    let mut desk = Desk::new();
+    desk.there.0.borrow_mut().store.insert(
+        ("memory".into(), "null".into()),
+        json!({ "on": true, "days": 36501 }).to_string(),
+    );
+    desk.restart(Ends::Killed);
+    assert!(desk.model().memory.days() <= 36_500);
+}
+
+#[test]
+fn the_query_obeys_every_named_cell_of_the_table() {
+    let things = things();
+    let rows = rows!(things);
+    let mut see = rows.database.prepare(SEES).unwrap();
+    let mut change = rows.database.prepare(CHANGES).unwrap();
+
+    for case in cases() {
+        let (mut desk, _) = a_desk();
+        desk.does(|cx| {
+            for change in &case.set {
+                drop(PolicySet {
+                    change: change.clone(),
+                    place: which::Place::Default(which::Yes),
+                }.run(cx).unwrap());
+            }
+        });
+        let mut who = None;
+        desk.does(|cx| who = Some((case.who)(cx)));
+        let who = who.unwrap();
+        for (route, expected) in [
+            (Route::Asked, case.asked),
+            (Route::Unasked, case.unasked),
+            (Route::AtStart, case.at_start),
+        ] {
+            let allowed = sees(desk.model(), &who, route);
+            let owners = |those| listed(those, text_of);
+            let own = allowed.own.as_ref()
+                .map(|it| (text_of_sign_in(&it.sign_in), it.conversation.to_string()))
+                .unzip();
+            let sets = (
+                owners(&allowed.notes), owners(&allowed.skills),
+                owners(&allowed.speech), owners(&allowed.calls),
+                listed(&allowed.sign_ins, text_of_sign_in), own.0, own.1,
+            );
+            let seen: BTreeSet<i64> = see.query_map(sets, |row| row.get(0))
+                .unwrap().map(Result::unwrap).collect();
+            let changed: BTreeSet<i64> = change.query_map(
+                (owners(&allowed.changes), allowed.changes_locked), |row| row.get(0),
+            ).unwrap().map(Result::unwrap).collect();
+            for (id, thing) in things.iter().enumerate() {
+                for (act, actual) in [(Act::See, &seen), (Act::Change, &changed)] {
+                    assert_eq!(
+                        actual.contains(&(id as i64)), expected.says(act, &thing.name),
+                        "{} {route:?} {act:?}: {}", case.name, thing.name,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unrecognized_kind_is_not_an_own_chat() {
+    let things = things();
+    let rows = rows!(things);
+    rows.database.execute(
+        "INSERT INTO thing VALUES (-1, 'future', 'unknown', 0, NULL, NULL)", (),
+    ).unwrap();
+    let none = "[]";
+    let empty: Option<String> = None;
+    let mut query = rows.database.prepare(SEES).unwrap();
+    let found: Vec<i64> = query.query_map(
+        (none, none, none, none, none, empty.clone(), empty),
+        |row| row.get(0),
+    ).unwrap().map(Result::unwrap).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn losing_only_a_change_right_invalidates_the_earlier_answer() {
+    let (mut desk, _) = a_desk();
+    let role = AgentRole::TabAgent;
+    let mut who = None;
+    desk.does(|cx| who = Some(begins(cx, me(), role, Some(SITE), Confinement::None)));
+    let who = who.unwrap();
+    let before = sees(desk.model(), &who, Route::Asked);
+    desk.does(|cx| {
+        policy::begins(cx, me(), Origin::new(
+            StartedBy::User { role }, Some(project(SITE)), Confinement::ReadOnly, true,
+        )).unwrap();
+    });
+    let after = sees(desk.model(), &who, Route::Asked);
+    let owner = Owner::Project(place("/w/mono/site"));
+    let note = Row { owner: &owner, what: What::Note { locked: false } };
+    assert!(before.may(Act::Change, &note));
+    assert!(after.may(Act::See, &note));
+    assert!(!after.may(Act::Change, &note));
+    assert!(!after.covers(&before));
+
+    let user = sees(desk.model(), &Caller::UserHere {}, Route::Asked);
+    let mut atlas = None;
+    desk.does(|cx| {
+        atlas = Some(begins(cx, AgentId::here(9), AgentRole::Atlas, None, Confinement::None));
+    });
+    let atlas = sees(desk.model(), &atlas.unwrap(), Route::Asked);
+    let locked = Row { owner: &owner, what: What::Note { locked: true } };
+    assert!(user.may(Act::Change, &locked));
+    assert!(!atlas.may(Act::Change, &locked));
+    assert!(!atlas.covers(&user));
+    assert!(user.covers(&atlas));
+}
+
+#[test]
+fn a_browser_cannot_opt_the_user_in() {
+    let mut desk = Desk::new();
+    let mut browser = desk.browser();
+    let mut window = desk.window();
+    assert!(!desk.model().memory.is_on());
+
+    desk.asks(&mut browser, MemorySetEnabled { on: true });
+    assert!(matches!(desk.answer(&mut browser), Refused(_)));
+    assert!(!desk.model().memory.is_on());
+    assert!(desk.question(&mut window).is_none());
+
+    for on in [true, false] {
+        desk.asks(&mut window, MemorySetEnabled { on });
+        assert_eq!(desk.answer(&mut window), Done);
+        assert_eq!(desk.model().memory.is_on(), on);
+    }
+}
+
+#[test]
+fn unlimited_is_not_the_default_after_a_restart() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.asks(&mut window, MemorySetRetention { days: 0 });
+    assert_eq!(desk.answer(&mut window), Done);
+    desk.restart(Ends::Killed);
+    assert_eq!(desk.model().memory.days(), 0);
+    assert!(told(&desk).is_empty());
 }

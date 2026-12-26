@@ -39,15 +39,15 @@ use sha2::Digest;
 
 use crate::{
     engine::{
-        Cx, Now, Outcome, Step, Unasked,
+        Cx, Now, Outcome, Step, Unasked, Warning,
         command::stubs,
-        io::{LinkId, Save},
+        io::{LinkId, Save, files::SignIn},
         links, on,
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX},
     model::{self, Domain, Model, place::Place, rows::state},
     views::See,
-    workspace::{self, For},
+    workspace::{self, For, Opened, Reached},
 };
 use change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX};
 use text::Text;
@@ -99,6 +99,8 @@ pub struct Doc {
     /// What those take.
     history_bytes: usize,
     place: Place,
+    /// What was there when it was opened.
+    opened: Opened,
     text: Text,
     line_end: LineEnd,
     /// Its file isn't all UTF-8. What isn't is shown as `\u{fffd}`, so nobody changes this text or writes it anywhere.
@@ -124,7 +126,12 @@ impl Doc {
     /// As it is in its file.
     fn new(place: Place, text: Text, rev: Count, line_end: LineEnd, disk: OnDisk) -> Self {
         let (undo, redo) = Default::default();
-        Self { rev, oldest: rev, history_bytes: 0, place, text, line_end, lossy: false, saved: Some(rev), disk, saving: None, undo, redo, left: None }
+        let opened = Opened { real: place.clone(), sign_in: SignIn::No };
+        Self { rev, oldest: rev, history_bytes: 0, place, opened, text, line_end, lossy: false, saved: Some(rev), disk, saving: None, undo, redo, left: None }
+    }
+    /// Whether this caller gets at it.
+    fn reach(&self, model: &Model, who: &Caller, what: For) -> Result<Reached, Refusal> {
+        workspace::reach_opened(model, who, &self.place, &self.opened, what)
     }
     fn is_unsaved(&self) -> bool {
         unsaved(self.rev, self.saved)
@@ -219,13 +226,16 @@ pub fn shows(cx: &mut Cx<'_>, tab: TabId, file: Place) {
 
 /// What a command about a file is about, if this caller may get at it.
 fn about_place(cx: &Cx<'_>, place: &Place, what: For) -> Result<Target, Refusal> {
-    workspace::reach(cx.model, cx.caller, place, what).map(|it| Target::new(it.at, Is::Thing { started: false, taken_over: false }))
+    workspace::reach(cx.model, cx.caller, place, what).map(target)
+}
+fn target(reached: Reached) -> Target {
+    Target::new(reached.at, Is::Thing { started: false, taken_over: false })
 }
 fn about(cx: &Cx<'_>, id: DocId, what: For) -> Result<Target, Refusal> {
-    about_place(cx, &cx.model.docs.doc(id)?.place, what)
+    cx.model.docs.doc(id)?.reach(cx.model, cx.caller, what).map(target)
 }
 fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
-    doc.lossy || workspace::reach(see.model, see.who, &doc.place, For::Write).map_or(true, |it| it.readonly)
+    doc.lossy || doc.reach(see.model, see.who, For::Write).map_or(true, |it| it.readonly)
 }
 
 /// What was decided about a document's unsaved text. Only for the very text they saw, and only by whoever `may_decide`.
@@ -255,6 +265,16 @@ fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), R
         return Ok(());
     }
     Err(Refusal::new(ErrorCode::NoAccess, format!("{} has changes of somebody else that aren't saved. Only the user can give them up.", cx.see().named(&doc.place))))
+}
+
+/// The texts in a folder that aren't saved: whoever isn't at this machine gets at them no more once nobody works there.
+pub struct InFolders;
+impl workspace::Above for InFolders {
+    fn unsaved_in(&self, cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
+        let docs = cx.model.docs.open.iter().filter(|(_, doc)| doc.is_unsaved() && folder.way_to(&doc.place).is_some());
+        let warning = |(id, doc): (&DocId, &Doc)| Warning::new(&(id, doc.rev), format!("{} has changes that aren't saved.", cx.see().named(&doc.place)));
+        Warning::all(docs.map(warning))
+    }
 }
 
 /// How long somebody waits for `News::Saved`. It always comes: a save that takes too long is given up before that.
@@ -336,7 +356,7 @@ pub fn let_go(cx: &mut Cx<'_>, tab: TabId) {
 pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
     let row = |(id, doc): (&DocId, &Doc)| {
         // (whoever may not read it doesn't hear of it)
-        workspace::reach(see.model, see.who, &doc.place, For::Read).ok()?;
+        doc.reach(see.model, see.who, For::Read).ok()?;
         let readonly = is_readonly(see, doc);
         let row = DocRow {
             doc: *id,

@@ -38,6 +38,7 @@ use crate::{
     model::{Model, place::Place},
     tables,
     views::See,
+    workspace::{self, Seen},
 };
 
 /// Why something that a test made up can't be.
@@ -340,11 +341,10 @@ impl Who {
 fn home() -> Place {
     Place::new(HOME).expect("it is one")
 }
-/// Everybody gets at the files that a test puts there, a browser by the folder's handle. (Once `workspace` knows projects, it is one
-/// of those that says so.)
+/// Somebody talked where a test's files are. So it is a project, once a worker has seen it, and everybody gets at them: a browser by the
+/// folder's handle.
 fn lets_everybody_in(cx: &mut Cx<'_>) {
-    cx.model.workspace.allow(home(), true, false);
-    cx.show_folder(&home());
+    workspace::seen(cx, vec![Seen { folder: home(), newest: None, oldest: None }]).expect("there is room");
 }
 pub struct StandIn {
     desk: Desk,
@@ -379,15 +379,19 @@ impl StandIn {
                 cx.model.probe.set_live(HAS_FILES, "");
                 lets_everybody_in(cx);
             }
-            self.shown.iter().for_each(|(tab, file)| docs::shows(cx, *tab, file.clone()));
         });
+        self.works();
+        self.desk.does(|cx| self.shown.iter().for_each(|(tab, file)| docs::shows(cx, *tab, file.clone())));
     }
-    /// All that has left since the last time, in its order for each link.
-    pub fn out(&mut self) -> Vec<Out> {
-        // (reading a file takes no time here)
+    /// (Looking at a file or a folder takes no time here.)
+    fn works(&mut self) {
         while let Some(slot) = { self.desk.there.0.borrow().jobs.keys().next().copied() } {
             self.desk.works_in(slot, false);
         }
+    }
+    /// All that has left since the last time, in its order for each link.
+    pub fn out(&mut self) -> Vec<Out> {
+        self.works();
         self.flush();
         std::mem::take(&mut self.out)
     }

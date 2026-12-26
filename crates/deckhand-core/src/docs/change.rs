@@ -14,14 +14,14 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Doc, about,
+    about,
     edit::{self, Edit, transform},
     open, patch,
     undo::{self, Batch, Group, Revs, Whose, taken_back},
 };
 use crate::{
     engine::{Cx, Handle, Outcome},
-    workspace::{self, For},
+    workspace::For,
 };
 
 /// Batches of a document that an edit can still be moved over. Whoever has an older text opens it anew.
@@ -113,9 +113,9 @@ pub fn take(cx: &mut Cx<'_>, id: DocId, author: Author, edits: Vec<Edit>, how: H
 }
 
 pub fn may_write(cx: &Cx<'_>, id: DocId) -> Result<(), Refusal> {
-    let Doc { place, lossy, .. } = cx.model.docs.doc(id)?;
-    if workspace::reach(cx.model, cx.caller, place, For::Write)?.readonly || *lossy {
-        return Err(Refusal::new(ErrorCode::NoAccess, format!("{} can only be read here.", cx.see().named(place))));
+    let doc = cx.model.docs.doc(id)?;
+    if doc.reach(cx.model, cx.caller, For::Write)?.readonly || doc.lossy {
+        return Err(Refusal::new(ErrorCode::NoAccess, format!("{} can only be read here.", cx.see().named(&doc.place))));
     }
     Ok(())
 }

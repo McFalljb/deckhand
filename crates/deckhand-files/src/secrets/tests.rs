@@ -1211,3 +1211,35 @@ fn an_open_quote_is_looked_for_once() {
     let time = time_for(&text, limit);
     assert!(time <= limit, "{time:?}");
 }
+
+#[test]
+fn a_mail_address_is_hidden_where_that_is_asked_for() {
+    use super::{hidden, hidden_with_addresses};
+    let word = concat!("[REDA", "CTED EMAIL]");
+    let cases = [
+        ("ask ada.l+x@mail.example.org, please", format!("ask {word}, please")),
+        ("fürada@example.org <bob@example.org>", format!("fü{word} <{word}>")),
+        (r#"{"to":"a@b.example"}"#, format!(r#"{{"to":"{word}"}}"#)),
+    ];
+    for (text, wanted) in cases {
+        assert_eq!((&*hidden(text), &*hidden_with_addresses(text)), (text, &*wanted));
+        assert_eq!(hidden_with_addresses(&wanted), wanted);
+    }
+    // no addresses: `user@host` without a dot, a decorator, a version
+    for text in ["ssh ada@desk", "@dataclass", "npm i left-pad@1.3.0"] {
+        assert_eq!(hidden_with_addresses(text), text);
+    }
+    // a secret goes, too
+    let both = hidden_with_addresses("--password blue47 for ada@example.org").into_owned();
+    assert!(!both.contains("blue47") && !both.contains("ada@"), "{both}");
+    // and many signs that are nearly one take no time
+    let limit = Duration::from_millis(500);
+    for piece in ["a@", "a@b.", "a.1@b-1.1"] {
+        let text = piece.repeat(super::MOST / piece.len());
+        hidden_with_addresses(LOG);
+        let begin = cpu_time();
+        hidden_with_addresses(&text);
+        let took = cpu_time() - begin;
+        assert!(took <= limit, "{piece}: {took:?}");
+    }
+}

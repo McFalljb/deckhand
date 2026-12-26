@@ -200,7 +200,8 @@ pub const fn of(command: CommandName) -> Row {
 
         // Agents
         AgentStart => own(Agents, NewAgent).plugin(RunProcess),
-        AgentResume => workspace(Agents, NewAgent).plugin(RunProcess).or_what_it_started(),
+        // (a message only with a prompt: without one it is `harmless`)
+        AgentResume => workspace(Agents, NewAgent).act(MessageAgent).plugin(RunProcess).or_what_it_started(),
         AgentStop => workspace(Agents, Agent).act(CloseTab).or_what_it_started(),
         // (those that run: they are ended first. One that has ended goes on with `agent.resume`. Scripts, plugins and the user
         // elsewhere: only several at once)

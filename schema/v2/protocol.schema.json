@@ -1200,7 +1200,14 @@
       "description": "`restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of\nDeckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the\nharness it is.",
       "properties": {
         "offer": {
-          "$ref": "#/$defs/OfferKind"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OfferKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "restart": {
           "type": "boolean"
@@ -1220,7 +1227,6 @@
         }
       },
       "required": [
-        "offer",
         "restart",
         "state"
       ],
@@ -2714,7 +2720,7 @@
       "type": "object"
     },
     "AgentTab": {
-      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.",
+      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`.\n`needs`: which of its harness's offers (`HarnessOffer`) are for it, and one without `offer` that waits until it is idle because\nsomebody said so. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers\nthat it doesn't have yet.",
       "properties": {
         "action_items": {
           "items": {
@@ -4284,6 +4290,11 @@
           "enum": [
             "signed_out"
           ],
+          "type": "string"
+        },
+        {
+          "const": "not_started",
+          "description": "It couldn't be started, and isn't tried again by itself. The text says why.",
           "type": "string"
         },
         {
@@ -11364,16 +11375,6 @@
             "type": {
               "const": "file.list",
               "type": "string"
-            },
-            "unless": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Sha256"
-                },
-                {
-                  "type": "null"
-                }
-              ]
             }
           },
           "required": [
@@ -11425,7 +11426,7 @@
           "description": "Search for text in the files the window shows.",
           "properties": {
             "text": {
-              "$ref": "#/$defs/Line"
+              "$ref": "#/$defs/Text"
             },
             "type": {
               "const": "file.search",
@@ -22580,7 +22581,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "It stays what it was: in its tab, its parent's child if it was one, on its account, with its flags and its model,\nand with the rights it had, never more. Without a conversation to go on with it begins anew. One that still\nruns is refused (`still_running`).",
+          "description": "It stays what it was: in its tab, its parent's child if it was one, on its account, with its flags and its model,\nand with the rights it had, never more. Flags with which it asks less only the user\ngives it again. Without a conversation to go on with it begins anew. One that still runs is refused\n(`still_running`).",
           "properties": {
             "agent": {
               "$ref": "#/$defs/AgentRef"
@@ -24169,6 +24170,7 @@
       "type": "object"
     },
     "FileFindReply": {
+      "description": "`paths`: from `root`, the best first. `more`: so many others fit, as far as somebody looked: they\nstop at 1,000. `problem`: why there can be some that nobody saw.",
       "properties": {
         "loading": {
           "type": "boolean"
@@ -24181,6 +24183,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "root": {
           "$ref": "#/$defs/FileArg"
@@ -24205,16 +24217,6 @@
         },
         "path": {
           "$ref": "#/$defs/FileArg"
-        },
-        "unless": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Sha256"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -24223,31 +24225,45 @@
       "type": "object"
     },
     "FileListReply": {
-      "description": "`entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.",
+      "description": "`git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.\n`problem`: why there can be others besides.",
       "properties": {
         "entries": {
           "items": {
             "$ref": "#/$defs/FileEntry"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "git_pending": {
           "type": "boolean"
         },
-        "hash": {
-          "$ref": "#/$defs/Sha256"
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "path": {
           "$ref": "#/$defs/FileArg"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "path",
-        "hash",
-        "git_pending"
+        "git_pending",
+        "entries"
       ],
       "type": "object"
     },
@@ -24355,12 +24371,123 @@
       ],
       "type": "object"
     },
+    "FileRow": {
+      "description": "`depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its\nname isn't text, so nobody can name it: it is only shown.",
+      "properties": {
+        "depth": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expanded": {
+          "type": "boolean"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileArg"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "depth",
+        "expanded"
+      ],
+      "type": "object"
+    },
+    "FileRows": {
+      "description": "What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that\nfit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.",
+      "properties": {
+        "loading": {
+          "type": "boolean"
+        },
+        "more": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pages": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/FileRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows",
+        "pages",
+        "loading"
+      ],
+      "type": "object"
+    },
     "FileSearch": {
       "additionalProperties": false,
       "description": "In the checkout this client shows. An empty text clears the results.",
       "properties": {
         "text": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/Text"
         }
       },
       "required": [
@@ -24686,6 +24813,9 @@
               "type": "null"
             }
           ]
+        },
+        "tree": {
+          "$ref": "#/$defs/FileRows"
         }
       },
       "required": [
@@ -24695,6 +24825,7 @@
         "hide_ignored",
         "filter",
         "page",
+        "tree",
         "changes",
         "loading",
         "outline"
@@ -26177,7 +26308,7 @@
         },
         {
           "const": "maybe_there",
-          "description": "The first of them may be in its terminal already: `HeldText.maybe_there`.",
+          "description": "Something that was sent there may stand in its line still. That is the first of them (`HeldText.maybe_there`), or no turn has\nbegun since the last one was sent off, by the user or by Deckhand.",
           "type": "string"
         }
       ]
@@ -43583,6 +43714,7 @@
       "type": "object"
     },
     "SearchView": {
+      "description": "The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.\n`loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.",
       "properties": {
         "hits": {
           "items": {
@@ -43596,8 +43728,18 @@
         "more": {
           "$ref": "#/$defs/Count"
         },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "text": {
-          "$ref": "#/$defs/Line"
+          "$ref": "#/$defs/Text"
         }
       },
       "required": [
@@ -46930,8 +47072,18 @@
       "type": "object"
     },
     "StatusView": {
-      "description": "`not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many\nsessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and\nfolders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with\n`files`).",
+      "description": "`not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many\nsessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and\nfolders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with\n`files`). `failed_version`: the one of Deckhand that was chosen last. It didn't work here, so `version`, the one before\nit, serves again, until the user tries that one once more or another one is installed.",
       "properties": {
+        "failed_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "holder": {
           "$ref": "#/$defs/HolderState"
         },

@@ -6,14 +6,18 @@
 //!   is asked again, and `Sees::covers` says whether what was found may still be shown.
 //! - **What `harness` knows is told beforehand:** which accounts the user has chosen (`signs_in`), and with which one each agent runs,
 //!   in which chat (`works_as`).
+//! - **The index of the chats** is told where they are (`chats_are_in`) and that somebody says more (`has_more`). What is asked of it, it
+//!   is asked with `finds`.
 
 mod access;
+mod index;
 mod links;
 #[cfg(test)]
 mod proofs;
 
 use std::collections::BTreeSet;
 
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
     command::{
@@ -26,7 +30,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{
-    engine::{Cx, Handle, Outcome, command::stubs, tokens::Given},
+    engine::{Cx, Handle, Now, Outcome, command::stubs, tokens::Given},
     model::{self, Domain, Model, place::Place, rows::state},
     policy,
     views::See,
@@ -34,6 +38,7 @@ use crate::{
 };
 pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What};
 use access::{At, Route, Who};
+pub use index::{chats_are_in, finds, has_more, indexed, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
 
@@ -42,11 +47,15 @@ state! {
         /// What the user set, in one row.
         set: Kept<(), Set> = "memory",
         links: Kept<Pair, Link> = "memory_links",
+        /// What the next round of the index has to do first.
+        owed: Kept<(), index::Owed> = "memory_index",
 
         /// Told: the sign-in that the user has chosen for each harness.
         chosen: Live<SignIn, ()>,
         /// Told: how each agent runs.
         runs: Live<AgentId, RunsAs>,
+        /// How it stands with the index.
+        index: Live<(), index::Builds>,
     }
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -90,8 +99,15 @@ impl Domain for Memory {
         let model::News::Workspace(news) = news else { return };
         if let workspace::News::Stands { went } = news {
             cx.model.memory.go_along(went);
+            index::go_along(cx, went);
         }
         links::tells(cx);
+    }
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        index::next(&model.memory)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        index::due(cx);
     }
     fn check(model: &Model) {
         links::check(model);
@@ -194,6 +210,7 @@ impl Handle for MemorySetRetention {
         let (before, days) = (cx.model.memory.days(), self.days.min(DAYS_MAX));
         cx.model.memory.sets(|set| set.days = Some(days));
         if days != before {
+            index::keeps_otherwise(cx);
             cx.tell(News::Keeps { days, wider: before != 0 && (days == 0 || days > before) });
         }
         Ok(Done {}.into())
@@ -208,6 +225,6 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
 }
 
 stubs! {
-    library: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild;
+    library: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql;
     desk: ConversationSearch;
 }

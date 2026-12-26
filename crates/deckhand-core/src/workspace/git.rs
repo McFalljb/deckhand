@@ -1,5 +1,5 @@
 //! Which repository a folder belongs to, by git's own files. Git itself doesn't run here, and what is shown of a checkout is what git
-//! says (`super::git_says`).
+//! says (`super::says`).
 //!
 //! **A folder can say anything of itself.** Whoever can write a `.git` file can name another repository in it. So a checkout
 //! is one only if its repository says so, too ([`checkout_of`]): it has the `.git` folder itself, or the repository has a record of
@@ -63,6 +63,10 @@ pub struct Checkout {
 impl Checkout {
     pub fn is_main(&self) -> bool {
         self.record.is_none()
+    }
+    /// A bare repository itself, for a list: it is no checkout, and nobody works there.
+    pub fn bare(folder: Place, git: WorktreeGit) -> Self {
+        Self { folder, record: None, is: None, guarded: false, sure: true, git: Some(git), work: None }
     }
 }
 impl Repository {
@@ -150,6 +154,20 @@ fn main_of(files: &mut dyn Files, common: &Place) -> Result<Option<Place>, Refus
         Some(folder) => leads(files, common, folder.trim()),
         None => Ok(None),
     }
+}
+
+/// What stands for this real folder in the main checkout of its repository, or itself: as `Workspace::main_of` has it once somebody looked.
+pub fn stands_for(files: &mut dyn Files, folder: &Place) -> Result<Option<Place>, Refusal> {
+    let Some((top, common)) = belongs(files, folder)? else { return Ok(Some(folder.clone())) };
+    if within(&top, ".git") == common {
+        return Ok(Some(folder.clone()));
+    }
+    let main = match main_of(files, &common)? {
+        Some(main) => checkout(files, main, &common, None)?.folder,
+        // (those of a repository without a main one come together where that is itself)
+        None => common,
+    };
+    Ok(top.way_to(folder).and_then(|way| main.inside(way)))
 }
 
 /// The repository that this real folder is a checkout of, if both sides say so.

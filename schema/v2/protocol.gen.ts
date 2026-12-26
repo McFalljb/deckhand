@@ -856,7 +856,7 @@ export type AgentMute = { agent: AgentRef, muted: boolean, };
  * Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
  * harness it is.
  */
-export type AgentNeed = { offer: OfferKind, restart: boolean, state: NeedState, runs?: Line, };
+export type AgentNeed = { restart: boolean, state: NeedState, offer?: OfferKind, runs?: Line, };
 export type AgentNews = { agent: AgentId, title: Line, activity: ActivityState, result?: Text, };
 export type AgentPanel = { panel: Line, title: Line, rows: Array<PanelRow>, };
 export type AgentPlace = { "kind": "child" } & AsChild | { "kind": "tab" } & AsTab | { "kind": "session" } & AsSession;
@@ -997,8 +997,10 @@ export type AgentStatus = { agent: AgentRef, tail?: number, };
 export type AgentStatusReply = { agent: AgentRow, result?: Text, tail?: Array<SaidRow>, };
 export type AgentStop = { agent: AgentRef, };
 /**
- * `held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`. `needs`: which of its harness's offers
- * (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
+ * `held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`.
+ * `needs`: which of its harness's offers (`HarnessOffer`) are for it, and one without `offer` that waits until it is idle because
+ * somebody said so. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers
+ * that it doesn't have yet.
  */
 export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, held_revision?: Count, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
 export type AgentUnwatch = { which: OrAll<OneAgent>, };
@@ -1177,7 +1179,7 @@ export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail
  * What is wrong with this agent alone, one at a time: what keeps it from working comes first.
  */
 export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
-export type BannerKind = "too_old" | "quota" | "signed_out" | "silent";
+export type BannerKind = "not_started" | "too_old" | "quota" | "signed_out" | "silent";
 /**
  * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
  * below: only at this machine.
@@ -1754,12 +1756,17 @@ export type FileCreate = { path: FileArg, };
 export type FileCreateFolder = { path: FileArg, };
 export type FileEntry = { name: string, kind: EntryKind, git?: GitState, };
 export type FileFind = { query: Line, root?: FileArg, limit?: Positive, };
-export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, };
-export type FileList = { path: FileArg, ignored?: boolean, unless?: Sha256, };
 /**
- * `entries` is left out if the folder is as `unless` said. `git_pending`: git hasn't answered yet, so ask again.
+ * `paths`: from `root`, the best first. `more`: so many others fit, as far as somebody looked: they
+ * stop at 1,000. `problem`: why there can be some that nobody saw.
  */
-export type FileListReply = { path: FileArg, hash: Sha256, git_pending: boolean, entries?: Array<FileEntry>, };
+export type FileFindReply = { root: FileArg, paths: Array<string>, more: Count, loading: boolean, problem?: Line, };
+export type FileList = { path: FileArg, ignored?: boolean, };
+/**
+ * `git_pending`: git hasn't said yet what was changed, so ask again. What is ignored it has. `more`: so many aren't here.
+ * `problem`: why there can be others besides.
+ */
+export type FileListReply = { path: FileArg, git_pending: boolean, entries: Array<FileEntry>, more?: Count, problem?: Line, };
 export type FileMove = { from: FileArg, to: FileArg, };
 /**
  * `unsaved`: about the document in the preview that this one takes the place of.
@@ -1768,9 +1775,19 @@ export type FileOpen = { path: FileArg, line?: Positive, column?: Positive, sess
 export type FileRestore = { trash: TrashId, };
 export type FileRevealOutside = { path: FileArg, };
 /**
+ * `depth`: 0 is in `root`. `more`: so many in this open folder aren't shown. `problem`: why it can't be read. Without a `path` its
+ * name isn't text, so nobody can name it: it is only shown.
+ */
+export type FileRow = { name: string, kind: EntryKind, depth: number, expanded: boolean, path?: FileArg, git?: GitState, more?: Count, problem?: Line, };
+/**
+ * What this client's tree shows: the rows of `page`, 200 of them, from the first of `pages`. With a `filter` those are the files that
+ * fit it, the best first, each at depth 0 and with its way from `root` as its name. `loading`: more is being read. `more` and `problem`: of the folder at `root`, or what the filter found besides.
+ */
+export type FileRows = { rows: Array<FileRow>, pages: number, loading: boolean, more?: Count, problem?: Line, };
+/**
  * In the checkout this client shows. An empty text clears the results.
  */
-export type FileSearch = { text: Line, };
+export type FileSearch = { text: Text, };
 /**
  * Beside the user's view, for an agent that wants to show something.
  */
@@ -1793,7 +1810,7 @@ export type FileTreeSetRoot = { path?: FileArg, base?: FileArg, };
  * changed for another. A checkout that is missing, bare or a place of secrets isn't there for a browser. `problem`: why
  * git doesn't say what changed, and `loading`: it is being asked. `outline`: of the file in the active tab, if it is one of this machine's.
  */
-export type FileTreeView = { root: FileArg, checkouts: Array<WorktreeRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, changes: Array<ChangeRow>, loading: boolean, outline: Array<Symbol>, default_branch?: Line, problem?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
+export type FileTreeView = { root: FileArg, checkouts: Array<WorktreeRow>, expanded: Array<FileArg>, hide_ignored: boolean, filter: Line, page: number, tree: FileRows, changes: Array<ChangeRow>, loading: boolean, outline: Array<Symbol>, default_branch?: Line, problem?: Line, selected?: SelectedChange, diff?: DiffView, search?: SearchView, };
 /**
  * The window's watcher saw these change.
  */
@@ -3045,7 +3062,11 @@ export type ScrollReply = { page: PageAfter, scrolled_to: ScrolledTo, moved: boo
  */
 export type ScrolledTo = { x: number, y: number, };
 export type SearchHit = { path: string, line: number, text: string, };
-export type SearchView = { text: Line, loading: boolean, hits: Array<SearchHit>, more: Count, };
+/**
+ * The lines that have this text as it is written. It ends at 200 of them. `more`: at least so many others.
+ * `loading`: it goes on, and more can come. `problem`: why there can be some that nobody saw.
+ */
+export type SearchView = { text: Text, loading: boolean, hits: Array<SearchHit>, more: Count, problem?: Line, };
 /**
  * A token or key. It travels, and is never printed.
  */
@@ -3324,9 +3345,10 @@ export type StatusRule = { pattern: Line, means: Line, };
  * `not_saved`: why the last change didn't reach the disk. What is shown is what is there. `holder_sessions`: how many
  * sessions run in a holder that is lost or from another build, since they end if it is stopped. `watch`: files and
  * folders outside of what is open, like the harnesses' own settings, whose changes the window tells (`tab.report` with
- * `files`).
+ * `files`). `failed_version`: the one of Deckhand that was chosen last. It didn't work here, so `version`, the one before
+ * it, serves again, until the user tries that one once more or another one is installed.
  */
-export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
+export type StatusView = { version: Line, holder: HolderState, update: UpdateView, offers: Array<HarnessOffer>, holder_sessions?: Count, not_saved?: Line, failed_version?: Line, shell_env_problem?: Line, watch?: OnlyHere<Array<HostPath>>, };
 export type StepKind = "script" | "prompt" | "follow_up" | "handoff";
 /**
  * Without `by` it was somebody whom the caller may not see.

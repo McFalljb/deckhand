@@ -73,6 +73,11 @@ pub struct Wish {
     pub by: StartedBy,
     /// The user wants it, just now, and sees what comes of it.
     pub by_hand: bool,
+    /// Whoever begins it gives its flags themselves, and may give those that weaken it: the user, or their script.
+    pub gives_flags: bool,
+    /// It goes on, and it isn't the user who does it. Then flags that weaken it stay written down, and it is started without any, but
+    /// kept from all that it was kept from with them.
+    pub unwatched: bool,
     /// The programs that the user has agreed to go on beside, whatever becomes of that. **Only `agreed` says which.** Nobody can be asked
     /// for a job: none.
     pub warned: Vec<ChildKey>,
@@ -92,10 +97,12 @@ pub struct Wish {
 #[derive(Clone, PartialEq)]
 pub enum Talk {
     New,
-    /// `began`: when that was, if somebody knows.
+    /// `began`: when that was, if somebody knows. `or_new`: it never talked, so its harness may not have written it down. Then it begins a
+    /// new one, if this one surely isn't there.
     GoesOn {
         conversation: ConversationId,
         began: Option<Wall>,
+        or_new: bool,
     },
     /// A new one that begins with all of this one. That may go on meanwhile.
     CopyOf(ConversationId),
@@ -132,7 +139,7 @@ impl Wish {
     }
     /// The conversation that it wants to write into.
     pub(super) fn goes_on(&self) -> Option<(&ConversationId, Option<Wall>)> {
-        if let Talk::GoesOn { conversation, began } = &self.talk { Some((conversation, *began)) } else { None }
+        if let Talk::GoesOn { conversation, began, .. } = &self.talk { Some((conversation, *began)) } else { None }
     }
 }
 
@@ -178,6 +185,8 @@ pub struct Looks {
     /// The folder of the account.
     pub(super) home: Place,
     pub(super) conversation: Option<ConversationId>,
+    /// As in the wish. If it has talked since, this was looked for as something else.
+    pub(super) or_new: bool,
     /// The folders on the user's `PATH`.
     pub(super) path: Vec<Place>,
     /// The agent's own last program, and the conversation that it was in.
@@ -191,7 +200,8 @@ impl Looks {
         let path = path.split(':').filter_map(|folder| Place::new(folder).ok()).collect();
         let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
         let own = model.harness.started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
-        Ok(Self { harness: wish.harness.clone(), home, conversation, path, own })
+        let or_new = matches!(wish.talk, Talk::GoesOn { or_new: true, .. });
+        Ok(Self { harness: wish.harness.clone(), home, conversation, or_new, path, own })
     }
 }
 impl Work for Looks {
@@ -351,7 +361,7 @@ fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusa
     }
     // (what an agent had stays its own: H3 knows who chose it)
     let (model, is_there) = (see.model, activity::is_there(see.model, wish.agent));
-    facts.takes(&wish.chosen.flags, wish.by_hand || is_there)?;
+    facts.takes(&wish.chosen.flags, wish.by_hand || wish.gives_flags || is_there)?;
     let account = account(wish)?;
     if model.harness.started.find(&wish.agent) == Some(Err(Unread)) || is_there && activity::does(model, wish.agent).is_none() {
         return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent is, and this one can't read it."));
@@ -433,17 +443,28 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     if program.version.is_none() {
         asked.warnings.push(Line::cleaned(&format!("Deckhand can't tell which release of {} this is.", facts.name)));
     }
+    let mut now = wish.clone();
     if !matches!(wish.talk, Talk::New) {
         let found = on_disk.expect("a worker has looked for it");
         if found.them.is_empty() {
             found.whole.clone()?;
-            return Err(Refusal::new(ErrorCode::Gone, "This conversation isn't there any more."));
+            if !saw.looked.or_new {
+                return Err(Refusal::new(ErrorCode::Gone, "This conversation isn't there any more."));
+            }
+            now.talk = Talk::New;
         }
     }
     // What it may have, whoever has it go on: as `policy` will say it once this agent has begun.
     let may = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?;
-    let (confine, shell) = (may.all().confinement, may.all().shell);
+    let (mut confine, mut shell) = (may.all().confinement, may.all().shell);
     let prompt = wish.prompt.as_ref().filter(|_| way.can.first_prompt == Can::Yes);
+    if wish.unwatched && facts.takes(&wish.chosen.flags, false).is_err() {
+        now.chosen.flags.clear();
+        if let Some(before) = policy::origin(see.model, &wish.agent) {
+            (confine, shell) = (confine.max(before.confinement).min(Confinement::ReadOnly), shell && before.shell);
+        }
+    }
+    let wish = &now;
     let mut own = adapter.plan(&Ready { wish, way, program, account: asked.account.as_ref(), prompt, confine, shell, fresh })?;
     if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));

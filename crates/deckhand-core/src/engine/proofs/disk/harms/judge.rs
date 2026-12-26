@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use deckhand_files::acts::is_own;
+
 use super::super::*;
 
 /// The user's mask.
@@ -271,10 +273,14 @@ impl Case<'_> {
         self.others_did(|before, after| !before.all.contains_key(&n) && after.all.contains_key(&n))
     }
     /// Whether this was where the act was to put something, whole, and somebody has given that another name since. The act can't say
-    /// where it is then. (If they moved the folder that it is in, it can.)
+    /// where it is then. (If they moved the folder that it is in, it can.) Of several folders that was to be each new one.
     fn others_took(&self, n: u64) -> bool {
         let is_it = |before: &World, after: &World, it: u64| before.is_within(n, it) && after.all.get(&it).is_some_and(|now| now.at != before.all[&it].at);
-        self.to.as_ref().is_some_and(|to| self.others_did(|before, after| before.at(to).is_some_and(|it| is_it(before, after, it))))
+        let all: Vec<&Path> = match self.act {
+            Act::Folders(to) => to.ancestors().skip(1).take_while(|at| self.was.at(at).is_none()).collect(),
+            _ => self.to.as_deref().into_iter().collect(),
+        };
+        self.others_did(|before, after| all.iter().filter_map(|at| before.at(at)).any(|it| is_it(before, after, it)))
     }
     fn nothing_is_new(&self, wanted: &World, reached: &mut Reached) -> Checked {
         let mut hidden = BTreeSet::new();
@@ -399,7 +405,12 @@ impl Case<'_> {
     // ---- what it says
 
     fn something_is_left(&self, said: &Said, left: &Path, wanted: &World, reached: &mut Reached) -> Checked {
-        let Some(n) = self.left() else { return Err(format!("it says that something is left at {left:?}, and nothing is")) };
+        let Some(n) = self.left() else {
+            // (it made that, and when it wanted to know whether it is still there, the disk didn't say. That isn't *nothing is there*)
+            ensure!(self.broke && left.file_name().is_some_and(is_own), "it says that something is left at {left:?}, and nothing is");
+            note(reached, "left: nobody can say");
+            return Ok(());
+        };
         if self.others.is_empty() && !self.broke {
             // (whoever cancels it gets it back, as long as that is all of it)
             let is_half = matches!(self.act, Act::Remove(..)) && self.listed().iter().any(|(name, is)| Some(is.id.ino) != self.item() && !self.now.has(is.id.ino, name));

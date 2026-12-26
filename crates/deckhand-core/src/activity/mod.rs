@@ -43,7 +43,7 @@ use deckhand_protocol::{
 };
 
 pub use agents::{
-    Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, ended, forgotten, is_linked, is_there, known, mute, prompted, stops, taken_over, warned, was_read,
+    Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_linked, is_there, known, mute, prompted, stops, taken_over, warned, was_read,
 };
 pub use asks::in_confirmations;
 pub use news::{Voice, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
@@ -51,7 +51,7 @@ pub use news::{Voice, seen as news_seen, takes, tell, was_shown, wasnt_shown, wi
 pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, as_it_is_kept, flags_are_the_users, saw};
-pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, target};
+pub use shown::{agents, event_for, find, goes_on, in_tab, is_shown, is_tab_shown, no_such_agent, target};
 pub use wait::{Answer, Answered};
 pub use watch::{Tab, Tabs, more_comes, tab_changed, tab_went};
 

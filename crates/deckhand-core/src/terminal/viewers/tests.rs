@@ -65,29 +65,42 @@ impl Stage {
     /// It runs, and has a terminal.
     pub(in crate::terminal) fn starts(&mut self, n: u64, size: Size) {
         self.launches(n, size);
-        self.begins(n, size, None);
+        self.begins(n, None);
     }
-    /// It runs, and the core has no terminal for it yet.
+    /// The holder hasn't heard yet that it is to start it.
     pub(in crate::terminal) fn launches(&mut self, n: u64, size: Size) {
         let mut child = None;
         let plan = launch::LaunchPlan { spec: probe::spec(), role: Role::Terminal(size), placement: Placement::Host, speaks: None };
         self.desk.does(|cx| child = Some(probe::launch(cx, &format!("child.{n}"), plan).unwrap()));
-        let child = child.unwrap();
-        self.children.insert(n, child);
+        self.children.insert(n, child.unwrap());
+    }
+    pub(in crate::terminal) fn begins(&mut self, n: u64, starts: Option<terminal::StartsWith>) {
+        let child = self.key(n);
+        self.desk.does(|cx| terminal::starts_with(cx, child, starts));
         self.desk.holder(|holder| holder.reads_all());
         self.desk.holder(|holder| vec![holder.starts(child)]);
+        self.desk.holder(|holder| holder.reads_confirms());
     }
-    pub(in crate::terminal) fn begins(&mut self, n: u64, size: Size, starts: Option<terminal::StartsWith>) {
+    /// Its tab closes, and nobody wants its program any more.
+    pub(in crate::terminal) fn closes(&mut self, n: u64) {
         let child = self.key(n);
-        let record = self.desk.there.0.borrow_mut().holder.record(child);
-        self.desk.happens(|cx| terminal::begins(cx, child, Vt::new(size, &look()).unwrap(), 0, &record, starts));
+        self.desk.does(|cx| {
+            cx.model.probe.unset(&format!("child.{n}"));
+            launch::let_go(cx, child);
+        });
     }
-    /// Its screen is made anew, as after a crash, from as much of the output.
+    /// A tab stays when its program has ended.
+    pub(in crate::terminal) fn keeps_tabs(&mut self) {
+        self.desk.does(|cx| cx.model.probe.set("keeps", "1"));
+    }
+    /// Its screen is another one from now on, as if some of the output were missing.
     fn makes_anew(&mut self, n: u64) {
-        let child = self.key(n);
-        let (record, screen) = (self.desk.there.0.borrow_mut().holder.record(child), self.screen(n));
+        let (child, screen) = (self.key(n), self.screen(n));
         let (size, offset) = (screen.vt.size(), screen.tail.end().offset);
-        self.desk.happens(|cx| terminal::begins(cx, child, Vt::new(size, &look()).unwrap(), offset, &record, None));
+        self.desk.happens(|cx| {
+            cx.model.terminal.screens.get_mut(&child).unwrap().vt = Vt::new(size, &look()).unwrap();
+            terminal::is_anew(cx, child, offset);
+        });
     }
     pub(in crate::terminal) fn key(&self, n: u64) -> ChildKey {
         self.children[&n]
@@ -100,12 +113,12 @@ impl Stage {
     /// Its program prints this, and whoever looks is shown it.
     pub(in crate::terminal) fn prints(&mut self, n: u64, bytes: &[u8]) {
         let child = self.key(n);
-        for piece in bytes.chunks(64 << 10) {
-            self.desk.happens(|cx| {
-                terminal::prints(cx, child, piece, Read::First, Wall::at(1));
-                terminal::shows_new(cx, child);
-            });
-        }
+        self.desk.holder(|holder| {
+            holder.prints(child, bytes);
+            // (what it was typed is another thing: `reads_input`)
+            let said = holder.reads_confirms();
+            said.into_iter().chain(holder.sends(child)).collect()
+        });
     }
     /// What is due now is done.
     fn goes_on(&mut self) {
@@ -291,7 +304,7 @@ impl Page {
         }
     }
     /// It reads the next thing that was sent to it. Whether there was anything.
-    fn reads_one(&mut self, stage: &mut Stage) -> bool {
+    pub(in crate::terminal) fn reads_one(&mut self, stage: &mut Stage) -> bool {
         reads_one(stage, self.who.link, &mut [self]).is_some()
     }
     fn is_told_of(&mut self, message: CoreMessage) {
@@ -747,8 +760,8 @@ fn a_link_that_is_full_is_sent_nothing_and_then_all_at_once() {
     for typist in [&mut page, &mut here] {
         typist.attaches();
         typist.settles(&mut stage);
-        for _ in 0..2 {
-            stage.prints(1, &vec![b'\r'; limit / 2 - HEADER_BYTES - 8]);
+        for _ in 0..8 {
+            stage.prints(1, &vec![b'\r'; limit / 8 - HEADER_BYTES - 8]);
         }
         let link = typist.who.link;
         assert!(!stage.desk.there.0.borrow().links[&link].flows(0));
@@ -803,10 +816,10 @@ fn a_flood_lets_a_new_terminal_get_its_first_picture() {
             flood.gives_back();
             flood.arrives(&mut stage, usize::MAX);
             stage.prints(1, &piece);
-            before += 1;
+            before += bytes;
         }
         stage.goes_on();
-        assert!(before <= 4, "the flood never leaves room for it");
+        assert!(before <= 4 * (piece.len() + 1000), "the flood never leaves room for it");
     }
     assert_same(&stage.screen(2).vt, &other, "the second terminal");
 }
@@ -1016,12 +1029,18 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     stage.reads_input(2, usize::MAX);
     assert_eq!((stage.got(2), pages[0].heard.len()), (b"\x1b[Itwo\x1b[O\x1b[Ithree".to_vec(), 0));
 
-    // One that isn't there yet: they wait for it. And then the tab has none.
+    // One that isn't there yet: they wait for it, also if the one before is let go of in the same unit, as in a restart. And then the
+    // tab has none.
     stage.launches(3, SIZE);
-    stage.shows(TAB, Some(3), false);
+    let third = stage.key(3);
+    stage.desk.does(|cx| {
+        terminal::shows(cx, tab(TAB), Some(third), false);
+        cx.model.probe.unset("child.2");
+        launch::let_go(cx, second);
+    });
     settle(&mut stage, &mut pages.each_mut());
-    assert!(pages[0].heard.is_empty());
-    stage.begins(3, SIZE, None);
+    assert!(pages[0].heard.is_empty() && !stage.desk.model().terminal.screens.contains_key(&second));
+    stage.begins(3, None);
     stage.prints(3, b"the third");
     settle(&mut stage, &mut pages.each_mut());
     pages.iter().for_each(|page| assert_same(&stage.screen(3).vt, page, "the third"));
@@ -1031,25 +1050,6 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
         assert!(matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == ErrorCode::Gone), "{:?}", page.heard);
     }
     assert!(stage.desk.model().terminal.viewers.iter().next().is_none());
-}
-/// That is the last thing that is said of a child, whether or not its tab knows it already.
-#[test]
-fn nobody_looks_at_what_isnt_there_any_more() {
-    let mut stage = Stage::new();
-    let mut pages = [Page::window(&mut stage, TAB), Page::browser(&mut stage, TAB)];
-    pages.iter_mut().for_each(Page::attaches);
-    settle(&mut stage, &mut pages.each_mut());
-    let child = stage.key(1);
-    stage.desk.happens(|cx| terminal::ends(cx, child));
-    let mut late = Page::browser(&mut stage, TAB);
-    late.attaches();
-    pages[0].types(b"to nobody");
-    settle(&mut stage, &mut pages.each_mut());
-    late.settles(&mut stage);
-    for (page, code) in [(&pages[0], ErrorCode::Gone), (&pages[1], ErrorCode::Gone), (&late, ErrorCode::NotFound)] {
-        assert!(matches!(&page.heard[..], [CoreMessage::TerminalGone(it)] if it.refusal.code() == code), "{:?}", page.heard);
-    }
-    assert!(stage.desk.model().terminal.viewers.iter().next().is_none() && stage.got(1).is_empty());
 }
 #[test]
 fn a_setup_is_for_everybodys_eyes_and_for_nobodys_hands_but_here() {
@@ -1148,12 +1148,9 @@ fn a_terminal_goes_down_when_deckhand_types_there_and_not_when_a_viewer_does() {
 
     // It has its place among the bytes: behind what was printed before.
     let child = stage.key(1);
-    stage.desk.happens(|cx| {
-        terminal::prints(cx, child, b"before", Read::First, Wall::at(1));
-        types_for_somebody(cx, child, b"by Deckhand");
-        terminal::prints(cx, child, b"after", Read::First, Wall::at(1));
-        terminal::shows_new(cx, child);
-    });
+    stage.prints(1, b"before");
+    stage.desk.happens(|cx| types_for_somebody(cx, child, b"by Deckhand"));
+    stage.prints(1, b"after");
     let [a, b, c] = &mut its;
     settle(&mut stage, &mut [a, b, c, &mut other, &mut gone]);
     assert!(its.iter().all(|page| page.scrolls == [6] && page.read == 11));

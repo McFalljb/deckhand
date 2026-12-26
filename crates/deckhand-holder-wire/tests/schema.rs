@@ -144,8 +144,8 @@ fn messages() -> Vec<Value> {
     let launch = |role| Launch { argv: vec!["/bin/sh".into(), "-l".into()], env: vec!["A=1".into()], cwd: "/tmp".into(), label: "a".into(), role, confinement: Confinement };
     let service = Service { log: "/run/a.log".into(), run_lock: "/run/a.lock".into(), spec: "1f".into() };
     let input = Input { state: InputState::Open, accepted: 9, written: 4 };
-    let record = |process, program| ChildRecord { label: "a".into(), process, program, input, output_base: 3, age_ms: 1000, size: None, adopted: true };
-    let no_input = |state, record: ChildRecord| ChildRecord { input: Input { state, accepted: 0, written: 0 }, output_base: 0, ..record };
+    let record = |process, program| ChildRecord { label: "a".into(), process, program, input, output_base: 3, told: 7, age_ms: 1000, size: None, adopted: true };
+    let no_input = |state, record: ChildRecord| ChildRecord { input: Input { state, accepted: 0, written: 0 }, output_base: 0, told: 0, ..record };
     let on_a_terminal = |record: ChildRecord| ChildRecord { size: Some(size), ..record };
     let program = Some(Program { pid: 77, born: 12, file: Some(File { device: 2, inode: 34 }) });
     // Written in, and never `WIRE`: what is frozen stays as it is when that rises
@@ -243,6 +243,7 @@ fn state() -> String {
             queued: b"abc".to_vec(),
             queued_if_idle: 0,
             output_base: 3,
+            told: 5,
             output: b"out".to_vec(),
             errors_base: 0,
             errors: vec![],

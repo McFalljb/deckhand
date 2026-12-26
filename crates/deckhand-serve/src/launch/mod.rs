@@ -19,20 +19,23 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use deckhand_os::places::{Cores, own_file};
+use deckhand_os::places::{CHANCES, Cores, own_file};
 use deckhand_os::process::Exit;
 use deckhand_os::start::Start;
 use deckhand_os::{lock, machine, places, process};
 use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
-use crate::versions;
+use crate::versions::{self, trial};
 pub use answers::Found;
 use system::{Manager, System};
 
+/// So often the current core may end by itself while another version is on trial. Then that one is started without it.
+const OWN_ENDS: u8 = 3;
 /// The longest launch. A holder waits a bit longer than that for the core that it had started, and tries again then.
 pub const LIMIT: Duration = Duration::from_secs(15);
 /// How long the system's programs may take to start something, all of them together. Then it is started directly.
@@ -82,6 +85,8 @@ struct Launch<'a> {
     until: Instant,
     /// Nobody asked for it: the last one crashed.
     again: bool,
+    /// The version that is started. `None`: the current one.
+    version: Option<String>,
     /// How many files whoever is started may have open: what this process could before it had that raised for itself.
     files: Option<u64>,
     say: &'a mut dyn FnMut(String),
@@ -94,12 +99,13 @@ pub fn reach_holder(run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Fo
     strangers.into_iter().for_each(say);
     found
 }
-/// For a core that found none: starts one as a launch starts a core, and waits until it answers. Whoever launches this core just
-/// now waits for it, so their lock isn't asked for: of two holders one ends by itself. The number: it is this process's child,
-/// which has to reap it. `files`: how many it may have open at first, if this process may have more than it was given.
+/// For a core that found none: starts one of the core's own version, as a launch starts a core, and waits until it answers.
+/// Whoever launches this core just now waits for it, so their lock isn't asked for: of two holders one ends by itself. The number:
+/// it is this process's child, which has to reap it. `files`: how many it may have open at first, if this process may have more
+/// than it was given.
 pub fn start_holder(system: &System, run: &Path, data: &Path, files: Option<u64>, until: Instant, say: &mut dyn FnMut(String)) -> Result<(Found, Option<Pid>), String> {
     let place = places::prepare_run(run)?;
-    Launch { system, run, data, place, proof: proof()?, until, again: false, files, say }.start(Part::Holder)
+    Launch { system, run, data, place, proof: proof()?, until, again: false, version: versions::that_is_this(data), files, say }.start(Part::Holder)
 }
 fn proof() -> Result<NotForked, String> {
     NotForked::proof().ok_or_else(|| "this process is a copy of another one, and can't tell who is Deckhand's".into())
@@ -114,7 +120,7 @@ pub fn launch(system: &System, run: &Path, data: &Path, again: bool, until: Inst
     let path = place.join("launch.lock");
     let lock = own_file(&path).and_then(|file| Ok(lock::wait_for(&file, until)?.then_some(file)));
     let _one = lock.map_err(|e| format!("{} can't be locked: {e}. Remove it, and try again", path.display()))?.ok_or("Deckhand is being started already, and that takes long. Try again")?;
-    Launch { system, run, data, place, proof, until, again, files: None, say }.everything()
+    Launch { system, run, data, place, proof, until, again, version: None, files: None, say }.everything()
 }
 
 impl Launch<'_> {
@@ -154,7 +160,8 @@ impl Launch<'_> {
         }
         let begins = log.metadata().map_or(0, |about| about.len());
         let locked = part.pick(self.place.clone(), places::data_v2(self.data));
-        let mut started = self.begin(part, &log)?;
+        let (mut trial, mut own_ends) = (self.trial(), 0);
+        let mut started = self.begin(part, &log).or_else(|why| self.begin_the_one_on_trial(part, &log, why))?;
         let (mut there_is_one, mut is_reaped) = (false, false);
         let mut ask_at = Instant::now() + Duration::from_millis(300);
         loop {
@@ -180,15 +187,37 @@ impl Launch<'_> {
                     // To systemd the core before this one still ran when it was asked to start it: then it did nothing, and says so
                     // to nobody
                     (Now::Ended { code: Some(0), .. }, None) if matches!(started, Started::Unit) && !is_over => there_is_one = true,
-                    (Now::Ended { how, .. }, None) => return Err(format!("{name} was started ({}), but it ended at once ({how}). {}", self.by(&started), self.said(&started, &log, begins))),
+                    (Now::Ended { code, how }, None) => {
+                        let ended = format!("{name} was started ({}), but it ended at once ({how}). {}", self.by(&started), self.said(&started, &log, begins));
+                        let now = self.trial();
+                        // If it was counted meanwhile, that was the one on trial, and the current one is as good as before
+                        let was_on_trial = now != trial;
+                        let so_often = if let Started::Unit = started { OWN_ENDS } else { 1 }; // (systemd has tried again and again by then)
+                        own_ends += if was_on_trial { 0 } else { so_often };
+                        let is_last = part == Part::Holder || is_over || code == Some(0) || self.version.is_some();
+                        if is_last || !was_on_trial && now.as_ref().is_none_or(|(_, tries)| *tries == CHANCES) {
+                            return Err(ended);
+                        }
+                        (trial, is_reaped) = (now, false); // (as it was before this start, which may count at once)
+                        started = if own_ends < OWN_ENDS {
+                            (self.say)(format!("{ended}. It is started again, since another version is on trial here"));
+                            self.begin(part, &log)?
+                        } else {
+                            self.begin_the_one_on_trial(part, &log, ended)?
+                        };
+                    }
                     _ => {}
                 }
             }
             if let Some(found) = found {
                 let pid = found.pid;
-                let version = versions::that_runs(&Cores::of(self.data), pid).map(|version| format!(" of version {version}")).unwrap_or_default();
+                let runs = versions::that_runs(&Cores::of(self.data), pid);
+                let version = runs.as_ref().map(|version| format!(" of version {version}")).unwrap_or_default();
                 let by = if matches!(started, Started::Child(_)) { String::new() } else { format!(", {}", self.by(&started)) };
                 (self.say)(if there_is_one { format!("{name} runs already (process {pid})") } else { format!("started {name}{version} (process {pid}{by})") });
+                if let Some(runs) = runs.filter(|_| part == Part::Core) {
+                    self.says_what_is_on_trial(&runs, &started, &log);
+                }
                 let child = if let Started::Child(child) = started { (!is_reaped).then_some(child) } else { None };
                 return Ok((found, child));
             }
@@ -196,7 +225,7 @@ impl Launch<'_> {
                 // the other one may have ended since
                 there_is_one = lock::take(&locked, now)?.is_none();
                 if !there_is_one && !is_over {
-                    (started, is_reaped) = (self.begin(part, &log)?, false);
+                    (trial, started, is_reaped) = (self.trial(), self.begin(part, &log)?, false);
                 }
             }
             if is_over && there_is_one {
@@ -207,6 +236,46 @@ impl Launch<'_> {
                 return Err(format!("{name} was started ({}), but doesn't answer yet. It goes on, and may only need more time. {}", self.by(&started), self.said(&started, &log, begins)));
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The version that was chosen last, and how often it was tried.
+    fn trial(&self) -> Option<(String, u8)> {
+        Cores::of(self.data).choice().ok().flatten()?.trial.map(|trial| (trial.version, trial.tries))
+    }
+
+    /// The current core can't be started, and why. If another version is on trial, there is nothing to go back to, so that one is
+    /// started without it. But not if that would take the store further than the current version can read it: that may only have
+    /// been in need of some room on the disk.
+    fn begin_the_one_on_trial(&mut self, part: Part, log: &Path, why: String) -> Result<Started, String> {
+        let cores = Cores::of(self.data);
+        let choice = cores.choice().ok().flatten().filter(|_| part == Part::Core && self.version.is_none());
+        let Some((version, current)) = choice.and_then(|choice| Some((choice.on_trial()?.to_owned(), choice.current))) else { return Err(why) };
+        let ask = |version: &str| trial::ask(&cores, version, self.until.saturating_duration_since(Instant::now()));
+        let is_fine = match (ask(&version), ask(&current)) {
+            (Err(not), _) => Err(not.why),
+            (Ok(_), Err(not)) if not.costs.is_none() => Err(format!("whether {current} could go on after it isn't known: {}", not.why)),
+            (Ok(its), Ok(that)) if its.store != that.store => Err(format!("{current} couldn't read what it stores")),
+            _ => trial::counts(self.data, &version),
+        };
+        if let Err(not) = is_fine {
+            return Err(format!("{why}. Version {version} is on trial, and isn't started without it: {not}"));
+        }
+        (self.say)(format!("{why}. So version {version}, which is on trial, is started without it"));
+        self.version = Some(version);
+        self.begin(part, log)
+    }
+
+    /// `runs`: the version of the core that answers.
+    fn says_what_is_on_trial(&mut self, runs: &str, started: &Started, log: &Path) {
+        let Some(choice) = Cores::of(self.data).choice().ok().flatten() else { return };
+        if let Some(trial) = choice.trial.as_ref().filter(|trial| trial.version == runs) {
+            (self.say)(format!("version {} is on trial: it becomes the current one once it has answered for a minute", trial.version));
+        } else if let Some(version) = choice.has_failed() {
+            (self.say)(format!("version {version} didn't work here, so {runs} serves"));
+        } else if let Some(version) = choice.on_trial() {
+            let more = if let Started::Unit = started { self.said(started, log, 0) } else { format!("More: {}", log.display()) };
+            (self.say)(format!("version {version} is on trial, but {runs} serves this time. {more}"));
         }
     }
 
@@ -248,7 +317,7 @@ impl Launch<'_> {
     /// Starts it in the best way that there is. What the system refused is told, since it matters to whoever looks for the
     /// reason of something later.
     fn begin(&mut self, part: Part, log: &Path) -> Result<Started, String> {
-        let program = &versions::to_start(self.data, part.pick(places::HOLDER, places::CORE))?;
+        let program = &versions::to_start(self.data, self.version.as_deref(), part.pick(places::HOLDER, places::CORE))?;
         let arguments: [&OsStr; 5] = [part.pick("hold", "serve").as_ref(), "--run".as_ref(), self.run.as_ref(), "--data".as_ref(), self.data.as_ref()];
         let (names, until) = (self.system.names, self.until.min(Instant::now() + SYSTEM_WAIT));
         let refused = match &self.system.manager {
@@ -266,7 +335,8 @@ impl Launch<'_> {
                 }
             }
             Manager::Systemd { systemctl, systemd_run, .. } => {
-                if part == Part::Core && systemd::has_unit(self.system, self.run, self.data) {
+                // (the unit starts the current one)
+                if part == Part::Core && self.version.is_none() && systemd::has_unit(self.system, self.run, self.data) {
                     match systemd::start_unit(self.system, systemctl, self.again, until) {
                         Ok(()) => return Ok(Started::Unit),
                         Err(why) => (self.say)(format!("systemd doesn't start {}: {why}", names.unit)),
@@ -294,16 +364,17 @@ impl Launch<'_> {
         let lowered: Vec<&OsStr> =
             files.iter().flat_map(|files| ["-c", "ulimit -S -n \"$0\"; exec \"$@\"", files]).map(OsStr::new).chain([program.as_os_str()]).chain(arguments.iter().copied()).collect();
         let (program, arguments) = if files.is_some() { (Path::new("/bin/sh"), &lowered[..]) } else { (program, arguments) };
-        Start { program, arguments, environment: &environment, input: nothing.as_fd(), output: output.as_fd() }.alone()
+        Start { program, arguments, environment: &environment, folder: Path::new("/"), input: nothing.as_fd(), output: output.as_fd(), errors: output.as_fd() }.alone()
     }
 
     /// An error: no such program runs.
     fn in_scope(&self, systemd_run: &Path, name: &str, program: &Path, arguments: &[&OsStr], log: &Path, until: Instant) -> Result<Pid, String> {
         let command: Vec<&OsStr> = std::iter::once(program.as_os_str()).chain(arguments.iter().copied()).collect();
-        let wanted = versions::file_number(program).ok_or_else(|| format!("{} isn't there", program.display()))?;
         let begins = log.metadata().map_or(0, |about| about.len());
         let pid = self.directly(systemd_run, &systemd::scope(name, &command)?, log).map_err(|e| format!("{}: {e}", systemd_run.display()))?;
-        while process::program(pid) != Some(wanted) {
+        // (what this very program, the shell and systemd-run are told is something else. Any version is right: it can be on trial by now)
+        let words = || std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        while words().split(|byte| *byte == 0).nth(1) != Some(arguments[0].as_bytes()) {
             if let Now::Ended { how, .. } = self.now(&Started::Child(pid)) {
                 return Err(format!("systemd-run ended ({how}){}", last_words(log, begins).map(|words| format!(": {words}")).unwrap_or_default()));
             }

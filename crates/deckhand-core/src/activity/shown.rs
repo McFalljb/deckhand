@@ -41,7 +41,7 @@ const SHOWN_CHARS_MAX: usize = 2_000;
 
 // ---- which
 
-pub(super) fn no_such_agent() -> Refusal {
+pub fn no_such_agent() -> Refusal {
     // (as `authority` says it of one that is hidden: nobody can tell the two apart)
     Refusal::new(ErrorCode::NotFound, "There is no such agent.")
 }

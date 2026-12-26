@@ -1,6 +1,7 @@
 //! What a wish comes to, judged by what the session holder was asked, what is stored, and who is refused.
 
 mod orders;
+mod picks;
 pub(crate) mod texts;
 
 use std::time::Duration;
@@ -44,7 +45,7 @@ fn talk(name: &str) -> ConversationId {
     ConversationId::named(name).unwrap()
 }
 fn goes_on(name: &str) -> Talk {
-    Talk::GoesOn { conversation: talk(name), began: None }
+    Talk::GoesOn { conversation: talk(name), began: None, or_new: false }
 }
 fn line(text: &str) -> Line {
     Line::new(text).unwrap()
@@ -60,6 +61,8 @@ fn wish(n: u64, talk: Talk) -> Wish {
         harness: "scripted".parse().unwrap(),
         by: StartedBy::User { role: AgentRole::TabAgent },
         by_hand: false,
+        gives_flags: false,
+        unwatched: false,
         warned: vec![],
         project: Some(ProjectId::here(1)),
         folder: place("/w/site"),
@@ -87,7 +90,7 @@ fn saw(major: u32, wish: &Wish) -> Saw {
 fn looked(wish: &Wish) -> Looks {
     let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
     let path = ["/home/ada/bin", "/usr/bin"].map(place).into();
-    Looks { harness: wish.harness.clone(), home: place(&format!("/home/ada/.{}", wish.harness)), conversation, path, own: None }
+    Looks { harness: wish.harness.clone(), home: place(&format!("/home/ada/.{}", wish.harness)), conversation, or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }), path, own: None }
 }
 /// The same, and it was looked for just now.
 fn now(cx: &Cx<'_>, it: &Wish, saw: &Saw) -> Saw {
@@ -405,6 +408,27 @@ fn what_couldnt_be_looked_at_isnt_gone() {
 
 // ---- one writer
 
+/// One that never talked begins anew only where nothing was written of it, and if that is sure. Once it has talked, what was looked for
+/// before counts for nothing.
+#[test]
+fn one_that_never_talked_begins_a_new_conversation_if_its_own_surely_isnt_there() {
+    let or_new = |or_new| wish(1, Talk::GoesOn { conversation: talk("one"), began: None, or_new });
+    let nothing = |it: &Wish, whole| Saw { conversation: Some(Found { them: vec![], whole }), ..saw(2, it) };
+    let mut desk = desk();
+    let unread = || Err(Refusal::new(ErrorCode::NoAccess, "It can't be read."));
+    assert_eq!(code(&starts_as(&mut desk, &or_new(true), &nothing(&or_new(true), unread()))), Some(ErrorCode::NoAccess));
+    assert_eq!(code(&starts_as(&mut desk, &or_new(false), &nothing(&or_new(false), Ok(())))), Some(ErrorCode::Gone));
+    assert_eq!(code(&starts_as(&mut desk, &or_new(false), &nothing(&or_new(true), Ok(())))), Some(ErrorCode::Stale));
+    let child = starts_as(&mut desk, &or_new(true), &nothing(&or_new(true), Ok(()))).unwrap().child;
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.starts(child)]);
+    assert_eq!(last(&desk).argv[1], "--new");
+    assert_ne!(started(desk.model(), agent(1)).unwrap().conversation, Some(talk("one")));
+    ends(&mut desk, child);
+    runs(&mut desk, &or_new(true));
+    assert_eq!(last(&desk).argv[1..], ["--go-on", "one"], "it is there");
+}
+
 /// Whether it could start.
 fn may(desk: &mut Desk, it: &Wish) -> Option<ErrorCode> {
     let came = desk.tries(|cx| {
@@ -475,7 +499,7 @@ fn whoever_hasnt_said_which_conversation_it_has_may_have_one_of_those_that_began
     desk.later(Duration::from_millis(100_500));
     let silent = |n, talk| Wish { harness: "silent".parse().unwrap(), ..wish(n, talk) };
     let child = runs(&mut desk, &silent(1, Talk::New));
-    let since = |ms| Talk::GoesOn { conversation: talk("one"), began: Some(Wall::at(ms)) };
+    let since = |ms| Talk::GoesOn { conversation: talk("one"), began: Some(Wall::at(ms)), or_new: false };
     let it = silent(2, since(100_000));
     assert_eq!([may(&mut desk, &it), may(&mut desk, &silent(2, goes_on("one")))], [Some(ErrorCode::Busy); 2], "nor if nobody knows when it began");
     assert!(question(&desk, &it).is_some());
@@ -688,7 +712,7 @@ fn a_doubt_found_only_on_the_disk_was_not_agreed_to() {
     runs(&mut desk, &silent(1, Talk::New));
     let it = Wish {
         by: StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: true, for_job: false, asked: None },
-        ..silent(2, Talk::GoesOn { conversation: talk("one"), began: Some(Wall::at(99_999)) })
+        ..silent(2, Talk::GoesOn { conversation: talk("one"), began: Some(Wall::at(99_999)), or_new: false })
     };
     assert_eq!(question(&desk, &it), None);
     let it = agree(&desk, &it);

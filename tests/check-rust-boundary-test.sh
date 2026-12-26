@@ -92,6 +92,9 @@ docs/text.rs@use deckhand_files::save::{self, Why}; fn f() { save::save(it); sav
 docs/text.rs@use deckhand_files::save::*;@files: deckhand_files::save::* may reach files or programs
 engine/mod.rs@fn f(deckhand_home: &Place) { deckhand_os::process::fork() }@files: deckhand_os::process::fork may reach files or programs
 docs/text.rs@use deckhand_files::{parsers::toml, save::{self, Saved}}; fn f(_: save::Why) { toml::parse() }@
+docs/text.rs@use deckhand_files::sqlite::memory::{Index, Sees}; fn f(index: &mut Index) { index.search(Sees::nothing()) }@
+docs/text.rs@use deckhand_files::sqlite::memory::Index; fn f() { Index::open(at) }@files: deckhand_files::sqlite::memory::Index::open may reach files or programs
+docs/text.rs@use deckhand_files::sqlite::memory; fn f() { memory::Index::open(at) }@files: deckhand_files::sqlite::memory::Index::open may reach files or programs
 ROWS
 # a line that isn't used, once the domain is built. What only its tests use doesn't count
 small_core; echo '#[cfg(test)] mod tests { use crate::sessions; }' >> "$core/web/mod.rs"
@@ -154,6 +157,7 @@ tokio: deckhand-core leads to it
 tokio: deckhand-fake-app leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-protocol leads to it
+tokio: deckhand-session leads to it
 tokio: deckhand-sim leads to it"
 
 copy
@@ -161,8 +165,10 @@ ours deckhand-trust deckhand-core
 relock
 says "a leaf crate that depends on the core" "\
 core: deckhand-holder leads to it
+core: deckhand-session leads to it
 core: deckhand-trust leads to it
 sqlite: deckhand-holder leads to it
+sqlite: deckhand-session leads to it
 sqlite: deckhand-trust leads to it"
 # (a leaf crate that the core itself uses would make a circle, which cargo refuses)
 copy
@@ -189,8 +195,6 @@ echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc
 FORK='fn f(c: &mut std::process::Command) { unsafe { c.pre_exec(|| Ok(())) }; }'
 echo "$FORK" >> crates/deckhand-serve/src/login_agent/mod.rs
 echo "$FORK" >> window/src/os.rs
-echo "$FORK" >> window/crates/deckhand-core-client/src/launch.rs # which has one already
-: > window/crates/deckhand-app-tab/src/process.rs                # which had one
 echo 'const OLD = "PI_DESK_HOME";' > window/defaults/old.js
 echo 'const OLD: &str = "workspace.json";' >> window/src/os.rs
 echo 'const OLD: &str = "workspace.json";' >> crates/deckhand-serve/src/import_v1/mod.rs # the importer may
@@ -209,9 +213,6 @@ engines: Cargo.lock has quickjs-jit@99.0.0
 engines: window/Cargo.lock has deckhand-plugin-host quickjs-jit quickjs-jit-core quickjs-jit-macro quickjs-jit-stdlib quickjs-jit-sys rquickjs-sys
 pre_exec: in the sources, but not listed: 1 crates/deckhand-serve/src/login_agent/mod.rs
 pre_exec: in the sources, but not listed: 1 window/src/os.rs
-pre_exec: in the sources, but not listed: 2 window/crates/deckhand-core-client/src/launch.rs
-pre_exec: listed in this script, but not so any more: 1 window/crates/deckhand-core-client/src/launch.rs
-pre_exec: listed in this script, but not so any more: 1 window/crates/deckhand-app-tab/src/process.rs
 v1-names: in the sources, but not listed: 1 crates/deckhand-core/src/other.inc
 v1-names: in the sources, but not listed: 1 window/defaults/old.js
 v1-names: in the sources, but not listed: 1 window/src/os.rs

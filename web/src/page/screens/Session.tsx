@@ -4,8 +4,8 @@ import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
 import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "../app/context.ts";
-import type { Page } from "../store/page.ts";
-import { agentOf, agentTab, canClose, hasUnsaved, isClosable, machineName, tabsOf } from "../store/select.ts";
+import { isCovered, type Page } from "../store/page.ts";
+import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
 
@@ -54,7 +54,7 @@ function Tab({ row, isOn }: { row: TabRow; isOn: boolean }) {
 }
 function NewShell({ isSmall }: { isSmall?: boolean }) {
   const page = usePage(), session = usePlace()?.session;
-  return session ? <Press command="shell.open" icon="terminal" {...(isSmall ? { intent: "ghost", label: "New shell" } : { children: "New shell" })} does={() => page.newShell(session)} /> : null;
+  return session ? <Press key={session} command="shell.open" icon="terminal" {...(isSmall ? { intent: "ghost", label: "New shell" } : { children: "New shell" })} does={() => page.newShell(session)} /> : null;
 }
 export function More() {
   const page = usePage();
@@ -85,14 +85,13 @@ function TabLine({ row, isOn }: { row: TabRow; isOn: boolean }) {
 
 /** What the user can do with the whole session. */
 export function SessionActions() {
-  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), agent = useViews((views) => agentTab(views, row?.main)?.agent) as `agt_${string}` | undefined;
-  const isOff = useViews((views) => ["exited", "not_started"].includes(agentOf(views, row?.main)?.activity.state ?? ""));
+  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), { agent, isOff } = useViews((views) => leader(views, row));
   const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
   if (!row) return <Empty>No session is open.</Empty>;
   const { session } = row, isPinned = row.pinned !== undefined;
   const does = (what: (page: Page) => Promise<unknown>) => () => (page.opens(null), void what(page));
   return (
-    <div class="flex flex-col">
+    <div key={`${session} ${agent} ${isPinned}`} class="flex flex-col">
       <p class="flex items-center gap-2 px-3 pb-2 text-md text-secondary"><span class="min-w-0 truncate">{row.title}</span><MarkBadge mark={row.mark} /></p>
       <May command="session.pin"><Row title={isPinned ? "Unpin" : "Pin"} onClick={does(() => page.run("session.pin", { what: { kind: "session", session }, pinned: !isPinned }))} /></May>
       <May command="session.mark_unread"><Row title="Mark as not seen" onClick={does(() => page.run("session.mark_unread", { session, unread: true }))} /></May>
@@ -112,14 +111,14 @@ export function Work() {
 }
 /** (Every terminal has the same place here, so that whoever draws them can keep some of them.) */
 function Shown({ row }: { row: TabRow }) {
-  const { core, parts } = usePage(), { tab, shows } = row, isPhone = useUi((it) => it.isPhone), isFree = useUi((it) => !it.drawer && !it.sheet);
+  const { core, parts } = usePage(), { tab, shows } = row, isPhone = useUi((it) => it.isPhone), isFree = useUi((it) => !isCovered(it));
   switch (shows.kind) {
     case "shell":
     case "agent":
       return (
         <div class="flex min-h-0 flex-1 flex-col">
           <parts.Terminal core={core} tab={tab} isShown={isFree} />
-          <NotRunning row={row} />
+          <NotRunning key={tab} row={row} />
         </div>
       );
     case "doc":

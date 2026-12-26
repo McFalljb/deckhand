@@ -20,7 +20,7 @@ use deckhand_core_client::env::{Env, Hook};
 #[cfg(unix)]
 use deckhand_core_client::login::CORE_OTHER_LOGIN_TOAST;
 #[cfg(unix)]
-use deckhand_core_client::paths::{core_use_previous_serve, core_use_previous_set, data_dir, runtime_dir};
+use deckhand_core_client::paths::{core_use_previous_serve, core_use_previous_set, folders, runtime_dir_make};
 #[cfg(unix)]
 use deckhand_core_client::supervise::{SuperviseStatus, holder_supervise_ask};
 #[cfg(unix)]
@@ -3439,9 +3439,9 @@ struct CoreHome {
 impl CoreHome {
     fn of_this_user() -> Result<Self, String> {
         let env = Env::process(TEST_HOOKS);
-        let data = data_dir(&env).ok_or("cannot resolve Deckhand data directory")?;
-        let run = runtime_dir(&env, &data)?;
-        Ok(Self { env, data, run })
+        let at = folders(&env)?;
+        runtime_dir_make(&at)?;
+        Ok(Self { env, data: at.data, run: at.run })
     }
 
     /// Notes that the user wants the core from before the last update, if there still is none that runs.

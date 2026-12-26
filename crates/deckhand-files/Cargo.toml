@@ -20,7 +20,7 @@ zstd = ["dep:zstd"]
 jiff.workspace = true
 process-wrap.workspace = true
 regex.workspace = true
-rusqlite = { workspace = true, features = ["limits"], optional = true }
+rusqlite = { workspace = true, features = ["limits", "serialize"], optional = true }
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

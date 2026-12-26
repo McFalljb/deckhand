@@ -19,12 +19,14 @@ use crate::{
     engine::testing,
     harness::composer::{self, Draft, Give, HeldId, How, What},
     limits::{HELD_TEXT_BYTES_MAX, HELD_TEXTS_MAX},
-    terminal::testing::{begins_for, prints_for, user_types},
+    terminal::testing::user_types,
     views::See,
 };
 
 const TICK: Duration = Duration::ZERO;
 const RESTS: Duration = Duration::from_millis(80);
+/// So long nothing is typed over a new link.
+const QUIET: Duration = Duration::from_millis(250);
 
 /// An agent in tab 1, and its program.
 struct Seat {
@@ -74,6 +76,7 @@ impl Seat {
         let child = runs(&mut desk, &Wish { harness: harness.parse().unwrap(), ..wish(1, Talk::New) });
         let mut it = Self { desk, child, read: 0, program: Program::default(), talk: 1 };
         it.has_terminal();
+        it.desk.later(QUIET);
         it
     }
     /// Its first hook has come, and its line takes pastes.
@@ -83,13 +86,17 @@ impl Seat {
         it.begins_talk();
         it
     }
+    /// The core hears all that this program has printed, and that it hasn't had.
     fn has_terminal(&mut self) {
-        let (child, record) = (self.child, self.desk.there.0.borrow_mut().holder.record(self.child));
-        self.desk.happens(|cx| begins_for(cx, child, &record));
+        self.desk.holder(|holder| holder.reads_confirms());
     }
+    /// (While nobody listens, it is there for whoever comes.)
     fn prints(&mut self, bytes: &str) {
         let child = self.child;
-        self.desk.happens(|cx| prints_for(cx, child, bytes));
+        self.desk.holder(|holder| {
+            holder.prints(child, bytes.as_bytes());
+            holder.sends(child)
+        });
     }
     fn hook(&mut self, conversation: bool, facts: Vec<Fact>) {
         self.hook_of(None, conversation, facts);
@@ -200,19 +207,22 @@ impl Seat {
         self.desk.model().probe.composed()
     }
     /// The core ends, and the next one finds the holder with so much more of what it was told.
-    fn next_core(&mut self, all_arrives: bool, modes: &str) {
+    fn next_core(&mut self, all_arrives: bool) {
         if all_arrives {
             self.desk.there.0.borrow_mut().holder.reads_all();
         }
-        self.starts_again(Ends::Killed, modes);
+        self.starts_again(Ends::Killed);
+        self.desk.later(QUIET);
     }
     /// The same, with the store as it is said.
-    fn starts_again(&mut self, how: Ends, modes: &str) {
+    fn starts_again(&mut self, how: Ends) {
         self.desk.restart(how);
         knows(&mut self.desk);
+        self.attaches();
+    }
+    fn attaches(&mut self) {
         self.desk.attaches();
         self.has_terminal();
-        self.prints(modes);
     }
 }
 
@@ -300,7 +310,7 @@ fn what_an_agent_would_take_for_more_than_words_is_refused() {
         let mut world = it.desk.there.0.borrow_mut();
         world.store.iter_mut().filter(|((table, _), _)| table == "held_texts").for_each(|(_, row)| *row = whose(row));
     }
-    it.next_core(true, "\x1b[?2004h");
+    it.next_core(true);
     it.turn_ends();
     it.later(RESTS);
     assert!(!it.got().contains("quit") && it.told()[0].1 == How::Dropped, "{:?}", it.told());
@@ -452,7 +462,7 @@ fn a_name_of_a_text_is_never_used_again() {
     let first = it.gives("one").unwrap();
     assert!(it.desk.tries(|cx| Ok(composer::take_back(cx, first))).unwrap());
     assert_eq!((it.waits(), it.told()), (vec![], vec![(first.1.get(), How::Dropped)]));
-    it.next_core(true, "\x1b[?2004h");
+    it.next_core(true);
     let next = it.gives("two").unwrap();
     assert!(next > first, "{next} {first}");
     assert!(!it.desk.tries(|cx| Ok(composer::take_back(cx, first))).unwrap());
@@ -469,7 +479,7 @@ fn where_what_waits_cant_be_read_nothing_is_typed() {
         it.later(TICK);
         let key = (table.to_string(), key);
         assert!(it.desk.there.0.borrow_mut().store.insert(key.clone(), LATER.into()).is_some());
-        it.next_core(true, "\x1b[?2004h");
+        it.next_core(true);
         it.turn_ends();
         it.turn_begins("one");
         it.turn_ends();
@@ -615,7 +625,7 @@ fn a_wait_for_an_agent_goes_on_while_a_text_is_to_come_for_it() {
     it.later(TICK);
     it.desk.later(RESTS);
     it.desk.cuts(0);
-    it.desk.attaches();
+    it.attaches();
     it.later(TICK);
     assert_eq!((it.waits(), it.sent.len()), (vec!["one?".into()], 0));
     it.drops_all().unwrap();
@@ -635,10 +645,10 @@ fn after_a_new_link_and_in_a_new_core_the_holders_count_says_what_was_typed() {
             it.desk.later(if enters { RESTS } else { TICK });
             assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "it is on its way");
             if is_core {
-                it.next_core(arrives, "\x1b[?2004h");
+                it.next_core(arrives);
             } else {
                 it.desk.cuts(usize::from(arrives));
-                it.desk.attaches();
+                it.attaches();
             }
             it.later(TICK);
             let (waits, told): (&[&str], &[_]) = match (enters, arrives) {
@@ -648,7 +658,7 @@ fn after_a_new_link_and_in_a_new_core_the_holders_count_says_what_was_typed() {
             };
             assert_eq!((it.waits(), it.told()), (waits.iter().map(|it| it.to_string()).collect(), told.to_vec()), "{is_core} {enters} {arrives}");
             it.turn_ends();
-            it.later(RESTS);
+            it.later(QUIET);
             it.later(Duration::from_secs(30));
             let times = usize::from(arrives || !enters).max(1);
             assert_eq!((it.got().matches("one").count(), it.sent.len()), (times, usize::from(enters == arrives)), "{is_core} {enters} {arrives}");
@@ -705,7 +715,7 @@ fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
     it.desk.there.0.borrow_mut().holder.full = true;
     it.desk.later(RESTS);
     assert!(!it.told().iter().any(|(_, how)| *how == How::Taken));
-    it.next_core(false, "\x1b[?2004h");
+    it.next_core(false);
     it.later(TICK);
     assert_eq!(it.waits(), ["/model?"]);
 }
@@ -847,4 +857,43 @@ fn each_automated_piece_has_its_attempt_on_the_drive_before_it_leaves() {
     assert_eq!(it.sent, ["one"]);
     it.desk.restart(Ends::PowerCut);
     assert_eq!(it.told(), [(id, How::Unsure)]);
+}
+/// A new core reads again what was printed before. Until it is through, that says what was once so: here that it is idle, and then that it
+/// asks something. The same over a new link, with what was printed while there was none.
+#[test]
+fn nothing_is_typed_for_a_program_whose_output_isnt_all_read() {
+    let asks = "\x1b]7501;state=blocked\x07";
+    for is_core in [false, true] {
+        let mut it = Seat::new();
+        it.types("d");
+        it.gives("one").unwrap();
+        it.reads();
+        it.types("\x7f\r");
+        it.reads();
+        if is_core {
+            // (more than one frame, and only the first has come)
+            it.prints(&"x".repeat(20_000));
+            it.prints(asks);
+        }
+        it.desk.cuts(0);
+        if is_core {
+            it.desk.restart(Ends::Killed);
+            knows(&mut it.desk);
+        } else {
+            it.prints(asks);
+        }
+        it.desk.attaches();
+        let mut late = it.desk.there.0.borrow_mut().holder.reads_confirms();
+        let first: Vec<_> = late.drain(..usize::from(is_core)).collect();
+        it.desk.holder(|_| first);
+        it.turn_begins("d");
+        it.turn_ends();
+        it.desk.later(if is_core { QUIET } else { TICK });
+        it.desk.holder(|_| late);
+        it.later(Duration::from_secs(1));
+        assert_eq!((it.got().contains("one"), it.may()), (false, Some(HeldWhy::WaitingForUser)), "{is_core}");
+        it.prints("\x1b]7501;state=idle\x07");
+        it.later(RESTS);
+        assert_eq!(it.sent.last().unwrap(), "one", "{is_core}");
+    }
 }

@@ -124,7 +124,8 @@ impl Scene {
         self.wait_until("it is decided", |rig| {
             way = match rig.has_ended() {
                 true if rig.log().contains("the keeper goes on as the holder") => Some(Way::Adopted),
-                true => rig.socket().is_none().then_some(Way::Over),
+                // (a keeper that hasn't come so far yet has its lock already, though nobody answers)
+                true => (!rig.has_lock()).then_some(Way::Over),
                 false => rig.log().contains("goes on from an older holder").then_some(Way::Upgraded),
             };
             way.is_some()

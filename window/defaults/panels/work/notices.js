@@ -5,7 +5,8 @@
 import { div } from "gpui-kit";
 import { Button, IconButton, Row, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
 import { run, setUi, store, toast, watch } from "deckhand";
-import { HARNESSES, bytesText, isAgent, isAway, machineOf } from "./model.js";
+import { bytesText, plural } from "../../lib/words.js";
+import { HARNESSES, isAgent, isAway, machineOf } from "./model.js";
 import { shallow } from "../../lib/store.js";
 import { follow, send } from "./send.js";
 
@@ -283,8 +284,6 @@ export class Notices {
     });
   }
 }
-
-const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** @param {string} text @param {"muted" | "secondary"} ink */
 const note = (text, ink = "muted") => Text.new(text).size("sm").ink(ink).wrap();

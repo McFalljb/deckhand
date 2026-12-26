@@ -35,7 +35,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Can, Chosen, Do, Program, Wish, adapter, start};
+use super::{Can, Chosen, Do, Program, Wish, adapter, composer, start};
 use crate::{
     activity::{self, Account, Notice},
     engine::{Cx, On},
@@ -95,6 +95,19 @@ pub struct Started {
 /// What an agent runs with, or ran with last. (Not what is about to run.)
 pub fn started(model: &Model, agent: AgentId) -> Option<&Started> {
     model.harness.started.get(&agent)?.runs.as_ref()
+}
+
+/// The program that it is about to run with: from its start until that runs.
+pub fn begins(model: &Model, agent: AgentId) -> Option<ChildKey> {
+    model.harness.started.get(&agent)?.begins.as_ref().map(|its| its.child)
+}
+/// Whether this one is known to have run, or nobody can tell.
+pub fn has_run(model: &Model, agent: AgentId, child: ChildKey) -> bool {
+    match model.harness.started.find(&agent) {
+        Some(Ok(row)) => row.runs.as_ref().is_some_and(|its| its.child == child),
+        Some(Err(_)) => true,
+        None => false,
+    }
 }
 
 /// Who can be at the conversation that a wish goes on with, and what can still run of the wish's own agent.
@@ -199,7 +212,13 @@ pub fn can(model: &Model, agent: AgentId, what: &Do) -> Can {
 pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {
     can(cx.model, agent, &what).or_refused()?;
     let harness = started(cx.model, agent).expect("it can do something").harness.clone();
-    adapter::of(&harness)?.act(cx, agent, what)
+    let begins = matches!(what, Do::Prompt(_)) && composer::types_for(cx.model, agent).is_none();
+    let on = adapter::of(&harness)?.act(cx, agent, what)?;
+    // (one that is typed counts once the holder has its Enter: `composer`)
+    if begins {
+        activity::prompted(cx, agent);
+    }
+    Ok(on)
 }
 
 // ---- what becomes of a row

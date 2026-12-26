@@ -3,7 +3,7 @@
 use std::{
     any::Any,
     cell::Cell,
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fmt::{Debug, Display},
     rc::Rc,
     sync::Arc,
@@ -12,7 +12,7 @@ use std::{
 
 use deckhand_holder_wire::{
     ChildKey,
-    launch::Launch,
+    launch::{Launch, Role},
     message::{Fault, ToHolder},
 };
 use deckhand_protocol::{
@@ -61,8 +61,9 @@ pub trait Step: Debug + Clone + PartialEq + 'static {
     /// is said, whatever the disk says.
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply>;
     /// It is over with a refusal, by itself or because nobody wants it any more, and then `go_on` wasn't even called. A refusal undoes
-    /// its unit. So here goes whatever stands in the model for this wait: in a unit of its own, as something that has happened.
-    fn given_up(self, _: &mut Cx<'_>, _: GivenUp) {}
+    /// its unit. So here goes whatever stands in the model for this wait: in a unit of its own, as something that has happened. `said`: the
+    /// refusal, as whoever asked is told it.
+    fn given_up(self, _: &mut Cx<'_>, _: GivenUp, _said: &Refusal) {}
 }
 /// Why a step was given up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +95,7 @@ pub trait Unasked: Step {
 pub(super) type Came = Result<Box<dyn Any>, Refusal>;
 pub(super) trait AnyStep: Debug {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal>;
-    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal);
     fn still(&self, _: &Cx<'_>) -> bool {
         unreachable!("a request's command is asked")
     }
@@ -109,8 +110,8 @@ impl<S: Step> AnyStep for S {
         let came = came.map(|came| *came.downcast::<S::Came>().expect("what this step waits for"));
         Step::go_on(self.clone(), cx, came).map(told)
     }
-    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
-        Step::given_up(self.clone(), cx, why);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
+        Step::given_up(self.clone(), cx, why, said);
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -126,8 +127,8 @@ impl<S: Unasked> AnyStep for Nobodys<S> {
     fn go_on(&self, cx: &mut Cx<'_>, came: Came) -> Result<Told, Refusal> {
         AnyStep::go_on(&self.0, cx, came)
     }
-    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp) {
-        AnyStep::given_up(&self.0, cx, why);
+    fn given_up(&self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
+        AnyStep::given_up(&self.0, cx, why, said);
     }
     fn still(&self, cx: &Cx<'_>) -> bool {
         self.0.still(cx)
@@ -167,6 +168,8 @@ pub(super) enum Decided {
     Answered(RequestId, Final),
     /// What this waits for has come.
     Came(u64, Came),
+    /// It isn't to wait any longer, and why.
+    Ended(u64, Refusal),
 }
 
 /// A frame for the session holder. (It has no `Debug`: there can be a secret in it.)
@@ -197,6 +200,8 @@ pub(super) struct Turn {
     pub to_clients: Vec<(LinkId, ForClient)>,
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
+    /// See `Cx::watches`.
+    pub watches: Option<BTreeSet<Place>>,
     /// After the answer.
     pub streams: Vec<(Option<LinkId>, Channel, Arc<[u8]>)>,
     /// Which links end, and why.
@@ -221,6 +226,7 @@ impl Turn {
     pub fn did(&self) -> bool {
         self.all_begun().next().is_some()
             || self.ends.is_some()
+            || self.watches.is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.to_clients.is_empty() && self.streams.is_empty() && self.ended.is_empty())
     }
     /// The most that anything does which leaves, and so how well this unit has to be stored.
@@ -413,6 +419,10 @@ impl Cx<'_> {
     pub fn lasts(&mut self) {
         self.turn.lasts = true;
     }
+    /// From now on somebody wants to hear when something changes in these folders, and in no others. Only `workspace` calls this.
+    pub fn watches(&mut self, folders: BTreeSet<Place>) {
+        self.turn.watches = Some(folders);
+    }
     /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
     /// `terminal` can call this, and only for what neither starts a child nor lets it go.
     pub fn tell_holder(&mut self, _: terminal::Sole, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {
@@ -426,7 +436,12 @@ impl Cx<'_> {
     }
     /// Starts this child, once its key is on the drive. Only `launch` can call this.
     pub fn start_child(&mut self, _: launch::Sole, child: ChildKey, launch: Launch) -> Result<(), Fault> {
-        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)
+        let is_terminal = matches!(launch.role, Role::Terminal(_));
+        self.say_to_holder(Some(child), &ToHolder::Spawn { key: child, launch }, Effect::Acts)?;
+        if is_terminal {
+            terminal::starts_with(self, child, None);
+        }
+        Ok(())
     }
     /// The holder forgets this child, and ends it if it runs: once it is stored that nobody wants it. Only `launch` can call this.
     pub fn release_child(&mut self, _: launch::Sole, child: ChildKey) {
@@ -463,7 +478,7 @@ impl Cx<'_> {
         it.until = None;
         it.waits_no_more();
         if it.caller.is_some() {
-            (it.caller, it.events) = (None, None);
+            (it.caller, it.events, it.views) = (None, None, vec![]);
             self.tell(links::News::Went(link));
         }
         self.turn.ended.push((link, why));
@@ -575,5 +590,12 @@ impl Cx<'_> {
     pub fn end_of<C: Clone + 'static>(&mut self, what: &impl Display, came: &Result<C, Refusal>) {
         let waits = self.life.waits_for_end(&EndOf::of::<C>(what));
         self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came.clone().map(|came| Box::new(came) as Box<dyn Any>))));
+    }
+    /// Every wait with such a step ends with this refusal, whatever it is for, and goes on with that in a unit of its own, right after this
+    /// one. Work that only looks is told to stop, and nobody waits until it has. **Work or a call that acts is stopped as after a cancel:**
+    /// what became of it counts, and not this.
+    pub fn end_with<S: Step>(&mut self, why: &Refusal, which: impl Fn(&S) -> bool) {
+        let waits = self.life.with::<S>().filter(|(_, step)| which(step));
+        self.turn.decided.extend(waits.map(|(wait, _)| Decided::Ended(wait, why.clone())));
     }
 }

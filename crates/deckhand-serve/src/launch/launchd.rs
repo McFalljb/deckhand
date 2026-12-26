@@ -144,7 +144,14 @@ mod tests {
         std::fs::create_dir(&place).unwrap();
         std::fs::write(&launchctl, "#!/bin/sh\necho \"$1\" >> \"$0.calls\"\n").unwrap();
         std::fs::set_permissions(&launchctl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let system = System { names: V2, account: None, manager: super::super::Manager::Launchd { launchctl: launchctl.clone() }, is_left_over: login::is_left_over, limit: Duration::from_secs(5) };
+        let system = System {
+            names: V2,
+            account: None,
+            manager: super::super::Manager::Launchd { launchctl: launchctl.clone() },
+            is_left_over: login::is_left_over,
+            limit: Duration::from_secs(5),
+            trial: crate::handover::LIMITS,
+        };
         let run = Path::new("/r");
         let [ours, elsewhere] = [run, Path::new("/r2")].map(|run| family(V2.core_jobs, run));
         let label = format!("{ours}0123abcd");

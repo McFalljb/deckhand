@@ -54,8 +54,8 @@ fn record() -> impl Strategy<Value = (Kind, ChildRecord)> {
     let program = (2..=i32::MAX, any::<u64>(), any::<Option<(u64, u64)>>()).prop_map(|(pid, born, file)| Program { pid, born, file: file.map(|(device, inode)| File { device, inode }) });
     let state = prop::sample::select(vec![InputState::Open, InputState::Closed, InputState::Broken]);
     let kind = prop::sample::select(Kind::ALL.to_vec());
-    (kind, text(), process, program, (state, offset(), offset()), offset(), any::<u64>(), size(), any::<bool>()).prop_map(
-        |(kind, label, mut process, program, (state, a, b), mut output_base, age_ms, size, adopted)| {
+    (kind, text(), process, program, (state, offset(), offset()), offset(), offset(), any::<u64>(), size(), any::<bool>()).prop_map(
+        |(kind, label, mut process, program, (state, a, b), mut output_base, mut told, age_ms, size, adopted)| {
             let mut input = Input { state, accepted: a.max(b), written: a.min(b) };
             match (&process, state) {
                 (Process::Failed { .. } | Process::Ended { .. }, InputState::Open) => input.state = InputState::Broken,
@@ -63,14 +63,14 @@ fn record() -> impl Strategy<Value = (Kind, ChildRecord)> {
                 _ => {}
             }
             if kind == Kind::Service {
-                (input, output_base) = (Input { state: InputState::Broken, accepted: 0, written: 0 }, 0);
+                (input, output_base, told) = (Input { state: InputState::Broken, accepted: 0, written: 0 }, 0, 0);
             }
             if let Process::Ended { out_end, .. } = &mut process {
                 *out_end = if kind == Kind::Service { 0 } else { *out_end };
-                output_base = output_base.min(*out_end);
+                (output_base, told) = (output_base.min(*out_end), told.min(*out_end));
             }
             let program = matches!(process, Process::Running | Process::Ended { .. }).then_some(program);
-            (kind, ChildRecord { label, process, program, input, output_base, age_ms, size: (kind == Kind::Terminal).then_some(size), adopted })
+            (kind, ChildRecord { label, process, program, input, output_base, told, age_ms, size: (kind == Kind::Terminal).then_some(size), adopted })
         },
     )
 }
@@ -353,6 +353,7 @@ fn records_of_newer_and_older_holders_are_read() {
         program: Some(Program { pid: 7, born: 1, file: None }),
         input: Input { state: InputState::Open, accepted: 5, written: 3 },
         output_base: 9,
+        told: 0,
         age_ms: 4,
         size: None,
         adopted: false,

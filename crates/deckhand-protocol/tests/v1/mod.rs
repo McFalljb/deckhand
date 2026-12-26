@@ -319,11 +319,12 @@ pub fn all_facts(command: CommandName) -> Vec<Is> {
     }
 }
 
-/// What the core finds when somebody sends this. To make or move files in one's own project is `harmless`, as in v1. And what
+/// What the core finds when somebody sends this. To make or move files in one's own project is `harmless`, as in v1, and so
+/// is one that goes on: v1 gave it no prompt. And what
 /// is about several agents of a harness names nobody of another machine, so it is never passed on.
 pub fn target(who: Who1, command: CommandName, at: Reach, is: Is) -> Target {
     use CommandName::*;
-    let harmless = matches!(who, Atlas | Job | Tab) && at <= Reach::SameProject && matches!(command, FileCreate | FileCreateFolder | FileMove | FileCopy);
+    let harmless = matches!(who, Atlas | Job | Tab) && at <= Reach::SameProject && matches!(command, FileCreate | FileCreateFolder | FileMove | FileCopy) || command == AgentResume;
     let several = matches!(is, Is::Reload { several: true, .. } | Is::Restart { several: true, .. });
     Target { harmless, ..Target::new(if several { at.min(Reach::AllLocal) } else { at }, is) }
 }
@@ -558,7 +559,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("less", &[Tab], "@all_local", "agent.start", REACH),
     ("less", &[Tab], "started taken_over @all_local", "agent.send agent.status", REACH),
     ("less", &[Tab], "started @all_local", "agent.stop", REACH),
-    ("less", &[Here, Script], "@local", "agent.report", "Pi, Claude Code, Codex, Antigravity, Copilot and the `pi-subagents` fork send facts through one `activity::report`"),
+    ("less", &[Here, Script], "@local", "agent.report", "Pi, Claude Code, Codex, Antigravity and Copilot send facts through one `activity::report`"),
     ("less", &[Script], "@local", "comment.take", TO_BE_DECIDED),
     // ---- less on one preset
     ("less on Strict", &[Atlas], "atlas", "agent.send", "on `Strict`, no agent can message Atlas"),

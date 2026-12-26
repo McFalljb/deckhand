@@ -57,11 +57,13 @@ impl HolderLink for Told {
 
 fn world(data: &std::path::Path, marks: &Told) -> World<Nobody, Told> {
     let (waker, _) = wake::pair().unwrap();
+    let eyes = Eyes::new(waker.clone(), |_| {});
     World {
         store: Store::of(data),
         found: None,
         workers: Workers::new(Places { data: data.into(), ..Places::default() }, Trash::Folder(data.join("Trash")), waker),
         logs: Logs::new(data, &data.join("run")),
+        eyes,
         bus: Nobody,
         holder: marks.clone(),
     }
@@ -87,6 +89,7 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
             window: Sha256([7; 32]),
             large_view: FRAME_BYTES_MAX as usize,
             installed: None,
+            failed_version: None,
             temporary: vec![],
             socket: Place::new("/run/core.sock").unwrap(),
             boot: "one".into(),

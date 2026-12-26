@@ -225,11 +225,6 @@ impl Seen {
         }
         self.heard = told.len();
     }
-    /// What its terminal says of it now.
-    fn modes(&self) -> String {
-        let says = if !self.seat.asks { "" } else { self.asks() };
-        format!("{}{says}", if self.has_mode { "\x1b[?2004h" } else { "\x1b[?2004l" })
-    }
     fn asks(&self) -> &'static str {
         if self.by_hook { "\x1b]7501;state=working\x07" } else { "\x1b]7501;state=blocked\x07" }
     }
@@ -445,8 +440,7 @@ impl Seen {
             }
             Mode => {
                 self.has_mode = !self.has_mode;
-                let modes = self.modes();
-                self.seat.prints(&modes);
+                self.seat.prints(if self.has_mode { "\x1b[?2004h" } else { "\x1b[?2004l" });
             }
             Clears => {
                 self.seat.program.line.clear();
@@ -479,13 +473,13 @@ impl Seen {
             Arrives => self.seat.desk.holder(|holder| holder.reads_all()),
             Reads => self.reads(),
             CoreDies | PutBack => {
-                let (how, modes) = (if then == CoreDies { Ends::Killed } else { Ends::PutBack }, self.modes());
+                let how = if then == CoreDies { Ends::Killed } else { Ends::PutBack };
                 {
                     let mut world = self.seat.desk.there.0.borrow_mut();
                     (world.trouble, world.copy) = (None, Some(self.copy.0.clone()));
                     world.wall -= if then == PutBack { 60_000 } else { 0 };
                 }
-                self.seat.starts_again(how, &modes);
+                self.seat.starts_again(how);
                 (self.heard, self.keys) = (0, self.keys_there());
                 if then == PutBack {
                     let model = self.seat.desk.model();
@@ -500,7 +494,8 @@ impl Seen {
                 self.seat.desk.cuts(0);
                 self.came.insert("the link is lost");
             }
-            LinkBack => self.seat.desk.attaches(),
+            // (the holder sends at once what was printed meanwhile)
+            LinkBack => self.seat.attaches(),
             NoRoom => {
                 let is_full = !self.is_out_of_room();
                 self.seat.desk.there.0.borrow_mut().holder.full = is_full;

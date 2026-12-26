@@ -259,8 +259,10 @@ impl Activity {
     }
     /// What it does at that moment, with those that it started.
     fn state(&self, agent: AgentId, at: Wall) -> Option<ActivityState> {
-        let held: Vec<_> = self.children(agent).filter(|child| self.holds(*child)).filter_map(|child| Some(self.starter(child)?.task)).collect();
-        Some(self.doing.get(&agent)?.activity.state(at, &held))
+        Some(self.doing.get(&agent)?.activity.state(at, &self.held(agent)))
+    }
+    fn held(&self, agent: AgentId) -> Vec<TaskId> {
+        self.children(agent).filter(|child| self.holds(*child)).filter_map(|child| Some(self.starter(child)?.task)).collect()
     }
     /// When only time makes it do something else than what everybody was told.
     fn changes_at(&self, agent: AgentId) -> Option<Wall> {
@@ -467,6 +469,13 @@ pub fn does(model: &Model, agent: AgentId) -> Option<(ActivityState, Wall)> {
 pub fn asks_there(model: &Model, agent: AgentId) -> bool {
     model.activity.doing.get(&agent).is_some_and(|doing| doing.activity.dialogs().next().is_some())
 }
+/// What it does now, also behind a quota that it waits for: then a turn, or something in the background, can still run. **Whoever would
+/// end it goes by this.**
+pub fn does_behind(model: &Model, agent: AgentId, now: Wall) -> Option<ActivityState> {
+    let its = &model.activity;
+    Some(its.doing.get(&agent)?.activity.state_behind(now, &its.held(agent)))
+}
+
 /// Whether there is a record of it, also one that this core can't read.
 pub fn is_there(model: &Model, agent: AgentId) -> bool {
     model.activity.agents.get(&agent).is_some() || model.activity.agents.unread().any(|it| it == agent)

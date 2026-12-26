@@ -183,4 +183,7 @@ fn a_large_input_and_a_large_answer_dont_wait_for_each_other() {
     let answer = shell("exec <&-; echo done; echo wrong >&2; exit 3", &input, 100).unwrap();
     assert_eq!((answer.out.as_slice(), answer.code, &*answer.errors), (&b"done\n"[..], Some(3), "wrong\n"));
     assert!(matches!(shell("kill -9 $$", "", 100), Err(RunError::Killed)));
+    // one that was only stopped goes on when somebody lets it (macOS tells of it as if it had ended)
+    let answer = shell("while sleep 0.05; do kill -CONT $$; done & kill -STOP $$; echo on", "", 100).unwrap();
+    assert_eq!((answer.out.as_slice(), answer.code), (&b"on\n"[..], Some(0)));
 }

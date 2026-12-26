@@ -74,7 +74,9 @@ impl Closing {
 // in `hear`, when the terminal says that the program ended: everybody who waited for it goes on
 cx.end(exit, |step: &Stopped| step.0.tab == tab);
 ```
-**If a wait of yours stands in the model, too** (who waits, a question that is shown), its step takes that away in `given_up`, not in `go_on`. A refusal undoes its unit, and whoever takes a request back never gets there. `given_up` comes after every end that is a refusal, in a unit of its own, and says why (`activity/{wait,asks}.rs`): `Unheard` if whoever asked is gone and hears nothing any more, else `Refused`, which is also a cancel, whichever link says it.
+**If a wait of yours stands in the model, too** (who waits, a question that is shown), its step takes that away in `given_up`, not in `go_on`. A refusal undoes its unit, and whoever takes a request back never gets there. `given_up` comes after every end that is a refusal, in a unit of its own, and says why (`activity/{wait,asks}.rs`): `Unheard` if whoever asked is gone and hears nothing any more, else `Refused`, which is also a cancel, whichever link says it. It has the refusal, too, as whoever asked is told it.
+
+**If what a wait is for goes away,** like a tab whose program is still looked for: `cx.end_with(&why, which)`. Every such wait ends with that refusal at once, also one for work that only looks. What acts is told to stop, and what became of it counts.
 
 **If somebody notices something of what waits,** like a question that the user is shown, say `cx.is_noticed()` in that unit. Then it was done, and is stored as running, though nothing that lasts has changed. **And if somebody's answer ends it,** use `cx.answers(&reply, which)`, not `cx.end`: the request is over in that very unit, and the store has the answer. After `end` a step goes on in a later unit, and a crash between the two loses what somebody has said.
 
@@ -188,7 +190,7 @@ cx.wait(on::work(launch::look(cx, spec)?), step)                                
 - **What a program without a terminal leaves in its process group ends with it** (the holder does that). Whoever is to go on leads a group of its own.
 - **`start` never waits.** It refuses if the holder is away or full. In the unit of something that has happened it refuses, too, since that can't be undone if the drive doesn't take the record: whoever wants a program by itself starts it in `due`, or in a step.
 - **What an agent may, `policy` says,** each time that somebody asks: before it starts, and at each of its commands. So whoever starts a new one calls `policy::begins` before `start`, in the same unit, and nothing when it ends. Its token only says who it is. It is good as long as its very program is there, and the system is asked that at each command, also of one that waited.
-- **Who still has something to put in.** *W2-E:* all else that the holder is told (`cx.tell_holder` with `terminal::Sole`), and `Exited` only after all that the program printed. *W3-C:* `launch::users_environment`, before anything can start. *W3-B:* a new tab goes with `Failed`; one that is started again keeps its old child (section 3).
+- **Who still has something to put in.** *W2-E:* all else that the holder is told (`cx.tell_holder` with `terminal::Sole`). *W3-C:* `launch::users_environment`, before anything can start. *W3-B:* a new tab goes with `Failed`; one that is started again keeps its old child (section 3).
 
 **What isn't about the domain:** 5 lines for a domain with a view, 4 for each command, 7 for each wait. What can be forgotten doesn't build: a command without a handler, one that is about something and has no `about` (`cargo build` and the tests say so, `cargo check` doesn't), a reply of another type, `pending` without a wait.
 

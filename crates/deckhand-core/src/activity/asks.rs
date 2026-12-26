@@ -117,7 +117,7 @@ impl Step for Asks {
         let Err(why) = came;
         Err(if why.code() == ErrorCode::Timeout { Refusal::new(ErrorCode::Expired, "The user hasn't answered in that time.") } else { why })
     }
-    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp) {
+    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, _: &Refusal) {
         match why {
             GivenUp::Refused => _ = ends(cx, self.ask),
             GivenUp::Unheard => cx.model.activity.asks.change(&self.ask).into_iter().for_each(|it| it.request = None),

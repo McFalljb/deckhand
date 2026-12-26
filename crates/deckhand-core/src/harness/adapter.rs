@@ -36,7 +36,8 @@ pub trait Harness: Sync {
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
     /// `home`: the folder of the account.
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found;
-    /// Only `tell` calls it, and has asked before whether that can be. What came of it comes.
+    /// Only `tell` calls it, and has asked before whether that can be. What came of it comes. For one that is at work by then, and can
+    /// only do it later, that is `not_now`: every other refusal lasts.
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal>;
 }
 

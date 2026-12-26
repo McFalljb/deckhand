@@ -36,6 +36,7 @@ use deckhand_protocol::{
     which,
 };
 
+use deckhand_files::sqlite::memory::Index;
 use sha2::Digest as _;
 
 use super::{
@@ -148,6 +149,10 @@ pub struct World {
     /// The store after each commit, for whoever wants to be killed just then.
     pub snapshots: Option<Vec<Table>>,
     pub files: disk::Disk,
+    /// The memory's databases, once a job has asked for them.
+    pub index: Option<Index>,
+    /// Why they can't be opened. (No more fits into them as long as there is `trouble`.)
+    pub index_refuses: Option<Refusal>,
     /// The workers have this machine's files instead, in this folder, and its git and programs: `Desk::on_this_machine`.
     pub machine: Option<(PathBuf, disk::Steps)>,
     /// What git says, and every program that a worker runs because it changes something.
@@ -162,6 +167,8 @@ pub struct World {
     elsewhere: BTreeSet<LinkId>,
     pub jobs: BTreeMap<Slot, Box<dyn Job>>,
     pub cancelled: BTreeSet<Slot>,
+    /// What `Watch::watches` was told last.
+    pub watched: BTreeSet<Place>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
     /// The system doesn't say which programs are there.
@@ -414,6 +421,11 @@ impl Holder for There {
         self.0.borrow().holder.has_room()
     }
 }
+impl Watch for There {
+    fn watches(&mut self, folders: &BTreeSet<Place>) {
+        self.0.borrow_mut().watched.clone_from(folders);
+    }
+}
 impl Log for There {
     fn note(&mut self, line: &str) {
         assert!(!FOLDERS.iter().any(|folder| line.contains(folder)), "the log has a folder in it: {line}");
@@ -440,18 +452,41 @@ impl Log for There {
     }
 }
 struct Worker {
+    pool: Pool,
     there: There,
     /// What happens in the middle of whatever it does, and whether its job is cancelled: one for its files, git and its programs.
     steps: disk::Steps,
     disk: disk::Disk,
     /// Once it asks for them, as in `deckhand-serve`.
     files: Option<Box<dyn files::Files>>,
+    index: Option<Index>,
     /// It has this machine's git and programs.
     is_real: bool,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(index) = self.index.take().filter(|index| !index.is_lost()) {
+            self.there.0.borrow_mut().index = Some(index);
+        }
+    }
 }
 impl Outside for Worker {
     fn files(&mut self) -> &mut dyn files::Files {
         &mut **self.files.get_or_insert_with(|| Box::new(self.disk.files()))
+    }
+    /// The real one, in memory. The world keeps it, also when a core is killed.
+    fn index(&mut self) -> Result<&mut Index, Refusal> {
+        assert_eq!(self.pool, Pool::Index, "only one job at a time has the memory's databases");
+        if self.index.is_none() {
+            let mut world = self.there.0.borrow_mut();
+            if let Some(why) = &world.index_refuses {
+                return Err(why.clone());
+            }
+            let index = world.index.take().unwrap_or_else(Index::in_memory);
+            index.is_full(world.trouble.is_some());
+            self.index = Some(index);
+        }
+        Ok(self.index.as_mut().expect("just now"))
     }
     fn look(&mut self, look: &crate::launch::Look) -> Result<crate::launch::Looked, Refusal> {
         let said = look.launch().argv.join(" ");
@@ -485,16 +520,20 @@ impl Worker {
 pub fn a_worker(files: impl disk::Stepped + 'static) -> impl Outside {
     a_worker_with(files, &answers::Answers::default())
 }
+/// The same of another pool.
+pub fn a_worker_in<F: disk::Stepped + 'static>(pool: Pool, files: F) -> impl Outside + use<F> {
+    Worker { pool, there: There::default(), steps: files.steps(), disk: disk::Disk::default(), files: Some(Box::new(files)), index: None, is_real: false }
+}
 /// The same, and git and the programs that change something say this.
 pub fn a_worker_with<F: disk::Stepped + 'static>(files: F, answers: &answers::Answers) -> impl Outside + use<F> {
     let there = There::default();
     there.0.borrow_mut().answers = answers.clone();
-    Worker { there, steps: files.steps(), disk: disk::Disk::default(), files: Some(Box::new(files)), is_real: false }
+    Worker { pool: Pool::Files, there, steps: files.steps(), disk: disk::Disk::default(), files: Some(Box::new(files)), index: None, is_real: false }
 }
 /// The same with this machine's disk ([`disk::real`]), its git and its programs, for a `Work` in a temporary folder: what the program
 /// gives its workers. The git is [`users_git`].
 pub fn a_real_worker(home: &Path, steps: &disk::Steps) -> impl Outside + use<> {
-    Worker { there: There::default(), steps: steps.clone(), disk: disk::Disk::default(), files: Some(Box::new(disk::real(home, steps))), is_real: true }
+    Worker { pool: Pool::Files, there: There::default(), steps: steps.clone(), disk: disk::Disk::default(), files: Some(Box::new(disk::real(home, steps))), index: None, is_real: true }
 }
 /// The git of somebody whose home this is, without any of this machine's settings, or with these of theirs too. `path`: this machine's
 /// `PATH`.
@@ -593,6 +632,7 @@ pub fn setup() -> Setup {
         arch: text("x86_64"),
         version: None,
         installed: Some(text("1.0-0123456789ab")),
+        failed_version: None,
         temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
         boot: "the first".into(),
@@ -690,7 +730,7 @@ impl Desk {
             world.effect = None;
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
-            (world.jobs, world.cancelled, world.links) = Default::default();
+            (world.jobs, world.cancelled, world.watched, world.links) = Default::default();
             world.was_killed = true;
             (world.lives, world.is_dead) = (None, false);
             world.marked = world.revision;
@@ -828,7 +868,7 @@ impl Desk {
         disk.works(cancelled, is_full);
         let (is_real, steps) = (machine.is_some(), machine.as_ref().map_or_else(|| disk.steps().clone(), |it| it.1.clone()));
         let files = machine.map(|(root, steps)| Box::new(disk::real(&root.join(&HOME[1..]), &steps)) as Box<dyn files::Files>);
-        let made = disk::until_killed(|| job.run(&mut Worker { there: self.there.clone(), steps, disk: disk.clone(), files, is_real }));
+        let made = disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), steps, disk: disk.clone(), files, index: None, is_real }));
         disk.works(false, false);
         let Some(made) = made else {
             let loses_power = self.there.0.borrow().loses_power;

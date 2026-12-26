@@ -237,7 +237,7 @@ impl<Io: HolderIo> Holder<Io> {
         let now = io.now();
         if let Some(core) = self.core.as_mut().filter(|c| c.upgrade.is_none()) {
             let queue = &mut self.links.get_mut(&core.link).expect("the core's link is there").said.queue;
-            while queue.len() < self.bounds.queue && core.say_next(&self.children, queue, now) {}
+            while queue.len() < self.bounds.queue && core.say_next(&mut self.children, queue, now) {}
         }
         let mut gone = vec![];
         for (id, link) in &mut self.links {

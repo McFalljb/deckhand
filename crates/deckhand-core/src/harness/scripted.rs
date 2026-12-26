@@ -104,6 +104,7 @@ impl Harness for Scripted {
         }
     }
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {
+        let typed = if let Do::Prompt(text) = &what { composer::types_for(cx.model, agent).map(|_| What::Prompt(text.clone())) } else { None };
         let what = match what {
             Do::Prompt(text) => format!("{agent} is given {}", text.as_str()),
             Do::Interrupt => format!("{agent} is interrupted"),
@@ -112,6 +113,10 @@ impl Harness for Scripted {
             Do::Model(model) => format!("{agent} has {model}"),
         };
         cx.model.probe.set("told", &what);
-        Ok(on::word(Duration::from_secs(1)))
+        if let Some(what) = typed {
+            return Ok(until_taken(give(cx, agent, Give { what, within: None })?, Duration::from_secs(3600)));
+        }
+        // (a test says how it went with `Cx::end_of`, or lets the time go by)
+        Ok(on::end_of(&agent, Duration::from_secs(1)))
     }
 }

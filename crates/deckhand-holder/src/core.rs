@@ -90,11 +90,11 @@ impl Core {
 
     /// Says what one child has to say, at most its record and a piece of each stream. Then it is the next one's turn, so a
     /// child waits for that much of each other one, and never longer. `false`: nobody has any news.
-    pub fn say_next(&mut self, children: &Children, queue: &mut Queue, now: Moment) -> bool {
+    pub fn say_next(&mut self, children: &mut Children, queue: &mut Queue, now: Moment) -> bool {
         let after = self.last.map_or(Unbounded, Excluded);
         let Some(key) = self.news.range((after, Unbounded)).next().or(self.news.first()).copied() else { return false };
         (self.last, self.news_first) = (Some(key), false);
-        let (Some(child), Some(view)) = (children.get(key), self.views.get_mut(&key)) else { unreachable!("who has news is there") };
+        let (Some(child), Some(view)) = (children.get_mut(key), self.views.get_mut(&key)) else { unreachable!("who has news is there") };
         if std::mem::take(&mut view.changed) {
             queue.put(&ToCore::Child { key, kind: child.kind, record: child.record(now) });
         }
@@ -103,6 +103,7 @@ impl Core {
             if !bytes.is_empty() {
                 queue.put(&ToCore::Output { key, piece: Piece { offset: sent.output, bytes: &bytes } });
                 sent.output += bytes.len() as u64;
+                child.told = child.told.max(sent.output);
             }
             // some may have been thrown away
             sent.errors = sent.errors.max(child.errors.base());

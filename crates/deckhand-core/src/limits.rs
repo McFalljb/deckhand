@@ -67,6 +67,8 @@ limits! {
     /// What terminals show, and waits for one link, in bytes. The frame that fills it still goes, however large its picture is:
     /// so there are never more than this and one frame. The rest waits in the core, where a picture can take its place.
     OUTBOX_FRAMES_BYTES_MAX: usize = 128 << 10, Wire Wait;
+    /// Output that a terminal hasn't read, since reading it takes long, in bytes. The oldest goes, and the terminal says so.
+    OUTPUT_WAITS_MAX: usize = 1 << 20, Wire DropOldest;
     /// Output of a terminal that a viewer was sent and hasn't said that it took, in bytes. The rest waits until it has.
     VIEWER_CREDIT: usize = 256 << 10, Wire Wait;
     /// Output that a viewer lacks, in bytes. If it is more, it gets a picture instead.
@@ -118,6 +120,8 @@ limits! {
     RECENT_FOLDERS_MAX: usize = 12, Wire DropOldest;
     /// Projects whose Files tree shows another checkout, for one viewer. (v1: `FILES_ROOTS_MAX`)
     TREE_ROOTS_MAX: usize = 32, Wire DropOldest;
+    /// Folders that are open in one tree. (v1: `FILES_EXPANDED_MAX`)
+    FOLDERS_OPEN_MAX: usize = 256, Wire DropOldest;
     /// What an app says before its hello could be answered, in bytes: until then nobody knows where it draws. It is at most
     /// `INBOX_MESSAGES_MAX` lines, since the turn that lets it in hears them all.
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;

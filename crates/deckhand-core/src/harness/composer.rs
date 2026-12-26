@@ -160,7 +160,7 @@ pub(super) enum Draft {
 // ---- whether a text can go
 
 /// How one is typed for this agent, if one is.
-fn types_for(model: &Model, agent: AgentId) -> Option<&'static Types> {
+pub(super) fn types_for(model: &Model, agent: AgentId) -> Option<&'static Types> {
     let its = started(model, agent).filter(|its| its.terminal)?;
     adapter::of(&its.harness).ok()?.facts().types
 }
@@ -182,6 +182,7 @@ fn ready(model: &Model, agent: AgentId, draft: bool) -> Result<(), HeldWhy> {
     let types = types_for(model, agent).ok_or(HeldWhy::NotRunning)?;
     let stands = terminal::stands(model, its.child).ok_or(HeldWhy::Unknown)?;
     match activity::does(model, agent).ok_or(HeldWhy::NotRunning)?.0 {
+        _ if stands.is_behind => return Err(HeldWhy::Unknown),
         // Its own word on its screen is the newest that says that it does something. That it is idle there proves nothing: it can be asking
         // for something before its first hook.
         _ if stands.works => return Err(HeldWhy::Working),
@@ -203,6 +204,11 @@ fn ready(model: &Model, agent: AgentId, draft: bool) -> Result<(), HeldWhy> {
         _ if stands.takes_pastes && stands.is_read => Ok(()),
         _ => Err(HeldWhy::NoPaste),
     }
+}
+/// Nothing stands in its line, or was just sent off, and no text waits: so nothing of that goes with its program.
+pub fn line_is_free(model: &Model, agent: AgentId) -> bool {
+    let is_free = model.harness.lines.get(&agent).is_none_or(|line| line.draft == Draft::None);
+    is_free && first(&model.harness, agent).is_none() && !is_unread(model, agent)
 }
 /// Whether one could go now, by all that is known: also that none waits before it. A text that is given then can still have to wait.
 pub fn may(model: &Model, agent: AgentId) -> Result<(), HeldWhy> {
@@ -500,6 +506,10 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
     match news {
         model::News::Terminals(terminal::News::Typed { child, sent_off, .. }) => user_types(cx, *child, *sent_off),
         model::News::Terminals(terminal::News::Accepted(child)) => settles(cx, *child),
+        model::News::Terminals(terminal::News::Attached { .. }) => {
+            let at = cx.now().mono.after(AGAIN);
+            cx.model.harness.quiet.insert((), at);
+        }
         model::News::Terminals(terminal::News::HolderGone) => cx.model.harness.hands.remove_each(|_, _| true).clear(),
         model::News::Activity(activity::News::Saw { agent, seen }) => saw(cx, *agent, seen),
         // (what was given before the program has named its first conversation is for that one)
@@ -526,7 +536,9 @@ fn asks_there(model: &Model, agent: AgentId, child: ChildKey) -> bool {
 fn user_types(cx: &mut Cx<'_>, child: ChildKey, sent_off: Option<u64>) {
     let Some(agent) = whose(cx.model, child).filter(|agent| !is_unread(cx.model, *agent)) else { return };
     let now = cx.now().mono;
-    match sent_off.filter(|_| !asks_there(cx.model, agent, child)) {
+    // (what it asks can stand in what isn't read here yet)
+    let is_behind = terminal::stands(cx.model, child).is_none_or(|it| it.is_behind);
+    match sent_off.filter(|_| !is_behind && !asks_there(cx.model, agent, child)) {
         Some(end) => _ = cx.model.harness.enters.insert(agent, (end, now)),
         None => _ = cx.model.harness.enters.remove(&agent),
     }
@@ -619,11 +631,11 @@ fn next_for(model: &Model, agent: AgentId, now: Now) -> Option<(Moment, HeldId, 
     let late = held(&model.harness, agent).filter(|(_, held)| held.is == Stage::Waits).filter_map(|(id, held)| Some((from_now(held.until?), id, true)));
     let on_its_way = || {
         let (id, held) = first(&model.harness, agent)?;
-        let hand = model.harness.hands.get(&agent).copied().flatten();
+        let (hand, quiet) = (model.harness.hands.get(&agent).copied().flatten(), model.harness.quiet.get(&()).copied());
         match held.is {
-            Stage::Waits => ready(model, agent, true).is_ok().then(|| (hand.unwrap_or(now.mono), id, false)),
+            Stage::Waits => ready(model, agent, true).is_ok().then(|| (hand.or(quiet).unwrap_or(now.mono), id, false)),
             // (its terminal can have answered something meanwhile, and the holder's word on that comes)
-            Stage::Pastes { .. } if !terminal::stands(model, model.harness.lines.get(&agent)?.child)?.is_read => None,
+            Stage::Pastes { .. } if terminal::stands(model, model.harness.lines.get(&agent)?.child).is_none_or(|it| !it.is_read || it.is_behind) => None,
             Stage::Pastes { .. } | Stage::Sent { .. } => Some((hand?, id, false)),
             Stage::Enters { .. } | Stage::MaybeThere { .. } => None,
         }

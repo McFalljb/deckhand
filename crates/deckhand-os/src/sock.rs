@@ -71,6 +71,23 @@ pub fn connect(path: &Path) -> io::Result<OwnedFd> {
     Ok(socket)
 }
 
+/// Whether somebody listens there. Nothing is said to them. An error: it can't be told, and may be this process's own trouble.
+pub fn is_answered(path: &Path) -> io::Result<bool> {
+    // (macOS refuses also if too many wait to be let in, and whoever lives lets them in soon)
+    const ASKED: u32 = if cfg!(target_os = "macos") { 5 } else { 1 };
+    for n in 1.. {
+        match connect(path) {
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break, // so many wait there already
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && n < ASKED => std::thread::sleep(std::time::Duration::from_millis(20)),
+            // (macOS says that of what is no socket)
+            Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound) || e.raw_os_error() == Some(libc::ENOTSOCK) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
 /// The next one that waits to be let in. `WouldBlock`: nobody. `ConnectionAborted`: it has left again.
 pub fn accept(listener: impl AsFd) -> io::Result<OwnedFd> {
     #[cfg(target_os = "linux")]

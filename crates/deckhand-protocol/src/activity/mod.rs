@@ -623,6 +623,12 @@ impl Activity {
     /// What it is doing. If several fit, the first of the order at [`ActivityState`]. `children`: the agents that it started, that still
     /// run, and whose end will wake it, each by its line among its tasks.
     pub fn state(&self, now: Wall, children: &[TaskId]) -> ActivityState {
+        let is = self.state_behind(now, children);
+        let hides = matches!(is, ActivityState::Working(_) | ActivityState::WaitingOnBackground(_) | ActivityState::Idle(_));
+        self.kept.quota.is.clone().filter(|_| hides).map_or(is, ActivityState::Parked)
+    }
+    /// The same but for a quota: what it does behind that.
+    pub fn state_behind(&self, now: Wall, children: &[TaskId]) -> ActivityState {
         match self.kept.run {
             Run::NotYet => return ActivityState::NotStarted(NotStarted {}),
             Run::Over(exit) => return ActivityState::Exited(Exited { outcome: self.outcome(exit) }),
@@ -635,9 +641,6 @@ impl Activity {
         }
         if let Some((_, first)) = self.questions().min_by_key(|(since, _)| *since) {
             return ActivityState::NeedsUser(first.clone());
-        }
-        if let Some(parked) = &self.kept.quota.is {
-            return ActivityState::Parked(parked.clone());
         }
         if self.in_turn() || begins.is_some_and(|(_, soon)| soon) {
             return ActivityState::Working(Working {});

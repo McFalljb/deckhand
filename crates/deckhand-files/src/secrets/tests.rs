@@ -450,6 +450,25 @@ fn a_text_is_plain_as_a_terminal_shows_it() {
     assert!(matches!(plain("nothing to do\n"), Cow::Borrowed(_)));
 }
 
+/// A list or an object under a secret's name is the secret as a whole. What is left is still the same list or object.
+#[test]
+fn all_that_a_secrets_name_holds_is_hidden() {
+    let word = concat!("[REDA", "CTED]");
+    let pass = concat!("pass", "word");
+    for (text, left) in [
+        (format!(r#"{{"{pass}": ["one", "two"], "x": "y"}}"#), format!(r#"{{"{pass}": ["{word}", "{word}"], "x": "y"}}"#)),
+        (r#"{"token":{"kind":"x","text":["a","b"],"n":5},"x":["y"]}"#.into(), format!(r#"{{"token":{{"kind":"{word}","text":["{word}","{word}"],"n":5}},"x":["y"]}}"#)),
+        (r#"{"a":"{\"token\": [\"one\", \"two\"], \"x\": \"y\"}"}"#.into(), format!(r#"{{"a":"{{\"token\": [\"{word}\", \"{word}\"], \"x\": \"y\"}}"}}"#)),
+        // (and these are none)
+        (r#"{"tokens": {"input": 5, "kind": "cached"}}"#.into(), r#"{"tokens": {"input": 5, "kind": "cached"}}"#.into()),
+        (r#"{"token": [], "x": "y"}"#.into(), r#"{"token": [], "x": "y"}"#.into()),
+        (r#"{"token": {"needed": "yes"}, "x": "y"}"#.into(), r#"{"token": {"needed": "yes"}, "x": "y"}"#.into()),
+    ] {
+        assert_eq!(hidden(&text), left, "{text}");
+        assert_eq!(hidden(&left), left, "a second time");
+    }
+}
+
 // ---- the end of a text
 
 fn shown(text: &str, lines: usize, bytes: usize) -> String {

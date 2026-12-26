@@ -10,9 +10,13 @@
 //! |---|---|
 //! | has it, and runs. This goes before all else | `still_running`, with its tab |
 //! | has it, and its tab has closed, but it hasn't ended yet | `busy` |
-//! | has it, and nobody will ever know whether it runs | agrees to that very program, or hears `busy` |
+//! | has it, and nobody can tell whether it runs | agrees to that very program, or hears `busy` |
 //! | runs, and hasn't said which one it has. It may be this one: the same harness, account and folder, it began since, and nobody else has said that it is theirs | the same. Somebody who sits at it is only told |
 //! | is one of which that isn't known: no row says what it was started with, or one that can't be read, or that is from before a store was put back | agrees to that very program, or hears `busy` |
+//!
+//! **Whoever agrees to go on beside a program agrees to nothing else.** It stays as it is, and so does all that is written down of it:
+//! whoever comes next is asked, too. Two are given up: an earlier one of the agent's own, which is ended if it still runs, and one that
+//! nobody can ever say anything of (`launch::is_lost`), whose record goes.
 //!
 //! **A harness can lead an agent into the conversation of another one by itself,** with its `/resume`. Then both are warned, and none is
 //! ended. What is for an agent goes to that agent as before. But nobody else goes on with that conversation, and neither of the two starts
@@ -35,7 +39,7 @@ use super::{Can, Chosen, Do, Program, Wish, adapter, start};
 use crate::{
     activity::{self, Account, Notice},
     engine::{Cx, On},
-    launch::{self, MayRun},
+    launch::{self, MayRun, Speaker},
     model::{
         Model,
         place::{Place, Words},
@@ -57,6 +61,10 @@ pub(super) struct Row {
 impl Row {
     fn all(&self) -> impl Iterator<Item = &Started> {
         self.runs.iter().chain(&self.begins)
+    }
+    /// What it was started with last, whether that runs already or not.
+    pub fn last(&self) -> Option<&Started> {
+        self.begins.as_ref().or(self.runs.as_ref())
     }
 }
 /// (There is never its environment here, nor its token.)
@@ -101,18 +109,22 @@ pub(super) struct Others {
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Doubt {
-    /// It has it, or is the agent's own, and nobody will ever know whether it runs.
+    /// An earlier one of the agent's own, as its start says, and nobody will ever know whether it runs.
+    Own,
+    /// It has it, and nobody can tell whether it runs.
     MayRun,
     /// It runs, and all is known of it but its conversation.
     Silent,
     Unknown,
 }
 impl Doubt {
+    /// What isn't known, and what becomes of it if somebody goes on.
     pub fn words(self) -> &'static str {
         match self {
-            Self::MayRun => "Nobody can tell whether a program from before still runs in this conversation. If one does, both write into it.",
-            Self::Silent => "An agent that runs there hasn't said yet which conversation it has. If it is this one, both write into it.",
-            Self::Unknown => "Nobody can tell which conversation a program from before has. If it is this one, both write into it.",
+            Self::Own => "Nobody can tell whether this agent's last program still runs. If it still runs, Deckhand ends it. Where it can't, both go on.",
+            Self::MayRun => "Nobody can tell whether a program from before still runs in this conversation. If one does, it goes on, and both write into it.",
+            Self::Silent => "An agent that runs there hasn't said yet which conversation it has. If it is this one, it goes on, and both write into it.",
+            Self::Unknown => "Nobody can tell which conversation a program from before has. If it is this one, it goes on, and both write into it.",
         }
     }
 }
@@ -127,10 +139,11 @@ pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, bega
         let row = all().find(|(_, its)| its.child == child);
         let runs = may_run == MayRun::Yes;
         if row.map(|it| it.0).or(agent) == Some(wish.agent) {
+            let is_its = model.launch.get(child).is_some_and(|start| start.speaker == Some(Speaker::Agent(wish.agent)));
             if runs {
                 found.own = Some(child)
             } else {
-                found.doubts.push((child, Doubt::MayRun))
+                found.doubts.push((child, if is_its { Doubt::Own } else { Doubt::MayRun }))
             }
             continue;
         }
@@ -147,8 +160,10 @@ pub(super) fn others(model: &Model, wish: &Wish, account: Option<&Account>, bega
                 }
                 Doubt::MayRun
             }
-            Some((_, its)) if its.folder != wish.folder || folder(its.account.as_ref()) != folder(account) => continue,
+            Some((_, its)) if folder(its.account.as_ref()) != folder(account) => continue,
+            // (it can have gone since into a conversation of another folder)
             Some((_, its)) if its.epoch != now => Doubt::Unknown,
+            Some((_, its)) if its.folder != wish.folder => continue,
             Some((agent, its)) => {
                 let is_anothers = |(other, it): (AgentId, &Started)| other != agent && it.reported && it.epoch == now && it.harness == its.harness && it.conversation.as_ref() == Some(conversation);
                 if all().any(is_anothers) || began.or(says).is_some_and(|began| second(began) < second(its.began)) {
@@ -192,18 +207,17 @@ pub fn tell(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal
 /// Its integration names the conversation that it is in. (Only a program that runs has a token, so it is what runs that says it.)
 pub(super) fn is_in(cx: &mut Cx<'_>, agent: AgentId, conversation: &ConversationId) {
     let epoch = cx.model.engine.epoch();
-    let Some(mut row) = cx.model.harness.started.get(&agent).cloned() else { return };
-    let Some(its) = &mut row.runs else { return };
-    let before = its.clone();
+    let Some(its) = started(cx.model, agent) else { return };
+    let was_there = (its.conversation.as_ref(), its.epoch) == (Some(conversation), epoch);
+    if was_there && its.reported {
+        return;
+    }
+    let harness = its.harness.clone();
+    let its = cx.model.harness.started.change(&agent).and_then(|row| row.runs.as_mut()).expect("just seen");
     (its.conversation, its.reported, its.epoch) = (Some(conversation.clone()), true, epoch);
-    if *its == before {
+    if was_there {
         return;
     }
-    cx.model.harness.started.insert(agent, row);
-    if (before.conversation.as_ref(), before.epoch) == (Some(conversation), epoch) {
-        return;
-    }
-    let harness = before.harness;
     let model = &*cx.model;
     let has_it = |its: &Started| its.harness == harness && its.epoch == epoch && its.conversation.as_ref() == Some(conversation) && launch::may_run(model, its.child) == MayRun::Yes;
     let both: Vec<_> = model.harness.started.iter().filter(|(_, row)| row.all().any(has_it)).map(|(agent, _)| *agent).collect();
@@ -223,17 +237,13 @@ pub(super) fn runs(cx: &mut Cx<'_>, child: ChildKey) {
         }
     });
 }
-/// There is no program of these any more. One that never ran leaves what ran before it as it was.
-pub(super) fn never_ran(cx: &mut Cx<'_>, is_gone: impl Fn(&Model, ChildKey) -> bool) {
-    let begins = cx.model.harness.started.iter().filter_map(|(agent, row)| Some((*agent, row.begins.as_ref()?.child)));
-    let gone: Vec<_> = begins.filter(|(_, child)| is_gone(cx.model, *child)).map(|(agent, _)| agent).collect();
-    gone.iter().for_each(|agent| cx.model.harness.started.change(agent).expect("it was just there").begins = None);
-}
 fn is_needed(model: &Model, agent: AgentId, row: &Row) -> bool {
     row.all().any(|its| activity::is_there(model, agent) || launch::may_run(model, its.child) != MayRun::No)
 }
-/// An agent was forgotten, or a program is gone.
-pub(super) fn sweeps(cx: &mut Cx<'_>) {
+/// An agent was forgotten, or there are no programs of these any more. One that never ran leaves what ran before it as it was. (Of
+/// another one that is over by now it may still have to be heard that it ran.)
+pub(super) fn sweeps(cx: &mut Cx<'_>, gone: &[ChildKey]) {
+    cx.model.harness.started.change_each(|_, row| row.begins = row.begins.take().filter(|its| !gone.contains(&its.child)));
     let model = &*cx.model;
     let gone: Vec<_> = model.harness.started.iter().filter(|(agent, row)| !is_needed(model, **agent, row)).map(|(agent, _)| *agent).collect();
     gone.iter().for_each(|agent| drop(cx.model.harness.started.remove(agent)));

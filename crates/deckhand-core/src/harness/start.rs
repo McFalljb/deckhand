@@ -15,7 +15,7 @@
 //! | the account isn't there | `not_found` |
 //! | a newer Deckhand has written a record of this agent | `core_outdated` |
 //! | somebody else has the conversation, or may have it: `started` | `still_running`, `busy` |
-//! | what was looked for was something else: its conversation is another one by now, say | `stale` |
+//! | what was looked for was something else: its conversation, or its own last program, is another one by now | `stale` |
 //! | its program isn't there, or too old | `not_installed`. If it couldn't be looked for everywhere, `busy` |
 //! | the conversation isn't on the disk | `gone`. If it couldn't be looked for everywhere, why |
 //! | it may not be there | as `policy` says it |
@@ -24,7 +24,7 @@
 //! | the holder can't now | as `launch` says it |
 //!
 //! **One agent starts again** in the same way, with `restarts` in the step: its old program is ended first, as two would write into one
-//! conversation. So nothing is ended before all of that was asked. Once it is gone (`launch::News::Gone`), it looks again and starts.
+//! conversation. So nothing is ended before all of that was asked.
 
 use std::{fmt, time::Duration};
 
@@ -179,6 +179,8 @@ pub struct Looks {
     pub(super) conversation: Option<ConversationId>,
     /// The folders on the user's `PATH`.
     pub(super) path: Vec<Place>,
+    /// The agent's own last program, and the conversation that it was in.
+    pub(super) own: Option<(ChildKey, Option<ConversationId>)>,
 }
 impl Looks {
     fn of(model: &Model, wish: &Wish, Asked { adapter, account, .. }: &Asked) -> Result<Self, Refusal> {
@@ -187,7 +189,8 @@ impl Looks {
         let path = launch::users_have(model, "PATH").ok_or_else(|| not_now("Deckhand doesn't know the environment of your shell yet."))?;
         let path = path.split(':').filter_map(|folder| Place::new(folder).ok()).collect();
         let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
-        Ok(Self { harness: wish.harness.clone(), home, conversation, path })
+        let own = model.harness.started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
+        Ok(Self { harness: wish.harness.clone(), home, conversation, path, own })
     }
 }
 impl Work for Looks {
@@ -256,7 +259,12 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     if others.own.is_some() {
         return Err(still_ending());
     }
-    others.doubts.into_iter().for_each(|(child, _)| launch::given_up(cx, child));
+    // (whoever agreed to go on beside somebody else's program agreed to nothing else)
+    for (child, doubt) in others.doubts {
+        if doubt == Doubt::Own || launch::is_lost(cx.model, child) {
+            launch::given_up(cx, child);
+        }
+    }
     policy::begins(cx, agent, Origin::new(wish.by.clone(), wish.project, own.confinement, own.shell))?;
     let mut title = wish.title.clone();
     activity::known(cx, agent, |its| title = title.take().or(its.title.clone()));
@@ -292,8 +300,10 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     cx.model.harness.started.insert(agent, Row { runs, begins: Some(its) });
     Ok(Begun { child, warnings, prompt: wish.prompt.clone().filter(|_| !is_given) })
 }
-/// **Ends the agent's program so that it can start again like this,** and only if it could: everything is asked that `start` asks. The
-/// program that ends. `None`: none runs, and `start` can do it now.
+/// **Ends the agent's program so that it can start again like this,** and only if it could: everything is asked that `start` asks.
+/// It is for the program that was there when it was looked for, in the conversation that it was in: if either is another one by now, it
+/// is `stale`. `Some`: this one ends. **Once it is gone (`launch::News::Gone`), look anew,** and then `start`. `None`: none runs, and
+/// `start` can do it now.
 pub fn restarts(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Option<ChildKey>, Refusal> {
     let fresh = fresh(cx);
     let Planned { plan, asked, .. } = plan(&cx.see(), wish, saw, &fresh)?;

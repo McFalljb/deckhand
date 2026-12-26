@@ -76,15 +76,15 @@ fn what_the_holder_says_is_news() {
     desk.holder(|holder| [holder.reads().unwrap(), holder.reads().unwrap(), vec![holder.turns_away(Code::NoRoom)]].concat());
     assert_eq!(desk.there.0.borrow().holder.starting(), [key(1), key(2)]);
     desk.holder(|holder| vec![holder.starts(key(1)), holder.fails(key(2), Step::Program, 2), vec![9; 40], holder.ends(key(1), Some(3))]);
-    let ran = Fate::Ran(io::ProcessId { pid: 1000, started: 1 });
+    let ran = io::ProcessId { pid: 1000, started: 1 };
     let all = [
         terminal::News::Attached { holder: Instance([1; 16]), children: vec![] },
         terminal::News::Started { child: key(1), fate: Fate::Starting },
         terminal::News::Started { child: key(2), fate: Fate::Starting },
         terminal::News::Refused { child: key(3), code: Code::NoRoom },
-        terminal::News::Started { child: key(1), fate: ran },
+        terminal::News::Started { child: key(1), fate: Fate::Ran(ran) },
         terminal::News::Started { child: key(2), fate: Fate::Failed { step: Step::Program, errno: 2 } },
-        terminal::News::Started { child: key(1), fate: ran },
+        terminal::News::Started { child: key(1), fate: Fate::Ended(ran) },
         terminal::News::Exited { child: key(1), exit: Some(deckhand_protocol::activity::Exit::Code(3)) },
     ];
     assert_eq!(heard(&desk), all.map(|news| format!("{news:?}")));
@@ -106,7 +106,7 @@ fn a_new_link_brings_all_that_there_is() {
     desk.there.0.borrow_mut().holder.ends(key(1), None);
     desk.does(|cx| cx.model.probe.forget("holder"));
     desk.attaches();
-    let ran = Fate::Ran(io::ProcessId { pid: 1000, started: 1 });
+    let ran = Fate::Ended(io::ProcessId { pid: 1000, started: 1 });
     let all = [
         terminal::News::Attached { holder: Instance([1; 16]), children: vec![(key(1), Kind::Terminal, ran), (key(2), Kind::Terminal, Fate::Starting)] },
         terminal::News::Exited { child: key(1), exit: None },

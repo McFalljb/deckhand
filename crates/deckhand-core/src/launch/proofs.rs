@@ -780,7 +780,8 @@ fn a_program_is_ended_and_its_owner_keeps_what_it_printed() {
         assert_eq!((may_run(desk.model(), child), ending(&desk)), (MayRun::No, (1, 0, 0)), "{way:?}");
     }
 }
-/// An older core can't read what a newer one has written down of it. So it can't tell, and the user can go on.
+/// An older core can't read what a newer one has written down of it. So it can't tell, as long as the holder has it and doesn't say that
+/// it is over. Of one that nobody has any more, nobody ever will.
 #[test]
 fn of_a_record_that_cant_be_read_nobody_knows() {
     let mut desk = desk();
@@ -792,11 +793,20 @@ fn of_a_record_that_cant_be_read_nobody_knows() {
     desk.restart(Ends::Killed);
     desk.attaches();
     desk.does(|cx| given_up(cx, ChildKey::new(77).unwrap()));
-    assert_eq!(children.map(|child| may_run(desk.model(), child)), [MayRun::NobodyKnows; 2]);
-    desk.does(|cx| children.into_iter().for_each(|child| given_up(cx, child)));
-    assert_eq!(children.map(|child| may_run(desk.model(), child)), [MayRun::No; 2]);
+    assert_eq!(children.map(|child| (may_run(desk.model(), child), is_lost(desk.model(), child))), [(MayRun::NobodyKnows, false), (MayRun::NobodyKnows, true)]);
+    desk.does(|cx| given_up(cx, children[1]));
     desk.holder(|holder| holder.reads_all());
-    assert!(desk.there.0.borrow().holder.ran.iter().all(|it| !it.runs) && !children.iter().any(|child| is_written(&desk, *child)));
+    assert_eq!(children.map(|child| (may_run(desk.model(), child), is_written(&desk, child))), [(MayRun::NobodyKnows, true), (MayRun::No, false)]);
+    let gone = |desk: &Desk| crate::probe::gone(desk.model()).filter(|child| *child == children[0]).count();
+    for _ in 0..2 {
+        // (its record stays, for the core that can read it)
+        if desk.there.0.borrow().holder.running().contains(&children[0]) {
+            desk.holder(|holder| vec![holder.ends(children[0], Some(0))]);
+        }
+        assert_eq!((may_run(desk.model(), children[0]), gone(&desk), is_written(&desk, children[0])), (MayRun::No, 1, true));
+        desk.cuts(0);
+        desk.attaches();
+    }
 }
 /// How many jobs that end a program have begun, how many of them aren't over, and how many programs are still to be ended.
 fn ending(desk: &Desk) -> (usize, usize, usize) {
@@ -947,4 +957,50 @@ fn an_unreadable_starts_row_with_not_said_to_end_is_not_stuck_running() {
     desk.later(Duration::from_secs(60));
     desk.holder(|holder| holder.reads_all());
     assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+}
+
+#[test]
+fn unreadable_is_not_ownerless_when_the_holder_lists_a_starting_child() {
+    let mut desk = desk();
+    let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+    desk.holder(|holder| holder.reads().unwrap());
+    desk.does(|cx| end(cx, child));
+    desk.there.0.borrow_mut().store.insert(("starts".into(), child.get().to_string()), r#"{"ghost":1}"#.into());
+    desk.restart(Ends::Killed);
+    desk.attaches();
+
+    assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+    assert!(!desk.there.0.borrow().holder.on_its_way().contains(&Asked::Release(child)));
+    desk.holder(|holder| holder.reads_all());
+    assert!(desk.there.0.borrow().holder.starting().contains(&child));
+    desk.holder(|holder| vec![holder.starts(child)]);
+    desk.later(Duration::from_secs(10));
+    desk.works("End(");
+    assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+    desk.does(|cx| given_up(cx, child));
+    assert_eq!(may_run(desk.model(), child), MayRun::No);
+}
+
+#[test]
+fn a_lost_release_of_an_ended_or_failed_child_does_not_repeat_gone() {
+    for failed in [false, true] {
+        let mut desk = desk();
+        let child = begins(&mut desk, 1, plan(Speaker::Script)).unwrap();
+        desk.holder(|holder| holder.reads_all());
+        if failed {
+            desk.holder(|holder| vec![holder.fails(child, At::Program, 2)]);
+        } else {
+            desk.holder(|holder| vec![holder.starts(child)]);
+            desk.holder(|holder| vec![holder.ends(child, Some(0))]);
+        }
+        let count = |desk: &Desk| crate::probe::gone(desk.model()).filter(|key| *key == child).count();
+        assert_eq!(count(&desk), 1);
+        assert!(desk.there.0.borrow().holder.on_its_way().contains(&Asked::Release(child)));
+        desk.cuts(0);
+        desk.attaches();
+        assert_eq!(may_run(desk.model(), child), MayRun::No);
+        assert_eq!(count(&desk), 1, "failed: {failed}");
+        desk.holder(|holder| holder.reads_all());
+        assert_eq!(count(&desk), 1);
+    }
 }

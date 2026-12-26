@@ -3,8 +3,8 @@
 //! As in `launch/proofs/orders.rs`, whose `search` this is: from each state that was found, every step is tried once, and **what there is
 //! to judge by comes from the made-up holder and system alone.** They know which programs run, and in which conversation each really is:
 //! as it was started, or where its harness has led it since. So no two write into one, unless the user has agreed to that very program,
-//! or a harness led one to the other by itself. And once nothing can run, everybody can go on with it. The programs have no terminal:
-//! these outlive their holder.
+//! or a harness led one to the other by itself. Whoever agrees agrees to nothing else: somebody else's program goes on, and the next one
+//! is asked, too. And once nothing can run, everybody can go on with it. The programs have no terminal: these outlive their holder.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -65,12 +65,17 @@ struct Seen {
     tabs: [Option<u64>; 2],
     agents: u64,
     children: Vec<ChildKey>,
+    /// The agent of each.
+    whose: BTreeMap<ChildKey, u64>,
     /// Where each is, whoever knows of it.
     writes: BTreeMap<ChildKey, &'static str>,
     /// Two that the user agreed to, or that a harness has led together. The later first.
     may: BTreeSet<(ChildKey, ChildKey)>,
-    /// Those that the user agreed not to know of. And those that nobody can know of: an older store lacks them, and so does the holder.
+    /// Those that the user agreed to and that nobody is asked about any more: an earlier one of the agent's own, or one that no start
+    /// names and that the holder doesn't have.
     given_up: BTreeSet<ChildKey>,
+    /// Those that nobody can know of: an older store lacks them, and so does the holder.
+    lost: BTreeSet<ChildKey>,
     /// Of whom the store can't say any more where they are, until they say it themselves.
     is_old: BTreeSet<ChildKey>,
     /// The same, for as long as the row is there that says it.
@@ -85,9 +90,11 @@ impl Seen {
             tabs: [None; 2],
             agents: 0,
             children: vec![],
+            whose: BTreeMap::new(),
             writes: BTreeMap::new(),
             may: BTreeSet::new(),
             given_up: BTreeSet::new(),
+            lost: BTreeSet::new(),
             is_old: BTreeSet::new(),
             unread: BTreeSet::new(),
             holder_died: false,
@@ -99,10 +106,17 @@ impl Seen {
     }
     fn running(&self) -> Vec<ChildKey> {
         let world = self.desk.there.0.borrow();
-        world.holder.ran.iter().filter(|it| it.runs && !self.given_up.contains(&it.key)).map(|it| it.key).collect()
+        world.holder.ran.iter().filter(|it| it.runs && !self.lost.contains(&it.key)).map(|it| it.key).collect()
+    }
+    /// What the store says of this child, and whether the holder is told to let go of it.
+    fn left_of(&self, child: ChildKey) -> [Option<String>; 3] {
+        let world = self.desk.there.0.borrow();
+        let row = |table: &str| world.store.get(&(table.into(), child.get().to_string())).cloned();
+        let is_let_go = world.holder.on_its_way().contains(&Asked::Release(child));
+        [row("starts"), row("to_end"), is_let_go.then(String::new)]
     }
     /// The agent that runs with this child, as the core knows it.
-    fn whose(&self, child: ChildKey) -> Option<AgentId> {
+    fn known(&self, child: ChildKey) -> Option<AgentId> {
         self.desk.model().harness.started.iter().find(|(_, row)| [&row.runs, &row.begins].into_iter().flatten().any(|its| its.child == child)).map(|(agent, _)| *agent)
     }
     fn wish(&self, tab: usize) -> Wish {
@@ -126,6 +140,12 @@ impl Seen {
         }
         let nobody_knows: Vec<_> = it.warned.iter().copied().filter(|child| launch::may_run(self.desk.model(), *child) == MayRun::NobodyKnows).collect();
         let copy = self.desk.there.0.borrow().store.clone();
+        let its = it.agent.local.get();
+        let (given_up, stay): (Vec<_>, Vec<_>) = it.warned.iter().map(|old| (*old, self.left_of(*old))).partition(|(old, [start, ..])| {
+            let holder = &self.desk.there.0.borrow().holder;
+            let has_it = [holder.starting(), holder.running(), holder.over()].concat().contains(old);
+            nobody_knows.contains(old) && if start.is_some() { self.whose[old] == its } else { !has_it }
+        });
         match starts(&mut self.desk, &it) {
             Ok(begun) => {
                 assert!(agrees || !is_asked, "nobody was asked");
@@ -134,8 +154,12 @@ impl Seen {
                 }
                 self.desk.there.0.borrow_mut().copy = Some(copy);
                 self.may.extend(it.warned.iter().map(|old| (begun.child, *old)));
-                self.given_up.extend(nobody_knows);
-                let its = it.agent.local.get();
+                self.given_up.extend(given_up.iter().map(|it| it.0));
+                for (old, before) in stay {
+                    assert_eq!(self.left_of(old), before, "whoever agrees to go on beside a program agrees to nothing else");
+                    self.came.insert("somebody else's program goes on");
+                }
+                self.whose.insert(begun.child, its);
                 (self.agents, self.tabs[tab - 1]) = (self.agents.max(its), Some(its));
                 self.children.push(begun.child);
                 self.writes.insert(begun.child, ONE);
@@ -168,7 +192,7 @@ impl Seen {
         };
         let lost: Vec<_> = self.is_old.iter().filter(|child| !is_known(child)).copied().collect();
         drop(world);
-        self.given_up.extend(lost);
+        self.lost.extend(lost);
     }
 }
 impl World for Seen {
@@ -187,7 +211,7 @@ impl World for Seen {
             IsOver(n) => runs(n),
             IsSeen(n) => is_one_of(holder.unsaid(), n),
             // (one that the core has let go of, or doesn't know to run yet, can't say it, and that is over in a moment)
-            Resumes(n) => runs(n) && (launch::runs_now(self.desk.model(), self.children[n]) || self.whose(self.children[n]).is_none()),
+            Resumes(n) => runs(n) && (launch::runs_now(self.desk.model(), self.children[n]) || self.known(self.children[n]).is_none()),
             LinkGoes(arrive) => holder.linked && arrive <= holder.unread(),
             LinkComes => !holder.linked,
             Works => !world.jobs.is_empty(),
@@ -206,7 +230,7 @@ impl World for Seen {
             Agrees(n) => return self.asks_for(n, true),
             Ends(n) => {
                 let it = agree(&self.desk, &self.wish(n));
-                return self.desk.tries(|cx| restarts(cx, &it, &saw(2, &it))).is_ok();
+                return self.desk.tries(|cx| again(cx, &it)).is_ok();
             }
             Closes(n) => {
                 let its = self.tabs[n - 1].take().expect("just seen");
@@ -237,7 +261,7 @@ impl World for Seen {
                 self.writes.insert(child, to);
                 let there: Vec<_> = self.children.iter().filter(|other| **other != child && self.writes[other] == to).copied().collect();
                 self.may.extend(there.into_iter().flat_map(|other| [(child, other), (other, child)]));
-                if let Some(its) = self.whose(child) {
+                if let Some(its) = self.known(child) {
                     self.copies();
                     says(&mut self.desk, its.local.get(), child, to);
                     self.is_old.remove(&child);
@@ -286,10 +310,11 @@ impl World for Seen {
         let running = self.running();
         for (n, one) in running.iter().enumerate() {
             for other in &running[..n] {
-                let is_so = self.writes[one] != self.writes[other] || self.may.contains(&(*one, *other)) || self.may.contains(&(*other, *one));
+                let is_agreed = self.may.contains(&(*one, *other)) || self.may.contains(&(*other, *one));
+                let is_so = self.writes[one] != self.writes[other] || is_agreed || self.given_up.contains(one) || self.given_up.contains(other);
                 assert!(is_so, "two programs write into one conversation, and nobody agreed to that");
             }
-            assert!(self.is_old.contains(one) || launch::may_run(self.desk.model(), *one) != MayRun::No, "it writes, and is said to be gone");
+            assert!(self.is_old.contains(one) || self.given_up.contains(one) || launch::may_run(self.desk.model(), *one) != MayRun::No, "it writes, and is said to be gone");
         }
     }
     /// Whoever wants the conversation gets it, or hears of the one that has it. And once nothing runs any more, everybody gets it.
@@ -305,7 +330,8 @@ impl World for Seen {
                 self.holds(*then);
             }
         }
-        let (running, model) = (self.running(), self.desk.model());
+        let (mut running, model) = (self.running(), self.desk.model());
+        running.retain(|child| !self.given_up.contains(child));
         let nobody_says_where = |child: &ChildKey| self.is_old.contains(child) || self.unread.contains(child);
         let has_it = |child: &&ChildKey| self.writes[child] == ONE && !nobody_says_where(child) && launch::may_run(model, **child) == MayRun::Yes;
         let it = Wish { size: None, ..wish(9, goes_on(ONE)) };
@@ -348,7 +374,7 @@ impl World for Seen {
         let next = self.desk.core.next_deadline().map(|at| at.0.saturating_sub(world.now * 1_000_000));
         let mut state = [
             model.engine.epoch().to_string(),
-            format!("{:?} {:?} {} {next:?}", self.tabs, self.given_up, self.holder_died),
+            format!("{:?} {:?} {:?} {:?} {} {next:?}", self.tabs, self.whose, self.given_up, self.lost, self.holder_died),
             format!("{:?} {:?} {:?} {:?}", self.writes, self.may, self.is_old, self.unread),
             format!("{:?}", self.children.iter().map(|child| launch::may_run(model, *child)).collect::<Vec<_>>()),
             format!("{:?} {} {:?} {:?}", holder.instance(), holder.linked, holder.on_its_way(), holder.unsaid()),
@@ -375,6 +401,7 @@ fn finds(first: &[Then], steps: &[Then], deep: usize, never: &[&str]) {
         "it is still ending, or nobody knows",
         "nobody will ever know",
         "the user goes on without knowing",
+        "somebody else's program goes on",
         "a harness leads it elsewhere",
         "an older store is put back",
         "its own row can't be read",

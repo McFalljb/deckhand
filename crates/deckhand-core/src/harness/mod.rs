@@ -45,8 +45,9 @@ pub enum News {}
 impl Domain for Harnesses {
     /// (Of a program from before the machine was started anew it is certain only now.)
     fn start(cx: &mut Cx<'_>) {
-        started::never_ran(cx, |model, child| launch::may_run(model, child) == launch::MayRun::No);
-        started::sweeps(cx);
+        let begins = cx.model.harness.started.iter().filter_map(|(_, row)| Some(row.begins.as_ref()?.child));
+        let gone: Vec<_> = begins.filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
+        started::sweeps(cx, &gone);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         match news {
@@ -56,11 +57,8 @@ impl Domain for Harnesses {
                 }
             }
             model::News::Launches(launch::News::Runs { child, .. }) => started::runs(cx, *child),
-            model::News::Launches(launch::News::Gone(gone)) => {
-                started::never_ran(cx, |_, child| child == *gone);
-                started::sweeps(cx);
-            }
-            model::News::Activity(activity::News::Gone(_)) => started::sweeps(cx),
+            model::News::Launches(launch::News::Gone(gone)) => started::sweeps(cx, &[*gone]),
+            model::News::Activity(activity::News::Gone(_)) => started::sweeps(cx, &[]),
             _ => {}
         }
     }

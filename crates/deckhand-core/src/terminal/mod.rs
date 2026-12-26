@@ -52,10 +52,14 @@ pub enum News {
 pub enum Fate {
     /// Nobody knows yet whether it runs.
     Starting,
-    /// It runs, or did.
     Ran(ProcessId),
+    /// It ran, and `Exited` follows.
+    Ended(ProcessId),
     /// It is certain that it never ran. `errno`: the system's reason.
-    Failed { step: Step, errno: i32 },
+    Failed {
+        step: Step,
+        errno: i32,
+    },
 }
 impl Domain for Terminals {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
@@ -116,7 +120,8 @@ fn fate(record: &ChildRecord) -> Fate {
         Process::Failed { step, errno } => Fate::Failed { step, errno },
         Process::Running | Process::Ended { .. } => {
             let program = record.program.expect("one that ran has its process: `ChildRecord::check`");
-            Fate::Ran(ProcessId { pid: program.pid.unsigned_abs(), started: program.born })
+            let fate = if record.process == Process::Running { Fate::Ran } else { Fate::Ended };
+            fate(ProcessId { pid: program.pid.unsigned_abs(), started: program.born })
         }
     }
 }

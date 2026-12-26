@@ -66,6 +66,10 @@ state! {
         to_end: Kept<ChildKey, to_end::ToEnd> = "to_end",
         /// How it stands with each of those.
         endings: Live<ChildKey, to_end::Ending>,
+        /// Those whose start can't be read, and that the holder has: by its last list.
+        held: Live<(), BTreeSet<ChildKey>>,
+        /// Those with a row that can't be read, and of which the holder has said that they are over, or never ran.
+        over: Live<ChildKey, ()>,
         /// The user's environment: `users_environment`.
         users: Live<(), Arc<UsersOwn>>,
     }
@@ -85,7 +89,7 @@ pub struct Start {
     boot: Option<String>,
     /// Who it is: an agent writes into a conversation. `None`: an older core didn't say.
     #[serde(default)]
-    speaker: Option<Speaker>,
+    pub speaker: Option<Speaker>,
     /// Its token, by what names that. An agent's rights aren't here: `policy` is asked for them each time.
     token: Option<Sha256>,
 }
@@ -258,6 +262,7 @@ fn prepares(cx: &Cx<'_>, plan: LaunchPlan, token: Option<String>) -> Result<(Ins
 /// (Not of a service: its lock says that.)
 pub fn may_run(model: &Model, child: ChildKey) -> MayRun {
     match written(model, child) {
+        _ if model.launch.over.get(&child).is_some() => MayRun::No,
         (Some(Err(Unread)), _) | (_, Some(Err(Unread))) => MayRun::NobodyKnows,
         (_, Some(Ok(_))) if model.launch.endings.get(&child) == Some(&to_end::Ending::NobodyKnows) => MayRun::NobodyKnows,
         (_, Some(Ok(_))) => MayRun::Yes,
@@ -267,7 +272,12 @@ pub fn may_run(model: &Model, child: ChildKey) -> MayRun {
 }
 /// Its owner has it, it runs, and nobody ends it: so it can be told something.
 pub fn runs_now(model: &Model, child: ChildKey) -> bool {
-    matches!(written(model, child), (Some(Ok(Start { how: How::Runs(_), .. })), None))
+    matches!(written(model, child), (Some(Ok(Start { how: How::Runs(_), boot: Some(boot), .. })), None) if boot == model.engine.boot())
+}
+/// **Nobody can ever say what becomes of it:** no start of it can be read, and the holder that is attached doesn't have it.
+pub fn is_lost(model: &Model, child: ChildKey) -> bool {
+    let is_held = model.launch.held.get(&()).is_some_and(|held| held.contains(&child));
+    model.launch.get(child).is_none() && model.terminal.holder().is_some() && !is_held
 }
 /// **Every program that may still run, but for those that are certainly no agent's.** With its agent, if that is known: of one that no
 /// start names, or whose row can't be read, it isn't.
@@ -301,8 +311,9 @@ pub fn end(cx: &mut Cx<'_>, child: ChildKey) {
         to_end::ends(cx, child, &start, Duration::ZERO);
     }
 }
-/// The user goes on without knowing whether it still runs. Of anything else nothing is given up. (If it runs after all, it is ended:
-/// by a holder that has it, or by what its own record says.)
+/// The user goes on without knowing whether it still runs, and nobody is asked again: what can't be read of it goes, and if its start
+/// says which process it is, that is ended. **Only for an earlier program of whoever goes on, and for one that `is_lost`:** whoever goes
+/// on beside somebody else's program agrees to nothing else.
 pub fn given_up(cx: &mut Cx<'_>, child: ChildKey) {
     if may_run(cx.model, child) == MayRun::NobodyKnows {
         settles(cx, child, |cx| {
@@ -311,11 +322,7 @@ pub fn given_up(cx: &mut Cx<'_>, child: ChildKey) {
             cx.model.launch.starts.let_go_of(is_it);
             to_end::forget(cx, child);
         });
-        if cx.model.launch.get(child).is_some() {
-            end(cx, child);
-        } else if cx.model.terminal.holder().is_some() {
-            cx.release_child(Sole(()), child);
-        }
+        end(cx, child);
     }
 }
 /// Whoever it was for doesn't want it any more: in the unit in which that goes. If it runs, it is ended, also if no holder is
@@ -386,6 +393,9 @@ impl Domain for Launches {
             T::Started { child, fate } => {
                 answered(cx, *child, *fate);
                 to_end::said(cx, *child, *fate);
+                if let terminal::Fate::Failed { .. } = fate {
+                    is_over(cx, *child);
+                }
             }
             // (what it refuses of a child that it has is about that, and can come before it says that it has it)
             T::Refused { child, code } if why::is_of_a_start(*code) && cx.model.launch.get(*child).is_some_and(|start| start.how == How::Sent) => {
@@ -395,6 +405,7 @@ impl Domain for Launches {
             T::Exited { child, exit } => {
                 over(cx, *child, *exit);
                 to_end::gone(cx, *child);
+                is_over(cx, *child);
             }
             T::HolderGone => to_end::holder_gone(cx),
             T::Refused { .. } | T::HolderHasRoom => {}
@@ -416,13 +427,18 @@ fn settle(cx: &mut Cx<'_>, holder: Instance, all: &[(ChildKey, Kind, terminal::F
     let children: BTreeMap<_, _> = all.iter().map(|(child, _, fate)| (*child, *fate)).collect();
     let starts: BTreeMap<_, _> = cx.model.launch.starts.iter().map(|(child, start)| (*child, start.clone())).collect();
     let epoch = Some(cx.model.engine.epoch());
+    let held = children.keys().copied().filter(|child| matches!(written(cx.model, *child).0, Some(Err(Unread)))).collect();
+    cx.model.launch.held.insert((), held);
     for (child, kind, fate) in all {
         // (nobody here knows of it: its tab has closed, or an older store was put back)
         if written(cx.model, *child).0.is_none() {
             cx.release_child(Sole(()), *child);
-            if *kind != Kind::Service && !matches!(fate, terminal::Fate::Failed { .. }) {
+            if *kind != Kind::Service && matches!(fate, terminal::Fate::Starting | terminal::Fate::Ran(_)) {
                 to_end::nobodys(cx, *child, holder);
             }
+        }
+        if let terminal::Fate::Failed { .. } = fate {
+            is_over(cx, *child);
         }
     }
     for (child, start) in starts {
@@ -454,7 +470,7 @@ fn answered(cx: &mut Cx<'_>, child: ChildKey, fate: terminal::Fate) {
     let Some(start) = cx.model.launch.get(child) else { return };
     match (start.how, fate) {
         (How::Sent, Fate::Starting) => drop(goes_on(cx, child, How::Starts)),
-        (How::Sent | How::Starts, Fate::Ran(program)) => runs(cx, child, program),
+        (How::Sent | How::Starts, Fate::Ran(program) | Fate::Ended(program)) => runs(cx, child, program),
         (How::Sent | How::Starts, Fate::Failed { step, errno }) => {
             failed(cx, child, why::failed(step, errno));
             cx.release_child(Sole(()), child);
@@ -491,4 +507,10 @@ fn over(cx: &mut Cx<'_>, child: ChildKey, exit: Option<Exit>) {
         token.iter().for_each(|token| tokens::take_back(cx, token));
         cx.tell(News::Over { child, owner, exit });
     });
+}
+/// Its holder says that there is no program of it any more. That holds whatever can't be read.
+fn is_over(cx: &mut Cx<'_>, child: ChildKey) {
+    if let (Some(Err(Unread)), _) | (_, Some(Err(Unread))) = written(cx.model, child) {
+        settles(cx, child, |cx| _ = cx.model.launch.over.insert(child, ()));
+    }
 }

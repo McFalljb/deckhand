@@ -73,7 +73,7 @@ pub enum Ending {
     Asked,
     /// A worker is at it, or it is in the queue for one. Only its end leads back to `Waits`.
     AtIt,
-    /// Its holder will say what became of it.
+    /// Its holder will say what became of it: also of one that a worker has ended, as long as its start says that it runs.
     NotSaid,
     /// Its holder is gone. Nobody will ever say it.
     NobodyKnows,
@@ -142,7 +142,7 @@ pub(super) fn said(cx: &mut Cx<'_>, child: ChildKey, fate: Fate) {
     match fate {
         Fate::Starting => {}
         Fate::Failed { .. } => gone(cx, child),
-        Fate::Ran(program) => {
+        Fate::Ran(program) | Fate::Ended(program) => {
             // (one that has an owner was only to end: nobody has told the holder to let go of it)
             let is_let_go = written(cx.model, child).0.is_none();
             let which = Which::Is { program, boot: Some(cx.model.engine.boot().into()) };
@@ -234,7 +234,7 @@ pub(super) fn check(model: &Model) {
     let linked = model.terminal.holder();
     for ((child, ToEnd { which, .. }), (_, ending)) in to_end.iter().zip(endings.iter()) {
         let is_so = match (which, ending) {
-            (Which::Is { boot, .. }, ending) => boot.as_deref() == Some(model.engine.boot()) && matches!(ending, Ending::Waits(_) | Ending::AtIt),
+            (Which::Is { boot, .. }, ending) => boot.as_deref() == Some(model.engine.boot()) && matches!(ending, Ending::Waits(_) | Ending::AtIt | Ending::NotSaid),
             (Which::NotSaid { holder, .. }, Ending::Waits(_) | Ending::Asked) => linked.is_some() && linked == *holder,
             (Which::NotSaid { holder, .. }, Ending::NotSaid) => linked.is_none() || linked == *holder,
             (Which::NotSaid { holder, .. }, Ending::NobodyKnows) => linked.is_none() || linked != *holder,
@@ -263,11 +263,12 @@ impl Step for Ended {
     type Came = ();
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        match came {
-            Ok(()) => gone(cx, self.0),
+        match (came, written(cx.model, self.0).0) {
             // (its holder can have said meanwhile that it has ended)
-            Err(_) if cx.model.launch.to_end.get(&self.0).is_none() => {}
-            Err(_) => waits(cx, self.0, AGAIN),
+            _ if cx.model.launch.to_end.get(&self.0).is_none() => {}
+            (Ok(()), None | Some(Ok(Start { how: How::Over(_), .. }))) => gone(cx, self.0),
+            (Ok(()), Some(_)) => stands(cx, self.0, Ending::NotSaid),
+            (Err(_), _) => waits(cx, self.0, AGAIN),
         }
         Ok(Done {}.into())
     }

@@ -565,6 +565,15 @@ fn no_project_that_went_is_forgotten() {
     builds(&mut desk);
     let owners: BTreeMap<_, _> = look(&desk, |index| listed(index, &Sees::everything()).into_iter().map(|it| (it.conversation, it.owner)).collect());
     assert_eq!(owners, [("c1".into(), project("/w/store")), ("c2".into(), project("/w/mall"))].into());
+
+    // Nor is a rebuild that somebody asks for while a step takes the chats of one along. (nobody can read the first chat any more, so
+    // it is only there if the old index is)
+    disk(&desk).mode("/a/projects/1", 0);
+    desk.does(|cx| go_along(cx, &[(at("/w/mall"), at("/w/shop"))]));
+    assert!(desk.is_at_work("Build"));
+    desk.does(|cx| looks(cx, true));
+    builds(&mut desk);
+    assert_eq!(names(&desk, &Sees::everything()), ["c2"]);
 }
 
 #[test]

@@ -318,7 +318,7 @@ fn v1s_changed_profiles_come_to_the_same() {
         tools: these(&["read", "search", "edit", "web"]),
         without_tools: some(&["write"]),
         mcp_servers: some(&["blender"]),
-        timeout_ms: 45_000.try_into().ok(),
+        timeout_ms: Some(45_000.into()),
         ..ProfileFields::default()
     };
     let has: Vec<_> = ALL.into_iter().filter(|name| !WEB[1..].contains(name)).collect();
@@ -356,7 +356,7 @@ fn deckhands_own_four_are_as_their_templates_say_and_what_was_asked_for_comes_fi
         let mine = given(role, false, &ProfileFields::default(), &Wants::default());
         assert_eq!((mine.thinking, mine.bounds, mine.tools.only), (None, Bounds::none(), None), "{role}");
     }
-    let fields = ProfileFields { thinking: name_of("low"), model: name_of("antigravity/gemini"), timeout_ms: 2_147_483_647.try_into().ok(), ..ProfileFields::default() };
+    let fields = ProfileFields { thinking: name_of("low"), model: name_of("antigravity/gemini"), timeout_ms: Some(2_147_483_647.into()), ..ProfileFields::default() };
     let (thinking, model) = (line("max"), line("openai-codex/gpt"));
     let asked = Wants { thinking: Some(&thinking), model: Some(&model), ..Wants::default() };
     let (its, others) = (given("worker", true, &fields, &Wants::default()), given("worker", true, &fields, &asked));

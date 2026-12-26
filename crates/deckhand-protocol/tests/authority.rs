@@ -8,7 +8,7 @@ use std::{
 
 use deckhand_protocol::{
     agent::Confinement,
-    authority::{About, AcceptToken, Agents, Asker, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, asks_first, decide, decide_losing, may_answer, offers, row, v1::Settings},
+    authority::{About, AcceptToken, Agents, Asker, Effect, Holds, InBrowser, Is, Plugins, Row, Target, Verdict, asks_first, decide, decide_losing, may_answer, offers, row},
     caller::{AgentRole, Caller},
     command::{
         CommandName::{self, *},
@@ -1418,10 +1418,9 @@ fn each_preset_lets_everybody_do_just_this() {
     }
 }
 #[test]
-fn the_presets_are_v1s_levels() {
+fn a_role_is_called_by_the_preset_that_it_has() {
     for level in Level::ALL {
         let policy = Policy::preset(*level);
-        assert_eq!(policy, Settings::level(*level).policy());
         assert_eq!(policy.level, *level);
         let mut changed = policy.clone();
         changed.roles.get_mut(&AgentRole::Atlas).unwrap().reach = Reach::OwnSession;

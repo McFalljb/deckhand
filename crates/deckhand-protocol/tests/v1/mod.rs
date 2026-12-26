@@ -9,15 +9,18 @@ use std::{
 };
 
 use deckhand_protocol::{
-    authority::{
-        About, Is, Target, row,
-        v1::{Class, Mode, Settings, Who},
-    },
+    authority::{About, Is, Target, row},
     command::CommandName,
     plugin::PluginCapability,
     policy::{Decision, Level, Reach},
 };
 use serde_json::{Value, json};
+
+/// What the import makes of v1's settings.
+#[path = "../../../deckhand-serve/src/import_v1/rights.rs"]
+#[allow(dead_code, reason = "the core's tests read the rest")]
+pub mod rights;
+use rights::{Class, Mode, Settings, Who};
 
 pub fn read(path: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../deckhand-protocol").join(path);

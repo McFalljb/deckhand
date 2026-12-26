@@ -100,7 +100,7 @@
       "type": "object"
     },
     "Act": {
-      "description": "A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.",
+      "description": "A kind of change that can need a yes of its own, whatever the area.",
       "oneOf": [
         {
           "enum": [

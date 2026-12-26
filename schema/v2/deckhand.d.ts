@@ -56,7 +56,7 @@ declare module "deckhand" {
    */
   export type AccountRow = { harness: HarnessId, account: AccountName, is_default: boolean, can_remove: boolean, signed_in?: boolean, method?: Line, models?: number, folder?: OnlyHere<HostPath>, problem?: Line, };
   /**
-   * A kind of change that can need a yes of its own, whatever the area. The first eight are v1's.
+   * A kind of change that can need a yes of its own, whatever the area.
    */
   export type Act = "close_tab" | "restart_agent" | "change_settings" | "quit" | "delete" | "write_files" | "open_link" | "write_library" | "write_note" | "curate_notes" | "write_skill" | "customise" | "message_agent";
   /**

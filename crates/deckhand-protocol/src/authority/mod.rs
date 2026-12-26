@@ -14,7 +14,6 @@
 //! v1 for that are listed with the part that owns each, in `tests/v1/refuses.txt`.
 
 mod table;
-pub mod v1;
 
 use crate::{
     agent::Confinement,

@@ -9,16 +9,20 @@
 //! | what an answer looks like, a page at a time | [`show`] |
 //! | a picture that the core has put into a file | [`pictures`] |
 //! | `deckhand mcp`, which a harness runs | [`mcp`] |
+//! | `deckhand hook`, which it runs when something happens in it | [`hooks`] |
+//! | `deckhand statusline`, which Claude Code runs for its footer | [`statusline`] |
 //!
 //! Which commands there are is said in `deckhand_protocol::catalogue`, and nowhere here.
 
 mod ask;
 mod edge;
 mod help;
+mod hooks;
 mod mcp;
 mod pictures;
 mod run;
 mod show;
+mod statusline;
 
 use std::{env, process::ExitCode};
 

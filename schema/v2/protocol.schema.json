@@ -23710,9 +23710,13 @@
         },
         {
           "additionalProperties": false,
+          "description": "`automatic`: left out if nobody said whether the user wanted it.",
           "properties": {
             "automatic": {
-              "type": "boolean"
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "fact": {
               "const": "compacted",
@@ -23720,8 +23724,7 @@
             }
           },
           "required": [
-            "fact",
-            "automatic"
+            "fact"
           ],
           "type": "object"
         },

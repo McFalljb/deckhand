@@ -1407,7 +1407,10 @@ export type CommentTakeReply = { count: number, more: number, attachment?: Attac
  */
 export type CommentsFate = "send" | "drop";
 export type CommentsTakenFact = { attachment: AttachmentId, };
-export type CompactionFact = { automatic: boolean, };
+/**
+ * `automatic`: left out if nobody said whether the user wanted it.
+ */
+export type CompactionFact = { automatic?: boolean, };
 export type CompareWith = "disk" | "recovery" | "head";
 /**
  * What confines an agent, as its adapter knows from how it was started. Not known counts as

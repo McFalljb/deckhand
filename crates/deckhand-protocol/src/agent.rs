@@ -157,7 +157,8 @@ args! {
     /// `doing`: the same as something under way, "Fixing the build".
     pub struct Todo { text: Line, state: TodoState ; doing: Line }
     pub struct ContextFact { used: Count, window: Count }
-    pub struct CompactionFact { automatic: bool }
+    /// `automatic`: left out if nobody said whether the user wanted it.
+    pub struct CompactionFact { ; automatic: bool }
     pub struct UsageFact { ; five_hour: LimitUse, seven_day: LimitUse, spend: LimitUse, spent_usd: f64, limit_usd: f64 }
     pub struct LimitUse { percent: f64 ; resets: Wall }
     pub struct QuotaFact { ; resets: Wall, account: Line }

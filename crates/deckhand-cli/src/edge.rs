@@ -8,13 +8,14 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
+use deckhand_os::poll;
 use deckhand_protocol::{
     catalogue::{given::Edge, names::Reader},
     command::agents::ImageData,
@@ -39,6 +40,56 @@ pub fn write(to: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
     let mut to = File::from(to.try_clone_to_owned()?);
     to.write_all(bytes)?;
     to.flush()
+}
+/// The same, and it takes no longer than that. Whether all of it was taken by then.
+pub fn print_until(text: &str, until: Instant) -> bool {
+    let out = io::stdout();
+    let (text, mut done) = (cleaned(text), 0);
+    // (so much a pipe takes at once, when it says that it takes something)
+    const PIECE: usize = 512;
+    while done < text.len() {
+        let bytes = text.as_bytes();
+        match by(out.as_fd(), Wish::Write, until).and_then(|mut to| to.write(&bytes[done..bytes.len().min(done + PIECE)])) {
+            Ok(0) => return false,
+            Ok(taken) => done += taken,
+            Err(why) if is_nothing(&why) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+/// All of the input, if it has ended by then. What is too much is taken as well, and is none.
+pub fn input_until(until: Instant) -> Option<Vec<u8>> {
+    let input = io::stdin();
+    let (mut all, mut piece) = (vec![], vec![0; 64 << 10]);
+    loop {
+        match by(input.as_fd(), Wish::Read, until).and_then(|mut from| from.read(&mut piece)) {
+            Ok(0) => return Some(all).filter(|all| all.len() as u64 <= MOST),
+            Ok(more) if all.len() as u64 <= MOST => all.extend(&piece[..more]),
+            Ok(_) => {}
+            Err(why) if is_nothing(&why) => {}
+            Err(_) => return None,
+        }
+    }
+}
+#[derive(PartialEq)]
+enum Wish {
+    Read,
+    Write,
+}
+/// Once it can be read or written without a wait. An error if it can't by then.
+fn by(fd: BorrowedFd<'_>, wish: Wish, until: Instant) -> io::Result<File> {
+    loop {
+        let left = until.checked_duration_since(Instant::now()).ok_or(ErrorKind::TimedOut)?;
+        let want = poll::Want { name: (), fd, read: wish == Wish::Read, write: wish == Wish::Write };
+        if !poll::wait(&[want], Some(left))?.is_empty() {
+            return Ok(File::from(fd.try_clone_to_owned()?));
+        }
+    }
+}
+/// Nothing went wrong: whoever wanted something asks once more.
+fn is_nothing(why: &io::Error) -> bool {
+    matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
 }
 /// Without the token. What is shown of an answer has lost it before (`show::data::Hidden`); this is for whatever else says it.
 fn cleaned(text: &str) -> String {

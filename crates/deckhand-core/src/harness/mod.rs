@@ -48,14 +48,13 @@ impl Domain for Harnesses {
         started::sweeps(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        use launch::News as L;
         match news {
             model::News::Activity(activity::News::Saw { agent, seen }) => {
                 if let Some(it) = &seen.conversation {
                     started::is_in(cx, *agent, &it.conversation);
                 }
             }
-            model::News::Activity(activity::News::Gone(_)) | model::News::Launches(L::Failed { .. } | L::Over { .. } | L::Gone(_)) => started::sweeps(cx),
+            model::News::Activity(activity::News::Gone(_)) | model::News::Launches(launch::News::Gone(_)) => started::sweeps(cx),
             _ => {}
         }
     }

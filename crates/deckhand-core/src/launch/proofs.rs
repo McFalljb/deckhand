@@ -696,6 +696,54 @@ fn an_unreadable_to_end_row_keeps_may_run_unknown_even_when_starts_is_over() {
     desk.restart(Ends::Killed);
     assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
 }
+/// Whoever keeps something for as long as a program may run hears that it can't any more: `harness` has a row for it.
+#[test]
+fn giving_up_an_unreadable_record_tells_listeners_it_is_gone() {
+    let mut desk = desk();
+    let child = ChildKey::new(5).unwrap();
+    {
+        let mut world = desk.there.0.borrow_mut();
+        world.store.insert(("starts".into(), "5".into()), r#"{"ghost":1}"#.into());
+        world.store.insert(
+            ("started".into(), r#""agt_1""#.into()),
+            r#"{"harness":"codex","programs":[5],"began":1000,"terminal":false,"program":{"at":"/home/ada/bin/codex","is":{"dev":1,"ino":4,"born":0}},"folder":"/w/site","confinement":"read_only"}"#
+                .into(),
+        );
+    }
+    desk.restart(Ends::Killed);
+    assert_eq!(may_run(desk.model(), child), MayRun::NobodyKnows);
+    desk.does(|cx| given_up(cx, child));
+    assert_eq!(may_run(desk.model(), child), MayRun::No);
+}
+/// `Gone` says that there is none any more, and not that the work of ending it is done: its holder may still have to say so.
+#[test]
+fn gone_is_said_once_and_only_when_there_is_none() {
+    for (ends_it, keeps) in [(true, true), (true, false), (false, true)] {
+        let mut desk = desk();
+        desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        let child = running(&mut desk, 1, Speaker::Script);
+        let gone = |desk: &Desk| desk.model().probe.live("gone").map_or(0, |all| all.lines().count());
+        if ends_it {
+            if keeps {
+                desk.does(|cx| end(cx, child))
+            } else {
+                closes(&mut desk, 1, child)
+            }
+            desk.later(Duration::from_secs(10));
+            desk.works("End(");
+            assert_eq!(gone(&desk), usize::from(!keeps), "it is ended, and its holder hasn't said so");
+        }
+        assert_eq!(gone(&desk) > 0, may_run(desk.model(), child) == MayRun::No);
+        if keeps {
+            desk.holder(|holder| vec![if ends_it { holder.says(child) } else { holder.ends(child, Some(0)) }]);
+        }
+        assert_eq!((gone(&desk), may_run(desk.model(), child)), (1, MayRun::No));
+        closes(&mut desk, 1, child);
+        desk.holder(|holder| holder.reads_all());
+        desk.later(Duration::from_secs(60));
+        assert_eq!(gone(&desk), 1, "it is said once");
+    }
+}
 /// It ends, and its owner keeps the record and the screen. Whoever waits to start another one needs no more than `Over`.
 #[test]
 fn a_program_is_ended_and_its_owner_keeps_what_it_printed() {

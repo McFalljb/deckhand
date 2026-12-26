@@ -131,7 +131,8 @@ pub enum News {
         owner: Owner,
         exit: Option<Exit>,
     },
-    /// Of one that was to end, whoever still wants it, there is surely none any more: `may_run` says no from now on.
+    /// There is surely no program of it any more, however that came: `may_run` says no from now on. It is said once, with whatever
+    /// else is said of it. (What was so before this core, `may_run` says.)
     Gone(ChildKey),
 }
 
@@ -242,20 +243,30 @@ pub fn may_run(model: &Model, child: ChildKey) -> MayRun {
         _ => MayRun::No,
     }
 }
-/// It is to end, and its owner keeps its record and what it printed. `Over` follows, or `Failed` if it never ran: then `may_run`
-/// says no, unless its holder died meanwhile.
+/// **`Gone` is said here and nowhere else:** when what is done leaves no program of this child, and there could be one before.
+fn settles(cx: &mut Cx<'_>, child: ChildKey, does: impl FnOnce(&mut Cx<'_>)) {
+    let could = may_run(cx.model, child) != MayRun::No;
+    does(cx);
+    if could && may_run(cx.model, child) == MayRun::No {
+        cx.tell(News::Gone(child));
+    }
+}
+/// It is to end, and its owner keeps its record and what it printed. `Over` follows, or `Failed` if it never ran, and `Gone`.
 pub fn end(cx: &mut Cx<'_>, child: ChildKey) {
     if let Some(start) = cx.model.launch.get(child).cloned() {
         to_end::ends(cx, child, &start, Duration::ZERO);
     }
 }
-/// The user goes on without knowing whether it still runs. Of anything else nothing is given up.
+/// The user goes on without knowing whether it still runs. Of anything else nothing is given up. (If a holder has it after all, it
+/// is ended like any that nobody wants, and that is said once more.)
 pub fn given_up(cx: &mut Cx<'_>, child: ChildKey) {
     if may_run(cx.model, child) == MayRun::NobodyKnows {
-        let is_it = |key: Option<&ChildKey>| key == Some(&child);
-        cx.model.launch.to_end.let_go_of(is_it);
-        cx.model.launch.starts.let_go_of(is_it);
-        to_end::gone(cx, child);
+        settles(cx, child, |cx| {
+            let is_it = |key: Option<&ChildKey>| key == Some(&child);
+            cx.model.launch.to_end.let_go_of(is_it);
+            cx.model.launch.starts.let_go_of(is_it);
+            to_end::forget(cx, child);
+        });
         // (it may have one whose record can't be read)
         if cx.model.terminal.holder().is_some() {
             cx.release_child(Sole(()), child);
@@ -335,8 +346,8 @@ impl Domain for Launches {
             T::Refused { child, code } if cx.model.launch.get(*child).is_some_and(|start| start.how == How::Sent) => failed(cx, *child, why::refused(*code)),
             T::Refused { child, code: Code::NoChild } => to_end::has_none(cx, *child),
             T::Exited { child, exit } => {
-                to_end::gone(cx, *child);
                 over(cx, *child, *exit);
+                to_end::gone(cx, *child);
             }
             T::HolderGone => to_end::holder_gone(cx),
             T::Refused { .. } | T::HolderHasRoom => {}
@@ -412,15 +423,19 @@ fn runs(cx: &mut Cx<'_>, child: ChildKey, program: ProcessId) {
     cx.tell(News::Runs { child, owner, program });
 }
 fn failed(cx: &mut Cx<'_>, child: ChildKey, why: Refusal) {
-    let Some(Start { owner, .. }) = forget(cx, child) else { return };
-    to_end::gone(cx, child);
-    cx.tell(News::Failed { child, owner, why });
+    settles(cx, child, |cx| {
+        let Some(Start { owner, .. }) = forget(cx, child) else { return };
+        to_end::forget(cx, child);
+        cx.tell(News::Failed { child, owner, why });
+    });
 }
 fn over(cx: &mut Cx<'_>, child: ChildKey, exit: Option<Exit>) {
     if cx.model.launch.get(child).is_none() {
         return;
     }
-    let Start { owner, token, .. } = goes_on(cx, child, How::Over(exit));
-    token.iter().for_each(|token| tokens::take_back(cx, token));
-    cx.tell(News::Over { child, owner, exit });
+    settles(cx, child, |cx| {
+        let Start { owner, token, .. } = goes_on(cx, child, How::Over(exit));
+        token.iter().for_each(|token| tokens::take_back(cx, token));
+        cx.tell(News::Over { child, owner, exit });
+    });
 }

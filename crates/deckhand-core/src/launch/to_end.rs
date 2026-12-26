@@ -22,7 +22,7 @@ use deckhand_holder_wire::{ChildKey, Instance, Moment};
 use deckhand_protocol::{command::desk::Done, error::Refusal};
 use serde::{Deserialize, Serialize};
 
-use super::{How, Launches, News, Owner, Sole, Start};
+use super::{How, Launches, Owner, Sole, Start, settles};
 use crate::{
     engine::{
         Cx, Outcome, Step, Unasked,
@@ -93,12 +93,14 @@ fn waits(cx: &mut Cx<'_>, child: ChildKey, so_long: Duration) {
     let until = cx.now().mono.after(so_long);
     stands(cx, child, Ending::Waits(until));
 }
-pub(super) fn gone(cx: &mut Cx<'_>, child: ChildKey) {
-    let was_to_end = cx.model.launch.to_end.remove(&child).is_some();
+/// Nobody has to end it any more.
+pub(super) fn forget(cx: &mut Cx<'_>, child: ChildKey) {
+    cx.model.launch.to_end.remove(&child);
     cx.model.launch.endings.remove(&child);
-    if was_to_end {
-        cx.tell(News::Gone(child));
-    }
+}
+/// (Its own record can still say that it runs. Then its holder says how it ended, and only then there is none.)
+pub(super) fn gone(cx: &mut Cx<'_>, child: ChildKey) {
+    settles(cx, child, |cx| forget(cx, child));
 }
 fn not_said(launches: &Launches) -> Vec<(ChildKey, Option<Instance>)> {
     launches.to_end.iter().filter_map(|(child, which)| if let Which::NotSaid { holder, .. } = which { Some((*child, *holder)) } else { None }).collect()
@@ -162,7 +164,7 @@ pub(super) fn start(cx: &mut Cx<'_>) {
     for (child, which) in all {
         let now = cx.model.engine.boot().to_string();
         match which {
-            Which::Is { boot: Some(boot), .. } | Which::NotSaid { boot, .. } if boot != now => gone(cx, child),
+            Which::Is { boot: Some(boot), .. } | Which::NotSaid { boot, .. } if boot != now => forget(cx, child),
             Which::Is { boot: Some(_), .. } => waits(cx, child, HOLDER_NEEDS),
             // (its number can be somebody else's by now, and nothing is ended by a guess. The machine's next start settles it)
             Which::Is { boot: None, .. } => {

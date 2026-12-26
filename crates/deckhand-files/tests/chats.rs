@@ -927,3 +927,39 @@ fn a_helper_has_the_role_that_says_most() {
 fn claudes_helpers_are_helpers() {
     assert!(Harness::Claude.chat_at("one/c1/subagents/agent-1.jsonl").is_some_and(|named| named.helper.is_some()));
 }
+
+#[test]
+fn an_escaped_field_name_still_identifies_its_value() {
+    let output = r#"{"pass\u0077ord":"failed orchid canary","error":"invalid input"}"#;
+    for name in ["Bash", "other_tool"] {
+        let answer = found(name, &json!({"command":"./job"}), Some(true), output).unwrap();
+        assert!(answer.contains("invalid input"), "{answer}");
+        assert!(!answer.contains("orchid"), "{answer}");
+    }
+}
+
+#[test]
+fn a_database_argument_is_not_a_shell_wrapper() {
+    let sql = "UPDATE invoices SET settled = true";
+    let result = found("shell", &json!({"command":["psql", "-c", sql]}), Some(false), "UPDATE 1\n1 row changed").unwrap();
+    assert!(result.contains("psql") && result.contains("1 row changed"), "{result}");
+}
+
+#[test]
+fn a_partial_usage_report_does_not_measure_zero() {
+    let answer = |usage: Value| {
+        json!({
+            "type":"message",
+            "message":{"role":"assistant","content":"done","usage":usage}
+        })
+    };
+    let partial = work(Harness::Pi, &[answer(json!({"input":42}))]);
+    assert_eq!((partial.tokens_in, partial.tokens_out, partial.tokens_from_cache), (Some(42), None, None));
+    let measured = work(
+        Harness::Pi,
+        &[answer(json!({
+            "input":42,"output":0,"cacheRead":0
+        }))],
+    );
+    assert_eq!((measured.tokens_in, measured.tokens_out, measured.tokens_from_cache), (Some(42), Some(0), Some(0)));
+}

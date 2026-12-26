@@ -107,7 +107,8 @@ fn command(arguments: &Value) -> Option<String> {
     let of_one = |said: &Value| {
         let command = match said {
             Value::Array(words) => match &*words.iter().filter_map(Value::as_str).collect::<Vec<_>>() {
-                [command] | [_, "-c" | "-lc" | "-cl", command] => (*command).to_owned(),
+                [command] => (*command).to_owned(),
+                [shell, "-c" | "-lc" | "-cl", command] if ["bash", "sh", "zsh", "dash", "fish", "ksh"].contains(&shell.rsplit('/').next().unwrap_or_default()) => (*command).to_owned(),
                 words => words.iter().map(|word| shell::quote_for_reading(word)).collect::<Vec<_>>().join(" "),
             },
             other => other.as_str()?.to_owned(),
@@ -224,8 +225,9 @@ pub fn came(call: Kept, outcome: &Outcome<'_>, failed: bool) -> Option<Clean> {
     Some(Clean::from(format!("{what}{}", came.trim_end())))
 }
 
-/// The lines of an output. If it is JSON around them it is hidden as it is first, since only the name of a field can say that what it
-/// has is a secret, and then each of its texts, which can be such JSON again.
+/// The lines of an output. If it is JSON around them it is hidden as a whole first, since only the name of a field can say that what it
+/// has is a secret, and then each of its texts, which can be such JSON again. (As it is written out again: a name can be written with
+/// `\u0077` in it.)
 fn said(output: &str) -> String {
     fn look(value: &Value, out: &mut String) {
         match value {
@@ -235,8 +237,9 @@ fn said(output: &str) -> String {
             _ => {}
         }
     }
-    let clean = Clean::of(output);
-    let Some(object) = clean.trim_start().starts_with('{').then(|| parse(clean.trim().as_bytes())).flatten() else { return clean.to_string() };
+    let object = |text: &str| text.trim_start().starts_with('{').then(|| parse(text.trim().as_bytes())).flatten();
+    let clean = object(output).map_or_else(|| Clean::of(output), |it| Clean::of(&Value::Object(it).to_string()));
+    let Some(object) = object(&clean) else { return clean.to_string() };
     let mut out = String::new();
     object.values().for_each(|it| look(it, &mut out));
     out

@@ -112,9 +112,9 @@ fn is_set(object: &Object, key: &str) -> bool {
     object.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-/// A count: one that is negative, absurd or no number is 0.
-fn count(object: &Object, key: &str) -> u64 {
-    object.get(key).and_then(as_count).unwrap_or(0)
+/// A count, if there is one: 0 if it is negative or absurd.
+fn count(object: &Object, key: &str) -> Option<u64> {
+    object.get(key).and_then(as_count)
 }
 
 fn as_count(value: &Value) -> Option<u64> {
@@ -185,13 +185,13 @@ pub struct Outcome<'a> {
     pub text: String,
 }
 
-/// The tokens and the cost of an answer, or of all so far.
+/// The tokens and the cost of an answer, or of all so far. `None`: it isn't said.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Usage {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
     /// In US dollars, 0 if it isn't said.
     pub cost: f64,
 }

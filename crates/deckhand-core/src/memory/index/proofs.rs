@@ -1278,3 +1278,46 @@ fn what_copilot_says_beside_a_chat_is_read_in_whole_lines() {
     let cut = "\ncwd: /w/site";
     assert_ne!(whose(format!("{}{cut}/more\n", "x".repeat((64 << 10) - cut.len()))), project("/w/site"));
 }
+
+// ---- the second review
+
+#[test]
+fn a_configured_alias_cannot_change_an_existing_real_sign_in() {
+    let mut desk = Desk::new();
+    let d = disk(&desk);
+    d.folder("/w/site");
+    d.put("/a/projects/one/c1.jsonl", lines(&[claude("alpha")]));
+    d.put("/b/projects/one/c2.jsonl", lines(&[claude("bravoonly")]));
+    d.link("/current", "/a");
+    knows(&mut desk, &[(sign_in(Harness::Claude, "/a"), at("/current/projects")), chats_in(Harness::Claude, "/b")]);
+    builds(&mut desk);
+    let a = sees(Harness::Claude, "/a");
+    let b = sees(Harness::Claude, "/b");
+    assert_eq!(finds(&desk, &a, "alpha").len(), 1);
+    d.delete("/current");
+    d.link("/current", "/b");
+    builds_more(&mut desk);
+    assert!(finds(&desk, &a, "bravoonly").is_empty());
+    assert_eq!(finds(&desk, &b, "bravoonly").len(), 1);
+}
+
+#[test]
+fn the_line_ending_does_not_count_against_a_v1_citation() {
+    use deckhand_files::transcript::Indexer;
+
+    let mut desk = a_world();
+    let length = 64 * 1024 - claude("").to_string().len();
+    let longest = claude(&"x".repeat(length));
+    assert_eq!(longest.to_string().len(), 64 * 1024);
+    let text = lines(&[longest, claude("next")]);
+    disk(&desk).put(FILES[0], text.clone());
+    builds(&mut desk);
+
+    disk(&desk).put(FILES[0], text + &lines(&[claude("more")]));
+    desk.does(|cx| looks(cx, false));
+    assert_eq!(steps(&mut desk, 1), 1);
+    let saved = look(&desk, |index| index.next().unwrap().unwrap().so_far.unwrap());
+    let reader = Indexer::of_state(&saved.reader).unwrap();
+    let about = reader.reader().about();
+    assert_eq!((about.turns, about.v1_turns), (2, 2));
+}

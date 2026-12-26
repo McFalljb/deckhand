@@ -260,7 +260,7 @@ impl Part {
                 is_all = false;
                 break;
             }
-            indexer.line(line, &mut pieces);
+            indexer.line(line.strip_suffix(b"\n").unwrap_or(line), &mut pieces);
             to += line.len();
         }
         let before = before.and(&text[..to]).ok_or_else(is_written_anew)?;

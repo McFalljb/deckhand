@@ -47,10 +47,14 @@ impl ChatsIn {
     pub fn root(&self) -> Root {
         Root { sign_in: Account { harness: self.harness, folder: self.account.clone().map(String::from) }, folder: self.folder.clone().into() }
     }
-    /// The folder of an account can be a link: then that is where the user has it. **The one with its chats can't:** what is behind such a
-    /// link can be another account's, and would be this one's then.
+    /// The folder of an account can be a link: then that is where the user has it. **The one with its chats can't,** and it has to lie in
+    /// that account's, wherever that leads now: what is elsewhere can be another account's, and would be this one's then.
     fn really(&self, files: &mut dyn Files) -> Really {
         let Ok(found) = files.at(&self.folder, Last::Itself) else { return Really::Unknown };
+        let mut holds = |account| files.at(account, Last::Followed).is_ok_and(|it| it.real.way_to(&found.real).is_some());
+        if !self.account.as_ref().is_none_or(&mut holds) {
+            return Really::Unknown;
+        }
         match found.is {
             Some(is) if is.kind == Kind::Folder => Really::Here(found.real),
             Some(_) => Really::Unknown,

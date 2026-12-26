@@ -96,7 +96,7 @@ pub struct Reader {
     /// The user has broken off this turn. It can be written down twice.
     is_interrupted: bool,
     /// The last answer with a usage, by a hash of its id, and what it took: Claude Code writes both once for each part of it.
-    last: Option<(u64, [u64; 4])>,
+    last: Option<(u64, [Option<u64>; 4])>,
     /// The time of the last line that said one.
     now: i64,
 }
@@ -227,7 +227,7 @@ impl Reader {
             codex::Line::Tokens(Some(all)) => {
                 let work = &mut self.about.work;
                 for (sum, now) in [(&mut work.tokens_in, all.input), (&mut work.tokens_out, all.output), (&mut work.tokens_from_cache, all.cache_read)] {
-                    *sum = (*sum).max(Some(now));
+                    *sum = (*sum).max(now);
                 }
             }
             codex::Line::Aborted => self.is_broken_off(),
@@ -358,17 +358,16 @@ impl Reader {
     /// What an answer took. `id`: the same one can be told again, with more.
     fn took(&mut self, id: Option<&str>, usage: Option<Usage>) {
         let Some(usage) = usage else { return };
-        let now = [usage.input, usage.output, usage.cache_read, (usage.cost * 1e6).round() as u64];
+        // (a cost of 0 is none that was said)
+        let now = [usage.input, usage.output, usage.cache_read, Some((usage.cost * 1e6).round() as u64).filter(|cost| *cost > 0)];
         let id = id.filter(|id| !id.is_empty()).map(hash);
-        let before = self.last.filter(|(last, _)| Some(*last) == id).map_or([0; 4], |it| it.1);
-        let all: [u64; 4] = std::array::from_fn(|n| now[n].max(before[n]));
+        let before = self.last.filter(|(last, _)| Some(*last) == id).map_or([None; 4], |it| it.1);
+        let all: [Option<u64>; 4] = std::array::from_fn(|n| now[n].max(before[n]));
         let Work { tokens_in, tokens_out, tokens_from_cache, cost, .. } = &mut self.about.work;
-        for (n, sum) in [tokens_in, tokens_out, tokens_from_cache].into_iter().enumerate() {
-            add(sum, all[n] - before[n]);
-        }
-        // (0 is none that was said)
-        if all[3] > before[3] {
-            add(cost, all[3] - before[3]);
+        for (n, sum) in [tokens_in, tokens_out, tokens_from_cache, cost].into_iter().enumerate() {
+            if let Some(all) = all[n] {
+                add(sum, all - before[n].unwrap_or(0));
+            }
         }
         self.last = id.map(|id| (id, all));
     }

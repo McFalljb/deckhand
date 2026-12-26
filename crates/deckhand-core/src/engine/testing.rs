@@ -805,7 +805,8 @@ impl Desk {
             (job, cancelled && !through, world.files.clone(), world.trouble.is_some())
         };
         disk.works(cancelled, is_full);
-        let made = disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), steps: disk.steps().clone(), disk: disk.clone(), files: None, index: None, is_real: false }));
+        let made =
+            disk::until_killed(|| job.run(&mut Worker { pool: slot.pool, there: self.there.clone(), steps: disk.steps().clone(), disk: disk.clone(), files: None, index: None, is_real: false }));
         disk.works(false, false);
         let Some(made) = made else {
             self.restart(Ends::Killed);

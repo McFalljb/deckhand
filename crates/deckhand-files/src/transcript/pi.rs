@@ -104,7 +104,7 @@ pub fn line(line: &Object) -> Line<'_> {
         Some("session") => header(line).map(Line::Start),
         Some("session_info") => named("name").map(Line::Name),
         Some("model_change") => Some(Line::Model { provider: named("provider"), model: named("modelId") }),
-        Some("compaction") => Some(Line::Compacted { summary: named("summary"), tokens_before: count(line, "tokensBefore"), usage: summed() }),
+        Some("compaction") => Some(Line::Compacted { summary: named("summary"), tokens_before: count(line, "tokensBefore").unwrap_or(0), usage: summed() }),
         Some("branch_summary") => Some(Line::BranchSummary { usage: summed() }),
         Some("custom") => named("customType").map(|kind| Line::Custom { kind, data: object(line, "data") }),
         Some("message") => object(line, "message").and_then(message),
@@ -172,8 +172,8 @@ impl<'a> Message<'a> {
 fn usage(of: &Object) -> Usage {
     let actual = object(of, "agyActual");
     let read = |key: &str, other: &str| {
-        let shown = Some(count(of, key)).filter(|n| *n > 0).unwrap_or_else(|| count(of, other));
-        actual.and_then(|actual| as_count(actual.get(key)?)).unwrap_or(shown)
+        let shown = count(of, key).filter(|n| *n > 0).or(count(of, other)).or(count(of, key));
+        actual.and_then(|actual| count(actual, key)).or(shown)
     };
     let total = object(of, "cost").map_or(0.0, |of| cost(of, "total"));
     Usage {

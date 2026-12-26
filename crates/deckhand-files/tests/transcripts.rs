@@ -330,7 +330,7 @@ fn claude_lines_are_read() {
     assert_eq!((message.is_api_error, message.error, message.has_thinking), (true, Some("rate_limit"), true));
     assert_eq!((message.text(), message.texts().next()), ("Done\nReally".into(), Some(" Done")));
     assert_eq!(message.calls().collect::<Vec<_>>(), [Call { id: "t1", name: "Read", arguments: Some(&serde_json::json!({ "path": "a" })) }]);
-    assert_eq!(message.usage, Some(Usage { input: 5, output: 7, cache_read: 3, cache_write: 0, cost: 0.1 }));
+    assert_eq!(message.usage, Some(Usage { input: Some(5), output: Some(7), cache_read: Some(3), cache_write: Some(0), cost: 0.1 }));
 
     let line = object(
         r#"{"type":"user","message":{"role":"user","usage":{},"content":[
@@ -347,7 +347,7 @@ fn claude_lines_are_read() {
     for kind in [r#""type":"newmeta""#, r#""type":"assistant","isMeta":true"#, r#""type":"assistant","isCompactSummary":true"#, r#""kind":1"#] {
         let line = object(&format!("{{{kind},{content}}}"));
         let claude::Line::Message(message) = claude::line(&line) else { panic!() };
-        assert_eq!((message.is_turn, message.usage.unwrap().output, message.has_thinking), (false, 7, true), "{kind}");
+        assert_eq!((message.is_turn, message.usage.unwrap().output, message.has_thinking), (false, Some(7), true), "{kind}");
         assert_eq!((message.text(), message.texts().count(), message.calls().count(), message.outcomes().count()), (String::new(), 0, 0, 0), "{kind}");
     }
 
@@ -385,7 +385,7 @@ fn codex_lines_are_read() {
         (r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":"o"}}"#, codex::Line::Outcome(Outcome { id: "c", is_error: None, text: "o".into() })),
         (
             r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":12,"output_tokens":34,"cached_input_tokens":56}}}}"#,
-            codex::Line::Tokens(Some(Usage { input: 12, output: 34, cache_read: 56, ..Usage::default() })),
+            codex::Line::Tokens(Some(Usage { input: Some(12), output: Some(34), cache_read: Some(56), ..Usage::default() })),
         ),
         (r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#, codex::Line::Tokens(None)),
         (r#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"#, codex::Line::Aborted),
@@ -463,9 +463,9 @@ fn pi_lines_are_read() {
     let pi::Line::Message(message) = pi::line(&line) else { panic!() };
     assert_eq!((message.is_user, message.provider, message.model, message.stop_reason, message.time), (false, Some("antigravity"), Some("gemini-3"), Some("stop"), Some(17_000)));
     assert_eq!((message.text(), message.calls().map(|call| call.name).collect::<Vec<_>>()), ("Hi".into(), vec!["bash"]));
-    assert_eq!(message.usage, Some(Usage { input: 100, output: 50, cache_read: 2, cache_write: 4, cost: 0.25 }));
+    assert_eq!(message.usage, Some(Usage { input: Some(100), output: Some(50), cache_read: Some(2), cache_write: Some(4), cost: 0.25 }));
 
-    let usage = Some(Usage { input: 1, ..Usage::default() });
+    let usage = Some(Usage { input: Some(1), ..Usage::default() });
     let data = object(r#"{"goal":1}"#);
     let outcome = |milliseconds| pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\nb".into() }, time: None, milliseconds };
     let spaced = pi::Line::Outcome { tool: "bash", outcome: Outcome { id: "c", is_error: Some(false), text: "a\n\nb".into() }, time: None, milliseconds: None };

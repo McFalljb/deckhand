@@ -695,7 +695,7 @@ fn the_oldest_text_goes_before_the_chunk_ceiling_is_left_exceeded() {
 #[test]
 fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     /// The number, and what the rules give: it goes with that number alone.
-    const RULES: (usize, &str) = (3, "b8f9ce7149c8b5c8");
+    const RULES: (usize, &str) = (4, "70599a4184cc267c");
     let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
     // a chat of each harness, with something of all that is told apart in it
     let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");

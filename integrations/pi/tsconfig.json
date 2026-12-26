@@ -1,0 +1,10 @@
+{
+  // Only Deckhand's link in Pi (lib/core) and its tests. `npm run typecheck` in web/ checks it, with the types that are there.
+  "extends": "../../web/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "typeRoots": ["../../web/node_modules/@types"],
+    "erasableSyntaxOnly": true
+  },
+  "include": ["lib/core", "test/core"]
+}

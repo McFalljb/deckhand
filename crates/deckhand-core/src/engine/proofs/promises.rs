@@ -68,7 +68,7 @@ struct Known {
 
 fn the_last_has_it(steps: impl IntoIterator<Item = Does>) -> Result<(), TestCaseError> {
     let mut desk = Desk::new();
-    let scripts = [1, 2].map(|_| desk.program(Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere }));
+    let scripts = [1, 2].map(|_| desk.program(Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: None, session: None, good: always() }));
     let (epoch, run) = (scripts[0].epoch, 7);
     let mut known: Option<Known> = None;
     let mut links: Vec<(LinkId, Is)> = vec![];
@@ -1018,7 +1018,7 @@ fn whoever_is_told_that_they_may_decline_gets_past_the_gate() {
             Caller::Plugin { .. } => tokens::Gets::Plugin { package: Sha256([5; 32]), may: PluginCapability::ALL.into() },
             _ => tokens::Gets::Nothing,
         };
-        desk.does(|cx| _ = tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: tokens::Good::Anywhere }));
+        desk.does(|cx| _ = tokens::give(cx, Token { caller: caller.clone(), gets, tab: None, session: None, good: always() }));
         desk.core.clients.0.insert(run, Client::from_before(caller.clone(), StoreEpoch(1), Moment(u64::MAX)));
         runs.insert(run, caller);
     }

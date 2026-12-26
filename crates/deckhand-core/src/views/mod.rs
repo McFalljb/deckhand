@@ -95,7 +95,8 @@ pub(crate) fn actions(see: &See<'_>) -> ActionsView {
 /// The commands that they can do something with, at once or after the user's yes. `Welcome` says the same.
 pub(crate) fn offered(model: &Model, who: &Caller) -> Vec<OrNew<CommandName>> {
     let given = Given(model);
-    CommandName::ALL.iter().filter(|name| offers(who.asker(&given), **name)).map(|name| OrNew::Known(*name)).collect()
+    let asker = who.asker(&given);
+    CommandName::ALL.iter().filter(|name| offers(asker, **name)).map(|name| OrNew::Known(*name)).collect()
 }
 
 impl Shown {

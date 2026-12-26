@@ -4,12 +4,17 @@ use std::{process::Command as Shell, time::Duration};
 
 use deckhand_protocol::{
     caller::Caller,
-    command::desk::{RequestCancel, TokenCopyControl},
+    command::{
+        Command,
+        desk::{PolicySet, RequestCancel, TokenCopyControl},
+    },
     hello::{Client as Kind, ProgramHello},
     id::RequestId,
     message::{Call, CallWhat, ClientMessage, CoreMessage, EventsSubscribe},
     number::Count,
+    policy::{Act, Decision, PolicyChange, PolicyScript},
     text::Secret,
+    which::{Place, Yes},
 };
 
 use super::*;
@@ -55,7 +60,7 @@ fn comes(desk: &mut Desk, token: &Secret) -> Result<Caller, ErrorCode> {
     who.map(|it| it.welcome.caller).map_err(|why| why.code())
 }
 fn good(desk: &Desk) -> usize {
-    tokens::until_the_end(desk.model()).count()
+    tokens::copies(desk.model())
 }
 
 #[test]
@@ -74,7 +79,7 @@ fn a_control_token_goes_to_the_window_that_asked_and_nowhere_else() {
     desk.answers(&window, call, done());
     let said = desk.hears(&mut window);
     let toast = said.iter().find_map(|it| if let CoreMessage::Toast(it) = it { Some(it.text.as_str()) } else { None }).unwrap();
-    assert!(toast.contains("within a minute") && toast.contains("until you quit Deckhand"), "{toast}");
+    assert!(toast.contains("within a minute") && toast.contains("until you quit or update Deckhand"), "{toast}");
     assert!(said.into_iter().filter(|it| matches!(it, CoreMessage::Finished(_))).map(Heard::of).eq([finished(Did)]));
     assert_eq!(comes(&mut desk, &token), Ok(Caller::Script {}));
 
@@ -92,7 +97,7 @@ fn a_control_token_goes_to_the_window_that_asked_and_nowhere_else() {
     let call = all.lines().find(|line| line.contains(token.reveal())).unwrap();
     assert!(call.contains("copy_secret"), "{call}");
     let kept = format!("{:?} {:?} {:?} {:?}", world.store, world.notes, world.happened, world.trail);
-    assert!(!kept.contains(token.reveal()) && kept.contains(&tokens::hash(&token).to_string()), "its hash is stored, and it is nowhere");
+    assert!(!kept.contains(token.reveal()) && !kept.contains(&tokens::hash(&token).to_string()), "nor is it stored, or its hash");
     assert!(world.happened.iter().any(|line| line.contains("token.copy_control")), "that one was copied is told");
 }
 
@@ -145,22 +150,65 @@ fn only_the_user_at_this_machines_window_gets_a_control_token() {
     }
 }
 
-/// As v1's was, for that was in memory. Those of the programs that run on stay.
+/// As v1's did, for that was in memory only: however its core ends, and also if nothing can be stored then. Those of the programs that
+/// run on stay.
 #[test]
-fn a_control_token_is_good_until_deckhand_ends() {
-    for (how, is_over) in [(Some(Ending::Quit), true), (Some(Ending::StopAll), true), (Some(Ending::Signal), true), (Some(Ending::Rest), true), (Some(Ending::Successor), false), (None, false)] {
+fn a_control_token_ends_with_its_core() {
+    let ends = [None, Some(Ending::Quit), Some(Ending::StopAll), Some(Ending::Signal), Some(Ending::Rest), Some(Ending::Successor)];
+    let mut good = vec![];
+    for (how, is_full) in ends.into_iter().flat_map(|how| [(how, false), (how, true)]) {
         let mut desk = Desk::new();
         let mut window = desk.window();
         let copied = copies(&mut desk, &mut window);
         desk.there.0.borrow_mut().runs.insert(program(300));
         let mut own = None;
         desk.does(|cx| own = Some(tokens::give(cx, Token { good: Good::While(vec![program(300)]), ..for_agent(1) })));
+        desk.there.0.borrow_mut().trouble = is_full.then(|| Refusal::new(ErrorCode::DiskFull, "The disk is full."));
         if let Some(how) = how {
             desk.core.end(how);
         }
+        desk.there.0.borrow_mut().trouble = None;
         desk.restart(Ends::Killed);
-        assert_eq!(comes(&mut desk, &copied).is_err(), is_over, "{how:?}");
+        good.extend(comes(&mut desk, &copied).is_ok().then_some((how, is_full)));
         assert!(comes(&mut desk, &own.unwrap()).is_ok(), "{how:?}");
+    }
+    assert_eq!(good, [], "the next core knows it (after which end, and whether the disk was full)");
+}
+
+/// The window that took the other's place didn't ask, and is told nothing.
+#[test]
+fn a_window_that_takes_anothers_place_gets_no_control_token() {
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    let Asked { call, token, .. } = asks(&mut desk, &mut window);
+    let mut newer = desk.window_of(program(999)).unwrap();
+    [&window, &newer].into_iter().for_each(|it| desk.answers(it, call, done()));
+    assert_eq!((comes(&mut desk, &token), good(&desk)), (Err(ErrorCode::UnknownToken), 0));
+    let said = desk.hears(&mut newer);
+    assert!(!said.iter().any(|it| matches!(it, CoreMessage::Call(Call { what: CallWhat::CopySecret(_), .. }) | CoreMessage::Toast(_))), "{said:?}");
+}
+
+/// Whoever is in by one may what scripts may at that moment, and only as long as it is good.
+#[test]
+fn whoever_comes_with_a_control_token_follows_the_policy_and_goes_with_it() {
+    type Takes = fn(&mut Cx<'_>, &Secret);
+    let ends: [Takes; 2] = [|cx, token| tokens::take_back(cx, &tokens::hash(token)), |cx, _| tokens::revoke(cx, |of| *of == Caller::Script {})];
+    for takes in ends {
+        let mut desk = Desk::new();
+        let mut window = desk.window();
+        let token = copies(&mut desk, &mut window);
+        let mut script = desk.opens(Peer::Program { line: vec![program(300)], ours: None }, Kind::Program(ProgramHello { token: token.clone() })).unwrap();
+        let write: Command = serde_json::from_value(json!({ "type": "skill.scope", "skill": "tidy", "scope": { "all": true } })).unwrap();
+        for (decision, is) in [(Decision::Allow, Heard::Pending), (Decision::Deny, Refused(ErrorCode::NotPermitted))] {
+            let change = PolicyChange::Script(PolicyScript { act: Act::Customise, decision });
+            desk.asks(&mut window, PolicySet { change, place: Place::Default(Yes) });
+            assert_eq!(desk.answer(&mut window), Did);
+            desk.asks(&mut script, write.clone());
+            assert_eq!(desk.answer(&mut script), is, "{decision:?}");
+        }
+        desk.does(|cx| takes(cx, &token));
+        assert!(desk.there.0.borrow().dropped.contains(&script.link));
+        assert_eq!((comes(&mut desk, &token), good(&desk)), (Err(ErrorCode::UnknownToken), 0));
     }
 }
 

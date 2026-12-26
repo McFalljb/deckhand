@@ -36,8 +36,8 @@ use crate::{
         Cx, ends,
         io::Event,
         outbox::{Next, Sending},
-        testing::{Desk, Ends, HOME, Heard, Someone, a_machine, finished, may, on_disk},
-        tokens::{Gets, Good, Token},
+        testing::{Desk, Ends, HOME, Heard, Someone, a_machine, always, finished, may, on_disk},
+        tokens::{Gets, Token},
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX, OUTBOX_BYTES_MAX, REST},
     model::place::Place,
@@ -217,7 +217,7 @@ fn desk_with(name: &str, text: &str) -> Desk {
 }
 fn agent(desk: &mut Desk, n: u64) -> Someone {
     desk.does(|cx| may(cx, n, Level::Free, Some(Reach::AllLocal)));
-    desk.program(Token { caller: Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere })
+    desk.program(Token { caller: Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: None, good: always() })
 }
 fn is_final(message: &CoreMessage) -> bool {
     matches!(message, CoreMessage::Result(ResultMessage { result: Said::Final(_), .. }) | CoreMessage::Finished(_))
@@ -1527,7 +1527,7 @@ fn nobody_gets_at_a_document_whose_file_they_may_not_open() {
     let mut window = Page::window(&mut desk, "a.md");
     let doc = window.doc;
     window.types(&mut desk, one(0, 0, "my "), None);
-    let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
+    let script = Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() };
     let others = [desk.browser(), desk.pairs(a_machine()).unwrap(), agent(&mut desk, 1), desk.program(script)];
     for mut other in others {
         desk.watch(&mut other, &[ViewName::Docs]);
@@ -1995,7 +1995,7 @@ fn whoever_sits_here_can_close_whatever_is_open_here() {
 /// only itself.
 #[test]
 fn an_agent_gives_up_its_own_text_whatever_link_it_has() {
-    let script = |desk: &mut Desk| desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let script = |desk: &mut Desk| desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() });
     let first: fn(&mut Desk) -> Someone = |desk| agent(desk, 1);
     let second: fn(&mut Desk) -> Someone = |desk| agent(desk, 2);
     for (writer, closer, may) in [(first, first, true), (first, second, false), (script, script, false), (script, first, false)] {

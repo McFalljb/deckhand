@@ -23,7 +23,7 @@ use crate::{
     engine::{
         io::{Lasts, Storage as _},
         testing::{Heard::*, *},
-        tokens::{self, Gets, Good, Token},
+        tokens::{self, Gets, Token},
     },
     probe::{Rest, a_script},
 };
@@ -276,7 +276,7 @@ fn whoever_lost_their_place_hears_what_gives_it_back() {
             begins(cx, agent(2), by_agent(1, Reach::AllLocal, 2)).unwrap();
             begins(cx, agent(3), by_agent(2, Reach::OwnSession, 2)).unwrap();
         });
-        let mut clients = [2, 3].map(|n| desk.program(Token { caller: Caller::Agent { agent: agent(n), role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+        let mut clients = [2, 3].map(|n| desk.program(Token { caller: Caller::Agent { agent: agent(n), role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: always() }));
         for client in &mut clients {
             desk.runs(client, "set a 1");
             assert_eq!(desk.answer(client), Done);
@@ -540,7 +540,7 @@ mod whose_child_an_agent_is_is_kept {
 #[test]
 fn whoever_goes_on_is_what_they_were() {
     let caller = |n| Caller::Agent { agent: agent(n), role: TAB };
-    let token = |n| Token { caller: caller(n), gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere };
+    let token = |n| Token { caller: caller(n), gets: Gets::Nothing, tab: None, session: None, good: always() };
     let less = || choose(Some(project(1)), PolicyChange::Control(PolicyControl { role: TAB, control: Control::OwnWork }));
     for (restarts, tightens) in (0..32).flat_map(|restarts| [(restarts, true), (restarts, false)]) {
         let mut desk = Desk::new();
@@ -630,7 +630,7 @@ fn a_job_is_told_no_where_others_ask() {
         desk.asks(&mut window, choose(None, preset(Level::Free)));
         desk.does(|cx| begins(cx, agent(1), by_user(role, 1)).unwrap());
         let caller = Caller::Agent { agent: agent(1), role };
-        let mut client = desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+        let mut client = desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
         desk.asks(&mut client, write.clone());
         assert_eq!(desk.answer(&mut client), Pending, "{role:?}");
         finds(&mut desk, "policy", &json!(null), &json!(7));
@@ -731,7 +731,7 @@ fn an_agent_from_elsewhere_follows_the_settings_here() {
     // started. Both hear what would help.
     let reach = |reach| choose(None, PolicyChange::Reach(PolicyReach { role: ATLAS, reach }));
     let mut clients =
-        [(visitor(), ATLAS), (agent(2), TAB)].map(|(agent, role)| desk.program(Token { caller: Caller::Agent { agent, role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+        [(visitor(), ATLAS), (agent(2), TAB)].map(|(agent, role)| desk.program(Token { caller: Caller::Agent { agent, role }, gets: Gets::Nothing, tab: None, session: None, good: always() }));
     desk.does(|cx| drop(reach(Reach::LinkedProjects).run(cx).unwrap()));
     assert_eq!(has(&desk), [None; 2]);
     for client in &mut clients {
@@ -800,7 +800,7 @@ fn what_an_agent_from_elsewhere_lacks_at_home_no_setting_here_lifts() {
             drop(choose(None, reach(Reach::AllLocal)).run(cx).unwrap());
             comes(cx, &home, TAB);
         });
-        let mut clients = [visitor(), agent(2)].map(|agent| desk.program(Token { caller: Caller::Agent { agent, role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }));
+        let mut clients = [visitor(), agent(2)].map(|agent| desk.program(Token { caller: Caller::Agent { agent, role: TAB }, gets: Gets::Nothing, tab: None, session: None, good: always() }));
         home.change(None, less.clone()).unwrap();
         desk.does(|cx| visits(cx, &visitor(), at_home(&home, TAB)));
         for client in &mut clients {
@@ -890,7 +890,7 @@ fn a_change_holds_from_the_next_turn_on() {
     let mut desk = Desk::new();
     let mut window = desk.window();
     let mut client = desk.agent(1, Level::Free);
-    let mut script = desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let mut script = desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() });
     let write: Command = serde_json::from_str(r#"{"type":"skill.scope","skill":"tidy","scope":{"all":true}}"#).unwrap();
     for (decision, answer) in [(Decision::Deny, Refused(ErrorCode::NotPermitted)), (Decision::Allow, Pending), (Decision::Deny, Refused(ErrorCode::NotPermitted))] {
         desk.asks(&mut window, choose(None, PolicyChange::Script(PolicyScript { act: Act::Customise, decision })));

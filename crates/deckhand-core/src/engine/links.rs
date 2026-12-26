@@ -139,21 +139,24 @@ fn who(cx: &mut Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sh
         (Kind::Plugin(it), _) => (&it.token, |caller| matches!(caller, Caller::Plugin { .. })),
         _ => return refuse(ErrorCode::NotDeckhand, "A client of this kind can't connect this way."),
     };
-    by_token(cx, peer, token, |token| {
-        let same_package = match (&hello.client, &token.gets) {
+    by_token(cx, peer, token, |caller, gets| {
+        let same_package = match (&hello.client, gets) {
             (Kind::Plugin(it), Gets::Plugin { package, .. }) => it.package == *package,
             (Kind::Plugin(_), _) => false,
             _ => true,
         };
-        fits(&token.caller) && same_package
+        fits(caller) && same_package
     })
     .map(|(caller, hash)| (caller, Some(hash)))
 }
 /// Whom a token is for, if whoever comes with it may use it now, and for this.
-fn by_token(cx: &mut Cx<'_>, peer: &Peer, token: &Secret, fits: impl Fn(&Token) -> bool) -> Result<(Caller, Sha256), Refusal> {
+fn by_token(cx: &mut Cx<'_>, peer: &Peer, token: &Secret, fits: impl Fn(&Caller, &Gets) -> bool) -> Result<(Caller, Sha256), Refusal> {
     tokens::look_after(cx, token);
-    let (hash, token) = cx.model.engine.token(cx, token, peer)?;
-    if fits(token) { Ok((token.caller.clone(), hash)) } else { Err(Refusal::new(ErrorCode::UnknownToken, "This token is for something else.")) }
+    let hash = tokens::hash(token);
+    let whose = if let Peer::Program { line, .. } = peer { cx.model.engine.whose(&*cx.io, &hash, Some(line)) } else { None };
+    let refusal = |why: &str| Refusal::new(ErrorCode::UnknownToken, why);
+    let (caller, gets) = whose.ok_or_else(|| refusal("Deckhand doesn't know this token, or the program it was for has ended."))?;
+    if fits(caller, gets) { Ok((caller.clone(), hash)) } else { Err(refusal("This token is for something else.")) }
 }
 
 /// What is known of the run that a hello names.
@@ -367,7 +370,7 @@ impl Core {
             let mut welcome = None;
             let unit = self.attempt(None, None, IfNotStored::Owed, |cx| {
                 let peer = cx.model.engine.links.get(link).expect("it waits").peer.clone();
-                match by_token(cx, &peer, token, |token| matches!(token.caller, Caller::App { .. })) {
+                match by_token(cx, &peer, token, |caller, _| matches!(caller, Caller::App { .. })) {
                     Ok((caller, hash)) => {
                         let it = cx.model.engine.links.change(link).expect("it waits");
                         let app = it.app.as_mut().expect("it is one");

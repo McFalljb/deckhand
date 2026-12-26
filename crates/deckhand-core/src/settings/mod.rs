@@ -26,17 +26,22 @@ use deckhand_protocol::{
     text::{HarnessId, Line},
     view::{PolicyView, SettingsView, WebView},
 };
+use serde::de::DeserializeOwned;
 
 use crate::{
     engine::{Cx, Handle, Outcome},
     limits::CLOSE_RULES_MAX,
-    model::{Domain, Model, rows::state},
+    model::{
+        Domain, Model,
+        rows::{Kept, Unread, state},
+    },
     views::See,
 };
 
 /// The looks that Deckhand is shipped with. The first is that of whoever chose none. One that the user made has the name of the one
 /// whose place it takes.
 pub const LOOKS: [&str; 4] = ["deckhand", "standard", "warm", "ghostty"];
+const A_PART: &str = "A newer Deckhand set your notifications. Update this one, or set all of them.";
 /// In points.
 const TERMINAL_TEXT: std::ops::RangeInclusive<u16> = 9..=28;
 
@@ -60,7 +65,7 @@ pub enum News {
 }
 impl Domain for Settings {
     fn check(model: &Model) {
-        let of_one_harness = model.settings.closing.iter().filter(|((_, harness), _)| harness.is_some()).count();
+        let of_one_harness = model.settings.of_one_harness().count();
         assert!(of_one_harness <= CLOSE_RULES_MAX, "{of_one_harness} rules for closing are of one harness");
     }
 }
@@ -91,7 +96,7 @@ fn look(name: &str) -> Option<&'static str> {
     };
     LOOKS.into_iter().find(|look| *look == name)
 }
-/// The setting as it is kept, if it can be.
+/// The setting as it counts, if it can.
 fn fitting(setting: Setting) -> Result<Setting, Refusal> {
     let refuse = |why: String| Err(Refusal::new(ErrorCode::BadArguments, why));
     match setting {
@@ -99,9 +104,11 @@ fn fitting(setting: Setting) -> Result<Setting, Refusal> {
             Some(look) => Ok(Setting::Theme(Line::cleaned(look))),
             None => refuse(format!("There is no look {name}. These are there: {}.", LOOKS.join(", "))),
         },
+        Setting::TerminalTextSize(14) => Ok(Setting::TerminalTextSize(0)), // (each look's own size)
         Setting::TerminalTextSize(points) if points != 0 && !TERMINAL_TEXT.contains(&points) => {
             refuse(format!("{points} points can't be read, or don't fit. It is 0 for the look's own size, or {} to {}.", TERMINAL_TEXT.start(), TERMINAL_TEXT.end()))
         }
+        Setting::Notifications(set) => Ok(Setting::Notifications(over(NotificationSettings::at_first(), set))),
         fits => Ok(fits),
     }
 }
@@ -125,59 +132,66 @@ macro_rules! now {
         }
     };
 }
+/// It is this from now on. What was `there` goes, also if this core can't use it. Whether that changed anything.
+fn put<K: Ord + Clone + DeserializeOwned, V: Clone + PartialEq>(table: &mut Kept<K, V>, key: K, there: Option<Result<V, Unread>>, at_first: Option<V>, value: V) -> bool {
+    let is_so = there.or(at_first.map(Ok)) == Some(Ok(value.clone()));
+    if !is_so {
+        table.let_go_of(|it| it == Some(&key));
+        table.insert(key, value);
+    }
+    !is_so
+}
 impl Settings {
+    /// What there is in the store. What isn't `fitting` is as good as unread.
+    fn stored(&self, name: SettingName) -> Option<Result<Setting, Unread>> {
+        let usable = |set: &Setting| fitting(set.clone()).ok().filter(|set| set.name() == name).ok_or(Unread);
+        Some(self.set.find(&name)?.and_then(usable))
+    }
     /// What counts now. (There isn't one rule for closing: `rule`.)
     fn now(&self, name: SettingName) -> Option<Setting> {
-        let at_first = at_first(name)?;
-        let set = self.set.get(&name).filter(|set| set.name() == name).and_then(|set| fitting(set.clone()).ok());
-        Some(match (at_first, set) {
-            (Setting::Notifications(at_first), Some(Setting::Notifications(set))) => Setting::Notifications(over(at_first, set)),
-            (at_first, set) => set.unwrap_or(at_first),
-        })
+        at_first(name).map(|at_first| self.stored(name).and_then(Result::ok).unwrap_or(at_first))
     }
     /// The rule that there is for just this. One that this core can't read is the strictest.
     fn rule(&self, of: &Closes) -> Option<CloseRule> {
-        let unread = || self.closing.unread().any(|it| it == *of).then_some(CloseRule::Always);
-        self.closing.get(of).copied().or_else(unread)
+        self.closing.find(of).map(|rule| rule.copied().unwrap_or(CloseRule::Always))
+    }
+    /// What has a rule that is only of one harness, also if this core can't read that.
+    fn of_one_harness(&self) -> impl Iterator<Item = Closes> {
+        self.closing.iter().map(|(of, _)| of.clone()).chain(self.closing.unread()).filter(|(_, harness)| harness.is_some())
     }
     /// Whether that changed anything.
     fn choose(&mut self, setting: Setting) -> Result<bool, Refusal> {
         let name = setting.name();
-        let setting = match (self.now(name), fitting(setting)?) {
-            (_, Setting::CloseConfirm(it)) => return self.choose_rule(it),
-            (Some(Setting::Notifications(now)), Setting::Notifications(set)) => Setting::Notifications(over(now, set)),
-            (_, setting) => setting,
+        let there = self.stored(name);
+        let setting = match setting {
+            Setting::CloseConfirm(it) => return self.choose_rule(it),
+            Setting::Notifications(set) => {
+                let named = [set.finished.is_some(), set.waiting.is_some(), set.errors.is_some(), set.jobs.is_some(), set.dock_badge.is_some()];
+                match &there {
+                    Some(Err(Unread)) if named == [false; 5] => return Ok(false),
+                    Some(Err(Unread)) if named != [true; 5] => return Err(Refusal::new(ErrorCode::CoreOutdated, A_PART)),
+                    Some(Ok(Setting::Notifications(now))) => Setting::Notifications(over(now.clone(), set)),
+                    _ => fitting(Setting::Notifications(set))?,
+                }
+            }
+            setting => fitting(setting)?,
         };
-        // (what a later version wrote there goes: the user has decided anew)
-        if self.now(name).as_ref() == Some(&setting) && !self.set.unread().any(|it| it == name) {
-            return Ok(false);
-        }
-        self.set.let_go_of(|it| it == Some(&name));
-        self.set.insert(name, setting);
-        Ok(true)
+        Ok(put(&mut self.set, name, there, at_first(name), setting))
     }
     fn choose_rule(&mut self, CloseConfirm { kind, rule, harness }: CloseConfirm) -> Result<bool, Refusal> {
         let of = (kind, harness);
-        // (one harness has a rule of its own or it hasn't: without one it goes by that for all, which can change)
-        let now = self.rule(&of).or(of.1.is_none().then_some(CloseRule::Auto));
-        if now == Some(rule) && !self.closing.unread().any(|it| it == of) {
-            return Ok(false);
-        }
-        if now.is_none() && self.closing.iter().filter(|((_, harness), _)| harness.is_some()).count() >= CLOSE_RULES_MAX {
+        let there = self.closing.find(&of).map(|rule| rule.copied());
+        if there.is_none() && of.1.is_some() && self.of_one_harness().count() >= CLOSE_RULES_MAX {
             return Err(Refusal::new(ErrorCode::TooLarge, format!("There are rules for {CLOSE_RULES_MAX} harnesses already, and no more.")));
         }
-        self.closing.let_go_of(|it| it == Some(&of));
-        self.closing.insert(of, rule);
-        Ok(true)
-    }
-    fn is_system_light(&self) -> bool {
-        self.system_light.get(&()).copied().unwrap_or(false)
+        // (one harness has a rule of its own or it hasn't: without one it goes by that for all, which can change)
+        let at_first = of.1.is_none().then_some(CloseRule::Auto);
+        Ok(put(&mut self.closing, of, there, at_first, rule))
     }
     /// All of them, for whoever looks: those for closing, too, one for each kind of tab and then those of one harness.
     fn all(&self) -> Vec<Setting> {
         let of_all = TabKind::ALL.iter().map(|kind| (*kind, None));
-        let of_one = self.closing.iter().map(|(of, _)| of.clone()).chain(self.closing.unread()).filter(|(_, harness)| harness.is_some());
-        let closing = of_all.chain(of_one).map(|of| {
+        let closing = of_all.chain(self.of_one_harness()).map(|of| {
             let rule = self.rule(&of).unwrap_or(CloseRule::Auto);
             Setting::CloseConfirm(CloseConfirm { kind: of.0, rule, harness: of.1 })
         });
@@ -193,7 +207,7 @@ impl Settings {
     /// How Deckhand looks: one of `LOOKS`, and whether it is light.
     pub fn colours(&self) -> (&'static str, bool) {
         let light = match now!(self, Appearance) {
-            Appearance::System => self.is_system_light(),
+            Appearance::System => self.system_light.get(&()).copied().unwrap_or(false),
             appearance => appearance == Appearance::Light,
         };
         (look(now!(self, Theme).as_str()).expect("`now` gives none that isn't there"), light)
@@ -229,9 +243,8 @@ pub fn tidies_projects(model: &Model) -> bool {
 /// The system is light or dark, as this machine's window says.
 pub fn system_is(cx: &mut Cx<'_>, light: bool) {
     let its = &mut cx.model.settings;
-    let before = its.colours();
-    if its.is_system_light() != light {
-        its.system_light.insert((), light);
+    let (before, there) = (its.colours(), its.system_light.find(&()).map(|light| light.copied()));
+    if put(&mut its.system_light, (), there, Some(false), light) {
         tell_colours(cx, before);
     }
 }

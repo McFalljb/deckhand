@@ -265,7 +265,7 @@ The list, and the four rules for two that seem to need each other, are in plan Â
 
 **What the user set** is asked of `settings`, by the question that somebody has and not by the name of a setting: `keeps_sessions`, `colours`, `asks_to_close`, `notifies`, `atlas_notifies`, `tidies_projects`. `News::Set` says which one changed, and `News::Colours` that terminals look otherwise now (`Look::now`, in `terminal`), also since the system went light or dark. A setting that nobody set has v1's value there and in the view, so no client works one out.
 
-**A token for no program of ours** (`Good::Anywhere`) is good until Deckhand ends, and the next core knows it only after `Successor` or a crash. If it has to reach somebody first, make the secret, and `tokens::accept` its hash once it is there (`settings/control.rs`): what never was good needs no taking back.
+**A token that the user copied** is for no program, so it is nowhere but in this core (`tokens::copied`), and ends with it, however that ends. All others are stored, by their hash, and are good while their programs run. `Own::whose` answers for both.
 
 **Who uses whom is checked** by `scripts/check-rust-domains.py`, in under a second and without compiling. Run it while you work; `check-rust-boundary.sh` runs it in CI. Each refusal says what to do. For you that means:
 

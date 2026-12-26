@@ -98,6 +98,8 @@ state! {
         let_go: Kept<u64, LetGo> = "let_go",
         /// By their hash.
         tokens: Kept<Sha256, Token> = "tokens",
+        /// Those that the user copied, for no program: by their hash, and only here.
+        copied: Live<Sha256, ()>,
         /// The folders that somebody elsewhere can name, each by what stands for it: 32 digits of 0-9 a-f.
         folders: Kept<String, Place> = "folders",
         asks: Live<AskId, Question>,

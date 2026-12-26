@@ -61,6 +61,19 @@ fn says(desk: &mut Desk, who: &Someone, light: bool) {
     let facts = Facts { focused: true, hidden: false, usage_visible: None, light: Some(light), scale: None, fps: None };
     desk.says(who, &ClientMessage::Facts(facts));
 }
+/// A Deckhand that has these rows, which a later version wrote.
+fn after_a_later_version(rows: &[(&str, Value, Value)]) -> (Desk, Someone) {
+    let mut desk = Desk::new();
+    for (table, key, row) in rows {
+        desk.there.0.borrow_mut().store.insert((table.to_string(), key.to_string()), row.to_string());
+    }
+    desk.restart(Ends::Killed);
+    let window = watches(&mut desk, Desk::window);
+    (desk, window)
+}
+fn of_harness(harness: &str, rule: &str) -> Setting {
+    setting("close_confirm", json!({ "kind": "agent", "rule": rule, "harness": harness }))
+}
 /// One other value for each, and for a rule of either kind.
 fn others() -> Vec<Setting> {
     let by = json!({ "bell": false, "system": "always", "sound": "glass" });
@@ -164,10 +177,12 @@ fn a_value_that_makes_no_sense_is_refused() {
     for no in ["mine", "", "Deckhand", "../warm"] {
         assert_eq!(sets(&mut desk, &mut window, setting("theme", json!(no))), Refused(ErrorCode::BadArguments), "{no}");
     }
+    // (14 points are the look's own size, which is so already)
+    assert_eq!(sets(&mut desk, &mut window, Setting::TerminalTextSize(14)), Did);
     assert_eq!((stored(&desk), news(&mut desk)), (vec![], vec![]));
-    for yes in [28, 9, 14, 0] {
-        assert_eq!(sets(&mut desk, &mut window, setting("terminal_text_size", json!(yes))), Did);
-        assert!(shown(&mut desk, &mut window).contains(&Setting::TerminalTextSize(yes)));
+    for (yes, is) in [(28, 28), (14, 0), (9, 9), (0, 0)] {
+        assert_eq!(sets(&mut desk, &mut window, Setting::TerminalTextSize(yes)), Did);
+        assert!(shown(&mut desk, &mut window).contains(&Setting::TerminalTextSize(is)), "{yes}");
     }
     // Each size of Deckhand's own text is one, and that of the terminals stays.
     for size in [TextSize::Small, TextSize::Medium, TextSize::Large, TextSize::Default] {
@@ -249,7 +264,7 @@ fn the_rule_for_one_harness_goes_before_that_for_all() {
 #[test]
 pub(crate) fn only_so_many_harnesses_have_a_rule_of_their_own() {
     let (mut desk, mut window) = a_desk();
-    let rule = |n: usize, rule: &str| setting("close_confirm", json!({ "kind": "agent", "rule": rule, "harness": format!("h{n}") }));
+    let rule = |n: usize, rule: &str| of_harness(&format!("h{n}"), rule);
     (0..CLOSE_RULES_MAX).for_each(|n| assert_eq!(sets(&mut desk, &mut window, rule(n, "always")), Did));
     assert_eq!(sets(&mut desk, &mut window, rule(CLOSE_RULES_MAX, "always")), Refused(ErrorCode::TooLarge));
     assert_eq!(sets(&mut desk, &mut window, rule(0, "never")), Did, "one that is there still changes");
@@ -257,10 +272,34 @@ pub(crate) fn only_so_many_harnesses_have_a_rule_of_their_own() {
     assert_eq!(shown(&mut desk, &mut window).len(), SettingName::ALL.len() - 1 + TabKind::ALL.len() + CLOSE_RULES_MAX);
 }
 
+/// One whose rule this core can't read is shown, asks, and has its place among them.
+#[test]
+fn a_rule_that_cant_be_read_counts_among_them() {
+    let (mut desk, mut window) = after_a_later_version(&[("close_rules", json!(["agent", "pi"]), json!("after_a_minute"))]);
+    let mut set = |harness: &str| sets(&mut desk, &mut window, of_harness(harness, "never"));
+    (1..CLOSE_RULES_MAX).for_each(|n| assert_eq!(set(&format!("h{n}")), Did));
+    assert_eq!(["another", "pi", "another"].map(&mut set), [Refused(ErrorCode::TooLarge), Did, Refused(ErrorCode::TooLarge)]);
+}
+
+/// What is left out stays as it is, and how that is in what a later version wrote, nobody here can say.
+#[test]
+fn a_part_of_the_notices_isnt_put_over_those_of_a_later_version() {
+    let (mut desk, mut window) = after_a_later_version(&[("settings", json!("notifications"), json!({ "name": "notifications", "value": { "dock_badge": false, "of_later": true } }))]);
+    let before = stored(&desk);
+    assert_eq!(sets(&mut desk, &mut window, setting("notifications", json!({}))), Did, "that sets nothing");
+    assert_eq!(stored(&desk), before);
+    desk.asks(&mut window, SettingSet { setting: setting("notifications", json!({ "dock_badge": true })) });
+    let said = format!("{:?}", desk.hears(&mut window));
+    assert!(said.contains("CoreOutdated") && said.contains("Update this one, or set all of them."), "{said}");
+    assert_eq!(stored(&desk), before);
+    let all = others().into_iter().find(|it| it.name() == SettingName::Notifications).unwrap();
+    assert_eq!(sets(&mut desk, &mut window, all.clone()), Did);
+    assert!(shown(&mut desk, &mut window).contains(&all) && !stored(&desk)[0].2.contains("of_later"));
+}
+
 /// A later version wrote it. It counts as not set, but closing asks; it stays as it is until the user decides anew about the same.
 #[test]
 fn what_a_later_version_set_stays_until_the_user_decides_anew() {
-    let (mut desk, _) = a_desk();
     let later = [
         ("settings", json!("appearance"), json!({ "name": "appearance", "value": "dusk" })),
         ("settings", json!("theme"), json!({ "name": "theme", "value": "aurora" })),
@@ -270,11 +309,7 @@ fn what_a_later_version_set_stays_until_the_user_decides_anew() {
         ("close_rules", json!(["shell", null]), json!("after_a_minute")),
         ("close_rules", json!(["planet", null]), json!("never")),
     ];
-    for (table, key, row) in &later {
-        desk.there.0.borrow_mut().store.insert((table.to_string(), key.to_string()), row.to_string());
-    }
-    desk.restart(Ends::Killed);
-    let mut window = watches(&mut desk, Desk::window);
+    let (mut desk, mut window) = after_a_later_version(&later);
     let is_there = |desk: &Desk| later.each_ref().map(|(table, key, row)| desk.there.0.borrow().store.get(&(table.to_string(), key.to_string())) == Some(&row.to_string()));
     let all = shown(&mut desk, &mut window);
     for is in [
@@ -289,10 +324,11 @@ fn what_a_later_version_set_stays_until_the_user_decides_anew() {
     }
     assert_eq!(is_there(&desk), [true; 7]);
     // (also if they choose just what counts in the meantime)
-    for set in [setting("appearance", json!("dark")), setting("close_confirm", json!({ "kind": "shell", "rule": "always" }))] {
+    let same = [setting("appearance", json!("dark")), setting("theme", json!("deckhand")), Setting::TerminalTextSize(0), setting("close_confirm", json!({ "kind": "shell", "rule": "always" }))];
+    for set in same {
         assert_eq!(sets(&mut desk, &mut window, set.clone()), Did, "{set:?}");
     }
-    assert_eq!(is_there(&desk), [false, true, true, true, true, false, true]);
+    assert_eq!(is_there(&desk), [false, false, false, true, true, false, true]);
     desk.restart(Ends::Killed);
     assert_eq!((desk.model().settings.colours(), desk.model().settings.asks_to_close(TabKind::Shell, None)), (("deckhand", false), CloseRule::Always));
 }
@@ -331,4 +367,16 @@ fn with_the_system_it_is_as_light_as_this_machines_window_says() {
     news(&mut desk);
     appears(&mut desk, &mut window, "system");
     assert_eq!((light(&desk), news(&mut desk)), (false, vec!["Set(Appearance)".into(), "Colours".into()]));
+}
+
+/// What it says now goes before what this core can't read, and takes its place.
+#[test]
+fn whether_the_system_is_light_now_goes_before_what_a_later_version_wrote() {
+    for light in [true, false] {
+        let (mut desk, mut window) = after_a_later_version(&[("system_light", json!(null), json!("dusk"))]);
+        assert_eq!(sets(&mut desk, &mut window, setting("appearance", json!("system"))), Did);
+        says(&mut desk, &window, light);
+        assert_eq!(desk.model().settings.colours().1, light);
+        assert!(stored(&desk).contains(&("system_light".into(), "null".into(), light.to_string())), "{light}: {:?}", stored(&desk));
+    }
 }

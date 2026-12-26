@@ -367,7 +367,7 @@ impl Process for There {
     }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
-        !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))
+        process == program(1) || !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))
     }
     fn stored(&mut self, mark: Mark) {
         let mut world = self.0.borrow_mut();
@@ -606,12 +606,16 @@ pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, 
     let user = StartedBy::User { role: AgentRole::TabAgent };
     policy::begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
 }
+/// Good as long as the machine runs: for whoever's program doesn't matter to a test.
+pub fn always() -> Good {
+    Good::While(vec![program(1)])
+}
 pub fn for_agent(n: u64) -> Token {
     let caller = Caller::Agent { agent: AgentId::here(n), role: AgentRole::TabAgent };
-    Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }
+    Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() }
 }
 pub fn for_script() -> Token {
-    Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere }
+    Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() }
 }
 /// Signed as Deckhand's window. What isn't a release is a development build.
 pub fn signed(version: &str) -> Option<Signed> {
@@ -834,7 +838,7 @@ impl Desk {
     pub fn plugin(&mut self, name: &str, may: &[PluginCapability]) -> Someone {
         let (mut given, package) = (None, Sha256([5; 32]));
         let caller = Caller::Plugin { plugin: name.parse().unwrap() };
-        self.does(|cx| given = Some(give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: Good::Anywhere })));
+        self.does(|cx| given = Some(give(cx, Token { caller, gets: Gets::Plugin { package, may: may.into() }, tab: None, session: None, good: always() })));
         self.opens(Peer::Program { line: vec![program(9)], ours: None }, Kind::Plugin(PluginHello { package, token: given.unwrap() })).unwrap()
     }
     /// Whoever has such a token.

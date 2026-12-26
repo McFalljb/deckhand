@@ -119,7 +119,7 @@ export class Broken {
 	}
 	get link() { return this.links.at(-1)!; }
 	lose(): void { for (const { socket } of this.links) socket.destroy(); }
-	says(message: object): void { this.link.socket.write(writeMessage(message)); }
+	says(message: object, socket = this.link.socket): void { socket.write(writeMessage(message)); }
 	private comes(socket: Socket): void {
 		const cutter = new Cutter(), heard: any[] = [];
 		let serial = 0;
@@ -130,9 +130,9 @@ export class Broken {
 				const it = JSON.parse(textOf((readFrame(bytes) as { bytes: Uint8Array }).bytes));
 				heard.push(it);
 				if (!this.offers) continue;
-				if (heard.length === 1) this.says({ type: "welcome", protocol: 2, core, store_epoch: "00000000000000e1", caller: { kind: "agent", agent: "agt_1", role: "tab" }, commands: this.offers });
-				if (it.type === "ping" && this.pongs) this.says({ type: "pong", n: it.n });
-				if (it.type === "command") this.says({ type: "result", id: it.id, serial: ++serial, needs: { epoch: 1, rev: 1 }, result: { state: "final", answer: { end: "ok", reply: {} } } });
+				if (heard.length === 1) this.says({ type: "welcome", protocol: 2, core, store_epoch: "00000000000000e1", caller: { kind: "agent", agent: "agt_1", role: "tab" }, commands: this.offers }, socket);
+				if (it.type === "ping" && this.pongs) this.says({ type: "pong", n: it.n }, socket);
+				if (it.type === "command") this.says({ type: "result", id: it.id, serial: ++serial, needs: { epoch: 1, rev: 1 }, result: { state: "final", answer: { end: "ok", reply: {} } } }, socket);
 			}
 		});
 	}

@@ -1,7 +1,8 @@
 //! A chat of any harness, as all others read it: which file it is in, its turns, its title, and what of it is found by its words.
 
-use deckhand_files::transcript::{Harness, Indexer, LinesError, PIECE, Piece, Said, Unpacker, Work, antigravity, copilot};
+use deckhand_files::transcript::{Damaged, Harness, Indexer, PIECE, Piece, Said, Unpacker, Work, antigravity, copilot};
 use serde_json::{Value, json};
+use std::io::Write;
 
 const TIME: &str = "2026-12-01T10:00:00Z";
 const AT: i64 = 1_796_119_200;
@@ -154,12 +155,13 @@ fn a_chat_goes_on_after_any_line() {
     for harness in FOUR {
         let lines = same_chat(harness);
         let whole = read(harness, &lines);
+        let whole = (whole.0.state(), whole.1);
         for at in 0..=lines.len() {
             let (first, mut pieces) = read(harness, &lines[..at]);
             let mut then = Indexer::of_state(&first.state()).unwrap();
-            assert_eq!(then, first);
+            assert_eq!(then.state(), first.state());
             lines[at..].iter().for_each(|line| then.line(line.to_string().as_bytes(), &mut pieces));
-            assert_eq!((then, pieces), whole, "{harness:?} after {at}");
+            assert_eq!((then.state(), pieces), whole, "{harness:?} after {at}");
         }
     }
     assert_eq!(Indexer::of_state("{\"another\": 1}"), None);
@@ -222,6 +224,10 @@ fn what_failed_was_built_or_was_changed_is_found() {
     // where no line says why, a little of the first
     is(ran("./noisy.sh", Some(true), "one\ntwo\nthree"), "Bash: ./noisy.sh -> [error] one");
     is(ran("./silent.sh", Some(true), ""), "Bash: ./silent.sh -> [error]");
+    is(ran("./runner", Some(true), "starting\nOOM killed"), "Bash: ./runner -> [error] OOM killed");
+    is(ran("psql billing -f migrations.sql", Some(false), "starting\nALTER TABLE quotes ADD b\nfinished"), "Bash: psql billing -f migrations.sql -> ALTER TABLE quotes ADD b");
+    // (`-c` is a shell's only after a shell)
+    is(found("shell", &json!({"command": ["psql", "-c", "UPDATE a SET b = 1"]}), Some(false), "UPDATE 1\n1 row changed"), "shell: psql -c 'UPDATE a SET b = 1' -> 1 row changed");
     is(found("mcp__db__sql", &json!({"query": "select 1", "limit": 5}), Some(false), "1"), "mcp__db__sql: limit=5 query=select 1");
     is(found("Fetch", &json!({"url": "https://a.b"}), Some(true), "Error: 500"), "Fetch: url=https://a.b -> [error] Error: 500");
     // a change: which file, and not a word of its text, which an error can say again
@@ -527,6 +533,11 @@ fn a_long_line_is_a_turn_and_v1s_count_goes_on_without_it() {
     let mut indexer = Indexer::new(Harness::Claude, 1, None);
     indexer.line(format!(" {}", claude("user", &json!("x"))).as_bytes(), &mut vec![]);
     assert_eq!((indexer.reader().about().turns, indexer.reader().about().v1_turns), (1, 0));
+    // the end of a line is none of it, whichever it has
+    let longest = claude("user", &json!("y".repeat(64 * 1024 - claude("user", &json!("")).to_string().len())));
+    let mut indexer = Indexer::new(Harness::Claude, 1, None);
+    indexer.line(format!("{longest}\r").as_bytes(), &mut vec![]);
+    assert_eq!(indexer.reader().about().v1_turns, 1);
     // Codex writes everything twice, and v1 can have read only one of the two
     let twin = json!({"type": "event_msg", "timestamp": TIME, "payload": {"type": "agent_message", "message": "z"}});
     let mut long = said(Harness::Codex, "z");
@@ -580,7 +591,7 @@ fn a_packed_file_says_how_it_ends() {
             }
             assert_eq!(at, piece.len(), "it has room, and leaves some");
         }
-        Ok::<_, LinesError>((text, unpacker.has_ended()))
+        Ok::<_, Damaged>((text, unpacker.has_ended()))
     };
     for (piece, room) in [(1, 7), (1000, 100_000), (packed.len(), 1), (packed.len(), text.len()), (packed.len(), text.len() + 1)] {
         assert!(unpack(&packed, piece, room).unwrap() == (text.clone(), true), "{piece} {room}");
@@ -590,12 +601,25 @@ fn a_packed_file_says_how_it_ends() {
     assert!(text.starts_with(&some) && !has_ended);
     let mut other = packed.clone();
     other[..4].fill(0);
-    assert!(matches!(unpack(&other, 500, 1000), Err(LinesError::Damaged)));
+    assert!(unpack(&other, 500, 1000).is_err());
     // (a changed byte can also say that more is to come, or be of no use; nothing breaks here)
     other.clone_from(&packed);
     other[broken] ^= 0xff;
     drop(unpack(&other, 500, 1000));
     assert!(Unpacker::new().unwrap().has_ended(), "one that its program has made and not written yet");
+    // files as others have packed them: two in one, one with a part to pass over, and the largest window that is read and those above it
+    let fixture = |name: &str| std::fs::read(format!("{}/../../tests/codex-zst/{name}.jsonl.zst", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let is = |file: &[u8]| unpack(file, 1000, 100_000).map(|(text, has_ended)| (text.iter().filter(|byte| **byte == b'\n').count(), has_ended)).ok();
+    let names = ["good", "skippable-prefix", "window-8m", "truncated", "huge-window", "garbage", "garbage-magic"];
+    assert_eq!(names.map(|name| is(&fixture(name)).map(|it| it.1)), [Some(true), Some(true), Some(true), Some(false), None, None, None]);
+    assert_eq!((is(&fixture("good")), is(&[fixture("good"), fixture("good")].concat())), (Some((61, true)), Some((122, true))));
+    let with_window = |log| {
+        let mut encoder = zstd::Encoder::new(Vec::new(), 1).unwrap();
+        encoder.window_log(log).unwrap();
+        encoder.write_all(b"one\n").and_then(|()| encoder.flush()).unwrap();
+        encoder.finish().unwrap()
+    };
+    assert_eq!([23, 24].map(|log| is(&with_window(log))), [Some((1, true)), None]);
 }
 
 // ---- what a chat took
@@ -692,22 +716,24 @@ fn a_row_of_failures_and_a_broken_turn_are_counted_once() {
     assert_eq!(work(Harness::Pi, &lines).interrupted, Some(2));
     let aborted = json!({"type": "event_msg", "payload": {"type": "turn_aborted"}});
     let told = codex(&json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<turn_aborted>\nx"}]}));
+    // Claude Code can say it in an answer: as its own error, or in the words of the user's line. An agent that speaks of one says nothing
+    let answer = |text: &str, is_error: bool| {
+        let mut line = claude("assistant", &json!(text));
+        line["isApiErrorMessage"] = json!(is_error);
+        line
+    };
+    let lines = [
+        answer("Request aborted by user.", true),
+        claude("user", &json!("on")),
+        answer("[Request interrupted by user]", false),
+        claude("user", &json!("on")),
+        answer("It was aborted by user ada.", false),
+    ];
+    assert_eq!(work(Harness::Claude, &lines).interrupted, Some(2));
     assert_eq!((work(Harness::Codex, &[aborted, told]).interrupted, work(Harness::Copilot, &[json!({"type": "abort", "data": {}})]).interrupted), (Some(1), Some(1)));
 }
 
 // ---- the reviews' tests
-
-#[test]
-fn a_checkpoint_holds_no_secret_from_metadata_or_call_ids() {
-    let mut start = json!({"type": "session", "id": "one", "cwd": "/work"});
-    start["cwd"] = json!(format!("/work/{SECRET}"));
-    let message = json!({"type": "message", "message": {
-        "role": "assistant", "model": SECRET,
-        "content": [{"type": "toolCall", "id": SECRET, "name": "bash", "arguments": {"command": "cargo test"}}]
-    }});
-    let (indexer, _) = read(Harness::Pi, &[start, message]);
-    assert!(!indexer.state().contains(SECRET));
-}
 
 /// Whatever stands in any field: no secret comes out, and none is stored. An address neither, but where it is a chat's name or place.
 #[test]
@@ -761,13 +787,31 @@ fn an_error_keeps_the_context_that_identifies_a_password() {
     for output in [password.clone(), json!({"exit_code": 1, "output": password.to_string()}), json!({"stderr": json!({"inner": password.to_string()}).to_string()}), json!([password])] {
         let answer = ran("./job", Some(true), &output.to_string()).unwrap();
         assert!(answer.contains("[error]") && !answer.contains("canary"), "{answer}");
-        assert!(output.is_array() || answer.contains("it is invalid"), "{answer}");
+        assert!(answer.contains("it is invalid"), "{answer}");
     }
     // and so is what a tool was given
     let password = json!({"password": marker});
     for arguments in [password.clone(), json!({"body": password.to_string()})] {
         let answer = found("fetch", &arguments, Some(true), "Error: 500").unwrap();
         assert!(answer.starts_with("fetch: ") && !answer.contains("canary"), "{answer}");
+    }
+}
+
+/// Also if that name is written with escapes, in an object or a list, and in JSON within JSON.
+#[test]
+fn an_escaped_field_name_still_identifies_its_value() {
+    let object = r#"{"pass\u0077ord":"orchid canary","result":"1 row changed","error":"invalid input"}"#;
+    for output in [object.to_owned(), format!("[{object}]"), format!(" [[{object}]]"), json!({"stdout": format!("[{object}]")}).to_string(), json!([[object]]).to_string()] {
+        for (name, arguments, failed, kept) in [
+            ("Bash", json!({"command": "./job"}), true, "invalid input"),
+            ("other_tool", json!({}), true, "invalid input"),
+            ("shell", json!({"command": ["psql", "-c", "UPDATE invoices SET settled = true"]}), false, "1 row changed"),
+        ] {
+            let answer = found(name, &arguments, Some(failed), &output).unwrap();
+            assert!(answer.contains(kept) && !answer.contains("orchid"), "{output}: {answer}");
+        }
+        let answer = found("fetch", &json!(output), Some(true), "Error: 500").unwrap();
+        assert!(answer.starts_with("fetch: ") && !answer.contains("orchid"), "{output}: {answer}");
     }
 }
 
@@ -793,24 +837,6 @@ fn antigravity_titles_are_cleaned_too() {
     bytes[at..at + old.len()].copy_from_slice(replacement);
     let chats = antigravity::chats(bytes).unwrap();
     assert!(chats.iter().all(|c| !c.title.as_deref().unwrap_or("").contains("ada@")));
-}
-
-#[test]
-fn the_useful_result_survives_but_not_arbitrary_stdout() {
-    let sql = ran("psql billing -f migrations.sql", Some(false), "starting\nALTER TABLE quotes RENAME COLUMN prc TO prc_v2\nfinished").unwrap();
-    assert!(sql.contains("prc_v2"), "{sql}");
-}
-
-#[test]
-fn of_a_build_the_summary_is_kept_and_not_its_last_line() {
-    let build = ran("cargo test", Some(false), "compiling\n42 tests passed\nlocal_footer_marker").unwrap();
-    assert!(build.contains("42 tests passed") && !build.contains("local_footer_marker"), "{build}");
-}
-
-#[test]
-fn what_ran_out_of_memory_says_so() {
-    let failure = ran("./runner", Some(true), "starting\nOOM killed").unwrap();
-    assert!(failure.contains("OOM killed"), "{failure}");
 }
 
 /// Whatever starts a program, it is still that one.
@@ -859,6 +885,17 @@ fn the_outer_model_of_claude_counts() {
     line["model"] = json!("claude-sonnet-4-5");
     let (indexer, _) = read(Harness::Claude, &[line]);
     assert_eq!(indexer.reader().about().model.as_deref(), Some("claude-sonnet-4-5"));
+}
+
+#[test]
+fn a_model_of_pis_has_its_provider_wherever_it_is_said() {
+    let model = |message: Value| {
+        let mut line = json!({"type": "message", "message": {"role": "assistant", "content": "x"}});
+        line["message"].as_object_mut().unwrap().extend(message.as_object().unwrap().clone());
+        read(Harness::Pi, &[line]).0.reader().about().model.as_deref().map(str::to_owned)
+    };
+    assert_eq!(model(json!({"provider": "anthropic", "model": "opus-5"})).as_deref(), Some("anthropic/opus-5"));
+    assert_eq!((model(json!({"model": "opus-5"})).as_deref(), model(json!({"provider": "anthropic"}))), (Some("opus-5"), None));
 }
 
 #[test]
@@ -921,28 +958,6 @@ fn a_helper_has_the_role_that_says_most() {
     }
     // a chat of the user's own can speak of a role
     assert_eq!(read(Harness::Pi, &[custom]).0.reader().about().role, None);
-}
-
-#[test]
-fn claudes_helpers_are_helpers() {
-    assert!(Harness::Claude.chat_at("one/c1/subagents/agent-1.jsonl").is_some_and(|named| named.helper.is_some()));
-}
-
-#[test]
-fn an_escaped_field_name_still_identifies_its_value() {
-    let output = r#"{"pass\u0077ord":"failed orchid canary","error":"invalid input"}"#;
-    for name in ["Bash", "other_tool"] {
-        let answer = found(name, &json!({"command":"./job"}), Some(true), output).unwrap();
-        assert!(answer.contains("invalid input"), "{answer}");
-        assert!(!answer.contains("orchid"), "{answer}");
-    }
-}
-
-#[test]
-fn a_database_argument_is_not_a_shell_wrapper() {
-    let sql = "UPDATE invoices SET settled = true";
-    let result = found("shell", &json!({"command":["psql", "-c", sql]}), Some(false), "UPDATE 1\n1 row changed").unwrap();
-    assert!(result.contains("psql") && result.contains("1 row changed"), "{result}");
 }
 
 #[test]

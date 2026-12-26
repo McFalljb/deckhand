@@ -1,7 +1,7 @@
 //! What the agents write down of a chat: Claude Code, Codex, Copilot and Pi, each a JSON object on a line.
 //!
-//! [`Lines`] reads the lines, and a module per agent says what one means. All of it is another program's: a line
-//! that is too long, broken or of an unknown kind is passed over, never an error of the file.
+//! A module per agent says what a line means. All of it is another program's: a line that is too long, broken or of
+//! an unknown kind is passed over, never an error of the file.
 //!
 //! Whoever wants a chat and not a line has it alike from all of them: [`Harness::chat_at`] says which file is which chat, [`Reader`]
 //! what was said and done in it, and [`Indexer`] what of that is worth finding again.
@@ -14,17 +14,17 @@ pub mod codex;
 pub mod copilot;
 mod find;
 mod indexer;
-mod lines;
 pub mod pi;
 mod reader;
+#[cfg(feature = "zstd")]
+mod unpacker;
 
 pub use clean::Clean;
 pub use find::{Helper, Named};
 pub use indexer::{Indexer, PIECE, Piece, Said};
-#[cfg(feature = "zstd")]
-pub use lines::Unpacker;
-pub use lines::{Limits, Line, Lines, LinesError, Place};
 pub use reader::{About, Part, Reader, What, Work, is_notice};
+#[cfg(feature = "zstd")]
+pub use unpacker::{Damaged, Unpacker};
 
 use clean::key;
 use serde_json::{Map, Value};
@@ -57,14 +57,17 @@ impl Harness {
     }
 }
 
-/// The object on a line. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text
-/// within an emoji writes half of it down.
+/// The object on a line.
 pub fn parse(line: &[u8]) -> Option<Object> {
-    let object = serde_json::from_slice(line).or_else(|_| serde_json::from_str(&with_whole_characters(&String::from_utf8_lossy(line))));
-    match object {
-        Ok(Value::Object(object)) => Some(object),
+    match value(line)? {
+        Value::Object(object) => Some(object),
         _ => None,
     }
+}
+/// What is in JSON. Text that isn't valid Unicode has `�` in its place: an agent that cuts a long text
+/// within an emoji writes half of it down.
+fn value(json: &[u8]) -> Option<Value> {
+    serde_json::from_slice(json).or_else(|_| serde_json::from_str(&with_whole_characters(&String::from_utf8_lossy(json)))).ok()
 }
 
 /// `json` with `\ufffd` for each half of a character pair that stands alone.
@@ -166,6 +169,11 @@ fn output(content: Option<&Value>) -> String {
     out
 }
 
+/// A model as `provider/model`, or the part that there is.
+fn full_model(provider: Option<&str>, model: &str) -> String {
+    provider.map_or_else(|| model.to_owned(), |provider| format!("{provider}/{model}"))
+}
+
 /// A program that an agent started.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Call<'a> {
@@ -189,7 +197,6 @@ pub struct Usage {
     pub input: Option<u64>,
     pub output: Option<u64>,
     pub cache_read: Option<u64>,
-    pub cache_write: Option<u64>,
     /// In US dollars, 0 if it isn't said.
     pub cost: f64,
 }

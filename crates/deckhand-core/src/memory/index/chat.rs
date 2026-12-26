@@ -6,7 +6,7 @@
 
 use deckhand_files::{
     sqlite::memory::{Chat, Listed, Owner, SoFar, Stamp, Step, Unpacked, Unpacks},
-    transcript::{Harness, Helper, Indexer, LinesError, Piece, copilot},
+    transcript::{Harness, Helper, Indexer, Piece, copilot},
 };
 use deckhand_protocol::error::{ErrorCode, Refusal};
 use sha2::{Digest, Sha256};
@@ -121,7 +121,7 @@ fn packed(chat: &mut dyn files::Chat, stamp: Stamp, so_far: Option<SoFar>, unpac
     let so_far = so_far.filter(|it| it.stamp == stamp && unpacks.as_ref().is_some_and(|by| by.has(stamp, it.at)));
     let from = so_far.and_then(|it| Some((it.at, Indexer::of_state(&it.reader)?)));
     let at = from.as_ref().map_or(0, |it| it.0);
-    let new = || Unpacks::new(stamp).map_err(|why: LinesError| Refusal::new(ErrorCode::NotReadable, format!("A chat can't be read: {why}.")));
+    let new = || Unpacks::new(stamp).map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("A chat can't be unpacked: {why}.")));
     let mut by = unpacks.take().filter(|by| by.has(stamp, at)).map_or_else(new, Ok)?;
     let mut is_broken = false;
     let read = lines(0, |most| {
@@ -179,14 +179,16 @@ impl Part {
         let (begins, before) = (text.from.is_none(), text.before);
         let (from, mut indexer) = text.from.take().unwrap_or_else(|| (0, new()));
         let end = text.bytes[before..].iter().rposition(|byte| *byte == b'\n').map(|at| before + at + 1);
-        // (what is left of a line that is too long is no object, so nobody takes it for one)
         let end = end.unwrap_or(if text.is_all { before } else { text.bytes.len() });
         let (mut pieces, mut upto) = (vec![], before);
         for line in text.bytes[before..end].split_inclusive(|byte| *byte == b'\n') {
             if pieces.len() >= PIECES {
                 break;
             }
-            indexer.line(line.strip_suffix(b"\n").unwrap_or(line), &mut pieces);
+            match line.strip_suffix(b"\n") {
+                Some(line) => indexer.line(line, &mut pieces),
+                None => indexer.is_in_a_long_line(),
+            }
             upto += line.len();
         }
         let (is_end, reader) = (text.is_all && upto == end, indexer.state());

@@ -103,7 +103,6 @@ fn message(line: &Object) -> Option<Message<'_>> {
         input: count(usage, "input_tokens"),
         output: count(usage, "output_tokens"),
         cache_read: count(usage, "cache_read_input_tokens"),
-        cache_write: count(usage, "cache_creation_input_tokens"),
         cost: Some(cost(line, "costUSD")).filter(|cost| *cost > 0.0).unwrap_or_else(|| cost(message, "costUSD")),
     });
     let is_turn = is_turn(line);

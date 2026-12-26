@@ -3,7 +3,7 @@
 //! Everybody who counts turns counts them here, so turn 5 is the same one everywhere. **A turn is something that was said,** as in
 //! v1, whose notes cite them: a call belongs to the one before it, and what a program put into the user's mouth is none.
 
-use super::{Call, Clean, Harness, Helper, Object, Outcome, Usage, calls, claude, codex, copilot, filled, hash, key, object, parse, pi, text};
+use super::{Call, Clean, Harness, Helper, Object, Outcome, Usage, calls, claude, codex, copilot, filled, full_model, hash, key, object, parse, pi, text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -23,7 +23,9 @@ pub struct About {
     pub ended: Option<i64>,
     pub turns: u32,
     /// As v1 counted them, whose notes cite them. It passed over what stood on a long line. **The turn that v1 called `n` is the one that
-    /// `turns` says after the line with which this becomes `n`.** If both are the same at the end, they always were.
+    /// `turns` says after the line with which this becomes `n`.** If both are the same at the end, they always were. It isn't stored: who asks
+    /// for it reads the chat from its start.
+    #[serde(skip)]
     pub v1_turns: u32,
     pub work: Work,
 }
@@ -88,6 +90,7 @@ pub struct Reader {
     /// Whether it has said where it was begun, also if that isn't told.
     has_folder: bool,
     twins: codex::Turns,
+    #[serde(skip)]
     v1_twins: codex::Turns,
     /// Calls that failed since the last one that didn't.
     failed: u64,
@@ -158,6 +161,7 @@ impl Reader {
 
     /// Takes in the next line, without its end.
     pub fn line(&mut self, line: &[u8], each: Each<'_>) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
         let Some(object) = parse(line) else {
             // (one of Codex's begins with an object)
             if self.harness == Harness::Codex && !line.trim_ascii().is_empty() {
@@ -191,7 +195,12 @@ impl Reader {
             claude::Line::Message(message) => {
                 self.with_model(message.model);
                 self.took(message.id, message.usage);
-                self.said(message.is_user, &message.text(), each);
+                let said = message.text();
+                let is_error = message.is_api_error || message.error.is_some();
+                if !message.is_user && (says_interrupted(&said) || is_error && calls::was_denied(&format!("{said} {}", message.error.unwrap_or_default()))) {
+                    self.is_broken_off();
+                }
+                self.said(message.is_user, &said, each);
                 message.calls().for_each(|call| self.calls(call, each));
                 message.outcomes().for_each(|outcome| self.came(None, outcome, each));
             }
@@ -255,7 +264,7 @@ impl Reader {
             copilot::Line::Call(call) => self.calls(call, each),
             copilot::Line::Outcome(outcome) => self.came(None, outcome, each),
             copilot::Line::Aborted => self.is_broken_off(),
-            copilot::Line::Skill { .. } | copilot::Line::Other => {}
+            copilot::Line::Other => {}
         }
     }
 
@@ -271,8 +280,7 @@ impl Reader {
             // (an empty one takes the name away again)
             pi::Line::Name(name) => self.titles.given = as_title(name),
             pi::Line::Model { provider, model: Some(model) } => {
-                let full = provider.map_or_else(|| model.to_owned(), |provider| format!("{provider}/{model}"));
-                self.with_model(Some(&full));
+                self.with_model(Some(&full_model(provider, model)));
             }
             pi::Line::Custom { kind, data: Some(data) } => {
                 self.with_role(|| pi::role_of(data));
@@ -282,7 +290,7 @@ impl Reader {
             }
             pi::Line::Instructions { role } => self.with_role(|| role),
             pi::Line::Message(message) => {
-                self.with_model(message.model);
+                self.with_model(message.model.map(|model| full_model(message.provider, model)).as_deref());
                 self.took(None, message.usage);
                 if message.stop_reason == Some("aborted") {
                     self.is_broken_off();
@@ -323,7 +331,7 @@ impl Reader {
     }
     /// Whether a program wrote a text of the user's. It can say that the user broke off a turn.
     fn is_notice(&mut self, text: &str) -> bool {
-        if INTERRUPTED.iter().any(|begin| text.starts_with(begin)) {
+        if says_interrupted(text) {
             self.is_broken_off();
         }
         is_notice(text)
@@ -441,6 +449,9 @@ fn as_title(text: &str) -> Option<Clean> {
 
 /// How a text begins that says that the user broke off a turn.
 const INTERRUPTED: [&str; 2] = ["[Request interrupted", "<turn_aborted>"];
+fn says_interrupted(text: &str) -> bool {
+    INTERRUPTED.iter().any(|begin| text.starts_with(begin))
+}
 
 /// Whether a text of the user's is one that a program wrote: a command's output, a reminder, the end of a helper, a stop.
 pub fn is_notice(text: &str) -> bool {
@@ -471,5 +482,5 @@ pub fn is_notice(text: &str) -> bool {
         "<collaboration_mode>",
     ];
     let text = text.trim_start();
-    INTERRUPTED.iter().chain(&BEGIN).any(|begin| text.starts_with(begin))
+    says_interrupted(text) || BEGIN.iter().any(|begin| text.starts_with(begin))
 }

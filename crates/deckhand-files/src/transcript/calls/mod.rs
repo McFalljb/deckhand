@@ -5,7 +5,7 @@
 
 mod command;
 
-use super::{Call, Clean, Outcome, parse, text};
+use super::{Call, Clean, Outcome, text, value};
 use crate::{credentials::is_secret_path, parsers::shell};
 use command::{shows_a_secret, words};
 use serde::{Deserialize, Serialize};
@@ -65,8 +65,7 @@ pub fn kept(call: &Call<'_>) -> Option<Kept> {
         }
         let is_sql = tool.contains("sql") || tool.contains("migrat") || tool == "query" || tool.starts_with("db_");
         // (what stands beside a name can say that it is a secret, and where it ends)
-        let clean = arguments.filter(|it| it.is_object()).and_then(|it| parse(Clean::of(&it.to_string()).as_bytes())).map(Value::Object);
-        (clean.as_ref().or(arguments).map(told).unwrap_or_default(), if is_sql { Kind::Sql } else { Kind::Other })
+        (arguments.map(|it| told(&hidden(it))).unwrap_or_default(), if is_sql { Kind::Sql } else { Kind::Other })
     };
     Some(Kept { what: line(&format!("{name}: {}", said.trim())), kind })
 }
@@ -79,7 +78,12 @@ pub fn unknown(tool: Option<&str>) -> Option<Kept> {
 }
 /// Codex has the arguments as JSON in a text.
 fn inner(arguments: Option<&Value>) -> Option<Value> {
-    parse(arguments?.as_str()?.trim().as_bytes()).map(Value::Object)
+    json(arguments?.as_str()?)
+}
+/// An object or a list, if a text is one.
+fn json(text: &str) -> Option<Value> {
+    let text = text.trim();
+    text.starts_with(['{', '[']).then(|| value(text.as_bytes())).flatten()
 }
 /// In one line, and cut only then.
 fn line(text: &str) -> Clean {
@@ -153,13 +157,17 @@ fn without_patches(command: &str) -> String {
     command.lines().filter(is_kept).collect::<Vec<_>>().join("\n")
 }
 
+/// An object or a list without its secrets.
+fn hidden(value: &Value) -> Value {
+    if value.is_object() || value.is_array() { json(&Clean::of(&value.to_string())).unwrap_or_default() } else { value.clone() }
+}
 /// All that arguments say but the texts for files, as `key=value`. A text is as it was before it went into the JSON, so that a secret
 /// in it looks like one.
 fn told(arguments: &Value) -> String {
     match arguments {
         Value::Object(all) => all.iter().filter(|(key, _)| !TEXTS.contains(&&*key.to_lowercase())).map(|(key, value)| format!("{key}={}", told(value))).collect(),
         Value::Array(all) => all.iter().map(told).collect(),
-        Value::String(text) => format!("{text} "),
+        Value::String(text) => json(text).map_or_else(|| format!("{text} "), |it| told(&hidden(&it))),
         other => format!("{other} "),
     }
 }
@@ -237,11 +245,11 @@ fn said(output: &str) -> String {
             _ => {}
         }
     }
-    let object = |text: &str| text.trim_start().starts_with('{').then(|| parse(text.trim().as_bytes())).flatten();
-    let clean = object(output).map_or_else(|| Clean::of(output), |it| Clean::of(&Value::Object(it).to_string()));
-    let Some(object) = object(&clean) else { return clean.to_string() };
+    let Some(all) = json(output) else { return Clean::of(output).to_string() };
+    let clean = Clean::of(&all.to_string());
+    let Some(all) = json(&clean) else { return clean.to_string() };
     let mut out = String::new();
-    object.values().for_each(|it| look(it, &mut out));
+    look(&all, &mut out);
     out
 }
 fn first_line_with<'a>(mut lines: impl Iterator<Item = &'a str>, words: &[&str]) -> String {

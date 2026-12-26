@@ -2,11 +2,13 @@
 //! all of it up to where the last one came.
 
 use super::Stamp;
-use crate::transcript::{LinesError, Unpacker};
+use crate::transcript::{Damaged, Unpacker};
 use std::fmt;
 
 /// Bytes of the file that it takes at once.
 const INPUT: usize = 128 << 10;
+/// Of a chat, however small its file is.
+const TEXT_MAX: u64 = 1 << 30;
 
 pub struct Unpacks {
     /// The state of the file that it unpacks.
@@ -24,11 +26,11 @@ pub enum Unpacked {
     Text(Vec<u8>),
     /// It hasn't come that far. Ask again.
     NotYet,
-    /// The file is damaged or cut off.
+    /// The file is damaged or cut off, or there is more in it than in any chat.
     Broken,
 }
 impl Unpacks {
-    pub fn new(of: Stamp) -> Result<Self, LinesError> {
+    pub fn new(of: Stamp) -> Result<Self, Damaged> {
         Ok(Self { of, unpacker: Unpacker::new()?, used: 0, text: vec![], from: 0 })
     }
     /// At most `most` bytes of the text from this place on, up to which it has to have come. It takes about `room` bytes of the file, and
@@ -45,8 +47,8 @@ impl Unpacks {
                 return Ok(Unpacked::NotYet);
             }
             let (file, before) = (read(self.used, INPUT)?, self.text.len());
-            let Ok(used) = self.unpacker.unpack(&file, &mut self.text, room) else { return Ok(Unpacked::Broken) };
-            let made = self.text.len() - before;
+            let used = self.unpacker.unpack(&file, &mut self.text, room).ok().filter(|_| self.from + self.text.len() as u64 <= TEXT_MAX);
+            let (Some(used), made) = (used, self.text.len() - before) else { return Ok(Unpacked::Broken) };
             if used == 0 && made == 0 {
                 let is_its_end = file.is_empty() && self.unpacker.has_ended();
                 return Ok(if is_its_end { Unpacked::Text(self.text.clone()) } else { Unpacked::Broken });
@@ -105,5 +107,24 @@ mod tests {
             assert!(all(file, 1 << 20, 1 << 20).is_none());
         }
         assert_eq!(all(&[], 10, 10).map(|it| it.0), Some(vec![]));
+    }
+    /// 20 KB on the disk can be of any length: 128 KiB for each 4 bytes.
+    #[test]
+    fn a_packed_file_that_swells_beyond_reason_is_broken() {
+        let swells = |blocks: usize| {
+            let header = |n: usize| ((1u32 << 17) << 3 | 1 << 1 | u32::from(n + 1 == blocks)).to_le_bytes();
+            let bytes: Vec<u8> = [0x28, 0xb5, 0x2f, 0xfd, 0, 11 << 3].into_iter().chain((0..blocks).flat_map(|n| header(n)[..3].iter().copied().chain([b'a']).collect::<Vec<_>>())).collect();
+            let reads = |at: u64, most: usize| Ok::<_, ()>(bytes.iter().skip(at as usize).take(most).copied().collect());
+            let (mut by, mut from) = (Unpacks::new(Stamp { disk: 1, file: 2, size: 3, written: 4 }).unwrap(), 0);
+            loop {
+                match by.part(from, 1 << 24, 1 << 26, reads).unwrap() {
+                    Unpacked::Text(part) if part.is_empty() => return Some(from),
+                    Unpacked::Text(part) => from += part.len() as u64,
+                    Unpacked::NotYet => {}
+                    Unpacked::Broken => return None,
+                }
+            }
+        };
+        assert_eq!([swells(8192), swells(8193)], [Some(1 << 30), None]);
     }
 }

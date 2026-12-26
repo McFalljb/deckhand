@@ -1,6 +1,6 @@
 //! Pi: `<its folder>/sessions/<folder>/<time>_<chat>.jsonl`.
 
-use super::{Call, Object, Outcome, Usage, as_count, cost, count, filled, joined, milliseconds, object, objects, output, text, texts};
+use super::{Call, Object, Outcome, Usage, as_count, cost, count, filled, full_model, joined, milliseconds, object, objects, output, text, texts};
 use serde_json::Value;
 
 /// What a line is.
@@ -73,8 +73,7 @@ pub struct Message<'a> {
 impl Header<'_> {
     /// `provider/model`, or the part that there is.
     pub fn full_model(&self) -> Option<String> {
-        let model = self.model?;
-        Some(self.provider.map_or_else(|| model.to_owned(), |provider| format!("{provider}/{model}")))
+        Some(full_model(self.provider, self.model?))
     }
 }
 
@@ -180,7 +179,6 @@ fn usage(of: &Object) -> Usage {
         input: read("input", "input_tokens"),
         output: read("output", "output_tokens"),
         cache_read: read("cacheRead", "cache_read_input_tokens"),
-        cache_write: read("cacheWrite", "cache_creation_input_tokens"),
         cost: if total > 0.0 { total } else { cost(of, "costUSD") },
     }
 }

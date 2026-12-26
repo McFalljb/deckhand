@@ -1501,23 +1501,6 @@ fn a_configured_alias_cannot_change_an_existing_real_sign_in() {
 }
 
 #[test]
-fn the_line_ending_does_not_count_against_a_v1_citation() {
-    use deckhand_files::transcript::Indexer;
-
-    let mut desk = a_world();
-    let length = 64 * 1024 - claude("").to_string().len();
-    let longest = claude(&"x".repeat(length));
-    assert_eq!(longest.to_string().len(), 64 * 1024);
-    let text = lines(&[longest, claude("next")]);
-    disk(&desk).put(FILES[0], text);
-    builds(&mut desk);
-    let saved = look(&desk, |index| index.so_far(1, FILES[0]).unwrap().unwrap());
-    let reader = Indexer::of_state(&saved.reader).unwrap();
-    let about = reader.reader().about();
-    assert_eq!((about.turns, about.v1_turns), (2, 2));
-}
-
-#[test]
 fn a_late_first_utterance_does_not_inherit_the_previous_name() {
     for anew in [false, true] {
         let mut desk = a_world();

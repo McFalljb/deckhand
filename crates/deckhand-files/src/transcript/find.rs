@@ -21,7 +21,7 @@ pub struct Helper {
 }
 
 impl Harness {
-    /// Where the chats are, in the folder of an account. (Atlas's are in a folder of Deckhand's, as Pi's.)
+    /// Where the chats are, right in the folder of an account. (Atlas's are in a folder of Deckhand's, as Pi's.)
     pub const fn chats_in(self) -> &'static str {
         match self {
             Self::Claude => "projects",
@@ -34,7 +34,8 @@ impl Harness {
     pub const fn depth(self) -> usize {
         match self {
             Self::Copilot => 1,
-            Self::Claude | Self::Codex => 3,
+            Self::Claude => 3,
+            Self::Codex => 4,
             Self::Pi => 5,
             Self::Antigravity => 0,
         }

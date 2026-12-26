@@ -33,11 +33,13 @@ pub struct Indexer {
     reader: Reader,
     /// By a hash of their id. `None`: one of which nothing is kept.
     waiting: BTreeMap<u64, Option<calls::Kept>>,
+    /// What comes next is the rest of a line.
+    is_in_a_line: bool,
 }
 impl Indexer {
     /// As for [`Reader::new`].
     pub fn new(harness: Harness, written: i64, helper: Option<&Helper>) -> Self {
-        Self { reader: Reader::new(harness, written, helper), waiting: BTreeMap::new() }
+        Self { reader: Reader::new(harness, written, helper), waiting: BTreeMap::new(), is_in_a_line: false }
     }
     pub fn state(&self) -> String {
         serde_json::to_string(self).expect("it is plain data")
@@ -50,9 +52,16 @@ impl Indexer {
         &self.reader
     }
 
+    /// The next line is so long that nobody has all of it at once: it is passed over, up to its end.
+    pub fn is_in_a_long_line(&mut self) {
+        self.is_in_a_line = true;
+    }
     /// Takes in the next line, without its end.
     pub fn line(&mut self, line: &[u8], pieces: &mut Vec<Piece>) {
-        let Self { reader, waiting } = self;
+        if std::mem::take(&mut self.is_in_a_line) {
+            return;
+        }
+        let Self { reader, waiting, .. } = self;
         reader.line(line, &mut |Part { turn, at, what }| match what {
             What::Said { by_user, text } => {
                 let what = if by_user { Said::ByUser } else { Said::ByAgent };
@@ -78,7 +87,7 @@ impl Indexer {
     /// Its program may go on there. So it is this one that is stored and goes on, from the end of the last line that has one, and not what
     /// comes from here.
     pub fn with_open_end(&self, rest: &[u8]) -> Option<(Self, Vec<Piece>)> {
-        parse(rest)?;
+        parse(rest).filter(|_| !self.is_in_a_line)?;
         let (mut with, mut pieces) = (self.clone(), vec![]);
         with.line(rest, &mut pieces);
         pieces.iter_mut().for_each(|piece| piece.is_open = true);

@@ -17,10 +17,6 @@ pub enum Line<'a> {
     },
     Call(Call<'a>),
     Outcome(Outcome<'a>),
-    Skill {
-        name: &'a str,
-        path: Option<&'a str>,
-    },
     Aborted,
     Other,
 }
@@ -57,7 +53,6 @@ pub fn line(line: &Object) -> Line<'_> {
             Line::Call(Call { id, name, arguments: data.get("arguments") })
         }
         "tool.execution_complete" => Line::Outcome(outcome(data, id)),
-        "skill.invoked" => named("name").map_or(Line::Other, |name| Line::Skill { name, path: named("path") }),
         _ => Line::Other,
     }
 }

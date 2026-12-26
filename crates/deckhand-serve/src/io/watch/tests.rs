@@ -224,6 +224,12 @@ impl MessageBus for Window {
     fn stream(&mut self, _: LinkId, _: Channel, _: Arc<[u8]>) -> Sent {
         Sent::Yes
     }
+    fn frame(&mut self, _: LinkId, _: Vec<u8>) -> Sent {
+        Sent::Yes
+    }
+    fn flows(&self, _: LinkId, _: usize) -> bool {
+        true
+    }
     fn no_views(&mut self, _: LinkId) {}
     fn end_link(&mut self, _: LinkId, why: Vec<u8>) {
         panic!("{}", String::from_utf8_lossy(&why));
@@ -275,6 +281,8 @@ impl Lives {
             installed: None,
             temporary: vec![],
             socket: place(&data.join("core.sock")),
+            boot: "one".into(),
+            failed_version: None,
         };
         let mut core = Core::start(Box::new(world), setup).unwrap();
         let me = rustix::process::getpid();

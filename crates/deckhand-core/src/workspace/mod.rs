@@ -34,15 +34,16 @@ mod stage;
 mod tidy;
 mod tree;
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub use self::{
     changes::{Finds, InCheckout, IsIn, in_file_tree as changes_in_file_tree, list as list_changes},
     diff::{let_go as closes_changes, looks_at as looks_at_changes, select as select_change},
     stage::{Does, commit, discard, discard_loses, may_discard, stage},
 };
-
-use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{

@@ -37,13 +37,14 @@ interface Asks {
 function Question({ of, asks, note, send }: { of: For; asks: Asks; note?: string; send: (page: Page, draft: Draft) => Promise<Ended> }) {
   const { question, context, options = [], several = false } = asks, writes = asks.free_text || !options.length;
   const { draft, set, sends } = useDraft(of, question, send), { chosen, isSending } = draft;
-  const picks = (label: string) => (several ? set({ chosen: chosen.includes(label) ? chosen.filter((it) => it !== label) : [...chosen, label] }) : void sends({ chosen: [label] }));
+  const isPicked = (at: number) => chosen.some((it) => it.at === at);
+  const picks = (at: number, label: string) => (several ? set({ chosen: isPicked(at) ? chosen.filter((it) => it.at !== at) : [...chosen, { at, label }] }) : void sends({ chosen: [{ at, label }] }));
   return (
     <form class="flex flex-col gap-2" aria-label={question} onSubmit={(event) => (event.preventDefault(), void sends())}>
       <p class="whitespace-pre-wrap break-words text-md font-semibold text-primary">{question}</p>
       {context ? <p class="whitespace-pre-wrap break-words text-sm text-secondary">{context}</p> : null}
       {note ? <Badge tone="info">{note}</Badge> : null}
-      {options.map(({ label, about }) => <Option key={label} label={label} about={about} isOn={several ? chosen.includes(label) : undefined} isBusy={isSending} onClick={() => picks(label)} />)}
+      {options.map(({ label, about }, at) => <Option key={at} label={label} about={about} isOn={several ? isPicked(at) : undefined} isBusy={isSending} onClick={() => picks(at, label)} />)}
       {writes ? <input class={FIELD} aria-label={`Your answer to ${question}`} placeholder="Your answer" value={draft.text} readOnly={isSending} onInput={(event) => set({ text: event.currentTarget.value })} /> : null}
       {writes || several ? <Button type="submit" intent="primary" isBusy={isSending} disabled={isEmpty(draft)}>Send answer</Button> : null}
     </form>
@@ -59,14 +60,14 @@ function Option({ label, about, isOn, isBusy, onClick }: AskOption & { isOn: boo
   );
 }
 
-const trimmed = (text: string) => (text.trim() ? { text: text.trim() } : {});
+const says = ({ chosen, text }: Draft) => ({ chosen: chosen.map((it) => it.at), ...(text.trim() ? { text: text.trim() } : {}) });
 
 /** What waits for an answer. A yes or no to a command stands in the bar over the page (`Approval`). */
 export function Waiting({ row }: { row: AskRow }) {
   const mayAnswer = useMayEver(usePage().core, "ask.answer"), { asked, ask, session, tab } = row, goes = useGoes(session, tab);
   const inBar = useShown((it) => asks(it).some((other) => other.row === row && isInBar(other)));
   if (asked.kind === "question" && mayAnswer)
-    return <Question of={{ ask }} asks={asked} send={(page, { chosen, text }) => page.run("ask.answer", { ask, chosen: [...chosen], ...trimmed(text) })} />;
+    return <Question of={{ ask }} asks={asked} send={(page, draft) => page.run("ask.answer", { ask, ...says(draft) })} />;
   if (inBar) return null;
   const words = asked.kind === "confirm" ? asked.summary : asked.question;
   return (
@@ -87,13 +88,13 @@ export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {
   const mayAnswer = useMayEver(usePage().core, "action_item.answer"), { agent } = shows;
   return (
     <>
-      {shows.action_items?.map(({ asked, rev, state }) => mayAnswer ? (
+      {shows.action_items?.map(({ asked, rev, state, free_text }) => mayAnswer ? (
         <Question
           key={`${asked.item} ${rev}`}
           of={{ agent, tab, item: asked.item, rev }}
-          asks={asked}
+          asks={{ ...asked, free_text }}
           note={state.state === "answered" ? "Answered: it goes when its turn ends" : undefined}
-          send={(page, { chosen, text }) => page.run("action_item.answer", { agent, item: asked.item, rev, chosen: [...chosen], ...trimmed(text) })}
+          send={(page, draft) => page.run("action_item.answer", { agent, item: asked.item, rev, ...says(draft) })}
         />
       ) : <p key={`${asked.item} ${rev}`} class="whitespace-pre-wrap break-words text-md">{asked.question}</p>)}
     </>

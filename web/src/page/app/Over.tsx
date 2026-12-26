@@ -152,7 +152,7 @@ export function Kept() {
         const { title, text, chosen, mayBeSent } = all.get(key)!;
         return <div key={key} role="alertdialog" aria-label={`Unsent text for ${title}`} class="flex flex-col gap-2 border-b border-default p-3">
           <p class="break-words text-md">Nobody waits for this answer any more, {mayBeSent ? "and it isn't known whether this was sent" : "so it wasn't sent"}: {title}</p>
-          <textarea class={cx(FIELD, "font-mono")} readOnly rows={2} aria-label={`Your text for ${title}`} value={[...chosen, text].filter(Boolean).join("\n")} />
+          <textarea class={cx(FIELD, "font-mono")} readOnly rows={2} aria-label={`Your text for ${title}`} value={[...chosen.map((it) => it.label), text].filter(Boolean).join("\n")} />
           <div><Button onClick={() => change(drafts, key, null)}>I don't need it</Button></div>
         </div>;
       })}

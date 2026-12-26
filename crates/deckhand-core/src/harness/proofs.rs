@@ -591,8 +591,10 @@ fn an_agent_starts_again_only_when_its_old_program_is_gone() {
 fn nothing_is_ended_for_a_start_that_policy_refuses() {
     let mut desk = desk();
     runs(&mut desk, &wish(1, Talk::New));
-    let child = |place| Wish { by: StartedBy::Agent { agent: agent(1), place, beside: false, for_job: false, asked: None }, ..wish(2, goes_on("one")) };
-    let (near, far) = (child(Reach::SameProject), child(Reach::PairedMachines));
+    let by = StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: false, for_job: false, asked: None };
+    let near = Wish { by, ..wish(2, goes_on("one")) };
+    // (how far that is `policy` works out from the two projects, whatever the wish says)
+    let far = Wish { project: Some(ProjectId::here(2)), ..near.clone() };
     let old = runs(&mut desk, &near);
     let said = [&near, &far].map(|it| may_again(&mut desk, it, &saw(2, it)));
     ends(&mut desk, old);

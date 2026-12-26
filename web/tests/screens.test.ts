@@ -8,7 +8,7 @@ import { LATER, refuse } from "./core.ts";
 import { agentIn, asked, at, bell, crashed, desk, keyed, LINUX, needs, onScreen, SAY_MORE, tab, type Hand } from "./desk.ts";
 import { FakeEvent } from "./fakedom.ts";
 
-const SIZE = { pane: { cols: 80, rows: 24, cell_w: 8, cell_h: 16 } };
+const SIZE = { pane: { cols: 80, rows: 24, width: 640, height: 384 } };
 const order = (text: string, ...words: string[]) => words.map((it) => text.indexOf(it));
 const isSorted = (places: number[]) => places.every((it, n) => it >= 0 && (n === 0 || places[n - 1] < it));
 
@@ -19,7 +19,7 @@ test("Now: who needs the user comes first, in the core's order, and each is answ
     assert.ok(isSorted(order(hand.text, "Needs you", "Session 2", "Session 3", "Session 4", "Working", "Session 1")), hand.text);
     assert.doesNotMatch(hand.text, /Put away|Atlas/, "hidden, and on a page of its own");
     await hand.press(/^Blue/);
-    assert.deepEqual(hand.last(), { type: "ask.answer", ask: "ask_1003", chosen: ["Blue"] });
+    assert.deepEqual(hand.last(), { type: "ask.answer", ask: "ask_1003", chosen: [1] });
     await hand.types("Your answer to Say more", " because ");
     await hand.sends("Your answer to Say more");
     assert.deepEqual(hand.last(), { type: "action_item.answer", agent: "agt_3", item: "more", rev: 1, chosen: [], text: "because" });
@@ -37,14 +37,15 @@ test("Now: who needs the user comes first, in the core's order, and each is answ
 });
 
 test("of several that can be picked none is sent before the user says so", async () => {
-  const views: Views = { confirmations: keyed("ask", [asked("ask_1003", { kind: "question", question: "Which?", options: [{ label: "Red" }, { label: "Blue" }, { label: "Green" }], several: true, free_text: true })]), attention: { rows: [needs(3, { ask: "ask_1003" })], proposals: 0, mail: 0 } };
+  const views: Views = { confirmations: keyed("ask", [asked("ask_1003", { kind: "question", question: "Which?", options: [{ label: "Red" }, { label: "Blue" }, { label: "Green" }, { label: "Red", about: "a dark one" }], several: true, free_text: true })]), attention: { rows: [needs(3, { ask: "ask_1003" })], proposals: 0, mail: 0 } };
   await onScreen({ views }, async ({ hand }) => {
     for (const it of ["Blue", "Red", "Blue", "Green"]) await hand.press(it);
     assert.equal(hand.button("Red").getAttribute("aria-pressed"), "true");
+    assert.equal(hand.button(/a dark one/).getAttribute("aria-pressed"), "false", "another option that says the same");
     assert.deepEqual(hand.sent(), []);
     await hand.types("Your answer to Which?", "or none");
     await hand.press("Send answer");
-    assert.deepEqual(hand.sent(), [{ type: "ask.answer", ask: "ask_1003", chosen: ["Red", "Green"], text: "or none" }]);
+    assert.deepEqual(hand.sent(), [{ type: "ask.answer", ask: "ask_1003", chosen: [0, 2], text: "or none" }]);
   });
 });
 

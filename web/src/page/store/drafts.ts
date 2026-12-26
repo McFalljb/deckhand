@@ -12,7 +12,8 @@ export interface Draft {
   readonly of: For;
   /** What the user knows that by. */
   readonly title: string;
-  readonly chosen: readonly string[];
+  /** The options picked, by their places in the question: two can say the same. */
+  readonly chosen: readonly { readonly at: number; readonly label: string }[];
   readonly text: string;
   /** It is on its way, and nobody changes it. */
   readonly isSending: boolean;

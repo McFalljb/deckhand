@@ -23,7 +23,7 @@ export const keyed = <R extends object, K extends keyof R>(by: K, rows: readonly
 export const asked = (ask: `ask_${number}`, what: AskRow["asked"], more: Partial<AskRow> = {}): AskRow => ({ ask, by: { kind: "agent", agent: "agt_3", role: "tab_agent" }, at: 1, asked: what, ...more });
 export const needs = (n: number, more: Partial<AttentionRow> = {}): AttentionRow => ({ mark: "question", unseen: false, title: `Session ${n}`, at: n, session: `ses_${n}`, tab: tabId(n), ...more });
 export const at = (session?: SessionId, tab?: TabId): Views => ({ desk: { atlas_open: false, left_tab: "sessions", ...(session && { session }), ...(tab && { tab }) } });
-export const SAY_MORE = { asked: { item: "more", question: "Say more", free_text: true }, rev: 1, state: { state: "open" } } as const;
+export const SAY_MORE = { asked: { item: "more", question: "Say more" }, free_text: true, rev: 1, state: { state: "open" } } as const;
 
 /** One is at work with a tab of each kind, two waits at a permission, three has questions, four is done, five is Atlas. */
 export function desk(): Views {
@@ -64,7 +64,7 @@ const TERMINAL = "terminal of ";
 const parts = (b: Bundle, reaches: (page: Page) => void) => ({
   Terminal: ({ tab, isShown }: { tab: TabId; isShown: boolean }) => (reaches(b.usePage()), b.h("div", { class: "a-terminal", "data-shown": String(isShown) }, TERMINAL + tab)),
   Document: ({ tab }: { tab: TabId }) => b.h("div", null, `document of ${tab}`),
-  gridOf: () => ({ cols: 80, rows: 24, cell_w: 8, cell_h: 16 }),
+  gridOf: () => ({ cols: 80, rows: 24, width: 640, height: 384 }),
 });
 
 /** Everything that a hand and an eye do on the page. */

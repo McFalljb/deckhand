@@ -365,13 +365,14 @@ impl World for Seen {
         &self.came
     }
     fn state(&self) -> String {
-        let (model, world) = (self.desk.model(), self.desk.there.0.borrow());
+        let (model, next) = (self.desk.model(), self.desk.core.next_deadline());
+        let world = self.desk.there.0.borrow();
         let holder = &world.holder;
         let rows = |table: &BTreeMap<(String, String), String>| {
             let is_the_engines = |name: &str| ["store", "ids", "requests", "let_go"].contains(&name);
             table.iter().filter(|((name, _), _)| !is_the_engines(name)).map(|it| format!("{it:?}\n")).collect::<String>()
         };
-        let next = self.desk.core.next_deadline().map(|at| at.0.saturating_sub(world.now * 1_000_000));
+        let next = next.map(|at| at.0.saturating_sub(world.now * 1_000_000));
         let mut state = [
             model.engine.epoch().to_string(),
             format!("{:?} {:?} {:?} {:?} {} {next:?}", self.tabs, self.whose, self.given_up, self.lost, self.holder_died),

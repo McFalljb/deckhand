@@ -12,6 +12,10 @@ use std::{
 };
 
 use base64::{Engine as _, prelude::BASE64_STANDARD};
+use deckhand_protocol::catalogue::{
+    Does,
+    given::{self, Named},
+};
 use serde_json::{Value, json};
 
 use crate::rig::{Core, Desk, SOON, TOKEN};
@@ -339,6 +343,78 @@ fn a_tool_gives_the_page_of_the_command_line() {
     harness.calls(92, "deckhand_run", &json!({ "command": "tab close tab_7" }));
     assert_eq!(harness.did(92), ("Done.\n".into(), false));
     assert_eq!(core.asked().iter().filter(|command| command["type"] == "tab.close").count(), 1);
+}
+
+/// What v1's 32 tools were for, as lines of its command line: that is what each of them made. (`peer_read` and `peer_write` had
+/// four each.)
+const V1: [&str; 38] = [
+    "show",
+    "state",
+    "comments",
+    "tabs",
+    "open",
+    "navigate",
+    "back",
+    "forward",
+    "reload",
+    "stop",
+    "read",
+    "screenshot",
+    "wait",
+    "click",
+    "type",
+    "press",
+    "scroll",
+    "select",
+    "hover",
+    "upload",
+    "console",
+    "network",
+    "app list-declared",
+    "app open",
+    "app call",
+    "app screenshot",
+    "app input",
+    "app events",
+    "app restart",
+    "app close",
+    "peer list",
+    "peer pending",
+    "peer read",
+    "peer wait",
+    "peer send",
+    "peer ask",
+    "peer reply",
+    "peer cancel",
+];
+/// These start a program, and the two tools can't. For one that isn't open yet the plan says so (§3.14 C). For one that is and
+/// starts anew only the authority table does: v1's tool could, so its row in the parity list stays open.
+const NEEDS_A_SHELL: [&str; 2] = ["app.open", "app.restart"];
+
+/// An agent with a shell types it. One without has the same through `deckhand_read` and `deckhand_run`, and what reaches the core
+/// is the same command.
+#[test]
+fn what_v1s_tools_did_an_agent_without_a_shell_can_do() {
+    let mut core = Core::of(agent("free"));
+    let mut harness = Harness::new(&core.desk, "mcp --profile codex --no-shell");
+    let lines = crate::from_v1::lines();
+    let mut id = 0;
+    for tool in V1 {
+        let of_it: Vec<_> = lines.iter().filter(|(v1, ..)| v1.strip_prefix(tool).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))).collect();
+        assert!(!of_it.is_empty(), "{tool}: no line of v1's is known");
+        for (v1, line, command) in of_it {
+            let (words, name) = (given::split(line).unwrap(), command["type"].as_str().unwrap());
+            let Some((Named::Command(found), _)) = given::find(&words) else { panic!("{line}") };
+            core.is_busy(name);
+            id += 1;
+            let by = if found.entry().unwrap().does == Does::Reads { "deckhand_read" } else { "deckhand_run" };
+            harness.calls(id, by, &json!({ "command": line, "input": "line 1\nline 2\n" }));
+            let ((text, is_error), asked) = (harness.did(id), core.asked());
+            let needs_a_shell = NEEDS_A_SHELL.contains(&name);
+            assert!(is_error && text.starts_with(if needs_a_shell { "deckhand: user_only\n" } else { "deckhand: busy\n" }), "{v1}: {line}: {text}");
+            assert_eq!(asked, if needs_a_shell { vec![] } else { vec![command.clone()] }, "{v1}: {line}");
+        }
+    }
 }
 
 #[test]

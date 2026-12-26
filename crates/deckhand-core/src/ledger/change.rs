@@ -174,7 +174,20 @@ impl Row {
     /// Of whoever asks now.
     pub(super) fn new(cx: &Cx<'_>, kind: LedgerKind, action: &str) -> Self {
         let action = Line::cleaned(action);
-        Self { kind, action, summary: None, why: None, by: Some(cx.caller.clone()), at: cx.now().wall, stands: Stands::Done, parts: vec![], kept: None, undoes: None, over: BTreeMap::new() }
+        Self {
+            kind,
+            action,
+            summary: None,
+            why: None,
+            by: Some(cx.caller.clone()),
+            at: cx.now().wall,
+            stands: Stands::Done,
+            parts: vec![],
+            kept: None,
+            undoes: None,
+            undone_for: None,
+            over: BTreeMap::new(),
+        }
     }
 }
 pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<ChangeId>), Refusal> {
@@ -220,7 +233,7 @@ pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, back:
     let change = cx.new_id();
     let parts = vec![Piece::Choice { what, back: Box::new(back.into()) }];
     let is_same = |id: &ChangeId| cx.model.ledger.changes.get(id).is_some_and(|row| parts[0].covers(&row.parts[0]));
-    let undoes = undo::undone_by_this(cx).filter(is_same);
+    let undoes = undo::undone_by_this(cx).map(|(id, _)| id).filter(is_same);
     let row = Row { parts, undoes, ..Row::new(cx, kind, action.as_str()) };
     cx.model.ledger.changes.insert(change, row);
     undo::takes_effect(cx, change);
@@ -487,7 +500,7 @@ fn drop_oldest(cx: &mut Cx<'_>) {
         return;
     }
     let ledger = &cx.model.ledger;
-    let mut needed: BTreeSet<_> = undo::all_to_be_undone(cx).into_iter().chain(undo::undone_by_this(cx)).collect();
+    let mut needed: BTreeSet<_> = undo::all_to_be_undone(cx).into_iter().chain(undo::undone_by_this(cx).map(|(id, _)| id)).collect();
     needed.extend(ledger.changes.iter().filter(|(_, row)| row.is_under_way()).flat_map(|(id, row)| [*id].into_iter().chain(row.undoes)));
     needed.extend(ledger.begun.iter().filter_map(|(_, begun)| begun.draft()).flat_map(|draft| draft.takes_from.iter().chain(&draft.instead_of)));
     let (last, over): (Vec<_>, Vec<_>) = ledger.changes.iter().filter(|(id, _)| !needed.contains(id)).partition(|(_, row)| row.in_effect().next().is_some());

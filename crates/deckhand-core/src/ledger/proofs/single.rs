@@ -1421,6 +1421,43 @@ fn an_undo_that_waits_writes_over_no_newer_choice() {
         assert!(told.is_some(), "one: {is_one}");
     }
 }
+/// Two undos of one choice wait. The first one that goes on does it, and the other hears that it is done.
+#[test]
+fn two_waiting_undos_cannot_both_restore_the_same_choice() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    desk.does(|cx| {
+        cx.model.probe.set("x", "1");
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("wait; choose x -"));
+    });
+    let original = last(&desk);
+
+    desk.asks(&mut user, LedgerUndo { what: one(original) });
+    desk.asks(&mut user, LedgerUndo { what: one(original) });
+    assert_eq!(desk.model().probe.row("x"), Some("1"));
+    desk.runs(&mut user, "end choose");
+    rests(&mut desk);
+
+    assert_eq!(desk.model().probe.row("x"), Some("-"));
+    assert_eq!(changes(&desk).iter().filter(|(_, row)| row.undoes == Some(original)).count(), 1);
+}
+/// The command that undoes a choice waits once more after it has done so. What it did itself doesn't stop it.
+#[test]
+fn an_undo_isnt_in_its_own_way() {
+    let mut desk = Desk::new();
+    let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
+    desk.does(|cx| {
+        cx.model.probe.set("x", "1");
+        chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), probe::a_script("choose x -; wait"));
+    });
+    let original = last(&desk);
+    desk.asks(&mut user, LedgerUndo { what: one(original) });
+    assert_eq!(desk.model().probe.row("x"), Some("-"));
+    assert!(answered(&mut desk, &mut user).is_none());
+    desk.runs(&mut other, "end");
+    let undone = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerUndo>().unwrap().undone;
+    assert_eq!(undone, [original]);
+}
 /// Nothing of what was there stays in the ledger, not from the changes before it either. The row says that it can't be undone.
 #[test]
 fn what_is_purged_is_kept_nowhere() {

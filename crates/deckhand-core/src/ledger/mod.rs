@@ -60,7 +60,7 @@ pub use undo::undo;
 
 use crate::{
     engine::{
-        Cx, Now,
+        Cx, Now, UnitNo,
         command::stubs,
         io::files::{Id, Kind},
     },
@@ -119,6 +119,10 @@ struct Row {
     /// The change that this one undid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     undoes: Option<ChangeId>,
+    /// A choice that a command has set back: in which unit the undo that has this done began to wait for it. That one goes on, and any other
+    /// that waits is refused. (None waits any more once the core has ended.)
+    #[serde(skip)]
+    undone_for: Option<UnitNo>,
     /// Which later change lies over which part, so that what is there now is what that one left. It is written once that one is done, and
     /// taken away once it is undone, or turns out to be no more. If it is forgotten, it still lies there: nobody says any more what it left.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

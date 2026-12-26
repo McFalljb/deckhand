@@ -21,7 +21,7 @@ use super::{
     work::{Moves, Ours, Text, To, Todo, kept_at, left_at},
 };
 use crate::{
-    engine::{Cx, Handle, On, Outcome, Step, on},
+    engine::{Cx, Handle, On, Outcome, Step, UnitNo, on},
     model::{
         Model,
         place::{Place, Words},
@@ -147,8 +147,9 @@ fn begins(cx: &mut Cx<'_>, id: ChangeId) -> Result<(ChangeId, On<ChangeId>), Ref
 }
 /// In the unit in which the undo is done.
 pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId, by: Option<ChangeId>) {
+    let undone_for = undone_by_this(cx).map(|(_, undo)| undo);
     if let Some(row) = cx.model.ledger.changes.change(&id) {
-        row.stands = Stands::Undone { by };
+        (row.stands, row.undone_for) = (Stands::Undone { by }, undone_for);
         forget_kept(cx, id);
         lifts(cx, id);
         cx.tell(News::Undone { change: id, by });
@@ -180,8 +181,12 @@ fn is_only_here(row: &Row) -> bool {
 }
 impl Handle for LedgerUndo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        // (somebody chose anew while the command waited that is to undo a choice. It would write over that)
-        if let Some(why) = undone_by_this(cx).and_then(|id| why_not(cx.model, id)).filter(|why| why.code() == ErrorCode::Stale) {
+        // (while the command waited that is to undo a choice, somebody chose anew, or undid it. It would write over that. What this very
+        // command has done by now is no reason to stop it)
+        if let Some((id, undo)) = undone_by_this(cx)
+            && cx.model.ledger.changes.get(&id).is_none_or(|row| row.undone_for != Some(undo))
+            && let Some(why) = why_not(cx.model, id)
+        {
             return Err(why);
         }
         let wide = match &self.what {
@@ -234,8 +239,9 @@ struct Undoes {
 }
 #[derive(Debug, Clone, PartialEq)]
 struct ByFiles(Undoes);
+/// `.1`: since which unit. No other undo has the same.
 #[derive(Debug, Clone, PartialEq)]
-struct ByCommand(Undoes);
+struct ByCommand(Undoes, UnitNo);
 /// What all undos that aren't over still mean to undo.
 pub(super) fn all_to_be_undone(cx: &Cx<'_>) -> Vec<ChangeId> {
     let all = cx.waiting::<ByFiles>().map(|it| &it.0).chain(cx.waiting::<ByCommand>().map(|it| &it.0));
@@ -245,9 +251,9 @@ pub(super) fn all_to_be_undone(cx: &Cx<'_>) -> Vec<ChangeId> {
 pub(super) fn begun_by_all(cx: &Cx<'_>) -> impl Iterator<Item = ChangeId> {
     cx.waiting::<ByFiles>().filter_map(|it| it.0.by)
 }
-/// The choice that is undone by the command that is done now.
-pub(super) fn undone_by_this(cx: &Cx<'_>) -> Option<ChangeId> {
-    cx.done_for::<ByCommand>().map(|it| it.0.now)
+/// The choice that is undone by the command that is done now, and which undo has that done.
+pub(super) fn undone_by_this(cx: &Cx<'_>) -> Option<(ChangeId, UnitNo)> {
+    cx.done_for::<ByCommand>().map(|it| (it.0.now, it.1))
 }
 
 /// Somebody else's change lies over the one that is to be undone. Whether that is still so, a worker has looked: `.1`.
@@ -290,7 +296,7 @@ impl Undoes {
                 Some(Row { stands: Stands::Done, parts, .. }) if matches!(parts[..], [Piece::Choice { .. }]) && why_not(cx.model, id).is_none() => {
                     let [Piece::Choice { back, .. }] = &parts[..] else { unreachable!("just looked") };
                     let back = (**back).clone();
-                    return cx.wait(on::command(back), ByCommand(Self { by: None, ..self }));
+                    return cx.wait(on::command(back), ByCommand(Self { by: None, ..self }, cx.unit()));
                 }
                 _ => begins(cx, id).map(|(by, on)| (Some(by), on)),
             };

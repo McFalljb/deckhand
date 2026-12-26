@@ -18,7 +18,8 @@ import { Terminal as Real } from "@xterm/xterm/lib/xterm.mjs";
 export class Terminal extends Real {
   constructor(options) {
     super(options);
-    this._core._renderService = new Proxy({ dimensions: { css: { cell: { width: 8, height: 16 } }, device: { cell: { width: 8, height: 16 } } } }, { get: (it, name) => it[name] ?? (() => {}) });
+    options = this.options; // (as the real one, a cell is one thing that changes with the letters)
+    this._core._renderService = new Proxy({ dimensions: { css: { cell: { get width() { return (8 * options.fontSize) / 13; }, height: 16 } }, device: { cell: { width: 8, height: 16 } } } }, { get: (it, name) => it[name] ?? (() => {}) });
     (globalThis.xterms ??= []).push(this);
   }
   open(parent) {

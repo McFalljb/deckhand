@@ -211,8 +211,7 @@ test("while the views have to come whole again a terminal goes on: what is drawn
     core.prints("tab_1", "!");
     browser.holds("nothing");
     await core.clock.pass(200);
-    assert.deepEqual([page.shown.getState().link.is, browser.wires.length], ["live", 1]);
-    assert.deepEqual([one.screen.text, two.screen.text], ["P1:x!", "P2:"]);
+    assert.deepEqual([page.shown.getState().link.is, browser.wires.length, one.screen.text, two.screen.text], ["live", 1, "P1:x!", "P2:"]);
   });
 });
 
@@ -237,8 +236,7 @@ test("a tab without a terminal says so, and has one as soon as something runs th
     // the next one runs before this one is gone
     for (const state of ["exited", "running"] as const) core.show({ tabs: { ...shells().tabs, tab_1: tab("tab_1", "ses_1", { kind: "shell", state }) } });
     await core.clock.pass(20);
-    core.ends("tab_1");
-    core.begins("tab_1");
+    (core.ends("tab_1"), core.begins("tab_1"));
     await core.clock.pass(50);
     assert.deepEqual([one.screen.text, one.state.getState().is], ["P5:", "on"]);
     core.show(shells(["tab_2", "tab_3"]));
@@ -272,12 +270,9 @@ test("what goes once more is what it was, at its place among the bytes; and what
     const { core, browser, looks, types, page, toasts } = it, one = looks("tab_1"), kinds = (from: number) => core.frames.slice(from).flatMap((it) => (it.kind === "data" || it.kind === "report" ? [[it.kind, it.offset, it.bytes.length]] : []));
     await core.clock.pass(50);
     types("é");
-    await core.clock.pass(20);
-    assert.equal(page.hasUnsent(), false);
-    const { attaches } = core;
     for (const text of ["é", "!"]) core.prints("tab_1", text);
     await core.clock.pass(100);
-    assert.deepEqual([one.screen.text, core.attaches, toasts], ["P1:é!", attaches, []]);
+    assert.deepEqual([one.screen.text, core.attaches, page.hasUnsent(), toasts], ["P1:é!", 1, false, []]);
     browser.stall(1000);
     one.reports(encoder.encode("\x1b[A"));
     for (const text of ["b", "p".repeat(65_536)]) types(text);

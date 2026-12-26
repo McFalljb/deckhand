@@ -181,10 +181,11 @@ test("another viewer decided the size: the letters are as small as all of it nee
       program.grid = { ...GRID, cols, rows };
       core.draws("tab_15");
       await settles();
-      return [drawn().cols, drawn().options.fontSize, (ui().size() as any).pane.cols];
+      return [drawn().cols, drawn().options.fontSize, ui().size()];
     };
     await wait(40); // (what was drawn is given back first)
-    assert.deepEqual([await is(125), await is(100, 40), await is(400), await is(100)], [[125, 10, 100], [100, 9, 100], [400, 8, 100], [100, 13, 100]]);
+    const size = { pane: { cols: 100, rows: 30, width: 800, height: 480 } };
+    assert.deepEqual([await is(125), await is(100, 40), await is(400), await is(100)], [[125, 10, size], [100, 9, size], [400, 8, size], [100, 13, size]]);
   });
 });
 

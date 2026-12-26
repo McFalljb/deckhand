@@ -192,7 +192,7 @@ export class Screen {
   }
   private cell(): { width: number; height: number } | null {
     const it = (this.term as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { width: number; height: number } } } } } })._core?._renderService?.dimensions?.css?.cell;
-    return it?.width && it.height ? it : null;
+    return it?.width && it.height ? { ...it } : null; // (xterm.js changes its own with the letters)
   }
   /** What there is room for, in letters as the user chose them. `null`: nothing can be measured yet. */
   room(): Grid | null {

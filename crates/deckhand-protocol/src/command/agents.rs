@@ -20,7 +20,8 @@ use crate::{
 args! {
     /// `key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user
     /// and their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and
-    /// asks less.
+    /// asks less. `use_default_for_now`: if what the project chose can't be read (`choices_unreadable`), this one start does
+    /// without it. Nothing else is passed by that: not an account that is gone (`project_choice_gone`).
     pub struct AgentStart {
         harness: HarnessId, place: AgentPlace
         ; key: Line, title: Line, prompt: Text, profile: Line, model: Line, thinking: Line, account: AccountName, folder: FileArg,

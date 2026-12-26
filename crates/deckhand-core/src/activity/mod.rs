@@ -42,7 +42,7 @@ use deckhand_protocol::{
     number::Count,
 };
 
-pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, known, mute, prompted, stops, taken_over, warned, was_read};
+pub use agents::{Account, Known, New, Title, again, answered, asked, began, comes, does, ended, forgotten, is_linked, is_there, known, mute, prompted, stops, taken_over, warned, was_read};
 pub use asks::in_confirmations;
 pub use news::{Voice, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 #[cfg(test)]

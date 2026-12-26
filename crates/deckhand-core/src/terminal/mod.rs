@@ -23,7 +23,7 @@ mod vt;
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
     attach::Attached,
-    launch::Size,
+    launch::{Kind, Size},
     message::{Code, ToCore, ToHolder},
     record::{ChildRecord, Process, Step},
 };
@@ -97,7 +97,7 @@ impl Screen {
 #[derive(Debug, Clone)]
 pub enum News {
     /// There is a link to this holder, and these are all the children that it has.
-    Attached { holder: Instance, children: Vec<(ChildKey, Fate)> },
+    Attached { holder: Instance, children: Vec<(ChildKey, Kind, Fate)> },
     /// The link is gone. The children may live on.
     HolderGone,
     /// It can be told something large again.
@@ -117,10 +117,14 @@ pub enum News {
 pub enum Fate {
     /// Nobody knows yet whether it runs.
     Starting,
-    /// It runs, or did.
     Ran(ProcessId),
+    /// It ran, and `Exited` follows.
+    Ended(ProcessId),
     /// It is certain that it never ran. `errno`: the system's reason.
-    Failed { step: Step, errno: i32 },
+    Failed {
+        step: Step,
+        errno: i32,
+    },
 }
 impl Domain for Terminals {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
@@ -160,7 +164,7 @@ fn says_whether_to_keep(cx: &mut Cx<'_>) {
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model.terminal.holder.insert((), it.instance);
     says_whether_to_keep(cx);
-    let children = it.children.iter().map(|(key, _, record)| (*key, fate(record))).collect();
+    let children = it.children.iter().map(|(key, kind, record)| (*key, *kind, fate(record))).collect();
     cx.tell(News::Attached { holder: it.instance, children });
     for (key, _, record) in &it.children {
         size::stands(cx, *key, record.size);
@@ -210,7 +214,8 @@ fn fate(record: &ChildRecord) -> Fate {
         Process::Failed { step, errno } => Fate::Failed { step, errno },
         Process::Running | Process::Ended { .. } => {
             let program = record.program.expect("one that ran has its process: `ChildRecord::check`");
-            Fate::Ran(ProcessId { pid: program.pid.unsigned_abs(), started: program.born })
+            let fate = if record.process == Process::Running { Fate::Ran } else { Fate::Ended };
+            fate(ProcessId { pid: program.pid.unsigned_abs(), started: program.born })
         }
     }
 }

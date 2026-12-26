@@ -105,7 +105,7 @@ fn nothing_of_it_is_left_once_it_has_ended() {
     let (_folder, at) = folder();
     // (this one can't be watched, and saying that takes as long as the test wants)
     fs::create_dir(at.join("closed")).unwrap();
-    fs::set_permissions(at.join("closed"), std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+    fs::set_permissions(at.join("closed"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
     let (is_held_up, mut eyes) = (IS_HELD_UP.lock().unwrap(), Eyes::new(wake::pair().unwrap().0, |_| drop(IS_HELD_UP.lock().unwrap())));
     eyes.watches(&BTreeSet::from([place(&at), place(&at.join("closed"))]));
     while threads() < 2 {}

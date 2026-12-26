@@ -58,7 +58,9 @@ pub enum How {
     Edit(Option<Serial>),
     /// The whole text is another one now: its file's, or that of a copy. Whoever asked for it can take that back. If nobody did, since the
     /// document follows its file, nobody can.
-    Another { is_in_file: bool },
+    Another {
+        is_in_file: bool,
+    },
     /// These were done, and are taken back.
     Undoes(Revs),
     /// These took something back, and are taken back.

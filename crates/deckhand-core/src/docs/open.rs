@@ -7,19 +7,6 @@
 //! | it is saved, and the last one closed it | it goes |
 //! | it is saved, somebody changed it, and the last link was lost | it stays as long as that client can come back (`CLIENT_WAIT`): it finds its undo, and whether its last edit was taken. All such documents together have a bound, and the first that was left goes first |
 
-use deckhand_protocol::{
-    authority::{Is, Target},
-    caller::Caller,
-    command::{
-        desk::UnsavedFate,
-        files::{DocClose, DocCloseReply, DocOpen, DocOpenReply, DocTarget},
-    },
-    error::{ErrorCode, Refusal},
-    id::{DocId, TabId},
-    number::Count,
-    policy::Reach,
-    which::OrAll,
-};
 use super::{
     Doc, View, about, about_place,
     change::Author,
@@ -32,6 +19,19 @@ use crate::{
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX},
     model::place::Place,
     workspace::{For, bounds},
+};
+use deckhand_protocol::{
+    authority::{Is, Target},
+    caller::Caller,
+    command::{
+        desk::UnsavedFate,
+        files::{DocClose, DocCloseReply, DocOpen, DocOpenReply, DocTarget},
+    },
+    error::{ErrorCode, Refusal},
+    id::{DocId, TabId},
+    number::Count,
+    policy::Reach,
+    which::OrAll,
 };
 
 // ---- who has it open

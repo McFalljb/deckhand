@@ -22,7 +22,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Doc, Docs, disk::hash_of, text::Text};
+use super::{Doc, Docs, disk::hash_of, recover, text::Text};
 use crate::{
     engine::{
         Cx, Outcome, Step, Unasked,
@@ -32,7 +32,7 @@ use crate::{
         },
         on,
     },
-    limits::{COPIES_BYTES_MAX, COPY_BYTES_MAX, WRITE_AGAIN},
+    limits::{COPY_BYTES_MAX, WRITE_AGAIN},
     model::{Model, place::Place},
     workspace::For,
 };
@@ -117,12 +117,12 @@ impl Doc {
     fn wants_copy(&self, model: &Model) -> bool {
         (self.is_unsaved() || self.journal.is_unsure) && !self.is_secret(model)
     }
-    pub fn recovery(&self, model: &Model) -> Recovery {
+    pub(super) fn recovery(&self, model: &Model) -> Recovery {
         self.unkept(model).map_or(Recovery::Kept, |(why, _)| why)
     }
 }
 impl Docs {
-    pub fn copies_bytes(&self) -> u64 {
+    pub(super) fn copies_bytes(&self) -> u64 {
         let live = self.open.iter().filter_map(|(_, doc)| doc.journal.copy.as_ref()).chain(self.litter.iter().map(|(_, item)| item));
         live.map(|item| item.is.size).sum::<u64>() + self.copies.iter().map(|(_, copy)| copy.bytes()).sum::<u64>()
     }
@@ -167,14 +167,21 @@ pub fn is_left(cx: &mut Cx<'_>, id: DocId) {
 }
 /// It is closed: its text is saved, or was given up.
 pub fn is_closed(cx: &mut Cx<'_>, id: DocId, doc: Doc) {
-    let stays = doc.journal.is_unsure && !doc.is_unsaved();
-    if stays && doc.journal.waits.is_some() && doc.unkept(cx.model).is_none() {
-        // (the only thing that is left to do for it)
+    let stays = stays(cx.model, &doc);
+    if stays.is_some() && doc.journal.waits.is_some() && doc.unkept(cx.model).is_none() {
+        // (the only thing that is left to do for it. The next one says that it is in the place of what is there)
         let work = keeps(cx, &doc);
         let _ = cx.begin(on::work(work), Writing { doc: id, stays });
-    } else if let Some(copy) = doc.journal.copy.filter(|_| !stays) {
-        goes(cx, copy);
+    } else if let Some(copy) = doc.journal.copy {
+        let Some((head, bytes)) = stays else { return goes(cx, copy) };
+        recover::stays(cx, copy, head, bytes);
     }
+}
+/// If the copy of what its file has is to stay without the document: what it says of itself, and how long the text is.
+fn stays(model: &Model, doc: &Doc) -> Option<(Head, usize)> {
+    let OnDisk::File(file) = &doc.disk else { return None };
+    let head = Head { hash: file.hash, boot: model.engine.boot().to_owned(), ..head(doc, Wall::at(0)) };
+    (doc.journal.is_unsure && !doc.is_unsaved()).then_some((head, doc.text.len()))
 }
 /// It goes from the drive in a moment.
 pub fn goes(cx: &mut Cx<'_>, copy: Item) {
@@ -218,13 +225,14 @@ fn write(cx: &mut Cx<'_>, id: DocId) {
         return;
     }
     let old = doc.journal.copy.as_ref().map_or(0, |copy| copy.is.size);
-    let has_room = model.docs.copies_bytes() - old + doc.text.len() as u64 + HEAD_BYTES <= COPIES_BYTES_MAX;
+    let more = doc.text.len() as u64 + HEAD_BYTES;
     let begun = if doc.text.len() > COPY_BYTES_MAX {
         // (`unkept` says why. The next change looks again)
         cx.model.docs.open.change(&id).expect("just seen").journal.waits = None;
         return;
-    } else if has_room {
-        let (doc, stays) = (doc.clone(), doc.journal.is_unsure && !doc.is_unsaved());
+    } else if recover::has_room(cx, more, old) {
+        let doc = cx.model.docs.doc(id).expect("just seen").clone();
+        let stays = stays(cx.model, &doc);
         let work = keeps(cx, &doc);
         cx.begin(on::work(work), Writing { doc: id, stays })
     } else {
@@ -238,8 +246,11 @@ fn write(cx: &mut Cx<'_>, id: DocId) {
     }
 }
 fn keeps(cx: &mut Cx<'_>, doc: &Doc) -> Keeps {
+    new(cx, head(doc, cx.now().wall), doc.text.clone())
+}
+fn head(doc: &Doc, at: Wall) -> Head {
     let instead_of = doc.journal.copy.as_ref().map(|copy| copy.at.name().trim_end_matches(END).to_owned());
-    new(cx, Head { path: doc.place.clone(), rev: doc.rev, at: cx.now().wall, base: doc.disk.clone(), hash: Sha256([0; 32]), boot: String::new(), instead_of }, doc.text.clone())
+    Head { path: doc.place.clone(), rev: doc.rev, at, base: doc.disk.clone(), hash: Sha256([0; 32]), boot: String::new(), instead_of }
 }
 /// A copy under a new name. What only the core knows, and the text's hash, are filled in here and by the worker.
 pub fn new(cx: &mut Cx<'_>, head: Head, text: Text) -> Keeps {
@@ -296,12 +307,12 @@ impl fmt::Debug for Keeps {
 #[derive(Debug, Clone, PartialEq)]
 struct Writing {
     doc: DocId,
-    /// Also when the document is closed.
-    stays: bool,
+    /// Also when the document is closed: [`stays`].
+    stays: Option<(Head, usize)>,
 }
 impl Unasked for Writing {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        self.stays || cx.model.docs.doc(self.doc).is_ok()
+        self.stays.is_some() || cx.model.docs.doc(self.doc).is_ok()
     }
 }
 impl Step for Writing {
@@ -311,8 +322,10 @@ impl Step for Writing {
         let now = cx.now().mono;
         let Some(doc) = cx.model.docs.open.change(&self.doc) else {
             // (it was closed meanwhile)
-            if let Some(copy) = came.ok().filter(|_| !self.stays) {
-                goes(cx, copy);
+            match (came, self.stays) {
+                (Ok(copy), Some((head, bytes))) => recover::stays(cx, copy, head, bytes),
+                (Ok(copy), None) => goes(cx, copy),
+                (Err(_), _) => {}
             }
             return Ok(Done {}.into());
         };

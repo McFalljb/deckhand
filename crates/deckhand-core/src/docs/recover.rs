@@ -42,7 +42,7 @@ use super::{
 };
 use crate::{
     engine::{
-        Cx, Handle, Outcome, Step, UnitNo, Unasked,
+        Cx, Handle, Outcome, Step, Unasked, UnitNo,
         io::{
             Effect, Outside, Pool, Work,
             files::{Files, Item, Last},
@@ -276,6 +276,24 @@ fn goes(cx: &mut Cx<'_>, name: &str) {
     }
 }
 
+/// The copy of a text that its file has, and may lose in a power cut (`Saved::NotKept`), as long as this machine runs. It isn't offered, and
+/// takes the place of an older one of that file.
+pub fn stays(cx: &mut Cx<'_>, item: Item, head: Head, text: usize) {
+    let older = cx.model.docs.copies.iter().filter(|(_, copy)| copy.of == head.path && copy.file == Some(File::HasIt));
+    older.map(|(name, _)| name.clone()).collect::<Vec<_>>().iter().for_each(|name| goes(cx, name));
+    let copy = Copy { file: Some(File::HasIt), ..Copy::new(item, head, text) };
+    cx.model.docs.copies.insert(copy.item.at.name().trim_end_matches(END).to_owned(), copy);
+}
+/// Whether so many bytes more, and so many less, fit into the room for all copies. One that is offered never makes room, but one of a text
+/// that its file has does: the first of them goes first.
+pub fn has_room(cx: &mut Cx<'_>, more: u64, less: u64) -> bool {
+    while cx.model.docs.copies_bytes() - less + more > COPIES_BYTES_MAX {
+        let spare = cx.model.docs.copies.iter().filter(|(_, copy)| copy.file == Some(File::HasIt)).min_by_key(|(_, copy)| copy.at);
+        let Some(name) = spare.map(|(name, _)| name.clone()) else { return false };
+        goes(cx, &name);
+    }
+    true
+}
 /// Offers a text that isn't from here, as if a core before this one had kept it: what it was to be saved as, what it began from, and when
 /// it was kept. (`Err`: it isn't, and there is no room, or it can't be begun. What becomes of the writing, the view `recoverable` says.)
 pub fn takes_over(cx: &mut Cx<'_>, path: Place, text: &str, base: OnDisk, at: Wall) -> Result<(), Refusal> {
@@ -283,7 +301,7 @@ pub fn takes_over(cx: &mut Cx<'_>, path: Place, text: &str, base: OnDisk, at: Wa
     if cx.model.docs.copies.iter().any(|(_, copy)| copy.of == path && copy.hash == hash) {
         return Ok(());
     }
-    if text.len() > COPY_BYTES_MAX || cx.model.docs.copies_bytes() + text.len() as u64 + HEAD_BYTES > COPIES_BYTES_MAX {
+    if text.len() > COPY_BYTES_MAX || !has_room(cx, text.len() as u64 + HEAD_BYTES, 0) {
         return Err(Refusal::new(ErrorCode::TooLarge, "There is no room for this copy."));
     }
     let head = Head { path, rev: Count::default(), at, base, hash, boot: String::new(), instead_of: None };

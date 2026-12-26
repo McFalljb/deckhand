@@ -41,7 +41,7 @@ use super::{
 };
 use crate::{
     engine::{
-        Cx, Handle, Outcome, Step, UnitNo, Unasked,
+        Cx, Handle, Outcome, Step, Unasked, UnitNo,
         io::{
             Effect, Outside, Pool, Work,
             files::{self, Files, Found, Last},
@@ -62,7 +62,7 @@ pub fn hash_of(text: &[u8]) -> Sha256 {
 }
 impl Doc {
     /// Whether its file still has what its text began from.
-    pub fn state(&self) -> DiskState {
+    pub(super) fn state(&self) -> DiskState {
         match &self.seen {
             seen if *seen == self.disk => DiskState::Same,
             OnDisk::Nothing(_) => DiskState::Missing,
@@ -227,7 +227,7 @@ pub fn sees(cx: &mut Cx<'_>, id: DocId, came: Option<Read>) {
         // It is our own: a save of which nobody heard how it ended.
         (doc.saved, doc.disk, doc.tried) = (Some(rev), doc.seen.clone(), None);
         journal::changed(cx, id);
-    } else if let Some(says) = read.says.filter(|_| !doc.is_unsaved()) {
+    } else if let Some(says) = read.says.filter(|says| !says.lossy && !doc.is_unsaved()) {
         // (it fits, since it is no larger than a file may be)
         let core = Author { whose: Whose { caller: Caller::Core {}, tab: None }, by: Serial::from(0) };
         let _ = takes(cx, id, read.hash, says, core);
@@ -263,7 +263,13 @@ pub fn heard(cx: &mut Cx<'_>, folders: &[Place]) {
     }
 }
 pub fn next(docs: &Docs) -> Option<Moment> {
-    docs.open.iter().filter_map(|(_, doc)| if let Look::Waits(at) = doc.look { Some(at).filter(|_| doc.saving.is_none()) } else { None }).min()
+    docs.open
+        .iter()
+        .filter_map(|(_, doc)| match doc.look {
+            Look::Waits(at) if doc.saving.is_none() => Some(at),
+            _ => None,
+        })
+        .min()
 }
 pub fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
@@ -315,9 +321,14 @@ impl Step for Reloads {
             // (it was saved meanwhile, and this can be from before)
             return self.of.run(cx);
         }
+        let says = read.says.expect("a text");
+        if says.lossy {
+            // (the text would get what the file doesn't have. v1: `doc_disk_text_not_applied_is_never_clean`)
+            return Err(Refusal::new(ErrorCode::NotReadable, format!("{} isn't all UTF-8 any more.", cx.see().named(&read.place))));
+        }
         let doc = cx.model.docs.open.change(&id).expect("just seen");
         (doc.is, doc.opened) = (Some(read.is), read.opened);
-        let rev = takes(cx, id, read.hash, read.says.expect("a text"), Author::of(cx))?;
+        let rev = takes(cx, id, read.hash, says, Author::of(cx))?;
         journal::changed(cx, id);
         follow(cx);
         Ok(DocRevReply { rev }.into())

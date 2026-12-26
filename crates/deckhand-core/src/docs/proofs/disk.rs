@@ -308,13 +308,30 @@ fn two_crashes_keep_both_copies() {
     assert_eq!((texts(&desk), file(&desk).as_deref()), (set(&["my text", "other text"]), Some("third text")));
 }
 
+/// The next one is there, and the one before isn't gone yet: that is one text, and not two.
+#[test]
+fn a_core_that_ends_between_two_copies_offers_the_last() {
+    let mut desk = desk_with("a.md", "text");
+    let page = Page::window(&mut desk, "a.md");
+    for text in ["my ", "x"] {
+        types(&mut desk, page.doc, text);
+        later(&mut desk, 500);
+        desk.works("Keeps");
+    }
+    assert_eq!(texts(&desk).len(), 2);
+    desk.restart(Ends::Killed);
+    let mut who = begins(&mut desk);
+    assert_eq!((offered(&mut desk, &mut who).len(), texts(&desk)), (1, set(&["xmy text"])));
+}
+
 // ---- what is offered
 
 #[test]
 pub(crate) fn what_becomes_of_a_copy_says_its_file() {
     type Does = fn(&mut Desk);
     let elsewhere: Does = |desk| desk.there.0.borrow().files.rename(format!("{HOME}/site"), "/w/elsewhere");
-    let cases: [(&str, Does, Option<(bool, bool)>); 6] = [
+    type Says = Option<(bool, bool)>;
+    let cases: [(&str, Does, Says); 6] = [
         ("as it was", |_| {}, Some((false, false))),
         ("another text", |desk| put(desk, "theirs"), Some((true, false))),
         ("the same text", |desk| put(desk, "my text"), None),
@@ -395,6 +412,54 @@ fn a_text_that_a_save_left_beside_the_file_is_offered() {
     assert_eq!((texts(&desk), desk.there.0.borrow().files.get(&beside)), (set(&["theirs"]), None));
 }
 
+/// Neither text is lost if somebody opens the file, or types in it, while the copy is being read.
+#[test]
+fn what_happens_while_a_copy_is_read_loses_neither_text() {
+    for (does, comes) in [("nothing", None), ("opens", None), ("types", Some(ErrorCode::UnsavedChanges)), ("saves", None)] {
+        let (mut desk, mut who) = after_a_crash();
+        let copy = offered(&mut desk, &mut who)[0].0.clone();
+        desk.asks(&mut who, DocRecover { copy: copy.clone(), action: RecoverAction::Restore });
+        if does != "nothing" {
+            let mut browser = Page::browser(&mut desk, "a.md");
+            if does != "opens" {
+                types(&mut desk, browser.doc, "theirs ");
+            }
+            if does == "saves" {
+                desk.asks(&mut browser.who, DocSave { doc: browser.doc, rev: count(1), replacing: None });
+                desk.works("Save");
+            }
+        }
+        all_work(&mut desk);
+        let last = desk.hears_until(&mut who, is_final).into_iter().rfind(is_final).unwrap();
+        let doc = desk.model().docs.open.iter().map(|(id, _)| *id).next().unwrap();
+        if let Some(code) = comes {
+            assert_eq!((is_refused(Heard::of(last)), text(&desk, doc).as_str(), offered(&mut desk, &mut who).len()), (code, "theirs text", 1), "{does}");
+            continue;
+        }
+        let was_saved = does == "saves";
+        assert_eq!(text(&desk, doc), "my text", "{does}");
+        assert_eq!((file(&desk).as_deref(), on_disk_now(&desk, doc) == DiskState::Changed), (Some(if was_saved { "theirs text" } else { "text" }), was_saved), "{does}: it is no permission");
+        assert!(texts(&desk).contains("my text"));
+    }
+}
+
+/// Whoever asks while a copy is being written, and the text is another one by then, isn't told that all is kept.
+#[test]
+fn a_copy_that_is_being_written_is_none_yet() {
+    let mut desk = desk_with("a.md", "text");
+    let page = Page::window(&mut desk, "a.md");
+    types(&mut desk, page.doc, "my ");
+    later(&mut desk, 500);
+    assert!(desk.is_at_work("Keeps") && are_kept(desk.model()) == Kept::NotYet);
+    types(&mut desk, page.doc, "x");
+    desk.works("Keeps");
+    assert_eq!((are_kept(desk.model()), texts(&desk)), (Kept::NotYet, set(&["my text"])));
+    desk.does(hurry);
+    assert_eq!(are_kept(desk.model()), Kept::NotYet);
+    desk.works("Keeps");
+    assert_eq!((are_kept(desk.model()), texts(&desk).contains("xmy text")), (Kept::All, true));
+}
+
 // ---- saving
 
 #[test]
@@ -461,6 +526,9 @@ fn what_a_power_cut_could_still_take_keeps_its_copy() {
         desk.asks(&mut page.who, DocClose { doc: page.doc, which: OrAll::ALL, losing: None });
         all_work(&mut desk);
         assert_eq!((is_open(&desk, page.doc), texts(&desk)), (false, set(&["my text"])));
+        page.reads(&mut desk);
+        let size = desk.there.0.borrow().files.all().into_iter().find(|(path, ..)| path.extension().is_some_and(|end| end == "txt")).unwrap().1.size;
+        assert_eq!((desk.model().docs.copies_bytes(), offered(&mut desk, &mut page.who).len()), (size, 0), "it counts, and isn't offered");
         // The file is still what it was: so it isn't offered, and goes only once the machine was started anew.
         desk.restart(Ends::Killed);
         let mut who = begins(&mut desk);
@@ -523,6 +591,42 @@ fn a_document_follows_its_file_until_somebody_types() {
     assert_eq!((text(&desk, page.doc).as_str(), is_unsaved(&desk)), ("my text of theirs", true));
 }
 
+/// v1's `doc_disk_text_not_applied_is_never_clean`.
+#[test]
+fn a_text_that_cant_be_taken_leaves_the_document_as_it_is() {
+    for bytes in [&b"a line in Latin-1: caf\xe9 au lait\r\n"[..], b"\x7fELF\0\0\x01"] {
+        let mut desk = desk_with("a.md", "text");
+        let mut page = Page::window(&mut desk, "a.md");
+        desk.there.0.borrow().files.put(path("a.md"), bytes);
+        hint(&mut desk);
+        all_work(&mut desk);
+        let reload = DocReload { doc: page.doc, losing: None };
+        assert_eq!(comes_to(&mut desk, &mut page.who, reload), Err(ErrorCode::NotReadable));
+        assert_eq!((text(&desk, page.doc).as_str(), on_disk_now(&desk, page.doc)), ("text", DiskState::Changed));
+        types(&mut desk, page.doc, "my ");
+        assert_eq!(saves(&mut desk, &mut page, None), Err(ErrorCode::Conflict));
+        assert_eq!(desk.there.0.borrow().files.get(path("a.md")).as_deref(), Some(bytes));
+    }
+}
+
+/// Only the user has to do with what a crash left, and nobody saves what they may not write.
+#[test]
+fn an_agent_gets_at_no_copy_and_at_no_file_far_away() {
+    let (mut desk, mut who) = after_a_crash();
+    let copy = offered(&mut desk, &mut who)[0].0.clone();
+    let mut far = agent(&mut desk, 1);
+    for action in [RecoverAction::Compare, RecoverAction::Restore, RecoverAction::Discard] {
+        assert_eq!(recovers(&mut desk, &mut far, &copy, action), Err(ErrorCode::UserOnly));
+    }
+    desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::OwnSession)));
+    let target = by_path(&desk, &who, &place("a.md"));
+    let page = Page::of(&mut desk, who, target);
+    types(&mut desk, page.doc, "my ");
+    let code = comes_to(&mut desk, &mut far, DocSave { doc: page.doc, rev: count(1), replacing: None }).unwrap_err();
+    assert!(matches!(code, ErrorCode::OutOfReach | ErrorCode::NotPermitted), "{code:?}");
+    assert_eq!((file(&desk).as_deref(), texts(&desk)), (Some("text"), set(&["my text"])));
+}
+
 #[test]
 fn whoever_keeps_their_text_has_seen_the_other_one() {
     let mut desk = desk_with("a.md", "text");
@@ -570,14 +674,23 @@ fn the_state_of_a_document_is_told() {
 enum Does {
     Types,
     Waits(u16),
-    Saves { replaces: bool, meanwhile: bool },
-    Writes { hint: bool },
+    Saves {
+        replaces: bool,
+        meanwhile: bool,
+    },
+    Writes {
+        hint: bool,
+    },
     Deletes,
     Reloads,
     Keeps,
-    Closes { losing: bool },
+    Closes {
+        losing: bool,
+    },
     Restores,
-    Ends { power: bool },
+    Ends {
+        power: bool,
+    },
     /// The core is killed so many changes of the disk from now on.
     DiesAfter(u8, bool),
 }

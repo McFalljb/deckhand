@@ -34,8 +34,8 @@ use deckhand_protocol::{
     id::{DocId, TabId},
     limits::DOC_BYTES_MAX,
     number::Count,
-    table::Table,
     policy::Reach,
+    table::Table,
     text::{Line, Sha256},
     view::{DocRow, Recovery},
 };
@@ -165,7 +165,28 @@ impl Doc {
         let opened = Opened { real: place.clone(), sign_in: SignIn::No };
         let (look, settled, journal) = Default::default();
         let seen = disk.clone();
-        Self { rev, oldest: rev, history_bytes: 0, place, opened, text, line_end, lossy: false, saved: Some(rev), disk, seen, is: None, look, saving: None, tried: None, settled, journal, undo, redo, left: None }
+        Self {
+            rev,
+            oldest: rev,
+            history_bytes: 0,
+            place,
+            opened,
+            text,
+            line_end,
+            lossy: false,
+            saved: Some(rev),
+            disk,
+            seen,
+            is: None,
+            look,
+            saving: None,
+            tried: None,
+            settled,
+            journal,
+            undo,
+            redo,
+            left: None,
+        }
     }
     /// Whether this caller gets at it.
     fn reach(&self, model: &Model, who: &Caller, what: For) -> Result<Reached, Refusal> {

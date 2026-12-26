@@ -55,9 +55,9 @@ const ELSE = 2;
 async function play(steps: readonly Step[], text: string, seen: ReturnType<typeof newSeen>, watches: (core: StandInCore, all: Writer[]) => Promise<void> = async () => {}) {
   const { core, all } = await writers(2, text);
   await watches(core, all);
-  const typed = new Set<string>(), gone = new Gone(), were: string[][] = [[], []], undoes = steps.some(({ does }) => does === "undoes" || does === "redoes");
-  // which letter stood before which, in any text at any time. (One that comes back stands behind what was typed there meanwhile.)
-  const order: [string, string][] = [], went = new Set<string>();
+  const typed = new Set<string>(), gone = new Gone(), undoes = steps.some(({ does }) => does === "undoes" || does === "redoes");
+  // which letter stood before which, in any text at any time
+  const order: [string, string][] = [];
   let next = 0;
   for (const { who, does, n } of steps) {
     const it = all[who], { browser, file } = it, last = it.text.length;
@@ -93,8 +93,6 @@ async function play(steps: readonly Step[], text: string, seen: ReturnType<typeo
       gone.answers(one, n, seen);
       const there = lettersIn(one.text);
       there.forEach((it, n) => n && order.push([there[n - 1], it]));
-      were[n].forEach((it) => there.includes(it) || went.add(it));
-      were[n] = there;
     }
   }
   all.forEach((it) => it.browser.stall(0));
@@ -111,9 +109,11 @@ async function play(steps: readonly Step[], text: string, seen: ReturnType<typeo
     if (!undoes) it.check();
   }
   assert.equal(places.size, lettersIn(end).length, "no letter twice");
-  for (const [one, other] of order) if (places.has(one) && places.has(other) && !went.has(one) && !went.has(other)) assert.ok(places.get(one)! < places.get(other)!, `${one} stood before ${other}`);
+  // (`went`: one that comes back stands behind what was typed there meanwhile)
+  const inOrder = (went = new Set<string>()) => order.forEach(([one, other]) => assert.ok(!places.has(one) || !places.has(other) || went.has(one) || went.has(other) || places.get(one)! < places.get(other)!, `${one} stood before ${other}`));
+  if (!undoes) inOrder();
   core.check();
-  return { end, typed, gone, all, core };
+  return { end, typed, gone, all, core, inOrder };
 }
 const TEXTS = ["", "ab\ncd\n", "ab\r\n👩\r\n", "a\rb\r\nc\n\r"];
 
@@ -157,13 +157,18 @@ test("the same with a core that is started anew at any time: what it hadn't take
   assert.ok(seen.asked > 2 && kept > 100, JSON.stringify([seen, kept]));
 });
 
-/** The user's own letter comes back behind what was typed meanwhile; it comes back before their erasing of it arrives; two erase one, and an
- *  undo brings it back before or behind the whole text; its writer takes it back while it is erased, and then the erasing is taken back. */
+/** Found by other seeds. In none of them the page was wrong, but what this test had asked of it. */
 const UNDONE: [Step[], string][] = [
+  // a letter comes back behind what was typed meanwhile, also if nobody saw it go
   [[at(1, "types"), at(0, "waitsLong"), at(1, "erases"), at(1, "undoes"), at(0, "goes", 1), at(0, "types")], ""],
+  [[at(0, "types"), at(0, "waitsLong"), at(0, "undoes"), at(1, "types"), at(0, "redoes"), at(0, "types")], ""],
+  // it comes back before the erasing of it arrives: by a patch, and in a whole text
   [[at(0, "types"), at(0, "waits", 3), at(0, "undoes"), at(0, "redoes"), at(0, "erases")], ""],
   [[at(1, "types"), at(0, "waitsLong"), at(0, "goes", 1), at(1, "cut"), at(0, "erases"), at(1, "erases"), at(0, "undoes")], ""],
+  // its writer takes it back while it is erased, and then the erasing is taken back
   [[at(0, "types"), at(0, "waits", 18), at(1, "goes", 1), at(1, "erases"), at(0, "undoes"), at(1, "undoes")], ""],
+  // it was typed and erased again before it arrived, and the text has all the rest already
+  [[at(0, "anew"), at(0, "waits", 6), at(1, "goes", 6), at(1, "erases", 3), at(1, "types", 22), at(1, "undoes"), at(1, "erases", 21), at(0, "goes", 6), at(0, "erases", 13), at(1, "cutSilently")], "ab\r\n👩\r\n"],
 ];
 test("the same with undo and redo: exactly the letters of its step go and come back, and a step is all that was typed before it", async () => {
   const seen = newSeen();
@@ -171,8 +176,9 @@ test("the same with undo and redo: exactly the letters of its step go and come b
   for (const how of seeded(150)) await fc.assert(
     fc.asyncProperty(histories(40, ...typing, ...TROUBLE, [6, "undoes"], [3, "redoes"]), fc.constantFrom("", "ab\r\n👩\r\n"), async (steps, text) => {
       const record: Record = { texts: new Map(), typed: [[], []], did: [] };
-      const { end } = await play(steps, text, seen, (core, all) => recorded(record, core, all));
+      const { end, inOrder } = await play(steps, text, seen, (core, all) => recorded(record, core, all));
       judged(record, end, seen);
+      inOrder(new Set([...record.texts.values()].flatMap((text, n, all) => (n ? lettersIn(all[n - 1]).filter((one) => !text.includes(one)) : []))));
     }),
     { ...how, examples: UNDONE },
   );
@@ -207,11 +213,13 @@ async function recorded({ texts, typed, did }: Record, core: StandInCore, writer
   writers.forEach((it, who) => {
     const { page, file, types } = it, runs = page.run.bind(page) as (type: string, args: { group?: string }, options?: object) => Promise<Ended>;
     const all = typed[who], pressed: number[] = [];
-    page.run = ((type: string, args: { group?: string }, options?: object) => {
+    page.run = ((type: string, args: { group?: string; changes?: readonly unknown[] }, options?: object) => {
       const ending = runs(type, args, options), isAct = type === "doc.undo" || type === "doc.redo", next = type === "doc.edit" ? all.find((it) => !it.isSent) : undefined;
       if (!isAct && type !== "doc.edit") return ending;
       assert.ok(isAct || next, "it sends what nobody typed");
       if (next) [next.isSent, next.step] = [true, args.group];
+      // (a whole text came that was what they see. What they had typed and taken away again by then was never there)
+      if (next && !args.changes!.length) next.put.splice(0, Infinity, ...next.put.filter((one) => !all.some((it) => !it.isSent && it.took.some((gone) => gone.one === one))));
       const after = isAct ? pressed.shift() : undefined;
       void ending.then((ended) => {
         if (ended.end === "ok") did.push({ who, type, rev: (ended.reply as { rev: number }).rev, typed: next, after });

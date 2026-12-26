@@ -103,8 +103,8 @@ impl Domain for Memory {
         }
         links::tells(cx);
     }
-    fn next(&self, _: Now) -> Option<Moment> {
-        index::next(self)
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        index::next(&model.memory)
     }
     fn due(cx: &mut Cx<'_>) {
         index::due(cx);

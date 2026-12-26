@@ -735,7 +735,15 @@ fn a_search_waits_for_one_step_and_hears_how_far_it_is() {
         before = now;
     }
     builds(&mut desk);
-    assert_eq!(indexed(desk.model()), None);
+    assert_eq!((indexed(desk.model()), searched(desk.model())), (None, None));
+    // in words: an older one is there already, and then all are read from the newest on
+    disk(&desk).put(FILES[4], lines(&long));
+    for (anew, words) in [(false, "Searched so far: 1 of 2 chats."), (true, "Searched so far: the newest 1 of 2 chats.")] {
+        desk.does(|cx| looks(cx, anew));
+        let said = (0..100).find_map(|_| (steps(&mut desk, 1), searched(desk.model())).1.filter(|it| it.contains("1 of 2")));
+        assert_eq!(said.as_deref(), Some(words));
+        builds(&mut desk);
+    }
 }
 
 #[test]

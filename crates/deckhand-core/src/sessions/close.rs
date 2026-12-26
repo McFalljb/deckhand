@@ -14,7 +14,7 @@ use deckhand_protocol::{
     policy::Reach,
 };
 
-use super::{Change, Kind, change, panes::own_session};
+use super::{Change, Kind, agents, change, panes::own_session};
 use crate::{
     docs,
     engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
@@ -57,7 +57,8 @@ fn lost(it: &TabClose, cx: &Cx<'_>) -> Result<Option<Warning>, Refusal> {
     let tab = cx.model.sessions.tab(it.tab)?;
     let program = tab.child().and_then(|child| cx.model.terminal.running(child));
     let program = program.map(|program| Warning::new(&(tab.child, program), format!("{program} still runs in {}, and ends with it.", tab.title)));
-    Ok(Warning::all(program.into_iter().chain(lost_above(cx, &closes(it, cx))?)))
+    let agent = tab.agent.as_ref().and_then(|its| agents::loses(cx.model, its.agent));
+    Ok(Warning::all(program.into_iter().chain(agent).chain(lost_above(cx, &closes(it, cx))?)))
 }
 
 impl Handle for TabClose {

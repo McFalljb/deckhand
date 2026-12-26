@@ -17,7 +17,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Change, Front, Layout, Side, Sight, To, Viewer, change,
+    Change, Front, Layout, Side, Sight, To, Viewer, agents, change,
     membership::{no_such, not_now},
     project_of,
 };
@@ -28,9 +28,16 @@ use crate::{
 
 pub fn panes(see: &See<'_>) -> Table<SessionId, SessionPanes> {
     let sessions = &see.model.sessions;
+    let may_see = |tab| agents::may_see(see, tab);
     let of = |id: SessionId| {
         let (layout, sight) = (sessions.layout(id).ok()?, sessions.sight(id, Viewer::of(see)).ok()?);
-        let told = |side| Some(layout.tree(side)?.told(|pane| (layout.strip(pane).collect(), sight.shows(pane)), sight.last_used(&layout, side)?, sight.covers[side as usize]));
+        let told = |side| {
+            Some(layout.tree(side)?.told(
+                |pane| (layout.strip(pane).filter(|tab| may_see(*tab)).collect(), sight.shows(pane).filter(|tab| may_see(*tab))),
+                sight.last_used(&layout, side)?,
+                sight.covers[side as usize],
+            ))
+        };
         Some((id, SessionPanes { main: told(Side::Main)?, files: told(Side::Files) }))
     };
     Table(sessions.sessions.iter().filter_map(|(id, _)| of(*id)).collect())
@@ -62,7 +69,7 @@ pub(super) fn own_session(cx: &Cx<'_>) -> Option<SessionId> {
     session.or_else(|| Some(*with(tab?)?.0))
 }
 /// The session of somebody who names none: the one they are in, or the one that they look at.
-fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> {
+pub(super) fn meant(cx: &Cx<'_>, session: Option<SessionId>) -> Result<SessionId, Refusal> {
     session.or_else(|| own_session(cx)).or_else(|| looks_at(cx)).ok_or_else(|| not_now("You have no session in front of you, so say which one."))
 }
 /// Without a pane: the one that had the keyboard last.

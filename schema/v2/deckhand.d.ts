@@ -92,7 +92,7 @@ declare module "deckhand" {
   export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
   /**
    * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
-   * (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
+   * (`HarnessOffer`) are for it. An `agent` that isn't in `view.agents` yet is starting. `action_items`: those that are open, and the answers that it doesn't have yet.
    */
   export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
   export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin: Line, };
@@ -134,7 +134,7 @@ declare module "deckhand" {
    * What is wrong with this agent alone, one at a time: what keeps it from working comes first.
    */
   export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
-  export type BannerKind = "too_old" | "quota" | "signed_out" | "silent";
+  export type BannerKind = "not_started" | "too_old" | "quota" | "signed_out" | "silent";
   /**
    * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and
    * below: only at this machine.

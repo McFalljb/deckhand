@@ -59,6 +59,7 @@ fn wish(n: u64, talk: Talk) -> Wish {
         harness: "scripted".parse().unwrap(),
         by: StartedBy::User { role: AgentRole::TabAgent },
         by_hand: false,
+        unwatched: false,
         warned: vec![],
         project: Some(ProjectId::here(1)),
         folder: place("/w/site"),

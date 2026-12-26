@@ -72,6 +72,8 @@ pub struct Wish {
     pub by: StartedBy,
     /// The user wants it, just now, and sees what comes of it.
     pub by_hand: bool,
+    /// Neither the user nor their script does it. Then flags that weaken it stay written down, and it is started without any.
+    pub unwatched: bool,
     /// The programs that the user has agreed to go on beside, whatever becomes of that. **Only `agreed` says which.** Nobody can be asked
     /// for a job: none.
     pub warned: Vec<ChildKey>,
@@ -440,6 +442,8 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     let may = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?;
     let (confine, shell) = (may.all().confinement, may.all().shell);
     let prompt = wish.prompt.as_ref().filter(|_| way.can.first_prompt == Can::Yes);
+    let without = (wish.unwatched && facts.takes(&wish.chosen.flags, false).is_err()).then(|| Wish { chosen: Chosen { flags: vec![], ..wish.chosen.clone() }, ..wish.clone() });
+    let wish = without.as_ref().unwrap_or(wish);
     let mut own = adapter.plan(&Ready { wish, way, program, account: asked.account.as_ref(), prompt, confine, shell, fresh })?;
     if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));

@@ -107,7 +107,7 @@ domains! {
     agents: Agents [Terminals Activity Usage Memory Harnesses Acp];
     pi: Pi [Terminals Activity Usage Memory Harnesses];
     acp_harness: AcpHarness [Activity Harnesses Acp];
-    sessions: Sessions [Settings Workspace Docs Terminals Launches Activity Library Harnesses];
+    sessions: Sessions [Settings Policy Workspace Docs Terminals Launches Activity Library Harnesses];
     mail: Mail [Workspace Activity Harnesses Sessions];
     viewer: Viewer [Workspace Docs Sessions];
     tabhost: TabHost [Workspace Terminals Activity Sessions];
@@ -153,12 +153,12 @@ views! {
     //
     // **`shown` stands at each that names an agent, or a tab that one is in:** whoever makes it asks `activity::is_shown` of every one.
     // `Shown::check` holds that, after each turn of every test, and that one without this word names none to anybody. So whoever
-    // puts the first agent into a view writes it here. Still to come are `tabs`, `chat`, `attention`, `jobs` and `atlas`,
+    // puts the first agent into a view writes it here. Still to come are `chat`, `attention`, `jobs` and `atlas`,
     // and what names those tabs.
     projects Projects: workspace::projects + sessions::in_projects + memory::in_projects;
     sessions Sessions: sessions::sessions + comments::in_sessions;
-    tabs Tabs: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
-    panes Panes: sessions::panes;
+    tabs Tabs shown: sessions::tabs + mail::in_tabs + tabhost::in_tabs;
+    panes Panes shown: sessions::panes;
     agents Agents shown: activity::agents;
     history History: sessions::history;
     docs Docs: docs::docs;

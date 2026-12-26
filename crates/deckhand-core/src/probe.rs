@@ -217,8 +217,9 @@ fn launched(cx: &mut Cx<'_>, news: &launch::News) {
     let rows = &mut cx.model.probe.rows;
     let has = |(name, row): &(&String, &String)| (name.starts_with("child.") || name.starts_with("next.")) && **row == child.get().to_string();
     let Some(name) = rows.iter().find(has).map(|(name, _)| name.clone()) else {
-        // (what the news before this one said had it let go of)
-        return assert!(cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
+        // (what the news before this one said had it let go of, or it is one of `sessions`)
+        let is_an_agents = matches!(whose, launch::Owner::Tab(tab) if cx.model.sessions.tab(*tab).is_ok_and(|tab| tab.agent.is_some()));
+        return assert!(is_an_agents || cx.model.launch.get(child).is_none(), "nobody has it, and it isn't let go of");
     };
     assert_eq!(*whose, owner(&name), "news of {name} for somebody else");
     let goes = match (news, name.strip_prefix("next.")) {

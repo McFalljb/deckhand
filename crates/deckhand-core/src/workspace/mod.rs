@@ -106,7 +106,7 @@ pub enum Held {
     Shown,
 }
 /// The folder that a session is in. `alone`: it was opened by itself, and belongs to no project.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenIn {
     pub folder: Place,
     pub project: Option<ProjectId>,
@@ -330,6 +330,10 @@ pub fn is_here(model: &Model, project: ProjectId) -> bool {
 /// Every project of which somebody knows what stands for it, listed or not.
 pub fn mains(model: &Model) -> impl Iterator<Item = (ProjectId, &Place)> {
     model.workspace.projects.iter().filter_map(|(id, it)| Some((*id, it.main.as_ref()?)))
+}
+/// Where chats run, that are in no project.
+pub fn chats(model: &Model) -> Option<&Place> {
+    model.workspace.own.iter().find(|((of, _), ())| *of == Held::Chats).map(|((_, folder), ())| folder)
 }
 /// The project that has this very folder.
 pub fn project_at(model: &Model, folder: &Place) -> Option<ProjectId> {

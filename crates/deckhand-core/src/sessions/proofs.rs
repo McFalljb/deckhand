@@ -1,5 +1,6 @@
 //! What sessions, tabs and panes promise, judged by what a client is shown and what is stored.
 
+mod agents;
 mod every;
 mod hands;
 mod rooms;
@@ -17,7 +18,7 @@ use super::{tree::Tree, *};
 use crate::engine::testing::{Desk, Ends, Heard, Saw, Seen, Someone};
 
 fn a_tab(session: SessionId, kind: Kind, stays: bool) -> Tab {
-    Tab { session, title: Line::new("a tab").unwrap(), child: None, kind, stays }
+    Tab { session, title: Line::new("a tab").unwrap(), child: None, kind, stays, agent: None }
 }
 fn tab(id: u64) -> TabId {
     TabId::here(id)

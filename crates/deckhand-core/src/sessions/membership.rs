@@ -17,7 +17,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Closes, Kind, News, Session, Sessions, Tab,
+    Closes, Kind, News, Session, Sessions, Tab, agents,
     sight::{Covers, Shown, Sight, Viewer, shown},
     tree::Tree,
 };
@@ -275,13 +275,16 @@ impl Whole {
 
 /// Every change of what somebody sees ends here, in its own unit. **A stand-in:** S4 tells `Activity` which tabs are visible,
 /// and sends `tab.changed` for each whose `mark` has moved by that.
-fn is_seen_now(_: &mut Cx<'_>, _: SessionId) {}
+fn is_seen_now(cx: &mut Cx<'_>, session: SessionId) {
+    agents::seen(cx, session);
+}
 
 /// Those that have something in these tabs hear of it, and then the tabs are gone.
 fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
     IN_TABS.iter().for_each(|it| it.let_go(cx, closes));
     for tab in &closes.tabs {
         docs::let_go(cx, *tab);
+        agents::let_go(cx, *tab);
         cx.model.sessions.tabs.remove(tab);
         cx.model.sessions.exits.remove(tab);
         cx.tell(News::TabClosed(*tab));

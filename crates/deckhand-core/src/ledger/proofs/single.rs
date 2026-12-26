@@ -333,6 +333,56 @@ fn what_went_astray_is_put_back_or_named() {
     }
 }
 
+/// What a change made is in a folder that somebody renamed in that very moment. The same text in a new file there is somebody else's: it stays,
+/// and is named.
+#[test]
+fn an_identical_new_file_in_an_astray_place_is_not_ours() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.folder("/w/f");
+
+    desk.runs(&mut user, "change /w/f/a:->mine");
+    desk.works("Prepare");
+    // (it is made by then, and has no name yet)
+    files.meanwhile(1, |disk| disk.rename("/w/f", "/w/g"));
+    desk.works("Act(");
+    assert!(desk.is_at_work("Back"));
+    assert_eq!(text(&desk, "/w/g/a"), "mine");
+
+    files.put_anew("/w/g/a", "mine");
+    let theirs = files.thing("/w/g/a").unwrap().id;
+    rests(&mut desk);
+
+    assert_eq!(files.thing("/w/g/a").map(|it| it.id), Some(theirs));
+    assert_eq!(text(&desk, "/w/g/a"), "mine");
+    assert!(is_open(desk.model(), &Place::new("/w/g/a").unwrap()));
+}
+/// The same with what was there before, on its way back out of the ledger's keeping. The next try takes it from where it is.
+#[test]
+fn what_was_there_before_goes_back_from_wherever_it_is() {
+    let mut desk = Desk::new();
+    let mut user = desk.window();
+    let files = desk.there.0.borrow().files.clone();
+    files.put("/w/f/a", "a");
+    files.put("/w/z", "z");
+
+    desk.runs(&mut user, "change /w/f/a:a>- & /w/z:z>Z");
+    desk.works("Prepare");
+    desk.works("Act(");
+    files.put("/w/z", "theirs");
+    desk.works("Act(");
+    files.meanwhile(0, |disk| disk.rename("/w/f", "/w/g"));
+    desk.works("Back");
+    assert_eq!([text(&desk, "/w/f/a"), text(&desk, "/w/g/a")], ["-", "a"]);
+
+    desk.later(BACK_AGAIN);
+    rests(&mut desk);
+    assert_eq!([text(&desk, "/w/f/a"), text(&desk, "/w/g/a"), text(&desk, "/w/z")], ["a", "-", "theirs"]);
+    assert!(changes(&desk).is_empty());
+    is_at_rest(&desk);
+}
+
 // ---- the way back rests on what is known, and on what the drive has
 
 /// Nobody wants it any more once everything was looked at, so nothing begins. The very file that it was to make is somebody else's then.

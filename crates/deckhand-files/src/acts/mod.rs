@@ -172,14 +172,21 @@ impl From<Errno> for Hitch {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NotDone<P = PathBuf> {
     pub why: Hitch,
-    /// Where something is now that wasn't there. It can be whole:
-    /// - the thing itself, in a folder that somebody moved in the last moment;
-    /// - or what somebody put in its place then, which went in its stead;
-    /// - or what is left of a thing that was being removed, under another name;
-    /// - or what the act was making, under a name that nobody is shown ([`crate::tree::is_unfinished`]).
-    ///
-    /// Whoever wants to do something with it looks first what it is.
-    pub left: Option<P>,
+    pub left: Option<Left<P>>,
+}
+/// Something is there now that wasn't. It can be whole:
+/// - the thing itself, in a folder that somebody moved in the last moment;
+/// - or what somebody put in its place then, which went in its stead;
+/// - or what is left of a thing that was being removed, under another name;
+/// - or what the act was making, under a name that nobody is shown ([`crate::tree::is_unfinished`]).
+///
+/// Whoever wants to do something with it looks first whether that is the one that the act means.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Left<P = PathBuf> {
+    pub at: P,
+    /// The one that the act was at, or has made, as it knows it from what it had open. If another is there, that is somebody else's.
+    /// `None`: that couldn't be told, so nobody can say whose it is.
+    pub id: Option<Id>,
 }
 impl<P, E: Into<Hitch>> From<E> for NotDone<P> {
     fn from(why: E) -> Self {
@@ -277,12 +284,12 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         }
         // (there is nothing else that is wrong with such a rename)
         self.drive.rename(from, to).map_err(|why| if why == Errno::INVAL { Hitch::IntoItself } else { why.into() })?;
-        self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.left(to) })
+        self.found(path, is).ok_or_else(|| NotDone { why: Hitch::Changed, left: self.left(to, Some(is.id)) })
     }
-    /// Where that is which has this name. `None`: nothing has it any more.
-    fn left(&mut self, at: At<'_, D::Folder>) -> Option<PathBuf> {
+    /// Where that is which has this name. `id`: which one the act was at. `None`: nothing has it any more.
+    fn left(&mut self, at: At<'_, D::Folder>, id: Option<Id>) -> Option<Left> {
         let is_gone = matches!(self.drive.about(at.0, at.1), Err(Errno::NOENT));
-        (!is_gone).then(|| self.drive.path(at.0).join(at.1))
+        (!is_gone).then(|| Left { at: self.drive.path(at.0).join(at.1), id })
     }
 
     /// All of a file, by the rules of [`crate::read`]: links are followed, and a sign-in is never read.

@@ -81,12 +81,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// What this act has made goes again, but for what isn't that: it stays, and the folder that it is in, which is `left`.
     pub(super) fn discard(&mut self, new: At<'_, D::Folder>, way: &Path, made: &Made<'_>, not: NotDone) -> NotDone {
         // (there is nothing yet, or it has its name)
-        if !made.contains_key(way) || not.left.is_some() {
-            return not;
-        }
+        let Some(is) = made.get(way).filter(|_| not.left.is_none()) else { return not };
         // (nobody ends this)
         let may = |way: &Path, is: &Thing| if made.get(way) == Some(&Some(is.id)) { Ok(()) } else { Err(Hitch::Changed) };
-        let left = if self.clear(new, way, &may, &mut false).is_ok() { None } else { self.left(new) };
+        let left = if self.clear(new, way, &may, &mut false).is_ok() { None } else { self.left(new, *is) };
         NotDone { left, ..not }
     }
 

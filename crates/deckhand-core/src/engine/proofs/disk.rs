@@ -383,7 +383,7 @@ impl<'a> Side<'a> {
         format!("{} {}", self.path(it.at.path()), self.thing(&it.is))
     }
     fn not(&self, not: NotDone) -> Said {
-        let left = not.left.map(|left| left.path().to_owned());
+        let left = not.left.map(|left| left.at.path().to_owned());
         let text = format!("not done: {:?}, left {:?}", not.why, left.as_ref().map(|left| self.path(left)));
         Said { text, left, whys: vec![not.why], ..Said::default() }
     }

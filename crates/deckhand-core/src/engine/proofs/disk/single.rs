@@ -507,7 +507,7 @@ fn a_removal_can_be_stopped_after_each_thing() {
         let files = disk.tree("/w").iter().filter(|line| line.ends_with(": text")).count();
         let gone = asked.saturating_sub(4);
         assert_eq!((not.why, files), (Hitch::Stopped, 5 - gone), "at question {asked}");
-        let left = not.left.map(|left| disk.thing(left.path()).map(|is| is.id));
+        let left = not.left.map(|left| disk.thing(left.at.path()).map(|is| is.id).filter(|id| left.id == Some(*id)));
         // (as long as nothing has gone, it has its own name)
         assert_eq!(left, (gone > 0).then_some(Some(cache.item.is.id)), "at question {asked}");
     }

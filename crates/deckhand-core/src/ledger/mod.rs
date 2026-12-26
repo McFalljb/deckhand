@@ -153,26 +153,32 @@ enum Came {
     /// It is done, and this is what it put there, if anything was to come.
     Did(Option<Box<Put>>),
     /// It broke off, and something is where nobody meant it: somebody moved a folder in that very moment.
-    Astray(Place),
+    Astray(Box<Put>),
 }
-/// Something that a part put in its place.
+/// Something that a part put somewhere.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Put {
     at: Place,
-    id: Id,
+    /// **That very one goes back, and nothing else that is there by then.** `None`: nobody could tell which it is. So whatever is there stays,
+    /// and is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<Id>,
     /// Which things are in it, if it is a folder: the digest of their names and ids. (Somebody can put their own file into it, with the very
     /// text that ours had.) Not of one that was only moved: with that goes whatever is in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     holds: Option<Sha256>,
 }
 impl Came {
-    /// Where something of it was last seen.
-    fn at(&self) -> Option<&Place> {
+    fn put(&self) -> Option<&Put> {
         match self {
-            Self::Astray(at) => Some(at),
-            Self::Did(put) => put.as_ref().map(|put| &put.at),
+            Self::Astray(put) => Some(put),
+            Self::Did(put) => put.as_deref(),
             Self::Begun => None,
         }
+    }
+    /// Where something of it was last seen.
+    fn at(&self) -> Option<&Place> {
+        self.put().map(|put| &put.at)
     }
 }
 /// A part that couldn't go back.

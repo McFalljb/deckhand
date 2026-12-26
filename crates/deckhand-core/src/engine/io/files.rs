@@ -19,7 +19,8 @@
 //!
 //! **An act names no place where the thing isn't.** It looks there once it is done. If the thing isn't there, somebody else was at
 //! work in the same moment: [`Hitch::Changed`]. It puts nothing back then, as that could undo what they did, and says what is `left`:
-//! [`NotDone::left`] can be the whole thing, or one of theirs. So whoever does anything with it looks first.
+//! [`NotDone::left`] can be the whole thing, or one of theirs. So whoever does anything with it looks first, and it says which one the act
+//! was at.
 //!
 //! **If the core is killed in the middle,** nothing of the user's is lost, or under a name that nobody is shown. What was there
 //! before is where it was, or where it was to go, or beside that as `Notes.md.removing-…`. What an act was making is under a name like
@@ -110,6 +111,7 @@ pub trait Files {
 /// Something at a place, and not another that has its name.
 pub type Item = acts::Item<Place>;
 pub type NotDone = acts::NotDone<Place>;
+pub type Left = acts::Left<Place>;
 
 pub struct Read {
     pub bytes: Vec<u8>,
@@ -298,7 +300,7 @@ fn place(path: &Path, asked: &Place) -> Result<Place, Refusal> {
 }
 /// (Somebody can have moved it into a folder whose name isn't text. Then this is for the user to read, who finds it.)
 fn not_done(not: acts::NotDone) -> NotDone {
-    NotDone { why: not.why, left: not.left.and_then(|path| Place::new(&path.to_string_lossy()).ok()) }
+    NotDone { why: not.why, left: not.left.and_then(|it| Some(Left { at: Place::new(&it.at.to_string_lossy()).ok()?, id: it.id })) }
 }
 fn refusal(at: &Place, why: Errno) -> Refusal {
     let name = at.name();
@@ -318,7 +320,7 @@ pub fn not_made(name: &str, not: &NotDone) -> Refusal {
         Hitch::Full => (ErrorCode::DiskFull, "the disk is full"),
         why => (ErrorCode::NoAccess, &*format!("the system refuses it ({why:?})")),
     };
-    let left = not.left.as_ref().map_or(String::new(), |left| format!(" {} is left of it.", left.name()));
+    let left = not.left.as_ref().map_or(String::new(), |left| format!(" {} is left of it.", left.at.name()));
     Refusal::new(code, format!("{name} can't be made: {why}.{left}"))
 }
 fn code_of(why: &ReadError) -> ErrorCode {

@@ -149,7 +149,7 @@ impl TakeBack {
     /// Only the folder. Git isn't even asked what is in it: that isn't ours, and keeps it.
     fn take_empty(&self, outside: &mut dyn Outside) -> Option<Place> {
         let folder = &self.mine.folder;
-        let left = outside.files().remove(&Listed::only(folder.clone())).err().and_then(|not| not.left);
+        let left = outside.files().remove(&Listed::only(folder.clone())).err().and_then(|not| not.left).map(|left| left.at);
         // (one that can't be looked at may be there)
         left.or_else(|| self.is_ours(outside, &folder.at).unwrap_or(true).then(|| folder.at.clone()))
     }

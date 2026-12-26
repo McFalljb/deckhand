@@ -183,7 +183,7 @@ fn is_right(case: &Case) -> Was {
         let mut there = all.iter().filter(|(_, is, text)| is.id == of.id && (is.kind == Kind::Link || *text == of.text)).map(|(at, ..)| at.to_string_lossy().into_owned());
         // (what is moved in the very last moment is kept, and named)
         let is_named =
-            |there: &String| open.iter().any(|(came, _, kept)| there.contains(kept.as_str()) || came.values().any(|came| matches!(came, Came::Astray(at) if at.path().ends_with(&there[1..]))));
+            |there: &String| open.iter().any(|(came, _, kept)| there.contains(kept.as_str()) || came.values().any(|came| matches!(came, Came::Astray(put) if put.at.path().ends_with(&there[1..]))));
         // (it goes with the folder that they have put it into)
         let has_moved = |there: &str| [&of.at, there].iter().all(|at| at.ends_with("/m/z"));
         let is_there = there.any(|there| there == of.at || has_moved(&there) || is_named(&there));

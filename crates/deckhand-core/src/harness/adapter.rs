@@ -7,7 +7,7 @@
 //! | | | Asked by |
 //! |---|---|---|
 //! | `facts` | what is always so | everybody here |
-//! | `plan` | the arguments of one start. It is pure: the same is always the same | `start`, `could` |
+//! | `plan` | the arguments of one start. It is pure: the same is always the same | `start`, `restarts` |
 //! | `find` | which conversations are on the disk. It only looks, on a worker | `looks`; the history (`sessions`) |
 //! | `act` | gives a prompt, interrupts, reloads. It acts, once | `tell` |
 
@@ -182,16 +182,18 @@ pub fn of(harness: &HarnessId) -> Result<&'static dyn Harness, Refusal> {
     its.copied().ok_or_else(|| Refusal::new(ErrorCode::Unsupported, format!("This Deckhand can't start {harness}.")))
 }
 impl Facts {
-    /// The flag's name in this word, if it is one: never what is behind a `=`.
-    fn flag(word: &str) -> Option<&str> {
-        word.starts_with('-').then(|| word.split_once('=').map_or(word, |(name, _)| name))
-    }
-    fn means(&self, name: &str) -> Means {
-        self.flags.iter().find(|flag| flag.name == name).map_or(Means::Weakens, |flag| flag.means)
-    }
-    /// Refuses flags that are Deckhand's to give. **Never with what stands behind one:** that can be a secret.
-    pub(super) fn takes(&self, flags: &[String]) -> Result<(), Refusal> {
-        let ours = flags.iter().filter_map(|word| Self::flag(word)).find(|name| self.means(name) == Means::Ours);
-        ours.map_or(Ok(()), |name| Err(Refusal::new(ErrorCode::BadArguments, format!("Deckhand gives {} its `{name}` itself.", self.name))))
+    /// Refuses flags that are Deckhand's to give, and those that weaken if nobody chose them who may. **Never with what stands behind
+    /// one, nor with one that isn't in the table:** that can be a secret.
+    pub(super) fn takes(&self, flags: &[String], may_weaken: bool) -> Result<(), Refusal> {
+        for word in flags.iter().filter(|word| word.starts_with('-')) {
+            let flag = self.flags.iter().find(|flag| word.split('=').next() == Some(flag.name));
+            let why = match flag.map_or(Means::Weakens, |flag| flag.means) {
+                Means::Ours => format!("Deckhand gives {} its `{}` itself.", self.name, flag.expect("it is in the table").name),
+                Means::Weakens if !may_weaken => format!("With one of these flags {} can ask less, or do more. Only the user starts it like that.", self.name),
+                Means::Safe | Means::Weakens => continue,
+            };
+            return Err(Refusal::new(ErrorCode::BadArguments, why));
+        }
+        Ok(())
     }
 }

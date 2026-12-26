@@ -13,7 +13,9 @@
 //! | the harness can't do it | `unsupported`, in its adapter's words |
 //! | a flag that is Deckhand's to give | `bad_arguments` |
 //! | the account isn't there | `not_found` |
-//! | somebody else has the conversation: `started` | `still_running`, `busy` |
+//! | a newer Deckhand has written a record of this agent | `core_outdated` |
+//! | somebody else has the conversation, or may have it: `started` | `still_running`, `busy` |
+//! | what was looked for was something else: its conversation is another one by now, say | `stale` |
 //! | its program isn't there, or too old | `not_installed`. If it couldn't be looked for everywhere, `busy` |
 //! | the conversation isn't on the disk | `gone`. If it couldn't be looked for everywhere, why |
 //! | it may not be there | as `policy` says it |
@@ -21,8 +23,8 @@
 //! | it doesn't have a tool that it needs | `missing_tools` |
 //! | the holder can't now | as `launch` says it |
 //!
-//! **One agent starts again** in the same way: its old program is ended first, as two would write into one conversation. So nothing is
-//! ended before `could` has said that the new one can start.
+//! **One agent starts again** in the same way, with `restarts` in the step: its old program is ended first, as two would write into one
+//! conversation. So nothing is ended before all of that was asked. Once it is gone (`launch::News::Gone`), it looks again and starts.
 
 use std::{fmt, time::Duration};
 
@@ -32,7 +34,7 @@ use deckhand_holder_wire::{
 };
 use deckhand_protocol::{
     agent::Confinement,
-    caller::Placement,
+    caller::{AgentRole, Placement},
     catalogue::tools::{self, Profile, Tool},
     error::{Detail, ErrorCode, HeldDetail, Refusal},
     id::{AgentId, ConversationId, ProjectId, SessionId, TabId},
@@ -43,7 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     adapter::{self, Can, Facts, Found, Harness, Own, Ready, Way, Which},
-    started::{self, Held, Started},
+    started::{self, Doubt, Others, Row, Started},
 };
 use crate::{
     activity::{self, Account, Known, Title},
@@ -54,8 +56,8 @@ use crate::{
             files::{Files, Id, Kind, Last},
         },
     },
-    launch::{self, Env, For, LaunchPlan, MayRun, Owner, Speaker, Speaks, Spec},
-    model::{Model, place::Place},
+    launch::{self, Env, For, LaunchPlan, Owner, Speaker, Speaks, Spec, not_now},
+    model::{Model, place::Place, rows::Unread},
     policy::{self, Origin, StartedBy},
     views::See,
 };
@@ -70,13 +72,12 @@ pub struct Wish {
     pub by: StartedBy,
     /// The user wants it, just now, and sees what comes of it.
     pub by_hand: bool,
-    /// What `warns` says was in the question to the user, and they agreed. **So only a command says yes here, whose `Handle::warns` has
-    /// it.** Nobody can be asked for a job: no.
-    pub warned: bool,
+    /// The programs that the user has agreed to go on beside, whatever becomes of that. **Only `agreed` says which.** Nobody can be asked
+    /// for a job: none.
+    pub warned: Vec<ChildKey>,
     pub project: Option<ProjectId>,
     pub folder: Place,
     pub placement: Placement,
-    pub is_for: For,
     /// `None`: that of one that goes on stays.
     pub title: Option<Title>,
     pub talk: Talk,
@@ -146,6 +147,8 @@ pub struct Program {
 /// What a worker saw. A later step looks once more instead of keeping it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Saw {
+    /// What for: it counts for nothing else.
+    pub looked: Looks,
     pub program: Sought,
     /// If it is to go on with one, or with a copy.
     pub conversation: Option<Found>,
@@ -168,13 +171,24 @@ pub struct Begun {
 }
 
 /// Looks for the program and for the conversation: `cx.wait(on::work(looks), …)`.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Looks {
-    harness: HarnessId,
+    pub(super) harness: HarnessId,
+    /// The folder of the account.
+    pub(super) home: Place,
+    pub(super) conversation: Option<ConversationId>,
     /// The folders on the user's `PATH`.
-    path: Vec<Place>,
-    home: Place,
-    conversation: Option<ConversationId>,
+    pub(super) path: Vec<Place>,
+}
+impl Looks {
+    fn of(model: &Model, wish: &Wish, Asked { adapter, account, .. }: &Asked) -> Result<Self, Refusal> {
+        let home = account.as_ref().map(|it| it.folder.clone()).or_else(|| model.engine.home()?.inside(adapter.facts().home));
+        let home = home.ok_or_else(|| not_now("Deckhand doesn't know your home folder."))?;
+        let path = launch::users_have(model, "PATH").ok_or_else(|| not_now("Deckhand doesn't know the environment of your shell yet."))?;
+        let path = path.split(':').filter_map(|folder| Place::new(folder).ok()).collect();
+        let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
+        Ok(Self { harness: wish.harness.clone(), home, conversation, path })
+    }
 }
 impl Work for Looks {
     type Made = Saw;
@@ -184,8 +198,8 @@ impl Work for Looks {
     fn work(self, outside: &mut dyn Outside) -> Result<Saw, Refusal> {
         let adapter = adapter::of(&self.harness)?;
         let program = find_program(outside.files(), &self.path, adapter.facts());
-        let conversation = self.conversation.map(|it| adapter.find(outside, &self.home, Which::One(&it)));
-        Ok(Saw { program, conversation })
+        let conversation = self.conversation.as_ref().map(|it| adapter.find(outside, &self.home, Which::One(it)));
+        Ok(Saw { looked: self, program, conversation })
     }
 }
 /// The first on the user's `PATH`, as in their shell. (H2 looks where version managers keep it, too, and finds out which release it is.)
@@ -203,7 +217,7 @@ fn find_program(files: &mut dyn Files, path: &[Place], facts: &Facts) -> Sought 
             Err(why) => trouble = Some(why),
         }
     }
-    let unsure = |why: Refusal| Sought::Unsure(Refusal::new(ErrorCode::Busy, format!("Deckhand couldn't look everywhere for {}. {}", facts.name, why.message())));
+    let unsure = |why: Refusal| Sought::Unsure(not_now(&format!("Deckhand couldn't look everywhere for {}. {}", facts.name, why.message())));
     trouble.map_or(Sought::NotThere, unsure)
 }
 
@@ -211,33 +225,26 @@ fn find_program(files: &mut dyn Files, path: &[Place], facts: &Facts) -> Sought 
 
 /// Refuses what can be known already.
 pub fn looks(cx: &Cx<'_>, wish: &Wish) -> Result<Looks, Refusal> {
-    let Asked { adapter, account, .. } = asks(&cx.see(), wish, None)?;
-    let not_now = |why: &str| Refusal::new(ErrorCode::Busy, why);
-    let path = launch::users_have(cx.model, "PATH").ok_or_else(|| not_now("Deckhand doesn't know the environment of your shell yet."))?;
-    let home = account.map(|it| it.folder).or_else(|| cx.model.engine.home()?.inside(adapter.facts().home));
-    Ok(Looks {
-        harness: wish.harness.clone(),
-        path: path.split(':').filter_map(|folder| Place::new(folder).ok()).collect(),
-        home: home.ok_or_else(|| not_now("Deckhand doesn't know your home folder."))?,
-        conversation: match &wish.talk {
-            Talk::New => None,
-            Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) => Some(conversation.clone()),
-        },
-    })
+    Looks::of(cx.model, wish, &asks(&cx.see(), wish, None)?)
 }
 /// What nobody can tell for certain and the user has to agree to: whoever has a command that starts an agent says it in its
-/// `Handle::warns`, and then `Wish::warned`. (Somebody who sits at it needn't be asked whether another agent has the conversation that
-/// hasn't said which it has: they get that as a warning.)
+/// `Handle::warns`. Each doubt is about one program, by its key: a yes about one is none about the next.
 pub fn warns(model: &Model, wish: &Wish) -> Option<Warning> {
-    let account = account(wish).ok().flatten();
-    let doubts = started::others(model, wish, account.as_ref(), None);
-    Warning::all(doubts.into_iter().filter(|(_, held)| !is_enough_to_say(wish, held)).filter_map(|(agent, held)| {
-        let programs: Vec<_> = if let Held::NobodyKnows(programs) = &held { programs.iter().map(|child| child.get()).collect() } else { vec![] };
-        Some(Warning::new(&(agent, programs), held.doubt()?))
-    }))
+    Warning::all(doubts(model, wish).map(|(child, doubt)| Warning::new(&child.get(), doubt.words())))
 }
-fn is_enough_to_say(wish: &Wish, held: &Held) -> bool {
-    wish.by_hand && *held == Held::MayHaveIt
+/// What they have agreed to with that, for `Wish::warned`. **Only for the `run` of a command that has `warns`:** right before that it was
+/// compared with what they read. What comes up later isn't among it, and is refused.
+pub fn agreed(model: &Model, wish: &Wish) -> Vec<ChildKey> {
+    doubts(model, wish).map(|(child, _)| child).collect()
+}
+fn doubts(model: &Model, wish: &Wish) -> impl Iterator<Item = (ChildKey, Doubt)> {
+    let Others { has_it, doubts, .. } = started::others(model, wish, account(wish).ok().flatten().as_ref(), None);
+    let by_hand = wish.by_hand;
+    doubts.into_iter().filter(move |(_, doubt)| has_it.is_none() && !is_enough_to_say(by_hand, *doubt))
+}
+/// Somebody who sits at it needn't agree to go on beside a program of which only the conversation isn't known. They hear of it.
+fn is_enough_to_say(by_hand: bool, doubt: Doubt) -> bool {
+    by_hand && doubt == Doubt::Silent
 }
 
 /// The agent begins, or goes on: its rights, its record, its program and what that was started with, all in this unit or nothing.
@@ -245,15 +252,15 @@ fn is_enough_to_say(wish: &Wish, held: &Held) -> bool {
 pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> {
     let agent = wish.agent;
     let fresh = fresh(cx);
-    let Planned { plan, started, way, shell, warnings, gives_up } = plan(&cx.see(), wish, saw, &fresh)?;
-    if started::may_run(cx.model, agent) == MayRun::Yes {
+    let Planned { plan, way, program, own, asked: Asked { account, others, warnings, .. } } = plan(&cx.see(), wish, saw, &fresh)?;
+    if others.own.is_some() {
         return Err(still_ending());
     }
-    gives_up.into_iter().for_each(|child| launch::given_up(cx, child));
-    policy::begins(cx, agent, Origin::new(wish.by.clone(), wish.project, started.confinement, shell))?;
+    others.doubts.into_iter().for_each(|(child, _)| launch::given_up(cx, child));
+    policy::begins(cx, agent, Origin::new(wish.by.clone(), wish.project, own.confinement, own.shell))?;
     let mut title = wish.title.clone();
     activity::known(cx, agent, |its| title = title.take().or(its.title.clone()));
-    let known = Known { tab: wish.tab(), session: wish.session, placement: wish.placement, account: started.account.clone(), folder: Some(wish.folder.clone()), title };
+    let known = Known { tab: wish.tab(), session: wish.session, placement: wish.placement, account: account.clone(), folder: Some(wish.folder.clone()), title };
     if activity::does(cx.model, agent).is_some() {
         activity::again(cx, agent, known);
     } else {
@@ -267,15 +274,35 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     if is_given && wish.prompt.is_some() {
         activity::prompted(cx, agent);
     }
-    let began = cx.now().wall;
-    cx.model.harness.started.insert(agent, Started { programs: vec![child], began, ..started });
+    let its = Started {
+        child,
+        harness: wish.harness.clone(),
+        began: cx.now().wall,
+        terminal: wish.size.is_some(),
+        program,
+        account,
+        folder: wish.folder.clone(),
+        conversation: own.conversation,
+        reported: false,
+        epoch: cx.model.engine.epoch(),
+        confinement: own.confinement,
+        chosen: wish.chosen.clone(),
+    };
+    let runs = started::started(cx.model, agent).cloned();
+    cx.model.harness.started.insert(agent, Row { runs, begins: Some(its) });
     Ok(Begun { child, warnings, prompt: wish.prompt.clone().filter(|_| !is_given) })
 }
-/// Whether an agent that runs could start again like this, once it has ended: asked right before it is ended. Nothing has begun.
-pub fn could(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<(), Refusal> {
+/// **Ends the agent's program so that it can start again like this,** and only if it could: everything is asked that `start` asks. The
+/// program that ends. `None`: none runs, and `start` can do it now.
+pub fn restarts(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Option<ChildKey>, Refusal> {
     let fresh = fresh(cx);
-    let planned = plan(&cx.see(), wish, saw, &fresh)?;
-    launch::could(cx, planned.plan)
+    let Planned { plan, asked, .. } = plan(&cx.see(), wish, saw, &fresh)?;
+    launch::could(cx, plan)?;
+    if let Some(child) = asked.others.own {
+        activity::stops(cx, wish.agent, cx.caller.clone());
+        launch::end(cx, child);
+    }
+    Ok(asked.others.own)
 }
 /// (As `Ready::fresh` has it: a UUID that was drawn.)
 fn fresh(cx: &mut Cx<'_>) -> String {
@@ -284,7 +311,7 @@ fn fresh(cx: &mut Cx<'_>) -> String {
     format!("{}-{}-4{}-{variant}{}-{}", &it[..8], &it[8..12], &it[13..16], &it[17..20], &it[20..])
 }
 fn still_ending() -> Refusal {
-    Refusal::new(ErrorCode::Busy, "Its last program is still ending.")
+    not_now("Its last program is still ending.")
 }
 
 // ---- what comes before a start
@@ -293,9 +320,9 @@ fn still_ending() -> Refusal {
 struct Asked {
     adapter: &'static dyn Harness,
     account: Option<Account>,
+    /// Nobody has the conversation for certain, and each doubt was agreed to or is in `warnings`.
+    others: Others,
     warnings: Vec<Line>,
-    /// The programs of which nobody knows whether they run, and the user has agreed to go on.
-    gives_up: Vec<ChildKey>,
 }
 /// `began`: when the conversation did, as the disk says it.
 fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusal> {
@@ -308,23 +335,28 @@ fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusa
         let none = || Refusal::new(ErrorCode::Unsupported, format!("{} runs only {} a terminal.", facts.name, if wish.size.is_some() { "without" } else { "in" }));
         return Err(ways(facts, wish.size.is_some()).next().map_or_else(none, |way| does(way, wish).expect_err("just seen")));
     }
-    facts.takes(&wish.chosen.flags)?;
+    // (what an agent had stays its own: H3 knows who chose it)
+    let (model, is_there) = (see.model, activity::is_there(see.model, wish.agent));
+    facts.takes(&wish.chosen.flags, wish.by_hand || is_there)?;
     let account = account(wish)?;
-    let (mut warnings, mut gives_up) = (vec![], vec![]);
-    for (agent, held) in started::others(see.model, wish, account.as_ref(), began) {
-        let is_agreed = wish.warned || is_enough_to_say(wish, &held);
-        match (&held, held.doubt()) {
-            (_, None) => return Err(is_taken(see, agent.expect("somebody has it"))),
-            (_, Some(doubt)) if !is_agreed => return Err(Refusal::new(ErrorCode::Busy, format!("{doubt} The user can start it by hand and go on all the same."))),
-            (Held::NobodyKnows(programs), _) => gives_up.extend(programs),
-            (_, Some(doubt)) => warnings.push(Line::cleaned(doubt)),
-        }
+    if model.harness.started.find(&wish.agent) == Some(Err(Unread)) || is_there && activity::does(model, wish.agent).is_none() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent is, and this one can't read it."));
     }
-    Ok(Asked { adapter, account, warnings, gives_up })
+    let others = started::others(model, wish, account.as_ref(), began);
+    if let Some((agent, child)) = others.has_it {
+        return Err(is_taken(see, agent, child));
+    }
+    let new = others.doubts.iter().filter(|(child, _)| !wish.warned.contains(child));
+    let (told, open): (Vec<_>, Vec<_>) = new.map(|(_, doubt)| *doubt).partition(|doubt| is_enough_to_say(wish.by_hand, *doubt));
+    if let Some(doubt) = open.first() {
+        return Err(not_now(&format!("{} The user can start it by hand and go on all the same.", doubt.words())));
+    }
+    let warnings = told.into_iter().map(|doubt| Line::cleaned(doubt.words())).collect();
+    Ok(Asked { adapter, account, others, warnings })
 }
 /// Another agent has the conversation. Its tab is named to whoever may see it.
-fn is_taken(see: &See<'_>, agent: AgentId) -> Refusal {
-    let Some(owner) = started::owner(see.model, agent) else { return still_ending() };
+fn is_taken(see: &See<'_>, agent: AgentId, child: ChildKey) -> Refusal {
+    let Some(launch::Start { owner, .. }) = see.model.launch.get(child) else { return still_ending() };
     let tab = if let Owner::Tab(tab) = owner { Some(*tab) } else { None };
     let taken = Refusal::new(ErrorCode::StillRunning, if tab.is_some() { "It is open in another tab." } else { "Another agent is at it." });
     if activity::is_shown(see, agent) { taken.with(Detail::Held(HeldDetail { agent, tab })) } else { taken }
@@ -357,19 +389,21 @@ fn does(way: &Way, wish: &Wish) -> Result<(), Refusal> {
 
 struct Planned {
     plan: LaunchPlan,
-    /// All but its program.
-    started: Started,
     way: &'static Way,
-    shell: bool,
-    warnings: Vec<Line>,
-    gives_up: Vec<ChildKey>,
+    program: Program,
+    /// (What it is started with is in the plan by now.)
+    own: Own,
+    asked: Asked,
 }
 /// **What a wish comes to, by what is so now.** It changes nothing.
 fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, Refusal> {
     let on_disk = saw.conversation.as_ref();
     let began = on_disk.and_then(|found| found.them.first()?.began);
-    let Asked { adapter, account, mut warnings, gives_up } = asks(see, wish, began)?;
-    let facts = adapter.facts();
+    let mut asked = asks(see, wish, began)?;
+    if Looks::of(see.model, wish, &asked)? != saw.looked {
+        return Err(Refusal::new(ErrorCode::Stale, "Meanwhile it is to start with something else than what was looked for."));
+    }
+    let (adapter, facts) = (asked.adapter, asked.adapter.facts());
     let program = match &saw.program {
         Sought::There(program) => program,
         Sought::NotThere => return Err(Refusal::new(ErrorCode::NotInstalled, format!("{} isn't installed.", facts.name))),
@@ -383,7 +417,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     })?;
     does(way, wish)?;
     if program.version.is_none() {
-        warnings.push(Line::cleaned(&format!("Deckhand can't tell which release of {} this is.", facts.name)));
+        asked.warnings.push(Line::cleaned(&format!("Deckhand can't tell which release of {} this is.", facts.name)));
     }
     if !matches!(wish.talk, Talk::New) {
         let found = on_disk.expect("a worker has looked for it");
@@ -393,34 +427,24 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         }
     }
     // What it may have, whoever has it go on: as `policy` will say it once this agent has begun.
-    let most = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?.all();
-    let (confine, shell) = (most.confinement, most.shell);
+    let may = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?;
+    let (confine, shell) = (may.all().confinement, may.all().shell);
     let prompt = wish.prompt.as_ref().filter(|_| way.can.first_prompt == Can::Yes);
-    let own = adapter.plan(&Ready { wish, way, program, account: account.as_ref(), prompt, confine, shell, fresh })?;
-    let Own { args, sets, conversation, confinement, shell: has_shell } = own;
-    if !keeps(confinement, confine) || has_shell && !shell {
+    let mut own = adapter.plan(&Ready { wish, way, program, account: asked.account.as_ref(), prompt, confine, shell, fresh })?;
+    if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));
     }
-    let lacks = lacks(wish, has_shell);
+    let lacks = lacks(wish, own.shell);
     if !lacks.is_empty() {
         return Err(Refusal::new(ErrorCode::MissingTools, format!("{} doesn't have {}.", facts.name, lacks.join(", "))));
     }
     let speaks = Speaks { speaker: Speaker::Agent(wish.agent), tab: wish.tab(), session: wish.session };
-    let spec = Spec { program: program.at.clone(), args, folder: wish.folder.clone(), env: Env { is_for: wish.is_for.clone(), sets } };
-    let started = Started {
-        harness: wish.harness.clone(),
-        programs: vec![],
-        began: Wall::at(0),
-        terminal,
-        program: program.clone(),
-        account,
-        folder: wish.folder.clone(),
-        conversation: wish.goes_on().map(|(conversation, _)| conversation.clone()).or(conversation),
-        confinement,
-        chosen: wish.chosen.clone(),
-    };
+    let is_for = if may.role == AgentRole::Job { For::Nobody { path: None, passes: vec![] } } else { For::User };
+    let env = Env { is_for, sets: std::mem::take(&mut own.sets) };
+    let spec = Spec { program: program.at.clone(), args: std::mem::take(&mut own.args), folder: wish.folder.clone(), env };
     let plan = LaunchPlan { spec, role: wish.size.map_or(Role::Stdio, Role::Terminal), placement: wish.placement, speaks: Some(speaks) };
-    Ok(Planned { plan, started, way, shell: has_shell, warnings, gives_up })
+    own.conversation = wish.goes_on().map(|(conversation, _)| conversation.clone()).or(own.conversation);
+    Ok(Planned { plan, way, program: program.clone(), own, asked })
 }
 fn said(Release { major, minor, patch }: Release) -> String {
     format!("{major}.{minor}.{patch}")

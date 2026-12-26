@@ -9,7 +9,7 @@ use deckhand_holder_wire::{
     launch::{Launch, Size},
 };
 use deckhand_protocol::{
-    activity::{ActivityState, Seen},
+    activity::{ActivityState, Outcome, Seen},
     agent::{Confinement, ConversationFact},
     caller::{AgentRole, Caller, Placement},
     error::{Detail, ErrorCode, Refusal},
@@ -26,7 +26,7 @@ use crate::{
         io::Work,
         testing::{Desk, Ends, a_worker, disk::Disk},
     },
-    launch::{For, MayRun, Owner},
+    launch::{MayRun, Owner},
     limits::ENDED_AGENTS_KEPT_MAX,
     model::place::{Place, Words},
     policy::{self, StartedBy},
@@ -59,11 +59,10 @@ fn wish(n: u64, talk: Talk) -> Wish {
         harness: "scripted".parse().unwrap(),
         by: StartedBy::User { role: AgentRole::TabAgent },
         by_hand: false,
-        warned: false,
+        warned: vec![],
         project: Some(ProjectId::here(1)),
         folder: place("/w/site"),
         placement: Placement::Host,
-        is_for: For::User,
         title: None,
         talk,
         chosen: Chosen::default(),
@@ -82,7 +81,12 @@ fn saw(major: u32, wish: &Wish) -> Saw {
         Talk::New => vec![],
         Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) => vec![Conversation { conversation: conversation.clone(), folder: None, began: None }],
     };
-    Saw { program: Sought::There(program), conversation: Some(Found { them, whole: Ok(()) }) }
+    Saw { looked: looked(wish), program: Sought::There(program), conversation: Some(Found { them, whole: Ok(()) }) }
+}
+fn looked(wish: &Wish) -> Looks {
+    let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
+    let path = ["/home/ada/bin", "/usr/bin"].map(place).into();
+    Looks { harness: wish.harness.clone(), home: place(&format!("/home/ada/.{}", wish.harness)), conversation, path }
 }
 
 /// A core with a link to its holder, which knows the user's environment.
@@ -94,7 +98,7 @@ fn desk() -> Desk {
     desk
 }
 fn knows(desk: &mut Desk) {
-    let users = [("HOME", "/home/ada"), ("PATH", "bin:/home/ada/bin:/usr/bin")];
+    let users = [("HOME", "/home/ada"), ("PATH", "bin:/home/ada/bin:/usr/bin"), ("EDITOR", "vi")];
     desk.does(|cx| launch::users_environment(cx, users.map(|(name, is)| (name.into(), is.into())).into()));
 }
 /// As a command does it, in one unit. (`probe` has the program: `child.N` of a tab, or `next.N` of one that takes its place.)
@@ -145,8 +149,9 @@ fn last(desk: &Desk) -> Launch {
 fn code<T>(came: &Result<T, Refusal>) -> Option<ErrorCode> {
     came.as_ref().err().map(Refusal::code)
 }
+/// Of what it runs with, or is to run with.
 fn has_row(desk: &Desk, n: u64) -> bool {
-    started(desk.model(), agent(n)).is_some()
+    desk.model().harness.started.get(&agent(n)).is_some()
 }
 
 /// Everything about it is wrong. It hears of one thing after the other, in the order that `start.rs` says, and until the last is
@@ -162,14 +167,15 @@ fn a_wish_is_refused_before_anything_of_it_has_begun() {
     };
     desk.cuts(0);
     let mut it = wish(2, goes_on("taken"));
-    (it.harness, it.placement) = ("gemini".parse().unwrap(), Placement::Sandbox(SandboxId::new(1u64)));
     it.by = StartedBy::Agent { agent: agent(9), place: Reach::OwnSession, beside: false, for_job: false, asked: None };
     it.chosen = Chosen { thinking: Some(line("high")), account: Some("work".parse().unwrap()), flags: vec!["--fast".into(), "--go-on=a secret".into()], ..Chosen::default() };
     it.tools = ["deckhand_ask", "workflow", "bg_shell", "its_own"].map(line).into();
     let mut seen = Saw {
+        looked: looked(&it),
         program: Sought::Unsure(Refusal::new(ErrorCode::Busy, "Not everywhere.")),
         conversation: Some(Found { them: vec![], whole: Err(Refusal::new(ErrorCode::NoAccess, "It can't be read.")) }),
     };
+    (it.harness, it.placement) = ("gemini".parse().unwrap(), Placement::Sandbox(SandboxId::new(1u64)));
     let old = |major| if let Sought::There(program) = saw(major, &wish(2, Talk::New)).program { Sought::There(program) } else { unreachable!() };
 
     type Mend<'a> = Box<dyn Fn(&mut Wish, &mut Saw) + 'a>;
@@ -181,6 +187,7 @@ fn a_wish_is_refused_before_anything_of_it_has_begun() {
         (ErrorCode::BadArguments, true, "`--go-on`", Box::new(|it, _| it.chosen.flags.truncate(1))),
         (ErrorCode::NotFound, true, "work", Box::new(|it, _| it.chosen.account = None)),
         (ErrorCode::StillRunning, true, "another tab", Box::new(|it, _| it.talk = goes_on("mine"))),
+        (ErrorCode::Stale, false, "something else than what was looked for", Box::new(|it, seen| seen.looked = looked(it))),
         (ErrorCode::Busy, false, "Not everywhere", Box::new(|_, seen| seen.program = Sought::NotThere)),
         (ErrorCode::NotInstalled, false, "isn't installed", Box::new(|_, seen| seen.program = old(0))),
         (ErrorCode::NotInstalled, false, "0.0.0 is too old: Deckhand can start 1.0.0", Box::new(|_, seen| seen.program = old(2))),
@@ -220,6 +227,7 @@ fn a_wish_becomes_a_program_that_is_known_everywhere() {
     it.title = Some(Title { text: Words::new("The site"), by_user: true });
     it.chosen = Chosen { model: Some(line("large")), flags: vec!["--ask-nothing".into()], ..Chosen::default() };
     it.prompt = Some(Text::new("Build it").unwrap());
+    it.by_hand = true;
     let begun = starts(&mut desk, &it).unwrap();
     assert_eq!((begun.warnings.len(), &begun.prompt), (0, &None));
     desk.holder(|holder| holder.reads_all());
@@ -233,7 +241,7 @@ fn a_wish_becomes_a_program_that_is_known_everywhere() {
     assert_eq!(launch.argv, ["/home/ada/bin/scripted", "--new", &is_called, "--model", "large", "--ask-nothing", "Build it"]);
     assert_eq!((&*launch.cwd, launch.role), ("/w/site", deckhand_holder_wire::launch::Role::Terminal(SIZE)));
     assert!(!launch.env.iter().any(|it| it.starts_with("SCRIPTED_HOME=")), "without an account it isn't set");
-    assert_eq!((row.programs, row.terminal, row.folder), (vec![begun.child], true, place("/w/site")));
+    assert_eq!((row.child, row.terminal, row.folder), (begun.child, true, place("/w/site")));
     let model = desk.model();
     assert_eq!(policy::rights_of(model, &agent(2)).map(|rights| rights.role), Some(AgentRole::TabAgent));
     assert_eq!(policy::origin(model, &agent(2)).unwrap().confinement, Confinement::None);
@@ -246,14 +254,15 @@ fn a_wish_becomes_a_program_that_is_known_everywhere() {
 
     // It goes on: the same agent, still its parent's, and called as before.
     ends(&mut desk, begun.child);
-    let again = Wish { title: None, prompt: None, chosen: Chosen::default(), talk: goes_on(&is_called), by: StartedBy::User { role: AgentRole::TabAgent }, ..it };
+    let chosen = Chosen { flags: vec!["--ask-nothing".into()], ..Chosen::default() };
+    let again = Wish { title: None, prompt: None, chosen, by_hand: false, talk: goes_on(&is_called), by: StartedBy::User { role: AgentRole::TabAgent }, ..it };
     let next = runs(&mut desk, &again);
-    assert_eq!(last(&desk).argv, ["/home/ada/bin/scripted", "--go-on", &is_called]);
+    assert_eq!(last(&desk).argv, ["/home/ada/bin/scripted", "--go-on", &is_called, "--ask-nothing"], "what it had stays its own");
     let mut title = None;
     desk.does(|cx| activity::known(cx, agent(2), |its| title = its.title.clone()));
     assert_eq!(title.map(|title| title.text.told().to_string()), Some("The site".into()));
     let StartedBy::Agent { agent: whose, .. } = policy::origin(desk.model(), &agent(2)).unwrap().by else { panic!("it isn't its parent's any more") };
-    assert_eq!((whose, &started(desk.model(), agent(2)).unwrap().programs), (agent(1), &vec![next]));
+    assert_eq!((whose, started(desk.model(), agent(2)).unwrap().child), (agent(1), next));
     assert_eq!(launch::may_run(desk.model(), parent), MayRun::Yes);
 }
 
@@ -282,7 +291,7 @@ fn a_harness_that_cant_be_kept_to_less_isnt_started_with_less() {
         assert_eq!(code(&starts(&mut desk, &it)), is, "{harness}");
     }
     // Whoever has it go on, it stays the child of that one.
-    let old = started(desk.model(), agent(2)).unwrap().programs[0];
+    let old = started(desk.model(), agent(2)).unwrap().child;
     ends(&mut desk, old);
     runs(&mut desk, &wish(2, goes_on("one")));
     assert!(last(&desk).argv.contains(&"--read-only".into()), "the user has it go on, and it can write now");
@@ -324,6 +333,7 @@ fn what_an_agent_can_depends_on_its_release_and_on_how_it_runs() {
     }
     let begun = starts_as(&mut desk, &it, &unknown).unwrap();
     assert_eq!(begun.warnings, [line("Deckhand can't tell which release of Scripted this is.")]);
+    let only_one = begun.child;
     let only = starts(&mut desk, &Wish { harness: "silent".parse().unwrap(), size: None, ..wish(2, Talk::New) }).unwrap_err();
     assert_eq!((only.code(), only.message()), (ErrorCode::Unsupported, "Silent runs only in a terminal."));
 
@@ -332,8 +342,10 @@ fn what_an_agent_can_depends_on_its_release_and_on_how_it_runs() {
     let begun = starts(&mut desk, &it).unwrap();
     assert_eq!(begun.prompt.as_ref(), Some(&prompt));
     let give = Do::Prompt(prompt);
-    let old = Wish { ..wish(4, Talk::New) };
-    starts_as(&mut desk, &old, &saw(1, &old)).unwrap();
+    let old = wish(4, Talk::New);
+    let all = [starts_as(&mut desk, &old, &saw(1, &old)).unwrap().child, only_one, begun.child];
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| all.map(|child| holder.starts(child)).into());
     let is = |desk: &Desk, n| can(desk.model(), agent(n), &give);
     assert_eq!([is(&desk, 1), is(&desk, 4)], [Can::Yes, Can::No("Scripted takes a prompt from release 2 on.")]);
     assert_eq!([is(&desk, 3), is(&desk, 9)], [Can::NotYet("It hasn't connected to Deckhand yet."), Can::NotYet("It doesn't run now.")]);
@@ -357,7 +369,7 @@ fn what_couldnt_be_looked_at_isnt_gone() {
     };
     let it = wish(1, goes_on("one"));
     let nothing = sees(&mut desk, &it);
-    assert_eq!(nothing, Saw { program: Sought::NotThere, conversation: Some(Found { them: vec![], whole: Ok(()) }) });
+    assert_eq!(nothing, Saw { looked: looked(&it), program: Sought::NotThere, conversation: Some(Found { them: vec![], whole: Ok(()) }) });
     // (neither a folder nor a file that nobody can run is a program, and what stands nowhere in particular isn't looked at)
     disk.folder("/home/ada/bin/scripted");
     disk.put("/w/bin/scripted", "");
@@ -382,7 +394,7 @@ fn what_couldnt_be_looked_at_isnt_gone() {
 
 // ---- one writer
 
-/// The user asks for it, and an agent or a job does. `warned`: they agreed to what `warns` says.
+/// Whether it could start.
 fn may(desk: &mut Desk, it: &Wish) -> Option<ErrorCode> {
     let came = desk.tries(|cx| {
         start(cx, it, &saw(2, it))?;
@@ -391,45 +403,33 @@ fn may(desk: &mut Desk, it: &Wish) -> Option<ErrorCode> {
     });
     code(&came).filter(|code| *code != ErrorCode::Cancelled)
 }
+/// Whether it could be ended for that: it isn't.
+fn may_again(desk: &mut Desk, it: &Wish, saw: &Saw) -> Option<ErrorCode> {
+    let came = desk.tries(|cx| {
+        restarts(cx, it, saw)?;
+        Err::<(), _>(Refusal::new(ErrorCode::Cancelled, "It could."))
+    });
+    code(&came).filter(|code| *code != ErrorCode::Cancelled)
+}
 fn question(desk: &Desk, it: &Wish) -> Option<String> {
     warns(desk.model(), it).map(|warning| format!("{warning:?}"))
 }
-
-/// The two of a tab that is closed end one after the other: first nobody wants the program, and then it is gone.
-#[test]
-fn a_conversation_is_somebodys_until_their_program_is_surely_gone() {
-    let mut desk = desk();
-    let child = runs(&mut desk, &wish(1, goes_on("one")));
-    let it = wish(2, goes_on("one"));
-    let copy = Wish { talk: Talk::CopyOf(talk("one")), ..it.clone() };
-    assert_eq!([may(&mut desk, &it), may(&mut desk, &copy), may(&mut desk, &wish(2, goes_on("two")))], [Some(ErrorCode::StillRunning), None, None]);
-    let another = Wish { harness: "silent".parse().unwrap(), ..it.clone() };
-    assert_eq!(may(&mut desk, &another), None, "what another harness calls so is another one");
-    let agreed = Wish { by_hand: true, warned: true, ..it.clone() };
-    assert_eq!((may(&mut desk, &agreed), question(&desk, &it)), (Some(ErrorCode::StillRunning), None), "where it is certain nobody is asked");
-
-    closes(&mut desk, 1);
-    assert_eq!((may(&mut desk, &it), has_row(&desk, 1)), (Some(ErrorCode::Busy), true), "its agent is forgotten, and it hasn't ended yet");
-    desk.restart(Ends::Killed);
-    knows(&mut desk);
-    desk.attaches();
-    assert_eq!((may(&mut desk, &it), has_row(&desk, 1)), (Some(ErrorCode::Busy), true));
-    desk.holder(|holder| holder.reads_all());
-    desk.later(Duration::from_secs(20));
-    desk.works("End(");
-    assert_eq!((may(&mut desk, &it), has_row(&desk, 1), launch::may_run(desk.model(), child)), (None, false, MayRun::No));
+/// The user reads what `warns` says, and agrees.
+fn agree(desk: &Desk, it: &Wish) -> Wish {
+    Wish { warned: agreed(desk.model(), it), ..it.clone() }
 }
 
-/// It ended, and its tab is still there: then somebody else can have the conversation, and then it can't go on itself.
+/// Whoever has it ends, `orders` says. A copy takes nothing from them, nor does another harness, and where it is certain nobody is asked.
 #[test]
-fn whoever_ended_has_a_conversation_no_longer() {
+fn a_conversation_that_somebody_has_is_one_of_their_harness_alone() {
     let mut desk = desk();
-    let first = runs(&mut desk, &wish(1, goes_on("one")));
-    ends(&mut desk, first);
-    runs(&mut desk, &wish(2, goes_on("one")));
-    let again = starts(&mut desk, &wish(1, goes_on("one"))).unwrap_err();
-    let Some(Detail::Held(held)) = again.detail() else { panic!("{again:?}") };
-    assert_eq!((again.code(), held.agent), (ErrorCode::StillRunning, agent(2)));
+    runs(&mut desk, &wish(1, goes_on("one")));
+    let it = wish(2, goes_on("one"));
+    let (copy, another) = (Wish { talk: Talk::CopyOf(talk("one")), ..it.clone() }, Wish { harness: "silent".parse().unwrap(), ..it.clone() });
+    assert_eq!([&it, &copy, &another, &wish(2, goes_on("two"))].map(|it| may(&mut desk, it)), [Some(ErrorCode::StillRunning), None, None, None]);
+    let hand = Wish { by_hand: true, ..it };
+    let agreed = agree(&desk, &hand);
+    assert_eq!((may(&mut desk, &agreed), question(&desk, &hand)), (Some(ErrorCode::StillRunning), None));
 }
 
 /// Its holder died before it said what became of the start.
@@ -446,29 +446,10 @@ fn where_nobody_knows_the_user_decides_and_a_job_doesnt() {
         assert_eq!([may(&mut desk, &it), may(&mut desk, &hand)], [Some(ErrorCode::Busy); 2], "{it:?}: nobody was asked");
         let asked = question(&desk, &it).expect("they are asked");
         assert!(asked.contains(&child.get().to_string()) && asked == question(&desk, &hand).unwrap(), "{asked}");
-        assert_eq!(may(&mut desk, &Wish { warned: true, ..it }), None);
+        let agreed = agree(&desk, &it);
+        assert_eq!(may(&mut desk, &agreed), None);
     }
     assert_eq!([may(&mut desk, &wish(2, Talk::New)), may(&mut desk, &wish(2, goes_on("two")))], [None, None]);
-    // They agree. From then on it is the second one's, for everybody.
-    starts(&mut desk, &Wish { warned: true, ..wish(2, goes_on("one")) }).unwrap();
-    assert_eq!((launch::may_run(desk.model(), child), may(&mut desk, &wish(1, goes_on("one")))), (MayRun::No, Some(ErrorCode::StillRunning)));
-
-    // Or the machine was started anew.
-    closes(&mut desk, 2);
-    let child = starts(&mut desk, &wish(3, goes_on("three"))).unwrap().child;
-    closes(&mut desk, 3);
-    desk.holder_dies();
-    desk.attaches();
-    assert_eq!((launch::may_run(desk.model(), child), has_row(&desk, 3)), (MayRun::NobodyKnows, true));
-    {
-        // (the drive has all of that by then)
-        let mut world = desk.there.0.borrow_mut();
-        world.on_drive = world.store.clone();
-    }
-    desk.restart(Ends::PowerCut);
-    knows(&mut desk);
-    desk.attaches();
-    assert_eq!((may(&mut desk, &wish(4, goes_on("three"))), has_row(&desk, 3)), (None, false));
 }
 
 /// A harness that chooses the names of its conversations itself: until its integration says which one it has, it may be one of those that
@@ -476,14 +457,16 @@ fn where_nobody_knows_the_user_decides_and_a_job_doesnt() {
 #[test]
 fn whoever_hasnt_said_which_conversation_it_has_may_have_one_of_those_that_began_since() {
     let mut desk = desk();
-    desk.later(Duration::from_secs(100));
+    // (a file's time can be in whole seconds)
+    desk.later(Duration::from_millis(100_500));
     let silent = |n, talk| Wish { harness: "silent".parse().unwrap(), ..wish(n, talk) };
     let child = runs(&mut desk, &silent(1, Talk::New));
     let since = |ms| Talk::GoesOn { conversation: talk("one"), began: Some(Wall::at(ms)) };
     let it = silent(2, since(100_000));
     assert_eq!([may(&mut desk, &it), may(&mut desk, &silent(2, goes_on("one")))], [Some(ErrorCode::Busy); 2], "nor if nobody knows when it began");
     assert!(question(&desk, &it).is_some());
-    assert_eq!(may(&mut desk, &Wish { warned: true, ..it.clone() }), None);
+    let agreed = agree(&desk, &it);
+    assert_eq!(may(&mut desk, &agreed), None);
     // Somebody who sits at it is told, and not asked.
     let hand = Wish { by_hand: true, ..it.clone() };
     assert_eq!((may(&mut desk, &hand), question(&desk, &hand)), (None, None));
@@ -505,10 +488,12 @@ fn whoever_hasnt_said_which_conversation_it_has_may_have_one_of_those_that_began
     assert_eq!([may(&mut desk, &it), may(&mut desk, &silent(2, goes_on("other")))], [None, Some(ErrorCode::StillRunning)]);
     says(&mut desk, 1, child, "one");
     assert_eq!([may(&mut desk, &it), may(&mut desk, &silent(2, goes_on("other")))], [Some(ErrorCode::StillRunning), None]);
-    // Of one that is somebody's already it is certain, too.
+    // Of one that somebody else has said is theirs it is certain, too: also when that one has ended.
     runs(&mut desk, &silent(3, Talk::New));
-    let taken = Wish { warned: false, ..silent(4, since(200_000)) };
+    let taken = silent(4, since(200_000));
     assert_eq!((may(&mut desk, &taken), question(&desk, &taken)), (Some(ErrorCode::StillRunning), None));
+    ends(&mut desk, child);
+    assert_eq!((may(&mut desk, &taken), question(&desk, &taken)), (None, None));
 }
 
 /// Two accounts can be in one folder, and an account is what its folder is.
@@ -519,8 +504,8 @@ fn an_agent_of_another_account_has_none_of_this_one() {
     runs(&mut desk, &silent(1, Talk::New));
     let account = |name: &str, folder: &str| Some(Account { name: line(name), folder: place(folder) });
     let is = |desk: &mut Desk, its: Option<Account>, wishes: Option<Account>| {
-        desk.does(|cx| cx.model.harness.started.change(&agent(1)).unwrap().account = its);
-        !started::others(desk.model(), &silent(2, goes_on("one")), wishes.as_ref(), None).is_empty()
+        desk.does(|cx| cx.model.harness.started.change(&agent(1)).unwrap().runs.as_mut().unwrap().account = its);
+        !started::others(desk.model(), &silent(2, goes_on("one")), wishes.as_ref(), None).doubts.is_empty()
     };
     assert!(is(&mut desk, None, None) && is(&mut desk, account("work", "/home/ada/.w"), account("job", "/home/ada/.w")));
     assert!(!is(&mut desk, None, account("work", "/home/ada/.w")) && !is(&mut desk, account("work", "/home/ada/.w"), account("work", "/home/ada/.v")));
@@ -549,12 +534,13 @@ fn two_that_a_harness_leads_into_one_conversation_go_on_and_nobody_else_comes() 
     assert_eq!([may(&mut desk, &wish(3, goes_on("one"))), may(&mut desk, &wish(3, goes_on("two")))], [Some(ErrorCode::StillRunning), None]);
     for (n, other) in [(1, 2), (2, 1)] {
         let it = wish(n, goes_on("one"));
-        let refused = desk.tries(|cx| could(cx, &it, &saw(2, &it))).unwrap_err();
+        let refused = desk.tries(|cx| restarts(cx, &it, &saw(2, &it))).unwrap_err();
         let Some(Detail::Held(held)) = refused.detail() else { panic!("{refused:?}") };
         assert_eq!((refused.code(), held.tab), (ErrorCode::StillRunning, Some(TabId::here(other))));
     }
     ends(&mut desk, two);
-    assert_eq!(code(&desk.tries(|cx| could(cx, &wish(1, goes_on("one")), &saw(2, &wish(1, goes_on("one")))))), None);
+    let it = wish(1, goes_on("one"));
+    assert_eq!((may_again(&mut desk, &it, &saw(2, &it)), may(&mut desk, &wish(2, goes_on("one")))), (None, Some(ErrorCode::StillRunning)), "whoever has ended has it no longer");
 }
 
 /// Everything that can be known of the new one is known before the old one ends, and it doesn't begin before that is gone.
@@ -563,7 +549,7 @@ fn an_agent_starts_again_only_when_its_old_program_is_gone() {
     let mut desk = desk();
     let old = runs(&mut desk, &wish(1, goes_on("one")));
     let it = wish(1, goes_on("one"));
-    let fits = |desk: &mut Desk, it: &Wish, saw: &Saw| code(&desk.tries(|cx| could(cx, it, saw)));
+    let fits = may_again;
     assert_eq!(fits(&mut desk, &it, &Saw { program: Sought::NotThere, ..saw(2, &it) }), Some(ErrorCode::NotInstalled));
     assert_eq!(fits(&mut desk, &it, &saw(2, &it)), None);
     desk.there.0.borrow_mut().holder.full = true;
@@ -571,17 +557,19 @@ fn an_agent_starts_again_only_when_its_old_program_is_gone() {
     desk.there.0.borrow_mut().holder.full = false;
     assert_eq!((may(&mut desk, &it), launch::may_run(desk.model(), old)), (Some(ErrorCode::Busy), MayRun::Yes));
 
-    desk.does(|cx| launch::end(cx, old));
+    assert_eq!(desk.tries(|cx| restarts(cx, &it, &saw(2, &it))), Ok(Some(old)));
     assert_eq!(may(&mut desk, &it), Some(ErrorCode::Busy), "it was told to end, and hasn't yet");
     desk.later(Duration::ZERO);
     desk.works("End(");
     desk.holder(|holder| vec![holder.says(old)]);
+    assert!(matches!(activity::does(desk.model(), agent(1)).unwrap().0, ActivityState::Exited(it) if matches!(it.outcome, Outcome::Stopped(_))), "somebody ended it");
+    assert_eq!(desk.tries(|cx| restarts(cx, &it, &saw(2, &it))), Ok(None), "there is nothing left to end");
     let new = starts(&mut desk, &it).unwrap().child;
     assert!(desk.model().launch.get(old).is_some(), "its screen stays until the new one runs");
     desk.holder(|holder| holder.reads_all());
     desk.holder(|holder| vec![holder.starts(new)]);
     assert!(desk.model().launch.get(old).is_none());
-    assert_eq!(started(desk.model(), agent(1)).unwrap().programs, [new]);
+    assert_eq!(started(desk.model(), agent(1)).unwrap().child, new);
 }
 
 /// Whoever started it gets only so far. An agent that would go on out of their reach is told so before its program is ended.
@@ -592,33 +580,11 @@ fn nothing_is_ended_for_a_start_that_policy_refuses() {
     let child = |place| Wish { by: StartedBy::Agent { agent: agent(1), place, beside: false, for_job: false, asked: None }, ..wish(2, goes_on("one")) };
     let (near, far) = (child(Reach::SameProject), child(Reach::PairedMachines));
     let old = runs(&mut desk, &near);
-    let could = |desk: &mut Desk, it: &Wish| code(&desk.tries(|cx| could(cx, it, &saw(2, it))));
-    let said = [&near, &far].map(|it| could(&mut desk, it));
+    let said = [&near, &far].map(|it| may_again(&mut desk, it, &saw(2, it)));
     ends(&mut desk, old);
     let refused = [&far, &near].map(|it| code(&starts(&mut desk, it)));
     assert_eq!(refused, [Some(ErrorCode::OutOfReach), None]);
     assert_eq!(said, [refused[1], refused[0]]);
-}
-
-/// Codex has a server beside its terminal, in the same conversation.
-#[test]
-fn an_agent_with_two_programs_has_its_conversation_while_one_of_them_runs() {
-    let mut desk = desk();
-    let first = runs(&mut desk, &wish(1, goes_on("one")));
-    let mut second = None;
-    desk.does(|cx| {
-        let child = probe::launch(cx, "child.9", probe::plan(launch::Speaker::Agent(agent(1)))).unwrap();
-        beside(cx, agent(1), child);
-        second = Some(child);
-    });
-    let second = second.unwrap();
-    desk.holder(|holder| holder.reads_all());
-    desk.holder(|holder| vec![holder.starts(second)]);
-    ends(&mut desk, first);
-    assert_eq!(may(&mut desk, &wish(2, goes_on("one"))), Some(ErrorCode::StillRunning));
-    assert_eq!(may(&mut desk, &wish(1, goes_on("one"))), Some(ErrorCode::Busy));
-    ends(&mut desk, second);
-    assert_eq!(may(&mut desk, &wish(2, goes_on("one"))), None);
 }
 
 /// `activity` keeps so many that ended. One of which nobody knows whether it runs is still in the way when it is forgotten there.
@@ -648,26 +614,251 @@ fn what_a_forgotten_agent_has_is_known_until_its_program_is_gone() {
     assert!(!activity::is_there(desk.model(), agent(2)) && has_row(&desk, 2));
     let it = wish(99, goes_on("talk-2"));
     assert_eq!(may(&mut desk, &it), Some(ErrorCode::Busy));
-    starts(&mut desk, &Wish { warned: true, ..it }).unwrap();
+    let agreed = agree(&desk, &it);
+    starts(&mut desk, &agreed).unwrap();
     assert!(!has_row(&desk, 2), "the user went on without knowing");
 }
 
-/// A newer Deckhand wrote it, and this one can't read it. So that agent may be in any conversation.
 #[test]
-fn a_row_that_cant_be_read_allows_less() {
+fn a_restored_store_does_not_free_a_surviving_writer_that_it_lacks() {
+    let mut desk = desk();
+    let before = desk.there.0.borrow().store.clone();
+    let old = runs(&mut desk, &Wish { size: None, ..wish(1, goes_on("one")) });
+    desk.there.0.borrow_mut().copy = Some(before);
+    desk.restart(Ends::PutBack);
+    knows(&mut desk);
+    desk.attaches();
+    desk.holder_dies();
+    desk.attaches();
+
+    assert!(desk.there.0.borrow().holder.ran.iter().any(|it| it.key == old && it.runs));
+    assert_eq!(launch::may_run(desk.model(), old), MayRun::Yes);
+    let next = Wish { size: None, ..wish(2, goes_on("one")) };
+    assert!(may(&mut desk, &next).is_some(), "the old writer still runs");
+
+    desk.later(Duration::from_secs(10));
+    desk.works("End(");
+    assert!(!desk.there.0.borrow().holder.ran.iter().any(|it| it.key == old && it.runs));
+    assert_eq!(may(&mut desk, &next), None);
+}
+
+#[test]
+fn a_restored_binding_is_not_proof_of_the_surviving_programs_conversation() {
+    let mut desk = desk();
+    let old = runs(&mut desk, &wish(1, goes_on("one")));
+    says(&mut desk, 1, old, "one");
+    let before = desk.there.0.borrow().store.clone();
+    says(&mut desk, 1, old, "two");
+    desk.there.0.borrow_mut().copy = Some(before);
+    desk.restart(Ends::PutBack);
+    knows(&mut desk);
+    desk.attaches();
+
+    assert!(desk.there.0.borrow().holder.running().contains(&old));
+    assert!(may(&mut desk, &wish(2, goes_on("two"))).is_some());
+    says(&mut desk, 1, old, "two");
+    assert_eq!(may(&mut desk, &wish(2, goes_on("one"))), None);
+    assert_eq!(may(&mut desk, &wish(2, goes_on("two"))), Some(ErrorCode::StillRunning));
+}
+
+#[test]
+fn an_unreadable_binding_is_not_the_no_id_exception() {
     let mut desk = desk();
     let child = runs(&mut desk, &wish(1, goes_on("one")));
     let key = ("started".to_string(), "\"agt_1\"".to_string());
-    assert!(desk.there.0.borrow_mut().store.insert(key.clone(), "{\"new\":1}".into()).is_some());
+    assert!(desk.there.0.borrow_mut().store.insert(key, r#"{"new":1}"#.into()).is_some());
     desk.restart(Ends::Killed);
     knows(&mut desk);
     desk.attaches();
-    for name in ["one", "two"] {
-        let it = wish(2, goes_on(name));
-        assert_eq!([may(&mut desk, &it), may(&mut desk, &Wish { by_hand: true, ..it.clone() })], [Some(ErrorCode::Busy), None]);
-        assert!(question(&desk, &it).is_some());
-    }
-    assert_eq!(may(&mut desk, &wish(2, Talk::New)), None);
+
+    let hand = Wish { by_hand: true, ..wish(2, goes_on("one")) };
+    assert!(question(&desk, &hand).is_some());
+    assert_eq!(may(&mut desk, &hand), Some(ErrorCode::Busy));
+    assert_eq!(launch::may_run(desk.model(), child), MayRun::Yes);
+}
+
+#[test]
+fn a_doubt_found_only_on_the_disk_was_not_agreed_to() {
+    let mut desk = desk();
+    desk.later(Duration::from_secs(100));
+    let silent = |n, talk| Wish { harness: "silent".parse().unwrap(), ..wish(n, talk) };
+    runs(&mut desk, &silent(1, Talk::New));
+    let it = Wish {
+        by: StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: true, for_job: false, asked: None },
+        ..silent(2, Talk::GoesOn { conversation: talk("one"), began: Some(Wall::at(99_999)) })
+    };
+    assert_eq!(question(&desk, &it), None);
+    let it = agree(&desk, &it);
+    assert!(desk.tries(|cx| looks(cx, &it)).is_ok());
+    let mut found = saw(2, &it);
+    found.conversation.as_mut().unwrap().them[0].began = Some(Wall::at(100_001));
+    assert_eq!(code(&starts_as(&mut desk, &it, &found)), Some(ErrorCode::Busy));
+    assert!(!has_row(&desk, 2));
+}
+
+#[test]
+fn agreement_about_a_silent_program_is_not_about_its_replacement() {
+    let mut desk = desk();
+    let silent = |n, talk| Wish { harness: "silent".parse().unwrap(), ..wish(n, talk) };
+    let old = runs(&mut desk, &silent(1, Talk::New));
+    let it = silent(2, goes_on("one"));
+    let before = warns(desk.model(), &it).unwrap();
+    ends(&mut desk, old);
+    let new = runs(&mut desk, &silent(1, Talk::New));
+    assert_ne!(old, new);
+    assert_ne!(before, warns(desk.model(), &it).unwrap());
+}
+
+#[test]
+fn a_replacement_that_never_ran_does_not_replace_what_was_applied() {
+    let mut desk = desk();
+    let mut it = wish(1, goes_on("one"));
+    it.chosen.model = Some(line("small"));
+    let old = runs(&mut desk, &it);
+    ends(&mut desk, old);
+    let applied = started(desk.model(), agent(1)).unwrap().clone();
+
+    it.chosen.model = Some(line("large"));
+    let next = starts(&mut desk, &it).unwrap().child;
+    assert_eq!(may(&mut desk, &wish(2, goes_on("one"))), Some(ErrorCode::StillRunning));
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.fails(next, deckhand_holder_wire::record::Step::Program, 2)]);
+
+    assert!(desk.model().launch.get(old).is_some());
+    assert_eq!(started(desk.model(), agent(1)), Some(&applied));
+    assert_eq!(may(&mut desk, &wish(2, goes_on("one"))), None);
+    desk.restart(Ends::Killed);
+    assert_eq!(started(desk.model(), agent(1)), Some(&applied));
+}
+
+#[test]
+fn a_failed_attempt_is_not_a_report_from_a_writer() {
+    let mut desk = desk();
+    let silent = |n, talk| Wish { harness: "silent".parse().unwrap(), ..wish(n, talk) };
+    let first = runs(&mut desk, &silent(1, Talk::New));
+    let next = silent(3, goes_on("one"));
+    assert_eq!(may(&mut desk, &next), Some(ErrorCode::Busy));
+
+    let hand = Wish { by_hand: true, ..silent(2, goes_on("one")) };
+    let attempt = starts(&mut desk, &hand).unwrap().child;
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.fails(attempt, deckhand_holder_wire::record::Step::Program, 2)]);
+    assert_eq!(launch::may_run(desk.model(), first), MayRun::Yes);
+    assert_eq!(may(&mut desk, &next), Some(ErrorCode::Busy));
+    says(&mut desk, 1, first, "two");
+    assert_eq!(may(&mut desk, &next), None);
+}
+
+#[test]
+fn a_restart_cannot_use_the_lookup_of_another_conversation() {
+    let mut desk = desk();
+    let before = wish(1, goes_on("one"));
+    let old = runs(&mut desk, &before);
+    says(&mut desk, 1, old, "one");
+    let disk = Disk::default();
+    disk.put("/home/ada/bin/scripted", "");
+    disk.mode("/home/ada/bin/scripted", 0o755);
+    disk.put("/home/ada/.scripted/talks/one", "1");
+    let work = desk.tries(|cx| looks(cx, &before)).unwrap();
+    let found = work.work(&mut a_worker(disk.files())).unwrap();
+
+    says(&mut desk, 1, old, "two");
+    let now = wish(1, goes_on("two"));
+    assert_eq!(may_again(&mut desk, &now, &found), Some(ErrorCode::Stale));
+    assert_eq!(launch::may_run(desk.model(), old), MayRun::Yes);
+}
+
+#[test]
+fn a_reservation_is_not_a_program_that_can_be_told_something() {
+    let mut desk = desk();
+    let child = starts(&mut desk, &wish(1, Talk::New)).unwrap().child;
+    let give = Do::Prompt(Text::new("Go").unwrap());
+    let refused = |desk: &mut Desk| {
+        assert_ne!(can(desk.model(), agent(1), &give), Can::Yes);
+        assert!(desk.tries(|cx| tell(cx, agent(1), give.clone()).map(drop)).is_err());
+        assert_eq!(desk.model().probe.row("told"), None);
+    };
+    refused(&mut desk);
+    desk.holder(|holder| holder.reads_all());
+    desk.holder(|holder| vec![holder.starts(child)]);
+    assert_eq!(can(desk.model(), agent(1), &give), Can::Yes);
+    closes(&mut desk, 1);
+    assert_eq!(launch::may_run(desk.model(), child), MayRun::Yes);
+    refused(&mut desk);
+}
+
+#[test]
+fn an_unreadable_started_row_neither_breaks_restart_nor_locks_jobs_after_reboot() {
+    let mut desk = desk();
+    let child = runs(&mut desk, &wish(1, goes_on("one")));
+    let key = ("started".to_string(), "\"agt_1\"".to_string());
+    desk.there.0.borrow_mut().store.insert(key.clone(), r#"{"new":1}"#.into());
+    desk.restart(Ends::Killed);
+    knows(&mut desk);
+    desk.attaches();
+    let restart = Wish { by_hand: true, ..wish(1, goes_on("one")) };
+    assert_eq!(may_again(&mut desk, &restart, &saw(2, &restart)), Some(ErrorCode::CoreOutdated));
+    assert_eq!(launch::may_run(desk.model(), child), MayRun::Yes);
+    let other = Wish { by_hand: true, ..wish(2, goes_on("one")) };
+    assert_eq!(may(&mut desk, &other), Some(ErrorCode::Busy));
     ends(&mut desk, child);
-    assert_eq!(desk.there.0.borrow().store[&key], "{\"new\":1}");
+    let store = desk.there.0.borrow().store.clone();
+    desk.there.0.borrow_mut().on_drive = store;
+    desk.restart(Ends::PowerCut);
+    knows(&mut desk);
+    desk.attaches();
+    assert_eq!(may(&mut desk, &wish(2, goes_on("two"))), None);
+    assert_eq!(desk.there.0.borrow().store[&key], r#"{"new":1}"#, "it stays as it is");
+}
+
+#[test]
+fn a_running_holder_refuses_still_running_even_with_an_unknown_program_before_it() {
+    let mut desk = desk();
+    let unknown = starts(&mut desk, &wish(1, Talk::New)).unwrap().child;
+    desk.holder_dies();
+    desk.attaches();
+    assert_eq!(launch::may_run(desk.model(), unknown), MayRun::NobodyKnows);
+    runs(&mut desk, &wish(2, goes_on("one")));
+    let it = wish(1, goes_on("one"));
+    assert_eq!((may(&mut desk, &it), question(&desk, &it)), (Some(ErrorCode::StillRunning), None));
+}
+
+#[test]
+fn weakening_flags_and_user_env_are_refused_for_agents_and_jobs() {
+    let mut desk = desk();
+    runs(&mut desk, &wish(1, Talk::New));
+    let mut by_agent = wish(2, Talk::New);
+    by_agent.by = StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: false, for_job: false, asked: None };
+    by_agent.chosen.flags = vec!["--ask-nothing".into()];
+    assert_eq!(code(&starts(&mut desk, &by_agent)), Some(ErrorCode::BadArguments));
+
+    // A job, and whoever it starts, never gets the user's environment.
+    let has_theirs = |desk: &Desk| last(desk).env.iter().any(|it| it == "EDITOR=vi");
+    assert!(has_theirs(&desk));
+    runs(&mut desk, &Wish { by: StartedBy::User { role: AgentRole::Job }, ..wish(3, Talk::New) });
+    assert!(!has_theirs(&desk));
+    runs(&mut desk, &Wish { by: StartedBy::Agent { agent: agent(3), place: Reach::SameProject, beside: false, for_job: false, asked: None }, ..wish(4, Talk::New) });
+    assert!(!has_theirs(&desk));
+}
+
+#[test]
+fn could_matches_start_on_frame_size_and_stranded_restart() {
+    use deckhand_protocol::{
+        command::desk::PolicySet,
+        policy::{PolicyChange, PolicyReach},
+        which::{Place as At, Yes},
+    };
+    let mut desk = desk();
+    let old = runs(&mut desk, &wish(1, goes_on("one")));
+    let mut huge = wish(1, goes_on("one"));
+    huge.chosen.flags = vec!["--fast".into(), "x".repeat(1 << 20)];
+    assert_eq!(code(&desk.tries(|cx| restarts(cx, &huge, &saw(2, &huge)))), Some(ErrorCode::TooLarge));
+    assert_eq!(launch::may_run(desk.model(), old), MayRun::Yes);
+
+    let near = Wish { by: StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: false, for_job: false, asked: None }, ..wish(2, goes_on("two")) };
+    runs(&mut desk, &near);
+    let mut window = desk.window();
+    desk.asks(&mut window, PolicySet { place: At::Default(Yes), change: PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::OwnSession }) });
+    let in_own = Wish { by: StartedBy::Agent { agent: agent(1), place: Reach::OwnSession, beside: false, for_job: false, asked: None }, ..wish(2, goes_on("two")) };
+    assert_eq!(code(&desk.tries(|cx| restarts(cx, &in_own, &saw(2, &in_own)))), None);
 }

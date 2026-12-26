@@ -1,6 +1,6 @@
 //! When a core ends that nothing went wrong in, and what it says before.
 
-use deckhand_holder_wire::message::Leave;
+use deckhand_holder_wire::{ChildKey, message::Leave};
 use deckhand_protocol::{
     caller::Caller,
     command::{
@@ -81,7 +81,8 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
         assert!(desk.core.next_deadline().is_none(), "{what}: it is said once");
     }
 }
-/// Of a program that no holder will ever say anything of, a core can only wait for the user. It does nothing meanwhile, and rests.
+/// Of a program that no holder will ever say anything of, a core can only wait for the user. It does nothing meanwhile, and rests. Nor
+/// does it with a record that only a newer one can read.
 #[test]
 fn what_nobody_will_ever_know_keeps_no_core() {
     let mut desk = Desk::new();
@@ -93,9 +94,13 @@ fn what_nobody_will_ever_know_keeps_no_core() {
         child = Some(probe::launch(cx, "child.1", plan).unwrap());
     });
     desk.does(|cx| _ = probe::closes(cx, "child.1"));
-    desk.holder_dies();
+    desk.there.0.borrow_mut().store.insert(("starts".into(), "5".into()), r#"{"new":1}"#.into());
+    desk.restart(Ends::Killed);
+    desk.there.0.borrow_mut().holder.dies();
     desk.attaches();
-    assert_eq!(launch::may_run(desk.model(), child.unwrap()), launch::MayRun::NobodyKnows);
+    for child in [child.unwrap(), ChildKey::new(5).unwrap()] {
+        assert_eq!(launch::may_run(desk.model(), child), launch::MayRun::NobodyKnows);
+    }
     let begun = desk.there.0.borrow().trail.len();
     desk.later(REST - Duration::from_secs(1));
     assert_eq!((desk.core.ending(), desk.there.0.borrow().trail.len()), (None, begun));

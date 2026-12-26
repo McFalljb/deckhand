@@ -48,7 +48,7 @@ use crate::{
     engine::{Cx, Handle, Outcome},
     model::{
         Domain, Model,
-        rows::{Change, State as _, Table as _, state},
+        rows::{Change, State as _, Table as _, Unread, state},
     },
     views::See,
 };
@@ -128,13 +128,18 @@ impl Policy {
         let parent = origin.parent().and_then(|parent| self.rights_from(parent, set, found));
         origin.rights(parent.as_ref(), is_visitors, set)
     }
-    /// The row of an agent that begins, or goes on, like `now`. `None`: whoever would start it isn't there, or it can never go on.
-    fn row_of(&self, agent: &AgentId, now: &Origin) -> Option<Origin> {
-        let Some(before) = self.origins.get(agent) else {
-            return now.parent().is_none_or(|parent| self.rights.get(parent).is_some()).then(|| now.clone());
+    /// The row of an agent that begins, or goes on, like `now`. Refused if whoever would start it isn't there, if it can never go on, and
+    /// if there is one that this core can't read.
+    fn row_of(&self, agent: &AgentId, now: &Origin) -> Result<Origin, Refusal> {
+        let row = match self.origins.find(agent) {
+            None => now.parent().is_none_or(|parent| self.rights.get(parent).is_some()).then(|| now.clone()),
+            Some(Err(Unread)) => return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand has written what this agent may, and this one can't read it.")),
+            Some(Ok(before)) => {
+                let starters = before.parent().and_then(|parent| self.origins.get(parent)?.project);
+                (!before.forgotten).then(|| before.goes_on(now, starters))
+            }
         };
-        let starters = before.parent().and_then(|parent| self.origins.get(parent)?.project);
-        (!before.forgotten).then(|| before.goes_on(now, starters))
+        row.ok_or_else(given_less)
     }
 
     /// Everything that follows from what is stored. Whoever changes a stored table here calls this.
@@ -227,7 +232,7 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
     let expected = cfg!(debug_assertions).then(|| would(cx.model, &agent, &origin).ok());
     let policy = &mut cx.model.policy;
     let goes = policy.origins.get(&agent).is_some_and(|before| before.project != origin.project);
-    let origin = policy.row_of(&agent, &origin).ok_or_else(given_less)?;
+    let origin = policy.row_of(&agent, &origin)?;
     let is_visitor = matches!(origin.by, StartedBy::Elsewhere(_));
     if goes {
         policy.origins.change_each(|_, other| {
@@ -246,7 +251,7 @@ pub fn begins(cx: &mut Cx<'_>, agent: AgentId, origin: Origin) -> Result<(), Ref
 /// that would refuse it.
 pub fn would(model: &Model, agent: &AgentId, origin: &Origin) -> Result<AgentRights, Refusal> {
     let policy = &model.policy;
-    let row = policy.row_of(agent, origin).ok_or_else(given_less)?;
+    let row = policy.row_of(agent, origin)?;
     // (whoever would come from themselves has nothing)
     let mut found = BTreeMap::from([(*agent, None)]);
     policy.rights_by(&row, policy.set(), &mut found).ok_or_else(given_less)?.map_err(|why| why.why())

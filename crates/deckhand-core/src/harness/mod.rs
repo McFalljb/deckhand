@@ -2,11 +2,11 @@
 //!
 //! | Who | Calls |
 //! |---|---|
-//! | whoever wants an agent: a command, a job, Atlas | `looks`, then `start` in its step (`start.rs`); `warns` in its `Handle::warns` |
-//! | whoever starts one again | `could`, then `launch::end`, and `start` once that one is gone |
+//! | whoever wants an agent: a command, a job, Atlas | `looks`, then `start` in its step (`start.rs`). A command: `warns` in its `Handle::warns`, and `agreed` in its `run` |
+//! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
-//! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS`. `beside`, if it needs a second program |
+//! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS` |
 
 mod adapter;
 mod manifest;
@@ -23,8 +23,8 @@ use deckhand_protocol::{
 };
 
 pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Way, Which};
-pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, could, looks, start, warns};
-pub use started::{Started, beside, can, started, tell};
+pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
+pub use started::{Started, can, started, tell};
 
 use crate::{
     activity,
@@ -36,8 +36,8 @@ use crate::{
 
 state! {
     pub struct Harnesses {
-        /// What each agent was started with last.
-        started: Kept<AgentId, Started> = "started",
+        /// What each agent runs with, and what it is about to run with.
+        started: Kept<AgentId, started::Row> = "started",
     }
 }
 #[derive(Debug)]
@@ -45,6 +45,7 @@ pub enum News {}
 impl Domain for Harnesses {
     /// (Of a program from before the machine was started anew it is certain only now.)
     fn start(cx: &mut Cx<'_>) {
+        started::never_ran(cx, |model, child| launch::may_run(model, child) == launch::MayRun::No);
         started::sweeps(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
@@ -54,7 +55,12 @@ impl Domain for Harnesses {
                     started::is_in(cx, *agent, &it.conversation);
                 }
             }
-            model::News::Activity(activity::News::Gone(_)) | model::News::Launches(launch::News::Gone(_)) => started::sweeps(cx),
+            model::News::Launches(launch::News::Runs { child, .. }) => started::runs(cx, *child),
+            model::News::Launches(launch::News::Gone(gone)) => {
+                started::never_ran(cx, |_, child| child == *gone);
+                started::sweeps(cx);
+            }
+            model::News::Activity(activity::News::Gone(_)) => started::sweeps(cx),
             _ => {}
         }
     }

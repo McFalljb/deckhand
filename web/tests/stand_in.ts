@@ -147,8 +147,12 @@ const short = (line: FromTest) => JSON.stringify(line).slice(0, 2000);
 
 if (import.meta.main) {
   try {
-    const [program, ...args] = [...cargo(), "build", "-q", "--locked", "-p", "deckhand-sim", "--bins", "-p", "deckhand-client", "--example", "deckhand-bridge"];
-    process.exitCode = spawnSync(program, args, { cwd: root, stdio: "inherit" }).status ?? 1;
+    // (One after the other: together they share what they are built with, and then the core that `Program` runs isn't the one that is there,
+    // but is built once more while the first test waits for it.)
+    for (const what of [["deckhand-sim"], ["deckhand-client", "--example", "deckhand-bridge"]]) {
+      const [program, ...args] = [...cargo(), "build", "-q", "--locked", "-p", ...what];
+      process.exitCode ||= spawnSync(program, args, { cwd: root, stdio: "inherit" }).status ?? 1;
+    }
   } catch (why) {
     console.error((why as Error).message);
     process.exitCode = 1;

@@ -1,6 +1,7 @@
 use deckhand_files::transcript::Harness;
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::chats::{Chat, meant, turns};
 
@@ -61,12 +62,13 @@ proptest! {
     fn a_turn_is_the_one_that_v1_meant(
         harness in prop::sample::select(FOUR.to_vec()),
         all in prop::collection::vec([prop::sample::select(LINES.to_vec()), prop::sample::select(LINES.to_vec())], 0..12),
+        // (a longest line is too long with this one more)
         returns in any::<bool>(),
     ) {
         let (mut lines, mut expected) = (vec![], vec![]);
         for (turn, hows) in (1..).zip(&all) {
             let its = said(harness, &format!("turn {turn}"));
-            if its.iter().zip(hows).any(|(_, how)| how.was_read()) {
+            if its.iter().zip(hows).any(|(_, how)| how.was_read() && !(returns && *how == Line::Longest)) {
                 expected.push(turn);
             }
             lines.extend(its.into_iter().zip(hows).map(|(line, how)| how.write(line) + if returns { "\r" } else { "" }));
@@ -77,6 +79,10 @@ proptest! {
     }
 }
 
+/// The first 16 digits of its SHA-256.
+fn digits(text: &str) -> String {
+    Sha256::digest(text)[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
 fn chat(path: &str, conversation: &str) -> Chat {
     Chat { path: path.into(), conversation: format!("conv_{conversation}").parse().unwrap() }
 }
@@ -93,10 +99,10 @@ fn a_source_names_a_chat_and_its_turns_or_stays_as_it_is() {
         vec![chat("/pi/one.jsonl.zst", "one"), chat("/pi/two.jsonl", "two")],
         vec![chat("/pi/one.jsonl", "one"), chat("/pi/one.jsonl.ZST", "one")],
     ] {
-        for (cited, is) in [("", ""), ("#1", "#1-1"), ("#2", "#3-3"), ("#4@0a1b2c", "#9-9"), ("#2-3", "#3-4"), ("#1-4", "#1-9"), ("#3-3", "#4-4")] {
+        for (cited, is) in [("", ""), ("#1", "#1-1"), ("#2", "#3-3"), ("#4@0a1b2c", ""), ("#5@0a1b2c", ""), ("#2-3", "#3-4"), ("#1-4", "#1-9"), ("#3-3", "#4-4")] {
             assert_eq!(now(&format!("sess_77c55bf5bd7042ab{cited}"), &chats), Some(format!("conv_one{is}")), "{cited}");
         }
-        for cited in ["#", "#0", "#01", "#5", "#4-5", "#3-2", "#+1", "#-1", "#1-", "#1-2-3", "#1@", "#1@0A1B2C", "#1@0a1b2", "#1-2@0a1b2c", "#99999999999999999999999", "#1#2"] {
+        for cited in ["#", "#0", "#01", "#5", "#4-5", "#3-2", "#+1", "#-1", "#1-", "#1-2-3", "#1@", "#1@0A1B2C", "#1@0a1b2", "#0@0a1b2c", "#1-2@0a1b2c", "#99999999999999999999999", "#1#2"] {
             assert_eq!(now(&format!("sess_77c55bf5bd7042ab{cited}"), &chats), None, "{cited}");
         }
         for other in ["77c55bf5bd7042ab", "conv_one", "sess_", "sess_77c55bf5bd7042a", "sess_77C55BF5BD7042AB", "sess_0123456789abcdef", "session_77c55bf5bd7042ab", ""] {
@@ -117,4 +123,52 @@ fn nobody_guesses_which_of_two_chats_is_meant() {
     }
     // and nobody can read it
     assert_eq!(meant("sess_77c55bf5bd7042ab#1", &[one], |_| None), None);
+}
+
+/// But to the chat, which is the right one still.
+#[test]
+fn a_hash_of_words_that_are_gone_is_not_a_reference_to_new_words() {
+    let [old, new] = ["Assistant: before", "Assistant: after"].map(digits);
+    assert_ne!(&old[..6], &new[..6]);
+    let source = format!("sess_77c55bf5bd7042ab#1@{}", &old[..6]);
+    let chats = [chat("/pi/one.jsonl", "one")];
+    let lines = said(Harness::Pi, "after").into_iter().map(|line| line.to_string()).collect::<Vec<_>>();
+    assert_eq!(meant(&source, &chats, |_| Some(counted(Harness::Pi, &lines))).map(|it| it.to_string()), Some("conv_one".into()));
+}
+
+#[test]
+fn the_old_reader_checks_bytes_before_trimming_or_repairing_them() {
+    for harness in FOUR {
+        let first = said(harness, "first").remove(0);
+        let next = said(harness, "next").remove(0).to_string();
+        let mut cr = Line::Longest.write(first).into_bytes();
+        assert_eq!(cr.len(), 64 * 1024);
+        cr.push(b'\r');
+        let mut broken = said(harness, "!").remove(0).to_string().into_bytes();
+        let at = broken.iter().position(|b| *b == b'!').unwrap();
+        broken[at] = 0xff;
+        for skipped in [&cr, &broken] {
+            assert_eq!(turns(harness, None, [skipped.as_slice(), next.as_bytes()]), vec![2], "{harness:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_too_long_for_both_readers_moves_neither_count() {
+    let mut huge = said(Harness::Pi, "picture").remove(0).to_string().into_bytes();
+    huge.resize(16 << 20, b' ');
+    let next = said(Harness::Pi, "next").remove(0).to_string();
+    assert_eq!(turns(Harness::Pi, None, [huge.as_slice(), next.as_bytes()]), vec![1]);
+}
+
+#[test]
+fn a_plain_rollout_that_has_grown_wins_in_either_order() {
+    let path = "/codex/sessions/rollout-one.jsonl";
+    let source = format!("sess_{}#2", digits(path));
+    let plain = chat(path, "one");
+    let packed = chat(&format!("{path}.zst"), "one");
+    for chats in [[packed.clone(), plain.clone()], [plain, packed]] {
+        let found = meant(&source, &chats, |file| Some(if file.path.ends_with(".zst") { vec![1] } else { vec![1, 3] }));
+        assert_eq!(found.map(|r| r.to_string()), Some("conv_one#3-3".into()));
+    }
 }

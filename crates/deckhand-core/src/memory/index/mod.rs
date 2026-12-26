@@ -47,6 +47,7 @@ use crate::{
     model::{Model, place::Place},
     workspace::{self, Mains},
 };
+pub use chat::LINE_MAX;
 use chat::{Head, InFolder};
 use look::{ChatsIn, Look};
 

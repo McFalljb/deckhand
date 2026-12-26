@@ -7,6 +7,7 @@ use deckhand_protocol::{
     caller::AgentRole,
     policy::{Act, Decision, Level, Policy},
 };
+use serde_json::json;
 
 use super::rights::{Class, Mode, Settings, Who};
 
@@ -94,5 +95,33 @@ fn one_dial_on_strict_is_strict() {
     for it in all() {
         let is_strict = [it.level, it.mods, it.atlas_memory, it.atlas_skills].contains(&Level::Strict);
         assert_eq!(it.policy().level == Level::Strict, is_strict, "{it:?}");
+    }
+}
+
+/// Each dial decides about its own, by hand from v1's code: notes (`memory_tree.odin`), skills (`command_table.odin`, `skill_write`) and
+/// what every agent is told (`customization_gate_or_queue`). One on Strict puts the level there, and with it all that is confirmed.
+#[test]
+fn no_dial_decides_for_another() {
+    use Decision::{Allow, Ask, Deny};
+    for (mods, memory, skills, note, skill, customise) in [
+        ("strict", "balanced", "free", Allow, Allow, Allow),
+        ("strict", "free", "balanced", Allow, Allow, Ask),
+        ("balanced", "strict", "free", Deny, Allow, Allow),
+        ("free", "strict", "balanced", Deny, Allow, Ask),
+        ("balanced", "free", "strict", Allow, Deny, Ask),
+        ("free", "balanced", "strict", Allow, Deny, Ask),
+    ] {
+        let settings = Settings::read(&json!({ "permission_level": "free", "dial_mods": mods, "dial_atlas_memory": memory, "dial_atlas_skills": skills }));
+        assert_eq!(settings.policy().level, Level::Strict);
+        for (who, act, is) in acts(&settings) {
+            let expected = match (act, who) {
+                (Act::WriteNote, _) | (Act::CurateNotes, Who::Script | Who::Panel) => note,
+                (Act::WriteSkill, _) => skill,
+                (Act::Customise, _) => customise,
+                (Act::WriteFiles, Who::Script) | (Act::MessageAgent, Who::Script | Who::Control) => Allow,
+                _ => Ask,
+            };
+            assert_eq!(is, expected, "{who:?} {act:?}: {mods} {memory} {skills}");
+        }
     }
 }

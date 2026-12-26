@@ -13,14 +13,24 @@ const SET: [(&str, &str, &str); 5] = [
     ("DECKHAND_GUI_LAUNCH", "window/crates/deckhand-core-client/src/launch.rs", "insert(\"DECKHAND_GUI_LAUNCH\""),
 ];
 /// Where one is only read.
-const READ: [(&str, &str); 6] = [
+const READ: [(&str, &str); 14] = [
     ("DECKHAND_SOCKET", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_TOKEN", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_AGY_ACP", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_COPILOT_SESSION", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_STATUSLINE_USER", "crates/deckhand-cli/src/statusline.rs"),
     ("PI_KIT_NOTES_DIR", "crates/deckhand-cli/src/hooks/skills.rs"),
+    ("DECKHAND_SOCKET", "window/crates/deckhand-core-client/src/ctl.rs"),
+    ("DECKHAND_TOKEN", "window/crates/deckhand-core-client/src/ctl.rs"),
+    ("DECKHAND_GUI_LAUNCH", "window/crates/deckhand-core-client/src/login_env.rs"),
+    ("DECKHAND_SCRIPT_FAIL_FAST", "window/src/autotest.rs"),
+    ("DECKHAND_SCRIPT_STEP", "window/src/autotest.rs"),
+    ("DECKHAND_CEF_SHARED_TEXTURE", "window/src/surfaces.rs"),
+    ("DECKHAND_NO_CEF", "window/src/surfaces.rs"),
+    ("DECKHAND_CEF_OFFLINE", "window/src/surfaces.rs"),
 ];
+/// The window's own list of the switches that it reads.
+const SWITCHES: &str = "window/crates/deckhand-core-client/src/env.rs";
 
 /// Every name of that kind in the crates' own code, with its file: not in their tests, nor in what the import knows.
 fn named(root: &Path, folder: &Path, found: &mut BTreeSet<(String, String)>) {
@@ -52,9 +62,13 @@ fn what_deckhand_sets_is_what_nobody_inherits() {
         assert!(fs::read_to_string(root.join(file)).unwrap().contains(sets), "{file} doesn't set {name} any more");
     }
     let mut found = BTreeSet::new();
-    for its in fs::read_dir(root.join("crates")).unwrap().map(|entry| entry.unwrap().path().join("src")).filter(|its| its.is_dir()) {
+    let crates = ["crates", "window/crates"].into_iter().flat_map(|all| fs::read_dir(root.join(all)).unwrap());
+    let sources = crates.map(|entry| entry.unwrap().path().join("src")).filter(|its| its.is_dir());
+    for its in sources.chain([root.join("window/src")]) {
         named(&root, &its, &mut found);
     }
-    let known = SET.iter().map(|(name, file, _)| (*name, *file)).filter(|(_, file)| *file == "crates/deckhand-cli/src/statusline.rs").chain(READ);
+    found.retain(|(_, file)| file != SWITCHES);
+    // (the core sets its two by the names of `environment.rs`)
+    let known = SET.iter().map(|(name, file, _)| (*name, *file)).filter(|(_, file)| !file.starts_with("crates/deckhand-core/")).chain(READ);
     assert_eq!(found, known.map(|(name, file)| (name.to_owned(), file.to_owned())).collect(), "somebody sets or reads another one, or one elsewhere");
 }

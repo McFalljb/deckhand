@@ -132,6 +132,7 @@ mod tests {
         let nearly = nearly.chain(begin_so.map(|name| name.trim_end_matches('_').into())).chain(["DECKHAND_CEF_SHARED_TEXTURE".into()]);
         let theirs: UsersOwn = nearly.map(|name| (name, "1".into())).collect();
         let never = exactly.iter().cloned().chain(begin_so.iter().flat_map(|name| [format!("{name}ID"), format!("{name}X")]));
+        let never = never.chain(["DECKHAND_CONTROL_TOKEN".into(), "DECKHAND_ANYTOKEN".into()]);
         let has: UsersOwn = theirs.clone().into_iter().chain(never.map(|name| (name, "1".into()))).collect();
         assert_eq!(of(&has, Env { is_for: For::User, sets: BTreeMap::new() }, BTreeMap::new()), theirs.clone().into_iter().chain(map(&ALWAYS)).collect());
         let nobody = Env { is_for: For::Nobody { path: None, passes: has.keys().cloned().collect() }, sets: BTreeMap::new() };

@@ -38,7 +38,7 @@ use crate::{
 };
 pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What};
 use access::{At, Route, Who};
-pub use index::{chats_are_in, finds, has_more, indexed, searched};
+pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, searched};
 pub use links::in_projects;
 use links::{Link, Pair};
 

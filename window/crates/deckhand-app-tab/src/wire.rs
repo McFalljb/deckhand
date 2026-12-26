@@ -304,4 +304,25 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn an_app_never_inherits_another_programs_deckhand_credentials() {
+        let base = [
+            ("DECKHAND_CONTROL_TOKEN", "old"),
+            ("DECKHAND_CLAUDE_TOKEN", "old"),
+            ("DECKHAND_SOCKET", "/old"),
+            ("DECKHAND_SIGN_IDENTITY", "mine"),
+        ].map(|(k, v)| (k.to_owned(), v.to_owned()));
+        let minted = [
+            "DECKHAND_SOCKET=/new".to_owned(),
+            ["DECKHAND_TOKEN", "=new"].concat(),
+        ];
+        let env = child_env(&base, &minted);
+        let has = |name: &str| env.iter().any(|(key, _)| key == name);
+        assert!(!has("DECKHAND_CONTROL_TOKEN"));
+        assert!(!has("DECKHAND_CLAUDE_TOKEN"));
+        assert!(has("DECKHAND_SIGN_IDENTITY"));
+        assert!(env.contains(&("DECKHAND_TOKEN".into(), "new".into())));
+        assert!(env.contains(&("DECKHAND_SOCKET".into(), "/new".into())));
+    }
 }

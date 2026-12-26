@@ -26,8 +26,9 @@ pub const OURS: [&str; 5] = [SOCKET, TOKEN, "DECKHAND_STATUSLINE_DEPTH", "DECKHA
 pub fn is_claudes(name: &str) -> bool {
     is_in(&CLAUDES, name)
 }
+/// What no program inherits: `OURS`, and a token of Deckhand's whatever it is called, for it lets in whoever has it.
 pub fn is_ours(name: &str) -> bool {
-    is_in(&OURS, name)
+    is_in(&OURS, name) || name.starts_with("DECKHAND_") && name.ends_with("TOKEN")
 }
 /// Whether a list has this name. One that ends in `*` stands for all that begin so.
 pub fn is_in(names: &[&str], name: &str) -> bool {

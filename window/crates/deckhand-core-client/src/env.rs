@@ -214,7 +214,7 @@ mod tests {
             assert!(HOOK_ENV.contains(&h.name()), "{}", h.name());
         }
         assert!(env_desk_owned("DECKHAND_UPDATE_URL") && env_desk_owned("DECKHAND_CEF_SPARE"));
-        assert!(["DECKHAND_TOKEN", "PI_DESK_X", "CLAUDECODE"].iter().all(|name| !env_users(name)) && env_users("CLAUDE_CONFIG_DIR"));
+        assert!(["DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "PI_DESK_X", "CLAUDECODE"].iter().all(|name| !env_users(name)) && env_users("CLAUDE_CONFIG_DIR"));
         assert!(!env_desk_owned("DECKHAND_SIGN_IDENTITY"), "the user's own switch");
         assert!(env_tab_dropped("PI_DESK_GUI_LAUNCH") && !env_tab_dropped("DECKHAND_CEF_SHARED_TEXTURE") && !env_tab_dropped("DECKHAND_DATA_DIR"));
     }

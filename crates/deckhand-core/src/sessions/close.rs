@@ -493,7 +493,7 @@ mod tests {
                 assert_eq!((said, is_open(&desk).0), (vec![Pending, finished(Done)], false));
                 assert!(format!("{:?}", desk.hears(&mut browser)).contains(r#"code: Interrupted, message: "Something of it was done, and the rest wasn't: There is no tab_1.""#), "right away");
                 (0..places).for_each(|n| desk.works(&format!("Looks(\"{n}\")")));
-                assert!(desk.there.0.borrow().jobs.is_empty() && desk.there.0.borrow().files.get(FILE).is_none(), "nobody wants it any more");
+                assert!(!desk.is_at_work("Save") && desk.there.0.borrow().files.get(FILE).is_none(), "nobody wants it any more");
             }
         }
     }

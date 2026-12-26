@@ -192,6 +192,11 @@ pub fn rights_of<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a AgentRight
 pub fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> {
     model.policy.rights.get(agent).map_or(Err(None), |standing| standing.as_ref().map_err(Some))
 }
+/// Whether the user chose something for this project alone, or somebody works there: then it stays the one that it is, by its id.
+pub fn knows(model: &Model, project: ProjectId) -> bool {
+    let policy = &model.policy;
+    policy.chosen.get(&Some(project)).is_some() || policy.chosen.has_unread() || policy.origins.iter().any(|(_, origin)| origin.project == Some(project) && !origin.forgotten)
+}
 /// Where an agent works and what confines it, as whoever started it said. `None`: nobody knows it.
 pub fn origin<'a>(model: &'a Model, agent: &AgentId) -> Option<&'a Origin> {
     model.policy.origins.get(agent)

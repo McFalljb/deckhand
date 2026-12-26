@@ -102,11 +102,14 @@ choice! {
 wire! {
     /// `root`: what the Files tree shows. Branches are those without a checkout.
     pub struct WorktreeListReply { root: FileArg, loading: bool, worktrees: Vec<WorktreeRow>, branches: Vec<BranchRow> ; base: FileArg, default_branch: Line, problem: Line }
-    /// `ahead` and `behind`: of its upstream, or of the default branch. `forgettable`: git would drop its record.
-    pub struct WorktreeRow {
-        path: FileArg, branch: Line, main: bool, dirty: bool, locked: bool, missing: bool, merged: bool, can_remove: bool
-        ; head: Line, detached: bool, bare: bool, forgettable: bool, upstream: Line, ahead: Count, behind: Count, removing: Removing, not_removed: Line
-    }
+    /// `git` and `work` are left out as long as nobody knows them yet. What is left out in them, there is none of.
+    pub struct WorktreeRow { path: FileArg, main: bool, can_remove: bool ; git: WorktreeGit, work: WorktreeWork, removing: Removing, not_removed: Line }
+    /// What git has on record of a checkout. `branch`: a detached one has none. `commit`: a bare one has none, nor one in which
+    /// nothing was committed yet. `forgettable`: git would drop its record.
+    pub struct WorktreeGit { bare: bool, detached: bool, locked: bool, missing: bool, forgettable: bool ; branch: Line, commit: Line }
+    /// What git says of the files and commits in it. `changed`: how many files are changed or new. `ahead` and `behind`: of its
+    /// upstream, or of the default branch.
+    pub struct WorktreeWork { changed: Count, merged: bool ; upstream: Line, ahead: Count, behind: Count }
     pub struct BranchRow { name: Line, current: bool ; upstream: Line, ahead: Count, behind: Count, merged: bool, subject: Line, committed: Wall }
 }
 

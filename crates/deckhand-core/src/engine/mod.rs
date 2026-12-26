@@ -124,7 +124,9 @@ struct Store {
 /// What the core is told of itself and its machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setup {
+    /// The home folder as it is, and as the system says it if that is a link to it.
     pub home: Place,
+    pub home_said: Option<Place>,
     pub name: Line,
     pub os: Line,
     pub arch: Line,
@@ -132,6 +134,8 @@ pub struct Setup {
     /// The folder that it was installed in, `<version>-<hash>`. Each program that it starts says so (`Launch::label`): that
     /// version isn't removed as long as one of them runs.
     pub installed: Option<Line>,
+    /// Where this user's programs put what is thrown away (`TMPDIR`), as it is said and as it is.
+    pub temporary: Vec<Place>,
     /// Where its programs reach it: `core.sock`.
     pub socket: Place,
     pub managed: bool,
@@ -1039,6 +1043,14 @@ impl Own {
     }
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
+    }
+    /// By both its names.
+    pub(crate) fn homes(&self) -> [Option<&Place>; 2] {
+        let setup = self.setup.get(&());
+        [setup.map(|setup| &setup.home), setup.and_then(|setup| setup.home_said.as_ref())]
+    }
+    pub(crate) fn temporary(&self) -> &[Place] {
+        self.setup.get(&()).map_or(&[], |setup| &setup.temporary)
     }
     /// Why the last change didn't reach the disk, for the view `status`.
     pub fn not_saved(&self) -> Option<&Words> {

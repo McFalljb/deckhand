@@ -138,6 +138,7 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::ENDED_AGENTS_KEPT_MAX => crate::activity::proofs::those_that_ended_are_kept_for_a_while_and_go_with_whoever_started_them,
         W::NEWS_WAITING_MAX => crate::activity::proofs::told::of_more_news_than_that_the_oldest_go_and_that_is_said,
         W::TASK_RESULT_BYTES_MAX => crate::activity::proofs::told::what_a_piece_promises_is_there,
+        W::HELD_TEXTS_MAX | W::HELD_TEXT_BYTES_MAX => crate::harness::proofs::texts::so_many_texts_wait_and_none_is_too_long,
         W::WATCHES_MAX => crate::activity::proofs::watched::an_agent_watches_so_many,
         W::FOR_USER_MAX => crate::activity::proofs::watched::nobody_waits_for_ever,
         W::RESULT_WAIT => crate::activity::proofs::a_result_on_its_way_is_waited_for_before_anybody_is_told_that_it_failed,

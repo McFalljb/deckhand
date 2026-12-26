@@ -602,6 +602,20 @@ pub(crate) fn whoever_comes_back_in_time_goes_on_where_it_was() {
         assert_eq!((page.pictures, page.went_on), if goes_on { (1, 1) } else { (2, 0) }, "{missed} bytes were missed");
     }
 }
+/// Its new link takes the place of the old one, which nobody has missed yet. So its name is free, and it goes on under it.
+#[test]
+fn a_client_on_a_second_link_goes_on_where_it_was() {
+    let mut stage = Stage::new();
+    let mut page = Page::browser(&mut stage, TAB);
+    page.attaches();
+    page.settles(&mut stage);
+    let (old, run) = (page.who.link, page.run.clone());
+    stage.desk.comes_back(&mut page.who);
+    page.attaches();
+    page.types(b"k");
+    page.settles(&mut stage);
+    assert_eq!((page.who.link == old, page.run == run, page.pictures, page.went_on), (false, true, 1, 1));
+}
 /// Nobody knows which of the sizes at its offset it has read. One more time the same is harmless, and two aren't: the cursor can
 /// be in another row then.
 #[test]
@@ -1059,7 +1073,8 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     assert_eq!((stage.got(1), stage.got(2)), (b"one".to_vec(), b"\x1b[Itwo".to_vec()));
     assert_ne!(pages[0].run, run);
 
-    // For a moment it shows none, just as the mouse moves. That is no hole in what is typed after it.
+    // For a moment it shows none, just as the mouse moves. That is no hole in what is typed after it, and nobody has the keyboard
+    // there meanwhile.
     let second = stage.key(2);
     stage.desk.does(|cx| terminal::shows(cx, tab(TAB), None, false));
     pages[0].reports(b"\x1b[<65;3;4M");
@@ -1069,7 +1084,7 @@ fn a_tab_takes_its_viewers_along_to_another_terminal() {
     pages[0].types(b"three");
     settle(&mut stage, &mut pages.each_mut());
     stage.reads_input(2, usize::MAX);
-    assert_eq!((stage.got(2), pages[0].heard.len()), (b"\x1b[Itwothree".to_vec(), 0));
+    assert_eq!((stage.got(2), pages[0].heard.len()), (b"\x1b[Itwo\x1b[O\x1b[Ithree".to_vec(), 0));
 
     // One that isn't there yet: they wait for it. And then the tab has none.
     stage.launches(3, SIZE);
@@ -1232,4 +1247,66 @@ fn a_terminal_goes_down_when_deckhand_types_there_and_not_when_a_viewer_does() {
     assert!(other.scrolls.is_empty() && gone.scrolls.is_empty(), "it is for whoever looks at that terminal");
     stage.reads_input(1, usize::MAX);
     assert_eq!(stage.got(1), b"by a viewer by Deckhand");
+}
+
+#[test]
+fn attaching_with_an_active_run_does_not_crash_or_steal_it() {
+    let mut stage = Stage::new();
+    let mut pages: Vec<_> = (0..=crate::limits::TYPISTS_MAX).map(|_| Page::browser(&mut stage, TAB)).collect();
+    for page in &mut pages {
+        page.attaches();
+        page.settles(&mut stage);
+    }
+    let run = pages[0].run.clone().unwrap();
+    let mut other = Page::browser(&mut stage, TAB);
+    other.run = Some(run.clone());
+    other.vt = Some(Vt::new(SIZE, &look()).unwrap());
+    other.attaches();
+    other.settles(&mut stage);
+    assert_ne!(other.run.as_deref(), Some(run.as_str()));
+    assert_same(&stage.screen(1).vt, &other, "the newcomer");
+    pages[0].types(b"still mine");
+    pages[0].settles(&mut stage);
+    stage.reads_input(1, usize::MAX);
+    assert_eq!(stage.got(1), b"still mine");
+}
+
+#[test]
+fn a_channel_switch_in_goes_on_does_not_overtake_frames_of_the_old_channel() {
+    let mut stage = Stage::new();
+    stage.starts(2, SIZE);
+    stage.shows(2, Some(2), true);
+    let mut first = Page::browser(&mut stage, TAB);
+    let mut second = Page::new(first.who.clone(), 2, &[PictureFormat::Vt]);
+    first.attaches();
+    first.settles(&mut stage);
+    second.attaches();
+    second.settles(&mut stage);
+    stage.makes_anew(1);
+    stage.prints(2, b"lost!");
+    let child2 = stage.key(2);
+    stage.desk.does(|cx| terminal::shows(cx, tab(TAB), None, false));
+    stage.desk.does(|cx| terminal::shows(cx, tab(2), Some(child2), false));
+    stage.goes_on();
+    stage.prints(2, b"after");
+    settle(&mut stage, &mut [&mut first, &mut second]);
+    assert_same(&stage.screen(2).vt, &second, "second kept every byte");
+}
+
+#[test]
+fn restricting_a_tab_to_here_takes_focus_and_typing_from_a_browser() {
+    let mut stage = Stage::new();
+    stage.prints(1, b"\x1b[?1004h");
+    let mut page = Page::browser(&mut stage, TAB);
+    page.attaches();
+    page.settles(&mut stage);
+    page.gets_keyboard(true);
+    page.settles(&mut stage);
+    stage.reads_input(1, usize::MAX);
+    assert_eq!(stage.got(1), b"\x1b[I");
+    stage.shows(TAB, Some(1), true);
+    page.settles(&mut stage);
+    stage.reads_input(1, usize::MAX);
+    assert!(!page.takes);
+    assert_eq!(stage.got(1), b"\x1b[I\x1b[O");
 }

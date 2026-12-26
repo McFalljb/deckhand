@@ -262,7 +262,7 @@ pub(crate) fn of_too_many_typists_the_one_that_has_been_away_for_longest_is_forg
     it.check();
     // Nobody is away any more: one that is there stays.
     it.comes(name(103));
-    assert!(it.typists.len() == TYPISTS_MAX + 1 && it.comes_back(&name(0)).is_some());
+    assert!(it.typists.len() == TYPISTS_MAX + 1 && it.stands_for(&name(0)) == (0, 0));
     it.check();
 }
 /// So a user who only scrolls in an agent's tab isn't one who has taken it over.

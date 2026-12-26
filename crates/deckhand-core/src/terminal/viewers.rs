@@ -131,9 +131,9 @@ impl Terminals {
         self.viewers.change(&at).and_then(|it| it.of.as_mut()).expect("whoever asks has looked")
     }
     /// Whether its tab shows another terminal than the one that it was told of, and it can be told now. Or it may type by now,
-    /// and was told that it can't.
+    /// and was told that it can't, or may no more.
     fn is_behind_its_tab(&self, viewer: &Viewer) -> bool {
-        let is_told = |shown: &Shown| Some(shown.child) == viewer.child() && viewer.of.as_ref().is_some_and(|told| told.takes || !self.takes_from(viewer));
+        let is_told = |shown: &Shown| Some(shown.child) == viewer.child() && viewer.of.as_ref().is_some_and(|told| if told.takes { self.may_touch(viewer) } else { !self.takes_from(viewer) });
         self.shown.get(&viewer.tab).is_none_or(|shown| !is_told(shown) && self.screens.contains_key(&shown.child))
     }
     /// What there is for it at this moment, if its link has room.
@@ -241,16 +241,9 @@ fn tell(cx: &mut Cx<'_>, at: At) {
         (leaves(cx, at), (at.0, cx.new_channel()))
     };
     let have = viewer.have.take();
-    let mut back = have.as_ref().and_then(|have| cx.model.terminal.screen(child).typing.comes_back(&have.run));
+    let back = have.as_ref().and_then(|have| cx.model.terminal.screen(child).typing.comes_back(&have.run));
     let run = if back.is_some() { have.as_ref().expect("it is back").run.clone() } else { cx.random_secret().reveal()[..16].to_string() };
-    if back.is_some() {
-        // the same client over an older link, which nobody has missed yet
-        let older = cx.model.terminal.viewers.iter().find(|(_, it)| it.of.as_ref().is_some_and(|told| told.run == run)).map(|(at, _)| *at);
-        if let Some(older) = older {
-            leaves(cx, older);
-            back = cx.model.terminal.screen(child).typing.comes_back(&run);
-        }
-    } else {
+    if back.is_none() {
         cx.model.terminal.screen(child).typing.comes(run.clone());
     }
     let since = cx.unit();
@@ -379,11 +372,13 @@ fn begins_anew(cx: &mut Cx<'_>, at: At) -> At {
     let mut viewer = terminals.viewers.remove(&at).expect("it is there");
     let told = viewer.of.as_mut().expect("it was told");
     told.on_their_way = 0;
-    if let Some(decides) = terminals.screens.get_mut(&told.child).and_then(|screen| screen.decides.as_mut()).filter(|it| it.at == Some(at)) {
+    let child = told.child;
+    if let Some(decides) = terminals.screens.get_mut(&child).and_then(|screen| screen.decides.as_mut()).filter(|it| it.at == Some(at)) {
         decides.at = Some(new);
     }
     terminals.viewers.insert(new, viewer);
     say_where(cx, new, TerminalTo::Channel(at.1));
+    keyboard(cx, child);
     goes(cx, new.0);
     new
 }

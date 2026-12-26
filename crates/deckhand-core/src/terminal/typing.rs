@@ -101,9 +101,10 @@ impl Typing {
         assert!(self.typists.insert(run, Typist::default()).is_none(), "nobody had it before");
         self.forgets();
     }
-    /// Whoever had this one is back, if it is still known. What its picture lacks, if it can go on with that.
+    /// Whoever had this one is back, if it is still known. (Nobody takes it from one that is here.) What its picture lacks, if it can
+    /// go on with that.
     pub fn comes_back(&mut self, run: &str) -> Option<Option<Lacks>> {
-        let it = self.typists.get_mut(run)?;
+        let it = self.typists.get_mut(run).filter(|it| it.away.is_some())?;
         it.away = None;
         Some(it.picture)
     }

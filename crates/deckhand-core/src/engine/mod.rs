@@ -76,7 +76,7 @@ use crate::{
     views::{See, Shown, To},
 };
 use command::{AnyCommand, Told};
-use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
+use cx::{AnyStep, Begun, Came, Decided, ForClient, ForHolder, Turn};
 use ends::Ending;
 use events::{About, Events};
 use gate::Whose;
@@ -781,13 +781,11 @@ impl Core {
             self.life.did(id);
         }
         self.show();
-        for (link, message) in turn.messages {
-            self.send(link, message);
-        }
-        for (link, frame) in turn.frames {
-            // (whoever may nothing any more is shown nothing. A link that is over doesn't take it, and is told why already)
-            if self.model.engine.links.get(&link).is_some_and(|it| it.caller.is_some()) {
-                let _ = self.io.frame(link, frame);
+        for (link, what) in turn.to_clients {
+            match what {
+                ForClient::Message(message) => self.send(link, message),
+                // (whoever may nothing any more is shown nothing. A link that is over doesn't take it, and is told why already)
+                ForClient::Frame(frame) => _ = self.model.engine.links.get(&link).is_some_and(|it| it.caller.is_some()).then(|| self.io.frame(link, frame)),
             }
         }
         self.publish(turn.events, of);

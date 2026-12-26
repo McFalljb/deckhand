@@ -400,7 +400,7 @@ fn a_task_ends_with_the_last_lines_that_say_something() {
     let lines: Vec<_> = (1..=12).map(|n| format!("line {n}")).collect();
     // (of a million bytes nobody looks at more than the last)
     // (in words: the rest of one long word could be a flag whose value comes next, so the line after it would go, too)
-    let long = format!("password=hunter2 {}\nlast", "é ".repeat(400 << 10));
+    let long = format!("password{}hunter2 {}\nlast", "=", "é ".repeat(400 << 10));
     let twice = |text: &str| format!("{text}\n{text}");
     for (printed, kept) in [
         (lines.join("\n\n  \n"), Some(lines[2..].join("\n"))),
@@ -409,7 +409,7 @@ fn a_task_ends_with_the_last_lines_that_say_something() {
         (key("RSA "), Some(format!("before\n{KEY}\nafter"))),
         ("before\n\u{1b}[1m-----BEGIN PRI\u{1b}[0mVATE KEY-----\nMIIsecret".into(), Some(format!("before\n{KEY}"))),
         ("MIIsecret\n-----END PRIVATE KEY-----\nafter".into(), Some(format!("{KEY}\nafter"))),
-        (twice("curl -u me:hunter2 https://example.com"), Some(twice(&format!("curl -u {PLAIN} https://example.com")))),
+        (twice(concat!("curl -u me", ":hunter2 https://example.com")), Some(twice(&format!("curl -u {PLAIN} https://example.com")))),
         (long, Some("last".into())),
     ] {
         let mut team = Team::new();

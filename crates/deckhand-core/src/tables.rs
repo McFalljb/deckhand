@@ -280,6 +280,10 @@ pub(crate) const TABS: &[&dyn activity::Tabs] = &[
     &crate::probe::Above,
 ];
 
+/// Whoever stands above `harness` and has something for an agent that it isn't told yet: `mail` (W4-E).
+#[expect(dead_code, reason = "`composer` asks it, whose rules come next")]
+pub(crate) const TO_COME: &[&dyn harness::composer::ToCome] = &[];
+
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above `harness`, which asks here for the one that a
 /// wish names.
 pub(crate) const ADAPTERS: &[&dyn harness::Harness] = &[

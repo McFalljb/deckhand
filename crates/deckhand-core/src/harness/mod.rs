@@ -7,8 +7,10 @@
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has to know what one runs with | `started` |
 //! | an adapter, in a domain above | implements `Harness`, and has a line in `tables::ADAPTERS` |
+//! | whoever has a text for one in a terminal | `composer`: nobody else types there for somebody |
 
 mod adapter;
+pub mod composer;
 mod manifest;
 #[cfg(test)]
 mod proofs;
@@ -22,7 +24,7 @@ use deckhand_protocol::{
     view::{SettingsView, StartView, StatusView, ToolsView},
 };
 
-pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Way, Which};
+pub use adapter::{Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
 pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
 pub use started::{Started, can, started, tell};
 
@@ -38,10 +40,17 @@ state! {
     pub struct Harnesses {
         /// What each agent runs with, and what it is about to run with.
         started: Kept<AgentId, started::Row> = "started",
+        /// The texts that wait for each, in the order in which they came.
+        held: Kept<composer::HeldId, composer::Held> = "held_texts",
+        /// What is so of the line in which its user writes.
+        lines: Kept<AgentId, composer::Line> = "agent_lines",
     }
 }
 #[derive(Debug)]
-pub enum News {}
+pub enum News {
+    /// What became of a text that `composer::give` took. Once for each.
+    Composed { held: composer::HeldId, how: composer::How },
+}
 impl Domain for Harnesses {
     /// (Of a program from before the machine was started anew it is certain only now.)
     fn start(cx: &mut Cx<'_>) {

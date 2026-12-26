@@ -11,7 +11,7 @@
 //! | `find` | which conversations are on the disk. It only looks, on a worker | `looks`; the history (`sessions`) |
 //! | `act` | gives a prompt, interrupts, reloads. It acts, once | `tell` |
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_protocol::{
     activity::Reporter,
@@ -54,6 +54,24 @@ pub struct Facts {
     pub ways: &'static [Way],
     /// One that isn't here counts as one that weakens.
     pub flags: &'static [Flag],
+    /// How a text is typed for it. `None`: Deckhand never does (`Cans::prompt` has the reason in words).
+    pub types: Option<&'static Types>,
+}
+/// How a text gets into the line in which the user writes to it: always as one paste, and then a key that sends it off.
+#[derive(Debug, PartialEq)]
+pub struct Types {
+    /// With one of these as its first sign a text is a command there.
+    pub commands: &'static [char],
+    /// A word that begins like this does more than say something, as a file's name after `@` would attach that file. Of two parts: how
+    /// it begins, and which signs can follow. `None`: any that isn't a space.
+    pub words: &'static [(&'static str, Option<&'static [char]>)],
+    /// What stands before and after a pasted text.
+    pub paste: [&'static str; 2],
+    pub enter: &'static str,
+    /// So long after it has read the paste. Sooner some take the key for a part of that.
+    pub rests: Duration,
+    /// Its hooks begin only with its first prompt. So until then the word of its own terminal is enough: that it is idle.
+    pub begins_silent: bool,
 }
 /// One way to run it.
 #[derive(Debug, PartialEq)]

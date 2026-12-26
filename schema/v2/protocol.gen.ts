@@ -828,9 +828,10 @@ export type AgentConfigureReset = Record<symbol, never>;
 export type AgentDismissBanner = { agent: AgentRef, };
 export type AgentExtension = { harness: HarnessId, extension: Line, on: boolean, };
 /**
- * Texts that wait in a tab until its agent is idle.
+ * Texts that wait in a tab until its agent is idle. `revision`: of the list that the user saw (`AgentTab`). If it is another one by
+ * now, this is refused as `stale`.
  */
-export type AgentHeld = { agent: AgentRef, action: HeldAction, };
+export type AgentHeld = { agent: AgentRef, action: HeldAction, revision: Count, };
 export type AgentId = `agt_${number}` | `agt_${number}@${string}`;
 /**
  * What was sent to the caller. With `mail`: that one, and it counts as read.
@@ -996,10 +997,10 @@ export type AgentStatus = { agent: AgentRef, tail?: number, };
 export type AgentStatusReply = { agent: AgentRow, result?: Text, tail?: Array<SaidRow>, };
 export type AgentStop = { agent: AgentRef, };
 /**
- * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
+ * `held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`. `needs`: which of its harness's offers
  * (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
  */
-export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, held_revision?: Count, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
 export type AgentUnwatch = { which: OrAll<OneAgent>, };
 export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin: Line, };
 /**
@@ -1905,11 +1906,15 @@ export type HeldAction = "send_first" | "drop_all";
  * The agent that has what was asked for, like a conversation. A window shows its tab.
  */
 export type HeldDetail = { agent: AgentId, tab?: TabId, };
-export type HeldText = { text: Text, at: Wall, from: Caller, };
+/**
+ * `maybe_there`: it was typed there, and nobody knows whether its agent has it: it can still stand in the line. It isn't sent
+ * again unless the user says so.
+ */
+export type HeldText = { text: Text, at: Wall, from: Caller, maybe_there: boolean, };
 /**
  * Why a text for an agent isn't given to it now.
  */
-export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
+export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste" | "unknown" | "maybe_there";
 /**
  * `version`: of the client's own program; a development build has none. `run`: from everybody who sends commands, on
  * the first link and on each later one. A link without it can send none.

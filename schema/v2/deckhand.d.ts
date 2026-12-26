@@ -91,10 +91,10 @@ declare module "deckhand" {
   export type AgentRole = "atlas" | "tab_agent" | "job";
   export type AgentRow = { agent: AgentId, harness: HarnessId, role: AgentRole, activity: ActivityState, placement: Placement, confinement: Confinement, tab?: TabId, session?: SessionId, conversation?: ConversationId, parent?: AgentId, title?: Line, folder?: HostPath, model?: Line, thinking?: Line, account?: Line, muted?: boolean, context?: ContextUse, tasks?: Array<TaskRow>, last_message?: Line, };
   /**
-   * `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
+   * `held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`. `needs`: which of its harness's offers
    * (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
    */
-  export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
+  export type AgentTab = { agent: AgentId, needs?: Array<AgentNeed>, held?: Array<HeldText>, held_why?: HeldWhy, held_revision?: Count, panels?: Array<AgentPanel>, action_items?: Array<ActionItem>, todos?: Array<Todo>, banner?: Banner, waiting_mail?: Array<MailRow>, };
   export type AgentUpload = { ask: AskId, files: Array<FileArg>, by: Line, origin: Line, };
   export type AnsweredDetail = { mail: MailId, text: Text, };
   /**
@@ -337,11 +337,15 @@ declare module "deckhand" {
    * The agent that has what was asked for, like a conversation. A window shows its tab.
    */
   export type HeldDetail = { agent: AgentId, tab?: TabId, };
-  export type HeldText = { text: Text, at: Wall, from: Caller, };
+  /**
+   * `maybe_there`: it was typed there, and nobody knows whether its agent has it: it can still stand in the line. It isn't sent
+   * again unless the user says so.
+   */
+  export type HeldText = { text: Text, at: Wall, from: Caller, maybe_there: boolean, };
   /**
    * Why a text for an agent isn't given to it now.
    */
-  export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste";
+  export type HeldWhy = "not_running" | "starting" | "sending" | "working" | "waiting_for_user" | "user_typing" | "no_paste" | "unknown" | "maybe_there";
   export type HolderState = "connected" | "connecting" | "lost" | "from_another_build";
   export type HostPath = string;
   /**

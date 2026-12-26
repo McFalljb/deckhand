@@ -342,6 +342,10 @@ choice! {
         UserTyping,
         /// Its program takes no pasted text now.
         NoPaste,
+        /// Nobody can tell what it does.
+        Unknown,
+        /// The first of them may be in its terminal already: `HeldText.maybe_there`.
+        MaybeThere,
     }
     /// How far an agent is with something it needs.
     pub enum NeedState {
@@ -380,9 +384,9 @@ wire! {
     pub struct TabReport { state: ReportedState, by: Line, at: Wall ; waits_for: WaitsFor, message: Line, per_cent: u8 }
 
     pub struct ShellTab { state: ShellState ; folder: FileArg, program: Line, exit: Exit }
-    /// `held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers
+    /// `held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`. `needs`: which of its harness's offers
     /// (`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.
-    pub struct AgentTab { agent: AgentId ; needs: Vec<AgentNeed>, held: Vec<HeldText>, held_why: HeldWhy, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
+    pub struct AgentTab { agent: AgentId ; needs: Vec<AgentNeed>, held: Vec<HeldText>, held_why: HeldWhy, held_revision: Count, panels: Vec<AgentPanel>, action_items: Vec<ActionItem>, todos: Vec<Todo>, banner: Banner, waiting_mail: Vec<MailRow> }
     /// `compared_with`: what a `diff` compares the text with.
     pub struct DocTab { view: DocView, path: FileArg ; doc: DocId, compared_with: CompareWith }
     pub struct ChangesTab { root: FileArg }
@@ -390,7 +394,9 @@ wire! {
     pub struct AppTab { state: AppState, argv: Vec<String> ; folder: FileArg, message: Line, inspected: bool, exit: Exit }
     /// One of Atlas's own pages. Each has a tab in Atlas's session that stays.
     pub struct AtlasTab { page: AtlasPage }
-    pub struct HeldText { text: Text, at: Wall, from: Caller }
+    /// `maybe_there`: it was typed there, and nobody knows whether its agent has it: it can still stand in the line. It isn't sent
+    /// again unless the user says so.
+    pub struct HeldText { text: Text, at: Wall, from: Caller, maybe_there: bool }
     pub struct AgentPanel { panel: Line, title: Line, rows: Vec<PanelRow> }
     /// What is wrong with this agent alone, one at a time: what keeps it from working comes first.
     pub struct Banner { kind: BannerKind, text: Line ; until: Wall }

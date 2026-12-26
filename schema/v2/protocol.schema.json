@@ -1013,18 +1013,22 @@
     },
     "AgentHeld": {
       "additionalProperties": false,
-      "description": "Texts that wait in a tab until its agent is idle.",
+      "description": "Texts that wait in a tab until its agent is idle. `revision`: of the list that the user saw (`AgentTab`). If it is another one by\nnow, this is refused as `stale`.",
       "properties": {
         "action": {
           "$ref": "#/$defs/HeldAction"
         },
         "agent": {
           "$ref": "#/$defs/AgentRef"
+        },
+        "revision": {
+          "$ref": "#/$defs/Count"
         }
       },
       "required": [
         "agent",
-        "action"
+        "action",
+        "revision"
       ],
       "type": "object"
     },
@@ -2710,7 +2714,7 @@
       "type": "object"
     },
     "AgentTab": {
-      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.",
+      "description": "`held_why`: what the texts in `held` wait for, and one that came now would. `held_revision`: of that list, for `agent.held`. `needs`: which of its harness's offers\n(`HarnessOffer`) are for it. `action_items`: those that are open, and the answers that it doesn't have yet.",
       "properties": {
         "action_items": {
           "items": {
@@ -2741,6 +2745,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "held_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "held_why": {
@@ -10343,6 +10357,9 @@
             "agent": {
               "$ref": "#/$defs/AgentRef"
             },
+            "revision": {
+              "$ref": "#/$defs/Count"
+            },
             "type": {
               "const": "agent.held",
               "type": "string"
@@ -10351,7 +10368,8 @@
           "required": [
             "type",
             "agent",
-            "action"
+            "action",
+            "revision"
           ],
           "type": "object"
         },
@@ -26093,12 +26111,16 @@
       "type": "object"
     },
     "HeldText": {
+      "description": "`maybe_there`: it was typed there, and nobody knows whether its agent has it: it can still stand in the line. It isn't sent\nagain unless the user says so.",
       "properties": {
         "at": {
           "$ref": "#/$defs/Wall"
         },
         "from": {
           "$ref": "#/$defs/Caller"
+        },
+        "maybe_there": {
+          "type": "boolean"
         },
         "text": {
           "$ref": "#/$defs/Text"
@@ -26107,7 +26129,8 @@
       "required": [
         "text",
         "at",
-        "from"
+        "from",
+        "maybe_there"
       ],
       "type": "object"
     },
@@ -26140,6 +26163,16 @@
         {
           "const": "no_paste",
           "description": "Its program takes no pasted text now.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Nobody can tell what it does.",
+          "type": "string"
+        },
+        {
+          "const": "maybe_there",
+          "description": "The first of them may be in its terminal already: `HeldText.maybe_there`.",
           "type": "string"
         }
       ]

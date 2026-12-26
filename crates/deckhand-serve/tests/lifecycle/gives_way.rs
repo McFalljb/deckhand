@@ -366,6 +366,7 @@ fn whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts() {
     });
     fs::write(rig.data.join("go-on"), "").unwrap();
     assert_eq!(said.iter().filter(|said| said.contains(&format!("gave its place to version {three}"))).count(), 1, "{said:?}");
+    assert!(said.iter().all(|said| !said.contains("hasn't taken over yet")), "nobody waits for the answer of the one that isn't wanted any more: {said:?}");
     assert_eq!((rig.core(), serves(&rig), rig.trial(), rig.starts().len()), (core, some(&three), tried(&three, 1), 3));
     all_is_well(&rig, &[1]);
 

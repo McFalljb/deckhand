@@ -81,6 +81,7 @@ test("a picture takes the place of all that was there, also of a sequence that w
   await terminal({}, async ({ core, rows, prints, program, settles }) => {
     await prints("one\r\ntwo\x1b]0;a title without an end");
     program.printed = "\x1b[32mthree";
+    await wait(40); // (what was drawn is given back first)
     core.draws("tab_15");
     await settles();
     assert.equal(rows(), "three");

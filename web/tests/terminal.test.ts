@@ -368,6 +368,7 @@ test("whatever happens: what is drawn is what the program wrote, and the program
     // all that is under way comes to its end
     browser.holds("nothing");
     browser.stall(0);
+    for (const tab of core.programs.keys()) core.prints(tab, "."); // (that the last bytes are missing shows with the next)
     for (const { screen } of terminals.all.values()) ((screen.isSlow = false), screen.draws());
     await core.clock.pass(20_000);
     isRight();

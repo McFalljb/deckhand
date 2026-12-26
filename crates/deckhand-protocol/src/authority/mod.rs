@@ -137,6 +137,9 @@ pub enum Effect {
     Programs,
     /// Starts one, unless the target is `harmless`, which says only that here.
     MayStartPrograms,
+    /// Runs the same program again that the user, or somebody with a shell, opened: the caller chooses neither it nor its
+    /// arguments. So it takes no shell. But it runs outside the caller's sandbox, as every program that the core starts.
+    RunsAgain,
 }
 
 /// When the user is asked, whatever is set for the kind of act.
@@ -611,10 +614,10 @@ fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(
         Effect::None | Effect::Lasts => true,
         Effect::Files => confinement == Confinement::None || distance(row, target) == Reach::OwnSession,
         Effect::MayStartPrograms if target.harmless => true,
-        Effect::Programs | Effect::MayStartPrograms => {
+        Effect::Programs | Effect::MayStartPrograms | Effect::RunsAgain => {
             // A listed app is the project's own, and the harness still asks as it does.
             let listed = target.is == Is::App { listed: true };
-            shell && (confinement == Confinement::None || listed && confinement == Confinement::Sandboxed)
+            (shell || row.effect == Effect::RunsAgain) && (confinement == Confinement::None || listed && confinement == Confinement::Sandboxed)
         }
     };
     if !fits {

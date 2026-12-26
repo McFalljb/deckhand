@@ -85,7 +85,7 @@ pub(super) fn so_now(model: &Model, what: Watched) -> Vec<WatchedFor> {
         (gone, asks, gone || rests || matches!(is, Some(ActivityState::Parked(_))))
     };
     let of_a_tab = |tab| {
-        let mark = look(&See { model, who: &Caller::Core {} }, tab).map(|tab| tab.mark);
+        let mark = look(&See { model, who: &Caller::Core {}, client: None }, tab).map(|tab| tab.mark);
         (mark == Some(Mark::Exited), matches!(mark, Some(Mark::Waiting | Mark::Question)), !matches!(mark, None | Some(Mark::Working | Mark::Waiting)))
     };
     let (exited, needs_user, finished) = match what {
@@ -111,7 +111,7 @@ pub(super) fn news_of(model: &Model, reader: Reader, what: Watched, happened: Op
         Reader::Agent(agent) => shown::as_reader(model, agent),
         Reader::Request(_) => its.waits.get(&reader).map(|open| open.who.clone()),
     };
-    let see = See { model, who: who.as_ref().expect("somebody reads it") };
+    let see = See { model, who: who.as_ref().expect("somebody reads it"), client: None };
     let nothing = WatchNews { what, title: None, happened: None, result: None };
     NewsItem::Watch(match what {
         Watched::Agent(agent) if its.agents.get(&agent).is_some() && shown::is_shown(&see, agent) => {

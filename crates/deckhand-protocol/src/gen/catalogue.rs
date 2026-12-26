@@ -333,6 +333,11 @@ fn of_reply(types: &Types, command: CommandName, entry: &Entry) -> Vec<String> {
     {
         found.push(format!("something is said if `{yes}` is yes, and its reply has no such field"));
     }
+    if let Some((list, number)) = entry.confirms
+        && !types.at(reply, &format!("{list}[].{number}")).iter().any(|at| types.forms(at.schema).iter().any(|form| form["type"] == "integer"))
+    {
+        found.push(format!("what was read counts by `{number}` of the rows of `{list}`, and its reply has no such number"));
+    }
     found
 }
 

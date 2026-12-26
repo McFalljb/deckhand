@@ -52,6 +52,10 @@ fn args(json: &str) -> Given {
 fn called(command: CommandName, given: Value) -> Result<Command, Refusal> {
     given::command(command, args(&given.to_string()), &CALL)
 }
+/// By one of the two tools that take a line.
+fn by_tool(tool: Tool, line: &str, input: Option<&str>, edge: &Here) -> Result<Command, Refusal> {
+    tools::line(tool, line, input, edge).map(|called| called.command.unwrap())
+}
 fn sent(command: Result<Command, Refusal>) -> Value {
     serde_json::to_value(command.unwrap()).unwrap()
 }
@@ -411,7 +415,7 @@ fn json_that_is_somebody_elses_arrives_as_it_was_written() {
 fn the_two_tools_start_no_program() {
     let (mut refused, mut read, mut run) = (0, 0, 0);
     for named in Named::all() {
-        let line = |tool| tools::line(tool, &names::line(named, named.entry().example), Some("a text"), &CALL);
+        let line = |tool| by_tool(tool, &names::line(named, named.entry().example), Some("a text"), &CALL);
         let Named::Command(command) = named else {
             assert_eq!([line(Tool::Read), line(Tool::Run)].map(|sent| sent.unwrap_err().code()), [ErrorCode::UserOnly; 2], "{named:?}");
             continue;
@@ -429,7 +433,7 @@ fn the_two_tools_start_no_program() {
             assert!(no.code() == ErrorCode::BadArguments && no.message().ends_with("changes something, and this tool only reads."), "{command}: {}", no.message());
             // Whoever may use it, and has the tool for it, is told of that. Nobody else is.
             let told = |given, may| {
-                let why = tools::line(Tool::Read, &names::line(named, named.entry().example), Some("a text"), &Here(Reader::Agent(Agent { given, may, ..AGENT }))).unwrap_err();
+                let why = by_tool(Tool::Read, &names::line(named, named.entry().example), Some("a text"), &Here(Reader::Agent(Agent { given, may, ..AGENT }))).unwrap_err();
                 why.message().strip_prefix(no.message()).unwrap().to_string()
             };
             const EACH: [CommandName; 1] = [CommandName::TabClose];
@@ -445,18 +449,46 @@ fn the_two_tools_start_no_program() {
     }
     println!("{refused} refused, {read} read, {run} run");
     assert!(refused >= 10 && read >= 30 && run >= 50);
-    assert_eq!(tools::line(Tool::Run, "sudo reboot", None, &CALL).unwrap_err().code(), ErrorCode::UnknownCommand);
+    assert_eq!(by_tool(Tool::Run, "sudo reboot", None, &CALL).unwrap_err().code(), ErrorCode::UnknownCommand);
     assert!(Own::ALL.contains(&Own::Do));
 
     // A long text comes beside the line.
-    let reply = |input| tools::line(Tool::Run, "deckhand agent reply mail_3 -", input, &CALL);
+    let reply = |input| by_tool(Tool::Run, "deckhand agent reply mail_3 -", input, &CALL);
     assert_eq!(sent(reply(Some("it's $5 | ok")))["text"], "it's $5 | ok");
     assert_eq!(why(reply(None)), "A `-` stands for `input`, and there is none.");
     // And as a harness calls the tool, by another name of its argument, too.
-    let call = |json: Value| tools::call(Tool::Run, args(&json.to_string()), &CALL);
+    let call = |json: Value| tools::call(Tool::Run, args(&json.to_string()), &CALL).map(|called| called.command.unwrap());
     assert_eq!(call(json!({ "cmd": "deckhand agent reply mail_3 -", "input": "it's $5 | ok" })), reply(Some("it's $5 | ok")));
     assert!(why(call(json!({ "input": "a" }))).starts_with("`command` is missing: "));
     assert_eq!(tools::call(Tool::Local(Local::Workflow), args("{}"), &CALL).unwrap_err().code(), ErrorCode::UnknownCommand);
+}
+
+/// A line goes on there as in a shell, and an answer to a call can be read further by a line.
+#[test]
+fn the_tools_take_what_the_command_line_takes_with_any_command() {
+    let line = |tool, line| tools::line(tool, line, None, &CALL);
+    let next = given::Next::Rest("result:2%0f".into());
+    let called = tools::call(Tool::Command(CommandName::AgentStatus), args(r#"{"agent": "agt_5", "tail": 3}"#), &CALL).unwrap();
+    let again = called.line.again(called.name, &next, 4096).to_string();
+    assert_eq!(again, "deckhand agent status agt_5 --tail 3 --rest result:2%0f");
+    let read = line(Tool::Read, &again).unwrap();
+    assert_eq!((read.command, read.line.rest.as_deref()), (called.command, Some("result:2%0f")));
+    assert_eq!(AGENT.runs(called.name, &again).unwrap(), format!("`deckhand_read` with {again}"));
+    let typed = Agent { profile: Profile { shell: true, ..AGENT.profile }, given: &[], may: &[] };
+    assert_eq!(typed.runs(called.name, &again).as_ref(), Some(&again));
+    assert_eq!(Agent { given: &[], ..AGENT }.runs(called.name, "x"), None);
+
+    let help = line(Tool::Read, "deckhand browser read --help").unwrap();
+    assert_eq!((help.name, help.command), (CommandName::BrowserRead, None));
+    assert!(line(Tool::Read, "deckhand browser tabs --json").unwrap().line.json);
+    let twice = line(Tool::Run, "deckhand tab close tab_7 --rest x").unwrap_err();
+    assert!(twice.code() == ErrorCode::BadArguments && twice.message().contains("would do it all again"), "{twice:?}");
+    // What was read of it is confirmed, so nobody begins behind something that they haven't seen.
+    let unseen = line(Tool::Read, "deckhand wait --rest running").unwrap_err();
+    assert!(unseen.code() == ErrorCode::BadArguments && unseen.message().contains("gives all of its answer at once"), "{unseen:?}");
+    // It means the same before the command as behind it, and in front of something that is none it isn't taken for that.
+    assert_eq!(line(Tool::Run, "deckhand --json tab close tab_7").unwrap(), line(Tool::Run, "tab close tab_7 --json").unwrap());
+    assert!(line(Tool::Run, "--json tab clsoe tab_7").unwrap_err().message().contains("“tab clsoe”"));
 }
 
 /// What it says it takes is what it does take, as far as a type can say it.
@@ -556,7 +588,7 @@ fn a_line_takes_a_few_arguments_with_any_command() {
 fn the_next_line_is_what_was_understood() {
     let again = |line: &str, next: &given::Next| {
         let (command, line) = understood(line).unwrap();
-        line.again(command, next, 4096)
+        line.again(command, next, 4096).to_string()
     };
     let odd = ["--next", "-", "it's a \"test\" of $HOME & `more`", "two\nlines", "", " ", "#a", "~", "a=b", "-1", "ä\\n"];
     let (mut read, mut went_on) = (0, 0);
@@ -631,14 +663,14 @@ fn the_next_line_is_what_was_understood() {
 /// A file's text is taken as it came. What is typed or sent as a message loses the end of its last line.
 #[test]
 fn the_input_is_taken_as_its_argument_wants_it() {
-    let sent = |line: &str, input: &str| sent(tools::line(Tool::Run, line, Some(input), &CALL));
+    let sent = |line: &str, input: &str| sent(by_tool(Tool::Run, line, Some(input), &CALL));
     for (input, message) in [("a\nb\n", "a\nb"), ("a\r\nb\r\n", "a\r\nb"), ("a\n\n", "a\n"), ("a", "a"), ("a\r", "a\r")] {
         assert_eq!(sent("agent reply mail_3 -", input)["text"], message);
         assert_eq!(sent("agent send agt_5 -", input)["text"], message);
         assert_eq!(sent("skill write add deploy --everywhere --description a --body -", input)["body"], input);
         assert_eq!(sent("library instructions-set --everyone -", input)["text"], input);
     }
-    let lint = tools::line(Tool::Read, "skill lint -", Some("a\n"), &CALL);
+    let lint = by_tool(Tool::Read, "skill lint -", Some("a\n"), &CALL);
     assert_eq!(self::sent(lint)["text"], "a\n");
 }
 

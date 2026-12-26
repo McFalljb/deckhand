@@ -141,11 +141,11 @@ pub(super) fn as_reader(model: &Model, agent: AgentId) -> Option<Caller> {
 /// Whether an agent is shown this one that it started, or another. (It is asked each time: one that is on another account now can be
 /// on the same one again.)
 pub(super) fn is_shown_to(model: &Model, to: AgentId, agent: AgentId) -> bool {
-    as_reader(model, to).is_some_and(|who| is_shown(&See { model, who: &who }, agent))
+    as_reader(model, to).is_some_and(|who| is_shown(&See { model, who: &who, client: None }, agent))
 }
 /// What another one does, as this agent may be told it.
 pub(super) fn state_to(model: &Model, to: AgentId, mut state: ActivityState) -> ActivityState {
-    as_reader(model, to).iter().for_each(|who| state_for(&See { model, who }, &mut state));
+    as_reader(model, to).iter().for_each(|who| state_for(&See { model, who, client: None }, &mut state));
     state
 }
 /// Whether they may be told of a tab: an agent that is in it is known by it, too.

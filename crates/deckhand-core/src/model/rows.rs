@@ -180,6 +180,18 @@ pub struct Loose<K, V> {
     seen: Cell<bool>,
 }
 
+/// There is a row, and this core can't read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread;
+
+impl<K: Ord + Clone + Serialize, V: Clone + PartialEq> Kept<K, V> {
+    /// What there is under this key, where `get` says only what can be read. **Not there, and there but not readable, are two answers:**
+    /// whoever takes the one for the other uses a number twice, or undoes what a newer Deckhand wrote.
+    pub fn find(&self, key: &K) -> Option<Result<&V, Unread>> {
+        let is_unread = || !self.unread.is_empty() && self.unread.contains(&json(key));
+        self.rows.get(key).map(Ok).or_else(|| is_unread().then_some(Err(Unread)))
+    }
+}
 impl<K, V> Kept<K, V> {
     pub fn named(name: &'static str) -> Self {
         Self { name, rows: Rows::default(), unread: BTreeSet::new(), let_go: BTreeSet::new(), owed: BTreeSet::new() }

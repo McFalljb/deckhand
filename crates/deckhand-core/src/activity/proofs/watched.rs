@@ -547,7 +547,7 @@ fn a_visible_child_does_not_name_a_hidden_agent_that_stopped_it() {
     team.starts(3, New { known: Known { account: other_account(true), ..new(3).known }, ..new(3) });
     team.desk.does(|cx| testing::may(cx, 3, Level::Free, Some(Reach::AllLocal)));
     let parent = Caller::Agent { agent: agent(1), role: AgentRole::TabAgent };
-    let see = See { model: team.desk.model(), who: &parent };
+    let see = See { model: team.desk.model(), who: &parent, client: None };
     assert!(is_shown(&see, agent(2)));
     assert!(!is_shown(&see, agent(3)));
     team.desk.does(|cx| stops(cx, agent(2), Caller::Agent { agent: agent(3), role: AgentRole::TabAgent }));

@@ -4,9 +4,10 @@
 //! | Step | Function |
 //! |---|---|
 //! | a line into its words, where no shell did it | [`split`] |
-//! | the words into a command and what is left of them | [`find`] |
+//! | the words into a command and what is left of them | [`find`], or [`found`] with what may stand before them |
 //! | the rest into arguments by their names | [`words`], or [`line`] for the CLI, which takes a few of its own with every command |
 //! | the arguments, from there or from a tool call, into the command | [`command`] |
+//! | the last two in one, for whoever also shows the answer | [`called`], [`call`] |
 //!
 //! Every mistake is said with the names that the agent used, and with what would be right.
 //!
@@ -19,7 +20,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{Arg, Entry, Many, Need, Own, Takes, args, names::Reader};
+use super::{Arg, Does, Entry, Many, Need, Own, Takes, args, names::Reader};
 use crate::{
     command::{Command, CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
@@ -192,6 +193,13 @@ pub fn find(typed: &[String]) -> Option<(Named, &[String])> {
     })
 }
 
+/// The same for a whole line. `--json` can stand before the command, too, and means the same there.
+pub fn found(typed: &[String]) -> Option<(Named, Vec<String>)> {
+    let typed = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed);
+    let (before, typed) = typed.split_at(typed.iter().take_while(|word| word.split('=').next() == Some("--json")).count());
+    find(typed).map(|(named, rest)| (named, [before, rest].concat()))
+}
+
 fn arg_of<'a>(args: &'a [Arg], name: &str) -> Option<&'a Arg> {
     let named = |name: &str| args.iter().find(|arg| arg.name == name);
     named(name).or_else(|| ALIASES.iter().find(|(alias, _)| *alias == name).and_then(|(_, name)| named(name)))
@@ -208,7 +216,7 @@ fn no_such(args: &[Arg], name: &str, reader: Reader<'_>) -> Refusal {
 /// `browser read`. What stands behind the first two words isn't repeated: it can be anything. `may`: what isn't theirs isn't
 /// what they meant.
 pub fn no_command(typed: &[String], may: impl Fn(Named) -> bool) -> Refusal {
-    let typed: Vec<_> = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed).iter().take_while(|word| !word.starts_with('-')).cloned().collect();
+    let typed: Vec<_> = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed).iter().skip_while(|word| word.starts_with('-')).take_while(|word| !word.starts_with('-')).cloned().collect();
     let near = |named: Named| {
         let words = named.words();
         let each = words.split(' ').enumerate().map(|(i, word)| apart(&typed.get(i)?.to_lowercase(), word));
@@ -289,7 +297,7 @@ pub struct Understood {
 impl Understood {
     /// The same command as it can be typed for what comes next. If something was read from the input there is no such line, nor
     /// if it had more than `most` bytes or characters that nobody sees: then it is said in words.
-    pub fn again(&self, command: CommandName, next: &Next, most: usize) -> String {
+    pub fn again(&self, command: CommandName, next: &Next, most: usize) -> Again {
         let mut given = self.given.clone();
         let (with, rest) = match next {
             Next::Rest(cursor) => (flag("rest", cursor), Some(flag("rest", cursor))),
@@ -325,9 +333,23 @@ impl Understood {
         flags.extend(rest);
         let line = format!("deckhand {} {}", command.words(), [places, flags].concat().join(" "));
         if self.from_input || line.len() > most || line.contains(|c| unseen(c) && c != '\n') {
-            return format!("the same command with {with}{}", if same_input { ", and with the same input" } else { "" });
+            return Again::Words(format!("the same command with {with}{}", if same_input { ", and with the same input" } else { "" }));
         }
-        line
+        Again::Line(line)
+    }
+}
+/// How a command is given for what comes next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Again {
+    /// It can be typed as it stands.
+    Line(String),
+    /// No line says it.
+    Words(String),
+}
+impl std::fmt::Display for Again {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Line(said) | Self::Words(said)) = self;
+        f.write_str(said)
     }
 }
 /// What comes after an answer.
@@ -388,6 +410,39 @@ pub fn line(args: &[Arg], typed: &[String], edge: &impl Edge) -> Result<Understo
     }
     line.given = named(args, given, Reader::Line)?.into_iter().map(|(name, value)| (name.into(), value)).collect();
     Ok(line)
+}
+
+/// A line or a call that was understood, and the command that it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Called {
+    pub name: CommandName,
+    pub line: Understood,
+    /// `None`: it asks for this command's help, and gets it whatever else is missing.
+    pub command: Option<Command>,
+}
+/// What stands on a line behind the words of this command.
+///
+/// # Panics
+/// For a command that agents don't get: [`find`] finds none.
+pub fn called(name: CommandName, typed: &[String], edge: &impl Edge) -> Result<Called, Refusal> {
+    let entry = name.entry().expect("only such a command is found");
+    let line = line(entry.args, typed, edge)?;
+    let has_no_next_page = match entry {
+        Entry { does: Does::Reads, confirms: None, .. } => None,
+        Entry { does: Does::Reads, .. } => Some("gives all of its answer at once"),
+        _ => Some("would do it all again"),
+    };
+    if let Some(why) = has_no_next_page.filter(|_| line.rest.is_some()) {
+        return Err(bad(format!("`--rest` is for the next page of an answer, and `deckhand {}` {why}.", name.words())));
+    }
+    let command = if line.help { None } else { Some(command(name, line.given.clone(), edge)?) };
+    Ok(Called { name, line, command })
+}
+/// The arguments of a tool that is this command.
+pub fn call(name: CommandName, given: Given, edge: &impl Edge) -> Result<Called, Refusal> {
+    let command = command(name, given.clone(), edge)?;
+    let given = named(Named::Command(name).args(), given, edge.reader())?.into_iter().map(|(name, value)| (name.into(), value)).collect();
+    Ok(Called { name, line: Understood { given, ..Default::default() }, command: Some(command) })
 }
 
 /// `own`: arguments of the program that reads the line, which stand between those of the command. And whether the standard

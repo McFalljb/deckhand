@@ -714,6 +714,15 @@ impl Desk {
         self.core.look_whether_it_rests();
         self.check();
     }
+    /// The same for a program that is at this link, as in a command of its own. (Which page of a browser it is only a command says: `asks`.)
+    pub fn does_as(&mut self, who: &Someone, what: impl FnOnce(&mut Cx<'_>)) {
+        let link = self.model().engine.links.get(&who.link).expect("they are there").clone();
+        let caller: &'static Caller = Box::leak(link.caller.expect("they were let in").into());
+        self.does(|cx| {
+            (cx.caller, cx.token) = (caller, link.token);
+            what(cx);
+        });
+    }
     /// Something that the world did, whatever the disk says: it can't be undone.
     pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {
         self.core.news(None, what).unwrap();

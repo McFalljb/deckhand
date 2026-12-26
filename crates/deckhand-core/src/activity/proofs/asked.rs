@@ -314,7 +314,7 @@ fn a_question_is_shown_to_the_user_alone() {
         [(&Caller::Script {}, 1), (&Caller::UserHere {}, 1), (&Caller::Plugin { plugin: "notes".parse().unwrap() }, 0), (&Caller::Agent { agent: agent(2), role: AgentRole::TabAgent }, 0)]
     {
         let mut all = Default::default();
-        in_confirmations(&See { model: team.desk.model(), who }, &mut all);
+        in_confirmations(&See { model: team.desk.model(), who, client: None }, &mut all);
         assert_eq!(all.0.len(), sees, "{who:?}");
     }
 }

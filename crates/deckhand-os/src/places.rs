@@ -282,6 +282,11 @@ impl Choice {
         let trial = self.trial.as_ref().filter(|trial| trial.tries == CHANCES)?;
         Some(&*trial.version).filter(|version| self.turned_away.as_deref() != Some(version))
     }
+    /// Where *use previous core* leads: from one on trial to the current one, to one that has failed once more, else to the one before.
+    pub fn leads_back_to(&self) -> Option<&str> {
+        let its = self.trial.as_ref().map(|trial| if trial.tries < CHANCES { &self.current } else { &trial.version });
+        its.or(self.previous.as_ref()).map(String::as_str)
+    }
     /// Every invariant of one that Deckhand writes. What is read holds them, too ([`Cores::choice`]).
     pub fn check(&self) {
         assert!(self.previous.as_ref() != Some(&self.current), "nobody can go back to the same one");
@@ -399,8 +404,8 @@ impl Cores {
 
     /// Whether there is another core that the user can go back to.
     pub fn has_previous(&self) -> bool {
-        let previous = self.choice().ok().flatten().and_then(|choice| choice.previous);
-        previous.is_some_and(|previous| self.program(previous, CORE).is_file())
+        let choice = self.choice().ok().flatten();
+        choice.is_some_and(|choice| choice.leads_back_to().is_some_and(|version| self.program(version, CORE).is_file()))
     }
 }
 

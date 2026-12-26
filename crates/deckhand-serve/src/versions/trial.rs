@@ -158,7 +158,9 @@ mod tests {
                     assert!(damaged == 0 || version == before.current || is_whole(&now.choice.current) || now.choice.current == version, "what is damaged isn't started");
                 }
                 Act::UsePrevious(from) => {
-                    now.choice = after_use_previous(before, from).ok()?;
+                    let after = after_use_previous(before, from).ok();
+                    assert!(from.is_some() || after.as_ref().map(|after| after.on_trial().unwrap_or(&after.current)) == before.leads_back_to(), "that one is offered");
+                    now.choice = after?;
                     if from.is_some() {
                         assert!(after_use_previous(&now.choice, from).is_err(), "two who ask at once don't undo each other");
                     }

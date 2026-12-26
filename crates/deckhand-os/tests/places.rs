@@ -302,15 +302,24 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
     refused("a folder");
     fs::remove_dir(&chosen).unwrap();
 
-    // whether there is one to go back to
+    // whether the user can go back: from the one on trial to the current one, to one that has failed once more, else to the one before
     for version in [ONE, TWO] {
         let program = cores.program(version, CORE);
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(program, "").unwrap();
     }
-    for (current, previous, has) in [(TWO, ONE, true), (TWO, THREE, false)] {
-        choose(&cores, FIRST, &[&to(current), &to(previous)]);
-        assert_eq!(cores.has_previous(), has, "{current} {previous}");
+    let (one, two) = (to(ONE), to(TWO));
+    for (links, has) in [
+        ([&two, &one, "", "", "", ""], true),
+        ([&two, &three, "", "", "", ""], false),
+        ([&one, "", "", &two, "", ""], true),
+        ([&two, &three, "", "", &one, ""], true),
+        ([&three, "", "", &one, "", ""], false),
+        ([&one, "", "", "", "", &two], true),
+        ([&one, &two, "", "", "", &three], false),
+    ] {
+        choose(&cores, FIRST, &links);
+        assert_eq!(cores.has_previous(), has, "{links:?}");
     }
 
     // behind a link in a folder's place there is nothing to read

@@ -405,7 +405,13 @@ impl Seen {
             Works => {
                 self.works = !self.works;
                 self.is_known = self.works;
-                if self.works { self.seat.turn_begins("a loop") } else { self.seat.turn_ends() }
+                if self.works {
+                    self.seat.turn_begins("a loop")
+                } else {
+                    self.seat.turn_ends()
+                }
+                // (as with `Submits`: what the program reads next is later than this)
+                self.rests(Duration::from_millis(1));
             }
             Mode => {
                 self.has_mode = !self.has_mode;

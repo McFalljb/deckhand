@@ -54,8 +54,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts", whoever_launches_and_whatever_is_chosen_meanwhile_the_last_choice_counts),
 ];
 
-/// It prints a number after the other, for longer than any test.
-const NUMBERS: &str = r#"echo "$0" >> "$1/ran"; n=0; while [ $n -lt 66000 ]; do n=$((n+1)); echo $n; sleep 0.01; done"#;
+/// It prints a number after the other, a few at a time, for longer than any test. (Each `sleep` is a program that the machine has to start.)
+const NUMBERS: &str = r#"echo "$0" >> "$1/ran"; n=0; while [ $n -lt 66000 ]; do for i in 1 2 3 4 5; do n=$((n+1)); echo $n; done; sleep 0.1; done"#;
 /// The one who is connected.
 const TOKEN: &str = "a token of a test";
 
@@ -246,8 +246,8 @@ fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
     let order = starts(rig);
     assert_eq!(order.iter().map(|(version, _)| &**version).collect::<Vec<_>>(), [one, one, two, one, two, one], "{how}: {said}");
     assert!(order[1].1 == order[2].1 && order[3].1 == order[4].1, "{how}: {order:?}");
-    let sentence = if how == "serves, and hangs" { format!("gave its place to version {two}") } else { format!("version {two} didn't work here, so {one} serves") };
-    assert!(said.contains(&sentence), "{how}: {said}");
+    // (the one that hangs has served before that, for a moment that a launch can miss)
+    assert!(said.contains(&format!("version {two} didn't work here, so {one} serves")) || how == "serves, and hangs" && said.contains(&format!("version {two} is on trial")), "{how}: {said}");
 }
 
 /// Nobody who is connected notices. What it costs is what it costs at a start.

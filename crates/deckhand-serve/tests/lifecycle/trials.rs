@@ -536,13 +536,14 @@ fn a_holder_started_by_the_core_before_is_still_reaped() {
     assert_eq!((rig.core(), serves(&rig)), (core, some(&two)));
 }
 
-/// Before every other step from this one of the current core on, until the other one serves and has ended, when it was tried so often before.
+/// Before a step of the current core, until the other one serves and has ended. `tries`: how often that was tried before. The first chance has
+/// every other step and the last one those between them, since each of these rounds starts five programs or more.
 #[cfg(target_os = "linux")]
-pub fn killed_at_any_step_on_trial(tries: u8, first: usize) {
+pub fn killed_at_any_step_on_trial(tries: u8) {
     let (rig, one, two) = with_two();
     let program = rig.cores().program(places::CURRENT, places::CORE);
     let choice = |tries| Choice { current: one.clone(), previous: None, turned_away: None, trial: Some(Trial { version: two.clone(), tries }) };
-    let (mut step, mut kills, mut counted) = (first, 0, 0);
+    let (mut step, mut kills, mut counted) = (usize::from(tries), 0, 0);
     loop {
         assert!(step < 400, "it never comes to its end");
         while rig.trial() != tried(&two, 0) {

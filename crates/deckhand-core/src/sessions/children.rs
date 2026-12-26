@@ -291,7 +291,9 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
         }
         model::News::Activity(activity::News::Changed { agent, .. }) if row(cx.model, *agent).is_some() => {
             counts(cx, *agent);
-            lets_go(cx, *agent);
+            // (all that have ended: once the first of several is forgotten, `harness` knows none of their programs any more)
+            let all: Vec<_> = cx.model.sessions.children.iter().map(|(agent, _)| *agent).collect();
+            all.into_iter().for_each(|agent| lets_go(cx, agent));
         }
         model::News::Activity(activity::News::Saw { agent, .. }) => results::comes(cx, *agent),
         model::News::Activity(activity::News::Apart(agent)) => {

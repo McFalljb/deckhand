@@ -753,3 +753,9 @@ proptest! {
         any_order(&steps);
     }
 }
+/// Two that are just starting, and whoever wants them begins another conversation.
+#[test]
+fn whoever_begins_anew_takes_along_those_that_are_starting() {
+    let reads = |which| (Goes::Child { writes: false, keyed: false }, which);
+    any_order(&[reads(60), reads(4), (Goes::Any(Now::Turn(false)), 68), (Goes::Any(Now::Looks), 0), (Goes::Clears, 132)]);
+}

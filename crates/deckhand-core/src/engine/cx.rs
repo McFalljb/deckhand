@@ -129,7 +129,7 @@ pub(super) struct ForHolder {
 
 /// What a client is told, beside its views.
 pub(super) enum ForClient {
-    Message(CoreMessage),
+    Message(Box<CoreMessage>),
     /// Of a terminal, as it is on the wire.
     Frame(Vec<u8>),
 }
@@ -293,7 +293,7 @@ impl Cx<'_> {
         let who = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref());
         assert!(!message.is_for_window() || matches!(who, None | Some(Caller::UserHere {})), "{who:?} is sent something of the apps in this machine's window");
         assert!(!matches!(who, Some(Caller::App { .. })), "an app is sent lines of its own protocol, and nothing else");
-        self.turn.to_clients.push((link, ForClient::Message(message)));
+        self.turn.to_clients.push((link, ForClient::Message(Box::new(message))));
     }
     /// A frame of a terminal for one client, behind all that this unit has said to it before. Only `terminal` can call this, and
     /// only if the link `flows`: so no link ever has more of them than its limit and one frame.

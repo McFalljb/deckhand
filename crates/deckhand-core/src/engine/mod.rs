@@ -787,7 +787,7 @@ impl Core {
         self.show();
         for (link, what) in turn.to_clients {
             match what {
-                ForClient::Message(message) => self.send(link, message),
+                ForClient::Message(message) => self.send(link, *message),
                 // (whoever may nothing any more is shown nothing. A link that is over doesn't take it, and is told why already)
                 ForClient::Frame(frame) => _ = self.model.engine.links.get(&link).is_some_and(|it| it.caller.is_some()).then(|| self.io.frame(link, frame)),
             }

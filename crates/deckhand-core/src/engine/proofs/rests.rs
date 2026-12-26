@@ -81,6 +81,27 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
         assert!(desk.core.next_deadline().is_none(), "{what}: it is said once");
     }
 }
+/// Of a program that no holder will ever say anything of, a core can only wait for the user. It does nothing meanwhile, and rests.
+#[test]
+fn what_nobody_will_ever_know_keeps_no_core() {
+    let mut desk = Desk::new();
+    desk.attaches();
+    let mut child = None;
+    desk.does(|cx| {
+        launch::users_environment(cx, [("HOME".to_string(), HOME.to_string())].into());
+        let plan = launch::LaunchPlan { speaks: None, ..probe::plan(launch::Speaker::Script) };
+        child = Some(probe::launch(cx, "child.1", plan).unwrap());
+    });
+    desk.does(|cx| _ = probe::closes(cx, "child.1"));
+    desk.holder_dies();
+    desk.attaches();
+    assert_eq!(launch::may_run(desk.model(), child.unwrap()), launch::MayRun::NobodyKnows);
+    let begun = desk.there.0.borrow().trail.len();
+    desk.later(REST - Duration::from_secs(1));
+    assert_eq!((desk.core.ending(), desk.there.0.borrow().trail.len()), (None, begun));
+    desk.later(Duration::from_secs(1));
+    assert_eq!(desk.core.ending(), Some(Ending::Rest));
+}
 
 /// Whoever has asked hears that it is done, and then the window is told to close. Nobody else hears a word, and with a signal
 /// nobody does: whoever loses a link comes back.

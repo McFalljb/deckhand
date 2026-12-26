@@ -42,7 +42,7 @@ use crate::{
     },
     launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
     model::{
-        Domain, News as AnyNews,
+        Domain, Model, News as AnyNews,
         place::Place,
         rows::{Rows, state},
     },
@@ -170,6 +170,10 @@ pub fn closes(cx: &mut Cx<'_>, row: &str) -> bool {
     let Some(child) = cx.model.probe.rows.remove(&row.into()) else { return false };
     launch::let_go(cx, ChildKey::new(child.parse().unwrap()).unwrap());
     true
+}
+/// Of whom this core has said that there is no program any more.
+pub fn gone(model: &Model) -> impl Iterator<Item = ChildKey> {
+    model.probe.live("gone").unwrap_or_default().lines().map(|child| ChildKey::new(child.parse().unwrap()).unwrap())
 }
 /// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs,
 /// and only then. With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is

@@ -372,6 +372,11 @@ pub fn by_line(command: CommandName) -> bool {
     row(command).effect != Effect::Programs
 }
 
+/// Whether this one of the two takes a line of this command.
+pub fn takes(tool: Tool, command: CommandName) -> bool {
+    by_line(command) && (tool == Tool::Run || command.entry().is_some_and(|entry| entry.does == Does::Reads))
+}
+
 /// What came of a call: the command to send, as the calling agent. Only for what isn't the harness's own.
 pub fn call(tool: Tool, given: Given, edge: &impl Edge) -> Result<Called, Refusal> {
     match tool {
@@ -388,7 +393,7 @@ pub fn call(tool: Tool, given: Given, edge: &impl Edge) -> Result<Called, Refusa
 /// on here as it does there.
 pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Result<Called, Refusal> {
     let typed = given::split(line)?;
-    let Some((named, rest)) = given::find(&typed) else {
+    let Some((named, rest)) = given::found(&typed) else {
         return Err(given::no_command(&typed, |named| edge.reader().says(Names::Named(named), &[]).is_some()));
     };
     let refuse = |code, why: &str| Err(Refusal::new(code, format!("`{}` {why}", names::line(named, ""))));
@@ -398,13 +403,12 @@ pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Re
     if !by_line(command) {
         return refuse(ErrorCode::UserOnly, "starts a program, and your shell is off.");
     }
-    let entry = command.entry().expect("`find` knows only those with one");
-    if tool == Tool::Read && entry.does != Does::Reads {
+    if !takes(tool, command) {
         // (only for whoever may use the command, as every text that names one)
         let other = edge.reader().says(Names::Named(named), &[]).map_or(String::new(), |how| format!(" Use {how}."));
         return refuse(ErrorCode::BadArguments, &format!("changes something, and this tool only reads.{other}"));
     }
-    given::called(command, rest, &WithInput { edge, input })
+    given::called(command, &rest, &WithInput { edge, input })
 }
 
 /// The same place, for a line in a tool call: with the text that came along as the standard input.

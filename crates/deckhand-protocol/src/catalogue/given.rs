@@ -4,7 +4,7 @@
 //! | Step | Function |
 //! |---|---|
 //! | a line into its words, where no shell did it | [`split`] |
-//! | the words into a command and what is left of them | [`find`] |
+//! | the words into a command and what is left of them | [`find`], or [`found`] with what may stand before them |
 //! | the rest into arguments by their names | [`words`], or [`line`] for the CLI, which takes a few of its own with every command |
 //! | the arguments, from there or from a tool call, into the command | [`command`] |
 //! | the last two in one, for whoever also shows the answer | [`called`], [`call`] |
@@ -193,6 +193,13 @@ pub fn find(typed: &[String]) -> Option<(Named, &[String])> {
     })
 }
 
+/// The same for a whole line. `--json` can stand before the command, too, and means the same there.
+pub fn found(typed: &[String]) -> Option<(Named, Vec<String>)> {
+    let typed = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed);
+    let (before, typed) = typed.split_at(typed.iter().take_while(|word| word.split('=').next() == Some("--json")).count());
+    find(typed).map(|(named, rest)| (named, [before, rest].concat()))
+}
+
 fn arg_of<'a>(args: &'a [Arg], name: &str) -> Option<&'a Arg> {
     let named = |name: &str| args.iter().find(|arg| arg.name == name);
     named(name).or_else(|| ALIASES.iter().find(|(alias, _)| *alias == name).and_then(|(_, name)| named(name)))
@@ -209,7 +216,7 @@ fn no_such(args: &[Arg], name: &str, reader: Reader<'_>) -> Refusal {
 /// `browser read`. What stands behind the first two words isn't repeated: it can be anything. `may`: what isn't theirs isn't
 /// what they meant.
 pub fn no_command(typed: &[String], may: impl Fn(Named) -> bool) -> Refusal {
-    let typed: Vec<_> = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed).iter().take_while(|word| !word.starts_with('-')).cloned().collect();
+    let typed: Vec<_> = typed.strip_prefix(&["deckhand".to_string()]).unwrap_or(typed).iter().skip_while(|word| word.starts_with('-')).take_while(|word| !word.starts_with('-')).cloned().collect();
     let near = |named: Named| {
         let words = named.words();
         let each = words.split(' ').enumerate().map(|(i, word)| apart(&typed.get(i)?.to_lowercase(), word));
@@ -420,8 +427,13 @@ pub struct Called {
 pub fn called(name: CommandName, typed: &[String], edge: &impl Edge) -> Result<Called, Refusal> {
     let entry = name.entry().expect("only such a command is found");
     let line = line(entry.args, typed, edge)?;
-    if line.rest.is_some() && entry.does != Does::Reads {
-        return Err(bad(format!("`--rest` is for the next page of an answer, and `deckhand {}` would do it all again.", name.words())));
+    let has_no_next_page = match entry {
+        Entry { does: Does::Reads, confirms: None, .. } => None,
+        Entry { does: Does::Reads, .. } => Some("gives all of its answer at once"),
+        _ => Some("would do it all again"),
+    };
+    if let Some(why) = has_no_next_page.filter(|_| line.rest.is_some()) {
+        return Err(bad(format!("`--rest` is for the next page of an answer, and `deckhand {}` {why}.", name.words())));
     }
     let command = if line.help { None } else { Some(command(name, line.given.clone(), edge)?) };
     Ok(Called { name, line, command })

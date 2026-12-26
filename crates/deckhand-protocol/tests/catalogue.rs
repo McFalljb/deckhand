@@ -108,6 +108,7 @@ fn a_mistake_in_an_entry_is_found() {
         ("a list that grows, and doesn't say so", (check(BrowserConsole, &Entry { goes_on: GoesOn::After, ..entry(BrowserConsole) }), "by its type as Some(AfterAndNext)")),
         ("one that goes on, and has no way to ask for that", (check(BrowserClick, &Entry { goes_on: GoesOn::After, ..click }), "its list goes on as After")),
         ("something said about what isn't in the answer", (check(BrowserClick, &Entry { then: Some(("page.opened", "It is open.")), ..click }), "something is said if `page.opened` is yes")),
+        ("rows that are confirmed by what they haven't", (check(Wait, &Entry { confirms: Some(("news", "at_last")), ..entry(Wait) }), "counts by `at_last` of the rows of `news`")),
     ] {
         assert!(found.0.iter().any(|problem| problem.contains(found.1)), "{planted}: {:?}", found.0);
     }

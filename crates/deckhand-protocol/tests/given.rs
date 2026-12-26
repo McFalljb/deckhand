@@ -483,6 +483,12 @@ fn the_tools_take_what_the_command_line_takes_with_any_command() {
     assert!(line(Tool::Read, "deckhand browser tabs --json").unwrap().line.json);
     let twice = line(Tool::Run, "deckhand tab close tab_7 --rest x").unwrap_err();
     assert!(twice.code() == ErrorCode::BadArguments && twice.message().contains("would do it all again"), "{twice:?}");
+    // What was read of it is confirmed, so nobody begins behind something that they haven't seen.
+    let unseen = line(Tool::Read, "deckhand wait --rest running").unwrap_err();
+    assert!(unseen.code() == ErrorCode::BadArguments && unseen.message().contains("gives all of its answer at once"), "{unseen:?}");
+    // It means the same before the command as behind it, and what isn't one is still told what is near.
+    assert_eq!(line(Tool::Run, "deckhand --json tab close tab_7").unwrap(), line(Tool::Run, "tab close tab_7 --json").unwrap());
+    assert!(line(Tool::Run, "--json tab clsoe tab_7").unwrap_err().message().contains("tab close"));
 }
 
 /// What it says it takes is what it does take, as far as a type can say it.

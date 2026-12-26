@@ -259,13 +259,17 @@ impl Rig {
             let over = Over(&is_over);
             let looks = scope.spawn(|| {
                 let (mut most, mut looks) = ([0; 2], 0);
-                while !is_over.load(Ordering::Relaxed) {
+                loop {
+                    // (one more look when it is over, at what is there then)
+                    let is_last = is_over.load(Ordering::Relaxed);
                     let all = fs::read_to_string("/proc/net/unix").unwrap();
                     most = std::array::from_fn(|n| count(&all, &listeners[n]).max(most[n]));
                     looks += 1;
+                    if is_last {
+                        return (most, looks);
+                    }
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                (most, looks)
             });
             let done = what();
             drop(over);

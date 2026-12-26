@@ -78,14 +78,17 @@ fn watches<T>(rig: &Rig, what: impl FnOnce() -> T) -> T {
         let begins = choice();
         let looks = scope.spawn(|| {
             let mut last = begins;
-            while !is_over.load(Ordering::Relaxed) {
+            loop {
+                let is_last = is_over.load(Ordering::Relaxed);
                 let now = choice();
                 now.check();
                 assert!(may_follow(&last, &now), "{last:?}\n{now:?}");
                 last = now;
+                if is_last {
+                    return last;
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            last
         });
         #[cfg(target_os = "linux")]
         let done = rig.never_two(what);

@@ -559,6 +559,7 @@ fn an_agent_starts_again_only_when_its_old_program_is_gone() {
 
     assert_eq!(desk.tries(|cx| restarts(cx, &it, &saw(2, &it))), Ok(Some(old)));
     assert_eq!(may(&mut desk, &it), Some(ErrorCode::Busy), "it was told to end, and hasn't yet");
+    assert_ne!(can(desk.model(), agent(1), &Do::Interrupt), Can::Yes, "whatever it is told now is lost");
     desk.later(Duration::ZERO);
     desk.works("End(");
     desk.holder(|holder| vec![holder.says(old)]);
@@ -702,11 +703,17 @@ fn agreement_about_a_silent_program_is_not_about_its_replacement() {
     let silent = |n, talk| Wish { harness: "silent".parse().unwrap(), ..wish(n, talk) };
     let old = runs(&mut desk, &silent(1, Talk::New));
     let it = silent(2, goes_on("one"));
-    let before = warns(desk.model(), &it).unwrap();
+    let (before, agreed) = (warns(desk.model(), &it).unwrap(), agree(&desk, &it));
+    assert_eq!(may(&mut desk, &agreed), None);
+    // Nor is it about another one that comes beside it.
+    let beside = runs(&mut desk, &silent(3, Talk::New));
+    assert_eq!(may(&mut desk, &agreed), Some(ErrorCode::Busy));
+    ends(&mut desk, beside);
     ends(&mut desk, old);
     let new = runs(&mut desk, &silent(1, Talk::New));
     assert_ne!(old, new);
     assert_ne!(before, warns(desk.model(), &it).unwrap());
+    assert_eq!(may(&mut desk, &agreed), Some(ErrorCode::Busy));
 }
 
 #[test]

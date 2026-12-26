@@ -1,0 +1,184 @@
+//! Jobs: their notes, and for each what `jobs/<id>/` says of it: when it is due, what its runs came to, what they handed on.
+//!
+//! The core can have ended between any two of these files. So each is told as it is, and none is made to fit another.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use deckhand_files::parsers::frontmatter::{self, BlankFirst, Split, Value};
+use deckhand_files::read::Links;
+
+use super::fields::{At, stored};
+use super::{Entry, Folder, Found, Here, Kind, Lost, MIB, Not, Unread, bytes, each, folder_names, here, is_folder, json_at, text};
+
+const KIND: Kind = Kind { links: Links::Follow, most: MIB, version: None };
+
+/// A Markdown file in the folder of jobs. v2 uses it where it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    /// It names the job. The file's name doesn't.
+    pub id: String,
+    pub is_enabled: bool,
+    pub text: String,
+}
+
+/// `folder`: the one that the workspace names.
+pub fn notes(folder: &Path) -> Found<Folder<Note>> {
+    let Here { it: files, lost, left } = each(folder, |name| name.ends_with(".md") && !name.starts_with('.'), |file, at| Ok(note(text(bytes(file, Links::Refuse, 256 << 10)?)?, at)))?;
+    Ok(Here { it: Folder { path: folder.into(), files }, lost, left })
+}
+
+fn note(text: String, at: &mut At) -> Note {
+    let front = if let Split::Closed { front, .. } = frontmatter::split(&text, BlankFirst::Block) {
+        frontmatter::parse_flat(front).map_err(|why| why.to_string())
+    } else {
+        Err("it has no frontmatter".into())
+    };
+    let mut fields: BTreeMap<_, _> = front.unwrap_or_else(|why| (at.lose(why), vec![]).1).into_iter().collect();
+    let mut word = |key| if let Some(Value::Text(word)) = fields.remove(key) { word } else { String::new() };
+    let (id, enabled) = (word("id"), word("enabled"));
+    if id.is_empty() {
+        at.lose("it names no id");
+    }
+    if !matches!(&*enabled, "" | "true" | "false") {
+        at.lose("enabled isn't true or false");
+    }
+    Note { id, is_enabled: enabled == "true", text }
+}
+
+/// What v1 knows of a job. Its note may be gone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    pub state: Found<State>,
+    pub runs: Found<Vec<Entry<Run>>>,
+}
+
+stored! {
+    struct State {
+        /// In seconds since 1970, as every time here. 0: none.
+        next_due: i64,
+        last_end: i64,
+        /// When a job that runs once was due. That time is used up, also if it was skipped.
+        last_at: i64,
+        failures: i64,
+        paused: bool,
+        paused_why: String,
+        last_status: String,
+        last_headline: String,
+        last_run: String,
+        skip_reason: String,
+        skip_count: i64,
+        /// SHA-256 of what its script said last.
+        script_hash: String,
+        recent: Vec<String>,
+        needs_you: Vec<String>,
+        needs_you_handled: bool,
+        opened: Vec<Opened>,
+        /// The conversation of Pi's that has each item that was handed on, by the item's key in small letters.
+        handoff_open: BTreeMap<String, String>,
+    }
+    struct Opened {
+        kind: String,
+        pi_session_id: String,
+        cwd: String,
+    }
+    /// `meta.json`, which a run gets when it has ended.
+    struct Outcome {
+        job: String,
+        status: String,
+        scheduled_at: i64,
+        started: i64,
+        ended: i64,
+        exit: i64,
+        /// In dollars.
+        cost: f64,
+        turns: i64,
+        tokens: i64,
+        no_summary: bool,
+        delivered: bool,
+        read: bool,
+        headline: String,
+        needs_you: Vec<String>,
+        blocked: Vec<Blocked>,
+        opened: Vec<Opened>,
+        handoff: Vec<Handed>,
+        steps: Vec<Step>,
+    }
+    struct Blocked {
+        tool: String,
+        command: String,
+        cwd: String,
+        sha256: String,
+    }
+    struct Handed {
+        key: String,
+        status: String,
+        folder: String,
+        reason: String,
+        detail: String,
+        pi_session_id: String,
+    }
+    struct Step {
+        kind: String,
+        name: String,
+        status: String,
+        seconds: i64,
+    }
+}
+
+/// A folder in `runs/`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    /// Missing: it hadn't ended when Deckhand did. Nobody can tell what it did or cost.
+    pub outcome: Found<Outcome>,
+    /// The files in it, which say how far it came.
+    pub files: Vec<String>,
+    /// The items for which it wrote a file to hand on.
+    pub handed: Vec<String>,
+}
+
+/// Every folder in `jobs/`, by its name, which is the job's id.
+pub fn read(data: &Path) -> Found<Vec<Entry<Job>>> {
+    each_folder(&data.join("jobs"), |folder, _| Ok(Job { state: state(&folder.join("state.json")), runs: each_folder(&folder.join("runs"), run) }))
+}
+
+fn each_folder<T>(folder: &Path, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
+    each(folder, |name| is_folder(&folder.join(name)), one)
+}
+
+fn state(file: &Path) -> Found<State> {
+    here(|at| {
+        let mut state: State = json_at(file, KIND, at)?;
+        let mut open = BTreeMap::new();
+        for (key, session) in std::mem::take(&mut state.handoff_open) {
+            if let Some(other) = open.insert(key.to_ascii_lowercase(), session) {
+                at.within(format_args!(".handoff_open.{key}"), |at| at.lose(format_args!("it is there twice, also with {other}")));
+            }
+        }
+        state.handoff_open = open;
+        Ok(state)
+    })
+}
+
+fn run(folder: &Path, at: &mut At) -> Result<Run, Not> {
+    let handed = folder_names(&folder.join("handoff"), at).or_else(|why| if why == Not::Missing { Ok(vec![]) } else { Err(why) })?;
+    Ok(Run { outcome: here(|at| json_at(&folder.join("meta.json"), KIND, at)), files: folder_names(folder, at)?, handed })
+}
+
+impl Unread for Note {}
+impl Unread for State {}
+impl Unread for Outcome {}
+impl Unread for Job {
+    fn unread(&self, name: &str, to: &mut Vec<Lost>) {
+        self.state.unread(&format!("{name}/state.json"), to);
+        self.runs.unread(&format!("{name}/runs"), to);
+    }
+}
+impl Unread for Run {
+    fn unread(&self, name: &str, to: &mut Vec<Lost>) {
+        self.outcome.unread(&format!("{name}/meta.json"), to);
+        if self.outcome == Err(Not::Missing) {
+            to.push(Lost { what: name.into(), why: "it hadn't ended when Deckhand did, so nobody knows what it did or cost".into() });
+        }
+    }
+}

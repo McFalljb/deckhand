@@ -1,7 +1,8 @@
 // Atlas's pages, and which page is over which. (What draws them: jobs.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { add, answers, Atlas, atlas, begin, cancel, choose, command, control, CORE, cx, desk, draw, end, everything, focused, go, isClosed, job, jobs, Jobs, last, modal, named, notes, NOW, open, page, panel, press, read, rig, row, rows, sameIdTwice, sameStateTwice, sent, Services, services, settle, setUi, slice, state, store, TABS, take, texts, toasts, VIEWS } from "./jobs";
+import { add, answers, Atlas, atlas, begin, cancel, choose, command, control, CORE, cx, desk, draw, end, everything, focused, go, isClosed, job, jobs, Jobs, modal, named, notes, NOW, open, page, panel, press, read, rig, row, rows, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, state, store, TABS, take, texts, toasts, VIEWS } from "./jobs";
+import { last } from "./load";
 beforeEach(begin);
 afterEach(end);
 

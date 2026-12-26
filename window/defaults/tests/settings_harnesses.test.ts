@@ -1,7 +1,7 @@
 // Settings: the harnesses, a project, Atlas. (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { accounts, at, begin, changes, choose, chosen, command, copied, CORE, cx, does, draw, field, fill, flip, focus, folder, harness, ids, inProject, last, made, named, onScreen, open, overlay, press, ran, rig, sent, settings, Settings, settle, start, sure, update, view } from "./settings";
+import { all, last, made } from "./load";
+import { accounts, at, begin, changes, choose, chosen, command, copied, CORE, cx, does, draw, field, fill, flip, focus, folder, harness, ids, inProject, named, onScreen, open, overlay, press, ran, rig, sent, Settings, settings, settle, start, sure, update, view } from "./settings";
 beforeEach(begin);
 
 describe("what is changed", () => {

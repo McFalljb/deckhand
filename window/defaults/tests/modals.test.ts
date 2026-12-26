@@ -2,8 +2,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all } from "./load";
-import { act, answers, button, cards, change, click, COMMANDS, createDeckhandStore, cx, draw, escape, flags, FOCUS, focus, groupOf, ICONS, last, made, messageTo, Modals, named, open, opened, panel, pick, press, pressable, ran, read, refusalOf, REFUSED, rev, rig, ROOT, rows, sent, session, sessionRefusal, settled, setUi, show, spanOf, state, STATES, store, submit, takersOf, texts, timers, TITLES, toasts, top, until, watching, WIDTHS } from "./modals";
+import { all, last, made, ROOT, STATES } from "./load";
+import { act, answers, button, cards, change, click, COMMANDS, createDeckhandStore, cx, draw, escape, flags, focus, FOCUS, groupOf, ICONS, messageTo, Modals, named, open, opened, panel, pick, press, pressable, ran, read, refusalOf, REFUSED, rev, rig, rows, sent, session, sessionRefusal, settled, setUi, show, spanOf, state, store, submit, takersOf, texts, timers, TITLES, toasts, top, until, watching, WIDTHS } from "./modals";
 test("the panel is over the work, before the pages that cover it, and its scripts keep to the kit", () => {
   expect(JSON.parse(read("panels/modals/panel.json"))).toEqual({ slot: "overlays", order: 25 });
   const files = readdirSync(`${ROOT}panels/modals`).filter((file) => file.endsWith(".js"));

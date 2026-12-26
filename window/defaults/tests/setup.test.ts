@@ -1,7 +1,7 @@
 // The setup checklist (panels/overlays/setup.js). (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { begin, changes, command, copied, CORE, cx, dismiss, does, failed, focus, folder, harness, held, ids, last, named, now, open, Overlays, press, read, replies, rig, sent, settings, settle, setUi, start, state, timers, update, view } from "./settings";
+import { all, last } from "./load";
+import { begin, changes, command, copied, CORE, cx, dismiss, does, failed, focus, folder, harness, held, ids, named, now, open, Overlays, press, read, replies, rig, sent, settings, settle, setUi, start, state, timers, update, view } from "./settings";
 beforeEach(begin);
 
 describe("the setup checklist", () => {

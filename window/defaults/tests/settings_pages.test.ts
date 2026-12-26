@@ -1,7 +1,7 @@
 // Settings: appearance, editor, files, sessions, notifications. (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { begin, card, cards, changes, choose, chosen, copied, CORE, cx, does, draw, escape, field, fill, flip, folder, hold, ids, last, measured, named, now, open, press, ran, read, replies, rig, select, sent, settings, settle, setUi, toasts, update, view } from "./settings";
+import { all, last } from "./load";
+import { begin, card, cards, changes, choose, chosen, copied, CORE, cx, does, draw, escape, field, fill, flip, folder, hold, ids, measured, named, now, open, press, ran, read, replies, rig, select, sent, settings, settle, setUi, toasts, update, view } from "./settings";
 beforeEach(begin);
 
 describe("what is changed", () => {

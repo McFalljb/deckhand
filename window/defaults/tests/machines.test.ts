@@ -1,6 +1,7 @@
 // The dialog of the machines. (What draws them: modals.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { act, answers, button, cards, change, draw, escape, flags, focus, last, named, open, opened, panel, press, pressable, sent, session, settled, setUi, show, submit, texts, toasts, top } from "./modals";
+import { act, answers, button, cards, change, draw, escape, flags, focus, named, open, opened, panel, press, pressable, sent, session, settled, setUi, show, submit, texts, toasts, top } from "./modals";
+import { last } from "./load";
 // ---- the machines ----
 
 describe("the machines", () => {

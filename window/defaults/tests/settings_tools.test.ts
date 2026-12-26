@@ -1,7 +1,7 @@
 // Settings: skills, subagents and MCP servers. (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { at, begin, changes, CHATS, chosen, command, copied, CORE, cx, does, draw, EDIT, failed, field, fill, harness, hold, ids, last, made, named, open, overlay, press, PROFILE, profileChange, question, read, REPLIES, replies, rig, SCENES, scope, sent, settings, settle, shell, start, sure, TABS, toasts, tool, update, view } from "./settings";
+import { all, last, made } from "./load";
+import { at, begin, changes, CHATS, chosen, command, copied, CORE, cx, does, draw, EDIT, failed, field, fill, harness, hold, ids, named, open, overlay, press, PROFILE, profileChange, question, read, replies, REPLIES, rig, SCENES, scope, sent, settings, settle, shell, start, sure, TABS, toasts, tool, update, view } from "./settings";
 beforeEach(begin);
 
 describe("what is changed", () => {

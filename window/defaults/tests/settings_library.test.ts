@@ -1,7 +1,7 @@
 // Settings: the library, the instructions and the setups. (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all, load } from "./load";
-import { at, begin, card, changes, CHATS, choose, chosen, copied, CORE, cx, does, draw, escape, failed, field, fill, flip, focus, harness, hold, ids, KINDS, last, made, named, now, onScreen, open, press, read, REPLIES, replies, rig, save, scope, sent, settings, Settings, settle, setUi, shell, start, state, TABS, toasts, tool, TWO, update, view } from "./settings";
+import { all, last, load, made } from "./load";
+import { at, begin, card, changes, CHATS, choose, chosen, copied, CORE, cx, does, draw, escape, failed, field, fill, flip, focus, harness, hold, ids, KINDS, named, now, onScreen, open, press, read, replies, REPLIES, rig, save, scope, sent, Settings, settings, settle, setUi, shell, start, state, TABS, toasts, tool, TWO, update, view } from "./settings";
 beforeEach(begin);
 
 describe("what is changed", () => {

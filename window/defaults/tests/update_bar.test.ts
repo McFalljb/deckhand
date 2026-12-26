@@ -1,7 +1,7 @@
 // The update bar, and the status bar beside it. (What draws them: inspector.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { badIcons, begin, change, control, draw, element, ids, last, named, open, panel, press, ran, read, REPO, rig, ROOT, said, sends, StatusBar, told, UpdateBar } from "./inspector";
+import { all, last, ROOT } from "./load";
+import { badIcons, begin, change, control, draw, element, ids, named, open, panel, press, ran, read, REPO, rig, said, sends, StatusBar, told, UpdateBar } from "./inspector";
 beforeEach(begin);
 
 describe("the update bar", () => {

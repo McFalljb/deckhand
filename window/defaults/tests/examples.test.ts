@@ -2,8 +2,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
-import { asked, begin, button, change, COMPONENTS, cx, draw, elements, EXAMPLES, files, handler, last, make, manifest, mod, Mods, named, of, open, press, read, rig, row, rows, said, settle, shown, start, turn, views, watch, worker } from "./mods";
+import { all, COMPONENTS, last, load } from "./load";
+import { asked, begin, button, change, cx, draw, elements, EXAMPLES, files, handler, make, manifest, mod, Mods, named, of, open, press, read, rig, row, rows, said, settle, shown, start, turn, views, watch, worker } from "./mods";
 beforeEach(begin);
 
 // ---- the example mods ----

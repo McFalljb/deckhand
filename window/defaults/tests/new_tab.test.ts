@@ -1,7 +1,7 @@
 // The project's apps, in the list of new tabs. (What draws them: work.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { answers, begin, button, cx, draw, end, label, last, named, offered, pick, press, put, putSession, rig, settle, submit, tab, toasted, took, work } from "./work";
+import { all, last } from "./load";
+import { answers, begin, button, cx, draw, end, label, named, offered, pick, press, put, putSession, rig, settle, submit, tab, toasted, took, work } from "./work";
 beforeEach(begin);
 afterEach(end);
 

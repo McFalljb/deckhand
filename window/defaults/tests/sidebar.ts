@@ -5,17 +5,14 @@
 
 import { test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const LANE = ["sidebar", "dry_dock", "status_bar"];
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 export const UI = read("types/deckhand-ui.d.ts");
 export const API = read("types/deckhand.d.ts");
-export const COMPONENTS = [...UI.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-export const STATES = [...UI.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
 /** What the types say a component does not have. The last three they allow, and the runtime does not. */
 export const REFUSED = new Map([...UI.matchAll(/export type (\w+)Element = [^\n]*\{\n([\s\S]*?)\n  \};?/g)].map(([, name, body]) => [name, new Set([...body.matchAll(/^    (\w+)\(unavailable: never\)/gm)].map(([, method]) => method))]));
@@ -32,9 +29,6 @@ export const LIBRARY = new Set(read("tests/library-icons.txt").split("\n"));
 export const OWN = new Set(readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", "")));
 
 // ---- the runtime ----
-
-export type Call = { name: string; args: any[] };
-export type Drawn = { component: string; args: any[]; calls: Call[] };
 
 /** A handler as the runtime calls it: it takes no more than a plain value for an answer, and a promise is an error. */
 export const guarded = (name: string, handler: any) => (...given: any[]) => {
@@ -140,7 +134,6 @@ store.subscribe((now) => {
 });
 export const setUi = (partial: any) => store.setState((now) => ({ ui: Object.fromEntries(Object.entries({ ...now.ui, ...partial }).filter(([, value]) => value != null)) }));
 
-export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 export const DECKHAND = {
   store,
   setUi,
@@ -178,7 +171,6 @@ export function show(Panel: any) {
 }
 
 export const draw = () => all(panel.render(cx));
-export const last = (one: Drawn, method: string) => one.calls.findLast((call) => call.name === method)?.args[0];
 export const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
 export const button = (id: string) => draw().find((one) => /Button$/.test(one.component) && one.args[0] === id)!;
 export const press = (id: string) => last(button(id), "on_click")({}, cx);

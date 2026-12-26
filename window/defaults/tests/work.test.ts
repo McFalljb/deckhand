@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all } from "./load";
-import { ACTIONS, answers, begin, box, button, type Call, COMMANDS, createDeckhandStore, cx, draw, end, faults, has, HOST, iconOf, IDE, inFront, inIde, items, label, last, made, named, offered, ONE, PANEL, panesOf, pick, press, put, putPanes, putSession, putTab, ran, refreshed, rig, ROOT, run, sent, SESSION, settle, setUi, showSet, SINCE, SPLIT, start, state, statusOf, store, submit, surfaceKindOf, tab, TABLE, TABS, targetsOf, toasted, took, WINDOWS, Work, work, wrong } from "./work";
+import { all, type Call, last, made, ROOT } from "./load";
+import { ACTIONS, answers, begin, box, button, COMMANDS, createDeckhandStore, cx, draw, end, faults, has, HOST, iconOf, IDE, inFront, inIde, items, label, named, offered, ONE, PANEL, panesOf, pick, press, put, putPanes, putSession, putTab, ran, refreshed, rig, run, sent, SESSION, settle, setUi, showSet, SINCE, SPLIT, start, state, statusOf, store, submit, surfaceKindOf, tab, TABLE, TABS, targetsOf, toasted, took, WINDOWS, work, Work, wrong } from "./work";
 beforeEach(begin);
 afterEach(end);
 

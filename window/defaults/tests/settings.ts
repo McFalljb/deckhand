@@ -4,16 +4,12 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const PANEL = `${ROOT}panels/settings`;
 export const FILES = readdirSync(PANEL).filter((name) => name.endsWith(".js"));
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
-export const DECLARED = read("types/deckhand-ui.d.ts");
 export const API = read("types/deckhand.d.ts");
-export const COMPONENTS = [...DECLARED.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-export const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 /** Of each command its arguments, and whether each is needed. */
 export const COMMANDS = new Map([...API.matchAll(/^    "(\w+)": \{(.*)\};$/gm)].map(([, name, args]) => [name, new Map([...args.matchAll(/"(\w+)"(\??):/g)].map(([, arg, optional]) => [arg, !optional]))]));
 export const ACTIONS = new Set([...API.matchAll(/^    \| "(\w+)"/gm)].map(([, id]) => id));
@@ -23,9 +19,6 @@ export const ICONS = new Set([..."arrow-left arrow-right bell blocks book-open b
 export const REGISTRY = [...read("../../src/core/settings_registry.odin").matchAll(/^\t\{id = "(\w+)".* label = "([^"]*)".* kind = \.(\w+)/gm)].map(([, id, label, kind]) => ({ id, label, kind }));
 
 // ---- the stand-ins ----
-
-export type Call = { name: string; args: any[] };
-export type Drawn = { component: string; args: any[]; calls: Call[] };
 
 export function element(component: string, args: any[]): any {
   if (component === "SettingRow" && !args[2]?.drawn) throw new Error(`SettingRow ${args[0]} was given ${args[2]} for its control`); // as the real one
@@ -194,7 +187,6 @@ export async function command(request: any) {
   return reply?.ok === false ? reply : { ok: true, data: reply, created_id: reply?.created_id };
 }
 
-export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 export const WINDOW: Record<string, any> = {
   "gpui-kit": { View: class {}, div: () => element("div", []) },
   "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
@@ -346,7 +338,6 @@ export let view: any;
 export const draw = () => all(view.render(cx));
 export const mounted = (drawn: Drawn[]) => drawn.flatMap((one) => [one.args, ...one.calls.map((call) => call.args)].flat()).filter((given) => STATES.includes(given?.kind));
 export const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
-export const last = (one: Drawn, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 export const ids = () => draw().filter((one) => ["Button", "IconButton", "Switch", "SegmentedControl", "Tabs", "SettingRow"].includes(one.component)).map((one) => one.args[0]);
 
 export async function press(id: string) {

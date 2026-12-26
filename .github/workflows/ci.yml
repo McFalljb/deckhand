@@ -127,7 +127,7 @@ jobs:
     needs: paths
     if: needs.paths.outputs.window == 'true' || needs.paths.outputs.native == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }

@@ -7,14 +7,11 @@ import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync, readdirSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, ROOT } from "./load";
 
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const REPO = `${ROOT}../../`;
 export const EXAMPLES = `${REPO}examples/mods`;
 export const read = (path: string) => readFileSync(path, "utf8");
-export const KIT = read(`${ROOT}types/deckhand-ui.d.ts`);
-export const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
 
 // ---- the core's commands ----
 
@@ -84,9 +81,6 @@ export const handler = (name: string, given: any) => (...args: any[]) => {
     gesture = false;
   }
 };
-
-export type Call = { name: string; args: any[] };
-export type Drawn = { component: string; args: any[]; calls: Call[] };
 
 /** An element: every method is written down and gives it back; `when` runs its branch, as the real one. */
 export const elements = (refused: string[] = []) => (component: string, args: any[]): any => {
@@ -197,7 +191,6 @@ export function start(View: any, slices: any = {}) {
 }
 
 export const draw = () => all(turn.run("draw", () => view.render(cx)));
-export const last = (one: Drawn | undefined, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 export const named = (component: string) => draw().filter((one) => one.component === component);
 export const said = () => draw().flatMap((one) => [...one.args, ...one.calls.filter((call) => call.name !== "when").flatMap((call) => call.args)]).filter((value) => typeof value === "string").join("\n");
 export const button = (id: string) => draw().find((one) => ["Button", "IconButton"].includes(one.component) && one.args[0] === id);

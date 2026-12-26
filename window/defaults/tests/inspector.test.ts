@@ -2,8 +2,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all } from "./load";
-import { AGENT, answer, API, begin, change, control, cx, draw, ids, Inspector, last, listeners, named, open, panel, PANELS, press, ran, read, rig, ROOT, said, sends, SESSION, settle, TABS, told, views, write } from "./inspector";
+import { all, last, ROOT } from "./load";
+import { AGENT, answer, API, begin, change, control, cx, draw, ids, Inspector, listeners, named, open, panel, PANELS, press, ran, read, rig, said, sends, SESSION, settle, TABS, told, views, write } from "./inspector";
 beforeEach(begin);
 
 describe("the panels' files", () => {

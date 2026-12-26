@@ -4,18 +4,14 @@
 
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 export const { applyViewDelta, applyViewFull, store } = lib;
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
-export const KIT = read("types/deckhand-ui.d.ts");
 export const DECKHAND = read("types/deckhand.d.ts");
 export const PROTOCOL = read("../../docs/PROTOCOL.md");
 export const SCRIPTS = ["ide/main.js", "ide/model.js", "ide/tree.js", "ide/explorer.js", "ide/ops.js", "ide/checkouts.js", "ide/git.js", "ide/git_model.js", "ide/history.js", "ide/search.js", "ide/outline.js", "ide/open.js", "overlays/main.js", "overlays/find.js", "overlays/model.js", "overlays/recent.js"];
-export const COMPONENTS = [...KIT.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-export const STATES = [...KIT.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
 // ---- the core's commands ----
 
@@ -60,9 +56,6 @@ export const handler = (name: string, given: any) => (...args: any[]) => {
   if (answer !== null && ["object", "function"].includes(typeof answer)) throw new Error(`${name} answers ${answer}`);
   return answer;
 };
-
-export type Call = { name: string; args: any[] };
-export type Drawn = { component: string; args: any[]; calls: Call[] };
 
 /** An element: every method is written down and gives it back; `when` runs its branch, as the real one. */
 export function element(component: string, args: any[]): any {
@@ -266,7 +259,6 @@ export function watch(select: any, equality = Object.is) {
   return { get value() { return one.value; } };
 }
 
-export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 /** What the Mac's folder chooser is answered with. */
 export let chosen: string | null = null;
 /** The files on the clipboard. */
@@ -322,11 +314,9 @@ export const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf,
   "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/overlays/machines.js", "panels/settings/shortcuts.js",
 );
 
-
 export let view: any;
 export const draw = () => all(view.render(cx));
 export const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
-export const last = (one: Drawn | undefined, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 export const button = (id: string) => [...named("Button", id), ...named("IconButton", id)][0];
 export const press = (id: string) => last(button(id), "on_click")({}, cx);
 export const row = (label: string) => named("Row").find((one) => last(one, "label") === label)!;

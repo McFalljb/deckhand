@@ -4,18 +4,12 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, ROOT } from "./load";
 
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const REPO = `${ROOT}../../`;
 export const PANELS = ["inspector", "update_bar", "status_bar"];
 export const read = (path: string) => readFileSync(path, "utf8");
-export const DECLARED = read(`${ROOT}types/deckhand-ui.d.ts`);
 export const API = read(`${ROOT}types/deckhand.d.ts`);
-export const COMPONENTS = [...DECLARED.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-
-export type Call = { name: string; args: any[] };
-export type Drawn = { component: string; args: any[]; calls: Call[] };
 
 /**
  * The icons of the library's that the panels use, each one of `default-icons.txt` of gpui-kit-assets:
@@ -122,7 +116,6 @@ export function open(Panel: any, slices: any = {}) {
 }
 
 export const draw = () => all(panel.render(cx));
-export const last = (one: Drawn, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 export const named = (component: string) => draw().filter((one) => one.component === component);
 /** Everything that is said: texts, titles, labels, pills. */
 export const said = () => draw().flatMap((one) => [...one.args, ...one.calls.flatMap((call) => call.args)]).filter((value) => typeof value === "string");

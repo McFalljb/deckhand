@@ -5,16 +5,13 @@
 
 import { test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 export const UI = read("types/deckhand-ui.d.ts");
 export const API = read("types/deckhand.d.ts");
-export const COMPONENTS = [...UI.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-export const STATES = [...UI.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 export const REFUSED = new Map([...UI.matchAll(/export type (\w+)Element = [^\n]*\{\n([\s\S]*?)\n  \};?/g)].map(([, name, body]) => [name, new Set([...body.matchAll(/^    (\w+)\(unavailable: never\)/gm)].map(([, method]) => method))]));
 
 /** The core's commands (src/core/command_table.odin): each argument, and whether it can be left out. */
@@ -30,8 +27,6 @@ export const ACTIONS = new Set([...API.slice(API.indexOf("export type ActionId =
 export const ICONS = new Set([...read("tests/library-icons.txt").split("\n"), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
 
 // ---- the runtime ----
-
-export type Drawn = { component: string; args: any[]; calls: { name: string; args: any[] }[] };
 
 export const guarded = (name: string, handler: any) => (...given: any[]) => {
   const answer = handler(...given);
@@ -134,7 +129,6 @@ store.subscribe((now) => {
 });
 export const mergeUi = (partial: any) => store.setState((now) => ({ ui: Object.fromEntries(Object.entries({ ...now.ui, ...partial }).filter(([, value]) => value != null)) }));
 
-export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 export const DECKHAND = {
   store,
   setUi: mergeUi,
@@ -173,7 +167,6 @@ export const setUi = (partial: any) => (mergeUi(partial), flush());
 
 export let panel: any;
 export const draw = () => all(panel.render(cx));
-export const last = (one: Drawn, method: string) => one.calls.findLast((call) => call.name === method)?.args[0];
 export const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
 export const texts = () => named("Text").map((one) => one.args[0]);
 export const pressable = (one: Drawn) => last(one, "on_click") && last(one, "disabled") !== true;

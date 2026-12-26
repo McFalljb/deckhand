@@ -1,7 +1,7 @@
 // The overlays: the palette, the launcher, Go to file, the welcome. (What draws them: ide.ts.)
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { answers, applyViewDelta, begin, chosen, cx, DECKHAND, draw, EDITOR_KEYS, FILES, goOnClock, HARNESSES, Ide, keyboard, last, lib, looks, machineRows, model, mountedOnce, named, NOTHING, now, of, Overlays, press, PROJECT, ran, read, redraws, REPO, rev, rig, row, sent, SESSIONS, settle, setUi, show, start, state, stopClock, store, toasts, typed, view, VIEWS, watching } from "./ide";
+import { all, last } from "./load";
+import { answers, applyViewDelta, begin, chosen, cx, DECKHAND, draw, EDITOR_KEYS, FILES, goOnClock, HARNESSES, Ide, keyboard, lib, looks, machineRows, model, mountedOnce, named, NOTHING, now, of, Overlays, press, PROJECT, ran, read, redraws, REPO, rev, rig, row, sent, SESSIONS, settle, setUi, show, start, state, stopClock, store, toasts, typed, view, VIEWS, watching } from "./ide";
 beforeAll(stopClock);
 afterAll(goOnClock);
 beforeEach(begin);

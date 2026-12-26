@@ -2,8 +2,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all } from "./load";
-import { ADDS, answers, asked, BAD, begin, button, change, choose, COMMANDS, confirm, copied, cx, draw, files, focused, FOLDER, GIT, HASH, ITEMS, last, manifest, mod, model, Mods, named, NEW, of, OFF, open, press, read, REPO, rig, ROOT, row, rows, said, sent, settle, shown, start, State, toasts, UPDATE, view, views, watchers, worker } from "./mods";
+import { all, last, ROOT } from "./load";
+import { ADDS, answers, asked, BAD, begin, button, change, choose, COMMANDS, confirm, copied, cx, draw, files, focused, FOLDER, GIT, HASH, ITEMS, manifest, mod, model, Mods, named, NEW, of, OFF, open, press, read, REPO, rig, row, rows, said, sent, settle, shown, start, State, toasts, UPDATE, view, views, watchers, worker } from "./mods";
 beforeEach(begin);
 
 describe("the files", () => {

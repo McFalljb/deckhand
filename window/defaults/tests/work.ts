@@ -4,19 +4,12 @@
 
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 export const { createDeckhandStore } = lib;
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const PANEL = `${ROOT}panels/work`;
-export const DECLARED = readFileSync(`${ROOT}types/deckhand-ui.d.ts`, "utf8");
 export const HOST = readFileSync(`${ROOT}types/deckhand.d.ts`, "utf8");
-export const COMPONENTS = [...DECLARED.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-export const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
-
-export type Call = { name: string; args: any[] };
-export type Drawn = { component: string; args: any[]; calls: Call[] };
 
 /** A handler, which may not give a promise back: the runtime says that the panel failed. */
 export const answered = (name: string, handler: any) => (...given: any[]) => {
@@ -107,7 +100,6 @@ export function tell() {
   }
 }
 
-export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 export const DECKHAND = {
   ...made(["Surface", "ModSlot"], element),
   store: { getState: () => store.getState() },
@@ -201,7 +193,6 @@ export function start(partial: any = {}) {
 
 export const draw = () => all(work.render(cx));
 export const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
-export const last = (one: Drawn, method: string) => one.calls.findLast((call) => call.name === method)?.args[0];
 export const button = (id: string) => [...named("Button", id), ...named("IconButton", id)][0];
 export const has = (id: string) => button(id) !== undefined;
 export const box = (id: string) => named("div").find((one) => last(one, "id") === id)!;

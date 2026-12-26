@@ -1,7 +1,7 @@
 // The notices over the work. (What draws them: work.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { answers, begin, box, button, cx, end, has, items, label, last, named, ONE, pending, press, put, putPanes, putSession, putTab, ran, rig, sent, settle, setUi, SPLIT, start, store, submit, tab, TABS, toasted, took, work } from "./work";
+import { all, last } from "./load";
+import { answers, begin, box, button, cx, end, has, items, label, named, ONE, pending, press, put, putPanes, putSession, putTab, ran, rig, sent, settle, setUi, SPLIT, start, store, submit, tab, TABS, toasted, took, work } from "./work";
 beforeEach(begin);
 afterEach(end);
 

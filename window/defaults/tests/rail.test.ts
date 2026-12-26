@@ -1,7 +1,7 @@
 // The rail of the work area, while the agent sidebar is shut. (What draws them: inspector.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { AGENT, begin, change, cx, last, open, Rail, read, rig, told, views } from "./inspector";
+import { all, last } from "./load";
+import { AGENT, begin, change, cx, open, Rail, read, rig, told, views } from "./inspector";
 beforeEach(begin);
 
 describe("the rail, while the agent sidebar is shut", () => {

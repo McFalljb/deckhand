@@ -5,15 +5,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-export const ROOT = new URL("..", import.meta.url).pathname;
 export const CORE = `${ROOT}../../src/core/`;
 export const read = (path: string) => readFileSync(path, "utf8");
-export const DECLARED = read(`${ROOT}types/deckhand-ui.d.ts`);
-export const COMPONENTS = [...DECLARED.matchAll(/export const (\w+): \{ new\(/g)].map(([, name]) => name);
-export const STATES = [...DECLARED.matchAll(/export const (\w+State): \{ \(/g)].map(([, name]) => name);
 
 // ---- what the core takes ----
 
@@ -43,9 +39,6 @@ export function wrong(command: Command): string {
 }
 
 // ---- the runtime ----
-
-export type Call = { name: string; args: any[] };
-export type Drawn = { component: string; args: any[]; calls: Call[] };
 
 /** A handler as the window calls it: it may answer with a plain value alone, so not with a promise. */
 export const handler = (name: string, given: any) => (...args: any[]) => {
@@ -149,7 +142,6 @@ export const setUi = (partial: any) => {
   store.setState({ ui: { ...store.getState().ui, ...partial } });
 };
 
-export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 export const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }, { default: Services, offers }] = await load(
   {
     "gpui-kit": { View: class {}, div: () => element("div", []) },
@@ -161,10 +153,8 @@ export const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { adda
 
 // ---- what is drawn ----
 
-
 export let panel: any;
 export const draw = () => all(panel.render(cx));
-export const last = (one: Drawn, method: string) => one?.calls.findLast((call) => call.name === method)?.args[0];
 export const named = (component: string, first?: any) => draw().filter((one) => one.component === component && (first === undefined || one.args[0] === first));
 export const control = (id: string) => draw().find((one) => ["Button", "IconButton", "Switch", "Tabs", "HeaderTabs", "SegmentedControl"].includes(one.component) && one.args[0] === id)!;
 export const texts = () => draw().flatMap((one) => one.args.filter((arg) => typeof arg === "string"));

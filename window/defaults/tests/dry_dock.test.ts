@@ -1,7 +1,7 @@
 // The Dry Docks page. (What draws them: sidebar.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { answers, API, begin, button, change, chosen, click, cx, dialog, draw, DryDocks, form, last, lastSent, listed, made, menu, named, panel, pills, press, rig, rows, sent, session, settled, setUi, show, state, store, texts, toasts, VIEWS, watching } from "./sidebar";
+import { all, last, made } from "./load";
+import { answers, API, begin, button, change, chosen, click, cx, dialog, draw, DryDocks, form, lastSent, listed, menu, named, panel, pills, press, rig, rows, sent, session, settled, setUi, show, state, store, texts, toasts, VIEWS, watching } from "./sidebar";
 beforeEach(begin);
 
 // ---- the docks ----

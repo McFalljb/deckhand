@@ -1,8 +1,8 @@
 // The IDE drawer. (What draws them: ide.ts.)
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all } from "./load";
-import { answers, assertCommand, begin, board, button, CHANGED, changeGroups, chosen, COMMANDS, copied, cx, draw, type Drawn, FILES, folderOf, follow, gitLooks, gits, gitSays, goOnClock, Ide, keyboard, last, lib, type Look, look, looks, made, mountedOnce, named, NOTHING, notified, now, of, Ops, OWN, pass, pathsToType, poll, press, PROJECT, PROTOCOL, ran, read, replaces, REPO, repoRoot, rig, row, SCRIPTS, sent, SESSIONS, settle, setUi, show, SINCE, start, state, stopClock, store, telling, ticks, timers, titles, toasts, typed, uncommitted, view, VIEWS } from "./ide";
+import { all, type Drawn, last, made } from "./load";
+import { answers, assertCommand, begin, board, button, CHANGED, changeGroups, chosen, COMMANDS, copied, cx, draw, FILES, folderOf, follow, gitLooks, gits, gitSays, goOnClock, Ide, keyboard, lib, look, type Look, looks, mountedOnce, named, NOTHING, notified, now, of, Ops, OWN, pass, pathsToType, poll, press, PROJECT, PROTOCOL, ran, read, replaces, REPO, repoRoot, rig, row, SCRIPTS, sent, SESSIONS, settle, setUi, show, SINCE, start, state, stopClock, store, telling, ticks, timers, titles, toasts, typed, uncommitted, view, VIEWS } from "./ide";
 beforeAll(stopClock);
 afterAll(goOnClock);
 beforeEach(begin);

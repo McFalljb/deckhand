@@ -1,6 +1,7 @@
 // The Services page. (What draws them: jobs.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { answers, Atlas, atlas, begin, cancel, control, copied, cx, end, everything, hold, isClosed, last, made, modal, named, offers, open, page, panel, press, redraws, rig, row, rows, running, sent, Services, services, settle, setUi, slice, state, store, take, texts, timers } from "./jobs";
+import { answers, Atlas, atlas, begin, cancel, control, copied, cx, end, everything, hold, isClosed, modal, named, offers, open, page, panel, press, redraws, rig, row, rows, running, sent, services, Services, settle, setUi, slice, state, store, take, texts, timers } from "./jobs";
+import { last, made } from "./load";
 beforeEach(begin);
 afterEach(end);
 

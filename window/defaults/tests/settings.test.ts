@@ -2,8 +2,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
-import { ACTIONS, at, begin, cards, changes, chosen, command, COMMANDS, CORE, cx, DETAILS, does, draw, type Drawn, EDITOR_KEYS, element, escape, field, FILES, fill, focus, focuses, folder, harness, harnessState, hold, ICONS, ids, index, last, layers, made, MORE, mounted, named, now, open, overlay, PAGES, PANEL, placeFor, press, question, ran, read, readLimit, redrawn, REGISTRY, REPLIES, replies, RETIRED, rig, save, SCENES, scope, search, select, sent, settings, Settings, settle, setUi, shell, SHORTCUTS, start, state, steps, stepText, sure, toasts, tool, update, view, watches, WIDTHS } from "./settings";
+import { all, type Drawn, last, load, made } from "./load";
+import { ACTIONS, at, begin, cards, changes, chosen, command, COMMANDS, CORE, cx, DETAILS, does, draw, EDITOR_KEYS, element, escape, field, FILES, fill, focus, focuses, folder, harness, harnessState, hold, ICONS, ids, index, layers, MORE, mounted, named, now, open, overlay, PAGES, PANEL, placeFor, press, question, ran, read, readLimit, redrawn, REGISTRY, replies, REPLIES, RETIRED, rig, save, SCENES, scope, search, select, sent, Settings, settings, settle, setUi, shell, SHORTCUTS, start, state, steps, stepText, sure, toasts, tool, update, view, watches, WIDTHS } from "./settings";
 beforeEach(begin);
 
 describe("the panel's files", () => {

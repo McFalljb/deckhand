@@ -1,7 +1,7 @@
 // Settings: permissions and grants. (What draws them: settings.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { begin, card, changes, choose, chosen, command, CORE, cx, does, draw, flip, harness, ids, last, named, open, press, ran, replies, save, select, settle, shell, toasts, TWO, update, view } from "./settings";
+import { all, last } from "./load";
+import { begin, card, changes, choose, chosen, command, CORE, cx, does, draw, flip, harness, ids, named, open, press, ran, replies, save, select, settle, shell, toasts, TWO, update, view } from "./settings";
 beforeEach(begin);
 
 describe("what is changed", () => {

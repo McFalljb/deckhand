@@ -1,7 +1,7 @@
 // A job's note and its form. (What draws them: jobs.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { all } from "./load";
-import { add, addable, answers, atlas, begin, cancel, command, control, copied, CORE, crumb, cx, desk, discard, draw, end, everything, faults, hold, isClosed, job, jobs, Jobs, last, modal, named, newFromCore, Note, notes, offers, open, page, panel, press, read, redraws, rig, row, rows, sent, settle, setUi, slice, soon, steps, store, submit, take, texts, toasts, VIEWS, wrong } from "./jobs";
+import { all, last } from "./load";
+import { add, addable, answers, atlas, begin, cancel, command, control, copied, CORE, crumb, cx, desk, discard, draw, end, everything, faults, hold, isClosed, job, jobs, Jobs, modal, named, newFromCore, Note, notes, offers, open, page, panel, press, read, redraws, rig, row, rows, sent, settle, setUi, slice, soon, steps, store, submit, take, texts, toasts, VIEWS, wrong } from "./jobs";
 beforeEach(begin);
 afterEach(end);
 

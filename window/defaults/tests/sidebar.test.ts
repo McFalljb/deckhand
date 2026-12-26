@@ -2,8 +2,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all } from "./load";
-import { ACTIONS, answers, begin, button, change, choose, chosen, click, COMMANDS, createDeckhandStore, cx, dialog, draw, DryDocks, FILES, LANE, last, lastSent, LIBRARY, listed, menu, model, named, newSession, OWN, panel, pick, pills, press, projects, PROJECTS, ran, read, rig, ROOT, rows, sent, session, settled, setUi, show, Sidebar, startIn, starts, state, STATES, StatusBar, store, submit, texts, toasts, views, watching } from "./sidebar";
+import { all, last, ROOT, STATES } from "./load";
+import { ACTIONS, answers, begin, button, change, choose, chosen, click, COMMANDS, createDeckhandStore, cx, dialog, draw, DryDocks, FILES, LANE, lastSent, LIBRARY, listed, menu, model, named, newSession, OWN, panel, pick, pills, press, PROJECTS, projects, ran, read, rig, rows, sent, session, settled, setUi, show, Sidebar, startIn, starts, state, StatusBar, store, submit, texts, toasts, views, watching } from "./sidebar";
 beforeEach(begin);
 
 describe("the files", () => {

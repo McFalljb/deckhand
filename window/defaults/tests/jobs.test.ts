@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all } from "./load";
-import { answers, Atlas, atlas, begin, cancel, choose, command, type Command, control, cx, draw, end, everything, hold, isClosed, job, jobs, Jobs, last, modal, named, notes, NOW, offers, open, page, panel, panels, press, read, redraws, rig, ROOT, row, rows, running, sameIdTwice, sameStateTwice, sent, Services, services, settle, setUi, slice, sorted, state, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
+import { all, last, ROOT } from "./load";
+import { answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, offers, open, page, panel, panels, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, sorted, state, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
 beforeEach(begin);
 afterEach(end);
 

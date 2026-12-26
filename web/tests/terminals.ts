@@ -8,7 +8,7 @@ import type { ClientMessage, CoreMessage, Grid, TabId, TerminalTo } from "../src
 import type { Wire } from "./browser.ts";
 import { StandInCore } from "./core.ts";
 
-const encoder = new TextEncoder(), decoder = new TextDecoder();
+const encoder = new TextEncoder(), bytesOf = (text: string) => encoder.encode(text).length;
 export const GRID: Grid = { cols: 80, rows: 24, width: 640, height: 384 };
 
 /** One that runs in a tab. */
@@ -22,6 +22,8 @@ export class Program {
   readonly marks: { readonly at: number; readonly what: Grid | "scroll" }[] = [];
   /** `full`: it doesn't read, and no more has room. `over`: it never reads again. */
   reads: "yes" | "full" | "over" = "yes";
+  /** (A piece can end in the middle of a letter.) */
+  readonly hears = new TextDecoder();
   readonly typists = new Map<string, { taken: number; refused: number; wasRefused: boolean }>();
   constructor(number: number, says = `P${number}:`) {
     [this.number, this.printed] = [number, says];
@@ -71,11 +73,11 @@ export class TerminalsCore extends StandInCore {
   scrolls(tab: TabId): void {
     this.marks(this.programs.get(tab)!, "scroll");
   }
-  /** It reads again, or not. Whoever looks hears of it if that is for ever. */
+  /** It reads again, or not. Whoever looks hears that it never does again when they type next. */
   reads(tab: TabId, how: Program["reads"]): void {
     const program = this.programs.get(tab)!;
+    assert.ok(program.reads !== "over" || how === "over", "that is for ever");
     program.reads = how;
-    if (how === "over") for (const it of this.viewers.filter((it) => it.of === program && it.takes)) this.beginsAnew(it);
   }
   /** The tab has no terminal any more. */
   ends(tab: TabId): void {
@@ -85,7 +87,7 @@ export class TerminalsCore extends StandInCore {
   }
   /** So many bytes never get to whoever looks, and they aren't told. */
   skips(tab: TabId, count: number): void {
-    for (const it of this.viewers.filter((it) => it.tab === tab && !it.needsPicture)) it.at = Math.min(it.at + count, it.of.printed.length);
+    for (const it of this.viewers.filter((it) => it.tab === tab && !it.needsPicture)) it.at = Math.min(it.at + count, bytesOf(it.of.printed));
   }
   /** Everybody who looks gets another picture. */
   draws(tab: TabId): void {
@@ -125,10 +127,10 @@ export class TerminalsCore extends StandInCore {
   }
   /** It hears which program it has now. */
   private tells(it: Viewer, to: TerminalTo, of: Program, have?: { run: string; offset: number; refused: number }): void {
-    const typist = have && of.typists.get(have.run), goesOn = typist !== undefined && have!.offset <= of.printed.length;
+    const typist = have && of.typists.get(have.run), goesOn = typist !== undefined && have!.offset <= bytesOf(of.printed);
     [it.of, it.run] = [of, typist ? have!.run : `run${++this.numbers}`];
     if (!typist) of.typists.set(it.run, { taken: 0, refused: 0, wasRefused: false });
-    [it.at, it.needsPicture] = goesOn ? [have!.offset, false] : [of.printed.length, true];
+    [it.at, it.needsPicture] = goesOn ? [have!.offset, false] : [bytesOf(of.printed), true];
     // (which of the marks just there it had, nobody knows)
     it.marks = goesOn ? of.marks.filter(({ at }) => at < it.at).length : of.marks.length;
     this.wentOn += Number(goesOn);
@@ -160,10 +162,10 @@ export class TerminalsCore extends StandInCore {
     } else if (frame.kind === "resize" && JSON.stringify(frame.grid) !== JSON.stringify(it.of.grid)) {
       it.of.grid = frame.grid;
       this.marks(it.of, frame.grid);
-    } else if (frame.kind === "data" || frame.kind === "report") this.typed(it, frame.kind === "data", frame.offset, decoder.decode(frame.bytes));
+    } else if (frame.kind === "data" || frame.kind === "report") this.typed(it, frame.kind === "data", frame.offset, frame.bytes);
     this.sends();
   }
-  private typed(it: Viewer, isData: boolean, offset: number, text: string): void {
+  private typed(it: Viewer, isData: boolean, offset: number, bytes: Uint8Array): void {
     const { of, run, wire } = it, typist = of.typists.get(run)!;
     if (!it.takes || (!isData && of.reads === "over")) return;
     if (offset > typist.taken || (of.reads !== "yes" && isData)) {
@@ -173,17 +175,17 @@ export class TerminalsCore extends StandInCore {
       typist.wasRefused = true;
       return;
     }
-    const isNew = text.slice(typist.taken - offset);
+    const isNew = bytes.subarray(typist.taken - offset);
     typist.taken += isNew.length;
-    if (isNew) typist.wasRefused = false;
-    if (of.reads === "yes") of.got += isNew;
-    if (isNew) this.bytes(it, { kind: "credit", channel: it.channel, bytes: isNew.length });
+    if (isNew.length) typist.wasRefused = false;
+    if (of.reads === "yes") of.got += of.hears.decode(isNew, { stream: true });
+    if (isNew.length) this.bytes(it, { kind: "credit", channel: it.channel, bytes: isNew.length });
   }
 
   // ---- what it sends
 
   private marks(program: Program, what: Grid | "scroll"): void {
-    program.marks.push({ at: program.printed.length, what });
+    program.marks.push({ at: bytesOf(program.printed), what });
     this.sends();
   }
   private tellsOne(wire: Wire, message: CoreMessage): void {
@@ -194,11 +196,11 @@ export class TerminalsCore extends StandInCore {
   }
   private sends(): void {
     for (const it of this.viewers) {
-      const { channel, of } = it;
+      const { channel, of } = it, all = encoder.encode(of.printed);
       if (it.needsPicture && it.onWay === 0) {
         this.pictures++;
-        [it.needsPicture, it.at, it.marks] = [false, of.printed.length, of.marks.length];
-        this.bytes(it, { kind: "snapshot", channel, offset: it.at, grid: of.grid, format: "vt", bytes: encoder.encode(of.printed) });
+        [it.needsPicture, it.at, it.marks] = [false, all.length, of.marks.length];
+        this.bytes(it, { kind: "snapshot", channel, offset: it.at, grid: of.grid, format: "vt", bytes: all });
       }
       while (!it.needsPicture) {
         const mark = of.marks[it.marks], isHere = mark && mark.at <= it.at;
@@ -207,9 +209,9 @@ export class TerminalsCore extends StandInCore {
           this.bytes(it, mark.what === "scroll" ? { kind: "scroll", channel, offset: it.at } : { kind: "resize", channel, offset: it.at, grid: mark.what });
           continue;
         }
-        const count = Math.min((mark?.at ?? of.printed.length) - it.at, this.credit - it.onWay, 1000);
+        const count = Math.min((mark?.at ?? all.length) - it.at, this.credit - it.onWay, 1000);
         if (count <= 0) break;
-        this.bytes(it, { kind: "data", channel, offset: it.at, bytes: encoder.encode(of.printed.slice(it.at, it.at + count)) });
+        this.bytes(it, { kind: "data", channel, offset: it.at, bytes: all.slice(it.at, it.at + count) });
         [it.at, it.onWay] = [it.at + count, it.onWay + count];
       }
     }

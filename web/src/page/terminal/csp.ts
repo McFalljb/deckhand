@@ -33,25 +33,19 @@ export function takesStyles(): void {
     sheets.set(el, null);
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((it) => it !== sheet);
   };
-  const { createElement } = Document.prototype;
-  Document.prototype.createElement = function (this: Document, tag: string, options?: ElementCreationOptions) {
-    const el = createElement.call(this, tag, options);
-    if (el instanceof HTMLStyleElement) {
-      sheets.set(el, null);
-      el.remove = () => takesOut(el);
-      new MutationObserver(() => writes(el)).observe(el, { childList: true, characterData: true, subtree: true });
-    }
-    return el;
-  } as typeof createElement;
   const { appendChild } = Node.prototype;
   Node.prototype.appendChild = function <T extends Node>(this: Node, child: T): T {
-    if (!sheets.has(child)) return appendChild.call(this, child) as T;
+    if (!(child instanceof HTMLStyleElement)) return appendChild.call(this, child) as T;
+    if (!sheets.has(child)) {
+      child.remove = () => takesOut(child);
+      new MutationObserver(() => writes(child)).observe(child, { childList: true, characterData: true, subtree: true });
+    }
     if (!sheets.get(child)) {
       const sheet = new CSSStyleSheet();
       sheets.set(child, sheet);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     }
-    writes(child as unknown as HTMLStyleElement);
+    writes(child);
     return child;
   };
 }

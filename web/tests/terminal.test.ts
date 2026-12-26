@@ -26,6 +26,7 @@ class Paper implements Draws {
   place: Grid | null = GRID;
   isSlow = false;
   private waits: (() => void)[] = [];
+  private readonly reads = new TextDecoder();
   private does(what: () => void): void {
     this.waits.push(what);
     if (!this.isSlow) this.draws();
@@ -34,11 +35,12 @@ class Paper implements Draws {
     for (const what of this.waits.splice(0, most)) what();
   }
   shows = (grid: Grid, picture: Uint8Array, drawn: () => void) => this.does(() => (([this.text, this.size] = [decoder.decode(picture), grid]), drawn()));
-  prints = (bytes: Uint8Array, drawn: () => void) => this.does(() => ((this.text += decoder.decode(bytes)), drawn()));
+  prints = (bytes: Uint8Array, drawn: () => void) => this.does(() => ((this.text += this.reads.decode(bytes, { stream: true })), drawn()));
   sizes = (grid: Grid) => this.does(() => void (this.size = grid));
   goesDown = () => this.does(() => void this.ends++);
   toEnd = () => void this.ends++;
   room = () => this.place;
+  lacksRun = () => {};
   dispose = () => {};
 }
 interface Stage {
@@ -188,6 +190,32 @@ const closed = (channel: number) => {
   return bytes;
 };
 
+test("while the views have to come whole again a terminal goes on: what is drawn is given back, and a new one is asked for", async () => {
+  await stage(async ({ core, browser, page, looks }) => {
+    const one = looks("tab_1");
+    await core.clock.pass(50);
+    core.credit = 1;
+    one.screen.isSlow = true;
+    core.prints("tab_1", "x");
+    await core.clock.pass(10);
+    browser.loses("view.delta");
+    for (const tabs of [TABS.slice(0, 2), TABS]) core.show(shells(tabs));
+    await core.clock.pass(2);
+    assert.equal(page.shown.getState().link.is, "away");
+    browser.holds("everything");
+    one.screen.isSlow = false;
+    one.screen.draws();
+    const two = looks("tab_2");
+    await core.clock.pass(30);
+    core.draws("tab_1");
+    core.prints("tab_1", "!");
+    browser.holds("nothing");
+    await core.clock.pass(200);
+    assert.deepEqual([page.shown.getState().link.is, browser.wires.length], ["live", 1]);
+    assert.deepEqual([one.screen.text, two.screen.text], ["P1:x!", "P2:"]);
+  });
+});
+
 test("a tab without a terminal says so, and has one as soon as something runs there; a tab that is closed takes its own along", async () => {
   await stage(async ({ core, looks, terminals, said }) => {
     const one = looks("tab_1");
@@ -206,6 +234,13 @@ test("a tab without a terminal says so, and has one as soon as something runs th
     core.show(shells());
     await core.clock.pass(50);
     assert.deepEqual([one.screen.text, one.state.getState().is], ["P4:", "on"]);
+    // the next one runs before this one is gone
+    for (const state of ["exited", "running"] as const) core.show({ tabs: { ...shells().tabs, tab_1: tab("tab_1", "ses_1", { kind: "shell", state }) } });
+    await core.clock.pass(20);
+    core.ends("tab_1");
+    core.begins("tab_1");
+    await core.clock.pass(50);
+    assert.deepEqual([one.screen.text, one.state.getState().is], ["P5:", "on"]);
     core.show(shells(["tab_2", "tab_3"]));
     await core.clock.pass(50);
     assert.deepEqual([terminals.all.size, core.viewers.length, said], [0, 0, []]);
@@ -229,6 +264,28 @@ test("what the core never heard of goes once more, what it took doesn't, and the
     browser.cut();
     await core.clock.pass(3000);
     assert.deepEqual([core.programs.get("tab_1")!.got, page.hasUnsent(), said], ["abc", false, []]);
+  });
+});
+
+test("what goes once more is what it was, at its place among the bytes; and what a terminal says by itself waits only behind so much", async () => {
+  await stage(async (it) => {
+    const { core, browser, looks, types, page, toasts } = it, one = looks("tab_1"), kinds = (from: number) => core.frames.slice(from).flatMap((it) => (it.kind === "data" || it.kind === "report" ? [[it.kind, it.offset, it.bytes.length]] : []));
+    await core.clock.pass(50);
+    types("é");
+    await core.clock.pass(20);
+    assert.equal(page.hasUnsent(), false);
+    const { attaches } = core;
+    for (const text of ["é", "!"]) core.prints("tab_1", text);
+    await core.clock.pass(100);
+    assert.deepEqual([one.screen.text, core.attaches, toasts], ["P1:é!", attaches, []]);
+    browser.stall(1000);
+    one.reports(encoder.encode("\x1b[A"));
+    for (const text of ["b", "p".repeat(65_536)]) types(text);
+    one.reports(encoder.encode("\x1b[B"));
+    const before = core.frames.length;
+    await relinks(it);
+    assert.deepEqual(kinds(before), [["report", 2, 3], ["data", 5, 1], ["data", 6, 65_536]]);
+    assert.ok(core.programs.get("tab_1")!.got.startsWith("é\x1b[Abpp"));
   });
 });
 
@@ -266,8 +323,9 @@ test("what a program has no room for is never sent again; one that reads no more
     types("c");
     await core.clock.pass(50);
     assert.deepEqual([program.got, toasts.length, said], ["c", 1, []], "the core has the words for that");
-    types("d");
     core.reads("tab_1", "over");
+    await core.clock.pass(50);
+    types("d"); // (it hears of it with this)
     await core.clock.pass(50);
     types("e");
     types("f");
@@ -315,19 +373,20 @@ const step: fc.Arbitrary<Step> = fc.record({ do: fc.oneof({ weight: 3, arbitrary
 test("whatever happens: what is drawn is what the program wrote, and the program reads what was typed for it, once, in order, or the user hears of it", async () => {
   const seen = { cut: 0, typed: 0, lost: 0, replaced: 0, pictures: 0, wentOn: 0 };
   const history = async (steps: Step[]) => stage(async (it) => {
-    const { core, browser, terminals, looks, said, toasts } = it, all: Program[] = [...core.programs.values()];
+    const { core, browser, terminals, looks, said, toasts } = it, all = [...core.programs].map(([tab, program]) => ({ tab, program }));
     core.credit = 60;
     let shown = looks("tab_1"), n = 0;
     /** What was typed, with the program that the user saw then, and how much they had heard. */
-    const typed: { readonly key: string; readonly to: number; readonly heard: number; readonly isTold: boolean; readonly isReport: boolean }[] = [];
+    const typed: { readonly key: string; readonly to: Program; readonly heard: number; readonly isTold: boolean; readonly isReport: boolean }[] = [];
     const heard = () => said.length + toasts.length;
-    const seenBy = () => Number(/^P(\d+):/.exec(shown.screen.text)![1]);
+    /** (Of this tab: what another one shows is no place for its keys.) */
+    const shownIn = (its: TabId, text: string) => all.find(({ tab, program }) => tab === its && text.startsWith(`P${program.number}:`))?.program;
+    const seenBy = () => shownIn(shown.tab, shown.screen.text)!;
     /** (The core says once that a program doesn't read, and not again until that has taken something.) */
-    const isTold = () => [...core.programs.get(shown.tab)!.typists.values()].some((it) => it.wasRefused);
+    const isTold = () => !!core.programs.get(shown.tab)!.typists.get(shown.run!)?.wasRefused;
     const isRight = () => {
       for (const [tab, { screen }] of terminals.all) {
-        const of = all.find(({ number }) => screen.text.startsWith(`P${number}:`));
-        assert.ok(screen.text === "" || of?.printed.startsWith(screen.text), `${tab} shows ${screen.text}`);
+        assert.ok(screen.text === "" || shownIn(tab, screen.text)?.printed.startsWith(screen.text), `${tab} shows ${screen.text}`);
       }
     };
     const does: { readonly [S in Step["do"]]: (n: number) => unknown } = {
@@ -348,7 +407,7 @@ test("whatever happens: what is drawn is what the program wrote, and the program
       look: (n: number) => (shown = looks(TABS[n % 3])),
       hold: (n) => browser.holds(n % 2 ? "nothing" : "everything"),
       cut: () => (browser.wires.at(-1)!.isOpen() && seen.cut++, browser.cut()),
-      replace: () => (seen.replaced++, all.push(core.begins(shown.tab))),
+      replace: () => (seen.replaced++, all.push({ tab: shown.tab, program: core.begins(shown.tab) })),
       skip: (n) => core.skips(shown.tab, n),
       "draw anew": () => core.draws(shown.tab),
       scroll: () => core.scrolls(shown.tab),
@@ -378,13 +437,13 @@ test("whatever happens: what is drawn is what the program wrote, and the program
       assert.equal(screen.text, program.printed, `${tab} shows all of it`);
       assert.deepEqual(screen.size, program.grid);
     }
-    for (const { number, got } of all) {
-      const its: string[] = got.match(/<\d+>|\(\d+\)/g) ?? [], meant = typed.filter(({ to }) => to === number).map(({ key }) => key);
+    for (const { program, program: { number, got } } of all) {
+      const its: string[] = got.match(/<\d+>|\(\d+\)/g) ?? [], meant = typed.filter(({ to }) => to === program).map(({ key }) => key);
       assert.equal(its.join(""), got, "whole keys, and nothing else");
       assert.deepEqual(its, meant.filter((key) => its.includes(key)), `program ${number} reads only what was meant for it, once and in order`);
     }
     for (const { key, to, heard: before, isTold, isReport } of typed) {
-      const isRead = all.find(({ number }) => number === to)!.got.includes(key);
+      const isRead = to.got.includes(key);
       seen.typed += Number(isRead);
       seen.lost += Number(!isRead && !isReport);
       assert.ok(isRead || isTold || heard() > before, `${key} is lost, and nobody said so`);

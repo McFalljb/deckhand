@@ -21,7 +21,7 @@ import type { Channel, Listener, ToTerminal } from "../../net/streams.ts";
 import type { Screen } from "./screen.ts";
 
 /** What a terminal needs of what draws it. */
-export type Draws = Pick<Screen, "shows" | "prints" | "sizes" | "goesDown" | "toEnd" | "room" | "dispose">;
+export type Draws = Pick<Screen, "shows" | "prints" | "sizes" | "goesDown" | "toEnd" | "room" | "lacksRun" | "dispose">;
 /** And of the page around it. */
 export interface Around {
   readonly core: Core;
@@ -46,6 +46,7 @@ const ROOM_AGAIN_MS = 100;
 const ROOM_TRIES = 20;
 /** As much as the core itself lets wait for a program. */
 const TYPED_MAX = 8 << 20;
+const REPORTS_MAX = 64 * 1024;
 const GAPS_MAX = 3;
 const WORDS: { readonly [code in ErrorCode]?: string } = { not_found: "No terminal for this tab yet.", gone: "This tab's terminal closed." };
 /** So long the page shows a message. */
@@ -62,7 +63,7 @@ export class Terminal<S extends Draws = Screen> implements Listener {
   run: string | null = null;
   /** The `terminal.attach` that has no answer yet. */
   private asked: number | null = null;
-  private on: (Channel & { readonly no: number; readonly gives: (bytes: number) => void }) | null = null;
+  on: (Channel & { readonly no: number; readonly gives: (bytes: number) => void }) | null = null;
 
   /** The screen has all output before this. `null`: it has nothing of this run. */
   private read: number | null = null;
@@ -80,8 +81,11 @@ export class Terminal<S extends Draws = Screen> implements Listener {
   private takes = false;
   private saidNo = -Infinity;
 
-  /** The user looks at it. */
+  /** Whether something else runs in its tab since it was asked for. */
+  private hasMoved = false;
+  /** The user looks at it, and types into it. */
   private isLooked = false;
+  private isHeld = false;
   private room: Grid | null = null;
   private roomTimer: object | null = null;
 
@@ -95,6 +99,7 @@ export class Terminal<S extends Draws = Screen> implements Listener {
   attach({ anew = false } = {}): void {
     const { run, read, refused, around, tab } = this;
     this.leaves();
+    this.hasMoved = false;
     this.asked = around.number();
     around.core.tell({ type: "terminal.attach", tab, attach: this.asked, formats: ["vt"], ...(run !== null && read !== null && { have: { run, offset: anew ? NOWHERE : read, refused } }) });
   }
@@ -126,26 +131,35 @@ export class Terminal<S extends Draws = Screen> implements Listener {
     this.on = { ...channel, no: it.channel, gives: givesBack(channel, this.around) };
     if (it.run !== this.run) {
       this.drops("Another program runs in this terminal now. It got nothing of what you typed for the one before, and that may not have got all of it.");
+      this.screen.lacksRun();
       [this.run, this.read, this.refused] = [it.run, null, it.refused];
     }
     this.shown();
     this.takes = it.takes;
     this.taken(it.input);
-    // (what the program had no room for the core says itself)
-    if (it.refused > this.refused) this.drops(null);
-    else if (!it.takes) this.drops("This terminal takes nothing any more. The end of what you typed didn't get there.");
+    if (!it.takes) this.drops("This terminal takes nothing any more. The end of what you typed didn't get there.");
+    // (what the program had no room for the core says itself, right behind this. A link that breaks between the two loses the words)
+    else if (it.refused > this.refused) this.drops(null);
     this.refused = it.refused;
     if (!this.open.length) this.typed = it.input;
     this.needsPicture = this.read !== it.output;
     this.room = null;
-    if (this.isLooked) this.looks();
+    if (this.isLooked) this.measures(ROOM_TRIES);
+    if (this.isHeld) this.on.send({ kind: "focus", gained: true });
     for (const piece of this.open) this.on.send(piece);
   }
   private shown(): void {
     this.state.setState({ is: this.drawn === this.run ? "on" : "opening" }, true);
   }
   gone({ to, refusal }: TerminalGone): void {
-    if (this.isMeant(to)) this.ends(WORDS[refusal.code] ?? refusal.message);
+    if (!this.isMeant(to)) return;
+    this.ends(WORDS[refusal.code] ?? refusal.message);
+    if (this.hasMoved) this.attach();
+  }
+  /** Something else runs in its tab: that comes before the one that was there is gone, or after it. */
+  moved(): void {
+    this.hasMoved = true;
+    if (this.state.getState().is === "gone") this.attach();
   }
   private ends(why: string): void {
     this.leaves();
@@ -203,17 +217,19 @@ export class Terminal<S extends Draws = Screen> implements Listener {
   get holds(): boolean {
     return this.open.some((it) => it.kind === "data");
   }
-  types(bytes: Uint8Array): void {
-    if (!bytes.length) return;
-    const waits = this.open.reduce((n, it) => n + it.bytes.length, 0);
+  private readonly waits = () => this.open.reduce((n, it) => n + it.bytes.length, 0);
+  /** All of these, one after the other, or `false`: none, and the user hears why. */
+  types(...pieces: Uint8Array[]): boolean {
+    const count = pieces.reduce((n, it) => n + it.length, 0);
     if (!this.canType()) return this.saysNo(this.state.getState().is === "on" && !this.takes ? "This terminal takes nothing that is typed." : "Nothing was typed: this terminal isn't connected yet.");
-    if (waits + bytes.length > TYPED_MAX) return this.saysNo("Nothing was typed: this is too much at once for a terminal.");
+    if (this.waits() + count > TYPED_MAX) return this.saysNo("Nothing was typed: this is too much at once for a terminal.");
     this.screen.toEnd();
-    this.puts("data", bytes);
+    for (const bytes of pieces) this.puts("data", bytes);
+    return true;
   }
-  /** Nobody misses it if it gets nowhere. */
+  /** Nobody misses it if it gets nowhere, so it waits only behind so much. */
   reports(bytes: Uint8Array): void {
-    if (this.on && this.canType()) this.puts("report", bytes);
+    if (this.on && this.canType() && this.waits() <= REPORTS_MAX) this.puts("report", bytes);
   }
   private puts(kind: Typed["kind"], bytes: Uint8Array): void {
     for (let from = 0; from < bytes.length; from += CHUNK_BYTES_MAX) {
@@ -236,26 +252,24 @@ export class Terminal<S extends Draws = Screen> implements Listener {
     this.open = [];
   }
   /** Not with each key anew. */
-  private saysNo(words: string): void {
+  private saysNo(words: string): false {
     const now = performance.now();
-    if (now - this.saidNo < SAID_MS) return;
+    if (now - this.saidNo < SAID_MS) return false;
     this.saidNo = now;
     this.around.says(words);
+    return false;
   }
 
   // ---- who looks at it, and how large it is there
 
-  /** Whether the user has it before them: so the program has the keyboard, and what there is room for here can count. */
-  looked(is: boolean): void {
-    if (is === this.isLooked) return;
-    this.isLooked = is;
-    if (is) return this.looks();
-    this.roomTimer = null;
-    this.on?.send({ kind: "focus", gained: false });
-  }
-  private looks(): void {
-    this.measures(ROOM_TRIES);
-    this.on?.send({ kind: "focus", gained: true });
+  /** `isLooked`: it is on the screen, so what there is room for here can count. `isHeld`: and it has the keyboard, so that it
+   *  does count, for everybody. */
+  looked(isLooked: boolean, isHeld = isLooked): void {
+    const before = { isLooked: this.isLooked, isHeld: this.isHeld };
+    [this.isLooked, this.isHeld] = [isLooked, isHeld];
+    if (!isLooked) this.roomTimer = null;
+    else if (!before.isLooked) this.measures(ROOM_TRIES);
+    if (isHeld !== before.isHeld) this.on?.send({ kind: "focus", gained: isHeld });
   }
   /** Its place is another one, or the letters are. */
   resized(): void {

@@ -22,11 +22,12 @@ interface Seen extends OnScreen {
   readonly settles: (ms?: number) => Promise<void>;
   readonly goes: (to: TabId) => Promise<void>;
 }
-const TABS: readonly TabId[] = ["tab_10", "tab_11", "tab_15", "tab_20", "tab_30", "tab_40"];
+const TABS: readonly TabId[] = ["tab_10", "tab_11", "tab_15", "tab_16", "tab_17", "tab_20", "tab_30", "tab_40"];
+const shells: Views = { tabs: { ...desk().tabs, tab_16: tab("tab_16", "ses_1", { kind: "shell", state: "running" }), tab_17: tab("tab_17", "ses_1", { kind: "shell", state: "running" }) } };
 /** With a shell on the screen, unless another tab is asked for. */
 async function terminal(opens: Opens & { readonly at?: TabId }, run: (it: Seen) => Promise<void>): Promise<void> {
   const { at = "tab_15" } = opens;
-  await onScreen({ ...opens, hasTerminals: true }, async (it) => {
+  await onScreen({ views: shells, ...opens, hasTerminals: true }, async (it) => {
     const { core, hand } = it;
     for (const each of TABS) core.begins(each, `${each}$ `);
     // (xterm.js draws by the real clock)
@@ -40,7 +41,7 @@ async function terminal(opens: Opens & { readonly at?: TabId }, run: (it: Seen) 
     };
     await hand.press(/^Session 1/);
     await goes(at);
-    const program = core.programs.get(at)!, drawn = () => xterms().at(-1)!;
+    const program = core.programs.get(at)!, drawn = () => xterms().find((it) => it.element?.isConnected)!;
     let had = 0;
     const got = () => program.got.slice(had, (had = program.got.length));
     const rows = () => { const { active } = drawn().buffer; return Array.from({ length: active.length }, (_, y) => active.getLine(y)!.translateToString(true)).join("\n").trimEnd(); };
@@ -137,11 +138,14 @@ test("a link is shown whole before it opens, also one over two rows, and nothing
     drawn().input("y");
     await settles();
     assert.equal(got(), "y");
+    // (one that goes on beyond the rows that are looked at: from its begin, and from its end)
+    await prints(`\r\n${url}?u=${url.repeat(40)}`);
+    for (const row of [5, 75]) links.provideLinks(row, (all: any[]) => assert.deepEqual(all.map(({ text }) => text), []));
   });
 });
 
 test("six are kept beside the one on the screen, and three on a phone; one that comes back is as it was, without a picture", async () => {
-  for (const [isPhone, kept] of [[false, 5], [true, 3]] as const) {
+  for (const [isPhone, kept] of [[false, 6], [true, 3]] as const) {
     await terminal({ isPhone, at: "tab_10" }, async ({ core, goes, rows, prints, drawn }) => {
       await prints("before\r\n");
       const first = drawn();
@@ -152,10 +156,36 @@ test("six are kept beside the one on the screen, and three on a phone; one that 
       assert.equal(core.pictures, pictures);
       assert.match(rows(), /./);
       await goes("tab_10");
-      assert.equal(core.pictures, pictures + Number(isPhone));
-      assert.equal(xterms().includes(first), !isPhone);
+      assert.deepEqual([core.pictures, xterms().includes(first)], [pictures + 1, false], "it was the first to go");
     });
   }
+});
+
+test("under a sheet, and in a window behind others, the program isn't told that it has the keyboard, nor when that begins anew", async () => {
+  await terminal({ isPhone: true }, async ({ core, hand, browser, settles, win }) => {
+    const { document } = globalThis as any, said = async (does: () => unknown) => {
+      const before = core.frames.length;
+      await does();
+      await settles();
+      return core.frames.slice(before).flatMap((it) => (it.kind === "focus" ? [it.gained] : []));
+    };
+    const relinks = () => (browser.cut(), hand.pass(3000)), window = (has: boolean) => ((document.hasFocus = () => has), win.send(has ? "focus" : "blur"));
+    assert.deepEqual([await said(() => window(false)), await said(relinks), await said(() => window(true)), await said(relinks)], [[false], [], [true], [true]]);
+    assert.deepEqual([await said(() => hand.press("Session actions")), await said(() => core.begins("tab_15")), await said(() => hand.press("Close"))], [[false], [], [true]]);
+  });
+});
+
+test("another viewer decided the size: the letters are as small as all of it needs, and there is room for as much as before", async () => {
+  await terminal({}, async ({ core, program, drawn, settles, ui }) => {
+    const is = async (cols: number, rows = 30) => {
+      program.grid = { ...GRID, cols, rows };
+      core.draws("tab_15");
+      await settles();
+      return [drawn().cols, drawn().options.fontSize, (ui().size() as any).pane.cols];
+    };
+    await wait(40); // (what was drawn is given back first)
+    assert.deepEqual([await is(125), await is(100, 40), await is(400), await is(100)], [[125, 10, 100], [100, 9, 100], [400, 8, 100], [100, 13, 100]]);
+  });
 });
 
 test("a lost link: the terminal is the same one, takes the keyboard again, and no picture is needed", async () => {
@@ -188,6 +218,22 @@ test("the size of the letters is this browser's, for all terminals, by keys and 
 });
 
 // ---- a phone
+
+test("another program begins: what the phone's keyboard still composes and a key held down were for the one before", async () => {
+  await terminal({ isPhone: true }, async ({ core, hand, got, settles }) => {
+    await hand.press("Show keyboard");
+    const its = field(hand.root), says = (type: string, more: object = {}) => its.dispatchEvent(Object.assign(new FakeEvent(type), more) as FakeEvent);
+    says("compositionstart");
+    its.value = "\u00a0漢";
+    says("input", { isComposing: true, inputType: "insertCompositionText" });
+    await hand.press("Ctrl");
+    const next = core.begins("tab_15");
+    await settles();
+    says("compositionend");
+    await settles();
+    assert.deepEqual([got(), next.got, hand.button("Ctrl").getAttribute("aria-pressed")], ["", "", "false"]);
+  });
+});
 
 test("a phone: its keyboard comes only by a tap, and types through the field at the cursor", async () => {
   await terminal({ isPhone: true }, async ({ hand, got, settles, drawn }) => {
@@ -261,7 +307,7 @@ test("scrolled back, the way to what is new is there with how much that is; typi
 });
 
 test("Paste asks the browser; what it gives goes only to the program that was there, and why there is nothing is said", async () => {
-  await terminal({ isPhone: true }, async ({ core, hand, got, settles, program }) => {
+  await terminal({ isPhone: true }, async ({ core, browser, hand, got, settles, program }) => {
     const { navigator } = globalThis as any;
     try {
       let gives = (_: string) => {};
@@ -277,6 +323,14 @@ test("Paste asks the browser; what it gives goes only to the program that was th
       await settles();
       assert.deepEqual([program.got, next.got], ["echo 1", ""]);
       assert.match(hand.text, /Nothing was pasted: this terminal has changed meanwhile/);
+      for (const meanwhile of [() => (browser.cut(), hand.pass(3000)), () => hand.press("Session actions")]) {
+        await hand.press("Paste from clipboard");
+        await meanwhile();
+        gives("secret");
+        await settles();
+        assert.equal(next.got, "");
+      }
+      await hand.press("Close");
       clipboard(() => Promise.reject(new Error("no")));
       await hand.press("Paste from clipboard");
       await settles();
@@ -298,7 +352,7 @@ test("Reconnect asks for a new picture of the same program, and loses nothing th
 });
 
 test("a message is written in its own field, goes as one paste with Enter after it, and stays while it can't go", async () => {
-  await terminal({ isPhone: true }, async ({ core, page, hand, got, prints, settles, goes }) => {
+  await terminal({ isPhone: true }, async ({ core, browser, page, hand, got, prints, settles, goes }) => {
     await prints("\x1b[?2004h");
     await hand.press("Write a message");
     await hand.types("Message", "fix it\nplease");
@@ -307,13 +361,17 @@ test("a message is written in its own field, goes as one paste with Enter after 
     assert.equal(hand.field("Message").value, "", "each tab has its own");
     await goes("tab_15");
     assert.equal(hand.field("Message").value, "fix it\nplease");
-    core.reads("tab_15", "over");
-    await settles();
+    browser.cut();
+    await hand.pass();
     await hand.press("Send");
     assert.match(hand.text, /Not sent: .* Your text is still in the box/);
-    core.reads("tab_15", "yes");
-    await hand.press("Reconnect this terminal");
+    await hand.pass(3000);
+    const large = "x".repeat(8 << 20);
+    await hand.types("Message", large);
+    await hand.press("Send");
     await settles();
+    assert.deepEqual([got(), hand.field("Message").value.length, /this is too much at once/.test(hand.text)], ["", large.length, true], "no Enter without its text");
+    await hand.types("Message", "fix it\nplease");
     await hand.press("Send");
     await settles();
     assert.equal(got(), "\x1b[200~fix it\rplease\x1b[201~\r");
@@ -333,6 +391,9 @@ test("a tab without a terminal says so in its place, and a program that has ende
     await prints("[process exited: code 0]");
     core.reads("tab_15", "over");
     await settles();
+    drawn().input("x"); // (it hears of it with this)
+    await settles();
+    assert.match(hand.text, /This terminal takes nothing any more/);
     drawn().input("x");
     await settles();
     assert.deepEqual([rows(), got()], ["tab_15$ [process exited: code 0]", ""]);

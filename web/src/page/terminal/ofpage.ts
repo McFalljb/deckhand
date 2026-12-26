@@ -29,7 +29,7 @@ export function terminalsOf(page: Page): Terminals {
     page.core,
     { says: (words) => page.says(words, true), after: (ms, then) => void window.setTimeout(then, ms) },
     () => (page.ui.getState().isPhone ? KEPT_ON_A_PHONE : KEPT),
-    (of) => new Screen({ types: (bytes) => of().types(bytes), reports: (bytes) => of().reports(bytes), link: (url) => page.asks({ is: "link", url }), pinch: setFontSize }, fontSize()),
+    (of) => new Screen({ types: (...pieces) => of().types(...pieces), reports: (bytes) => of().reports(bytes), link: (url) => page.asks({ is: "link", url }), pinch: setFontSize }, fontSize()),
   );
   onLook(() => it.all.forEach(({ screen }) => screen.retheme()));
   ofPages.set(page, it);

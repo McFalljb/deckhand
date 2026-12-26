@@ -8,6 +8,7 @@ import { Icon } from "../../app/icons.tsx";
 import type { TabId } from "../../net/protocol.ts";
 import { composerHeight, composeSend, isComposerSendKey, keybarKeys, newestButtonLabel, readClipboardForPaste, SHIFT_TAB, type KeybarKey } from "../../termkeys.ts";
 import { Button, cx, FIELD } from "../../ui/kit.tsx";
+import { watch } from "../app/browser.ts";
 import { usePage, useViews } from "../app/context.ts";
 import type { Parts } from "../parts.ts";
 import { tabName } from "../screens/look.tsx";
@@ -28,7 +29,6 @@ function useFinger(): boolean {
   }, []);
   return is;
 }
-const isVisible = () => document.visibilityState === "visible";
 
 export const Terminal: Parts["Terminal"] = ({ core, tab, isShown }) => {
   const terminals = terminalsOf(usePage()), store = useStore(core.shown, (it) => it.welcome?.store_epoch), isFinger = useFinger();
@@ -39,12 +39,9 @@ export const Terminal: Parts["Terminal"] = ({ core, tab, isShown }) => {
     place.current!.append(it.screen.el);
     it.screen.mount();
     terminals.shows(it);
-    const looks = () => it.looked(isVisible()), room = new ResizeObserver(() => it.resized());
-    looks();
+    const room = new ResizeObserver(() => it.resized());
     room.observe(place.current!);
-    document.addEventListener("visibilitychange", looks);
     return () => {
-      document.removeEventListener("visibilitychange", looks);
       room.disconnect();
       it.looked(false);
       it.screen.takes("none");
@@ -52,6 +49,11 @@ export const Terminal: Parts["Terminal"] = ({ core, tab, isShown }) => {
       terminals.hides(it);
     };
   }, [it]);
+  // Whoever has the keyboard decides the size for everybody: not under a sheet, and not in a window behind others.
+  useLayoutEffect(() => {
+    const isVisible = () => document.visibilityState === "visible";
+    return watch(() => it.looked(isVisible(), isVisible() && isShown && document.hasFocus()), [document, "visibilitychange"], [window, "focus", "blur"]);
+  }, [it, isShown]);
   useLayoutEffect(() => it.screen.takes(!isShown || !isLive ? "none" : isFinger ? "field" : "keys"), [it, isShown, isLive, isFinger]);
   // A tab that comes to the screen has the keyboard. One that was only covered gets it back if nobody else took it.
   const last = useRef<typeof it | null>(null);
@@ -112,7 +114,6 @@ function Key({ label, isOn, look = "bg-subtle text-secondary", onClick, children
   );
 }
 
-
 /** The keys that a phone's keyboard lacks. If the program waits for the user, the answers that it may want are there instead. */
 function Keys({ it, tab }: { it: Its; tab: TabId }) {
   const page = usePage(), { screen } = it, held = useStore(screen.state, (now) => now);
@@ -129,11 +130,11 @@ function Keys({ it, tab }: { it: Its; tab: TabId }) {
   }, [screen]);
   useEffect(() => screen.lets(), [screen, isWaiting]);
   const pastes = async () => {
-    const { run } = it, { clipboard } = navigator;
-    const got = await readClipboardForPaste({ readText: clipboard?.readText && (() => clipboard.readText()), secureContext: window.isSecureContext, attached: it.canType() });
+    const to = () => (it.canType() && screen.input !== "none" ? it.on : null), had = to(), { clipboard } = navigator;
+    const got = await readClipboardForPaste({ readText: clipboard?.readText && (() => clipboard.readText()), secureContext: window.isSecureContext, attached: had !== null });
     if (got.kind !== "pasted") return page.says(got.message);
     // (the browser may have asked the user first, for as long as they like)
-    if (it.run !== run || !screen.el.isConnected || !it.canType()) return page.says("Nothing was pasted: this terminal has changed meanwhile.", true);
+    if (to() !== had) return page.says("Nothing was pasted: this terminal has changed meanwhile.", true);
     screen.paste(got.text);
   };
   const presses = (key: KeybarKey) => {
@@ -176,9 +177,7 @@ function Writes({ it, tab }: { it: Its; tab: TabId }) {
     const plan = composeSend(text, it.canType());
     if ("error" in plan) page.says(plan.error, true);
     if (!("paste" in plan)) return;
-    it.screen.paste(plan.paste);
-    it.screen.key("\r", true);
-    change(drafts, tab, null);
+    if (it.screen.paste(plan.paste, Uint8Array.of(13))) change(drafts, tab, null);
   };
   useEffect(() => area.current!.focus(), []);
   useLayoutEffect(() => {

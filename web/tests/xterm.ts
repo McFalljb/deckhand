@@ -39,7 +39,7 @@ export class Terminal extends Real {
 }`;
 const MADE: { readonly [name: string]: string } = {
   "@xterm/xterm": SOURCE,
-  "@xterm/addon-fit": `export class FitAddon { activate() {} dispose() {} proposeDimensions() { return { cols: 100, rows: 30 }; } }`,
+  "@xterm/addon-fit": `export class FitAddon { activate(term) { this.term = term; } dispose() {} proposeDimensions() { const by = 13 / this.term.options.fontSize; return { cols: Math.floor(100 * by), rows: Math.floor(30 * by) }; } }`,
   "./csp.ts": `export const takesStyles = () => {};`,
 };
 export const XTERM: Plugin = {

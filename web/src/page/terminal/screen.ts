@@ -13,14 +13,14 @@ import { termColors } from "../../theme.ts";
 import { createTermField, type TermField } from "../../termfield.ts";
 import { arrowSeq, AT_BOTTOM, nextScrollBackState, type ScrollBackState } from "../../termkeys.ts";
 import { bufferText, scrollBackOutputLines } from "../../termtext.ts";
-import { installTouchScroll, type TouchScrolling } from "../../termtouch.ts";
+import { installTouchScroll, TERM_FONT_MIN, type TouchScrolling } from "../../termtouch.ts";
 import { routeCoasts, touchRoute, WheelWindow } from "../../touchroute.ts";
 import { takesStyles } from "./csp.ts";
 
 /** Whom it tells. */
 export interface Hears {
-  /** The user typed or pasted this. */
-  types(bytes: Uint8Array): void;
+  /** The user typed or pasted this. `false`: none of it goes anywhere, and they have heard so. */
+  types(...pieces: Uint8Array[]): boolean;
   /** The mouse or the wheel, for a program that wants to know. */
   reports(bytes: Uint8Array): void;
   /** They want to open this. */
@@ -40,6 +40,8 @@ export interface Look {
 const ROWS_ABOVE = 5000;
 const KEYBOARD_PX = 120;
 const LINK_ROWS = 25;
+/** By then the core has said the size, if it is this place that decides it. */
+const FITS_MS = 500;
 const NOTHING = new Uint8Array(0);
 const encoder = new TextEncoder();
 const MOUSE = /^\x1b\[<\d+;\d+;\d+[Mm]$/;
@@ -69,7 +71,10 @@ export class Screen {
   private readonly term: Xterm;
   private readonly fitting = new FitAddon();
   private readonly wheel = new WheelWindow();
-  private input: Input = "none";
+  input: Input = "none";
+  /** The letters that the user chose. Smaller ones are drawn if another viewer decided the size, and that doesn't fit here. */
+  private fontPx: number;
+  private fitTimer = 0;
   private isWheel = false;
   private isOver = false;
   private touch: TouchScrolling | null = null;
@@ -80,7 +85,7 @@ export class Screen {
 
   constructor(hears: Hears, fontSize: number) {
     takesStyles();
-    this.hears = hears;
+    [this.hears, this.fontPx] = [hears, fontSize];
     this.el.className = "term-fill";
     const link = { activate: (_: unknown, url: string) => hears.link(url), allowNonHttpProtocols: false };
     const term = (this.term = new Xterm({ allowProposedApi: true, disableStdin: true, fontFamily: 'Menlo, "SF Mono", ui-monospace, "JetBrains Mono", Consolas, monospace', fontSize, scrollback: ROWS_ABOVE, theme: theme(), linkHandler: link }));
@@ -137,7 +142,7 @@ export class Screen {
     this.term.write(NOTHING, () => this.toEnd());
   }
   private resize({ cols, rows }: Grid): void {
-    if (!this.isOver) this.term.resize(Math.max(cols, 2), rows);
+    if (!this.isOver) (this.term.resize(Math.max(cols, 2), rows), this.fits());
   }
 
   // ---- where the user looks
@@ -181,7 +186,7 @@ export class Screen {
   mount(): void {
     if (this.term.element) return;
     this.term.open(this.el); // (it has to be in the page by now: letters are measured there)
-    const pinch = { enabled: () => this.input === "field", fontSize: () => this.term.options.fontSize!, setFontSize: this.hears.pinch };
+    const pinch = { enabled: () => this.input === "field", fontSize: () => this.fontPx, setFontSize: this.hears.pinch };
     if (this.term.element) this.touch = installTouchScroll(this.term.element, { cellH: () => this.cell()?.height ?? 0, scroll: (...how) => this.finger(...how), coasts: () => routeCoasts(this.route()), pinch });
     this.takes(this.input);
   }
@@ -189,15 +194,29 @@ export class Screen {
     const it = (this.term as unknown as { _core?: { _renderService?: { dimensions?: { css?: { cell?: { width: number; height: number } } } } } })._core?._renderService?.dimensions?.css?.cell;
     return it?.width && it.height ? it : null;
   }
-  /** What there is room for. `null`: nothing can be measured yet. */
+  /** What there is room for, in letters as the user chose them. `null`: nothing can be measured yet. */
   room(): Grid | null {
+    const { options } = this.term, { fontSize } = options;
+    options.fontSize = this.fontPx;
     const it = this.fitting.proposeDimensions(), cell = this.cell();
+    options.fontSize = fontSize;
+    clearTimeout(this.fitTimer);
+    this.fitTimer = window.setTimeout(() => this.fits(), FITS_MS);
     if (!it || !cell || !(it.cols >= 2) || !(it.rows >= 2)) return null;
     const cols = Math.min(it.cols, 500), rows = Math.min(it.rows, 500), px = (all: number) => Math.min(Math.round(all * (window.devicePixelRatio || 1)), 65535);
     return { cols, rows, width: px(cols * cell.width), height: px(rows * cell.height) };
   }
+  /** The largest letters with which all of it is in its place. (In the smallest ones its end may still be cut off.) */
+  private fits(): void {
+    const { options, cols, rows } = this.term;
+    for (let px = this.fontPx; px >= TERM_FONT_MIN; px--) {
+      options.fontSize = px;
+      const room = this.fitting.proposeDimensions();
+      if (!room || !(room.cols < cols || room.rows < rows)) return;
+    }
+  }
   fontSize(px: number): void {
-    this.term.options.fontSize = px;
+    this.term.options.fontSize = this.fontPx = px;
   }
   retheme(): void {
     this.term.options.theme = theme();
@@ -229,17 +248,27 @@ export class Screen {
     this.field?.blur();
     this.term.blur();
   }
-  /** Not by the user's own hand in the terminal, but beside it. */
-  paste(text: string): void {
+  /** Another program is here: what the keyboard still composes, and a key held down, were for the one before. */
+  lacksRun(): void {
+    const { input } = this;
+    this.input = "none"; // (so nothing of it is typed)
     this.field?.resetField();
-    this.pastes(text);
+    this.input = input;
+    this.lets();
+    // (xterm.js says a word that ends with this while nothing is drawn yet of the new one, and then nothing is typed)
+    if (input === "keys" && document.activeElement === this.term.textarea) (this.term.blur(), this.term.focus());
+  }
+  /** Not by the user's own hand in the terminal, but beside it. `more` goes with it, or neither does. */
+  paste(text: string, ...more: Uint8Array[]): boolean {
+    this.field?.resetField();
+    return this.pastes(text, ...more);
   }
   /** As one piece, whatever is in it: if the program knows of that, it can't take a part of it for keys. */
-  private pastes(text: string): void {
-    if (!text) return;
+  private pastes(text: string, ...more: Uint8Array[]): boolean {
+    if (!text) return true;
     const lines = text.replace(/\r?\n/g, "\r");
     this.lets();
-    this.hears.types(encoder.encode(this.term.modes.bracketedPasteMode ? `\x1b[200~${lines.replace(/[\x1b\x9b]/g, "")}\x1b[201~` : lines));
+    return this.hears.types(encoder.encode(this.term.modes.bracketedPasteMode ? `\x1b[200~${lines.replace(/[\x1b\x9b]/g, "")}\x1b[201~` : lines), ...more);
   }
   /** A key of the row under it. What the phone's keyboard still composes goes before it. `isPlain`: also with Ctrl or Alt held. */
   key(keys: string, isPlain = false): void {
@@ -311,19 +340,21 @@ export class Screen {
       lastEmpty: (y) => row(y)?.getCell(this.term.cols - 1)?.getChars() === "",
     }, most);
   }
-  /** Addresses in the line that this row is of: whole, also if they go over several rows. */
+  /** Addresses in the line that this row is of, whole or not at all: none that may go on beyond the rows that are looked at. */
   private links(row: number): ILink[] {
     const { active } = this.term.buffer, at: { x: number; y: number }[] = [];
-    let from = row, text = "";
+    let from = row, y = row, text = "";
     while (from > 0 && row - from < LINK_ROWS && active.getLine(from)?.isWrapped) from--;
-    for (let y = from; y - row < LINK_ROWS && (y === from || active.getLine(y)?.isWrapped); y++) {
+    for (y = from; y - row < LINK_ROWS && (y === from || active.getLine(y)?.isWrapped); y++) {
       for (let x = 0; x < this.term.cols; x++) {
         const cell = active.getLine(y)?.getCell(x), letter = cell?.getWidth() === 0 ? "" : cell?.getChars() || " ";
         text += letter;
         for (const _ of letter.split("")) at.push({ x: x + 1, y: y + 1 });
       }
     }
-    return [...text.matchAll(/https?:\/\/[^\s"'<>`\u0000-\u001f]+/g)].map((it) => {
+    const isCutAbove = !!active.getLine(from)?.isWrapped, isCutBelow = !!active.getLine(y)?.isWrapped;
+    const isWhole = (it: RegExpExecArray) => !(isCutAbove && !/\s/.test(text.slice(0, it.index))) && !(isCutBelow && it.index + it[0].length === text.length);
+    return [...text.matchAll(/https?:\/\/[^\s"'<>`\u0000-\u001f]+/g)].filter(isWhole).map((it) => {
       const url = it[0].replace(/[.,;:!?)\]]+$/, "");
       return { text: url, range: { start: at[it.index], end: at[it.index + url.length - 1] }, activate: () => this.hears.link(url) };
     });
@@ -331,6 +362,7 @@ export class Screen {
 
   dispose(): void {
     this.isOver = true;
+    clearTimeout(this.fitTimer);
     this.input = "none";
     window.visualViewport?.removeEventListener("resize", this.resized);
     this.touch?.dispose();

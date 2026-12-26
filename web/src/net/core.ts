@@ -102,7 +102,7 @@ export class Core {
   constructor(world: World = browserWorld, views: readonly [ViewName, ...ViewName[]] = VIEW_NAMES) {
     this.world = world;
     this.wanted = views;
-    this.channels = new Channels((frame) => this.shown.getState().link.is === "live" && this.link.send(writeFrame(frame)));
+    this.channels = new Channels((frame) => this.link.send(writeFrame(frame)));
     this.requests = new Requests({
       newRun: () => world.random(),
       send: (message) => this.link.send(message),
@@ -178,9 +178,10 @@ export class Core {
     return this.payloads.get(of) ?? Promise.resolve({ end: "lost", why: "link" });
   }
 
-  /** `false`: no link is live, and nothing was told. */
+  /** `false`: no link was let in, and nothing was told. (While the views come whole again it goes, and so does what
+   *  is said on a channel: no `onLive` comes after that.) */
   tell(message: Told): boolean {
-    return this.shown.getState().link.is === "live" && this.link.send(writeMessage(message));
+    return this.link.send(writeMessage(message));
   }
   /** Calls the listener for each such message, as it comes: also before an answer that still waits for its view. */
   hear<T extends Heard["type"]>(type: T, listener: (message: HeardAs<T>) => void): () => void {

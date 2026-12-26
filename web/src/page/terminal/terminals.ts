@@ -8,7 +8,7 @@ import { agentOf } from "../store/select.ts";
 import type { Screen } from "./screen.ts";
 import { Terminal, type Around, type Draws } from "./terminal.ts";
 
-/** Whether something runs in this tab. If it has no terminal here, that is asked for again when this is another answer. */
+/** What runs in this tab. If it has no terminal here, that is asked for again once this has been another answer. */
 function running(views: Views, tab: TabId): string {
   const shows = views.tabs?.[tab]?.shows;
   return shows?.kind === "shell" ? shows.state : `${agentOf(views, tab)?.agent} ${agentOf(views, tab)?.activity.state}`;
@@ -34,12 +34,12 @@ export class Terminals<S extends Draws = Screen> {
       this.each((it, { tabs }) => tabs?.[it.tab] || this.lets(it));
       [...this.all.values()].reverse().forEach((it) => it.attach());
     });
-    core.shown.subscribe(({ welcome, views, link }, before) => {
+    core.shown.subscribe(({ welcome, views }, before) => {
       if (before.welcome && welcome?.store_epoch !== before.welcome.store_epoch) return this.each((it) => this.lets(it));
-      if (views === before.views || link.is !== "live") return;
+      if (views === before.views) return;
       this.each((it) => {
         if (!views.tabs?.[it.tab]) this.lets(it);
-        else if (it.state.getState().is === "gone" && running(views, it.tab) !== running(before.views, it.tab)) it.attach();
+        else if (running(views, it.tab) !== running(before.views, it.tab)) it.moved();
       });
     });
   }

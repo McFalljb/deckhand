@@ -10,7 +10,7 @@ import { followRoutes } from "./routes.ts";
 const PHONE = "(max-width: 767.98px)";
 const LIGHT = "(prefers-color-scheme: light)";
 /** Calls it now, and whenever one of these happens. */
-function watch(does: () => void, ...on: [EventTarget | null | undefined | MediaQueryList, ...string[]][]): () => void {
+export function watch(does: () => void, ...on: [EventTarget | null | undefined | MediaQueryList, ...string[]][]): () => void {
   does();
   for (const [it, ...events] of on) events.forEach((name) => it?.addEventListener(name, does));
   return () => on.forEach(([it, ...events]) => events.forEach((name) => it?.removeEventListener(name, does)));

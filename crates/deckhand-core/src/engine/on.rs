@@ -43,8 +43,8 @@ pub(super) enum What {
     Command(Command),
     /// `Cx::end`.
     Word,
-    /// `Cx::end_of`.
-    EndOf(EndOf),
+    /// `Cx::end_of`. `only_watches`: whoever waits doesn't stand for it ([`over`]).
+    EndOf { of: EndOf, only_watches: bool },
 }
 /// The end of one thing that a domain does: which one that is, and what comes then. So two domains that call theirs the same don't
 /// take one for the other.
@@ -68,7 +68,7 @@ impl What {
         match self {
             Self::Call { effect, .. } | Self::Job { effect, .. } => *effect,
             // (it says so itself)
-            Self::Command(_) | Self::Word | Self::EndOf(_) => Effect::Looks,
+            Self::Command(_) | Self::Word | Self::EndOf { .. } => Effect::Looks,
         }
     }
 }
@@ -83,7 +83,7 @@ impl fmt::Debug for What {
             Self::Job { job, .. } => job.fmt(f),
             Self::Command(command) => write!(f, "{}", command.name()),
             Self::Word => f.write_str("word"),
-            Self::EndOf(end) => end.fmt(f),
+            Self::EndOf { of, .. } => of.fmt(f),
         }
     }
 }
@@ -131,7 +131,12 @@ pub fn word<C>(at_most: Duration) -> On<C> {
 /// The end of something that a domain does by itself and in several jobs, like a change of files: what that domain says with
 /// `Cx::end_of`. Whoever waits stands above it, and it doesn't know them. `what`: its id. `C`: the type that it says then.
 pub fn end_of<C: 'static>(what: &impl fmt::Display, at_most: Duration) -> On<C> {
-    on(What::EndOf(EndOf::of::<C>(what)), at_most)
+    on(What::EndOf { of: EndOf::of::<C>(what), only_watches: false }, at_most)
+}
+/// The same for whoever only has to know when it is over, however that is, like somebody who wants the same place next. **It goes on
+/// for the others alone:** what this one may, and that they still wait, keeps nothing alive that nobody else wants any more.
+pub fn over<C: 'static>(what: &impl fmt::Display, at_most: Duration) -> On<C> {
+    on(What::EndOf { of: EndOf::of::<C>(what), only_watches: true }, at_most)
 }
 
 /// What would be wrong to do twice acts. What only shows something isn't, and copying a text again changes nothing.

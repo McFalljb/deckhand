@@ -399,6 +399,36 @@ fn what_a_domain_does_for_somebody_leaves_only_if_they_still_may_have_it() {
     assert_eq!((row(&desk, "a"), is_at_work(&mut desk)), (None, false));
 }
 
+/// Whoever only watches hears how it ends. But it isn't done for them: it never starts once nobody else wants it or may have it, and what
+/// they hear if they may no more themselves isn't that they did something.
+#[test]
+fn whoever_only_watches_keeps_nothing_alive() {
+    let live = |desk: &Desk| desk.core.model.probe.live("x").map(String::from);
+    for (what, code) in [("nothing", None), ("cancel", Some("cancelled")), ("gone.a", Some("not_found")), ("gone.b", None)] {
+        let mut desk = Desk::new();
+        let (mut agent, mut other) = (desk.agent(1, Level::Free), desk.agent(2, Level::Free));
+        desk.does(|cx| (0..crate::limits::workers(io::Pool::Programs).0).for_each(|n| probe::begin(cx, &format!("before{n}."), "").unwrap()));
+        let id = desk.runs(&mut agent, "of a; part x; set a 1");
+        desk.runs(&mut other, "of b; watch x; set b 1 or set b WHY");
+        match what {
+            "cancel" => _ = desk.asks(&mut agent, RequestCancel { request: id }),
+            "nothing" => {}
+            gone => desk.does(|cx| cx.model.probe.set(gone, "x")),
+        }
+        desk.works("before0.");
+        assert_eq!(desk.is_at_work("Acts(\"x\")"), code.is_none(), "{what}");
+        if code.is_none() {
+            desk.works("Acts(\"x\")");
+        }
+        let awaited = what != "cancel";
+        assert_eq!(live(&desk), Some(format!("{}, awaited: {awaited}", code.unwrap_or("done"))), "{what}");
+        assert_eq!(row(&desk, "a").as_deref(), code.is_none().then_some("1"), "{what}");
+        assert_eq!(row(&desk, "b").as_deref(), if what == "gone.b" { None } else { Some(code.unwrap_or("1")) }, "{what}");
+        let refused = finished(Refused(ErrorCode::NotFound));
+        assert_eq!(desk.heard(&mut other).contains(&refused), what == "gone.b", "{what}");
+    }
+}
+
 /// A command can take away the very thing that it is about. If its domain knows that, its next step goes on all the same, and no new
 /// command does.
 #[test]

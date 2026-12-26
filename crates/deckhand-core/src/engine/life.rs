@@ -119,7 +119,10 @@ enum Held {
     /// For the part of the same request. That always ends.
     Part,
     Word,
-    EndOf(EndOf),
+    EndOf {
+        of: EndOf,
+        only_watches: bool,
+    },
     /// It has come, and the step is in the line.
     Came(Came),
 }
@@ -337,7 +340,7 @@ impl Life {
                 (Held::Part, None, Leaves::Nothing)
             }
             What::Word => (Held::Word, Some(begun.at_most), Leaves::Nothing),
-            What::EndOf(what) => (Held::EndOf(what), Some(begun.at_most), Leaves::Nothing),
+            What::EndOf { of, only_watches } => (Held::EndOf { of, only_watches }, Some(begun.at_most), Leaves::Nothing),
         };
         self.waits.insert(id, Wait { of, step: begun.step, effect, did: false, on, until: at_most.map(|at_most| now.after(at_most)), why: None });
         if let Some(of) = of {
@@ -359,7 +362,7 @@ impl Life {
             self.workers.get_mut(&pool).expect("it has a queue").queue.retain(|(other, _)| *other != id);
         }
         // (it was done by then, so no cancel makes it undone)
-        wait.did |= matches!(wait.on, Held::EndOf(_)) && came.is_ok();
+        wait.did |= matches!(wait.on, Held::EndOf { only_watches: false, .. }) && came.is_ok();
         (wait.on, wait.until) = (Held::Came(came), None);
         self.line.push_back(Next::Step(id));
     }
@@ -387,7 +390,7 @@ impl Life {
                 return;
             }
             Held::Running(_) | Held::Call { .. } if wait.effect > Effect::Looks => nobody_knows("It didn't answer in time, and nobody can tell whether it was done."),
-            Held::Running(_) | Held::Call { .. } | Held::Queued { .. } | Held::Word | Held::EndOf(_) => wait.why.take().unwrap_or(why),
+            Held::Running(_) | Held::Call { .. } | Held::Queued { .. } | Held::Word | Held::EndOf { .. } => wait.why.take().unwrap_or(why),
         };
         self.refused(id, why);
     }
@@ -398,7 +401,13 @@ impl Life {
     }
     /// Who waits for the end of this, and whose request that is. (Whoever was cancelled doesn't any more.)
     pub fn waits_for_end(&self, of: &EndOf) -> Vec<(u64, Option<RequestId>)> {
-        self.waits.iter().filter(|(_, wait)| matches!(&wait.on, Held::EndOf(what) if what == of)).map(|(id, wait)| (*id, wait.of)).collect()
+        self.waits.iter().filter(|(_, wait)| matches!(&wait.on, Held::EndOf { of: what, .. } if what == of)).map(|(id, wait)| (*id, wait.of)).collect()
+    }
+    /// Those of them for whom it is done: not whoever only watches.
+    pub fn stands_for(&self, of: &EndOf) -> Vec<(u64, Option<RequestId>)> {
+        let mut all = self.waits_for_end(of);
+        all.retain(|(id, _)| matches!(self.wait(*id).on, Held::EndOf { only_watches: false, .. }));
+        all
     }
     /// The step with which the rest of this request waits for the command that is done for it now.
     pub fn whole_waits_with(&self, id: RequestId) -> Option<&dyn AnyStep> {
@@ -513,7 +522,7 @@ impl Life {
             let fits = match wait.on {
                 Held::Queued { pool, .. } => wait.until.is_some() && self.workers[&pool].queue.iter().any(|(other, _)| other == id),
                 Held::Running(slot) => wait.until.is_some() && is_in(&self.workers[&slot.pool].places[slot.at], slot),
-                Held::Call { .. } | Held::Word | Held::EndOf(_) => wait.until.is_some(),
+                Held::Call { .. } | Held::Word | Held::EndOf { .. } => wait.until.is_some(),
                 Held::Part | Held::Came(_) => true,
             };
             assert!(fits, "{id} waits for something that never ends: {wait:?}");

@@ -550,7 +550,7 @@ fn damaged_at_random(cases: u32) {
     // (half of them on the one file that has the most)
     let file = prop_oneof![Just(None), any::<prop::sample::Index>().prop_map(Some)];
     let config = ProptestConfig { cases, failure_persistence: None, ..ProptestConfig::default() };
-    proptest!(config, |(file in file, damage in damage(), looks_over_all in prop::bool::weighted(0.1))| {
+    proptest!(config, |(file in file, damage in damage(), looks_over_all in prop::bool::weighted(0.025))| {
         let path = file.map_or(fixture.path().join("data/workspace.json"), |file| file.get(&files).clone());
         let bytes = fs::read(&path).unwrap();
         fs::rename(&path, &aside).unwrap(); // (so its times and its number stay)

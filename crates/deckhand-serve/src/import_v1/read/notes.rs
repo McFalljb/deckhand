@@ -110,8 +110,18 @@ fn note(line: &str, at: &mut At) -> Option<Note> {
         at.lose("its text has a `]` alone, so what stands before that may have been said of the note");
     }
     let mut note = Note { id: id_of(id.trim())?.into(), text: text.trim().into(), end: end.trim().into(), kind: "fact".into(), version: 1, source: "agent".into(), ..Note::default() };
+    // (what stands there is taken as it is, but two words that have grown together are told)
     for word in about.split_whitespace() {
-        match word.split_once(':').unwrap_or((word, "")) {
+        let (key, value) = word.split_once(':').unwrap_or((word, ""));
+        let is_right = match key {
+            "refs" => value.split(',').all(|one| one.strip_prefix("sess_").is_some_and(|one| one.bytes().all(|byte| byte.is_ascii_hexdigit() || b"#@-".contains(&byte)))),
+            "trigger" => !value.contains("refs:"),
+            _ => value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)),
+        };
+        if !is_right {
+            at.lose(format_args!("its `{key}` isn't one that v1 writes"));
+        }
+        match (key, value) {
             ("locked", "") => note.is_locked = true,
             ("kind", kind) => note.kind = kind.into(),
             ("src", source) => note.source = source.into(),

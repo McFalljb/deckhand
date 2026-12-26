@@ -246,7 +246,7 @@ fn what_is_forgotten_is_known_as_v1_knows_it() {
 #[test]
 fn a_line_that_is_no_note_is_named_and_costs_no_other() {
     let folder = tempfile::tempdir().unwrap();
-    let good = "- [kind:fact v:2 src:user locked project:x refs:a,b] A [1] text. <!-- ^mem_0a1b2c3d --> (superseded by ^mem_0a1b2c3e on 2026-12-26)";
+    let good = "- [kind:fact v:2 src:user locked project:x refs:sess_0a,sess_0b#1-2] A [1] text. <!-- ^mem_0a1b2c3d --> (superseded by ^mem_0a1b2c3e on 2026-12-26)";
     let file = [
         good,
         "",
@@ -256,14 +256,19 @@ fn a_line_that_is_no_note_is_named_and_costs_no_other() {
         &good.replace("v:2", "v:0"),
         &good.replace("locked", "locket"),
         &good.replace("user locked", "use] locked"),
+        &good.replace("user locked project", "user,locked,project"),
+        &good.replace(",sess", "xsess"),
         good,
     ]
     .join("\r\n");
     fs::write(folder.path().join("USER.md"), file).unwrap();
     let found = notes::read(folder.path()).unwrap().it.user;
-    assert_eq!(lost(&found), ["line 3", "line 4", "line 5", "line 6", "line 7", "line 8"]);
+    assert_eq!(lost(&found), ["line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "line 10"]);
     let all = found.unwrap().it;
-    assert_eq!(all.iter().map(|note| (note.line, note.version, note.is_locked)).collect::<Vec<_>>(), [(1, 2, true), (6, 1, true), (7, 2, false), (8, 2, false), (9, 2, true)]);
+    assert_eq!(
+        all.iter().map(|note| (note.line, note.version, note.is_locked)).collect::<Vec<_>>(),
+        [(1, 2, true), (6, 1, true), (7, 2, false), (8, 2, false), (9, 2, false), (10, 2, true), (11, 2, true)]
+    );
     assert_eq!((&*all[0].text, &*all[0].end, all[0].refs.len()), ("A [1] text.", "(superseded by ^mem_0a1b2c3e on 2026-12-26)", 2));
 }
 

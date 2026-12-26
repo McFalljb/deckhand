@@ -44,8 +44,18 @@ const WAYS: &[Way] = &[
     },
     Way { terminal: false, from: release(2), reporter: Reporter::Link, can: Cans { first_prompt: Can::NotYet("It takes one once it has connected."), ..ALL } },
 ];
-const FLAGS: &[Flag] =
-    &[Flag { name: "--go-on", means: Means::Ours }, Flag { name: "--model", means: Means::Ours }, Flag { name: "--fast", means: Means::Safe }, Flag { name: "--ask-nothing", means: Means::Weakens }];
+const FLAGS: &[Flag] = &[
+    Flag { name: "--go-on", means: Means::Ours },
+    Flag { name: "--model", means: Means::Ours },
+    Flag { name: "--fast", means: Means::Safe },
+    Flag { name: "--confined", means: Means::Safe },
+    Flag { name: "--ask-nothing", means: Means::Weakens },
+];
+/// With `--confined=…` it is confined like that, whatever it was to be.
+fn said(flags: &[String]) -> Option<Confinement> {
+    let word = flags.iter().find_map(|flag| flag.strip_prefix("--confined="))?;
+    serde_json::from_value(word.into()).ok()
+}
 
 impl Harness for Scripted {
     fn facts(&self) -> &'static Facts {
@@ -64,10 +74,11 @@ impl Harness for Scripted {
         }
         args.extend(ready.wish.chosen.model.iter().flat_map(|model| ["--model".into(), model.as_str().into()]));
         args.extend(ready.wish.chosen.flags.clone());
-        let is_kept = self.names && ready.confine == Confinement::ReadOnly;
+        let said = said(&ready.wish.chosen.flags);
+        let is_kept = self.names && ready.confine == Confinement::ReadOnly && said.is_none();
         args.extend(is_kept.then(|| "--read-only".into()));
         args.extend(ready.prompt.map(|prompt| prompt.as_str().into()));
-        let confinement = if is_kept { Confinement::ReadOnly } else { Confinement::None };
+        let confinement = said.unwrap_or(if is_kept { Confinement::ReadOnly } else { Confinement::None });
         let sets = [("SCRIPTED_HOME".into(), ready.account.map(|account| account.name.as_str().into()))].into();
         Ok(Own { args, sets, conversation: fresh, confinement, shell: ready.shell || !self.names })
     }

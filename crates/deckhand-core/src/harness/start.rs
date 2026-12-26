@@ -16,9 +16,10 @@
 //! | somebody else has the conversation: `started` | `still_running`, `busy` |
 //! | its program isn't there, or too old | `not_installed`. If it couldn't be looked for everywhere, `busy` |
 //! | the conversation isn't on the disk | `gone`. If it couldn't be looked for everywhere, why |
+//! | it may not be there | as `policy` says it |
 //! | it can't be kept to what its starter gives it | `cant_narrow` |
 //! | it doesn't have a tool that it needs | `missing_tools` |
-//! | it may not be there; the holder can't now | as `policy` and `launch` say it |
+//! | the holder can't now | as `launch` says it |
 //!
 //! **One agent starts again** in the same way: its old program is ended first, as two would write into one conversation. So nothing is
 //! ended before `could` has said that the new one can start.
@@ -391,11 +392,13 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
             return Err(Refusal::new(ErrorCode::Gone, "This conversation isn't there any more."));
         }
     }
-    let (confine, shell) = kept_to(see.model, wish);
+    // What it may have, whoever has it go on: as `policy` will say it once this agent has begun.
+    let most = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?.all();
+    let (confine, shell) = (most.confinement, most.shell);
     let prompt = wish.prompt.as_ref().filter(|_| way.can.first_prompt == Can::Yes);
     let own = adapter.plan(&Ready { wish, way, program, account: account.as_ref(), prompt, confine, shell, fresh })?;
     let Own { args, sets, conversation, confinement, shell: has_shell } = own;
-    if confine != Confinement::None && confinement == Confinement::None || has_shell && !shell {
+    if !keeps(confinement, confine) || has_shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));
     }
     let lacks = lacks(wish, has_shell);
@@ -422,12 +425,10 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
 fn said(Release { major, minor, patch }: Release) -> String {
     format!("{major}.{minor}.{patch}")
 }
-/// What it is to be kept from, and whether it may have a shell: never more than whoever starts it has, or gives it.
-fn kept_to(model: &Model, wish: &Wish) -> (Confinement, bool) {
-    let StartedBy::Agent { agent, asked, .. } = &wish.by else { return (Confinement::None, true) };
-    let starters = policy::rights_of(model, agent).map(|rights| rights.all());
-    let each = [starters.as_ref(), asked.as_deref()].into_iter().flatten();
-    each.fold((Confinement::None, true), |(confine, shell), it| (confine.max(it.confinement), shell && it.shell))
+/// Whether a program that is confined like `is` can do no more than one that was to be confined like `to`. If nobody knows what
+/// whoever starts it is kept from, that counts as read-only. If nobody knows it of the program, that keeps it from nothing.
+fn keeps(is: Confinement, to: Confinement) -> bool {
+    to == Confinement::None || is != Confinement::NotKnown && is >= to.min(Confinement::ReadOnly)
 }
 /// Those of Deckhand's own tools that this harness isn't given. (Which ones really came, and what the harness has itself, only its
 /// integration can say: H7.)

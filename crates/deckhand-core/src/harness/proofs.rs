@@ -186,8 +186,8 @@ fn a_wish_is_refused_before_anything_of_it_has_begun() {
         (ErrorCode::NotInstalled, false, "0.0.0 is too old: Deckhand can start 1.0.0", Box::new(|_, seen| seen.program = old(2))),
         (ErrorCode::NoAccess, false, "can't be read", Box::new(|_, seen| seen.conversation.as_mut().unwrap().whole = Ok(()))),
         (ErrorCode::Gone, false, "isn't there any more", Box::new(|it, seen| *seen = saw(2, it))),
-        (ErrorCode::MissingTools, false, "doesn't have bg_shell, workflow.", Box::new(|it, _| it.tools.retain(|tool| tool.as_str().contains('_') && !tool.as_str().starts_with("bg")))),
         (ErrorCode::GivenLess, false, "may not start one there", Box::new(|it, _| it.by = StartedBy::User { role: AgentRole::TabAgent })),
+        (ErrorCode::MissingTools, false, "doesn't have bg_shell, workflow.", Box::new(|it, _| it.tools.retain(|tool| tool.as_str().contains('_') && !tool.as_str().starts_with("bg")))),
         (ErrorCode::Busy, false, "can't start one just now", Box::new(|_, _| {})),
     ];
     for (why, is_known, words, mend) in steps {
@@ -280,6 +280,33 @@ fn a_harness_that_cant_be_kept_to_less_isnt_started_with_less() {
     for (harness, is) in [("silent", Some(ErrorCode::CantNarrow)), ("scripted", None)] {
         let it = Wish { agent: agent(3), owner: Owner::Tab(TabId::here(3)), ..child_of(harness, 2, all.clone()) };
         assert_eq!(code(&starts(&mut desk, &it)), is, "{harness}");
+    }
+    // Whoever has it go on, it stays the child of that one.
+    let old = started(desk.model(), agent(2)).unwrap().programs[0];
+    ends(&mut desk, old);
+    runs(&mut desk, &wish(2, goes_on("one")));
+    assert!(last(&desk).argv.contains(&"--read-only".into()), "the user has it go on, and it can write now");
+}
+
+/// What an adapter says is compared: only what is as strict as it was to be will do. Nobody is held by what nobody knows.
+#[test]
+fn a_program_is_confined_as_it_was_to_be_or_more() {
+    use Confinement::{None, NotKnown, ReadOnly, Sandboxed};
+    let mut desk = desk();
+    runs(&mut desk, &wish(1, Talk::New));
+    let mut n = 1;
+    for (asked, enough) in [(None, &[None, Sandboxed, ReadOnly, NotKnown][..]), (Sandboxed, &[Sandboxed, ReadOnly]), (ReadOnly, &[ReadOnly]), (NotKnown, &[ReadOnly])] {
+        for is in Confinement::ALL {
+            n += 1;
+            let word = serde_json::to_value(is).unwrap();
+            let it = Wish {
+                by: StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: false, for_job: false, asked: Some(Box::new(Bounds { confinement: asked, ..Bounds::none() })) },
+                chosen: Chosen { flags: vec![format!("--confined={}", word.as_str().unwrap())], ..Chosen::default() },
+                ..wish(n, Talk::New)
+            };
+            let refused = code(&starts(&mut desk, &it));
+            assert_eq!(refused, (!enough.contains(is)).then_some(ErrorCode::CantNarrow), "it was to be {asked:?}, and is {is:?}");
+        }
     }
 }
 
@@ -555,6 +582,22 @@ fn an_agent_starts_again_only_when_its_old_program_is_gone() {
     desk.holder(|holder| vec![holder.starts(new)]);
     assert!(desk.model().launch.get(old).is_none());
     assert_eq!(started(desk.model(), agent(1)).unwrap().programs, [new]);
+}
+
+/// Whoever started it gets only so far. An agent that would go on out of their reach is told so before its program is ended.
+#[test]
+fn nothing_is_ended_for_a_start_that_policy_refuses() {
+    let mut desk = desk();
+    runs(&mut desk, &wish(1, Talk::New));
+    let child = |place| Wish { by: StartedBy::Agent { agent: agent(1), place, beside: false, for_job: false, asked: None }, ..wish(2, goes_on("one")) };
+    let (near, far) = (child(Reach::SameProject), child(Reach::PairedMachines));
+    let old = runs(&mut desk, &near);
+    let could = |desk: &mut Desk, it: &Wish| code(&desk.tries(|cx| could(cx, it, &saw(2, it))));
+    let said = [&near, &far].map(|it| could(&mut desk, it));
+    ends(&mut desk, old);
+    let refused = [&far, &near].map(|it| code(&starts(&mut desk, it)));
+    assert_eq!(refused, [Some(ErrorCode::OutOfReach), None]);
+    assert_eq!(said, [refused[1], refused[0]]);
 }
 
 /// Codex has a server beside its terminal, in the same conversation.

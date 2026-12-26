@@ -16,6 +16,9 @@ const DECKHAND: &str = include_str!("js/deckhand.d.ts");
 /// The commands of the last released wire schema: their names and arguments, for completion.
 const SCHEMA: &str = include_str!("../../../../schema/released-v1.json");
 
+/// `lib/protocol.gen.ts` in the user's folder: in ours it only says where this is.
+pub const PROTOCOL: &str = include_str!("../../../../schema/v2/protocol.gen.ts");
+
 /// What `tsc` refuses in gpui-shell 1.1.0's own declarations, and the same said right.
 const CORRECTIONS: [(&str, &str); 3] = [
     ("interface ElementBounds extends import(\"gpui-kit\").Point {", "interface ElementBounds extends Pick<import(\"gpui-kit\").Point, \"x\" | \"y\"> {"),

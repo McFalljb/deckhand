@@ -1,10 +1,10 @@
 # Changing Deckhand's window
 
 For a coding agent, or a person, who edits the window: its colours, its keys, where things are and
-what is in them. Deckhand writes this file, the three `*.d.ts` beside it and `lib/store.d.ts` at every
-launch, and a `tsconfig.json` when there is none, so `tsc -p .` checks your panels. The rest of the
-folder is yours. In Deckhand's own repository the same files are in `window/defaults/`, with the types
-in `types/`.
+what is in them. Deckhand writes this file, the three `*.d.ts` beside it, `lib/store.d.ts` and
+`lib/protocol.gen.ts` at every launch, and a `tsconfig.json` when there is none, so `tsc -p .` checks
+your panels. The rest of the folder is yours. In Deckhand's own repository the same files are in
+`window/defaults/`, with the types in `types/`.
 
 | File | What it is |
 |---|---|
@@ -131,6 +131,7 @@ export default class extends View {
   controls and page shells), `gpui-kit` (`View`, `div()` and the rest), `../../lib/store.js`
   (`shallow`), and your own files by a relative path. Each is described in its `.d.ts`. There is no
   npm, no network and no file access.
+- **What a panel gets of the core, can send and never gets** stands at the head of `lib/store.d.ts`.
 - **State:** the core's state is in the store, one slice for each view of
   docs/PROTOCOL.md, "View stream". Any field can be missing. `watch` the smallest part you draw: a
   view is drawn again when that value changes, and only then. When the selector makes a new list or

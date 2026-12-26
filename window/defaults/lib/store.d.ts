@@ -1,4 +1,58 @@
-// Types of store.js and of the store in it (zustand.js).
+// What a panel gets of the core, what it can send, and what it never gets. (Below that: the store.)
+//
+// GETS. `state.views` is what the core shows this window: the `Views` of the protocol, as they are, under the
+// protocol's own names (protocol.gen.ts says what each has). Nothing is renamed, joined or worked out on the way.
+//
+//   state.views.tabs?.[tab]?.title      most are maps by id: tabs, sessions, projects, agents, docs, services, chat …
+//   state.views.settings                 the others are one entry each: settings, jobs, atlas, desk, status …
+//
+//   - Entry by entry. Only what moved is put in, by one change of the store for each message: a row that did not
+//     move stays the same object, so `watch((s) => s.views.tabs?.[tab])` draws for that row alone. An entry that
+//     moved is new, whatever in it did not. So watch the field you draw, or give `watch` `shallow`.
+//     Nothing here compares: after a lost link, too, the window hands over only what is different.
+//   - A view that is missing was not read yet, or may not be. One that is empty has nothing. Say which.
+//   - The order of a map means nothing: rows that have an order say it (`pinned`, `created`, `AttentionView.rows`).
+//   - While there is no link (`state.ui.core`) the views are the last ones. Show them, and offer nothing to press.
+//   - An id with `@` in it is another machine's.
+//
+// CAN SEND. `command({ type: "tab.close", tab })`: each command of the protocol, as the user, but for
+// `NeverFromAPanel`. It never fails, and always ends: `Ended`. By then `state.views` shows what it did.
+//   - `refused`: go by `code`, `detail` and `lift`, never by the words of `message`.
+//   - The user is asked first: that is no end. The question is Deckhand's own prompt, and the answer comes here after it.
+//   - `unknown`: it may have been done. Say so, and send nothing again by yourself.
+//
+// NEVER GETS.
+//   - A token, wherever it stands: not in a view, a reply or a refusal. (The code of `web.pair` is there to be shown.)
+//   - A question, and what would answer it: `views.confirmations` is not here, and what answers one cannot be sent.
+//     `attention` says that something waits, and where.
+//   - A path of another machine as one of this one: a `HostPath` is always of this machine. What is there is opened
+//     by its id (`machine.open_page`).
+//
+// UNTIL THE WINDOW IS ON THE NEW CORE `state.views` is empty, and the old core fills the slices beside it (`sessions`,
+// `jobs` …, further down) as before. A panel reads one or the other. The slices, `Result` and the old commands go together.
+
+import type { CommandName, Commands, Refusal, Views, ViewsDelta } from "./protocol.gen.js";
+
+/** What answers a question, or decides for the user what only Deckhand's own prompt may ask. */
+export type NeverFromAPanel =
+  | "confirm.accept" | "confirm.cancel" | "ask.answer" | "plugin.approve" | "plugin.propose" | "plugin.prompt_reply" | "holder.replace"
+  | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.download";
+export type PanelCommandName = Exclude<CommandName, NeverFromAPanel>;
+export type PanelCommand<T extends PanelCommandName = PanelCommandName> = { readonly type: T } & Commands[T]["arguments"];
+export type PanelViews = Readonly<Omit<Views, "confirmations">>;
+export type PanelViewsDelta = Readonly<Omit<ViewsDelta, "confirmations">>;
+
+/** How a command ended. Exactly one of these for each, however long it takes. */
+export type Ended<C extends CommandName = CommandName> =
+  | { readonly end: "ok"; readonly reply: Commands[C]["reply"] }
+  /** It is done, by this or before it, and there is no answer to it: ask for what you need. */
+  | { readonly end: "done" }
+  | { readonly end: "refused"; readonly refusal: Refusal }
+  /** It did nothing, and never will. */
+  | { readonly end: "not_run"; readonly why: "offline" | "not_allowed" | "too_large" | "link_lost" | "changed" }
+  | { readonly end: "unknown"; readonly refusal?: Refusal };
+
+// --- the store ----------------------------------------------------------------------------------
 
 export type Listener<T> = (state: T, previous: T) => void;
 export type Unsubscribe = () => void;
@@ -21,7 +75,7 @@ export interface Store<T> {
 export function createStore<T extends object>(init: T | ((set: SetState<T>, get: () => T, store: Store<T>) => T)): Store<T>;
 export function shallow<T>(a: T, b: T): boolean;
 
-// --- the slices ---------------------------------------------------------------------------------
+// --- the old core's slices ----------------------------------------------------------------------
 //
 // One per selector of src/core/ui_view.odin, with its fields (store.test.ts compares them). Every
 // field may be missing: before the first `view.full`, and where the core leaves it out for this
@@ -245,6 +299,8 @@ export type ViewSlice = keyof ViewSlices;
 export interface DeckhandState extends ViewSlices {
   /** The core's revision these slices are from; `null` before the first `view.full`. */
   readonly rev: number | null;
+  /** What the core shows this window: at the head of this file. */
+  readonly views: PanelViews;
   readonly mods: ModsSlice;
   readonly ui: UiSlice;
   /** The core's other selectors (`agents`, `tabs`, `usage`, …), once it has sent them. */
@@ -273,3 +329,5 @@ export const store: DeckhandStore;
 export function applyViewFull(message: ViewFull, target?: DeckhandStore): string[];
 /** The selectors that moved, each whole. Dropped before the first `view.full`. Returns the slices that changed. */
 export function applyViewDelta(message: ViewDelta, target?: DeckhandStore): string[];
+/** What moved in the views: entries by their id, `null` for one that is gone, and the others whole. `whole`: these are all there are. */
+export function applyViews(moved: PanelViews | PanelViewsDelta, whole?: boolean, target?: DeckhandStore): void;

@@ -280,9 +280,9 @@ impl Work for Reads {
         Ok(Diff { raw: raw[..end].into(), text: text.into(), note })
     }
 }
-/// Where each hunk begins. (Every line of a text begins with a sign of its own.)
+/// Where each hunk begins, also in a conflict's diff, which has one more `@`. (Every line of a text begins with a sign of its own.)
 fn starts(raw: &[u8]) -> Vec<usize> {
-    (0..raw.len()).filter(|at| raw[*at..].starts_with(b"@@ ") && (*at == 0 || raw[at - 1] == b'\n')).collect()
+    (0..raw.len()).filter(|at| raw[*at..].starts_with(b"@@") && (*at == 0 || raw[at - 1] == b'\n')).collect()
 }
 /// Each hunk of a file with all of its lines.
 pub fn split(raw: &[u8]) -> Vec<&[u8]> {
@@ -299,11 +299,11 @@ fn without_hunks(it: &File) -> Diff {
 /// What git says of a file, from the first hunk on: empty if there is none. `None`: it is too much.
 pub fn hunks(git: &dyn Git, of: &Repository, file: &File, side: &Side) -> Result<Option<Vec<u8>>, Refusal> {
     let mut args = vec!["--no-color", "-M", "--unified=3"];
-    match side {
-        Side::Committed(base) => args.extend([base, "HEAD"]),
-        Side::Staged => args.push("--cached"),
-        Side::Unstaged | Side::New => {}
-    }
+    args.extend(match side {
+        Side::Committed(base) => vec![&**base, "HEAD"],
+        Side::Staged => vec!["--cached"],
+        Side::Unstaged | Side::New => vec![],
+    });
     // (what isn't staged of one whose new name is staged is a change like any other. And at the old name there can be another file)
     let from = file.from.as_deref().filter(|_| *side != Side::Unstaged || file.work == 'R');
     args.extend(from.map(|_| "--diff-filter=R"));

@@ -31,7 +31,7 @@ impl Machine {
         Self::with_project("w/site", sets_up)
     }
     /// The project is this folder of the repository.
-    fn with_project(project: &str, sets_up: impl FnOnce(&Self)) -> Self {
+    pub fn with_project(project: &str, sets_up: impl FnOnce(&Self)) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
         fs::create_dir_all(root.join(&HOME[1..])).unwrap();
@@ -88,6 +88,32 @@ impl Machine {
     pub fn commits(&self, message: &str) {
         self.git("w/site", &["add", "-A"]);
         self.git("w/site", &["commit", "-qm", message]);
+    }
+    /// Each of these files is committed, and is another one now.
+    fn changes(&self, paths: &[&str]) {
+        paths.iter().for_each(|path| self.put(path, "a\n"));
+        self.commits("first");
+        paths.iter().for_each(|path| self.put(path, "b\n"));
+    }
+    /// What stands for this folder, for whoever isn't here.
+    fn handle(&mut self, page: &Someone, folder: &str) -> FileArg {
+        let folder = self.at(folder);
+        self.desk.does(|cx| cx.show_folder(&folder));
+        let caller = self.desk.caller(page).unwrap();
+        See { model: self.desk.model(), who: &caller, client: None }.file(&folder)
+    }
+    /// An agent in session 3, which is in this project's folder. It reaches no farther than its own session.
+    fn confined(&mut self, folder: &str) -> Someone {
+        let folder = self.at(folder);
+        let (role, session) = (AgentRole::TabAgent, SessionId::here(3));
+        let project = self.desk.model().workspace.projects.iter().find(|(_, it)| it.folder == folder).map(|(id, _)| *id);
+        self.desk.does(|cx| {
+            crate::sessions::put(cx, TabId::here(93), session, "sh", None);
+            super::super::works_in(cx, session, Some(OpenIn { folder, project, alone: false }));
+            let may = [PolicyChange::Control(PolicyControl { role, control: Control::Workspace }), PolicyChange::Reach(PolicyReach { role, reach: Reach::OwnSession })];
+            is_on(cx, AgentId::here(2), project.unwrap(), Level::Strict, may);
+        });
+        self.desk.program(Token { session: Some(session), tab: Some(TabId::here(93)), ..for_agent(2) })
     }
     pub fn steps(&self) -> Steps {
         self.desk.there.0.borrow().machine.as_ref().unwrap().1.clone()
@@ -181,6 +207,17 @@ impl Machine {
     pub fn rows(&mut self, tab: TabId) -> Vec<String> {
         self.list(tab).files.iter().map(told).collect()
     }
+    /// The view of whoever has a tree of this folder.
+    fn view(&self, who: &Someone, root: &FileArg) -> FileTreeView {
+        let caller = self.desk.caller(who).unwrap();
+        let see = See { model: self.desk.model(), who: &caller, client: Some(ClientId(who.run)) };
+        let mut view = serde_json::from_value(serde_json::json!({
+            "root": root, "checkouts": [], "expanded": [], "hide_ignored": false, "filter": "", "page": 0, "tree": { "rows": [], "pages": 1, "loading": false }, "changes": [], "loading": false, "outline": []
+        }))
+        .unwrap();
+        super::super::changes::in_file_tree(&see, &mut view);
+        view
+    }
     /// The view's part of it, for this one, or for the window.
     pub fn sees(&mut self, who: Option<&Someone>) -> (Vec<String>, Option<SelectedChange>, DiffView) {
         let mut window = None;
@@ -188,13 +225,7 @@ impl Machine {
             window = Some(self.window());
         }
         let it = who.or(window.as_ref()).unwrap();
-        let caller = self.desk.caller(it).unwrap();
-        let see = See { model: self.desk.model(), who: &caller, client: Some(ClientId(it.run)) };
-        let mut view: FileTreeView = serde_json::from_value(serde_json::json!({
-            "root": "/", "checkouts": [], "expanded": [], "hide_ignored": false, "filter": "", "page": 0, "tree": { "rows": [], "pages": 1, "loading": false }, "changes": [], "loading": false, "outline": []
-        }))
-        .unwrap();
-        super::super::changes::in_file_tree(&see, &mut view);
+        let view = self.view(it, &FileArg::new("/").unwrap());
         if window.is_some() {
             self.window = window;
         }
@@ -206,6 +237,9 @@ impl Machine {
         self.does(ChangesSelect { tab, change }).unwrap();
         self.sees(None).2.text
     }
+}
+fn names(files: &[ChangeRow]) -> Vec<&str> {
+    files.iter().map(|it| it.file.path.as_str()).collect()
 }
 pub fn is(path: &str, state: GitState) -> ChangedFile {
     ChangedFile { path: path.into(), state }
@@ -437,8 +471,13 @@ fn staging_and_unstaging_take_all_of_one_file_and_nothing_else() {
             assert_eq!(index(&it), before, "{path}");
         }
         if has_commit {
-            // both names of one that was renamed
+            // only the new name of one that was renamed is staged, since at the old one there can be another file. Both come out again
             it.git("w/site", &["mv", "old.txt", "renamed.txt"]);
+            it.put("renamed.txt", lines(&[(1, "old.txt"), (9, "edited")]));
+            it.put("old.txt", "another file\n");
+            it.list(tab);
+            it.does(stage(tab, "renamed.txt", GitState::Renamed)).unwrap();
+            assert_eq!(it.git("w/site", &["status", "--porcelain", "old.txt", "renamed.txt"]), "R  old.txt -> renamed.txt\n?? old.txt\n");
             it.list(tab);
             it.does(unstage(tab, "renamed.txt", GitState::Renamed)).unwrap();
             assert_eq!(index(&it), before);
@@ -543,10 +582,10 @@ fn one_thing_is_done_at_a_time_and_a_commit_runs_the_users_hooks() {
     assert_eq!((head(&it).trim(), it.rows(tab)), ("good", vec!["Untracked b.txt +1 -0".to_string()]));
     assert_eq!(fs::read_to_string(it.root.join("linted")).unwrap(), "linted\nlinted\n");
 }
-/// v1's `changes_commit_timeout…`. (That the hooks end with it, and that the lock stays, is in `deckhand-files`.)
+/// v1's `changes_commit_timeout…`, and what a hook said, which is cut at any place, also in the middle of a password. (That the hooks end with it, and that the lock stays, is in `deckhand-files`.)
 #[test]
 fn a_commit_that_was_ended_says_what_is_there_now() {
-    use crate::engine::io::git::{Committed, Did, End, Head};
+    use crate::engine::io::git::{Committed, Did, End, Head, Ran};
     let lock = || Some(place("/w/site/.git/index.lock"));
     let says = |head, end| {
         let did = Did { ran: answers::ran(end, "running the tests\n"), left: lock() };
@@ -557,7 +596,13 @@ fn a_commit_that_was_ended_says_what_is_there_now() {
     assert!(words.contains("The commit is made") && words.contains("took too long"), "{words}");
     let (code, words) = says(Head::AsBefore, End::TimeUp).unwrap_err();
     assert!(code == ErrorCode::Timeout && words.contains("Nothing was committed") && words.contains("running the tests") && words.contains("index.lock"), "{words}");
-    assert_eq!(says(Head::AsBefore, End::Code(0)).unwrap_err().0, ErrorCode::ProgramFailed);
+    let codes = [End::Code(0), End::TimeUp, End::Stopped, End::Signal(15)].map(|end| says(Head::AsBefore, end).unwrap_err().0);
+    assert_eq!(codes, [ErrorCode::ProgramFailed, ErrorCode::Timeout, ErrorCode::Cancelled, ErrorCode::Interrupted]);
+    // (three lines are told, so without the cut the first would be, too)
+    let tail = concat!("TOKEN_PART_AFTER_CUT_", "9876543210abcdef");
+    let ran = Ran { end: End::Code(1), said: format!("{tail}\nafter\nhook refused\n").into_bytes(), cut: true };
+    let why = super::super::stage::came_of(Committed { head: Head::AsBefore, did: Did { ran, left: None } }).unwrap_err();
+    assert!(!why.message().contains(tail) && why.message().contains("hook refused"), "{why:?}");
 }
 
 /// What is easily taken for something else: a name that is in the list twice, a secret under a new name, a program that was deleted, a
@@ -591,6 +636,10 @@ fn a_change_is_known_by_what_it_is_and_not_by_its_name_alone() {
         "Renamed plain prod.txt from .env.prod +0 -0 committed secret",
     ];
     assert_eq!(it.rows(tab), all);
+    // Whoever isn't here isn't told that there is a secret, by either name
+    let mut page = it.desk.browser();
+    let list = it.asks(&mut page, ChangesList { tab: Some(tab), path: None }, true).unwrap();
+    assert_eq!(names(&list.files), ["run.sh", "twice.txt", "inner/", "twice.txt"]);
     for (scope, path) in [(ChangeScope::Uncommitted, "plain.txt"), (ChangeScope::Committed, "plain prod.txt")] {
         it.does(ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Renamed), scope, staged: false } }).unwrap();
         let DiffView { text, note, .. } = it.sees(None).2;
@@ -849,108 +898,11 @@ fn what_breaks_off_can_be_done_again() {
 
 // ---- what a review found
 
-/// Also of one that was a secret by its old name.
-#[test]
-fn browser_changes_list_hides_secret_file_names() {
-    let mut it = Machine::new(|it| {
-        it.put("a.txt", "a\n");
-        it.put(".env", "KEY=not-real\n");
-        it.commits("first");
-        it.put("a.txt", "b\n");
-        it.put(".env.local", "OTHER=not-real\n");
-        it.git("w/site", &["mv", ".env", "plain.txt"]);
-    });
-    let tab = it.opens(None);
-    let mut page = it.desk.browser();
-    let reply = it.asks(&mut page, ChangesList { tab: Some(tab), path: None }, true).unwrap();
-    let names: Vec<_> = reply.files.iter().map(|r| r.file.path.as_str()).collect();
-    assert_eq!(names, ["a.txt"]);
-    assert!(reply.files.iter().all(|r| !r.credential && r.from.is_none()));
-}
-
-/// What a hook said is cut at any place, also in the middle of a password.
-#[test]
-fn cut_hook_output_never_leaks_split_secret_tail() {
-    use crate::engine::io::git::{Committed, Did, End, Head, Ran};
-    let tail = concat!("TOKEN_PART_AFTER_CUT_", "9876543210abcdef");
-    let ran = Ran { end: End::Code(1), said: format!("{tail}\n{}hook refused\n", "a test ran\n".repeat(500)).into_bytes(), cut: true };
-    let err = super::super::stage::came_of(Committed { head: Head::AsBefore, did: Did { ran, left: None } }).unwrap_err();
-    assert!(!err.message().contains(tail), "leaked cut prefix: {}", err.message());
-    assert!(err.message().contains("hook refused"), "{}", err.message());
-}
-
-/// A project can be a folder of a larger repository, such as a home folder that is one. A browser gets the project's part.
-#[test]
-fn browser_cannot_climb_above_project_into_ancestor_repo() {
-    let mut it = Machine::with_project("w/site/sub", |it| {
-        it.put("above.txt", "outside project\n");
-        it.put("sub/app.txt", "inside\n");
-        it.commits("first");
-        it.put("above.txt", "changed outside\n");
-        it.put("sub/app.txt", "changed inside\n");
-    });
-    let sub = it.at("w/site/sub");
-    let site = it.at("w/site");
-    let mut page = it.desk.browser();
-    it.desk.does(|cx| cx.show_folder(&sub));
-    let caller = it.desk.caller(&page).unwrap();
-    let handle = See { model: it.desk.model(), who: &caller, client: None }.file(&sub);
-    // Listing from a subfolder project whose git top is above the project must not expose above.txt or mint a handle for top.
-    let res = it.asks(&mut page, ChangesList { tab: None, path: Some(handle) }, true);
-    let reply = res.unwrap();
-    assert_eq!(reply.files.iter().map(|it| it.file.path.as_str()).collect::<Vec<_>>(), ["app.txt"]);
-    assert!(reply.problem.unwrap().as_str().contains("outside this folder"));
-    // Whoever sits here sees all, by its path from the top
-    let tab = it.opens(None);
-    assert_eq!(it.rows(tab), ["Modified above.txt +1 -1", "Modified sub/app.txt +1 -1"]);
-    // What the page names is the file that it was shown
-    let mut look = |path: &str| it.asks(&mut page, ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Modified), scope: ChangeScope::Uncommitted, staged: false } }, true);
-    assert!(look("app.txt").is_ok());
-    assert_eq!(look("above.txt").unwrap_err().code(), ErrorCode::Stale);
-    assert_eq!(it.desk.model().engine.handle(&site), None);
-}
-
-/// What is changed where Atlas works is for the user, and each agent sees what is changed in its own session.
-#[test]
-fn atlas_session_guarded_and_own_session_agent_can_list_changes() {
-    let mut it = Machine::new(|it| {
-        it.put("a.txt", "a\n");
-        it.commits("first");
-        it.put("a.txt", "b\n");
-    });
-    let mut atlas_s = SessionId::here(1);
-    it.desk.does(|cx| {
-        // (the first number is of the session that the test has made by hand)
-        _ = cx.new_id::<deckhand_protocol::id::Session>();
-        atlas_s = crate::sessions::begin(cx, true)
-    });
-    let folder = it.at("w/site");
-    it.desk.does(|cx| super::super::works_in(cx, atlas_s, Some(OpenIn { folder: folder.clone(), project: None, alone: false })));
-    let mut agent = it.desk.agent(1, deckhand_protocol::policy::Level::Strict);
-    assert!(it.asks(&mut agent, ChangesOpen { session: Some(atlas_s), path: None }, true).is_err());
-    // Same Strict TabAgent in session 1 (with Git capability) must not fail OutOfReach on its own session.
-    let err = it.asks(&mut agent, ChangesList { tab: None, path: None }, true);
-    assert!(!matches!(&err, Err(r) if r.code() == ErrorCode::OutOfReach), "{err:?}");
-}
-
 /// A cancel ends git itself, and it isn't told as if it had taken too long.
 #[test]
 fn cancelling_running_commit_stops_worker_and_reports_honestly() {
-    use crate::engine::io::git::{Committed, Did, End, Head};
     use deckhand_protocol::command::desk::RequestCancel;
-    let says = |end| {
-        let did = Did { ran: answers::ran(end, ""), left: None };
-        super::super::stage::came_of(Committed { head: Head::AsBefore, did }).unwrap_err().code()
-    };
-    assert_eq!(says(End::TimeUp), ErrorCode::Timeout);
-    assert_eq!(says(End::Stopped), ErrorCode::Cancelled);
-    assert_eq!(says(End::Signal(15)), ErrorCode::Interrupted);
-
-    let mut it = Machine::new(|it| {
-        it.put("a.txt", "a\n");
-        it.commits("first");
-        it.put("a.txt", "b\n");
-    });
+    let mut it = Machine::new(|it| it.changes(&["a.txt"]));
     let tab = it.opens(None);
     it.does(stage(tab, "a.txt", GitState::Modified)).unwrap();
     let mut window = it.window();
@@ -959,19 +911,100 @@ fn cancelling_running_commit_stops_worker_and_reports_honestly() {
     assert!(!it.desk.there.0.borrow().cancelled.is_empty(), "running git commit worker must be cancelled");
 }
 
-/// Only the new name is staged: at the old one there can be another file.
+/// A project can be a folder of a larger repository, such as a home folder that is one. Others get the project's part, also if the folder
+/// above is a project as well.
 #[test]
-fn staging_modified_rename_does_not_stage_untracked_file_at_old_name() {
+fn browser_cannot_climb_above_project_into_ancestor_repo() {
+    let mut it = Machine::with_project("w/site/sub", |it| it.changes(&["above.txt", "sub/app.txt"]));
+    let mut page = it.desk.browser();
+    let path = Some(it.handle(&page, "w/site/sub"));
+    let list = it.asks(&mut page, ChangesList { tab: None, path }, true).unwrap();
+    assert_eq!(names(&list.files), ["app.txt"]);
+    assert!(list.problem.unwrap().as_str().contains("outside this folder"));
+    // Whoever sits here sees all, by its path from the top
+    let tab = it.opens(None);
+    assert_eq!(it.rows(tab), ["Modified above.txt +1 -1", "Modified sub/app.txt +1 -1"]);
+    // What the page names is the file that it was shown
+    let mut look = |path: &str| it.asks(&mut page, ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Modified), scope: ChangeScope::Uncommitted, staged: false } }, true);
+    assert!(look("app.txt").is_ok());
+    assert_eq!(look("above.txt").unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(it.desk.model().engine.handle(&it.at("w/site")), None);
+}
+#[test]
+fn confined_agent_in_subfolder_project_cannot_read_parent_project_changes() {
+    let mut it = Machine::new(|it| it.changes(&["above.txt", "sub/app.txt"]));
+    it.project("w/site/sub");
+    let mut agent = it.confined("w/site/sub");
+    assert_eq!(names(&it.asks(&mut agent, ChangesList { tab: None, path: None }, true).unwrap().files), ["app.txt"]);
+    // One that may reach farther says so
+    let path = Some(arg(it.at("w/site").path().to_str().unwrap()));
+    assert_eq!(it.asks(&mut agent, ChangesList { tab: None, path }, true).unwrap_err().code(), ErrorCode::OutOfReach);
+}
+/// Whoever has chosen nothing sees the changes of the folder that their own tree shows, and not of the one where somebody looked last.
+#[test]
+fn file_tree_without_selection_shows_viewed_subfolder_projects_changes() {
+    let mut it = Machine::with_project("w/site/b", |it| it.changes(&["a/one.txt", "b/two.txt"]));
+    it.project("w/site/a");
+    it.opens(None);
+    let page = it.desk.browser();
+    for (folder, file) in [("w/site/b", "two.txt"), ("w/site/a", "one.txt")] {
+        let root = it.handle(&page, folder);
+        assert_eq!(names(&it.view(&page, &root).changes), [file]);
+    }
+}
+
+/// What is changed where Atlas works is for the user, and each agent sees what is changed in its own session, also by a folder in it.
+#[test]
+fn atlas_session_guarded_and_own_session_agent_can_list_changes() {
+    let mut it = Machine::new(|it| it.changes(&["a.txt", "sub/b.txt"]));
+    let mut atlas = SessionId::here(1);
+    let folder = it.at("w/site");
+    it.desk.does(|cx| {
+        // (the first number is of the session that the test has made by hand)
+        _ = cx.new_id::<deckhand_protocol::id::Session>();
+        atlas = crate::sessions::begin(cx, true);
+        super::super::works_in(cx, atlas, Some(OpenIn { folder, project: None, alone: false }));
+    });
+    let mut agent = it.confined("w/site");
+    assert_eq!(it.asks(&mut agent, ChangesOpen { session: Some(atlas), path: None }, true).unwrap_err().code(), ErrorCode::UserOnly);
+    for path in [None, Some(arg("sub"))] {
+        assert_eq!(names(&it.asks(&mut agent, ChangesList { tab: None, path }, true).unwrap().files), ["a.txt", "sub/b.txt"]);
+    }
+}
+
+/// The first line of a branch's last commit is somebody's text.
+#[test]
+fn worktree_list_redacts_secrets_and_host_paths_in_branch_subjects() {
+    let secret = concat!("password", "=hunter2", "hunter2");
     let mut it = Machine::new(|it| {
-        it.put("old.txt", "one\ntwo\n");
-        it.commits("first");
-        it.git("w/site", &["mv", "old.txt", "new.txt"]);
-        it.put("new.txt", "one\nTWO\n");
-        it.put("old.txt", "unrelated brand new file\n");
+        it.changes(&["a.txt"]);
+        it.git("w/site", &["switch", "-qc", "topic"]);
+        it.commits(&format!("fix /Users/alice/private/doc.md {secret}"));
+        it.git("w/site", &["switch", "-q", "main"]);
+    });
+    let mut page = it.desk.browser();
+    let path = Some(it.handle(&page, "w/site"));
+    let list = it.asks(&mut page, WorktreeList { path }, true).unwrap();
+    let subject = list.branches.iter().find(|it| it.name.as_str() == "topic").unwrap().subject.as_ref().unwrap().as_str();
+    assert!(subject.starts_with("fix ") && !subject.contains("hunter2") && !subject.contains("/Users/alice"), "{subject}");
+}
+
+/// A conflict's diff is of both sides at once.
+#[test]
+fn large_conflicted_diff_truncates_without_panicking() {
+    let mut it = Machine::new(|it| {
+        it.put("c.txt", "base\n");
+        it.commits("base");
+        it.git("w/site", &["branch", "side"]);
+        for (branch, line) in [("main", "b"), ("side", "a")] {
+            it.git("w/site", &["switch", "-q", branch]);
+            it.put("c.txt", line.repeat(200_000));
+            it.commits(branch);
+        }
+        // (it ends with an error, since there is a conflict)
+        it.git("w/site", &["-c", "alias.joins=!git merge -q main >/dev/null || true", "joins"]);
     });
     let tab = it.opens(None);
-    it.does(stage(tab, "new.txt", GitState::Renamed)).unwrap();
-    let cached = it.git("w/site", &["diff", "--cached", "--name-status", "-M"]);
-    assert!(cached.contains("R") && cached.contains("new.txt"), "rename must remain staged: {cached}");
-    assert!(!cached.contains("A\told.txt"), "unrelated untracked old.txt must stay untracked: {cached}");
+    let text = it.diff(tab, &is("c.txt", GitState::Conflicted), false);
+    assert!(text.starts_with("@@@") && text.len() <= 256 << 10 && it.sees(None).2.note.is_some());
 }

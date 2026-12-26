@@ -473,7 +473,6 @@ impl Workspace {
         assert!(self.used.iter().all(|(id, _)| is_one(id)) && self.talked.iter().all(|(id, _)| is_one(id)), "something is known of a project that isn't there");
         assert!(self.trees.iter().all(|((_, base), it)| *base != it.folder), "a tree shows its own folder instead of itself");
         assert!(self.recent.len() <= crate::limits::RECENT_FOLDERS_MAX, "too many recent folders");
-        assert!(self.changes.iter().all(|(top, known)| known.is_of(top)), "the changes of one checkout stand under another one's folder");
         for (common, known) in self.repositories.iter() {
             assert!(known.checkouts.len() <= crate::limits::CHECKOUTS_MAX, "too many checkouts of {common:?}");
             assert!(known.is.is_some() || known.checkouts.is_empty(), "{common:?} has checkouts, and nobody has read it");

@@ -20,6 +20,8 @@ struct Counted {
     /// How many more there may be, in whichever act.
     lives: Option<usize>,
     waiting: Vec<(usize, Meanwhile)>,
+    /// The same, before so many more changes in whichever act.
+    in_all: Option<(usize, Box<dyn FnOnce()>)>,
     is_cancelled: bool,
 }
 enum Meanwhile {
@@ -34,6 +36,10 @@ impl Steps {
     /// Somebody else does this right before change number `after` (0 is the first) of the next act that comes that far.
     pub fn meanwhile(&self, after: usize, does: impl FnOnce() + 'static) {
         self.0.borrow_mut().waiting.push((after, Meanwhile::Does(Box::new(does))));
+    }
+    /// Somebody else does this after so many more changes, in whichever act.
+    pub fn meanwhile_in_all(&self, after: usize, does: impl FnOnce() + 'static) {
+        self.0.borrow_mut().in_all = Some((after, Box::new(does)));
     }
     /// Its job is cancelled then.
     pub fn stops(&self, after: usize) {
@@ -54,7 +60,8 @@ impl Steps {
     }
     /// Whether all that was to happen has happened. What waits still comes in a later act.
     pub fn all_happened(&self) -> bool {
-        self.0.borrow().waiting.is_empty()
+        let counted = self.0.borrow();
+        counted.waiting.is_empty() && counted.in_all.is_none()
     }
     pub(in crate::engine) fn is_cancelled(&self, is_cancelled: bool) {
         self.0.borrow_mut().is_cancelled = is_cancelled;
@@ -77,7 +84,8 @@ impl Gate for Steps {
             let Some(done) = &mut counted.done else { return !counted.is_cancelled };
             *done += 1;
             let is_over = counted.lives.as_mut().is_some_and(|lives| lives.checked_sub(1).map(|less| *lives = less).is_none());
-            counted.waiting.extract_if(.., |(after, _)| *after + 1 == *done).chain(is_over.then_some((0, Meanwhile::Dies))).collect()
+            let in_all = counted.in_all.take_if(|(after, _)| after.checked_sub(1).map(|less| *after = less).is_none()).map(|(_, does)| (0, Meanwhile::Does(does)));
+            counted.waiting.extract_if(.., |(after, _)| *after + 1 == *done).chain(in_all).chain(is_over.then_some((0, Meanwhile::Dies))).collect()
         };
         for (_, what) in now {
             match what {

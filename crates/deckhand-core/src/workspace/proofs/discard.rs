@@ -9,6 +9,7 @@ use super::{
     changes::{Machine, is, lines},
     *,
 };
+use crate::engine::io::files::{Hitch, Left, NotDone};
 
 /// What there is to discard: how it came to be, what the list calls it, and what is told before it goes.
 struct Case {
@@ -27,96 +28,56 @@ fn site(it: &Machine) -> std::path::PathBuf {
 fn git(it: &Machine, args: &[&str]) {
     it.git("w/site", args);
 }
+const fn case(name: &'static str, path: &'static str, state: GitState, trashed: Option<&'static str>, does: fn(&Machine)) -> Case {
+    Case { name, path, state, does, trashed }
+}
 const CASES: &[Case] = {
     use GitState::*;
     &[
-        Case { name: "changed", path: "a.txt", state: Modified, does: |it| it.put("a.txt", MINE), trashed: Some(MINE) },
-        Case {
-            name: "staged in part",
-            path: "a.txt",
-            state: Modified,
-            does: |it| {
-                it.put("a.txt", "staged\n");
-                git(it, &["add", "a.txt"]);
-                it.put("a.txt", MINE)
-            },
-            trashed: Some(MINE),
-        },
-        Case { name: "deleted", path: "a.txt", state: Deleted, does: |it| fs::remove_file(site(it).join("a.txt")).unwrap(), trashed: None },
-        Case { name: "deleted, and that is staged", path: "a.txt", state: Deleted, does: |it| git(it, &["rm", "-q", "a.txt"]), trashed: None },
-        Case {
-            name: "another kind of file",
-            path: "a.txt",
-            state: Modified,
-            does: |it| {
-                fs::remove_file(site(it).join("a.txt")).unwrap();
-                symlink("/nowhere", site(it).join("a.txt")).unwrap()
-            },
-            trashed: Some(LINK),
-        },
-        Case { name: "new", path: "new *.txt", state: Untracked, does: |it| it.put("new *.txt", MINE), trashed: Some(MINE) },
-        Case {
-            name: "new and staged",
-            path: "new.txt",
-            state: Added,
-            does: |it| {
-                it.put("new.txt", MINE);
-                git(it, &["add", "new.txt"])
-            },
-            trashed: Some(MINE),
-        },
-        Case {
-            name: "new, staged and changed",
-            path: "new.txt",
-            state: Added,
-            does: |it| {
-                it.put("new.txt", "staged\n");
-                git(it, &["add", "new.txt"]);
-                it.put("new.txt", MINE)
-            },
-            trashed: Some(MINE),
-        },
-        Case {
-            name: "meant to be added",
-            path: "new.txt",
-            state: Added,
-            does: |it| {
-                it.put("new.txt", MINE);
-                git(it, &["add", "-N", "new.txt"])
-            },
-            trashed: Some(MINE),
-        },
-        Case {
-            name: "new, staged and deleted",
-            path: "new.txt",
-            state: Added,
-            does: |it| {
-                it.put("new.txt", MINE);
-                git(it, &["add", "new.txt"]);
-                fs::remove_file(site(it).join("new.txt")).unwrap()
-            },
-            trashed: None,
-        },
-        Case {
-            name: "renamed",
-            path: "deep/b.txt",
-            state: Renamed,
-            does: |it| {
-                fs::create_dir(site(it).join("deep")).unwrap();
-                git(it, &["mv", "a.txt", "deep/b.txt"])
-            },
-            trashed: Some("the committed one"),
-        },
-        Case {
-            name: "renamed and changed",
-            path: "b.txt",
-            state: Renamed,
-            does: |it| {
-                git(it, &["mv", "a.txt", "b.txt"]);
-                it.put("b.txt", lines(&[(1, "mine")]))
-            },
-            trashed: Some("line 1 is mine"),
-        },
+        case("changed", "a.txt", Modified, Some(MINE), |it| it.put("a.txt", MINE)),
+        case("staged in part", "a.txt", Modified, Some(MINE), |it| {
+            it.put("a.txt", "staged\n");
+            git(it, &["add", "a.txt"]);
+            it.put("a.txt", MINE)
+        }),
+        case("deleted", "a.txt", Deleted, None, |it| fs::remove_file(site(it).join("a.txt")).unwrap()),
+        case("deleted, and that is staged", "a.txt", Deleted, None, |it| git(it, &["rm", "-q", "a.txt"])),
+        case("another kind of file", "a.txt", Modified, Some(LINK), |it| {
+            fs::remove_file(site(it).join("a.txt")).unwrap();
+            symlink("/nowhere", site(it).join("a.txt")).unwrap()
+        }),
+        case("new", "new *.txt", Untracked, Some(MINE), |it| it.put("new *.txt", MINE)),
+        case("new and staged", "new.txt", Added, Some(MINE), |it| {
+            it.put("new.txt", MINE);
+            git(it, &["add", "new.txt"])
+        }),
+        case("new, staged and changed", "new.txt", Added, Some(MINE), |it| {
+            it.put("new.txt", "staged\n");
+            git(it, &["add", "new.txt"]);
+            it.put("new.txt", MINE)
+        }),
+        case("meant to be added", "new.txt", Added, Some(MINE), |it| {
+            it.put("new.txt", MINE);
+            git(it, &["add", "-N", "new.txt"])
+        }),
+        case("meant to be added, and deleted", "new.txt", Deleted, None, |it| {
+            it.put("new.txt", MINE);
+            git(it, &["add", "-N", "new.txt"]);
+            fs::remove_file(site(it).join("new.txt")).unwrap()
+        }),
+        case("new, staged and deleted", "new.txt", Added, None, |it| {
+            it.put("new.txt", MINE);
+            git(it, &["add", "new.txt"]);
+            fs::remove_file(site(it).join("new.txt")).unwrap()
+        }),
+        case("renamed", "deep/b.txt", Renamed, Some("the committed one"), |it| {
+            fs::create_dir(site(it).join("deep")).unwrap();
+            git(it, &["mv", "a.txt", "deep/b.txt"])
+        }),
+        case("renamed and changed", "b.txt", Renamed, Some("line 1 is mine"), |it| {
+            git(it, &["mv", "a.txt", "b.txt"]);
+            it.put("b.txt", lines(&[(1, "mine")]))
+        }),
     ]
 };
 impl Case {
@@ -174,9 +135,7 @@ fn is_all_back(it: &Machine, case: &Case) {
     assert_eq!(it.git("w/site", &["status", "--porcelain"]), "MM other.txt\n", "{name}");
     assert_eq!(fs::read_to_string(site(it).join("a.txt")).unwrap(), lines(&[]), "{name}");
     assert_eq!((it.git("w/site", &["show", ":other.txt"]).as_str(), fs::read_to_string(site(it).join("other.txt")).unwrap().as_str()), ("staged of the other\n", "the other\n"), "{name}");
-    // (git says of a file that was only meant to be added, and isn't there, that the last commit has an empty one)
-    let trash: Vec<_> = in_trash(it).into_iter().filter(|text| !text.is_empty()).collect();
-    assert_eq!(trash, Vec::from_iter(case.trashed()), "{name}: in the Trash");
+    assert_eq!(in_trash(it), Vec::from_iter(case.trashed()), "{name}: in the Trash");
 }
 
 /// Beside each other: each has a machine of its own.
@@ -263,24 +222,27 @@ fn what_changed_since_the_question_is_not_discarded() {
         assert_eq!(it.says_yes().unwrap_err().code(), ErrorCode::Stale, "{}", case.name);
         assert!(all_files(&it).contains(OTHER) && in_trash(&it).is_empty(), "{}", case.name);
 
-        // At each step
-        for after in 0.. {
-            let mut it = case.machine();
-            let tab = it.opens(None);
-            let (steps, at) = (it.steps(), site(&it).join(case.path));
-            it.asks_only(case.discard(tab));
-            steps.meanwhile(after, move || {
-                fs::remove_file(&at).ok();
-                fs::write(&at, OTHER).ok();
-            });
-            let did = it.says_yes();
-            if !steps.all_happened() {
-                assert!(after > 0 && did.is_ok(), "{}", case.name);
-                break;
+        // At each step, in its place or where the old name comes back
+        for path in [case.path, "a.txt"].into_iter().take(1 + usize::from(case.state == GitState::Renamed)) {
+            for after in 0.. {
+                let mut it = case.machine();
+                let tab = it.opens(None);
+                let (steps, at) = (it.steps(), site(&it).join(path));
+                it.asks_only(case.discard(tab));
+                steps.meanwhile_in_all(after, move || {
+                    fs::remove_file(&at).ok();
+                    fs::write(&at, OTHER).ok();
+                });
+                let did = it.says_yes();
+                if !steps.all_happened() {
+                    assert!(after > 3 - usize::from(case.state == GitState::Untracked) && did.is_ok(), "{}: {after}", case.name);
+                    break;
+                }
+                let (files, trash) = (all_files(&it), in_trash(&it));
+                assert!(files.contains(OTHER) || did.is_err() && trash.iter().any(|text| text == OTHER), "{} at {after}: {files:?}, {trash:?}, {did:?}", case.name);
+                let says_none = did.is_err_and(|why| why.message().contains("nothing is discarded") || why.message().contains("nothing is changed"));
+                assert!(!says_none || trash.is_empty(), "{} at {after}: {trash:?}", case.name);
             }
-            let all = [Vec::from_iter(all_files(&it)), in_trash(&it)].concat();
-            assert!(all.iter().any(|text| text == OTHER), "{} at {after}: {all:?}, {did:?}", case.name);
-            assert!(did.is_err() || all_files(&it).contains(OTHER), "{} at {after}: {did:?}", case.name);
         }
     });
 }
@@ -310,25 +272,6 @@ fn nothing_else_goes_with_a_discard() {
 
 fn named_case(name: &str) -> &'static Case {
     CASES.iter().find(|case| case.name == name).unwrap()
-}
-
-/// Also in the place to which the old name of a renamed one comes back.
-#[test]
-fn a_last_moment_save_survives_even_when_git_would_restore() {
-    const LATE: &str = "saved after the last look\n";
-    for (name, path) in [("changed", "a.txt"), ("deleted", "a.txt"), ("renamed", "a.txt")] {
-        let case = named_case(name);
-        let mut it = case.machine();
-        let tab = it.opens(None);
-        let steps = it.steps();
-        let at = site(&it).join(path);
-        it.asks_only(case.discard(tab));
-        steps.meanwhile(2, move || fs::write(at, LATE).unwrap());
-        let did = it.says_yes();
-        assert!(steps.all_happened(), "{name}");
-        let there = [Vec::from_iter(all_files(&it)), in_trash(&it)].concat();
-        assert!(there.iter().any(|text| text == LATE), "{name}: {did:?}, {there:?}");
-    }
 }
 
 /// Nobody can tell it from the one that was agreed to, but it is in the Trash.
@@ -418,6 +361,8 @@ fn the_question_names_the_staged_loss_and_both_rename_names() {
         it.commits("first");
         fs::create_dir(site(it).join("deep")).unwrap();
         git(it, &["mv", "old.txt", "deep/new.txt"]);
+        it.put("deep/new.txt", lines(&[(1, "staged")]));
+        git(it, &["add", "deep/new.txt"]);
         it.put("deep/new.txt", MINE);
         it.put("other/new.txt", "another file\n");
     });
@@ -427,21 +372,8 @@ fn the_question_names_the_staged_loss_and_both_rename_names() {
     assert_eq!(question.code(), ErrorCode::Declined);
     let words = question.message();
     assert!(words.contains("old.txt") && words.contains("deep/new.txt"), "{words}");
-    assert!(words.contains("stag") && words.contains("Trash"), "{words}");
+    assert!(words.contains("lost for good") && words.contains("Trash"), "{words}");
     assert!(!words.contains(it.root.to_str().unwrap()), "{words}");
-}
-
-/// The file is in the Trash. What was staged of it isn't.
-#[test]
-fn trash_does_not_promise_to_keep_a_different_staged_text() {
-    let case = named_case("new, staged and changed");
-    let mut it = case.machine();
-    let tab = it.opens(None);
-    let mut page = it.desk.browser();
-    let question = it.asks(&mut page, case.discard(tab), false).unwrap_err();
-    assert_eq!(question.code(), ErrorCode::Declined);
-    let words = question.message();
-    assert!(words.contains("Trash") && words.contains("stag"), "{words}");
 }
 
 /// Then nothing at all is done.
@@ -459,4 +391,25 @@ fn when_there_is_no_trash_the_answer_accounts_for_the_index() {
     let why = it.does(case.discard(tab)).unwrap_err();
     assert_eq!(fs::read_to_string(site(&it).join("new.txt")).unwrap(), MINE);
     assert!(index(&it) == before && why.message().contains("Trash"), "{why:?}");
+    // It went, and only then was it seen that it is another one
+    let left = Some(Left { at: it.at("Trash/new.txt"), id: None });
+    let went = super::super::stage::not_trashed("new.txt", &NotDone { why: Hitch::Changed, left });
+    assert!(went.code() == ErrorCode::Stale && went.message().contains("Trash/new.txt") && !went.message().contains("nothing is discarded"), "{went:?}");
+}
+
+/// Nor is that name told.
+#[test]
+fn browser_cannot_discard_rename_whose_old_name_is_outside_project() {
+    let mut it = Machine::with_project("w/site/sub", |it| {
+        it.put("above.txt", "outside\n");
+        it.put("sub/x.txt", "x\n");
+        it.commits("first");
+        it.git("w/site", &["mv", "above.txt", "sub/moved.txt"]);
+        it.put("above.txt", "someone else\n");
+    });
+    let tab = it.opens(None);
+    let mut page = it.desk.browser();
+    let err = it.asks(&mut page, ChangesDiscard { tab, file: is("moved.txt", GitState::Renamed), trash: Some(true) }, true).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::OutsideProject);
+    assert!(!err.message().contains("above.txt"), "leaked outside name: {}", err.message());
 }

@@ -37,12 +37,9 @@ fn its_user(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
 }
 /// `session`: the one that it is asked of. What is Atlas's is for the user, and one's own is the nearest there is.
 fn about(cx: &Cx<'_>, session: Option<SessionId>, folder: &Place) -> Result<Target, Refusal> {
-    let session = session.or_else(|| cx.at().1.filter(|own| workspace::worked_in(cx.model, *own) == Some(folder)));
-    if let Some(session) = session
-        && cx.at().1 != Some(session)
-        && !cx.caller.is_user()
-        && cx.model.sessions.session(session)?.is_atlas()
-    {
+    let session = session.or_else(|| cx.at().1.filter(|own| workspace::worked_in(cx.model, *own).is_some_and(|its| its.way_to(folder).is_some())));
+    let is_atlas = |id| cx.model.sessions.session(id).is_ok_and(|it| it.is_atlas());
+    if !cx.caller.is_user() && session != cx.at().1 && session.is_some_and(is_atlas) {
         return Err(Refusal::new(ErrorCode::UserOnly, "Only the user looks at the changes of Atlas's session."));
     }
     let at = workspace::reach(cx.model, cx.caller, folder, For::List)?.at;
@@ -90,7 +87,7 @@ impl Step for Opens {
         let tab = open.unwrap_or_else(|| cx.new_id());
         if open.is_none() {
             let is_own = workspace::worked_in(cx.model, session).is_some_and(|folder| checkout.top.way_to(folder).is_some());
-            let title = if is_own { Line::cleaned("Changes") } else { Line::cleaned(&format!("Changes · {}", checkout.top.name())) };
+            let title = if is_own { Line::cleaned("Changes") } else { Line::cleaned(&format!("Changes · {}", checkout.folder.name())) };
             let front = if is_shown { Front::Shown } else { Front::Behind };
             let row = Tab { session, title, child: None, kind: Kind::Changes, stays: false };
             sessions::change(cx, session, Change::New { tab, row, to: To::Side(Side::Files), front, preview: false })?;

@@ -57,7 +57,7 @@ const LIST_WAIT: Duration = Duration::from_secs(60);
 /// What git compares with where there is no commit yet.
 const NOTHING: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-/// A checkout, and the folder for which somebody was let in: `reach` is asked for that, whoever asks and whenever.
+/// A checkout, and the folder of whoever asks: `reach` is asked for that, whoever asks and whenever.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InCheckout {
     pub folder: Place,
@@ -120,7 +120,7 @@ pub struct File {
     /// What was in its place in the checkout.
     pub is: Option<Thing>,
     /// Lines that came and went.
-    lines: Option<(Count, Count)>,
+    pub lines: Option<(Count, Count)>,
     pub is_binary: bool,
     /// By either name: its text is shown to nobody.
     pub is_secret: bool,
@@ -161,10 +161,10 @@ impl List {
     }
 }
 
-/// What is known of a checkout's changes.
+/// What is known of a checkout's changes, whoever looked. (Its top is the key.)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Known {
-    of: InCheckout,
+    common: Place,
     pub list: Option<Arc<List>>,
     /// Why the last look saw nothing.
     problem: Option<Refusal>,
@@ -212,16 +212,15 @@ impl Work for Reads {
             ahead = says::apart(git, of, base, "HEAD")?.map(|(_, ahead)| ahead).unwrap_or_default();
             let said = |how| says::ask(git, of, Look::Diff, [how, "-z", "-M", base, "HEAD"]).and_then(|said| said.ok_or_else(says::no_answer));
             if ahead > Count::default() {
-                let mut committed = committed(&said("--name-status")?, &lines(&said("--numstat")?));
+                let committed = committed(&said("--name-status")?, &lines(&said("--numstat")?));
                 is_cut |= committed.len() > FILES_MAX;
-                committed.truncate(FILES_MAX);
-                files.append(&mut committed);
+                files.extend(committed.into_iter().take(FILES_MAX));
             }
         }
         mark_secrets(outside.files(), &self.of.top, &mut files);
         files.sort_by(|a, b| (a.scope as u8, rank(a), &a.path).cmp(&(b.scope as u8, rank(b), &b.path)));
-        let line = |name: String| Line::cleaned(&name);
-        Ok(List { branch: status.branch.map(line), git_dir: of.git_dir().to_str().and_then(|dir| Place::new(dir).ok()), default_branch: default.map(line), base, ahead, files, is_cut })
+        let ([branch, default_branch], git_dir) = ([status.branch, default].map(|name| name.map(|it| Line::cleaned(&it))), of.git_dir().to_str().and_then(|dir| Place::new(dir).ok()));
+        Ok(List { branch, git_dir, default_branch, base, ahead, files, is_cut })
     }
 }
 /// All that isn't committed, each file by itself.
@@ -319,8 +318,8 @@ impl super::Workspace {
 }
 /// Somebody wants to know what is changed there now.
 pub fn want(cx: &mut Cx<'_>, of: &InCheckout) {
-    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.of.common == of.common).cloned();
-    let mut known = known.unwrap_or_else(|| Known { of: of.clone(), list: None, problem: None, rounds: Rounds::default() });
+    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.common == of.common).cloned();
+    let mut known = known.unwrap_or_else(|| Known { common: of.common.clone(), list: None, problem: None, rounds: Rounds::default() });
     known.rounds.want();
     cx.model.workspace.changes.insert(of.top.clone(), known);
     make_room(cx, &of.top);
@@ -338,17 +337,17 @@ fn make_room(cx: &mut Cx<'_>, but: &Place) {
 /// Begins with each whose time has come.
 pub fn begin(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
-    let due: Vec<_> = cx.model.workspace.changes.iter().filter(|(_, known)| known.rounds.next().is_some_and(|at| at <= now)).map(|(top, known)| (top.clone(), known.of.clone())).collect();
-    for (top, of) in due {
-        if is_acting(cx, &top) {
+    let due: Vec<_> = cx.model.workspace.changes.iter().filter(|(_, known)| known.rounds.next().is_some_and(|at| at <= now)).map(|(top, known)| known.seen_from(top, top)).collect();
+    for of in due {
+        if is_acting(cx, &of.top) {
             // (nothing tells here that it is over, if it failed)
-            cx.model.workspace.changes.change(&top).expect("just seen").rounds.next = now.after(GAP);
+            cx.model.workspace.changes.change(&of.top).expect("just seen").rounds.next = now.after(GAP);
             continue;
         }
         let sent = (cx.unit(), now);
-        let reads = HasRead { top: top.clone(), began: sent };
+        let reads = HasRead { top: of.top.clone(), began: sent };
         let begun = launch::git(cx).map(|git| cx.begin(on::work(Reads { git, of }), reads.clone()).is_ok());
-        let known = cx.model.workspace.changes.change(&top).expect("just seen");
+        let known = cx.model.workspace.changes.change(&reads.top).expect("just seen");
         known.rounds.begin((begun != Ok(false)).then_some(sent), now.after(GAP));
         if let Err(why) = begun {
             has_read(cx, &reads, Err(why));
@@ -389,31 +388,33 @@ fn has_read(cx: &mut Cx<'_>, look: &HasRead, came: Result<List, Refusal>) {
     if let Ok(list) = came {
         known.list = Some(Arc::new(list));
         diff::follow(cx, top);
+        // (what has changed is watched from now on)
+        cx.watches(super::watched(cx.model));
     }
     cx.end(&(), |step: &Lists| step.of.top == *top && look.began.0 >= step.from);
 }
 /// The folders in which a change is one of a checkout's that somebody shows: its top, git's own with the `index` and `HEAD`, and those of
 /// the files that are changed already. (What else changes is seen when somebody looks the next time.)
 pub fn watched(model: &Model) -> BTreeSet<Place> {
-    let folders = |known: &Known| {
-        let (top, list) = (known.of.top.clone(), known.list.clone());
+    let folders = |(top, known): (&Place, &Known)| {
+        let list = known.list.clone();
         let files = list.iter().flat_map(|list| &list.files).filter(|it| it.scope == ChangeScope::Uncommitted);
         let mut all = BTreeSet::from_iter(files.filter_map(|it| top.inside(&it.path)?.folder()));
-        all.extend([list.as_ref().and_then(|list| list.git_dir.clone()), Some(top)].into_iter().flatten());
+        all.extend([list.as_ref().and_then(|list| list.git_dir.clone()), Some(top.clone())].into_iter().flatten());
         all
     };
     let shown = model.workspace.changes.iter().filter(|(top, _)| diff::is_looked_at(model, top));
     // (the top comes before what is in it)
-    shown.flat_map(|(_, known)| folders(known)).take(WATCHED_MAX).collect()
+    shown.flat_map(folders).take(WATCHED_MAX).collect()
 }
 /// Something changed at this place, or right in this folder. Only what somebody shows is read again for that.
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     let (unit, soon) = (cx.unit(), cx.now().mono.after(QUIET));
-    let has_it = |known: &Known| {
-        let in_top = known.of.top.way_to(place).is_some_and(|way| way.split('/').next() != Some(".git"));
+    let has_it = |(top, known): &(&Place, &Known)| {
+        let in_top = top.way_to(place).is_some_and(|way| way.split('/').next() != Some(".git"));
         in_top || known.list.as_ref().is_some_and(|list| list.git_dir.as_ref() == Some(place))
     };
-    let hit: Vec<_> = cx.model.workspace.changes.iter().filter(|(_, known)| has_it(known)).map(|(top, _)| top.clone()).collect();
+    let hit: Vec<_> = cx.model.workspace.changes.iter().filter(has_it).map(|(top, _)| top.clone()).collect();
     for top in hit {
         let is_looked_at = diff::is_looked_at(cx.model, &top);
         let rounds = &mut cx.model.workspace.changes.change(&top).expect("just seen").rounds;
@@ -442,14 +443,15 @@ pub fn being_read() -> Refusal {
 }
 /// The list of this checkout, as somebody last had it.
 pub fn listed<'a>(model: &'a Model, of: &InCheckout) -> Result<(&'a Known, &'a List), Refusal> {
-    let known = model.workspace.changes.get(&of.top).filter(|known| known.of.common == of.common).ok_or_else(being_read)?;
+    let known = model.workspace.changes.get(&of.top).filter(|known| known.common == of.common).ok_or_else(being_read)?;
     known.list.as_deref().map(|list| (known, list)).ok_or_else(|| known.problem.clone().unwrap_or_else(being_read))
 }
 
 // ---- what is told of it
 
-/// What a reader gets of a checkout. Whoever sits here gets all of it. To nobody else is anything told of what is above or beside the
-/// folder that they reach, but that there is something; nor, if they are elsewhere, that there is a secret.
+/// What a reader gets of a checkout, by the folder that is theirs. Whoever sits here gets all of it, and so does whoever gets at its top as
+/// easily as at their own folder. To nobody else is anything told of what is above or beside the folder that they reach, but that there is
+/// something; nor, if they are elsewhere, that there is a secret.
 pub struct Part {
     root: Place,
     /// The way there from the top.
@@ -459,7 +461,7 @@ pub struct Part {
 impl Part {
     pub fn of(model: &Model, who: &Caller, of: &InCheckout) -> Result<Self, Refusal> {
         let reached = reach(model, who, &of.folder, For::List)?;
-        let is_all = matches!(who, Caller::UserHere {}) || reach(model, who, &of.top, For::List).is_ok();
+        let is_all = matches!(who, Caller::UserHere {}) || reach(model, who, &of.top, For::List).is_ok_and(|top| top.at <= reached.at);
         let root = if is_all { &of.top } else { reached.root.as_ref().map_or(&of.folder, |root| &root.folder) };
         // (a folder can have another name in the list of projects)
         let (root, way) = of.top.way_to(root).map_or((&of.folder, of.top.way_to(&of.folder).unwrap_or_default()), |way| (root, way));
@@ -494,7 +496,7 @@ impl Part {
 
 /// `changes.list`, once it is known which checkout is meant.
 pub fn list(cx: &mut Cx<'_>, of: InCheckout) -> Outcome<ChangesListReply> {
-    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.of.common == of.common);
+    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.common == of.common);
     // (while somebody changes it, the last one is all there is)
     if known.is_some_and(|known| known.is_new(cx) || known.list.is_some() && is_acting(cx, &of.top)) {
         return reply(cx, &of).map(Into::into);
@@ -544,8 +546,9 @@ fn reply(cx: &mut Cx<'_>, of: &InCheckout) -> Result<ChangesListReply, Refusal> 
     })
 }
 impl Known {
-    pub fn is_of(&self, top: &Place) -> bool {
-        self.of.top == *top
+    /// For whoever comes by this folder of it.
+    fn seen_from(&self, top: &Place, folder: &Place) -> InCheckout {
+        InCheckout { folder: folder.clone(), top: top.clone(), common: self.common.clone() }
     }
     pub fn is_new(&self, cx: &Cx<'_>) -> bool {
         self.problem.is_none() && self.rounds.is_new(cx.now().mono, GAP)
@@ -561,10 +564,10 @@ pub fn in_file_tree(see: &See<'_>, view: &mut FileTreeView) {
     let it = &see.model.workspace;
     let chosen = see.client.filter(|_| matches!(see.who, Caller::UserHere {} | Caller::UserInBrowser { .. })).and_then(|client| it.chosen.get(&client));
     let shown = see.place(&view.root, None).ok();
-    let is_shown = |known: &&Known| shown.as_ref().is_some_and(|root| known.of.top.way_to(root).is_some());
-    let deepest = || it.changes.iter().map(|(_, known)| known).filter(is_shown).max_by_key(|known| known.of.top.path().as_os_str().len());
-    let known = chosen.map_or_else(deepest, |chosen| it.changes.get(&chosen.of.top));
-    let Some((known, part)) = known.and_then(|known| Some((known, Part::of(see.model, see.who, chosen.map_or(&known.of, |it| &it.of)).ok()?))) else { return };
+    let theirs = |(top, known): (&Place, &Known)| shown.as_ref().filter(|root| top.way_to(root).is_some()).map(|root| known.seen_from(top, root));
+    let deepest = || it.changes.iter().filter_map(theirs).max_by_key(|of| of.top.path().as_os_str().len());
+    let Some(of) = chosen.map(|chosen| chosen.of.clone()).or_else(deepest) else { return };
+    let (Some(known), Ok(part)) = (it.changes.get(&of.top), Part::of(see.model, see.who, &of)) else { return };
     view.loading |= known.is_loading();
     view.problem = part.problem(see, known);
     if let Some(list) = &known.list {

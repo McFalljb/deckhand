@@ -33,7 +33,10 @@ use crate::{
     engine::{Cx, Handle, Outcome, Step, UnitNo, io::files::Id, on},
     launch,
     limits::TREE_ROOTS_MAX,
-    model::{Model, place::Place},
+    model::{
+        Model,
+        place::{Place, Words},
+    },
     views::{See, see::is_elsewhere},
 };
 
@@ -309,7 +312,7 @@ fn reply(cx: &mut Cx<'_>, base: &Place, why: Option<&Refusal>) -> Result<Worktre
         root: see.file(root),
         loading: false,
         worktrees: rows(&see, base),
-        branches: says.branches,
+        branches: says.branches.into_iter().map(|it| BranchRow { subject: it.subject.map(|it| see.line(&Words::new(it.as_str()))), ..it }).collect(),
         base: Some(see.file(base)),
         default_branch: says.default_branch,
         problem: match lacks {

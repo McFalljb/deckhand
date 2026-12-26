@@ -44,6 +44,9 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// Hooks may look through all of it, or test it. (v1: `changes_commit_timeout`)
 const COMMIT_WITHIN: Duration = Duration::from_secs(120);
 
+/// An empty text, by git's two ways to name one.
+const EMPTY: [&str; 2] = ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"];
+
 // ---- one at a time
 
 /// Has it done. What git says is read again after it, whatever came of it: a refusal takes back what the model was told, so that is
@@ -98,14 +101,13 @@ pub fn stage(cx: &mut Cx<'_>, of: &InCheckout, file: &ChangedFile, hunk: Option<
 /// The whole text of a hunk. `None`: the change has only this one, and it goes by the file.
 fn hunk_of(cx: &Cx<'_>, of: &InCheckout, it: &File, hunk: &Line, does: Does) -> Result<Option<Hunk>, Refusal> {
     let no = |why: &str| Err(refuse(ErrorCode::NotNow, format!("{} {why}", it.path)));
-    match (it.state, does) {
-        (GitState::Untracked, _) => return no("is new: stage all of it."),
-        (GitState::Conflicted, _) => return no("has a conflict. Resolve that first."),
+    match it.state {
+        GitState::Untracked => return no("is new: stage all of it."),
+        GitState::Conflicted => return no("has a conflict. Resolve that first."),
         _ if it.is_secret => return Err(refuse(ErrorCode::CredentialsFile, format!("{} can hold a key or a password: stage all of it.", it.path))),
-        _ if it.is_submodule => return Ok(None),
+        // (of these it is all that there is)
+        _ if it.is_submodule || does == Does::Stage && it.work == 'D' || does == Does::Unstage && matches!(it.index, 'A' | 'C' | 'D') => return Ok(None),
         _ if it.index == 'T' || it.work == 'T' => return no("is another kind of file now: stage or unstage all of it."),
-        (_, Does::Stage) if it.work == 'D' => return Ok(None),
-        (_, Does::Unstage) if matches!(it.index, 'A' | 'C' | 'D') => return Ok(None),
         _ => {}
     }
     let change = SelectedChange { file: it.is(), scope: it.scope, staged: does == Does::Unstage };
@@ -122,9 +124,11 @@ fn changed(it: &File) -> Refusal {
 }
 /// What is said of a discard before anybody is asked, or why it can't be. `trash`: the user has agreed to that, too.
 pub fn may_discard(cx: &Cx<'_>, of: &InCheckout, file: &ChangedFile, trash: bool) -> Result<(), Refusal> {
-    let (_, it) = meant(cx, of, file)?;
+    let (part, it) = meant(cx, of, file)?;
     let no = |why: &str| Err(refuse(ErrorCode::NotNow, format!("{} {why}", it.path)));
-    if it.state == GitState::Conflicted {
+    if it.from.as_ref().is_some_and(|from| part.own(from).is_none()) {
+        Err(refuse(ErrorCode::OutsideProject, format!("{} has its old name outside this folder, and it would come back there.", file.path)))
+    } else if it.state == GitState::Conflicted {
         no("has a conflict. Resolve that in a terminal.")
     } else if it.is_submodule || it.path.ends_with('/') || it.is.as_ref().is_some_and(|is| is.kind == Kind::Folder) {
         no("is a folder or a repository of its own, whose changes would go, too.")
@@ -177,7 +181,7 @@ impl File {
 pub fn discard_loses(cx: &Cx<'_>, of: &InCheckout, file: &ChangedFile) -> Option<Warning> {
     let (part, it) = meant(cx, of, file).ok()?;
     let name = part.path(it)?;
-    let old = it.from.as_ref().map(|from| part.own(from).unwrap_or("Its old name"));
+    let old = it.from.as_ref().and_then(|from| part.own(from));
     let mut words = match (old, it.committed()) {
         (Some(old), _) => format!("{old} comes back as the last commit has it, and {name} goes and isn't staged any more."),
         (None, Some(_)) => format!("{name} becomes what the last commit has."),
@@ -325,6 +329,10 @@ impl Work for Discards {
         if still(git, of, &file)?.says != file.says {
             return Err(changed(&file));
         }
+        // (of one that was only meant to be added, and is gone, git says that the last commit has an empty one)
+        let is_empty = file.committed().is_some_and(|(_, id)| EMPTY.contains(&id));
+        let is_not_there = is_empty && says::ask(git, of, Look::CatFile, ["-e", &format!("HEAD:{}", file.old_name())])?.is_none();
+        let file = if is_not_there { File { says: String::new(), ..file.clone() } } else { file.clone() };
         let place = |path: &str| checkout.top.inside(path).ok_or_else(|| changed(&file));
         let (at, back) = (place(&file.path)?, file.committed().map(|_| file.old_name()));
         // (git sees to it again, when it writes. But then half of it is done)
@@ -338,7 +346,7 @@ impl Work for Discards {
         is_as_agreed(outside.files(), &at, &file)?;
         let mut did = String::new();
         if let Some(is) = file.is.clone() {
-            outside.files().trash(&Item { at, is }).map_err(|not| not_trashed(&file, &not))?;
+            outside.files().trash(&Item { at, is }).map_err(|not| not_trashed(&file.path, &not))?;
             did = format!("{} is in the Trash. ", file.path);
         }
         if file.state == GitState::Untracked {
@@ -353,17 +361,20 @@ impl Work for Discards {
         }
         done(git.change(of, &file.unstages()), &format!("unstage {}", file.path)).map_err(|why| half(&did, why))?;
         let Some(back) = back else { return Ok(()) };
-        did += &format!("What was staged of {} isn't any more. ", file.path);
+        did.extend((file.staged != Staged::None).then(|| format!("What was staged of {} isn't any more. ", file.path)));
         done(git.change(of, &Ask::new(Change::CheckoutIndex, ["-u", "--", back])), &format!("write {back}")).map_err(|why| half(&did, why))
     }
 }
-fn not_trashed(file: &File, not: &NotDone) -> Refusal {
-    let left = not.left.as_ref().map_or(String::new(), |left| format!(" Something of it is at {}.", left.at.told()));
-    match not.why {
-        Hitch::Changed | Hitch::Missing if left.is_empty() => changed(file),
-        Hitch::Stopped if left.is_empty() => refuse(ErrorCode::Cancelled, "It was stopped, and nothing is changed."),
-        why => refuse(ErrorCode::NoAccess, format!("{} can't go into the Trash ({why:?}), so nothing is discarded.{left}", file.path)),
-    }
+/// `left`: it went, or something of it did, and only then was it seen that it isn't as it was.
+pub fn not_trashed(path: &str, not: &NotDone) -> Refusal {
+    let code = match not.why {
+        Hitch::Changed | Hitch::Missing => ErrorCode::Stale,
+        Hitch::Stopped => ErrorCode::Cancelled,
+        Hitch::Full => ErrorCode::DiskFull,
+        _ => ErrorCode::NoAccess,
+    };
+    let went = not.left.as_ref().map(|left| format!("{path} was changed while it went into the Trash, and what went is at {} now. Nothing else was done.", left.at.told()));
+    refuse(code, went.unwrap_or_else(|| format!("{path} can't go into the Trash ({:?}), so nothing is discarded.", not.why)))
 }
 fn is_as_agreed(files: &mut dyn Files, at: &Place, file: &File) -> Result<(), Refusal> {
     let now = files.at(at, Last::Itself)?;

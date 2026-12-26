@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
+use deckhand_files::secrets;
 use deckhand_protocol::{
     command::desk::{BranchRow, WorktreeGit, WorktreeWork},
     error::{ErrorCode, Refusal},
@@ -126,7 +127,7 @@ fn branches(git: &dyn Git, of: &Repository, default: Option<&str>) -> Result<Vec
             ahead: None,
             behind: None,
             merged: None,
-            subject: Some(Line::cleaned(subject)),
+            subject: Some(Line::cleaned(&secrets::hidden(subject))),
             committed: committed.parse::<i64>().ok().map(|at| Wall::at(at.saturating_mul(1000))),
         };
         all.push(Branch { from_upstream: (row.upstream.is_some() && track != "gone").then(|| (number("ahead"), number("behind"))), from_default: None, row });

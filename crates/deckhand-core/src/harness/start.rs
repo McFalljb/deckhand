@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     adapter::{self, Can, Facts, Found, Harness, Own, Ready, Way, Which},
+    composer,
     started::{self, Doubt, Others, Row, Started},
 };
 use crate::{
@@ -306,6 +307,9 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
         confinement: own.confinement,
         chosen: wish.chosen.clone(),
     };
+    if its.terminal {
+        composer::is_new(cx, agent, child, &its.harness);
+    }
     let runs = started::started(cx.model, agent).cloned();
     cx.model.harness.started.insert(agent, Row { runs, begins: Some(its) });
     Ok(Begun { child, warnings, prompt: wish.prompt.clone().filter(|_| !is_given) })

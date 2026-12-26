@@ -125,8 +125,9 @@ args! {
     pub struct AgentMailCancel { mail: MailId }
     pub struct AgentMailDrop { mail: MailId }
     pub struct AgentMute { agent: AgentRef, muted: bool }
-    /// Texts that wait in a tab until its agent is idle.
-    pub struct AgentHeld { agent: AgentRef, action: HeldAction }
+    /// Texts that wait in a tab until its agent is idle. `revision`: of the list that the user saw (`AgentTab`). If it is another one by
+    /// now, this is refused as `stale`.
+    pub struct AgentHeld { agent: AgentRef, action: HeldAction, revision: Count }
     /// Ends when something in `any` did, and gives everything that finished since the caller's last wait.
     /// `seen`: the last news the caller was shown. One that it was never given is refused (`bad_arguments`). Another `wait`
     /// of the same caller takes its place, and it ends with `cancelled`.

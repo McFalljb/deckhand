@@ -2,7 +2,6 @@
 
 use deckhand_protocol::{
     agent::{Fact, ModelFact, TaskBeganFact, TaskEndedFact, TaskKind, TurnBeganFact, TurnEnd, TurnEndedFact},
-    limits::LINE_CHARS_MAX,
     text::{HostPath, Line, Text},
 };
 use serde_json::Value;
@@ -54,9 +53,9 @@ impl<'a> Input<'a> {
         HostPath::new(self.text(name)?).ok()
     }
 
-    /// A turn began with this prompt. Its first line says which one it is, and no more of it goes anywhere.
+    /// A turn began with this prompt.
     pub fn turn(self) -> Fact {
-        Fact::TurnBegan(TurnBeganFact { prompt: self.first_line("prompt") })
+        Fact::TurnBegan(self.text("prompt").map_or(TurnBeganFact { prompt: None }, TurnBeganFact::of))
     }
     /// It ended. Of the last answer counts only whether it asks something.
     pub fn end(self) -> Fact {
@@ -79,16 +78,9 @@ pub fn ended(task: Line) -> TaskEndedFact {
     TaskEndedFact { task, exit: None, failed: None, stopped: None, message: None, result: None, output: None, warnings: None, file: None }
 }
 
-/// One line, and of a long one whole words. (The core hides what is secret, and half a key doesn't look like one.)
+/// One line, and of a long one whole words.
 pub fn line(text: &str) -> Option<Line> {
-    let (mut all, mut room) = (String::new(), LINE_CHARS_MAX + 1);
-    for word in text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()) {
-        let Some(rest) = room.checked_sub(word.chars().count() + 1) else { break };
-        room = rest;
-        all += word;
-        all.push(' ');
-    }
-    Line::of(all.trim_end()).ok().filter(|line| !line.as_str().is_empty())
+    Line::of_words(text)
 }
 pub fn plain(line: &Line) -> Text {
     Text::new(line.as_str()).expect("a line is a short text")

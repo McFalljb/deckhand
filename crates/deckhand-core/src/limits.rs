@@ -133,6 +133,10 @@ limits! {
     TASK_RESULT_BYTES_MAX: usize = 256 << 10, Wire DropOldest;
     /// Agents and tabs that one agent watches.
     WATCHES_MAX: usize = 20, Wire Refuse;
+    /// Texts that wait until an agent in a terminal can take them. (v1: `CLAUDE_HELD_MAX`)
+    HELD_TEXTS_MAX: usize = 8, Wire Refuse;
+    /// Each of them, in bytes: with what stands around it, it goes to the holder in one piece. (v1: 64 KiB, `CLAUDE_PROMPT_MAX`)
+    HELD_TEXT_BYTES_MAX: usize = (64 << 10) - 32, Wire Refuse;
     /// Changes in the ledger that were undone, or that later ones cover. With more the oldest goes, and what is kept to undo it.
     CHANGES_KEPT_MAX: usize = 500, Wire DropOldest;
     /// Changes that are the last ones of something. With more the oldest goes, too.

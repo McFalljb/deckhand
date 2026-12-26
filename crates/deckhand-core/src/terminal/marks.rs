@@ -64,6 +64,10 @@ impl Marks {
         }
         Some(it)
     }
+    /// Whether anything that it is at is like this, also behind something louder.
+    pub fn says(&self, state: ReportedState) -> bool {
+        self.records.iter().any(|it| it.state == state)
+    }
     /// How many things it is at. A tab's status says so beside the loudest of them.
     pub fn count(&self) -> usize {
         self.records.len()

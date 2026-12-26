@@ -45,6 +45,7 @@ use crate::{
         links::News::Came,
         on,
     },
+    harness,
     launch::{self, Env, For, LaunchPlan, Speaker, Speaks, Spec},
     ledger,
     model::{
@@ -107,6 +108,13 @@ impl Probe {
             None => drop(self.shows.remove(&view)),
         }
     }
+    /// What was said of texts for an agent's terminal, each by its number.
+    #[cfg(test)]
+    pub fn composed(&self) -> Vec<(u64, harness::How)> {
+        use harness::How::{Dropped, Taken, Unsure};
+        let how = |how: &str| [Taken, Dropped, Unsure].into_iter().find(|it| format!("{it:?}") == how).expect("one of them");
+        self.live("composed").unwrap_or_default().lines().map(|line| line.split_once(' ').map(|(n, is)| (n.parse().unwrap(), how(is))).unwrap()).collect()
+    }
     pub fn loose(&self, key: &str) -> Option<&str> {
         self.loose.get(key).map(|row| &**row)
     }
@@ -154,6 +162,10 @@ impl Domain for Probe {
             AnyNews::Activity(activity::News::Rang { notice, again, .. }) if cx.model.probe.row("listens").is_some() => {
                 let before = cx.model.probe.live("rang").map_or(String::new(), |all| format!("{all}\n"));
                 cx.model.probe.set_live("rang", &format!("{before}{:?}{}", notice.kind, if *again { " again" } else { "" }));
+            }
+            AnyNews::Harnesses(harness::News::Composed { held, how }) => {
+                let before = cx.model.probe.live("composed").map_or(String::new(), |all| format!("{all}\n"));
+                cx.model.probe.set_live("composed", &format!("{before}{} {how:?}", held.1));
             }
             AnyNews::Activity(activity::News::Untold(agent)) => cx.model.probe.set_live("untold", &agent.to_string()),
             _ => {}
@@ -446,6 +458,22 @@ impl Step for Saves {
     }
 }
 
+/// Whatever comes of a wait, in one word under this name in `live`: `ok`, or why not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notes(pub String);
+impl Step for Notes {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
+        cx.model.probe.set_live(&self.0, &came.map_or_else(|why| why.code().to_string(), |()| "ok".into()));
+        Ok(Done {}.into())
+    }
+}
+impl Unasked for Notes {
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
+}
 impl<C: Debug + 'static> Unasked for Rest<C> {
     fn still(&self, cx: &Cx<'_>) -> bool {
         cx.model.probe.row("unwanted").is_none()

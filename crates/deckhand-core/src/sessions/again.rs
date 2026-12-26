@@ -100,10 +100,9 @@ fn target(see: &See<'_>, which: &AgentSet, agents: &[AgentId], restarts: bool) -
     Target::new(all.iter().map(|it| it.at).max().expect("there is one"), is)
 }
 
-/// It does nothing, and nothing of it runs in the background. (A text that somebody has begun to type in its terminal counts here once
-/// that can be known: W4-A T.)
+/// It does nothing, nothing of it runs in the background, and nobody has begun to type something there.
 pub(super) fn is_idle(model: &Model, agent: AgentId, now: Wall) -> bool {
-    matches!(activity::does_behind(model, agent, now), Some(ActivityState::Idle(_)))
+    matches!(activity::does_behind(model, agent, now), Some(ActivityState::Idle(_))) && harness::line_is_free(model, agent)
 }
 pub(super) fn still_runs(model: &Model, agent: AgentId) -> bool {
     harness::started(model, agent).is_some_and(|its| launch::may_run(model, its.child) == MayRun::Yes)
@@ -152,7 +151,6 @@ fn comes(cx: &mut Cx<'_>, agent: AgentId) -> Came {
             return Ok(not_now(cx, agent));
         }
         cx.model.sessions.first.remove(&agent);
-        activity::prompted(cx, agent);
         return Ok(false);
     }
     let row = row.expect("something waits for it");

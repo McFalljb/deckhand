@@ -22,9 +22,12 @@ pub struct Scripted {
     /// Whether it can be told what a new conversation is called.
     names: bool,
 }
-pub static NAMES: Scripted = Scripted { facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", home: ".scripted", ways: WAYS, flags: FLAGS }, names: true };
+pub static NAMES: Scripted = Scripted { facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", home: ".scripted", ways: WAYS, flags: FLAGS, types: Some(&TYPES) }, names: true };
 /// This one chooses that itself, and runs only in a terminal.
-pub static SILENT: Scripted = Scripted { facts: &Facts { harness: "silent", name: "Silent", program: "silent", home: ".silent", ways: &[TERMINAL], flags: FLAGS }, names: false };
+pub static SILENT: Scripted = Scripted {
+    facts: &Facts { harness: "silent", name: "Silent", program: "silent", home: ".silent", ways: &[TERMINAL], flags: FLAGS, types: Some(&Types { begins_silent: true, ..TYPES }) },
+    names: false,
+};
 
 const fn release(major: u32) -> Release {
     Release { major, minor: 0, patch: 0 }
@@ -44,6 +47,9 @@ const WAYS: &[Way] = &[
     },
     Way { terminal: false, from: release(2), reporter: Reporter::Link, can: Cans { first_prompt: Can::NotYet("It takes one once it has connected."), ..ALL } },
 ];
+/// As Claude Code, whose signs v1 knew.
+const TYPES: Types =
+    Types { commands: &['!', '/', '#', '&'], words: &[("@", Some(&['/', '~', '.']))], paste: ["\x1b[200~", "\x1b[201~"], enter: "\r", rests: Duration::from_millis(80), begins_silent: false };
 const FLAGS: &[Flag] = &[
     Flag { name: "--go-on", means: Means::Ours },
     Flag { name: "--model", means: Means::Ours },
@@ -98,6 +104,7 @@ impl Harness for Scripted {
         }
     }
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, Refusal> {
+        let typed = if let Do::Prompt(text) = &what { composer::types_for(cx.model, agent).map(|_| What::Prompt(text.clone())) } else { None };
         let what = match what {
             Do::Prompt(text) => format!("{agent} is given {}", text.as_str()),
             Do::Interrupt => format!("{agent} is interrupted"),
@@ -106,6 +113,9 @@ impl Harness for Scripted {
             Do::Model(model) => format!("{agent} has {model}"),
         };
         cx.model.probe.set("told", &what);
+        if let Some(what) = typed {
+            return Ok(until_taken(give(cx, agent, Give { what, within: None })?, Duration::from_secs(3600)));
+        }
         // (a test says how it went with `Cx::end_of`, or lets the time go by)
         Ok(on::end_of(&agent, Duration::from_secs(1)))
     }

@@ -172,6 +172,13 @@ checked! {
     /// agent did. `output`: the end of what a command printed, which says nothing of how it went. The core keeps its last lines.
     pub struct TaskEndedFact { task: Line ; exit: Exit, failed: bool, stopped: bool, message: Line, result: Text, output: Text, warnings: Vec<Line>, file: HostPath }
 }
+impl TurnBeganFact {
+    /// The first line that says something says which prompt it is, and no more of it goes anywhere. **Whoever compares two makes both of
+    /// them here.**
+    pub fn of(prompt: &str) -> Self {
+        Self { prompt: prompt.split(['\r', '\n']).find_map(Line::of_words) }
+    }
+}
 impl TaskOutputFact {
     pub fn check(&self) -> Result<(), &'static str> {
         if self.matched.as_ref().is_none_or(|all| all.len() <= MATCHED_MAX) { Ok(()) } else { Err("there are more than 20 lines in `matched`") }

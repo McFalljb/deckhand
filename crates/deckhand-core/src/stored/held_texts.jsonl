@@ -1,0 +1,5 @@
+[["agt_1",1750000000003],{"what":{"Prompt":"Go on"},"from":{"kind":"user_here"},"at":5,"until":null,"is":{"Enters":{"after":60,"clock":9000}}}]
+[["agt_1",1750000000004],{"what":{"Command":"/model"},"from":{"kind":"core"},"at":5,"until":9,"is":"Waits"}]
+[["agt_3",1750000000001],{"what":{"Prompt":"Go on"},"from":{"kind":"user_here"},"at":5,"until":null,"is":{"Pastes":{"from":40,"again":true}}}]
+[["agt_4",1],{"what":{"Prompt":"Go on"},"from":{"kind":"user_here"},"at":5,"until":null,"is":{"MaybeThere":{"clock":9000}}}]
+[["agt_5",1],{"what":{"Prompt":"Go on"},"from":{"kind":"user_here"},"at":5,"until":null,"is":{"Sent":{"clock":9000}}}]

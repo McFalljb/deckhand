@@ -68,12 +68,18 @@ impl Terminals {
     fn has(&self, child: ChildKey) -> u64 {
         self.read(child) + self.waits.get(&child).map_or(0, VecDeque::len) as u64
     }
+    /// Some of its output isn't read here yet, of what a core before this one was sent or of what has come: so what its terminal says of its
+    /// program is old.
+    pub(super) fn is_behind(&self, child: ChildKey) -> bool {
+        self.waits.contains_key(&child) || self.children.get(&child).is_some_and(|it| self.read(child) < it.told)
+    }
     /// Those that aren't there any more, and whose memory goes in the next turn.
     pub(super) fn let_go(&self) -> impl Iterator<Item = ChildKey> {
         self.screens.keys().copied().filter(|child| self.children.get(child).is_none())
     }
     pub(super) fn check_children(&self) {
         assert!(self.children.iter().all(|(key, _)| self.screens.contains_key(key) && self.starts.get(key).is_none()), "one is there, or only starts");
+        assert!(self.typed.iter().all(|(key, _)| self.children.get(key).is_some()), "something is typed for a terminal that isn't there");
         assert!(self.waits.values().all(|waits| (1..=OUTPUT_WAITS_MAX).contains(&waits.len())));
         assert!(self.waits.keys().all(|child| self.screens.contains_key(child)), "something waits for a terminal that isn't there");
     }

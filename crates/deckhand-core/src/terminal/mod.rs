@@ -5,7 +5,7 @@
 //! - `shows`: which child a tab shows, whenever that changes. Whoever looks at the tab is told, and moves on with it.
 //! - `size_for`: what a new terminal starts with. If the command said that its pane isn't laid out yet, wait for `News::Panes`.
 //! - `room_for`: how much room all panes together have, chosen the same way.
-//! - `scrolls_down`: whoever types into a terminal for somebody says so.
+//! - `stands`, `types`: only for `harness::composer`, which types for somebody.
 //! - `starts_with`: whoever starts a terminal says what `size_for` said, right after `launch::start`.
 //!
 //! **Whether a terminal is there says its row in `children`, and nothing else does.** `screens` is only its memory, and stays for one
@@ -44,6 +44,7 @@ use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
 use tail::Tail;
 use typing::Typing;
+pub use typing::{Stands, stands, types};
 use viewers::{At, Shown, Viewer};
 pub use viewers::{attach, detach, flows, said_on, scrolls_down};
 use vt::Vt;
@@ -67,6 +68,8 @@ state! {
         starts: Live<ChildKey, Option<StartsWith>>,
         /// Those that it has, and that somebody wants.
         children: Live<ChildKey, Child>,
+        /// What `types` has sent, until it `counts`.
+        typed: Live<ChildKey, String>,
         /// Whose output was read last, of those with some that waits.
         read_last: Live<(), ChildKey>,
         /// The terminals don't have the colours of now.
@@ -122,7 +125,11 @@ pub enum News {
     /// Its program has ended, and so has its output. Without an `exit` nobody knows how.
     Exited { child: ChildKey, exit: Option<Exit> },
     /// The user has typed something there: a key, and not what the terminal says of the mouse or of the keyboard.
-    Typed { child: ChildKey, by: Caller },
+    ///
+    /// `sent_off`: it ended with Enter. The holder has that once it has accepted so many bytes (`Stands::accepted`).
+    Typed { child: ChildKey, by: Caller, sent_off: Option<u64> },
+    /// The holder has said how much it has of what was typed for this child: `stands`.
+    Accepted(ChildKey),
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
 }
@@ -191,6 +198,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
     let is_gone = |key: &ChildKey| !all.iter().any(|(listed, ..)| listed == key);
     cx.model.terminal.starts.remove_each(|key, _| is_gone(key));
     cx.model.terminal.children.remove_each(|key, _| is_gone(key));
+    cx.model.terminal.typed.remove_each(|key, _| is_gone(key));
     cx.model.terminal.shown.remove_each(|_, shown| is_gone(&shown.child));
     for (key, _, record) in all {
         if wants(cx.model, *key) {
@@ -203,9 +211,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
 }
 pub fn holder_gone(cx: &mut Cx<'_>) {
     cx.model.terminal.holder.remove(&());
-    for child in cx.model.terminal.all() {
-        cx.model.terminal.screen_mut(child).expect("it is there").typing.waits_for_its_word();
-    }
+    cx.model.terminal.all().into_iter().for_each(|child| stops_listening(cx, child));
     cx.tell(News::HolderGone);
 }
 pub fn holder_has_room(cx: &mut Cx<'_>) {
@@ -222,19 +228,25 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
         }
         ToCore::Output { key, piece } => child::printed(cx, key, piece),
         ToCore::Refused { key: Some(key), code: Code::InputFull | Code::Gap, .. } => {
-            if let Some(screen) = cx.model.terminal.screen_mut(key) {
-                screen.typing.waits_for_its_word();
-            }
+            stops_listening(cx, key);
         }
         // (also of one that it was asked something else about: whoever waits for its start knows)
         ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
         _ => {}
     }
 }
+fn stops_listening(cx: &mut Cx<'_>, child: ChildKey) {
+    typing::counts(cx, child);
+    if let Some(screen) = cx.model.terminal.screen_mut(child) {
+        screen.typing.waits_for_its_word();
+    }
+}
 fn input_stands(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
+    typing::counts(cx, child);
     if let Some(screen) = cx.model.terminal.screen_mut(child) {
         screen.typing.stands(record.input, record.process != Process::Running);
         typing::send(cx, child);
+        cx.tell(News::Accepted(child));
     }
 }
 pub fn fate(record: &ChildRecord) -> Fate {
@@ -318,6 +330,7 @@ pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
     cx.model.terminal.shown.remove_each(|_, shown| shown.child == child);
     cx.model.terminal.starts.remove(&child);
     cx.model.terminal.children.remove(&child);
+    cx.model.terminal.typed.remove(&child);
 }
 /// What is left to do, a part of it each turn.
 pub fn goes_on(cx: &mut Cx<'_>) {
@@ -388,6 +401,31 @@ stubs! {
 pub(crate) fn exited(cx: &mut Cx<'_>, child: ChildKey, exit: Exit) {
     cx.model.terminal.fronts.remove(&child);
     cx.tell(News::Exited { child, exit: Some(exit) });
+}
+/// For tests of whoever types.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// So many bytes were ever typed for it, by all that this core knows.
+    pub(crate) fn end_of_input(model: &Model, child: ChildKey) -> Option<u64> {
+        let of = &model.terminal;
+        Some(of.screen(child)?.typing.end() + of.typed.get(&child).map_or(0, |text| text.len() as u64))
+    }
+    /// Somebody who looks at it types. (How that comes over a link, `viewers` has its own tests for.)
+    pub(crate) fn user_types(cx: &mut Cx<'_>, child: ChildKey, bytes: &str) {
+        typing::counts(cx, child);
+        let typing = &mut cx.model.terminal.screen_mut(child).expect("somebody looks at it").typing;
+        let run = "a user";
+        if !typing.knows(run) {
+            typing.comes(run.into());
+        }
+        let (offset, _) = typing.stands_for(run);
+        assert_eq!(typing.typed(run, offset, bytes.as_bytes(), true), typing::Typed::Took(bytes.len()));
+        let sent_off = typing::is_sent_off(bytes.as_bytes()).then(|| typing.end());
+        cx.tell(News::Typed { child, by: Caller::UserHere {}, sent_off });
+        typing::send(cx, child);
+    }
 }
 /// What happens at each limit of these: `engine::proofs::limits`.
 #[cfg(test)]

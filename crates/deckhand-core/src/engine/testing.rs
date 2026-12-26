@@ -57,7 +57,7 @@ pub const HOME: &str = "/home/ada";
 const FOLDERS: [&str; 4] = [HOME, "/srv/work", "/tmp/", "/Volumes/"];
 pub const WINDOW: &str = "the window's token";
 
-type Table = BTreeMap<(String, String), String>;
+pub type Table = BTreeMap<(String, String), String>;
 
 /// What the world saw of the core, in the order in which it happened. Whoever judges the core goes by this, and by nothing
 /// that the core says of itself.

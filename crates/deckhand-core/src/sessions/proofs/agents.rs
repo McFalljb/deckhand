@@ -169,6 +169,13 @@ impl Hand {
         let child = self.child(agent);
         self.desk.holder(|holder| vec![holder.ends(child, Some(0))]);
     }
+    fn prints(&mut self, child: ChildKey, bytes: &str) {
+        self.desk.holder(|holder| {
+            let said = holder.reads_confirms();
+            holder.prints(child, bytes.as_bytes());
+            said.into_iter().chain(holder.sends(child)).collect()
+        });
+    }
     fn child(&self, agent: AgentId) -> ChildKey {
         harness::started(self.desk.model(), agent).unwrap().child
     }
@@ -288,7 +295,7 @@ fn a_tab_is_there_before_its_program_and_goes_with_a_start_that_fails() {
             hand.desk.holder(|holder| holder.reads_all());
             let child = hand.desk.there.0.borrow().holder.starting()[0];
             if types {
-                hand.desk.does(|cx| cx.tell(terminal::News::Typed { child, by: Caller::UserHere {} }));
+                hand.desk.does(|cx| cx.tell(terminal::News::Typed { child, by: Caller::UserHere {}, sent_off: None }));
             }
             hand.desk.holder(|holder| vec![holder.fails(child, deckhand_holder_wire::record::Step::Program, 2)]);
             ErrorCode::NotFound
@@ -742,6 +749,9 @@ fn atlas_never_comes_back_unasked() {
     assert!(hand.is_looking());
 }
 
+fn does_nothing(hand: &Hand, agent: AgentId) -> bool {
+    matches!(activity::does(hand.desk.model(), agent).unwrap().0, ActivityState::Idle(_))
+}
 /// A harness that takes no prompt with its start gets it once it can be told, before whatever else waits, and once.
 #[test]
 fn a_prompt_that_had_to_wait_is_given_once() {
@@ -751,7 +761,42 @@ fn a_prompt_that_had_to_wait_is_given_once() {
     hand.desk.later(Duration::ZERO);
     let told = hand.desk.model().probe.row("told").unwrap().to_string();
     assert_eq!(told, format!("{} is given Build it", its.agent));
-    assert!(matches!(activity::does(hand.desk.model(), its.agent).unwrap().0, ActivityState::Working(_)) && hand.desk.model().sessions.first.is_empty());
+    assert!(hand.desk.model().sessions.first.is_empty() && does_nothing(&hand, its.agent), "its program takes no paste yet");
+    // It is typed as any other text, and the agent counts as at work once its program has Enter.
+    let child = hand.child(its.agent);
+    hand.desk.later(Duration::from_millis(250));
+    hand.prints(child, "\x1b[?2004h");
+    for typed in ["\x1b[200~Build it\x1b[201~", "\x1b[200~Build it\x1b[201~\r"] {
+        assert!(does_nothing(&hand, its.agent));
+        hand.desk.later(Duration::from_millis(100));
+        hand.desk.holder(|holder| holder.reads_all());
+        assert_eq!(hand.desk.there.0.borrow().holder.got(child).0, typed.as_bytes());
+        hand.desk.holder(|holder| holder.reads_input(child, usize::MAX));
+    }
+    assert!(!does_nothing(&hand, its.agent));
+}
+/// What the user has begun to type goes with the program, so whatever waits until the agent is idle waits for that, too.
+#[test]
+fn a_restart_that_waits_loses_no_line_that_the_user_has_begun() {
+    let mut hand = Hand::new();
+    let its = hand.talks();
+    let child = hand.child(its.agent);
+    hand.prints(child, "\x1b[?2004h");
+    let types = |hand: &mut Hand, keys: &str| {
+        hand.desk.happens(|cx| terminal::testing::user_types(cx, child, keys));
+        hand.desk.holder(|holder| holder.reads_all());
+        hand.desk.holder(|holder| holder.reads_input(child, usize::MAX));
+    };
+    types(&mut hand, "a dr");
+    hand.desk.asks(&mut hand.window, restart_all());
+    assert_eq!(hand.desk.reply::<AgentRestart>(&mut hand.window).once_idle, [its.agent]);
+    types(&mut hand, "aft\r");
+    hand.desk.later(Duration::from_secs(20));
+    assert!(!hand.is_looking(), "it was just sent off");
+    hand.turn(its.agent, true);
+    hand.turn(its.agent, false);
+    hand.desk.later(Duration::from_secs(20));
+    assert!(hand.is_looking());
 }
 
 // ---- what waits
@@ -1203,7 +1248,7 @@ fn a_tab_that_the_user_typed_in_is_theirs_to_close() {
     hand.turn(its.agent, true);
     hand.turn(its.agent, false);
     let child = hand.child(its.agent);
-    hand.desk.does(|cx| cx.tell(terminal::News::Typed { child, by: Caller::UserHere {} }));
+    hand.desk.does(|cx| cx.tell(terminal::News::Typed { child, by: Caller::UserHere {}, sent_off: None }));
     let mut script = hand.desk.program(for_script());
     let close = || TabClose { tab: its.tab.unwrap(), comments: None, unsaved: None };
     assert_eq!(hand.said(&mut script, close()), Refused(ErrorCode::TakenOver));

@@ -196,14 +196,16 @@ fn run_all(place: &Place, repository: &Repository) {
     assert!(patch.contains("+changed"));
     assert!(look(Look::Diff, &["--numstat", "-z", "HEAD"], "").contains("\ta\0"));
     change(Change::Apply, &["--cached", "--whitespace=nowarn"], &patch);
-    change(Change::Restore, &["--staged", "--", "a"], "");
+    change(Change::Apply, &["--cached", "-R"], &patch);
     fs::write(repository.work_tree().join("new"), "new").unwrap();
     change(Change::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "a\0new\0");
     let staged = look(Look::Status, STATUS, "");
     assert!(staged.contains("M  a\0") && staged.contains("A  new\0"), "{staged}");
     change(Change::Rm, &["--cached", "-q", "--", "new"], "");
     fs::remove_file(repository.work_tree().join("new")).unwrap();
-    change(Change::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "a"], "");
+    change(Change::Apply, &["--cached", "-R"], &patch);
+    fs::remove_file(&file).unwrap();
+    change(Change::CheckoutIndex, &["-u", "--", "a"], "");
     assert_ne!(fs::read_to_string(&file).unwrap(), "changed\n");
     change(Change::Branch, &["one"], "");
     change(Change::Branch, &["-d", "--", "one"], "");
@@ -494,8 +496,6 @@ fn an_option_that_is_not_listed_never_reaches_git() {
         (Change::Apply, &["-3"]),
         (Change::Apply, &["--cached", "--3way"]),
         (Change::Branch, &["--edit-description"]),
-        (Change::Restore, &["--merge", "--", "a"]),
-        (Change::Restore, &["-p"]),
         (Change::CheckoutIndex, &["-u", "--force", "--", "a"]),
         (Change::CheckoutIndex, &["-f", "--", "a"]),
         (Change::CheckoutIndex, &["--all"]),
@@ -564,7 +564,7 @@ fn nothing_in_a_submodule_is_run() {
     let long = place.run(&repository, Look::Status, &[], "");
     assert!(long.contains("modified:   sub") && !long.contains("* sub"), "{long}");
     place.run(&repository, Change::UpdateIndex, &["--add", "--remove", "-z", "--stdin"], "sub\0");
-    place.run(&repository, Change::Restore, &["--source=HEAD", "--staged", "--worktree", "--", "sub"], "");
+    place.run(&repository, Change::UpdateIndex, &["--cacheinfo", &format!("160000,{},sub", before.trim())], "");
     assert!(!place.was_caught());
     // one opened by itself says that it is somebody's
     assert!(place.find("r/sub").is_redirected);
@@ -924,9 +924,9 @@ fn what_an_ended_git_leaves_is_said() {
     place.repository("r");
     let repository = place.find("r").repository;
     let (begun, lock) = (place.at("begun"), place.at("r/.git/index.lock"));
-    let restore = Ask::new(Change::Restore, ["--source=HEAD", "--staged", "--worktree", "--", "a"]);
+    let restore = Ask::new(Change::CheckoutIndex, ["-u", "--", "a"]);
     let ends = |env: &Arc<BTreeMap<String, String>>| {
-        let _ = fs::remove_file(&begun);
+        let _ = (fs::remove_file(&begun), fs::remove_file(place.at("r/a")));
         let until = Until::new(&begun);
         let did = system::git(env.clone(), vec![], LONG, &until).change(&repository, &restore).unwrap();
         assert_eq!(did.ran.end, End::Stopped);
@@ -937,10 +937,9 @@ fn what_an_ended_git_leaves_is_said() {
     let filter = place.script("filter", &format!("{begins}; {FOR_A_WHILE}"));
     place.write("r/.git/info/attributes", "a filter=slow\n");
     assert!(place.plain("r", &["config", "filter.slow.smudge", filter.to_str().unwrap()]));
-    place.write("r/a", "changed");
     assert_eq!((ends(&place.env).left, lock.exists()), (None, false));
     // one that doesn't is killed
-    let stays = stand_in(&place, &format!("case \" $* \" in *' restore '*) trap '' TERM; echo > '{}'; {begins}; {FOR_A_WHILE};; esac", lock.display()));
+    let stays = stand_in(&place, &format!("case \" $* \" in *' checkout-index '*) trap '' TERM; echo > '{}'; {begins}; {FOR_A_WHILE};; esac", lock.display()));
     assert_eq!(ends(&stays).left, Some(lock.clone()));
     // the lock of another one: git says no, and it is said to be there
     let did = place.git(&[]).change(&repository, &restore).unwrap();

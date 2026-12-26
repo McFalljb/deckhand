@@ -341,7 +341,6 @@ pub enum Change {
     Branch,
     /// Writes files out of the index, where nothing is.
     CheckoutIndex,
-    Restore,
     Rm,
     /// To stage files, in place of `git add` (the module says why).
     UpdateIndex,
@@ -470,7 +469,6 @@ impl Kind for Change {
             Self::Branch => Rule::of(&["branch"], &["-d", "-D"]),
             // (without `--force` it never writes over what is there)
             Self::CheckoutIndex => Rule::of(&["checkout-index"], &["-u"]),
-            Self::Restore => Rule::of(&["restore"], &["--source=HEAD", "--staged", "--worktree"]),
             Self::Rm => Rule::of(&["rm"], &["--cached", "--ignore-unmatch", "-q"]),
             // (these change the index alone, and no file: `--force-remove` takes a name out of it, whatever the file has; `--replace` one
             // that is a folder now, or was one, as `git add` does; `--cacheinfo` gives it an entry, and refuses such a name without that)

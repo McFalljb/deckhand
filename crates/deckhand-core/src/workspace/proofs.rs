@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use deckhand_protocol::{
     authority::AcceptToken,
-    caller::Caller,
+    caller::{AgentRole, Caller},
     command::{
         Command,
         desk::{ConfirmAccept, FolderProject, NewProject, ProjectAdd, ProjectRename, ProjectRescan, ProjectSelect, WorkspaceForget, WorktreeGit, WorktreeList, WorktreeListReply, WorktreeWork},
@@ -23,7 +23,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, DocId, ProjectId, SessionId, TabId},
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
-    policy::{Level, Reach},
+    policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
     text::{FileArg, Line, Wall},
     view::{ProjectRow, ViewName},
 };
@@ -232,6 +232,18 @@ fn a_project_is_called_what_its_folder_is_until_somebody_names_it() {
     does(&mut desk, &mut window, ProjectRename { project: other, name: Line::new(" ").unwrap() }).unwrap();
     assert_eq!(row(&desk, other).name.as_str(), "/w/two/site");
     assert_eq!(does(&mut desk, &mut window, ProjectRename { project: ProjectId::here(99), name: Line::new("x").unwrap() }), Err(ErrorCode::NotFound));
+}
+/// How far a project is decides whether an agent's settings let it at that one.
+#[test]
+fn a_project_is_an_agents_own_only_if_that_agent_works_there() {
+    let mut desk = Desk::new();
+    let [own, other] = projects(&mut desk, ["/w/own", "/w/other"]);
+    let reach = PolicyChange::Reach(PolicyReach { role: AgentRole::TabAgent, reach: Reach::SameProject });
+    let control = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Workspace });
+    desk.does(|cx| is_on(cx, AgentId::here(1), own, Level::Free, [control, reach]));
+    let mut agent = desk.program(for_agent(1));
+    let mut names = |project| does(&mut desk, &mut agent, ProjectRename { project, name: Line::new("Shop").unwrap() }).map(drop);
+    assert_eq!((names(own), names(other)), (Ok(()), Err(ErrorCode::OutOfReach)));
 }
 /// Each browser has its own, and one that goes away takes it along.
 #[test]

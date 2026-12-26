@@ -782,6 +782,26 @@ fn what_git_says_is_of_the_repository_that_was_seen_there_last() {
     assert_eq!(lists(&mut desk, &mut window, Some("/w/z")).unwrap().worktrees[0].work, Some(changed(3)));
 }
 
+/// Nobody looked between the two: the record has the same name and place, and the folder is another one.
+#[test]
+fn a_checkout_that_took_anothers_place_has_nothing_of_what_git_said() {
+    let mut desk = Desk::new();
+    let disk = files(&desk);
+    repository(&disk, "/w/site", &["/w/fix"]);
+    projects(&mut desk, ["/w/site"]);
+    let mut window = desk.window();
+    looks(&mut desk);
+    desk.does(|cx| git_says(cx, "/w/fix", 2));
+
+    disk.delete("/w/fix");
+    disk.delete("/w/site/.git/worktrees/fix");
+    checkout(&disk, "/w/site", "/w/fix", "fix");
+    desk.later(Duration::from_secs(3));
+    let list = lists(&mut desk, &mut window, Some("/w/site")).unwrap();
+
+    assert_eq!(list.worktrees.iter().find(|it| it.path.as_str() == "/w/fix").unwrap().work, None);
+}
+
 /// Git facts follow a verified checkout move.
 #[test]
 fn git_facts_go_with_a_checkout_moved_in_its_repository() {

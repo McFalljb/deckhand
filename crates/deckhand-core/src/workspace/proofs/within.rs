@@ -327,11 +327,12 @@ fn another_checkout_is_read_only_from_the_top_of_its_repository() {
 #[test]
 fn a_git_file_that_lies_gives_nothing() {
     type Lie = fn(&Disk);
-    let lies: [(&str, Lie); 7] = [
+    let lies: [(&str, Lie); 8] = [
         ("it names another checkout's folder", |disk| disk.put("/w/fake/.git", "gitdir: /w/site/.git/worktrees/fix\n")),
         ("it names the repository itself", |disk| disk.put("/w/fake/.git", "gitdir: /w/site/.git\n")),
         ("it is a link to the repository", |disk| disk.link("/w/fake/.git", "/w/site/.git")),
         ("it is a link to a checkout's own", |disk| disk.link("/w/fake/.git", "/w/fix/.git")),
+        ("it is a checkout's own, by another name", |disk| disk.name("/w/fix/.git", "/w/fake/.git")),
         ("it has a record that it made itself", |disk| {
             disk.put("/w/fake/own/commondir", "/w/site/.git\n");
             disk.put("/w/fake/own/gitdir", "/w/fake/.git\n");

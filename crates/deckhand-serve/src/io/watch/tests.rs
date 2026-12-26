@@ -175,6 +175,29 @@ fn what_cant_be_watched_harms_nobody() {
     assert_eq!(looks.next(A_WHILE), None, "it is another folder now");
     fs::write(missing.join("d.txt"), "d").unwrap();
     looks.hears(&one);
+    // Two that wait for one and the same are both waited for: nothing is built anew for them each time that somebody looks.
+    looks.eyes.watches(&["gone/a", "gone/b"].map(|way| place(&at.join(way))).into());
+    looks.rests();
+    assert!(!looks.eyes.0.now().lacks());
+}
+/// Where it would be can't be read, so nothing would tell of it: then it is tried again when somebody looks again.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_couldnt_be_waited_for_is_tried_again() {
+    let (_folder, at) = folder();
+    let missing = at.join("parent/missing");
+    fs::create_dir(at.join("parent")).unwrap();
+    let mode = |mode| fs::set_permissions(at.join("parent"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(0);
+    let mut looks = Looks::at(&[]);
+    let one = BTreeSet::from([place(&missing)]);
+    looks.eyes.watches(&one);
+    looks.rests();
+    mode(0o755);
+    fs::create_dir(&missing).unwrap();
+    looks.goes(&[&missing]);
+    fs::write(missing.join("a.txt"), "x").unwrap();
+    looks.hears(&one);
 }
 
 // ---- with a core

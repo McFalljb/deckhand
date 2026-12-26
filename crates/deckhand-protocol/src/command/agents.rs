@@ -35,14 +35,17 @@ args! {
     /// A session of its own in a project. Without one: a chat.
     pub struct AsSession { ; project: ProjectId }
 
-    /// `prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had.
-    pub struct AgentResume { what: Ended ; prompt: Text, model: Line, size: StartSize }
+    /// `prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had. `pick_model`: its
+    /// model chooser opens once it is up.
+    pub struct AgentResume { what: Ended ; prompt: Text, model: Line, pick_model: bool, size: StartSize }
     pub struct AgentStop { agent: AgentRef }
-    /// `pick_model`: its model chooser opens once it is up. `losing_work`: it was seen to be at work.
-    pub struct AgentRestart { which: AgentSet ; pick_model: bool, losing_work: bool }
+    /// Ends one that runs, and starts it anew where it was. One that has ended goes on with `agent.resume`.
+    /// `losing_work`: it was seen to be at work. Scripts and plugins restart several at once and no certain one, and the user
+    /// is asked each time.
+    pub struct AgentRestart { which: AgentSet ; losing_work: bool }
     /// Reads its changed settings and extensions, once it is idle. Of those that need an offer, the ones for whom that is
     /// enough (`AgentNeed.restart`): the others are in `cant`. `wrong_kind` if it is enough for none, and `unsupported` for a
-    /// harness that can't.
+    /// harness that can't. The user is asked as their settings say, and each time before an agent has several others do it.
     pub struct AgentReload { which: AgentSet }
     /// Puts an offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
     /// of it is dropped, and the other offers stay.
@@ -81,8 +84,9 @@ union! {
     "kind"
     /// What goes on.
     pub enum Ended {
-        /// It stays what it was: in its place, its parent's child if it was one, on its account, and with the rights it
-        /// had, never more. One that still runs is refused (`still_running`).
+        /// It stays what it was: in its tab, its parent's child if it was one, on its account, with its flags and its model,
+        /// and with the rights it had, never more. Without a conversation to go on with it begins anew. One that still
+        /// runs is refused (`still_running`).
         Agent(OneAgent) = "agent",
         Conversation(EndedConversation) = "conversation",
     }

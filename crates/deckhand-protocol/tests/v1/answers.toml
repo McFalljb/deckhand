@@ -946,8 +946,7 @@ args.tab_id = "any.agent"
 args.pi_session_id = "conversation"
 args.name = "title"
 [pi_restart]
-args.tab_id = "which.agent"
-answer.created_id = "now" # an agent keeps its tab and its id
+args.tab_id = "what.agent"
 [pi_reload]
 args.tab_id = "which.agent"
 [pi_reload_all]
@@ -975,8 +974,7 @@ answer.no_session = "cant"
 [claude_restart_anyway]
 args.tab_id = "which.agent"
 [claude_restart]
-args.tab_id = "which.agent"
-answer.created_id = "now" # an agent keeps its tab and its id
+args.tab_id = "what.agent"
 [set_pi_extension]
 args.name = "extension"
 [set_claude_default_flags]
@@ -3317,7 +3315,7 @@ answer."items.holder_lost" = "view.status: holder"
 answer."items.hooks_silent" = "shows.banner.kind" # `silent`
 answer."items.update_command" = "view.start: everywhere.install.command"
 answer."items.exit_message" = "view.agents: activity.outcome"
-answer."items.pick_model" = "gone: a client offers it (`agent.restart` with `pick_model`) for an agent that failed, unless it isn't installed"
+answer."items.pick_model" = "gone: a client offers it (`agent.resume` with `pick_model`) for an agent that failed, unless it isn't installed"
 answer."items.harness_warnings" = "shows.banner.text"
 answer."items.held_texts.count" = "gone: rest"
 answer."items.held_texts.message" = "shows.held_why"

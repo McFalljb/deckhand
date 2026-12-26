@@ -1373,6 +1373,50 @@ fn project(n: u64) -> ProjectId {
     ProjectId::here(n)
 }
 
+/// **What each preset lets whom do, all of it.** Whoever changes a word of this changes what somebody may.
+#[test]
+fn each_preset_lets_everybody_do_just_this() {
+    // On Strict, on Balanced and on Free: `n` they can't, `a` the user is asked first, `y` they do it.
+    let acts = "act Atlas a_tabs_agent a_jobs_agent a_script
+        close_tab       aaa aaa aaa aaa
+        restart_agent   aay aaa aay aaa
+        change_settings aay aaa aay aaa
+        quit            aaa aaa aaa aaa
+        delete          aay aaa aay aaa
+        write_files     aay aaa aay yyy
+        open_link       aaa aaa aaa aaa
+        write_library   ayy aaa ayy aaa
+        write_note      nyy nyy nyy nyy
+        curate_notes    ayy nyy nyy nyy
+        write_skill     nyy nyy nyy nyy
+        customise       aay aay aay aay
+        message_agent   yyy ayy yyy yyy";
+    let capabilities = "capability Atlas a_tabs_agent a_jobs_agent
+        app_tabs  yyy yyy yyy
+        workspace yyy yyy yyy
+        browser   yyy yyy yyy
+        agents    yyy yyy yyy
+        files     yyy yyy yyy
+        git       yyy yyy yyy
+        memory    yyy yyy yyy
+        library   yyy yyy yyy
+        jobs      yyy yyy yyy
+        services  yyy yyy nnn";
+    let whole = |table: &str, column: usize, level: usize| -> Value {
+        let word = |cell: &str| json!(BTreeMap::from([('n', "deny"), ('a', "ask"), ('y', "allow")])[&cell.chars().nth(level).unwrap()]);
+        let rows = table.lines().skip(1).map(|line| line.split_whitespace().collect::<Vec<_>>());
+        rows.map(|row| (row[0].to_owned(), word(row[column]))).collect::<serde_json::Map<_, _>>().into()
+    };
+    let roles = [("atlas", "deckhand", "paired_machines"), ("tab_agent", "own_work", "linked_projects"), ("job", "workspace", "all_local")];
+    for (n, level) in ["strict", "balanced", "free"].into_iter().enumerate() {
+        let role = |(at, (role, control, reach)): (usize, (&str, &str, &str))| {
+            (role.to_owned(), json!({ "control": control, "reach": reach, "capabilities": whole(capabilities, at + 1, n), "acts": whole(acts, at + 1, n) }))
+        };
+        let roles: serde_json::Map<_, _> = roles.into_iter().enumerate().map(role).collect();
+        let preset = Policy::preset(serde_json::from_value(json!(level)).unwrap());
+        assert_eq!(json!(preset), json!({ "level": level, "roles": roles, "scripts": { "acts": whole(acts, 4, n) } }));
+    }
+}
 #[test]
 fn the_presets_are_v1s_levels() {
     for level in Level::ALL {

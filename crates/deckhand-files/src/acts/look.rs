@@ -1,7 +1,7 @@
 //! What is at a place, and what is in a folder. Nothing is changed.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
@@ -71,6 +71,9 @@ impl<P, W> Listed<P, W> {
         self.inside == Inside::All && self.entries.iter().all(|entry| matches!(entry.inside, None | Some(Inside::All)))
     }
 }
+
+/// Things by their names, and the name that the rest comes after.
+pub type Page = (Vec<(OsString, Thing)>, Option<OsString>);
 
 impl<D: Drive, G: Gate> Acts<D, G> {
     /// What is at a path. `follows`: a link at its end isn't meant itself, but what it leads to. One that leads nowhere is
@@ -143,6 +146,21 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         list.inside = self.list_in(&folder, Path::new(""), reach, &mut { reach.entries }, &mut list.entries)?;
         // (what is in one below can be unreadable. The first is what was asked for)
         if list.inside == Inside::Unreadable { Err(Errno::ACCESS) } else { Ok(list) }
+    }
+    /// The first `most` things in one folder that come after this name, for whoever goes through a large one by steps, and after which
+    /// name there are more. The path is the real one: a folder behind a link is `LOOP`.
+    pub fn page(&mut self, path: &Path, after: Option<&OsStr>, most: usize) -> Result<Page, Errno> {
+        let folder = self.drive.open(path)?;
+        let (names, more) = self.drive.names_after(&folder, after, most)?;
+        let more = names.last().filter(|_| more).cloned();
+        let mut entries = vec![];
+        for name in names {
+            match self.drive.about(&folder, &name) {
+                Err(Errno::NOENT) => {} // gone meanwhile
+                is => entries.push((name, is?)),
+            }
+        }
+        Ok((entries, more))
     }
     /// Opens the very folder that was seen, and says how it is now. (Not all of that: on a Mac an open one doesn't tell that another
     /// disk is mounted there.)

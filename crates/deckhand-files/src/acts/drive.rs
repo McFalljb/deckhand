@@ -20,7 +20,11 @@ pub trait Drive {
     fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno>;
     fn about(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Thing, Errno>;
     /// The first `most` names in a folder, in the order of their bytes, and whether there are more.
-    fn names(&mut self, folder: &Self::Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno>;
+    fn names(&mut self, folder: &Self::Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno> {
+        self.names_after(folder, None, most)
+    }
+    /// The same of those that come after this one.
+    fn names_after(&mut self, folder: &Self::Folder, after: Option<&OsStr>, most: usize) -> Result<(Vec<OsString>, bool), Errno>;
 
     /// Whether two names in it that differ only in their case are one. When in doubt, as the system usually has it.
     fn ignores_case(&mut self, folder: &Self::Folder) -> bool;
@@ -56,6 +60,10 @@ pub trait Drive {
     // ---- whole acts of its own
     /// A file, by the rules of [`crate::read`].
     fn read_whole(&mut self, path: &Path, most: usize, over: Over) -> Result<Whole, ReadError>;
+    /// Opens a chat, by [`crate::read::Of::Chat`]. `root`: the real folder of the harness's chats.
+    fn chat(&mut self, path: &Path, root: &Path) -> Result<Self::File, ReadError>;
+    /// So much of an open file from this byte on. Fewer only at its end.
+    fn part(&mut self, file: &Self::File, from: u64, most: usize) -> Result<Vec<u8>, ReadError>;
     /// [`crate::save`], if this is there, and `within` this very folder. `None`: if nothing is, and whatever folder that is. Neither text may
     /// be larger than `most`.
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize) -> Saved;

@@ -1,6 +1,6 @@
 //! Copilot: `~/.copilot/session-state/<chat>/events.jsonl`.
 
-use super::{Call, Object, Outcome, filled, object, text};
+use super::{Call, Object, Outcome, filled, key, object, text};
 use serde_json::Value;
 
 /// What a line is.
@@ -17,10 +17,6 @@ pub enum Line<'a> {
     },
     Call(Call<'a>),
     Outcome(Outcome<'a>),
-    Skill {
-        name: &'a str,
-        path: Option<&'a str>,
-    },
     Aborted,
     Other,
 }
@@ -57,7 +53,6 @@ pub fn line(line: &Object) -> Line<'_> {
             Line::Call(Call { id, name, arguments: data.get("arguments") })
         }
         "tool.execution_complete" => Line::Outcome(outcome(data, id)),
-        "skill.invoked" => named("name").map_or(Line::Other, |name| Line::Skill { name, path: named("path") }),
         _ => Line::Other,
     }
 }
@@ -71,4 +66,13 @@ fn outcome<'a>(data: &'a Object, id: &'a str) -> Outcome<'a> {
     };
     let is_error = if error.is_some() { Some(true) } else { data.get("success").and_then(Value::as_bool).map(|success| !success) };
     Outcome { id, is_error, text: error.flatten().or(result).unwrap_or_default().to_owned() }
+}
+
+/// Where a chat is, from the `workspace.yaml` beside its file: an old one doesn't say it itself. A path that YAML writes with escapes
+/// isn't guessed, and one with a secret in it isn't told.
+pub fn folder_of_workspace(file: &str) -> Option<String> {
+    let folder = file.lines().find_map(|line| line.strip_prefix("cwd:"))?.trim();
+    let plain = |quote| folder.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote)).filter(|path| !path.contains('\\'));
+    let folder = plain('"').or_else(|| plain('\'')).unwrap_or(folder);
+    key(folder).filter(|folder| folder.starts_with('/') && !folder.contains(char::is_control))
 }

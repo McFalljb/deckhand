@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use deckhand_os::places::*;
 
+/// Where the data is.
+fn data_folder(home: &Path) -> PathBuf {
+    folders(home).unwrap().data
+}
 /// A home with a short path: sockets are made in it.
 fn home() -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
@@ -85,10 +89,40 @@ fn the_data_folder_is_the_new_one_unless_only_the_old_one_is_there_or_in_use() {
 #[test]
 fn the_runtime_folder_is_beside_the_data_or_where_linux_keeps_such_things() {
     let (_guard, home) = home();
-    let default = data_folder(&home);
-    let place = if cfg!(target_os = "linux") { home.join(".local/state/deckhand/run") } else { default.join("run") };
-    assert_eq!(run_folder(&default, &home), place);
-    assert_eq!(run_folder(Path::new("/elsewhere"), &home), Path::new("/elsewhere/run"));
+    let own = folders(&home).unwrap();
+    let place = if cfg!(target_os = "linux") { home.join(".local/state/deckhand/run") } else { own.data.join("run") };
+    assert_eq!(own.run, place);
+}
+
+/// Each of these can hide sessions that still run in the old folder.
+#[test]
+fn what_cant_be_looked_at_is_no_empty_folder() {
+    let is_untold = |home: &Path, what: &Path| {
+        let why = folders(home).unwrap_err();
+        assert!(why.contains("nobody can tell") && why.contains(&format!("{}: ", what.display())), "{why}");
+    };
+    let (_guard, home) = home();
+    let [new, old] = data_folders(&home);
+    fs::create_dir_all(&new).unwrap();
+    fs::create_dir_all(&old).unwrap();
+    let run = old.join("run");
+    symlink("run", &run).unwrap(); // (nobody can follow it, root neither)
+    is_untold(&home, &run);
+    fs::remove_file(&run).unwrap();
+    fs::create_dir(&run).unwrap();
+    let socket = run.join("core.sock");
+    let _other_kind = std::os::unix::net::UnixDatagram::bind(&socket).unwrap();
+    is_untold(&home, &socket);
+    fs::remove_dir_all(&run).unwrap();
+    for folder in [&new, &old] {
+        fs::remove_dir(folder).unwrap();
+        symlink(folder.file_name().unwrap(), folder).unwrap();
+        is_untold(&home, folder);
+        assert!(!has_two_data_folders(&home));
+        fs::remove_file(folder).unwrap();
+        fs::create_dir(folder).unwrap();
+    }
+    assert_eq!(folders(&home).unwrap().data, new);
 }
 
 #[test]
@@ -193,13 +227,16 @@ fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
 
 const ONE: &str = "1.0-00000000000a";
 const TWO: &str = "2.0-beta-00000000000b";
+const THREE: &str = "3.0-00000000000c";
 
-/// Has these three chosen: links in a folder of their own, and one that leads there.
-fn choose(cores: &Cores, choice: &str, links: [&str; 3]) {
+const NAMES: [&str; 6] = ["current", "previous", "turned-away", "trial-0", "trial-1", "trial-2"];
+
+/// Has these chosen: links in a folder of their own, and one that leads there.
+fn choose(cores: &Cores, choice: &str, links: &[&str]) {
     let folder = cores.folder().join(choice);
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir(&folder).unwrap();
-    for (name, to) in ["current", "previous", "turned-away"].into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
+    for (name, to) in NAMES.into_iter().zip(links).filter(|(_, to)| !to.is_empty()) {
         symlink(to, folder.join(name)).unwrap();
     }
     let _ = fs::remove_file(cores.folder().join("chosen"));
@@ -217,10 +254,37 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
     assert_eq!((cores.choice(), cores.has_previous()), (Ok(None), false));
     let to = |version: &str| format!("../{version}");
     let some = |version: &str| Some(version.to_owned());
-    choose(&cores, FIRST, [&to(ONE), "", ""]);
-    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: None, turned_away: None })), "its folder can be gone");
-    choose(&cores, FIRST, [&to(ONE), &to(TWO), &to(TWO)]);
-    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: some(TWO), turned_away: some(TWO) })));
+    choose(&cores, FIRST, &[&to(ONE)]);
+    assert_eq!(cores.choice(), Ok(Some(Choice { current: ONE.into(), previous: None, turned_away: None, trial: None })), "its folder can be gone");
+    choose(&cores, FIRST, &[&to(ONE), &to(TWO), &to(TWO)]);
+    let choice = Choice { current: ONE.into(), previous: some(TWO), turned_away: some(TWO), trial: None };
+    assert_eq!(cores.choice(), Ok(Some(choice.clone())));
+    assert_eq!((choice.on_trial(), choice.has_failed()), (None, None));
+    choose(&cores, FIRST, &[&to(ONE), &to(ONE)]);
+    assert_eq!(cores.choice(), Ok(Some(Choice { previous: None, turned_away: None, ..choice.clone() })), "nobody goes back to the same one");
+    // how often the one that was chosen last was tried. Beside each what the links before it say, and what is read then
+    let three = to(THREE);
+    for (before, trials, read, on_trial, has_failed) in [
+        (["", ""], ["", "", ""], None, None, None),
+        (["", ""], [&three, "", ""], Some(0), Some(THREE), None),
+        ([&to(TWO), &to(TWO)], ["", &three, ""], Some(1), Some(THREE), None),
+        ([&to(TWO), ""], ["", "", &three], Some(2), None, Some(THREE)),
+        (["", &three], ["", "", &three], Some(2), None, None),
+        // what contradicts itself: the user turned away from it, two at once, the current one, the one before it
+        (["", &three], [&three, "", ""], None, None, None),
+        (["", ""], [&three, "", &three], None, None, None),
+        (["", ""], ["", &three, &to(TWO)], None, None, None),
+        (["", ""], [&to(ONE), "", ""], None, None, None),
+        ([&to(TWO), ""], ["", "", &to(TWO)], None, None, None),
+    ] {
+        choose(&cores, FIRST, &[&to(ONE), before[0], before[1], trials[0], trials[1], trials[2]]);
+        let now = cores.choice().unwrap().unwrap();
+        now.check();
+        assert_eq!((now.trial.as_ref().map(|trial| trial.tries), now.on_trial(), now.has_failed()), (read, on_trial, has_failed), "{before:?} {trials:?}");
+        assert_eq!(&*now.current, ONE);
+        let written = now.links()[3];
+        assert!(read.is_none_or(|tries| written == (NAMES[3 + usize::from(tries)], Some(THREE))), "and it is written as it was read");
+    }
     // systemd's unit goes the same way, through the links
     fs::create_dir_all(cores.program(ONE, "x").parent().unwrap()).unwrap();
     fs::write(cores.program(ONE, "x"), "one").unwrap();
@@ -241,16 +305,16 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
         "../1.0-00000000000",
         "../1.0",
     ];
-    for n in 0..3 {
+    for (n, name) in NAMES.into_iter().enumerate() {
         for elsewhere in odd {
-            let mut links = [to(ONE), to(TWO), to(TWO)];
-            links[n] = elsewhere.into();
-            choose(&cores, FIRST, links.each_ref().map(String::as_str));
-            let path = cores.folder().join(FIRST).join(["current", "previous", "turned-away"][n]);
+            let mut links = [&to(ONE), &to(TWO), &to(TWO), "", "", ""];
+            links[n] = elsewhere;
+            choose(&cores, FIRST, &links);
+            let path = cores.folder().join(FIRST).join(name);
             assert!(cores.choice().unwrap_err().contains(path.to_str().unwrap()) && !cores.has_previous(), "{elsewhere}");
         }
     }
-    choose(&cores, FIRST, ["", &to(TWO), ""]);
+    choose(&cores, FIRST, &["", &to(TWO)]);
     assert!(cores.choice().unwrap_err().contains("chosen/current leads to no version"));
 
     // the link to the choice, and what else can be there
@@ -272,15 +336,24 @@ fn a_link_leads_to_a_version_or_nobody_knows_where() {
     refused("a folder");
     fs::remove_dir(&chosen).unwrap();
 
-    // whether there is one to go back to
+    // whether the user can go back: from the one on trial to the current one, to one that has failed once more, else to the one before
     for version in [ONE, TWO] {
         let program = cores.program(version, CORE);
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(program, "").unwrap();
     }
-    for (current, previous, has) in [(TWO, ONE, true), (TWO, "3.0-00000000000c", false)] {
-        choose(&cores, FIRST, [&to(current), &to(previous), ""]);
-        assert_eq!(cores.has_previous(), has, "{current} {previous}");
+    let (one, two) = (to(ONE), to(TWO));
+    for (links, has) in [
+        ([&two, &one, "", "", "", ""], true),
+        ([&two, &three, "", "", "", ""], false),
+        ([&one, "", "", &two, "", ""], true),
+        ([&two, &three, "", "", &one, ""], true),
+        ([&three, "", "", &one, "", ""], false),
+        ([&one, "", "", "", "", &two], true),
+        ([&one, &two, "", "", "", &three], false),
+    ] {
+        choose(&cores, FIRST, &links);
+        assert_eq!(cores.has_previous(), has, "{links:?}");
     }
 
     // behind a link in a folder's place there is nothing to read

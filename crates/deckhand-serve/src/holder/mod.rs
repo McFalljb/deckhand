@@ -16,7 +16,7 @@ use std::{
     collections::VecDeque,
     io::{self, ErrorKind},
     mem,
-    os::fd::AsFd,
+    os::fd::{AsFd, AsRawFd, RawFd},
     rc::Rc,
     time::Duration,
 };
@@ -87,6 +87,8 @@ struct All {
     program: Option<String>,
     /// The core serves, so another one is to be started if it goes without a word.
     serves: bool,
+    /// The holder has said that it does that.
+    is_watched: bool,
     /// The last commit that the store has.
     mark: Option<Mark>,
     /// How the core has left, or is about to, and whether its programs go on without it.
@@ -106,8 +108,9 @@ struct All {
     /// Nothing can be written there any more, for good. What it still says is read out, and then the link has ended.
     is_deaf: bool,
     events: VecDeque<FromHolder>,
-    /// A holder that this process has started.
-    child: Option<Pid>,
+    /// Holders that this process has started, or that it may have started when it was another program still. Whoever is a child of it
+    /// has to be reaped by it.
+    children: Vec<Pid>,
     /// One is there, or may be, and couldn't be used the last time.
     is_away: bool,
     /// For the core's log.
@@ -166,6 +169,7 @@ impl Link {
             clients: clients.clone(),
             program,
             serves: false,
+            is_watched: false,
             mark: None,
             leaves: None,
             state: State::Apart { until: Moment(0) },
@@ -176,7 +180,7 @@ impl Link {
             is_ready: false,
             is_deaf: false,
             events: VecDeque::new(),
-            child: None,
+            children: vec![],
             is_away: false,
             notes: vec![],
         })))
@@ -210,6 +214,33 @@ impl Link {
         all.serves = true;
         if let State::Attached(_) = all.state {
             all.asks_for_the_watch();
+        }
+    }
+
+    /// For a core that is about to become the program that this was made with, instead of all else: has the holder watch for that one
+    /// from now on. Its link, which goes on to that program, and the version of the wire. `None`: there is no holder, and none can be
+    /// started. An error: one is there, or may be, and can't be used now.
+    pub fn watches_the_next(&self, most: Duration) -> Result<Option<(RawFd, u32)>, String> {
+        let (late, clients, mut wire) = (now().after(most), self.0.borrow().clients.clone(), None);
+        let sleeps = |most, want: Option<Want<'_, ()>>| clients.wait(most, want);
+        let cant = |e: io::Error| format!("nothing can be waited for: {e}");
+        self.first(most, || false, sleeps).map_err(cant)?;
+        self.serves();
+        loop {
+            if let Some(FromHolder::Attached(it)) = self.next() {
+                wire = Some(it.wire);
+                mem::forget(self.0.clone()); // (it stays open while this process lives, whoever serves: its end would be a crash)
+            }
+            let all = self.0.borrow();
+            match &all.state {
+                State::Attached(it) if all.is_watched => return Ok(wire.map(|wire| (it.link.as_fd().as_raw_fd(), wire))),
+                State::Attached(_) if late > now() => {}
+                State::Apart { .. } if !all.is_away => return Ok(None),
+                _ => return Err("the session holder can't watch over it now".into()),
+            }
+            drop(all);
+            self.wait(Some(late.since(now())), sleeps).map_err(cant)?;
+            self.hear(true);
         }
     }
 
@@ -414,7 +445,8 @@ impl All {
             Ok(None) => return self.state = State::Over { reserved: false },
             Err(Not::IsAway(why) | Not::IsNone(why)) => return self.ends(&why, None, now),
         };
-        self.child = there.child.or(self.child);
+        self.children.extend(there.child.into_iter().chain(Pid::from_raw(there.who.pid.cast_signed())));
+        self.reap(); // (the system says of the others at once that they aren't its children)
         self.clients.starts_no_window(there.who);
         match Framed::new(there.link, HEADER_BYTES, HEADER_BYTES + DATA_MAX, WAITS_MOST) {
             Ok(link) => {
@@ -501,7 +533,8 @@ impl All {
         }
         match said {
             // (that something came is all that was asked)
-            Some(ToCore::Pong { .. } | ToCore::Supervision(_)) => return,
+            Some(ToCore::Pong { .. }) => return,
+            Some(ToCore::Supervision(_)) => return self.is_watched = true,
             Some(ToCore::Bye { .. }) if self.leaves.is_some() => return self.state = State::Over { reserved: false },
             Some(ToCore::Refused { key: None, text, .. }) => self.notes.push(format!("the session holder refuses something: {text}")),
             _ => {}
@@ -533,6 +566,6 @@ impl All {
         }
     }
     fn reap(&mut self) {
-        self.child = self.child.filter(|child| matches!(process::reap(*child), Ok(None)));
+        self.children.retain(|child| matches!(process::reap(*child), Ok(None)));
     }
 }

@@ -28,6 +28,19 @@ fn a_view_can_be_of_several_domains() {
     assert!(asks(&window).len() == 1 && !asks(&window).contains(&its));
 }
 
+/// Only the program that starts a core knows that a newer one didn't work here, and the window has it from the core.
+#[test]
+fn the_version_that_didnt_work_here_is_in_the_status() {
+    for failed in [None, Some(Line::cleaned("2.0.0"))] {
+        let mut desk = Desk::of(Setup { failed_version: failed.clone(), ..setup() }, probe::handlers);
+        let window = desk.window();
+        let update = serde_json::json!({ "state": "up_to_date", "checks": true, "later": false, "signed": true });
+        let mut status = serde_json::from_value(serde_json::json!({ "version": "1.0.0", "holder": "connected", "update": update, "offers": [] })).unwrap();
+        in_status(&See { model: &desk.core.model, who: &window.welcome.caller, client: None }, &mut status);
+        assert_eq!(status.failed_version, failed);
+    }
+}
+
 /// Like the files, while no checkout is chosen. Nobody subscribes anew for it.
 #[test]
 fn a_view_that_wasnt_there_and_now_is_comes_whole() {

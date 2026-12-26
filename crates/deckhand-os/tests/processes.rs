@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use deckhand_os::poll;
-use deckhand_os::process::{Ends, Exit, Life, born, group_cpu, group_life, hold_back, let_through, life, line, program, reap};
+use deckhand_os::process::{self, Ends, Exit, Life, born, group_cpu, group_life, hold_back, let_through, life, line, program, reap};
 use deckhand_os::start::Start;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use started::Guard;
@@ -222,34 +222,37 @@ fn a_program_that_goes_on_by_itself_has_only_what_it_is_given() {
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
     let leaked = rustix::io::fcntl_dupfd_cloexec(std::io::stderr(), 70).unwrap();
     rustix::io::fcntl_setfd(&leaked, rustix::io::FdFlags::empty()).unwrap();
-    if cfg!(target_os = "linux") {
-        deckhand_os::fd::keep_inherited().unwrap(); // macOS sees to it by itself
-    }
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().canonicalize().unwrap();
     let run = |script: &str, program: &str| {
         let (input, mut says) = std::io::pipe().unwrap();
         let (mut hears, output) = std::io::pipe().unwrap();
+        let (mut hears_errors, errors) = std::io::pipe().unwrap();
         let start = Start {
             program: program.as_ref(),
             arguments: &["-c".as_ref(), script.as_ref(), "it".as_ref(), OsStr::new("a word's \"end\"")],
             environment: &[("PATH", OsStr::new("/usr/bin:/bin")), ("SAID", OsStr::new("a=b c"))],
+            folder: &folder,
             input: input.as_fd(),
             output: output.as_fd(),
+            errors: errors.as_fd(),
         };
         let guard = Guard(start.alone()?);
         assert_eq!(rustix::process::getsid(Some(guard.0)).unwrap(), guard.0, "it leads a session");
-        drop((input, output));
+        drop((input, output, errors));
         says.write_all(b"go\n").unwrap();
-        let mut said = String::new();
-        hears.read_to_string(&mut said).unwrap();
+        let mut said = [String::new(), String::new()];
+        hears.read_to_string(&mut said[0]).unwrap();
+        hears_errors.read_to_string(&mut said[1]).unwrap();
         std::io::Result::Ok((said, ended(guard.0)))
     };
-    let (said, end) = run("read x; echo $x; echo \"$1\" >&2; pwd; echo \"$SAID\"; env | grep -c HOME; ls /dev/fd; kill -INT $$; echo it goes on", "/bin/sh").unwrap();
+    let ([said, errors], end) = run("read x; echo $x; echo \"$1\" >&2; pwd; echo \"$SAID\"; env | grep -c HOME; ls /dev/fd; kill -INT $$; echo it goes on", "/bin/sh").unwrap();
     let lines: Vec<_> = said.lines().collect();
-    assert_eq!(lines[..5], ["go", "a word's \"end\"", "/", "a=b c", "0"]);
+    assert_eq!((&lines[..4], errors.as_str()), (&["go", folder.to_str().unwrap(), "a=b c", "0"][..], "a word's \"end\"\n"));
     // three streams, and what `ls` reads the folder with
-    assert!(lines[5..].iter().all(|n| n.parse::<i32>().unwrap() < 70), "{lines:?}");
+    assert!(lines[4..].iter().all(|n| n.parse::<i32>().unwrap() < 70), "{lines:?}");
     assert_eq!(end, Exit { code: None, signal: Some(libc::SIGINT) }, "it isn't ignored there");
-    assert_eq!(run("read x; kill -TERM $$; echo it goes on", "/bin/sh").unwrap(), (String::new(), Exit { code: None, signal: Some(libc::SIGTERM) }), "nor held back");
+    assert_eq!(run("read x; kill -TERM $$; echo it goes on", "/bin/sh").unwrap(), (Default::default(), Exit { code: None, signal: Some(libc::SIGTERM) }), "nor held back");
     let_through(libc::SIGTERM);
     assert_eq!(run("", "/nonexistent").unwrap_err().kind(), std::io::ErrorKind::NotFound);
     assert_eq!(run("", "/etc/hosts").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
@@ -272,4 +275,61 @@ fn a_line_leads_to_whoever_started_it_all() {
     let gone = pid(&shell);
     ended(gone);
     assert_eq!(line(gone), [], "whoever is gone has none");
+}
+
+/// As in a process that was started without an input: the first file that it opens gets the number 0.
+#[test]
+fn a_stream_on_descriptor_zero_is_not_overwritten_by_input() {
+    const CHILD: &str = "DECKHAND_OS_START_FD0";
+    if std::env::var_os(CHILD).is_some() {
+        let (input, mut says) = std::io::pipe().unwrap();
+        let zero = std::io::stdin();
+        let start = Start {
+            program: "/bin/sh".as_ref(),
+            arguments: &["-c".as_ref(), "read x; echo got:$x".as_ref()],
+            environment: &[("PATH", OsStr::new("/usr/bin:/bin"))],
+            folder: "/".as_ref(),
+            input: input.as_fd(),
+            output: zero.as_fd(),
+            errors: zero.as_fd(),
+        };
+        let guard = Guard(start.alone().unwrap());
+        drop(input);
+        says.write_all(b"ok\n").unwrap();
+        drop(says);
+        assert_eq!(ended(guard.0), Exit { code: Some(0), signal: None });
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("out");
+    let both = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&file).unwrap();
+    let done = Command::new(std::env::current_exe().unwrap())
+        .args(["a_stream_on_descriptor_zero_is_not_overwritten_by_input", "--exact", "--test-threads=1"])
+        .env(CHILD, "1")
+        .stdin(Stdio::from(both))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "got:ok\n");
+}
+
+#[test]
+fn a_stopped_child_has_not_ended_and_one_that_has_can_still_be_reaped() {
+    let (_guard, mut child) = start(Command::new("/bin/sh").args(["-c", "kill -STOP $$; read x; exit 3"]));
+    let id = pid(&child);
+    let until = |what: &str, is_so: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !is_so() {
+            assert!(start.elapsed() < SOON.unwrap(), "never: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    until("it stops", &|| String::from_utf8(Command::new("ps").args(["-o", "stat=", "-p", &child.id().to_string()]).output().unwrap().stdout).unwrap().starts_with('T'));
+    assert_eq!(process::ended(id).unwrap(), None);
+    kill_process(id, Signal::CONT).unwrap();
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    until("it ends", &|| process::ended(id).unwrap().is_some());
+    let exit = Exit { code: Some(3), signal: None };
+    assert_eq!((process::ended(id).unwrap(), reap(id).unwrap()), (Some(exit), Some(exit)));
+    assert!(process::ended(id).is_err(), "nobody can say it any more");
 }

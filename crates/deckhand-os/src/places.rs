@@ -62,32 +62,56 @@ pub fn data_folders(home: &Path) -> [PathBuf; 2] {
 
 /// Whether both are there, and one isn't only another name of the other.
 pub fn has_two_data_folders(home: &Path) -> bool {
-    let [new, old] = data_folders(home).map(|folder| folder.canonicalize().ok().filter(|folder| folder.is_dir()));
-    new.is_some() && old.is_some() && new != old
+    matches!(data_folders(home).map(|folder| real_folder(&folder)), [Ok(Some(new)), Ok(Some(old))] if new != old)
 }
 
-/// The data folder of a home. The old one counts if there is no new one, or if both are there and something of Deckhand's
-/// still runs in the old one, whose sessions would be lost otherwise. **So the answer can change when that ends:** ask once,
-/// before anything is stopped, and hand the answer on.
-pub fn data_folder(home: &Path) -> PathBuf {
+/// The folder that is meant by this path. `None`: there is none.
+fn real_folder(path: &Path) -> Result<Option<PathBuf>, String> {
+    let real = path.canonicalize().and_then(|real| Ok(real.metadata()?.is_dir().then_some(real)));
+    match real {
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        real => real.map_err(|e| cant_tell(path, &e)),
+    }
+}
+fn cant_tell(path: &Path, why: &io::Error) -> String {
+    format!("nobody can tell which folder Deckhand's data is in: {}: {why}", path.display())
+}
+
+/// The folders that belong together, of one user. v2's part of each is [`V2`] below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folders {
+    pub data: PathBuf,
+    pub run: PathBuf,
+}
+
+/// Those of a home. The old data folder counts if there is no new one, or if both are there and something of Deckhand's still
+/// runs in the old one, whose sessions would be lost otherwise. **So the answer can change when that ends:** ask once, before
+/// anything is stopped, and hand the answer on. An error: it can't be told, and that is no answer.
+pub fn folders(home: &Path) -> Result<Folders, String> {
     let [new, old] = data_folders(home);
-    let is_old = if has_two_data_folders(home) { something_answers_in(&old.join("run")) } else { old.is_dir() && !new.is_dir() };
-    if is_old { old } else { new }
+    let is_old = match (real_folder(&new)?, real_folder(&old)?) {
+        (Some(one), Some(other)) if one != other => something_answers_in(&old.join("run"))?,
+        (is_new, is_old) => is_old.is_some() && is_new.is_none(),
+    };
+    let data = if is_old { old } else { new };
+    let run = if cfg!(target_os = "linux") { home.join(".local/state/deckhand/run") } else { data.join("run") };
+    Ok(Folders { data, run })
 }
 
 /// Whether a holder's or a core's socket in this runtime folder takes a connection. Nothing is said on it.
-fn something_answers_in(run: &Path) -> bool {
-    let answers = |path: &Path| match sock::connect(path) {
-        Ok(_) => true,
-        Err(e) => e.kind() == io::ErrorKind::WouldBlock, // so many wait there already
+fn something_answers_in(run: &Path) -> Result<bool, String> {
+    let entries = match std::fs::read_dir(run) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        entries => entries.map_err(|e| cant_tell(run, &e))?,
     };
-    let entries = std::fs::read_dir(run).into_iter().flatten().flatten();
-    entries.filter(|entry| is_holder_socket(&entry.file_name()) || entry.file_name() == CORE_SOCKET).any(|entry| answers(&entry.path()))
-}
-
-/// The runtime folder that belongs to a data folder. v2's part of it is [`RUN_V2`] below it.
-pub fn run_folder(data: &Path, home: &Path) -> PathBuf {
-    if cfg!(target_os = "linux") && data == data_folder(home) { home.join(".local/state/deckhand/run") } else { data.join("run") }
+    for entry in entries {
+        let entry = entry.map_err(|e| cant_tell(run, &e))?;
+        let is_one = is_holder_socket(&entry.file_name()) || entry.file_name() == CORE_SOCKET;
+        if is_one && sock::is_answered(&entry.path()).map_err(|e| cant_tell(&entry.path(), &e))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // ---- the sockets
@@ -240,19 +264,61 @@ pub fn is_choice(name: &OsStr) -> bool {
 /// Which of the installed versions are meant. The folder of one can be gone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
-    /// **The one that is started, always.** Nobody who starts a core looks at anything else.
+    /// **The one that is started, always:** the last version that worked here. Nobody who starts a core looks at anything else.
     pub current: String,
-    /// The other one that is kept.
+    /// The one before it.
     pub previous: Option<String>,
-    /// The one that the user turned away from: an install of it leaves the current one alone.
+    /// The one that the user turned away from: an install of it changes nothing.
     pub turned_away: Option<String>,
+    pub trial: Option<Trial>,
 }
+
+/// The version that was chosen last, beside the current one until it is known whether it works here. A core of the current version
+/// gives it its place ([`Choice::on_trial`]), and so whoever starts a core after a death starts one that works.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trial {
+    /// Never the current one: it becomes that by having worked.
+    pub version: String,
+    /// So often it was started, and none of these has gone well yet. After [`CHANCES`] it isn't started any more.
+    pub tries: u8,
+}
+
+/// So often a version may fail. Not once: it can have been killed by somebody, or by a machine that went off.
+pub const CHANCES: u8 = 2;
+/// The names of the trial's link, by how often it was tried. **They never change:** an older core reads what a newer one has
+/// chosen, and the other way round.
+const TRIALS: [&str; CHANCES as usize + 1] = ["trial-0", "trial-1", "trial-2"];
 
 impl Choice {
     /// Its links by their names, and the version that each leads to.
-    pub fn links(&self) -> [(&'static str, Option<&str>); 3] {
+    pub fn links(&self) -> [(&'static str, Option<&str>); 4] {
         let [current, previous, turned_away] = LINKS;
-        [(current, Some(&self.current)), (previous, self.previous.as_deref()), (turned_away, self.turned_away.as_deref())]
+        let trial = self.trial.as_ref().map_or((TRIALS[0], None), |trial| (TRIALS[usize::from(trial.tries)], Some(&*trial.version)));
+        [(current, Some(&self.current)), (previous, self.previous.as_deref()), (turned_away, self.turned_away.as_deref()), trial]
+    }
+    /// The version that is to be started in the place of the current one, since it has a chance left.
+    pub fn on_trial(&self) -> Option<&str> {
+        self.trial.as_ref().filter(|trial| trial.tries < CHANCES).map(|trial| &*trial.version)
+    }
+    /// The version that was chosen last and has used up its chances here, unless the user has turned away from it. (Its last start
+    /// counts from its beginning. So whoever runs it knows better.)
+    pub fn has_failed(&self) -> Option<&str> {
+        let trial = self.trial.as_ref().filter(|trial| trial.tries == CHANCES)?;
+        Some(&*trial.version).filter(|version| self.turned_away.as_deref() != Some(version))
+    }
+    /// Where *use previous core* leads: from one on trial to the current one, to one that has failed once more, else to the one before.
+    pub fn leads_back_to(&self) -> Option<&str> {
+        let its = self.trial.as_ref().map(|trial| if trial.tries < CHANCES { &self.current } else { &trial.version });
+        its.or(self.previous.as_ref()).map(String::as_str)
+    }
+    /// Every invariant of one that Deckhand writes. What is read holds them, too ([`Cores::choice`]).
+    pub fn check(&self) {
+        assert!(self.previous.as_ref() != Some(&self.current), "nobody can go back to the same one");
+        assert!(self.trial.as_ref().is_none_or(|trial| self.can_be_tried(trial)), "one is on trial beside those that worked, and the user hasn't turned away from it");
+    }
+    fn can_be_tried(&self, trial: &Trial) -> bool {
+        let version = Some(&trial.version);
+        ![Some(&self.current), self.previous.as_ref()].contains(&version) && trial.tries <= CHANCES && (trial.tries == CHANCES || self.turned_away.as_ref() != version)
     }
 }
 const LINKS: [&str; 3] = ["current", "previous", "turned-away"];
@@ -324,8 +390,8 @@ impl Cores {
         to.ok_or_else(|| format!("{} isn't a link to what is chosen. Install Deckhand again", link.display()))
     }
 
-    /// What is chosen, all of it as it was at one moment. `None`: nothing is installed. An error: nobody can tell what is meant,
-    /// or [the folder](Self::is_there) isn't ours.
+    /// What is chosen, all of it as it was at one moment. A trial that contradicts the rest is none. `None`: nothing is installed.
+    /// An error: nobody can tell what is meant, or [the folder](Self::is_there) isn't ours.
     pub fn choice(&self) -> Result<Option<Choice>, String> {
         if !self.is_there()? {
             return Ok(None);
@@ -337,12 +403,21 @@ impl Cores {
         };
         loop {
             let Some(followed) = self.followed()? else { return Ok(None) };
-            let [current, previous, turned_away] = LINKS.map(|name| version(self.folder.join(&followed).join(name)));
+            let read = |name: &str| version(self.folder.join(&followed).join(name));
+            let ([current, previous, turned_away], trials) = (LINKS.map(read), TRIALS.map(read));
             if self.followed()?.as_ref() != Some(&followed) {
                 continue; // something else is chosen by now, and what was read may have been about to go
             }
             let current = current?.ok_or_else(|| format!("{} leads to no version. Install Deckhand again", self.folder.join(CURRENT).display()))?;
-            return Ok(Some(Choice { current, previous: previous?, turned_away: turned_away? }));
+            let mut tried = vec![];
+            for (tries, version) in (0..).zip(trials) {
+                tried.extend(version?.map(|version| Trial { version, tries }));
+            }
+            let previous = previous?.filter(|previous| *previous != current);
+            let choice = Choice { current, previous, turned_away: turned_away?, trial: None };
+            // (whoever has written two, or one that can't be, has made a mistake. The current one works all the same)
+            let trial = tried.pop().filter(|trial| tried.is_empty() && choice.can_be_tried(trial));
+            return Ok(Some(Choice { trial, ..choice }));
         }
     }
 
@@ -353,8 +428,8 @@ impl Cores {
 
     /// Whether there is another core that the user can go back to.
     pub fn has_previous(&self) -> bool {
-        let previous = self.choice().ok().flatten().and_then(|choice| choice.previous);
-        previous.is_some_and(|previous| self.program(previous, CORE).is_file())
+        let choice = self.choice().ok().flatten();
+        choice.is_some_and(|choice| choice.leads_back_to().is_some_and(|version| self.program(version, CORE).is_file()))
     }
 }
 

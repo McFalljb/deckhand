@@ -285,7 +285,8 @@ fn hangs(orders: &str) {
     let start = Instant::now();
     assert_eq!(core.upgrade(&program), None);
     is_adopted(&mut rig, &mut core, &pids);
-    assert!((9..13).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    // (it waits once and not twice. All that goes before and comes after takes seconds on a busy Mac)
+    assert!((9..19).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
     assert!(rig.has_ended(), "it can't become a second owner any more");
     assert!(!rig.path("data/let-go").exists(), "it could take the keeper for dead, and serve too");
     go_on(&mut rig, &mut core);

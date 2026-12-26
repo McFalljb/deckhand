@@ -112,6 +112,9 @@ export class FakeNode {
   get parentElement(): FakeNode | null {
     return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
   }
+  get isConnected(): boolean {
+    return this.nodeType === 9 || !!this.parentNode?.isConnected;
+  }
   get firstChild(): FakeNode | null {
     return this.childNodes[0] ?? null;
   }
@@ -140,6 +143,9 @@ export class FakeNode {
     if (i >= 0) {
       this.childNodes.splice(i, 1);
       child.parentNode = null;
+      // what isn't in the page has no keyboard
+      const doc = child instanceof FakeElement ? child.ownerDocument : null;
+      if (doc?.activeElement && child.contains(doc.activeElement)) doc.activeElement = null;
     }
     return child;
   }
@@ -409,8 +415,8 @@ const stubTerm = (contents: string): Plugin => ({
     b.onLoad({ filter: /^virtual:term$/, namespace: "test" }, () => ({ contents, loader: "js" }));
   },
 });
-export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
-  const key = exports + "\u0000" + term;
+export function loadBundle(exports: string, term = NO_TERM, plugins: Plugin[] = []): Promise<Bundle> {
+  const key = [exports, term, ...plugins.map((it) => it.name)].join("\u0000");
   let b = bundles.get(key);
   if (!b) {
     b = (async () => {
@@ -422,7 +428,7 @@ export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
         format: "esm",
         jsx: "automatic",
         jsxImportSource: "preact",
-        plugins: [stubTerm(term)],
+        plugins: [stubTerm(term), ...plugins],
       });
       const url = `data:text/javascript;base64,${Buffer.from(res.outputFiles[0].text).toString("base64")}`;
       const bundle = (await import(url)) as Bundle;

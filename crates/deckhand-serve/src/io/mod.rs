@@ -3,18 +3,21 @@
 
 pub mod files;
 pub mod logs;
+pub mod memory;
 pub mod programs;
 pub mod store;
+pub mod watch;
 pub mod workers;
 
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use deckhand_core::{
-    engine::io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage},
-    model::rows::Change,
+    engine::io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage, Watch},
+    model::{place::Place, rows::Change},
 };
 use deckhand_holder_wire::Moment;
 use deckhand_os::{
@@ -24,7 +27,7 @@ use deckhand_os::{
 use deckhand_protocol::{error::Refusal, frame::Channel, text::Wall};
 use rustix::process::Pid;
 
-use self::{logs::Logs, store::Store, workers::Workers};
+use self::{logs::Logs, store::Store, watch::Eyes, workers::Workers};
 
 /// The link to the session holder. It is told of every commit, and what [`Holder::tell_holder`] gives it later comes later.
 pub trait HolderLink: Holder {
@@ -40,6 +43,7 @@ pub struct World<B, H> {
     /// The loop has a copy, for what comes of the jobs.
     pub workers: Workers,
     pub logs: Logs,
+    pub eyes: Eyes,
     pub bus: B,
     pub holder: H,
 }
@@ -89,6 +93,11 @@ impl<B, H: HolderLink> Holder for World<B, H> {
     }
     fn has_room(&self) -> bool {
         self.holder.has_room()
+    }
+}
+impl<B, H> Watch for World<B, H> {
+    fn watches(&mut self, folders: &BTreeSet<Place>) {
+        self.eyes.watches(folders);
     }
 }
 impl<B, H> Log for World<B, H> {

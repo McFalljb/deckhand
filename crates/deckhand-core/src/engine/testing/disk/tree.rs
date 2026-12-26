@@ -356,6 +356,14 @@ impl Tree {
         if self.credentials.is_credential(path) {
             return Err(ReadError::Credential);
         }
+        let (real, node) = self.open_any(path, follows)?;
+        if self.credentials.is_credential(&real) { Err(ReadError::Credential) } else { Ok((real, node)) }
+    }
+    pub fn open_chat(&self, path: &Path, root: &Path) -> Result<(PathBuf, u64), ReadError> {
+        let (real, node) = self.open_any(path, false)?;
+        if real.starts_with(root) { Ok((real, node)) } else { Err(ReadError::Elsewhere) }
+    }
+    fn open_any(&self, path: &Path, follows: bool) -> Result<(PathBuf, u64), ReadError> {
         let (real, node) = self.walk(path, follows, false)?;
         let kind = self.nodes[&node].about.kind;
         if kind == Kind::Link {
@@ -365,10 +373,7 @@ impl Tree {
         if kind != Kind::File {
             return Err(ReadError::NotAFile);
         }
-        if self.is_sign_in(node) || self.credentials.is_credential(&real) {
-            return Err(ReadError::Credential);
-        }
-        Ok((real, node))
+        if self.is_sign_in(node) { Err(ReadError::Credential) } else { Ok((real, node)) }
     }
     pub fn text(&self, node: u64) -> &[u8] {
         let Holds::File(text) = &self.nodes[&node].holds else { panic!("it isn't a file") };

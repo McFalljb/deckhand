@@ -33,10 +33,11 @@ pub struct Process {
     pid: i32,
     /// The leader has exited and its exit code has been read via `WNOWAIT`.
     exited: bool,
-    /// The leader zombie has been reaped (only after no other process remains in its group, or on Drop after SIGKILL).
-    reaped: Cell<bool>,
-    /// Nothing of the group is left: its number may be another's and no further signal may go to it.
+    /// Nothing of the group is left, and the leader is reaped or about to be: its number may be another's and no further signal may go to it.
     over: Cell<bool>,
+    /// The group got SIGKILL, and nothing more can be done about it.
+    #[cfg(unix)]
+    killed: Cell<bool>,
     pub events: Receiver<ProcessEvent>,
 }
 
@@ -50,12 +51,21 @@ impl Process {
 #[cfg(unix)]
 mod unix {
     use std::io::{self, Read as _};
+    use std::os::fd::AsFd as _;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    use deckhand_os::poll;
+    use deckhand_os::process::{self, Ends, Life};
+    use rustix::process::Pid;
 
     use super::*;
 
     impl Process {
+        fn group(&self) -> Pid {
+            Pid::from_raw(self.pid).expect("a child has a number")
+        }
+
         /// `register` gets the child's number before the child runs its first instruction (macOS;
         /// elsewhere it may run already).
         pub fn spawn(argv: &[String], cwd: &Path, env: &[(String, String)], output: Output, register: impl FnOnce(i32)) -> io::Result<Self> {
@@ -64,7 +74,7 @@ mod unix {
             let pid = launch::start(program, argv, cwd, env, &theirs)?;
             drop(theirs); // the output ends with the child's ends
             let (tx, events) = async_channel::unbounded();
-            let process = Self { pid, exited: false, reaped: Cell::new(false), over: Cell::new(false), events };
+            let process = Self { pid, exited: false, over: Cell::new(false), killed: Cell::new(false), events };
             register(pid);
             let exited = tx.clone();
             thread::Builder::new().name(format!("app {pid} output")).spawn(move || {
@@ -90,10 +100,9 @@ mod unix {
         /// To all of the group.
         pub fn signal(&self, signal: Signal) {
             if !self.over.get() {
-                let signal = if signal == Signal::Term { libc::SIGTERM } else { libc::SIGKILL };
-                // SAFETY: `!self.over` implies `!self.reaped` (the leader is alive or an unreaped zombie),
-                // so POSIX guarantees `self.pid` cannot be reused as another process group's PGID.
-                unsafe { libc::killpg(self.pid, signal) };
+                self.killed.set(self.killed.get() || signal == Signal::Kill);
+                // (the leader is alive or an unreaped zombie then, so the number is still its group's)
+                let _ = process::signal_group(self.group(), if signal == Signal::Term { libc::SIGTERM } else { libc::SIGKILL });
             }
         }
 
@@ -102,12 +111,15 @@ mod unix {
             if self.over.get() {
                 return true;
             }
-            if self.exited && !group_has_others(self.pid) {
+            // (Linux can hide others' processes. Whether one of those is in the group can't be told, so it gets its time and SIGKILL)
+            let is_empty = || match process::group_life(self.group()) {
+                Life::Ended => true,
+                Life::Runs => false,
+                Life::Unknown => self.killed.get(),
+            };
+            if self.exited && is_empty() {
                 self.over.set(true);
-                if !self.reaped.replace(true) {
-                    // SAFETY: our own exited child, reaped once no descendants remain.
-                    unsafe { libc::waitpid(self.pid, std::ptr::null_mut(), libc::WNOHANG) };
-                }
+                let _ = process::reap(self.group());
             }
             self.over.get()
         }
@@ -119,23 +131,16 @@ mod unix {
             if self.exited {
                 return None;
             }
-            // SAFETY: zeroed siginfo_t is a valid out value; `self.pid` is our unreaped child.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: as above; `WNOWAIT` inspects exit status without releasing the PID.
-            let r = unsafe { libc::waitid(libc::P_PID, self.pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
-            if r != 0 {
-                // ECHILD or error: mark exited/reaped so we don't spin.
-                self.exited = true;
-                self.reaped.set(true);
-                self.over.set(true);
-                return Some(-1);
-            }
-            if siginfo_pid(&info) != self.pid || ![libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&info.si_code) {
-                return None;
-            }
+            let code = match process::ended(self.group()) {
+                Ok(None) => return None,
+                Ok(Some(exit)) => exit.code.or(exit.signal.map(|signal| 128 + signal)).unwrap_or(-1),
+                Err(_) => {
+                    // (it isn't there any more, and its number may be another's)
+                    self.over.set(true);
+                    -1
+                }
+            };
             self.exited = true;
-            let status = siginfo_status(&info);
-            let code = if info.si_code == libc::CLD_EXITED { status } else { 128 + status };
             self.over(); // reaps immediately when no descendants survived
             Some(code)
         }
@@ -153,82 +158,22 @@ mod unix {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
-        // SAFETY: waitid(WEXITED) populates si_pid on Linux glibc/musl siginfo_t.
-        unsafe { info.si_pid() }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
-        info.si_pid
-    }
-
-    #[cfg(target_os = "linux")]
-    fn siginfo_status(info: &libc::siginfo_t) -> libc::c_int {
-        // SAFETY: waitid(WEXITED) populates si_status on Linux glibc/musl siginfo_t.
-        unsafe { info.si_status() }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn siginfo_status(info: &libc::siginfo_t) -> libc::c_int {
-        info.si_status
-    }
-
     /// Until the child ended. It stays a zombie, its number taken, for [`Process::reap`].
     fn wait(pid: i32) {
-        loop {
-            // SAFETY: a zeroed siginfo_t is a valid out value; pid is our child.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: as above.
-            let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
-            if r == 0 && ![libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&info.si_code) {
-                thread::sleep(Duration::from_millis(20)); // macOS tells of a stopped child too, though not asked
-            } else if r == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                return;
+        let child = Pid::from_raw(pid).expect("a child has a number");
+        let ends = Ends::new().and_then(|mut ends| ends.watch(child).map(|()| ends)); // (without it, each look takes its time)
+        while matches!(process::ended(child), Ok(None)) {
+            match &ends {
+                Ok(ends) => drop(poll::wait(&[poll::Want { name: (), fd: ends.as_fd(), read: true, write: false }], Some(Duration::from_secs(1)))),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
             }
         }
-    }
-
-    /// True if any process other than the leader `pgid` itself still belongs to process group `pgid`.
-    #[cfg(target_os = "macos")]
-    fn group_has_others(pgid: i32) -> bool {
-        unsafe extern "C" {
-            fn proc_listpgrppids(pgrpid: libc::pid_t, buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
-        }
-        let mut pids = [0 as libc::pid_t; 8];
-        // SAFETY: `pids` is a valid writable buffer of `size_of_val(&pids)` bytes.
-        // Note: unlike `proc_listpids`, `proc_listpgrppids` returns the count of PIDs (not bytes).
-        let count = unsafe { proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), std::mem::size_of_val(&pids) as libc::c_int) };
-        if count <= 0 {
-            return false;
-        }
-        let count = (count as usize).min(pids.len());
-        count > 1 || pids[0] != pgid
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn group_has_others(pgid: i32) -> bool {
-        let Ok(entries) = std::fs::read_dir("/proc") else { return false };
-        for entry in entries.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-            if pid == pgid {
-                continue;
-            }
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-            let Some((_, after)) = stat.rsplit_once(") ") else { continue };
-            if after.split_whitespace().nth(2).and_then(|s| s.parse::<i32>().ok()) == Some(pgid) {
-                return true;
-            }
-        }
-        false
     }
 
     impl Drop for Process {
         fn drop(&mut self) {
             self.signal(Signal::Kill);
-            self.over.set(true);
-            if self.reaped.replace(true) {
+            if self.over.replace(true) {
                 return;
             }
             let pid = self.pid;
@@ -242,36 +187,15 @@ mod unix {
 }
 
 /// Starting a child: a session of its own, /dev/null and the output pipe, no other file.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod launch {
-    use std::ffi::{CString, c_char, c_int};
+    use std::ffi::{CString, OsStr};
+    use std::fs::File;
     use std::io;
-    use std::os::fd::AsRawFd as _;
+    use std::os::fd::AsFd as _;
     use std::path::{Path, PathBuf};
-    use std::ptr;
 
-    /// POSIX_SPAWN_SETSID (sys/spawn.h), which the libc crate has not.
-    const SETSID: c_int = 0x0400;
-
-    fn check(code: c_int) -> io::Result<()> {
-        if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code)) }
-    }
-
-    struct Attributes(libc::posix_spawnattr_t);
-    impl Drop for Attributes {
-        fn drop(&mut self) {
-            // SAFETY: made by posix_spawnattr_init.
-            unsafe { libc::posix_spawnattr_destroy(&mut self.0) };
-        }
-    }
-
-    struct Actions(libc::posix_spawn_file_actions_t);
-    impl Drop for Actions {
-        fn drop(&mut self) {
-            // SAFETY: made by posix_spawn_file_actions_init.
-            unsafe { libc::posix_spawn_file_actions_destroy(&mut self.0) };
-        }
-    }
+    use deckhand_os::start::Start;
 
     /// The program's file: a name without a slash is looked for on the child's own PATH, a relative
     /// path starts at its directory.
@@ -288,73 +212,35 @@ mod launch {
         std::env::split_paths(path).map(|dir| cwd.join(dir).join(program)).find(runs).ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
-    /// The child, stopped before its first instruction ([`run`]).
+    /// The child. On macOS it is stopped before its first instruction ([`run`]); elsewhere it runs at
+    /// once: there is no frame channel whose HELLO could come too early.
     pub fn start(program: &str, argv: &[String], cwd: &Path, env: &[(String, String)], out: &io::PipeWriter) -> io::Result<i32> {
         let cwd = std::path::absolute(cwd)?;
-        let file = CString::new(find(program, &cwd, env)?.into_os_string().into_encoded_bytes())?;
-        let cwd = CString::new(cwd.into_os_string().into_encoded_bytes())?;
-        let argv = argv.iter().map(|a| CString::new(a.as_str())).collect::<Result<Vec<_>, _>>()?;
-        let env = env.iter().map(|(k, v)| CString::new(format!("{k}={v}"))).collect::<Result<Vec<_>, _>>()?;
-        let pointers = |strings: &[CString]| strings.iter().map(|s| s.as_ptr().cast_mut()).chain([ptr::null_mut()]).collect::<Vec<*mut c_char>>();
-        let (argv, env) = (pointers(&argv), pointers(&env));
-
-        // CLOEXEC_DEFAULT: only what the file actions name stays open. The mask and SIGPIPE are ours
-        // changed (Rust ignores SIGPIPE), and would be the child's too.
-        let flags = SETSID | libc::POSIX_SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_START_SUSPENDED | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
-        let (out, mut pid) = (out.as_raw_fd(), 0);
-        // SAFETY: attributes, actions and signal sets are initialized before use and freed by their
-        // owners; every string and array outlives the calls and ends with NUL or null.
-        unsafe {
-            let mut attributes = Attributes(ptr::null_mut());
-            check(libc::posix_spawnattr_init(&mut attributes.0))?;
-            check(libc::posix_spawnattr_setflags(&mut attributes.0, flags as _))?;
-            let mut signals: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut signals);
-            check(libc::posix_spawnattr_setsigmask(&mut attributes.0, &signals))?;
-            libc::sigaddset(&mut signals, libc::SIGPIPE);
-            check(libc::posix_spawnattr_setsigdefault(&mut attributes.0, &signals))?;
-            let mut actions = Actions(ptr::null_mut());
-            check(libc::posix_spawn_file_actions_init(&mut actions.0))?;
-            check(libc::posix_spawn_file_actions_addopen(&mut actions.0, 0, c"/dev/null".as_ptr(), libc::O_RDONLY, 0))?;
-            check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, out, 1))?;
-            check(libc::posix_spawn_file_actions_adddup2(&mut actions.0, out, 2))?;
-            check(libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()))?;
-            // (the p: a script without #! is sh's, as for execvp)
-            check(libc::posix_spawnp(&mut pid, file.as_ptr(), &actions.0, &attributes.0, argv.as_ptr(), env.as_ptr()))?;
-        }
-        Ok(pid)
+        let file = find(program, &cwd, env)?;
+        let nothing = File::open("/dev/null")?;
+        let environment: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), OsStr::new(v))).collect();
+        let begin = |program: &Path, arguments: &[&OsStr]| {
+            let start = Start { program, arguments, environment: &environment, folder: &cwd, input: nothing.as_fd(), output: out.as_fd(), errors: out.as_fd() };
+            #[cfg(target_os = "macos")]
+            return start.stopped();
+            #[cfg(not(target_os = "macos"))]
+            return start.alone();
+        };
+        // (the file, then what it is given: a script without #! is sh's, as in a shell)
+        let all: Vec<_> = [file.as_os_str()].into_iter().chain(argv[1..].iter().map(OsStr::new)).collect();
+        let pid = match begin(&file, &all[1..]) {
+            Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => begin(Path::new("/bin/sh"), &all),
+            begun => begun,
+        }?;
+        Ok(pid.as_raw_nonzero().get())
     }
 
     pub fn run(pid: i32) {
-        // SAFETY: our own child, not reaped.
-        unsafe { libc::kill(pid, libc::SIGCONT) };
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-mod launch {
-    use std::io;
-    use std::os::unix::process::CommandExt as _;
-    use std::path::Path;
-    use std::process::{Command, Stdio};
-
-    /// It runs at once: there is no frame channel here whose HELLO could come too early.
-    pub fn start(program: &str, argv: &[String], cwd: &Path, env: &[(String, String)], out: &io::PipeWriter) -> io::Result<i32> {
-        let mut command = Command::new(program);
-        command.args(&argv[1..]).current_dir(cwd).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out.try_clone()?);
-        // SAFETY: both calls are async-signal-safe and touch no memory of the parent.
-        unsafe {
-            #[expect(clippy::disallowed_methods, reason = "goes when this start moves to posix_spawn (docs/plans/rust-core-rewrite.md, W2-F)")]
-            command.pre_exec(|| {
-                #[cfg(target_os = "linux")]
-                libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
-                if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-            });
+        if cfg!(target_os = "macos") {
+            // SAFETY: our own child, not reaped.
+            unsafe { libc::kill(pid, libc::SIGCONT) };
         }
-        Ok(command.spawn()?.id() as i32)
     }
-
-    pub fn run(_: i32) {}
 }
 
 #[cfg(not(unix))]
@@ -371,7 +257,7 @@ mod other {
             true
         }
         pub fn reap(&mut self) -> Option<i32> {
-            self.reaped.set(true);
+            self.over.set(true);
             (!std::mem::replace(&mut self.exited, true)).then_some(-1)
         }
         pub fn stop_by(self, _: std::time::Instant) {}
@@ -429,9 +315,10 @@ mod tests {
         std::fs::create_dir(dir.path().join("bin")).unwrap();
         let tool = dir.path().join("bin/dh-tool");
         program::write(&tool, "#!/bin/sh\necho \"$1\" in $(/bin/pwd -P)\n");
+        program::write(&dir.path().join("bin/bare"), "echo \"$1\" in $(/bin/pwd -P)\n"); // (no #!)
         let place = format!("it in {}", dir.path().canonicalize().unwrap().display());
         let on_path = [("PATH".to_string(), format!("/nowhere:{}", dir.path().join("bin").display()))];
-        for (program, env) in [("dh-tool", &on_path[..]), ("bin/dh-tool", &[]), ("./bin/dh-tool", &[])] {
+        for (program, env) in [("dh-tool", &on_path[..]), ("bin/dh-tool", &[]), ("./bin/dh-tool", &[]), ("bare", &on_path[..])] {
             let output = Output::default();
             let p = Process::spawn(&[program.into(), "it".into()], dir.path(), env, output.clone(), |_| ()).unwrap();
             while p.events.recv_blocking().unwrap() != ProcessEvent::OutputEnded {}

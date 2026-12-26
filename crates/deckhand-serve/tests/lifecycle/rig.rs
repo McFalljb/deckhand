@@ -3,6 +3,8 @@
 //! also if the test is killed with all that it had started.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::io::Write as _;
@@ -245,8 +247,12 @@ impl Rig {
     #[cfg(target_os = "linux")]
     pub fn never_two<T>(&self, what: impl FnOnce() -> T) -> T {
         let listeners = ["holder-", places::CORE_SOCKET].map(|name| places::run_v2(&self.run).join(name).into_os_string().into_string().unwrap());
-        // (`00010000`: it listens)
-        let count = |all: &str, name: &str| all.lines().filter(|line| line.contains(" 00010000 ") && line.contains(name)).count();
+        // (`00010000`: it listens. The kernel gives the list in pieces, and names a socket twice if others come and go meanwhile: so
+        // they are told apart by their number, the seventh word)
+        let count = |all: &str, name: &str| {
+            let listens = all.lines().filter(|line| line.contains(" 00010000 ") && line.contains(name));
+            listens.filter_map(|line| line.split_whitespace().nth(6)).collect::<BTreeSet<_>>().len()
+        };
         let is_over = AtomicBool::new(false);
         // (also if `what` fails: a scope waits for all that it began)
         struct Over<'a>(&'a AtomicBool);

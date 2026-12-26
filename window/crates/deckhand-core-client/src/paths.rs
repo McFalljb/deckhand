@@ -118,10 +118,6 @@ pub fn own_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-fn hex64_ok(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
 /// The token a running core wrote (None: none, or not one a core wrote: a regular file of ours,
 /// 0600, 64 lower-case hex digits).
 pub fn window_token_read(run: &Path) -> Option<String> {
@@ -131,7 +127,7 @@ pub fn window_token_read(run: &Path) -> Option<String> {
         return None;
     }
     let text = fs::read_to_string(&path).ok()?;
-    hex64_ok(&text).then_some(text)
+    places::is_hex(&text, 64).then_some(text)
 }
 
 /// What a core refused by instance_guard wrote (cleaned, bounded), and the file gone; None: none.

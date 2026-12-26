@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use deckhand_os::process::{self, Ends, Exit};
@@ -28,7 +28,7 @@ pub struct Said {
     pub errors: Vec<u8>,
 }
 
-/// Runs it in a session of its own, in the folder `/`, without input, until it ends. `hears_errors`: else nobody does.
+/// Runs it in a session of its own, in this window's folder, without input, until it ends. `hears_errors`: else nobody does.
 ///
 /// **If it came to its own end, what it leaves running goes on,** and isn't waited for, though it has our pipe: a shell's start files
 /// may begin a helper that is to stay. If a signal ended it, all of its group is killed, as when it took too long or said too much.
@@ -40,8 +40,8 @@ pub fn run(program: &Path, arguments: &[&OsStr], environment: &Variables, hears_
     let pipes = (0..=u8::from(hears_errors)).map(|_| Heard::pipe()).collect::<io::Result<Vec<_>>>().map_err(|e| failed(&e))?;
     let (mut heard, theirs): (Vec<_>, Vec<_>) = pipes.into_iter().unzip();
     let environment: Vec<_> = environment.iter().map(|(name, value)| (name.as_str(), value.as_os_str())).collect();
-    let start =
-        Start { program, arguments, environment: &environment, folder: Path::new("/"), input: nothing.as_fd(), output: theirs[0].as_fd(), errors: theirs.get(1).map_or(nothing.as_fd(), AsFd::as_fd) };
+    let here = here();
+    let start = Start { program, arguments, environment: &environment, folder: &here, input: nothing.as_fd(), output: theirs[0].as_fd(), errors: theirs.get(1).map_or(nothing.as_fd(), AsFd::as_fd) };
     let mut ends = Ends::new().map_err(|e| failed(&e))?;
     let child = start.alone().map_err(|e| failed(&e))?;
     drop(theirs);
@@ -74,6 +74,11 @@ pub fn run(program: &Path, arguments: &[&OsStr], environment: &Variables, hears_
     reaped?;
     let mut said = heard.into_iter().map(|heard| heard.said);
     Ok(Said { exit, out: said.next().unwrap_or_default(), errors: said.next().unwrap_or_default() })
+}
+
+/// What this window starts begins where it is itself: what a shell's files find there counts, and a test's core has its Trash below it.
+pub fn here() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| "/".into())
 }
 
 /// Of one that has ended or was killed.
@@ -125,7 +130,7 @@ impl Heard {
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
-    use std::io::Write;
+    use std::io::{Seek, Write};
     use std::os::unix::fs::OpenOptionsExt;
 
     use super::*;
@@ -150,7 +155,7 @@ mod tests {
             // SAFETY: a text that ends with a zero.
             assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
             let pipe = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
-            let begins = r#"(cd "$d" && : > begun && while echo; do sleep 0.05; done) > "$d/left" & n=0; while [ ! -e "$d/begun" ] && [ $((n+=1)) -lt 999 ]; do sleep 0.02; done; "#;
+            let begins = r#"(cd "$d" && echo && : > begun && while echo; do sleep 0.05; done) > "$d/left" & n=0; while [ ! -e "$d/begun" ] && [ $((n+=1)) -lt 999 ]; do sleep 0.02; done; "#;
             (Self { pipe, has_begun: false }, format!("d='{}'; {begins}", folder.display()))
         }
         fn runs(&mut self) -> bool {
@@ -168,8 +173,9 @@ mod tests {
     fn it_says_how_it_ended_and_leaves_a_helper_running() {
         let folder = tempfile::tempdir().unwrap();
         let (mut left, begins) = Left::at(folder.path());
-        let said = sh(&format!("{begins}echo out; echo wrong >&2; pwd; read x || exit 7"), true, LONG).unwrap();
-        assert_eq!((said.exit.code, said.out.as_slice(), said.errors.as_slice()), (Some(7), &b"out\n/\n"[..], &b"wrong\n"[..]));
+        let said = sh(&format!("{begins}echo out; echo wrong >&2; pwd -P; read x || exit 7"), true, LONG).unwrap();
+        let here = format!("out\n{}\n", here().display());
+        assert_eq!((said.exit.code, said.out.as_slice(), said.errors.as_slice()), (Some(7), here.as_bytes(), &b"wrong\n"[..]));
         assert!(left.runs() && left.has_begun, "it has the pipe still, and nobody waited for it");
         let large = sh("head -c 3000000 /dev/zero; kill -TERM $$", false, LONG).unwrap();
         assert_eq!((large.out.len(), large.exit.signal), (3_000_000, Some(libc::SIGTERM)), "all of it, though a pipe holds less");
@@ -184,7 +190,7 @@ mod tests {
             ("kill -TERM $$", LONG, "signal: Some(15)"),
             ("head -c 4200000 /dev/zero; wait", LONG, "/bin/sh: it said too much"),
             ("wait", SHORT, "/bin/sh: it took longer than"),
-            ("kill -STOP $$", SHORT, "/bin/sh: it took longer than"),
+            ("(sleep 60; kill -KILL 0) & kill -STOP $$", SHORT, "/bin/sh: it took longer than"),
         ] {
             // (on a busy machine even the start can take longer than that)
             for within in (0..6).map(|n| within * (1 << n)) {
@@ -208,8 +214,11 @@ mod tests {
 
     #[test]
     fn reading_ends_in_time_also_if_there_is_always_more() {
-        let (mut heard, theirs) = Heard::pipe().unwrap();
-        File::from(theirs).write_all(&[1; 40_000]).unwrap();
+        // (a file: a pipe can hold less than that, and would wait for this thread)
+        let mut pipe = tempfile::tempfile().unwrap();
+        pipe.write_all(&[1; 40_000]).unwrap();
+        pipe.rewind().unwrap();
+        let mut heard = Heard { pipe, is_open: true, said: vec![] };
         assert!(!heard.read(Instant::now()).unwrap() && heard.said.len() < 40_000, "there is more");
         assert!(heard.read(Instant::now() + LONG).unwrap() && heard.said.len() == 40_000);
     }

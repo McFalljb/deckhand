@@ -33,9 +33,7 @@ pub struct Process {
     pid: i32,
     /// The leader has exited and its exit code has been read via `WNOWAIT`.
     exited: bool,
-    /// The leader zombie has been reaped (only after no other process remains in its group, or on Drop after SIGKILL).
-    reaped: Cell<bool>,
-    /// Nothing of the group is left: its number may be another's and no further signal may go to it.
+    /// Nothing of the group is left, and the leader is reaped or about to be: its number may be another's and no further signal may go to it.
     over: Cell<bool>,
     /// The group got SIGKILL, and nothing more can be done about it.
     #[cfg(unix)]
@@ -76,7 +74,7 @@ mod unix {
             let pid = launch::start(program, argv, cwd, env, &theirs)?;
             drop(theirs); // the output ends with the child's ends
             let (tx, events) = async_channel::unbounded();
-            let process = Self { pid, exited: false, reaped: Cell::new(false), over: Cell::new(false), killed: Cell::new(false), events };
+            let process = Self { pid, exited: false, over: Cell::new(false), killed: Cell::new(false), events };
             register(pid);
             let exited = tx.clone();
             thread::Builder::new().name(format!("app {pid} output")).spawn(move || {
@@ -103,7 +101,7 @@ mod unix {
         pub fn signal(&self, signal: Signal) {
             if !self.over.get() {
                 self.killed.set(self.killed.get() || signal == Signal::Kill);
-                // (`!self.over` implies `!self.reaped`: the leader is alive or an unreaped zombie, so the number is still its group's)
+                // (the leader is alive or an unreaped zombie then, so the number is still its group's)
                 let _ = process::signal_group(self.group(), if signal == Signal::Term { libc::SIGTERM } else { libc::SIGKILL });
             }
         }
@@ -121,9 +119,7 @@ mod unix {
             };
             if self.exited && is_empty() {
                 self.over.set(true);
-                if !self.reaped.replace(true) {
-                    let _ = process::reap(self.group());
-                }
+                let _ = process::reap(self.group());
             }
             self.over.get()
         }
@@ -140,7 +136,6 @@ mod unix {
                 Ok(Some(exit)) => exit.code.or(exit.signal.map(|signal| 128 + signal)).unwrap_or(-1),
                 Err(_) => {
                     // (it isn't there any more, and its number may be another's)
-                    self.reaped.set(true);
                     self.over.set(true);
                     -1
                 }
@@ -178,8 +173,7 @@ mod unix {
     impl Drop for Process {
         fn drop(&mut self) {
             self.signal(Signal::Kill);
-            self.over.set(true);
-            if self.reaped.replace(true) {
+            if self.over.replace(true) {
                 return;
             }
             let pid = self.pid;
@@ -263,7 +257,7 @@ mod other {
             true
         }
         pub fn reap(&mut self) -> Option<i32> {
-            self.reaped.set(true);
+            self.over.set(true);
             (!std::mem::replace(&mut self.exited, true)).then_some(-1)
         }
         pub fn stop_by(self, _: std::time::Instant) {}

@@ -26,7 +26,7 @@ use deckhand_protocol::environment::is_claudes;
 
 use crate::env::{Env, Hook};
 use crate::paths::{CORE_LOG, HOLDER_BIN};
-use crate::run::{Variables, run};
+use crate::run::{Variables, here, run};
 
 /// How long `install` and `launch` may take (the launchd launch waits for the core's ready socket).
 pub const CORE_TOOL_WAIT: Duration = Duration::from_secs(20);
@@ -149,16 +149,18 @@ pub fn launch_direct(bin: &Path, run: &Path, data: &Path, env: &Variables, secre
     let (input, mut tells) = io::pipe().map_err(failed)?;
     let arguments = ["serve".as_ref(), "--run".as_ref(), run.as_os_str(), "--data".as_ref(), data.as_os_str(), "--secret-stdin".as_ref()];
     let environment: Vec<_> = env.iter().map(|(name, value)| (name.as_str(), value.as_os_str())).collect();
+    let here = here();
     let start = Start {
         program: bin,
         arguments: if secret.is_some() { &arguments } else { &arguments[..5] },
         environment: &environment,
-        folder: Path::new("."), // (this window's: a test's core has its Trash below it)
-        input: input.as_fd(),   // (without a secret nobody writes to it: its end)
+        folder: &here,
+        input: input.as_fd(), // (without a secret nobody writes to it: its end)
         output: log.as_fd(),
         errors: log.as_fd(),
     };
     let pid = start.alone().map_err(failed)?;
+    drop(input); // (so that writing to a core that has ended already fails)
     let told = secret.is_none_or(|secret| {
         let mut line = format!("{secret}\n").into_bytes();
         let wrote = tells.write_all(&line);

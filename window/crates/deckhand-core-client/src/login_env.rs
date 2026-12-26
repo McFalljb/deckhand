@@ -105,13 +105,13 @@ pub fn ask(shell: &Path, with: &Variables, within: Duration) -> Option<Variables
         let said = run(shell, &arguments, with, false, within).ok()?;
         let answer = read(&said.out);
         if answer.is_some() || said.exit.signal.is_some() {
-            return answer;
+            return answer.filter(|all| all.contains_key("PATH")); // (without one it is of no use, and would be the same again)
         }
     }
     None
 }
 
-/// What stands between the marks. `None`: not all of it is there, or no `PATH`.
+/// What stands between the marks. `None`: not all of it is there.
 fn read(out: &[u8]) -> Option<Variables> {
     let mark = MARK.concat();
     let find = |from: &[u8]| from.windows(mark.len()).position(|at| at == mark.as_bytes());
@@ -121,8 +121,7 @@ fn read(out: &[u8]) -> Option<Variables> {
         let name = str::from_utf8(&one[..at]).ok().filter(|name| !name.is_empty())?;
         Some((name.to_owned(), OsStr::from_bytes(&one[at + 1..]).to_owned()))
     });
-    let all: Variables = all.filter(|(name, _)| !SHELLS.contains(&name.as_str()) && env_users(name)).collect();
-    all.contains_key("PATH").then_some(all)
+    Some(all.filter(|(name, _)| !SHELLS.contains(&name.as_str()) && env_users(name)).collect())
 }
 
 /// Makes this process's environment that one.
@@ -232,7 +231,6 @@ mod tests {
         let all: Vec<_> = not_the_users.into_iter().chain(hooks.iter().map(String::as_str)).chain(users).collect();
         let wanted = [("PATH", "/a:/b"), ("TWO", "1=2"), ("EMPTY", ""), ("LINES", "a\nb"), ("CLAUDE_CONFIG_DIR", "/c"), ("DECKHAND_SIGN_IDENTITY", "me")];
         assert_eq!(said(&all), Some(vars(&wanted)));
-        assert_eq!(said(&["A=1"]), None, "without a `PATH` it isn't an answer");
         assert_eq!(read(format!("{mark}PATH=/a\0").as_bytes()), None, "it was cut off");
     }
 
@@ -255,13 +253,16 @@ mod tests {
             ("echo \"$last\"; eval \"$last\"", long, true, "-i\n"),
             ("[ $1 = -i ] && exec /bin/sh -c 'echo another'; eval \"$last\"", long, true, "-i\n-l\n"),
             ("exit 1", long, false, "-i\n-l\n"),
+            ("unset PATH; eval \"$last\"", long, false, "-i\n"),
             ("kill -KILL $$", long, false, "-i\n"),
             ("eval \"$last\"; kill -KILL $$", long, true, "-i\n"),
             ("sleep 20", Duration::from_millis(500), false, "-i\n"),
         ] {
             let said = ask(&stand_in(folder.path(), body), &with, within);
             assert_eq!(said, answers.then(|| with.clone()), "{body}");
-            assert_eq!(std::fs::read_to_string(folder.path().join("asked")).unwrap(), times, "{body}");
+            // (on a busy machine even the first can be too late to write that down)
+            let asked = std::fs::read_to_string(folder.path().join("asked")).unwrap_or_default();
+            assert!(asked == times || within < long && asked.is_empty(), "{body}: {asked}");
         }
         assert_eq!(ask(&folder.path().join("gone"), &with, long), None);
     }

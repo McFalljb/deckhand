@@ -362,6 +362,7 @@ wire! {
     pub struct AgentChanged { agent: AgentId, harness: HarnessId, from: ActivityState, to: ActivityState ; tab: TabId, session: SessionId }
     /// Without `how` nobody knows how.
     pub struct TurnFinished { agent: AgentId, harness: HarnessId ; how: TurnEnd, tab: TabId, session: SessionId, message: Line }
+    /// `title`: how the prompt begins, at most 64 bytes and without what is secret in it.
     pub struct PromptSubmitted { agent: AgentId, harness: HarnessId ; tab: TabId, session: SessionId, title: Line }
     pub struct ServiceChanged { service: ServiceId, status: ServiceStatus, health: ServiceHealth, restarts: u32 ; last_exit: Outcome, exit: Exit }
     pub struct JobFinished { job: JobId, name: Line, run: RunRow }

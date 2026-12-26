@@ -659,16 +659,19 @@ fn a_whole_answer_fits_with_multibyte_matches_and_running_tasks() {
 }
 
 #[test]
-fn a_prompt_derived_title_hides_the_password_that_v1_hid() {
+fn a_prompt_and_a_title_made_of_one_hide_the_password_that_v1_hid() {
     let mut team = Team::new();
     let mut script = team.listens();
     let mut one = new(1);
     one.known.title = title("my password is hunter2", false);
     team.starts(1, one);
-    team.reports(1, &[now(false, &[]), turn_begins()]);
+    // (hidden before it is cut: a part of a password would show as well)
+    let prompt = format!("{} my password is hunter2", "Look at it. ".repeat(3));
+    team.reports(1, &[now(false, &[]), json!({ "fact": "turn_began", "prompt": prompt }), json!({ "fact": "turn_began", "prompt": "雪".repeat(60) })]);
     let events = team.events(&mut script);
-    assert!(events.iter().any(|it| it.starts_with("prompt in ")));
-    assert!(events.iter().all(|it| !it.contains("hunter2")));
+    let told: Vec<_> = events.iter().filter_map(|it| it.strip_prefix("prompt ")).collect();
+    assert!(told.iter().any(|it| it.starts_with("Look at it. Look at it. Look at it. my password is ")), "{told:?}");
+    assert!(told.iter().all(|it| it.len() <= 64 && !it.contains("hunt")), "{told:?}");
     assert!(!team.stored(1).unwrap().contains("hunter2"));
 }
 

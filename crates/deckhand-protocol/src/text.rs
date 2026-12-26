@@ -198,6 +198,10 @@ fn one_line(text: &str) -> String {
 }
 
 impl Line {
+    /// At most `max` bytes of it.
+    pub fn cut(self, max: usize) -> Self {
+        Self(cut(self.0, max))
+    }
     /// What somebody wrote, as one line. One that is a line already stays as it is, and nothing is cut: too long is refused.
     pub fn of(text: &str) -> Result<Self, BadText> {
         Self::new(if text.chars().any(unseen) { one_line(text) } else { text.into() })

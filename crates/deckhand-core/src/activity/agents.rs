@@ -30,7 +30,7 @@ use deckhand_files::secrets;
 use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::{self, ActivityState, Came, Exit, Failed, Kept, NeedsUser, NewIds, Odd, Report, Reporter},
-    agent::{AgentNews, IntegrationAbility, MatchedNews, NewsItem, TaskKind, TaskNews, TaskRow, WatchNews, Watched, WatchedFor},
+    agent::{AgentNews, IntegrationAbility, MatchedNews, NewsItem, TaskKind, TaskNews, TaskRow, TurnEnd, WatchNews, Watched, WatchedFor},
     caller::{AgentRole, Caller, Placement},
     command::agents::TaskNamed,
     error::{ErrorCode, Refusal},
@@ -484,6 +484,14 @@ pub(super) fn may_speak(cx: &mut Cx<'_>, agent: AgentId, begins: bool) -> Result
     }
     Ok(())
 }
+/// What others hear of a turn.
+enum Turn {
+    /// With this prompt.
+    Began(Line),
+    Ended(Option<TurnEnd>, Option<Line>),
+}
+/// So much of a prompt they hear, in bytes. (As v1.)
+const PROMPT_TOLD_MAX: usize = 64;
 /// All of one report, and then what follows from it. Whether what an integration says counts.
 pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<Did, Odd> {
     let Some(mut doing) = cx.model.activity.doing.get(&agent).cloned() else { return Ok(Did::default()) };
@@ -502,19 +510,19 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
             Came::Began { prompt } => {
                 // (one that has ended by now was told as that)
                 was_given |= doing.activity.in_turn();
-                turns.extend(prompt.map(|_| None));
+                turns.extend(prompt.map(Turn::Began));
             }
             Came::Ended { how, message, result } => {
                 was_given = true;
                 gives = result.or(gives);
-                turns.push(Some((how, message)));
+                turns.push(Turn::Ended(how, message));
             }
         }
     }
     let (runs, kept, has_result) = (doing.activity.in_turn(), doing.activity.kept().clone(), doing.activity.has_result());
     let harness = doing.activity.harness().clone();
     // (an end that comes while a turn runs is that of an earlier one)
-    let is_edge = another.is_some() || runs != ran || turns.iter().any(|turn| turn.is_none() || !runs);
+    let is_edge = another.is_some() || runs != ran || turns.iter().any(|turn| matches!(turn, Turn::Began(_)) || !runs);
     let its = &mut cx.model.activity;
     its.doing.insert(agent, doing);
     its.change(agent, |row| row.kept = kept);
@@ -533,11 +541,13 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
     let its = &mut cx.model.activity;
     let is_for_somebody = its.parent(agent).is_some();
     its.change(agent, |row| row.owes |= was_given && is_for_somebody);
-    let Known { tab, session, title, .. } = its.agents.get(&agent).expect("it has both").known.clone();
+    let Known { tab, session, .. } = its.agents.get(&agent).expect("it has both").known.clone();
     for turn in turns {
         cx.happened(match turn {
-            None => Happened::PromptSubmitted(PromptSubmitted { agent, harness: harness.clone(), tab, session, title: title.as_ref().map(|title| line(&title.text)) }),
-            Some((how, message)) => Happened::TurnFinished(TurnFinished { agent, harness: harness.clone(), how, tab, session, message }),
+            Turn::Began(prompt) => {
+                Happened::PromptSubmitted(PromptSubmitted { agent, harness: harness.clone(), tab, session, title: Some(prompt.cut(PROMPT_TOLD_MAX)).filter(|it| !it.as_str().is_empty()) })
+            }
+            Turn::Ended(how, message) => Happened::TurnFinished(TurnFinished { agent, harness: harness.clone(), how, tab, session, message }),
         });
     }
     if another.is_some() {

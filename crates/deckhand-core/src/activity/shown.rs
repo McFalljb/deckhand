@@ -237,6 +237,7 @@ pub fn event_for(see: &See<'_>, what: &mut Happened) {
     match what {
         Happened::AgentChanged(it) => [&mut it.from, &mut it.to].into_iter().for_each(|state| state_for(see, state)),
         Happened::TurnFinished(it) if !is_told_all(see) => it.message = None,
+        Happened::PromptSubmitted(it) if !is_told_all(see) => it.title = None,
         Happened::NoticePosted(it) if !is_told_all(see) => it.summary = None,
         _ => {}
     }

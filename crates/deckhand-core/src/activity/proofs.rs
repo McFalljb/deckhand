@@ -158,7 +158,7 @@ impl Team {
         let short = |what: Happened| match what {
             Happened::AgentChanged(it) => Some(format!("{} to {}", short(&it.from), short(&it.to))),
             Happened::TurnFinished(it) => Some(format!("turn {}", serde_json::to_value(it.how).unwrap().as_str().unwrap())),
-            Happened::PromptSubmitted(it) => Some(format!("prompt in {}", it.title.unwrap().as_str())),
+            Happened::PromptSubmitted(it) => Some(format!("prompt {}", it.title.map_or(String::new(), |title| title.to_string()))),
             _ => None,
         };
         events.filter_map(short).collect()
@@ -1129,7 +1129,7 @@ fn whoever_listens_hears_each_thing_once() {
         let short = |what: Happened| match what {
             Happened::AgentChanged(it) => Some(format!("{} to {}", short(&it.from), short(&it.to))),
             Happened::TurnFinished(it) => Some(format!("turn {}", serde_json::to_value(it.how).unwrap().as_str().unwrap())),
-            Happened::PromptSubmitted(it) => Some(format!("prompt in {}", it.title.unwrap().as_str())),
+            Happened::PromptSubmitted(it) => Some(format!("prompt {}", it.title.map_or(String::new(), |title| title.to_string()))),
             _ => None,
         };
         events.filter_map(short).collect()
@@ -1137,7 +1137,7 @@ fn whoever_listens_hears_each_thing_once() {
     assert_eq!(hears(&mut team), ["not_started to unknown"]);
     team.reports(1, &[now(false, &[])]);
     team.reports(1, &[turn_begins()]);
-    assert_eq!(hears(&mut team), ["unknown to idle", "prompt in no 1", "idle to working"]);
+    assert_eq!(hears(&mut team), ["unknown to idle", "prompt Fix it.", "idle to working"]);
     team.reports(1, &[json!({ "fact": "context", "used": 1, "window": 2 })]);
     team.reports(1, &[turn_ends("question")]);
     team.reports(1, &[turn_ends("question")]);

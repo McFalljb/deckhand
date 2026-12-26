@@ -9,7 +9,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_client::Answer;
 use deckhand_os::machine;
 use deckhand_protocol::{
     agent::{Fact, LimitUse, UsageFact},
@@ -25,7 +24,7 @@ use crate::{
 };
 
 pub const WORD: &str = "statusline";
-/// The footer waits for it, each time. (To take back what a core doesn't answer takes a second more.)
+/// The footer waits for it, each time. Then the user's own runs.
 const MOST: Duration = Duration::from_millis(1500);
 /// It is set for the user's own, which can lead here again.
 const DEPTH: &str = "DECKHAND_STATUSLINE_DEPTH";
@@ -46,11 +45,11 @@ fn users_own(input: &[u8], began: u64, until: Instant) -> Option<String> {
     let usage = serde_json::from_slice(input).map_or(NOTHING, |input: Value| used(&input["rate_limits"]));
     let facts = if usage == NOTHING { vec![] } else { vec![Fact::Usage(usage)] };
     let report = AgentReport { facts, conversation: None, began: Serial::new(began), takes_news: None };
-    let answer = edge::token().and_then(|_| ask::connect(until).ok()).and_then(|mut core| core.call(report, until).ok());
-    match answer {
+    let core = if edge::is_in_deckhand() { ask::connect(until).ok() } else { None };
+    match core.and_then(|mut core| ask::reply_by(&mut core, report, until)) {
         // (without one, the user has none any more)
-        Some(Answer::Done(done)) => done.reply.status_line.map(|own| own.into_string()),
-        _ => env::var("DECKHAND_STATUSLINE_USER").ok(),
+        Some(reply) => reply.status_line.map(|own| own.into_string()),
+        None => env::var("DECKHAND_STATUSLINE_USER").ok(),
     }
 }
 

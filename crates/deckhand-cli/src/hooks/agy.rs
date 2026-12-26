@@ -26,7 +26,7 @@ pub fn saw(word: &str, input: Input<'_>, _: Option<&str>) -> Option<Saw> {
         "agy-stop" if input.is("fullyIdle") => vec![nothing_runs()],
         _ => vec![],
     };
-    Saw::report(conversation, facts)
+    if facts.is_empty() { None } else { Saw::report(conversation, facts) }
 }
 
 fn read<'a>(input: Input<'a>, args: Input<'a>) -> Option<&'a str> {
@@ -55,7 +55,8 @@ fn ends(input: Input<'_>, call: Input<'_>, failed: bool) -> Vec<Fact> {
         Some("manage_subagents") if !failed => match args.text("Action") {
             Some("kill_all") => vec![nothing_runs()],
             Some("kill") => {
-                let named = args.each("ConversationIds").into_iter().flatten().filter_map(|id| Line::new(id.itself()?.trim()).ok().filter(|id| !id.as_str().is_empty()));
+                const MOST: usize = 16;
+                let named = args.each("ConversationIds").into_iter().flatten().take(MOST).filter_map(|id| Line::new(id.itself()?.trim()).ok().filter(|id| !id.as_str().is_empty()));
                 named.map(|task| Fact::TaskEnded(TaskEndedFact { stopped: Some(true), ..ended(task) })).collect()
             }
             _ => vec![],

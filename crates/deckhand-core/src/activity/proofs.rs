@@ -472,6 +472,26 @@ fn no_secret_of_a_conversation_gets_any_further() {
     }
 }
 
+/// What a hook sends as it is, whole words of a line: v1's hook hid what it knew by itself, and not these.
+#[test]
+fn what_a_hook_sends_loses_its_secrets_here() {
+    let far = format!("{} glpat-SECRET12345678901234", "a".repeat(185));
+    for says in [
+        r#"curl -H "Authorization: Token SECRET_VALUE_12345" https://x"#,
+        r#"curl -H "Cookie: a=1; session=SECRET_VALUE_12345" https://x"#,
+        "docker login -p SECRET_VALUE_12345",
+        // (it ends in the middle of what is quoted)
+        r#"tool --password "SECRET one"#,
+        &far,
+    ] {
+        let task = json!({ "fact": "task_began", "task": "b", "kind": "command", "title": says, "command": says });
+        for fact in [task, json!({ "fact": "turn_began", "prompt": says }), json!({ "fact": "todo", "todo": "1", "text": says, "doing": says })] {
+            let kept = seen(&[fact]).facts.into_iter().map(report::as_it_is_kept).collect::<Vec<_>>();
+            assert!(!format!("{kept:?}").contains("SECRET"), "{kept:?}");
+        }
+    }
+}
+
 /// What is large is whole only for whoever asks for it.
 #[test]
 fn a_long_result_is_shown_by_its_beginning() {

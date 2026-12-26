@@ -1,7 +1,7 @@
 //! What an agent is told in return for what its hook saw: at a start its title and what the core has for it, with a prompt the
 //! user's comments and the news. **What was shown is confirmed after all of it was printed, and only that:** the rest comes again.
 
-use std::{borrow::Cow, time::Instant};
+use std::time::Instant;
 
 use deckhand_client::Client;
 use deckhand_protocol::{
@@ -15,9 +15,8 @@ use deckhand_protocol::{
 };
 use serde_json::{Value, json};
 
-use super::done;
 use crate::{
-    ask::hidden,
+    ask::{hidden, reply_by},
     edge,
     show::{self, Form, Look},
 };
@@ -60,12 +59,14 @@ struct Shown {
 impl Way {
     /// `report`: what this is the reply to.
     pub fn tells(&self, core: Client, reply: ReportReply, report: AgentReport, until: Instant) -> Option<Told> {
-        let context = reply.context.as_ref().map(|text| fitting(text.as_str()));
+        // (the token goes before anything is measured or becomes JSON)
+        let [context, title] = [reply.context.map(|it| it.into_string()), reply.title.map(|it| it.into_string())].map(|it| it.map(|text| hidden(None).out_of(text)));
+        let context = context.filter(|text| !text.trim().is_empty()).map(fitting);
         let context = context.as_deref();
         let json = match self {
             Self::Silent => return None,
             Self::Prompt { looks } => return prompted(core, looks, reply.news.unwrap_or_default(), report, until),
-            Self::Start => started(reply.title.as_ref().map(|title| title.as_str()), context)?,
+            Self::Start => started(title.as_deref(), context)?,
             Self::StartUntitled => started(None, context)?,
             Self::StartPlain => json!({ "additionalContext": context? }),
             Self::StartStep => json!({ "injectSteps": [{ "systemMessage": { "systemMessage": context? } }] }),
@@ -84,23 +85,23 @@ fn started(title: Option<&str>, context: Option<&str>) -> Option<Value> {
 }
 
 /// Nothing asks for it again, so of a text that is too long its beginning is there, in whole lines if one ends in the last half.
-fn fitting(text: &str) -> Cow<'_, str> {
+fn fitting(text: String) -> String {
     const CUT: &str = "\n\n[Deckhand: the rest is left out, it is more than fits here.]";
-    if units(text) < UNITS {
-        return text.into();
+    if units(&text) < UNITS {
+        return text;
     }
     let mut room = UNITS - 1 - units(CUT);
     let end = text.char_indices().find(|(_, c)| room.checked_sub(c.len_utf16()).map(|left| room = left).is_none()).map_or(text.len(), |(at, _)| at);
     let whole = text[..end].rfind('\n').filter(|at| *at > end / 2).unwrap_or(end);
-    format!("{}{CUT}", &text[..whole]).into()
+    format!("{}{CUT}", &text[..whole])
 }
 
 /// The comments first, whole or not at all, and then as much news as there is still room for.
 fn prompted(mut core: Client, looks: &str, news: Vec<News>, report: AgentReport, until: Instant) -> Option<Told> {
-    let taken = done(core.call(CommentTake { max: Some(COMMENTS) }, until));
+    let taken = reply_by(&mut core, CommentTake { max: Some(COMMENTS) }, until);
     let comments = taken.and_then(|taken| Some((taken.attachment?, commented(&taken, looks)?)));
-    let room = UNITS - 1 - comments.as_ref().map_or(0, |(_, text)| units(text) + 2);
-    let news = if news.is_empty() { None } else { told(&news, room) };
+    let room = (UNITS - 1).saturating_sub(comments.as_ref().map_or(0, |(_, text)| units(text) + 2));
+    let news = if news.is_empty() || room == 0 { None } else { told(&news, room) };
     let text: Vec<_> = comments.iter().map(|(_, text)| text.as_str()).chain(news.iter().map(|(text, _)| text.as_str())).collect();
     if text.is_empty() {
         return None;
@@ -121,6 +122,7 @@ fn commented(taken: &CommentTakeReply, looks: &str) -> Option<String> {
         let path = Some(image.path.as_str()).filter(|path| !path.contains(['\n', '\r']))?;
         all += &format!("\nimage {}: {path}", image.number);
     }
+    let all = hidden(None).out_of(all);
     (!all.is_empty() && units(&all) < UNITS).then_some(all)
 }
 /// As `deckhand wait` shows it, and up to which one it is there. (No text has more units than bytes.)
@@ -147,7 +149,7 @@ impl Told {
     pub fn was_shown(self, until: Instant) {
         let Some(Shown { mut core, news, comments }) = self.shown else { return };
         if let Some(comments) = comments {
-            let _ = core.call(comments, until);
+            let _ = reply_by(&mut core, comments, until);
         }
         if let Some(news) = news {
             let _ = core.news_seen(news, until);

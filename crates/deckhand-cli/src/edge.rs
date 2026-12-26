@@ -41,10 +41,10 @@ pub fn write(to: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
     to.write_all(bytes)?;
     to.flush()
 }
-/// The same, and it takes no longer than that. Whether all of it was taken by then.
+/// As it is, too, and it takes no longer than that. Whether all of it was taken by then.
 pub fn print_until(text: &str, until: Instant) -> bool {
     let out = io::stdout();
-    let (text, mut done) = (cleaned(text), 0);
+    let mut done = 0;
     // (so much a pipe takes at once, when it says that it takes something)
     const PIECE: usize = 512;
     while done < text.len() {
@@ -98,6 +98,10 @@ fn cleaned(text: &str) -> String {
 /// Of this program, if it was given one that is text.
 pub fn token() -> Option<String> {
     env::var_os(deckhand_client::TOKEN).and_then(|token| token.into_string().ok()).filter(|token| !token.is_empty())
+}
+/// Whether Deckhand started this, or something above it: it says to both who they are and where it is.
+pub fn is_in_deckhand() -> bool {
+    token().is_some() && env::var_os(deckhand_client::SOCKET).is_some_and(|socket| !socket.is_empty())
 }
 /// Whether this can be said again. Not if the token is in it, also written as JSON can write it. Nobody has a reason to type
 /// that, and a line that has it is refused before anything else is done with it: so no mistake, no shortened name and no next

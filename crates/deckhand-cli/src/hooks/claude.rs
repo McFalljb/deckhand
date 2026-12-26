@@ -43,7 +43,7 @@ pub fn saw(word: &str, input: Input<'_>, _: Option<&str>) -> Option<Saw> {
             [end].into_iter().chain(rest).collect()
         }
         // (the agent's own calls say nothing new)
-        "agent-tool" => vec![Fact::TaskOutput(TaskOutputFact { task: input.id("agent_id")?, tool: Some(input.name("tool_name")?) })],
+        "agent-tool" => vec![Fact::TaskOutput(TaskOutputFact { task: input.id("agent_id")?, tool: Some(input.name("tool_name")?), matched: None, more_matched: None })],
         "bash-bg" if tool(&["Bash"]) => vec![Fact::TaskBegan(background(input.at("tool_response").text("backgroundTaskId")?, "shell", input.at("tool_input"))?)],
         "skill-use" if !input.is("is_error") && !input.at("tool_response").is("is_error") => return skill(input),
         _ => return None,
@@ -90,12 +90,16 @@ fn state(status: Option<&str>) -> Option<TodoState> {
         _ => None,
     }
 }
-/// A subagent's list is its own.
+/// A subagent's list is its own. Of one that can't be named nothing is said: it would be taken for its agent's.
 fn todos(input: Input<'_>) -> Option<Fact> {
     const MOST: usize = 100;
+    let subagent = input.id("agent_id");
+    if subagent.is_none() && input.has("agent_id") {
+        return None;
+    }
     let one = |todo: Input<'_>| Some(Todo { text: todo.said("content")?, state: state(todo.text("status")).unwrap_or(TodoState::Pending), doing: todo.said("activeForm") });
     let todos = input.at("tool_input").each("todos")?.filter_map(one).take(MOST).collect();
-    Some(Fact::Todos(TodosFact { todos, subagent: input.id("agent_id") }))
+    Some(Fact::Todos(TodosFact { todos, subagent }))
 }
 fn todo(todo: Line, text: Option<Line>, doing: Option<Line>, state: Option<TodoState>) -> Fact {
     Fact::Todo(TodoFact { todo, text, doing, state, removed: None })
@@ -129,7 +133,7 @@ fn running(input: Input<'_>) -> Option<Vec<TaskBeganFact>> {
 /// `says`: where its title and its command are.
 fn background(id: &str, kind: &str, says: Input<'_>) -> Option<TaskBeganFact> {
     // (the end of a turn can put this before the name that Bash gave)
-    let id = Line::new(id.strip_prefix("task-").unwrap_or(id)).ok()?;
+    let id = Line::new(id.strip_prefix("task-").unwrap_or(id)).ok().filter(|id| !id.as_str().is_empty())?;
     let title = ["description", "name", "agent_type", "tool"].into_iter().find_map(|name| says.said(name));
     // (never its command: that has a place of its own, and a title goes to more people)
     let title = title.unwrap_or_else(|| Line::cleaned(&format!("{kind} #{}", id.as_str())));

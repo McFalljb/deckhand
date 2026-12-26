@@ -2,16 +2,10 @@
 
 use deckhand_protocol::{
     agent::{Fact, ModelFact, TaskBeganFact, TaskEndedFact, TaskKind, TurnBeganFact, TurnEnd, TurnEndedFact},
+    limits::LINE_CHARS_MAX,
     text::{HostPath, Line, Text},
 };
 use serde_json::Value;
-
-use super::secrets;
-
-/// So many bytes of a title, a command or a prompt to come go to the core, of a prompt, of the name of a model, and of a type.
-const TEXT_MAX: usize = 200;
-const PROMPT_MAX: usize = 80;
-pub const NAME_MAX: usize = 100;
 
 /// All of it, or a part.
 #[derive(Clone, Copy)]
@@ -28,6 +22,9 @@ impl<'a> Input<'a> {
     pub fn text(self, name: &str) -> Option<&'a str> {
         self.at(name).0?.as_str().map(str::trim).filter(|text| !text.is_empty())
     }
+    pub fn has(self, name: &str) -> bool {
+        self.at(name).0.is_some_and(|value| !value.is_null())
+    }
     pub fn is(self, name: &str) -> bool {
         self.at(name).0 == Some(&Value::Bool(true))
     }
@@ -43,11 +40,11 @@ impl<'a> Input<'a> {
 
     /// Somebody's words, as the core gets them.
     pub fn said(self, name: &str) -> Option<Line> {
-        line(self.text(name)?, TEXT_MAX)
+        line(self.text(name)?)
     }
     /// The name of a kind, a type or a model.
     pub fn name(self, name: &str) -> Option<Line> {
-        line(self.text(name)?, NAME_MAX)
+        line(self.text(name)?)
     }
     /// The harness's own name for one thing: whole, or not at all.
     pub fn id(self, name: &str) -> Option<Line> {
@@ -59,7 +56,7 @@ impl<'a> Input<'a> {
 
     /// A turn began with this prompt. Its first line says which one it is, and no more of it goes anywhere.
     pub fn turn(self) -> Fact {
-        let prompt = self.text("prompt").and_then(|prompt| line(prompt.lines().next()?, PROMPT_MAX));
+        let prompt = self.text("prompt").and_then(|prompt| line(prompt.lines().next()?));
         Fact::TurnBegan(TurnBeganFact { prompt })
     }
     /// It ended. Of the last answer counts only whether it asks something.
@@ -83,10 +80,16 @@ pub fn ended(task: Line) -> TaskEndedFact {
     TaskEndedFact { task, exit: None, failed: None, stopped: None, message: None, result: None, output: None, warnings: None, file: None }
 }
 
-/// One line without secrets, of at most so many bytes. (They go first: half a token doesn't look like one.)
-pub fn line(text: &str, most: usize) -> Option<Line> {
-    let text = secrets::hidden(Line::cleaned(text).as_str());
-    Line::new(text[..text.floor_char_boundary(most)].trim()).ok().filter(|line| !line.as_str().is_empty())
+/// One line, and of a long one whole words. (The core hides what is secret, and half a key doesn't look like one.)
+pub fn line(text: &str) -> Option<Line> {
+    let (mut all, mut room) = (String::new(), LINE_CHARS_MAX + 1);
+    for word in text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()) {
+        let Some(rest) = room.checked_sub(word.chars().count() + 1) else { break };
+        room = rest;
+        all += word;
+        all.push(' ');
+    }
+    Line::of(all.trim_end()).ok().filter(|line| !line.as_str().is_empty())
 }
 pub fn plain(line: &Line) -> Text {
     Text::new(line.as_str()).expect("a line is a short text")

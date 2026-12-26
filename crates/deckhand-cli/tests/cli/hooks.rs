@@ -144,6 +144,12 @@ fn whatever_comes_a_hook_ends_well_and_says_what_it_has_to() {
             is_quiet(word, &runs(hook(&refuses.desk, word).env("DECKHAND_AGY_ACP", "1"), &input));
         }
     }
+    // (nothing of ours is taken for a token, whatever somebody set)
+    for token in ["a", "{", "allow"] {
+        for word in ["agy-subagent-pre", "agy-stop"] {
+            is_quiet(word, &runs(hook(&nobody, word).env("DECKHAND_TOKEN", token), "{}"));
+        }
+    }
     // (Deckhand's own mistake isn't theirs, either: a line that has the token in it is refused anywhere else)
     is_quiet("", &nobody.run(&format!("hook {TOKEN}")));
 }
@@ -177,17 +183,36 @@ fn a_hook_is_over_before_its_harness_loses_patience() {
     });
 }
 
+/// A core that falls silent once the comments are printed.
+#[test]
+fn a_hook_is_over_in_time_also_if_nobody_hears_what_was_shown() {
+    let mut core = agent();
+    core.replies("agent.report", &json!({}));
+    let began = Instant::now();
+    let hook = Running::new(&mut hook(&core.desk, "codex-prompt-submit")).feed(&json!({ "session_id": UUID, "prompt": "x" }).to_string());
+    core.sent("comment.take");
+    core.answers_and_falls_silent(&comments("Look."));
+    let ran = hook.ends();
+    assert!(ran.code == Some(0) && context(&ran, "UserPromptSubmit").contains("Look."));
+    assert!((Duration::from_secs(5)..Duration::from_millis(8500)).contains(&began.elapsed()), "{:?}", began.elapsed());
+}
+
 #[test]
 fn a_start_brings_what_the_core_has_for_it() {
+    let mut says_nothing = agent();
+    says_nothing.replies("agent.report", &json!({ "context": " \n" }));
+    for word in ["session-start", "codex-session-start", "copilot-session-start", "agy-session-start"] {
+        is_quiet(word, &runs(&mut hook(&says_nothing.desk, word), &json!({ "session_id": UUID }).to_string()));
+    }
     let mut core = agent();
-    core.replies("agent.report", &json!({ "title": format!("Auth \"x\" {}", "é".repeat(60)), "context": "Remember\nthis." }));
+    core.replies("agent.report", &json!({ "title": format!("Auth \"x\" {}", "é".repeat(60)), "context": format!("Remember\nthis {TOKEN}.") }));
     let mut hears = |word: &str| {
         let input = json!({ "session_id": UUID, "conversationId": "c", "source": "startup" }).to_string();
         let (sent, ran) = core.sent_by(Running::new(&mut hook(&core.desk, word)).feed(&input));
         assert_eq!((sent[0]["conversation"]["resumed"].clone(), ran.code), (json!(false), Some(0)));
         serde_json::from_str::<Value>(&ran.out).unwrap()
     };
-    let text = "Remember\nthis.";
+    let text = "Remember\nthis <secret>.";
     let title = format!("Auth \"x\" {}", "é".repeat(35));
     assert_eq!(hears("session-start"), json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "sessionTitle": title, "additionalContext": text } }));
     assert_eq!(hears("codex-session-start"), json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": text } }));
@@ -211,7 +236,7 @@ fn a_start_that_is_too_long_is_cut_and_says_so() {
 }
 
 fn news(seq: u64, text: &str) -> Value {
-    json!({ "seq": seq, "at": 1, "news": { "kind": "answer", "ask": "ask_1", "answer": text } })
+    json!({ "seq": seq, "at": 1, "news": { "kind": "answer", "ask": "ask_1", "question": "Which?", "chosen": [], "text": text } })
 }
 fn comments(text: &str) -> Value {
     json!({ "count": 2, "more": 0, "attachment": "att_41", "text": text, "images": [{ "number": 1, "path": "/d/1.png" }, { "number": 3, "path": "/d/3.png" }] })
@@ -251,6 +276,16 @@ fn only_what_was_shown_is_confirmed() {
         assert!(context.encode_utf16().count() < 10_000 && context.contains(&text) == has_comments && context.contains("`deckhand wait` has the rest"), "{}", context.len());
         assert_eq!(context.matches(&long).count(), last);
         assert_eq!(core.sent("news.seen")["seq"], last);
+    }
+    // Comments that leave no room at all.
+    for length in 9_997..10_000 {
+        let mut core = agent();
+        core.replies("agent.report", &json!({ "news": [news(1, "Blue")] }));
+        core.replies("comment.take", &json!({ "count": 1, "more": 0, "attachment": "att_1", "text": "z".repeat(length) }));
+        let (sent, ran) = core.sent_by(Running::new(&mut hook(&core.desk, "prompt-submit")).feed(&input));
+        assert_eq!(context(&ran, "UserPromptSubmit"), "z".repeat(length));
+        // (the report, the comments, and that these were shown)
+        assert_eq!(sent.len(), 3, "{sent:?}");
     }
     // Nobody reads what is printed.
     let mut core = agent();

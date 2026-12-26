@@ -68,7 +68,7 @@ fn without_an_answer_the_one_of_the_tabs_start_runs() {
         let began = Instant::now();
         let ran = Running::new(desk.deckhand("statusline").env("DECKHAND_STATUSLINE_USER", "printf start")).feed(INPUT).ends();
         assert_eq!((ran.code, &*ran.out, &*ran.err), (Some(0), out, ""));
-        assert!(began.elapsed() < Duration::from_secs(4), "{:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
         let ran = Running::new(&mut desk.deckhand("statusline")).feed(INPUT).ends();
         assert_eq!((ran.code, &*ran.out, &*ran.err), (Some(0), "", ""));
     }

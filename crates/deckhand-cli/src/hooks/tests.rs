@@ -33,7 +33,7 @@ const UUID: &str = "01a1d0d6-5353-7ff3-9308-ff91070ad530";
 #[test]
 fn claudes_turns() {
     says("prompt-submit", json!({ "prompt": "\n  Fix the login\nSECRET second line" }), json!([{ "fact": "turn_began", "prompt": "Fix the login" }]));
-    says("prompt-submit", json!({ "prompt": "é".repeat(99) }), json!([{ "fact": "turn_began", "prompt": "é".repeat(40) }]));
+    says("prompt-submit", json!({ "prompt": "é".repeat(99) }), json!([{ "fact": "turn_began", "prompt": "é".repeat(99) }]));
     let none = json!({ "fact": "tasks", "running": [] });
     for (message, how) in [("SECRET Which one?  \n", "question"), ("SECRET Done.", "finished")] {
         says("stop", json!({ "last_assistant_message": message }), json!([none, { "fact": "turn_ended", "how": how }]));
@@ -67,6 +67,11 @@ fn a_start_is_another_stretch_and_a_compaction_is_none() {
         }
         says("session-start", start, json!([[names], facts]));
     }
+    // (a fork needn't say its model)
+    for source in [json!("fork"), json!(null)] {
+        let start = json!({ "session_id": "abc-1", "source": source, "cwd": "/w" });
+        says("session-start", start, json!([[{ "conversation": "conv_abc-1", "folder": "/w", "resumed": false }], []]));
+    }
     // (an id that nobody can name is left out. That no turn runs counts all the same)
     says("session-start", json!({ "session_id": "a b", "source": "startup" }), json!([over]));
     says("stop-failure", json!({ "session_id": "s", "permission_mode": "plan; rm" }), json!([[{ "conversation": "conv_s" }], [{ "fact": "turn_ended", "how": "failed" }]]));
@@ -81,8 +86,9 @@ fn claudes_lists() {
     let mut of_a_subagent = input;
     of_a_subagent["agent_id"] = json!("a1");
     says("todos", of_a_subagent, json!([{ "fact": "todos", "todos": todos, "subagent": "a1" }]));
+    says("todos", json!({ "tool_name": "TodoWrite", "agent_id": "a\nb", "tool_input": { "todos": [todo("A", "pending")] } }), json!(null));
     let many = said("todos", &json!({ "tool_name": "TodoWrite", "tool_input": { "todos": vec![todo(&"é".repeat(400), "pending"); 300] } }));
-    assert_eq!((many[0]["todos"].as_array().unwrap().len(), &many[0]["todos"][0]["text"]), (100, &json!("é".repeat(100))));
+    assert_eq!((many[0]["todos"].as_array().unwrap().len(), &many[0]["todos"][0]["text"]), (100, &json!("é".repeat(400))));
 
     let task = json!({ "task_id": "t1", "task_subject": "Sign in", "task_description": "SECRET" });
     says("task-created", task.clone(), json!([{ "fact": "todo", "todo": "t1", "text": "Sign in", "state": "pending" }]));
@@ -101,14 +107,15 @@ fn what_claude_runs() {
     says("agent-launch", json!({ "tool_name": "Task", "tool_input": {} }), json!([{ "fact": "subagent_asked", "agent_type": "general-purpose", "title": "general-purpose" }]));
     says("subagent-start", json!({ "agent_id": "a1", "agent_type": "Explore" }), json!([{ "fact": "task_began", "task": "a1", "kind": "subagent", "title": "Explore", "agent_type": "Explore" }]));
     says("agent-tool", json!({ "agent_id": "a1", "tool_name": "Grep", "tool_input": "SECRET" }), json!([{ "fact": "task_output", "task": "a1", "tool": "Grep" }]));
-    let shell = |response: Value| json!({ "tool_name": "Bash", "tool_input": { "command": "API_TOKEN=SECRET npm run dev", "description": "Dev server" }, "tool_response": response });
-    let began = json!([{ "fact": "task_began", "task": "7", "kind": "command", "title": "Dev server", "command": "API_TOKEN=[hidden] npm run dev" }]);
+    let shell = |response: Value| json!({ "tool_name": "Bash", "tool_input": { "command": "npm run dev", "description": "Dev server" }, "tool_response": response });
+    let began = json!([{ "fact": "task_began", "task": "7", "kind": "command", "title": "Dev server", "command": "npm run dev" }]);
     says("bash-bg", shell(json!({ "stdout": "SECRET", "backgroundTaskId": "7", "timedOutAfterMs": 120_000 })), began);
 
     let tasks = json!([
         { "id": "task-7", "type": "shell", "status": "running", "command": "tail -f x" }, { "id": "m1", "type": "monitor", "status": "pending", "description": "CI" },
         { "id": "a2", "type": "subagent", "status": "running", "agent_type": "Explore" }, { "id": "w1", "type": "workflow", "status": "queued", "name": "nightly" },
-        { "id": "x", "type": "shell", "status": "over" }, { "type": "shell", "status": "running" }
+        { "id": "x", "type": "shell", "status": "over" }, { "type": "shell", "status": "running" },
+        { "id": "task-", "type": "shell", "status": "running" }
     ]);
     let crons = json!([{ "id": "c1", "schedule": "0 9 * * *", "recurring": true, "prompt": "check it" }]);
     let running = json!([
@@ -174,9 +181,11 @@ fn antigravitys_subagents() {
     says("agy-subagent-post", call("c1", "invoke_subagent", json!({})), json!(null));
     let kill = json!({ "Action": "kill", "ConversationIds": ["a", 3, "b"] });
     says("agy-subagent-post", call("m", "manage_subagents", kill), json!([{ "fact": "task_ended", "task": "a", "stopped": true }, { "fact": "task_ended", "task": "b", "stopped": true }]));
+    let many = call("m", "manage_subagents", json!({ "Action": "kill", "ConversationIds": (0..40).map(|i| format!("c{i}")).collect::<Vec<_>>() }));
+    assert_eq!(said("agy-subagent-post", &many).as_array().unwrap().len(), 16);
     says("agy-subagent-post", call("m", "manage_subagents", json!({ "Action": "kill_all" })), json!([{ "fact": "tasks", "running": [] }]));
     says("agy-stop", json!({ "fullyIdle": true }), json!([{ "fact": "tasks", "running": [] }]));
-    says("agy-stop", json!({ "fullyIdle": false }), json!(null));
+    says("agy-stop", json!({ "conversationId": "c", "fullyIdle": false }), json!(null));
     says(
         "agy-session-start",
         json!({ "conversationId": "c", "modelName": "pro", "transcriptPath": "/t" }),
@@ -225,30 +234,16 @@ fn a_skill_is_used_when_it_is_called_or_its_file_is_read() {
     }
 }
 
-/// v1's cases, of its two lists.
+/// The core hides what is secret, and knows a key only if all of it is there.
 #[test]
-fn a_command_line_loses_its_secrets() {
-    for (line, shown) in [
-        ("curl -u me:SECRET https://x", "curl -u [hidden] https://x"),
-        ("curl -uSECRET https://x", "curl -u[hidden] https://x"),
-        ("tool --user me:SECRET", "tool --user [hidden]"),
-        ("tool --user=me:SECRET go", "tool --user=[hidden] go"),
-        ("id -u me", "id -u me"),
-        ("/usr/bin/mysql -pSECRET db", "/usr/bin/mysql -p[hidden] db"),
-        ("mkdir -parents a", "mkdir -parents a"),
-        ("gh auth --token SECRET --x", "gh auth --token [hidden] --x"),
-        ("tool --password=SECRET go", "tool --password=[hidden] go"),
-        ("export DB_PASSWORD=SECRET; run", "export DB_PASSWORD=[hidden] run"),
-        ("make test VERBOSE=1", "make test VERBOSE=1"),
-        ("curl -H 'Authorization: Bearer SECRET' x", "curl -H 'Authorization: Bearer [hidden] x"),
-        ("curl -H \"X-Api-Key: SECRET\"", "curl -H \"X-Api-Key: [hidden]"),
-        ("git clone https://me:SECRET@host/a", "git clone https://[hidden]@host/a"),
-        ("open https://host/a?token=SECRET&b=1", "open https://host/a?token=[hidden]&b=1"),
-        ("echo ghp_SECRET1234567 done", "echo [hidden] done"),
-        ("echo task-sk-1 é", "echo task-sk-1 é"),
-    ] {
-        assert_eq!(secrets::hidden(line), shown);
+fn a_long_line_ends_between_two_words() {
+    let key = format!("glpat-{}", "x".repeat(20));
+    for (before, kept) in [(485, 512), (486, 486), (500, 500), (511, 511), (512, 512)] {
+        let line = input::line(&format!("{} {key} rest", "a".repeat(before))).unwrap();
+        assert_eq!((line.as_str().len(), line.as_str().contains(&key)), (kept, before == 485), "{before}");
     }
+    assert_eq!(input::line(&"k".repeat(513)), None);
+    assert_eq!(input::line("k\u{0}\n l").unwrap().as_str(), "k l");
 }
 
 /// Every field of each hook's words, as something else than it should be, and gone.
@@ -280,11 +275,14 @@ fn whatever_a_field_is_it_is_read_or_left_out() {
 fn a_panic_is_no_harnesss_business() {
     const INSIDE: &str = "HOOK_THAT_PANICS";
     if env::var_os(INSIDE).is_some() {
+        // (and what it has to hear is said also if the time is up)
+        assert!(super::says("late ", Instant::now()));
+        HAS_SPOKEN.store(false, Ordering::Relaxed);
         answers_a_panic("{}");
         panic!("this is the one");
     }
     let mut again = Command::new(env::current_exe().unwrap());
     let ran = again.args(["--exact", "hooks::tests::a_panic_is_no_harnesss_business", "--nocapture"]).env(INSIDE, "1").output().unwrap();
     let out = String::from_utf8(ran.stdout).unwrap();
-    assert!(ran.status.code() == Some(0) && out.ends_with("{}") && ran.stderr.is_empty(), "{:?} {out:?} {:?}", ran.status, String::from_utf8(ran.stderr));
+    assert!(ran.status.code() == Some(0) && out.ends_with("late {}") && ran.stderr.is_empty(), "{:?} {out:?} {:?}", ran.status, String::from_utf8(ran.stderr));
 }

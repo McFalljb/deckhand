@@ -11,13 +11,11 @@
 //! | reading those words | [`input`] |
 //! | what an agent is told in return, and how its harness wants it | [`tells`] |
 //! | whether a file that was read is a skill of Deckhand's | [`skills`] |
-//! | a command line without its secrets | [`secrets`] |
 
 mod agy;
 mod claude;
 mod codex;
 mod input;
-mod secrets;
 mod skills;
 mod tells;
 #[cfg(test)]
@@ -30,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_client::{Answer, Client, Unanswered};
+use deckhand_client::Client;
 use deckhand_os::machine;
 use deckhand_protocol::{
     agent::{ConversationFact, Fact},
@@ -52,9 +50,8 @@ const HELLO: Duration = Duration::from_millis(1500);
 const REPORTS: Duration = Duration::from_secs(4);
 /// And one whose harness waits for its text, and gives it 10 s or more. (What was shown can still be confirmed in them.)
 const TELLS: Duration = Duration::from_secs(8);
-/// So long before that the core gets no more time: a command that it doesn't answer is taken back, which takes a second, and the
-/// harness is still to be told.
-const ENDS: Duration = Duration::from_millis(1500);
+/// So long before that the core gets no more time: the harness is still to be told.
+const ENDS: Duration = Duration::from_millis(400);
 
 struct Hook {
     word: &'static str,
@@ -77,7 +74,7 @@ enum Saw {
 }
 impl Saw {
     fn report(conversation: Option<ConversationFact>, facts: Vec<Fact>) -> Option<Self> {
-        (!facts.is_empty()).then_some(Self::Report { conversation, facts })
+        (conversation.is_some() || !facts.is_empty()).then_some(Self::Report { conversation, facts })
     }
 }
 
@@ -143,8 +140,9 @@ pub fn run(typed: &[String]) -> u8 {
     DONE
 }
 
-/// Whether the harness has all of it.
+/// Whether the harness has all of it. It is tried also if the time is up.
 fn says(text: &str, until: Instant) -> bool {
+    let until = until.max(Instant::now() + Duration::from_millis(50));
     HAS_SPOKEN.store(true, Ordering::Relaxed);
     text.is_empty() || edge::print_until(text, until)
 }
@@ -164,7 +162,7 @@ impl Hook {
     /// Anywhere else a hook does nothing. Nor does one of Antigravity's if Deckhand speaks with it itself, and hears all of this there.
     fn is_in_deckhand(&self) -> bool {
         let is_spoken_with = self.word.starts_with("agy-") && env::var_os("DECKHAND_AGY_ACP").is_some_and(|it| it == "1");
-        edge::token().is_some() && !is_spoken_with
+        edge::is_in_deckhand() && !is_spoken_with
     }
 
     /// Tells the core what it saw. What comes back is what its harness is told, if there is anything.
@@ -179,20 +177,16 @@ impl Hook {
         let takes_news = matches!(self.way, Way::Prompt { .. }).then_some(true);
         let report = AgentReport { facts, conversation, began: Serial::new(began), takes_news };
         let mut core = connect(until)?;
-        let reply = done(core.call(report.clone(), until))?;
+        let reply = ask::reply_by(&mut core, report.clone(), until)?;
         self.way.tells(core, reply, report, until)
     }
 }
 /// The core counts one once for each conversation.
 fn uses(skill: SkillId, until: Instant) -> Option<Told> {
-    done(connect(until)?.call(SkillRecordUse { skill, version: None, asked_by_user: None }, until))?;
+    ask::reply_by(&mut connect(until)?, SkillRecordUse { skill, version: None, asked_by_user: None }, until)?;
     None
 }
 
 fn connect(until: Instant) -> Option<Client> {
     ask::connect(until.min(Instant::now() + HELLO)).ok()
-}
-/// Whatever else came of it, a hook has nobody to tell.
-fn done<R>(answer: Result<Answer<R>, Unanswered>) -> Option<R> {
-    if let Ok(Answer::Done(done)) = answer { Some(done.reply) } else { None }
 }

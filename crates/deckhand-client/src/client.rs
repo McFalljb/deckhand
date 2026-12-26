@@ -29,8 +29,8 @@ use crate::{
     wire::Wire,
 };
 
-/// For the end of what was cancelled.
-const CANCEL_WAIT: Duration = Duration::from_secs(1);
+/// For the end of what was cancelled: a call can take so much longer than it has.
+pub const CANCEL_WAIT: Duration = Duration::from_secs(1);
 /// A core that is started anew is there again by then, and one with too much to do has answered a hello. One that isn't was
 /// switched off.
 const COMES_BACK: Duration = Duration::from_secs(30);

@@ -14,7 +14,10 @@ const CONFIRMED = {
   write_library: 'library_write',
 };
 const ACTS = [...DIALLED, ...Object.keys(CONFIRMED)];
-/** v1's callers, by what they are now. Only Atlas and jobs could change notes, as a change of the library. */
+/**
+ * v1's callers, by what they are now. Only Atlas could change notes, as a change of the library. What v1 had set for scripts
+ * about files decided nothing, and only the mail of a tab's agent waited on Strict.
+ */
 const CALLERS = { atlas: 'control', tab_agent: 'panel', script: 'script' };
 const DIALS = ['level', 'mods', 'memory', 'skills'];
 
@@ -29,15 +32,15 @@ export async function safetyDial(table = load('safety_dial')) {
   const now = (set, off = '') => (off === 'strictest' ? set.level : DIALS.map((dial) => set[dial]).reduce(p.min));
   const confirms = (mode) => If(mode.eq(on('mode', 'ask')), ask, allow);
   const decided = (set, caller, off) => ({
-    ...Object.fromEntries(Object.entries(CONFIRMED).map(([act, kind]) => [act, confirms(set.confirm[caller][kind])])),
+    ...Object.fromEntries(Object.entries(CONFIRMED).map(([act, kind]) => [act, caller === 'script' && act === 'write_files' ? allow : confirms(set.confirm[caller][kind])])),
     write_note: If(set.memory.eq(strict), deny, allow),
-    curate_notes: If(set.memory.eq(strict), deny, caller === 'atlas' ? confirms(set.confirm.atlas.library_write) : allow),
+    curate_notes: caller === 'atlas' ? confirms(set.confirm.atlas.library_write) : If(set.memory.eq(strict), deny, allow),
     write_skill: If(set.skills.eq(strict), deny, allow),
     customise: If(set.skills.eq(free), allow, ask),
-    message_agent: If(now(set, off).eq(strict), ask, allow),
+    message_agent: caller === 'tab_agent' ? If(now(set, off).eq(strict), ask, allow) : allow,
   });
 
-  if (table.examples.length !== table.scales.level.length ** DIALS.length) throw new Error('safety-dial: not every combination is an example');
+  if (new Set(table.examples.map((example) => DIALS.map((dial) => example[dial]).join())).size !== table.scales.level.length ** DIALS.length) throw new Error('safety-dial: not every combination is an example');
   await p.agrees('the model decides as the program does', table.examples.flatMap((example) => {
     const set = Object.fromEntries(DIALS.map((dial) => [dial, Int.val(on('level', example[dial]))]));
     set.confirm = Object.fromEntries(Object.entries(CALLERS).map(([who, before]) => [who, Object.fromEntries(Object.entries(example.confirm[before]).map(([kind, mode]) => [kind, Int.val(on('mode', mode))]))]));
@@ -99,6 +102,8 @@ export async function safetyDial(table = load('safety_dial')) {
   ]));
   const levelOf = (name) => Int.val(on('level', name));
   const same_for_all = (it) => Object.fromEntries(WHOSE.map((whose) => [whose, it]));
+  const levels = table.scales.level.length;
+  if (new Set(table.chosen.map(({ before, chosen }) => [before, chosen.preset, chosen.role].join())).size !== levels * levels * (ROLES.length + 1)) throw new Error('safety-dial: not every choice of a preset is an example');
   await p.agrees('a preset is chosen as the program does it', table.chosen.flatMap((example) => {
     const role = 'role' in example.chosen ? Int.val(ROLES.indexOf(example.chosen.role)) : everybody;
     const made = chosen(same_for_all(levelOf(example.before)), levelOf(example.chosen.preset), role);

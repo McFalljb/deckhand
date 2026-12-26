@@ -39,7 +39,8 @@ own; the group stays, with at least one. The fields:
   progress  "done", or left out while open. Done needs `test`, one or a list of
             "parity:<scenario>#<step>": the step of the scenario (tests/parity) that shows it: what it does, or
                                a fact it expects. The scenario has a recorded pass on v2 as it is written now
-            "v2:<suite>::<name>": as the runner writes them in its JUnit XML
+            "v2:<suite>::<name>": as the runner writes them in its JUnit XML. A test of the web client is
+                               "v2:web/<file>::<name>" (web/tests/results.ts)
   no_v1_pass   for a kept or merged row without a parity scenario: why v1 can't be asked from outside,
   v1_cases     and the ids of the inventory's items whose cases the v2 test took
   note      for people. A file of tests/scripts that scenes of several lanes start says "shared: …"

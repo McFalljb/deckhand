@@ -150,13 +150,14 @@ deckhand agent resume [<agent>] [<prompt>] [FLAGS]
 
 Go on with an agent that has ended, or with an old conversation.
 
-  <agent>              One that has ended, like `agt_5`. It stays what it was: yours, in its place, with its rights.
-  <prompt>             What it is to do now. `-` reads it from the input. Without it: it waits for a message.
-  --conversation TEXT  An old conversation instead, by its id, which starts with `conv_`.
-                       One of these is needed: `<agent>` or `--conversation`.
-  --session TEXT       The session it opens in. Only with `--conversation`, else refused. Without it: a session of its own.
-  --account TEXT       An account of the harness, by its name in Deckhand. Only with `--conversation`, else refused. Without it: the account it was with.
-  --model TEXT         A model, as its harness names it. Without it: the model it had.
+  <agent>               One that has ended, like `agt_5`. It stays what it was: yours, in its place, with its rights.
+  <prompt>              What it is to do now. `-` reads it from the input. Without it: it waits for a message.
+  --conversation TEXT   An old conversation instead, by its id, which starts with `conv_`.
+                        One of these is needed: `<agent>` or `--conversation`.
+  --session TEXT        The session it opens in. Only with `--conversation`, else refused. Without it: a session of its own.
+  --account TEXT        An account of the harness, by its name in Deckhand. Only with `--conversation`, else refused. Without it: the account it was with.
+  --model TEXT          A model, as its harness names it. Without it: the model it had.
+  --pick-model[=false]  Open its model chooser once it is up. Without it: it goes on with its model.
 
 Example:
   deckhand agent resume agt_5 'The tests fail now. Repair what you changed.'
@@ -183,12 +184,11 @@ deckhand agent restart [<agent>] [FLAGS]
 
 Start agents again on the same conversation.
 
-  <agent>               An agent: its id, like `agt_5`, its tab, `parent` or `atlas`.
-  --harness TEXT        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed with `--changed` or `--all`, else refused.
-  --changed TEXT        The harness's agents that started before a change of: the `files` they read at their start, the harness's `version`, Deckhand's own `integration` in it, its `extensions`, or its `tools`.
-  --all                 All of the harness's agents.
-                        One of these is needed: `<agent>`, or a `--harness` with `--changed` or `--all`.
-  --pick-model[=false]  Open its model chooser once it is up. Without it: it goes on with its model.
+  <agent>         An agent: its id, like `agt_5`, its tab, `parent` or `atlas`.
+  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed with `--changed` or `--all`, else refused.
+  --changed TEXT  The harness's agents that started before a change of: the `files` they read at their start, the harness's `version`, Deckhand's own `integration` in it, its `extensions`, or its `tools`.
+  --all           All of the harness's agents.
+                  One of these is needed: `<agent>`, or a `--harness` with `--changed` or `--all`.
 
 Example:
   deckhand agent restart agt_5
@@ -1206,9 +1206,12 @@ Files: show the user one, find, move, trash.
 - Markdown shows as a page, which follows the file when it changes. Any other text shows in an editor, and a picture as itself.
 - Never make HTML of a file, start a web server or open a `file:` address to show it.
 - The tab is behind what the user looks at, so tell them that it is there. Nothing of the file comes back to you, and one that is open already isn't opened twice.
-- `deckhand file open` puts the file in front of them instead. Use it only if they asked for that.
 
 Read, search and change files for your own work with your own tools.
+
+## Put a file in front of the user
+
+`deckhand file open` does that at once, whatever they look at. Use it only if they asked for that.
 ```
 
 ### deckhand file list

@@ -4,11 +4,12 @@
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{Command, CommandName},
+    id::ClientId,
     view::{ViewName, Views},
 };
 
 use crate::{
-    activity, comments,
+    activity, comments, docs,
     engine::{Cx, Now, command::AnyCommand},
     model::{
         Domain,
@@ -16,6 +17,7 @@ use crate::{
     },
     sessions,
     views::See,
+    workspace,
 };
 
 macro_rules! domains {
@@ -63,6 +65,10 @@ macro_rules! domains {
             pub(crate) fn keeps_awake(&self, now: Now) -> bool {
                 $( $(#[$m])* if self.$name.keeps_awake(now) { return true; } )*
                 self.engine.keeps_awake(now)
+            }
+            pub(crate) fn keeps_for(&self, client: ClientId) -> bool {
+                $( $(#[$m])* if self.$name.keeps_for(client) { return true; } )*
+                false
             }
             pub(crate) fn check(&self) {
                 $( $(#[$m])* <crate::$name::$state as Domain>::check(self); )*
@@ -246,6 +252,13 @@ pub(crate) const fn stays_here(command: CommandName) -> bool {
     use CommandName::*;
     matches!(command, ProjectSelect | SessionFocus | TerminalCopySelection | TerminalOpenLink | ConversationResumeCopy)
 }
+
+/// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
+pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[
+    &docs::InFolders,
+    #[cfg(test)]
+    &workspace::proofs::FirstReader,
+];
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];

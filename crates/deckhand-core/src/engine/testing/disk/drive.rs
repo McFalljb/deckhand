@@ -208,7 +208,7 @@ impl Drive for Disk {
             _ => tree.may(node, READ)?,
         }
         match is {
-            Thing { kind: Kind::File, sign_in: SignIn::No, .. } => Ok(File { node, path, at: 0 }),
+            Thing { kind: Kind::File, sign_in: SignIn::No | SignIn::Private | SignIn::Agents, .. } => Ok(File { node, path, at: 0 }),
             Thing { kind: Kind::File, .. } => Err(Errno::ACCESS),
             _ => Err(Errno::LOOP),
         }

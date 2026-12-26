@@ -1,0 +1,424 @@
+//! The projects: what is stored of each, how one comes and goes, and the list that everybody sees.
+//!
+//! **Finding one isn't adding it.** A folder with conversations in it gets a row, so that its id stays. As long as nobody decided
+//! anything about it, it is listed only while its folder is there, and goes with its last conversation. What was added by hand,
+//! named, pinned, hidden or is open stays.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use deckhand_protocol::{
+    authority::{Is, Target},
+    caller::Caller,
+    command::desk::{Done, NewProject, ProjectAdd, ProjectRename, ProjectReply, ProjectSelect},
+    error::{ErrorCode, Refusal},
+    id::{DockId, ProjectId},
+    policy::Reach,
+    table::Table,
+    text::{FileKind, Line, Wall},
+    view::{Mark, ProjectRow},
+};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Held, Looked, News, Reading, Seen, Talked, Workspace,
+    folders::{self, Found},
+    roots::viewer,
+    tidy,
+};
+use crate::{
+    engine::{Cx, Handle, Outcome, Step, io::files::Id, on},
+    model::{Model, place::Place},
+    policy, settings,
+    tables::ABOVE_FOLDERS,
+    views::See,
+};
+
+/// What somebody decided about a folder, or nobody can tell again. Whether it is there, what it is called without a name and which
+/// branch it is on, a worker finds out (`Looked`). One of another machine isn't in here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    /// The real one: its agents run there.
+    pub folder: Place,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Line>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
+    /// The user took it out of the list. A search still finds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Its folder was gone, and the user let go of it. It isn't listed until that is there again, or somebody adds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forgotten: bool,
+    /// The Dry Dock that it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock: Option<DockId>,
+    /// Since when it has a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Wall>,
+    /// Which folder that was when all were looked at last: another one can have its place since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is: Option<Id>,
+}
+impl Project {
+    pub fn at(folder: Place) -> Self {
+        Self { folder, name: None, by_hand: false, hidden: false, forgotten: false, dock: None, since: None, is: None }
+    }
+}
+
+impl Workspace {
+    pub(super) fn project(&self, id: ProjectId) -> Result<&Project, Refusal> {
+        self.projects.get(&id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no {id}.")))
+    }
+    pub(super) fn project_at(&self, folder: &Place) -> Option<ProjectId> {
+        self.projects.iter().find(|(_, it)| it.folder == *folder).map(|(id, _)| *id)
+    }
+    fn is_open(&self, id: ProjectId) -> bool {
+        self.open.iter().any(|(_, it)| it.project == Some(id))
+    }
+
+    /// **The list of projects.** Whoever selects one, adds, finds or forgets it goes by this, and so does what is shown.
+    fn list(&self) -> impl Iterator<Item = Listed<'_>> {
+        let open: BTreeSet<ProjectId> = self.open.iter().filter_map(|(_, it)| it.project).collect();
+        self.projects.iter().filter_map(move |(id, is)| self.row(*id, is, open.contains(id)))
+    }
+    /// `None`: it isn't in the list, though it has a row, for whatever hangs on that.
+    fn row<'a>(&'a self, id: ProjectId, is: &'a Project, open: bool) -> Option<Listed<'a>> {
+        let (looked, used) = (self.looked(&is.folder), self.used.get(&id).copied().unwrap_or_default());
+        let (missing, in_use) = (looked.is_some_and(|it| it.is.is_none()), used.pinned.is_some() || used.waits || open);
+        let is_kept = in_use || is.by_hand || is.name.is_some() || is.hidden || is.dock.is_some();
+        // (where chats run isn't a project, also if it was one before)
+        let is_listed = !is.forgotten && (!missing || is_kept) && !self.is_where_chats_run(&is.folder);
+        is_listed.then_some(Listed { id, is, looked, pinned: used.pinned, in_use, missing, temporary: false, shown: false })
+    }
+    fn is_where_chats_run(&self, folder: &Place) -> bool {
+        self.own.iter().any(|((of, it), ())| *of == Held::Chats && it == folder)
+    }
+    pub(super) fn listed(&self, id: ProjectId) -> Result<&Project, Refusal> {
+        self.row(id, self.project(id)?, self.is_open(id)).map(|row| row.is).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("{id} isn't in the list of projects.")))
+    }
+    pub(super) fn listed_at(&self, folder: &Place) -> Option<ProjectId> {
+        self.project_at(folder).filter(|id| self.listed(*id).is_ok())
+    }
+    pub(super) fn first_listed(&self) -> Option<ProjectId> {
+        self.list().next().map(|row| row.id)
+    }
+}
+struct Listed<'a> {
+    id: ProjectId,
+    is: &'a Project,
+    looked: Option<&'a Looked>,
+    pinned: Option<u32>,
+    /// Pinned or open, or work waits there.
+    in_use: bool,
+    missing: bool,
+    /// Only for the view, which says these two.
+    temporary: bool,
+    shown: bool,
+}
+/// A command that names a project is about it, as far as it is from whoever sent it.
+fn about(cx: &Cx<'_>, id: ProjectId) -> Result<Target, Refusal> {
+    cx.model.workspace.listed(id)?;
+    let is_own = matches!(cx.caller, Caller::Agent { agent, .. } if policy::origin(cx.model, agent).is_some_and(|it| it.project == Some(id)));
+    Ok(Target::new(if is_own { Reach::SameProject } else { Reach::AllLocal }, Is::Thing { started: false, taken_over: false }))
+}
+
+/// The project at this real folder. If there is none, there is now.
+fn at(cx: &mut Cx<'_>, folder: &Place) -> ProjectId {
+    if let Some(id) = cx.model.workspace.project_at(folder) {
+        return id;
+    }
+    let id = cx.new_id();
+    let is = cx.model.workspace.looked(folder).and_then(|it| it.is);
+    let project = Project { since: Some(cx.now().wall), is, ..Project::at(folder.clone()) };
+    cx.model.workspace.projects.insert(id, project);
+    cx.show_folder(folder);
+    folders::is_project_now(cx, folder);
+    cx.tell(News::Added(id));
+    id
+}
+pub fn change(cx: &mut Cx<'_>, id: ProjectId, change: impl FnOnce(&mut Project)) -> Result<(), Refusal> {
+    cx.model.workspace.project(id)?;
+    cx.model.workspace.projects.change(&id).map(change);
+    Ok(())
+}
+
+/// Somebody tells of conversations in these folders, as they are named there, and began to read them then. `whole`: these are all.
+pub fn told(cx: &mut Cx<'_>, found: Vec<Seen>, at: Reading, whole: bool) {
+    let it = &mut cx.model.workspace;
+    // (a reading of all that began later knew of these. What it hadn't is gone)
+    if it.read.get(&()).is_some_and(|last| at < *last) {
+        return;
+    }
+    if whole {
+        it.read.insert((), at);
+        it.talks.remove_each(|_, talk| talk.told < at);
+    }
+    for Seen { folder, newest, oldest } in found {
+        let talk = Talked { newest, oldest, told: at };
+        let talk = it.talks.get(&folder).map_or(talk, |known| known.and(talk));
+        it.talks.insert(folder, talk);
+    }
+    counts(cx);
+}
+/// **Which projects there are is worked out** from the conversations as they are named, and from where these names lead. This is all of
+/// it, after every look: as long as one name isn't sure, nobody goes, and the next look does what this one couldn't.
+pub fn settle(cx: &mut Cx<'_>) {
+    if !counts(cx) || cx.model.workspace.read.get(&()).is_none() {
+        return;
+    }
+    let it = &cx.model.workspace;
+    let ids = it.projects.iter().filter(|(id, project)| it.talked.get(id).is_none() && !is_wanted(cx.model, **id, project));
+    for id in ids.map(|(id, _)| *id).collect::<Vec<_>>() {
+        goes(cx, id);
+    }
+}
+/// Its part that takes nobody away: when somebody talked in each project, and a row for each folder that surely is here, where somebody
+/// talks. Whether every name is sure. News of a project count at once by the last that is known of their name.
+fn counts(cx: &mut Cx<'_>) -> bool {
+    let it = &cx.model.workspace;
+    let (mut talks, mut is_all_sure) = (BTreeMap::<Place, (Talked, bool)>::new(), true);
+    for (name, talk) in it.talks.iter() {
+        let (folder, is_sure) = it.leads(name, talk.told);
+        is_all_sure &= is_sure;
+        // (one folder can be written in several ways)
+        talks.entry(folder).and_modify(|known| *known = (known.0.and(*talk), known.1 || is_sure)).or_insert((*talk, is_sure));
+    }
+    let known: BTreeSet<&Place> = it.projects.iter().map(|(_, it)| &it.folder).collect();
+    // (one that a conversation remembers and nobody else is no project, nor is the one where chats run)
+    let is_new = |folder: &Place| !known.contains(folder) && it.is_there(folder) == Some(true) && !it.is_where_chats_run(folder);
+    let new: Vec<_> = talks.iter().filter(|(folder, (_, is_sure))| *is_sure && is_new(folder)).map(|(folder, _)| folder.clone()).collect();
+    for folder in &new {
+        at(cx, folder);
+    }
+    let Workspace { projects, talked, .. } = &mut cx.model.workspace;
+    for (id, project) in projects.iter() {
+        match talks.get(&project.folder) {
+            Some((talk, _)) if talked.get(id) != Some(talk) => drop(talked.insert(*id, *talk)),
+            Some(_) => {}
+            None => drop(talked.remove(id)),
+        }
+    }
+    is_all_sure
+}
+/// A project goes with its folder, and not with the place, if both that folder and another one in its place were seen in one look. Without
+/// another one it stays where it is: a folder can be gone and come back, or be put back from a backup, and is a new one then.
+pub fn moved(cx: &mut Cx<'_>, found: &Found) {
+    let it = &cx.model.workspace;
+    let here: BTreeMap<Id, &Place> = found.here(it).collect();
+    let now: BTreeMap<&Place, Id> = here.iter().map(|(id, at)| (*at, *id)).collect();
+    let mut moves: BTreeMap<&Place, ProjectId> = BTreeMap::new();
+    for (id, project) in it.projects.iter() {
+        let was = project.is.filter(|is| now.get(&project.folder).is_some_and(|now| now != is));
+        if let Some(to) = was.and_then(|is| here.get(&is)) {
+            moves.entry(to).or_insert(*id);
+        }
+    }
+    // (no two have one folder: where another project stays, nobody comes)
+    while let Some(to) = moves.keys().find(|to| it.project_at(to).is_some_and(|id| !moves.values().any(|goes| *goes == id))).copied() {
+        moves.remove(to);
+    }
+    let moves: Vec<_> = moves.into_iter().map(|(to, id)| (to.clone(), id)).collect();
+    for (to, id) in moves {
+        cx.show_folder(&to);
+        folders::is_project_now(cx, &to);
+        cx.model.workspace.projects.change(&id).expect("just seen").folder = to;
+    }
+    let is_new = |project: &Project| now.get(&project.folder).copied().filter(|now| project.is != Some(*now));
+    let new: Vec<_> = cx.model.workspace.projects.iter().filter_map(|(id, project)| Some((*id, is_new(project)?))).collect();
+    for (id, is) in new {
+        cx.model.workspace.projects.change(&id).expect("just seen").is = Some(is);
+    }
+}
+/// Whether somebody decided something about it, or is in it.
+fn is_wanted(model: &Model, id: ProjectId, project: &Project) -> bool {
+    let it = &model.workspace;
+    let is_decided = project.by_hand || project.name.is_some() || project.hidden || project.dock.is_some();
+    is_decided || it.used.get(&id).is_some_and(|it| it.pinned.is_some() || it.waits) || it.is_open(id) || policy::knows(model, id) || ABOVE_FOLDERS.iter().any(|above| above.needs(model, id))
+}
+fn goes(cx: &mut Cx<'_>, id: ProjectId) {
+    let it = &mut cx.model.workspace;
+    it.projects.remove(&id);
+    it.used.remove(&id);
+    it.talked.remove(&id);
+    it.selected.remove_each(|_, chosen| *chosen == id);
+    cx.tell(News::Gone(id));
+}
+/// Those come back that were forgotten, and whose folder is there again.
+pub fn came_back(cx: &mut Cx<'_>) {
+    let it = &cx.model.workspace;
+    let back = it.projects.iter().filter(|(_, project)| project.forgotten && it.is_there(&project.folder) == Some(true));
+    for (id, folder) in back.map(|(id, project)| (*id, project.folder.clone())).collect::<Vec<_>>() {
+        cx.model.workspace.projects.change(&id).expect("just seen").forgotten = false;
+        folders::is_project_now(cx, &folder);
+    }
+}
+pub fn forget_missing(cx: &mut Cx<'_>, which: Option<&[ProjectId]>) -> Vec<ProjectId> {
+    let it = &mut cx.model.workspace;
+    let ids: Vec<_> = it.list().filter(|row| row.missing && !row.in_use && which.is_none_or(|which| which.contains(&row.id))).map(|row| row.id).collect();
+    for id in &ids {
+        it.projects.change(id).expect("just seen").forgotten = true;
+    }
+    it.selected.remove_each(|_, chosen| ids.contains(chosen));
+    ids
+}
+
+// ---- commands
+
+impl Handle for ProjectAdd {
+    fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
+        Ok(Target::new(Reach::AllLocal, Is::Thing { started: false, taken_over: false }))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<ProjectReply> {
+        let NewProject::Folder(it) = self.what else {
+            // (P5 makes them)
+            return Err(Refusal::new(ErrorCode::NotFound, "There is no such Dry Dock."));
+        };
+        // (whoever isn't here is told no paths, and can still name a folder that they know)
+        let folder = match it.folder.kind() {
+            FileKind::Whole(path) => Place::new(path).ok(),
+            FileKind::Home(path) => cx.model.engine.home().and_then(|home| home.inside(path)),
+            FileKind::Handle { .. } => Some(cx.place(&it.folder, None)?),
+            FileKind::Relative(_) => None,
+        };
+        let folder = folder.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Name the folder by its whole path: `/…` or `~/…`."))?;
+        cx.wait(on::work(folders::Looks::at(cx, BTreeSet::from([folder]), BTreeSet::new())), Adds)
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Adds;
+impl Step for Adds {
+    type Came = Found;
+    type Reply = ProjectReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Found, Refusal>) -> Outcome<ProjectReply> {
+        let came = came?;
+        let is = came.one()?;
+        // What the user names has to be there: they wouldn't see it in the list, as if nothing had happened. An agent can name one that
+        // it is about to make.
+        let is_known = cx.model.workspace.listed_at(&is.real).is_some();
+        if is.folder().is_none() && !is_known && (cx.caller.is_user() || is.is.is_some()) {
+            let named = cx.see().named(&is.real);
+            return Err(match is.is {
+                None => Refusal::new(ErrorCode::NotFound, format!("There is no folder {named}.")),
+                Some(_) => Refusal::new(ErrorCode::WrongKind, format!("{named} isn't a folder.")),
+            });
+        }
+        folders::no_project(cx, &is)?;
+        folders::note(cx, &came, false);
+        let project = at(cx, &is.real);
+        change(cx, project, |it| (it.by_hand, it.hidden, it.forgotten) = (true, false, false))?;
+        folders::is_project_now(cx, &is.real);
+        settle(cx);
+        selects(cx, project);
+        Ok(ProjectReply { project }.into())
+    }
+}
+/// (The window of another machine chooses among its own: here nothing moves for it.)
+fn selects(cx: &mut Cx<'_>, project: ProjectId) {
+    if !matches!(cx.caller, Caller::UserElsewhere { .. }) {
+        cx.model.workspace.selected.insert(viewer(cx.caller), project);
+    }
+}
+impl Handle for ProjectSelect {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, self.project)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        selects(cx, self.project);
+        Ok(Done {}.into())
+    }
+}
+impl Handle for ProjectRename {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about(cx, self.project)
+    }
+    /// Without a name it is called what its folder is.
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let name = Line::cleaned(self.name.as_str().trim());
+        change(cx, self.project, |it| it.name = Some(name).filter(|name| !name.as_str().is_empty()))?;
+        Ok(Done {}.into())
+    }
+}
+
+// ---- the list
+
+pub fn rows(see: &See<'_>) -> Table<ProjectId, ProjectRow> {
+    let (it, home) = (&see.model.workspace, see.model.engine.home());
+    let tidies = settings::tidies_projects(see.model);
+    let mut all: Vec<Listed<'_>> = Vec::with_capacity(it.projects.len());
+    all.extend(it.list().map(|row| {
+        let temporary = tidies && tidy::is_temporary(&row.is.folder, see.model.engine.temporary());
+        Listed { temporary, shown: !row.is.hidden && (row.in_use || !(tidies && row.missing || temporary)), ..row }
+    }));
+    let has_git = |row: &Listed<'_>| row.looked.is_some_and(|it| it.git.top);
+    let rows: Vec<_> = all.iter().map(|row| tidy::Row { folder: &row.is.folder, top: row.is.by_hand || row.pinned.is_some() || has_git(row), shown: row.shown }).collect();
+    let stands = if tidies { tidy::stands(&rows, home) } else { vec![tidy::Stands::default(); rows.len()] };
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in all.iter().filter(|row| row.shown && row.is.name.is_none()) {
+        *names.entry(row.is.folder.name()).or_default() += 1;
+    }
+
+    let called = |row: &Listed<'_>| {
+        let folder = &row.is.folder;
+        let others = names.get(folder.name()).map_or(0, |all| all - usize::from(row.shown));
+        let name = if others > 0 { longer(see, folder) } else { base(folder).into() };
+        Line::of(&name).unwrap_or_else(|_| Line::cleaned(&name))
+    };
+    // (many rows can be in one)
+    let mut groups: BTreeMap<&str, Line> = BTreeMap::new();
+    let made = all.iter().zip(&stands).map(|(row, stands)| {
+        let above = stands.under.map(|n| &all[n]);
+        let group = stands.group.map(|group| groups.entry(group).or_insert_with(|| Line::cleaned(&group_name(see, above.map(|row| &row.is.folder), group))).clone());
+        let talked = it.talked.get(&row.id);
+        let row = ProjectRow {
+            project: row.id,
+            name: row.is.name.clone().unwrap_or_else(|| called(row)),
+            folder: see.file(&row.is.folder),
+            repository: has_git(row),
+            mark: Mark::Quiet,
+            unseen: false,
+            missing: row.missing,
+            temporary: row.temporary,
+            hidden: row.is.hidden,
+            pinned: row.pinned,
+            parent: above.map(|row| row.id),
+            group,
+            branch: row.looked.and_then(|looked| it.branch(looked)),
+            used: talked.and_then(|it| it.newest),
+            created: talked.and_then(|it| it.oldest).or(row.is.since),
+            dock: row.is.dock.clone(),
+            linked: None,
+            elsewhere: None,
+            launch_revision: None,
+        };
+        (row.project, row)
+    });
+    Table(made.collect())
+}
+fn base(folder: &Place) -> &str {
+    if folder.name().is_empty() { "/" } else { folder.name() }
+}
+/// More of its path, since another one is called the same. Whoever isn't here is told one folder more, and not where that is.
+fn longer(see: &See<'_>, folder: &Place) -> String {
+    let above = folder.folder().filter(|above| !above.name().is_empty());
+    match see.model.engine.home().and_then(|home| home.way_to(folder)) {
+        _ if see.is_elsewhere() => above.map_or_else(|| base(folder).into(), |above| format!("{}/{}", above.name(), folder.name())),
+        Some(way) => format!("~/{way}"),
+        None => see.named(folder),
+    }
+}
+/// The folders between the row that it stands under and the group's, or where the group is if it stands under none.
+fn group_name(see: &See<'_>, under: Option<&Place>, group: &str) -> String {
+    let group = Place::new(group).expect("it is above a place");
+    match under.and_then(|under| under.way_to(&group)) {
+        Some(way) => way.into(),
+        None => longer(see, &group),
+    }
+}
+impl Workspace {
+    /// The one that the checkout is on that this folder is in, once git has said it.
+    fn branch(&self, folder: &Looked) -> Option<Line> {
+        let (top, repository) = folder.git.of.as_ref()?;
+        let checkout = self.repositories.get(repository)?.checkouts.iter().find(|it| it.folder == *top)?;
+        checkout.git.as_ref()?.branch.clone()
+    }
+}

@@ -275,7 +275,7 @@ impl Cx<'_> {
     }
     /// The model for whoever sent the command: to say something with a path or somebody else's words in it.
     pub fn see(&self) -> See<'_> {
-        See { model: self.model, who: self.caller }
+        See { model: self.model, who: self.caller, client: self.client() }
     }
     /// What the caller means by a path. `base`: the folder of their session.
     pub fn place(&self, arg: &FileArg, base: Option<&Place>) -> Result<Place, Refusal> {

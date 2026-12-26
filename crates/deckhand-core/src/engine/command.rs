@@ -161,7 +161,11 @@ pub(crate) const fn unknown(command: CommandName) -> Is {
         About::Shared => Is::Shared,
         About::LibraryItem => Is::LibraryItem { granted: false },
         About::Agent => Is::Agent { started: false, taken_over: true, muted: false, other_account: true, atlas: false },
-        About::NewAgent => Is::NewAgent { beside: true, started: false, other_account: true },
+        // (only one that goes on has an account already)
+        About::NewAgent => Is::NewAgent { beside: true, started: false, other_account: matches!(command, CommandName::AgentResume) },
+        About::Reload => Is::Reload { several: true, other_account: true },
+        // (more may restart several than one)
+        About::Restart => Is::Restart { several: false, other_account: true },
         About::Job => Is::Job,
         About::JobText => Is::JobText { beyond_author: true },
         About::App => Is::App { listed: false },

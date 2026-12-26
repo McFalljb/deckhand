@@ -31,19 +31,23 @@ use super::{Doc, SAVE_WAIT, View, about, about_place, change::Author, discard, m
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step,
-        io::{Effect, LinkId, Outside, Pool, Work},
+        io::{
+            Effect, LinkId, Outside, Pool, Work,
+            files::{self, Found},
+        },
         on,
     },
     limits::{CLIENT_WAIT, DOCS_LEFT_BYTES_MAX},
     model::place::Place,
-    workspace::For,
+    workspace::{Bounds, For, Opened, bounds},
 };
 
 /// Reads a file to open it as a document.
 #[derive(Debug, Clone, PartialEq)]
-struct Reads(Place);
+struct Reads(Place, Bounds);
 pub struct Read {
     place: Place,
+    opened: Opened,
     text: Text,
     line_end: LineEnd,
     lossy: bool,
@@ -55,7 +59,12 @@ impl Work for Reads {
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Read, Refusal> {
-        let bytes = outside.files().read(&self.0, DOC_BYTES_MAX as usize, Over::Refuse)?.bytes;
+        let files = outside.files();
+        self.1.look(files)?;
+        let files::Read { bytes, is, .. } = files.read(&self.0, DOC_BYTES_MAX as usize, Over::Refuse)?;
+        // (what was read, and not what was there a moment before)
+        self.1.judge(files, &Found { real: is.at.clone(), is: Some(is.is.clone()) })?;
+        let opened = Opened { sign_in: is.is.sign_in, real: is.at };
         if !is_text(&bytes) {
             return Err(Refusal::new(ErrorCode::NotReadable, "This is a binary file. It isn't shown."));
         }
@@ -64,7 +73,7 @@ impl Work for Reads {
             return Err(Refusal::new(ErrorCode::TooLarge, "The document would be too large."));
         }
         let hash = Sha256(sha2::Sha256::digest(&bytes).into());
-        Ok(Read { place: self.0, text: Text::new(&text), line_end: line_end(&text), lossy: matches!(text, Cow::Owned(_)), hash })
+        Ok(Read { place: self.0, opened, text: Text::new(&text), line_end: line_end(&text), lossy: matches!(text, Cow::Owned(_)), hash })
     }
 }
 /// v1's rule (`looks_binary`): by its beginning, no zero, and few other bytes that no text has. (A letter that is cut in two
@@ -187,7 +196,11 @@ fn may_attach(who: &Caller) -> bool {
 
 impl Handle for DocOpen {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        about_place(cx, &named(cx, &self.target)?, For::Read)
+        let place = named(cx, &self.target)?;
+        match cx.model.docs.at(&place) {
+            Some(id) => about(cx, id, For::Read),
+            None => about_place(cx, &place, For::Read),
+        }
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DocOpenReply> {
         if self.attach == Some(true) && !may_attach(cx.caller) {
@@ -196,7 +209,10 @@ impl Handle for DocOpen {
         let place = named(cx, &self.target)?;
         match cx.model.docs.at(&place) {
             Some(id) => Ok(opened(cx, id, &self).into()),
-            None => cx.wait(on::work(Reads(place)), Opening(self)),
+            None => {
+                let bounds = bounds(cx.model, cx.caller, &place, For::Read)?;
+                cx.wait(on::work(Reads(place, bounds)), Opening(self))
+            }
         }
     }
 }
@@ -218,7 +234,7 @@ impl Step for Opening {
         }
         let id = cx.new_id();
         let doc = Doc::new(place, read.text, Count::default(), read.line_end, OnDisk::File(DiskHas { hash: read.hash }));
-        cx.model.docs.open.insert(id, Doc { lossy: read.lossy, ..doc });
+        cx.model.docs.open.insert(id, Doc { lossy: read.lossy, opened: read.opened, ..doc });
         let reply = opened(cx, id, &self.0);
         // (it was only read, and that a tab shows this file doesn't open it)
         if !cx.model.docs.views.iter().any(|((of, ..), _)| *of == id) {

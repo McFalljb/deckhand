@@ -9,7 +9,7 @@
 # who: here, browser, elsewhere, atlas, atlas_away (Atlas, asked from another machine), job, tab, script, plugin; or
 # `others` for everybody but the user, `everyone`. A `*` is every command.
 # when: `always`, `beyond REACH`, `foreign` (the caller didn't start it), a fact of v2's `Is` (`wide`, `guarded`, …),
-# or what a setting says (`skills=strict`, `skills<free`, …); several with ` & `. `nothing`: v1 had no such limit.
+# `one` or `several` agents, or what a setting says (`skills=strict`, `skills<free`, …); several with ` & `. `nothing`: v1 had no such limit.
 # Every command that a tab's agent could send says how far that went.
 
 # ---- how far a tab's agent reached
@@ -28,8 +28,14 @@ refuses | tab | memory_search memory_sessions memory_query memory_describe memor
 refuses | tab | peer_send peer_ask | beyond linked_projects & not atlas | peer_mail.odin:668
 refuses | tab | peer_list | beyond linked_projects | peer_mail.odin:1661
 refuses | tab | pi_tab_close pi_tab_send pi_tab_status | foreign | peer_pi.odin:359
-# (a tab's agent could also show a file from outside its project, and start an agent in any project that is a git repository)
-refuses | tab | show_file pi_tab_open | nothing | show_file.odin:76, peer_pi.odin:306
+# (of these three the others had the tabs that any agent had opened. To them such an agent counts as `started`)
+refuses | atlas atlas_away job script plugin | pi_tab_close pi_tab_send pi_tab_status | foreign | peer_pi.odin:354
+# (only an app's tab, and in its own session whoever had opened it: there one counts as `started`)
+refuses | tab | app_close | foreign | tabhost_route.odin:1089
+# (how far away is where the file is shown. It may be from anywhere, as far as the rules for files go)
+refuses | tab | show_file | beyond own_session | show_file.odin:45
+# (a tab's agent could start one in any project that is a git repository)
+refuses | tab | pi_tab_open | nothing | peer_pi.odin:306
 # (a note had a project's name only as a word in it)
 refuses | tab | memory_write remember | nothing | memory_write.odin:1338
 # (about the caller itself, or the same for the whole machine)
@@ -91,9 +97,11 @@ holds | others | cancel_confirmation | a caller cancels only its own | commands.
 holds | here browser elsewhere | claude_restart_changed claude_restart_anyway restart_session pi_reload_all remove_antigravity_account changes_discard set_claude_default_flags set_machines_reachable machine_remove set_web_access worktree_cleanup | the user is asked, too: it can't be undone, or opens the machine | dead_tab.odin:412, commands.odin:2377, web.odin:529, agy_accounts.odin:1098 | W2-A
 
 # ---- agents and their settings
-class session_restart | others | pi_restart claude_restart | always | dead_tab.odin:412
 asks | others | claude_restart_changed | always | claude_reload.odin:603
 asks | atlas atlas_away job | pi_reload_all | always | reload.odin:404
+# (each was for one agent, or for all of a harness, or all of them that had changed)
+refuses | everyone | claude_restart_changed pi_restart_updated pi_reload_all | one | claude_reload.odin:578, reload.odin:382
+refuses | everyone | claude_restart_anyway restart_session pi_reload | several | claude_reload.odin:692, dead_tab.odin:385, commands.odin:2820
 holds | atlas atlas_away job plugin | new_chat new_claude_tab new_claude_session | only the user and scripts choose an agent's flags | commands.odin:1680, claude.odin:988 | W3-C
 holds | browser elsewhere others | new_chat new_claude_tab new_claude_session | what holds for one start only is chosen at the machine itself | harness_project.odin:318 | W3-C
 holds | others | claude_restart | only the user picks another model while restarting | claude_panels.odin:964 | W3-C
@@ -103,6 +111,8 @@ holds | atlas tab script plugin | harness_overlay_remove | only one's own: all s
 holds | everyone | harness_overlay_set | what its commands would run is filled in before it is saved, and shown and recorded like that; a version is only raised; it never makes an agent that works, waits or failed look idle or done | harness_overlay.odin:10 | W3-C
 
 # ---- files, documents and git
+# (a file outside their own folders. Nobody else was asked, and neither were they before `save_file`)
+class fs_write | atlas atlas_away job | create_file create_dir rename_path fs_copy doc_save | beyond same_project | editor_commands_core.odin:183, doc_service.odin:1297
 holds | browser elsewhere others | list_dir find_files create_file create_dir rename_path fs_copy delete_path restore_path reveal reveal_in_finder open_file files_expand files_collapse_all files_reveal files_set_root doc_open changes_list diff_file list_worktrees new_shell_tab new_claude_tab new_claude_session worktree_session | only inside a project, never in `.git`; to change it, not the project's folder itself either | fs_model.odin:408 | W3-A
 holds | browser elsewhere others | doc_open doc_save list_dir show_file open_file fs_copy delete_path | no keys, sign-ins or other secrets, by the name given and by the real path | doc_service.odin:1222, fs_model.odin:1061, show_file.odin:97 | W3-A
 holds | browser elsewhere others | doc_save create_file create_dir rename_path fs_copy delete_path restore_path | Atlas's files and its review prompts are the user's | doc_service.odin:1293, fs_model.odin:254 | W3-A

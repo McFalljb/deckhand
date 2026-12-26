@@ -573,11 +573,13 @@ pub fn setup() -> Setup {
     Setup {
         home: Place::new(HOME).unwrap(),
         data: Place::new(HOME).unwrap().inside(".local/share/deckhand").unwrap(),
+        home_said: None,
         name: text("desk"),
         os: text("linux"),
         arch: text("x86_64"),
         version: None,
         installed: Some(text("1.0-0123456789ab")),
+        temporary: vec![Place::new("/w/tmp").unwrap()],
         socket: Place::new("/run/deckhand/core.sock").unwrap(),
         managed: false,
         runs_without_login: true,
@@ -648,7 +650,7 @@ impl Desk {
         desk.there.0.borrow_mut().machine = Some((root.into(), disk::Steps::default()));
         desk
     }
-    pub(super) fn of(setup: Setup, handlers: Handlers) -> Self {
+    pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
         Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
     }
@@ -727,6 +729,15 @@ impl Desk {
         self.core.go_on_with_all().unwrap();
         self.core.look_whether_it_rests();
         self.check();
+    }
+    /// The same for a program that is at this link, as in a command of its own. (Which page of a browser it is only a command says: `asks`.)
+    pub fn does_as(&mut self, who: &Someone, what: impl FnOnce(&mut Cx<'_>)) {
+        let link = self.model().engine.links.get(&who.link).expect("they are there").clone();
+        let caller: &'static Caller = Box::leak(link.caller.expect("they were let in").into());
+        self.does(|cx| {
+            (cx.caller, cx.token) = (caller, link.token);
+            what(cx);
+        });
     }
     /// Something that the world did, whatever the disk says: it can't be undone.
     pub fn happens(&mut self, what: impl FnOnce(&mut Cx<'_>)) {

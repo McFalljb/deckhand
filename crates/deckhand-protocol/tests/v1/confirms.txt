@@ -1,4 +1,6 @@
-# v1's commands that could ask the user, and the class each counted as (COMMAND_SPECS in src/core/command_table.odin, v0.32.0)
+# v1's commands that could ask the user, and the class each counted as (COMMAND_SPECS in src/core/command_table.odin, v0.32.0).
+# Here are those that asked whoever wasn't the user. Which asked only some, and where, is in `refuses.txt` (`class`). That something
+# still ran, wasn't saved or was more than a preview is `Target.harmless` now, and isn't said here.
 adoption_purge delete
 adoption_restore library_write
 app_close tab_close
@@ -10,17 +12,13 @@ claude_restart_anyway session_restart
 claude_restart_changed session_restart
 close_session tab_close
 close_tab tab_close
-create_dir fs_write
-create_file fs_write
 delete_path delete
 doc_reload tab_close
-doc_save fs_write
 dry_dock_add_resource fs_write
 dry_dock_create fs_write
 dry_dock_recipe_delete delete
 dry_dock_recipe_save library_write
 dry_dock_remove_resource delete
-fs_copy fs_write
 instruction_plan{apply} fs_write
 job_delete delete
 job_owner_reassign library_write
@@ -40,7 +38,6 @@ prompt_create library_write
 quit app_quit
 rejection_restore library_write
 reload_file tab_close
-rename_path fs_write
 restart_session session_restart
 restore_path fs_write
 service_delete delete

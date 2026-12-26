@@ -17,7 +17,7 @@ use crate::{command::CommandName, error::ErrorCode};
 
 macro_rules! entry {
     ($does:ident [$($arg:expr),* $(,)?] $example:literal) => {
-        Entry { does: Does::$does, args: const { &[$($arg),*] }, example: $example, budget: ANSWER_BYTES, goes_on: GoesOn::No, waits: if matches!(Does::$does, Does::ActsInTab) { IN_TAB } else { WAITS }, then: None, native: false, errors: &[], advice: &[] }
+        Entry { does: Does::$does, args: const { &[$($arg),*] }, example: $example, budget: ANSWER_BYTES, goes_on: GoesOn::No, waits: if matches!(Does::$does, Does::ActsInTab) { IN_TAB } else { WAITS }, confirms: None, then: None, native: false, errors: &[], advice: &[] }
     };
 }
 macro_rules! gets {
@@ -55,6 +55,9 @@ impl Offer {
     }
     const fn waits(self, seconds: u32) -> Self {
         self.change(Entry { waits: seconds, ..self.has() })
+    }
+    const fn confirms(self, list: &'static str, number: &'static str) -> Self {
+        self.change(Entry { confirms: Some((list, number)), ..self.has() })
     }
     const fn then(self, yes: &'static str, say: &'static str) -> Self {
         self.change(Entry { then: Some((yes, say)), ..self.has() })
@@ -405,6 +408,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             SESSION.about("the session it opens in").into("what.session").may("a session of its own").with(&[("conversation", "")]),
             ACCOUNT.into("what.account").may("the account it was with").with(&[("conversation", "")]),
             MODEL.may("the model it had"),
+            on("pick_model", "open its model chooser once it is up", "it goes on with its model"),
         ] "agt_5 'The tests fail now. Repair what you changed.'").or(RESUMES),
         AgentStop => gets!(Changes [AGENT] "agt_5")
             .native()
@@ -415,7 +419,6 @@ pub(super) const fn of(command: CommandName) -> Offer {
             OF_HARNESS,
             CHANGED_AGENTS,
             ALL_AGENTS,
-            on("pick_model", "open its model chooser once it is up", "it goes on with its model"),
         ] "agt_5").or(&[E::Unsupported, E::NotNow]),
         AgentReload => gets!(Changes [ONE_AGENT, OF_HARNESS, CHANGED_AGENTS, ALL_AGENTS] "--harness claude --changed files").or(&[E::Unsupported]),
         AgentSend => gets!(Changes [
@@ -453,7 +456,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
             some("mail", "until one of these messages is answered, like `mail_3`").into("any[].mail").kind("reply").may(WAIT_ENDS),
             must("time_ms", Number, "until so many milliseconds have passed").into("any[].ms").kind("time").may(WAIT_ENDS),
             TIMEOUT.may("as long as your harness lets a call take"),
-        ] "--task task_3 --timeout-ms 600000").native().waits(FOR_USER).know(&[
+        ] "--task task_3 --timeout-ms 600000").native().waits(FOR_USER).confirms("news", "seq").know(&[
             "Use {wait} once nothing is left to do but to wait. Never sleep or look again and again instead. Another {wait} takes the place of the one before.",
             "It can end with other news first, like a question to you: look whose id it is, deal with it, and wait again. The same id again is the same news.",
         ]),

@@ -234,11 +234,13 @@ impl Home {
                 setup: Box::new(move |window| Setup {
                     home: Place::new("/home/ada").unwrap(),
                     data: Place::new("/home/ada/.local/share/deckhand").unwrap(),
+                    home_said: None,
                     name: text("desk"),
                     os: text("linux"),
                     arch: text("x86_64"),
                     version: None,
                     installed: None,
+                    temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
                     managed: false,
                     runs_without_login: true,

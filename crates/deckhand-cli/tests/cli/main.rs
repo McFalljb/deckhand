@@ -8,4 +8,5 @@ mod answers;
 mod commands;
 mod ends;
 mod from_v1;
+mod mcp;
 mod rig;

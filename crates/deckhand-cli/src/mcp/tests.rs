@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::{
     offers::{Looked, Offers, Unknown},
     rpc::Done,
-    server::{Came, Do, LIMITS, Limits, Number, Server},
+    server::{Came, Do, LIMITS, LINE_MIN, Limits, Number, Server},
 };
 
 const CLAUDE: Profile = Profile { harness: Harness::Claude, shell: true };
@@ -188,7 +188,7 @@ impl World {
         assert!(does.is_empty() || !matches!(now, Now::Cancels(id) if !judge.cancelled.contains(&id)), "it was over: {does:?}");
         if self.server.is_deaf() && !judge.is_deaf {
             let behind = (1..).zip(&judge.requests).filter(|(id, what)| **what != Request::Call || judge.full.contains(id)).filter(|(id, _)| judge.waits(*id)).count() + judge.twice;
-            assert!(behind * 1024 > limits.untaken, "it takes a harness that reads for one that doesn't: {self:#?}");
+            assert!(behind * LINE_MIN > limits.untaken, "it takes a harness that reads for one that doesn't: {self:#?}");
             (judge.is_over, judge.is_deaf) = (true, true);
         }
         for what in does {
@@ -373,7 +373,7 @@ fn every_order(bounds: &Bounds, sometimes: &[Seen]) {
 #[test]
 fn whatever_the_order_each_call_has_one_answer_and_only_it_is_stopped() {
     every_order(
-        &Bounds { requests: 3, asks: &[Now::Calls, Now::AsksWrong], looks: 0, steps: usize::MAX, limits: Limits { untaken: 1024, ..SMALL } },
+        &Bounds { requests: 3, asks: &[Now::Calls, Now::AsksWrong], looks: 0, steps: usize::MAX, limits: Limits { untaken: LINE_MIN, ..SMALL } },
         &[
             ("a call waits for its place", |judge| judge.begun.len() == 2 && judge.requests == [Request::Call; 3] && !judge.answered.contains(&3)),
             ("two run, and one of them is stopped", |judge| judge.begun.len() == 2 && judge.stopped.len() == 1 && !judge.is_over),
@@ -447,7 +447,7 @@ fn what_waits_has_a_bound_in_number_and_in_bytes() {
         assert!(!refused(&server.takes(call(91))));
     }
     // Whoever asks and asks and takes no answer is taken for one who is gone.
-    let mut server = Server::new(CLAUDE, Limits { untaken: 50 << 10, ..LIMITS });
+    let mut server = Server::new(CLAUDE, Limits { untaken: 50 * LINE_MIN, ..LIMITS });
     let taken = (0..).take_while(|id| {
         server.takes(line(*id, "ping", &json!({})));
         !server.is_deaf()
@@ -500,8 +500,8 @@ fn waiting_for_the_first_welcome_also_has_a_bound() {
 
 #[test]
 fn one_answer_is_not_a_backlog() {
-    let mut server = Server::new(CLAUDE, Limits { untaken: 1024, ..LIMITS });
-    let id = "x".repeat(2048);
+    let mut server = Server::new(CLAUDE, Limits { untaken: LINE_MIN, ..LIMITS });
+    let id = "x".repeat(2 * LINE_MIN);
     let answer = written(&server.takes(Came::Line(json!({ "id": id, "method": "ping" }).to_string().into_bytes()))).unwrap();
     assert!(answer["id"] == id && answer["result"] == json!({}) && !server.is_deaf(), "{answer}");
 }

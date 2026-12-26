@@ -531,8 +531,9 @@ fn it_ends_with_its_input_or_when_nobody_reads() {
     writeln!(to, "{wait}").unwrap();
     core.next("runs");
     // (more than a pipe holds, and not so many that it takes its harness for one who is gone)
-    for id in 2..4000 {
-        writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).unwrap();
+    let long = "x".repeat(200);
+    for id in 0..600 {
+        writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": format!("{id}{long}"), "method": "ping" })).unwrap();
     }
     drop(to);
     assert_eq!(server.ends(), Some(0));

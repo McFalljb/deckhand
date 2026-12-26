@@ -41,8 +41,9 @@ pub struct Limits {
     /// [`LINE_MIN`] at least.
     pub untaken: usize,
 }
-/// So there are never so many that looking through them takes long.
-const LINE_MIN: usize = 1 << 10;
+/// So there are never so many that looking through them takes long: each line that comes does. Nor so few that a harness that reads
+/// is taken for one that doesn't, because it asks faster than its answers go out.
+pub const LINE_MIN: usize = 1 << 10;
 pub const LIMITS: Limits = Limits { run: 8, wait: 64, bytes: 32 << 20, untaken: 4 << 20 };
 
 /// Of a line, a look at what this agent has, or an answer's turn. They are counted together, so what has the higher one is later.
@@ -184,7 +185,9 @@ impl Server {
         if untaken.sum::<usize>() > self.limits.untaken {
             self.breaks(&mut does);
         }
-        self.check();
+        if cfg!(debug_assertions) {
+            self.check();
+        }
         does
     }
 

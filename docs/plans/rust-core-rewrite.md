@@ -1571,6 +1571,7 @@ These are the parts nobody has proven yet. Each belongs to something v2 must hav
 - Library behaviour in §3.5 and §3.6 comes from their documentation, not from running them. The SQLite flags and features in §2.2 were built and queried once, on macOS only.
 - The switch in §4.5 was worked out from v1's source. It hasn't been run against a live v1 holder. The stop order was corrected after a review showed that the earlier one could erase sessions.
 - The counts in §3.14 and §3.12 come from the 2026-12-22 audit of transcripts on one Mac. `desk_state` and `app_*` figures rest on a few sessions, and Copilot and native Codex use of Deckhand's tools was barely seen, so those two harnesses are the least proven.
+- A discard overrules another git that stages the same file within the same few milliseconds, as in v1: git has no way to change an entry of the index only if it is still a certain one. No file's text is lost, and the other's staged text stays in git's store.
 - Stall evidence from CPU and output is a new rule. A quiet network wait uses neither, so it can still raise one signal. The fork has a first version with tests, but no threshold has been tried on recorded runs.
 - The native channels in §3.14 E come from the agents' documentation and v1's code. Only Pi's use of `agy acp` and v1's quota reads from Codex's app-server run today. The limits of 12 tools and 16 KB are proposals, and no eval has been run.
 - The fork's patches pass its own tests (one unit test also fails on untouched upstream). It hasn't been installed in a live Pi yet.

@@ -612,6 +612,7 @@ fn a_change_is_known_by_what_it_is_and_not_by_its_name_alone() {
     let mut it = Machine::new(|it| {
         it.put(".env.prod", "PROD=hunter2hunter2\n");
         it.put(".env", "KEY=hunter2hunter2\n");
+        it.put("Library/Keychains/notes.txt", "the third shelf\n"); // (only its folder says that this is a secret)
         it.put("run.sh", "#!/bin/sh\n");
         it.put("twice.txt", "committed\n");
         fs::set_permissions(it.root.join("w/site/run.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -620,6 +621,7 @@ fn a_change_is_known_by_what_it_is_and_not_by_its_name_alone() {
         it.git("w/site", &["mv", ".env.prod", "plain prod.txt"]);
         it.commits("renamed");
         it.git("w/site", &["mv", ".env", "plain.txt"]);
+        it.git("w/site", &["mv", "Library/Keychains/notes.txt", "plain notes.txt"]);
         it.git("w/site", &["rm", "-q", "run.sh"]);
         it.git("w/site", &["rm", "-q", "--cached", "twice.txt"]);
         it.put("twice.txt", "mine\n");
@@ -630,6 +632,7 @@ fn a_change_is_known_by_what_it_is_and_not_by_its_name_alone() {
     let all = [
         "Deleted run.sh staged +0 -1",
         "Deleted twice.txt staged +0 -1",
+        "Renamed plain notes.txt from Library/Keychains/notes.txt staged +0 -0 secret",
         "Renamed plain.txt from .env staged +0 -0 secret",
         "Untracked inner/",
         "Untracked twice.txt +1 -0",
@@ -640,7 +643,7 @@ fn a_change_is_known_by_what_it_is_and_not_by_its_name_alone() {
     let mut page = it.desk.browser();
     let list = it.asks(&mut page, ChangesList { tab: Some(tab), path: None }, true).unwrap();
     assert_eq!(names(&list.files), ["run.sh", "twice.txt", "inner/", "twice.txt"]);
-    for (scope, path) in [(ChangeScope::Uncommitted, "plain.txt"), (ChangeScope::Committed, "plain prod.txt")] {
+    for (scope, path) in [(ChangeScope::Uncommitted, "plain.txt"), (ChangeScope::Uncommitted, "plain notes.txt"), (ChangeScope::Committed, "plain prod.txt")] {
         it.does(ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Renamed), scope, staged: false } }).unwrap();
         let DiffView { text, note, .. } = it.sees(None).2;
         assert!(text.is_empty() && note.unwrap().as_str().contains("a key or a password"), "{path}");

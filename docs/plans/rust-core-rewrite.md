@@ -1021,7 +1021,7 @@ W0-B turns this into a checked list. Every data-dir file name in `src/core` and 
 **No job note is rewritten.** The only ones Deckhand ever made itself are the curator and the nap drainer, and both end with v1 ([§3.16 F](#316-memory)).
 
 #### The switch has its own record
-Whether `v2/` exists doesn't say whether it is in use, or whether v1 has run since. So the importer writes `<data dir>/v2-switch.json`: a generation number, the phase, and a fingerprint of **what only v1 writes**: the files of [§4.3](#43-state-imported-once) that were imported, the names of those that weren't there, and for a database its contents, not its file. Everything both versions use ([§4.2](#42-content-used-in-place)) and `accounts.json` are left out. Otherwise v2's own work would look like somebody had opened v1.
+Whether `v2/` exists doesn't say whether it is in use, or whether v1 has run since. So the importer writes `<data dir>/v2-switch.json`: a generation number, the phase, and a fingerprint of **what only v1 writes**: the files of [§4.3](#43-state-imported-once) that were imported, the names of those that weren't there, and for a database its contents, not its file. v1's notes folder with `FORGOTTEN.md` is in it, too: v2 reads that and never writes it, so a change there is v1's. Everything else that both versions use ([§4.2](#42-content-used-in-place)) and `accounts.json` are left out. Otherwise v2's own work would look like somebody had opened v1.
 
 | Phase | Means | At the next start |
 |---|---|---|

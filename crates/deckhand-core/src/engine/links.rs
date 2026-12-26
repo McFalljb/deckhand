@@ -257,11 +257,7 @@ impl Step for Closes {
         Ok(Done {}.into())
     }
 }
-impl Unasked for Closes {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for Closes {}
 
 pub(super) fn no_window() -> Refusal {
     Refusal::new(ErrorCode::NoWindow, "Deckhand's window isn't open.")

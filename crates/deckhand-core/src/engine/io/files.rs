@@ -80,6 +80,8 @@ pub trait Files {
     /// Whether a place is a sign-in's, a key's or another secret's by its name, whatever is there. [`read`](Files::read) refuses only
     /// sign-ins: whoever remembers a text, or shows it to somebody else, asks this first.
     fn is_secret(&self, place: &Place) -> bool;
+    /// How secret what is there is by its name alone. What a link leads to has two names, and [`Thing::sign_in`] is only of the second.
+    fn class(&self, place: &Place) -> SignIn;
     /// Whether two names in this folder that differ only in their case are one: the disk says so.
     fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal>;
     /// Where an item is, with its name as its folder has it: a disk can take several for one, or write a new one in another way.
@@ -259,6 +261,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     }
     fn is_secret(&self, place: &Place) -> bool {
         Acts::is_secret(self, place.path())
+    }
+    fn class(&self, place: &Place) -> SignIn {
+        Acts::class(self, place.path())
     }
     fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal> {
         Acts::ignores_case(self, folder.path()).map_err(|why| refusal(folder, why))

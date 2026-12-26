@@ -71,7 +71,8 @@ pub(crate) fn is_for(who: &Caller, view: ViewName) -> bool {
     match who {
         Caller::UserHere {} | Caller::UserInBrowser { .. } | Caller::UserElsewhere { .. } => true,
         Caller::Plugin { .. } => view.is_for_plugins(),
-        Caller::Agent { .. } | Caller::Script {} => view != ViewName::Plugins,
+        // (whose text was in no file when a core ended is the user's business. v1 told nobody else, too)
+        Caller::Agent { .. } | Caller::Script {} => !matches!(view, ViewName::Plugins | ViewName::Recoverable),
         Caller::Sandboxed { .. } | Caller::App { .. } | Caller::TabHost { .. } | Caller::Core {} => false,
     }
 }

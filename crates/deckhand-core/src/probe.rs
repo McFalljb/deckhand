@@ -418,9 +418,6 @@ impl Step for Part {
     }
 }
 impl Unasked for Part {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
     fn is_for(&self) -> Option<on::EndOf> {
         Some(on::EndOf::of::<String>(&self.0))
     }

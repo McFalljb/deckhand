@@ -74,8 +74,8 @@ pub enum Kind {
     Other,
 }
 
-/// What [`crate::credentials`] says of it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+/// What [`crate::credentials`] says of it. Of two names of a file, the later one here is the stricter.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SignIn {
     No,
     /// What the user wrote in an agent's own folder: a prompt, a setting. Whoever sits here may see it, and nobody else is told what it

@@ -254,11 +254,7 @@ impl Step for LooksAt {
         Ok(Done {}.into())
     }
 }
-impl Unasked for LooksAt {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for LooksAt {}
 
 // ---- all of them, and the conversations
 

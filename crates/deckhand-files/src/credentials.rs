@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use crate::acts::Id;
+use crate::acts::{Id, SignIn};
 
 /// Pi's sign-ins at the top of its folder, besides `cursor-sdk*.json` and `intercom/`.
 const PI_SIGN_INS: [&str; 4] = ["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"];
@@ -301,6 +301,18 @@ impl Credentials {
     pub fn is_an_agents(&self, path: &Path) -> bool {
         let whole = lower(&clean(path));
         self.homes.iter().any(|home| is_in_or_at(&whole, &home.dir))
+    }
+
+    /// How secret what is at this path is by its name alone, whatever is there.
+    pub fn class(&self, path: &Path) -> SignIn {
+        if self.is_credential(path) { SignIn::Is } else { self.class_of_no_sign_in(path) }
+    }
+    pub fn class_of_no_sign_in(&self, path: &Path) -> SignIn {
+        match () {
+            () if self.is_private(path) => SignIn::Private,
+            () if self.is_an_agents(path) => SignIn::Agents,
+            () => SignIn::No,
+        }
     }
 
     /// An account that nobody listed is told by its files: a copy of an agent's folder in a backup.

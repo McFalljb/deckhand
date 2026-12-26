@@ -4,8 +4,8 @@ import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
 import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "../app/context.ts";
-import type { Page } from "../store/page.ts";
-import { agentOf, agentTab, canClose, hasUnsaved, isClosable, machineName, tabsOf } from "../store/select.ts";
+import { isCovered, type Page } from "../store/page.ts";
+import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
 
@@ -85,8 +85,7 @@ function TabLine({ row, isOn }: { row: TabRow; isOn: boolean }) {
 
 /** What the user can do with the whole session. */
 export function SessionActions() {
-  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), agent = useViews((views) => agentTab(views, row?.main)?.agent) as `agt_${string}` | undefined;
-  const isOff = useViews((views) => ["exited", "not_started"].includes(agentOf(views, row?.main)?.activity.state ?? ""));
+  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), { agent, isOff } = useViews((views) => leader(views, row));
   const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
   if (!row) return <Empty>No session is open.</Empty>;
   const { session } = row, isPinned = row.pinned !== undefined;
@@ -112,7 +111,7 @@ export function Work() {
 }
 /** (Every terminal has the same place here, so that whoever draws them can keep some of them.) */
 function Shown({ row }: { row: TabRow }) {
-  const { core, parts } = usePage(), { tab, shows } = row, isPhone = useUi((it) => it.isPhone), isFree = useUi((it) => !it.drawer && !it.sheet);
+  const { core, parts } = usePage(), { tab, shows } = row, isPhone = useUi((it) => it.isPhone), isFree = useUi((it) => !isCovered(it));
   switch (shows.kind) {
     case "shell":
     case "agent":

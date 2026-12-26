@@ -1,12 +1,15 @@
 // The small things that every screen is made of.
 
 import type { ComponentChildren, ComponentProps } from "preact";
-import { useState } from "preact/hooks";
-import type { CommandName, Mark, SessionRow, TabRow, Views } from "../../net/protocol.ts";
-import { ago as since, Badge, Button, cx, harnessName as nameOf, Row, type Tone } from "../../ui/kit.tsx";
-import { useGoes, usePage, useViews } from "../app/context.ts";
+import { useEffect, useState } from "preact/hooks";
+import type { Runs } from "../../net/core.ts";
+import type { CommandName, Commands, Mark, SessionRow, TabRow, Views } from "../../net/protocol.ts";
+import type { Ended } from "../../net/requests.ts";
+import { ago as since, Badge, Button, cx, Empty, harnessName as nameOf, Row, type Tone } from "../../ui/kit.tsx";
+import { useGoes, usePage, useShown, useViews } from "../app/context.ts";
 import { agentOf, machineName, spaceName, spaceOf } from "../store/select.ts";
-import { useMayEver } from "../use.ts";
+import { useCan, useMayEver } from "../use.ts";
+import { words } from "../words.ts";
 
 const MARKS: { readonly [M in Mark]: { readonly word: string; readonly tone: Tone; readonly dot: string } | null } = {
   waiting: { word: "Waiting for you", tone: "warning", dot: "bg-warning" },
@@ -34,15 +37,16 @@ export { nameOf };
 /** Only for a browser that may ever do this. */
 export const May = ({ command, children }: { command: CommandName; children: ComponentChildren }) => (useMayEver(usePage().core, command) ? <>{children}</> : null);
 type Look = Omit<ComponentProps<typeof Button>, "onClick" | "busy" | "isBusy">;
-/** A button that does something at the core. It isn't there for a browser that may not run `command`, and can't be pressed
+/** A button that does something. It isn't there for a browser that may not run `command`, if it needs one, and can't be pressed
  *  again before the first time has ended. */
-export function Press({ command, does, ...look }: Look & { command: CommandName; does: () => Promise<unknown> }) {
+export function Press({ command, does, ...look }: Look & { command?: CommandName; does: () => Promise<unknown> }) {
   const [isBusy, set] = useState(false);
   const press = () => {
     set(true);
     void does().finally(() => set(false));
   };
-  return <May command={command}><Button {...look} isBusy={isBusy} onClick={press} /></May>;
+  const button = <Button {...look} isBusy={isBusy} onClick={press} />;
+  return command ? <May command={command}>{button}</May> : button;
 }
 
 /** Where a session is, and what works in it. */
@@ -53,4 +57,18 @@ export function SessionLine({ row, isOn }: { row: SessionRow; isOn?: boolean }) 
   return (
     <Row on={isOn} lead={<Dot mark={row.mark} />} title={row.title || "New session"} sub={sub} end={<span class="text-sm text-muted">{ago(row.used ?? row.created)}</span>} onClick={goes} />
   );
+}
+
+/** What the core answers to a question that changes nothing: asked again for other `args`, when `since` moves, and over each new link.
+ *  Until it has answered, and if it couldn't be read, that is said. */
+export function Read<C extends Runs>({ command, args, since, children }: { command: C; args: Commands[C]["arguments"]; since?: unknown; children: (reply: Commands[C]["reply"]) => ComponentChildren }) {
+  const { core } = usePage(), may = useCan(core, command), no = useShown((it) => it.link.no), key = JSON.stringify(args);
+  const [got, set] = useState<{ readonly key: string; readonly ended: Ended<C> } | null>(null);
+  useEffect(() => {
+    let isOver = !may;
+    if (may) void core.run(command, args).then((ended) => isOver || set({ key, ended }));
+    return () => void (isOver = true);
+  }, [core, command, may, no, key, since]);
+  if (got?.key !== key) return <Empty>Reading…</Empty>;
+  return <>{got.ended.end === "ok" ? children(got.ended.reply) : <Empty>{words(got.ended) ?? "The answer to that was lost."}</Empty>}</>;
 }

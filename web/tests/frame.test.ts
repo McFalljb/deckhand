@@ -7,7 +7,7 @@ import type { AskRow, CommandName, Refusal, Views } from "../src/net/protocol.ts
 import { destination } from "../src/page/app/routes.ts";
 import { inBrowser } from "./browser.ts";
 import { large, LATER, refuse } from "./core.ts";
-import { agentIn, asked, at, bell, crashed, desk, keyed, needs, onScreen, tab, type Hand, type OnScreen } from "./desk.ts";
+import { agentIn, asked, at, bell, crashed, desk, keyed, job, keys, needs, onScreen, tab, type Hand, type OnScreen } from "./desk.ts";
 import { FakeEvent, type FakeElement } from "./fakedom.ts";
 
 // ---- approvals
@@ -294,12 +294,26 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   notices: async ({ hand, core }) => (core.show(bell({ notice: "ntc_1", kind: "finished", title: "Session 4 is done", at: 1, read: false, session: "ses_4", tab: "tab_40" })), await hand.pass(), await hand.press(/^Notifications/)),
   "an approval": async ({ hand, core }) => (core.show({ ...confirmations(wants(1, "Sure?")), attention: { rows: [needs(1, { mark: "waiting", ask: "ask_1001" })], proposals: 0, mail: 0 } }), await hand.pass()),
   "a link": async ({ hand, ui }) => (await hand.press(/^Session 1/), ui().asks({ is: "link", url: "https://a.b" }), await hand.pass()),
+  "a new session": async ({ hand, ui }) => (await hand.press(/^Session 1/), ui().opens("new"), await hand.pass()),
+  "where a new session is": async ({ hand, ui }) => (await hand.press(/^Session 1/), ui().opens("new"), await hand.pass(), await hand.press("Change")),
+  palette: async ({ hand }) => (await hand.press(/^Session 1/), await hand.press("Session actions"), await hand.press("Close"), keys(hand, "KeyK"), await hand.pass()),
+  jobs: ({ hand }) => hand.press(/^Jobs/),
+  "a job": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The nightly/)),
+  "a job that runs": async ({ hand }) => (await hand.press(/^Jobs/), await hand.press(/^The sweep/)),
+  "a job that is off": async ({ hand, core }) => (core.show({ jobs: { ...desk().jobs!, paused: true, jobs: [job("off", { enabled: false, paused: true })] } }), await hand.pass(), await hand.press(/^Jobs/), await hand.press(/^The off/)),
+  "all jobs paused": async ({ hand, core }) => (core.show({ jobs: { ...desk().jobs!, paused: true } }), await hand.pass(), await hand.press(/^Jobs/)),
+  atlas: ({ hand }) => hand.press(/^Atlas/),
+  "atlas without a chat": async ({ hand, core }) => (core.show({ atlas: { ...desk().atlas!, session: undefined } }), await hand.pass(), await hand.press(/^Atlas/)),
+  memory: async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory")),
+  "what was changed": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Log")),
+  settings: ({ hand }) => hand.press("Settings"),
   "an action": async ({ hand, core }) => (core.show({ tabs: { ...desk().tabs, tab_10: tab("tab_10", "ses_1", agentIn(1, { panels: [{ panel: "p", title: "P", rows: [{ id: "r", text: "R", actions: [{ id: "a", label: "Act" }] }] }] })) } }), await hand.press(/^Session 1/)),
 };
-/** What c1's screens send. What else a browser may do belongs to the screens that come. */
+/** What these screens send. What else a browser may do belongs to the screens that come. */
 const SENDS: readonly CommandName[] = [
-  "action_item.answer", "agent.restart", "agent.resume", "agent.send", "ask.answer", "confirm.accept", "confirm.cancel", "machine.connect", "notice.clear", "notice.mark_read", "panel.action", "project.select", "session.close", "session.focus", "session.mark_unread",
-  "session.open", "session.pin", "session.show_none", "shell.open", "tab.close", "tab.focus",
+  "action_item.answer", "agent.restart", "agent.resume", "agent.send", "agent.start", "ask.answer", "atlas.start", "confirm.accept", "confirm.cancel", "job.follow_up", "job.mark_read", "job.pause", "job.report", "job.resume", "job.run", "job.set_enabled", "job.stop",
+  "ledger.list", "ledger.undo", "machine.connect", "memory.search", "notice.clear", "notice.mark_read", "panel.action", "project.select", "session.close", "session.focus", "session.mark_unread", "session.next_needing_you",
+  "session.open", "session.pin", "session.show_none", "setting.set", "shell.open", "tab.close", "tab.focus", "usage.refresh",
 ];
 
 test("every control on every screen has a name and is at least 44 x 44 px, and smaller only for a fine pointer on a wide page", async () => {
@@ -325,7 +339,7 @@ test("every control on every screen has a name and is at least 44 x 44 px, and s
 const visits = (name: string, isPhone: boolean, views: Views, run: (it: OnScreen) => Promise<void>) =>
   onScreen({ isPhone, views }, async (it) => {
     await EVERY[name](it);
-    for (const field of it.hand.root.findAll((it) => it.localName === "input")) field.typeIn("words");
+    for (const field of it.hand.root.findAll((it) => it.localName === "input" && it.getAttribute("role") !== "combobox")) field.typeIn("words");
     await it.hand.pass();
     await run(it);
   });
@@ -361,7 +375,8 @@ test("no dead end: each button does something that a browser may do, and without
   const left = new Map<string, { command: CommandName; name: string; isPhone: boolean; id: string }>();
   for (const { name, isPhone, says } of screens) {
     await visits(name, isPhone, {}, async ({ hand, core }) => {
-      const reads = new Set(hand.text.match(READS));
+      // (what the palette lists is only there to be done)
+      const reads = new Set(name === "palette" ? [] : hand.text.match(READS));
       for (const command of SENDS) {
         core.show(without(command));
         await hand.pass();

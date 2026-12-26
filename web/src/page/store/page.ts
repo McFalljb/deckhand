@@ -16,16 +16,16 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Confirm } from "../../net/asks.ts";
 import type { Core, Runs } from "../../net/core.ts";
-import type { Commands, ConversationId, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
+import type { AccountName, Commands, ConversationId, HarnessId, JobId, Line, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import type { Parts } from "../parts.ts";
 import { words } from "../words.ts";
 import { close, sameStore, type Asks, type Closes } from "./closing.ts";
 import { allOver, isEmpty, newDrafts } from "./drafts.ts";
-import type { CHATS, Space } from "./select.ts";
+import { CHATS, type Space } from "./select.ts";
 
-export type PageName = "now" | "spaces";
-export type Drawer = "sessions" | "tabs" | "notices" | "session";
+export type PageName = "now" | "spaces" | "atlas" | "jobs";
+export type Drawer = "sessions" | "tabs" | "notices" | "session" | "new" | "settings";
 /** What stands over all else and wants an answer. `link`, `copy` and `select`: of a terminal. */
 export type Sheet = { readonly is: "closing"; readonly asks: Asks } | { readonly is: "link"; readonly url: string } | { readonly is: "copy"; readonly text: string } | { readonly is: "select"; readonly text: string };
 /** What is on the screen: a session with one of its tabs, or a page. */
@@ -40,7 +40,11 @@ export interface Ui {
   readonly page: PageName;
   /** What is looked into on the page of the projects. Which project is selected the core says, once it has answered (`spaceIn`). */
   readonly space: typeof CHATS | "selected" | { readonly going: ProjectId } | null;
+  /** The one that is looked into on the page of the jobs. */
+  readonly job: JobId | null;
   readonly drawer: Drawer | null;
+  /** What is typed in the palette, while it is open. */
+  readonly palette: string | null;
   readonly sheet: Sheet | null;
   readonly hasSidebar: boolean;
   readonly hasInspector: boolean;
@@ -48,7 +52,7 @@ export interface Ui {
   readonly going: { readonly to: Place } | null;
   readonly toasts: readonly Toast[];
 }
-const BEGINS = { page: "now", space: null, drawer: null, sheet: null, going: { to: null } } as const;
+const BEGINS = { page: "now", space: null, job: null, drawer: null, palette: null, sheet: null, going: { to: null } } as const;
 const TOAST_MS = 3500;
 const BAD_TOAST_MS = 7000;
 
@@ -58,6 +62,9 @@ export function placeOf({ going }: Pick<Ui, "going">, { desk, sessions }: Views)
   // (without a tab: the core takes the one that was last on the screen there)
   return going.to && { ...going.to, tab: going.to.tab ?? sessions?.[going.to.session]?.active ?? null };
 }
+
+/** Whether something stands over the page: then nothing types into what is under it. */
+export const isCovered = ({ drawer, sheet, palette }: Ui): boolean => drawer !== null || sheet !== null || palette !== null;
 
 /** What goes to a tab, or to a session. */
 export const goesBy = (tab: TabId | null | undefined): "tab.focus" | "session.focus" => (tab ? "tab.focus" : "session.focus");
@@ -130,7 +137,7 @@ export class Page {
       return;
     }
     const going = { to };
-    this.ui.setState({ going, drawer: null, sheet: null });
+    this.ui.setState({ going, drawer: null, sheet: null, palette: null });
     // (a browser that may not say that it shows none still shows the page)
     if (!to && !this.core.can("session.show_none")) return;
     await (!to ? this.run("session.show_none", {}) : to.tab ? this.run("tab.focus", { tab: to.tab }) : this.run("session.focus", { session: to.session }));
@@ -141,8 +148,8 @@ export class Page {
   toSession(session: SessionId, tab: TabId | null = null): void {
     void this.goes({ session, tab });
   }
-  toPage(page: PageName, space: Ui["space"] = null): void {
-    this.ui.setState({ page, space });
+  toPage(page: PageName, space: Ui["space"] = null, job: JobId | null = null): void {
+    this.ui.setState({ page, space, job });
     void this.goes(null);
   }
   async looksInto(project: ProjectId): Promise<void> {
@@ -153,6 +160,10 @@ export class Page {
   }
   opens(drawer: Drawer | null): void {
     this.ui.setState({ drawer });
+  }
+  /** Opens the palette with this in it. `null` closes it. */
+  seeks(palette: string | null): void {
+    this.ui.setState({ palette });
   }
   asks(sheet: Sheet | null): void {
     this.ui.setState({ sheet });
@@ -179,10 +190,24 @@ export class Page {
     if (said) this.says(said, !(ended.end === "refused" && ended.refusal.code === "declined"));
   }
   /** Goes on with a conversation that isn't open. */
-  resumes(conversation: ConversationId): Promise<void> {
+  resumes(conversation: ConversationId): Promise<unknown> {
     return this.shows(this.run("session.open", { conversation, size: this.size() }));
   }
-  newShell(session: SessionId): Promise<void> {
+  /** A session of its own. `revision`: that of the project on another machine as it was when the user chose it. If that is another by
+   *  now, the core refuses. */
+  async starts(harness: HarnessId, account: AccountName | undefined, space: Space, revision: Line | undefined): Promise<void> {
+    const place = { kind: "session", ...(space !== CHATS && { project: space }) } as const;
+    const ended = await this.shows(this.run("agent.start", { harness, place, ...(account && { account }), ...(revision && { launch_revision: revision }), size: this.size() }));
+    if (ended.end === "ok" && ended.reply.warnings?.length) this.says(ended.reply.warnings.join(" "), true);
+  }
+  startsAtlas(): Promise<unknown> {
+    return this.shows(this.run("atlas.start", {}));
+  }
+  async toNextNeeding(): Promise<void> {
+    const ended = await this.shows(this.run("session.next_needing_you", {}));
+    if (ended.end === "ok" && !ended.reply.session) this.says("Nothing needs you.");
+  }
+  newShell(session: SessionId): Promise<unknown> {
     return this.shows(this.run("shell.open", { session, size: this.size() }));
   }
   /** One that has ended goes on with its conversation. */
@@ -194,12 +219,15 @@ export class Page {
     if (ended.end === "ok" && ended.reply.cant.length) this.says("Deckhand couldn't restart this agent.", true);
   }
   /** What was opened comes to the front, if the core hasn't put it there. */
-  private async shows(opens: Promise<Ended<"session.open" | "shell.open">>): Promise<void> {
+  private async shows<C extends "session.open" | "shell.open" | "agent.start" | "atlas.start" | "session.next_needing_you">(opens: Promise<Ended<C>>): Promise<Ended<C>> {
     const isSame = sameStore(this.core), opened = await opens;
-    if (opened.end !== "ok" || !isSame()) return;
+    if (opened.end !== "ok" || !isSame()) return opened;
+    const { session, tab = null } = opened.reply as { readonly session?: SessionId; readonly tab?: TabId };
+    if (!session) return opened;
     this.ui.setState({ drawer: null });
-    const { session, tab = null } = opened.reply, { desk } = this.core.shown.getState().views;
+    const { desk } = this.core.shown.getState().views;
     if ((desk?.session !== session || (tab && desk.tab !== tab)) && this.core.can(goesBy(tab))) this.toSession(session, tab);
+    return opened;
   }
   /** The size that a terminal begins with which takes the place of what is on the screen. */
   size(): StartSize {

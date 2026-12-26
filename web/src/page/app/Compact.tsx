@@ -1,7 +1,10 @@
 // A phone: the pages with their row of buttons at the bottom, and the open session over all of the screen.
 
+import type { Views } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Badge, Button, cx } from "../../ui/kit.tsx";
+import { Atlas } from "../screens/Atlas.tsx";
+import { Jobs } from "../screens/Jobs.tsx";
 import { Dot, tabName } from "../screens/look.tsx";
 import { Now } from "../screens/Now.tsx";
 import { More, Work } from "../screens/Session.tsx";
@@ -12,10 +15,15 @@ import { usePage, usePlace, useSpace, useUi, useViews } from "./context.ts";
 export const PAGES: { readonly [P in PageName]: { readonly title: string; readonly icon: IconName; readonly Body: () => preact.JSX.Element } } = {
   now: { title: "Now", icon: "now", Body: Now },
   spaces: { title: "Spaces", icon: "spaces", Body: Spaces },
+  atlas: { title: "Atlas", icon: "atlas", Body: Atlas },
+  jobs: { title: "Jobs", icon: "jobs", Body: Jobs },
 };
 export const PAGE_NAMES = Object.keys(PAGES) as PageName[];
+const COUNTS: { readonly [P in PageName]: (views: Views) => number } = {
+  now: ({ attention }) => attention?.rows.length ?? 0, spaces: () => 0, atlas: ({ atlas, attention }) => (attention?.proposals ?? 0) + (atlas?.unread ?? 0), jobs: ({ jobs }) => jobs?.unread ?? 0,
+};
 /** What waits there for the user. */
-export const useCount = (name: PageName): number => useViews((views) => (name === "now" ? (views.attention?.rows.length ?? 0) : 0));
+export const useCount = (name: PageName): number => useViews(COUNTS[name]);
 
 export function Compact() {
   const page = useUi((it) => it.page), { Body } = PAGES[page];
@@ -39,14 +47,20 @@ function NavButton({ name }: { name: PageName }) {
   );
 }
 function Header() {
-  const page = usePage(), name = useUi((it) => it.page), isDeep = useSpace() !== null;
+  const page = usePage(), name = useUi((it) => it.page), isIn = useSpace() !== null, isJob = useUi((it) => it.job !== null), isDeep = name === "spaces" ? isIn : name === "jobs" && isJob;
   return (
     <header class="flex shrink-0 items-center gap-1 border-b border-subtle bg-panel px-1 pt-(--safe-top)">
       {isDeep ? <Button intent="ghost" icon="back" label="Back" onClick={() => page.toPage(name)} /> : null}
       <span class="min-w-0 flex-1 truncate px-2 text-lg font-semibold">{PAGES[name].title}</span>
+      <Button intent="ghost" icon="search" label="Search" onClick={() => page.seeks("")} />
       <Bell />
+      <SettingsButton />
     </header>
   );
+}
+export function SettingsButton() {
+  const page = usePage();
+  return <Button intent="ghost" icon="settings" label="Settings" onClick={() => page.opens("settings")} />;
 }
 export function Bell({ hasNumber = false }: { hasNumber?: boolean }) {
   const page = usePage(), unread = useViews((views) => views.notifications?.unread ?? 0);
@@ -59,12 +73,12 @@ export function Bell({ hasNumber = false }: { hasNumber?: boolean }) {
 }
 
 function OpenSession() {
-  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), name = useUi((it) => it.page), space = useUi((it) => it.space);
+  const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), name = useUi((it) => it.page), space = useUi((it) => it.space), job = useUi((it) => it.job);
   const tab = useViews((views) => { const it = views.tabs?.[place?.tab!]; return it && tabName(it)(views); });
   return (
     <>
       <header class="flex shrink-0 items-center border-b border-subtle bg-panel px-1 pt-(--safe-top)">
-        <Button intent="ghost" icon="back" label="Back" onClick={() => page.toPage(name, space)} />
+        <Button intent="ghost" icon="back" label="Back" onClick={() => page.toPage(name, space, job)} />
         <button type="button" aria-label="Switch session" onClick={() => page.opens("sessions")} class="flex min-h-11 min-w-11 flex-1 touch-manipulation items-center gap-2 px-1 text-left active:bg-active">
           {row ? <Dot mark={row.mark} /> : null}
           <span class="flex min-w-0 flex-col">

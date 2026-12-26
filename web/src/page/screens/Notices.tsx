@@ -10,10 +10,11 @@ import { ago, Press } from "./look.tsx";
 const DOTS: { readonly [K in NoticeKind]: string } = { waiting: "bg-warning", error: "bg-danger", exited: "bg-danger", finished: "bg-success", job: "bg-info", service: "bg-info", plugin: "bg-info", agent: "bg-info" };
 
 /** What a tap on one does, as far as this browser may: it is read, and what it is about is shown. */
-function steps(page: Page, { notice, read, session, tab, conversation }: NoticeRow): (() => void)[] {
-  const { core } = page, { sessions, tabs, history } = core.shown.getState().views, all: (() => void)[] = [], known = tab && tabs?.[tab] ? tab : null;
+function steps(page: Page, { notice, read, session, tab, conversation, job }: NoticeRow): (() => void)[] {
+  const { core } = page, { sessions, tabs, history, jobs } = core.shown.getState().views, all: (() => void)[] = [], known = tab && tabs?.[tab] ? tab : null;
   if (!read && core.can("notice.mark_read")) all.push(() => void page.run("notice.mark_read", { which: { notice } }));
-  if (session && sessions?.[session]) {
+  if (job && jobs?.jobs.some((it) => it.job === job)) all.push(() => page.toPage("jobs", null, job));
+  else if (session && sessions?.[session]) {
     if (core.can(goesBy(known))) all.push(() => page.toSession(session, known));
   } else if (conversation && history?.[conversation] && core.can("session.open")) all.push(() => void page.resumes(conversation));
   return all;

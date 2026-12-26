@@ -1,6 +1,6 @@
 // What the screens read out of the views: rows, their order, and what belongs to what. Nothing here is kept.
 
-import type { AgentRow, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
+import type { AgentId, AgentRow, MachineRow, ProjectId, ProjectRow, SessionId, SessionRow, TabId, TabRow, TabShows, Views } from "../../net/protocol.ts";
 
 type Rows<K extends string, R> = { readonly [key in K]?: R } | undefined;
 export const rowsOf = <K extends string, R>(rows: Rows<K, R>): R[] => Object.values(rows ?? {}) as R[];
@@ -55,6 +55,11 @@ export const agentTab = ({ tabs }: Views, tab: TabId | null | undefined): AgentT
   return shows?.kind === "agent" ? shows : null;
 };
 export const agentOf = (views: Views, tab: TabId | null | undefined): AgentRow | undefined => views.agents?.[agentTab(views, tab)?.agent!];
+/** The one that leads a session, and whether it doesn't run. */
+export function leader(views: Views, row: SessionRow | undefined): { readonly agent: `agt_${string}` | null; readonly isOff: boolean } {
+  const agent = (agentTab(views, row?.main)?.agent ?? null) as `agt_${string}` | null;
+  return { agent, isOff: ["exited", "not_started"].includes(views.agents?.[agent as AgentId]?.activity.state ?? "") };
+}
 /** Whether a document that this tab shows has text that isn't in its file. */
 export const hasUnsaved = ({ docs }: Views, { shows }: TabRow): boolean => {
   const row = shows.kind === "doc" ? docs?.[shows.doc!] : undefined;
@@ -64,7 +69,7 @@ export const hasUnsaved = ({ docs }: Views, { shows }: TabRow): boolean => {
 // ---- machines
 
 /** Of something on another machine, which one. An id says it itself. */
-const machineIn = (id: string): string | null => id.split("@")[1] ?? null;
+export const machineIn = (id: string): string | null => id.split("@")[1] ?? null;
 export const isOn = (machine: MachineRow | null) => ({ project }: ProjectRow): boolean => machineIn(project) === (machine?.machine ?? null);
 export const machineName = ({ workspaces }: Views, id: string): string => {
   const machine = machineIn(id);

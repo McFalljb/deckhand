@@ -133,6 +133,7 @@ fn it_tells_of_what_somebody_shows_and_of_nothing_else() {
     fs::write(src.join("new.txt"), "n").unwrap();
     looks.hears(&one(&src));
 
+    looks.rests();
     looks.goes(&[&elsewhere]);
     fs::write(site.join("d.txt"), "d").unwrap();
     assert_eq!(looks.next(A_WHILE), None, "nobody shows it any more");

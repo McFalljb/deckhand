@@ -20,6 +20,7 @@ use super::{Sole, Terminals, tail::Mark, typing, viewers::At, vt::Read};
 use crate::{
     engine::{Cx, LinkId, io::Effect},
     model::Model,
+    views::See,
 };
 
 /// What a terminal has that nobody said anything of.
@@ -63,10 +64,11 @@ fn laid_out<T>(model: &Model, by: Option<LinkId>, of: impl Fn(&LaidOut) -> Optio
     let all = model.terminal.panes.iter().filter_map(|(link, it)| Some((*link, of(it)?)));
     all.min_by_key(|(link, _)| (Some(*link) != by, !is_window(*link)))
 }
-/// How much room all panes of a session have together. The one whose layout `size_for` would go by says it. `by`: over which link
-/// it is asked. `None`: nobody has said it.
-pub fn room_for(model: &Model, by: Option<LinkId>) -> Option<PaneRoom> {
-    laid_out(model, by, |it| it.room).map(|(_, room)| room)
+/// How much room all panes of a session have together, for whoever looks. The one whose layout `size_for` would go by says it.
+/// `None`: nobody has said it.
+pub fn room_for(see: &See<'_>) -> Option<PaneRoom> {
+    let by = see.client.and_then(|client| see.model.engine.link_of(client.0));
+    laid_out(see.model, by, |it| it.room).map(|(_, room)| room)
 }
 
 /// What a new terminal starts with, and who shows its pane: they decide from then on. Nobody: the size is only a guess.

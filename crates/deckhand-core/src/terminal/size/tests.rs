@@ -1,4 +1,7 @@
-use deckhand_protocol::message::{ClientMessage, PaneSize};
+use deckhand_protocol::{
+    id::ClientId,
+    message::{ClientMessage, PaneSize},
+};
 
 use super::*;
 use crate::terminal::viewers::tests::{Page, SIZE, Stage, TAB, assert_same, settle, tab};
@@ -178,7 +181,10 @@ fn a_new_terminal_has_the_size_of_its_pane() {
 fn the_room_of_the_panes_is_what_the_one_says_whose_sizes_count() {
     let mut stage = Stage::new();
     let [window, browser, machine] = [Page::window(&mut stage, TAB), Page::browser(&mut stage, TAB), Page::machine(&mut stage, TAB)];
-    let width = |stage: &Stage, by: Option<&Page>| room_for(stage.desk.model(), by.map(|page| page.who.link)).map(|room| room.width);
+    let width = |stage: &Stage, by: Option<&Page>| {
+        let client = by.map(|page| ClientId(page.who.run));
+        room_for(&See { model: stage.desk.model(), who: &Caller::UserHere {}, client }).map(|room| room.width)
+    };
     lays_out(&mut stage, &window, Some(60), None);
     assert_eq!(width(&stage, None), None, "nobody has said it");
     lays_out(&mut stage, &machine, Some(70), Some(700));

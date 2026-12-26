@@ -107,8 +107,9 @@ export async function authority(table = load('authority')) {
     const reach = { itself: 'near', library_item: 'near', deckhand: 'all', setting: 'all', harness_setting: 'all', extent: 'all' }[row.about];
     const at = row.about === 'agent' ? If(And(fact('atlas'), Not(far)), Int.val(0), t.at) : { near: If(far, t.at, Int.val(0)), all: p.max(t.at, Int.val(on('reach', 'all_local'))) }[reach] ?? t.at;
 
-    const programs = And(r.shell, Or(r.confinement.eq(on('confinement', 'none')), And(fact('listed'), r.confinement.le(on('confinement', 'sandboxed')))));
-    const may = { none: yes, lasts: yes, programs, may_start_programs: Or(t.harmless, programs),
+    const again = Or(r.confinement.eq(on('confinement', 'none')), And(fact('listed'), r.confinement.le(on('confinement', 'sandboxed'))));
+    const programs = And(r.shell, again);
+    const may = { none: yes, lasts: yes, programs, may_start_programs: Or(t.harmless, programs), runs_again: again,
       files: Or(r.confinement.eq(on('confinement', 'none')), (off === 'distance' ? t.at : at).eq(on('reach', 'own_session'))),
     }[row.effect];
     const fits = And(may, Or(row.lasts ? no : yes, r.confinement.le(on('confinement', 'sandboxed'))));
@@ -231,6 +232,13 @@ export async function authority(table = load('authority')) {
   await p.caught('from a sandbox nobody writes one outside, if the word for where it is were enough', world, outside('distance'));
   await p.sometimes('from a sandbox one in the own session is written', world, r.confinement.eq(on('confinement', 'sandboxed')), any((row) => (row.effect === 'files' ? agent(row, r, t).eq(ALLOW) : no)));
   await p.sometimes('who can write does', world, Not(confined), any((row) => (row.effect === 'files' ? agent(row, r, t).eq(ALLOW) : no)));
+
+  // A missing shell doesn't stand against running the same program again. A sandbox does, but for what the project lists.
+  const runsAgain = (row) => row.effect === 'runs_again';
+  const leadsOut = (off) => And(r.confinement.ge(on('confinement', 'sandboxed')), among('running a program again', runsAgain, (row) => And(Or(Not(t.listed), readOnly), agent(row, r, t, off).gt(REFUSE))));
+  await p.never('from a sandbox nobody has a program run again that the project does not list', world, leadsOut());
+  await p.caught('from a sandbox nobody has one run again, without the rule for the confined', world, leadsOut('confined'));
+  await p.sometimes('without a shell an open app runs again', world, Not(r.shell), any((row) => (runsAgain(row) ? agent(row, r, t).eq(ALLOW) : no)));
 
   const waits = (off) => And(job, any((row) => agent(row, r, t, off).eq(ASK)));
   await p.never('a job is never left waiting for a yes', world, waits());

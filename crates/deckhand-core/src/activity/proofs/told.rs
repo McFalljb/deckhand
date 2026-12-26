@@ -121,7 +121,7 @@ struct Reader {
     printed: Option<(By, u64)>,
     all_printed: BTreeSet<u64>,
     /// Who was given some last, and up to which number, as long as that attempt lasts.
-    goes: Option<(By, u64)>,
+    goes: Option<(By, u64, u64)>,
     /// It failed, and 5 s aren't over.
     rests: bool,
     /// What this core can't read, and how it stood in the store.
@@ -423,8 +423,8 @@ impl Reader {
             assert!(!self.happened[n].was_taken_back, "{n} was taken back, and comes");
             assert!(!self.happened[n].is_known, "{n} comes again, though it is known to have been shown");
         }
-        if let Some(last) = news.last() {
-            self.goes = Some((by, last.seq.get()));
+        if let (Some(first), Some(last)) = (news.first(), news.last()) {
+            self.goes = Some((by, first.seq.get(), last.seq.get()));
             self.rests = false;
             self.came.push((by, news));
         }
@@ -433,7 +433,7 @@ impl Reader {
     fn fails(&mut self, whose: By) {
         self.came.retain(|(by, _)| *by != whose);
         self.printed = self.printed.filter(|(by, _)| *by != whose);
-        if self.goes.take_if(|(by, _)| *by == whose).is_some() {
+        if self.goes.take_if(|(by, ..)| *by == whose).is_some() {
             self.rests = true;
         }
     }
@@ -445,7 +445,7 @@ impl Reader {
         if !of.is_empty() {
             self.rests = false;
         }
-        self.goes = self.goes.filter(|(by, last)| *last > upto && (*by != says || of.is_empty()));
+        self.goes = self.goes.filter(|(by, first, last)| *last > upto && (*by != says || *first > upto));
         of.into_iter().for_each(|n| self.happened[n].is_known = true);
     }
 
@@ -814,4 +814,58 @@ fn returning_to_an_unreadable_piece_when_the_queue_is_full_does_not_break_the_bo
     let all = team.waits_for_all(1);
     assert_eq!(all.len(), MAX);
     assert!(matches!(all[0].news, NewsItem::LeftOut(_)), "{:?}", all[0]);
+}
+/// Orders that were drawn once, and went wrong.
+#[test]
+fn what_went_wrong_in_long_orders_doesnt_any_more() {
+    use Step::*;
+    let orders: [&[Step]; 4] = [
+        // Somebody says of a part of what they have that it was shown, and another one had said so.
+        &[Happens, Prints, Happens, Happens, Killed, Waits, Confirms, Prints, PrintsTheFirst, TurnBegins],
+        // What a core in between couldn't read counted as shown with what that one gave.
+        &[Happens, Happens, Happens, KilledAndCantRead, AnotherProgram, Killed, Prints, Confirms, Reconnects],
+        &[Happens, KilledAndCantRead, Happens, Reconnects, Prints, Happens, Killed, Confirms, Reconnects],
+        // It got another number then, and whoever took it back was told that nobody had been given it.
+        &[Happens, Happens, KilledAndCantRead, TurnBegins, Killed, KilledAndCantRead, IsTakenBack],
+    ];
+    for steps in orders {
+        let mut reader = Reader::new(false);
+        steps.iter().for_each(|step| _ = reader.does(*step));
+        reader.comes_to_rest();
+    }
+}
+/// A core that can't read some says so for the next one, also if that can't either. Whoever can gives them another number, and then it is over.
+#[test]
+fn what_a_core_cant_read_is_written_down_until_one_can() {
+    let mut reader = Reader::new(false);
+    let missed = |reader: &Reader| {
+        let store = &reader.team.desk.there.0.borrow().store;
+        let row: Value = serde_json::from_str(&store[&("agent_told".to_string(), "\"agt_1\"".to_string())]).unwrap();
+        row.get("missed").cloned()
+    };
+    for (step, says) in [(Step::Happens, None), (Step::KilledAndCantRead, Some(json!([1]))), (Step::Happens, Some(json!([1]))), (Step::KilledAndCantRead, Some(json!([1]))), (Step::Killed, None)] {
+        assert!(reader.does(step));
+        assert_eq!(missed(&reader), says, "{step:?}");
+    }
+    reader.comes_to_rest();
+
+    // However many there are, and others were shown since.
+    use crate::limits::NEWS_WAITING_MAX as MAX;
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.desk.does(|cx| tell(cx, agent(1), an_event(0), Voice::Wakes));
+    let puts = |team: &Team, row: fn(usize) -> Value| {
+        let store = &mut team.desk.there.0.borrow_mut().store;
+        (1..=MAX + 5).for_each(|n| _ = store.insert(("agent_news".into(), format!("[\"agt_1\",{n}]")), row(n).to_string()));
+    };
+    puts(&team, |_| json!({ "new": true }));
+    team.desk.there.0.borrow_mut().store.insert(("agent_told".into(), "\"agt_1\"".into()), json!({ "last": MAX + 5 }).to_string());
+    team.restarts();
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| tell(cx, agent(1), an_event(1), Voice::Wakes));
+    assert_eq!(team.waits_for_all(1).len(), 1);
+    puts(&team, |n| json!({ "news": { "seq": n, "at": 1, "news": { "kind": "time" } }, "is": "given" }));
+    team.restarts();
+    let all = team.waits_for_all(1);
+    assert!(all.len() == MAX && all[0].seq.get() > MAX as u64 + 6, "{:?}", all[0]);
 }

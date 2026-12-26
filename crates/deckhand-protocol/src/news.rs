@@ -31,6 +31,8 @@
 //! A `wait` belongs to the request that opened it. Another one takes its place, since a harness that broke off a tool call
 //! doesn't always say so. The answer to the first is in [`Closing`], as it is when a hook ends one.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -64,6 +66,14 @@ pub struct Piece {
     pub news: News,
     #[serde(default)]
     pub is: Is,
+    /// Somebody took it along, and then it got another number (`Queue::again`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_given: bool,
+}
+impl From<News> for Piece {
+    fn from(news: News) -> Self {
+        Self { news, is: Is::Waits, was_given: false }
+    }
 }
 impl Piece {
     fn seq(&self) -> u64 {
@@ -105,8 +115,8 @@ enum Way<By> {
     Open,
     /// Whoever could take it there knows that there is something, up to this number.
     Offered(u64),
-    /// Everything given up to this number is on its way.
-    Goes { by: By, upto: u64 },
+    /// What was given from this number up to that one is on its way.
+    Goes { by: By, from: u64, upto: u64 },
     /// The last attempt failed. Until then it isn't offered again.
     Rests { until: u64 },
 }
@@ -158,20 +168,17 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// One that goes on after a run before: `last` is the number of its last piece, so that none is used twice, and `before` that of the
     /// last one of a conversation that is over. What is on its way ended with that run.
     ///
-    /// What was given comes in the order of its numbers. So one that comes before another that is further couldn't be read when that one was
-    /// given: it gets a number at the end, and wasn't told yet.
-    pub fn again(last: Count, before: Count, pieces: &mut impl Pieces) -> Self {
+    /// `missed`: what that run couldn't read, the newest [`WAITING_MAX`] of it: once there are as many, all before the first can be among it.
+    /// Others that come after those can have been given since, and whoever says that they were shown says nothing of these. So they get a
+    /// number at the end, as if they had just happened.
+    pub fn again(last: Count, before: Count, missed: &BTreeSet<Count>, pieces: &mut impl Pieces) -> Self {
         let mut again = Self { last: last.get(), before: before.get(), ..Self::default() };
         drop_each(pieces, |piece| piece.seq() <= before.get());
-        let mut further = Is::Waits;
-        let mut late = vec![];
-        for piece in pieces.all().rev() {
-            further = further.min(piece.is);
-            late.extend((piece.is > further).then_some(piece.news.seq));
-        }
-        for seq in late.into_iter().rev() {
-            let Piece { news, .. } = pieces.take(seq).expect("just seen");
-            again.adds(pieces, news);
+        let was_missed = |seq: &Count| missed.contains(seq) || missed.len() >= WAITING_MAX && Some(seq) < missed.first();
+        let late: Vec<_> = held(pieces.all()).map(|piece| piece.news.seq).filter(was_missed).collect();
+        for seq in late {
+            let Piece { news, is, was_given } = pieces.take(seq).expect("just seen");
+            again.adds(pieces, Piece { was_given: was_given || is == Is::Given, ..news.into() });
         }
         // (one more than there may be, if there were as many as that without it)
         makes_room(pieces, WAITING_MAX);
@@ -184,11 +191,12 @@ impl<By: Clone + PartialEq> Queue<By> {
     pub fn happened(&mut self, pieces: &mut impl Pieces, at: Wall, news: NewsItem, quiet: bool) -> Count {
         makes_room(pieces, WAITING_MAX - 1);
         let quiet = (quiet && !expects_reply(&news)).then_some(true);
-        self.adds(pieces, News { seq: self.last(), at, news, quiet })
+        self.adds(pieces, News { seq: self.last(), at, news, quiet }.into())
     }
-    fn adds(&mut self, pieces: &mut impl Pieces, news: News) -> Count {
+    fn adds(&mut self, pieces: &mut impl Pieces, mut piece: Piece) -> Count {
         self.last += 1;
-        pieces.put(Piece { news: News { seq: self.last(), ..news }, is: Is::Waits });
+        piece.news.seq = self.last();
+        pieces.put(piece);
         self.last()
     }
 
@@ -202,7 +210,7 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// It isn't wanted any more: the first such one that has never been given to anybody is taken out, and nobody will ever be told it. None:
     /// it isn't here, or counts as told, whether they have looked at it or not.
     pub fn withdraw(&mut self, pieces: &mut impl Pieces, which: impl Fn(&NewsItem) -> bool) -> Option<NewsItem> {
-        let seq = pieces.all().find(|piece| piece.is == Is::Waits && which(&piece.news.news))?.news.seq;
+        let seq = pieces.all().find(|piece| piece.is == Is::Waits && !piece.was_given && which(&piece.news.news))?.news.seq;
         pieces.take(seq).map(|piece| piece.news.news)
     }
 
@@ -276,8 +284,8 @@ impl<By: Clone + PartialEq> Queue<By> {
         let mut left = Room(room);
         let there = held(pieces.all()).take_while(|piece| piece.seq() <= upto).enumerate();
         let batch: Vec<_> = there.take_while(|(i, piece)| left.takes(&piece.news) || *i == 0).map(|(_, piece)| piece.clone()).collect();
-        if let Some(last) = batch.last() {
-            self.way = Way::Goes { by, upto: last.seq() };
+        if let [first, ..] = &batch[..] {
+            self.way = Way::Goes { by, from: first.seq(), upto: batch[batch.len() - 1].seq() };
         }
         batch.iter().filter(|piece| piece.is == Is::Waits).for_each(|piece| pieces.put(Piece { is: Is::Given, ..piece.clone() }));
         batch.into_iter().map(|piece| piece.news).collect()
@@ -295,7 +303,7 @@ impl<By: Clone + PartialEq> Queue<By> {
         keeps_last(pieces);
         // (whoever says it of an older batch hasn't been given this one: that goes on)
         let ends = match &self.way {
-            Way::Goes { by: owner, upto: goes } => *goes <= upto.get() || owner == by && any,
+            Way::Goes { by: owner, from, upto: goes } => *goes <= upto.get() || owner == by && *from <= upto.get(),
             Way::Rests { .. } => any,
             Way::Open | Way::Offered(_) => false,
         };
@@ -379,7 +387,7 @@ fn leaves_one_out<P: Pieces>(pieces: &mut P) -> bool {
     pieces.take(gone.seq);
     let News { seq, at, quiet, .. } = before.unwrap_or_else(|| gone.clone());
     let news = NewsItem::LeftOut(LeftOutNews { count: count.plus(1) });
-    pieces.put(Piece { news: News { seq, at, news, quiet: quiet.and(gone.quiet) }, is: Is::Waits });
+    pieces.put(News { seq, at, news, quiet: quiet.and(gone.quiet) }.into());
     true
 }
 

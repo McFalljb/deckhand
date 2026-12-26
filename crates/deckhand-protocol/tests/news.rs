@@ -46,6 +46,8 @@ fn numbers(news: &[News]) -> Vec<u64> {
 struct Store {
     all: BTreeMap<Count, Piece>,
     unread: BTreeSet<Count>,
+    /// What the run before couldn't read, as the store has it.
+    missed: BTreeSet<Count>,
 }
 impl Pieces for Store {
     fn all(&self) -> impl DoubleEndedIterator<Item = &Piece> + Clone {
@@ -159,6 +161,10 @@ struct Held {
     asks: bool,
     given: bool,
     unread: bool,
+    /// The run before couldn't read it.
+    missed: bool,
+    /// It was given before it got the number it has.
+    was_given: bool,
 }
 /// What is true, as whoever reads it keeps it beside the queue.
 #[derive(Debug, Clone, Default)]
@@ -167,8 +173,8 @@ struct Truth {
     held: Vec<Held>,
     /// The last ones that it said it saw.
     said: Vec<u64>,
-    /// Who takes some to it now, and up to which.
-    goes: Option<(By, u64)>,
+    /// Who takes some to it now, from which on and up to which.
+    goes: Option<(By, u64, u64)>,
     /// Who gave up, and had shown it.
     late: Option<(By, u64)>,
     /// Up to where somebody was told that there is something, and whether they have to wait.
@@ -191,12 +197,12 @@ impl Truth {
     }
     /// It is given these: the oldest that it holds, as many as there is room for, and the very batch that is on its way.
     fn takes(&mut self, by: By, news: &[News], room: usize, path: &[Step]) {
-        let upto = self.goes.map_or(u64::MAX, |(_, upto)| upto);
+        let upto = self.goes.map_or(u64::MAX, |(_, _, upto)| upto);
         let there: Vec<_> = self.there().filter(|held| held.seq <= upto).copied().take(if room == 0 { 1 } else { usize::MAX }).collect();
         assert_eq!(news.iter().map(|it| (it.seq.get(), it.at.ms())).collect::<Vec<_>>(), there.iter().map(|held| (held.seq, held.at)).collect::<Vec<_>>(), "{path:?}");
         assert!(news.iter().zip(&there).all(|(news, held)| news.quiet == held.quiet.then_some(true)), "{path:?}");
-        if let Some(last) = there.last() {
-            (self.goes, self.knows, self.rests) = (Some((by, last.seq)), None, false);
+        if let (Some(first), Some(last)) = (there.first(), there.last()) {
+            (self.goes, self.knows, self.rests) = (Some((by, first.seq, last.seq)), None, false);
             self.held.iter_mut().filter(|held| !held.unread && held.seq <= last.seq).for_each(|held| held.given = true);
         }
     }
@@ -215,7 +221,7 @@ impl Truth {
     /// Everything given up to there. Whether that was any.
     fn sees(&mut self, by: By, upto: u64) {
         let seen: Vec<_> = self.held.extract_if(.., |held| !held.unread && held.seq <= upto).map(|held| held.seq).collect();
-        if self.goes.is_some_and(|(owner, goes)| goes <= upto || owner == by && !seen.is_empty()) {
+        if self.goes.is_some_and(|(owner, from, goes)| goes <= upto || owner == by && from <= upto) {
             self.goes = None;
         }
         self.rests &= seen.is_empty();
@@ -246,7 +252,7 @@ impl Now<'_> {
     /// One more step. What was reached by it is counted.
     fn goes(&mut self, step: Step, count: &mut impl FnMut(&'static str)) {
         let path = self.path;
-        let new = Held { seq: 0, at: 0, is_for: false, quiet: false, asks: false, given: false, unread: false };
+        let new = Held { seq: 0, at: 0, is_for: false, quiet: false, asks: false, given: false, unread: false, missed: false, was_given: false };
         match step {
             Step::Happens { is_for, quiet } => {
                 count(if quiet && self.truth.waits.is_some() && !is_for { "something quiet lets it wait" } else { "something happens" });
@@ -254,7 +260,7 @@ impl Now<'_> {
             }
             Step::Asks => self.tells(mail(true), Held { asks: true, ..new }, true),
             Step::Withdraws => {
-                let held = self.truth.held.iter().position(|held| held.is_for && !held.unread && !held.given);
+                let held = self.truth.held.iter().position(|held| held.is_for && !held.unread && !held.given && !held.was_given);
                 let is_there = self.truth.there().any(|held| held.is_for);
                 assert_eq!(self.queue.withdraw(self.store, |news| *news == time()).is_some(), held.is_some(), "{path:?}");
                 count(if held.is_some() {
@@ -319,7 +325,7 @@ impl Now<'_> {
                 self.truth.takes(HOOK, &news, ALL, path);
             }
             Step::Shown { part } => {
-                let Some((by, upto)) = self.truth.goes else { return };
+                let Some((by, _, upto)) = self.truth.goes else { return };
                 let first = self.truth.there().next().expect("something is on its way").seq;
                 let upto = if part { first } else { upto };
                 self.queue.seen(self.store, &by, Count::new(upto).unwrap()).unwrap();
@@ -329,7 +335,7 @@ impl Now<'_> {
             }
             Step::Breaks { shown } => {
                 self.queue.broke(&0, LATER);
-                if let Some((by, upto)) = self.truth.goes.take() {
+                if let Some((by, _, upto)) = self.truth.goes.take() {
                     self.queue.broke(&by, LATER);
                     (self.truth.rests, self.truth.late) = (true, shown.then_some((by, upto)));
                 }
@@ -372,20 +378,21 @@ impl Now<'_> {
         }
     }
 }
-/// The next run of the core. Whether something got another number: it comes before what was given since.
+/// The next run of the core. Whether something got another number: the run before couldn't read it.
 fn restarts(queue: &mut Queue<By>, store: &mut Store, truth: &mut Truth) -> bool {
     let (last, before) = queue.numbers();
-    *queue = Queue::again(last, before, store);
+    *queue = Queue::again(last, before, &store.missed.clone(), store);
+    store.missed = store.unread.clone();
     (truth.goes, truth.knows, truth.rests, truth.waits) = (None, None, false, None);
-    let shown = truth.said.iter().copied().max().unwrap_or_default();
-    let given = truth.there().filter(|held| held.given).map(|held| held.seq).max().unwrap_or_default().max(shown);
-    let mut late: Vec<_> = truth.held.extract_if(.., |held| !held.unread && held.seq < if held.given { shown } else { given }).collect();
+    let mut late: Vec<_> = truth.held.extract_if(.., |held| held.missed && !held.unread).collect();
     for held in &mut late {
         truth.last += 1;
+        held.was_given |= held.given;
         (held.seq, held.given) = (truth.last, false);
     }
     let any = !late.is_empty();
     truth.held.extend(late);
+    truth.held.iter_mut().for_each(|held| held.missed = held.unread);
     any
 }
 /// Whatever has happened: a number that it was never given changes nothing, and a core that can read all of it tells everything that wasn't
@@ -523,6 +530,24 @@ fn whatever_goes_is_as_large_as_there_is_room() {
     }
 }
 
+/// Another one has confirmed all that somebody had, and they have more by now. What they still say of the first batch doesn't end the second.
+#[test]
+fn a_late_word_of_an_older_batch_lets_the_newer_one_go_on() {
+    let (mut queue, mut store) = (Queue::<By>::default(), Store::default());
+    let count = |n| Count::new(n).unwrap();
+    for (n, others) in [(1, true), (2, false)] {
+        queue.happened(&mut store, Wall::at(0), mail(false), false);
+        assert_eq!(numbers(&queue.notice(&mut store, false, SENT, ALL).unwrap()), [n]);
+        if others {
+            queue.seen(&mut store, &ANOTHER, count(n)).unwrap();
+            assert!(!queue.is_under_way(), "nothing is left of it");
+        }
+    }
+    for (upto, goes_on) in [(1, true), (1, true), (2, false)] {
+        queue.seen(&mut store, &SENT, count(upto)).unwrap();
+        assert_eq!(queue.is_under_way(), goes_on, "{upto}");
+    }
+}
 /// One more than there is room for: the oldest goes that owes nobody anything, and it is said how many did. Nothing that somebody wants goes,
 /// nor what somebody was given.
 #[test]

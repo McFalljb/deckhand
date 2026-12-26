@@ -32,7 +32,7 @@ use deckhand_protocol::{
     id::{AgentId, TaskId},
     limits::MATCHED_MAX,
     message::{CoreMessage, NewsMessage, NewsSeen},
-    news::{NeverGiven, Piece, Pieces, Queue, wakes},
+    news::{NeverGiven, Piece, Pieces, Queue, WAITING_MAX, wakes},
     number::Count,
 };
 use serde::{Deserialize, Serialize};
@@ -61,11 +61,14 @@ pub(super) enum By {
 }
 /// The numbers of the last piece that there was, and of the last one for a conversation that is over. It stays as long as the agent, also
 /// when there is nothing to tell: so no number is used twice.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Numbers {
     last: Count,
     #[serde(default)]
     before: Count,
+    /// The pieces that this run can't read, the newest `WAITING_MAX` of them. The next one that can has to know.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    missed: BTreeSet<Count>,
 }
 /// So long nobody is told again of what they couldn't show: else both would go round in a circle.
 const REST: Duration = Duration::from_secs(5);
@@ -217,9 +220,9 @@ pub(super) fn changes<T>(cx: &mut Cx<'_>, agent: AgentId, change: impl FnOnce(&m
     let came = change(&mut queue, &mut its);
     its.tidy();
     let (last, before) = queue.numbers();
-    let numbers = Numbers { last, before };
-    if all.told.get(&agent).copied().unwrap_or_default() != numbers {
-        all.told.insert(agent, numbers);
+    let was = all.told.get(&agent).cloned().unwrap_or_default();
+    if (was.last, was.before) != (last, before) {
+        all.told.insert(agent, Numbers { last, before, ..was });
     }
     if all.queues.get(&agent) != Some(&queue) {
         all.queues.insert(agent, queue);
@@ -323,9 +326,18 @@ pub(super) fn start(cx: &mut Cx<'_>) {
     let unread: BTreeSet<_> = its.told.unread().collect();
     let all: Vec<_> = its.doing.iter().map(|(agent, _)| *agent).filter(|agent| !unread.contains(agent)).collect();
     for agent in all {
-        let Numbers { last, before } = cx.model.activity.told.get(&agent).copied().unwrap_or_default();
+        let Numbers { last, before, missed } = cx.model.activity.told.get(&agent).cloned().unwrap_or_default();
         comes(cx, agent);
-        changes(cx, agent, |queue, its| *queue = Queue::again(last, before, its));
+        changes(cx, agent, |queue, its| *queue = Queue::again(last, before, &missed, its));
+        let its = &mut cx.model.activity;
+        let mut misses: BTreeSet<_> = its.news.unread().filter(|(of, _)| *of == agent).map(|(_, seq)| seq).collect();
+        while misses.len() > WAITING_MAX {
+            misses.pop_first();
+        }
+        if misses != missed {
+            let was = its.told.get(&agent).cloned().unwrap_or_default();
+            its.told.insert(agent, Numbers { missed: misses, ..was });
+        }
     }
 }
 pub(super) fn check(model: &Model) {
@@ -334,7 +346,8 @@ pub(super) fn check(model: &Model) {
         assert_eq!(queue.check(its.news_of(*agent)), Ok(()), "{agent}");
         assert_eq!(queue.waits(), its.waits.get(&Reader::Agent(*agent)).map(|open| open.request), "{agent} waits, or doesn't");
         assert!(its.doing.get(agent).is_some(), "{agent} is gone, and there is something to tell it");
-        let Numbers { last, before } = its.told.get(agent).copied().unwrap_or_default();
+        let Numbers { last, before, missed } = its.told.get(agent).cloned().unwrap_or_default();
+        assert!(missed.len() <= WAITING_MAX, "{agent}: more is written down than can wait");
         assert_eq!((last, before), queue.numbers(), "the store counts otherwise for {agent}");
     }
     let is_there = |agent: &AgentId| its.queues.get(agent).is_some();

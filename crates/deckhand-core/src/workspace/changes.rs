@@ -367,11 +367,7 @@ impl Step for HasRead {
         Ok(deckhand_protocol::command::desk::Done {}.into())
     }
 }
-impl Unasked for HasRead {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for HasRead {}
 fn has_read(cx: &mut Cx<'_>, look: &HasRead, came: Result<List, Refusal>) {
     let top = &look.top;
     let (is_looked_at, is_acting) = (diff::is_looked_at(cx.model, top), is_acting(cx, top));

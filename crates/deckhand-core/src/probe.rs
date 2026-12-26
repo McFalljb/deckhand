@@ -124,8 +124,8 @@ impl Domain for Probe {
     fn next(model: &Model, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
         model.probe.rows.get(&"due".into()).map(|_| now.mono)
     }
-    fn keeps_awake(&self, _: crate::engine::Now) -> bool {
-        self.row("awake").is_some()
+    fn keeps_awake(model: &Model, _: crate::engine::Now) -> bool {
+        model.probe.row("awake").is_some()
     }
     fn due(cx: &mut Cx<'_>) {
         if let Some(script) = cx.model.probe.rows.remove(&"due".into()) {
@@ -436,9 +436,6 @@ impl Step for Part {
     }
 }
 impl Unasked for Part {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
     fn is_for(&self) -> Option<on::EndOf> {
         Some(on::EndOf::of::<String>(&self.0))
     }

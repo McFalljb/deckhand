@@ -60,11 +60,7 @@ impl Step for IsAway {
         Ok(Done {}.into())
     }
 }
-impl Unasked for IsAway {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for IsAway {}
 #[test]
 fn a_domains_work_runs_on_both() {
     let disk = Disk::default();

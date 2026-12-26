@@ -720,7 +720,14 @@ impl Desk {
     }
     pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
-        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
+        let mut desk = Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup };
+        desk.finds_copies();
+        desk
+    }
+    /// Each core reads first of all which copies of unsaved text there are (`docs`). No other test is to wait for that.
+    fn finds_copies(&mut self) {
+        self.works("Scans(Place");
+        self.turns = 0;
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -756,6 +763,7 @@ impl Desk {
         }
         self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
+        self.finds_copies();
     }
     /// What the core holds of itself, and what the world saw it do: nobody is ever told that such a request never ran.
     fn check(&self) {

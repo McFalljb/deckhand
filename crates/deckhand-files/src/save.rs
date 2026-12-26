@@ -9,7 +9,7 @@
 //! through a handle it opened before the save: it has the old file open.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{File, Metadata},
     io::{self, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -210,14 +210,20 @@ const END: &str = ".tmp";
 ///
 /// `path` is the file itself, not a link to it. In a folder that can't be read there seem to be none.
 pub fn left_beside(path: &Path) -> Vec<PathBuf> {
-    let is_one = |its: &OsStr| {
-        let end = its.as_bytes().last_chunk::<{ MIDDLE.len() + 16 + END.len() }>().and_then(|end| str::from_utf8(end).ok());
-        let is_end = |end: &str| end.strip_prefix(MIDDLE).and_then(|end| end.strip_suffix(END)).is_some_and(|number| is_nonce(number.as_bytes()));
-        path.file_name().zip(end).is_some_and(|(name, end)| is_end(end) && name_beside(name, START, end) == its)
-    };
+    let is_one = |its: &OsStr| path.file_name().is_some_and(|name| is_left_of(name, its));
     let mut left: Vec<_> = std::fs::read_dir(folder_of(path)).into_iter().flatten().flatten().filter(|entry| is_one(&entry.file_name())).map(|entry| entry.path()).collect();
     left.sort();
     left
+}
+/// Whether a save of a file with this name left something with that one.
+pub fn is_left_of(name: &OsStr, its: &OsStr) -> bool {
+    let end = its.as_bytes().last_chunk::<{ MIDDLE.len() + 16 + END.len() }>().and_then(|end| str::from_utf8(end).ok());
+    let is_end = |end: &str| end.strip_prefix(MIDDLE).and_then(|end| end.strip_suffix(END)).is_some_and(|number| is_nonce(number.as_bytes()));
+    end.is_some_and(|end| is_end(end) && name_beside(name, START, end) == its)
+}
+/// All of those come after this in the order of the names, and right after it: for whoever goes through a folder by its names.
+pub fn before_left_of(name: &OsStr) -> OsString {
+    name_beside(name, START, &format!("{MIDDLE}{}{END}", "0".repeat(16)))
 }
 
 /// Has the disk keep what was put at `beside`. Its own program may not have waited for the text.

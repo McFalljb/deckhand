@@ -1541,11 +1541,14 @@ export type DocChange = { at: Count, delete: Count, insert: string, };
  */
 export type DocClose = { doc: DocId, which: OrAll<OneTab>, losing?: Count, };
 /**
- * `closed`: the core doesn't have it any more.
+ * `closed`: the core doesn't have it any more. `why` it does although its text is saved and nobody else has it open.
  */
-export type DocCloseReply = { closed: boolean, };
+export type DocCloseReply = { closed: boolean, why?: Line, };
 export type DocCompare = { doc: DocId, with: CompareWith, };
-export type DocCompareReply = { with: CompareWith, text: Streamed, };
+/**
+ * `rev`: the document's, when the other text was read.
+ */
+export type DocCompareReply = { with: CompareWith, rev: Count, text: Streamed, };
 /**
  * The user's decision about one unsaved document, for the revision they saw. If the text changed since,
  * it doesn't count, and they are asked again.

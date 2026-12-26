@@ -368,6 +368,7 @@ fn what_is_private_is_told_by_name_and_place() {
         home.join(".ssh/config"),
         data.join("control-token"),
         data.join("recovery/a.md"),
+        data.join("v2/recovery/0123456789abcdef-1.txt"),
     ] {
         assert!(credentials.is_private(&path), "{}", path.display());
     }

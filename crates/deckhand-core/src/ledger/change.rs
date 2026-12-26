@@ -288,9 +288,6 @@ struct GoingBack(ChangeId);
 struct Clearing(Vec<String>);
 
 impl Unasked for Preparing {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
     fn is_for(&self) -> Option<on::EndOf> {
         Some(on::EndOf::of::<ChangeId>(&self.0))
     }
@@ -427,9 +424,6 @@ fn is_over(cx: &mut Cx<'_>, id: ChangeId) {
     cx.end_of(&id, &Ok(id));
 }
 impl Unasked for Acting {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
     fn is_for(&self) -> Option<on::EndOf> {
         Some(on::EndOf::of::<ChangeId>(&self.order.change))
     }
@@ -535,11 +529,7 @@ fn goes_back(cx: &mut Cx<'_>, id: ChangeId, why: Refusal) {
         wakes(cx, Due::Back(id), BACK_AGAIN);
     }
 }
-impl Unasked for GoingBack {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for GoingBack {}
 impl Step for GoingBack {
     type Came = Vec<(u32, NotBack)>;
     type Reply = Done;
@@ -671,11 +661,7 @@ fn clears(cx: &mut Cx<'_>) {
         wakes(cx, Due::Clear, BACK_AGAIN);
     }
 }
-impl Unasked for Clearing {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for Clearing {}
 impl Step for Clearing {
     type Came = Vec<bool>;
     type Reply = Done;

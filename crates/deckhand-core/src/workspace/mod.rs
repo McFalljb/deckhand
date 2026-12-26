@@ -122,6 +122,8 @@ state! {
         looks: Live<Option<DeviceId>, tree::Looks>,
         /// Seen: what is in each folder that is open in a tree that somebody shows, as it is written there.
         listings: Live<Place, Arc<listing::Listing>>,
+        /// Told: the folders of the files that are open as documents.
+        followed: Live<(), BTreeSet<Place>>,
         /// Those of them where somebody looks just now.
         sent: Live<Place, tree::Sent>,
         /// What each of them filters their tree by, or searches for in it, and what was found.
@@ -229,7 +231,7 @@ pub enum News {
     /// Something else stands for some project than before (`main_of`), or somebody can tell now, or nobody can any more. `went`: from where
     /// to where what stood for itself went. Whoever keeps such a place goes along.
     Stands { went: Vec<(Place, Place)> },
-    /// Something may have changed right in these folders, which somebody shows. It is only a hint.
+    /// Something may have changed right in these folders, which somebody shows, or has a document of open. It is only a hint.
     OnDisk(Vec<Place>),
 }
 impl Domain for Workspace {
@@ -353,9 +355,18 @@ fn changed_in(cx: &mut Cx<'_>, folders: &BTreeSet<Place>) {
         cx.tell(News::OnDisk(told));
     }
 }
+/// The folders of all files that are open as documents, in place of those before: `News::OnDisk` tells of them, too.
+pub fn follows(cx: &mut Cx<'_>, folders: BTreeSet<Place>) {
+    if cx.model.workspace.followed.get(&()).map_or(folders.is_empty(), |before| *before == folders) {
+        return;
+    }
+    cx.model.workspace.followed.insert((), folders);
+    cx.watches(watched(cx.model));
+}
 /// The folders of which somebody has to hear when something changes right in them.
 fn watched(model: &Model) -> BTreeSet<Place> {
     let mut all = tree::shown(model);
+    all.extend(model.workspace.followed.iter().flat_map(|(_, folders)| folders.clone()));
     all.extend(changes::watched(model));
     all
 }

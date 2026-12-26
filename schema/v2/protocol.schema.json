@@ -21090,10 +21090,20 @@
       "type": "object"
     },
     "DocCloseReply": {
-      "description": "`closed`: the core doesn't have it any more.",
+      "description": "`closed`: the core doesn't have it any more. `why` it does although its text is saved and nobody else has it open.",
       "properties": {
         "closed": {
           "type": "boolean"
+        },
+        "why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -21118,7 +21128,11 @@
       "type": "object"
     },
     "DocCompareReply": {
+      "description": "`rev`: the document's, when the other text was read.",
       "properties": {
+        "rev": {
+          "$ref": "#/$defs/Count"
+        },
         "text": {
           "$ref": "#/$defs/Streamed"
         },
@@ -21128,6 +21142,7 @@
       },
       "required": [
         "with",
+        "rev",
         "text"
       ],
       "type": "object"

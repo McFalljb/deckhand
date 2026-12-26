@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Errno, Id, Over, ReadError, Saved, Sync, Thing};
+use super::{Errno, Id, Over, ReadError, Saved, SignIn, Sync, Thing};
 
 /// A folder that is open stays the same one, whatever has its name by then, and no name in it is
 /// followed if it is a link. Opening one asks nothing of it: only reading its names needs the permission to read.
@@ -74,6 +74,8 @@ pub trait Drive {
 
     /// Whether a path is a sign-in's, or that of a key or another secret ([`crate::credentials`]), whatever is there.
     fn is_secret(&self, path: &Path) -> bool;
+    /// How secret what is there is by its name alone.
+    fn class(&self, path: &Path) -> SignIn;
     /// A name that nothing here has.
     fn nonce(&mut self) -> String;
     /// The user's day and hour, as `2026-12-24T18:30:00`.

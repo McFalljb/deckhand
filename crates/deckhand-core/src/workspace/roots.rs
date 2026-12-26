@@ -13,6 +13,8 @@ use deckhand_protocol::{
     policy::Reach,
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::{Held, Workspace, git};
 use crate::{
     engine::io::files::{Files, Found, Kind, Last, SignIn},
@@ -235,7 +237,7 @@ pub fn reach(model: &Model, who: &Caller, place: &Place, what: For) -> Result<Re
     })
 }
 /// What somebody opened at a place, for as long as others can ask for it: its name says neither.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Opened {
     pub real: Place,
     pub sign_in: SignIn,

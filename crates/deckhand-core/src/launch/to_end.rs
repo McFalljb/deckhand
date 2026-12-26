@@ -279,8 +279,4 @@ impl Step for Ended {
         Ok(Done {}.into())
     }
 }
-impl Unasked for Ended {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for Ended {}

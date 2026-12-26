@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Acts, At, DEPTH_MAX, Drive, Errno, Gate, Hitch, Kind, Open, Thing};
+use super::{Acts, At, DEPTH_MAX, Drive, Errno, Gate, Hitch, Kind, Open, SignIn, Thing};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Found {
@@ -103,6 +103,10 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// Whether nobody here remembers what it says: a sign-in, a key, or what is in a folder of secrets under the home folder.
     pub fn is_secret(&self, path: &Path) -> bool {
         self.drive.is_secret(path)
+    }
+    /// How secret what is there is by its name alone: something that a link leads to has two.
+    pub fn class(&self, path: &Path) -> SignIn {
+        self.drive.class(path)
     }
     /// Whether two names in this folder that differ only in their case are one.
     pub fn ignores_case(&mut self, folder: &Path) -> Result<bool, Errno> {

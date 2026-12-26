@@ -83,7 +83,9 @@ impl From<GivenUp> for Refusal {
 pub trait Unasked: Step {
     /// Whether it is still wanted, asked just before it leaves: at once, or when it gets its place. If not, it never starts.
     /// (For a request, its `about` is asked instead.)
-    fn still(&self, cx: &Cx<'_>) -> bool;
+    fn still(&self, _: &Cx<'_>) -> bool {
+        true
+    }
     /// It is a part of what somebody waits for the end of (`on::end_of`), and only for them: whatever is asked of a request before
     /// anything of its own leaves is asked of theirs, too. If nobody waits any more, or they may not have it any more, it never
     /// starts.

@@ -798,11 +798,7 @@ impl Step for Searched {
         Ok(Done {}.into())
     }
 }
-impl Unasked for Searched {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for Searched {}
 
 #[test]
 fn a_search_waits_for_one_step_and_hears_how_far_it_is() {

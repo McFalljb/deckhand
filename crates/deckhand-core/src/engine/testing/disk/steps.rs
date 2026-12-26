@@ -67,7 +67,10 @@ impl Steps {
         self.0.borrow_mut().is_cancelled = is_cancelled;
     }
     pub(super) fn kill(&self) -> ! {
-        self.0.borrow_mut().done = None;
+        {
+            let counted = &mut *self.0.borrow_mut();
+            (counted.done, counted.lives) = (None, None);
+        }
         resume_unwind(Box::new(Killed))
     }
 }

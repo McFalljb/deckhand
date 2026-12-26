@@ -4,14 +4,12 @@
 
 mod changes;
 
-use deckhand_protocol::{id::TabId, view::FileTreeView};
+use deckhand_protocol::id::TabId;
 
 use crate::{
     engine::{Cx, command::stubs},
     model::{self, Domain, rows::state},
-    sessions,
-    views::See,
-    workspace,
+    sessions, workspace,
 };
 
 state! {
@@ -31,11 +29,6 @@ impl Domain for Viewer {
             }
         }
     }
-}
-
-/// The change that is looked at.
-pub fn in_file_tree(see: &See<'_>, view: &mut FileTreeView) {
-    workspace::changes_in_file_tree(see, view);
 }
 
 stubs! {

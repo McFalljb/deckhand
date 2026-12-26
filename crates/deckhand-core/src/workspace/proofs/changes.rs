@@ -13,7 +13,7 @@ use deckhand_protocol::{
         },
     },
     id::ClientId,
-    view::{DiffView, FileTreeView},
+    view::{DiffView, FileTreeView, ViewName},
 };
 
 use super::{super::Does, *};
@@ -28,6 +28,10 @@ pub struct Machine {
 }
 impl Machine {
     pub fn new(sets_up: impl FnOnce(&Self)) -> Self {
+        Self::with_project("w/site", sets_up)
+    }
+    /// The project is this folder of the repository.
+    fn with_project(project: &str, sets_up: impl FnOnce(&Self)) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
         fs::create_dir_all(root.join(&HOME[1..])).unwrap();
@@ -43,14 +47,20 @@ impl Machine {
         it.is_there_again();
         it.git("w/site", &["init", "-q"]);
         sets_up(&it);
-        it.project("w/site");
+        it.project(project);
         it
     }
     /// A core that has just begun knows the user's shell, and has a window.
     pub fn is_there_again(&mut self) {
         let git = users_git(&self.root.join(&HOME[1..]), &std::env::var("PATH").unwrap(), &[]);
         self.desk.does(|cx| crate::launch::users_environment(cx, (**git.env()).clone()));
-        self.window = Some(self.desk.window());
+        self.window = Some(self.shows());
+    }
+    /// A window with the file panel open.
+    fn shows(&mut self) -> Someone {
+        let mut window = self.desk.window();
+        self.desk.watch(&mut window, &[ViewName::Confirmations, ViewName::FileTree]);
+        window
     }
     /// It is one, and so is a session's folder.
     pub fn project(&mut self, folder: &str) {
@@ -152,7 +162,7 @@ impl Machine {
         finished.expect("it is over").read::<ChangesDiscard>()
     }
     fn window(&mut self) -> Someone {
-        self.window.take().unwrap_or_else(|| self.desk.window())
+        self.window.take().unwrap_or_else(|| self.shows())
     }
     fn settles(&mut self) {
         self.works();
@@ -499,8 +509,18 @@ fn one_thing_is_done_at_a_time_and_a_commit_runs_the_users_hooks() {
         let hook = it.root.join("w/site/.git/hooks/commit-msg");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
         fs::write(&hook, "#!/bin/sh\ngrep -q good \"$1\" || { echo 'the hook says no' >&2; exit 1; }\n").unwrap();
-        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // (a program of the user's own, by the `PATH` of their shell)
+        let (first, tool) = (hook.with_file_name("pre-commit"), it.root.join("bin/users-linter"));
+        fs::create_dir(tool.parent().unwrap()).unwrap();
+        fs::write(&first, "#!/bin/sh\nexec users-linter\n").unwrap();
+        fs::write(&tool, format!("#!/bin/sh\necho linted >> '{}'\n", it.root.join("linted").display())).unwrap();
+        for file in [&hook, &first, &tool] {
+            fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
     });
+    let path = format!("{}:{}", it.root.join("bin").display(), std::env::var("PATH").unwrap());
+    let git = users_git(&it.root.join(&HOME[1..]), &path, &[]);
+    it.desk.does(|cx| crate::launch::users_environment(cx, (**git.env()).clone()));
     let tab = it.opens(None);
     let commit = |message: &str| ChangesCommit { tab, message: deckhand_protocol::text::Text::new(message).unwrap() };
     assert_eq!(it.does(commit("good")).unwrap_err().code(), ErrorCode::NotNow);
@@ -521,6 +541,7 @@ fn one_thing_is_done_at_a_time_and_a_commit_runs_the_users_hooks() {
     assert_eq!((head(&it).trim(), it.does(commit("  \n")).unwrap_err().code()), ("first", ErrorCode::BadArguments));
     it.does(commit("good\n\nwith more")).unwrap();
     assert_eq!((head(&it).trim(), it.rows(tab)), ("good", vec!["Untracked b.txt +1 -0".to_string()]));
+    assert_eq!(fs::read_to_string(it.root.join("linted")).unwrap(), "linted\nlinted\n");
 }
 /// v1's `changes_commit_timeout…`. (That the hooks end with it, and that the lock stays, is in `deckhand-files`.)
 #[test]
@@ -531,7 +552,9 @@ fn a_commit_that_was_ended_says_what_is_there_now() {
         let did = Did { ran: answers::ran(end, "running the tests\n"), left: lock() };
         super::super::stage::came_of(Committed { head, did }).map_err(|why| (why.code(), why.message().to_owned()))
     };
-    assert_eq!(says(Head::New("c".into()), End::TimeUp), Ok(()));
+    assert_eq!(says(Head::New("c".into()), End::Code(0)), Ok(()));
+    let (_, words) = says(Head::New("c".into()), End::TimeUp).unwrap_err();
+    assert!(words.contains("The commit is made") && words.contains("took too long"), "{words}");
     let (code, words) = says(Head::AsBefore, End::TimeUp).unwrap_err();
     assert!(code == ErrorCode::Timeout && words.contains("Nothing was committed") && words.contains("running the tests") && words.contains("index.lock"), "{words}");
     assert_eq!(says(Head::AsBefore, End::Code(0)).unwrap_err().0, ErrorCode::ProgramFailed);
@@ -611,6 +634,19 @@ fn what_changes_on_the_disk_is_read_once_and_only_for_whoever_looks() {
     let times = reads(&mut it);
     assert!((1..=4).contains(&times), "{times} (3 s, at most one look in 1.5 s, each with a diff)");
     assert_eq!(it.sees(None).0, ["Modified a.txt +1 -1"]);
+    let watched = |it: &Machine| super::super::changes::watched(it.desk.model()).into_iter().collect::<Vec<_>>();
+    assert_eq!(watched(&it), [it.at("w/site"), it.at("w/site/.git")]);
+    // With the panel closed nothing is read, and once it is open again all is as it is then
+    let mut window = it.window();
+    it.desk.watch(&mut window, &[ViewName::Confirmations]);
+    it.window = Some(window);
+    it.put("a.txt", "b\nc\n");
+    assert_eq!((reads(&mut it), watched(&it)), (0, vec![]));
+    let mut window = it.window();
+    it.desk.watch(&mut window, &[ViewName::Confirmations, ViewName::FileTree]);
+    it.window = Some(window);
+    it.settles();
+    assert_eq!(it.sees(None).0, ["Modified a.txt +2 -1"]);
     // Whoever is gone for good looks at nothing, nor does whoever closed the tab
     let window = it.window();
     it.desk.is_needed();
@@ -702,8 +738,239 @@ fn a_submodule_is_a_change_of_its_own() {
     it.git("w/site/sub", &["add", "."]);
     it.git("w/site/sub", &["commit", "-qm", "more"]);
     it.list(tab);
+    assert!(it.diff(tab, &is("sub", GitState::Modified), false).contains("+Subproject commit"));
     it.does(stage(tab, "sub", GitState::Modified)).unwrap();
     assert_eq!(it.git("w/site", &["diff", "--cached", "--name-only"]), "sub\n");
     let discard = ChangesDiscard { tab, file: is("sub", GitState::Modified), trash: Some(true) };
     assert_eq!(it.does(discard).unwrap_err().code(), ErrorCode::NotNow);
+    // Of a broken list of them only that is missing, which are some
+    it.put(".gitmodules", "[broken\n");
+    assert!(it.rows(tab).iter().any(|row| row.starts_with("Modified .gitmodules")));
+}
+
+/// v1's `diff_hunk_command…`: only what is a text on both sides has parts, and of a diff that is cut only those that are shown.
+#[test]
+fn a_part_is_only_offered_where_there_is_one() {
+    let long = |word: &str| (0..9000).map(|n| if n % 3000 == 1 { format!("{word}\n") } else { format!("a line of the long one, number {n}\n") }).collect::<String>();
+    let mut it = Machine::new(|it| {
+        it.put("kind.txt", "a file\n");
+        it.put("gone.txt", lines(&[]));
+        it.put("long.txt", long("old"));
+        it.put("line.txt", "short\n");
+        it.commits("first");
+        fs::remove_file(it.root.join("w/site/kind.txt")).unwrap();
+        std::os::unix::fs::symlink("gone.txt", it.root.join("w/site/kind.txt")).unwrap();
+        it.put("gone.txt", lines(&[(2, "TWO"), (18, "EIGHTEEN")]));
+        it.git("w/site", &["add", "gone.txt"]);
+        fs::remove_file(it.root.join("w/site/gone.txt")).unwrap();
+        it.put("long.txt", long(&"new ".repeat(30_000)));
+        it.put("line.txt", "x".repeat(300_000));
+    });
+    let tab = it.opens(None);
+    let hunk = |text: &str, line: &str| Some(hunk_of(text, line));
+    let text = it.diff(tab, &is("kind.txt", GitState::Modified), false);
+    assert_eq!(it.does(ChangesStage { hunk: hunk(&text, "-a file"), ..stage(tab, "kind.txt", GitState::Modified) }).unwrap_err().code(), ErrorCode::NotNow);
+
+    // Two parts are staged, and the file is gone: one comes out, and the other stays
+    let state = it.list(tab).files.into_iter().find(|row| row.file.path == "gone.txt").unwrap().file.state;
+    let text = it.diff(tab, &is("gone.txt", state), true);
+    it.does(ChangesUnstage { hunk: hunk(&text, "+TWO"), ..unstage(tab, "gone.txt", state) }).unwrap();
+    let left = it.git("w/site", &["diff", "--cached", "-U0", "--", "gone.txt"]);
+    assert!(left.contains("+EIGHTEEN") && !left.contains("+TWO"), "{left}");
+
+    // The first two of three have room
+    let file = is("long.txt", GitState::Modified);
+    let text = it.diff(tab, &file, false);
+    let DiffView { note, .. } = it.sees(None).2;
+    assert_eq!(text.lines().filter(|line| line.starts_with("@@")).count(), 2);
+    assert!(text.ends_with('\n') && text.len() <= 256 << 10 && note.unwrap().as_str().contains("only the beginning"));
+    let last = text.lines().rfind(|line| line.starts_with("@@")).map(|line| Line::new(line).unwrap());
+    it.does(ChangesStage { hunk: last, ..stage(tab, "long.txt", GitState::Modified) }).unwrap();
+    assert_eq!(it.git("w/site", &["diff", "--cached", "--numstat", "--", "long.txt"]), "1\t1\tlong.txt\n");
+    // Of one that has no room at all some is shown
+    let text = it.diff(tab, &is("line.txt", GitState::Modified), false);
+    assert!(text.starts_with("@@") && text.len() <= 256 << 10 && it.sees(None).2.note.is_some());
+}
+
+/// The core is killed at each step of what else it does by git. No file is another then, and what isn't done yet can be done.
+#[test]
+fn what_breaks_off_can_be_done_again() {
+    let files = || [lines(&[(2, "TWO"), (18, "EIGHTEEN")]), "b, staged\n".to_owned()];
+    let staged = |it: &Machine| it.git("w/site", &["diff", "--cached", "-U0"]);
+    let hunk = |it: &mut Machine, tab| {
+        let text = it.diff(tab, &is("a.txt", GitState::Modified), false);
+        Command::from(ChangesStage { hunk: Some(hunk_of(&text, "+TWO")), ..stage(tab, "a.txt", GitState::Modified) })
+    };
+    type Asks<'a> = &'a dyn Fn(&mut Machine, TabId) -> Command;
+    type IsDone<'a> = &'a dyn Fn(&Machine) -> bool;
+    let all: [(&str, Asks<'_>, IsDone<'_>); 4] = [
+        ("Stages", &|_, tab| stage(tab, "a.txt", GitState::Modified).into(), &|it| staged(it).contains("+EIGHTEEN")),
+        ("Stages", &hunk, &|it| staged(it).contains("+TWO") && !staged(it).contains("+EIGHTEEN")),
+        ("Stages", &|_, tab| unstage(tab, "b.txt", GitState::Added).into(), &|it| staged(it).is_empty()),
+        ("Commits", &|_, tab| ChangesCommit { tab, message: deckhand_protocol::text::Text::new("next").unwrap() }.into(), &|it| {
+            staged(it).is_empty() && it.git("w/site", &["log", "--format=%s"]) == "next\nfirst\n"
+        }),
+    ];
+    for (n, (work, asks, is_done)) in all.into_iter().enumerate() {
+        for after in 0.. {
+            let mut it = Machine::new(|it| {
+                it.put("a.txt", lines(&[]));
+                it.commits("first");
+                it.put("b.txt", "b, staged\n");
+                it.git("w/site", &["add", "b.txt"]);
+                it.put("a.txt", &files()[0]);
+            });
+            let tab = it.opens(None);
+            let (cores, steps, command) = (it.desk.cores(), it.steps(), asks(&mut it, tab));
+            it.asks_only(command);
+            steps.dies_in_all(after);
+            it.desk.works(work);
+            steps.forget();
+            let is_over = it.desk.cores() == cores;
+            assert_eq!(["a.txt", "b.txt"].map(|path| fs::read_to_string(it.root.join("w/site").join(path)).unwrap()), files(), "{n} after {after}");
+            if !is_over {
+                it.is_there_again();
+                it.list(tab);
+                if !is_done(&it) {
+                    let command = asks(&mut it, tab);
+                    it.asks_only(command);
+                    it.works();
+                }
+            }
+            assert!(is_done(&it), "{n} after {after}: {}", staged(&it));
+            if is_over {
+                assert!(after > 1, "{n}: it has steps");
+                break;
+            }
+        }
+    }
+}
+
+// ---- what a review found
+
+/// Also of one that was a secret by its old name.
+#[test]
+fn browser_changes_list_hides_secret_file_names() {
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.put(".env", "KEY=not-real\n");
+        it.commits("first");
+        it.put("a.txt", "b\n");
+        it.put(".env.local", "OTHER=not-real\n");
+        it.git("w/site", &["mv", ".env", "plain.txt"]);
+    });
+    let tab = it.opens(None);
+    let mut page = it.desk.browser();
+    let reply = it.asks(&mut page, ChangesList { tab: Some(tab), path: None }, true).unwrap();
+    let names: Vec<_> = reply.files.iter().map(|r| r.file.path.as_str()).collect();
+    assert_eq!(names, ["a.txt"]);
+    assert!(reply.files.iter().all(|r| !r.credential && r.from.is_none()));
+}
+
+/// What a hook said is cut at any place, also in the middle of a password.
+#[test]
+fn cut_hook_output_never_leaks_split_secret_tail() {
+    use crate::engine::io::git::{Committed, Did, End, Head, Ran};
+    let tail = concat!("TOKEN_PART_AFTER_CUT_", "9876543210abcdef");
+    let ran = Ran { end: End::Code(1), said: format!("{tail}\n{}hook refused\n", "a test ran\n".repeat(500)).into_bytes(), cut: true };
+    let err = super::super::stage::came_of(Committed { head: Head::AsBefore, did: Did { ran, left: None } }).unwrap_err();
+    assert!(!err.message().contains(tail), "leaked cut prefix: {}", err.message());
+    assert!(err.message().contains("hook refused"), "{}", err.message());
+}
+
+/// A project can be a folder of a larger repository, such as a home folder that is one. A browser gets the project's part.
+#[test]
+fn browser_cannot_climb_above_project_into_ancestor_repo() {
+    let mut it = Machine::with_project("w/site/sub", |it| {
+        it.put("above.txt", "outside project\n");
+        it.put("sub/app.txt", "inside\n");
+        it.commits("first");
+        it.put("above.txt", "changed outside\n");
+        it.put("sub/app.txt", "changed inside\n");
+    });
+    let sub = it.at("w/site/sub");
+    let site = it.at("w/site");
+    let mut page = it.desk.browser();
+    it.desk.does(|cx| cx.show_folder(&sub));
+    let caller = it.desk.caller(&page).unwrap();
+    let handle = See { model: it.desk.model(), who: &caller, client: None }.file(&sub);
+    // Listing from a subfolder project whose git top is above the project must not expose above.txt or mint a handle for top.
+    let res = it.asks(&mut page, ChangesList { tab: None, path: Some(handle) }, true);
+    let reply = res.unwrap();
+    assert_eq!(reply.files.iter().map(|it| it.file.path.as_str()).collect::<Vec<_>>(), ["app.txt"]);
+    assert!(reply.problem.unwrap().as_str().contains("outside this folder"));
+    // Whoever sits here sees all, by its path from the top
+    let tab = it.opens(None);
+    assert_eq!(it.rows(tab), ["Modified above.txt +1 -1", "Modified sub/app.txt +1 -1"]);
+    // What the page names is the file that it was shown
+    let mut look = |path: &str| it.asks(&mut page, ChangesSelect { tab, change: SelectedChange { file: is(path, GitState::Modified), scope: ChangeScope::Uncommitted, staged: false } }, true);
+    assert!(look("app.txt").is_ok());
+    assert_eq!(look("above.txt").unwrap_err().code(), ErrorCode::Stale);
+    assert_eq!(it.desk.model().engine.handle(&site), None);
+}
+
+/// What is changed where Atlas works is for the user, and each agent sees what is changed in its own session.
+#[test]
+fn atlas_session_guarded_and_own_session_agent_can_list_changes() {
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.commits("first");
+        it.put("a.txt", "b\n");
+    });
+    let mut atlas_s = SessionId::here(1);
+    it.desk.does(|cx| {
+        // (the first number is of the session that the test has made by hand)
+        _ = cx.new_id::<deckhand_protocol::id::Session>();
+        atlas_s = crate::sessions::begin(cx, true)
+    });
+    let folder = it.at("w/site");
+    it.desk.does(|cx| super::super::works_in(cx, atlas_s, Some(OpenIn { folder: folder.clone(), project: None, alone: false })));
+    let mut agent = it.desk.agent(1, deckhand_protocol::policy::Level::Strict);
+    assert!(it.asks(&mut agent, ChangesOpen { session: Some(atlas_s), path: None }, true).is_err());
+    // Same Strict TabAgent in session 1 (with Git capability) must not fail OutOfReach on its own session.
+    let err = it.asks(&mut agent, ChangesList { tab: None, path: None }, true);
+    assert!(!matches!(&err, Err(r) if r.code() == ErrorCode::OutOfReach), "{err:?}");
+}
+
+/// A cancel ends git itself, and it isn't told as if it had taken too long.
+#[test]
+fn cancelling_running_commit_stops_worker_and_reports_honestly() {
+    use crate::engine::io::git::{Committed, Did, End, Head};
+    use deckhand_protocol::command::desk::RequestCancel;
+    let says = |end| {
+        let did = Did { ran: answers::ran(end, ""), left: None };
+        super::super::stage::came_of(Committed { head: Head::AsBefore, did }).unwrap_err().code()
+    };
+    assert_eq!(says(End::TimeUp), ErrorCode::Timeout);
+    assert_eq!(says(End::Stopped), ErrorCode::Cancelled);
+    assert_eq!(says(End::Signal(15)), ErrorCode::Interrupted);
+
+    let mut it = Machine::new(|it| {
+        it.put("a.txt", "a\n");
+        it.commits("first");
+        it.put("a.txt", "b\n");
+    });
+    let tab = it.opens(None);
+    it.does(stage(tab, "a.txt", GitState::Modified)).unwrap();
+    let mut window = it.window();
+    let req = it.desk.asks(&mut window, ChangesCommit { tab, message: deckhand_protocol::text::Text::new("msg").unwrap() });
+    it.desk.asks(&mut window, RequestCancel { request: req });
+    assert!(!it.desk.there.0.borrow().cancelled.is_empty(), "running git commit worker must be cancelled");
+}
+
+/// Only the new name is staged: at the old one there can be another file.
+#[test]
+fn staging_modified_rename_does_not_stage_untracked_file_at_old_name() {
+    let mut it = Machine::new(|it| {
+        it.put("old.txt", "one\ntwo\n");
+        it.commits("first");
+        it.git("w/site", &["mv", "old.txt", "new.txt"]);
+        it.put("new.txt", "one\nTWO\n");
+        it.put("old.txt", "unrelated brand new file\n");
+    });
+    let tab = it.opens(None);
+    it.does(stage(tab, "new.txt", GitState::Renamed)).unwrap();
+    let cached = it.git("w/site", &["diff", "--cached", "--name-status", "-M"]);
+    assert!(cached.contains("R") && cached.contains("new.txt"), "rename must remain staged: {cached}");
+    assert!(!cached.contains("A\told.txt"), "unrelated untracked old.txt must stay untracked: {cached}");
 }

@@ -8,17 +8,17 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use deckhand_files::secrets;
 use deckhand_protocol::{
+    caller::Caller,
     command::{
         desk::Done,
-        files::{ChangeScope, GitState, SelectedChange, Staged},
+        files::{ChangeScope, ChangedFile, GitState, SelectedChange, Staged},
     },
     error::{ErrorCode, Refusal},
     id::ClientId,
-    text::Line,
-    view::{DiffView, FileTreeView},
+    view::{DiffView, FileTreeView, ViewName},
 };
 
-use super::changes::{self, File, InCheckout, List};
+use super::changes::{self, File, InCheckout, List, Part};
 use crate::{
     engine::{
         Cx, Outcome, Step, Unasked, UnitNo,
@@ -27,10 +27,15 @@ use crate::{
             files::{Found, Kind, Last, Over},
             git::{AFTER, Ask, Git, Look, Repository},
         },
+        links::Link,
         on,
     },
     launch::{self, UsersGit},
-    model::place::Place,
+    model::{
+        Model,
+        place::{Place, Words},
+    },
+    views::See,
 };
 
 /// Of a larger one nothing is read, and so much of one is shown. (v1: `CHANGES_DIFF_BYTES_MAX`, `VIEW_DIFF_MAX`)
@@ -43,8 +48,7 @@ pub struct Chosen {
     pub of: InCheckout,
     /// The way to the file whose change it wants to see, until a list says which one that is.
     wish: Option<String>,
-    /// The client isn't at this machine.
-    is_elsewhere: bool,
+    who: Caller,
     change: Option<SelectedChange>,
     diff: Diff,
     /// When the newest reading of it began that isn't over.
@@ -57,7 +61,7 @@ pub struct Diff {
     pub raw: Arc<[u8]>,
     /// The same for somebody to read.
     text: Arc<str>,
-    note: Option<Line>,
+    note: Option<Words>,
 }
 /// (without the text: this ends in logs)
 impl fmt::Debug for Diff {
@@ -67,20 +71,33 @@ impl fmt::Debug for Diff {
 }
 impl Diff {
     fn says(note: &str) -> Self {
-        Self { note: Some(Line::cleaned(note)), ..Self::default() }
+        Self { note: Some(Words::new(note)), ..Self::default() }
     }
 }
 impl Chosen {
-    pub fn in_file_tree(&self, view: &mut FileTreeView) {
-        view.selected = self.change.clone();
+    pub fn in_file_tree(&self, see: &See<'_>, part: &Part, view: &mut FileTreeView) {
+        let own = |it: &SelectedChange| Some(SelectedChange { file: ChangedFile { path: part.own(&it.file.path)?.into(), state: it.file.state }, ..it.clone() });
         let Diff { text, note, .. } = &self.diff;
-        view.diff = self.change.as_ref().map(|_| DiffView { text: text.to_string(), loading: self.reads.is_some(), note: note.clone() });
+        view.selected = self.change.as_ref().and_then(own);
+        view.diff = view.selected.as_ref().map(|_| DiffView { text: text.to_string(), loading: self.reads.is_some(), note: note.as_ref().map(|note| see.line(note)) });
     }
 }
 
-/// Some client has this checkout's changes in front of it.
-pub fn is_looked_at(it: &super::Workspace, top: &Place) -> bool {
-    it.chosen.iter().any(|(_, chosen)| chosen.of.top == *top)
+/// Some client shows this checkout's changes now. One that is away, or has the panel closed, doesn't.
+pub fn is_looked_at(model: &Model, top: &Place) -> bool {
+    let shows = |link: &Link| link.views.contains(&ViewName::FileTree) && link.client().and_then(|client| model.workspace.chosen.get(&client)).is_some_and(|it| it.of.top == *top);
+    model.engine.links().any(|(_, link)| shows(link))
+}
+/// Somebody came, went, or shows something else than before: a choice goes with its client, and what is shown now is as it is now.
+pub fn settle(cx: &mut Cx<'_>) {
+    let here: Vec<_> = cx.model.engine.links().filter_map(|(_, link)| link.client()).collect();
+    cx.model.workspace.chosen.remove_each(|client, _| !here.contains(client));
+    let shown: Vec<_> = cx.model.workspace.chosen.iter().filter(|(_, it)| is_looked_at(cx.model, &it.of.top)).map(|(_, it)| it.of.clone()).collect();
+    for of in shown {
+        if !cx.model.workspace.changes.get(&of.top).is_some_and(|known| known.is_new(cx)) {
+            changes::want(cx, &of);
+        }
+    }
 }
 /// No tab shows this checkout's changes any more.
 pub fn let_go(cx: &mut Cx<'_>, top: &Place) {
@@ -88,26 +105,25 @@ pub fn let_go(cx: &mut Cx<'_>, top: &Place) {
 }
 /// This client has a checkout's changes in front of it from now on, and wants to see that of this file, or else the first one.
 pub fn looks_at(cx: &mut Cx<'_>, of: &InCheckout, file: Option<String>) {
+    // (what an agent opens is read, too: it asks for the list next)
+    changes::want(cx, of);
     let Some(client) = cx.client().filter(|_| cx.caller.is_user()) else { return };
     let is_there = cx.model.workspace.chosen.get(&client).is_some_and(|it| it.of.top == of.top);
     if !is_there || file.is_some() {
-        let is_elsewhere = cx.see().is_elsewhere();
-        cx.model.workspace.chosen.insert(client, Chosen { of: of.clone(), wish: file, is_elsewhere, change: None, diff: Diff::default(), reads: None });
+        cx.model.workspace.chosen.insert(client, Chosen { of: of.clone(), wish: file, who: cx.caller.clone(), change: None, diff: Diff::default(), reads: None });
     }
-    changes::want(cx, of);
 }
 /// The user chooses a change that is listed. (Their view has it before they have the answer.)
 pub fn select(cx: &mut Cx<'_>, of: &InCheckout, change: SelectedChange) -> Outcome<Done> {
     let client = cx.client().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Only a window or a browser shows a change."))?;
-    let (_, list) = changes::listed(cx.model, of)?;
-    let file = list.find(&change.file, change.scope).filter(|it| !(cx.see().is_elsewhere() && it.is_only_here()));
-    if file.is_none() {
+    let (part, (_, list)) = (Part::of(cx.model, cx.caller, of)?, changes::listed(cx.model, of)?);
+    let change = SelectedChange { file: part.meant(&change.file), ..change };
+    if list.find(&change.file, change.scope).is_none_or(|it| part.path(it).is_none()) {
         return Err(Refusal::new(ErrorCode::Stale, format!("{} isn't among the changes any more.", change.file.path)));
     }
     let is_same = |it: &Chosen| it.of == *of && it.change.as_ref() == Some(&change);
     if !cx.model.workspace.chosen.get(&client).is_some_and(is_same) {
-        let is_elsewhere = cx.see().is_elsewhere();
-        cx.model.workspace.chosen.insert(client, Chosen { of: of.clone(), wish: None, is_elsewhere, change: Some(change), diff: Diff::default(), reads: None });
+        cx.model.workspace.chosen.insert(client, Chosen { of: of.clone(), wish: None, who: cx.caller.clone(), change: Some(change), diff: Diff::default(), reads: None });
     }
     read(cx, client);
     Ok(Done {}.into())
@@ -117,27 +133,26 @@ pub fn follow(cx: &mut Cx<'_>, top: &Place) {
     let Some(list) = cx.model.workspace.changes.get(top).and_then(|known| known.list.clone()) else { return };
     let clients: Vec<_> = cx.model.workspace.chosen.iter().filter(|(_, it)| it.of.top == *top).map(|(client, _)| *client).collect();
     for client in clients {
+        let part = cx.model.workspace.chosen.get(&client).and_then(|it| Part::of(cx.model, &it.who, &it.of).ok());
         let chosen = cx.model.workspace.chosen.change(&client).expect("just seen");
-        let now = chosen.goes_to(&list);
-        if now != chosen.change {
-            let is_of_same_file = now.as_ref().zip(chosen.change.as_ref()).is_some_and(|(now, was)| now.file.path == was.file.path);
-            chosen.change = now;
-            if !is_of_same_file {
-                chosen.diff = Diff::default();
-            }
+        let now = part.and_then(|part| chosen.goes_to(&list, &part));
+        let path = |it: &Option<SelectedChange>| it.as_ref().map(|it| it.file.path.clone());
+        if path(&now) != path(&chosen.change) {
+            chosen.diff = Diff::default();
         }
+        chosen.change = now;
         chosen.wish = None;
         read(cx, client);
     }
 }
 impl Chosen {
-    fn goes_to(&self, list: &List) -> Option<SelectedChange> {
-        let may = || list.files.iter().filter(|it| !(self.is_elsewhere && it.is_only_here()));
+    fn goes_to(&self, list: &List, part: &Part) -> Option<SelectedChange> {
+        let may = || list.files.iter().filter(|it| part.path(it).is_some());
         let is = |it: &File, staged| SelectedChange { file: it.is(), scope: it.scope, staged };
         match &self.change {
             Some(was) => {
                 let same = |it: &&File| it.path == was.file.path && it.scope == was.scope;
-                let found = may().find(|it| same(it) && it.state == was.file.state).or_else(|| may().find(same));
+                let found = may().filter(same).min_by_key(|it| it.state != was.file.state);
                 let next = || may().find(|it| it.scope == was.scope).or_else(|| may().next()).map(|it| is(it, false));
                 found.map(|it| is(it, was.staged)).or_else(next)
             }
@@ -185,13 +200,13 @@ fn read(cx: &mut Cx<'_>, client: ClientId) {
     let side = side(&file, list, change.staged);
     let now = if file.is_secret {
         Err(Diff::says("This file can hold a key or a password, so its text is never shown here."))
-    } else if file.is_submodule {
+    } else if file.is_submodule && file.says.is_empty() {
         Err(Diff::says("This is a repository of its own. What is changed in it is shown there."))
     } else if file.is_binary {
         Err(Diff::says("This is a binary file: there is no text to compare."))
     } else {
         let begun = launch::git(cx).and_then(|git| cx.begin(on::work(Reads { git, of, file, side }), HasRead { client, change, began }));
-        begun.map_err(|why| Diff::says(cx.see().refusal(why).message()))
+        begun.map_err(|why| Diff::says(why.message()))
     };
     let chosen = cx.model.workspace.chosen.change(&client).expect("just seen");
     match now {
@@ -247,25 +262,39 @@ impl Work for Reads {
             side => hunks(git, &of, &self.file, &side)?,
         };
         let raw = match raw {
-            Some(raw) if raw.is_empty() => return Ok(self.file.without_hunks()),
+            Some(raw) if raw.is_empty() => return Ok(without_hunks(&self.file)),
             Some(raw) => raw,
             None => return Ok(Diff::says("This change is too large to show.")),
         };
-        let is_cut = raw.len() > SHOWN_MAX;
-        let end = if is_cut { raw[..SHOWN_MAX].iter().rposition(|byte| *byte == b'\n').map_or(SHOWN_MAX, |at| at + 1) } else { raw.len() };
-        let text = secrets::hidden(&String::from_utf8_lossy(&raw[..end])).into();
-        let note = is_cut.then(|| Line::cleaned("This is only the beginning. Open the file to see more."));
-        Ok(Diff { raw: raw[..end].into(), text, note })
+        // Of a longer one the hunks that are shown whole can be staged. A secret is hidden before anything is cut
+        let starts = starts(&raw);
+        let whole = if raw.len() <= SHOWN_MAX { starts.len() } else { starts.iter().filter(|at| **at <= SHOWN_MAX).count() - 1 };
+        let end = starts.get(whole).copied().unwrap_or(raw.len());
+        let mut text = secrets::hidden(&String::from_utf8_lossy(&raw[..raw.len().min(secrets::MOST)])).into_owned();
+        let note = (whole < starts.len())
+            .then(|| Words::new("This is only the beginning, up to a change that is too long to show. Open the file to see more, and stage all of it, or that part in a terminal."));
+        if note.is_some() {
+            let cut = self::starts(text.as_bytes()).get(whole).copied().filter(|at| (1..=SHOWN_MAX).contains(at));
+            text.truncate(cut.unwrap_or_else(|| text.floor_char_boundary(SHOWN_MAX)));
+        }
+        Ok(Diff { raw: raw[..end].into(), text: text.into(), note })
     }
 }
-impl File {
-    fn without_hunks(&self) -> Diff {
-        Diff::says(&match (&self.from, self.state) {
-            (Some(from), _) => format!("Renamed from {from}. Its text is the same."),
-            (_, GitState::Untracked) => "This new file is empty.".into(),
-            _ => "Its text is the same: only its kind or its permissions changed.".into(),
-        })
-    }
+/// Where each hunk begins. (Every line of a text begins with a sign of its own.)
+fn starts(raw: &[u8]) -> Vec<usize> {
+    (0..raw.len()).filter(|at| raw[*at..].starts_with(b"@@ ") && (*at == 0 || raw[at - 1] == b'\n')).collect()
+}
+/// Each hunk of a file with all of its lines.
+pub fn split(raw: &[u8]) -> Vec<&[u8]> {
+    let starts = starts(raw);
+    starts.iter().enumerate().map(|(i, at)| &raw[*at..starts.get(i + 1).copied().unwrap_or(raw.len())]).collect()
+}
+fn without_hunks(it: &File) -> Diff {
+    Diff::says(match (&it.from, it.state) {
+        (Some(_), _) => "It was only renamed. Its text is the same.",
+        (_, GitState::Untracked) => "This new file is empty.",
+        _ => "Its text is the same: only its kind or its permissions changed.",
+    })
 }
 /// What git says of a file, from the first hunk on: empty if there is none. `None`: it is too much.
 pub fn hunks(git: &dyn Git, of: &Repository, file: &File, side: &Side) -> Result<Option<Vec<u8>>, Refusal> {
@@ -275,14 +304,19 @@ pub fn hunks(git: &dyn Git, of: &Repository, file: &File, side: &Side) -> Result
         Side::Staged => args.push("--cached"),
         Side::Unstaged | Side::New => {}
     }
+    // (what isn't staged of one whose new name is staged is a change like any other. And at the old name there can be another file)
+    let from = file.from.as_deref().filter(|_| *side != Side::Unstaged || file.work == 'R');
+    args.extend(from.map(|_| "--diff-filter=R"));
     args.extend(["--", &file.path]);
-    args.extend(file.from.as_deref());
+    args.extend(from);
     let answer = git.ask(of, &Ask::new(Look::Diff, args), READ_MAX)?;
     match answer.code {
         // (that of a conflict begins with one more `@`)
         Some(0) => {
-            let start = answer.out.windows(3).position(|it| it == b"\n@@").map_or(answer.out.len(), |at| at + 1);
-            Ok(Some(answer.out[start..].into()))
+            let find = |text: &[u8], what: &[u8]| text.windows(what.len()).position(|it| it == what);
+            // (of another kind of file git tells twice: how the one goes, and how the other comes)
+            let text = &answer.out[..find(&answer.out, b"\ndiff --git ").map_or(answer.out.len(), |at| at + 1)];
+            Ok(Some(find(text, b"\n@@").map_or(vec![], |at| text[at + 1..].into())))
         }
         Some(_) => Err(Refusal::new(ErrorCode::ProgramFailed, format!("Git couldn't compare {}.", file.path))),
         None => Ok(None),
@@ -305,9 +339,6 @@ fn new(outside: &mut dyn Outside, top: &Place, file: &File) -> Result<Option<Vec
     }
     let text = String::from_utf8_lossy(&read.bytes);
     let lines: Vec<_> = text.lines().collect();
-    if lines.is_empty() {
-        return Ok(Some(vec![]));
-    }
-    let lines_of = lines.iter().map(|line| format!("+{line}\n")).collect::<String>();
-    Ok(Some(format!("@@ -0,0 +1,{} @@ new file\n{lines_of}", lines.len()).into()))
+    let hunk = || format!("@@ -0,0 +1,{} @@ new file\n{}", lines.len(), lines.iter().map(|line| format!("+{line}\n")).collect::<String>());
+    Ok(Some(if lines.is_empty() { vec![] } else { hunk().into() }))
 }

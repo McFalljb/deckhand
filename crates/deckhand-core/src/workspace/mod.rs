@@ -34,7 +34,7 @@ mod stage;
 mod tidy;
 mod tree;
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub use self::{
     changes::{Finds, InCheckout, IsIn, in_file_tree as changes_in_file_tree, list as list_changes},
@@ -233,10 +233,8 @@ impl Domain for Workspace {
     /// Somebody comes to look, who may have worked in a terminal meanwhile.
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         let model::News::Links(news) = news else { return };
-        if let links::News::Left(client) = news {
-            cx.model.workspace.chosen.remove(client);
-        }
         tree::settle(cx);
+        diff::settle(cx);
         let links::News::Came(link) = news else { return };
         let who = cx.model.engine.links().find(|(id, _)| *id == link).and_then(|(_, link)| link.caller.clone());
         if matches!(who, Some(Caller::UserHere {} | Caller::UserInBrowser { .. })) {
@@ -251,9 +249,6 @@ impl Domain for Workspace {
         checkouts::begin(cx);
         changes::begin(cx);
         tree::begin(cx);
-    }
-    fn keeps_for(&self, client: ClientId) -> bool {
-        self.chosen.get(&client).is_some()
     }
     fn check(model: &Model) {
         model.workspace.check();
@@ -327,16 +322,23 @@ pub fn seen_all(cx: &mut Cx<'_>, reading: Reading, found: Vec<Seen>, whole: Resu
 /// Somebody comes back to Deckhand: a client comes, or its window comes to the front. All is looked at again, if that is long ago.
 pub fn glance(cx: &mut Cx<'_>) {
     folders::glance(cx);
+    diff::settle(cx);
 }
 /// Something changed at this place on the disk. It is only a hint: what is said of it is looked at again when somebody asks.
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     checkouts::changed(cx, place);
     changes::changed(cx, place);
 }
+/// Every folder that is to be watched: those that a tree shows, and what `changes` wants.
+pub fn watched(model: &Model) -> BTreeSet<Place> {
+    let mut all = tree::shown(model);
+    all.extend(changes::watched(model));
+    all
+}
 /// The same from whoever watches the folders that somebody shows. They are listed anew.
 pub fn on_disk(cx: &mut Cx<'_>, place: &Where) {
     let is_there = |it: &Place| if let Where::In(folders) = place { folders.contains(it) } else { true };
-    let folders: Vec<_> = tree::shown(cx.model).into_iter().filter(|it| is_there(it)).collect();
+    let folders: Vec<_> = watched(cx.model).into_iter().filter(|it| is_there(it)).collect();
     if folders.is_empty() {
         return;
     }

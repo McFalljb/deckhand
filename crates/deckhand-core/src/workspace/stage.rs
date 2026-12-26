@@ -4,12 +4,13 @@
 //! and refuses if it isn't. What becomes of it is told once, also if nobody waits for it any more, and then the checkout is read again. A
 //! lock of git's is never taken away.
 //!
-//! **A discard takes away what is the user's, so it asks before.** The question's value has the very file that was there, and what git had
-//! of it. What the last commit has comes back from there; what it doesn't have goes into the Trash, and nothing is ever removed.
+//! **A discard keeps every text.** Git never writes over anything: first the file, as it is then, goes into the Trash, then the index gets
+//! by its exact name what the last commit has, and then git writes that out where nothing is. Whoever saves in between keeps what they
+//! wrote, and is told. Killed anywhere, the list shows what is left to do, and the same command does it.
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, iter::successors, sync::Arc, time::Duration};
 
-use deckhand_files::secrets;
+use deckhand_files::secrets::{self, Begins};
 use deckhand_protocol::{
     command::{
         desk::Done,
@@ -20,16 +21,18 @@ use deckhand_protocol::{
 };
 
 use super::{
-    changes::{self, File, InCheckout, List},
+    changes::{self, File, InCheckout, Part},
+    checkouts,
     diff::{self, Side},
+    says,
 };
 use crate::{
     engine::{
-        Cx, Outcome, Step, Unasked, Warning,
+        Cx, Outcome, Step, Warning,
         io::{
             Effect, Outside, Pool, Work,
-            files::{Files, Hitch, Item, Kind, Last},
-            git::{AFTER, Ask, Change, Committed, Did, End, Git, Head, Ran, Repository},
+            files::{Files, Hitch, Item, Kind, Last, NotDone},
+            git::{AFTER, Ask, Change, Committed, Did, End, Git, Head, Look, Repository},
         },
         on,
     },
@@ -40,47 +43,31 @@ use crate::{
 const WITHIN: Duration = Duration::from_secs(30);
 /// Hooks may look through all of it, or test it. (v1: `changes_commit_timeout`)
 const COMMIT_WITHIN: Duration = Duration::from_secs(120);
-/// How long somebody waits for a place among git's workers.
-const QUEUE_WAIT: Duration = Duration::from_secs(60);
 
 // ---- one at a time
 
-/// Has it done, and waits for what becomes of it.
+/// Has it done. What git says is read again after it, whatever came of it: a refusal takes back what the model was told, so that is
+/// arranged before. (`changes::begin` waits until it is over.)
 fn act<W: Work<Made = ()>>(cx: &mut Cx<'_>, of: &InCheckout, work: W) -> Outcome<Done> {
-    changes::acts(cx, &of.top)?;
-    let no = cx.nonce();
-    cx.begin(on::work(work), Acted { top: of.top.clone(), no: no.clone() })?;
-    cx.wait(on::end_of::<Done>(&no, W::AT_MOST.saturating_add(QUEUE_WAIT)), IsDone)
+    if changes::is_acting(cx, &of.top) {
+        return Err(refuse(ErrorCode::Busy, "Something else is being done with git in this checkout."));
+    }
+    changes::again(cx, &of.top, changes::GAP)?;
+    cx.wait(on::work(work), Acts { top: of.top.clone() })
 }
+/// As long as something waits with it, or is at work with it, nothing else is done in this checkout.
 #[derive(Debug, Clone, PartialEq)]
-struct Acted {
-    top: Place,
-    no: String,
+pub struct Acts {
+    pub top: Place,
 }
-impl Step for Acted {
+impl Step for Acts {
     type Came = ();
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        changes::acted(cx, &self.top);
-        cx.end_of(&self.no, &came.map(|()| Done {}));
+        came?;
+        checkouts::changed(cx, &self.top);
+        changes::again(cx, &self.top, Duration::ZERO)?;
         Ok(Done {}.into())
-    }
-}
-impl Unasked for Acted {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-    fn is_for(&self) -> Option<on::EndOf> {
-        Some(on::EndOf::of::<Done>(&self.no))
-    }
-}
-#[derive(Debug, Clone, PartialEq)]
-struct IsDone;
-impl Step for IsDone {
-    type Came = Done;
-    type Reply = Done;
-    fn go_on(self, _: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<Done> {
-        came.map(Into::into)
     }
 }
 
@@ -89,25 +76,23 @@ impl Step for IsDone {
 fn refuse(code: ErrorCode, why: impl Into<String>) -> Refusal {
     Refusal::new(code, why)
 }
-/// The change that is meant, as the list has it. What a browser isn't shown, it doesn't change either.
-fn meant<'a>(cx: &'a Cx<'_>, of: &InCheckout, file: &ChangedFile) -> Result<(&'a List, &'a File), Refusal> {
-    let (_, list) = changes::listed(cx.model, of)?;
-    let found = list.find(file, ChangeScope::Uncommitted).filter(|it| !(cx.see().is_elsewhere() && it.is_only_here()));
-    found.map(|it| (list, it)).ok_or_else(|| refuse(ErrorCode::Stale, format!("{} isn't among the changes any more.", file.path)))
+/// The change that is meant, as the list has it. What somebody isn't shown, they don't change either.
+fn meant<'a>(cx: &'a Cx<'_>, of: &InCheckout, file: &ChangedFile) -> Result<(Part, &'a File), Refusal> {
+    let (part, (_, list)) = (Part::of(cx.model, cx.caller, of)?, changes::listed(cx.model, of)?);
+    let found = list.find(&part.meant(file), ChangeScope::Uncommitted).filter(|it| part.path(it).is_some());
+    found.map(|it| (part, it)).ok_or_else(|| refuse(ErrorCode::Stale, format!("{} isn't among the changes any more.", file.path)))
 }
 /// Stages a file, or one hunk of it, or takes that out of what is staged. `hunk`: its `@@` line, in the text that this client was shown.
 pub fn stage(cx: &mut Cx<'_>, of: &InCheckout, file: &ChangedFile, hunk: Option<&Line>, does: Does) -> Outcome<Done> {
-    let (list, it) = meant(cx, of, file)?;
+    let (_, it) = meant(cx, of, file)?;
     match does {
         Does::Stage if !it.has_unstaged() => return Err(refuse(ErrorCode::AlreadyDone, format!("All of {} is staged.", it.path))),
         Does::Unstage if it.staged == Staged::None => return Err(refuse(ErrorCode::AlreadyDone, format!("Nothing of {} is staged.", it.path))),
-        _ if it.is_submodule && it.says.is_empty() => {
-            return Err(refuse(ErrorCode::NotNow, format!("{} is a repository of its own. Commit what is changed in it there first.", it.path)));
-        }
+        _ if it.is_submodule && it.says.is_empty() => return Err(refuse(ErrorCode::NotNow, format!("Commit what is changed in {} there first.", it.path))),
         Does::Stage | Does::Unstage => {}
     }
     let hunk = hunk.map(|hunk| hunk_of(cx, of, it, hunk, does)).transpose()?.flatten();
-    let work = Stages { git: launch::git(cx)?, of: of.clone(), file: it.clone(), hunk, does, has_commit: list.has_commit };
+    let work = Stages { git: launch::git(cx)?, of: of.clone(), file: it.clone(), hunk, does };
     act(cx, of, work)
 }
 /// The whole text of a hunk. `None`: the change has only this one, and it goes by the file.
@@ -117,6 +102,7 @@ fn hunk_of(cx: &Cx<'_>, of: &InCheckout, it: &File, hunk: &Line, does: Does) -> 
         (GitState::Untracked, _) => return no("is new: stage all of it."),
         (GitState::Conflicted, _) => return no("has a conflict. Resolve that first."),
         _ if it.is_secret => return Err(refuse(ErrorCode::CredentialsFile, format!("{} can hold a key or a password: stage all of it.", it.path))),
+        _ if it.is_submodule => return Ok(None),
         _ if it.index == 'T' || it.work == 'T' => return no("is another kind of file now: stage or unstage all of it."),
         (_, Does::Stage) if it.work == 'D' => return Ok(None),
         (_, Does::Unstage) if matches!(it.index, 'A' | 'C' | 'D') => return Ok(None),
@@ -128,58 +114,81 @@ fn hunk_of(cx: &Cx<'_>, of: &InCheckout, it: &File, hunk: &Line, does: Does) -> 
         let head = String::from_utf8_lossy(its.split(|byte| *byte == b'\n').next().unwrap_or_default());
         [Line::cleaned(&head), Line::cleaned(&secrets::hidden(&head))].contains(hunk)
     };
-    let found = split(&shown.raw).into_iter().find(is_it).ok_or_else(|| changed(it))?;
-    Ok(Some(Hunk(found.into())))
+    let found = diff::split(&shown.raw).into_iter().find(is_it).ok_or_else(|| changed(it))?;
+    Ok(Some(Quiet(found.into())))
 }
 fn changed(it: &File) -> Refusal {
     refuse(ErrorCode::Stale, format!("{} has changed since. Look at it again.", it.path))
 }
-/// Each hunk of a file with all of its lines. (Every line of a text begins with a sign of its own.)
-fn split(raw: &[u8]) -> Vec<&[u8]> {
-    let starts: Vec<_> = (0..raw.len()).filter(|at| raw[*at..].starts_with(b"@@ ") && (*at == 0 || raw[at - 1] == b'\n')).collect();
-    starts.iter().enumerate().map(|(i, at)| &raw[*at..starts.get(i + 1).copied().unwrap_or(raw.len())]).collect()
-}
-
 /// What is said of a discard before anybody is asked, or why it can't be. `trash`: the user has agreed to that, too.
 pub fn may_discard(cx: &Cx<'_>, of: &InCheckout, file: &ChangedFile, trash: bool) -> Result<(), Refusal> {
-    // (one that is being done has been looked at)
-    if changes::listed(cx.model, of).is_ok_and(|(known, _)| known.acts) {
-        return Ok(());
-    }
     let (_, it) = meant(cx, of, file)?;
-    let is_there = it.is.is_some();
+    let no = |why: &str| Err(refuse(ErrorCode::NotNow, format!("{} {why}", it.path)));
     if it.state == GitState::Conflicted {
-        return Err(refuse(ErrorCode::NotNow, format!("{} has a conflict. Resolve that in a terminal.", it.path)));
+        no("has a conflict. Resolve that in a terminal.")
+    } else if it.is_submodule || it.path.ends_with('/') || it.is.as_ref().is_some_and(|is| is.kind == Kind::Folder) {
+        no("is a folder or a repository of its own, whose changes would go, too.")
+    } else if it.state == GitState::Deleted && it.is.is_some() {
+        Err(taken(&it.path))
+    } else if it.goes_to_trash() && !trash {
+        no("isn't in the last commit, so git can't bring it back. Say that it may go into the Trash.")
+    } else {
+        Ok(())
     }
-    if it.is_submodule || it.path.ends_with('/') || it.is.as_ref().is_some_and(|is| is.kind == Kind::Folder) {
-        return Err(refuse(ErrorCode::NotNow, format!("{} is a folder or a repository of its own, whose changes would go, too.", it.path)));
-    }
-    if it.state == GitState::Deleted && is_there {
-        return Err(taken(&it.path));
-    }
-    if it.goes_to_trash() && !trash {
-        return Err(refuse(ErrorCode::NotNow, format!("Git doesn't have {}, so it can't bring it back. Say that it may go into the Trash.", it.path)));
-    }
-    Ok(())
 }
 fn taken(path: &str) -> Refusal {
     refuse(ErrorCode::AlreadyExists, format!("Another file is in the place of {path} now. Discard or stage that first."))
 }
 impl File {
-    /// Its name now isn't in the last commit.
+    /// Git doesn't have what is there now by this name, so whoever asks has to say that they know it.
     fn goes_to_trash(&self) -> bool {
-        self.is.is_some() && (!self.is_committed || self.state == GitState::Renamed)
+        self.is.is_some() && (self.committed().is_none() || self.from.is_some())
+    }
+    /// The mode and the text that the last commit has of it, by its old name if it was renamed, as `status` said it.
+    fn committed(&self) -> Option<(&str, &str)> {
+        let words: Vec<_> = self.says.split(' ').collect();
+        // (a copy's is the other one's; and of a conflict, our own side's)
+        let (mode, id) = match words[0] {
+            _ if self.index == 'C' || self.work == 'C' => return None,
+            "1" | "2" => (3, 6),
+            "u" => (4, 8),
+            _ => return None,
+        };
+        Some((*words.get(mode)?, *words.get(id)?)).filter(|(mode, _)| *mode != "000000")
+    }
+    fn old_name(&self) -> &String {
+        self.from.as_ref().unwrap_or(&self.path)
+    }
+    /// The index has a text that neither the file nor the last commit has.
+    fn loses_staged(&self) -> bool {
+        let words: Vec<_> = self.says.split(' ').collect();
+        self.staged == Staged::Partly && words.get(7) != words.get(6)
+    }
+    /// The index gets what the last commit has of it, by its exact names, all of it or nothing: git refuses it if a folder has the name of
+    /// a file then, and drops nothing of that folder.
+    fn unstages(&self) -> Ask<Change> {
+        let back = self.committed().map(|(mode, id)| format!("{mode},{id},{}", self.old_name()));
+        let goes = (back.is_none() || self.from.is_some()).then_some(&*self.path);
+        let back = back.iter().flat_map(|back| ["--add", "--cacheinfo", back]);
+        Ask::new(Change::UpdateIndex, back.chain(goes.into_iter().flat_map(|path| ["--force-remove", "--", path])))
     }
 }
-/// What would be lost, by its value: another text in the file, or in the index, is another question.
+/// What becomes of it, and what is lost, by its value: another text in the file, or in the index, is another question.
 pub fn discard_loses(cx: &Cx<'_>, of: &InCheckout, file: &ChangedFile) -> Option<Warning> {
-    let (known, list) = changes::listed(cx.model, of).ok()?;
-    let it = list.find(file, ChangeScope::Uncommitted).filter(|_| !known.acts)?;
-    let name = cx.see().named(&of.top.inside(&it.path)?);
-    let words = match it.goes_to_trash() {
-        true => format!("{name} isn't in the last commit. It goes into the Trash, since git can't bring it back."),
-        false => format!("The changes to {name} are lost, what is staged of it and what isn't."),
+    let (part, it) = meant(cx, of, file).ok()?;
+    let name = part.path(it)?;
+    let old = it.from.as_ref().map(|from| part.own(from).unwrap_or("Its old name"));
+    let mut words = match (old, it.committed()) {
+        (Some(old), _) => format!("{old} comes back as the last commit has it, and {name} goes and isn't staged any more."),
+        (None, Some(_)) => format!("{name} becomes what the last commit has."),
+        (None, None) => format!("{name} goes. The last commit doesn't have it."),
     };
+    if it.is.is_some() {
+        words += " The file as it is now goes into the Trash.";
+    }
+    if it.loses_staged() {
+        words += " What was staged of it and isn't in the file is lost for good.";
+    }
     Some(Warning::new(&(of.top.told(), &it.path, &it.from, &it.says, &it.is), words))
 }
 pub fn discard(cx: &mut Cx<'_>, of: &InCheckout, file: &ChangedFile) -> Outcome<Done> {
@@ -195,7 +204,7 @@ pub fn commit(cx: &mut Cx<'_>, of: &InCheckout, message: &str) -> Outcome<Done> 
     if !list.files.iter().any(|it| it.staged != Staged::None) {
         return Err(refuse(ErrorCode::NotNow, "Nothing is staged."));
     }
-    let work = Commits { git: launch::git(cx)?, of: of.clone(), message: format!("{}\n", message.trim()) };
+    let work = Commits { git: launch::git(cx)?, of: of.clone(), message: Quiet(format!("{}\n", message.trim())) };
     act(cx, of, work)
 }
 
@@ -206,34 +215,27 @@ fn still(git: &dyn Git, of: &Repository, file: &File) -> Result<File, Refusal> {
     let now = changes::status(git, of)?.entries.into_iter().map(|it| changes::uncommitted(it, &Default::default()));
     now.into_iter().find(|it| it.is_same(file)).ok_or_else(|| changed(file))
 }
-/// Names, one after the other, for git to read. (A repository in this one has a `/` at its end.)
-fn names<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<u8> {
-    names.into_iter().flat_map(|name| [name.trim_end_matches('/').as_bytes(), b"\0"].concat()).collect()
-}
 /// `Ok` only if git says that all of it is done.
 fn done(did: Result<Did, Refusal>, what: &str) -> Result<(), Refusal> {
-    let Did { ran, left } = did?;
-    if ran.end == End::Code(0) {
-        return Ok(());
+    let did = did?;
+    let (code, how) = how(did.ran.end);
+    if did.ran.end == End::Code(0) { Ok(()) } else { Err(refuse(code, format!("Git {how}, and didn't say that it could {what}. The list has what is there now.{}", more(&did)))) }
+}
+fn how(end: End) -> (ErrorCode, &'static str) {
+    match end {
+        End::Code(_) => (ErrorCode::ProgramFailed, "failed"),
+        End::TimeUp => (ErrorCode::Timeout, "took too long"),
+        End::Stopped => (ErrorCode::Cancelled, "was stopped"),
+        End::Signal(_) => (ErrorCode::Interrupted, "was ended by a signal"),
     }
-    let lock = of_lock(left);
-    Err(match ran.end {
-        End::Code(_) => refuse(ErrorCode::ProgramFailed, format!("Git couldn't {what}.{}{lock}", last_words(&ran))),
-        _ => refuse(ErrorCode::Interrupted, format!("Git was ended before it said that it could {what}. A part of that may be done: the list has what is there now.{lock}")),
-    })
 }
-fn of_lock(left: Option<Place>) -> String {
-    let words = |lock: Place| format!(" {} is there: another git is at work, or one was ended and left it. Remove it only if none is.", lock.told());
-    left.map_or(String::new(), words)
-}
-/// The end of what it said, on one line.
-fn last_words(ran: &Ran) -> String {
-    let said = String::from_utf8_lossy(&ran.said).into_owned();
-    let said = secrets::hidden(&said);
-    let lines: Vec<_> = said.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let last = lines[lines.len().saturating_sub(3)..].join(" · ");
-    let cut = last.char_indices().nth(300).map_or(last.as_str(), |(at, _)| &last[..at]);
-    if cut.is_empty() { String::new() } else { format!(" It says: {cut}") }
+/// The end of what it said, on one line and without a secret, also of one that was cut; and which lock is there.
+fn more(did: &Did) -> String {
+    let begins = if did.ran.cut { Begins::Cut } else { Begins::There };
+    let last = secrets::last_lines(&String::from_utf8_lossy(&did.ran.said), begins, 3, 300);
+    let said = if last.is_empty() { last } else { format!(" It says: {}.", last.replace('\n', " · ").trim_end_matches('.')) };
+    let lock = |lock: &Place| format!(" {} is there: another git is at work, or one was ended and left it. Remove it only if none is.", lock.told());
+    said + &did.left.as_ref().map_or(String::new(), lock)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -242,13 +244,14 @@ pub enum Does {
     Unstage,
 }
 /// (without the text: this ends in logs)
-#[derive(Clone, PartialEq)]
-struct Hunk(Arc<[u8]>);
-impl fmt::Debug for Hunk {
+#[derive(PartialEq)]
+struct Quiet<T>(T);
+impl<T> fmt::Debug for Quiet<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Hunk({} bytes)", self.0.len())
+        f.write_str("…")
     }
 }
+type Hunk = Quiet<Arc<[u8]>>;
 #[derive(Debug, PartialEq)]
 struct Stages {
     git: UsersGit,
@@ -256,7 +259,6 @@ struct Stages {
     file: File,
     hunk: Option<Hunk>,
     does: Does,
-    has_commit: bool,
 }
 impl Work for Stages {
     type Made = ();
@@ -267,20 +269,19 @@ impl Work for Stages {
         let git = &*outside.git(&self.git, WITHIN);
         let of = &self.of.repository(outside, git)?;
         let it = &still(git, of, &self.file)?;
-        let both = || [&it.path].into_iter().chain(&it.from);
         let (ask, what) = match (self.does, &self.hunk) {
-            (Does::Stage, None) => (Ask::new(Change::UpdateIndex, ["--add", "--remove", "--replace", "-z", "--stdin"]).reads(names(both())), "stage"),
-            (Does::Unstage, None) if self.has_commit => (Ask::new(Change::Restore, ["--staged", "--"].into_iter().chain(both().map(String::as_str))), "unstage"),
-            (Does::Unstage, None) => (Ask::new(Change::UpdateIndex, ["--force-remove", "-z", "--stdin"]).reads(names(both())), "unstage"),
-            (does, Some(Hunk(hunk))) => {
+            // (of a renamed one the old name is staged already, and what is there now is another file; a repository in this one ends with a `/`)
+            (Does::Stage, None) => (Ask::new(Change::UpdateIndex, ["--add", "--remove", "--replace", "-z", "--stdin"]).reads([it.path.trim_end_matches('/').as_bytes(), b"\0"].concat()), "stage"),
+            (Does::Unstage, None) => (it.unstages(), "unstage"),
+            (does, Some(Quiet(hunk))) => {
                 // (the `@@` line alone would be the same with other words below it)
                 let side = if does == Does::Stage { Side::Unstaged } else { Side::Staged };
                 let now = diff::hunks(git, of, it, &side)?.unwrap_or_default();
-                if !split(&now).contains(&&hunk[..]) {
+                if !diff::split(&now).contains(&&hunk[..]) {
                     return Err(changed(it));
                 }
                 let args = ["--cached", "--whitespace=nowarn"].into_iter().chain((does == Does::Unstage).then_some("-R"));
-                (Ask::new(Change::Apply, args).reads(patch(&it.path, hunk)), if does == Does::Stage { "stage this part of" } else { "unstage this part of" })
+                (Ask::new(Change::Apply, args).reads(patch(&it.path, hunk)), "do that with this part of")
             }
         };
         done(git.change(of, &ask), &format!("{what} {}", it.path))
@@ -301,8 +302,7 @@ fn patch(path: &str, hunk: &[u8]) -> Vec<u8> {
     [format!("diff --git {a} {b}\n--- {a}\n+++ {b}\n").as_bytes(), hunk, end].concat()
 }
 
-/// First git brings back what the last commit has, then it forgets the new name, and last the file with that goes into the Trash. So
-/// wherever it breaks off, each text is where it was, or in the commit, or in the Trash, and the rest can be discarded again.
+/// Its three steps: the file, as it is then, into the Trash; the index; and what the last commit has, written where nothing is.
 #[derive(Debug, PartialEq)]
 struct Discards {
     git: UsersGit,
@@ -320,87 +320,71 @@ impl Work for Discards {
         let Self { git, of: checkout, file } = self;
         let git = &*outside.git(&git, WITHIN);
         let of = &checkout.repository(outside, git)?;
+        let staged = || says::ask(git, of, Look::LsFiles, ["--stage", "-z", "--", &file.path, file.old_name()])?.ok_or_else(says::no_answer);
+        let before = staged()?;
         if still(git, of, &file)?.says != file.says {
             return Err(changed(&file));
         }
         let place = |path: &str| checkout.top.inside(path).ok_or_else(|| changed(&file));
-        let at = place(&file.path)?;
-        // What git would write over has to be the very file that the user was asked about, and nothing else may be in the way
-        let comes_back = if file.state == GitState::Renamed { file.from.as_ref() } else { file.is_committed.then_some(&file.path) };
-        if let Some(path) = comes_back {
-            let to = place(path)?;
+        let (at, back) = (place(&file.path)?, file.committed().map(|_| file.old_name()));
+        // (git sees to it again, when it writes. But then half of it is done)
+        if let Some(back) = back {
+            let to = place(back)?;
             is_free(outside.files(), &checkout.top, &to)?;
             if to != at && outside.files().at(&to, Last::Itself)?.is.is_some() {
-                return Err(taken(path));
+                return Err(taken(back));
             }
         }
-        // (last of all looks, right before git)
         is_as_agreed(outside.files(), &at, &file)?;
-        if let Some(path) = comes_back {
-            let back = Ask::new(Change::Restore, ["--source=HEAD", "--staged", "--worktree", "--", path]);
-            done(git.change(of, &back), &format!("bring back {path}"))?;
+        let mut did = String::new();
+        if let Some(is) = file.is.clone() {
+            outside.files().trash(&Item { at, is }).map_err(|not| not_trashed(&file, &not))?;
+            did = format!("{} is in the Trash. ", file.path);
         }
-        if comes_back != Some(&file.path) && file.state != GitState::Untracked {
-            let forget = Ask::new(Change::UpdateIndex, ["--force-remove", "-z", "--stdin"]).reads(names([&file.path]));
-            done(git.change(of, &forget), &format!("unstage {}", file.path)).map_err(|why| so_far(&file, comes_back, why))?;
-        }
-        if !file.goes_to_trash() {
+        if file.state == GitState::Untracked {
             return Ok(());
         }
-        let is = file.is.clone().expect("it goes there only if it is there");
-        let trashed = outside.files().trash(&Item { at, is });
-        trashed.map(drop).map_err(|not| {
-            let why = match (&not.left, not.why) {
-                (Some(left), _) => format!("Something is at {} now.", left.at.told()),
-                (None, Hitch::Changed | Hitch::Missing) => "It has changed since.".into(),
-                (None, why) => format!("The system refuses it ({why:?})."),
-            };
-            so_far(&file, comes_back, refuse(ErrorCode::ProgramFailed, format!("{} didn't go into the Trash. {why}", file.path)))
-        })
+        let half = |did: &str, why: Refusal| {
+            let words = format!("{did}The rest isn't done: {}", why.message());
+            if did.is_empty() { why } else { why.in_words(words) }
+        };
+        if staged().map_err(|why| half(&did, why))? != before {
+            return Err(half(&did, refuse(ErrorCode::Stale, format!("something else of {} was staged meanwhile, and stays so.", file.path))));
+        }
+        done(git.change(of, &file.unstages()), &format!("unstage {}", file.path)).map_err(|why| half(&did, why))?;
+        let Some(back) = back else { return Ok(()) };
+        did += &format!("What was staged of {} isn't any more. ", file.path);
+        done(git.change(of, &Ask::new(Change::CheckoutIndex, ["-u", "--", back])), &format!("write {back}")).map_err(|why| half(&did, why))
     }
 }
-/// What was done before it broke off.
-fn so_far(file: &File, came_back: Option<&String>, why: Refusal) -> Refusal {
-    match came_back {
-        Some(path) if *path != file.path => {
-            let said = format!("{path} is back, and {} is still there. {}", file.path, why.message());
-            why.in_words(said)
-        }
-        _ => why,
+fn not_trashed(file: &File, not: &NotDone) -> Refusal {
+    let left = not.left.as_ref().map_or(String::new(), |left| format!(" Something of it is at {}.", left.at.told()));
+    match not.why {
+        Hitch::Changed | Hitch::Missing if left.is_empty() => changed(file),
+        Hitch::Stopped if left.is_empty() => refuse(ErrorCode::Cancelled, "It was stopped, and nothing is changed."),
+        why => refuse(ErrorCode::NoAccess, format!("{} can't go into the Trash ({why:?}), so nothing is discarded.{left}", file.path)),
     }
 }
 fn is_as_agreed(files: &mut dyn Files, at: &Place, file: &File) -> Result<(), Refusal> {
     let now = files.at(at, Last::Itself)?;
-    let is_same = match (&file.is, &now.is) {
-        (None, None) => true,
-        (Some(was), Some(now)) => was.is_still(now) && was.link == now.link,
-        _ => false,
-    };
+    let is_same = file.is.is_some() == now.is.is_some() && file.is.as_ref().zip(now.is.as_ref()).is_none_or(|(was, now)| was.is_still(now) && was.link == now.link);
     if is_same && now.real == *at { Ok(()) } else { Err(changed(file)) }
 }
 /// Every folder on the way is one, or nothing is there: git takes away whatever else is in its way.
 fn is_free(files: &mut dyn Files, top: &Place, to: &Place) -> Result<(), Refusal> {
-    let mut above = to.folder();
-    while let Some(at) = above.filter(|at| at != top) {
+    for at in successors(to.folder(), Place::folder).take_while(|at| at != top) {
         if files.at(&at, Last::Itself).is_ok_and(|found| found.is.is_some_and(|is| is.kind != Kind::Folder)) {
             return Err(taken(top.way_to(&at).unwrap_or_default()));
         }
-        above = at.folder();
     }
     Ok(())
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Commits {
     git: UsersGit,
     of: InCheckout,
-    message: String,
-}
-/// (without the message: this ends in logs)
-impl fmt::Debug for Commits {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Commits({:?})", self.of)
-    }
+    message: Quiet<String>,
 }
 impl Work for Commits {
     type Made = ();
@@ -410,21 +394,17 @@ impl Work for Commits {
     fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
         let git = &*outside.git(&self.git, COMMIT_WITHIN);
         let of = self.of.repository(outside, git)?;
-        came_of(git.commit(&of, &self.message)?)
+        came_of(git.commit(&of, &self.message.0)?)
     }
 }
 /// What it says to whoever waits. There is a commit only if the last one is another now, whatever git's exit code says.
 pub fn came_of(committed: Committed) -> Result<(), Refusal> {
     let Committed { head, did } = committed;
+    let (more, (code, how)) = (more(&did), how(did.ran.end));
     match (head, did.ran.end) {
-        // (whatever a hook did that came after it)
-        (Head::New(_), _) => Ok(()),
-        (Head::AsBefore, End::Code(0)) => Err(refuse(ErrorCode::ProgramFailed, "Git made no commit.")),
-        (Head::AsBefore, End::Code(_)) => done(Ok(did), "commit"),
-        (Head::AsBefore, _) => {
-            let words = last_words(&did.ran) + &of_lock(did.left);
-            Err(refuse(ErrorCode::Timeout, format!("The commit took too long and was ended, with its hooks. Nothing was committed.{words}")))
-        }
-        (Head::Unknown(_), _) => Err(refuse(ErrorCode::Interrupted, "Nobody can tell whether there is a commit now. Look before you commit again.")),
+        (Head::New(_), End::Code(0)) => Ok(()),
+        (Head::New(_), _) => Err(refuse(ErrorCode::ProgramFailed, format!("The commit is made. After that git {how}.{more}"))),
+        (Head::AsBefore, _) => Err(refuse(code, format!("Nothing was committed. Git or a hook {how}.{more}"))),
+        (Head::Unknown(_), _) => Err(refuse(ErrorCode::Interrupted, format!("Nobody can tell whether there is a commit now. Look before you commit again.{more}"))),
     }
 }

@@ -1,11 +1,16 @@
 //! What is changed in a checkout: what isn't committed, and what the branch has committed that the default branch doesn't have.
 //!
 //! **One row for each real checkout,** whoever looks at it and in whichever tab. It is read once at a time, when somebody asks, and after a
-//! change for as long as a client has it in front of them (`diff`). All that changes a checkout by git goes through its row, one after the
+//! change for as long as a client shows it (`diff`). All that changes a checkout by git goes through its row, one after the
 //! other (`stage`). A list that couldn't be read anew stays, and says so.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
+use deckhand_files::credentials;
 use deckhand_protocol::{
     caller::Caller,
     command::files::{ChangeRow, ChangeScope, ChangedFile, ChangesListReply, GitState, Staged},
@@ -17,9 +22,10 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Bounds, For, GitSays, WorktreeWork, checkouts, diff, git, git_says, one_checkout, reach,
+    Bounds, For, diff, git, reach,
     rounds::{Rounds, Sent},
     says,
+    stage::Acts,
 };
 use crate::{
     engine::{
@@ -33,17 +39,19 @@ use crate::{
     },
     launch::{self, UsersGit},
     model::{Model, place::Place},
-    views::See,
+    views::{See, see::is_elsewhere},
 };
 
 /// (v1: `CHANGES_GAP`, `CHANGES_DEBOUNCE`, `CHANGES_FILES_MAX` of each scope, `CHANGES_WHERE_MAX`)
-const GAP: Duration = Duration::from_millis(1500);
+pub const GAP: Duration = Duration::from_millis(1500);
 const QUIET: Duration = Duration::from_millis(400);
 const FILES_MAX: usize = 2000;
 const CHECKOUTS_MAX: usize = 64;
 /// Files that git doesn't have are counted up to this size, and all together up to that. (v1: `CHANGES_UNTRACKED_COUNT_MAX`)
 const COUNTED_MAX: usize = 4 << 20;
 const COUNTED_ALL_MAX: usize = 64 << 20;
+/// Folders that are watched for all checkouts whose changes somebody shows.
+const WATCHED_MAX: usize = 256;
 const WITHIN: Duration = Duration::from_secs(30);
 const LIST_WAIT: Duration = Duration::from_secs(60);
 /// What git compares with where there is no commit yet.
@@ -109,8 +117,6 @@ pub struct File {
     pub work: char,
     pub says: String,
     pub is_submodule: bool,
-    /// The last commit has it, by its path now or by its old one.
-    pub is_committed: bool,
     /// What was in its place in the checkout.
     pub is: Option<Thing>,
     /// Lines that came and went.
@@ -127,10 +133,6 @@ impl File {
     pub fn has_unstaged(&self) -> bool {
         self.work != '.'
     }
-    /// Whoever isn't here isn't shown it.
-    pub fn is_only_here(&self) -> bool {
-        self.is_secret
-    }
     fn row(&self) -> ChangeRow {
         let (added, removed) = self.lines.unzip();
         ChangeRow { file: self.is(), scope: self.scope, staged: self.staged, binary: self.is_binary, credential: self.is_secret, added, removed, from: self.from.clone() }
@@ -143,7 +145,8 @@ impl File {
 #[derive(Debug, Clone, PartialEq)]
 pub struct List {
     branch: Option<Line>,
-    pub has_commit: bool,
+    /// Where its `index` and `HEAD` are.
+    git_dir: Option<Place>,
     default_branch: Option<Line>,
     /// The commit where the branch left the default one.
     pub base: Option<String>,
@@ -166,8 +169,6 @@ pub struct Known {
     /// Why the last look saw nothing.
     problem: Option<Refusal>,
     rounds: Rounds,
-    /// Somebody changes it by git.
-    pub acts: bool,
 }
 
 // ---- reading
@@ -190,8 +191,8 @@ impl Work for Reads {
         let numbers = says::ask(git, of, Look::Diff, ["--numstat", "-z", "-M", base])?.map(|said| lines(&said)).unwrap_or_default();
         let mut is_cut = status.lacks || status.entries.len() > FILES_MAX;
         let mut files: Vec<File> = status.entries.into_iter().take(FILES_MAX).map(|it| uncommitted(it, &numbers)).collect();
-        // (git doesn't say what is changed inside one)
-        for submodule in git.submodules(of)? {
+        // (git doesn't say what is changed inside one. If `.gitmodules` is broken, only these marks are missing)
+        for submodule in git.submodules(of).unwrap_or_default() {
             let Some(path) = submodule.path.to_str().filter(|path| !files.iter().any(|it| it.path == *path)) else { continue };
             let said = says::ask(git, &submodule.repository, Look::Status, ["--porcelain=v2", "-z", "--untracked-files=normal"])?.unwrap_or_default();
             if !said.is_empty() {
@@ -202,7 +203,7 @@ impl Work for Reads {
         mark_secrets(outside.files(), &self.of.top, &mut files);
         see(outside.files(), &self.of.top, &mut files);
 
-        let default = says::default_branch(git, of)?;
+        let default = says::default_branch(git, of, || says::records(git, of))?;
         let left = default.as_ref().filter(|default| status.commit.is_some() && status.branch.as_ref() != Some(default));
         let left = left.map(|default| says::ask(git, of, Look::MergeBase, [&*format!("refs/heads/{default}"), "HEAD"])).transpose()?.flatten();
         let base = left.map(|said| String::from_utf8_lossy(&said).trim().to_owned()).filter(|base| !base.is_empty());
@@ -218,9 +219,9 @@ impl Work for Reads {
             }
         }
         mark_secrets(outside.files(), &self.of.top, &mut files);
-        files.sort_by(|a, b| (a.scope as u8, rank(a.state), &a.path).cmp(&(b.scope as u8, rank(b.state), &b.path)));
+        files.sort_by(|a, b| (a.scope as u8, rank(a), &a.path).cmp(&(b.scope as u8, rank(b), &b.path)));
         let line = |name: String| Line::cleaned(&name);
-        Ok(List { branch: status.branch.map(line), has_commit: status.commit.is_some(), default_branch: default.map(line), base, ahead, files, is_cut })
+        Ok(List { branch: status.branch.map(line), git_dir: of.git_dir().to_str().and_then(|dir| Place::new(dir).ok()), default_branch: default.map(line), base, ahead, files, is_cut })
     }
 }
 /// All that isn't committed, each file by itself.
@@ -246,8 +247,7 @@ pub fn uncommitted(it: says::Entry, lines: &Lines) -> File {
     let (lines, is_binary) = lines.get(&path).copied().unwrap_or_default();
     // (of a copy, the other one has nothing to do with it)
     let from = from.filter(|_| state == GitState::Renamed);
-    let is_committed = !matches!(state, GitState::Untracked | GitState::Added);
-    File { path, from, state, scope: ChangeScope::Uncommitted, staged, index, work, says, is_submodule, is_committed, is: None, lines, is_binary, is_secret: false }
+    File { path, from, state, scope: ChangeScope::Uncommitted, staged, index, work, says, is_submodule, is: None, lines, is_binary, is_secret: false }
 }
 /// `git diff --name-status -z`.
 fn committed(said: &[u8], lines: &Lines) -> Vec<File> {
@@ -255,16 +255,9 @@ fn committed(said: &[u8], lines: &Lines) -> Vec<File> {
     let mut all = vec![];
     while let (Some(how), Some(first)) = (words.next(), words.next()) {
         let (path, from) = if how.starts_with(['R', 'C']) { (words.next().unwrap_or_default(), Some(first)) } else { (first, None) };
-        let state = match how.chars().next() {
-            Some('A' | 'C') => GitState::Added,
-            Some('D') => GitState::Deleted,
-            Some('R') => GitState::Renamed,
-            _ => GitState::Modified,
-        };
-        let entry = says::Entry { path, from, index: '.', work: '.', is_submodule: false, says: String::new() };
-        let it = uncommitted(entry.clone(), lines);
-        let from = entry.from.filter(|_| state == GitState::Renamed);
-        all.push(File { state, from, scope: ChangeScope::Committed, staged: Staged::None, ..it });
+        let index = how.chars().next().unwrap_or('.');
+        let it = uncommitted(says::Entry { path, from, index, work: '.', is_submodule: false, says: String::new() }, lines);
+        all.push(File { scope: ChangeScope::Committed, staged: Staged::None, index: '.', ..it });
     }
     all
 }
@@ -286,14 +279,10 @@ fn lines(said: &[u8]) -> Lines {
 /// Before anybody reads one.
 fn mark_secrets(files: &mut dyn Files, top: &Place, all: &mut [File]) {
     for it in all {
-        let is_secret = |way: &String| names_a_secret(way) || top.inside(way).is_none_or(|place| files.is_secret(&place));
+        let named = |way: &String| credentials::is_secret_name(way.rsplit('/').next().unwrap_or_default());
+        let is_secret = |way: &String| named(way) || top.inside(way).is_none_or(|place| files.is_secret(&place));
         it.is_secret = is_secret(&it.path) || it.from.as_ref().is_some_and(is_secret);
     }
-}
-/// By the last name of a path. More than has to be kept: here a text is shown to whoever looks at the screen. (v1: `wt_secret_name`)
-fn names_a_secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
-    name.starts_with(".env") || name.starts_with("id_") || name.contains("secret") || name.contains("credential") || name == "auth.json"
 }
 /// What is in the place of each, and how many lines one has that git doesn't have.
 fn see(files: &mut dyn Files, top: &Place, all: &mut [File]) {
@@ -316,16 +305,9 @@ fn see(files: &mut dyn Files, top: &Place, all: &mut [File]) {
 pub fn is_binary(text: &[u8]) -> bool {
     text[..text.len().min(8000)].contains(&0)
 }
-fn rank(state: GitState) -> u8 {
-    match state {
-        GitState::Modified => 0,
-        GitState::Added => 1,
-        GitState::Deleted => 2,
-        GitState::Renamed => 3,
-        GitState::Conflicted => 4,
-        GitState::Untracked => 5,
-        GitState::Clean | GitState::Ignored => 6,
-    }
+fn rank(it: &File) -> Option<usize> {
+    use GitState::*;
+    [Modified, Added, Deleted, Renamed, Conflicted, Untracked].iter().position(|state| *state == it.state)
 }
 
 // ---- when it is read
@@ -337,9 +319,8 @@ impl super::Workspace {
 }
 /// Somebody wants to know what is changed there now.
 pub fn want(cx: &mut Cx<'_>, of: &InCheckout) {
-    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.of.common == of.common);
-    let (list, problem, rounds, acts) = known.map(|it| (it.list.clone(), it.problem.clone(), it.rounds.clone(), it.acts)).unwrap_or_default();
-    let mut known = Known { of: of.clone(), list, problem, rounds, acts };
+    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.of.common == of.common).cloned();
+    let mut known = known.unwrap_or_else(|| Known { of: of.clone(), list: None, problem: None, rounds: Rounds::default() });
     known.rounds.want();
     cx.model.workspace.changes.insert(of.top.clone(), known);
     make_room(cx, &of.top);
@@ -348,7 +329,7 @@ pub fn want(cx: &mut Cx<'_>, of: &InCheckout) {
 /// The one that was read the longest ago goes, if nobody looks at it.
 fn make_room(cx: &mut Cx<'_>, but: &Place) {
     let it = &cx.model.workspace;
-    let is_idle = |top: &Place, known: &Known| top != but && !known.acts && known.rounds.looks.is_none() && !known.rounds.wanted && !diff::is_looked_at(it, top);
+    let is_idle = |top: &Place, known: &Known| top != but && known.rounds.looks.is_none() && !known.rounds.wanted && !diff::is_looked_at(cx.model, top);
     let oldest = it.changes.iter().filter(|(top, known)| is_idle(top, known)).min_by_key(|(_, known)| known.rounds.over).map(|(top, _)| top.clone());
     if let Some(oldest) = oldest.filter(|_| it.changes.len() > CHECKOUTS_MAX) {
         cx.model.workspace.changes.remove(&oldest);
@@ -359,6 +340,11 @@ pub fn begin(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
     let due: Vec<_> = cx.model.workspace.changes.iter().filter(|(_, known)| known.rounds.next().is_some_and(|at| at <= now)).map(|(top, known)| (top.clone(), known.of.clone())).collect();
     for (top, of) in due {
+        if is_acting(cx, &top) {
+            // (nothing tells here that it is over, if it failed)
+            cx.model.workspace.changes.change(&top).expect("just seen").rounds.next = now.after(GAP);
+            continue;
+        }
         let sent = (cx.unit(), now);
         let reads = HasRead { top: top.clone(), began: sent };
         let begun = launch::git(cx).map(|git| cx.begin(on::work(Reads { git, of }), reads.clone()).is_ok());
@@ -389,42 +375,47 @@ impl Unasked for HasRead {
 }
 fn has_read(cx: &mut Cx<'_>, look: &HasRead, came: Result<List, Refusal>) {
     let top = &look.top;
-    let is_looked_at = diff::is_looked_at(&cx.model.workspace, top);
+    let (is_looked_at, is_acting) = (diff::is_looked_at(cx.model, top), is_acting(cx, top));
     // (another repository can be in that folder by now)
     let Some(known) = cx.model.workspace.changes.change(top).filter(|known| known.rounds.looks == Some(look.began)) else { return };
     known.rounds.end();
+    if is_acting {
+        // (what somebody agreed to stays what it was, and all is read again after it)
+        return;
+    }
     // (it changed while it was read)
     known.rounds.wanted |= is_looked_at && known.rounds.still(Some(look.began)).is_none();
     known.problem = came.as_ref().err().cloned();
-    let changed = came.map(|list| {
-        let changed = list.files.iter().filter(|it| it.scope == ChangeScope::Uncommitted).count();
+    if let Ok(list) = came {
         known.list = Some(Arc::new(list));
-        changed
-    });
-    if let Ok(changed) = changed {
-        if let Some(one) = one_checkout(cx.model, top)
-            && let Some(work) = cx.model.workspace.still(&one).and_then(|it| it.work.clone())
-        {
-            git_says(cx, &one, GitSays::Work(WorktreeWork { changed: Count::new(changed as u64).unwrap_or(Count::MAX), ..work }));
-        }
         diff::follow(cx, top);
     }
     cx.end(&(), |step: &Lists| step.of.top == *top && look.began.0 >= step.from);
 }
-/// Something changed at this place on the disk. Only what somebody looks at is read again for that.
+/// The folders in which a change is one of a checkout's that somebody shows: its top, git's own with the `index` and `HEAD`, and those of
+/// the files that are changed already. (What else changes is seen when somebody looks the next time.)
+pub fn watched(model: &Model) -> BTreeSet<Place> {
+    let folders = |known: &Known| {
+        let (top, list) = (known.of.top.clone(), known.list.clone());
+        let files = list.iter().flat_map(|list| &list.files).filter(|it| it.scope == ChangeScope::Uncommitted);
+        let mut all = BTreeSet::from_iter(files.filter_map(|it| top.inside(&it.path)?.folder()));
+        all.extend([list.as_ref().and_then(|list| list.git_dir.clone()), Some(top)].into_iter().flatten());
+        all
+    };
+    let shown = model.workspace.changes.iter().filter(|(top, _)| diff::is_looked_at(model, top));
+    // (the top comes before what is in it)
+    shown.flat_map(|(_, known)| folders(known)).take(WATCHED_MAX).collect()
+}
+/// Something changed at this place, or right in this folder. Only what somebody shows is read again for that.
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     let (unit, soon) = (cx.unit(), cx.now().mono.after(QUIET));
     let has_it = |known: &Known| {
-        let in_git = |way: &str| {
-            let name = way.rsplit('/').next().unwrap_or_default();
-            name.starts_with("index") && !name.ends_with(".lock") || name.ends_with("HEAD") || name.starts_with("packed-refs") || format!("/{way}/").contains("/refs/") || way.is_empty()
-        };
-        let in_top = known.of.top.way_to(place).is_some_and(|way| way.strip_prefix(".git/").is_none_or(in_git));
-        in_top || known.of.common.way_to(place).is_some_and(in_git)
+        let in_top = known.of.top.way_to(place).is_some_and(|way| way.split('/').next() != Some(".git"));
+        in_top || known.list.as_ref().is_some_and(|list| list.git_dir.as_ref() == Some(place))
     };
     let hit: Vec<_> = cx.model.workspace.changes.iter().filter(|(_, known)| has_it(known)).map(|(top, _)| top.clone()).collect();
     for top in hit {
-        let is_looked_at = diff::is_looked_at(&cx.model.workspace, &top);
+        let is_looked_at = diff::is_looked_at(cx.model, &top);
         let rounds = &mut cx.model.workspace.changes.change(&top).expect("just seen").rounds;
         rounds.changed = Some(unit);
         if is_looked_at && !rounds.wanted {
@@ -435,23 +426,16 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
 
 // ---- an act on it (`stage`)
 
-/// Nobody else changes this checkout by git until `acted`.
-pub fn acts(cx: &mut Cx<'_>, top: &Place) -> Result<(), Refusal> {
-    let known = cx.model.workspace.changes.change(top).ok_or_else(being_read)?;
-    if std::mem::replace(&mut known.acts, true) {
-        return Err(Refusal::new(ErrorCode::Busy, "Something else is being done with git in this checkout."));
-    }
-    Ok(())
+pub fn is_acting(cx: &Cx<'_>, top: &Place) -> bool {
+    let is_it = |step: &Acts| step.top == *top;
+    cx.waiting::<Acts>().any(is_it) || cx.is_at_work(is_it)
 }
-/// It is over, whatever came of it: all is looked at again, at once.
-pub fn acted(cx: &mut Cx<'_>, top: &Place) {
-    let (unit, now) = (cx.unit(), cx.now().mono);
-    checkouts::changed(cx, top);
-    if let Some(known) = cx.model.workspace.changes.change(top) {
-        known.acts = false;
-        (known.rounds.changed, known.rounds.wanted, known.rounds.next) = (Some(unit), true, now);
-    }
-    begin(cx);
+/// All is looked at again, but no sooner than this, and not before an act is over.
+pub fn again(cx: &mut Cx<'_>, top: &Place, after: Duration) -> Result<(), Refusal> {
+    let (unit, next) = (cx.unit(), cx.now().mono.after(after));
+    let rounds = &mut cx.model.workspace.changes.change(top).ok_or_else(being_read)?.rounds;
+    (rounds.changed, rounds.wanted, rounds.next) = (Some(unit), true, next);
+    Ok(())
 }
 pub fn being_read() -> Refusal {
     Refusal::new(ErrorCode::Busy, "The changes are still being read. Try again.")
@@ -464,10 +448,55 @@ pub fn listed<'a>(model: &'a Model, of: &InCheckout) -> Result<(&'a Known, &'a L
 
 // ---- what is told of it
 
+/// What a reader gets of a checkout. Whoever sits here gets all of it. To nobody else is anything told of what is above or beside the
+/// folder that they reach, but that there is something; nor, if they are elsewhere, that there is a secret.
+pub struct Part {
+    root: Place,
+    /// The way there from the top.
+    way: String,
+    is_elsewhere: bool,
+}
+impl Part {
+    pub fn of(model: &Model, who: &Caller, of: &InCheckout) -> Result<Self, Refusal> {
+        let reached = reach(model, who, &of.folder, For::List)?;
+        let is_all = matches!(who, Caller::UserHere {}) || reach(model, who, &of.top, For::List).is_ok();
+        let root = if is_all { &of.top } else { reached.root.as_ref().map_or(&of.folder, |root| &root.folder) };
+        // (a folder can have another name in the list of projects)
+        let (root, way) = of.top.way_to(root).map_or((&of.folder, of.top.way_to(&of.folder).unwrap_or_default()), |way| (root, way));
+        Ok(Self { root: root.clone(), way: way.into(), is_elsewhere: is_elsewhere(who) })
+    }
+    /// A path in the checkout, as they name it.
+    pub fn own<'a>(&self, path: &'a str) -> Option<&'a str> {
+        if self.way.is_empty() { Some(path) } else { path.strip_prefix(&self.way)?.strip_prefix('/') }
+    }
+    /// The same of a change, if they are told of it.
+    pub fn path<'a>(&self, it: &'a File) -> Option<&'a str> {
+        self.own(&it.path).filter(|_| !(self.is_elsewhere && it.is_secret))
+    }
+    /// What they name, by its path in the checkout.
+    pub fn meant(&self, file: &ChangedFile) -> ChangedFile {
+        ChangedFile { path: if self.way.is_empty() { file.path.clone() } else { format!("{}/{}", self.way, file.path) }, state: file.state }
+    }
+    fn rows(&self, list: &List) -> Vec<ChangeRow> {
+        let row =
+            |it: &File| Some(ChangeRow { file: ChangedFile { path: self.path(it)?.into(), state: it.state }, from: it.from.as_ref().and_then(|from| self.own(from)).map(Into::into), ..it.row() });
+        list.files.iter().filter_map(row).collect()
+    }
+    /// Why it isn't all, or not as it is now.
+    fn problem(&self, see: &See<'_>, known: &Known) -> Option<Line> {
+        let list = known.list.as_ref();
+        let why = known.problem.as_ref().map(|why| Line::cleaned(see.refusal(why.clone()).message()));
+        let cut = || list.filter(|list| list.is_cut).map(|_| Line::cleaned("There are more changes than are shown."));
+        let has_others = |list: &&Arc<List>| list.files.iter().any(|it| self.own(&it.path).is_none());
+        why.or_else(cut).or_else(|| list.filter(has_others).map(|_| Line::cleaned("There are changes in this repository outside this folder, too. They aren't shown here.")))
+    }
+}
+
 /// `changes.list`, once it is known which checkout is meant.
 pub fn list(cx: &mut Cx<'_>, of: InCheckout) -> Outcome<ChangesListReply> {
-    let is_new = |known: &Known| known.of.common == of.common && known.problem.is_none() && !known.acts && known.rounds.is_new(cx.now().mono, GAP);
-    if cx.model.workspace.changes.get(&of.top).is_some_and(is_new) {
+    let known = cx.model.workspace.changes.get(&of.top).filter(|known| known.of.common == of.common);
+    // (while somebody changes it, the last one is all there is)
+    if known.is_some_and(|known| known.is_new(cx) || known.list.is_some() && is_acting(cx, &of.top)) {
         return reply(cx, &of).map(Into::into);
     }
     want(cx, &of);
@@ -494,9 +523,9 @@ impl Step for Lists {
     }
 }
 fn reply(cx: &mut Cx<'_>, of: &InCheckout) -> Result<ChangesListReply, Refusal> {
-    reach(cx.model, cx.caller, &of.folder, For::List)?;
-    if cx.see().is_elsewhere() {
-        cx.show_folder(&of.top);
+    let part = Part::of(cx.model, cx.caller, of)?;
+    if part.is_elsewhere {
+        cx.show_folder(&part.root);
     }
     let (see, known) = (cx.see(), cx.model.workspace.changes.get(&of.top).ok_or_else(being_read)?);
     let list = known.list.as_deref();
@@ -504,28 +533,25 @@ fn reply(cx: &mut Cx<'_>, of: &InCheckout) -> Result<ChangesListReply, Refusal> 
         return Err(why.clone());
     }
     Ok(ChangesListReply {
-        root: see.file(&of.top),
+        root: see.file(&part.root),
         loading: known.is_loading(),
-        files: list.map_or(vec![], |list| list.files.iter().map(File::row).collect()),
+        files: list.map_or(vec![], |list| part.rows(list)),
         truncated: list.is_some_and(|list| list.is_cut),
         branch: list.and_then(|list| list.branch.clone()),
         default_branch: list.and_then(|list| list.default_branch.clone()),
         ahead: list.filter(|list| list.base.is_some()).map(|list| list.ahead),
-        problem: known.problem(&see),
+        problem: part.problem(&see, known),
     })
 }
 impl Known {
     pub fn is_of(&self, top: &Place) -> bool {
         self.of.top == *top
     }
+    pub fn is_new(&self, cx: &Cx<'_>) -> bool {
+        self.problem.is_none() && self.rounds.is_new(cx.now().mono, GAP)
+    }
     fn is_loading(&self) -> bool {
         self.rounds.looks.is_some() || self.rounds.wanted
-    }
-    /// Why it isn't all, or not as it is now.
-    fn problem(&self, see: &See<'_>) -> Option<Line> {
-        let is_cut = self.list.as_ref().is_some_and(|list| list.is_cut);
-        let cut = || is_cut.then(|| Line::cleaned("There are more changes than are shown."));
-        self.problem.as_ref().map(|why| Line::cleaned(see.refusal(why.clone()).message())).or_else(cut)
     }
 }
 
@@ -537,18 +563,15 @@ pub fn in_file_tree(see: &See<'_>, view: &mut FileTreeView) {
     let shown = see.place(&view.root, None).ok();
     let is_shown = |known: &&Known| shown.as_ref().is_some_and(|root| known.of.top.way_to(root).is_some());
     let deepest = || it.changes.iter().map(|(_, known)| known).filter(is_shown).max_by_key(|known| known.of.top.path().as_os_str().len());
-    let known = match chosen {
-        Some(chosen) => it.changes.get(&chosen.of.top),
-        None => deepest(),
-    };
-    let Some(known) = known.filter(|known| reach(see.model, see.who, &known.of.folder, For::List).is_ok()) else { return };
+    let known = chosen.map_or_else(deepest, |chosen| it.changes.get(&chosen.of.top));
+    let Some((known, part)) = known.and_then(|known| Some((known, Part::of(see.model, see.who, chosen.map_or(&known.of, |it| &it.of)).ok()?))) else { return };
     view.loading |= known.is_loading();
-    view.problem = known.problem(see);
+    view.problem = part.problem(see, known);
     if let Some(list) = &known.list {
-        view.changes = list.files.iter().filter(|it| !(see.is_elsewhere() && it.is_only_here())).map(File::row).collect();
+        view.changes = part.rows(list);
         view.default_branch = list.default_branch.clone();
     }
     if let Some(chosen) = chosen {
-        chosen.in_file_tree(view);
+        chosen.in_file_tree(see, &part, view);
     }
 }

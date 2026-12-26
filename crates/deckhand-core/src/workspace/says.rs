@@ -1,7 +1,7 @@
 //! What git itself says: of a repository and its checkouts here, and by the same few questions of what is changed in one (`changes`).
 //! Which folders those are is known before (`checkouts`), and a git that finds another repository there says nothing.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use deckhand_protocol::{
     command::desk::{BranchRow, WorktreeGit, WorktreeWork},
@@ -60,7 +60,7 @@ fn two(text: &str, between: impl Fn(char) -> bool) -> Option<(Count, Count)> {
 }
 
 /// The branch that others are compared with: `origin`'s own, else `main` or `master`, else that of the main checkout.
-pub fn default_branch(git: &dyn Git, of: &Repository) -> Result<Option<String>, Refusal> {
+pub fn default_branch(git: &dyn Git, of: &Repository, records: impl FnOnce() -> Result<Vec<Record>, Refusal>) -> Result<Option<String>, Refusal> {
     let is_here = |name: &str| Ok::<_, Refusal>(ask(git, of, Look::ShowRef, ["--verify", "-q", &format!("refs/heads/{name}")])?.is_some());
     let origins = line(git, of, Look::SymbolicRef, ["-q", "refs/remotes/origin/HEAD"])?;
     for name in origins.iter().filter_map(|it| it.strip_prefix("refs/remotes/origin/")).chain(["main", "master"]) {
@@ -68,7 +68,7 @@ pub fn default_branch(git: &dyn Git, of: &Repository) -> Result<Option<String>, 
             return Ok(Some(name.into()));
         }
     }
-    Ok(records(git, of)?.swap_remove(0).git.branch.map(Line::into_string))
+    Ok(records()?.swap_remove(0).git.branch.map(Line::into_string))
 }
 
 /// What git has on record of a checkout.
@@ -78,7 +78,7 @@ pub struct Record {
     pub git: WorktreeGit,
 }
 /// The first is the main one, or the repository itself if that is bare.
-fn records(git: &dyn Git, of: &Repository) -> Result<Vec<Record>, Refusal> {
+pub fn records(git: &dyn Git, of: &Repository) -> Result<Vec<Record>, Refusal> {
     let said = ask(git, of, Look::Worktrees, ["--porcelain", "-z"])?.ok_or_else(no_answer)?;
     let mut all: Vec<Record> = vec![];
     for field in said.split(|byte| *byte == 0) {
@@ -134,10 +134,8 @@ fn branches(git: &dyn Git, of: &Repository, default: Option<&str>) -> Result<Vec
     if let Some(default) = default {
         // (git 2.41 says it of all at once. An older one says only which are merged)
         let apart = ask(git, of, Look::ForEachRef, [&format!("--format=%(refname)%00%(ahead-behind:refs/heads/{default})"), "refs/heads"])?;
-        let merged = match &apart {
-            Some(_) => None,
-            None => ask(git, of, Look::ForEachRef, [&format!("--merged=refs/heads/{default}"), "--format=%(refname)", "refs/heads"])?,
-        };
+        let older = || ask(git, of, Look::ForEachRef, [&format!("--merged=refs/heads/{default}"), "--format=%(refname)", "refs/heads"]);
+        let merged = if apart.is_none() { older()? } else { None };
         let (apart, merged) = (lines(&apart.unwrap_or_default()), merged.map(|merged| lines(&merged)));
         for it in &mut all {
             let own = |line: &str| name(line) == it.row.name.as_str();
@@ -176,7 +174,8 @@ impl Work for Asks {
         let git = &*outside.git(&self.git, WITHIN);
         let (first, _) = self.checkouts.first().ok_or_else(no_answer)?;
         let of = &find(git, first, &self.common)?;
-        let (records, default) = (records(git, of)?, default_branch(git, of)?);
+        let records = records(git, of)?;
+        let default = default_branch(git, of, || Ok(records.clone()))?;
         let mut branches = branches(git, of, default.as_deref())?;
         let mut work = vec![];
         for (folder, is) in self.checkouts {
@@ -193,7 +192,9 @@ impl Work for Asks {
 fn work_in(git: &dyn Git, folder: &Place, common: &Place, record: &WorktreeGit, branch: Option<&Branch>, default: Option<&str>) -> Result<WorktreeWork, Refusal> {
     let of = find(git, folder, common)?;
     let said = ask(git, &of, Look::Status, ["--porcelain=v2", "-z", "--untracked-files=normal"])?.ok_or_else(no_answer)?;
-    let changed = u32::try_from(status(&said).entries.len()).unwrap_or(u32::MAX).into();
+    // (one that is deleted in the index and there again is one file)
+    let files: BTreeSet<_> = status(&said).entries.into_iter().map(|it| it.path).collect();
+    let changed = u32::try_from(files.len()).unwrap_or(u32::MAX).into();
     let apart = match (branch, default, &record.commit) {
         (Some(branch), ..) => branch.from_upstream.or(branch.from_default),
         // (a detached one)
@@ -248,11 +249,8 @@ pub fn status(said: &[u8]) -> Status {
             },
             "?" => it.entries.push(Entry { path: rest.into(), from: None, index: '?', work: '?', is_submodule: false, says: says.into() }),
             "1" | "2" | "u" => {
-                let words = words(match kind {
-                    "1" => 8,
-                    "2" => 9,
-                    _ => 10,
-                });
+                // (the last one is the name)
+                let words = words(8 + usize::from(kind == "2") + 2 * usize::from(kind == "u"));
                 let letters: Vec<char> = words[0].chars().collect();
                 let ([index, work], Some(path), Some(sub)) = (&letters[..], words.last(), words.get(1)) else { continue };
                 let (index, work) = if kind == "u" { ('U', 'U') } else { (*index, *work) };

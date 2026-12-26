@@ -17,12 +17,12 @@ use super::{
     Takes::{Json, Long, Number, Path, Text, Word},
     args::{may, must, on},
     commands,
-    given::{self, Edge, Given, Named},
+    given::{self, Called, Edge, Given, Named},
     names::{self, Names, Reader},
 };
 use crate::{
     authority::{Effect, row},
-    command::{Command, CommandName, agents::ImageData},
+    command::{CommandName, agents::ImageData},
     error::{ErrorCode, Refusal},
     policy::{Act, Capability},
     text::HarnessId,
@@ -180,10 +180,15 @@ impl Agent<'_> {
         if !self.may.contains(&command) {
             return None;
         }
+        self.runs(command, &line)
+    }
+    /// What it does to have a line of this command run, whether it may or not: it types it, or gives it to the tool that takes
+    /// one. `None`: it has neither.
+    pub fn runs(self, command: CommandName, line: &str) -> Option<String> {
         if self.profile.shell {
-            return Some(line);
+            return Some(line.into());
         }
-        let reads = if entry.does == Does::Reads { self.shows(Tool::Read) } else { None };
+        let reads = if command.entry()?.does == Does::Reads { self.shows(Tool::Read) } else { None };
         let by = reads.or_else(|| self.shows(Tool::Run)).filter(|_| by_line(command))?;
         Some(format!("{by} with {line}"))
     }
@@ -363,14 +368,14 @@ impl Local {
 
 /// Whether these two tools take it. The core refuses such an agent a command that starts a program, too, whichever way it
 /// asks. One that only may start one is left to the core.
-pub(crate) fn by_line(command: CommandName) -> bool {
+pub fn by_line(command: CommandName) -> bool {
     row(command).effect != Effect::Programs
 }
 
 /// What came of a call: the command to send, as the calling agent. Only for what isn't the harness's own.
-pub fn call(tool: Tool, given: Given, edge: &impl Edge) -> Result<Command, Refusal> {
+pub fn call(tool: Tool, given: Given, edge: &impl Edge) -> Result<Called, Refusal> {
     match tool {
-        Tool::Command(command) => given::command(command, given, edge),
+        Tool::Command(command) => given::call(command, given, edge),
         Tool::Read | Tool::Run => {
             let given = given::values(tool.args(), given, edge)?;
             line(tool, given[LINE.name].as_str().unwrap_or_default(), given.get(INPUT.name).and_then(Value::as_str), edge)
@@ -379,8 +384,9 @@ pub fn call(tool: Tool, given: Given, edge: &impl Edge) -> Result<Command, Refus
     }
 }
 
-/// What came of a line for `deckhand_read` or `deckhand_run`.
-pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Result<Command, Refusal> {
+/// What came of a line for `deckhand_read` or `deckhand_run`. It takes all that the CLI takes with a command, so an answer goes
+/// on here as it does there.
+pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Result<Called, Refusal> {
     let typed = given::split(line)?;
     let Some((named, rest)) = given::find(&typed) else {
         return Err(given::no_command(&typed, |named| edge.reader().says(Names::Named(named), &[]).is_some()));
@@ -398,8 +404,7 @@ pub fn line(tool: Tool, line: &str, input: Option<&str>, edge: &impl Edge) -> Re
         let other = edge.reader().says(Names::Named(named), &[]).map_or(String::new(), |how| format!(" Use {how}."));
         return refuse(ErrorCode::BadArguments, &format!("changes something, and this tool only reads.{other}"));
     }
-    let edge = WithInput { edge, input };
-    given::command(command, given::words(entry.args, rest, &edge)?, &edge)
+    given::called(command, rest, &WithInput { edge, input })
 }
 
 /// The same place, for a line in a tool call: with the text that came along as the standard input.

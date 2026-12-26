@@ -1700,6 +1700,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "libc",
+ "rustix",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",

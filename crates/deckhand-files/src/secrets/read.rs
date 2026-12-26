@@ -206,11 +206,12 @@ pub(super) fn in_quotes(text: &str, at: usize, _: &mut Quotes) -> Read {
     if quoted(text.as_bytes(), at).is_some() { word(text, at, &mut Quotes::default()) } else { Read { hide: vec![], next: at } }
 }
 
-/// The texts in a list or an object that has just been opened, up to where it closes. The names in it stay.
+/// The texts in a list or an object that has just been opened, up to where it closes, however far that is. If it doesn't, those are all to
+/// the end: it was cut off. The names in it stay.
 pub(super) fn all_in(text: &str, at: usize, _: &mut Quotes) -> Read {
     let bytes = text.as_bytes();
     let (mut hide, mut open, mut next) = (vec![], 1, at);
-    while open > 0 && next < bytes.len().min(at + LINES) {
+    while open > 0 && next < bytes.len() {
         if let Some((inner, after)) = quoted(bytes, next) {
             let is_name = bytes[after..].iter().find(|c| !c.is_ascii_whitespace()) == Some(&b':');
             hide.extend((!is_name).then_some(inner));
@@ -218,6 +219,12 @@ pub(super) fn all_in(text: &str, at: usize, _: &mut Quotes) -> Read {
             continue;
         }
         open = match bytes[next] {
+            // (one that nobody closes, either)
+            b'"' => {
+                hide.push(next + 1..bytes.len());
+                next = bytes.len();
+                break;
+            }
             b'[' | b'{' => open + 1,
             b']' | b'}' => open - 1,
             _ => open,

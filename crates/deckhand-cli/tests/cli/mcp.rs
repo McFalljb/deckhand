@@ -526,8 +526,8 @@ fn it_ends_with_its_input_or_when_nobody_reads() {
     let (mut to, unread) = (server.0.stdin.take().unwrap(), server.0.stdout.take());
     writeln!(to, "{wait}").unwrap();
     core.next("runs");
-    // (more than a pipe holds)
-    for id in 2..6000 {
+    // (more than a pipe holds, and not so many that it takes its harness for one who is gone)
+    for id in 2..4000 {
         writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).unwrap();
     }
     drop(to);

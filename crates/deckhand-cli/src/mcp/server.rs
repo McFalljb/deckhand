@@ -36,9 +36,11 @@ pub struct Limits {
     pub wait: usize,
     /// Of the lines of all calls that run or wait.
     pub bytes: usize,
-    /// Of answers that nobody takes, but for those of calls.
+    /// Of answers that nobody takes, but for those of calls. Each counts for [`LINE_MIN`] at least.
     pub untaken: usize,
 }
+/// So there are never so many that looking through them takes long.
+const LINE_MIN: usize = 1 << 10;
 pub const LIMITS: Limits = Limits { run: 8, wait: 64, bytes: 32 << 20, untaken: 4 << 20 };
 
 /// A call's, never used twice.
@@ -176,7 +178,7 @@ impl Server {
                 }
             }
         }
-        if self.out.iter().filter(|out| !matches!(out.of, Of::Call(_))).map(|out| out.line.len()).sum::<usize>() > self.limits.untaken {
+        if self.out.iter().filter(|out| !matches!(out.of, Of::Call(_))).map(|out| out.line.len().max(LINE_MIN)).sum::<usize>() > self.limits.untaken {
             self.is_deaf = true;
         }
         if self.is_deaf {

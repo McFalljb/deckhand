@@ -371,9 +371,12 @@ fn what_waits_has_a_bound_in_number_and_in_bytes() {
         assert!(!refused(&server.takes(call(91))));
     }
     // Whoever asks and asks and takes no answer is taken for one who is gone.
-    let mut server = Server::new(CLAUDE, Limits { untaken: 1000, ..LIMITS });
-    let asked = (0..).take_while(|id| !server.takes(line(*id, "ping", &json!({}))).is_empty() || !server.is_deaf()).count();
-    assert!((10..100).contains(&asked), "{asked}");
+    let mut server = Server::new(CLAUDE, Limits { untaken: 50 << 10, ..LIMITS });
+    let taken = (0..).take_while(|id| {
+        server.takes(line(*id, "ping", &json!({})));
+        !server.is_deaf()
+    });
+    assert_eq!(taken.count(), 51, "one is under way, and 50 wait");
 }
 
 /// One that nobody but it can use up: a call that never ends ends with the last line, and only what is written keeps it there.

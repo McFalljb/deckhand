@@ -48,7 +48,7 @@ pub const WORD: &str = "mcp";
 /// If nobody knows by then which tools there are, the harness is told that: it waits for no server much longer than this.
 const KNOWN_BY: Duration = Duration::from_secs(8);
 /// After the harness has said its last. All that still runs is ended until then.
-const ENDS: Duration = Duration::from_millis(800);
+const ENDS: Duration = Duration::from_millis(600);
 /// The core tells nobody when an agent may do more or less than before. So it is asked: so often, and with each call.
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// The same as long as there is no core, a little longer each time.

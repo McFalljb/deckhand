@@ -100,14 +100,14 @@ pub fn bind(cx: &mut Cx<'_>, token: &Sha256, program: ProcessId) {
 }
 /// Everything that these callers have is over: `end`.
 pub fn revoke(cx: &mut Cx<'_>, whose: impl Fn(&Caller) -> bool) {
-    end(cx, |_, caller| whose(caller));
+    end(cx, &|_, caller| whose(caller));
 }
 /// The same for one token.
 pub fn take_back(cx: &mut Cx<'_>, token: &Sha256) {
-    end(cx, |it, _| it == token);
+    end(cx, &|it, _| it == token);
 }
 /// They are over, and so are their links.
-fn end(cx: &mut Cx<'_>, which: impl Fn(&Sha256, &Caller) -> bool) {
+fn end(cx: &mut Cx<'_>, which: &dyn Fn(&Sha256, &Caller) -> bool) {
     let own = &mut cx.model.engine;
     let mut gone = own.tokens.remove_each(|it, token| which(it, &token.caller));
     gone.extend(own.copied.remove_each(|it, ()| which(it, &Caller::Script {})));

@@ -443,6 +443,10 @@ impl Life {
     pub fn deadline(&self) -> Option<Moment> {
         self.waits.values().filter_map(|wait| wait.until).min()
     }
+    /// The waits with such a step.
+    pub fn waits_with(&self, which: &dyn Fn(&dyn AnyStep) -> bool) -> impl Iterator<Item = u64> {
+        self.waits.iter().filter(move |(_, wait)| which(&*wait.step)).map(|(id, _)| *id)
+    }
     pub fn with<S: Step>(&self) -> impl Iterator<Item = (u64, &S)> {
         self.waits.iter().filter_map(|(id, wait)| Some((*id, wait.step.as_any().downcast_ref()?)))
     }

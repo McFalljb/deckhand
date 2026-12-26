@@ -118,6 +118,11 @@ impl<S: Step> AnyStep for S {
         other.as_any().downcast_ref() == Some(self)
     }
 }
+/// Whether it is one of those that somebody means.
+type Which<'a> = &'a dyn Fn(&dyn AnyStep) -> bool;
+fn like<S: Step>(which: impl Fn(&S) -> bool) -> impl Fn(&dyn AnyStep) -> bool {
+    move |step| step.as_any().downcast_ref().is_some_and(&which)
+}
 /// The step itself, for whoever looks for it, and it can say whether it is wanted.
 #[derive(Debug)]
 struct Nobodys<S>(S);
@@ -476,11 +481,16 @@ impl Cx<'_> {
 
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
+        self.goes_on_after(on.what, on.at_most, Rc::new(step))?;
+        Ok(Answer::Later(Later(())))
+    }
+    // (Each of these that is generic is a thin shell over one that isn't: only the shell is compiled in every package that uses it.)
+    fn goes_on_after(&mut self, what: What, at_most: Duration, step: Rc<dyn AnyStep>) -> Result<(), Refusal> {
         let asked = self.asked.expect("nobody asked for this: `cx.begin`, which can say whether it is still wanted");
-        let begun = self.wanted().and_then(|()| self.has_room(asked)).and_then(|()| self.hold(on, Rc::new(step)));
+        let begun = self.wanted().and_then(|()| self.has_room(asked)).and_then(|()| self.hold(what, at_most, step));
         let begun = begun.map_err(|why| self.because(why))?;
         assert!(self.turn.waiting.replace(begun).is_none(), "a request waits for one thing at a time");
-        Ok(Answer::Later(Later(())))
+        Ok(())
     }
     /// Begins something that nobody asked for: from `hear`, `due` or beside a request, which doesn't wait for it. The same
     /// again, while the first hasn't started, is one. If there is no room, keep a mark and come back in `due`.
@@ -489,14 +499,16 @@ impl Cx<'_> {
     /// more before it has started. So if the rest can't be done, whoever asked hears `interrupted`. That is too careful in a rare
     /// case, and better than a second record of who still wants what.
     pub fn begin<S: Unasked>(&mut self, on: On<S::Came>, step: S) -> Result<(), Refusal> {
-        let step = Nobodys(step);
-        if let What::Job { job, pool, .. } = &on.what {
+        self.begins(on.what, on.at_most, Rc::new(Nobodys(step)))
+    }
+    fn begins(&mut self, what: What, at_most: Duration, step: Rc<dyn AnyStep>) -> Result<(), Refusal> {
+        if let What::Job { job, pool, .. } = &what {
             let of_this_unit = self.turn.begun.iter().filter_map(|other| if let What::Job { job, .. } = &other.what { Some((&**job, &*other.step)) } else { None });
             if self.life.queued(*pool).chain(of_this_unit).any(|(other, its)| job.is(other) && step.is(its)) {
                 return Ok(());
             }
         }
-        let begun = self.hold(on, Rc::new(step)).map_err(|why| self.because(why))?;
+        let begun = self.hold(what, at_most, step).map_err(|why| self.because(why))?;
         self.turn.begun.push(begun);
         Ok(())
     }
@@ -506,12 +518,18 @@ impl Cx<'_> {
     }
     /// Whether work with such a step still waits for its place: then nothing of it has been done.
     pub fn is_queued<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
-        Pool::ALL.iter().flat_map(|pool| self.life.queued(*pool)).any(|(_, step)| step.as_any().downcast_ref().is_some_and(&which))
+        self.has_queued(&like(which))
+    }
+    fn has_queued(&self, which: Which<'_>) -> bool {
+        Pool::ALL.iter().flat_map(|pool| self.life.queued(*pool)).any(|(_, step)| which(step))
     }
     /// Whether a worker with such a step has begun and not ended: also one that didn't end in time, so that its step was told that
     /// nobody knows.
     pub fn is_at_work<S: Step>(&self, which: impl Fn(&S) -> bool) -> bool {
-        self.life.at_work().any(|step| step.as_any().downcast_ref().is_some_and(&which))
+        self.has_at_work(&like(which))
+    }
+    fn has_at_work(&self, which: Which<'_>) -> bool {
+        self.life.at_work().any(which)
     }
     /// Whether somebody still waits for the end of this: `on::end_of`.
     pub fn is_awaited<C: 'static>(&self, what: &impl Display) -> bool {
@@ -525,8 +543,7 @@ impl Cx<'_> {
     pub fn done_for<S: Step>(&self) -> Option<&S> {
         self.life.whole_waits_with(self.asked?.id)?.as_any().downcast_ref()
     }
-    fn hold<C>(&mut self, on: On<C>, step: Rc<dyn AnyStep>) -> Result<Begun, Refusal> {
-        let On { mut what, at_most, .. } = on;
+    fn hold(&mut self, mut what: What, at_most: Duration, step: Rc<dyn AnyStep>) -> Result<Begun, Refusal> {
         match &mut what {
             What::Call { to, what, .. } => {
                 let window = || self.model.engine.window().ok_or_else(links::no_window);
@@ -568,25 +585,37 @@ impl Cx<'_> {
             Ok(reply) => Final::Ok(WithReply { reply: Typed::of(reply) }),
             Err(why) => why.clone().into(),
         };
-        let requests = self.life.with::<S>().filter(|(_, step)| which(step)).filter_map(|(wait, _)| self.life.wait(wait).of);
+        self.are_answered(&answer, &like(which));
+    }
+    fn are_answered(&mut self, answer: &Final, which: Which<'_>) {
+        let requests = self.life.waits_with(which).filter_map(|wait| self.life.wait(wait).of);
         self.turn.decided.extend(requests.map(|request| Decided::Answered(request, answer.clone())));
     }
     /// What every request with such a step waited for has come. Each goes on in a unit of its own, right after this one.
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {
-        let waits = self.life.with::<S>().filter(|(_, step)| which(step));
-        self.turn.decided.extend(waits.map(|(wait, _)| Decided::Came(wait, Ok(Box::new(came.clone())))));
+        self.have_come(&|| Box::new(came.clone()), &like(which));
+    }
+    fn have_come(&mut self, came: &dyn Fn() -> Box<dyn Any>, which: Which<'_>) {
+        let waits = self.life.waits_with(which);
+        self.turn.decided.extend(waits.map(|wait| Decided::Came(wait, Ok(came()))));
     }
     /// The same for whoever waits for the end of this (`on::end_of`), or why there is nothing to come. `C` is what they wait for.
     pub fn end_of<C: Clone + 'static>(&mut self, what: &impl Display, came: &Result<C, Refusal>) {
-        let waits = self.life.waits_for_end(&EndOf::of::<C>(what));
-        self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came.clone().map(|came| Box::new(came) as Box<dyn Any>))));
+        self.has_ended(&EndOf::of::<C>(what), &|| came.clone().map(|came| Box::new(came) as _));
+    }
+    fn has_ended(&mut self, what: &EndOf, came: &dyn Fn() -> Came) {
+        let waits = self.life.waits_for_end(what);
+        self.turn.decided.extend(waits.into_iter().map(|(wait, _)| Decided::Came(wait, came())));
     }
     /// Every wait with such a step ends with this refusal, whatever it is for, and goes on with that in a unit of its own, right after this
     /// one. Work that only looks is told to stop, and nobody waits until it has. **Work or a call that acts is stopped as after a cancel:**
     /// what became of it counts, and not this.
     pub fn end_with<S: Step>(&mut self, why: &Refusal, which: impl Fn(&S) -> bool) {
-        let waits = self.life.with::<S>().filter(|(_, step)| which(step));
-        self.turn.decided.extend(waits.map(|(wait, _)| Decided::Ended(wait, why.clone())));
+        self.are_ended(why, &like(which));
+    }
+    fn are_ended(&mut self, why: &Refusal, which: Which<'_>) {
+        let waits = self.life.waits_with(which);
+        self.turn.decided.extend(waits.map(|wait| Decided::Ended(wait, why.clone())));
     }
 }
 

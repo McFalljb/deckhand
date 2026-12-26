@@ -338,21 +338,3 @@ impl Unpacker {
         self.has_ended
     }
 }
-
-/// At most `most` bytes of the text of a file compressed with zstd, from this one on. What stands before is unpacked again.
-#[cfg(feature = "zstd")]
-pub fn unpacked(file: &[u8], from: u64, most: usize) -> Result<Vec<u8>, LinesError> {
-    let (mut unpacker, mut at, mut before) = (Unpacker::new()?, 0, from);
-    let mut text = vec![];
-    while before > 0 {
-        text.clear();
-        at += unpacker.unpack(&file[at..], &mut text, before.min(CHUNK as u64) as usize)?;
-        if text.is_empty() {
-            break;
-        }
-        before -= text.len() as u64;
-    }
-    text.clear();
-    unpacker.unpack(&file[at..], &mut text, most)?;
-    if text.len() < most && !unpacker.has_ended() { Err(LinesError::CutOff) } else { Ok(text) }
-}

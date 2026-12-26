@@ -304,11 +304,15 @@ fn named(file: &File) -> Option<Named> {
     let way = file.is.path.strip_prefix(&*file.folder)?.strip_prefix('/')?;
     file.sign_in.harness.chat_at(way)
 }
-/// What Copilot has said of a chat beside it.
+/// What Copilot has said of a chat beside it, in whole lines.
 fn beside(files: &mut dyn Files, file: &File) -> Option<String> {
     let path = file.is.path.strip_suffix("/events.jsonl")?;
     let mut beside = files.chat(&super::place(&format!("{path}/workspace.yaml")).ok()?, &super::place(&file.folder).ok()?).ok()?;
-    String::from_utf8(beside.part(0, BESIDE_MAX).ok()?).ok()
+    let mut text = beside.part(0, BESIDE_MAX).ok()?;
+    if text.len() == BESIDE_MAX {
+        text.truncate(text.iter().rposition(|byte| *byte == b'\n')?);
+    }
+    String::from_utf8(text).ok()
 }
 
 /// Whose a chat is that was begun in this folder. `None`: nobody can say.

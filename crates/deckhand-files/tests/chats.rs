@@ -1,6 +1,6 @@
 //! A chat of any harness, as all others read it: which file it is in, its turns, its title, and what of it is found by its words.
 
-use deckhand_files::transcript::{Harness, Indexer, LinesError, PIECE, Piece, Said, Unpacker, Work, antigravity, copilot, unpacked};
+use deckhand_files::transcript::{Harness, Indexer, LinesError, PIECE, Piece, Said, Unpacker, Work, antigravity, copilot};
 use serde_json::{Value, json};
 
 const TIME: &str = "2026-12-01T10:00:00Z";
@@ -435,21 +435,6 @@ fn an_old_copilot_says_its_folder_beside_the_chat() {
     for line in ["cwd: \"/work\\u0020app\"", "cwd: app", "cwd:", "  cwd: /in/another", "x: 1"] {
         assert_eq!(folder(line), None, "{line}");
     }
-}
-
-#[test]
-fn a_packed_text_is_read_from_any_place() {
-    let text: Vec<u8> = (0..200_000u32).flat_map(u32::to_le_bytes).collect();
-    let packed = zstd::encode_all(&*text, 3).unwrap();
-    for (from, most) in [(0, 10), (0, text.len() + 1), (700_001, 50_000), (text.len(), 5), (text.len() + 9, 5)] {
-        let wanted = &text[from.min(text.len())..(from + most).min(text.len())];
-        assert_eq!(unpacked(&packed, from as u64, most).unwrap(), wanted, "{from} {most}");
-    }
-    // cut off: what is there can be read, and its end says so
-    let cut = &packed[..packed.len() / 2];
-    assert_eq!(unpacked(cut, 0, 1000).unwrap(), text[..1000]);
-    assert!(matches!(unpacked(cut, 0, text.len()), Err(LinesError::CutOff)));
-    assert!(matches!(unpacked(b"no zstd at all", 0, 10), Err(LinesError::Damaged)) && unpacked(b"", 0, 10).unwrap().is_empty());
 }
 
 // ---- who is speaking, and what counts as a turn
@@ -909,12 +894,6 @@ fn a_file_that_does_not_begin_as_one_of_codex_is_none() {
         indexer.line(line.as_bytes(), &mut pieces);
     }
     assert_eq!(indexer.reader().is_a_persons(), Some(false));
-}
-
-#[test]
-fn a_packed_chat_that_is_cut_off_says_so() {
-    let whole = zstd::encode_all(&b"one\ntwo\nthree\n"[..], 3).unwrap();
-    assert!(unpacked(&whole[..whole.len() - 8], 0, 100).is_err());
 }
 
 /// The first that its chat says, else what the folder is named for.

@@ -1255,3 +1255,26 @@ fn a_text_does_not_take_the_name_of_the_one_before_it() {
         assert_ne!(names(&desk, &Sees::everything()), ["p1"]);
     }
 }
+
+/// A long one is read as far as its last whole line: what is cut off there is no folder, and no reason to know nothing.
+#[test]
+fn what_copilot_says_beside_a_chat_is_read_in_whole_lines() {
+    let whose = |beside: String| {
+        let mut desk = Desk::new();
+        let disk = disk(&desk);
+        disk.folder("/w/site");
+        disk.put("/o/session-state/o1/workspace.yaml", beside);
+        disk.put("/o/session-state/o1/events.jsonl", lines(&[json!({"type": "session.start", "data": {"sessionId": "o1"}}), json!({"type": "user.message", "data": {"content": "alpha"}})]));
+        knows(&mut desk, &[chats_in(Harness::Copilot, "/o")]);
+        builds(&mut desk);
+        look(&desk, |index| listed(index, &Sees::everything())).remove(0).owner
+    };
+    assert_eq!(whose("cwd: /w/site".into()), project("/w/site"));
+    // the cut is in the middle of a letter, once with and once without one byte more before it
+    for more in ["", "x"] {
+        assert_eq!(whose(format!("cwd: /w/site\n{more}{}", "é".repeat(40_000))), project("/w/site"), "{more}");
+    }
+    // and in the middle of the folder, after what is one, too
+    let cut = "\ncwd: /w/site";
+    assert_ne!(whose(format!("{}{cut}/more\n", "x".repeat((64 << 10) - cut.len()))), project("/w/site"));
+}

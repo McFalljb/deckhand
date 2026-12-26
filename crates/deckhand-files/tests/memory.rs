@@ -695,7 +695,7 @@ fn the_oldest_text_goes_before_the_chunk_ceiling_is_left_exceeded() {
 #[test]
 fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     /// The number, and what the rules give: it goes with that number alone.
-    const RULES: (usize, &str) = (2, "962dceb62e3e46ae");
+    const RULES: (usize, &str) = (3, "b8f9ce7149c8b5c8");
     let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
     // a chat of each harness, with something of all that is told apart in it
     let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
@@ -705,7 +705,9 @@ fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
         ("psql app -c 'ALTER TABLE a ADD b int'", false, "start\nALTER TABLE\nend"),
         ("cargo test", false, "running 3 tests\ntest result: ok. 3 passed\nbye"),
         ("git commit -m 'Fix it'", false, "[main 1a2b3c4] Fix it"),
+        ("git commit -m 'Settings: export the table'", false, "[main 1a2b3c4] Settings: export the table"),
         ("cat .env", true, "Error: denied"),
+        ("docker exec app env", true, "Error: no such container"),
         ("rg nothing", true, ""),
         ("ls", false, "a b c"),
     ];

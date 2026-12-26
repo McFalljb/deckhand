@@ -23,9 +23,9 @@ pub use before::Before;
 pub use clean::Clean;
 pub use find::{Helper, Named};
 pub use indexer::{Indexer, PIECE, Piece, Said};
-pub use lines::{Limits, Line, Lines, LinesError, Place};
 #[cfg(feature = "zstd")]
-pub use lines::{Unpacker, unpacked};
+pub use lines::Unpacker;
+pub use lines::{Limits, Line, Lines, LinesError, Place};
 pub use reader::{About, Part, Reader, What, Work, is_notice};
 
 use clean::key;

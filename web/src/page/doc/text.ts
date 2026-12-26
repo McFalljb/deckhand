@@ -55,9 +55,9 @@ export class Lines {
     }
     return from;
   }
-  /** Whether a line begins here, and those beside this piece are others than its first and its last. In a row of equal lines a piece that is
-   *  there once can still have moved: of `a a a` somebody deletes the first and writes `a` behind the last, and which one is the middle one
-   *  now nobody can tell. */
+  /** Whether a line begins here, and those beside this piece are others than its first and its last. Without the second, a piece that is
+   *  there once in both texts could still be another one in a row of equal lines: `b a a` is once in `b a a c` and once in `b a a a c`, and
+   *  nobody can tell which `a` is the new one. */
   isByItself(from: number, to: number): boolean {
     const first = this.of(from), isRow = (line: number) => line >= 0 && sameText(this.text, this.from(line), this.to(line), this.text, this.from(line + 1), this.to(line + 1));
     return this.from(first) === from && !isRow(first - 1) && !isRow(this.of(to - 1));

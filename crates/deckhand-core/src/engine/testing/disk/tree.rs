@@ -384,7 +384,7 @@ impl Tree {
         let failed = |why: Errno| Why::Failed(why.into());
         let (path, _) = self.walk(to.parent().unwrap_or(to), true, false).map_err(failed)?;
         let folder = self.open(&path).map_err(failed)?;
-        if within.is_some_and(|within| within.ino != folder.node) {
+        if within.is_some_and(|within| within != self.nodes[&folder.node].about.id) {
             return Err(Why::Changed);
         }
         let (name, mode) = there.map_or((to.file_name().unwrap_or_default().into(), 0o666 & !MASK), |node| {

@@ -605,7 +605,7 @@ fn a_save_within_a_folder_lands_in_no_other() {
                     fs::write(root.path().join(name).join("a"), "text").unwrap();
                 }
             }
-            let about = number(&folder.metadata().unwrap());
+            let about = id(&folder).unwrap();
             let found = look(&folder.join("a"), &places, 100).unwrap().within(Some(about));
             let saved = save_on(&mut FolderGoes { at: step, folder: folder.clone(), is_link }, found, b"ours", 0o644);
             // (a new file has no last look, so then nothing happened)
@@ -617,5 +617,14 @@ fn a_save_within_a_folder_lands_in_no_other() {
             let there: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
             assert_eq!((there.len(), text_at(&folder.join("a"))), if is_new { (0, None) } else { (1, Some("text".into())) }, "{step:?}, link: {is_link}, new: {is_new}");
         }
+    }
+    // One that was born later can have the number of one that is gone.
+    let folder = tempfile::tempdir().unwrap();
+    let about = id(folder.path()).unwrap();
+    for (born, is_saved) in [(about.born, true), (about.born - 1, false)] {
+        let found = look(&folder.path().join("a"), &places, 100).unwrap().within(Some(Id { born, ..about }));
+        assert_eq!(matches!(save(found, b"ours", 0o644), Saved::Saved(_)), is_saved);
+        assert_eq!(folder.path().join("a").exists(), is_saved);
+        let _ = fs::remove_file(folder.path().join("a"));
     }
 }

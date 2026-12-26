@@ -20,8 +20,10 @@ use rustix::fs::{AtFlags, CWD};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    acts::Id,
     credentials::Credentials,
     read::{Links, Of, ReadError, Stamp, open},
+    system::id,
     write::{
         Kept, Moved, Number, Sync, Temporary, folder_of, is_nonce, may_write, mode_for_group, name_beside, nonce, number, permissions, promised, rename as rename_over, rename_new, swap, sync,
         sync_folder,
@@ -46,13 +48,13 @@ pub struct Found {
     text: Vec<u8>,
     most: usize,
     /// The folder that it has to be in.
-    within: Option<Number>,
+    within: Option<Id>,
 }
 
 impl Found {
-    /// It is replaced only in this very folder, by its disk and its number there. For whoever has looked at that before: a folder on the way
-    /// can have become a link since, and then the path leads to another file.
-    pub fn within(self, folder: Option<(u64, u64)>) -> Self {
+    /// It is replaced only in this very folder. For whoever has looked at that before: a folder on the way can have become a link since, and
+    /// then the path leads to another file.
+    pub fn within(self, folder: Option<Id>) -> Self {
         Self { within: folder, ..self }
     }
     /// SHA-256 of the text. `None`: there is no file.
@@ -253,7 +255,7 @@ enum End {
 fn commit(disk: &mut impl Disk, beside: &Path, Found { path: target, version: was, within, .. }: &Found, ours: Version) -> End {
     const CHANGED: End = End::Untouched(Why::Changed);
     // (ours is in that folder. So once another one has its name, ours isn't beside the target any more, and nothing is replaced)
-    let is_there = || within.is_none_or(|within| folder_of(target).metadata().is_ok_and(|folder| number(&folder) == within));
+    let is_there = || within.is_none_or(|within| id(folder_of(target)).is_ok_and(|folder| folder == within));
     let is_ready = || holds_file(beside, &ours) && holds(beside, &ours, false).is_some() && is_there();
     let rename = || rename_over(beside, target).map_or_else(|error| End::Untouched(Why::Failed(error)), |()| End::Saved(None));
     disk.step(Step::Written);

@@ -115,6 +115,8 @@ impl Begun {
 /// - One thing that the user could take back by itself is one change. Many of those are a group: a change has at most 64 parts (`too_large`).
 /// - `was` is what [`look`](super::look) told, or a hash that somebody was shown: if it isn't so any more, it is `stale`.
 /// - A [`Move`](Part::Move) stays on its disk, and goes to where nothing is.
+/// - A line is known by its text, in whatever file has that path by then. A whole file goes into whatever folder has the path then, if what is
+///   said to be there is there: what is compared is the text, and not which folder it is.
 pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> {
     let Change { kind, action, summary, why, parts, is_kept } = change;
     let row = Row { summary, why, ..Row::new(cx, kind, action.as_str()) };

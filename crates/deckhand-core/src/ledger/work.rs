@@ -660,7 +660,8 @@ fn save(files: &mut dyn Files, at: &Place, over: Option<&Thing>, text: Arc<[u8]>
     };
     let name = at.name();
     let refused = |code, why: String| Err(Refusal::new(code, why));
-    // (through a folder that is a link by now it would be another file)
+    // (through a folder that is a link by now it would be another file. But a change is about a place: if somebody has put another folder there
+    // since everything was looked at, and the very text that is expected is in that one, then that is what is replaced, as a moment later)
     let above = at.folder().expect("a file is in a folder");
     let Found { real, is } = files.at(&above, Last::Itself)?;
     let Some(within) = is.filter(|is| is.kind == Kind::Folder && real == above) else { return Err(changed(at)) };

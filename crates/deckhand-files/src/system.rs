@@ -232,6 +232,11 @@ fn stat_open(it: impl AsFd) -> Result<Stat, Errno> {
     stat(it.as_fd(), "".as_ref(), AtFlags::EMPTY_PATH)
 }
 
+/// Which thing a path leads to.
+pub(crate) fn id(path: &Path) -> Result<Id, Errno> {
+    stat(CWD, path.as_os_str(), AtFlags::empty()).map(|it| it.id)
+}
+
 fn errno(error: io::Error) -> Errno {
     error.raw_os_error().map_or(Errno::IO, Errno::from_raw_os_error)
 }
@@ -372,7 +377,7 @@ impl Drive for System {
             found.hash() == instead_of.map(|was| was.hash) && (number.is_none() || number == found.stamp().map(|is| (is.dev, is.ino)))
         };
         match save::look(to, &self.credentials, most) {
-            Ok(found) if is_it(&found) => save::save(found.within(within.map(|is| (is.dev, is.ino))), text, NEW),
+            Ok(found) if is_it(&found) => save::save(found.within(within), text, NEW),
             Ok(_) | Err(ReadError::Changed) => Saved::Untouched(Why::Changed),
             Err(ReadError::TooLarge) => Saved::Untouched(Why::TooLarge),
             Err(ReadError::Io(why)) => Saved::Untouched(Why::Failed(why)),

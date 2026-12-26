@@ -183,7 +183,7 @@ fn has_journal_with_pages(path: &Path) -> io::Result<bool> {
     Ok(head.first().is_some_and(|byte| *byte != 0) && !(head.starts_with(&MAGIC) && head.get(16..) == Some(&[0; 4])))
 }
 
-fn beside(path: &Path, end: &str) -> PathBuf {
+pub fn beside(path: &Path, end: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(end);
     name.into()
@@ -255,6 +255,14 @@ pub fn open_foreign(path: &Path) -> Result<Connection, OpenError> {
         AuthAction::Select | AuthAction::Read { .. } | AuthAction::Function { .. } | AuthAction::Recursive => Authorization::Allow,
         _ => Authorization::Deny,
     }))?;
+    Ok(connection)
+}
+
+/// Opens the caller's own copy of another program's database, with copies of its `-wal` and `-journal` beside it. What those say is
+/// done in it.
+pub fn open_copy(path: &Path) -> Result<Connection, OpenError> {
+    let connection = Connection::open_with_flags(without_links(path)?, flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW))?;
+    guard(&connection)?;
     Ok(connection)
 }
 

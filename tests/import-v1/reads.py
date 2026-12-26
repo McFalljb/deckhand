@@ -22,8 +22,8 @@ def owner(file, tags, text, projects):
             return "unknown"
         if "projects" in axes:
             said.append(set(axes["projects"].split(",")))
-    if "project" in tags:  # a label, cut to 48 bytes
-        said.append({p for p, name in projects.items() if name.encode()[:48].decode("utf-8", "ignore") == tags["project"]})
+    if "project" in tags:  # what is left of a name without all but these letters, and of that the first 48: in this order
+        said.append({p for p, name in projects.items() if re.sub(r"[^A-Za-z0-9._-]", "", name)[:48] == tags["project"]})
     if not said:
         return "everyone" if file == "USER.md" else "unknown"
     both = set.intersection(*said)

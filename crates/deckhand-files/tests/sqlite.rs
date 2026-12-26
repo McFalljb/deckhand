@@ -402,7 +402,7 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
              -- (its reading, its place in that, and its kind: speech, a call, a note)
              INSERT INTO piece (id, turn, at, title, body) VALUES (1 << 20, 0, 1, 'Café', ''), (1 << 20 | 4, 1, 1, '', 'ranking pages'), (1 << 20 | 9, 2, 1, '', 'ranked'), (2 << 20 | 4, 1, 1, '', 'ranks');
              INSERT INTO piece (id, at, body) VALUES (3 << 20 | 6, 1, 'rank rank rank');
-             INSERT INTO note (piece, id, revision) VALUES (3 << 20 | 6, 'mem_1', zeroblob(32));",
+             INSERT INTO note (piece, id, revision) VALUES (3 << 20 | 6, 'mem_1', zeroblob(4));",
         )
         .unwrap();
     let found = |index: &Connection, words: &str| -> Vec<i64> {
@@ -429,7 +429,7 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
             // one for a file, and none has half of its text
             "UPDATE reading SET path = '/a' WHERE id = 2",
             "UPDATE reading SET has_text = 2 WHERE id = 1",
-            "INSERT INTO note (piece, id, revision) VALUES (9, 'mem_1', zeroblob(32))",
+            "INSERT INTO note (piece, id, revision) VALUES (9, 'mem_1', zeroblob(4))",
         ],
     );
     index.execute("UPDATE piece SET body = 'other' WHERE id = 3 << 20 | 6", []).unwrap();

@@ -2,6 +2,7 @@
 
 use deckhand_protocol::{
     command::library::{LedgerKind, LedgerList, LedgerState, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteReply},
+    error::Detail,
     memory::{NoteRef, NoteRev},
     policy::Act as May,
 };
@@ -13,7 +14,7 @@ use super::{
 use crate::{
     engine::testing::for_script,
     ledger::proofs::{one, rests, since, undoes},
-    limits::PINNED_CHARS_MAX,
+    limits::{NOTES_OF_ONE_MAX, PINNED_CHARS_MAX},
 };
 
 const FACT: &str = "The pool closes in September.";
@@ -571,4 +572,46 @@ fn a_folders_name_says_nothing_else_in_a_question() {
     desk.asks(&mut atlas, MemoryNote { pin: Some(true), owner: Some(of_folder(folder)), ..new("Use tabs.") });
     let (_, question, _) = desk.question(&mut window).unwrap_or_else(|| panic!("{:?}", told::<MemoryNote>(&mut desk, &mut atlas)));
     assert!(!question.contains("hunter2") && !question.contains(['\n', '\u{202e}']) && question.matches(['“', '”']).count() == 2, "{question:?}");
+}
+
+// ---- how much
+
+/// Whoever has no room for a pin hears how much there is, how much it would be, and how much there may be.
+#[test]
+fn a_move_without_room_says_how_much_there_is_and_would_be() {
+    let (mut desk, mut window) = a_desk();
+    let note = does(&mut desk, &mut window, MemoryNote { pin: Some(true), ..sites("Use tabs.") }).unwrap().note;
+    for letter in ["a", "b", "c"] {
+        does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(OTHER)), pin: Some(true), keep_both: Some(true), ..new(&letter.repeat(836)) }).unwrap();
+    }
+    let before = found(&desk);
+    let why = does(&mut desk, &mut window, MemoryMove { note, owner: of_project(OTHER) }).unwrap_err();
+    let Some(Detail::Room(room)) = why.detail() else { panic!("{why:?}") };
+    assert_eq!((why.code(), [room.used, room.would_be, room.limit].map(|it| it.get())), (ErrorCode::NoRoom, [2_598, 2_637, 2_600]));
+    assert_eq!(found(&desk), before);
+}
+/// Nobody gets at their start what is nobody's: so a pin there takes no room, neither theirs nor everyone's.
+#[test]
+fn a_pin_of_nobodys_takes_no_room() {
+    let (mut desk, mut window) = a_desk();
+    for n in 0..4 {
+        let note = Note { pinned: true, ..a_note(Owner::Unknown, &format!("{n}{}", "a".repeat(900))) };
+        assert_eq!(desk.tries(|cx| brings_note(cx, &format!("note_a{n}").parse().unwrap(), note)), Ok(true));
+    }
+    does(&mut desk, &mut window, MemoryNote { pin: Some(true), ..everyones("Use tabs.") }).unwrap();
+}
+/// A lock takes no room: with not one note and not one pinned character more to spare, one is locked and unlocked.
+#[test]
+fn a_lock_takes_no_room() {
+    let (mut desk, mut window) = a_desk();
+    let id = |n: usize| NoteId::named(&format!("x{n}")).unwrap();
+    desk.does(|cx| (0..NOTES_OF_ONE_MAX - 3).for_each(|n| drop(cx.model.memory.notes.insert(id(n), a_note(Owner::Everyone, &format!("Fact {n}"))))));
+    let mut note = None;
+    for letter in ["a", "b", "c"] {
+        let long = letter.repeat(PINNED_CHARS_MAX / 3 - 30);
+        note = Some(does(&mut desk, &mut window, MemoryNote { pin: Some(true), keep_both: Some(true), ..everyones(&long) }).unwrap().note);
+    }
+    assert_eq!(code(does(&mut desk, &mut window, MemoryNote { keep_both: Some(true), ..everyones("One more.") })), ErrorCode::NoRoom);
+    let locked = does(&mut desk, &mut window, MemoryLock { note: note.unwrap(), locked: true }).unwrap().note;
+    does(&mut desk, &mut window, MemoryLock { note: locked, locked: false }).unwrap();
 }

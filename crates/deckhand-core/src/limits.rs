@@ -139,7 +139,8 @@ limits! {
     NOTES_MAX: usize = 10_000, Wire Refuse;
     /// Of these one owner's, for a new one is compared with all of theirs.
     NOTES_OF_ONE_MAX: usize = 2_000, Wire Refuse;
-    /// What the pinned notes take that one agent gets at its start, in characters. The rest of the 3,000 is for the last chats.
+    /// What the pinned notes take that one agent gets at its start, in characters. The rest of the 6,000 is for its project's timeline
+    /// and the last chats.
     PINNED_CHARS_MAX: usize = 2_600, Wire Refuse;
     /// How often all agents together change notes within a day, on two of the levels.
     NOTES_A_DAY_STRICT: usize = 50, Wire Refuse;

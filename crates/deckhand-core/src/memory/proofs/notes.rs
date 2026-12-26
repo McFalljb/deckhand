@@ -480,29 +480,30 @@ pub fn agents_change_notes_so_many_times_a_day() {
         does(&mut desk, &mut atlas, MemoryUndo { change: moved }).unwrap();
         let mut agent = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), Level::Free);
         let mut note = named(&desk, "0");
-        for n in 2..most {
+        for n in 2..most - 1 {
             note = does(&mut desk, &mut agent, MemoryNote { replace: Some(note), ..new(&n.to_string()) }).unwrap().note;
         }
         // (on Strict they change none by themselves, unless the user has chosen so)
         let _ = agent_on(&mut desk, 1, AgentRole::TabAgent, Some(SITE), level);
         let may = PolicyChange::Act(PolicyAct { role: AgentRole::TabAgent, act: deckhand_protocol::policy::Act::WriteNote, decision: Decision::Allow });
         desk.does(|cx| drop(PolicySet { change: may, place: which::Place::Default(which::Yes) }.run(cx).unwrap()));
-        let mut tries = |desk: &mut Desk| {
-            desk.asks(&mut agent, MemoryNote { replace: Some(note.clone()), ..new("Too many.") });
+        let mut tries = |desk: &mut Desk, note: &NoteRef, text: &str| {
+            desk.asks(&mut agent, MemoryNote { replace: Some(note.clone()), ..new(text) });
             if desk.question(&mut window).is_some() {
                 says(desk, &mut window, true);
             }
             rests(desk);
             told::<MemoryNote>(desk, &mut agent).unwrap()
         };
+        let note = tries(&mut desk, &note, "The last one.").unwrap().note;
         if level == Level::Free {
-            tries(&mut desk).unwrap();
+            tries(&mut desk, &note, "And one more.").unwrap();
             continue;
         }
-        let why = tries(&mut desk).unwrap_err();
+        let why = tries(&mut desk, &note, "Too many.").unwrap_err();
         assert_eq!(why.code(), ErrorCode::RateLimited, "{why}");
         desk.later(Duration::from_secs(86_401));
-        tries(&mut desk).unwrap();
+        tries(&mut desk, &note, "Tomorrow.").unwrap();
     }
 }
 /// In all, and of one owner. Whoever changes one that is there isn't refused, and neither is whoever has one forgotten.

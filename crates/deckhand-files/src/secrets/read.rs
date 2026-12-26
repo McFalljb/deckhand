@@ -220,7 +220,7 @@ pub(super) fn all_in(text: &str, at: usize, _: &mut Quotes) -> Read {
         }
         open = match bytes[next] {
             // (one that nobody closes, either)
-            b'"' => {
+            b'"' | b'\'' => {
                 hide.push(next + 1..bytes.len());
                 next = bytes.len();
                 break;

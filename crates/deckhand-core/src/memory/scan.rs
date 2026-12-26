@@ -71,6 +71,9 @@ pub fn a_text(text: &str) -> Result<String, Refusal> {
 /// The error that a note answers, which stays as it was printed.
 pub fn an_error(text: &str) -> Result<(), Refusal> {
     is_short("error", text)?;
+    if text.trim().is_empty() {
+        return Err(Refusal::new(ErrorCode::BadArguments, "There is nothing in this error. Give the line that says what went wrong, or leave it out."));
+    }
     looks_harmless(text, true)
 }
 fn is_short(what: &str, text: &str) -> Result<(), Refusal> {
@@ -147,5 +150,6 @@ mod tests {
         }
         assert!(a_text(&"ä".repeat(TEXT_CHARS_MAX)).is_ok(), "characters, and not bytes");
         assert!(an_error("error[E0308]:\n\tmismatched types").is_ok() && an_error(secret).is_err() && an_error("\u{1b}[31mred").is_err());
+        assert!(["", " \n\t"].iter().all(|empty| an_error(empty).is_err_and(|why| why.code() == ErrorCode::BadArguments)), "whoever brings it in");
     }
 }

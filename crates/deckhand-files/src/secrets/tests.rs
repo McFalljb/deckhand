@@ -483,6 +483,9 @@ fn a_long_secret_container_is_cleaned_through_its_closing_bracket() {
             assert!(!hidden(&open).contains(tail));
         }
     }
+    // (nor does it matter which quotes they are)
+    let open = format!("{{'{name}': ['{tail}");
+    assert!(!hidden(&open).contains(tail));
     // (each of many that are never closed isn't read to the end again)
     let many = format!(r#"{{"{name}":["#).repeat(100_000);
     let left = hidden(&many);

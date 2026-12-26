@@ -14,9 +14,10 @@ use deckhand_protocol::{
             ForgetReply, LedgerKind, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteOwner, NoteReply, OwnedByEveryone, OwnedByFolder, OwnedByProject, OwnerUnknown,
         },
     },
-    error::{ErrorCode, Refusal},
+    error::{Detail, ErrorCode, Refusal, RoomDetail},
     id::{AgentId, ChangeId, ConversationId, NoteId},
     memory::{NoteRef, NoteRev},
+    number::Count,
     policy::{Level, Reach},
     text::{HarnessId, Line, Text, Wall},
 };
@@ -251,7 +252,7 @@ fn fits(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
     }
     if to.pinned && was.is_none_or(|was| !was.pinned || was.owner != to.owner || was.text != to.text) { has_room_for_pins(model, id, to) } else { Ok(()) }
 }
-/// All pinned notes that one agent gets have to fit, whole. Nobody is refused what makes them fewer.
+/// All pinned notes that one agent gets have to fit, whole. Nobody is refused what makes them fewer. (What is nobody's no agent gets.)
 fn has_room_for_pins(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
     // (what those of each owner take, before and after)
     let mut takes = BTreeMap::from([(&to.owner, [0, takes_at_start(&to.text)])]);
@@ -259,11 +260,12 @@ fn has_room_for_pins(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusa
         let (sums, much) = (takes.entry(&note.owner).or_default(), takes_at_start(&note.text));
         *sums = [sums[0] + much, sums[1] + if its == id { 0 } else { much }];
     }
-    for who in takes.keys().filter(|who| to.owner.is_for(who)) {
-        let gets = |n: usize| takes.iter().filter(|(owner, _)| owner.is_for(who)).map(|(_, sums)| sums[n]).sum::<usize>();
-        if gets(1) > PINNED_CHARS_MAX && gets(1) > gets(0) {
-            let why = format!("The pinned notes that one agent gets at its start would take {} of {PINNED_CHARS_MAX} characters. Shorten one, or take a pin off.", gets(1));
-            return Err(Refusal::new(ErrorCode::NoRoom, why));
+    for who in takes.keys().filter(|who| ***who != Owner::Unknown && to.owner.is_for(who)) {
+        let [used, would_be] = [0, 1].map(|n| takes.iter().filter(|(owner, _)| owner.is_for(who)).map(|(_, sums)| sums[n]).sum::<usize>());
+        if would_be > PINNED_CHARS_MAX && would_be > used {
+            let why = format!("The pinned notes that one agent gets at its start would take {would_be} of {PINNED_CHARS_MAX} characters. Shorten one, or take a pin off.");
+            let [used, would_be, limit] = [used, would_be, PINNED_CHARS_MAX].map(|n| Count::from(n as u32));
+            return Err(Refusal::new(ErrorCode::NoRoom, why).with(Detail::Room(RoomDetail { used, would_be, limit })));
         }
     }
     Ok(())
@@ -316,9 +318,6 @@ struct Checked<'a> {
 }
 fn checked<'a>(new: &MemoryNote, cx: &'a Cx<'_>, sees: &Sees) -> Result<Checked<'a>, Refusal> {
     let text = a_text(new.text.as_str())?;
-    if new.error.as_ref().is_some_and(|error| error.as_str().trim().is_empty()) {
-        return Err(Refusal::new(ErrorCode::BadArguments, "There is nothing in this error. Give the line that says what went wrong, or leave it out."));
-    }
     new.error.as_ref().map_or(Ok(()), |error| an_error(error.as_str()))?;
     let old = new.replace.as_ref().map(|seen| find(cx.model, sees, seen)).transpose()?;
     may_pin(cx.caller, new.pin == Some(true), old)?;

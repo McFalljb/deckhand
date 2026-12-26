@@ -201,7 +201,7 @@ pub const STORE: Schema = Schema { id: 0x4468_6d73, steps: &[STORE_1] };
 
 /// By which rules the index was made: its tables, what is taken out of a chat, and what is hidden. **Whoever changes any of these counts
 /// it up,** so that an index that was made by the old ones is made anew. (`tests/memory.rs` says when somebody forgot.)
-pub const MADE_BY: usize = 8;
+pub const MADE_BY: usize = 9;
 
 /// `memory-index.db`. (Its version is the number of its steps, and nobody goes from one to the next: so there is only the last.)
 pub const INDEX: Schema = Schema { id: 0x4468_6d69, steps: &INDEX_STEPS };
@@ -250,7 +250,7 @@ CREATE TABLE root (
   UNIQUE (harness, account, folder)
 ) STRICT;
 
--- What was read of one state of one file: of a chat's, or of somebody's notes or skills.
+-- What was read of one state of one file: of a chat's, or of a skill. A note is no file but a row of the core's: its `path` is its id.
 CREATE TABLE reading (
   id           INTEGER PRIMARY KEY AUTOINCREMENT, -- none is given twice: its pieces go later than it does
   root         INTEGER, -- of a chat's. One that isn't there any more: nobody finds it
@@ -326,11 +326,11 @@ CREATE TABLE piece (
 ) STRICT;
 CREATE INDEX piece_open ON piece (id) WHERE is_open;
 
--- What a note has besides. Its id is what the user's file says, so two may have the same.
+-- What a note has besides. (One that was read anew is here twice until what was read before is deleted.)
 CREATE TABLE note (
   piece     INTEGER PRIMARY KEY REFERENCES piece (id) ON DELETE CASCADE,
   id        TEXT NOT NULL CHECK (id <> ''),
-  revision  BLOB NOT NULL CHECK (length(revision) = 32), -- the SHA-256 of its line
+  revision  BLOB NOT NULL CHECK (length(revision) = 4), -- as its name has it
   is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
   is_locked INTEGER NOT NULL DEFAULT 0 CHECK (is_locked IN (0, 1)),
   error     TEXT CHECK (error <> '') -- the exact error that it answers

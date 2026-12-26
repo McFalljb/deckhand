@@ -333,14 +333,14 @@ fn whoever_may_see_nothing_gets_nothing_from_any_question() {
     takes(0, &pi, "old", Some(Chat { ended: DAY, ..its("old", Some(project("p"))).unwrap() }));
     takes(1, &gone, "gone", its("gone", Some(project("p"))));
     index.begins(std::slice::from_ref(&pi), &ALL, false).unwrap();
-    // Notes come with M3. One is everyone's, one nobody's, and one of somebody whom the store doesn't know.
+    // Notes come with M4. One is everyone's, one nobody's, and one of somebody whom the store doesn't know.
     let sql = |name: &str| rusqlite::Connection::open(folder.path().join(name)).unwrap();
     let store = sql("memory.db");
     store.execute("DELETE FROM chat WHERE conversation = 'forgotten'", []).unwrap();
     let tags = ["'everyone'", "'unknown'"].map(|kind| store.query_row(&format!("SELECT hex(tag) FROM owner WHERE kind = {kind}"), [], |row| row.get::<_, String>(0)).unwrap());
     for (n, tag) in [&*tags[0], &tags[1], "0011223344556677"].into_iter().enumerate() {
         let insert = format!(
-            "INSERT INTO reading (id, owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES ({0}, x'{tag}', '/notes/{0}', 0, 0, 0, 0, 0, x'', 1, 1, 1, '');
+            "INSERT INTO reading (id, owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES ({0}, x'{tag}', 'note_{0}', 0, 0, 0, 0, 0, x'', 1, 1, 1, '');
              INSERT INTO piece (id, at, title, body) VALUES ({0} << 20 | 2, 0, 'note {0}', 'marker')",
             900 + n
         );
@@ -748,7 +748,7 @@ fn a_folder_that_went_counts_for_nothing() {
     round(&mut index, &[(&pi, &old), (&x, &new)], keeps, |name, _| (chat(name, None, if name == "old" { 10 } else { 20 }), vec![piece(Said::ByUser, 1, 10, "word")]));
     assert!(index.since(&keeps).unwrap() > 10);
     assert_eq!(index.begins(std::slice::from_ref(&pi), &keeps, false).unwrap(), 0);
-    let note = "INSERT INTO reading (owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (x'0011223344556677', '/notes', 0, 0, 0, 0, 0, x'', 1, 1, 90000, '')";
+    let note = "INSERT INTO reading (owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (x'0011223344556677', 'note_1', 0, 0, 0, 0, 0, x'', 1, 1, 90000, '')";
     rusqlite::Connection::open(folder.path().join("memory-index.db")).unwrap().execute(note, []).unwrap();
     index.begins(&[], &keeps, false).unwrap();
     assert_eq!(all_listed(&index, &Sees::everything()), [""; 0]);
@@ -786,7 +786,7 @@ fn if_most_of_it_goes_all_is_made_anew() {
 #[test]
 fn whoever_changes_what_goes_into_the_index_counts_up_its_number() {
     /// The number, and what the rules give: it goes with that number alone.
-    const RULES: (usize, &str) = (8, "70f0034b8db07a8b");
+    const RULES: (usize, &str) = (9, "d2343550903ebb86");
     let mut gives = vec![deckhand_files::sqlite::memory::INDEX.steps.concat()];
     // a chat of each harness, with something of all that is told apart in it
     let secret = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");

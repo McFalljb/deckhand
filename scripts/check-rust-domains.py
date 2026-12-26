@@ -21,6 +21,7 @@ CORE = Path("crates/deckhand-core/src")
 # connect or start something, and so may whatever is new.
 PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
 PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
+PURE += ["deckhand_files::secrets"]
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
 # What goes into the memory's index and comes out of it. (Not the module: that opens files.)
 PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """

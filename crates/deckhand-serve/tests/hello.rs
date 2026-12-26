@@ -123,6 +123,12 @@ impl MessageBus for World {
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.links.stream(to, channel, bytes)
     }
+    fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
+        self.links.frame(to, frame)
+    }
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.links.flows(to, beside)
+    }
     fn no_views(&mut self, to: LinkId) {
         self.links.no_views(to);
     }
@@ -242,6 +248,7 @@ impl Home {
                     installed: None,
                     temporary: vec![],
                     socket: Place::new("/run/core.sock").unwrap(),
+                    boot: "one".into(),
                     managed: false,
                     runs_without_login: true,
                     window,

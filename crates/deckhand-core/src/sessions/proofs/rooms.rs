@@ -1,7 +1,7 @@
 //! How panes share their room, beside a tree that is written as one: a split has its two in it. Every tree with up to four panes,
 //! in rooms that are too small, just large enough and large.
 
-use deckhand_protocol::command::desk::PaneStep;
+use deckhand_protocol::{command::desk::PaneStep, message::PaneRoom};
 
 use super::*;
 

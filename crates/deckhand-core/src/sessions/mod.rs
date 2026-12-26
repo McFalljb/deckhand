@@ -43,7 +43,6 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     id::{ClientId, ConversationId, PaneId, ProjectId, SessionId, TabId},
-    message::PaneRoom,
     table::Table,
     text::Line,
     view::{AttentionView, ConversationRow, DeskView, Mark, NavigationView, ProjectRow, SessionRow, ShellState, ShellTab, TabRow, TabShows},
@@ -77,8 +76,6 @@ state! {
         covers: Live<SessionId, Covers>,
         /// What the others have in front of them, since they did something there. It goes with their client.
         sights: Live<(SessionId, ClientId), Sight>,
-        /// What a test says, until `terminal` keeps it: `Sessions::room`.
-        room: Live<(), PaneRoom>,
     }
 }
 #[derive(Debug, Clone)]
@@ -180,11 +177,6 @@ impl Sessions {
         }
         Ok(())
     }
-    /// How large all panes together are for whoever looks at them. **A stand-in:** nobody keeps yet what clients say in `Panes`
-    /// (`terminal::panes`, W2-E), so nobody knows, and every pane can be split.
-    fn room(&self) -> Option<PaneRoom> {
-        self.room.get(&()).copied()
-    }
 }
 
 /// A shell for a test that is about something else. Its session is there from then on.
@@ -212,7 +204,7 @@ pub fn size_of(see: &See<'_>, pane: PaneId) -> Option<(u16, u16)> {
     let layout = sessions.layout(session).ok()?;
     // (one that covers the others has all of their room)
     let tree = if covers { &Tree::one(pane) } else { layout.tree(layout.side_of(pane)?)? };
-    tree.size_of(pane, &sessions.room()?)
+    tree.size_of(pane, &terminal::room_for(see)?)
 }
 
 impl Domain for Sessions {

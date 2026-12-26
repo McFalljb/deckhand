@@ -33,6 +33,8 @@ pub(super) struct Tree {
     /// A plain rename writes a name in another way. If not, it does nothing.
     pub respells: bool,
     pub locked: Locked,
+    /// `realpath` goes on from what is no folder, as a Mac's does: `file/.` is the file. (Nobody can open it by that name.)
+    pub passes_files: bool,
     pub trash: Trashes,
     /// Files with another text, and folders with other names, than the disk was given.
     pub unsynced: BTreeSet<u64>,
@@ -93,6 +95,7 @@ impl Tree {
             ignores_case: false,
             respells: true,
             locked: Locked::default(),
+            passes_files: false,
             trash: Trashes::Folder,
             unsynced: BTreeSet::new(),
             syncs: vec![],
@@ -140,12 +143,17 @@ impl Tree {
     }
     /// Where a path leads. `follows`: also if there is a link at its end. `anyway`: whatever the permissions say.
     pub fn walk(&self, path: &Path, follows: bool, anyway: bool) -> Result<(PathBuf, u64), Errno> {
+        self.walk_on(path, follows, anyway, false)
+    }
+    fn walk_on(&self, path: &Path, follows: bool, anyway: bool, passes_files: bool) -> Result<(PathBuf, u64), Errno> {
         // (not `components`, which drops what wants a folder, too: `file/.`)
         let parts = |path: &OsStr| path.as_bytes().split(|byte| *byte == b'/').rev().map(|part| OsStr::from_bytes(part).to_owned()).collect::<Vec<_>>();
         let (mut left, mut way, mut links) = (parts(path.as_os_str()), vec![], 0);
         while let Some(part) = left.pop() {
             let here = way.last().map_or(ROOT, |(_, node)| *node);
             match part.as_bytes() {
+                b"" | b"." if passes_files && self.is_folder(here).is_err() => {}
+                b".." if passes_files && self.is_folder(here).is_err() => drop(way.pop()),
                 b"" => self.is_folder(here)?,
                 dots @ (b"." | b"..") => {
                     self.is_folder(here)?;
@@ -198,7 +206,8 @@ impl Tree {
     pub fn thing(&self, node: u64, path: &Path) -> Thing {
         let about = &self.nodes[&node].about;
         let is_one = |path: &Path, node| self.credentials.is_credential(path) || self.is_sign_in(node);
-        let leads = || about.link.is_some() && self.walk(path, true, false).is_ok_and(|(real, node)| is_one(&real, node));
+        let is_ones_name = || self.real(path).is_some_and(|real| self.credentials.is_credential(&real));
+        let leads = || about.link.is_some() && (is_ones_name() || self.walk(path, true, false).is_ok_and(|(_, node)| self.is_sign_in(node)));
         let sign_in = match about.kind {
             _ if is_one(path, node) || leads() => SignIn::Is,
             Kind::Folder if self.credentials.is_above_one(path) => SignIn::Holds,
@@ -431,7 +440,7 @@ impl Tree {
 
 impl Sees for Tree {
     fn real(&self, path: &Path) -> Option<PathBuf> {
-        self.walk(path, true, false).ok().map(|(real, _)| real)
+        self.walk_on(path, true, false, self.passes_files).ok().map(|(real, _)| real)
     }
     fn file(&self, path: &Path) -> Option<Id> {
         let Thing { kind, id, .. } = self.nodes[&self.walk(path, true, false).ok()?.1].about;

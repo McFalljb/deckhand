@@ -450,6 +450,33 @@ fn only_a_beginning_and_an_end_are_stored() {
     }
 }
 
+/// Everything else that a task prints stays with its harness. What it printed at its end can come after that.
+#[test]
+fn lines_that_somebody_watches_for_are_told_with_their_task() {
+    let mut activity = after(Reporter::Link, false, [Report::Started, Step::Now.report(), Step::Began(0).report()]).0;
+    let id = activity.tasks().next().unwrap().task;
+    assert_eq!((activity.task(&line("watch")), activity.task(&line("other"))), (Some(id), None));
+    let before = stored(&activity);
+    let mut prints = |output: Value| {
+        let mut fact = json!({ "fact": "task_output" });
+        fact.as_object_mut().unwrap().extend(output.as_object().unwrap().clone());
+        let told = |came| if let Came::Matched { task, lines, more } = came { (task.task, lines, more) } else { panic!("{came:?}") };
+        activity.report(now(9_000), saw(fact), &mut Ids::default()).unwrap().into_iter().map(told).collect::<Vec<_>>()
+    };
+    let ready = || vec![line("ready"), line("ready again")];
+    assert_eq!(prints(json!({ "task": "watch", "matched": ["ready", "ready again"], "more_matched": 3 })), [(id, ready(), Some(3.into()))]);
+    for nothing in [json!({ "task": "watch" }), json!({ "task": "watch", "matched": [] }), json!({ "task": "nobody's", "matched": ["ready"] })] {
+        assert_eq!(prints(nothing.clone()), [], "{nothing}");
+    }
+    assert_eq!(stored(&activity), before, "nothing of it is stored");
+    activity.report(now(9_001), Step::Ended(0).report(), &mut Ids::default()).unwrap();
+    let late = activity.report(now(9_002), saw(json!({ "fact": "task_output", "task": "watch", "matched": ["done"] })), &mut Ids::default()).unwrap();
+    assert!(matches!(&late[..], [Came::Matched { task, .. }] if task.task == id && task.ended.is_some()), "{late:?}");
+    // More than are told at once are only counted, by whoever reports.
+    let many = |n: usize| serde_json::from_value::<Fact>(json!({ "fact": "task_output", "task": "watch", "matched": vec!["ready"; n] }));
+    assert!(many(20).is_ok() && many(21).unwrap_err().to_string().contains("20"));
+}
+
 /// How its last turn ended is said for as long as nothing new begins. An integration that comes back can't know it.
 #[test]
 fn an_idle_agent_says_how_its_turn_ended() {
@@ -494,12 +521,23 @@ fn who_needs_the_user_says_for_what() {
     assert_eq!(needs(vec![permission(), asks(), closes("d")]), Some((true, Some(WaitsFor::Question))));
     assert_eq!(needs(vec![permission(), closes("d")]), None);
     // One that a snapshot has twice is one.
-    let now = || {
+    let snapshot = || {
         saw(json!({ "fact": "now", "turn": true, "running": [], "dialogs": [{ "dialog": "d", "question": "?", "waits_for": "sign_in" }, { "dialog": "d", "question": "?", "waits_for": "sign_in" }] }))
     };
-    assert_eq!(needs(vec![now()]), Some((false, Some(WaitsFor::SignIn))));
-    assert_eq!(needs(vec![now(), closes("d")]), None);
-    assert_eq!(needs(vec![permission(), now(), closes("d")]), None);
+    assert_eq!(needs(vec![snapshot()]), Some((false, Some(WaitsFor::SignIn))));
+    assert_eq!(needs(vec![snapshot(), closes("d")]), None);
+    assert_eq!(needs(vec![permission(), snapshot(), closes("d")]), None);
+    // What it asks stands beside it, and since when: as it was told first, in the words of the last time.
+    let asks = |reports: Vec<Report>| {
+        let activity = after(Reporter::Link, false, [Report::Started, Step::Now.report()].into_iter().chain(reports)).0;
+        let again = Activity::again(stored(&activity), now(9_000));
+        assert!(activity.dialogs().eq(again.dialogs()), "the next core knows as much");
+        activity.dialogs().map(|(_, question, since)| (question.as_str().to_string(), since.ms())).collect::<Vec<_>>()
+    };
+    let says = |question: &str| saw(json!({ "fact": "dialog_opened", "dialog": "d", "question": question }));
+    assert_eq!(asks(vec![says("May it?"), says("May it now?")]), [("May it now?".into(), 2_000)]);
+    assert_eq!(asks(vec![says("May it?"), closes("d"), says("Once more?")]), [("Once more?".into(), 4_000)]);
+    assert_eq!(asks(vec![says("May it?"), closes("d")]), []);
 
     // One turn can ask for as many permissions as it likes, one after the other.
     let many = (0..100).flat_map(|i| [opens(&format!("d{i}"), json!("permission")), closes(&format!("d{i}"))]);

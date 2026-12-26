@@ -1,7 +1,7 @@
-// How a command ended, in words for the user. (The screens have the same need: whoever joins the page keeps one of the two.)
+// How a command ended, in words for the user.
 
-import type { FileArg } from "../../net/protocol.ts";
-import type { Ended, NotRun } from "../../net/requests.ts";
+import type { FileArg } from "../net/protocol.ts";
+import type { Ended, NotRun } from "../net/requests.ts";
 
 const NOT_RUN: { readonly [why in NotRun]: string } = {
   offline: "Nothing was done: there is no link to Deckhand.",

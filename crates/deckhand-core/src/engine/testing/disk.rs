@@ -164,6 +164,10 @@ impl Disk {
     pub fn locked(&self, does: Locked) {
         self.tree.borrow_mut().locked = does;
     }
+    /// Whether `realpath` takes `file/.` for the file, as a Mac's does.
+    pub fn passes_files(&self, does: bool) {
+        self.tree.borrow_mut().passes_files = does;
+    }
     /// What is trashed goes by the system, and not into a folder as on Linux. `says`: whether it tells where it put something.
     pub fn has_the_systems_trash(&self, says: bool) {
         self.tree.borrow_mut().trash = Trashes::Systems { says };

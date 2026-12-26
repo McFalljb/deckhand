@@ -6,21 +6,23 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import fc from "fast-check";
 import { readFrame, textOf, writeFrame, writeMessage, writeRequest, type Frame } from "../src/net/frames.ts";
-import { CHUNK_BYTES_MAX, CLIENT_BYTES_MAX, FRAME_BYTES_MAX, GRID_MAX, type Streamed } from "../src/net/protocol.ts";
+import { CHUNK_BYTES_MAX, CLIENT_BYTES_MAX, COLUMNS_MAX, FRAME_BYTES_MAX, ROWS_MAX, type Streamed } from "../src/net/protocol.ts";
 import { Channels, type Payload } from "../src/net/streams.ts";
 import { Sha256 } from "../src/sha256.ts";
 
 const bytes = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
-const GRID = { cols: 80, rows: 24, cell_w: 9, cell_h: 18 };
+const GRID = { cols: 80, rows: 24, width: 720, height: 444 };
 
 const CASES: [Frame, string][] = [
   [{ kind: "message", bytes: bytes("{}") }, "\0\0\0\0\x07\x02\0\0\0{}"],
   [{ kind: "data", channel: 1, offset: 258, bytes: bytes("ls") }, "\x01\0\0\0\x01\x0a\0\0\0\x02\x01\0\0\0\0\0\0ls"],
-  [{ kind: "snapshot", channel: 1, offset: 3, grid: GRID, format: "vt", bytes: bytes("$") }, "\x01\0\0\0\x02\x12\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\x09\0\x12\0\x01$"],
-  [{ kind: "resize", channel: 2, offset: 3, grid: GRID }, "\x02\0\0\0\x03\x10\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\x09\0\x12\0"],
+  [{ kind: "snapshot", channel: 1, offset: 3, grid: GRID, format: "vt", bytes: bytes("$") }, "\x01\0\0\0\x02\x12\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\xd0\x02\xbc\x01\x01$"],
+  [{ kind: "resize", channel: 2, offset: 3, grid: GRID }, "\x02\0\0\0\x03\x10\0\0\0\x03\0\0\0\0\0\0\0\x50\0\x18\0\xd0\x02\xbc\x01"],
   [{ kind: "credit", channel: 256, bytes: 65536 }, "\0\x01\0\0\x04\x04\0\0\0\0\0\x01\0"],
   [{ kind: "close", channel: 1 }, "\x01\0\0\0\x05\0\0\0\0"],
   [{ kind: "focus", channel: 1, gained: true }, "\x01\0\0\0\x06\x01\0\0\0\x01"],
+  [{ kind: "report", channel: 1, offset: 258, bytes: bytes("\x1b[I") }, "\x01\0\0\0\x08\x0b\0\0\0\x02\x01\0\0\0\0\0\0\x1b[I"],
+  [{ kind: "scroll", channel: 1, offset: 3 }, "\x01\0\0\0\x09\x08\0\0\0\x03\0\0\0\0\0\0\0"],
 ];
 
 test("the bytes are those of the core", () => {
@@ -41,18 +43,18 @@ test("what isn't exactly one frame is none", () => {
     return out;
   };
   const zeros = (n: number) => new Array(n).fill(0), grid = [80, 0, 24, 0, 9, 0, 18, 0];
-  const side = (cols: number) => [...zeros(8), cols & 255, cols >> 8, ...grid.slice(2)];
+  const side = (cols: number, rows = 24) => [...zeros(8), cols & 255, cols >> 8, rows & 255, rows >> 8, ...grid.slice(4)];
   for (const [what, frame] of [
     ["a message on a channel", raw(1, 7, [123, 125])],
-    ...[1, 2, 3, 4, 5, 6].map((kind) => [`kind ${kind} on channel 0`, raw(0, kind, zeros(17))] as const),
+    ...[1, 2, 3, 4, 5, 6, 8, 9].map((kind) => [`kind ${kind} on channel 0`, raw(0, kind, zeros(17))] as const),
     ["half an offset", raw(1, 1, zeros(7))], ["no format", raw(1, 2, [...zeros(8), ...grid])], ["another format", raw(1, 2, [...zeros(8), ...grid, 3])],
-    ["a size too short", raw(1, 3, zeros(15))], ["and too long", raw(1, 3, [...zeros(8), ...grid, 0])], ["no columns", raw(1, 3, side(0))], ["too many columns", raw(1, 3, side(GRID_MAX + 1))],
+    ["a size too short", raw(1, 3, zeros(15))], ["and too long", raw(1, 3, [...zeros(8), ...grid, 0])], ["no columns", raw(1, 3, side(0))], ["too many columns", raw(1, 3, side(COLUMNS_MAX + 1))], ["no rows", raw(1, 3, side(80, 0))], ["too many rows", raw(1, 3, side(80, ROWS_MAX + 1))],
     ["credit", raw(1, 4, zeros(3))], ["close", raw(1, 5, [0])], ["focus", raw(1, 6, [2])],
     ["an offset that JavaScript rounds", raw(1, 1, [0, 0, 0, 0, 0, 0, 32, 0])],
-    ["a piece that is too large", raw(1, 1, zeros(9 + CHUNK_BYTES_MAX))],
+    ["a piece that is too large", raw(1, 1, zeros(9 + CHUNK_BYTES_MAX))], ["and one of a report", raw(1, 8, zeros(9 + CHUNK_BYTES_MAX))], ["a scroll too short", raw(1, 9, zeros(7))], ["and too long", raw(1, 9, zeros(9))],
     ["half a header", raw(1, 5, []).subarray(0, 8)], ["a byte too few", raw(0, 7, [123, 125]).subarray(0, 10)], ["a byte too many", Uint8Array.from([...raw(0, 7, []), 0])],
   ] as const) assert.equal(readFrame(frame), null, what);
-  assert.ok(readFrame(raw(1, 3, side(GRID_MAX))) && readFrame(raw(1, 1, zeros(8 + CHUNK_BYTES_MAX))) && readFrame(raw(1, 1, [255, 255, 255, 255, 255, 255, 31, 0])));
+  assert.ok(readFrame(raw(1, 3, side(COLUMNS_MAX, ROWS_MAX))) && readFrame(raw(1, 1, zeros(8 + CHUNK_BYTES_MAX))) && readFrame(raw(1, 1, [255, 255, 255, 255, 255, 255, 31, 0])));
   assert.throws(() => writeFrame({ kind: "data", channel: 1, offset: 0, bytes: new Uint8Array(CHUNK_BYTES_MAX + 1) }), RangeError);
   assert.throws(() => writeFrame({ kind: "message", bytes: new Uint8Array(FRAME_BYTES_MAX + 1) }), RangeError);
   const most = "x".repeat(CLIENT_BYTES_MAX - 2); // and two quotes
@@ -61,10 +63,10 @@ test("what isn't exactly one frame is none", () => {
 
 test("frames come back as they were, and no bytes make it throw", () => {
   const channel = fc.integer({ min: 1, max: 0xffffffff }), offset = fc.maxSafeNat(), some = fc.uint8Array({ maxLength: 40 });
-  const grid = fc.record({ cols: fc.integer({ min: 1, max: GRID_MAX }), rows: fc.integer({ min: 1, max: GRID_MAX }), cell_w: fc.integer({ min: 1, max: 0xffff }), cell_h: fc.integer({ min: 1, max: 0xffff }) }, { noNullPrototype: true });
+  const grid = fc.record({ cols: fc.integer({ min: 1, max: COLUMNS_MAX }), rows: fc.integer({ min: 1, max: ROWS_MAX }), width: fc.integer({ min: 0, max: 0xffff }), height: fc.integer({ min: 0, max: 0xffff }) }, { noNullPrototype: true });
   const is = <K extends Frame["kind"]>(kind: K) => fc.constant(kind);
   const frame = fc.oneof(
-    fc.record({ kind: is("message"), bytes: some }, { noNullPrototype: true }), fc.record({ kind: is("data"), channel, offset, bytes: some }, { noNullPrototype: true }),
+    fc.record({ kind: is("message"), bytes: some }, { noNullPrototype: true }), fc.record({ kind: fc.constantFrom("data" as const, "report" as const), channel, offset, bytes: some }, { noNullPrototype: true }), fc.record({ kind: is("scroll"), channel, offset }, { noNullPrototype: true }),
     fc.record({ kind: is("snapshot"), channel, offset, grid, format: fc.constantFrom("vt" as const, "ghostty" as const), bytes: some }, { noNullPrototype: true }), fc.record({ kind: is("resize"), channel, offset, grid }, { noNullPrototype: true }),
     fc.record({ kind: is("credit"), channel, bytes: fc.integer({ min: 0, max: 0xffffffff }) }, { noNullPrototype: true }), fc.record({ kind: is("close"), channel }, { noNullPrototype: true }), fc.record({ kind: is("focus"), channel, gained: fc.boolean() }, { noNullPrototype: true }),
   );

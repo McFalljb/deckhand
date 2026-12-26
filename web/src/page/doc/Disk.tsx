@@ -9,8 +9,8 @@ import { DiffView } from "../../views/Diff.tsx";
 import { lineDifference } from "./difference.ts";
 import { isUnsaved, type Document } from "./document.ts";
 import { shown, taken } from "./text.ts";
-import { useCan, useStore } from "./use.ts";
-import { named, words } from "./words.ts";
+import { useCan, useStore } from "../use.ts";
+import { named, words } from "../words.ts";
 
 /** What the core has beside the document. */
 type Other = { readonly is: "text"; readonly text: string; readonly there: OnDisk } | { readonly is: "problem"; readonly words: string };

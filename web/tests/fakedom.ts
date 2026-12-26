@@ -21,6 +21,7 @@ export class FakeEvent {
   key?: string;
   button?: number;
   clientX?: number;
+  detail?: number;
   pointerId?: number;
   metaKey?: boolean;
   ctrlKey?: boolean;
@@ -36,6 +37,7 @@ export class FakeEvent {
       key?: string;
       button?: number;
       clientX?: number;
+      detail?: number;
       pointerId?: number;
       metaKey?: boolean;
       ctrlKey?: boolean;
@@ -51,6 +53,7 @@ export class FakeEvent {
     this.key = init.key;
     this.button = init.button;
     this.clientX = init.clientX;
+    this.detail = init.detail;
     this.pointerId = init.pointerId;
     this.metaKey = init.metaKey;
     this.ctrlKey = init.ctrlKey;
@@ -331,7 +334,10 @@ export class FakeElement extends FakeNode {
     return this.find((el) => el.localName === "button" && el.textContent.trim() === text);
   }
   click() {
-    if (!this.disabled) this.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    if (this.disabled) return;
+    const event = new FakeEvent("click", { bubbles: true });
+    this.dispatchEvent(event);
+    if (this.localName === "button" && this.getAttribute("type") === "submit" && !event.defaultPrevented) this.closest("form")?.dispatchEvent(new FakeEvent("submit", { bubbles: true }));
   }
   // types text into a field (Preact's onInput reads the target's value)
   typeIn(text: string) {

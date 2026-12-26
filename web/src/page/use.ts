@@ -1,15 +1,17 @@
+// How a screen reads a store, and asks what this browser may do: the one place for both.
+
 import type { StoreApi } from "zustand/vanilla";
 import { useLayoutEffect, useReducer, useRef } from "preact/hooks";
-import { can, type Core } from "../../net/core.ts";
-import type { CommandName } from "../../net/protocol.ts";
+import { can, type Core } from "../net/core.ts";
+import type { CommandName } from "../net/protocol.ts";
 
-/** A part of a store, drawn again when it is another one. */
-export function useStore<S, T>(store: StoreApi<S>, select: (state: S) => T): T {
+/** A part of a store, drawn again when it is another one. `equal`: `shallow` for a list or an object that is made here. */
+export function useStore<S, T>(store: StoreApi<S>, select: (state: S) => T, equal: (one: T, other: T) => boolean = Object.is): T {
   const [, draw] = useReducer((n: number) => n + 1, 0);
-  const now = select(store.getState()), last = useRef({ select, now });
-  last.current = { select, now };
+  const now = select(store.getState()), last = useRef({ select, now, equal });
+  last.current = { select, now, equal };
   useLayoutEffect(() => {
-    const check = () => void (Object.is(last.current.select(store.getState()), last.current.now) || draw(0));
+    const check = () => void (last.current.equal(last.current.select(store.getState()), last.current.now) || draw(0));
     check(); // (it may have moved since it was drawn)
     return store.subscribe(check);
   }, [store]);

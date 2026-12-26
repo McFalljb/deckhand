@@ -188,8 +188,9 @@ struct Played<'a> {
     link: Framed,
     its: Attached,
 }
-/// It says that it was here, and goes on for longer than any test, but not for ever.
-const LONG: &str = r#"echo "$0" >> "$1/ran"; for n in $(seq 170); do sleep 1; done"#;
+/// It says that it was here, and goes on for longer than any test may take (`killed_at_any_step_*` ten minutes, `.config/nextest.toml`),
+/// but not for ever: one that ended by itself on a slow machine looked like one that Deckhand had lost.
+const LONG: &str = r#"echo "$0" >> "$1/ran"; for n in $(seq 660); do sleep 1; done"#;
 const SHORT: &str = r#"echo "$0" >> "$1/ran""#;
 
 impl<'a> Played<'a> {

@@ -241,7 +241,7 @@ fn what_a_value_can_look_like() {
     // A text that begins like a flag.
     assert_eq!(sent(typed("skill write update deploy --version 3 --body=--locked"))["body"], "--locked");
     // Each of several is an item of the list, whether it can be there more than once or not.
-    assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 5"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 5 }]));
+    assert_eq!(sent(typed("wait --task task_3,task_4 --time-ms 60000"))["any"], json!([{ "kind": "task", "task": "task_3" }, { "kind": "task", "task": "task_4" }, { "kind": "time", "ms": 60_000 }]));
     // A mark that isn't made is none.
     assert_eq!(sent(typed("memory search --notes=false")), sent(typed("memory search")));
 
@@ -374,7 +374,7 @@ fn what_isnt_a_command_is_checked_too() {
         (own(Own::Do, "steps.js --cap focus --cap=display"), "`cap` is there twice. Give it once, with commas between several: `--cap ONE,TWO`."),
         (own(Own::Do, "steps.js --max-steps 1.5"), "`--max-steps` can't be 1.5: "),
         (own(Own::Do, "steps.js --max-steps=-1"), "`--max-steps` can't be -1: "),
-        (watch(json!({ "after_ms": 9_007_199_254_740_992_u64 })), "`after_ms` can't be 9007199254740992: "),
+        (watch(json!({ "after_ms": 9_007_199_254_740_992_u64 })), "`after_ms` is a whole number from 60000 to 3600000, and not 9007199254740992."),
         (watch(json!({ "prompt": "Look." })), "Say one of these: `command`, `id` or `after_ms`."),
         (given::values(Tool::Local(Local::Workflow).args(), args(r#"{ "steps": "all" }"#), &CALL).map(Value::from), "`steps` is a list: "),
     ] {
@@ -825,4 +825,18 @@ fn a_supplied_value_has_to_mean_something() {
 
     assert!(called(CommandName::MemorySearch, json!({"words":"   "})).is_err());
     assert!(called(CommandName::AppInput, json!({"tab":"tab_9","events":[{"event":"  "}]})).is_err());
+}
+
+#[test]
+fn a_shell_timer_has_the_same_bounds_as_a_wait_timer() {
+    for ms in [0, 59_999, 60_000, 3_600_000, 3_600_001, 86_400_000] {
+        let valid = (60_000..=3_600_000).contains(&ms);
+        let input = json!({"after_ms":ms});
+        let local = given::values(Tool::Local(Local::BgShell).args(), args(&input.to_string()), &CALL);
+        assert_eq!(local.is_ok(), valid, "{ms}");
+        assert_eq!(called(CommandName::Wait, json!({"time_ms":ms})).is_ok(), valid);
+        if let Err(why) = local {
+            assert!(["60000", "3600000"].iter().all(|n| why.message().contains(n)));
+        }
+    }
 }

@@ -40,7 +40,11 @@ pub(super) fn is_free(cx: &Cx<'_>, wish: &Wish, place: &WorksIn) -> Result<(), R
     }
     let Some((agent, _, may_run)) = at_work(model, place).find(|(agent, ..)| *agent != wish.agent) else { return Ok(()) };
     let who = if activity::is_shown(&cx.see(), agent) { agent.to_string() } else { "Another agent".into() };
-    let is = if may_run == MayRun::Yes { "is at work in this checkout and can write there" } else { "can still be at work in this checkout, and nobody can tell: if it isn't, only the user can say so, or the next start of the machine" };
+    let is = if may_run == MayRun::Yes {
+        "is at work in this checkout and can write there"
+    } else {
+        "can still be at work in this checkout, and nobody can tell: if it isn't, only the user can say so, or the next start of the machine"
+    };
     let instead = "Wait until it has ended, start this one with a profile that only reads, or in a checkout of its own: `git worktree add` makes one, and its folder is the `folder`";
     Err(Refusal::new(ErrorCode::Busy, format!("{who} {is}. {instead}.")))
 }

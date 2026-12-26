@@ -39,7 +39,7 @@ use crate::{
     activity,
     engine::{Cx, Warning},
     harness::{self, Wish},
-    launch::{self, MayRun, Owner},
+    launch::{self, How, MayRun, Owner},
     limits::CHILDREN_MAX,
     model::{self, Model},
     policy,
@@ -131,7 +131,10 @@ pub(super) fn beside(cx: &Cx<'_>, starter: Option<AgentId>) -> Result<Where, Ref
 /// Whether whoever asks may have agents start at all.
 pub(super) fn may_start(cx: &Cx<'_>, who: Option<AgentId>) -> Result<(), Refusal> {
     match who.and_then(|who| row(cx.model, who)) {
-        Some(its) if !its.may_start_agents => Err(Refusal::new(ErrorCode::GivenLess, "An agent that another one started for a result starts none itself, unless its profile says so. Do it yourself, or say in your result what is left.")),
+        Some(its) if !its.may_start_agents => Err(Refusal::new(
+            ErrorCode::GivenLess,
+            "An agent that another one started for a result starts none itself, unless its profile says so. Do it yourself, or say in your result what is left.",
+        )),
         _ => Ok(()),
     }
 }
@@ -150,7 +153,10 @@ pub(super) fn has_room(model: &Model, agent: AgentId) -> Result<(), Refusal> {
     if others.len() < CHILDREN_MAX {
         return Ok(());
     }
-    Err(Refusal::new(ErrorCode::QueueFull, format!("{} agents work here already, and more can't at once: {}. Wait until one has ended, or end one with `agent.stop`.", others.len(), others.join(", "))))
+    Err(Refusal::new(
+        ErrorCode::QueueFull,
+        format!("{} agents work here already, and more can't at once: {}. Wait until one has ended, or end one with `agent.stop`.", others.len(), others.join(", ")),
+    ))
 }
 fn at_work(model: &Model, first: AgentId) -> impl Iterator<Item = AgentId> {
     let all = model.sessions.children.iter().map(|(child, _)| *child);
@@ -220,8 +226,10 @@ fn never_ran(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, why: &Refusal) {
 /// has forgotten by then.)
 fn lets_go(cx: &mut Cx<'_>, agent: AgentId) {
     let is_over = activity::does(cx.model, agent).is_none_or(|(is, _)| matches!(is, ActivityState::Exited(_)));
-    let child = harness::started(cx.model, agent).map(|its| its.child).filter(|child| is_over && cx.model.launch.get(*child).is_some());
-    child.filter(|child| launch::may_run(cx.model, *child) == MayRun::No).into_iter().for_each(|child| launch::let_go(cx, child));
+    // (while that is being written down it still counts as one that may run)
+    let has_ended = |child: &ChildKey| cx.model.launch.get(*child).is_some_and(|start| matches!(start.how, How::Over(_)));
+    let child = harness::started(cx.model, agent).map(|its| its.child).filter(|child| is_over && has_ended(child));
+    child.into_iter().for_each(|child| launch::let_go(cx, child));
 }
 
 /// It runs and hasn't been told to end, and whoever started it is gone for good.

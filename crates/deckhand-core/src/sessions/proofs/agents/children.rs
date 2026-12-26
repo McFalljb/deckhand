@@ -11,8 +11,14 @@ use deckhand_protocol::{
     settings::Setting,
 };
 
+use std::collections::BTreeMap;
+
 use super::*;
-use crate::{activity::is_there, limits::{CHILDREN_MAX, RESULT_WAIT}, sessions::children};
+use crate::{
+    activity::is_there,
+    limits::{CHILDREN_MAX, RESULT_WAIT},
+    sessions::children,
+};
 
 /// Somebody who starts some.
 struct Starter {
@@ -337,7 +343,7 @@ fn one_that_may_run_has_its_checkout() {
 // ---- whom it lives for
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Goes {
+enum Leaves {
     Closed,
     Clear,
     Stopped,
@@ -345,27 +351,27 @@ enum Goes {
 /// **Gone for good.** Those that work for it end, and they aren't told to anybody but whoever still can hear it.
 #[test]
 fn whoever_is_gone_for_good_takes_along_those_that_work_for_it() {
-    for how in [Goes::Closed, Goes::Clear, Goes::Stopped] {
+    for how in [Leaves::Closed, Leaves::Clear, Leaves::Stopped] {
         for in_between in [false, true] {
             let (mut hand, mut a) = family();
             let its = hand.started_by(&mut a.who, child());
             hand.works(its.agent);
             match how {
-                Goes::Closed => {
+                Leaves::Closed => {
                     let asked = hand.asks(TabClose { tab: a.tab, comments: None, unsaved: None });
                     let Asks(_, words, _) = &asked else { panic!("{asked:?}") };
                     assert!(words.contains("An agent that it started is at work"), "{words}");
                     hand.agrees(asked);
                     hand.all_end();
                 }
-                Goes::Clear => {
+                Leaves::Clear => {
                     let child = hand.child(a.agent);
                     let new = json!({ "conversation": "conv_other", "resumed": false });
                     hand.desk.later(Duration::from_millis(5));
                     let seen = deckhand_protocol::activity::Seen { began: None, conversation: serde_json::from_value(new).unwrap(), facts: vec![] };
                     hand.desk.does(|cx| drop(activity::saw(cx, a.agent, child, seen).unwrap()));
                 }
-                Goes::Stopped => {
+                Leaves::Stopped => {
                     let asked = hand.asks(AgentStop { agent: AgentRef::Agent(a.agent) });
                     let Asks(_, words, _) = &asked else { panic!("{asked:?}") };
                     assert!(words.contains("An agent that it started is at work"), "{words}");
@@ -379,7 +385,7 @@ fn whoever_is_gone_for_good_takes_along_those_that_work_for_it() {
             }
             hand.all_end();
             assert!(!hand.runs_still(its.agent), "{how:?}: it runs on for nobody");
-            let is_kept = how == Goes::Stopped;
+            let is_kept = how == Leaves::Stopped;
             assert_eq!((is_there(hand.desk.model(), its.agent), hand.desk.model().sessions.children.len()), (is_kept, usize::from(is_kept)), "{how:?}");
             if is_kept {
                 let all = hand.ends(a.agent);
@@ -565,4 +571,185 @@ fn a_long_result_is_whole_in_a_file_that_goes_with_its_record() {
     hand.all_end();
     hand.files_are_done();
     assert!(!is_there(hand.desk.model(), its.agent) && !has(&hand, &at(its.agent)));
+}
+
+// ---- any order
+
+#[derive(Debug, Clone, Copy)]
+enum Goes {
+    /// What becomes of the tabs, of the world, and of what they may.
+    Any(Now),
+    Child {
+        writes: bool,
+        keyed: bool,
+    },
+    Resumes {
+        anew: bool,
+    },
+    Restarts,
+    Stops,
+    Works,
+    Gives,
+    Exits,
+    Clears,
+}
+/// What the judge has seen. (The core is asked only which program is whose.)
+#[derive(Default)]
+struct Judge {
+    /// The programs that each was started with, in order.
+    runs: BTreeMap<AgentId, Vec<ChildKey>>,
+    /// Of which of them somebody heard how it ended.
+    heard: BTreeSet<(AgentId, ChildKey)>,
+    talks: u32,
+}
+impl Judge {
+    fn looks(&mut self, hand: &mut Hand) {
+        let all: Vec<_> = hand.desk.model().sessions.children.iter().map(|(agent, _)| *agent).collect();
+        for agent in all {
+            let model = hand.desk.model();
+            let its = [harness::started(model, agent).map(|its| its.child), harness::begins(model, agent)];
+            let runs = self.runs.entry(agent).or_default();
+            its.into_iter().flatten().for_each(|child| {
+                if !runs.contains(&child) {
+                    runs.push(child)
+                }
+            });
+            // It may never do more than its starter may at that moment.
+            if let (Some(starter), Some(its)) = (activity::starter(model, agent), policy::rights_of(model, &agent)) {
+                let most = &policy::rights_of(model, &starter).expect("one that may nothing has nobody who may something").bounds;
+                assert_eq!(its.bounds.both(most), its.bounds, "{agent} may more than {starter}");
+            }
+        }
+        let tabs: Vec<_> = hand.desk.model().sessions.tabs.iter().filter_map(|(_, tab)| Some(tab.agent.as_ref()?.agent)).collect();
+        for starter in tabs {
+            for (agent, outcome) in hand.ends(starter) {
+                let run = *self.runs[&agent].last().unwrap();
+                assert!(self.heard.insert((agent, run)), "{starter} hears twice that {agent} ended: {outcome:?}");
+            }
+        }
+    }
+    fn at_rest(&self, hand: &Hand) {
+        let (model, world) = (hand.desk.model(), hand.desk.there.0.borrow());
+        let mut keys = BTreeSet::new();
+        for (agent, its) in model.sessions.children.iter() {
+            assert!(its.its.key.is_none() || keys.insert((its.its.whose, its.its.key.clone())), "two are called the same");
+            let run = *self.runs[agent].last().unwrap();
+            let (ran, runs) = (world.holder.ran.iter().any(|it| it.key == run), hand.runs_still(*agent));
+            assert!(activity::starter(model, *agent).is_some(), "{agent} is there for nobody");
+            assert!(!ran || runs || self.heard.contains(&(*agent, run)), "nobody heard how {agent} ended");
+        }
+        // Whatever runs has a record, and nobody has two.
+        let mut whose = BTreeSet::new();
+        for it in world.holder.ran.iter().filter(|it| it.runs) {
+            let owner = self.runs.iter().find(|(_, runs)| runs.contains(&it.key)).map(|(agent, _)| *agent);
+            assert!(owner.is_none_or(|agent| model.sessions.has_child(agent) && whose.insert(agent)), "{owner:?} runs twice, or for nobody");
+        }
+    }
+}
+fn any_order(steps: &[(Goes, u8)]) {
+    let (mut hand, a) = family();
+    hand.handles_all();
+    let (mut agent, mut asked, mut judge) = (a.who, (None, None), Judge::default());
+    for (step, which) in steps {
+        hand.goes(&mut agent, &mut asked, &mut judge.talks, *step, *which);
+        judge.looks(&mut hand);
+    }
+    for _ in 0..12 {
+        for now in [Now::Looks, Now::Holder] {
+            hand.steps(&mut agent, &mut asked, now, 0);
+            judge.looks(&mut hand);
+        }
+        hand.desk.later(Duration::from_secs(20));
+        // (nobody is told in the middle of a turn that somebody has ended)
+        let tabs: Vec<_> = hand.desk.model().sessions.tabs.iter().filter_map(|(_, tab)| Some(tab.agent.as_ref()?.agent)).collect();
+        for tab in tabs {
+            if harness::started(hand.desk.model(), tab).is_some() && hand.has(tab) {
+                hand.turn(tab, false);
+            }
+        }
+        judge.looks(&mut hand);
+    }
+    judge.at_rest(&hand);
+}
+impl Hand {
+    fn goes(&mut self, agent: &mut Someone, asked: &mut (Option<deckhand_protocol::id::RequestId>, Option<deckhand_protocol::id::RequestId>), talks: &mut u32, step: Goes, which: u8) {
+        let model = self.desk.model();
+        let nth = usize::from(which) / 2;
+        let tabs: Vec<_> = model.sessions.tabs.iter().filter_map(|(id, row)| Some((*id, row.session, row.agent.as_ref()?.agent))).filter(|it| harness::started(model, it.2).is_some()).collect();
+        let all: Vec<_> = model.sessions.children.iter().map(|(agent, _)| *agent).filter(|agent| harness::started(model, *agent).is_some()).collect();
+        let its = (!all.is_empty()).then(|| all[nth % all.len()]);
+        let runs = its.filter(|it| self.desk.there.0.borrow().holder.running().contains(&self.child(*it)));
+        let command: Command = match (step, its) {
+            (Goes::Any(now), _) => return self.steps(agent, asked, now, which),
+            (Goes::Child { writes, keyed }, _) => {
+                let start = if writes { child() } else { reads() };
+                if keyed { keyed_as_one(start).into() } else { start.into() }
+            }
+            (Goes::Resumes { anew }, Some(it)) => AgentResume { anew: Some(anew), ..resume(it) }.into(),
+            (Goes::Restarts, Some(it)) => restart(it).into(),
+            (Goes::Stops, Some(it)) => AgentStop { agent: AgentRef::Agent(it) }.into(),
+            (Goes::Works | Goes::Gives, _) => {
+                let fact = if matches!(step, Goes::Works) {
+                    json!([{ "fact": "now", "turn": true, "running": [], "dialogs": [] }])
+                } else {
+                    json!([{ "fact": "turn_ended", "how": "finished", "result": "Done." }])
+                };
+                if let Some(it) = runs.filter(|it| self.has(*it)) {
+                    self.says(it, fact);
+                    self.is_kept(it);
+                }
+                return;
+            }
+            (Goes::Exits, _) => return runs.into_iter().for_each(|it| self.exits(it)),
+            (Goes::Clears, _) => {
+                if let Some(it) = (!tabs.is_empty()).then(|| tabs[nth % tabs.len()].2).filter(|it| self.has(*it)) {
+                    *talks += 1;
+                    let new = serde_json::from_value(json!({ "conversation": format!("conv_other{talks}"), "resumed": false })).unwrap();
+                    let program = self.child(it);
+                    self.desk.later(Duration::from_millis(5));
+                    self.desk.does(|cx| drop(activity::saw(cx, it, program, deckhand_protocol::activity::Seen { began: None, conversation: new, facts: vec![] }).unwrap()));
+                }
+                return;
+            }
+            _ => return,
+        };
+        // (whoever started it asks, or the user. Only an agent starts one)
+        let is_users = which.is_multiple_of(2) && !matches!(step, Goes::Child { .. });
+        let whose = its.and_then(|it| activity::starter(self.desk.model(), it)).filter(|_| !matches!(step, Goes::Child { .. }));
+        let who = whose.or_else(|| (!tabs.is_empty()).then(|| tabs[nth % tabs.len()].2)).filter(|_| !is_users);
+        if let Some(who) = who {
+            let (session, tab) = tabs.iter().find(|it| it.2 == who).map(|it| (it.1, it.0)).unzip();
+            let mut who = self.of(who, session, tab);
+            asks(&mut self.desk, &mut who, command);
+        } else if is_users {
+            asks(&mut self.desk, &mut self.window, command);
+        }
+        self.desk.hears(&mut self.window);
+        if let Some((ask, _, token)) = self.desk.question(&mut self.window) {
+            asks(&mut self.desk, &mut self.window, ConfirmAccept { ask, token }.into());
+        }
+    }
+}
+fn keyed_as_one(start: AgentStart) -> AgentStart {
+    keyed(start, "one")
+}
+fn goes() -> impl Strategy<Value = Goes> {
+    let flag = any::<bool>;
+    let world = proptest::sample::select(vec![Now::Stops, Now::Closes, Now::MayLess, Now::MayMore, Now::Exits, Now::Crashes, Now::Restarts, Now::Resumes, Now::HangsUp]);
+    prop_oneof![
+        5 => (flag(), flag()).prop_map(|(writes, keyed)| Goes::Child { writes, keyed }),
+        3 => world.prop_map(Goes::Any),
+        1 => flag().prop_map(|begins| Goes::Any(Now::Turn(begins))),
+        6 => proptest::sample::select(vec![Now::Looks, Now::Holder]).prop_map(Goes::Any),
+        2 => flag().prop_map(|anew| Goes::Resumes { anew }),
+        6 => proptest::sample::select(vec![Goes::Restarts, Goes::Stops, Goes::Works, Goes::Works, Goes::Gives, Goes::Exits, Goes::Exits, Goes::Clears]),
+    ]
+}
+proptest! {
+    // (each is a whole core)
+    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases / 4, max_shrink_iters: 2_000, ..ProptestConfig::default() })]
+    #[test]
+    fn whatever_comes_when_each_runs_for_somebody_and_ends_once(steps in proptest::collection::vec((goes(), any::<u8>()), 1..40)) {
+        any_order(&steps);
+    }
 }

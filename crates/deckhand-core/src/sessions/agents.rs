@@ -70,7 +70,7 @@ pub struct Its {
     pub(super) talked: bool,
     /// The name that whoever started it gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<Line>,
+    pub(super) key: Option<Line>,
     /// The agent whose name for it that is. Without one it is that of the user and their programs, who have one list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) whose: Option<AgentId>,

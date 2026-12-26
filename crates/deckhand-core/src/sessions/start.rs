@@ -32,10 +32,10 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Change, Closes, Side, Viewer, checkout, children,
+    Change, Closes, Side, Viewer,
     again::{self, Later},
     agents::{self, is_atlas, its, tab_of},
-    change,
+    change, checkout, children,
 };
 use crate::{
     activity,
@@ -86,7 +86,28 @@ impl fmt::Debug for Start {
 pub(super) fn plain(owner: Owner, agent: AgentId, harness: HarnessId, by: StartedBy, (folder, project): (Place, Option<ProjectId>)) -> Wish {
     let (session, title, prompt, size, warned, tools) = Default::default();
     let (placement, chosen, picked) = (Placement::Host, Chosen::default(), None);
-    Wish { agent, owner, session, harness, by, by_hand: false, gives_flags: false, unwatched: false, warned, project, folder, placement, title, talk: Talk::New, anew: false, chosen, picked, prompt, tools, size }
+    Wish {
+        agent,
+        owner,
+        session,
+        harness,
+        by,
+        by_hand: false,
+        gives_flags: false,
+        unwatched: false,
+        warned,
+        project,
+        folder,
+        placement,
+        title,
+        talk: Talk::New,
+        anew: false,
+        chosen,
+        picked,
+        prompt,
+        tools,
+        size,
+    }
 }
 /// **A prompt for an agent that goes on is a message to it,** from everybody but the user. So whatever refuses that refuses this: that
 /// the user muted it, that it is Atlas on Strict, or that a plugin wasn't approved for it. (What the user is asked, the row of

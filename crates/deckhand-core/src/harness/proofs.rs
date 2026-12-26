@@ -92,7 +92,15 @@ fn saw(major: u32, wish: &Wish) -> Saw {
 fn looked(wish: &Wish) -> Looks {
     let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
     let path = ["/home/ada/bin", "/usr/bin"].map(place).into();
-    Looks { harness: wish.harness.clone(), home: place(&format!("/home/ada/.{}", wish.harness)), conversation, folder: wish.folder.clone(), or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }), path, own: None }
+    Looks {
+        harness: wish.harness.clone(),
+        home: place(&format!("/home/ada/.{}", wish.harness)),
+        conversation,
+        folder: wish.folder.clone(),
+        or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }),
+        path,
+        own: None,
+    }
 }
 /// The same, and it was looked for just now.
 fn now(cx: &Cx<'_>, it: &Wish, saw: &Saw) -> Saw {

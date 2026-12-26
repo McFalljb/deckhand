@@ -1633,21 +1633,22 @@ fn comes_to_rest(steps: &[(Now, u8)], can_start: bool) {
         assert!(!hand.has(agent) || talks.insert(hand.conversation(agent)), "{tab} is a second one in its conversation");
     }
 }
+/// Whoever asks agrees to what they are asked.
+fn asks(desk: &mut Desk, who: &mut Someone, command: Command) -> deckhand_protocol::id::RequestId {
+    let id = desk.asks(who, command);
+    for said in desk.heard(who) {
+        if let Asks(ask, _, Some(token)) = said {
+            desk.asks(who, ConfirmAccept { ask, token });
+        }
+    }
+    id
+}
 impl Hand {
     fn steps(&mut self, agent: &mut Someone, asked: &mut (Option<deckhand_protocol::id::RequestId>, Option<deckhand_protocol::id::RequestId>), step: Now, which: u8) {
         let tabs: Vec<_> = self.desk.model().sessions.tabs.iter().map(|(id, row)| (*id, row.session, row.agent.as_ref().unwrap().agent)).collect();
         let its = (!tabs.is_empty()).then(|| tabs[usize::from(which) / 2 % tabs.len()]);
         // (half of all is the user's, and half another agent's)
         let who = if which.is_multiple_of(2) { &mut self.window } else { &mut *agent };
-        let asks = |desk: &mut Desk, who: &mut Someone, command: Command| {
-            let id = desk.asks(who, command);
-            for said in desk.heard(who) {
-                if let Asks(ask, _, Some(token)) = said {
-                    desk.asks(who, ConfirmAccept { ask, token });
-                }
-            }
-            id
-        };
         let command: Command = match (step, its) {
             (Now::Starts { beside, waits }, _) => {
                 let size = waits.then_some(deckhand_protocol::command::desk::StartSize::NotLaidOut);

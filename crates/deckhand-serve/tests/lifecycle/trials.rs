@@ -371,18 +371,18 @@ fn while_nobody_can_count_the_current_one_serves() {
     });
 }
 
-/// It has asked one version what it is, and nobody could tell it anything meanwhile: so the user has gone back twice, to the one before.
+/// It has asked one version what it is, and nobody could tell it anything meanwhile. (The one that is chosen then is there already: whoever
+/// copies one now may be too late.)
 fn what_is_chosen_while_a_core_begins_is_seen_when_it_serves() {
-    let (rig, one, _) = with_two();
-    rig.works();
-    let three = rig.install(&rig.package("three"));
-    rig.play(json!({ "checks": { &three: "waits" } }));
+    let (rig, _, two) = with_two();
+    let (three, package) = (rig.install(&rig.package("three")), rig.package("two"));
+    rig.play(json!({ "checks": { &three: "waits" }, "trial": LONG_TRIAL }));
     let _core = Core::new(&rig);
     rig.wait_until("its check runs", || rig.processes().iter().any(|(_, arguments)| arguments.ends_with(" check")));
-    (0..2).for_each(|_| drop(deckhand_serve::versions::use_previous(&rig.data, None).unwrap()));
+    rig.install(&package);
     fs::write(rig.data.join("go-on"), "").unwrap();
-    waits_for(&rig, &one);
-    assert_eq!((rig.links()[0].as_ref(), rig.starts().len()), (Some(&one), 3));
+    waits_for(&rig, &two);
+    assert_eq!((rig.trial(), rig.starts().len()), (tried(&two, 1), 3));
     all_is_well(&rig, &[1]);
 }
 
@@ -535,13 +535,13 @@ fn a_holder_started_by_the_core_before_is_still_reaped() {
 }
 
 /// Before a step of the current core, until the other one serves and has ended. `tries`: how often that was tried before. The first chance has
-/// every other step and the last one those between them, since each of these rounds starts five programs or more.
+/// every other step and the last one those between them, in two halves each, since each of these rounds starts five programs or more.
 #[cfg(target_os = "linux")]
-pub fn killed_at_any_step_on_trial(tries: u8) {
+pub fn killed_at_any_step_on_trial(tries: u8, skips: usize) {
     let (rig, one, two) = with_two();
     let program = rig.cores().program(places::CURRENT, places::CORE);
     let choice = |tries| Choice { current: one.clone(), previous: None, turned_away: None, trial: Some(Trial { version: two.clone(), tries }) };
-    let (mut step, mut kills, mut counted) = (usize::from(tries), 0, 0);
+    let (mut step, mut kills, mut counted) = (usize::from(tries) + skips, 0, 0);
     loop {
         assert!(step < 400, "it never comes to its end");
         crate::steps::was_tried(&rig, tries);
@@ -563,9 +563,9 @@ pub fn killed_at_any_step_on_trial(tries: u8) {
             assert!(!is_counted, "it has ended as it was told to");
             break;
         }
-        (step, kills) = (step + 2, kills + 1);
+        (step, kills) = (step + 4, kills + 1);
     }
     println!("states: {kills} kills from {tries} tries on, {counted} after it was counted");
-    assert!(counted > 10 && kills - counted > 10, "{kills} {counted}");
+    assert!(counted > 5 && kills - counted > 5, "{kills} {counted}");
     assert_eq!(crate::core::ran(&rig), [1]);
 }

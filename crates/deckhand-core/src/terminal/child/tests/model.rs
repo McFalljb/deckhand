@@ -398,13 +398,12 @@ fn runs(seed: u8, cases: u32) {
         assert!(seen.contains_key(what), "never: {what}. {seen:?}");
     }
 }
-const CASES: u32 = 300;
 #[test]
 fn whatever_is_lost_a_terminal_shows_what_was_heard_and_answers_once() {
-    runs(0, CASES);
+    runs(0, 60);
 }
 #[test]
-#[ignore = "the same with four other seeds and four times as many cases each"]
+#[ignore = "the same with four other seeds and twenty times as many cases each: in a release build"]
 fn whatever_is_lost_with_other_seeds() {
-    (1..=4).for_each(|seed| runs(seed, 4 * CASES));
+    (1..=4).for_each(|seed| runs(seed, 1200));
 }

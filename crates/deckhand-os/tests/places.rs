@@ -228,6 +228,7 @@ fn the_cores_folder_is_a_real_one_below_whatever_the_data_folder_is() {
 #[test]
 fn others_cant_enter_what_is_deckhands_own() {
     let (_guard, home) = home();
+    let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
     let (data, v2) = (home.join("data"), home.join("data/v2"));
     assert!(close_to_others(&data).is_err(), "there is none");
     Cores::of(&data).make().unwrap();

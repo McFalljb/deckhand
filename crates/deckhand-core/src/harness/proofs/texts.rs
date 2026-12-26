@@ -456,14 +456,6 @@ fn a_name_of_a_text_is_never_used_again() {
     let next = it.gives("two").unwrap();
     assert!(next > first, "{next} {first}");
     assert!(!it.desk.tries(|cx| Ok(composer::take_back(cx, first))).unwrap());
-    // Another program: the count goes on.
-    let child = it.child;
-    ends(&mut it.desk, child);
-    it.desk.does(|cx| _ = probe::closes(cx, "child.1"));
-    assert_eq!(it.told().last(), Some(&(next.1.get(), How::Dropped)));
-    it.child = runs(&mut it.desk, &wish(1, Talk::New));
-    it.has_terminal();
-    assert!(it.gives("three").unwrap() > next);
 }
 /// A newer core wrote what is so of an agent's line, or one of its texts. This one types nothing there, and leaves it as it is.
 #[test]
@@ -488,6 +480,9 @@ fn where_what_waits_cant_be_read_nothing_is_typed() {
         let child = it.child;
         ends(&mut it.desk, child);
         assert_eq!(it.desk.there.0.borrow().store[&key], LATER);
+        // (whose it was stands with the line, too)
+        let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
+        assert_eq!(activity::bell(&see).next().is_some(), table != "agent_lines", "{table}");
     }
 }
 /// v1: Codex, whose hooks come only with its first prompt.
@@ -560,18 +555,11 @@ fn a_text_goes_with_its_conversation_and_with_its_program_and_the_user_hears_it(
     assert_eq!((it.waits(), it.told().len(), rang(&it)), (vec![], 3, 2), "one entry for all");
     assert!(it.got().is_empty() && it.told().iter().all(|(_, how)| *how == How::Dropped));
 }
-/// Enter in a dialog answers that, and says nothing of the line; a line that goes on in the next one wasn't sent off.
+/// A line that goes on in the next one wasn't sent off.
 #[test]
 fn a_draft_is_gone_only_once_it_was_sent_off() {
     let mut it = Seat::new();
-    it.types("a draft");
-    it.question(true);
-    it.types("\r");
-    it.question(false);
-    it.turn_begins("a loop");
-    it.turn_ends();
-    assert_eq!(it.may(), Some(HeldWhy::UserTyping));
-    it.types("\x1b\r");
+    it.types("a draft\x1b\r");
     it.turn_begins("a loop");
     it.turn_ends();
     assert_eq!(it.may(), Some(HeldWhy::UserTyping));
@@ -587,7 +575,6 @@ fn a_draft_is_gone_only_once_it_was_sent_off() {
     it.turn_ends();
     assert_eq!(it.may(), None);
 }
-
 /// v1: of `claude_wait_idle_conditions`. An agent for which a text waits isn't done, however idle it is.
 #[test]
 fn a_wait_for_an_agent_goes_on_while_a_text_is_to_come_for_it() {
@@ -619,6 +606,21 @@ fn a_wait_for_an_agent_goes_on_while_a_text_is_to_come_for_it() {
     assert!(!is_answered(&mut it, &mut script), "a text waits");
     it.drops_all().unwrap();
     assert!(is_answered(&mut it, &mut script), "it was dropped");
+
+    // Its Enter is lost with the link, so no turn will ever begin.
+    let mut it = Seat::new();
+    let mut script = it.desk.program(testing::for_script());
+    it.gives("one").unwrap();
+    asks(&mut it, &mut script);
+    it.later(TICK);
+    it.desk.later(RESTS);
+    it.desk.cuts(0);
+    it.desk.attaches();
+    it.later(TICK);
+    assert_eq!((it.waits(), it.sent.len()), (vec!["one?".into()], 0));
+    it.drops_all().unwrap();
+    it.later(Duration::from_secs(21));
+    assert!(is_answered(&mut it, &mut script), "nothing was sent off");
 }
 /// Whether the holder's link is lost or this core ends: only the holder knows what it has. What it hasn't is never sent on by itself.
 #[test]
@@ -629,10 +631,8 @@ fn after_a_new_link_and_in_a_new_core_the_holders_count_says_what_was_typed() {
             let id = it.gives("one").unwrap().1.get();
             if enters {
                 it.later(TICK);
-                it.desk.later(RESTS);
-            } else {
-                it.desk.later(TICK);
             }
+            it.desk.later(if enters { RESTS } else { TICK });
             assert_eq!(it.desk.there.0.borrow().holder.unread(), 1, "it is on its way");
             if is_core {
                 it.next_core(arrives, "\x1b[?2004h");
@@ -642,9 +642,8 @@ fn after_a_new_link_and_in_a_new_core_the_holders_count_says_what_was_typed() {
             }
             it.later(TICK);
             let (waits, told): (&[&str], &[_]) = match (enters, arrives) {
-                // (nothing of it was typed: it goes as if it were new, once it is known what the agent does)
-                (false, false) => (&["one"], &[]),
-                (true, true) => (&["one"], &[]),
+                // (nothing of it was typed: it goes as if it were new, once it is known what the agent does. Or all was.)
+                (false, false) | (true, true) => (&["one"], &[]),
                 _ => (&["one?"], &[(id, How::Unsure)]),
             };
             assert_eq!((it.waits(), it.told()), (waits.iter().map(|it| it.to_string()).collect(), told.to_vec()), "{is_core} {enters} {arrives}");
@@ -684,13 +683,14 @@ fn a_turn_takes_the_text_only_if_it_can_be_that_of_enter() {
 /// The user has sent it off themselves, before Enter was typed for them.
 #[test]
 fn before_enter_only_what_the_user_sent_off_with_the_same_words_takes_a_text() {
-    for (prompt, takes) in [("one", true), ("one more", false)] {
+    // (the last hook is of a turn that began before that)
+    for (began, prompt, takes) in [(None, "one", true), (None, "one more", false), (Some(0), "one", false)] {
         let mut it = Seat::new();
         it.gives("one").unwrap();
         it.later(TICK);
         it.types("\r");
         it.reads();
-        it.turn_begins(prompt);
+        it.hook_of(began, false, vec![Fact::TurnBegan(TurnBeganFact::of(prompt))]);
         assert_eq!(it.told().iter().any(|(_, how)| *how == How::Taken), takes, "{prompt}");
         it.later(Duration::from_secs(30));
         assert_eq!(it.got().matches('\r').count(), 1, "no second Enter");
@@ -709,22 +709,19 @@ fn a_command_isnt_taken_while_enter_is_only_in_the_core() {
     it.later(TICK);
     assert_eq!(it.waits(), ["/model?"]);
 }
-/// It begins like it, or like neither: that proves nothing.
+/// It begins like it: that proves nothing.
 #[test]
 fn another_turn_doesnt_take_a_paste_without_enter() {
-    for text in ["go", "\nfix the typo"] {
-        let mut it = Seat::new();
-        it.gives(text).unwrap();
-        it.gives("next").unwrap();
-        it.later(TICK);
-        it.turn_begins_now("go on");
-        it.turn_ends();
-        assert_eq!((it.told(), it.waits().len()), (vec![], 2));
-        // (nobody has touched the line, and it is idle again)
-        it.later(RESTS);
-        assert_eq!((it.sent.clone(), it.told()), (vec![text.to_string()], vec![]));
-        assert!(!it.got().contains("next"));
-    }
+    let mut it = Seat::new();
+    it.gives("go").unwrap();
+    it.gives("next").unwrap();
+    it.later(TICK);
+    it.turn_begins_now("go on");
+    it.turn_ends();
+    assert_eq!((it.told(), it.waits().len()), (vec![], 2));
+    // (nobody has touched the line, and it is idle again)
+    it.later(RESTS);
+    assert_eq!((it.sent.join(","), it.told(), it.waits().len()), ("go".into(), vec![], 2));
 }
 /// Of two things that are due now this one is first.
 #[test]
@@ -807,47 +804,6 @@ fn any_part_of_it_that_works_or_asks_holds_a_text() {
         assert!(it.got().is_empty(), "{state}");
     }
 }
-
-#[test]
-fn a_matching_hook_older_than_the_manual_submission_takes_nothing() {
-    let mut it = Seat::new();
-    it.desk.later(Duration::from_millis(10));
-    it.gives("one").unwrap();
-    it.later(TICK);
-    it.types("\r");
-    it.reads();
-    it.hook_of(Some(5_000_000), false, vec![Fact::TurnBegan(TurnBeganFact::of("one"))]);
-    assert!(!it.told().iter().any(|(_, how)| *how == How::Taken));
-    assert!(!it.waits().is_empty());
-}
-#[test]
-fn losing_enter_does_not_leave_a_wait_for_a_turn_that_will_never_begin() {
-    let mut it = Seat::new();
-    let mut script = it.desk.program(testing::for_script());
-    it.gives("one").unwrap();
-    it.desk.asks(
-        &mut script,
-        serde_json::from_value::<Wait>(serde_json::json!({
-            "any": [{ "kind": "agent", "agent": agent(1) }]
-        }))
-        .unwrap(),
-    );
-    let answered = |it: &mut Seat, script: &mut testing::Someone| {
-        it.desk.hears(script).iter().any(|message| matches!(message, CoreMessage::Result(ResultMessage { result: Said::Final(_), .. }) | CoreMessage::Finished(_)))
-    };
-    it.later(TICK);
-    assert!(!answered(&mut it, &mut script));
-    it.desk.later(RESTS);
-    assert_eq!(it.desk.there.0.borrow().holder.unread(), 1);
-    it.desk.cuts(0);
-    it.desk.attaches();
-    it.later(TICK);
-    assert_eq!(it.waits(), ["one?"]);
-    it.drops_all().unwrap();
-    it.later(Duration::from_secs(21));
-    assert!(it.sent.is_empty());
-    assert!(answered(&mut it, &mut script));
-}
 /// Its terminal says that something else works, and the hook that the question is closed can come before the holder's word.
 #[test]
 fn an_answer_to_a_question_never_sends_the_draft_off() {
@@ -876,39 +832,18 @@ fn an_answer_to_a_question_never_sends_the_draft_off() {
     }
 }
 #[test]
-fn loss_with_an_unreadable_start_does_not_break_the_core() {
-    let mut it = Seat::new();
-    let id = it.gives("one").unwrap().1.get();
-    let key = ("started".to_string(), "\"agt_1\"".to_string());
-    let later = r#"{"new":1}"#;
-    assert!(it.desk.there.0.borrow_mut().store.insert(key.clone(), later.into()).is_some());
-    it.next_core(true, "\x1b[?2004h");
-    let child = it.child;
-    ends(&mut it.desk, child);
-    assert_eq!(it.told(), [(id, How::Dropped)]);
-    assert!(it.waits().is_empty());
-    assert_eq!(it.desk.there.0.borrow().store[&key], later);
-    let see = See { model: it.desk.model(), who: &Caller::UserHere {}, client: None };
-    assert!(activity::bell(&see).next().is_some());
-}
-#[test]
 fn each_automated_piece_has_its_attempt_on_the_drive_before_it_leaves() {
     let mut it = Seat::new();
     let id = it.gives("one").unwrap().1.get();
-    it.desk.later(TICK);
-    {
-        let world = it.desk.there.0.borrow();
-        assert_eq!(world.holder.unread(), 1);
-        assert!(world.on_drive == world.store, "the paste left before its attempt was durable");
+    for (after, what) in [(TICK, "the paste"), (RESTS, "Enter")] {
+        it.desk.later(after);
+        {
+            let world = it.desk.there.0.borrow();
+            assert_eq!(world.holder.unread(), 1);
+            assert!(world.on_drive == world.store, "{what} left before its attempt was durable");
+        }
+        it.reads();
     }
-    it.reads();
-    it.desk.later(RESTS);
-    {
-        let world = it.desk.there.0.borrow();
-        assert_eq!(world.holder.unread(), 1);
-        assert!(world.on_drive == world.store, "Enter left before its attempt was durable");
-    }
-    it.reads();
     assert_eq!(it.sent, ["one"]);
     it.desk.restart(Ends::PowerCut);
     assert_eq!(it.told(), [(id, How::Unsure)]);

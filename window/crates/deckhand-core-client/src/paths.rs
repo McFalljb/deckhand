@@ -6,6 +6,8 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use deckhand_os::places;
+
 use crate::env::{Env, Hook};
 
 pub const CORE_SOCK: &str = "core.sock";
@@ -25,49 +27,6 @@ pub const CORE_USE_PREVIOUS: &str = "use-previous";
 pub const SUN_PATH_MAX: usize = 103;
 const RUNTIME_CORE_NEED: usize = "/core.sock".len();
 
-/// The data dir's new and old place under home (data_dir_names).
-pub fn data_dir_names(home: &Path) -> (PathBuf, PathBuf) {
-    if cfg!(target_os = "macos") {
-        (home.join("Library/Application Support/Deckhand"), home.join("Library/Application Support/pi-desk"))
-    } else {
-        (home.join(".local/share/deckhand"), home.join(".local/share/pi-desk"))
-    }
-}
-
-/// new when it is a folder or old is not one; else old (an install up to 0.1.6 keeps its data
-/// there until the core moves it). old a link to new (data_dir_move's) is new. Both folders (a dev
-/// copy, a downgrade): old while a session holder answers under it (its held sessions must never
-/// be orphaned), else new (platform.odin's data_dir_pick).
-pub fn data_dir_pick(new: &Path, old: &Path) -> PathBuf {
-    if data_dir_link_to(old, new) || !old.is_dir() {
-        return new.to_path_buf();
-    }
-    if !new.is_dir() || data_dir_holder_alive(old) {
-        return old.to_path_buf();
-    }
-    new.to_path_buf()
-}
-
-/// Whether link is a symbolic link that resolves to the folder dir resolves to.
-fn data_dir_link_to(link: &Path, dir: &Path) -> bool {
-    if !fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink()) {
-        return false;
-    }
-    match (fs::canonicalize(link), fs::canonicalize(dir)) {
-        (Ok(a), Ok(b)) => a == b && a.is_dir(),
-        _ => false,
-    }
-}
-
-/// Whether a holder (or a running Deckhand's core) answers on a socket in <dir>/run.
-pub fn data_dir_holder_alive(dir: &Path) -> bool {
-    let Ok(rd) = fs::read_dir(dir.join("run")) else { return false };
-    rd.filter_map(|e| e.ok()).any(|e| {
-        let name = e.file_name().to_string_lossy().into_owned();
-        name.ends_with(".sock") && (name.starts_with("holder-") || name == CORE_SOCK) && std::os::unix::net::UnixStream::connect(e.path()).is_ok()
-    })
-}
-
 /// Whether this is a test's program (`test-support`, which only `[dev-dependencies]` turn on).
 const TESTS: bool = cfg!(any(test, feature = "test-support"));
 
@@ -77,39 +36,17 @@ fn not_this_users(path: &Path) {
     if !TESTS {
         return;
     }
-    let Some(home) = real_home() else { return };
+    let Some(places::Account { home, .. }) = places::account() else { return };
     let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let (home, path) = (real(Path::new(&home)), real(path));
-    let (new, old) = data_dir_names(&home);
-    assert!(path != home && !path.starts_with(real(&new)) && !path.starts_with(real(&old)), "a test asked for this user's own folder ({}): give it a temporary one", path.display());
+    let (home, path) = (real(&home), real(path));
+    assert!(path != home && places::data_folders(&home).iter().all(|own| !path.starts_with(real(own))), "a test asked for this user's own folder ({}): give it a temporary one", path.display());
 }
 
 /// The home directory of the real uid's account, or None. A test never gets it.
 pub fn account_home() -> Option<String> {
-    real_home().inspect(|home| not_this_users(Path::new(home)))
-}
-
-/// By getpwuid_r.
-fn real_home() -> Option<String> {
-    let mut size = 4096;
-    while size <= 1 << 20 {
-        let mut buf = vec![0 as libc::c_char; size];
-        // SAFETY: a zeroed passwd is a valid out value.
-        let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut res: *mut libc::passwd = std::ptr::null_mut();
-        // SAFETY: every pointer is valid for the call; buf's length is given.
-        let err = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut res) };
-        if err == libc::ERANGE {
-            size *= 2;
-            continue;
-        }
-        if err != 0 || res.is_null() || pw.pw_dir.is_null() {
-            return None;
-        }
-        // SAFETY: getpwuid_r succeeded: pw_dir is a NUL-terminated string inside buf, still alive.
-        return Some(unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_string_lossy().into_owned());
-    }
-    None
+    let home = places::account()?.home.into_os_string().into_string().ok()?;
+    not_this_users(Path::new(&home));
+    Some(home)
 }
 
 /// The home the data dir lives under (data_home). A release build: the account's (the user
@@ -130,9 +67,7 @@ pub fn data_dir(env: &Env) -> Option<PathBuf> {
     if let Some(d) = env.hook_lookup(Hook::DataDir).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d)).inspect(|dir| not_this_users(dir));
     }
-    let home = data_home(env)?;
-    let (new, old) = data_dir_names(Path::new(&home));
-    Some(data_dir_pick(&new, &old))
+    data_home(env).map(|home| places::data_folder(Path::new(&home)))
 }
 
 /// The runtime dir (sock_runtime_dir_why): DECKHAND_RUNTIME_DIR (test hooks), else <data>/run
@@ -147,18 +82,9 @@ pub fn runtime_dir(env: &Env, data: &Path) -> Result<PathBuf, String> {
                 return Err("no data dir to keep the runtime dir in".into());
             }
             let _ = fs::create_dir_all(data);
-            let mut dir = data.join("run");
-            if cfg!(target_os = "linux")
-                && let Some(home) = data_home(env)
-            {
-                let (new, old) = data_dir_names(Path::new(&home));
-                if data == data_dir_pick(&new, &old) {
-                    let parent = Path::new(&home).join(".local/state/deckhand");
-                    let _ = fs::create_dir_all(&parent);
-                    dir = parent.join("run");
-                }
-            }
-            dir
+            let run = data_home(env).map_or_else(|| data.join("run"), |home| places::run_folder(data, Path::new(&home)));
+            let _ = run.parent().map(fs::create_dir_all);
+            run
         }
     };
     runtime_dir_prepare(&dir, RUNTIME_CORE_NEED)?;
@@ -217,18 +143,13 @@ pub fn core_refused_take(run: &Path) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// "holder-<8 lowercase hex>.sock": a session holder's socket name.
-pub fn holder_sock_name_ok(name: &str) -> bool {
-    name.len() == "holder-xxxxxxxx.sock".len() && name.starts_with("holder-") && name.ends_with(".sock") && name.as_bytes()[7..15].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-}
-
 /// The holder sockets of ours in run.
 pub fn holder_socks(run: &Path) -> Vec<PathBuf> {
     use std::os::unix::fs::FileTypeExt;
     let Ok(rd) = fs::read_dir(run) else { return Vec::new() };
     let mut out: Vec<PathBuf> = rd
         .filter_map(|e| e.ok())
-        .filter(|e| holder_sock_name_ok(&e.file_name().to_string_lossy()))
+        .filter(|e| places::is_holder_socket(&e.file_name()))
         .filter(|e| fs::symlink_metadata(e.path()).is_ok_and(|m| m.file_type().is_socket() && m.uid() == own_uid()))
         .map(|e| e.path())
         .collect();
@@ -306,7 +227,7 @@ mod tests {
         let home = t.path().join("home");
         fs::create_dir_all(&home).unwrap();
         let env = Env::fixed(true, &[("HOME", home.to_str().unwrap())]);
-        let (new, old) = data_dir_names(&home);
+        let [new, old] = places::data_folders(&home);
         assert_eq!(data_dir(&env).unwrap(), new);
         fs::create_dir_all(&old).unwrap(); // an old install's data, no new one yet
         assert_eq!(data_dir(&env).unwrap(), old);
@@ -359,8 +280,9 @@ mod tests {
     // written here: the folder is only named).
     #[test]
     fn a_test_never_gets_this_users_own_folder() {
-        let home = real_home().expect("this test's account has a home");
-        let (new, _) = data_dir_names(Path::new(&home));
+        let home = places::account().expect("this test's account has a home").home;
+        let [new, _] = places::data_folders(&home);
+        let home = home.to_str().unwrap();
         let made_up = short_tmp();
         let made_up = made_up.path().to_str().unwrap();
         let own = new.to_str().unwrap();
@@ -368,7 +290,7 @@ mod tests {
         assert!(stops(&|| drop(account_home())));
         // (HOME is not looked at without the hooks: the trap that test fell into)
         assert!(stops(&|| drop(data_dir(&Env::fixed(false, &[("HOME", made_up)])))));
-        assert!(stops(&|| drop(data_dir(&Env::fixed(true, &[("HOME", &home)])))));
+        assert!(stops(&|| drop(data_dir(&Env::fixed(true, &[("HOME", home)])))));
         assert!(stops(&|| drop(data_dir(&Env::fixed(true, &[("DECKHAND_DATA_DIR", own)])))));
         assert!(stops(&|| drop(data_dir(&Env::process(false)))));
         // (as `runtime_dir`, which makes the folder, asks: not called here, were it ever to answer)
@@ -401,10 +323,6 @@ mod tests {
         fs::write(t.path().join(CORE_REFUSED_FILE), "  another Deckhand runs\n").unwrap();
         assert_eq!(core_refused_take(t.path()).as_deref(), Some("another Deckhand runs"));
         assert!(!t.path().join(CORE_REFUSED_FILE).exists(), "taken");
-        assert!(holder_sock_name_ok("holder-0a1b2c3d.sock"));
-        for bad in ["holder-0A1B2C3D.sock", "holder-0a1b2c3.sock", "holder-0a1b2c3dd.sock", "core.sock"] {
-            assert!(!holder_sock_name_ok(bad), "{bad}");
-        }
         let _l = std::os::unix::net::UnixListener::bind(t.path().join("holder-0a1b2c3d.sock")).unwrap();
         fs::write(t.path().join("holder-11111111.sock"), "").unwrap(); // not a socket
         assert_eq!(holder_socks(t.path()), vec![t.path().join("holder-0a1b2c3d.sock")]);

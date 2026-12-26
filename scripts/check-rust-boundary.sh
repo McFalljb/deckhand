@@ -74,7 +74,6 @@ uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 7 window/crates/deckhand-core-client/src/env.rs
 1 window/crates/deckhand-core-client/src/launch.rs
 1 window/crates/deckhand-core-client/src/login_env.rs
-2 window/crates/deckhand-core-client/src/paths.rs
 2 window/src/autotest.rs
 1 window/src/surfaces.rs
 ' crates window ':!crates/deckhand-serve/src/import_v1' ':!crates/deckhand-serve/tests/import_v1.rs'

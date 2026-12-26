@@ -496,6 +496,10 @@ fn an_option_that_is_not_listed_never_reaches_git() {
         (Change::Branch, &["--edit-description"]),
         (Change::Restore, &["--merge", "--", "a"]),
         (Change::Restore, &["-p"]),
+        (Change::CheckoutIndex, &["-u", "--force", "--", "a"]),
+        (Change::CheckoutIndex, &["-f", "--", "a"]),
+        (Change::CheckoutIndex, &["--all"]),
+        (Change::CheckoutIndex, &["--prefix=/tmp/", "--", "a"]),
         // a branch by the name of an option
         (Change::Branch, &["-D", "main"]),
         (Change::Branch, &["--force", "main"]),

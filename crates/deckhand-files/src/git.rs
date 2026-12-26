@@ -339,6 +339,8 @@ pub enum Change {
     Apply,
     /// Makes one, or deletes some.
     Branch,
+    /// Writes files out of the index, where nothing is.
+    CheckoutIndex,
     Restore,
     Rm,
     /// To stage files, in place of `git add` (the module says why).
@@ -443,7 +445,7 @@ impl Kind for Look {
                 typed: &["diff"],
                 always: &["--ignore-submodules=dirty", "--submodule=short", "--no-ext-diff", "--no-textconv"],
                 // (`--unified` is a number of lines, in place of the one that the user's settings have)
-                options: &["--cached", "--name-status", "--no-color", "--numstat", "--unified=", "-M", "-z"],
+                options: &["--cached", "--diff-filter=R", "--name-status", "--no-color", "--numstat", "--unified=", "-M", "-z"],
             },
             Self::ForEachRef => Rule::of(&["for-each-ref"], &["--format=", "--merged="]),
             Self::LsFiles => Rule::of(&["ls-files"], &["--cached", "--deleted", "--exclude-standard", "--others", "--stage", "-z"]),
@@ -466,11 +468,13 @@ impl Kind for Change {
         match self {
             Self::Apply => Rule::of(&["apply"], &["--cached", "--whitespace=nowarn", "-R"]),
             Self::Branch => Rule::of(&["branch"], &["-d", "-D"]),
+            // (without `--force` it never writes over what is there)
+            Self::CheckoutIndex => Rule::of(&["checkout-index"], &["-u"]),
             Self::Restore => Rule::of(&["restore"], &["--source=HEAD", "--staged", "--worktree"]),
             Self::Rm => Rule::of(&["rm"], &["--cached", "--ignore-unmatch", "-q"]),
-            // (two that change the index alone, and no file: `--force-remove` takes a name out of it, whatever the file has, and
-            // `--replace` one that is a folder now, or was one, as `git add` does)
-            Self::UpdateIndex => Rule::of(&["update-index"], &["--add", "--force-remove", "--remove", "--replace", "--stdin", "-z"]),
+            // (these change the index alone, and no file: `--force-remove` takes a name out of it, whatever the file has; `--replace` one
+            // that is a folder now, or was one, as `git add` does; `--cacheinfo` gives it an entry, and refuses such a name without that)
+            Self::UpdateIndex => Rule::of(&["update-index"], &["--add", "--cacheinfo", "--force-remove", "--remove", "--replace", "--stdin", "-z"]),
             Self::WorktreeAdd => Rule::of(&["worktree", "add"], &["--detach", "--quiet", "-b", "-q"]),
             Self::WorktreeMove => Rule::of(&["worktree", "move"], &[]),
             Self::WorktreePrune => Rule::of(&["worktree", "prune"], &[]),

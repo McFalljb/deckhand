@@ -267,7 +267,7 @@ impl Now<'_> {
                 held.map(|at| self.truth.held.remove(at));
             }
             Step::Turn(runs) => {
-                self.queue.stirs(runs);
+                self.queue.stirs();
                 (self.truth.turn, self.truth.knows) = (runs, None);
             }
             Step::Waits { request: id, comes } => {
@@ -295,7 +295,7 @@ impl Now<'_> {
                 self.truth.waits = self.truth.waits.filter(|(open, ..)| *open != id);
             }
             Step::NoticeGoes { by, room } => {
-                let notice = self.queue.notice(self.store, by, room);
+                let notice = self.queue.notice(self.store, self.truth.turn, by, room);
                 assert_eq!(notice.is_some(), self.truth.may_go(), "{path:?}");
                 if let Some(news) = notice {
                     count(if news.len() < self.truth.there().count() { "a notice goes with what there is room for" } else { "a notice goes" });
@@ -305,7 +305,7 @@ impl Now<'_> {
             Step::Offers => {
                 let newest = self.truth.there().rfind(|held| !held.quiet).filter(|_| self.truth.may_go()).map(|held| held.seq);
                 let wanted = newest.filter(|newest| self.truth.knows < Some(*newest)).map(|_| if self.truth.rests { LATER } else { 0 });
-                assert_eq!(self.queue.is_to_be_offered(self.store.all()), wanted, "{path:?}");
+                assert_eq!(self.queue.is_to_be_offered(self.store.all(), self.truth.turn), wanted, "{path:?}");
                 if let Some(at) = wanted {
                     count(if at > 0 { "after a failure it is offered later" } else { "it is offered" });
                     self.queue.offered();
@@ -360,7 +360,6 @@ impl Now<'_> {
                 if restarts(self.queue, self.store, self.truth) {
                     count("what nobody could read is told once somebody can");
                 }
-                self.queue.stirs(self.truth.turn);
             }
         }
         assert_eq!(self.queue.waits(), self.truth.waits.map(|(open, ..)| request(open)), "{path:?}");
@@ -472,7 +471,7 @@ fn a_wait_that_finds_nothing_says_how_it_ended() {
     for _ in 0..LAST_MAX + 2 {
         queue.happened(&mut store, Wall::at(0), time(), false);
     }
-    queue.notice(&mut store, SENT, ALL).unwrap();
+    queue.notice(&mut store, false, SENT, ALL).unwrap();
     queue.seen(&mut store, &SENT, Count::from(LAST_MAX as u32 + 2)).unwrap();
     let reply = answers(&mut queue, &mut store, vec![], false, true, ALL);
     assert_eq!((reply.news, reply.timed_out), (vec![], None));
@@ -496,7 +495,7 @@ fn whatever_goes_is_as_large_as_there_is_room() {
         (0..9).for_each(|_| _ = queue.happened(&mut store, Wall::at(0), news(text), false));
         let one = serde_json::to_vec(&store.all().next().unwrap().news).unwrap().len();
         for room in [0, 1, one + 1, 3 * (one + 1), 3 * (one + 1) - 1, 100 * one] {
-            let sent = queue.clone().notice(&mut store.clone(), SENT, room).unwrap();
+            let sent = queue.clone().notice(&mut store.clone(), false, SENT, room).unwrap();
             let bytes = serde_json::to_vec(&sent).unwrap().len();
             assert_eq!(sent.len(), (room / (one + 1)).clamp(1, 9), "{text:?} in {room}");
             assert!(sent.len() == 1 || bytes <= room + 1, "{text:?}: {bytes} bytes in {room}");
@@ -508,7 +507,7 @@ fn whatever_goes_is_as_large_as_there_is_room() {
                 for room in (400..4_000).step_by(31) {
                     let (mut queue, mut store) = (queue.clone(), store.clone());
                     if shown {
-                        _ = queue.notice(&mut store, SENT, ALL);
+                        _ = queue.notice(&mut store, false, SENT, ALL);
                         queue.seen(&mut store, &SENT, Count::from(9)).unwrap();
                     }
                     let reply = answers(&mut queue, &mut store, vec![runs().remove(0); tasks], !shown, true, room);
@@ -545,7 +544,7 @@ fn of_too_many_the_oldest_go_and_it_is_said_how_many() {
                 wanted.push(seq);
             }
             if given && n == 2 {
-                queue.notice(&mut store, SENT, ALL).unwrap();
+                queue.notice(&mut store, false, SENT, ALL).unwrap();
                 queue.broke(&SENT, 0);
             }
             assert_eq!(queue.check(store.all()), Ok(()));

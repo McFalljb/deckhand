@@ -5,3 +5,4 @@
 [["agt_1",5],{"news":{"seq":5,"at":1004,"news":{"kind":"reply","mail":"mail_2","from":"agt_2","text":"Port 3000."}},"is":"waits"}]
 [["agt_1",6],{"news":{"seq":6,"at":1005,"news":{"kind":"reply","mail":"mail_3","from":"agt_2","without":"expired"}},"is":"waits"}]
 [["agt_1",7],{"news":{"seq":7,"at":1006,"news":{"kind":"left_out","count":3}},"is":"waits"}]
+[["agt_2",1],{"news":{"seq":1,"at":1007,"news":{"kind":"answer","ask":"ask_2","question":"Which key?","chosen":[],"text_gone":true}},"is":"shown"}]

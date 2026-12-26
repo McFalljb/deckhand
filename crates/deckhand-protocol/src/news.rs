@@ -118,13 +118,12 @@ pub struct Queue<By> {
     last: u64,
     /// Up to this one they were for a conversation that is over.
     before: u64,
-    turn: bool,
     wait: Option<Wait>,
     way: Way<By>,
 }
 impl<By> Default for Queue<By> {
     fn default() -> Self {
-        Self { last: 0, before: 0, turn: false, wait: None, way: Way::Open }
+        Self { last: 0, before: 0, wait: None, way: Way::Open }
     }
 }
 /// The `wait` that is open.
@@ -174,6 +173,8 @@ impl<By: Clone + PartialEq> Queue<By> {
             let Piece { news, .. } = pieces.take(seq).expect("just seen");
             again.adds(pieces, news);
         }
+        // (one more than there may be, if there were as many as that without it)
+        makes_room(pieces, WAITING_MAX);
         keeps_last(pieces);
         again
     }
@@ -181,7 +182,7 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// `quiet`: see above. **A message that expects a reply is never quiet,** whatever is said, and ends every `wait`: whoever sent it
     /// waits, too, and perhaps for longer than it is worth.
     pub fn happened(&mut self, pieces: &mut impl Pieces, at: Wall, news: NewsItem, quiet: bool) -> Count {
-        while held(pieces.all()).count() >= WAITING_MAX && leaves_one_out(pieces) {}
+        makes_room(pieces, WAITING_MAX - 1);
         let quiet = (quiet && !expects_reply(&news)).then_some(true);
         self.adds(pieces, News { seq: self.last(), at, news, quiet })
     }
@@ -191,15 +192,11 @@ impl<By: Clone + PartialEq> Queue<By> {
         self.last()
     }
 
-    /// Its agent does something else now, and a turn `runs` or doesn't. So whoever was told that there is something is told once more.
-    pub fn stirs(&mut self, runs: bool) {
-        self.turn = runs;
+    /// Its agent does something else now: a turn began or is over. So whoever was told that there is something is told once more.
+    pub fn stirs(&mut self) {
         if let Way::Offered(_) = self.way {
             self.way = Way::Open;
         }
-    }
-    pub fn in_turn(&self) -> bool {
-        self.turn
     }
 
     /// It isn't wanted any more: the first such one that has never been given to anybody is taken out, and nobody will ever be told it. None:
@@ -212,7 +209,7 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// The agent waits. The one before is closed, if there is one.
     #[must_use = "the `wait` that it closed needs its answer"]
     pub fn open_wait(&mut self, request: RequestId) -> Option<Closed> {
-        self.stirs(self.turn);
+        self.stirs();
         let before = self.wait.replace(Wait { request, after: self.last });
         before.filter(|before| before.request != request).map(|before| Closed(before.request, "Another `wait` took its place."))
     }
@@ -243,18 +240,18 @@ impl<By: Clone + PartialEq> Queue<By> {
     }
 
     /// What to send the agent as a notice now, if anything. To look at after everything that `happened`, and whenever a
-    /// turn or a `wait` ended.
-    pub fn notice(&mut self, pieces: &mut impl Pieces, by: By, room: usize) -> Option<Vec<News>> {
-        self.may_go(pieces.all()).then(|| self.batch(pieces, by, room))
+    /// turn or a `wait` ended. `in_turn`: one of its agent runs.
+    pub fn notice(&mut self, pieces: &mut impl Pieces, in_turn: bool, by: By, room: usize) -> Option<Vec<News>> {
+        self.may_go(pieces.all(), in_turn).then(|| self.batch(pieces, by, room))
     }
     /// Whether there would be a notice: something is held that isn't quiet, and no other way is open for it.
-    pub fn may_go<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>) -> bool {
-        !self.turn && self.wait.is_none() && !self.is_under_way() && wakes(all)
+    pub fn may_go<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece>, in_turn: bool) -> bool {
+        !in_turn && self.wait.is_none() && !self.is_under_way() && wakes(all)
     }
     /// From when on somebody is to be told that there would be one, who can take it there and doesn't look by themselves. `None`: they know,
     /// or there is none.
-    pub fn is_to_be_offered<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece> + Clone) -> Option<u64> {
-        let newest = held(all.clone()).rfind(|piece| piece.is_loud()).filter(|_| self.may_go(all))?;
+    pub fn is_to_be_offered<'a>(&self, all: impl DoubleEndedIterator<Item = &'a Piece> + Clone, in_turn: bool) -> Option<u64> {
+        let newest = held(all.clone()).rfind(|piece| piece.is_loud()).filter(|_| self.may_go(all, in_turn))?;
         match self.way {
             Way::Offered(upto) if newest.seq() <= upto => None,
             Way::Rests { until } => Some(until),
@@ -318,7 +315,7 @@ impl<By: Clone + PartialEq> Queue<By> {
     /// Its program is over, or another one takes its place. What it wasn't told is there for the next one.
     #[must_use = "the `wait` that it closed needs its answer"]
     pub fn program_ended(&mut self) -> Option<Closed> {
-        (self.way, self.turn) = (Way::Open, false);
+        self.way = Way::Open;
         self.wait.take().map(|wait| Closed(wait.request, "The agent that waited has ended."))
     }
 
@@ -369,7 +366,11 @@ fn keeps_last(pieces: &mut impl Pieces) {
     let old: Vec<_> = shown().take(shown().count().saturating_sub(LAST_MAX)).collect();
     old.into_iter().for_each(|seq| _ = pieces.take(seq));
 }
-/// Makes room for another one: the first that can goes, and `LeftOut` stands in the place of the first of them. `false`: none can.
+/// The oldest go until there are so many at most, or none can.
+fn makes_room(pieces: &mut impl Pieces, most: usize) {
+    while held(pieces.all()).count() > most && leaves_one_out(pieces) {}
+}
+/// The first that can goes, and `LeftOut` stands in the place of the first of them. `false`: none can.
 fn leaves_one_out<P: Pieces>(pieces: &mut P) -> bool {
     let first = |pieces: &P, which: fn(&Piece) -> bool| pieces.all().find(|piece| piece.is == Is::Waits && which(piece)).map(|piece| piece.news.clone());
     let Some(gone) = first(pieces, |piece| !piece.never_goes()) else { return false };

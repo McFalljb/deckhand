@@ -76,7 +76,7 @@ use crate::{
     views::{See, Shown, To},
 };
 use command::{AnyCommand, Told};
-use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn, Unwanted};
+use cx::{AnyStep, Begun, Came, Decided, ForHolder, Turn};
 use ends::Ending;
 use events::{About, Events};
 use gate::Whose;
@@ -560,9 +560,9 @@ impl Core {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
         }
         let is_given_up = unit.told.is_err();
-        let is_gone = of.is_some_and(|id| self.life.request(id).cancelled == Some(Unwanted::IsGone));
+        let why = of.and_then(|id| self.life.request(id).cancelled).unwrap_or(GivenUp::Refused);
         self.leave(unit, of);
-        if is_given_up { self.news(None, |cx| step.given_up(cx, if is_gone { GivenUp::Unheard } else { GivenUp::Refused })) } else { Ok(()) }
+        if is_given_up { self.news(None, |cx| step.given_up(cx, why)) } else { Ok(()) }
     }
     /// The one door. No job starts and nobody is called but through here, and all is asked just then: so much can have changed
     /// while something waited for its place. May whoever wants it still have it? Is there time? And if it does more than look:
@@ -812,7 +812,7 @@ impl Core {
         match it {
             Decided::Agreed(id, seen) => self.life.agreed(id, seen),
             Decided::Cancelled(id, why) => self.life.cancel(id, why, self.io.now().mono, &mut *self.io),
-            Decided::Over(id, answer) => self.over(id, answer),
+            Decided::Over(id, answer) | Decided::Answered(id, answer) => self.over(id, answer),
             Decided::Came(wait, came) => self.life.came(wait, came),
         }
     }
@@ -1071,9 +1071,10 @@ impl Domain for Own {
     fn keeps_awake(&self, _: Now) -> bool {
         self.links().next().is_some()
     }
-    fn next(&self, _: Now) -> Option<Moment> {
-        let hellos = self.links.iter().filter_map(|(_, link)| link.until);
-        let tick = self.has_listeners().then(|| self.ticked.get(&()).map_or(Moment(0), |last| last.after(TICK)));
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        let its = &model.engine;
+        let hellos = its.links.iter().filter_map(|(_, link)| link.until);
+        let tick = its.has_listeners().then(|| its.ticked.get(&()).map_or(Moment(0), |last| last.after(TICK)));
         hellos.chain(tick).min()
     }
     fn due(cx: &mut Cx<'_>) {

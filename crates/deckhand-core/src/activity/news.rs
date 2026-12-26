@@ -9,8 +9,8 @@
 //! | any other, once it sits idle | from a domain above: `News::Untold` says so. Whoever speaks with its harness gives it to it (`takes`), and whoever has only its terminal can type a line there |
 //!
 //! **How far each piece is stands in its own row, and nowhere else** (`deckhand_protocol::news::Is`): that it waits, that somebody was given
-//! it, that it was shown. The [`Queue`] of an agent has beside that only what ends with the core: who takes some along now ([`By`]),
-//! whether a turn runs, and which `wait` is open. Whatever else one could ask follows from these, and is worked out when it is asked.
+//! it, that it was shown. The [`Queue`] of an agent has beside that only what ends with the core: who takes some along now ([`By`]), and
+//! which `wait` is open. Whatever else one could ask follows from these, and is worked out when it is asked.
 //!
 //! **Which way it goes is decided in `due`, in a unit of its own.** So all that one report brings is there by then, and a batch has all of
 //! it. What couldn't be stored or sent now is due still.
@@ -37,7 +37,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Activity, News as Tells, agents::Said, fits, report, wait, wait::Reader, watch};
+use super::{Activity, News as Tells, agents::Said, fits, wait, wait::Reader, watch};
 use crate::{
     engine::{Cx, LinkId, Now},
     model::{Model, rows::Kept},
@@ -109,7 +109,8 @@ pub fn seen(cx: &mut Cx<'_>, agent: AgentId, link: LinkId, it: NewsSeen) {
 /// **For whoever speaks with a harness themselves,** when they hear `News::Untold`: what its agent is to be told now. Once it was, they
 /// say so with `was_shown`, also if it was only some of it. If it couldn't be, `wasnt_shown`: then all of it comes again.
 pub fn takes(cx: &mut Cx<'_>, agent: AgentId) -> Vec<News> {
-    changes(cx, agent, |queue, its| queue.notice(its, By::Above, room())).flatten().unwrap_or_default()
+    let in_turn = cx.model.activity.in_turn(agent);
+    changes(cx, agent, |queue, its| queue.notice(its, in_turn, By::Above, room())).flatten().unwrap_or_default()
 }
 pub fn was_shown(cx: &mut Cx<'_>, agent: AgentId, upto: Count) -> Result<(), NeverGiven> {
     is_shown(cx, agent, By::Above, upto)
@@ -125,8 +126,8 @@ pub(super) fn comes(cx: &mut Cx<'_>, agent: AgentId) {
     cx.model.activity.queues.insert(agent, Queue::default());
 }
 /// A turn of it began or ended.
-pub(super) fn turn(cx: &mut Cx<'_>, agent: AgentId, runs: bool) {
-    changes(cx, agent, |queue, _| queue.stirs(runs));
+pub(super) fn stirs(cx: &mut Cx<'_>, agent: AgentId) {
+    changes(cx, agent, |queue, _| queue.stirs());
 }
 /// Another conversation runs in it now: what the one before wasn't told isn't for this one, nor what that has watched.
 pub(super) fn dropped(cx: &mut Cx<'_>, agent: AgentId) {
@@ -141,7 +142,6 @@ pub(super) fn program_ended(cx: &mut Cx<'_>, agent: AgentId) {
 }
 /// Its record goes, and with it what this core can't read of what it was to be told.
 pub(super) fn forgotten(cx: &mut Cx<'_>, agent: AgentId) {
-    program_ended(cx, agent);
     dropped(cx, agent);
     let its = &mut cx.model.activity;
     its.queues.remove(&agent);
@@ -187,8 +187,9 @@ impl Pieces for Its<'_> {
         if piece.is == deckhand_protocol::news::Is::Shown
             && let NewsItem::Answer(it) = &mut piece.news.news
         {
-            // (its agent has it as the user typed it, and nobody else needs it so)
-            it.text.iter_mut().for_each(report::text);
+            // (its agent has it as the user typed it, and nobody else needs it. Hiding what is secret in it wouldn't do: a part can end
+            // in the middle of that)
+            it.text_gone = it.text.take().map(|_| true).or(it.text_gone);
         }
         self.news.insert((self.agent, piece.news.seq), piece);
     }
@@ -280,10 +281,10 @@ fn way(its: &Activity, agent: AgentId, queue: &Queue<By>) -> Option<(Way, Moment
     if let Some(link) = doing.link.filter(|_| doing.shows_notices) {
         // (a prompt is on its way to it, or a turn would fail at once: its account has nothing left)
         let can_begin = !matches!(doing.is, ActivityState::Working(_) | ActivityState::Parked(_));
-        return (can_begin && queue.may_go(its.news_of(agent))).then_some((Way::Notice(link), Moment(0)));
+        return (can_begin && queue.may_go(its.news_of(agent), its.in_turn(agent))).then_some((Way::Notice(link), Moment(0)));
     }
     let sits_there = matches!(doing.is, ActivityState::Idle(_) | ActivityState::WaitingOnBackground(_));
-    let from = sits_there.then(|| queue.is_to_be_offered(its.news_of(agent)))??;
+    let from = sits_there.then(|| queue.is_to_be_offered(its.news_of(agent), false))??;
     Some((Way::Nobodys, Moment(from)))
 }
 pub(super) fn next(its: &Activity, now: Now) -> Option<Moment> {
@@ -295,7 +296,7 @@ pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
     for (agent, (way, _)) in all.into_iter().filter(|(_, (_, from))| *from <= now.mono) {
         match way {
             Way::Notice(link) => {
-                let news = changes(cx, agent, |queue, its| queue.notice(its, By::Link(link), room())).flatten().expect("it may go");
+                let news = changes(cx, agent, |queue, its| queue.notice(its, false, By::Link(link), room())).flatten().expect("it may go");
                 cx.send(link, CoreMessage::News(NewsMessage { news }));
             }
             Way::Nobodys => {
@@ -320,14 +321,11 @@ pub(super) fn for_hook(cx: &mut Cx<'_>, agent: AgentId, is_edge: bool) -> Vec<Ne
 pub(super) fn start(cx: &mut Cx<'_>) {
     let its = &cx.model.activity;
     let unread: BTreeSet<_> = its.told.unread().collect();
-    let all: Vec<_> = its.doing.iter().filter(|(agent, _)| !unread.contains(agent)).map(|(agent, doing)| (*agent, doing.runs() && doing.activity.in_turn())).collect();
-    for (agent, runs) in all {
+    let all: Vec<_> = its.doing.iter().map(|(agent, _)| *agent).filter(|agent| !unread.contains(agent)).collect();
+    for agent in all {
         let Numbers { last, before } = cx.model.activity.told.get(&agent).copied().unwrap_or_default();
         comes(cx, agent);
-        changes(cx, agent, |queue, its| {
-            *queue = Queue::again(last, before, its);
-            queue.stirs(runs);
-        });
+        changes(cx, agent, |queue, its| *queue = Queue::again(last, before, its));
     }
 }
 pub(super) fn check(model: &Model) {
@@ -335,8 +333,7 @@ pub(super) fn check(model: &Model) {
     for (agent, queue) in its.queues.iter() {
         assert_eq!(queue.check(its.news_of(*agent)), Ok(()), "{agent}");
         assert_eq!(queue.waits(), its.waits.get(&Reader::Agent(*agent)).map(|open| open.request), "{agent} waits, or doesn't");
-        let doing = its.doing.get(agent).unwrap_or_else(|| panic!("{agent} is gone, and there is something to tell it"));
-        assert_eq!(queue.in_turn(), doing.runs() && doing.activity.in_turn(), "whether a turn of {agent} runs");
+        assert!(its.doing.get(agent).is_some(), "{agent} is gone, and there is something to tell it");
         let Numbers { last, before } = its.told.get(agent).copied().unwrap_or_default();
         assert_eq!((last, before), queue.numbers(), "the store counts otherwise for {agent}");
     }

@@ -72,8 +72,8 @@ macro_rules! domains {
         pub(crate) const STARTS: &[fn(&mut Cx<'_>)] = &[$( $(#[$m])* <crate::$name::$state as Domain>::start ),*];
         type Next = fn(&Model, Now) -> Option<Moment>;
         pub(crate) const DUES: &[(Next, fn(&mut Cx<'_>))] = &[
-            (|model, now| model.engine.next(now), <crate::engine::Own as Domain>::due),
-            $( $(#[$m])* (|model, now| model.$name.next(now), <crate::$name::$state as Domain>::due) ),*
+            (<crate::engine::Own as Domain>::next, <crate::engine::Own as Domain>::due),
+            $( $(#[$m])* (<crate::$name::$state as Domain>::next, <crate::$name::$state as Domain>::due) ),*
         ];
         pub(crate) fn hear(cx: &mut Cx<'_>, news: &News) {
             $( $(#[$m])* if matches!(news, News::Links(_) $(| News::$uses(_))*) { <crate::$name::$state as Domain>::hear(cx, news) } )*

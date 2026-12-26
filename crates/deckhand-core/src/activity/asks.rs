@@ -93,22 +93,21 @@ impl Handle for AskUser {
         }
         report::text(&mut question);
         options.iter_mut().flat_map(|option| [Some(&mut option.label), option.about.as_mut()]).flatten().for_each(report::line);
-        let (now, request) = (cx.now(), cx.request().expect("a command is a request"));
+        let now = cx.now();
         let at_most = timeout_ms.map(|ms| Duration::from_millis(ms.get().into()).min(FOR_USER_MAX));
         let until = at_most.map(|at_most| (now.mono.after(at_most), Wall::at(now.wall.ms() + at_most.as_millis() as i64)));
         let is = |it: Option<bool>| it == Some(true);
         let ask = cx.new_id();
         cx.is_noticed();
-        let it = Question { agent, by: cx.caller.clone(), request: Some(request), question, options, several: is(several), only_options: is(only_options), at: now.wall, until };
+        let it = Question { agent, by: cx.caller.clone(), request: cx.request(), question, options, several: is(several), only_options: is(only_options), at: now.wall, until };
         cx.model.activity.asks.insert(ask, it);
         asked(cx, agent, NeedsUser { ask, waits_for: Some(WaitsFor::Question) });
-        cx.wait(on::word(at_most.unwrap_or(FOR_USER_MAX)), Asks { ask, request })
+        cx.wait(on::word(at_most.unwrap_or(FOR_USER_MAX)), Asks { ask })
     }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Asks {
     ask: AskId,
-    request: RequestId,
 }
 impl Step for Asks {
     /// What the user says ends the request (`Cx::answers`), and no step goes on.
@@ -119,12 +118,9 @@ impl Step for Asks {
         Err(if why.code() == ErrorCode::Timeout { Refusal::new(ErrorCode::Expired, "The user hasn't answered in that time.") } else { why })
     }
     fn given_up(self, cx: &mut Cx<'_>, why: GivenUp) {
-        if cx.model.activity.asks.get(&self.ask).is_none_or(|it| it.request != Some(self.request)) {
-            return;
-        }
         match why {
             GivenUp::Refused => _ = ends(cx, self.ask),
-            GivenUp::Unheard => cx.model.activity.asks.change(&self.ask).expect("just seen").request = None,
+            GivenUp::Unheard => cx.model.activity.asks.change(&self.ask).into_iter().for_each(|it| it.request = None),
         }
     }
 }
@@ -159,7 +155,7 @@ impl Handle for AskAnswer {
         };
         cx.answers(&reply, |waits: &Asks| waits.ask == ask);
         if !is_heard {
-            tell(cx, agent, NewsItem::Answer(AnswerNews { ask, question, chosen, text, part: None, parts: None }), Voice::Wakes);
+            tell(cx, agent, NewsItem::Answer(AnswerNews { ask, question, chosen, text, part: None, parts: None, text_gone: None }), Voice::Wakes);
         }
         Ok(Done {}.into())
     }

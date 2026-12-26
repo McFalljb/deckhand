@@ -41,7 +41,7 @@ const SHOWN_CHARS_MAX: usize = 2_000;
 
 // ---- which
 
-fn no_such_agent() -> Refusal {
+pub(super) fn no_such_agent() -> Refusal {
     // (as `authority` says it of one that is hidden: nobody can tell the two apart)
     Refusal::new(ErrorCode::NotFound, "There is no such agent.")
 }
@@ -127,6 +127,11 @@ pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
     let target = target(see, agent);
     let may = |command| !matches!(decide(see.who.asker(&Given(see.model)), command, &target), Verdict::Refuse(_));
     may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || may(CommandName::AgentSend))
+}
+
+/// Atlas, and whoever looks isn't told that it is there.
+pub(super) fn is_hidden_atlas(see: &See<'_>, agent: AgentId) -> bool {
+    is_atlas(&see.model.activity, agent) && !is_shown(see, agent)
 }
 
 /// This agent, as one who looks.

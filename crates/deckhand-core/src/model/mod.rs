@@ -16,8 +16,8 @@ pub trait Domain: State {
     fn start(cx: &mut Cx<'_>) {}
     /// Something happened in a domain that this one uses. In the same turn, after the handler.
     fn hear(cx: &mut Cx<'_>, news: &News) {}
-    /// When it wants to be woken, worked out from what it knows. `due` is called then, in a unit of its own.
-    fn next(&self, now: Now) -> Option<Moment> {
+    /// When it wants to be woken, worked out from what it and those below it know. `due` is called then, in a unit of its own.
+    fn next(model: &Model, now: Now) -> Option<Moment> {
         None
     }
     fn due(cx: &mut Cx<'_>) {}

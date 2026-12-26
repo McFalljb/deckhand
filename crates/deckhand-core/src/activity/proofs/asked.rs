@@ -401,19 +401,22 @@ fn a_wait_ends_when_the_last_abandoned_question_expires() {
 // T11
 #[test]
 fn an_explicit_cancel_on_another_link_takes_the_question_away() {
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    team.reports(1, &[now(true, &[])]);
-    let mut tool = team.a_program(1);
-    let mut other = team.a_program(1);
-    let request = team.desk.asks(&mut tool, ask(0, None));
-    assert_eq!(team.questions().len(), 1);
-    team.desk.leaves(&tool);
-    assert_eq!(team.questions().len(), 1);
-    team.desk.asks(&mut other, RequestCancel { request });
-    team.desk.reply::<RequestCancel>(&mut other);
-    assert!(team.questions().is_empty());
-    assert!(!team.state(1).starts_with("needs_user"));
+    for is_full in [false, true] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.reports(1, &[now(true, &[])]);
+        let mut tool = team.a_program(1);
+        let mut other = team.a_program(1);
+        let request = team.desk.asks(&mut tool, ask(0, None));
+        assert_eq!(team.questions().len(), 1);
+        team.desk.leaves(&tool);
+        assert_eq!(team.questions().len(), 1);
+        team.desk.there.0.borrow_mut().trouble = is_full.then(|| Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+        team.desk.asks(&mut other, RequestCancel { request });
+        team.desk.reply::<RequestCancel>(&mut other);
+        assert!(team.questions().is_empty(), "the disk is full: {is_full}");
+        assert!(!team.state(1).starts_with("needs_user"));
+    }
 }
 
 #[test]
@@ -488,4 +491,51 @@ fn a_long_answer_of_the_users_comes_whole() {
     let numbers: Vec<_> = parts.iter().map(|it| (it.part, it.parts, it.chosen[0].as_str())).collect();
     assert_eq!(numbers, (1..=parts.len() as u32).map(|n| (Some(n), Some(parts.len() as u32), "No")).collect::<Vec<_>>());
     assert!(parts.len() > 3 && parts.iter().map(|it| it.text.as_ref().unwrap().as_str()).collect::<String>() == text);
+}
+
+#[test]
+fn answering_on_a_full_disk_rolls_back_instead_of_losing_the_answer_or_sending_uncommitted() {
+    for away in [false, true] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.reports(1, &[now(true, &[])]);
+        let mut tool = team.a_program(1);
+        team.desk.asks(&mut tool, ask(0, None));
+        let row = team.questions().pop().unwrap();
+        if away {
+            team.desk.leaves(&tool);
+        }
+        team.desk.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "The disk is full."));
+        let err = team.user(says(row.ask, &[], Some("Ship it"))).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::DiskFull, "away={away}");
+        assert_eq!(team.questions().len(), 1, "question stays open when disk is full (away={away})");
+        if !away {
+            assert!(team.said_to(&mut tool).is_empty(), "tool must not receive an uncommitted answer");
+        }
+    }
+}
+
+#[test]
+fn a_secret_crossing_a_multipart_answer_boundary_is_not_kept_in_the_store() {
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    let mut tool = team.a_program(1);
+    team.desk.asks(&mut tool, ask(0, None));
+    let row = team.questions().pop().unwrap();
+    team.desk.hangs_up(&tool.clone());
+    let secret = concat!("hunter2_", "split_boundary_secret");
+    // PIECE_BYTES_MAX (7168) - BESIDE (2048) - 100 = 5020 bytes per part: "password" ends part 1, "=secret" starts part 2.
+    let text = format!("{}password={secret}{}", "a".repeat(5_012), "b".repeat(3_000));
+    team.user(says(row.ask, &[], Some(&text))).unwrap();
+    let parts = team.waits_for_all(1);
+    assert!(parts.len() >= 2);
+    let shown: String = parts.iter().filter_map(|p| if let NewsItem::Answer(a) = &p.news { a.text.as_ref().map(|t| t.as_str()) } else { None }).collect();
+    assert_eq!(shown, text, "agent receives the answer as typed");
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut own, Wait { any: None, timeout_ms: None, seen: None });
+    let last = super::answer::<Wait>(&mut team.desk, &mut own).unwrap().last.unwrap();
+    let says = |it: &deckhand_protocol::agent::News| if let NewsItem::Answer(it) = &it.news { it.text.is_none() && it.text_gone == Some(true) } else { false };
+    assert!(last.len() == parts.len() && last.iter().all(says), "that they answered is known still: {last:?}");
+    assert!(!format!("{:?}", team.desk.there.0.borrow().store).contains(secret), "split secret must not survive in agent_news");
 }

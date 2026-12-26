@@ -2831,7 +2831,7 @@
       "type": "object"
     },
     "AnswerNews": {
-      "description": "The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want\nto answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each\nstands what was `chosen`.",
+      "description": "The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want\nto answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each\nstands what was `chosen`. `text_gone`: they had written something, and Deckhand doesn't keep it once the agent was shown it.",
       "properties": {
         "ask": {
           "$ref": "#/$defs/AskId"
@@ -2869,6 +2869,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "text_gone": {
+          "type": [
+            "boolean",
+            "null"
           ]
         }
       },

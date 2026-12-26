@@ -58,7 +58,8 @@ fn look(see: &See<'_>, tab: TabId) -> Option<Tab> {
 pub(super) fn find(see: &See<'_>, which: AgentRef) -> Result<Watched, Refusal> {
     match which {
         AgentRef::Tab(tab) if shown::in_tab(see.model, tab).is_none() && look(see, tab).is_some() => Ok(Watched::Tab(tab)),
-        which => shown::find(see, which).map(Watched::Agent),
+        // (of all others that are hidden `authority` says the same. Of Atlas that depends on the command, and `agent.send` says what would help)
+        which => shown::find(see, which).and_then(|agent| if shown::is_hidden_atlas(see, agent) { Err(shown::no_such_agent()) } else { Ok(Watched::Agent(agent)) }),
     }
 }
 pub(super) fn target_of(see: &See<'_>, which: AgentRef) -> Result<Target, Refusal> {
@@ -71,8 +72,8 @@ pub(super) fn target_of(see: &See<'_>, which: AgentRef) -> Result<Target, Refusa
 // ---- what is so
 
 /// **What it is like now:** which of the three are so, first what matters most. A watch asks this, and a `wait`, when they begin and whenever
-/// something becomes of it.
-fn so_now(model: &Model, what: Watched) -> Vec<WatchedFor> {
+/// something becomes of it. As long as it hasn't `Finished`, something can still come of it.
+pub(super) fn so_now(model: &Model, what: Watched) -> Vec<WatchedFor> {
     let of_an_agent = |agent| {
         let its = &model.activity;
         let is = its.doing.get(&agent).map(|doing| &doing.is);

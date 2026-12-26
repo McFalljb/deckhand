@@ -23,7 +23,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Broken, By, Core, Cx, IfNotStored, Outcome, Own, Ran, Step, Unasked, Unwanted,
+    Broken, By, Core, Cx, GivenUp, IfNotStored, Outcome, Own, Ran, Step, Unasked,
     command::Told,
     io::{LinkId, Peer, ProcessId, Signed},
     on,
@@ -420,8 +420,8 @@ impl Core {
         if by_them && it.is_a_program() {
             let now = self.io.now().mono;
             for (id, wait) in self.life.only_waited_for_by(client) {
-                self.life.cancel(id, Unwanted::IsGone, now, &mut *self.io);
-                self.life.stop(wait, Unwanted::IsGone.into(), now, &mut *self.io);
+                self.life.cancel(id, GivenUp::Unheard, now, &mut *self.io);
+                self.life.stop(wait, GivenUp::Unheard.into(), now, &mut *self.io);
             }
         }
         if !self.has_something_for(client) {
@@ -453,7 +453,7 @@ impl Core {
         let back: BTreeSet<_> = self.clients.0.keys().copied().collect();
         self.news(None, |cx| {
             let theirs: Vec<_> = cx.life.requests().map(|(id, _)| *id).filter(|id| gone.contains(&id.client)).collect();
-            theirs.into_iter().for_each(|id| cx.cancel(id, Unwanted::IsGone));
+            theirs.into_iter().for_each(|id| cx.cancel(id, GivenUp::Unheard));
             let own = &mut cx.model.engine;
             let over: Vec<_> = own.requests.iter().filter(|(id, _)| gone.contains(&id.client)).map(|(id, _)| *id).collect();
             own.let_go(&over);

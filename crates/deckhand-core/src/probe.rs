@@ -108,8 +108,8 @@ impl Probe {
 }
 impl Domain for Probe {
     /// Work of its own: `live["due"]` is a job that it wants to begin.
-    fn next(&self, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
-        self.rows.get(&"due".into()).map(|_| now.mono)
+    fn next(model: &Model, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
+        model.probe.rows.get(&"due".into()).map(|_| now.mono)
     }
     fn keeps_awake(&self, _: crate::engine::Now) -> bool {
         self.row("awake").is_some()

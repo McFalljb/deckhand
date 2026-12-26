@@ -30,7 +30,7 @@ use std::rc::Rc;
 use super::{
     Core, Cx, Handle, Outcome, Own, Ran, Store,
     command::Told,
-    cx::{Decided, Turn, UnitNo, Unwanted},
+    cx::{Decided, GivenUp, Turn, UnitNo},
     events::Named,
     gate::Seen,
     io::Effect,
@@ -224,7 +224,7 @@ impl Core {
     /// nobody could have noticed:** what else it changed ends with the core, unless somebody was shown something (`Cx::is_noticed`).
     pub(super) fn write_down(&mut self, of: Option<RequestId>, told: &Result<Told, Refusal>, turn: &Turn, did: bool, lasting: bool) {
         let own = of.and_then(|id| Some((id, self.record(id, told, turn, did, lasting)?)));
-        let others = turn.decided.iter().filter_map(|it| if let Decided::Over(id, answer) = it { Some((*id, answer)) } else { None });
+        let others = turn.decided.iter().filter_map(|it| if let Decided::Over(id, answer) | Decided::Answered(id, answer) = it { Some((*id, answer)) } else { None });
         let others = others.filter_map(|(id, answer)| {
             let request = self.life.request(id);
             // (A part: the whole has yet to say what follows from it. Until then a no is what is known, if it did nothing else.)
@@ -301,7 +301,7 @@ impl Cx<'_> {
         if all <= PENDING_PER_CLIENT_MAX { Ok(()) } else { Err(Refusal::new(ErrorCode::QueueFull, "Too many of your requests are waiting already.")) }
     }
     /// Nobody wants it any more, wherever it is.
-    pub(super) fn cancel(&mut self, id: RequestId, why: Unwanted) {
+    pub(super) fn cancel(&mut self, id: RequestId, why: GivenUp) {
         self.turn.decided.push(Decided::Cancelled(id, why));
         if let At::Asks(ask) = self.life.request(id).at {
             self.turn_down(ask, why.into());
@@ -423,7 +423,7 @@ impl Handle for RequestCancel {
         if cx.life.get(self.request).is_none_or(|request| request.whole.asked.caller != *cx.caller) {
             return Err(Refusal::new(ErrorCode::NotFound, "None of your requests that still run has this id."));
         }
-        cx.cancel(self.request, Unwanted::TookItBack);
+        cx.cancel(self.request, GivenUp::Refused);
         Ok(Done {}.into())
     }
 }

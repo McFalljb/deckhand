@@ -251,6 +251,9 @@ impl Activity {
     fn runs(&self, agent: AgentId) -> bool {
         self.doing.get(&agent).is_some_and(Doing::runs)
     }
+    pub(super) fn in_turn(&self, agent: AgentId) -> bool {
+        self.doing.get(&agent).is_some_and(|doing| doing.runs() && doing.activity.in_turn())
+    }
     fn program(&self, agent: AgentId) -> Option<Program> {
         self.agents.get(&agent)?.program
     }
@@ -299,10 +302,6 @@ impl Activity {
         let is_there = doing.activity.answers() && (row.program.is_some() || outcome.is_some());
         let ended = row.ended.filter(|_| outcome.is_some()).map(|(at, _)| at);
         is_there.then(|| TaskRow { task: starter.task, kind: TaskKind::Subagent, title: self.title(agent), started: starter.began, ended, exit: None, outcome, last_output: None, agent: Some(agent) })
-    }
-    /// Something can come of what it does now.
-    pub(super) fn is_at_work(&self, agent: AgentId) -> bool {
-        self.doing.get(&agent).is_some_and(|doing| doing.runs() && !matches!(doing.is, ActivityState::Idle(_)))
     }
     pub(super) fn answers(&self, agent: AgentId) -> bool {
         self.doing.get(&agent).is_some_and(|doing| doing.activity.answers())
@@ -528,7 +527,7 @@ pub(super) fn hears(cx: &mut Cx<'_>, agent: AgentId, report: Report) -> Result<D
         begins_anew(cx, agent, since);
     }
     if another.is_some() || runs != ran {
-        news::turn(cx, agent, runs);
+        news::stirs(cx, agent);
     }
     told.into_iter().for_each(|what| tell(cx, agent, what, Voice::Wakes));
     let its = &mut cx.model.activity;

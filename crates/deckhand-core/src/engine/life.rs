@@ -24,7 +24,7 @@ use deckhand_protocol::{
 
 use super::{
     Own,
-    cx::{AnyStep, Begun, Came, Step, Unwanted},
+    cx::{AnyStep, Begun, Came, GivenUp, Step},
     gate::Seen,
     io::{Effect, Io, Job, LinkId, Pool, Slot},
     on::{Read, To, What},
@@ -43,7 +43,7 @@ pub(super) struct Living {
     pub part: Option<Part>,
     pub at: At,
     /// Nobody wants it any more, and why. What was begun and acts goes to its end; nothing else is begun.
-    pub cancelled: Option<Unwanted>,
+    pub cancelled: Option<GivenUp>,
     /// It has had its `result`. What comes next of it is `finished`.
     pub told: bool,
     /// Something of it was stored, or has left and acts, or was begun beside it, or somebody has noticed it. From then on nobody may
@@ -245,7 +245,7 @@ impl Life {
     }
     /// Nobody wants it any more. Whoever takes it up next sees that, and what it waits for ends. Whoever was called can't be
     /// stopped: if that acts, they get the moment that a job has, to say what became of it.
-    pub fn cancel(&mut self, id: RequestId, why: Unwanted, now: Moment, io: &mut dyn Io) {
+    pub fn cancel(&mut self, id: RequestId, why: GivenUp, now: Moment, io: &mut dyn Io) {
         // (it can have ended in the very unit that cancels it)
         let Some(request) = self.requests.get_mut(&id).filter(|request| request.cancelled.is_none()) else { return };
         request.cancelled = Some(why);

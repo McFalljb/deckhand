@@ -268,8 +268,8 @@ fn stands(team: &Team, n: u64) -> String {
     let held: Vec<_> = its.news_of(agent(n)).filter(|it| it.is != Is::Shown).map(|it| (it.is, it.news.quiet)).collect();
     let (way, waits) = (format!("{queue:?}"), its.waits.get(&Reader::Agent(agent(n))).is_some());
     let way = ["Open", "Offered", "Link", "Above", "Rests"].into_iter().find(|it| way.contains(it)).unwrap();
-    let (is_offered, is) = (queue.is_to_be_offered(its.news_of(agent(n))).is_some(), short(&its.doing.get(&agent(n)).unwrap().is));
-    format!("{held:?} {way} {is_offered} {} {waits} {is}", queue.in_turn())
+    let (is_offered, is) = (queue.is_to_be_offered(its.news_of(agent(n)), its.in_turn(agent(n))).is_some(), short(&its.doing.get(&agent(n)).unwrap().is));
+    format!("{held:?} {way} {is_offered} {} {waits} {is}", its.in_turn(agent(n)))
 }
 
 // ---- facts, as integrations say them
@@ -742,7 +742,7 @@ fn nothing_is_sent_into_a_turn() {
     team.starts(1, new(1));
     let sent = |team: &Team| {
         let its = &team.desk.model().activity;
-        let goes = its.queues.get(&agent(1)).unwrap().may_go(its.news_of(agent(1)));
+        let goes = its.queues.get(&agent(1)).unwrap().may_go(its.news_of(agent(1)), its.in_turn(agent(1)));
         goes.then(|| its.news_of(agent(1)).map(|piece| short_news(&piece.news.news)).collect::<Vec<_>>())
     };
     team.reports(1, &[now(false, &[]), turn_begins(), begins("a"), begins("b"), begins("c")]);

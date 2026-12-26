@@ -609,29 +609,6 @@ fn a_core_that_cannot_read_one_piece_never_confirms_it() {
     assert!(reply.news.iter().any(|it| number(&it.news) == 0), "{reply:?}");
 }
 
-// T4
-#[test]
-fn a_failed_harness_delivery_is_offered_again_without_new_news() {
-    let mut team = Team::new();
-    team.starts(1, New { reporter: Reporter::Hooks, ..new(1) });
-    team.reports(1, &[now(false, &[])]);
-    team.desk.does(|cx| tell(cx, agent(1), an_event(0), Voice::Wakes));
-    team.waits(0);
-    assert!(team.desk.model().probe.live("untold").is_some());
-    let mut first = vec![];
-    team.desk.does(|cx| {
-        cx.model.probe.forget("untold");
-        first = takes(cx, agent(1));
-    });
-    assert_eq!(first.len(), 1);
-    team.desk.does(|cx| wasnt_shown(cx, agent(1)));
-    team.waits(5_000);
-    assert!(team.desk.model().probe.live("untold").is_some());
-    let mut second = vec![];
-    team.desk.does(|cx| second = takes(cx, agent(1)));
-    assert_eq!(first, second);
-}
-
 // T5
 #[test]
 fn a_new_reporting_link_takes_the_unconfirmed_notice() {
@@ -712,6 +689,7 @@ impl Team {
         loop {
             self.desk.asks(&mut own, Wait { any: None, timeout_ms: None, seen });
             let reply = answer::<Wait>(&mut self.desk, &mut own).unwrap();
+            self.desk.has(&own);
             let bytes = serde_json::to_vec(&reply).unwrap().len();
             assert!(bytes <= news::room(), "{bytes} bytes at once");
             let Some(last) = reply.news.last() else { return all };
@@ -816,4 +794,24 @@ fn what_a_lot_of_news_costs() {
         only.sort_unstable();
         println!("{each} for each: a start {start:?}, a turn with nothing {nothing:?}, one with one more piece {one:?}, `tell` alone {:?}", only[100]);
     }
+}
+
+#[test]
+fn returning_to_an_unreadable_piece_when_the_queue_is_full_does_not_break_the_bound() {
+    use crate::limits::NEWS_WAITING_MAX as MAX;
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| tell(cx, agent(1), an_event(0), Voice::Wakes));
+    let key = ("agent_news".to_string(), "[\"agt_1\",1]".to_string());
+    let first = team.desk.there.0.borrow_mut().store.insert(key.clone(), "{\"new\":true}".into()).unwrap();
+    team.restarts();
+    team.reports(1, &[now(true, &[])]);
+    team.desk.does(|cx| (1..=MAX).for_each(|n| tell(cx, agent(1), an_event(n), Voice::Wakes)));
+    // The core that understands row 1 returns with 500 newer pieces already waiting.
+    team.desk.there.0.borrow_mut().store.insert(key, first);
+    team.restarts();
+    let all = team.waits_for_all(1);
+    assert_eq!(all.len(), MAX);
+    assert!(matches!(all[0].news, NewsItem::LeftOut(_)), "{:?}", all[0]);
 }

@@ -9,7 +9,7 @@ use deckhand_protocol::{
     agent::{NewsItem, Reply, TaskRow},
     command::agents::ActionItemState,
     news::bytes,
-    text::{Line, Text},
+    text::{Line, Text, as_sent},
 };
 
 /// Of one piece. So each fits into an answer, beside something of what runs.
@@ -17,13 +17,6 @@ pub(super) const PIECE_BYTES_MAX: usize = 7 << 10;
 /// Of a line that somebody watches for.
 const MATCHED_CHARS_MAX: usize = 300;
 
-fn as_sent(c: char) -> usize {
-    match c {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        '\0'..='\u{1f}' => 6,
-        _ => c.len_utf8(),
-    }
-}
 /// How many of these fit, one after the other.
 fn count(chars: impl Iterator<Item = char>, most: usize) -> usize {
     let ends = chars.scan(0, |all, c| {
@@ -57,7 +50,7 @@ pub(super) fn pieces_of(mut what: NewsItem) -> Vec<NewsItem> {
     // (so much of each piece of an answer is for all that stands beside its text)
     const BESIDE: usize = 2 << 10;
     if let NewsItem::Matched(it) = &mut what {
-        it.lines.iter_mut().for_each(|line| cut(line, count(line.as_str().chars().take(MATCHED_CHARS_MAX), usize::MAX)));
+        it.lines.iter_mut().for_each(|line| cut(line, MATCHED_CHARS_MAX));
     }
     let is_too_large = bytes(&what) > PIECE_BYTES_MAX;
     if let NewsItem::Answer(it) = &mut what
@@ -153,7 +146,7 @@ fn long_texts(what: &mut NewsItem) -> Vec<Long<'_>> {
         }
         NewsItem::Item(it) => {
             let asked = &mut it.item.asked;
-            all.extend([Long::Line(&mut asked.question)]);
+            all.extend([&mut asked.item, &mut asked.question].map(Long::Line));
             all.extend([&mut asked.context, &mut asked.otherwise].into_iter().filter_map(|it| Some(Long::Text(it.as_mut()?, ITEMS))));
             all.extend(asked.options.iter_mut().flatten().flat_map(|it| [Some(&mut it.label), it.about.as_mut()]).flatten().map(Long::Line));
             if let ActionItemState::Answered(it) = &mut it.item.state {

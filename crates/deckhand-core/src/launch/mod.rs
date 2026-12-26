@@ -230,8 +230,8 @@ impl Domain for Launches {
     fn start(cx: &mut Cx<'_>) {
         to_end::start(cx);
     }
-    fn next(&self, _: Now) -> Option<Moment> {
-        to_end::next(self)
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        to_end::next(&model.launch)
     }
     fn due(cx: &mut Cx<'_>) {
         to_end::due(cx);

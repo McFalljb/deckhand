@@ -237,8 +237,8 @@ wire! {
     pub struct Sender { agent: AgentId, harness: HarnessId, title: Line ; tab: TabId, conversation: ConversationId }
     /// The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want
     /// to answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each
-    /// stands what was `chosen`.
-    pub struct AnswerNews { ask: AskId, question: Text, chosen: Vec<Line> ; text: Text, part: u32, parts: u32 }
+    /// stands what was `chosen`. `text_gone`: they had written something, and Deckhand doesn't keep it once the agent was shown it.
+    pub struct AnswerNews { ask: AskId, question: Text, chosen: Vec<Line> ; text: Text, part: u32, parts: u32, text_gone: bool }
     /// The user answered a question that didn't wait (`action_item.set`).
     pub struct ItemNews { item: ActionItem }
     pub struct TimeNews {}

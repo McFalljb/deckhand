@@ -1014,9 +1014,9 @@ export type Answer = { call: Count, answer: Final, };
 /**
  * The user's answer to an `ask_user` that nobody waits for any more, as its link went. Without `chosen` and `text` they didn't want
  * to answer. A text longer than one piece of news comes whole, in so many `parts`, and this is one of them, counted from 1. In each
- * stands what was `chosen`.
+ * stands what was `chosen`. `text_gone`: they had written something, and Deckhand doesn't keep it once the agent was shown it.
  */
-export type AnswerNews = { ask: AskId, question: Text, chosen: Array<Line>, text?: Text, part?: number, parts?: number, };
+export type AnswerNews = { ask: AskId, question: Text, chosen: Array<Line>, text?: Text, part?: number, parts?: number, text_gone?: boolean, };
 export type AnsweredDetail = { mail: MailId, text: Text, };
 export type AnsweredRequest = { answer: Replied, };
 /**

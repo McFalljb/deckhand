@@ -63,15 +63,10 @@ pub enum GivenUp {
     /// It was refused, took too long, or whoever asked took it back.
     Refused,
 }
-/// Why nobody wants a request any more.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Unwanted {
-    IsGone,
-    TookItBack,
-}
-impl From<Unwanted> for Refusal {
-    fn from(why: Unwanted) -> Self {
-        Self::new(ErrorCode::Cancelled, if why == Unwanted::IsGone { "Whoever asked for it is gone." } else { "It was cancelled." })
+/// For a request that nobody wants any more.
+impl From<GivenUp> for Refusal {
+    fn from(why: GivenUp) -> Self {
+        Self::new(ErrorCode::Cancelled, if why == GivenUp::Unheard { "Whoever asked for it is gone." } else { "It was cancelled." })
     }
 }
 /// A step of what nobody asked for: `Cx::begin`.
@@ -144,9 +139,11 @@ pub(super) enum Decided {
     /// The user has agreed to it.
     Agreed(RequestId, Seen),
     /// Nobody wants it any more.
-    Cancelled(RequestId, Unwanted),
-    /// It ends, or its part does, without having gone on. That is stored in the same unit.
+    Cancelled(RequestId, GivenUp),
+    /// It ends, or its part does, without having gone on. That is stored in the same unit, and counts whatever the disk says: somebody said no.
     Over(RequestId, Final),
+    /// The same with what somebody has said to it, which counts only once it is stored.
+    Answered(RequestId, Final),
     /// What this waits for has come.
     Came(u64, Came),
 }
@@ -474,14 +471,14 @@ impl Cx<'_> {
         self.turn.is_noticed = true;
     }
     /// The end of every request with such a step: in this very unit, and stored with it. So nobody can have said something that never gets
-    /// to whoever waits for it. No step goes on for it, so what stands in the model for that wait goes here.
+    /// to whoever waits for it, and if it can't be stored nothing was said. No step goes on for it, so what stands in the model for that wait goes here.
     pub fn answers<S: Step>(&mut self, reply: &Result<S::Reply, Refusal>, which: impl Fn(&S) -> bool) {
         let answer: Final = match reply {
             Ok(reply) => Final::Ok(WithReply { reply: Typed::of(reply) }),
             Err(why) => why.clone().into(),
         };
         let requests = self.life.with::<S>().filter(|(_, step)| which(step)).filter_map(|(wait, _)| self.life.wait(wait).of);
-        self.turn.decided.extend(requests.map(|request| Decided::Over(request, answer.clone())));
+        self.turn.decided.extend(requests.map(|request| Decided::Answered(request, answer.clone())));
     }
     /// What every request with such a step waited for has come. Each goes on in a unit of its own, right after this one.
     pub fn end<S: Step<Came: Clone>>(&mut self, came: &S::Came, which: impl Fn(&S) -> bool) {

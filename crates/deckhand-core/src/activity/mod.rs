@@ -119,8 +119,9 @@ impl Domain for Activity {
             news::went(cx, *link);
         }
     }
-    fn next(&self, now: Now) -> Option<Moment> {
-        [agents::next(self, now), asks::next(self), wait::next(self, now), news::next(self, now)].into_iter().flatten().min()
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        let its = &model.activity;
+        [agents::next(its, now), asks::next(its), wait::next(model, now), news::next(its, now)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let now = cx.now();

@@ -129,22 +129,17 @@ fn web_address(text: &str) -> Result<(), BadText> {
     if text.len() > URL_BYTES_MAX { Err(BadText("longer than a web address may be (64 KiB)")) } else { says_something(text) }
 }
 
+/// How many bytes this takes in a message: as JSON has it, with its escape.
+pub fn as_sent(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
+}
 fn text(text: &str) -> Result<(), BadText> {
-    let written = || {
-        text.bytes()
-            .map(|b| {
-                if matches!(b, b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12) {
-                    2
-                } else if b < b' ' {
-                    6
-                } else {
-                    1
-                }
-            })
-            .sum::<usize>()
-    };
     // (it takes six bytes for one at most)
-    if text.len() > TEXT_BYTES_MAX / 6 && written() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
+    if text.len() > TEXT_BYTES_MAX / 6 && text.chars().map(as_sent).sum::<usize>() > TEXT_BYTES_MAX { Err(BadText("larger than one command may carry (8 MiB)")) } else { Ok(()) }
 }
 
 fn app_line(text: &str) -> Result<(), BadText> {

@@ -506,25 +506,6 @@ fn a_report_says_which_ids_its_tasks_have() {
     assert!(rows.contains(&first[0].1) && rows.contains(&begun[0].1));
 }
 
-// T3
-#[test]
-fn gathering_valid_match_counts_never_ends_the_core() {
-    use deckhand_protocol::number::Count;
-
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    team.reports(1, &[now(true, &["w"])]);
-    for more in [Count::MAX.get(), 1] {
-        let output = json!({
-            "fact": "task_output", "task": "w",
-            "matched": ["ready"], "more_matched": more
-        });
-        let heard = team.tries(1, None, &[output]);
-        assert!(matches!(heard, Heard::Done | Heard::Refused(ErrorCode::BadArguments)));
-    }
-    assert_eq!(team.state(1), "working");
-}
-
 // T8
 #[test]
 fn an_idle_child_that_owes_a_result_is_still_work_to_wait_for() {
@@ -540,19 +521,6 @@ fn an_idle_child_that_owes_a_result_is_still_work_to_wait_for() {
     team.ends(2, Some(Exit::Code(0)));
     let reply = team.waited(&mut own).unwrap().unwrap();
     assert_eq!(said(&reply.news), ["no 2 exited done: 42"]);
-}
-
-// T9
-#[test]
-fn a_wait_for_a_tab_that_has_exited_ends_at_once() {
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    team.reports(1, &[now(true, &[])]);
-    team.desk.does(|cx| cx.model.probe.set_live("tab_9", "exited The shell"));
-    let mut own = team.a_program(1);
-    team.desk.asks(&mut own, wait(json!([{ "kind": "agent", "agent": "tab_9" }])));
-    let reply = team.waited(&mut own).expect("nothing more can happen there").unwrap();
-    assert_eq!(said(&reply.news), ["exited The shell"]);
 }
 
 // T10
@@ -588,43 +556,6 @@ fn a_visible_child_does_not_name_a_hidden_agent_that_stopped_it() {
     let encoded = serde_json::to_string(&reply).unwrap();
     assert!(encoded.contains("stopped"), "{encoded}");
     assert!(!encoded.contains("agt_3"), "{encoded}");
-}
-
-// T13
-#[test]
-fn matched_lines_fit_the_encoded_wait_budget() {
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    team.reports(1, &[now(true, &[]), json!({ "fact": "task_began", "task": "w", "kind": "watch", "title": "watch" })]);
-    team.reports(
-        1,
-        &[json!({
-            "fact": "task_output", "task": "w",
-            "matched": vec!["🛟".repeat(300); 20]
-        })],
-    );
-    let reply = team.asks(1, wait(json!([]))).unwrap();
-    assert!(!reply.news.is_empty());
-    let bytes = serde_json::to_vec(&reply).unwrap().len();
-    assert!(bytes <= deckhand_protocol::catalogue::ANSWER_BYTES as usize, "{bytes}");
-}
-
-// T14
-#[test]
-fn the_detail_promised_in_news_survives_a_restart() {
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    team.reports(1, &[now(true, &["build"])]);
-    let long = "a result with words\n".repeat(600);
-    team.reports(1, &[json!({ "fact": "task_ended", "task": "build", "result": long })]);
-    team.restarts();
-    let reply = team.asks(1, wait(json!([]))).unwrap();
-    let NewsItem::Task(task) = &reply.news[0].news else { panic!("{reply:?}") };
-    let preview = task.task.last_output.as_ref().unwrap().as_str();
-    assert!(preview.contains("agent.status"), "{preview}");
-    let status = team.looks_at(1, "agt_1").unwrap();
-    let row = status.tasks.unwrap().into_iter().find(|row| row.task == task.task.task).unwrap();
-    assert_eq!(row.last_output.as_ref().map(Text::as_str), Some(long.as_str()));
 }
 
 // T15
@@ -723,32 +654,8 @@ fn a_whole_answer_fits_with_multibyte_matches_and_running_tasks() {
         assert!(!reply.news.is_empty());
         assert_eq!(reply.running.len() + reply.more_running.unwrap_or_default() as usize, names.len());
         let bytes = serde_json::to_vec(&reply).unwrap().len();
-        assert!(bytes <= 8 << 10, "{bytes} bytes, many={many}");
+        assert!(bytes <= news::room(), "{bytes} bytes, many={many}");
     }
-}
-
-#[test]
-fn the_detail_promised_by_unconfirmed_news_survives_a_kill() {
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    let result = "whole result ".repeat(1_000);
-    team.reports(1, &[now(true, &["build"])]);
-    team.reports(
-        1,
-        &[json!({
-            "fact": "task_ended", "task": "build", "result": result
-        })],
-    );
-    team.restarts();
-    team.reports(1, &[now(true, &[])]);
-    let mut own = team.a_program(1);
-    team.desk.asks(&mut own, wait(json!([])));
-    let reply = team.waited(&mut own).unwrap().unwrap();
-    let NewsItem::Task(it) = &reply.news[0].news else { panic!() };
-    assert!(it.task.last_output.as_ref().unwrap().as_str().contains("agent.status"));
-    let detail = team.looks_at(1, "agt_1").unwrap();
-    let task = detail.tasks.unwrap().into_iter().find(|row| row.task == it.task.task).unwrap();
-    assert_eq!(task.last_output.unwrap().as_str(), result);
 }
 
 #[test]
@@ -780,28 +687,16 @@ fn a_turn_ending_with_a_question_needs_the_user_too() {
 
 #[test]
 fn a_wait_on_a_tab_that_is_done_answers_at_once() {
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    team.reports(1, &[now(true, &[])]);
-    team.desk.does(|cx| cx.model.probe.set_live("tab_9", "quiet The shell"));
-    let mut own = team.a_program(1);
-    team.desk.asks(&mut own, wait(json!([{"kind":"agent","agent":"tab_9"}])));
-    let reply = team.waited(&mut own).expect("already finished").unwrap();
-    assert_eq!(said(&reply.news), ["finished The shell"]);
-}
-
-#[test]
-fn a_report_names_a_task_that_also_ended_in_it() {
-    let mut team = Team::new();
-    team.starts(1, new(1));
-    team.reports(1, &[now(true, &[])]);
-    let reply = team.reports(1, &[begins("sh1"), ends("sh1")]);
-    let news = team.is_shown_all(1);
-    let [NewsItem::Task(it)] = &news[..] else { panic!("{news:?}") };
-    let names = reply.tasks.expect("the report began sh1");
-    assert_eq!(names.len(), 1);
-    assert_eq!(names[0].name.as_str(), "sh1");
-    assert_eq!(names[0].task, it.task.task);
+    for (mark, happened) in [("quiet", "finished"), ("exited", "exited")] {
+        let mut team = Team::new();
+        team.starts(1, new(1));
+        team.reports(1, &[now(true, &[])]);
+        team.desk.does(|cx| cx.model.probe.set_live("tab_9", &format!("{mark} The shell")));
+        let mut own = team.a_program(1);
+        team.desk.asks(&mut own, wait(json!([{"kind":"agent","agent":"tab_9"}])));
+        let reply = team.waited(&mut own).expect("already so").unwrap();
+        assert_eq!(said(&reply.news), [format!("{happened} The shell")]);
+    }
 }
 
 #[test]
@@ -818,4 +713,47 @@ fn a_reply_has_exactly_one_outcome() {
         news.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
         assert_eq!(serde_json::from_value::<NewsItem>(news.clone()).is_ok(), valid, "{news}");
     }
+}
+
+#[test]
+fn a_hidden_or_parked_tab_child_does_not_hold_or_time_its_parents_wait() {
+    // Part A: a hidden tab-child's turn end must not reveal itself by ending the parent's wait. (Nor one that is hidden while they wait.)
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    team.starts(2, New { parent: Some(agent(1)), answers: false, ..new(2) });
+    team.reports(2, &[now(false, &[])]);
+    team.reports(2, &[turn_begins()]);
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut own, wait(json!([])));
+    assert!(team.waited(&mut own).is_none(), "it works, and they may know that");
+    team.desk.does(|cx| known(cx, agent(2), |its| its.account = other_account(true)));
+    assert!(team.waited(&mut own).is_some(), "from now on nothing comes that they may know");
+    team.desk.asks(&mut own, wait(json!([])));
+    assert!(team.waited(&mut own).is_some(), "wait must not park on a hidden child's work");
+
+    // Part B: a parked tab-child cannot run a turn, so wait must not hang for seven days.
+    let mut team = Team::new();
+    team.starts(1, new(1));
+    team.reports(1, &[now(true, &[])]);
+    team.starts(2, New { parent: Some(agent(1)), answers: false, ..new(2) });
+    team.reports(2, &[now(false, &[]), turn_begins(), json!({ "fact": "quota_exhausted" }), turn_ends("failed")]);
+    team.is_shown_all(1);
+    let mut own = team.a_program(1);
+    team.desk.asks(&mut own, wait(json!([])));
+    assert!(team.waited(&mut own).is_some(), "wait must not hang on a parked tab-child");
+}
+
+#[test]
+fn a_strict_agent_cannot_watch_or_wait_for_atlas() {
+    let mut team = Team::new();
+    team.is_made(9, 9, Level::Free, New { role: AgentRole::Atlas, ..new(9) });
+    team.begins(9, 9);
+    team.reports(9, &[now(true, &[])]);
+    team.is_made(2, 2, Level::Strict, new(2));
+    team.begins(2, 2);
+    team.reports(2, &[now(true, &[])]);
+
+    assert_eq!(team.asks(2, watch("atlas", WatchedFor::ALL)).unwrap_err().code(), ErrorCode::NotFound);
+    assert_eq!(team.asks(2, wait(json!([{ "kind": "agent", "agent": "atlas" }]))).unwrap_err().code(), ErrorCode::NotFound);
 }

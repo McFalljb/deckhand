@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::jobs::State;
 use super::recovery::Unsaved;
 use super::workspace::{Agent, TabKind, Tabs, Workspace};
-use super::{Found, Here, MIB, Not, bytes_while, each, recovery, workspace};
+use super::{Found, Here, MIB, Not, Unread, bytes_while, each, recovery, workspace};
 
 fn read(saved: Value) -> Found<Workspace> {
     let folder = tempfile::tempdir().unwrap();
@@ -189,4 +189,14 @@ fn a_folder_that_cant_be_listed_isnt_empty() {
     fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
     assert!(matches!(list(), Err(Not::Readable(_))));
     fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // a job, a run and a whole folder on a disk that is away, beside a file that is no job
+    let nowhere = |at: &str| std::os::unix::fs::symlink("/nowhere/at/all", folder.path().join(at)).unwrap();
+    fs::create_dir_all(folder.path().join("jobs/a/runs")).unwrap();
+    fs::write(folder.path().join("jobs/a file"), "").unwrap();
+    ["jobs/b", "jobs/a/runs/1", "recovery"].into_iter().for_each(nowhere);
+    let mut unread = vec![];
+    super::jobs::read(folder.path()).unread("jobs", &mut unread);
+    recovery::read(folder.path()).unread("recovery", &mut unread);
+    assert_eq!(unread.iter().map(|lost| &*lost.what).collect::<Vec<_>>(), ["jobs/a/runs/1", "jobs/b", "recovery"]);
 }

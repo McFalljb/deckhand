@@ -176,16 +176,19 @@ fn bytes(path: &Path, links: Links, most: usize) -> Result<Vec<u8>, Not> {
     bytes_while(path, links, most, || {})
 }
 fn bytes_while(path: &Path, links: Links, most: usize, meanwhile: impl FnOnce()) -> Result<Vec<u8>, Not> {
-    let mut file = match read::open(path, links, Of::Deckhand) {
-        Err(ReadError::Missing) if path.symlink_metadata().is_ok() => return Err(Not::Readable("it is a link that leads nowhere".into())),
-        file => file?,
-    };
+    let mut file = read::open(path, links, Of::Deckhand).map_err(|why| not(path, why))?;
     let stamp = file.stamp();
     meanwhile();
     let bytes = file.read_unchanged(most)?;
     // (whoever writes a new file under the name leaves the open one as it was)
     let now = path.metadata().map(|now| Stamp::from(&now));
     if now.is_ok_and(|now| now == stamp) { Ok(bytes) } else { Err(Not::Unchanged) }
+}
+
+/// Why `path` can't be opened. A link that leads nowhere isn't nothing: the disk behind it can be away.
+fn not(path: &Path, why: ReadError) -> Not {
+    let is_there = matches!(why, ReadError::Missing) && path.symlink_metadata().is_ok();
+    if is_there { Not::Readable("it is a link that leads nowhere".into()) } else { why.into() }
 }
 
 /// What `read` gives, with what it notes down.
@@ -242,7 +245,7 @@ fn is_folder(path: &Path) -> bool {
 fn folder_names(folder: &Path, at: &mut At) -> Result<Vec<String>, Not> {
     const MOST: usize = 100_000;
     let mut names = vec![];
-    for entry in std::fs::read_dir(folder)? {
+    for entry in std::fs::read_dir(folder).map_err(|why| not(folder, why.into()))? {
         if names.len() == MOST {
             return Err(Not::Readable(format!("there are more than {MOST} things in it")));
         }

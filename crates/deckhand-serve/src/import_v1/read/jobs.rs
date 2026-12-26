@@ -9,7 +9,7 @@ use deckhand_files::parsers::frontmatter::{self, BlankFirst, Split, Value};
 use deckhand_files::read::Links;
 
 use super::fields::{At, stored};
-use super::{Entry, Folder, Found, Here, Kind, Lost, MIB, Not, Unread, bytes, each, folder_names, here, is_folder, json_at};
+use super::{Entry, Folder, Found, Here, Kind, Lost, MIB, Not, Unread, bytes, each, folder_names, here, json_at};
 
 const KIND: Kind = Kind { links: Links::Follow, most: MIB, version: None };
 
@@ -140,11 +140,15 @@ pub struct Run {
 
 /// Every folder in `jobs/`, by its name, which is the job's id.
 pub fn read(data: &Path) -> Found<Vec<Entry<Job>>> {
-    each_folder(&data.join("jobs"), |folder, _| Ok(Job { state: state(&folder.join("state.json")), runs: each_folder(&folder.join("runs"), run) }))
+    each_folder(&data.join("jobs"), |folder, at| {
+        folder_names(folder, at)?; // (one that can't be listed isn't a job without anything)
+        Ok(Job { state: state(&folder.join("state.json")), runs: each_folder(&folder.join("runs"), run) })
+    })
 }
 
 fn each_folder<T>(folder: &Path, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
-    each(folder, |name| is_folder(&folder.join(name)), one)
+    // (nor is one that can't be looked at a file)
+    each(folder, |name| folder.join(name).metadata().map_or(true, |about| about.is_dir()), one)
 }
 
 fn state(file: &Path) -> Found<State> {

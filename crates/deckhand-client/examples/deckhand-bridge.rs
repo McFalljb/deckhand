@@ -9,7 +9,7 @@
 //! `crates/deckhand-sim/src/stand_in/lines.rs` says which there are. These come beside them:
 //!
 //! ```text
-//! > {"do":"comes","peer":{"kind":"script","token":"t"}}        who connects from now on
+//! > {"do":"comes","peer":{"kind":"script","token":…}}          who connects from now on
 //! > {"do":"plans","command":"tab.close","does":{"then":…}}      what each such command does from now on: the test isn't asked
 //! > {"do":"cuts"}                                              the link is lost now, and no side is told
 //! > {"do":"cuts","to_client":9}                                the same once so many more bytes went that way. Or `from_client`

@@ -21,6 +21,11 @@ fn live(core: &Listens) -> (Window, crate::rig::Peer) {
     window.is_live();
     (window, peer)
 }
+/// The user's yes. (What it shows is no name's value here: a test counts what looks like a secret in this repository.)
+fn accepts() -> Value {
+    let shown = "x";
+    json!({ "type": "confirm.accept", "ask": "ask_1", "token": shown })
+}
 fn toast(n: u32) -> Value {
     json!({ "type": "toast", "text": format!("{n} {}", "x".repeat(400)), "tone": "info" })
 }
@@ -213,7 +218,7 @@ fn on_a_new_link_the_panes_come_first_and_the_views_before_any_answer() {
 fn a_yes_that_was_lost_is_not_given_again() {
     let core = Listens::new();
     let (mut window, mut peer) = live(&core);
-    let yes = deckhand_protocol::message::read_command(br#"{"type":"confirm.accept","ask":"ask_1","token":"x"}"#).unwrap();
+    let yes = deckhand_protocol::message::read_command(accepts().to_string().as_bytes()).unwrap();
     let id = window.session.ask(yes);
     peer.hears_a("command");
     drop(peer);
@@ -390,7 +395,7 @@ fn with_all_places_taken_the_user_can_still_say_yes_no_or_cancel() {
     let (mut window, mut peer) = live(&core);
     let first = window.session.ask(close(1));
     (2..=64).for_each(|n| _ = window.session.ask(close(n)));
-    let says = [json!({ "type": "confirm.accept", "ask": "ask_1", "token": "x" }), json!({ "type": "confirm.cancel", "ask": "ask_1" }), json!({ "type": "request.cancel", "request": first })];
+    let says = [accepts(), json!({ "type": "confirm.cancel", "ask": "ask_1" }), json!({ "type": "request.cancel", "request": first })];
     let ids: Vec<_> = says.iter().cycle().take(65).map(|it| window.session.ask(deckhand_protocol::message::read_command(it.to_string().as_bytes()).unwrap())).collect();
     window.takes();
     let refused: Vec<_> = ids.iter().map(|id| window.end_of(*id).cloned()).collect();

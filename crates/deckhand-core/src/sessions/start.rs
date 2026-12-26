@@ -33,7 +33,7 @@ use deckhand_protocol::{
 use super::{
     Change, Closes, Side, Viewer,
     again::{self, Later},
-    agents::{is_atlas, its, tab_of},
+    agents::{self, is_atlas, its, tab_of},
     change,
 };
 use crate::{
@@ -83,8 +83,6 @@ pub(super) struct Go {
     pub size: Option<StartSize>,
     /// The folder that somebody named, to be judged by where it leads.
     pub folder: Option<Bounds>,
-    /// It never got to write its conversation, so it begins one.
-    pub anew: bool,
     /// Only if it does nothing then. Else this waits for that.
     pub idle: Option<Later>,
     /// What was looked for had become something else once already.
@@ -123,7 +121,7 @@ pub(super) fn may_tell(model: &Model, by: &Caller, agent: AgentId) -> Result<(),
 impl Go {
     pub fn on(cx: &Cx<'_>, tab: TabId, agent: AgentId) -> Self {
         let (new, warned, prompt, model, size, folder, idle) = Default::default();
-        Self { tab, agent, new, by: cx.caller.clone(), link: cx.link(), flags: cx.caller.is_user(), warned, prompt, model, size, folder, anew: false, idle, again: false }
+        Self { tab, agent, new, by: cx.caller.clone(), link: cx.link(), flags: cx.caller.is_user(), warned, prompt, model, size, folder, idle, again: false }
     }
     /// What it comes to now.
     pub fn wish(&self, cx: &Cx<'_>) -> Result<Wish, Refusal> {
@@ -134,7 +132,8 @@ impl Go {
         } else {
             let its = harness::started(cx.model, self.agent).zip(policy::origin(cx.model, &self.agent));
             let (its, origin) = its.ok_or_else(|| Refusal::new(ErrorCode::Gone, "Nothing ever ran here that could go on. Start another agent."))?;
-            let talk = its.conversation.clone().filter(|_| !self.anew).map_or(Talk::New, |conversation| Talk::GoesOn { conversation, began: None });
+            let or_new = agents::its(cx.model, self.tab).is_some_and(|its| !its.talked);
+            let talk = its.conversation.clone().map_or(Talk::New, |conversation| Talk::GoesOn { conversation, began: None, or_new });
             let chosen = Chosen { model: self.model.clone().or(its.chosen.model.clone()), ..its.chosen.clone() };
             let (by_hand, unwatched, prompt) = (self.by.is_user(), !self.flags, self.prompt.clone());
             Wish { by_hand, unwatched, talk, chosen, prompt, ..plain(self.tab, self.agent, its.harness.clone(), origin.by.clone(), (its.folder.clone(), origin.project)) }
@@ -177,10 +176,6 @@ impl Go {
     /// Its program and its conversation were looked for. **Whether it does nothing is asked here, in the unit in which its last program is
     /// told to end:** so a turn that began meanwhile wins, and only that has it wait. Whatever refuses it here is said once.
     fn goes_on(&self, cx: &mut Cx<'_>, saw: &Saw) -> Result<(), Refusal> {
-        if self.has_to_begin_anew(saw, cx.model) {
-            Self { anew: true, ..self.clone() }.by_itself(cx);
-            return Ok(());
-        }
         let runs = harness::started(cx.model, self.agent).is_some_and(|its| launch::may_run(cx.model, its.child) == MayRun::Yes);
         if let Some(later) = self.idle.clone().filter(|_| runs && !again::is_idle(cx.model, self.agent, cx.now().wall)) {
             cx.model.sessions.going.remove(&self.agent);
@@ -195,11 +190,6 @@ impl Go {
         cx.model.sessions.going.change(&self.agent).expect("it is on").ends = ends;
         if ends.is_none() { self.starts(cx, saw) } else { Ok(()) }
     }
-    /// The conversation isn't there, and it never was: then it begins one.
-    fn has_to_begin_anew(&self, saw: &Saw, model: &Model) -> bool {
-        let is_missing = saw.conversation.as_ref().is_some_and(|found| found.them.is_empty() && found.whole.is_ok());
-        is_missing && self.new.is_none() && !self.anew && its(model, self.tab).is_some_and(|its| !its.talked)
-    }
     /// It starts. (`harness::restarts` has asked all of it in this unit, so a refusal has changed nothing.)
     fn starts(&self, cx: &mut Cx<'_>, saw: &Saw) -> Result<(), Refusal> {
         let begun = harness::start(cx, &self.wish(cx)?, saw)?;
@@ -208,7 +198,6 @@ impl Go {
         let tab = sessions.tabs.change(&self.tab).expect("its wish has read it");
         let is_first = tab.child().is_none();
         let its = tab.agent.as_mut().expect("it is an agent's");
-        its.talked &= !self.anew;
         if is_first {
             tab.child = Some(begun.child.get())
         } else {

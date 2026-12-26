@@ -382,9 +382,25 @@ fn one_that_never_talked_begins_anew() {
     hand.exits(its.agent);
     assert_eq!(hand.asks(resume(its.agent)), Pending);
     hand.looked();
-    hand.looked();
     hand.runs();
     assert_eq!((hand.started().agent, hand.argv()[1].as_str()), (its.agent, "--new"));
+}
+/// It is told to end, and has written its first turn before it did: that isn't lost.
+#[test]
+fn a_conversation_that_is_written_while_it_ends_goes_on() {
+    let mut hand = Hand::new();
+    let its = hand.starts(start(None));
+    hand.says(its.agent, json!([]));
+    assert_eq!(hand.asks(restart(its.agent)), Done);
+    hand.looked();
+    hand.turn(its.agent, true);
+    hand.turn(its.agent, false);
+    hand.is_kept(its.agent);
+    let conversation = hand.conversation(its.agent);
+    hand.ends_as_told();
+    hand.looked();
+    hand.runs();
+    assert_eq!(hand.argv()[1..], ["--go-on", &conversation]);
 }
 
 // ---- who may

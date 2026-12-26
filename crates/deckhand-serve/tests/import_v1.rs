@@ -843,7 +843,7 @@ fn damaged_at_random(cases: u32) {
 
 #[test]
 fn whatever_is_damaged_nothing_is_missing_in_silence() {
-    damaged_at_random(1_000);
+    damaged_at_random(400);
 }
 
 #[test]

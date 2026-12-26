@@ -833,3 +833,71 @@ test("a text of very many lines is wrapped without their numbers, and its lines 
     assert.equal(area().value.slice(area().selectionStart).split("\n")[0], "15000");
   });
 });
+
+test("a comparison cannot authorize a different text while its last edit is travelling", async () => {
+  await madeUp({ text: "ab", views: row({ disk: "changed" }) },
+    async ({ root, core, press, pass, types }) => {
+      core.on("doc.compare", () => ({ with: "disk", text: large("disk") }));
+      core.on("doc.edit", () => LATER);
+      core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
+      await types("abx");
+      await pass(5);
+      await press("Compare");
+      assert.match(root.one("ed-compare")!.textContent, /\+abx/);
+      const write = root.button("Write mine over it");
+      if (write && !write.disabled) await press("Write mine over it");
+      core.say({ type: "doc.patch", doc: DOC, rev: 2, by: "9",
+        changes: [{ at: 0, delete: 0, insert: "Z" }] });
+      await pass(10);
+      core.finish(core.running("doc.edit"), { rev: 3, rebased: true });
+      await pass(100);
+      assert.equal(sent(core, "doc.save").length, 0,
+        "the user never agreed to write Zabx over disk");
+    });
+});
+
+test("a reconnect is not an instruction to commit interrupted marked text", async () => {
+  await madeUp({ text: "ab" },
+    async ({ area, draw, page, browser, core, types, pass }) => {
+      core.on("doc.edit", () => ({ rev: 2, rebased: false }));
+      area().dispatchEvent(new FakeEvent("compositionstart"));
+      await types("a日b", 2);
+      await draw({ isPhone: true });
+      await pass();
+      assert.equal(sent(core, "doc.edit").length, 0);
+      browser.cut();
+      await pass(3000);
+      assert.equal(page.shown.getState().link.is, "live");
+      assert.equal(sent(core, "doc.edit").length, 0);
+      assert.equal(page.hasUnsent(), true);
+      await draw({ isPhone: false });
+      await pass();
+      assert.ok(area().value.includes("日"));
+    });
+});
+
+test("a path reader does not hide the editor's unresolved draft from the frame", async () => {
+  await madeUp({ text: "aa" },
+    async ({ root, b, page, browser, core, types, pass }) => {
+      core.isDown = true;
+      browser.cut();
+      await pass(5);
+      await types("a!a", 2);
+      b.render(b.h("div", null,
+        b.h(b.FileToRead, { core: page, path: FILE }),
+        b.h(b.Unsent, { core: page })),
+        root as unknown as Element);
+      await flush();
+      core.on("doc.open", () => ({
+        doc: DOC, rev: 2, line_end: "lf", readonly: false,
+        serial: "5", oldest_base: 0, text: large("aaa"),
+      }));
+      core.isDown = false;
+      await pass(20_000);
+      assert.equal(page.hasUnsent(), true);
+      const copy = root.find((it) => it.localName === "textarea");
+      assert.ok(copy?.value.includes("!") || root.textContent.includes("!"),
+        "one of the mounted screens must show the unresolved typing");
+      assert.equal(sent(core, "doc.edit").length, 0);
+    });
+});

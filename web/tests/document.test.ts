@@ -990,3 +990,117 @@ test("while the text is on its way only so much is kept of what others write: th
     it.core.check();
   }
 });
+
+test("a document number from a lost store cannot identify another file", async () => {
+  const { core, all: [a] } = await writers(1, "ab");
+  const epoch = a.page.shown.getState().welcome!.store_epoch;
+  core.restart({ store: false });
+  await core.clock.pass(5);
+  a.types("x");
+
+  // Another page opens the other file before this page comes back.
+  core.files([{ tab: TAB, path: "/home/ada/b.txt", text: "ab" }]);
+  core.show(tabs(tab({ ...shows, path: "b.txt", doc: undefined })));
+  const b = await Writer.on(core, 2);
+  await core.clock.pass(50);
+  assert.equal(b.file.doc, DOC, "the new store starts counting again");
+  assert.notEqual(b.page.shown.getState().welcome!.store_epoch, epoch);
+
+  await core.clock.pass(BACK);
+  assert.equal(await textAt(core), "ab", "nothing from a.txt went into b.txt");
+  assert.equal(a.page.hasUnsent(), true);
+  assert.ok(Documents.get(a.page).all.getState().some((file) => {
+    const { mine, layers } = file.state.getState();
+    return (mine ?? layers?.text) === "xab";
+  }));
+  core.check();
+});
+
+test("undo of a deletion already done by another writer leaves the previous step alone", async () => {
+  const { core, all: [a, b] } = await writers(2, "ab");
+  a.browser.stall(20);
+  a.goes(0);
+  a.types("x");
+  await turn();
+  assert.ok(a.state.layers?.isSent);
+
+  // A new step, far from x. Its undo is already queued.
+  a.goes(3);
+  a.types("", 1);
+  a.file.undo();
+
+  // The other writer gets the deletion in first.
+  b.goes(2);
+  b.types("", 1);
+  await core.clock.pass(10);
+  assert.equal(a.text, "xa");
+  await core.clock.pass(500);
+  assert.equal(await textAt(core), "xa");
+  assert.equal(a.text, "xa");
+  assert.equal(b.text, "xa");
+  assert.equal(a.page.hasUnsent(), false);
+  core.check();
+});
+
+test("a refused undo is not silently reported as success by the save behind it", async () => {
+  const it = await opened("ab");
+  it.core.on("doc.undo", () => LATER);
+  it.core.on("doc.save", ({ rev }) => ({ saved: rev, disk: "11".repeat(32) }));
+  it.file.undo();
+  await it.core.clock.pass(5);
+  it.file.save();
+  it.core.finish(it.core.running("doc.undo"),
+    refuse("not_now", "Too much was written since for this to be taken back."));
+  await it.core.clock.pass(50);
+  assert.match(it.state().problem ?? "", /Too much was written since/);
+  assert.equal(it.text(), "ab");
+  it.core.check();
+});
+
+test("a path reader whose known id vanished before its first text follows the successful path open", async () => {
+  const path = whole("a.txt");
+  const { core, page } = await connected({ views: row({ path, tabs: [] }) });
+  const docs = Documents.get(page);
+  const reader = docs.reads(path);
+  assert.equal(reader.doc, DOC);
+  core.show({ docs: {} });
+  await core.clock.pass(10);
+  core.on("doc.open", ({ target }) => target.kind === "doc"
+    ? refuse("not_found", "It isn't open.")
+    : reply("the replacement", { doc: "doc_2" }));
+  core.on("doc.close", () => ({ closed: true }));
+  const leave = reader.enters(null, false);
+  await core.clock.pass(100);
+  assert.equal(reader.state.getState().layers?.text, "the replacement");
+  assert.equal(reader.state.getState().problem, null);
+  assert.equal(reader.now.doc, "doc_2");
+  assert.equal(docs.all.getState().length, 1);
+  assert.equal(core.heard.filter((it) =>
+    it.type === "command" && it.command.type === "doc.close").length, 0);
+  leave();
+  await core.clock.pass(20);
+  assert.equal(docs.all.getState().length, 0);
+  core.check();
+});
+
+test("the bound on waiting patches counts UTF-8 bytes, not JavaScript character positions", async () => {
+  const it = await opened("ab");
+  const before = it.heard("doc.open");
+  it.core.on("doc.open", () => LATER);
+  it.core.say({ type: "doc.anew", doc: DOC, rev: 2 });
+  await it.core.clock.pass(20);
+  const insert = "日".repeat(340_000);
+  assert.ok(Buffer.byteLength(insert) < 1 << 20);
+  assert.ok(9 * Buffer.byteLength(insert) > 8 << 20);
+  for (let n = 1; n <= 9; n++) {
+    it.core.say({ type: "doc.patch", doc: DOC, rev: 2 + n,
+      by: "9", changes: [{ at: 0, delete: 0, insert }] });
+  }
+  await it.core.clock.pass(100);
+  it.core.on("doc.open", () => reply(insert.repeat(9) + "ab", { rev: 11 }));
+  it.core.finish(it.core.running("doc.open"), reply("ab", { rev: 2 }));
+  await it.core.clock.pass(500);
+  assert.equal(it.heard("doc.open") - before, 2);
+  assert.equal(it.text(), insert.repeat(9) + "ab");
+  it.core.check();
+});

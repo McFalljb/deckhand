@@ -219,3 +219,23 @@ test("BOM, lone CR, LF-CR, a final CR and the snake survive the wire round trip"
     assert.deepEqual(heard(wire, text), [edit]);
   }
 });
+
+test("two identical readings of a difference do not prove where a surviving letter was", () => {
+  for (const unit of ["a", "a\n"]) {
+    const of = unit.repeat(3), width = unit.length;
+    const theirs = [
+      { at: 0, delete: width, insert: "" },
+      { at: 2 * width, delete: 0, insert: unit === "a" ? "X" : "X\n" },
+    ];
+    const next = after(of, theirs);
+    for (const mine of [
+      { at: width, delete: width, insert: "" },
+      { at: width, delete: 0, insert: "!" },
+    ]) {
+      const changed = anew(types(fresh(of, 1), [mine], 1), next, 2);
+      const expected = after(next, transform([mine], theirs, true));
+      assert.ok(changed === null || changed.layers.text === expected,
+        JSON.stringify({ of, next, mine, expected, got: changed?.layers.text }));
+    }
+  }
+});

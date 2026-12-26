@@ -1,0 +1,60 @@
+//! Which names Deckhand sets in a program's environment, found where they are set.
+
+use std::{collections::BTreeSet, fs, path::Path};
+
+use deckhand_protocol::environment::OURS;
+
+/// Each with the place that sets it, and how.
+const SET: [(&str, &str, &str); 5] = [
+    ("DECKHAND_SOCKET", "crates/deckhand-core/src/launch/mod.rs", "(environment::SOCKET, "),
+    ("DECKHAND_TOKEN", "crates/deckhand-core/src/launch/mod.rs", "(environment::TOKEN, "),
+    ("DECKHAND_STATUSLINE_DEPTH", "crates/deckhand-cli/src/statusline.rs", ".env(DEPTH, "),
+    ("DECKHAND_APP", "window/crates/deckhand-app-tab/src/wire.rs", "[(\"DECKHAND_APP\", \"1\")]"),
+    ("DECKHAND_GUI_LAUNCH", "window/crates/deckhand-core-client/src/launch.rs", "insert(\"DECKHAND_GUI_LAUNCH\""),
+];
+/// Where one is only read.
+const READ: [(&str, &str); 6] = [
+    ("DECKHAND_SOCKET", "crates/deckhand-fake-app/src/engine.rs"),
+    ("DECKHAND_TOKEN", "crates/deckhand-fake-app/src/engine.rs"),
+    ("DECKHAND_AGY_ACP", "crates/deckhand-cli/src/hooks/mod.rs"),
+    ("DECKHAND_COPILOT_SESSION", "crates/deckhand-cli/src/hooks/mod.rs"),
+    ("DECKHAND_STATUSLINE_USER", "crates/deckhand-cli/src/statusline.rs"),
+    ("PI_KIT_NOTES_DIR", "crates/deckhand-cli/src/hooks/skills.rs"),
+];
+
+/// Every name of that kind in the crates' own code, with its file: not in their tests, nor in what the import knows.
+fn named(root: &Path, folder: &Path, found: &mut BTreeSet<(String, String)>) {
+    for entry in fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+        let name = entry.file_name().unwrap().to_str().unwrap();
+        if entry.is_dir() {
+            if !["proofs", "import_v1", "matrix"].contains(&name) {
+                named(root, &entry, found);
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") && !["proofs.rs", "environment.rs"].contains(&name) {
+            let text = fs::read_to_string(&entry).unwrap();
+            let own = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+            let is_one = |word: &&str| {
+                let name = ["DECKHAND_", "PI_KIT_"].iter().find_map(|begins| word.strip_prefix(begins));
+                name.is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+            };
+            let file = entry.strip_prefix(root).unwrap().to_str().unwrap();
+            found.extend(own.split('"').filter(is_one).map(|word| (word.to_owned(), file.to_owned())));
+        }
+    }
+}
+
+/// **Whoever sets a name puts it into `OURS`,** so that no program inherits it, and into `SET`. One that nobody sets isn't there.
+#[test]
+fn what_deckhand_sets_is_what_nobody_inherits() {
+    assert_eq!(SET.map(|(name, ..)| name).into_iter().collect::<BTreeSet<_>>(), OURS.into());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (name, file, sets) in SET {
+        assert!(fs::read_to_string(root.join(file)).unwrap().contains(sets), "{file} doesn't set {name} any more");
+    }
+    let mut found = BTreeSet::new();
+    for its in fs::read_dir(root.join("crates")).unwrap().map(|entry| entry.unwrap().path().join("src")).filter(|its| its.is_dir()) {
+        named(&root, &its, &mut found);
+    }
+    let known = SET.iter().map(|(name, file, _)| (*name, *file)).filter(|(_, file)| *file == "crates/deckhand-cli/src/statusline.rs").chain(READ);
+    assert_eq!(found, known.map(|(name, file)| (name.to_owned(), file.to_owned())).collect(), "somebody sets or reads another one, or one elsewhere");
+}

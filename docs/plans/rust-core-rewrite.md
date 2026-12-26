@@ -452,7 +452,7 @@ SSH then runs only when the user clicks **Repair**. The commands are `machine.pa
 | v2 | Replaces, for example |
 |---|---|
 | `action_item.{set,withdraw,list,answer}` | `action_items.set`, `action_item_answer`, and the list that Pi's `action_item` tool kept itself |
-| `agent.start`, `agent.resume`, `agent.stop`, `agent.restart`, `agent.reload` | `new_claude_tab`, `pi_tab_open`, `claude_resume`, `pi_restart`, `claude_restart`, `pi_reload` |
+| `agent.start`, `agent.resume`, `agent.stop`, `agent.restart`, `agent.reload` | `new_claude_tab`, `pi_tab_open`, `claude_resume`, `restart_session`, `pi_reload`. `pi_restart` and `claude_restart` took only a tab whose agent had ended and asked nobody: they are `agent.resume` |
 | `agent.send`, `agent.reply`, `agent.status`, `agent.rename`, `agent.held` | `pi_prompt`, `claude_prompt`, `peer_send`, `peer_ask`, `peer_reply`, `pi_rename`, `claude_rename`, `claude_held` |
 | `wait` | `pi_wait_idle`, `claude_wait_idle`, `peer_wait`. Waiting for a page to load stays `browser.wait`, since it isn't work that finishes |
 | `ask_user` | The question tools of Pi packages, which the core saw only as an open dialog |
@@ -637,7 +637,7 @@ In v1, what a tab agent (`Panel`) or Atlas (`Control`) could do to Deckhand and 
 - Every session in that project gets the current list when it starts and after a compaction.
 - An approval never widens the matrix above and never reaches the trust root. Deckhand doesn't gate `git push` itself, so for such things it is a stored instruction, not enforcement, and Settings says so.
 
-**What v1's confirmation settings become.** v1 has a mode for each kind of caller (`Script`, `Control`, `Panel`) and class of command. `ask` stays `Ask`. `auto` and `trusted` both become `Allow`: a `trusted` caller confirms itself with its own token, so the user is never asked in v1 either. A script keeps its own rows, with v1's default `Ask`. No imported setting may allow more than it did in v1, for any caller, class and preset.
+**What v1's confirmation settings become.** v1 has a mode for each kind of caller (`Script`, `Control`, `Panel`) and class of command. `ask` stays `Ask`. `auto` and `trusted` both become `Allow`: a `trusted` caller confirms itself with its own token, so the user is never asked in v1 either. A script keeps its own rows, with v1's default `Ask`, but for changing files outside its project: that is `Allow`, because v1 asked only Atlas and jobs about it, so what stood there for scripts decided nothing. No imported setting may allow more than it did in v1, for any caller, class and preset.
 
 The settings commands themselves stay in the trust root (`UserHere`). Changing a capability or scope takes effect on the next committed turn and is recorded in the ledger.
 

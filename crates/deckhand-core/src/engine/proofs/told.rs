@@ -52,7 +52,7 @@ fn whoever_isnt_here_is_told_no_folders() {
     let work = Place::new("/home/ada/work").unwrap();
     desk.does(|cx| cx.show_folder(&work));
     let (here, there) = (Caller::UserHere {}, Caller::UserInBrowser { device: "dev_a1".parse().unwrap() });
-    let see = |who| See { model: &desk.core.model, who };
+    let see = |who| See { model: &desk.core.model, who, client: None };
     let file = work.inside("src/b.md").unwrap();
     let handle = see(&there).file(&file);
     assert!(handle.as_str().starts_with('@') && handle.as_str().ends_with("/src/b.md"));
@@ -173,8 +173,7 @@ fn nobody_hears_of_themselves() {
         view::Mark,
     };
     let mut desk = Desk::new();
-    let script =
-        |tab: u64, session: u64| Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(tab)), session: Some(SessionId::here(session)), good: tokens::Good::Anywhere };
+    let script = |tab: u64, session: u64| Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(tab)), session: Some(SessionId::here(session)), good: always() };
     let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, ..script(1, 1) };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     // (the agent has two clients: its CLI is another one than its integration)
@@ -182,7 +181,7 @@ fn nobody_hears_of_themselves() {
     all.iter().for_each(|client| desk.says(client, &ClientMessage::EventsSubscribe(listens())));
     let title = Line::new("site").unwrap();
     desk.does(|cx| {
-        cx.model.sessions.put(TabId::here(1), crate::sessions::Tab { session: SessionId::here(1), title: title.clone(), child: None });
+        crate::sessions::put(cx, TabId::here(1), SessionId::here(1), title.as_str(), None);
         cx.happened(Happened::SessionFocused(SessionFocused { session: SessionId::here(2), title: title.clone() }));
         cx.happened(Happened::TabExited(TabExited { tab: TabId::here(1), session: SessionId::here(1), outcome: Ended::Lost(deckhand_protocol::activity::Lost {}), exit: Some(Exit::Code(0)) }));
     });
@@ -310,10 +309,10 @@ fn a_command_is_about_what_was_there_when_it_came() {
     };
     let mut desk = Desk::new();
     let session = SessionId::here(1);
-    desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| cx.model.sessions.put(tab, crate::sessions::Tab { session, title: Line::new("sh").unwrap(), child: None })));
-    let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: tokens::Good::Anywhere };
+    desk.does(|cx| [7, 8].map(TabId::here).into_iter().for_each(|tab| crate::sessions::put(cx, tab, session, "sh", None)));
+    let beside = Token { caller: Caller::Script {}, gets: tokens::Gets::Nothing, tab: Some(TabId::here(8)), session: Some(session), good: always() };
     // (it is in no tab)
-    let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: tokens::Good::Anywhere };
+    let agent = Token { caller: an_agent(), gets: tokens::Gets::Nothing, tab: None, session: None, good: always() };
     desk.does(|cx| may(cx, 1, Level::Free, Some(Reach::AllLocal)));
     desk.does(|cx| [1, 2].into_iter().for_each(|n| activity::comes(cx, AgentId::here(n), activity::proofs::new(n))));
     let mut all = [desk.window(), desk.program(beside), desk.another_user(), desk.program(agent)];

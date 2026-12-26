@@ -69,6 +69,10 @@ pub struct Entry {
     pub goes_on: GoesOn,
     /// How many seconds whoever sends it waits for the answer, if the command itself wasn't given a time ([`patience`]).
     pub waits: u32,
+    /// The rows of this list are told until somebody says that they were read: those with a number up to that of the last one,
+    /// which is in this field. Whoever shows the answer says it, of what was shown (`news.seen`). So all of such an answer is
+    /// shown at once, and there is no next page of it.
+    pub confirms: Option<(&'static str, &'static str)>,
     /// What is said with an answer in which this field is *yes*, by its path: where an agent would go on wrong otherwise.
     pub then: Option<(&'static str, &'static str)>,
     /// It is a tool of its own in every harness, besides being a command.
@@ -289,6 +293,9 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("seen", "whoever shows the news to the agent fills it in"),
     ("attach", "for a client that keeps the document's text up to date"),
     ("interactive", "for a client that keeps the document's text up to date"),
+    ("target.doc", "for a client that has typed text of it which isn't sent yet"),
+    ("target.for_tab", "for a client that keeps the document's text up to date"),
+    ("target.kind=doc", "for a client that has typed text of it which isn't sent yet"),
     ("generated", "for a window, into which the user drops a file"),
     ("unless", "for a client that keeps the list"),
     ("bar.action", "only a plugin has actions that a click could run"),

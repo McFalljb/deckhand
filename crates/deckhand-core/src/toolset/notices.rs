@@ -17,16 +17,16 @@ use deckhand_protocol::{
     which::{NoticesOf, OrAll},
 };
 
-use super::{
-    pages::Page,
-    state::{Near, Of, build, none, target},
-};
+use super::state::{Near, Of, build, none, target};
 use crate::{
     activity::{self, Notice},
     engine::{Cx, Handle, Outcome},
     model::place::Words,
     policy,
-    views::{See, may_look},
+    views::{
+        See, may_look,
+        pages::{Page, Row},
+    },
 };
 
 /// As many as are told if nobody says how many.
@@ -79,6 +79,7 @@ fn meant(cx: &Cx<'_>, which: impl Fn(&NoticeRow) -> bool) -> BTreeSet<NoticeId> 
     theirs(cx, Reach::AllLocal).rows.iter().filter(|row| which(row)).map(|row| row.notice).collect()
 }
 
+impl Row for NoticeRow {}
 impl Handle for NoticeList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<NoticeListReply> {
         let NotificationsView { unread, rows } = theirs(cx, Reach::OwnSession);

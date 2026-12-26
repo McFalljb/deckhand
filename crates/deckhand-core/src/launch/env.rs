@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 
-/// Where a program that Deckhand started reaches it, and as whom.
-pub const SOCKET: &str = "DECKHAND_SOCKET";
-pub const TOKEN: &str = "DECKHAND_TOKEN";
+use crate::engine::tokens::{SOCKET, TOKEN};
 
 /// The user's own environment, as their login shell has it.
 pub type UsersOwn = BTreeMap<String, String>;

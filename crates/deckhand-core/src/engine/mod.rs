@@ -42,7 +42,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     frame::Channel,
     hello::Refused,
-    id::{AskId, MachineId, RequestId, StoreEpoch},
+    id::{AskId, ClientId, Id, Kind, MachineId, RequestId, Seq, StoreEpoch},
     limits::FRAME_BYTES_MAX,
     message::{
         Answer as ClientsAnswer, Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Finished, Happened, NeedsConfirmation, Pending, Pong, Request, ResultMessage, Said, Tick, Waits,
@@ -98,6 +98,8 @@ state! {
         let_go: Kept<u64, LetGo> = "let_go",
         /// By their hash.
         tokens: Kept<Sha256, Token> = "tokens",
+        /// Those that the user copied, for no program: by their hash, and only here.
+        copied: Live<Sha256, ()>,
         /// The folders that somebody elsewhere can name, each by what stands for it: 32 digits of 0-9 a-f.
         folders: Kept<String, Place> = "folders",
         asks: Live<AskId, Question>,
@@ -126,6 +128,8 @@ struct Store {
 pub struct Setup {
     /// The home folder as it is, and as the system says it if that is a link to it.
     pub home: Place,
+    /// Deckhand's own folder. What this version writes there is in `v2/`.
+    pub data: Place,
     pub home_said: Option<Place>,
     pub name: Line,
     pub os: Line,
@@ -223,6 +227,10 @@ impl Core {
         if model.engine.store.unread().next().is_some() {
             return Err("a newer Deckhand has used this store".into());
         }
+        if model.engine.ids.has_unread() {
+            let which: Vec<_> = model.engine.ids.unread().collect();
+            return Err(format!("this Deckhand can't read how far a newer one has counted {}, and would give a number twice", which.join(" and ")));
+        }
         let may_lack = may_lack || marked.knows_of_more(model.engine.store.get(&()).map(|store| Mark { epoch: store.epoch, revision }));
         assert!(setup.large_view <= FRAME_BYTES_MAX as usize, "a message is one frame");
         model.engine.setup.insert((), setup);
@@ -290,7 +298,7 @@ impl Core {
                 units += 1;
                 match goes {
                     Goes::Command(id) => self.does(id)?,
-                    Goes::Step { of, step, came, did } => self.go_on(of, &*step, came, did)?,
+                    Goes::Step { of, step, came, did, never_left } => self.go_on(of, &*step, came, did, never_left)?,
                 }
             }
             if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
@@ -539,12 +547,14 @@ impl Core {
             Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
     }
-    /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something.
-    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool) -> Ran {
+    /// The step after a wait. Who may what, and what it is about, is looked at again. `did`: what it waited for did something. `never_left`:
+    /// it is sure that it didn't.
+    fn go_on(&mut self, of: Option<RequestId>, step: &dyn AnyStep, came: Came, did: bool, never_left: bool) -> Ran {
         // (else its step would take it that nothing was done)
         let said = |why: Refusal| if did { half_done(&why) } else { why };
-        let go_on = |core: &mut Self, came: Came| {
+        let go_on = |core: &mut Self, came: Came, never_left: bool| {
             core.attempt(of, None, IfNotStored::Undone, |cx| {
+                cx.never_left = never_left;
                 // (if it didn't come, that is the better reason)
                 if cx.asked.is_some()
                     && let Err(refusal) = cx.still()
@@ -554,9 +564,9 @@ impl Core {
                 step.go_on(cx, came)
             })
         };
-        let mut unit = go_on(self, came)?;
+        let mut unit = go_on(self, came, never_left)?;
         if let Some(why) = unit.not_stored.take() {
-            unit = go_on(self, Err(said(why)))?;
+            unit = go_on(self, Err(said(why)), false)?;
         }
         if let Some(why) = unit.not_stored.take() {
             unit = self.attempt(of, None, IfNotStored::Undone, |_| Err(said(why)))?;
@@ -577,8 +587,26 @@ impl Core {
         self.look(of, |cx| match cx.asked {
             Some(_) => cx.still(),
             None if cx.life.wait(id).step.still(cx) => Ok(()),
-            None => Err(Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")),
+            None => Err(not_wanted()),
         })?;
+        if let Some(what) = self.life.wait(id).step.is_for() {
+            // (one of them is enough. A request is asked as if it left by itself)
+            let mut may = Err(not_wanted());
+            for (wait, of) in self.life.waits_for_end(&what) {
+                may = may.or_else(|_| {
+                    self.look(of, |cx| {
+                        if cx.asked.is_some() {
+                            cx.still()
+                        } else if cx.life.wait(wait).step.still(cx) {
+                            Ok(())
+                        } else {
+                            Err(not_wanted())
+                        }
+                    })
+                });
+            }
+            may?;
+        }
         match effect {
             Effect::Looks => return Ok(()),
             Effect::Acts if self.unsynced || self.model.owes() => self.pay(Lasts::PowerCut)?,
@@ -651,6 +679,7 @@ impl Core {
             token,
             asked,
             granted: false,
+            never_left: false,
             now,
             unit: self.unit,
             turn,
@@ -866,10 +895,13 @@ impl Core {
             self.cut(link, reads_nothing());
         }
     }
+    fn see(&self, link: LinkId) -> Option<See<'_>> {
+        See::over(&self.model, self.model.engine.links.get(&link)?)
+    }
     /// To whoever is there. If they may nothing any more, they aren't told anything either.
     fn send(&mut self, link: LinkId, message: CoreMessage) {
-        let Some(who) = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref()) else { return };
-        let message = See { model: &self.model, who }.message(message);
+        let Some(see) = self.see(link) else { return };
+        let message = see.message(message);
         self.send_bytes(link, write(&message));
     }
     /// The core asks somebody for something: about what is so now, whatever they were shown last.
@@ -907,7 +939,7 @@ impl Core {
         }
     }
     fn say(&mut self, id: RequestId, caller: &Caller, result: impl FnOnce(&See<'_>) -> Said) {
-        let result = result(&See { model: &self.model, who: caller });
+        let result = result(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) });
         self.numbered(id, caller, |serial, needs| CoreMessage::Result(ResultMessage { id, serial, needs, result }));
     }
     /// Sends an answer, and keeps it until the client says that it has it. `needs`: the view that shows what it speaks of.
@@ -919,7 +951,7 @@ impl Core {
         let Some(client) = self.clients.0.get_mut(&id.client) else { return };
         let needs = ViewRev { epoch: run, rev: shown.unwrap_or_else(|| crate::views::next(self.last_rev)) };
         let message = message(client.next(), needs);
-        let message = write(&See { model: &self.model, who: caller }.message(message));
+        let message = write(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) }.message(message));
         client.keep(id, &message);
         if let Some(link) = link {
             self.send_bytes(link, message);
@@ -962,15 +994,15 @@ impl Core {
     fn show(&mut self) {
         let (run, large) = (self.run(), self.large_view());
         for (link, shown) in &mut self.shown {
-            let Some(who) = self.model.engine.links.get(link).and_then(|link| link.caller.as_ref()) else { continue };
-            shown.moved(&See { model: &self.model, who }, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            let Some(see) = self.model.engine.links.get(link).and_then(|link| See::over(&self.model, link)) else { continue };
+            shown.moved(&see, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
     fn show_all(&mut self, link: LinkId) {
         let (run, large) = (self.run(), self.large_view());
-        let Some(who) = self.model.engine.links.get(&link).and_then(|link| link.caller.as_ref()) else { return };
+        let Some(see) = self.model.engine.links.get(&link).and_then(|link| See::over(&self.model, link)) else { return };
         if let Some(shown) = self.shown.get_mut(&link) {
-            shown.all(&See { model: &self.model, who }, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            shown.all(&see, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
 
@@ -989,8 +1021,7 @@ impl Core {
             assert!(self.clients.0.contains_key(&id.client), "nobody comes for the answer of {id}");
         }
         for (id, shown) in &self.shown {
-            let who = own.links.get(id).and_then(|link| link.caller.as_ref()).expect("a view is of a link");
-            shown.check(&See { model: &self.model, who });
+            shown.check(&self.see(*id).expect("a view is of a link"));
         }
         for (id, link) in own.links.iter() {
             assert!(!link.waits() || link.caller.is_none() && link.until.is_some(), "{} waits for an answer to its hello, and has it", id.0);
@@ -1023,15 +1054,25 @@ impl Core {
 
 impl Own {
     fn count(&mut self, kind: &str) -> u64 {
-        let next = self.ids.get(&kind.to_string()).copied().unwrap_or_default() + 1;
+        let next = self.last(kind) + 1;
         self.ids.insert(kind.into(), next);
         next
+    }
+    fn last(&self, kind: &str) -> u64 {
+        self.ids.find(&kind.into()).map_or(0, |last| *last.expect("a core that can't read a count doesn't start"))
+    }
+    /// Whether `Cx::new_id` has given it, or may have.
+    pub(crate) fn has_given<K: Kind<Local = Seq>>(&self, id: Id<K>) -> bool {
+        id.machine.is_none() && (1..=self.last(K::PREFIX)).contains(&id.local.get())
     }
     fn setup(&self) -> &Setup {
         self.setup.get(&()).expect("a core was set up")
     }
     pub(crate) fn home(&self) -> Option<&Place> {
         self.setup.get(&()).map(|setup| &setup.home)
+    }
+    pub(crate) fn data(&self) -> &Place {
+        &self.setup().data
     }
     /// By both its names.
     pub(crate) fn homes(&self) -> [Option<&Place>; 2] {
@@ -1092,6 +1133,9 @@ impl Domain for Own {
             }
         }
     }
+}
+fn not_wanted() -> Refusal {
+    Refusal::new(ErrorCode::Cancelled, "It isn't wanted any more.")
 }
 fn not_this_run() -> Refusal {
     Refusal::new(ErrorCode::BadMessage, "The hello of this link named no run of a client, or another one than the id of this request does.")

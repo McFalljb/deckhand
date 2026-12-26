@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 use crate::{
     activity::{self, Notice},
     engine::{
-        Handle,
+        Cx, Handle,
         command::Answer,
         testing::{self, Desk, Heard, Someone, finished, is_on, may},
         tokens::Token,
@@ -245,6 +245,10 @@ fn three_projects() -> Value {
     all["panes"] = json!({ "ses_1": { "main": leaf }, "ses_3": { "main": leaf } });
     all
 }
+/// As `memory` tells it.
+fn links(cx: &mut Cx<'_>) {
+    policy::near(cx, [((ProjectId::here(1), ProjectId::here(2)), Reach::LinkedProjects)].into());
+}
 fn asks(desk: &mut Desk, who: &mut Someone, of: Value) -> StateGetReply {
     desk.asks(who, StateGet { select: select(of), after: None });
     answer::<StateGet>(desk, who).0
@@ -258,6 +262,7 @@ fn ids(rows: &[&str]) -> Vec<String> {
 fn an_agent_is_told_of_what_it_reaches_and_of_nothing_else() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
+    desk.does(links);
     let near: [(Reach, &[&str]); 5] = [
         (Reach::OwnSession, &["ask_1 ses_1 tab_1 agt_1"]),
         (Reach::SameProject, &["ask_1 ask_2 prj_1 ses_1 ses_2 tab_1 tab_2 agt_1 agt_2"]),
@@ -301,6 +306,7 @@ fn an_agent_is_told_of_what_it_reaches_and_of_nothing_else() {
 fn what_the_user_agreed_to_is_in_the_answer() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
+    desk.does(links);
     // (the numbers of its questions are taken)
     desk.does(|cx| (0..5).for_each(|_| _ = cx.new_id::<deckhand_protocol::id::Ask>()));
     let mut window = desk.window();
@@ -382,6 +388,7 @@ fn everybody_else_is_told_what_is_for_them() {
 fn one_part_of_the_desk_is_told_whole_and_all_of_it_in_short() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
+    desk.does(links);
     let (mut window, mut agent) = (desk.window(), agent_in(&mut desk, 2, Reach::AllLocal));
     for (of, rows) in [
         (json!({ "kind": "needs_me" }), "ask_1 ask_2 ask_3 ask_4 ask_5 prj_2 ses_3 agt_4"),
@@ -419,6 +426,7 @@ fn one_part_of_the_desk_is_told_whole_and_all_of_it_in_short() {
 fn an_answer_goes_on_only_for_the_same_question() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
+    desk.does(links);
     let mut window = desk.window();
     let mut goes_on = |of: Value, after: &str| {
         desk.asks(&mut window, StateGet { select: select(of), after: Some(Line::new(after).unwrap()) });
@@ -448,6 +456,7 @@ fn an_answer_goes_on_only_for_the_same_question() {
 fn whoever_may_look_at_less_by_now_is_told_less() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
+    desk.does(links);
     let mut agent = agent_in(&mut desk, 1, Reach::AllLocal);
     let mut goes_on = |desk: &mut Desk| {
         desk.asks(&mut agent, StateGet { select: None, after: Some(Line::new("all:prj_2:9.9.9.9.9.9.9").unwrap()) });
@@ -522,6 +531,7 @@ fn a_row_that_no_answer_has_room_for_comes_alone_and_never_breaks_a_frame() {
 fn an_agent_is_told_what_rang_where_it_reaches() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
+    desk.does(links);
     let of = |session: u64| Notice { session: Some(SessionId::here(session)), ..Notice::new(NoticeKind::Finished, &session.to_string()) };
     desk.does(|cx| {
         (1..6).for_each(|n| activity::ring(cx, of(n)));
@@ -668,6 +678,7 @@ fn names(reply: &HelpReply) -> BTreeSet<CommandName> {
 fn help_says_what_the_gate_does() {
     let mut desk = Desk::new();
     shows(&mut desk, &three_projects());
+    desk.does(links);
     let mut window = desk.window();
     let mut all = vec![desk.browser(), desk.plugin("all", PluginCapability::ALL), desk.plugin("reads", &[PluginCapability::ReadState]), desk.program(testing::for_script())];
     let agents = [(1, Level::Strict, vec![controls(Control::Workspace)]), (2, Level::Free, vec![controls(Control::Workspace), asks_to_look()]), (3, Level::Free, vec![controls(Control::Deckhand)])];
@@ -690,7 +701,7 @@ fn help_says_what_the_gate_does() {
         let rows = helps(&mut desk, it, "").commands;
         assert!(rows.iter().all(|row| row.arguments.is_none() && row.reply.is_none() && row.example.is_none()));
         for command in &commands {
-            desk.does(|cx| cx.model.sessions.put(TabId::here(1), sessions::Tab { session: SessionId::here(1), title: Line::new("sh").unwrap(), child: None }));
+            desk.does(|cx| sessions::put(cx, TabId::here(1), SessionId::here(1), "sh", None));
             desk.asks(it, command.clone());
             let became = match desk.answer(it) {
                 Heard::Done => "done",
@@ -764,7 +775,7 @@ fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
         let (tool, named) = (if name.entry().unwrap().does == Does::Reads { Tool::Read } else { Tool::Run }, Named::Command(name));
         let line = format!("{} {}", named.words(), name.entry().unwrap().example);
         let sent = tools::line(tool, &line, Some("the text"), &Nowhere(Reader::Line)).unwrap_or_else(|why| panic!("{line}: {why:?}"));
-        assert_eq!(sent.name(), name);
+        assert_eq!(sent.name, name);
     }
 }
 

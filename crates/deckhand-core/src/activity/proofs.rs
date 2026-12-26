@@ -32,8 +32,8 @@ use super::{report, *};
 use crate::{
     engine::{
         io::Peer,
-        testing::{self, Desk, Ends, Heard, Someone},
-        tokens::{Gets, Good, Token},
+        testing::{self, Desk, Ends, Heard, Someone, always},
+        tokens::{Gets, Token},
     },
     launch,
     model::place::{Place, Words},
@@ -89,7 +89,7 @@ impl Team {
             comes(cx, agent(n), new);
         });
         let caller = Caller::Agent { agent: agent(n), role: AgentRole::TabAgent };
-        let link = self.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+        let link = self.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
         self.links.insert(n, link);
     }
     fn begins(&mut self, n: u64, child: u64) {
@@ -142,7 +142,7 @@ impl Team {
     }
     /// A script that hears all events.
     fn listens(&mut self) -> Someone {
-        let window = self.desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+        let window = self.desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() });
         let listen = EventsSubscribe { only: None, session: None, project: None, harness: None, since: None };
         self.desk.says(&window, &deckhand_protocol::message::ClientMessage::EventsSubscribe(listen));
         window
@@ -323,7 +323,7 @@ fn a_lost_link_claims_nothing_until_everything_was_said_anew() {
     team.reports(1, &[now(true, &["build"])]);
     // Another program of the same agent, like a command line: its link says nothing about the integration.
     let caller = Caller::Agent { agent: agent(1), role: AgentRole::TabAgent };
-    let mut other = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let mut other = team.desk.program(Token { caller, gets: Gets::Nothing, tab: None, session: None, good: always() });
     team.desk.hangs_up(&other);
     assert_eq!(team.state(1), "working");
 
@@ -851,7 +851,7 @@ fn an_agent_sees_those_that_it_may_look_at() {
         policy::begins(cx, agent(9), Origin::new(StartedBy::User { role }, None, Confinement::None, true)).unwrap();
         comes(cx, agent(9), New { role, ..on(9, Some("/home/ada/.claude")) });
     });
-    let atlas = team.desk.program(Token { caller: Caller::Agent { agent: agent(9), role }, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let atlas = team.desk.program(Token { caller: Caller::Agent { agent: agent(9), role }, gets: Gets::Nothing, tab: None, session: None, good: always() });
     team.links.insert(9, atlas);
     assert_eq!((team.lists(9, None), team.looks_at(9, "agt_3")), (vec![1, 2, 4, 5], Err(hidden)));
 }
@@ -882,7 +882,7 @@ fn what_a_command_is_about_is_looked_up_in_one_place() {
         taken_over(cx, agent(3));
         let who = |n| Caller::Agent { agent: agent(n), role: AgentRole::TabAgent };
         let look = |caller: &Caller, at: u64| {
-            let see = See { model: cx.model, who: caller };
+            let see = See { model: cx.model, who: caller, client: None };
             let target = target(&see, agent(at));
             let Is::Agent { started, taken_over, .. } = target.is else { panic!("{target:?}") };
             (target.at, target.harmless, started, taken_over)
@@ -892,7 +892,7 @@ fn what_a_command_is_about_is_looked_up_in_one_place() {
         assert_eq!(look(&who(1), 3), (Reach::AllLocal, true, false, true));
         assert_eq!(look(&who(3), 3).0, Reach::OwnSession);
         let one = who(1);
-        let see = See { model: cx.model, who: &one };
+        let see = See { model: cx.model, who: &one, client: None };
         assert_eq!(goes_on(&see, agent(2), false).is, Is::NewAgent { beside: false, started: true, other_account: false });
         assert_eq!(goes_on(&see, agent(3), true).is, Is::NewAgent { beside: true, started: false, other_account: false });
     });
@@ -903,7 +903,7 @@ fn only_the_user_and_their_scripts_give_flags() {
     let mut team = Team::new();
     team.is_made(1, 1, Level::Free, new(1));
     let start = |flags: &[&str]| -> AgentStart { serde_json::from_value(json!({ "harness": "pi", "place": { "kind": "child" }, "flags": flags })).unwrap() };
-    let mut script = team.desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: Good::Anywhere });
+    let mut script = team.desk.program(Token { caller: Caller::Script {}, gets: Gets::Nothing, tab: None, session: None, good: always() });
     let link = team.links.get_mut(&1).unwrap();
     let mut asks = |who: &mut Someone, flags: &[&str]| {
         team.desk.asks(who, start(flags));

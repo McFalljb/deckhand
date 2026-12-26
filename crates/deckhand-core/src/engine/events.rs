@@ -157,7 +157,7 @@ impl Named {
 
 /// Which events somebody hears of, now or later.
 pub(super) fn hears<'a>(model: &'a Model, link: &'a Link) -> impl Fn(&Kept) -> bool + 'a {
-    let shows = link.caller.as_ref().map(|who| toolset::shows(See { model, who }, model.engine.at(link.token).1, Reach::OwnSession));
+    let shows = See::over(model, link).map(|see| toolset::shows(see, model.engine.at(link.token).1, Reach::OwnSession));
     move |kept| shows.as_ref().is_some_and(|shows| kept.is_for(model, link, shows))
 }
 impl Kept {
@@ -167,8 +167,8 @@ impl Kept {
     /// Of the bell they hear what `shows` them there. All else is for those who may look everywhere: that is this machine, and for what is
     /// on another one they have to reach there, too.
     fn is_for(&self, model: &Model, link: &Link, shows: impl Fn(&NoticeRow) -> bool) -> bool {
-        let Some(who) = &link.caller else { return false };
-        let (see, about) = (See { model, who }, &self.about);
+        let Some(see) = See::over(model, link) else { return false };
+        let (who, about) = (see.who, &self.about);
         let reaches = !about.is_away || may_look(&see, Reach::PairedMachines);
         match &self.event.what {
             // these two are for one plugin, whether it listens or not

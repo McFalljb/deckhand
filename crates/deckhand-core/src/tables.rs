@@ -4,6 +4,7 @@
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{Command, CommandName},
+    id::ClientId,
     view::{ViewName, Views},
 };
 
@@ -65,6 +66,10 @@ macro_rules! domains {
                 $( $(#[$m])* if self.$name.keeps_awake(now) { return true; } )*
                 self.engine.keeps_awake(now)
             }
+            pub(crate) fn keeps_for(&self, client: ClientId) -> bool {
+                $( $(#[$m])* if self.$name.keeps_for(client) { return true; } )*
+                false
+            }
             pub(crate) fn check(&self) {
                 $( $(#[$m])* <crate::$name::$state as Domain>::check(self); )*
             }
@@ -92,7 +97,7 @@ domains! {
     docs: Docs [Workspace];
     activity: Activity [Settings Policy Terminals Launches];
     usage: Usage [Settings Activity];
-    memory: Memory [Settings Workspace Ledger];
+    memory: Memory [Settings Policy Workspace Ledger];
     library: Library [Workspace Ledger];
     services: Services [Workspace Terminals Launches Activity Ledger];
     harness: Harness [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
@@ -114,7 +119,7 @@ domains! {
     machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Terminals Launches Activity];
+    probe: Probe [Settings Terminals Launches Ledger Activity Memory];
 }
 
 macro_rules! views {

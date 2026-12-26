@@ -40,7 +40,7 @@ use super::{
 use crate::{
     activity,
     limits::{ANSWER_STORED_BYTES_MAX, ASKS_PER_CALLER_MAX, CLIENTS_KEPT_MAX, PENDING_PER_CLIENT_MAX},
-    model::{Model, place::Words},
+    model::{Model, place::Words, rows::Unread},
     views::See,
 };
 
@@ -164,10 +164,10 @@ pub(super) struct LetGo {
 impl Own {
     /// Whether nothing of this request means that it never did anything. Else nobody knows.
     pub(super) fn never_ran(&self, id: RequestId) -> bool {
-        let let_go = self.let_go.get(&id.client).is_some_and(|gone| id.seq.get() <= gone.up_to) || self.let_go.unread().any(|client| client == id.client);
+        let let_go = self.let_go.find(&id.client).is_some_and(|gone| gone.is_ok_and(|gone| id.seq.get() <= gone.up_to) || gone.is_err());
         // (the store began a new epoch, but this client's requests are all known)
         let since = || self.links.iter().any(|(_, link)| link.client == Some(id.client) && link.epoch == id.epoch);
-        !let_go && (id.epoch == self.epoch() || since()) && !self.requests.unread().any(|unread| unread == id)
+        !let_go && (id.epoch == self.epoch() || since()) && self.requests.find(&id) != Some(Err(Unread))
     }
     pub fn epoch(&self) -> StoreEpoch {
         self.store.get(&()).expect("a core has a store").epoch
@@ -178,8 +178,11 @@ impl Own {
             // (one that is said to be running again isn't over: it came twice)
             if self.requests.get(id).is_some_and(|record| record.end != End::Running) {
                 self.requests.remove(id);
-                let up_to = self.let_go.get(&id.client).map_or(0, |gone| gone.up_to).max(id.seq.get());
-                self.let_go.insert(id.client, LetGo { up_to });
+                // (what a newer core wrote of this client says enough: `never_ran`)
+                if let Ok(gone) = self.let_go.find(&id.client).transpose() {
+                    let up_to = gone.map_or(0, |gone| gone.up_to).max(id.seq.get());
+                    self.let_go.insert(id.client, LetGo { up_to });
+                }
             }
         }
     }

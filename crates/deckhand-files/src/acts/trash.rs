@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Acts, At, Bin, Done, Drive, Errno, Found, Gate, Hitch, Item, NotDone, Open, Thing, cut};
+use super::{Acts, At, Bin, Done, Drive, Errno, Found, Gate, Hitch, Item, Left, NotDone, Open, Thing, cut};
 
 /// So many things of one name the Trash holds.
 const NAMES: usize = 1000;
@@ -54,7 +54,7 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     fn trash_by_system(&mut self, at: &Path, is: &Thing) -> Done<Option<InTrash>> {
         let Some(path) = self.drive.trash(at)? else { return Ok(None) };
         let Ok(Found { real, is: Some(now) }) = self.at(&path, false) else { return Ok(None) };
-        if is.is_it(&now) { Ok(Some(InTrash { item: Item { at: real, is: now }, note: None })) } else { Err(NotDone { why: Hitch::Changed, left: Some(real) }) }
+        if is.is_it(&now) { Ok(Some(InTrash { item: Item { at: real, is: now }, note: None })) } else { Err(NotDone { why: Hitch::Changed, left: Some(Left { at: real, id: Some(is.id) }) }) }
     }
 
     fn trash_into(&mut self, what: At<'_, D::Folder>, was: &Path, is: &Thing, [files_path, info_path]: [&Path; 2]) -> Done<InTrash> {
@@ -92,17 +92,17 @@ impl<D: Drive, G: Gate> Acts<D, G> {
         };
         let written = self.drive.write(&mut file, text.as_bytes());
         // (as it was written, so that what somebody else writes into it shows)
-        let note = self.drive.about_open(Open::File(&file)).map_err(|why| NotDone { why: why.into(), left: self.left(at) })?;
+        let note = self.drive.about_open(Open::File(&file)).map_err(|why| NotDone { why: why.into(), left: self.left(at, None) })?;
         let is_there = written.map_err(Hitch::from).and_then(|()| self.found(path, &note).ok_or(Hitch::Changed));
         is_there.map_err(|why| NotDone { why, left: self.clear_note(at, &note) })?;
         Ok(Some(note))
     }
     /// Takes a note away that says nothing any more, if it is still ours. What is left if that can't be.
-    fn clear_note(&mut self, at: At<'_, D::Folder>, note: &Thing) -> Option<PathBuf> {
+    fn clear_note(&mut self, at: At<'_, D::Folder>, note: &Thing) -> Option<Left> {
         let _ = self.step();
         match self.goes(at, note) {
             Ok(()) | Err(NotDone { why: Hitch::Missing | Hitch::Changed, left: None }) => None,
-            Err(not) => not.left.or_else(|| self.left(at)),
+            Err(not) => not.left.or_else(|| self.left(at, Some(note.id))),
         }
     }
 }

@@ -111,7 +111,7 @@ pub struct Case<'a> {
     /// `None`: the core was killed.
     pub said: Option<Said>,
     pub was: World,
-    /// The disk before and after each thing that others did.
+    /// The disk before and after each thing that others did: all that they did right before one call of the act is one.
     pub others: Vec<(World, World)>,
     pub now: World,
     /// The disk itself didn't do what it was told, so not everything could be put right.

@@ -1292,9 +1292,9 @@ export type ChangedFile = { path: string, state: GitState, };
  */
 export type ChangedFiles = { count: number, names?: OnlyHere<Array<Line>>, };
 /**
- * Without `now` the file is gone.
+ * Without `now` it is gone: the file, or the line in it that a change had written. `change`: undoing that puts back what was expected.
  */
-export type ChangedOutside = { path: Line, kind: LedgerKind, expected: Sha256, now?: Sha256, };
+export type ChangedOutside = { path: Line, kind: LedgerKind, expected: Sha256, now?: Sha256, change?: ChangeId, };
 export type ChangesCommit = { tab: TabId, message: Text, };
 export type ChangesDiffFile = { tab: TabId, with: CompareWith, };
 /**
@@ -1531,7 +1531,8 @@ export type DocCompareReply = { with: CompareWith, text: Streamed, };
 export type DocDecision = { doc: DocId, rev: Count, then: UnsavedFate, };
 /**
  * Against the text at `base_rev`: places in bytes, in order, not overlapping. `group`: edits of one are
- * undone together. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
+ * undone together. `changes` can be none if it has one: others took away all that this step did, and an undo
+ * behind it is of this step. If its answer never came, `mine` and `oldest_base` of a new `doc.open` say whether it
  * was taken.
  */
 export type DocEdit = { doc: DocId, base_rev: Count, changes: Array<DocChange>, group?: Serial, };
@@ -1550,6 +1551,10 @@ export type DocImage = { doc: DocId, source: string, };
 export type DocImageReply = { kind: ImageKind, image: Streamed, };
 export type DocInTab = { tab: TabId, };
 export type DocKeep = { doc: DocId, };
+/**
+ * `for_tab`: the client's view of it is this tab's, if that still shows it.
+ */
+export type DocOfId = { doc: DocId, for_tab?: TabId, };
 /**
  * `attach`: this client keeps a view of it, and gets every batch of the others as `doc.patch` until it lets
  * go with `doc.close`. `interactive`: the one of its views that the user types in. **`doc.patch` and `doc.anew` of a document can
@@ -1627,7 +1632,11 @@ export type DocSyntax = { doc: DocId, rev: Count, runs?: Array<number>, splice?:
  * `compared_with`: what a `diff` compares the text with.
  */
 export type DocTab = { view: DocView, path: FileArg, doc?: DocId, compared_with?: CompareWith, };
-export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab;
+/**
+ * `path` and `tab`: whichever document that is now. `doc`: this very one, or `not_found`. No other ever has its id, not after a
+ * restart either. So whoever has something of a document that isn't sent asks by that.
+ */
+export type DocTarget = { "kind": "path" } & DocAtPath | { "kind": "tab" } & DocInTab | { "kind": "doc" } & DocOfId;
 export type DocUndo = { doc: DocId, };
 export type DocView = "editor" | "page" | "image" | "diff";
 export type DocViewSource = { tab: TabId, source: boolean, };
@@ -2049,7 +2058,10 @@ export type JobsView = { jobs: Array<JobRow>, broken: Array<BrokenNote>, paused:
 export type Json = unknown;
 export type LayerKind = "shared" | "project" | "harness" | "native";
 export type LedgerCheck = { kind?: LedgerKind, path?: FileArg, };
-export type LedgerCheckReply = { checked: Count, changed_outside: Array<ChangedOutside>, };
+/**
+ * `unreadable`: what nobody can say anything of, and why. It isn't among those that were checked.
+ */
+export type LedgerCheckReply = { checked: Count, changed_outside: Array<ChangedOutside>, unreadable?: Array<Line>, };
 export type LedgerKind = "plugin" | "skill" | "memory" | "prompt" | "tools" | "grant" | "settings";
 export type LedgerList = { kind?: LedgerKind, limit?: Positive, after?: ChangeId, };
 export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summary?: Line, };
@@ -2060,9 +2072,10 @@ export type LedgerRecord = { kind: LedgerKind, path: FileArg, why?: Line, summar
 export type LedgerReply = { changes: Array<LedgerRow>, after?: ChangeId, unreadable?: Line, recovered?: Line, };
 /**
  * `group`: with others that were made under the same grant, for `grant.undo_group`. `undone_with`: the others that
- * `ledger.undo` takes back with it.
+ * `ledger.undo` takes back with it. `paths`: all of its places, if there are several. `path` says how many, also if there is no
+ * room for all. Without `by` somebody changed it past Deckhand, and `at` is when that was seen.
  */
-export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, by: Caller, at: Wall, undoable: boolean, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, undone_with?: Array<ChangeId>, };
+export type LedgerRow = { change: ChangeId, kind: LedgerKind, action: Line, state: LedgerState, path: Line, at: Wall, undoable: boolean, by?: Caller, paths?: Array<Line>, hash?: Sha256, before?: Sha256, why?: Line, summary?: Line, group?: ChangeId, undone_with?: Array<ChangeId>, };
 export type LedgerState = "active" | "pending" | "reverted" | "changed_outside";
 export type LedgerUndo = { what: UndoWhat, };
 export type LeftTab = "sessions" | "files" | "jobs" | "tools" | "project_settings" | "docks" | "all_jobs" | "inventory" | "plugins" | "services";
@@ -2478,6 +2491,13 @@ export type PaneReply = { pane: PaneId, tab?: TabId, };
  * The first side's share, in thousandths.
  */
 export type PaneResize = { split: SplitId, per_mille: number, };
+/**
+ * The room of all panes of a session together, the lines between them too, as if none were zoomed: in points, not in
+ * pixels of the screen. By it the core knows whether a pane can be split, and how large a new one will be.
+ * `cell_w` and `cell_h`: a letter in a terminal. `around_w` and `around_h`: what a pane with a shell has beside its
+ * terminal, like its tabs.
+ */
+export type PaneRoom = { width: number, height: number, cell_w: number, cell_h: number, around_w: number, around_h: number, };
 export type PaneSize = { pane: PaneId, grid: Grid, };
 export type PaneSplit = { direction: Direction, content: PaneContent, pane?: PaneId, focus?: boolean, };
 /**
@@ -2509,9 +2529,10 @@ export type PanelRowAction = { id: Line, label: Line, tone?: Tone, asks_first?: 
 export type PanelSet = { panel: Line, rows: Array<PanelRow>, title?: Line, };
 /**
  * The size of every pane on this client's screen, when it attaches and whenever one changes: by the
- * layout, the font or the screen's scale. All of them each time. It is a hint, never a permission.
+ * layout, the font or the screen's scale. All of them each time. It is a hint, never a permission. `room`: what they
+ * share, on a client that lays panes out.
  */
-export type Panes = { panes: Array<PaneSize>, };
+export type Panes = { panes: Array<PaneSize>, room?: PaneRoom, };
 export type Parked = { why: Quota, until?: Wall, };
 export type PathProblem = { path: FileArg, why: Line, };
 export type PathReply = { path: FileArg, };

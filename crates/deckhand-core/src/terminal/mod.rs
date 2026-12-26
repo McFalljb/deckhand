@@ -12,7 +12,9 @@ use deckhand_holder_wire::{
 };
 use deckhand_protocol::{
     activity::Exit,
+    caller::Caller,
     message::{Facts, Panes, TerminalAttach, TerminalDetach},
+    settings::SettingName,
 };
 
 use crate::{
@@ -58,7 +60,7 @@ pub enum Fate {
 }
 impl Domain for Terminals {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        let model::News::Settings(settings::News::KeepSessions(_)) = news else { return };
+        let model::News::Settings(settings::News::Set(SettingName::KeepSessions)) = news else { return };
         if cx.model.terminal.holder().is_some() {
             says_whether_to_keep(cx);
         }
@@ -130,7 +132,12 @@ fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
 /// How large each pane is on a client's screen.
 pub fn panes(_: &mut Cx<'_>, _: LinkId, _: Panes) {}
 /// What only a client knows of itself.
-pub fn facts(_: &mut Cx<'_>, _: LinkId, _: Facts) {}
+pub fn facts(cx: &mut Cx<'_>, _: LinkId, it: Facts) {
+    // (a terminal has the same colours for all who look. So one of them says what the system is: this machine's own window)
+    if let Some(light) = it.light.filter(|_| *cx.caller == Caller::UserHere {}) {
+        settings::system_is(cx, light);
+    }
+}
 /// A client shows a terminal from now on.
 pub fn attach(_: &mut Cx<'_>, _: LinkId, _: TerminalAttach) {}
 pub fn detach(_: &mut Cx<'_>, _: LinkId, _: TerminalDetach) {}

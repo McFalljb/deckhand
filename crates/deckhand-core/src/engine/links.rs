@@ -9,17 +9,15 @@ use std::{
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     agent::Integration,
-    authority::offers,
     bridge::{self, AppHello},
     caller::Caller,
-    command::{CommandName, desk::Done},
+    command::desk::Done,
     error::{ErrorCode, Refusal},
     hello::{Again, Client as Kind, ClientRun, CoreInfo, FirstMessage, Hello, Welcome, read_hello},
-    id::{RequestId, StoreEpoch, TabId},
+    id::{ClientId, RequestId, StoreEpoch, TabId},
     message::{AppDoor, CallWhat, CloseWindow, CoreMessage, EventsSubscribe},
     number::Count,
     text::{Line, Secret, Sha256},
-    version::OrNew,
 };
 
 use super::{
@@ -28,11 +26,11 @@ use super::{
     io::{LinkId, Peer, ProcessId, Signed},
     on,
     requests::new_epoch,
-    tokens::{self, Gets, Given, Token},
+    tokens::{self, Gets, Token},
 };
 use crate::{
     limits::{ANSWERS_KEPT_BYTES_MAX, ANSWERS_KEPT_MAX, APP_EARLY_BYTES_MAX, CLIENT_WAIT, CLIENTS_AWAY_MAX, CLIENTS_KEPT_MAX, HELLO_WAIT, INBOX_MESSAGES_MAX, LINKS_MAX},
-    machines, tabhost, web,
+    machines, tabhost, views, web,
 };
 
 /// Somebody who is connected.
@@ -73,6 +71,10 @@ impl Link {
     pub(super) fn new(peer: Peer, epoch: StoreEpoch, until: Moment) -> Self {
         Self { peer, caller: None, integration: None, client: None, epoch, token: None, events: None, until: Some(until), app: None }
     }
+    /// Which run of a client it is.
+    pub fn client(&self) -> Option<ClientId> {
+        self.client.map(ClientId)
+    }
     /// It said hello as an app, and can't be answered yet.
     pub(super) fn waits(&self) -> bool {
         self.app.as_ref().is_some_and(|app| app.waits.is_some())
@@ -100,6 +102,8 @@ pub enum News {
     Came(LinkId),
     /// It is gone. What somebody saw or was told over it ends with it.
     Went(LinkId),
+    /// This run of a client doesn't come back any more, over whichever link: what a domain keeps for it goes (`Domain::keeps_for`).
+    Left(ClientId),
 }
 
 impl Own {
@@ -135,21 +139,24 @@ fn who(cx: &mut Cx<'_>, peer: &Peer, hello: &Hello) -> Result<(Caller, Option<Sh
         (Kind::Plugin(it), _) => (&it.token, |caller| matches!(caller, Caller::Plugin { .. })),
         _ => return refuse(ErrorCode::NotDeckhand, "A client of this kind can't connect this way."),
     };
-    by_token(cx, peer, token, |token| {
-        let same_package = match (&hello.client, &token.gets) {
+    by_token(cx, peer, token, |caller, gets| {
+        let same_package = match (&hello.client, gets) {
             (Kind::Plugin(it), Gets::Plugin { package, .. }) => it.package == *package,
             (Kind::Plugin(_), _) => false,
             _ => true,
         };
-        fits(&token.caller) && same_package
+        fits(caller) && same_package
     })
     .map(|(caller, hash)| (caller, Some(hash)))
 }
 /// Whom a token is for, if whoever comes with it may use it now, and for this.
-fn by_token(cx: &mut Cx<'_>, peer: &Peer, token: &Secret, fits: impl Fn(&Token) -> bool) -> Result<(Caller, Sha256), Refusal> {
-    tokens::look_after(cx, token);
-    let (hash, token) = cx.model.engine.token(cx, token, peer)?;
-    if fits(token) { Ok((token.caller.clone(), hash)) } else { Err(Refusal::new(ErrorCode::UnknownToken, "This token is for something else.")) }
+fn by_token(cx: &mut Cx<'_>, peer: &Peer, token: &Secret, fits: impl Fn(&Caller, &Gets) -> bool) -> Result<(Caller, Sha256), Refusal> {
+    let hash = tokens::hash(token);
+    tokens::look_after(cx, &hash);
+    let whose = if let Peer::Program { line, .. } = peer { cx.model.engine.whose(&*cx.io, &hash, Some(line)) } else { None };
+    let refusal = |why: &str| Refusal::new(ErrorCode::UnknownToken, why);
+    let (caller, gets) = whose.ok_or_else(|| refusal("Deckhand doesn't know this token, or the program it was for has ended."))?;
+    if fits(caller, gets) { Ok((caller.clone(), hash)) } else { Err(refusal("This token is for something else.")) }
 }
 
 /// What is known of the run that a hello names.
@@ -328,8 +335,7 @@ impl Core {
             version: setup.version.clone(),
             runs_without_login: Some(setup.runs_without_login),
         };
-        let offered = CommandName::ALL.iter().filter(|name| offers(caller.asker(&Given(&self.model)), **name));
-        let commands = offered.map(|name| OrNew::Known(*name)).collect();
+        let commands = views::offered(&self.model, &caller);
         Welcome { protocol, core, store_epoch: epoch, caller, commands, again }
     }
 
@@ -364,7 +370,7 @@ impl Core {
             let mut welcome = None;
             let unit = self.attempt(None, None, IfNotStored::Owed, |cx| {
                 let peer = cx.model.engine.links.get(link).expect("it waits").peer.clone();
-                match by_token(cx, &peer, token, |token| matches!(token.caller, Caller::App { .. })) {
+                match by_token(cx, &peer, token, |caller, _| matches!(caller, Caller::App { .. })) {
                     Ok((caller, hash)) => {
                         let it = cx.model.engine.links.change(link).expect("it waits");
                         let app = it.app.as_mut().expect("it is one");
@@ -435,7 +441,7 @@ impl Core {
     /// Whether a client would find anything if it came back, or could ask what became of anything. Most don't: a CLI has its
     /// answer, and ends. (What whoever has views gets anew is newer than all that it had: `Core::last_rev`.)
     fn has_something_for(&self, client: u64) -> bool {
-        self.clients.0.get(&client).is_some_and(|it| !it.kept.is_empty()) || self.life.of_client(client).next().is_some()
+        self.clients.0.get(&client).is_some_and(|it| !it.kept.is_empty()) || self.model.keeps_for(ClientId(client)) || self.life.of_client(client).next().is_some()
     }
     /// The oldest of those that are away go as if their hour were over.
     pub(super) fn forget_too_many(&mut self) -> Ran {
@@ -454,6 +460,7 @@ impl Core {
         self.news(None, |cx| {
             let theirs: Vec<_> = cx.life.requests().map(|(id, _)| *id).filter(|id| gone.contains(&id.client)).collect();
             theirs.into_iter().for_each(|id| cx.cancel(id, Refusal::new(ErrorCode::Cancelled, "Whoever asked for it is gone.")));
+            gone.iter().for_each(|client| cx.tell(News::Left(ClientId(*client))));
             let own = &mut cx.model.engine;
             let over: Vec<_> = own.requests.iter().filter(|(id, _)| gone.contains(&id.client)).map(|(id, _)| *id).collect();
             own.let_go(&over);

@@ -90,15 +90,10 @@ fn how_far(see: &See<'_>, own: Option<AgentId>, agent: AgentId) -> Reach {
     let Some(own) = own else { return Reach::AllLocal };
     let session = |agent| see.model.activity.agents.get(&agent).and_then(|row| row.known.session);
     let is_with = |one: Option<SessionId>, other| one.is_some() && one == other;
-    let (here, there) = (project_of(see.model, own), project_of(see.model, agent));
     if own == agent || is_with(session(own), session(agent)) {
-        Reach::OwnSession
-    } else if here.is_some() && here == there {
-        Reach::SameProject
-    } else {
-        // (which projects are linked, `memory` will say: until then they count as strangers)
-        Reach::AllLocal
+        return Reach::OwnSession;
     }
+    policy::between(see.model, project_of(see.model, own), project_of(see.model, agent))
 }
 pub(super) fn project_of(model: &Model, agent: AgentId) -> Option<ProjectId> {
     policy::origin(model, &agent).and_then(|origin| origin.project)
@@ -132,7 +127,7 @@ pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
 /// on the same one again.)
 pub(super) fn is_shown_to(model: &Model, to: AgentId, agent: AgentId) -> bool {
     let role = model.activity.doing.get(&to).map(|doing| doing.activity.role());
-    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role } }, agent))
+    role.is_some_and(|role| is_shown(&See { model, who: &Caller::Agent { agent: to, role }, client: None }, agent))
 }
 /// Whether they may be told of a tab: an agent that is in it is known by it, too.
 pub fn is_tab_shown(see: &See<'_>, tab: TabId) -> bool {

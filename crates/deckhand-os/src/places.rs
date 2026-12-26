@@ -159,6 +159,18 @@ pub fn own_file(path: &Path) -> io::Result<File> {
     if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other("it isn't a file")) }
 }
 
+/// Opens a file of this user's to read, from a folder of theirs that nobody else can put one into. The file is no link, and
+/// nothing but a file: who opened a pipe would wait for ever. An error is a sentence without its end.
+pub fn open_own(path: &Path) -> Result<File, String> {
+    let bad = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    let (true, Some(folder), Some(name)) = (path.is_absolute(), path.parent(), path.file_name()) else { return Err(bad(&"it isn't the whole path of a file")) };
+    let folder = folder.canonicalize().map_err(|e| bad(&e))?;
+    open_ours(&folder, CHANGE)?.ok_or_else(|| bad(&"its folder is gone"))?;
+    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(folder.join(name)).map_err(|e| bad(&e))?;
+    let about = file.metadata().map_err(|e| bad(&e))?;
+    if about.is_file() && about.uid() == rustix::process::geteuid().as_raw() { Ok(file) } else { Err(bad(&"it isn't a plain file of yours")) }
+}
+
 /// What others may not do with a folder of ours. Below the data folder that is as the user has it.
 const CHANGE: (u32, &str) = (0o022, " that nobody else can change");
 const ENTER: (u32, &str) = (0o077, " that nobody else can enter");

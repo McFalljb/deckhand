@@ -44,7 +44,7 @@ fn nobody_gets_more_of_an_agent_than_they_may_see() {
     team.starts(5, on(new(5), "work"));
     team.starts(6, on(new(6), "third"));
     team.desk.does(|cx| [5, 6].into_iter().for_each(|n| testing::may(cx, n, Level::Free, Some(Reach::AllLocal))));
-    let given = |caller, gets| Token { caller, gets, tab: None, session: None, good: Good::Anywhere };
+    let given = |caller, gets| Token { caller, gets, tab: None, session: None, good: always() };
     let package = Sha256([1; 32]);
     let mut token = None;
     let plugin = given(Caller::Plugin { plugin: "notes".parse().unwrap() }, Gets::Plugin { package, may: vec![PluginCapability::ReadState] });
@@ -176,5 +176,5 @@ fn an_agent_on_another_machine_is_shown_to_whoever_reaches_there() {
     }
     let an_agent = |agent| Caller::Agent { agent, role: AgentRole::TabAgent };
     let whom = [Caller::UserHere {}, an_agent(agent(1)), an_agent(agent(2)), an_agent(away)];
-    assert_eq!(whom.each_ref().map(|who| is_shown(&See { model: desk.model(), who }, away)), [true, false, true, true]);
+    assert_eq!(whom.each_ref().map(|who| is_shown(&See { model: desk.model(), who, client: None }, away)), [true, false, true, true]);
 }

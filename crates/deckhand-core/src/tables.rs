@@ -97,7 +97,7 @@ domains! {
     docs: Docs [Workspace];
     activity: Activity [Settings Policy Terminals Launches];
     usage: Usage [Settings Activity];
-    memory: Memory [Settings Workspace Ledger];
+    memory: Memory [Settings Policy Workspace Ledger];
     library: Library [Workspace Ledger];
     services: Services [Workspace Terminals Launches Activity Ledger];
     harness: Harness [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
@@ -119,7 +119,7 @@ domains! {
     machines: Machines [Settings Terminals Activity Harness Sessions TabHost Services Plugins Updates];
     toolset: Toolset [Settings Policy Terminals Workspace Ledger Docs Activity Usage Memory Library Services Harness Sessions Mail Viewer TabHost Comments Web Atlas Jobs Plugins Updates Machines];
     #[cfg(any(test, feature = "sim"))]
-    probe: Probe [Terminals Launches Ledger Activity];
+    probe: Probe [Terminals Launches Ledger Activity Memory];
 }
 
 macro_rules! views {

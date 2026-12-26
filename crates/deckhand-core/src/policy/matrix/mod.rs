@@ -42,12 +42,12 @@ use deckhand_protocol::{
     json::Typed,
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
     plugin::PluginCapability,
-    policy::{Bounds, Policy, RolePolicy},
+    policy::{Bounds, Policy, Reach, RolePolicy},
     text::Sha256,
     view::{Asked, ViewName},
 };
 
-use super::{AtHome, Origin, StartedBy, begins};
+use super::{AtHome, Origin, StartedBy, begins, near};
 use crate::{
     engine::{
         Cx, Outcome, Step, Warning,
@@ -194,6 +194,10 @@ impl Room {
         let (browser, machine) = (room.desk.browser(), room.desk.pairs(a_machine()).unwrap());
         assert_eq!([browser, machine].map(|it| room.lets_in(it)), [BROWSER, MACHINE]);
         room
+    }
+    /// These projects are so far from each other from now on, the lower number first. Every other two are as far as can be.
+    fn near(&mut self, all: impl IntoIterator<Item = (u64, u64, Reach)>) {
+        self.desk.does(|cx| near(cx, all.into_iter().map(|(one, other, at)| ((project(one), project(other)), at)).collect()));
     }
     fn lets_in(&mut self, mut it: Someone) -> Who {
         self.desk.watch(&mut it, &[ViewName::Confirmations]);

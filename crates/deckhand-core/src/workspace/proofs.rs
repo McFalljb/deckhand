@@ -43,11 +43,11 @@ use crate::{
 fn place(path: &str) -> Place {
     Place::new(path).unwrap()
 }
-fn files(desk: &Desk) -> Disk {
+pub(crate) fn files(desk: &Desk) -> Disk {
     desk.there.0.borrow().files.clone()
 }
 /// Whoever looks at folders just now has finished.
-fn looks(desk: &mut Desk) {
+pub(crate) fn looks(desk: &mut Desk) {
     while desk.is_at_work("Looks {") {
         desk.works("Looks {");
     }
@@ -71,12 +71,12 @@ fn does<C: deckhand_protocol::command::CommandArgs + Into<Command>>(desk: &mut D
     let [answer] = &answers[..] else { panic!("no answer, or two: {answers:?}") };
     answer.clone().read::<C>().map_err(|why| why.code())
 }
-fn adds(desk: &mut Desk, who: &mut Someone, folder: &str) -> Result<ProjectId, ErrorCode> {
+pub(crate) fn adds(desk: &mut Desk, who: &mut Someone, folder: &str) -> Result<ProjectId, ErrorCode> {
     let what = NewProject::Folder(FolderProject { folder: FileArg::new(folder).unwrap(), machine: None });
     does(desk, who, ProjectAdd { what }).map(|it| it.project)
 }
 /// Each folder is there, and is a project that the user added, in a window that is new. (The one before is over then.)
-fn projects<const N: usize>(desk: &mut Desk, all: [&str; N]) -> [ProjectId; N] {
+pub(crate) fn projects<const N: usize>(desk: &mut Desk, all: [&str; N]) -> [ProjectId; N] {
     let mut window = desk.window();
     all.map(|folder| {
         files(desk).folder(folder);
@@ -117,7 +117,7 @@ fn works(desk: &mut Desk, session: u64, folder: &str, project: Option<ProjectId>
     looks(desk);
 }
 /// What git makes: a repository, and other checkouts of it, each on a branch with its folder's name.
-fn repository(disk: &Disk, main: &str, others: &[&str]) {
+pub(crate) fn repository(disk: &Disk, main: &str, others: &[&str]) {
     disk.put(format!("{main}/.git/HEAD"), "ref: refs/heads/main\n");
     disk.put(format!("{main}/a.txt"), "a");
     for other in others {

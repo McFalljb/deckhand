@@ -344,6 +344,25 @@ fn shows(cx: &mut Cx<'_>, base: Place, path: Place) -> Outcome<Done> {
     Ok(Done {}.into())
 }
 
+impl super::Workspace {
+    /// What stands for this folder in the main checkout, as the last look had it. `None`: it couldn't tell.
+    pub(super) fn main_of(&self, folder: &Place) -> Option<Place> {
+        let looked = self.looked(folder).filter(|it| it.is.is_some() && self.is_git_sure(folder))?;
+        let Some((top, common)) = &looked.git.of else { return Some(folder.clone()) };
+        if top.inside(".git").as_ref() == Some(common) {
+            return Some(folder.clone());
+        }
+        let known = self.repositories.get(common).filter(|known| known.is.is_some())?;
+        let main = match known.checkouts.iter().find(|it| it.is_main()) {
+            Some(main) => &main.folder,
+            None if known.lacks == Some(Lacks::Unread) => return None,
+            // (those of a repository without a main one come together where that is itself)
+            None => common,
+        };
+        main.inside(top.way_to(folder)?)
+    }
+}
+
 // ---- what git says
 
 /// One checkout as it is now, for whoever has git look at it: what git says then is of this one alone, also once it was moved.

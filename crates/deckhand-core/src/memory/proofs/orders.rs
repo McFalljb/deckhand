@@ -95,8 +95,10 @@ fn may_change(who: usize, it: &It) -> bool {
     }
 }
 
-/// What it was told in the end: of which note, and by which change, as far as that says so. `None`: nothing.
-fn hears(desk: &mut Desk, who: &mut Someone, command: CommandName) -> Option<Result<(Option<NoteId>, Option<ChangeId>), ErrorCode>> {
+/// Of which note, and by which change, as far as an answer says so.
+type Says = (Option<NoteId>, Option<ChangeId>);
+/// What it was told in the end. `None`: nothing.
+fn hears(desk: &mut Desk, who: &mut Someone, command: CommandName) -> Option<Result<Says, ErrorCode>> {
     let answer = match command {
         CommandName::MemoryForget => told::<MemoryForget>(desk, who)?.map(|it| (Some(it.note), Some(it.change))),
         CommandName::MemoryUndo => told::<MemoryUndo>(desk, who)?.map(|_| (None, None)),

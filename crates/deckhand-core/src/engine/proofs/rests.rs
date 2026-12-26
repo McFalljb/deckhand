@@ -225,14 +225,10 @@ fn whether_programs_go_on_is_told_to_every_holder() {
     desk.restart(Ends::Killed);
     desk.attaches();
     assert_eq!(told(&desk), [false]);
-    // Nobody else changes it, and the other settings aren't there yet.
-    let mut agent = desk.agent(1, Level::Free);
-    desk.asks(&mut agent, set(true));
-    assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::UserOnly));
+    // Another setting is nothing to the holder.
     let mut window = desk.window();
-    desk.asks(&mut window, SettingSet { setting: Setting::DimPanes(true) });
-    assert!(matches!(desk.answer(&mut window), Refused(_)));
-    assert_eq!(told(&desk), [false]);
+    desk.asks(&mut window, SettingSet { setting: Setting::DimPanes(false) });
+    assert_eq!((desk.answer(&mut window), told(&desk)), (Done, vec![false]));
 }
 
 /// The holder was told of every commit. So a store that has fewer than it knows of, or that is another one, was put back, whatever

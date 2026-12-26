@@ -410,58 +410,53 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
     index
         .execute_batch(
             "INSERT INTO root (id, harness, account, folder, real) VALUES (1, 'pi', '', '/', '/');
-             INSERT INTO source (id, root, path, disk, file, size, modified, conversation, parent) VALUES (1, 1, '/a', 1, 1, 1, 1, 'a', NULL), (2, 1, '/b', 1, 2, 1, 1, 'b', '/a');
-             INSERT INTO source (id, path, disk, file, size, modified) VALUES (3, '/n', 1, 3, 1, 1);
-             INSERT INTO chat (tag, source, title, started, ended) VALUES (x'01', 1, NULL, 1, 1), (x'02', 2, 'x', 1, 1);
-             INSERT INTO text (id, chat) VALUES (1, x'01'), (2, x'02');
-             INSERT INTO text (id, source, owner) VALUES (3, 3, x'aa');
-             INSERT INTO piece (id, text, kind, turn, at, title, body) VALUES (1, 1, 'speech', 1, 1, 'Café', 'ranking pages'), (2, 1, 'tool', 2, 1, '', 'ranked'), (3, 2, 'speech', 1, 1, '', 'ranks');
-             INSERT INTO piece (id, text, kind, at, body) VALUES (4, 3, 'note', 1, 'rank rank rank');
-             INSERT INTO note (piece, id, revision) VALUES (4, 'mem_1', zeroblob(32));",
+             INSERT INTO reading (id, root, path, parent, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader, tag, conversation, title, model, role, started, ended, turns) VALUES
+               (1, 1, '/a', NULL, 1, 1, 1, 1, 1, x'', 1, 1, 3, '', x'01', 'a', 'Café', '', '', 1, 1, 2), (2, 1, '/b', NULL, 1, 2, 1, 1, 1, x'', 1, 1, 2, '', x'02', 'b', NULL, '', '', 1, 1, 1);
+             INSERT INTO reading (id, owner, path, disk, file, size, modified, at, ends, is_end, has_text, pieces, reader) VALUES (3, x'aa', '/n', 1, 3, 1, 1, 1, x'', 1, 1, 2, '');
+             -- (its reading, its place in that, and its kind: speech, a call, a note)
+             INSERT INTO piece (id, turn, at, title, body) VALUES (1 << 20, 0, 1, 'Café', ''), (1 << 20 | 4, 1, 1, '', 'ranking pages'), (1 << 20 | 9, 2, 1, '', 'ranked'), (2 << 20 | 4, 1, 1, '', 'ranks');
+             INSERT INTO piece (id, at, body) VALUES (3 << 20 | 6, 1, 'rank rank rank');
+             INSERT INTO note (piece, id, revision) VALUES (3 << 20 | 6, 'mem_1', zeroblob(32));",
         )
         .unwrap();
     let found = |index: &Connection, words: &str| -> Vec<i64> {
         let mut statement = index.prepare("SELECT piece.id FROM words JOIN piece ON piece.id = words.rowid WHERE words MATCH ?1 ORDER BY bm25(words), piece.id").unwrap();
         statement.query_map([words], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
     };
+    let of = |reading: i64, low: i64| reading << 20 | low;
     // by its stem, the best first, and without its accent
-    assert_eq!(found(&index, "rank")[0], 4);
-    assert_eq!((found(&index, "rank").len(), found(&index, "cafe")), (4, vec![1]));
+    assert_eq!(found(&index, "rank")[0], of(3, 6));
+    assert_eq!((found(&index, "rank").len(), found(&index, "cafe")), (4, vec![of(1, 0)]));
     refused(
         &mut index,
         &[
-            // it is a chat's with its turn, or it isn't
-            "INSERT INTO piece (text, kind, at, body) VALUES (1, 'speech', 1, '')",
-            "INSERT INTO piece (text, kind, at, body) VALUES (1, 'tool', 1, '')",
-            "INSERT INTO piece (text, kind, turn, at, body) VALUES (3, 'note', 1, 1, '')",
-            "INSERT INTO piece (text, kind, turn, at, body) VALUES (3, 'skill', 1, 1, '')",
-            "INSERT INTO piece (text, kind, at, body) VALUES (3, 'diary', 1, '')",
-            "INSERT INTO piece (text, kind, at, body) VALUES (9, 'note', 1, '')",
-            // a chat has one text, and nobody else has that
-            "INSERT INTO text (chat) VALUES (x'01')",
-            "INSERT INTO text (chat) VALUES (x'09')",
-            "INSERT INTO text (chat, owner) VALUES (NULL, x'aa'), (x'01', x'aa')",
-            "UPDATE text SET source = 3 WHERE id = 1",
-            "INSERT INTO text (source) VALUES (3)",
-            // how far a file was read is known with how it was then
-            "UPDATE source SET read_to = 5 WHERE id = 1",
-            "UPDATE source SET reader = 'x' WHERE id = 1",
-            "UPDATE source SET root = NULL WHERE id = 1",
-            "UPDATE source SET state = 'lost' WHERE id = 1",
-            "INSERT INTO source (path, disk, file, size, modified) VALUES ('/n', 1, 4, 1, 1)",
-            "UPDATE chat SET title = ''",
-            "UPDATE chat SET source = 1",
+            // it is a chat's, or somebody's notes
+            "UPDATE reading SET root = NULL WHERE id = 1",
+            "UPDATE reading SET owner = x'aa' WHERE id = 1",
+            "UPDATE reading SET tag = x'03', conversation = 'n', model = '', role = '', started = 1, ended = 1, turns = 1 WHERE id = 3",
+            // what isn't proved has no name, and what is has all that a list says of it
+            "UPDATE reading SET tag = NULL WHERE id = 1",
+            "UPDATE reading SET ended = NULL WHERE id = 1",
+            "UPDATE reading SET title = ''",
+            // a helper is only on the lists
+            "UPDATE reading SET parent = '/a' WHERE id = 2",
+            // one for a file, and none has half of its text
+            "UPDATE reading SET path = '/a' WHERE id = 2",
+            "UPDATE reading SET has_text = 2 WHERE id = 1",
             "INSERT INTO note (piece, id, revision) VALUES (9, 'mem_1', zeroblob(32))",
         ],
     );
-    index.execute("UPDATE piece SET body = 'other' WHERE id = 4", []).unwrap();
-    assert_eq!((found(&index, "rank").len(), found(&index, "other")), (3, vec![4]));
-    // the text of a file that is gone is nobody's from then on, and all of it goes with that
-    index.execute("DELETE FROM source WHERE id IN (1, 3)", []).unwrap();
-    assert_eq!((number(&index, "SELECT count(*) FROM text WHERE chat IS NULL AND source IS NULL"), number(&index, "SELECT count(*) FROM chat")), (2, 1));
-    index.execute("DELETE FROM text WHERE chat IS NULL AND source IS NULL", []).unwrap();
-    assert_eq!((found(&index, "rank"), found(&index, "cafe"), found(&index, "other")), (vec![3], vec![], vec![]));
+    index.execute("UPDATE piece SET body = 'other' WHERE id = 3 << 20 | 6", []).unwrap();
+    assert_eq!((found(&index, "rank").len(), found(&index, "other")), (3, vec![of(3, 6)]));
+    // what a reading had is to be deleted once it goes, or its text does; and a chat is there as long as its folder is
+    index.execute("DELETE FROM reading WHERE id = 3", []).unwrap();
+    index.execute("UPDATE reading SET has_text = 0 WHERE id = 1", []).unwrap();
+    assert_eq!((number(&index, "SELECT count(*) FROM gone WHERE reading IN (1, 3)"), number(&index, "SELECT count(*) FROM chat")), (2, 2));
+    index.execute("DELETE FROM piece WHERE id >> 20 IN (SELECT reading FROM gone)", []).unwrap();
+    assert_eq!((found(&index, "rank"), found(&index, "cafe"), found(&index, "other")), (vec![of(2, 4)], vec![], vec![]));
     assert_eq!(number(&index, "SELECT count(*) FROM note"), 0);
+    index.execute("DELETE FROM root", []).unwrap();
+    assert_eq!(number(&index, "SELECT count(*) FROM chat"), 0);
     // (it compares the words with the pieces)
     index.execute("INSERT INTO words (words, rank) VALUES ('integrity-check', 1)", []).unwrap();
     healthy(&index);

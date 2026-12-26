@@ -185,7 +185,7 @@ impl Desk {
                 Event::Said { link, bytes } => (link, What::Said(bytes)),
                 Event::Closed { link, by_them } => (link, What::Closed { by_them }),
                 Event::Room { link } => (link, What::Room),
-                Event::Done { .. } | Event::Holder(_) | Event::Deadline => unreachable!("not of a link"),
+                Event::Done { .. } | Event::Holder(_) | Event::OnDisk(_) | Event::Deadline => unreachable!("not of a link"),
             });
         }
         self.links.check();

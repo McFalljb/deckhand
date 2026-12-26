@@ -3,7 +3,7 @@
 pub mod files;
 pub mod git;
 
-use std::{any::Any, fmt::Debug, sync::Arc, time::Duration};
+use std::{any::Any, collections::BTreeSet, fmt::Debug, sync::Arc, time::Duration};
 
 use deckhand_files::save::Saved;
 use deckhand_holder_wire::{Moment, attach::Attached};
@@ -100,8 +100,19 @@ pub enum Event {
     },
     /// From the session holder.
     Holder(FromHolder),
+    /// Something may have changed in folders that are watched (`Watch`).
+    OnDisk(Where),
     /// It is `next_deadline`.
     Deadline,
+}
+
+/// Where something may have changed. It is a hint and never a fact, so it says no more than where to look again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Where {
+    /// Right in these folders, as they were named to [`Watch::watches`].
+    In(BTreeSet<Place>),
+    /// So much happened that nobody can say where.
+    Anywhere,
 }
 
 /// What the session holder says. Whoever has the link to it says `HELLO`, keeps its times and finds the end of each frame
@@ -251,6 +262,13 @@ pub trait Holder {
     /// later: `FromHolder::Attached` or `Room` comes.
     fn has_room(&self) -> bool;
 }
+/// Eyes on the user's folders.
+pub trait Watch {
+    /// These folders, and no others: what comes, goes or changes right in them is an [`Event::OnDisk`], which comes soon and not for each
+    /// change. So does one for each folder that wasn't watched before, once it is: whoever has looked there before that looks again. A folder
+    /// that can't be watched is no error; nothing is heard of it. It never waits.
+    fn watches(&mut self, folders: &BTreeSet<Place>);
+}
 pub trait Log {
     /// One line for the core's log. No secrets, no texts of the user's.
     fn note(&mut self, line: &str);
@@ -261,8 +279,8 @@ pub trait Log {
     /// look.
     fn leaves(&mut self, _: Effect, _: Option<RequestId>) {}
 }
-pub trait Io: Clock + Chance + Storage + MessageBus + Process + Holder + Log {}
-impl<T: Clock + Chance + Storage + MessageBus + Process + Holder + Log> Io for T {}
+pub trait Io: Clock + Chance + Storage + MessageBus + Process + Holder + Watch + Log {}
+impl<T: Clock + Chance + Storage + MessageBus + Process + Holder + Watch + Log> Io for T {}
 
 /// How much something does, and so what the store has to know before it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

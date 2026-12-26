@@ -8,13 +8,14 @@ pub mod store;
 pub mod workers;
 
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use deckhand_core::{
-    engine::io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage},
-    model::rows::Change,
+    engine::io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage, Watch},
+    model::{place::Place, rows::Change},
 };
 use deckhand_holder_wire::Moment;
 use deckhand_os::{
@@ -90,6 +91,10 @@ impl<B, H: HolderLink> Holder for World<B, H> {
     fn has_room(&self) -> bool {
         self.holder.has_room()
     }
+}
+impl<B, H> Watch for World<B, H> {
+    /// Nobody looks yet.
+    fn watches(&mut self, _: &BTreeSet<Place>) {}
 }
 impl<B, H> Log for World<B, H> {
     fn note(&mut self, line: &str) {

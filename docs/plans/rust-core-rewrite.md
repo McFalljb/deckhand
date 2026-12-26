@@ -228,7 +228,7 @@ window/                    its own workspace and Cargo.lock; uses protocol, trus
 
 ```rust
 pub enum Event { Opened, Said, Closed, Room, Done, Deadline }                   // of a link, a job, or the time
-pub trait Io: Clock + Chance + Storage + MessageBus + Process + Log {}           // engine/io.rs; nothing in it waits
+pub trait Io: Clock + Chance + Storage + MessageBus + Process + Watch + Log {}           // engine/io.rs; nothing in it waits
 
 pub struct Core { model: Model, io: Box<dyn Io>, waits: Waits, … }
 

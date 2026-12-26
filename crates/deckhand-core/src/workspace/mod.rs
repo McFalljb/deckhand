@@ -36,7 +36,12 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    engine::{Cx, Now, UnitNo, Warning, command::stubs, io::files::Id, links},
+    engine::{
+        Cx, Now, UnitNo, Warning,
+        command::stubs,
+        io::{Where, files::Id},
+        links,
+    },
     model::{self, Domain, Model, place::Place, rows::state},
     views::See,
 };
@@ -276,6 +281,12 @@ pub fn glance(cx: &mut Cx<'_>) {
 /// Something changed at this place on the disk. It is only a hint: what is said of it is looked at again when somebody asks.
 pub fn changed(cx: &mut Cx<'_>, place: &Place) {
     checkouts::changed(cx, place);
+}
+/// The same from whoever watches the folders that somebody shows.
+pub fn on_disk(cx: &mut Cx<'_>, place: &Where) {
+    if let Where::In(folders) = place {
+        folders.iter().for_each(|folder| changed(cx, folder));
+    }
 }
 /// What git said of this checkout, and of no other one that has its place meanwhile. It counts for as long as it is that one.
 pub fn git_says(cx: &mut Cx<'_>, of: &OneCheckout, says: GitSays) {

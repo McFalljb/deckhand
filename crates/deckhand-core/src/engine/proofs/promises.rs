@@ -904,7 +904,7 @@ fn a_question_says_what_its_reader_may_answer() {
     let [window, browser, _, agent, _, script, .., plugin] = &everybody()[..] else { panic!() };
     let mut desks = Desks::new();
     let mut all: Vec<_> = [window, browser, &a_paired("dev_2"), agent, script, plugin].map(|who| desks.comes(who)).into();
-    let views = [ViewName::Confirmations].map(|view| Selector::View(deckhand_protocol::view::OneView { view }));
+    let views = [ViewName::Confirmations].map(|view| deckhand_protocol::view::Selector::View(deckhand_protocol::view::OneView { view }));
     for it in &mut all {
         let said = desks.says(it.link, write(&ClientMessage::ViewSubscribe(ViewSubscribe { views: views.clone().into() })));
         said.into_iter().for_each(|message| _ = sees(it, message));
@@ -959,7 +959,7 @@ fn every_command_that_waits_for_a_yes_is_named_to_whoever_reads_it() {
     let [window, .., agent, script, _, _, plugin] = &everybody()[..] else { panic!() };
     let mut desks = Desks::new();
     let mut askers = [window, agent, script, plugin].map(|who| desks.comes(who));
-    let views = vec![Selector::View(deckhand_protocol::view::OneView { view: ViewName::Confirmations })];
+    let views = vec![deckhand_protocol::view::Selector::View(deckhand_protocol::view::OneView { view: ViewName::Confirmations })];
     let said = desks.says(askers[0].link, write(&ClientMessage::ViewSubscribe(ViewSubscribe { views })));
     said.into_iter().for_each(|message| _ = sees(&mut askers[0], message));
     let (mut never, mut of_a_machine) = (vec![], vec![]);

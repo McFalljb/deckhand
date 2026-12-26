@@ -14,8 +14,7 @@ mod judge;
 use std::{
     ffi::{CString, OsStr},
     fs::File,
-    io,
-    mem::{self, ManuallyDrop},
+    io, mem,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::ffi::OsStrExt,
@@ -23,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use deckhand_files::sqlite::rows;
@@ -72,12 +71,12 @@ pub fn handed_on(data: &Path) -> Option<(File, Option<OwnedFd>)> {
 
 /// For a core that has its lock and has begun nothing else. If another version is on trial, this process becomes that, and this
 /// never comes back. If it does, this core serves. An error: it was counted, and this process couldn't become it. That is a death
-/// like any other, so this one ends.
-pub fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) -> Result<(), String> {
-    let choice = Cores::of(data).choice().ok().flatten();
-    let Some(choice) = choice.filter(|choice| versions::that_is_this(data).as_ref() == Some(&choice.current)) else { return Ok(()) };
-    let Some(version) = choice.on_trial() else { return Ok(()) };
-    let Not { why, costs } = match comes(system, run, data, version) {
+/// like any other, so this one ends. What is left of the time to wait for a holder ([`FIRST`]).
+pub fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) -> Result<Duration, String> {
+    let mut left = FIRST;
+    let choice = Cores::of(data).choice().ok().flatten().filter(|choice| versions::that_is_this(data).as_ref() == Some(&choice.current));
+    let Some((choice, version)) = choice.as_ref().and_then(|choice| Some((choice, choice.on_trial()?))) else { return Ok(left) };
+    let Not { why, costs } = match comes(system, run, data, version, &mut left) {
         Ok((words, link)) => {
             let error = becomes(&words, lock, link, system.trial.answers_within);
             return Err(format!("version {version} is on trial, but can't be started: {error}"));
@@ -89,12 +88,12 @@ pub fn gives_its_place(system: &System, run: &Path, data: &Path, lock: &File) ->
     if let Some(Err(why)) = costs.map(|step| trial::does(data, version, step)) {
         logs::say(&format!("that can't be written down, so it is tried again: {why}"));
     }
-    Ok(())
+    Ok(left)
 }
 
 /// Whether that version can take this one's place. If so, the holder watches and it is counted, and there is no way back from
 /// that: its program and what that is told, and the link to the holder.
-fn comes(system: &System, run: &Path, data: &Path, version: &str) -> Result<(Vec<CString>, Option<RawFd>), Not> {
+fn comes(system: &System, run: &Path, data: &Path, version: &str, left: &mut Duration) -> Result<(Vec<CString>, Option<RawFd>), Not> {
     let cores = Cores::of(data);
     let about = ask(&cores, version, SAYS_WITHIN)?;
     if about.store != rows::STEPS {
@@ -106,11 +105,12 @@ fn comes(system: &System, run: &Path, data: &Path, version: &str) -> Result<(Vec
 
     // From here on a word to end waits: for the one that comes, which gives its chance back, or until it is clear that none does
     TO_END.into_iter().for_each(process::hold_back);
-    // The holder is told the name of the program that comes, so what another one did doesn't count against it. (The link stays open
-    // for as long as this process lives, also if this core serves then: the holder would take its end for a crash)
+    // The holder is told the name of the program that comes, so what another one did doesn't count against it
     let links = Links::new().map_err(|e| e.to_string())?;
-    let link = ManuallyDrop::new(holder::Link::new(looks(system.clone(), run.into(), data.into(), None), &links, program.to_str().map(str::to_owned)));
-    let there = link.watches_the_next(FIRST);
+    let link = holder::Link::new(looks(system.clone(), run.into(), data.into(), None), &links, program.to_str().map(str::to_owned));
+    let begins = Instant::now();
+    let there = link.watches_the_next(*left);
+    *left = left.saturating_sub(begins.elapsed());
     link.notes().iter().for_each(|line| logs::say(line));
     let there = there?;
     match there {
@@ -121,9 +121,7 @@ fn comes(system: &System, run: &Path, data: &Path, version: &str) -> Result<(Vec
         None => logs::say("there is no session holder that could watch over the next core"),
         Some(_) => {}
     }
-    if !trial::does(data, version, Step::Starts)? {
-        return Err(Not::from(String::from("something else was chosen just now")));
-    }
+    trial::counts(data, version)?;
     Ok((words, there.map(|(link, _)| link)))
 }
 
@@ -161,7 +159,9 @@ impl Trial {
     /// alarm goes with that, which ends as soon as somebody is there to judge.
     pub fn begins(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<Option<Self>, String> {
         let on_trial = || Cores::of(data).choice().ok()??.trial.map(|trial| trial.version);
-        let Some(version) = versions::that_is_this(data).filter(|version| goes_on || on_trial().as_ref() == Some(version)) else { return Ok(None) };
+        let Some(version) = versions::that_is_this(data).filter(|version| goes_on || on_trial().as_ref() == Some(version)) else {
+            return if goes_on { Err("nobody can say whether this version works: it isn't installed".into()) } else { Ok(None) };
+        };
         let trial = Self(Arc::new(Its { data: data.into(), version, is_over: Mutex::default() }));
         let (watches, limits, socket) = (trial.clone(), system.trial, run_v2(run).join(CORE_SOCKET));
         thread::Builder::new().name("trial".into()).spawn(move || watches.watches(&socket, limits)).map_err(|e| format!("there can be no more threads: {e}"))?;

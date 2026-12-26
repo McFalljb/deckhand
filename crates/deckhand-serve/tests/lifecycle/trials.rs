@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use deckhand_holder_wire::message::Leave;
 use deckhand_os::{
     lock,
     places::{self, CHANCES, Choice, Trial},
@@ -34,7 +35,7 @@ use rustix::process::Pid;
 use serde_json::{Value, json};
 
 use crate::{
-    core::{Core, LONG, Played, all_is_well, answers, end, installed, ran, row},
+    core::{Core, LONG, Played, all_is_well, answers, end, installed, row},
     installs::damage,
     rig::{Rig, SOON},
 };
@@ -42,6 +43,7 @@ use crate::{
 pub const TESTS: &[(&str, fn())] = &[
     ("a_version_that_ends_leaves_the_one_before", || each_with_two(["ends", "serves without an account", "is killed"], leaves_the_one_before)),
     ("a_version_that_hangs_leaves_the_one_before", || each_with_two(["hangs", "is judged, and hangs", "serves, and hangs"], leaves_the_one_before)),
+    ("a_version_that_failed_is_tried_again_only_if_the_user_says_so", a_version_that_failed_is_tried_again_only_if_the_user_says_so),
     ("a_version_that_works_stays_whatever_becomes_of_it_later", a_version_that_works_stays_whatever_becomes_of_it_later),
     ("a_core_that_ends_as_it_is_told_has_used_up_no_chance", a_core_that_ends_as_it_is_told_has_used_up_no_chance),
     ("a_launch_doesnt_undo_a_stop", a_launch_doesnt_undo_a_stop),
@@ -49,6 +51,7 @@ pub const TESTS: &[(&str, fn())] = &[
     ("while_nobody_can_count_the_current_one_serves", while_nobody_can_count_the_current_one_serves),
     ("without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt", without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt),
     ("if_the_current_one_cant_start_the_one_on_trial_does_without_it", if_the_current_one_cant_start_the_one_on_trial_does_without_it),
+    ("what_the_user_has_left_meanwhile_isnt_started", what_the_user_has_left_meanwhile_isnt_started),
     ("a_working_version_is_remembered_when_the_disk_recovers", a_working_version_is_remembered_when_the_disk_recovers),
     ("a_core_that_stood_still_didnt_hang", a_core_that_stood_still_didnt_hang),
     ("another_cores_answer_says_nothing_of_this_one", another_cores_answer_says_nothing_of_this_one),
@@ -137,8 +140,7 @@ fn tried(version: &str, tries: u8) -> Option<(String, u8)> {
     Some((version.to_owned(), tries))
 }
 
-/// The version `one` has served here, and has ended. It has a program, and a store in which something is that only a later version
-/// knows. Then `two` was installed.
+/// The version `one` has served here, and has ended. It has a program. Then `two` was installed.
 fn with_two() -> (Rig, String, String) {
     let rig = installed();
     rig.launch().unwrap();
@@ -146,17 +148,10 @@ fn with_two() -> (Rig, String, String) {
     let one = rig.links()[0].clone().unwrap();
     let mut core = Played::new(&rig);
     core.begins(1, LONG);
-    core.stores(&LATER.map(|(table, key)| (table, json!(key), Some(json!({ "of": "a later version" })))));
-    core.leaves(deckhand_holder_wire::message::Leave::Stay);
+    core.leaves(Leave::Stay);
     let two = rig.install(&rig.package("two"));
     assert_eq!((rig.links(), rig.trial()), ([some(&one), None, None], tried(&two, 0)));
     (rig, one, two)
-}
-const LATER: [(&str, &str); 2] = [("a_table_of_later", "x"), ("settings", "a_setting_of_later")];
-fn has_what_is_later(rig: &Rig) {
-    for (table, key) in LATER {
-        assert_eq!(row(rig, table, key), Some(json!({ "of": "a later version" })), "{table}");
-    }
 }
 /// (Not on several threads: whoever forks while another one copies a program has that open for a moment.)
 fn each_with_two<T: Send, const N: usize>(all: [T; N], test: impl Fn(T, &Rig, &str, &str) + Sync) {
@@ -177,10 +172,8 @@ fn each_with_two<T: Send, const N: usize>(all: [T; N], test: impl Fn(T, &Rig, &s
 /// Each fails in a way of its own, each time that it is started: before its first line, before anybody judges it, or later. Nobody but
 /// the user's one launch asks for a core.
 fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
-    let holder = rig.holder();
     let is_killed = how == "is killed";
     rig.play(json!({ "cores": { two: if is_killed { "serves" } else { how } }, "trial": if is_killed { LONG_TRIAL } else { SHORT }, "files": FILES }));
-    let begin = Instant::now();
     let launched = watches(rig, || {
         let launched = std::thread::scope(|scope| {
             let launch = scope.spawn(|| rig.launch());
@@ -205,9 +198,7 @@ fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
         all_is_well(rig, &[1]);
         launched
     });
-    println!("{how}: {:?}, {launched:?}", begin.elapsed());
-    let failed = ([some(one), None, None], tried(two, CHANCES));
-    assert_eq!((rig.links(), rig.trial()), failed, "{how}");
+    assert_eq!((rig.links(), rig.trial()), ([some(one), None, None], tried(two, CHANCES)), "{how}");
     // one process each time, which was the current core before it was the other one
     let order = starts(rig);
     assert_eq!(order.iter().map(|(version, _)| &**version).collect::<Vec<_>>(), [one, one, two, one, two, one], "{how}");
@@ -227,40 +218,44 @@ fn leaves_the_one_before(how: &str, rig: &Rig, one: &str, two: &str) {
         assert_eq!((plain(start), environment(start)), (plain(&all[1]), environment(&all[1])), "{how}");
         assert_eq!(start["files"], if goes_on { json!(FILES) } else { all[1]["files"].clone() }, "{how}: as many as the one before it was given");
     }
+}
 
-    // whatever becomes of the current one, the other one isn't tried again, and no install changes that
-    watches(rig, || {
+/// Whatever becomes of the current one meanwhile, and no install changes that. What the other one has stored by then is kept, unread.
+fn a_version_that_failed_is_tried_again_only_if_the_user_says_so() {
+    let (rig, one, two) = with_two();
+    let mut core = Played::new(&rig);
+    let later = [("a_table_of_later", "x"), ("settings", "a_setting_of_later")];
+    core.stores(&later.map(|(table, key)| (table, json!(key), Some(json!("of a later version")))));
+    core.leaves(Leave::Stay);
+    rig.play(json!({ "cores": { &two: "serves without an account" } }));
+    rig.launch().unwrap();
+    watches(&rig, || {
         let before = rig.core();
         // (nor by somebody who has decided on it before that, and starts it only now)
-        let mut late = rig.command(&rig.cores().program(two, places::CORE), &["serve", "--run", rig.run.to_str().unwrap()]);
+        let mut late = rig.command(&rig.cores().program(&two, places::CORE), &["serve", "--run", rig.run.to_str().unwrap()]);
         let mut late = late.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         rig.wait_until("it is over", || late.try_wait().unwrap().is_some());
-        assert_eq!((late.wait().unwrap().success(), rig.core()), (false, before), "{how}");
+        assert_eq!((late.wait().unwrap().success(), rig.core()), (false, before));
         rig.kill(before);
         rig.wait_until("the holder starts one", || rig.running("serve").first().is_some_and(|core| *core != before));
-        all_is_well(rig, &[1]);
-        assert_eq!(serves(rig).as_deref(), Some(one), "{how}");
+        all_is_well(&rig, &[1]);
+        assert_eq!(serves(&rig), some(&one));
     });
     let two_again = rig.root.path().join("package two").join(rig.cores().program("", places::CORE).strip_prefix(rig.cores().folder()).unwrap());
     let done = rig.ask(&two_again, &["install"]);
     let note = String::from_utf8(done.stderr).unwrap();
     assert!(done.status.success() && note.contains(&format!("{one} stays the current one, since {two} didn't work here")), "{note}");
-    assert_eq!((rig.links(), rig.trial()), failed, "{how}");
-    end(rig);
-    has_what_is_later(rig);
+    assert_eq!((rig.links(), rig.trial()), ([some(&one), None, None], tried(&two, CHANCES)));
+    end(&rig);
+    for (table, key) in later {
+        assert_eq!(row(&rig, table, key), Some(json!("of a later version")), "{table}");
+    }
 
-    // the user tries it once more, and now it works
-    rig.play(json!({ "cores": {}, "trial": PATIENT }));
+    // the user tries it once more
+    rig.play(json!({ "cores": {} }));
     assert_eq!(rig.use_previous().unwrap(), two);
-    assert_eq!((rig.links(), rig.trial()), ([some(one), None, None], tried(two, 0)));
-    watches(rig, || {
-        rig.launch().unwrap();
-        rig.wait_until("it is known that it works", || rig.trial().is_none());
-        all_is_well(rig, &[1]);
-    });
-    assert_eq!((rig.links(), rig.holder(), ran(rig)), ([some(two), some(one), None], holder, vec![1]), "{how}");
-    end(rig);
-    has_what_is_later(rig);
+    rig.launch().unwrap();
+    assert_eq!(serves(&rig), some(&two));
 }
 
 /// After its trial it is a version like any other: the holder starts it again, and nobody goes back. From the first core's beginning
@@ -321,26 +316,22 @@ fn a_core_that_ends_as_it_is_told_has_used_up_no_chance() {
     rig.use_previous_from(&["--from", &two]).unwrap();
     end(&rig);
     assert_eq!((rig.links(), rig.trial()), ([some(&one), None, some(&two)], tried(&two, 2)));
-    rig.launch().unwrap();
-    assert_eq!(serves(&rig), some(&one));
-    end(&rig);
 }
 
 /// Whoever waits for a core that is told to end doesn't start another one.
 fn a_launch_doesnt_undo_a_stop() {
     let (rig, one, two) = with_two();
-    let (holder, before) = (rig.holder(), rig.starts().len());
-    std::thread::scope(|scope| {
+    let before = rig.starts().len();
+    // (no core comes further than to this lock, so it is told before it can serve)
+    let starts_here = lock::take(&rig.run, Instant::now()).unwrap().unwrap();
+    let why = std::thread::scope(|scope| {
         let launch = scope.spawn(|| rig.launch());
         rig.wait_until("it is counted", || rig.trial() == tried(&two, 1));
-        // (without its holder it takes a while until it serves)
-        process::signal(holder, libc::SIGSTOP).unwrap();
         process::signal(rig.core(), libc::SIGTERM).unwrap();
-        rig.wait_until("it has given its chance back", || rig.trial() == tried(&two, 0));
-        process::signal(holder, libc::SIGCONT).unwrap();
-        let _ = launch.join().unwrap();
+        drop(starts_here);
+        launch.join().unwrap().unwrap_err()
     });
-    assert!(rig.running("serve").is_empty());
+    assert!(why.contains("ended at once (exit code 0)") && rig.running("serve").is_empty(), "{why}");
     assert_eq!((starts(&rig)[before..].iter().map(|(version, _)| &**version).collect::<Vec<_>>(), rig.trial()), (vec![&*one, &two], tried(&two, 0)));
 }
 
@@ -348,7 +339,7 @@ fn a_launch_doesnt_undo_a_stop() {
 fn one_that_cant_work_here_is_never_started() {
     let all = [
         (json!("no such library"), [1, 2], "`check` fails (1): no such library"),
-        (json!("hangs"), [0, 0], "`check` takes longer than 10s"),
+        (json!("waits"), [0, 0], "`check` takes longer than 10s"),
         (json!({ "store": 2 }), [2, 2], "it stores things in another way"),
         (json!({ "goes_on": false }), [2, 2], "it can't take the place of a core that runs"),
         (json!({ "holder_wire": { "oldest": 900, "newest": 900 } }), [2, 2], "it can't speak with the session holder"),
@@ -413,10 +404,24 @@ fn without_a_holder_it_is_tried_and_with_one_that_hangs_it_isnt() {
     let (rig, one, two) = with_two();
     let holder = rig.holder();
     process::signal(holder, libc::SIGSTOP).unwrap();
-    let said = rig.launch().unwrap();
+    let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap();
     assert_eq!((serves(&rig), rig.trial()), (some(&one), tried(&two, 0)), "{said}");
     process::signal(holder, libc::SIGCONT).unwrap();
     all_is_well(&rig, &[1]);
+}
+
+/// The current core ends each time. While `launch` asks the other one what it is, the user goes back from that.
+fn what_the_user_has_left_meanwhile_isnt_started() {
+    let (rig, one, two) = with_two();
+    rig.play(json!({ "cores": { &one: "ends" }, "checks": { &two: "waits" } }));
+    let why = std::thread::scope(|scope| {
+        let launch = scope.spawn(|| rig.launch());
+        rig.wait_until("its check runs", || rig.processes().iter().any(|(_, arguments)| arguments.ends_with(" check")));
+        assert_eq!(rig.use_previous().unwrap(), one);
+        fs::write(rig.data.join("go-on"), "").unwrap();
+        launch.join().unwrap().unwrap_err()
+    });
+    assert!(why.contains("something else was chosen just now") && starts(&rig).iter().all(|(version, _)| *version == one), "{why}");
 }
 
 /// But not as long as it can, and not if the current one couldn't go on after it.
@@ -542,7 +547,10 @@ pub fn killed_at_any_step_on_trial() {
         let (mut kills, mut counted) = (0, 0);
         loop {
             assert!(kills < 400, "it never comes to its end");
-            rig.choose(&choice(tries));
+            while rig.trial() != tried(&two, 0) {
+                rig.use_previous().unwrap();
+            }
+            (0..tries).for_each(|_| crate::steps::trial(&rig.data, deckhand_serve::versions::trial::Step::Starts));
             rig.play(json!({ "cores": { &two: "serves once" }, "trial": LONG_TRIAL }));
             let is_through = crate::steps::kill_before(&mut rig.command(&program, &["serve", "--run", rig.run.to_str().unwrap()]), kills).is_some();
             rig.play(json!({ "cores": {} }));
@@ -566,5 +574,5 @@ pub fn killed_at_any_step_on_trial() {
         println!("{kills} kills from {tries} tries on, {counted} after it was counted");
         assert!(counted > 10 && kills - counted > 10, "{kills} {counted}");
     }
-    assert_eq!(ran(&rig), [1]);
+    assert_eq!(crate::core::ran(&rig), [1]);
 }

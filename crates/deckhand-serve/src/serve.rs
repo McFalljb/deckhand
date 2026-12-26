@@ -68,9 +68,7 @@ pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<
     };
     let _ = fd::keep_inherited(); // without the list of what is open, whoever is started lets go of it by itself
     logs::mistakes_say_where();
-    if !goes_on {
-        handover::gives_its_place(system, run, data, &lock)?;
-    }
+    let waits = if goes_on { holder::FIRST } else { handover::gives_its_place(system, run, data, &lock)? };
     let trial = Trial::begins(system, run, data, goes_on)?;
     let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
     link::serve(run, lock, |links| {
@@ -80,7 +78,7 @@ pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<
         let mut store = Store::of(data);
         let found = store.load()?;
         let holder = holder::Link::new(holder::looks(system.clone(), run.into(), data.into(), files), links, to_watch(data));
-        let marked = match holder.first(holder::FIRST, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
+        let marked = match holder.first(waits, was_told_to_end, |most, want| links.wait(most, want)).map_err(|e| format!("nothing can be waited for: {e}"))? {
             First::Goes(marked) => marked,
             First::Reserved => {
                 ends_well();

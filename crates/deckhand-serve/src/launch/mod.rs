@@ -30,10 +30,7 @@ use deckhand_os::{lock, machine, places, process};
 use deckhand_trust::secframework::NotForked;
 use rustix::process::Pid;
 
-use crate::versions::{
-    self,
-    trial::{self, Step},
-};
+use crate::versions::{self, trial};
 pub use answers::Found;
 use system::{Manager, System};
 
@@ -195,18 +192,19 @@ impl Launch<'_> {
                         let now = self.trial();
                         // If it was counted meanwhile, that was the one on trial, and the current one is as good as before
                         let was_on_trial = now != trial;
-                        own_ends += u8::from(!was_on_trial);
+                        let so_often = if let Started::Unit = started { OWN_ENDS } else { 1 }; // (systemd has tried again and again by then)
+                        own_ends += if was_on_trial { 0 } else { so_often };
                         let is_last = part == Part::Holder || is_over || code == Some(0) || self.version.is_some();
-                        if is_last || !was_on_trial && now.is_none_or(|(_, tries)| tries == CHANCES) {
+                        if is_last || !was_on_trial && now.as_ref().is_none_or(|(_, tries)| *tries == CHANCES) {
                             return Err(ended);
                         }
+                        (trial, is_reaped) = (now, false); // (as it was before this start, which may count at once)
                         started = if own_ends < OWN_ENDS {
                             (self.say)(format!("{ended}. It is started again, since another version is on trial here"));
                             self.begin(part, &log)?
                         } else {
                             self.begin_the_one_on_trial(part, &log, ended)?
                         };
-                        (trial, is_reaped) = (self.trial(), false);
                     }
                     _ => {}
                 }
@@ -227,7 +225,7 @@ impl Launch<'_> {
                 // the other one may have ended since
                 there_is_one = lock::take(&locked, now)?.is_none();
                 if !there_is_one && !is_over {
-                    (started, is_reaped) = (self.begin(part, &log)?, false);
+                    (trial, started, is_reaped) = (self.trial(), self.begin(part, &log)?, false);
                 }
             }
             if is_over && there_is_one {
@@ -258,7 +256,7 @@ impl Launch<'_> {
             (Err(not), _) => Err(not.why),
             (Ok(_), Err(not)) if not.costs.is_none() => Err(format!("whether {current} could go on after it isn't known: {}", not.why)),
             (Ok(its), Ok(that)) if its.store != that.store => Err(format!("{current} couldn't read what it stores")),
-            _ => trial::does(self.data, &version, Step::Starts),
+            _ => trial::counts(self.data, &version),
         };
         if let Err(not) = is_fine {
             return Err(format!("{why}. Version {version} is on trial, and isn't started without it: {not}"));
@@ -372,12 +370,11 @@ impl Launch<'_> {
     /// An error: no such program runs.
     fn in_scope(&self, systemd_run: &Path, name: &str, program: &Path, arguments: &[&OsStr], log: &Path, until: Instant) -> Result<Pid, String> {
         let command: Vec<&OsStr> = std::iter::once(program.as_os_str()).chain(arguments.iter().copied()).collect();
-        let wanted = versions::file_number(program).ok_or_else(|| format!("{} isn't there", program.display()))?;
         let begins = log.metadata().map_or(0, |about| about.len());
         let pid = self.directly(systemd_run, &systemd::scope(name, &command)?, log).map_err(|e| format!("{}: {e}", systemd_run.display()))?;
-        // (right at the beginning it can still seem to be this very program, which can be the wanted one, too)
+        // (what this very program, the shell and systemd-run are told is something else. Any version is right: it can be on trial by now)
         let words = || std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        while process::program(pid) != Some(wanted) || words().split(|byte| *byte == 0).nth(1) != Some(arguments[0].as_bytes()) {
+        while words().split(|byte| *byte == 0).nth(1) != Some(arguments[0].as_bytes()) {
             if let Now::Ended { how, .. } = self.now(&Started::Child(pid)) {
                 return Err(format!("systemd-run ended ({how}){}", last_words(log, begins).map(|words| format!(": {words}")).unwrap_or_default()));
             }

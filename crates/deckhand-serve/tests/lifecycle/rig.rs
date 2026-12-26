@@ -9,7 +9,7 @@ use std::fmt::Write;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -17,7 +17,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use deckhand_os::places::{self, Choice, Cores};
+use deckhand_os::places::{self, Cores};
 use deckhand_os::process::{self, Life};
 use deckhand_os::sock;
 use deckhand_serve::versions::trial::{Step, does};
@@ -174,19 +174,6 @@ impl Rig {
             assert!(does(&self.data, &version, Step::Works).unwrap());
         }
         assert_eq!(self.trial(), None);
-    }
-    /// Has this chosen, as whoever writes the links by hand.
-    pub fn choose(&self, choice: &Choice) {
-        let folder = self.cores().folder().to_owned();
-        let mut digits = [0; 8];
-        deckhand_os::machine::random(&mut digits);
-        let name = format!("{}{:016x}", places::CHOICE, u64::from_ne_bytes(digits));
-        fs::create_dir(folder.join(&name)).unwrap();
-        for (link, version) in choice.links().into_iter().filter_map(|(link, version)| Some((link, version?))) {
-            symlink(format!("../{version}"), folder.join(&name).join(link)).unwrap();
-        }
-        symlink(&name, folder.join("new")).unwrap();
-        fs::rename(folder.join("new"), folder.join(places::CHOSEN)).unwrap();
     }
     /// Asks for the way back, and gets the version that is started then.
     pub fn use_previous(&self) -> Result<String, String> {

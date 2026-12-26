@@ -51,8 +51,7 @@ pub struct Installed {
     pub notes: Vec<String>,
 }
 
-/// Installs the core that `program` belongs to, and chooses it ([`after_install`]). Nothing is started, stopped or
-/// removed.
+/// Installs the core that `program` belongs to, and chooses it ([`after_install`]). Nothing is started, stopped or removed.
 ///
 /// **Ended at any point, or run twice at once, it leaves everything as it was or as it is to be:** a folder has no name until it
 /// is whole, and what is chosen changes in one step ([`choose`]). What it leaves half done has a name of its own, and the next
@@ -67,7 +66,7 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
     let folder = cores.folder();
     let in_folder = |e: std::io::Error| format!("{}: {e}", folder.display());
     cores.make()?;
-    let _alone = alone(&cores, Instant::now() + LOCK_WAIT)?.ok_or(STILL_AT_IT)?;
+    let alone = alone(&cores, Instant::now() + LOCK_WAIT)?.ok_or(STILL_AT_IT)?;
 
     let from = program.parent().unwrap_or(program).display();
     let files = programs::list(&parts, LIMITS, Of::Deckhand).map_err(|why| format!("{from} can't be installed: {why}"))?;
@@ -92,6 +91,7 @@ pub fn install(system: &System, data: &Path, program: &Path) -> Result<Installed
     } else if !is_there {
         programs::keep(folder).map_err(in_folder)?;
     }
+    drop(alone); // (what follows is the same for every version, and systemd may take its time)
 
     let own_home = system.home_of(data);
     if let Some(home) = own_home.filter(|home| places::has_two_data_folders(home)) {
@@ -150,9 +150,8 @@ fn alone(cores: &Cores, until: Instant) -> Result<Option<File>, String> {
 /// Makes this the choice, in one step: before it, and after a crash or a power cut, all of the old one counts. When this comes
 /// back, the disk has the new one.
 fn choose(cores: &Cores, choice: &Choice) -> std::io::Result<()> {
-    if cfg!(debug_assertions) {
-        choice.check(); // (what somebody else has written there by hand is no reason to end)
-    }
+    #[cfg(debug_assertions)] // (what somebody else has written there by hand is no reason to end)
+    choice.check();
     let links: Vec<_> = choice.links().into_iter().filter_map(|(name, version)| Some((name, format!("../{}", version?)))).collect();
     let new = programs::links(cores.folder(), places::CHOICE, &links)?;
     programs::switch(&cores.folder().join(places::CHOSEN), new.as_ref())?;
@@ -230,10 +229,7 @@ fn after_use_previous(before: &Choice, from: Option<&str>) -> Result<Choice, Str
             let previous = previous.ok_or_else(|| format!("there is no other core than {current} to go back to"))?;
             Ok(Choice { current: previous, previous: Some(current.clone()), turned_away: Some(current), trial: None })
         }
-        _ => {
-            let beside = before.on_trial().map(|version| format!(", and {version} is on trial beside it")).unwrap_or_default();
-            Err(format!("something else was chosen meanwhile: version {current} is the current one{beside}"))
-        }
+        _ => Err(format!("something else was chosen meanwhile: version {current} is the current one")),
     }
 }
 
@@ -299,6 +295,6 @@ pub(crate) fn that_runs(cores: &Cores, process: Pid) -> Option<String> {
 }
 
 /// The device and the number of a file, as `deckhand_os::process::program` says them of a process.
-pub(crate) fn file_number(path: &Path) -> Option<(u64, u64)> {
+fn file_number(path: &Path) -> Option<(u64, u64)> {
     path.metadata().ok().map(|about| (about.dev(), about.ino()))
 }

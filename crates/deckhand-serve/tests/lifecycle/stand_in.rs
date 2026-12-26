@@ -181,9 +181,10 @@ fn check() -> ExitCode {
             println!("{about}");
             ExitCode::SUCCESS
         }
-        Value::String(how) if how == "hangs" => loop {
-            std::thread::sleep(crate::rig::SOON);
-        },
+        Value::String(how) if how == "waits" => {
+            crate::rig::wait_for(&data.unwrap().join("go-on"));
+            obey(&Wish::Check, &System::here())
+        }
         Value::String(why) => {
             eprintln!("{why}");
             ExitCode::FAILURE
@@ -258,7 +259,6 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
 /// - `serves once`: it is told to end as soon as it answers.
 /// - `serves without an account`: it says itself why it can't go on.
 /// - `serves, and hangs`, once somebody can come in: to it, and not to another one.
-/// - `serves for N ms`: then it is killed.
 fn serve_really(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     let how = how(data);
     // so many it may open at its beginning, and the core has that raised
@@ -270,28 +270,23 @@ fn serve_really(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     let socket = places::run_v2(run).join(places::CORE_SOCKET);
     // SAFETY: a system call without conditions.
     let first = unsafe { libc::pthread_self() } as usize;
-    if how == "serves once" || how == "serves, and hangs" || how.starts_with("serves for ") {
+    if how == "serves once" || how == "serves, and hangs" {
         std::thread::spawn(move || {
             // (one that is started beside another core never serves, and nothing goes wrong with it)
             let is_this_one = |link: OwnedFd| deckhand_trust::peer_read_token(link.as_raw_fd()).0.pid == rustix::process::getpid().as_raw_nonzero().get();
             while !sock::connect(&socket).is_ok_and(is_this_one) {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            if let Some(time) = how.strip_prefix("serves for ").and_then(|how| how.strip_suffix(" ms")) {
-                std::thread::sleep(Duration::from_millis(time.parse().unwrap()));
-            }
             // SAFETY: system calls without conditions; the first thread is there for as long as the process is.
             unsafe {
-                match &*how {
-                    "serves once" => libc::kill(libc::getpid(), libc::SIGTERM),
-                    "serves, and hangs" => {
-                        let hangs: extern "C" fn(libc::c_int) = hangs;
-                        libc::signal(libc::SIGUSR1, hangs as libc::sighandler_t);
-                        libc::pthread_kill(first as libc::pthread_t, libc::SIGUSR1)
-                    }
-                    _ => libc::kill(libc::getpid(), libc::SIGKILL),
-                };
-            }
+                if how == "serves once" {
+                    libc::kill(libc::getpid(), libc::SIGTERM)
+                } else {
+                    let hangs: extern "C" fn(libc::c_int) = hangs;
+                    libc::signal(libc::SIGUSR1, hangs as libc::sighandler_t);
+                    libc::pthread_kill(first as libc::pthread_t, libc::SIGUSR1)
+                }
+            };
         });
     }
     obey(&Wish::Serve { goes_on, run: run.into(), data: data.into() }, &system)

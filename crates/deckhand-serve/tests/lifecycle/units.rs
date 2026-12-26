@@ -28,6 +28,8 @@ pub const TESTS: &[(&str, fn())] = &[
     ("what_systemd_refuses_is_started_in_another_way", what_systemd_refuses_is_started_in_another_way),
     ("a_start_that_does_nothing_since_the_unit_still_ends_is_made_again", a_start_that_does_nothing_since_the_unit_still_ends_is_made_again),
     ("each_is_started_as_it_is_chosen_at_that_moment", each_is_started_as_it_is_chosen_at_that_moment),
+    ("a_core_in_a_scope_may_have_become_the_one_on_trial", a_core_in_a_scope_may_have_become_the_one_on_trial),
+    ("what_systemd_says_late_misleads_no_launch", what_systemd_says_late_misleads_no_launch),
     ("a_unit_that_cannot_be_read_holds_nobody_up", a_unit_that_cannot_be_read_holds_nobody_up),
     ("a_start_that_comes_late_is_no_second_one", a_start_that_comes_late_is_no_second_one),
     ("twenty_launches_at_once_start_one_of_each_however_slow_systemd_is", twenty_launches_at_once_start_one_of_each_however_slow_systemd_is),
@@ -65,8 +67,10 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
         ExitCode::FAILURE
     };
     let is = |name: &str, how: &str| orders[name].as_str() == Some(how);
-    // (`waits`: until the test has done what it has to do meanwhile, however long that takes)
-    let waits = is("unit", "waits") && !data.join("go-on").exists();
+    // `waits`: until the test has done what it has to do meanwhile, however long that takes. `tries again`: for 5 s after its first
+    // start, whatever ends then (the real one does that five times, 2 s apart)
+    let is_new = || data.join("tools/unit").metadata().and_then(|about| about.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(5)));
+    let waits = is("unit", "waits") && !data.join("go-on").exists() || is("unit", "tries again") && is_new();
     match (tool, words) {
         ("systemd-run", _) if is("scope", "fails") => fails("Failed to connect to bus: No medium found"),
         ("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--unit", _, "--", program, rest @ ..]) if is("scope", "is slow") => {
@@ -97,8 +101,13 @@ pub fn tool(tool: &str, data: &Path, words: &[&str]) -> ExitCode {
             ["show", ..] if is("unit", "starts and fails") => fails("Failed to connect to bus: No medium found"),
             // (as the real one: that is done if it runs, or seems to)
             ["start", _] => {
+                // (`is slow`: at the last try it says that this is done once that is counted)
+                let is_last = is("unit", "is slow") && data.join("v2/core/chosen/trial-1").exists();
                 if !waits && (!data.join("tools/unit").exists() || end_of_the_unit(data, is("unit", "notices late")).is_some()) {
                     start_the_unit(data);
+                }
+                if is_last {
+                    crate::rig::wait_for(&data.join("v2/core/chosen/trial-2"));
                 }
                 ExitCode::SUCCESS
             }
@@ -340,6 +349,36 @@ fn each_is_started_as_it_is_chosen_at_that_moment() {
         assert!(said.contains(&format!("started the core of version {core} (process {}", rig.core())), "{said}");
         let holder = fs::read_link(format!("/proc/{}/exe", rig.holder())).unwrap();
         assert_eq!(holder, rig.cores().program(core, places::HOLDER));
+    }
+}
+
+/// `launch` stands still meanwhile, so it sees it only as the other version.
+fn a_core_in_a_scope_may_have_become_the_one_on_trial() {
+    let rig = with_tools(Rig::new());
+    rig.install(&rig.package("one"));
+    let two = rig.install(&rig.package("two"));
+    rig.play(json!({ "core": "serves", "scope": "is slow" }));
+    let launch = rig.command(&rig.cores().program(places::CURRENT, places::CORE), &["launch"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let pid = Pid::from_child(&launch);
+    rig.wait_until("systemd-run has begun", || rig.data.join("tools/calls").exists());
+    process::signal(pid, libc::SIGSTOP).unwrap();
+    rig.wait_until("the one on trial serves", || crate::core::answers(&rig));
+    let core = rig.core();
+    process::signal(pid, libc::SIGCONT).unwrap();
+    let said = said(launch.wait_with_output().unwrap()).unwrap();
+    assert!(!said.contains("started directly"), "{said}");
+    assert_eq!((rig.core(), rig.trial()), (core, Some((two, 1))));
+}
+
+/// It says that the unit is started when the last try is counted already: that wasn't the current one, which serves then. And before it
+/// says that the unit has failed, it has started it again and again: that is often enough, since `launch` has 15 s.
+fn what_systemd_says_late_misleads_no_launch() {
+    for (how, [first, second], sentence, tries) in [("is slow", ["serves", "ends"], "didn't work here, so", places::CHANCES), ("tries again", ["ends", "serves"], "is started without it", 1)] {
+        let rig = with_tools(Rig::at_home());
+        let [one, two] = ["one", "two"].map(|name| rig.install(&rig.package(name)));
+        rig.play(json!({ "cores": { &one: first, &two: second }, "unit": how }));
+        let said = rig.launch_within(deckhand_serve::launch::LIMIT).unwrap();
+        assert!(said.contains(sentence) && rig.trial() == Some((two, tries)), "{how}: {said}");
     }
 }
 

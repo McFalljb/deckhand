@@ -40,6 +40,11 @@ pub fn does(data: &Path, version: &str, step: Step) -> Result<bool, String> {
     Err(format!("{}: {}", cores.folder().display(), written.map_or_else(|e| e.to_string(), |()| "somebody else has changed what is chosen".into())))
 }
 
+/// Counts that it is about to be started. An error: it isn't started.
+pub fn counts(data: &Path, version: &str) -> Result<(), String> {
+    if does(data, version, Step::Starts)? { Ok(()) } else { Err("something else was chosen just now".into()) }
+}
+
 fn after(before: &Choice, version: &str, step: Step) -> Option<Choice> {
     // (the user may have turned away from it while it ran)
     let Trial { tries, .. } = before.trial.as_ref().filter(|trial| trial.version == version && before.turned_away.as_deref() != Some(version))?;

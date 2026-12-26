@@ -53,9 +53,7 @@ pub fn reset_signals_but(held: &[i32]) {
     unsafe {
         let mut back: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut back);
-        for signal in held {
-            libc::sigaddset(&mut back, *signal);
-        }
+        held.iter().for_each(|signal| _ = libc::sigaddset(&mut back, *signal));
         libc::sigprocmask(libc::SIG_SETMASK, &back, std::ptr::null_mut());
     }
 }

@@ -227,8 +227,9 @@ impl Link {
         self.first(most, || false, sleeps).map_err(cant)?;
         self.serves();
         loop {
-            while let Some(event) = self.next() {
-                wire = if let FromHolder::Attached(it) = event { Some(it.wire) } else { wire };
+            if let Some(FromHolder::Attached(it)) = self.next() {
+                wire = Some(it.wire);
+                mem::forget(self.0.clone()); // (it stays open while this process lives, whoever serves: its end would be a crash)
             }
             let all = self.0.borrow();
             match &all.state {

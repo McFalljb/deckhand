@@ -51,9 +51,11 @@ impl Lane for Activity {
         ("reports", 8, Self::reports),
         ("waits", 8, Self::waits),
         ("confirms", 6, Self::confirms),
+        ("is_spoken_with", 5, Self::is_spoken_with),
         ("goes_on", 1, Self::goes_on),
     ];
-    const SOMETIMES: &[&str] = &["news came with a `wait`", "news came with a report", "the same news came again", "a `wait` was over without any"];
+    const SOMETIMES: &[&str] =
+        &["news came with a `wait`", "news came with a report", "the same news came again", "a `wait` was over without any", "news couldn't be shown", "only the first of some news was shown"];
 
     fn always(&mut self, run: &mut Run) {
         if self.lost != run.lost {
@@ -140,7 +142,7 @@ fn numbers(news: &[News]) -> impl Iterator<Item = (u64, u64)> {
 }
 /// What the store has to tell it, or told it last.
 fn there(run: &Run) -> Vec<(u64, u64)> {
-    let rows: Vec<_> = run.rows("agent_news").into_values().map(|row| serde_json::from_value(row).expect("a row")).collect();
+    let rows: Vec<_> = run.rows("agent_news").into_values().map(|mut row| serde_json::from_value(row["news"].take()).expect("a row")).collect();
     numbers(&rows).collect()
 }
 fn is_there(run: &Run, n: u64) -> bool {
@@ -208,7 +210,7 @@ impl Activity {
         let seen = self.unconfirmed.filter(|_| dice.below(2) == 0);
         let wait: Wait = serde_json::from_value(json!({ "timeout_ms": 5_000, "seen": seen })).expect("a wait");
         // (what it says that it was shown is stored, and then the rest is waited for)
-        let does = seen.map_or(Does::nothing(WHY), |seq| vec![Does::shared("agent_told", &agent(), json!({ "seen": seq })).perhaps()]);
+        let does = seen.map_or(Does::nothing(WHY), |seq| vec![Does::shared("agent_news", &(agent(), seq), json!({ "is": "shown" })).perhaps()]);
         self.asks(run, wait, does);
         Some(())
     }
@@ -221,6 +223,31 @@ impl Activity {
     fn confirms(&mut self, run: &mut Run, _: &mut Dice) -> Did {
         let seq = self.unconfirmed.take_if(|_| run.is_here(AGENT))?;
         run.says(AGENT, &ClientMessage::NewsSeen(NewsSeen { seq: Count::new(seq).expect("a number") }));
+        Some(())
+    }
+    /// Whoever speaks with its harness gives it what there is, and all of it is shown, or the first of it, or none.
+    fn is_spoken_with(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
+        Self::runs(run)?;
+        let mut news = vec![];
+        run.does(|cx| news = activity::takes(cx, agent()));
+        let (first, last) = (news.first()?.seq, news.last()?.seq);
+        let row = run.rows("agent_news").remove(&json!([agent(), last]).to_string());
+        if row.is_none_or(|row| row["is"] != "given") {
+            // (with a full disk nobody was given it)
+            return Some(());
+        }
+        numbers(&news).for_each(|(seq, n)| self.comes(run, seq, n));
+        match dice.below(3) {
+            0 => {
+                run.does(|cx| activity::wasnt_shown(cx, agent()));
+                run.reached("news couldn't be shown");
+            }
+            1 if first < last => {
+                run.does(|cx| _ = activity::was_shown(cx, agent(), first));
+                run.reached("only the first of some news was shown");
+            }
+            _ => run.does(|cx| _ = activity::was_shown(cx, agent(), last)),
+        }
         Some(())
     }
     /// Its program ends, and another one goes on.

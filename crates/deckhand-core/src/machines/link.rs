@@ -4,15 +4,15 @@
 //! so delayed messages on the dead link are ignored; a new connection atomically allocates a strictly larger
 //! `ConnGen` from the durable monotonic counter (never reset across removal + re-pairing).
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    command::{Command, desk::RequestOutcomeReply},
+    command::{Command, CommandName, desk::RequestOutcomeReply},
     error::{ErrorCode, Refusal},
     hello::{Client as HelloClient, ClientRun, CoreInfo, Hello, MachineHello},
     id::{ClientId, MachineId, RequestId},
-    message::{ClientMessage, CoreMessage, NeedsConfirmation, ViewSubscribe},
+    message::{ClientMessage, CoreMessage, Final, NeedsConfirmation, ViewSubscribe},
     text::{Line, Text, Wall},
     version::PROTOCOL,
     view::{MachineState, Selector, TheMirror, ViewRev, Views},
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     gate::{GateAction, ViewGate},
     record::{Backoff, clean_os_arch, waits_for_user},
-    resume::{Answer, PeerViolation, ReleasedResult, RequestResume, ResumeBatch, SavedSlot},
+    resume::{Answer, PeerViolation, ReleasedResult, RequestResume, ResumeBatch, SavedSlot, TerminalOutcome},
 };
 
 /// Heartbeat staleness thresholds (plan §3.6): stale at 3 s, reconnecting at 5 s with viewer, 15 s idle.
@@ -46,7 +46,9 @@ impl ConnGen {
 ///
 /// Persists ONLY monotonic `last_gen`, `last_removed_clock`, and bounded durable request obligation `slots`.
 /// Live client-run state (`client_run`, `next_seq`, `received`, `peer_epoch`, `completed`, `probes`) is NEVER stored.
+/// Deserializing legacy `resume`/`held` journals migrates outstanding requests and held terminals into `slots`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MachineJournalWire")]
 pub struct MachineJournal {
     /// Highest connection generation ever adopted for this machine (monotonic across remove + re-pair & restarts).
     #[serde(default)]
@@ -57,6 +59,74 @@ pub struct MachineJournal {
     /// Durable request obligations (original `RequestId`, `CommandName`, and optional validated held terminal).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<SavedSlot>,
+}
+
+#[derive(Deserialize)]
+struct MachineJournalWire {
+    #[serde(default)]
+    last_gen: u64,
+    #[serde(default)]
+    last_removed_clock: u64,
+    #[serde(default)]
+    slots: Vec<SavedSlot>,
+    #[serde(default)]
+    resume: Option<LegacyResume>,
+    #[serde(default)]
+    held: Vec<LegacyHeld>,
+}
+
+#[derive(Deserialize)]
+struct LegacyResume {
+    #[serde(default)]
+    in_flight: Vec<LegacyInFlight>,
+}
+
+#[derive(Deserialize)]
+struct LegacyInFlight {
+    id: RequestId,
+    command: CommandName,
+}
+
+#[derive(Deserialize)]
+struct LegacyHeld {
+    payload: LegacyHeldPayload,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyHeldPayload {
+    Final { id: RequestId, answer: Final },
+    Pending {},
+    NeedsConfirmation {},
+    Reconciled { target: RequestId, outcome: RequestOutcomeReply },
+}
+
+impl From<MachineJournalWire> for MachineJournal {
+    fn from(wire: MachineJournalWire) -> Self {
+        if !wire.slots.is_empty() || (wire.resume.is_none() && wire.held.is_empty()) {
+            return Self { last_gen: wire.last_gen, last_removed_clock: wire.last_removed_clock, slots: wire.slots };
+        }
+        let mut by_id: BTreeMap<RequestId, SavedSlot> = BTreeMap::new();
+        if let Some(resume) = wire.resume {
+            for item in resume.in_flight {
+                by_id.entry(item.id).or_insert(SavedSlot { id: item.id, command: item.command, terminal: None });
+            }
+        }
+        for held in wire.held {
+            match held.payload {
+                LegacyHeldPayload::Final { id, answer } => {
+                    let slot = by_id.entry(id).or_insert(SavedSlot { id, command: CommandName::RequestOutcome, terminal: None });
+                    slot.terminal = Some(TerminalOutcome::Final(answer));
+                }
+                LegacyHeldPayload::Reconciled { target, outcome } if !matches!(outcome, RequestOutcomeReply::Running(_)) => {
+                    let slot = by_id.entry(target).or_insert(SavedSlot { id: target, command: CommandName::RequestOutcome, terminal: None });
+                    slot.terminal = Some(TerminalOutcome::Reconciled(outcome));
+                }
+                LegacyHeldPayload::Pending { .. } | LegacyHeldPayload::NeedsConfirmation { .. } | LegacyHeldPayload::Reconciled { .. } => {}
+            }
+        }
+        Self { last_gen: wire.last_gen, last_removed_clock: wire.last_removed_clock, slots: by_id.into_values().collect() }
+    }
 }
 
 /// Concrete effects produced when advancing due timers on a [`LiveLink`].

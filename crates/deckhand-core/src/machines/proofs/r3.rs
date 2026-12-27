@@ -1099,3 +1099,95 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn r3_polish_legacy_journal_preserves_in_flight_and_held_slots() {
+    let raw = r#"{"last_gen":4,"last_removed_clock":1,"resume":{"client_run":"0000000000000007","peer_epoch":"0000000000000001","next_seq":3,"received":1,"in_flight":[{"id":"req_0000000000000001_0000000000000007_2","command":"project.add"}],"completed":["req_0000000000000001_0000000000000007_1"],"probes":[]},"held":[{"payload":{"final":{"id":"req_0000000000000001_0000000000000007_1","answer":{"end":"ok","reply":{}}}},"needs":{"epoch":"1","rev":2}}]}"#;
+    let journal: crate::machines::MachineJournal = serde_json::from_str(raw).unwrap();
+    assert_eq!(journal.last_gen, 4);
+    assert_eq!(journal.last_removed_clock, 1);
+    assert_eq!(journal.slots.len(), 2);
+    assert!(journal.slots.iter().any(|s| s.id.to_string() == "req_0000000000000001_0000000000000007_1" && s.terminal.is_some()));
+    assert!(journal.slots.iter().any(|s| s.id.to_string() == "req_0000000000000001_0000000000000007_2" && s.terminal.is_none()));
+    let re = serde_json::to_string(&journal).unwrap();
+    assert!(re.contains("\"slots\"") && !re.contains("\"resume\"") && !re.contains("\"held\""));
+}
+
+#[test]
+fn r3_polish_disconnect_preserves_unreleased_confirmation_until_next_whole_view() {
+    let peer = MachineId([0x44; 8]);
+    let mut resume = RequestResume::new(peer, ClientId(0x11));
+    let mut gate = ViewGate::new_offline(peer, 0);
+    let now = Moment(1_000);
+
+    let g1 = ConnGen(1);
+    gate.adopt_connection(g1);
+    let _ = resume.on_welcome(g1, &make_welcome(peer, 1, 1, None)).unwrap();
+    let _ = gate.take_full(g1, ViewFull { at: rev(1, 1), views: session_views(None, 1, "init") }, 64, now);
+
+    let (req_id, _) = resume.dispatch(g1, SettingSet { setting: Setting::DimPanes(true) }.into()).unwrap();
+    let ask_wire = NeedsConfirmation { ask: AskId::here(1), summary: Text::new("Confirm?").unwrap(), token: None, may_cancel: true, detail: None };
+    let ask_expected = NeedsConfirmation { ask: AskId::on(peer, 1), ..ask_wire.clone() };
+    let msg = ResultMessage { id: req_id, serial: count(1), needs: rev(1, 5), result: Said::NeedsConfirmation(ask_wire) };
+    let batch = resume.on_answer(g1, msg, now, |c| gate.covers(c)).unwrap();
+    assert!(batch.confirmations.is_empty(), "held behind view_rev 5");
+
+    // Disconnect BEFORE view_rev 5 arrives, reconnect on g2, and receive Running probe before whole view.
+    resume.on_disconnect(g1);
+    let g2 = ConnGen(2);
+    gate.adopt_connection(g2);
+    let probes = resume.on_welcome(g2, &make_welcome(peer, 1, 1, Some(Again { after: count(1), up_to: count(1) }))).unwrap();
+    assert_eq!(probes.len(), 1);
+    let ClientMessage::Command(probe_req) = &probes[0] else { panic!() };
+    let running_reply = RequestOutcomeReply::Running(deckhand_protocol::command::desk::NoAnswer {});
+    let running_msg = ResultMessage { id: probe_req.id, serial: count(2), needs: rev(1, 6), result: Said::Final(Finally { answer: Final::ok::<RequestOutcome>(&running_reply) }) };
+    let b2 = resume.on_answer(g2, running_msg, now, |c| gate.covers(c)).unwrap();
+    assert!(b2.confirmations.is_empty());
+
+    // First whole view of g2 releases the preserved NeedsConfirmation.
+    let _ = gate.take_full(g2, ViewFull { at: rev(1, 6), views: session_views(None, 1, "after") }, 64, now);
+    let released = resume.drain_covered(|c| gate.covers(c));
+    assert_eq!(released.confirmations, vec![(req_id, ask_expected)]);
+    resume.check();
+}
+
+#[test]
+fn r3_polish_probe_uncertain_is_noop_during_advertised_replay() {
+    let peer = MachineId([0x45; 8]);
+    let mut resume = RequestResume::new(peer, ClientId(0x22));
+    let mut gate = ViewGate::new_offline(peer, 0);
+    let now = Moment(2_000);
+
+    let g1 = ConnGen(1);
+    gate.adopt_connection(g1);
+    let _ = resume.on_welcome(g1, &make_welcome(peer, 1, 1, None)).unwrap();
+    let (req_id, _) = resume.dispatch(g1, SettingSet { setting: Setting::DimPanes(true) }.into()).unwrap();
+    resume.on_disconnect(g1);
+
+    let g2 = ConnGen(2);
+    gate.adopt_connection(g2);
+    let probes = resume.on_welcome(g2, &make_welcome(peer, 1, 1, Some(Again { after: count(0), up_to: count(0) }))).unwrap();
+    assert_eq!(probes.len(), 1);
+    let ClientMessage::Command(probe_req) = &probes[0] else { panic!() };
+    let probe_id = probe_req.id;
+    resume.on_disconnect(g2);
+
+    // On g3 peer advertises replay up_to = 1 (covering probe_id's answer!).
+    let g3 = ConnGen(3);
+    gate.adopt_connection(g3);
+    let _ = gate.take_full(g3, ViewFull { at: rev(1, 2), views: session_views(None, 1, "ok") }, 64, now);
+    let on_w = resume.on_welcome(g3, &make_welcome(peer, 1, 1, Some(Again { after: count(0), up_to: count(1) }))).unwrap();
+    assert!(on_w.is_empty(), "waiting for replay");
+    // Explicit probe_uncertain during replay must NOT retire probe_id!
+    assert!(resume.probe_uncertain(g3).is_empty());
+
+    // Now the replayed answer to probe_id resolves req_id cleanly instead of being discarded as duplicate.
+    let not_run = RequestOutcomeReply::NotRun(deckhand_protocol::command::desk::NoAnswer {});
+    let replayed = ResultMessage { id: probe_id, serial: count(1), needs: rev(1, 2), result: Said::Final(Finally { answer: Final::ok::<RequestOutcome>(&not_run) }) };
+    let batch = resume.on_answer(g3, replayed, now, |c| gate.covers(c)).unwrap();
+    assert!(!batch.duplicate);
+    assert_eq!(batch.reconciled.len(), 1);
+    assert_eq!(batch.reconciled[0].0, req_id);
+    assert!(resume.slots().is_empty());
+    resume.check();
+}

@@ -392,7 +392,7 @@ impl RequestResume {
     /// Retires any unmatched predecessor probe on each `Uncertain` slot and issues at most ONE fresh
     /// `request.outcome` probe per `Uncertain` slot on `conn_gen`.
     pub fn probe_uncertain(&mut self, conn_gen: ConnGen) -> Vec<ClientMessage> {
-        if self.welcomed_gen != Some(conn_gen) {
+        if self.welcomed_gen != Some(conn_gen) || self.replay_until.is_some() {
             return Vec::new();
         }
         let Some(epoch) = self.peer_epoch else {
@@ -456,7 +456,13 @@ impl RequestResume {
             match &mut slot.state {
                 SlotState::Open { phase, progress, .. } => {
                     *phase = OpenPhase::Uncertain;
-                    *progress = None;
+                    if let Some(p) = progress {
+                        if matches!(p.outcome, ProgressOutcome::NeedsConfirmation(_)) {
+                            p.coverage = Coverage::NextWhole;
+                        } else {
+                            *progress = None;
+                        }
+                    }
                 }
                 SlotState::HeldTerminal { coverage, .. } => {
                     *coverage = Coverage::NextWhole;
@@ -499,7 +505,9 @@ impl RequestResume {
                     if let Some(Slot { state: SlotState::Open { phase, probe, progress }, .. }) = self.slots.get_mut(&target) {
                         *probe = None;
                         *phase = if same_run { OpenPhase::Pending } else { OpenPhase::Polling { next_at: now.after(OUTCOME_POLL_WAIT) } };
-                        *progress = Some(PendingProgress { outcome: ProgressOutcome::Running(outcome), coverage, order });
+                        if !matches!(progress.as_ref().map(|p| &p.outcome), Some(ProgressOutcome::NeedsConfirmation(_))) {
+                            *progress = Some(PendingProgress { outcome: ProgressOutcome::Running(outcome), coverage, order });
+                        }
                     }
                 }
             }

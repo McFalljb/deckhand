@@ -157,6 +157,9 @@ pub struct Machines {
     seq: u64,
     /// History 1 (IMMUTABLE across the entire run): every `RequestId` ever allocated by `dispatch_on_link`.
     all_allocated_ids: BTreeSet<RequestId>,
+    /// History 1b (IMMUTABLE across hub rollbacks): every `RequestId` already delivered & acknowledged on peer B
+    /// in an earlier hub timeline (so peer B may legitimately discard it and answer `Unknown` after hub-only rollback).
+    ever_delivered: BTreeSet<RequestId>,
     /// History 2 (checkpointed with hub store): surviving hub-snapshot obligations since last confirmed removal.
     obligations: BTreeMap<RequestId, String>,
     /// Requests whose final answer was delivered to hub A (at most once per hub timeline!).
@@ -313,6 +316,7 @@ impl Machines {
     fn apply_effects(&mut self, run: &mut Run, peer_id: MachineId, eff: deckhand_core::machines::LinkEffects, outbound: &mut Vec<deckhand_protocol::message::ClientMessage>) {
         for rel in eff.released {
             assert!(self.delivered.insert(rel.id), "duplicate delivery of {} across link/cut", rel.id);
+            self.ever_delivered.insert(rel.id);
             let reply: ProjectReply = rel.answer.read::<ProjectAdd>().expect("delivered ProjectAdd reply must parse");
             assert_eq!(reply.project.machine, Some(peer_id), "delivered ProjectAdd reply must tag peer id");
             run.reached("remote result delivered through barrier");
@@ -572,12 +576,16 @@ impl Lane for Machines {
                 for (req_id, path) in &self.obligations {
                     let delivered = self.delivered.contains(req_id);
                     let not_run = self.reconciled_not_run.contains(req_id);
-                    assert!(delivered || not_run, "surviving obligation {req_id} ({path}) was neither delivered nor reconciled NotRun at rest");
+                    let discarded_after_hub_rollback = self.reconciled_unknown.contains(req_id) && self.ever_delivered.contains(req_id);
+                    assert!(
+                        delivered || not_run || discarded_after_hub_rollback,
+                        "surviving obligation {req_id} ({path}) was neither delivered, NotRun, nor peer-discarded after hub rollback at rest"
+                    );
                     assert!(!(delivered && not_run), "obligation {req_id} both delivered and NotRun");
                     let name = path.rsplit('/').next().unwrap_or(path);
-                    if delivered {
-                        assert!(peer_folders.contains(path), "delivered {req_id} ({path}) missing from peer store");
-                        assert!(mirror_names.contains(name), "delivered {req_id} ({name}) missing from hub mirror");
+                    if delivered || discarded_after_hub_rollback {
+                        assert!(peer_folders.contains(path), "delivered/committed {req_id} ({path}) missing from peer store");
+                        assert!(mirror_names.contains(name), "delivered/committed {req_id} ({name}) missing from hub mirror");
                     } else {
                         assert!(!peer_folders.contains(path), "NotRun {req_id} ({path}) unexpectedly present in peer store");
                     }

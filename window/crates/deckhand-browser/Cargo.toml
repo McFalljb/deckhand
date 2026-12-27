@@ -16,16 +16,15 @@ test-hooks = []
 
 [dependencies]
 async-channel = "2"
+base64.workspace = true
 deckhand-kit.workspace = true
+deckhand-protocol.workspace = true
+deckhand-shown.workspace = true
 deckhand-surfaces.workspace = true
-deckhand-wire.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui-fast-apple.workspace = true

@@ -1,5 +1,5 @@
 //! The window as its user and its core have it. The core is played over a real socket ([`super::stand_in`]). The tabs' own screens
-//! still speak what they did ([`Screens`]) until W2-I's T3 and T4 move them.
+//! still speak what they did ([`Screens`]) until W2-I's T3 moves the files.
 
 use std::cell::Cell;
 use std::os::unix::net::UnixStream;
@@ -12,6 +12,8 @@ use gpui_kit::{InputEvent as _, KeyDownEvent, MouseButton, MouseDownEvent, Mouse
 use super::stand_in::{Core, Window};
 use super::*;
 use crate::protected::PromptKey;
+
+mod tabs;
 
 // ---- windows ----
 
@@ -46,16 +48,18 @@ fn live(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>) {
 }
 /// The window shows these views, though it has no link.
 fn shows(cx: &mut HeadlessAppContext, view: &Entity<DeckhandApp>, views: Value) {
-    cx.update(|cx| {
-        view.update(cx, |v, cx| {
-            let views: Views = serde_json::from_value(views).unwrap();
-            let step = v.shell.update(cx, |shell, cx| {
-                shell.came(CoreIs::nobodys(), None);
-                shell.step(CoreIs::nobodys(), &views, cx)
-            });
-            step.iter().for_each(|step| v.steps(step, cx));
-        })
+    cx.update(|cx| view.update(cx, |v, cx| takes(v, views, cx)));
+}
+fn takes(v: &mut DeckhandApp, views: Value, cx: &mut Context<DeckhandApp>) {
+    let views: Views = serde_json::from_value(views).unwrap();
+    let step = v.shell.update(cx, |shell, cx| {
+        shell.came(CoreIs::nobodys(), None);
+        shell.step(CoreIs::nobodys(), &views, cx)
     });
+    if let Some(step) = step {
+        v.with_tabs(cx, |tabs, views, cx| tabs.shows(CoreIs::nobodys(), &step, views, false, cx));
+        v.steps(&step, cx);
+    }
 }
 
 // ---- the core's views ----
@@ -148,11 +152,7 @@ fn hear(cx: &mut HeadlessAppContext, surfaces: &Entity<Surfaces>, frames: Vec<Ow
     cx.update(|cx| {
         surfaces.update(cx, |s, cx| {
             for frame in frames {
-                if frame.channel == JSON_CHANNEL {
-                    s.handle_core_msg(&CoreMsg::parse(std::str::from_utf8(&frame.payload).unwrap()).unwrap(), cx);
-                } else {
-                    s.on_frame(&frame, cx);
-                }
+                s.handle_core_msg(&CoreMsg::parse(std::str::from_utf8(&frame.payload).unwrap()).unwrap(), cx);
             }
         })
     });
@@ -334,7 +334,7 @@ impl Desk {
     /// Whether the tab's own view has the keyboard.
     fn focused(&mut self, tab: u64) -> bool {
         let surfaces = self.surfaces.clone();
-        self.cx.update_window(self.handle, |_, window, cx| surfaces.read(cx).focus_handle(tab, cx).unwrap().is_focused(window)).unwrap()
+        self.cx.update_window(self.handle, |_, window, cx| surfaces.read(cx).focus_handle(TabId::here(tab), cx).unwrap().is_focused(window)).unwrap()
     }
 
     fn blur(&mut self) {
@@ -835,7 +835,7 @@ fn the_dir_argument_adds_its_project_then_starts_a_session() {
         assert_eq!(asked["command"], json!({ "type": "project.add", "what": { "kind": "folder", "folder": "/p" } }));
         asked
     };
-    let session = |harness: &str| json!({ "type": "agent.start", "harness": harness, "place": { "kind": "session", "project": "prj_9" } });
+    let session = |harness: &str| json!({ "type": "agent.start", "harness": harness, "place": { "kind": "session", "project": "prj_9" }, "size": "not_laid_out" });
     let added = json!({ "end": "ok", "reply": { "project": "prj_9" } });
     // --claude: at once, and once
     let asked = starts(&mut desk, true);
@@ -865,7 +865,7 @@ fn the_dir_argument_adds_its_project_then_starts_a_session() {
 // The number of a project is one store's own: another store can have it for something else. So the folder is asked for anew.
 #[test]
 fn the_dir_arguments_session_starts_in_no_other_stores_project() {
-    let session = |project: &str| json!({ "type": "agent.start", "harness": "claude", "place": { "kind": "session", "project": project } });
+    let session = |project: &str| json!({ "type": "agent.start", "harness": "claude", "place": { "kind": "session", "project": project }, "size": "not_laid_out" });
     let start = json!({ "everywhere": [{ "harness": "claude", "name": "x", "state": "ready", "accounts": [], "skips_permissions": false }], "projects": [] });
     // the link is cut while it isn't known yet what is installed, or before the answer could be told
     for is_told in [true, false] {
@@ -1196,7 +1196,7 @@ fn files_from_the_finder_reach_the_pane_through_its_terminal() {
     let surface = "div().size_full().child(deckhand.Surface.new('active', { kind: 'terminal' }))";
     let typed = "void deckhand.command({ type: 'file.open', path: paths.join(' ') })";
     let mut desk = Desk::drawn(json!([[7, "shell_tab", {}]]), &format!("ui.DropArea.new('pane').on_drop((paths) => {{ {typed}; }}).child({surface})"));
-    assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.terminal(7).is_some()), "it is on screen");
+    assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.terminal(TabId::here(7u64)).is_some()), "it is on screen");
     let position = gpui_kit::point(px(320.), px(240.));
     let paths = ExternalPaths(["/d/a b.png".into(), "/d/c".into()].into_iter().collect());
     for event in [FileDropEvent::Entered { position, paths }, FileDropEvent::Pending { position }, FileDropEvent::Submit { position }] {
@@ -1314,8 +1314,7 @@ fn of_two_files_whose_history_is_asked_for_the_last_is_shown() {
     };
     assert_eq!(ask_then(&mut desk, &|v, cx| v.act(Does::Git("history"), None, cx)), json!({"what": "history", "n": 2}));
     let goes_on = |v: &mut DeckhandApp, cx: &mut Context<DeckhandApp>| {
-        let state = json!({"type": "state.full", "state": {"sessions": {"open_sessions": [{"id": 1, "active_tab": 7}], "current_session": 1}, "tabs:1": []}}).to_string();
-        v.surfaces.clone().unwrap().update(cx, |s, cx| s.handle_core_msg(&CoreMsg::parse(&state).unwrap(), cx));
+        takes(v, json!({ "desk": { "atlas_open": false, "left_tab": "sessions", "session": "ses_1", "tab": "tab_7" } }), cx);
     };
     assert_eq!(ask_then(&mut desk, &goes_on), json!({"what": "history", "n": 2}));
 }
@@ -1327,7 +1326,7 @@ fn the_projects_search_looks_for_what_is_selected() {
     assert_eq!((desk.press("shift-cmd-f"), desk.ui("ide_search_text")), (vec![search.clone()], Value::Null));
     // (a match of its find is selected)
     desk.run("select_all_occurrences");
-    let selected = desk.cx.read_entity(&desk.surfaces, |s, cx| s.selected_text(7, cx));
+    let selected = desk.cx.read_entity(&desk.surfaces, |s, cx| s.selected_text(TabId::here(7u64), cx));
     assert!(!selected.is_empty());
     assert_eq!((desk.run("search_project"), desk.ui("ide_search_text")), (vec![search], json!(selected)));
     // its results, from wherever the keyboard is
@@ -1393,7 +1392,7 @@ fn a_function_key_is_the_terminals_own() {
 #[test]
 fn the_terminals_find_bar_opens_and_closes() {
     let mut desk = Desk::new(json!([[7, "shell_tab", {}]]));
-    let search = |desk: &mut Desk| desk.cx.read_entity(&desk.surfaces, |s, cx| (s.term_find(7).is_some(), s.terminal(7).unwrap().read(cx).search().is_some()));
+    let search = |desk: &mut Desk| desk.cx.read_entity(&desk.surfaces, |s, cx| (s.term_find(TabId::here(7u64)).is_some(), s.terminal(TabId::here(7u64)).unwrap().read(cx).search().is_some()));
     assert_eq!(desk.enabled(&["term_find", "find_in_file", "find_next", "find_replace", "browser_find"]), [true, true, false, false, false]);
     assert!(desk.focused(7));
     for open in ["cmd-f", "term_find"] {
@@ -1410,7 +1409,7 @@ fn the_terminals_find_bar_opens_and_closes() {
     }
     desk.run("term_find");
     desk.tabs(json!([]));
-    assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.term_find(7).is_none()), "it goes with its tab");
+    assert!(desk.cx.read_entity(&desk.surfaces, |s, _| s.term_find(TabId::here(7u64)).is_none()), "it goes with its tab");
 }
 
 /// The panel's change is not written under the text of an editor that has the same file with changes.
@@ -1574,20 +1573,16 @@ fn the_editors_settings_are_the_files_the_panels_and_the_open_editors() {
 #[test]
 fn a_pages_field_has_the_keyboard_again_when_the_window_is_back() {
     let mut desk = Desk::new(json!([[9, "browser_tab", {"url": "https://a.test"}]]));
-    let page = desk.cx.update(|cx| desk.surfaces.read(cx).mount_browser_tab(9, cx)).unwrap();
+    let page = desk.cx.update(|cx| desk.surfaces.read(cx).browser(TabId::here(9u64), cx)).unwrap();
     desk.cx.update_window(desk.handle, |_, window, cx| page.update(cx, |page, cx| page.focus_address(window, cx))).unwrap();
-    let said = |desk: &mut Desk| {
-        desk.settle();
-        desk.told.extract_if(.., |m| m["type"] == "window.command").map(|mut m| m["command"].take()).filter(|c| c.to_string().contains("focus_")).collect::<Vec<_>>()
-    };
-    assert_eq!(said(&mut desk), [json!({"focus_take": {"widget": "browser_url"}})]);
-    for (visibility, command) in [(WindowVisibility::Hidden, "focus_release"), (WindowVisibility::Visible, "focus_take")] {
+    assert_eq!(desk.settle(), [focus("browser_url")]);
+    for (visibility, widget) in [(WindowVisibility::Hidden, ""), (WindowVisibility::Visible, "browser_url")] {
         desk.cx.simulate_window_visibility_change(desk.handle, visibility);
-        assert_eq!(said(&mut desk), [json!({command: {"widget": "browser_url"}})]);
+        assert_eq!(desk.settle(), [focus(widget)]);
     }
     // it is where the keys go
     desk.cx.update_window(desk.handle, |_, window, cx| gpui_kit::test::TestWindowExt::input(window, "ex.org", cx)).unwrap();
-    assert_eq!(desk.press("enter").last(), Some(&json!({"type": "browser_navigate", "tab_id": 9, "url": "ex.org"})));
+    assert_eq!(desk.press("enter"), [json!({ "type": "browser.navigate", "tab": "tab_9", "url": "ex.org" }), focus("")]);
 }
 
 #[test]

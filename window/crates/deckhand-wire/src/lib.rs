@@ -24,5 +24,5 @@ pub use commands::WindowCommand;
 pub use deckhand_trust as trust;
 pub use frame::{Frame, Kind, OwnedFrame, Stream};
 pub use msg::CoreMsg;
-pub use request::{WindowReply, WindowRequest};
+pub use request::WindowRequest;
 pub use transport::{CloseReason, SendError, Transport};

@@ -1695,17 +1695,19 @@ name = "deckhand-app-tab"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.23.1",
  "deckhand-core-client",
  "deckhand-kit",
  "deckhand-os",
  "deckhand-protocol",
+ "deckhand-shown",
  "deckhand-surfaces",
- "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",
  "image",
  "libc",
  "rustix",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
@@ -1716,14 +1718,15 @@ name = "deckhand-browser"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.23.1",
  "cc",
  "deckhand-kit",
+ "deckhand-protocol",
+ "deckhand-shown",
  "deckhand-surfaces",
- "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",
  "image",
- "libc",
  "objc2 0.6.5",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
@@ -1901,7 +1904,8 @@ name = "deckhand-terminal"
 version = "0.1.0"
 dependencies = [
  "deckhand-kit",
- "deckhand-wire",
+ "deckhand-protocol",
+ "deckhand-session",
  "ghostty-sys",
  "gpui-fast-apple",
  "gpui-kit",
@@ -1909,8 +1913,6 @@ dependencies = [
  "libc",
  "regex",
  "rustix",
- "serde",
- "serde_json",
  "tempfile",
 ]
 

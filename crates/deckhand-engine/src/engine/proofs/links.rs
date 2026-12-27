@@ -230,12 +230,12 @@ fn only_the_window_hosts_apps() {
     let tab: deckhand_protocol::id::TabId = "tab_1".parse().unwrap();
     let line = || deckhand_protocol::text::AppLine::new(r#"{"v":1}"#).unwrap();
     let says = [
-        ClientMessage::AppStarts(deckhand_protocol::message::AppStarts { tab }),
+        ClientMessage::AppStarts(deckhand_protocol::message::AppStarts { tab, attempt: Count::default() }),
         ClientMessage::AppLine(deckhand_protocol::message::ToApp { tab, line: line() }),
         ClientMessage::TabReport(serde_json::from_value(json!({ "what": { "kind": "app", "tab": tab, "state": "running" } })).unwrap()),
     ];
     let hears = [
-        CoreMessage::AppEnv(deckhand_protocol::message::AppEnv { tab, env: [].into() }),
+        CoreMessage::AppEnv(deckhand_protocol::message::AppEnv { tab, attempt: Count::default(), env: [].into() }),
         CoreMessage::AppSaid(deckhand_protocol::message::FromApp { tab, line: line() }),
         CoreMessage::AppLink(deckhand_protocol::message::AppLink { tab, up: true, app: None }),
     ];

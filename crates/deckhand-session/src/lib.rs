@@ -50,6 +50,7 @@
 //!
 //! Elsewhere than on Unix only [`End`] and [`WhyNot`] are there, for the window's shell.
 
+mod in_terminal;
 #[cfg(unix)]
 mod io;
 #[cfg(unix)]
@@ -63,12 +64,11 @@ mod terminals;
 
 use deckhand_protocol::{error::Refusal, json::Typed};
 
+pub use in_terminal::InTerminal;
 #[cfg(unix)]
 pub use io::{Door, Waits};
 #[cfg(unix)]
 pub use session::{Called, LinkIs, News, Over, Seen, Session, Tell};
-#[cfg(unix)]
-pub use terminals::InTerminal;
 
 /// How a command ended.
 #[derive(Debug, Clone, PartialEq)]

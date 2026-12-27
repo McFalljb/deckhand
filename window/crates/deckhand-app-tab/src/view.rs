@@ -1,6 +1,6 @@
 //! One app tab: its program, its frames, its input and what the pane shows of them.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -8,11 +8,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deckhand_kit::{Button, Input, KitThemeExt as _, Tone};
-use deckhand_surfaces::{FrameRing, Polled, SurfaceLayout, SurfaceSlot, frame_service};
-use deckhand_wire::commands::{AppSocketOp, CommentSource, WindowCommand};
-use deckhand_wire::facts::{AppView, TabFacts};
-use deckhand_wire::msg::out;
-use deckhand_wire::result::CommandResult;
+use deckhand_protocol::bridge::Message;
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::agents::{CommentAdd, CommentOn, CommentOnTab, ImageData};
+use deckhand_protocol::command::pages::{AppCall, AppCallReply, AppInspect, AppRestart, AppScreenshot, AppScreenshotReply, Rect as Part, ScreenshotReply};
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::json::Json;
+use deckhand_protocol::message::{AppDoor, AppEnv, AppNews, AppStarts, Final, ToApp};
+use deckhand_protocol::number::Count;
+use deckhand_protocol::text::{AppLine, FileArg, Line, Secret, Text};
+use deckhand_protocol::view::AppState;
+use deckhand_shown::tabs::Key;
+use deckhand_surfaces::{FrameRing, FrameService, Polled, SurfaceLayout, SurfaceSlot, frame_service};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -25,8 +32,8 @@ use crate::keys;
 use crate::output::Output;
 use crate::process::{Process, ProcessEvent, Signal};
 use crate::shot::{self, Shot};
-use crate::tabs::{Launch, Shared, report};
-use crate::wire::{self, AppBox, Rect, done, refused};
+use crate::tabs::{Launch, Shared};
+use crate::wire::{self, AppBox, Rect, gone};
 
 const STALL_AFTER: Duration = Duration::from_secs(2);
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
@@ -35,14 +42,10 @@ const PING_AGAIN: Duration = Duration::from_secs(3);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// A pane's size has settled when it stayed the same this long; then the ring follows it.
 const RING_SETTLE: Duration = Duration::from_millis(100);
-/// After a start, the core's level word on the connection may still be the old program's.
-const SOCKET_GRACE: Duration = Duration::from_secs(2);
 /// How long a hidden tab's screenshot waits for a fresh frame (then: the last one, or no_frame).
 const PEEK_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long writing a screenshot may take.
 const SHOT_TIMEOUT: Duration = Duration::from_secs(30);
-/// The core hears of the frame count at most this often.
-const FACTS_EVERY: Duration = Duration::from_secs(1);
 /// Exit code 75: "restart me", three times in this.
 const EXIT_RESTART: i32 = 75;
 const RESTART_WINDOW: Duration = Duration::from_secs(30);
@@ -57,29 +60,6 @@ const CROP_MARGIN: f32 = 24.0;
 /// Where the app has the keyboard. The shell's own shortcuts work there; Tab does not move the focus.
 pub(crate) const KEY_CONTEXT: &str = "AppTab";
 
-/// What the core's record says of the program (App_Status).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppStatus {
-    Starting,
-    Running,
-    /// No frame for a while, but it answers.
-    Stalled,
-    NotResponding,
-    Exited,
-}
-
-impl AppStatus {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::Running => "running",
-            Self::Stalled => "stalled",
-            Self::NotResponding => "not_responding",
-            Self::Exited => "exited",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppTabEvent {
     /// The bar's Log button: show this file.
@@ -91,8 +71,8 @@ pub enum AppTabEvent {
 /// A request on its way to the app.
 struct Pending {
     wire: String,
-    /// who asked the core; 0: Deckhand's own
-    request_id: u64,
+    /// the core's call that it answers. `None`: Deckhand's own
+    call: Option<u64>,
     deadline: Instant,
 }
 
@@ -105,7 +85,7 @@ struct Ping {
 }
 
 struct ShotWait {
-    request_id: u64,
+    call: u64,
     rect: Option<Rect>,
     /// a frame newer than this
     seq: u64,
@@ -117,7 +97,6 @@ struct ShotWait {
 struct Socket {
     up: bool,
     seen: bool,
-    told: bool,
 }
 
 /// What the app was told is down, and where the pointer is over it (logical tab px).
@@ -144,26 +123,33 @@ struct Draft {
     picture: Option<Picture>,
     field: Entity<InputState>,
     _enter: Subscription,
-    /// the comment_add on its way
-    sent: Option<String>,
+    /// its `comment.add`, on its way
+    sent: Option<u64>,
     /// where it is written, with its buttons
     focus: FocusHandle,
     window: AnyWindowHandle,
 }
 
 pub struct AppTabView {
+    key: Key,
     launch: Launch,
     shared: Rc<Shared>,
     focus: FocusHandle,
     window_subscriptions: Vec<Subscription>,
-    status: AppStatus,
+    status: AppState,
     exit_code: i32,
+    /// why it didn't start
+    why: Option<String>,
+    /// what the core heard last, on this link
+    told: Option<AppNews>,
 
     // the program
     process: Option<Process>,
     events: Option<Task<()>>,
-    /// the token asked for: its request, and until when
-    minting: Option<(String, Instant)>,
+    /// its environment is asked for, until then
+    waits_for_env: Option<Instant>,
+    /// the number of the last start, which that has too
+    attempt: Count,
     started_at: Instant,
     restarts: VecDeque<Instant>,
     output: Option<Output>,
@@ -185,12 +171,12 @@ pub struct AppTabView {
     /// since when it gave no frame: its last one, or the HELLO before the first
     quiet_since: Option<Instant>,
     ping: Option<Ping>,
+    service: Option<FrameService>,
     /// the pane's size since when, while the ring is not that size
     settling: Option<((u32, u32, f32), Instant)>,
     visible: bool,
     told_visible: Option<bool>,
     told_display: Option<(u32, f32)>,
-    facts: Option<(TabFacts, Instant)>,
     shots: u64,
     shots_writing: Vec<Shot>,
     shot_waits: Vec<ShotWait>,
@@ -232,17 +218,21 @@ impl Clock {
 
 impl AppTabView {
     /// An exited tab; [`AppTabView::start`] runs it.
-    pub(crate) fn new(launch: Launch, shared: Rc<Shared>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(key: Key, launch: Launch, shared: Rc<Shared>, cx: &mut Context<Self>) -> Self {
         Self {
+            key,
             launch,
             shared,
             focus: cx.focus_handle(),
             window_subscriptions: Vec::new(),
-            status: AppStatus::Exited,
+            status: AppState::Exited,
             exit_code: -1,
+            why: None,
+            told: None,
             process: None,
             events: None,
-            minting: None,
+            waits_for_env: None,
+            attempt: Count::default(),
             started_at: cx.background_executor().now(),
             restarts: VecDeque::new(),
             output: None,
@@ -257,11 +247,11 @@ impl AppTabView {
             framed: false,
             quiet_since: None,
             ping: None,
+            service: None,
             settling: None,
             visible: false,
             told_visible: None,
             told_display: None,
-            facts: None,
             shots: 0,
             shots_writing: Vec::new(),
             shot_waits: Vec::new(),
@@ -275,11 +265,15 @@ impl AppTabView {
         }
     }
 
+    pub fn key(&self) -> Key {
+        self.key
+    }
+
     pub fn launch(&self) -> &Launch {
         &self.launch
     }
 
-    pub fn status(&self) -> AppStatus {
+    pub fn status(&self) -> AppState {
         self.status
     }
 
@@ -294,7 +288,7 @@ impl AppTabView {
     }
 
     pub(crate) fn running(&self) -> bool {
-        self.process.is_some() || self.minting.is_some()
+        self.process.is_some() || self.waits_for_env.is_some()
     }
 
     pub(crate) fn live(&self, cx: &App) -> bool {
@@ -322,7 +316,7 @@ impl AppTabView {
     }
 
     pub fn log_path(&self) -> PathBuf {
-        self.shared.options.borrow().data_dir.join("apps").join(format!("{}.log", self.launch.tab_id))
+        self.shared.options.borrow().data_dir.join("apps").join(format!("{}.log", self.key.tab))
     }
 
     /// The last lines it printed, Deckhand's notes between them.
@@ -338,12 +332,13 @@ impl AppTabView {
 
     // ---- the program ----
 
-    /// Asks the core for a token; the program starts when it comes ([`AppTabView::result`]).
-    pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
+    /// Asks the core for its environment; the program starts when that comes ([`AppTabView::env_came`]).
+    fn start(&mut self, cx: &mut Context<Self>) {
         debug_assert!(self.process.is_none(), "one program at a time");
         let now = cx.background_executor().now();
         self.started_at = now;
-        self.socket = Socket { told: self.socket.told, ..Socket::default() };
+        self.socket = Socket::default();
+        self.why = None;
         (self.channel, self.hung, self.silent, self.framed) = (false, false, false, false);
         (self.quiet_since, self.ping, self.settling) = (None, None, None);
         (self.told_visible, self.told_display) = (None, None);
@@ -352,12 +347,14 @@ impl AppTabView {
         self.output.get_or_insert_with(|| Output::to_file(&log));
         self.note(format!("starting: {}", self.launch.argv.join(" ")));
         self.open_ring(cx);
-        // the core has the channel's key before the token, so before any hello can ask for it
-        self.send_facts(&mut Clock { now, next: None });
-        let id = self.id();
-        self.shared.socket(&id, self.launch.tab_id, AppSocketOp::Mint, String::new());
-        self.minting = Some((id, now + CALL_TIMEOUT));
-        self.status = AppStatus::Starting;
+        self.status = AppState::Starting;
+        self.attempt = self.attempt.plus(1);
+        if !self.shared.link.starts(AppStarts { tab: self.key.tab, attempt: self.attempt }) {
+            return self.not_started("Deckhand's background core can't be reached", cx);
+        }
+        self.waits_for_env = Some(now + CALL_TIMEOUT);
+        // (where it draws, the core knows before the program is there to ask)
+        self.report();
         self.turn(cx);
         cx.notify();
     }
@@ -368,8 +365,8 @@ impl AppTabView {
             return;
         }
         let opened = frame_service(cx).and_then(|service| {
-            self.shared.frame_service(service);
-            FrameRing::for_app(self.launch.tab_id, cx)
+            self.service = Some(service);
+            FrameRing::for_app(self.key.tab.local.get(), cx)
         });
         match opened {
             Ok(ring) => {
@@ -381,48 +378,52 @@ impl AppTabView {
         }
     }
 
-    fn id(&mut self) -> String {
+    /// A number for something that is asked.
+    fn next(&mut self) -> u64 {
         self.next_id += 1;
-        format!("app.{}.{}", self.launch.tab_id, self.next_id)
+        self.next_id
     }
 
-    /// The core's answer to one of this tab's own requests.
-    pub(crate) fn result(&mut self, id: &str, result: &CommandResult, cx: &mut Context<Self>) {
-        if self.minting.as_ref().is_some_and(|(minting, _)| minting == id) {
-            self.minting = None;
-            let minted: Vec<String> = serde_json::from_str(result.data_text()).unwrap_or_default();
-            if result.ok && !minted.is_empty() {
-                self.spawn(&minted, cx);
-            } else {
-                self.not_started(&format!("no token from Deckhand's background core: {}", result.error), cx);
-            }
-        } else if result.ok && self.is_sending(id) {
-            // the keyboard goes on to the app, unless the user took it elsewhere meanwhile
-            let draft = self.draft.take().expect("it is being sent");
-            let focus = self.focus.clone();
-            cx.defer(move |cx| {
-                let _ = draft.window.update(cx, |_, window, cx| {
-                    if draft.focus.contains_focused(window, cx) {
-                        window.focus(&focus, cx);
-                    }
-                });
-            });
-            cx.notify();
-        } else if !result.ok && result.needs_confirmation.is_none() {
-            // (what was typed is still there, to be sent again)
-            if let Some(draft) = self.draft.as_mut().filter(|draft| draft.sent.as_deref() == Some(id)) {
-                draft.sent = None;
-                cx.notify();
-            }
-            cx.emit(AppTabEvent::Failed(result.error.clone()));
+    /// What this start's program gets in its environment, or that of a start before it, which nobody waits for any more.
+    pub(crate) fn env_came(&mut self, env: AppEnv, cx: &mut Context<Self>) {
+        if env.attempt == self.attempt && self.waits_for_env.take().is_some() {
+            self.spawn(&env.env, cx);
         }
     }
 
-    fn spawn(&mut self, minted: &[String], cx: &mut Context<Self>) {
-        let env = wire::child_env(&self.shared.options.borrow().env, minted);
+    /// The end of what was asked for the user.
+    pub(crate) fn ended(&mut self, ask: u64, end: Result<(), String>, cx: &mut Context<Self>) {
+        match end {
+            Ok(()) if self.is_sending(ask) => {
+                // the keyboard goes on to the app, unless the user took it elsewhere meanwhile
+                let draft = self.draft.take().expect("it is being sent");
+                let focus = self.focus.clone();
+                cx.defer(move |cx| {
+                    let _ = draft.window.update(cx, |_, window, cx| {
+                        if draft.focus.contains_focused(window, cx) {
+                            window.focus(&focus, cx);
+                        }
+                    });
+                });
+            }
+            Ok(()) => return,
+            Err(why) => {
+                // (what was typed is still there, to be sent again)
+                if let Some(draft) = self.draft.as_mut().filter(|draft| draft.sent == Some(ask)) {
+                    draft.sent = None;
+                }
+                cx.emit(AppTabEvent::Failed(why));
+            }
+        }
+        cx.notify();
+    }
+
+    fn spawn(&mut self, own: &BTreeMap<String, Secret>, cx: &mut Context<Self>) {
+        let env = wire::child_env(&self.shared.options.borrow().env, own);
         // the frame channel knows it before it runs: its HELLO may be the first thing it does
         let register = |pid| self.slot.iter().for_each(|slot| slot.ring_mut().set_process(pid));
-        let process = match Process::spawn(&self.launch.argv, &self.launch.cwd, &env, self.output.clone().unwrap_or_default(), register) {
+        let folder = self.launch.folder.clone().unwrap_or_default();
+        let process = match Process::spawn(&self.launch.argv, &folder, &env, self.output.clone().unwrap_or_default(), register) {
             Ok(process) => process,
             Err(e) => return self.not_started(&format!("could not start {} ({e})", self.launch.argv[0]), cx),
         };
@@ -435,11 +436,13 @@ impl AppTabView {
             }
         }));
         self.process = Some(process);
+        self.report();
         self.turn(cx);
     }
 
     fn not_started(&mut self, why: &str, cx: &mut Context<Self>) {
         self.note(why);
+        self.why = Some(why.into());
         self.gone(127, cx);
     }
 
@@ -457,24 +460,22 @@ impl AppTabView {
             self.restarts.push_back(now);
             self.note("exit 75: restarting");
             self.start(cx);
-            self.report();
         }
     }
 
     /// The program is gone, or never came: its last frame stays, everything it held goes.
     fn gone(&mut self, code: i32, cx: &mut Context<Self>) {
         self.process = None;
-        self.minting = None;
+        self.waits_for_env = None;
         self.channel = false;
-        self.socket = Socket { told: self.socket.told, ..Socket::default() };
+        self.socket = Socket::default();
         self.held = Held { pointer: self.held.pointer, ..Held::default() };
         self.ping = None;
-        (self.status, self.exit_code) = (AppStatus::Exited, code);
+        (self.status, self.exit_code) = (if self.why.is_some() { AppState::FailedToStart } else { AppState::Exited }, code);
         if let Some(slot) = &self.slot {
             slot.ring_mut().app_gone();
         }
-        self.shared.socket("", self.launch.tab_id, AppSocketOp::Forget, String::new());
-        self.fail_pending("the app exited");
+        self.fail_pending(|| gone("The app has ended."));
         for wait in std::mem::take(&mut self.shot_waits) {
             self.shot_waited(wait, cx); // the last frame, or no_frame
         }
@@ -486,44 +487,103 @@ impl AppTabView {
         cx.notify();
     }
 
-    pub(crate) fn report(&self) {
-        self.shared.send(report(self.launch.tab_id, self.status, self.exit_code));
+    /// Tells the core how the program is, if it hasn't heard that on this link.
+    pub(crate) fn report(&mut self) {
+        let news = self.news();
+        if self.told.as_ref() != Some(&news) && self.shared.link.reports(news.clone()) {
+            self.told = Some(news);
+        }
     }
 
-    /// app_restart: a program that hangs is killed first. The core sets the record's status.
-    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
+    fn news(&self) -> AppNews {
+        let exited = || (self.status == AppState::Exited && self.exit_code >= 0).then(|| format!("It ended with code {}.", self.exit_code));
+        // (nobody draws there once it has ended, and the next one gets a key of its own)
+        let door = self.slot.as_ref().filter(|_| self.running()).zip(self.service.as_ref()).and_then(|(slot, service)| {
+            let (fps, scale) = self.shared.options.borrow().display;
+            Some(AppDoor { service: Line::new(&*service.name).ok()?, key: Secret::new(slot.ring().key_hex()), device: Count::new(service.device)?, fps, scale: scale.into() })
+        });
+        AppNews { tab: self.key.tab, state: self.status, message: self.why.clone().or_else(exited).map(|why| Line::cleaned(&why)), pid: self.pid().map(i32::cast_unsigned), door }
+    }
+
+    /// `app.open` and `app.restart`: whatever runs there is stopped first, also if it hangs.
+    pub(crate) fn restart(&mut self, launch: Launch, cx: &mut Context<Self>) {
         if self.running() {
             self.gone(137, cx); // (dropping the process kills its group)
         }
         self.restarts.clear();
+        self.launch = launch;
         self.start(cx);
     }
 
     /// The tab closed. Its program, asked to quit, for the caller to see off.
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) -> Option<Process> {
         self.release_input();
-        self.fail_pending("the tab closed");
-        for wait in std::mem::take(&mut self.shot_waits) {
-            self.shared.finish(wait.request_id, &refused("the tab closed", "tab_gone"));
-        }
-        for shot in std::mem::take(&mut self.shots_writing) {
-            self.shared.finish(shot.request_id, &refused("the tab closed", "tab_gone"));
-        }
+        self.lets_go(|| Refusal::new(ErrorCode::Gone, "The tab was closed."));
+        self.draft = None; // (its picture can still be on its way, and whoever draws can still have this view)
         self.send_line(&wire::call_line("quit", "tab.quit", ""));
-        (self.events, self.watch, self.timer, self.minting) = (None, None, None, None);
+        self.socket = Socket::default();
+        self.told = None;
+        self.visible = false;
+        self.window_subscriptions.clear();
+        self.boxes.clear();
+        self.hover = None;
+        (self.events, self.watch, self.timer, self.waits_for_env) = (None, None, None, None);
         self.slot = None;
         cx.notify();
         self.process.take()
     }
 
-    /// The core's word on the program's connection.
-    pub(crate) fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
-        // right after a start only a change counts: the word may still be the old program's
-        let settled = cx.background_executor().now() >= self.started_at + SOCKET_GRACE;
-        let changed = std::mem::replace(&mut self.socket.told, connected) != connected;
-        if self.running() && (changed || settled) && self.socket.up != connected {
-            self.socket.up = connected;
+    /// Every call that still waits ends with this.
+    fn lets_go(&mut self, why: impl Fn() -> Refusal) {
+        self.fail_pending(&why);
+        let waits = std::mem::take(&mut self.shot_waits).into_iter().map(|it| it.call);
+        // (a picture that is still being written goes with its shot)
+        let calls: Vec<u64> = waits.chain(std::mem::take(&mut self.shots_writing).into_iter().map(|it| it.call)).collect();
+        calls.into_iter().for_each(|call| self.shared.link.answers(call, why().into()));
+    }
+
+    /// The link that asked for them is lost.
+    pub(crate) fn work_ends(&mut self, cx: &mut Context<Self>) {
+        self.lets_go(|| gone("The link to the background core was lost."));
+        // (a comment on its way stays so: whatever becomes of the link, its end is told)
+        if self.waits_for_env.is_some() {
+            self.not_started("the link to Deckhand's background core was lost", cx);
+        }
+        self.turn(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn tell_again(&mut self, same_core: bool, cx: &mut Context<Self>) {
+        if !same_core {
+            // its own link ended with that core, which isn't the program's fault
+            self.socket = Socket::default();
+            (self.told_visible, self.told_display) = (None, None);
+        }
+        self.told = None;
+        self.report();
+        self.turn(cx);
+    }
+
+    /// The program's own connection.
+    pub(crate) fn connected(&mut self, up: bool, cx: &mut Context<Self>) {
+        // (whose word comes before this start's program is there speaks of the one before)
+        if self.process.is_some() && self.socket.up != up {
+            self.socket.up = up;
             self.turn(cx);
+        }
+    }
+
+    /// A line of the program's: the answer to one of ours, or its boxes.
+    pub(crate) fn said(&mut self, line: &str, cx: &mut Context<Self>) {
+        let Ok(message) = Message::read(line.as_bytes()) else { return };
+        match (&*message.kind, &message.id) {
+            ("result", Some(id)) => self.answered(id, message.field("result"), cx),
+            ("event", _) if message.field::<String>("event").as_deref() == Some("tab.boxes") => {
+                if let Some(boxes) = wire::boxes(line) {
+                    self.set_boxes(boxes, cx);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -531,49 +591,44 @@ impl AppTabView {
 
     /// One line to the program. False: it is not connected.
     fn send_line(&self, line: &str) -> bool {
-        if self.socket.up {
-            self.shared.socket("", self.launch.tab_id, AppSocketOp::Send, line.into());
-        }
-        self.socket.up
+        self.socket.up && AppLine::new(line).is_ok_and(|line| self.shared.link.line(ToApp { tab: self.key.tab, line }))
     }
 
-    /// Sends a request; its reply ends `request_id` (0: Deckhand's own).
-    fn request(&mut self, request_id: u64, method: &str, params: &str, timeout: Duration, now: Instant) -> Option<String> {
-        self.next_id += 1;
-        let wire = format!("a{}", self.next_id);
+    /// Sends a request; its reply answers the core's `call`.
+    fn request(&mut self, call: Option<u64>, method: &str, params: &str, timeout: Duration, now: Instant) -> Option<String> {
+        let wire = format!("a{}", self.next());
         self.send_line(&wire::call_line(&wire, method, params)).then(|| {
-            self.pending.push(Pending { wire: wire.clone(), request_id, deadline: now + timeout });
+            self.pending.push(Pending { wire: wire.clone(), call, deadline: now + timeout });
             wire
         })
     }
 
-    fn fail_pending(&mut self, why: &str) {
-        for p in self.pending.drain(..) {
-            self.shared.finish(p.request_id, &refused(why, "tab_gone"));
+    fn fail_pending(&mut self, why: impl Fn() -> Refusal) {
+        if let Some(ping) = &mut self.ping {
+            ping.wire = None; // (one of them: it is asked again)
+        }
+        for call in self.pending.drain(..).filter_map(|p| p.call) {
+            self.shared.link.answers(call, why().into());
         }
     }
 
-    /// app_call: any method of the app's own.
-    pub(crate) fn call(&mut self, args: &Value, request_id: u64, cx: &mut Context<Self>) -> CommandResult {
-        let (method, params) = (args["method"].as_str().unwrap_or_default(), args["params"].as_str().unwrap_or_default());
-        if let Err((why, code)) = wire::call_check(method, params) {
-            return refused(why, code);
-        }
-        let timeout = args["timeout_ms"].as_u64().filter(|ms| *ms > 0).map_or(CALL_TIMEOUT, Duration::from_millis);
+    /// `app.call`: any method of the app's own. The core has checked it, as the command says how.
+    pub(crate) fn call(&mut self, it: &AppCall, call: u64, cx: &mut Context<Self>) -> Result<(), Refusal> {
+        let timeout = it.timeout_ms.map_or(CALL_TIMEOUT, |ms| Duration::from_millis(ms.get().into()));
         let now = cx.background_executor().now();
-        if self.request(request_id, method, params, timeout, now).is_none() {
-            return refused("the app is not connected", "tab_gone");
-        }
+        let params = it.params.as_ref().map_or("", Json::text);
+        self.request(Some(call), &it.method, params, timeout, now).ok_or_else(not_connected)?;
         self.turn(cx);
-        CommandResult { pending: true, ..CommandResult::ok() }
+        Ok(())
     }
 
-    /// The program answered one of the requests (app_call_done).
-    pub(crate) fn call_done(&mut self, args: &Value, cx: &mut Context<Self>) {
-        let wire = args["wire"].as_str().unwrap_or_default();
+    /// The program answered one of the requests.
+    fn answered(&mut self, wire: &str, result: Option<Json>, cx: &mut Context<Self>) {
         let Some(i) = self.pending.iter().position(|p| p.wire == wire) else { return }; // timed out already
-        let p = self.pending.swap_remove(i);
-        self.shared.finish(p.request_id, &wire::reply_result(args));
+        if let Some(call) = self.pending.swap_remove(i).call {
+            let answer = wire::reply(result).map_or_else(Final::from, |result| Final::ok::<AppCall>(&AppCallReply { result }));
+            self.shared.link.answers(call, answer);
+        }
         if let Some(ping) = &mut self.ping
             && ping.wire.as_deref() == Some(wire)
         {
@@ -582,15 +637,14 @@ impl AppTabView {
         self.turn(cx);
     }
 
-    /// app_input: an agent's events, all checked before the first is sent.
-    pub(crate) fn agent_input(&mut self, args: &Value) -> CommandResult {
-        let events = args["events"].as_array().into_iter().flatten();
-        let lines: Result<Vec<String>, String> = events.map(|e| wire::agent_input_line(e.as_str().unwrap_or_default())).collect();
-        match lines {
-            Err(why) => CommandResult::fail(why),
-            Ok(lines) if !lines.iter().all(|line| self.send_line(line)) => CommandResult::fail("the app is not connected"),
-            Ok(lines) => done(json!({ "sent": lines.len() })),
+    /// `app.input`: an agent's events. How many it got.
+    pub(crate) fn agent_input(&mut self, events: &[Json]) -> Result<Count, Refusal> {
+        // (all are looked at before the first is sent)
+        let lines: Vec<String> = events.iter().map(|event| wire::agent_input_line(event.text())).collect();
+        if lines.iter().any(|line| AppLine::new(line.as_str()).is_err()) {
+            return Err(Refusal::new(ErrorCode::TooLarge, "One of the events is longer than a line to an app may be."));
         }
+        if lines.iter().all(|line| self.send_line(line)) { Ok(Count::from(lines.len() as u32)) } else { Err(not_connected()) }
     }
 
     // ---- its frames ----
@@ -685,17 +739,20 @@ impl AppTabView {
     /// Does what is due and waits for the nearest thing that is not. After every change.
     pub(crate) fn turn(&mut self, cx: &mut Context<Self>) {
         let clock = &mut Clock { now: cx.background_executor().now(), next: None };
-        if self.minting.as_ref().is_some_and(|(_, until)| clock.due(*until)) {
-            return self.not_started("Deckhand's background core gave no token for the app", cx);
+        if self.waits_for_env.is_some_and(|until| clock.due(until)) {
+            return self.not_started("Deckhand's background core gave no environment for the app", cx);
         }
         if self.process.is_some() {
-            self.watch_socket(clock);
+            self.watch_socket();
             self.size_ring(clock);
             self.tell(clock);
             self.watch_silence(clock, cx);
         }
         self.time_out(clock, cx);
-        self.send_facts(clock);
+        // (whoever hasn't said anything on this link yet was just put here, and may be about to be started)
+        if self.told.is_some() {
+            self.report();
+        }
         self.arm(clock.next, cx);
     }
 
@@ -719,10 +776,7 @@ impl AppTabView {
     }
 
     /// A program that hangs up is on its way out: it is stopped if it stays.
-    fn watch_socket(&mut self, clock: &mut Clock) {
-        if clock.due(self.started_at + SOCKET_GRACE) {
-            self.socket.up = self.socket.told;
-        }
+    fn watch_socket(&mut self) {
         if self.socket.up {
             self.socket.seen = true;
         } else if std::mem::take(&mut self.socket.seen) {
@@ -737,11 +791,11 @@ impl AppTabView {
             return;
         }
         let show = self.visible || self.peeking();
-        if self.told_visible != Some(show) && self.request(0, "tab.visible", &json!({ "visible": show }).to_string(), CALL_TIMEOUT, clock.now).is_some() {
+        if self.told_visible != Some(show) && self.request(None, "tab.visible", &json!({ "visible": show }).to_string(), CALL_TIMEOUT, clock.now).is_some() {
             self.told_visible = Some(show);
         }
         let display = self.shared.options.borrow().display;
-        if self.told_display != Some(display) && self.request(0, "tab.display", &json!({ "fps": display.0, "scale": display.1 }).to_string(), CALL_TIMEOUT, clock.now).is_some() {
+        if self.told_display != Some(display) && self.request(None, "tab.display", &json!({ "fps": display.0, "scale": display.1 }).to_string(), CALL_TIMEOUT, clock.now).is_some() {
             self.told_display = Some(display);
         }
         if self.keys_here && self.visible {
@@ -757,16 +811,16 @@ impl AppTabView {
     fn watch_silence(&mut self, clock: &mut Clock, cx: &mut Context<Self>) {
         let silent_at = self.quiet_since.filter(|_| self.visible).map(|t| t + STALL_AFTER);
         let status = if self.silent {
-            AppStatus::NotResponding
+            AppState::NotResponding
         } else if !self.channel {
-            AppStatus::Starting
+            AppState::Starting
         } else if silent_at.is_some_and(|at| clock.due(at)) {
             if self.ping.as_ref().is_none_or(|p| p.wire.is_none() && clock.due(p.at + PING_AGAIN)) {
-                let wire = self.request(0, "tab.ping", "", PING_TIMEOUT, clock.now);
+                let wire = self.request(None, "tab.ping", "", PING_TIMEOUT, clock.now);
                 self.ping = Some(Ping { at: clock.now, wire, answered: false });
             }
             let status = self.silence(clock);
-            if status == AppStatus::Stalled {
+            if status == AppState::Stalled {
                 // the bar counts the seconds
                 let since = self.quiet_since.unwrap_or(clock.now);
                 clock.due(since + Duration::from_secs((clock.now - since).as_secs() + 1));
@@ -775,22 +829,21 @@ impl AppTabView {
             status
         } else {
             self.ping = None;
-            if self.framed { AppStatus::Running } else { AppStatus::Starting }
+            if self.framed { AppState::Running } else { AppState::Starting }
         };
         if status != self.status {
             self.status = status;
-            self.report();
             cx.notify();
         }
     }
 
-    fn silence(&self, clock: &mut Clock) -> AppStatus {
+    fn silence(&self, clock: &mut Clock) -> AppState {
         let Some(ping) = &self.ping else { return self.status };
         let late = clock.due(ping.at + PING_TIMEOUT);
         match self.status {
-            _ if ping.answered && !self.framed => AppStatus::Starting, // it takes its time
-            _ if ping.answered => AppStatus::Stalled,
-            _ if late => AppStatus::NotResponding,
+            _ if ping.answered && !self.framed => AppState::Starting, // it takes its time
+            _ if ping.answered => AppState::Stalled,
+            _ if late => AppState::NotResponding,
             status => status,
         }
     }
@@ -799,7 +852,9 @@ impl AppTabView {
         let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|p| clock.due(p.deadline));
         self.pending = waiting;
         for p in late {
-            self.shared.finish(p.request_id, &refused("the app did not answer in time", "timeout"));
+            if let Some(call) = p.call {
+                self.shared.link.answers(call, Refusal::new(ErrorCode::Timeout, "The app did not answer in time.").into());
+            }
             if let Some(ping) = self.ping.as_mut().filter(|ping| ping.wire.as_ref() == Some(&p.wire)) {
                 ping.wire = None;
             }
@@ -815,136 +870,111 @@ impl AppTabView {
         let (late, writing): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shots_writing).into_iter().partition(|s| clock.due(s.deadline));
         self.shots_writing = writing;
         for shot in late {
-            self.shared.finish(shot.request_id, &refused("the screenshot was not written in time", "timeout"));
+            self.shared.link.answers(shot.call, Refusal::new(ErrorCode::Timeout, "The screenshot was not written in time.").into());
         }
         if self.shot_waits.is_empty() && self.process.is_some() {
             self.tell(clock); // hidden again
         }
     }
 
-    /// Another link: its core has none of the tab's facts.
-    pub(crate) fn link_up(&mut self, cx: &mut Context<Self>) {
-        self.facts = None;
-        if let Some(draft) = &mut self.draft {
-            draft.sent = None; // nobody answers what the other link was asked
-            cx.notify();
-        }
-        self.turn(cx);
-    }
-
-    /// window.tab_facts, when they changed.
-    fn send_facts(&mut self, clock: &mut Clock) {
-        let ring = self.slot.as_ref().map(|slot| slot.ring());
-        let mut app = AppView { inspect: self.inspect, frames: ring.as_ref().map_or(0, |r| r.presented()), ..Default::default() };
-        if let Some((ring, (w, h, _))) = ring.as_ref().and_then(|r| Some((r, r.size()?))) {
-            (app.has_ring, app.ring_gen, app.ring_w, app.ring_h) = (true, ring.current(), w.into(), h.into());
-        }
-        let key = ring.as_ref().map_or("", |r| r.key_hex());
-        // (every frame comes here: nothing is copied until it is sent)
-        if let Some((TabFacts { app: Some(sent), frames_key, .. }, at)) = &self.facts
-            && frames_key == key
-            && *sent == (AppView { frames: sent.frames, ..app.clone() })
-            && (sent.frames == app.frames || !clock.due(*at + FACTS_EVERY))
-        {
-            return;
-        }
-        let facts = TabFacts { app: Some(app), frames_key: key.into(), ..Default::default() };
-        drop(ring);
-        self.shared.send(out::tab_facts(self.launch.tab_id, Some(&facts)));
-        self.facts = Some((facts, clock.now));
-    }
-
     // ---- screenshots ----
 
-    /// app_screenshot: the frame on show as a PNG; a hidden app draws one for it first.
-    pub(crate) fn screenshot(&mut self, rect: Option<Rect>, request_id: u64, cx: &mut Context<Self>) -> CommandResult {
-        if self.visible || self.process.is_none() || self.slot.is_none() || request_id == 0 {
-            let result = self.shot_now(rect, request_id, cx);
+    /// `app.screenshot`: the frame on show as a PNG; a hidden app draws one for it first.
+    pub(crate) fn screenshot(&mut self, part: Option<Part>, call: u64, cx: &mut Context<Self>) -> Result<(), Refusal> {
+        let rect = part.map(|it| [it.x, it.y, it.w, it.h].map(|v| v as f32));
+        if self.visible || self.process.is_none() || self.slot.is_none() {
+            let taken = self.shot_now(rect, call, cx);
             self.turn(cx);
-            return result;
+            return taken;
         }
         if self.shot_waits.len() >= SHOTS_IN_FLIGHT {
-            return refused("screenshots are still being taken; try again", "busy");
+            return Err(Refusal::new(ErrorCode::Busy, "Screenshots are still being taken."));
         }
         let seq = self.slot.as_ref().and_then(|s| s.ring().newest()).map_or(0, |f| f.seq);
-        self.shot_waits.push(ShotWait { request_id, rect, seq, deadline: cx.background_executor().now() + PEEK_TIMEOUT });
+        self.shot_waits.push(ShotWait { call, rect, seq, deadline: cx.background_executor().now() + PEEK_TIMEOUT });
         self.turn(cx);
-        CommandResult { pending: true, ..CommandResult::ok() }
+        Ok(())
     }
 
     fn shot_waited(&mut self, wait: ShotWait, cx: &mut Context<Self>) {
-        let result = self.shot_now(wait.rect, wait.request_id, cx);
-        if !result.pending {
-            self.shared.finish(wait.request_id, &result);
+        if let Err(why) = self.shot_now(wait.rect, wait.call, cx) {
+            self.shared.link.answers(wait.call, why.into());
         }
     }
 
     /// Copies the frame held now (the slot is Deckhand's until a newer one replaces it); the PNG is
     /// made off this thread, and ends the request, unless the tab closed or its time was up before.
     /// The caller turns the tab: there is a new deadline.
-    fn shot_now(&mut self, rect: Option<Rect>, request_id: u64, cx: &mut Context<Self>) -> CommandResult {
+    fn shot_now(&mut self, rect: Option<Rect>, call: u64, cx: &mut Context<Self>) -> Result<(), Refusal> {
         if self.shared.shots_running.get() >= SHOTS_IN_FLIGHT {
-            return refused("screenshots are still being written; try again", "busy");
+            return Err(Refusal::new(ErrorCode::Busy, "Screenshots are still being written."));
         }
         let Some((ring, frame)) = self.slot.as_ref().map(|s| s.ring()).and_then(|r| r.newest().map(|f| (r, f))) else {
-            return refused("the app has shown no frame yet", "no_frame");
+            return Err(Refusal::new(ErrorCode::NoFrame, "The app has shown no frame yet."));
         };
         let Some(crop) = wire::crop(rect, frame.scale, frame.width, frame.height) else {
-            return refused("the rect is outside the frame", "bad_args");
+            return Err(Refusal::new(ErrorCode::BadArguments, "`rect`: nothing of the frame is in it."));
         };
         let Some(pixels) = ring.read(crop) else {
-            return refused("the frame could not be read", "no_frame");
+            return Err(Refusal::new(ErrorCode::NoFrame, "The frame could not be read."));
         };
+        drop(ring);
         let [x, y, w, h] = crop;
         self.shots += 1;
-        let (dir, tab_id, n) = (shot::dir(&self.shared.options.borrow().data_dir), self.launch.tab_id, self.shots);
-        let reply = json!({ "path": "", "w": w, "h": h, "bytes": 0, "seq": frame.seq, "tick": frame.tick, "scale": frame.scale, "rect": { "x": x, "y": y, "w": w, "h": h }, "visible": self.visible });
-        let shot = Shot::new(&dir, tab_id, n, request_id, cx.background_executor().now() + SHOT_TIMEOUT);
+        let (dir, tab, n) = (shot::dir(&self.shared.options.borrow().data_dir), self.key.tab, self.shots);
+        let (scale, count) = (f64::from(frame.scale), |n: u64| Count::default().plus(n));
+        let rect = Part { x: f64::from(x) / scale, y: f64::from(y) / scale, w: f64::from(w) / scale, h: f64::from(h) / scale };
+        let (seq, tick, on_screen) = (count(frame.seq), count(frame.tick), self.visible);
+        let shot = Shot::new(&dir, tab, n, call, cx.background_executor().now() + SHOT_TIMEOUT);
         let off = shot.off.clone();
         self.shots_writing.push(shot);
         let shared = self.shared.clone();
         shared.shots_running.update(|n| n + 1);
-        let written = cx.background_spawn(async move { shot::write(&dir, tab_id, n, pixels, (w, h), &off) });
+        let written = cx.background_spawn(async move { shot::write(&dir, tab, n, pixels, (w, h), &off) });
         cx.spawn(async move |tab, cx| {
             let written = written.await;
             shared.shots_running.update(|n| n - 1);
-            let _ = tab.update(cx, |tab, cx| tab.shot_written(n, written, reply, cx));
+            let picture = written.and_then(|(path, bytes)| {
+                let path = path.to_str().and_then(|path| FileArg::new(path).ok()).ok_or_else(|| io::Error::other("its path isn't a text"))?;
+                Ok(ScreenshotReply { path, width: w, height: h, bytes: count(bytes as u64), scale, rect, on_screen })
+            });
+            let _ = tab.update(cx, |tab, cx| tab.shot_written(n, picture.map(|picture| AppScreenshotReply { picture, seq, tick }), cx));
         })
         .detach();
-        CommandResult { pending: true, ..CommandResult::ok() }
+        Ok(())
     }
 
-    fn shot_written(&mut self, n: u64, written: io::Result<(PathBuf, usize)>, mut reply: Value, cx: &mut Context<Self>) {
+    fn shot_written(&mut self, n: u64, written: io::Result<AppScreenshotReply>, cx: &mut Context<Self>) {
         self.turn(cx); // its time may be up
         let Some(i) = self.shots_writing.iter().position(|s| s.n == n) else { return }; // it was, or the tab closed
         let shot = self.shots_writing.swap_remove(i);
-        let request_id = shot.request_id;
-        let result = match written {
-            Ok((path, bytes)) => {
+        let call = shot.call;
+        let answer = match written {
+            Ok(reply) => {
                 shot.done();
-                (reply["path"], reply["bytes"]) = (path.to_string_lossy().into(), bytes.into());
-                done(reply)
+                Final::ok::<AppScreenshot>(&reply)
             }
-            Err(e) => refused(format!("the screenshot could not be written: {e}"), "write_failed"),
+            Err(e) => {
+                let code = if e.kind() == io::ErrorKind::StorageFull { ErrorCode::DiskFull } else { ErrorCode::NoAccess };
+                Refusal::new(code, format!("The screenshot could not be written: {e}")).into()
+            }
         };
-        self.shared.finish(request_id, &result);
+        self.shared.link.answers(call, answer);
     }
 
     // ---- inspecting ----
 
-    /// The app's boxes over its frame. True: that changed.
-    pub(crate) fn set_inspect(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
-        let changed = std::mem::replace(&mut self.inspect, on) != on;
-        if changed {
+    /// The app's boxes over its frame.
+    pub(crate) fn set_inspect(&mut self, on: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.inspect, on) != on {
             self.leave();
             self.update_hover(cx);
             self.turn(cx);
             cx.notify();
         }
-        changed
     }
 
-    pub(crate) fn set_boxes(&mut self, boxes: Vec<AppBox>, cx: &mut Context<Self>) {
+    fn set_boxes(&mut self, boxes: Vec<AppBox>, cx: &mut Context<Self>) {
         if self.process.is_none() || self.boxes == boxes {
             return;
         }
@@ -987,41 +1017,38 @@ impl AppTabView {
 
     /// Has the core keep it for the session's agent. The draft stays until the core has it.
     fn add_comment(&mut self, cx: &mut Context<Self>) {
-        let id = self.id();
+        let ask = self.next();
         let Some(draft) = self.draft.as_mut().filter(|draft| draft.sent.is_none()) else { return };
-        let text = draft.field.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        let typed = draft.field.read(cx).value().trim().to_string();
+        if typed.is_empty() {
             return;
         }
-        draft.sent = Some(id.clone());
-        let (tab_id, what, picture) = (self.launch.tab_id, draft.on.what(), draft.picture.clone());
-        let (data, n) = (self.shared.options.borrow().data_dir.clone(), self.shared.crops.get() + 1);
-        self.shared.crops.set(n);
+        let text = match Text::new(typed) {
+            Ok(text) => text,
+            Err(why) => return cx.emit(AppTabEvent::Failed(format!("The comment is {why}"))),
+        };
+        draft.sent = Some(ask);
+        let (key, what, picture) = (self.key, Line::cleaned(&draft.on.what()), draft.picture.clone());
         let written = cx.background_spawn(async move {
             let (pixels, size) = picture?;
-            shot::write_crop(&data, n, pixels.to_vec(), size).inspect_err(|e| eprintln!("[app] a comment's picture could not be written: {e}")).ok()
+            shot::crop(pixels.to_vec(), size).inspect_err(|e| eprintln!("[app] a comment's picture could not be made: {e}")).ok()
         });
         let shared = self.shared.clone();
         cx.spawn(async move |this, cx| {
-            let crop = written.await;
-            // cancelled meanwhile, or its tab closed: the core has not heard of it, nor of its picture
-            if !this.read_with(cx, |tab, _| tab.is_sending(&id)).unwrap_or_default() {
-                if let Some(path) = crop {
-                    cx.background_spawn(async move { drop(std::fs::remove_file(path)) }).await;
-                }
-                return;
+            let crop = written.await.map(|data| ImageData { mime: Line::cleaned("image/png"), data });
+            // (cancelled meanwhile, or its tab closed: the core hasn't heard of it)
+            if this.read_with(cx, |tab, _| tab.is_sending(ask)).unwrap_or_default() {
+                let on = CommentOn::Tab(CommentOnTab { tab: key.tab, what, crop });
+                shared.link.asks(key, ask, CommentAdd { on, text, session: None }.into());
             }
-            let crop = crop.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-            let command = WindowCommand::CommentAdd { source: CommentSource::App, tab_id, what, text, crop, file: String::new(), line: 0, end_line: 0, hunk: String::new() };
-            shared.send(out::window_command(&id, &command, true));
         })
         .detach();
         cx.notify();
     }
 
-    /// Whether the comment being written is on its way to the core in this message.
-    fn is_sending(&self, id: &str) -> bool {
-        self.draft.as_ref().is_some_and(|draft| draft.sent.as_deref() == Some(id))
+    /// Whether the comment being written is on its way to the core by this number.
+    fn is_sending(&self, ask: u64) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.sent == Some(ask))
     }
 
     fn drop_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1264,10 +1291,10 @@ impl AppTabView {
 
     // ---- the bar ----
 
-    /// A command of the user's, through the core, whose record it changes.
-    fn command(&mut self, command: Value) {
-        let id = self.id();
-        self.shared.send(out::command(&id, &command.to_string(), false, ""));
+    /// A command of the user's, through the core, whose row it changes.
+    fn command(&mut self, command: impl Into<Command>) {
+        let ask = self.next();
+        self.shared.link.asks(self.key, ask, command.into());
     }
 
     /// The bar's Wait: the next silence starts over.
@@ -1285,23 +1312,24 @@ impl AppTabView {
     fn bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let title = &self.launch.title;
         let text = match self.status {
-            AppStatus::Exited if self.exit_code < 0 => Some("App stopped when the window closed".to_string()),
-            AppStatus::Exited => Some(format!("{title} exited (code {})", self.exit_code)),
-            AppStatus::NotResponding => Some(format!("{title} is not responding")),
-            AppStatus::Stalled => {
+            AppState::Exited if self.exit_code < 0 => Some("App stopped when the window closed".to_string()),
+            AppState::Exited => Some(format!("{title} exited (code {})", self.exit_code)),
+            AppState::FailedToStart => Some(format!("{title} could not be started")),
+            AppState::NotResponding => Some(format!("{title} is not responding")),
+            AppState::Stalled => {
                 let since = self.quiet_since.map_or(0, |t| (cx.background_executor().now() - t).as_secs());
                 Some(format!("No frames for {since}s"))
             }
-            AppStatus::Starting | AppStatus::Running => None,
+            AppState::Starting | AppState::Running => None,
         };
-        let restart = matches!(self.status, AppStatus::Exited | AppStatus::NotResponding);
-        let (tab_id, inspect) = (self.launch.tab_id, self.inspect);
+        let restart = matches!(self.status, AppState::Exited | AppState::FailedToStart | AppState::NotResponding);
+        let (tab, inspect) = (self.key.tab, self.inspect);
         if text.is_none() && !inspect {
             return None;
         }
         let kit = cx.kit();
         let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
-        let dot = if self.status == AppStatus::Stalled { palette.status.warning } else { palette.status.danger };
+        let dot = if self.status == AppState::Stalled { palette.status.warning } else { palette.status.danger };
         let bar = div()
             .id("app-bar")
             .absolute()
@@ -1322,20 +1350,16 @@ impl AppTabView {
             .when_some(text.clone(), |bar, text| bar.child(div().flex_none().size(px(8.0)).rounded_full().bg(dot.hsla())).child(div().min_w_0().truncate().child(text)))
             .child(div().flex_1())
             .when(inspect, |bar| bar.child(div().flex_none().text_color(palette.text.muted.hsla()).child(format!("{} boxes", self.boxes.len()))))
-            .when(inspect, |bar| {
-                bar.child(Button::new("app-inspect").label("Stop inspecting").on_click(cx.listener(move |tab, _, _, _| tab.command(json!({ "type": "app_inspect", "tab_id": tab_id, "on": false })))))
-            })
-            .when(self.status == AppStatus::NotResponding, |bar| bar.child(Button::new("app-wait").label("Wait").on_click(cx.listener(|tab, _, _, cx| tab.wait(cx)))))
+            .when(inspect, |bar| bar.child(Button::new("app-inspect").label("Stop inspecting").on_click(cx.listener(move |view, _, _, _| view.command(AppInspect { tab, on: false })))))
+            .when(self.status == AppState::NotResponding, |bar| bar.child(Button::new("app-wait").label("Wait").on_click(cx.listener(|tab, _, _, cx| tab.wait(cx)))))
             .when(text.is_some(), |bar| bar.child(Button::new("app-log").label("Log").on_click(cx.listener(|tab, _, _, cx| cx.emit(AppTabEvent::OpenLog(tab.log_path()))))))
-            .when(restart, |bar| {
-                bar.child(Button::new("app-restart").label("Restart").primary().on_click(cx.listener(move |tab, _, _, _| tab.command(json!({ "type": "app_restart", "tab_id": tab_id })))))
-            });
+            .when(restart, |bar| bar.child(Button::new("app-restart").label("Restart").primary().on_click(cx.listener(move |view, _, _, _| view.command(AppRestart { tab })))));
         Some(bar)
     }
 
     /// What a program that ended printed last, over its last frame.
     fn last_words(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let lines = if self.status == AppStatus::Exited { self.output_tail(TAIL_LINES) } else { Vec::new() };
+        let lines = if matches!(self.status, AppState::Exited | AppState::FailedToStart) { self.output_tail(TAIL_LINES) } else { Vec::new() };
         if lines.is_empty() {
             return None;
         }
@@ -1414,6 +1438,10 @@ fn box_edges([x, y, w, h]: Rect, layout: &SurfaceLayout) -> Option<[f32; 4]> {
     (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
 }
 
+fn not_connected() -> Refusal {
+    gone("The app is not connected.")
+}
+
 /// One decimal, as the wire has positions.
 fn tenth(v: f32) -> f64 {
     (f64::from(v) * 10.0).round() / 10.0
@@ -1452,7 +1480,7 @@ impl Render for AppTabView {
         });
         div().size_full().flex().flex_col().bg(cx.kit().palette().bg.base.hsla()).child(
             div()
-                .id(("app-tab", self.launch.tab_id))
+                .id(("app-tab", self.key.tab.local.get()))
                 .key_context(KEY_CONTEXT)
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|tab, e, _, cx| {
@@ -1522,50 +1550,75 @@ fn listen(tab: gpui_kit::Entity<AppTabView>, over: Hitbox, window: &mut Window) 
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
-    use deckhand_surfaces::FrameService;
+    use deckhand_protocol::id::{SessionId, TabId};
     use gpui_kit::{HeadlessAppContext, NoopTextSystem};
 
     use super::*;
     use crate::{AppLink, AppTabs, AppTabsOptions};
 
-    struct Link(Rc<RefCell<Vec<Value>>>);
-
-    impl AppLink for Link {
-        fn send(&self, message: String) {
-            self.0.borrow_mut().push(serde_json::from_str(&message).unwrap());
-        }
-        fn frame_service(&self, _: &FrameService) {}
+    struct Link {
+        live: Rc<Cell<bool>>,
+        told: Rc<RefCell<Vec<AppNews>>>,
     }
 
-    // A tab nobody looks at, whose app draws nothing new: only the link is another.
+    impl AppLink for Link {
+        fn starts(&self, AppStarts { tab, .. }: AppStarts) -> bool {
+            panic!("{tab} starts, and nobody said so")
+        }
+        fn line(&self, _: ToApp) -> bool {
+            self.live.get()
+        }
+        fn reports(&self, news: AppNews) -> bool {
+            self.live.get() && {
+                self.told.borrow_mut().push(news);
+                true
+            }
+        }
+        fn answers(&self, _: u64, _: Final) {}
+        fn asks(&self, _: Key, _: u64, _: Command) {}
+    }
+
+    // A tab whose program went with the window before: it is told of as ended, on each link once, and never started.
     #[test]
-    fn a_new_links_core_hears_of_the_ring_of_a_still_hidden_tab() {
+    fn a_tab_that_comes_is_ended_and_each_link_hears_it_once() {
         let _renderer = gpui_kit::platform::current_headless_renderer(); // rings are on its device
         let mut cx = HeadlessAppContext::new(Arc::new(NoopTextSystem::new()));
         let dir = tempfile::tempdir().unwrap();
-        let sent = Rc::new(RefCell::new(Vec::new()));
+        let (live, told) = (Rc::new(Cell::new(true)), Rc::new(RefCell::new(Vec::new())));
         let options = AppTabsOptions { data_dir: dir.path().into(), env: Vec::new(), display: (60, 1.0), pane_size: (320.0, 240.0) };
-        let tabs = cx.update(|cx| cx.new(|cx| AppTabs::new(Link(sent.clone()), options, cx)));
+        let link = Link { live: live.clone(), told: told.clone() };
+        let tabs = cx.update(|cx| cx.new(|cx| AppTabs::new(link, options, cx)));
+        let key = |tab: u64| Key { tab: TabId::here(tab), born: tab };
+        let launch = Launch { session: SessionId::here(1), title: "A".into(), argv: vec!["/usr/bin/false".into()], folder: Some("/".into()), by_agent: false };
         cx.update(|cx| {
             tabs.update(cx, |tabs, cx| {
-                tabs.restore(Launch { tab_id: 5, session: 1, title: "A".into(), argv: vec!["/usr/bin/false".into()], cwd: "/".into(), by_agent: false }, cx);
-                let mut ring = FrameRing::local(5, cx).unwrap();
-                assert!(ring.resize(64, 48, 1.0));
-                tabs.view(5).unwrap().clone().update(cx, |tab, cx| {
+                tabs.comes(key(5), launch.clone(), false, cx);
+                tabs.comes(key(6), launch, true, cx);
+                tabs.view(key(5).tab).unwrap().clone().update(cx, |tab, cx| {
+                    let mut ring = FrameRing::local(5, cx).unwrap();
+                    assert!(ring.resize(64, 48, 1.0));
                     tab.slot = Some(SurfaceSlot::new(ring));
                     tab.turn(cx);
                 });
             });
         });
-        let facts = || std::mem::take(&mut *sent.borrow_mut()).into_iter().filter(|m| m["type"] == "window.tab_facts").map(|m| m["facts"].clone()).collect::<Vec<_>>();
-        let first = facts();
-        assert_eq!((first.len(), &first[0]["app"]["has_ring"], &first[0]["app"]["ring_w"], &first[0]["app"]["ring_h"]), (1, &json!(true), &json!(64), &json!(48)));
-        cx.update(|cx| tabs.update(cx, |tabs, cx| tabs.set_display(60, 1.0, cx)));
-        assert!(facts().is_empty(), "it has them");
-        cx.update(|cx| tabs.update(cx, |tabs, cx| tabs.link_up(cx)));
-        assert_eq!(facts(), first);
+        let heard = || std::mem::take(&mut *told.borrow_mut()).into_iter().map(|news| (news.tab, news.state, news.pid, news.door.is_some())).collect::<Vec<_>>();
+        let ended = |tab| (key(tab).tab, AppState::Exited, None, false);
+        assert_eq!(heard(), [ended(5)], "whoever is about to be started hasn't ended");
+        cx.update(|cx| tabs.update(cx, |tabs, cx| tabs.set_display(120, 2.0, cx)));
+        assert_eq!(heard(), [], "it has that");
+        live.set(false);
+        cx.update(|cx| {
+            tabs.update(cx, |tabs, cx| {
+                tabs.work_ends(key(5), cx);
+                live.set(true);
+                tabs.tell_again(Key { born: 99, ..key(5) }, true, cx); // (of a tab that had this id before)
+                [5, 6].into_iter().for_each(|tab| tabs.tell_again(key(tab), true, cx));
+            });
+        });
+        assert_eq!(heard(), [ended(5), ended(6)]);
     }
 }

@@ -193,8 +193,8 @@ args! {
     pub struct Answer { call: Count, answer: Final }
 
     /// The window is about to start the program of an app tab, and waits for what that needs: `app.env`. What it then
-    /// knows of the program, it says in `tab.report`.
-    pub struct AppStarts { tab: TabId }
+    /// knows of the program, it says in `tab.report`. `attempt`: which start of this tab's it is, by the window's own count.
+    pub struct AppStarts { tab: TabId, attempt: Count }
     /// A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.
     pub struct ToApp { tab: TabId, line: AppLine }
 }
@@ -334,8 +334,9 @@ wire! {
 
 // ---- the apps that this machine's window hosts
 wire! {
-    /// What its program gets in its environment, the token of this start among it.
-    pub struct AppEnv { tab: TabId, env: BTreeMap<String, Secret> }
+    /// What its program gets in its environment, the token of this start among it. `attempt`: the one of the `app.starts` that it
+    /// answers. The window starts nothing with that of another: it can come late, and that token is no longer good.
+    pub struct AppEnv { tab: TabId, attempt: Count, env: BTreeMap<String, Secret> }
     /// A line of the app's, as it is: the answer to one that the window gave it, or the boxes for Inspect.
     pub struct FromApp { tab: TabId, line: AppLine }
     /// The app is connected, or isn't any more. `app`: what it calls itself.

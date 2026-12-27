@@ -1,5 +1,4 @@
-//! The tabs against a core and an engine that only write down what they are told: what goes out on
-//! the wire, and what reaches the page.
+//! The tabs against a core and an engine that only write down what they are told: what the core hears, and what reaches the page.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -8,14 +7,23 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deckhand_wire::CoreMsg;
+use deckhand_protocol::caller::Caller;
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::agents::CommentOn;
+use deckhand_protocol::command::pages::PageState;
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::id::{AskId, SessionId, TabId};
+use deckhand_protocol::json::Typed;
+use deckhand_protocol::message::{Final, PageNews, PopupNews, TabCall, TabNews};
+use deckhand_protocol::view::{PageAsks, PageDialog};
+use deckhand_shown::tabs::Key;
 use gpui_kit::{AppContext as _, Entity, HeadlessAppContext, Keystroke, Modifiers, NoopTextSystem};
 use serde_json::{Value, json};
 
 use crate::engine::{BrowserId, Engine, NO_BROWSER, NoEngine, Report, StartOptions};
 use crate::page::{NOT_BUILT_IN, NOT_STARTED, WAITS};
-use crate::tabs::{BrowserLink, BrowserTabs, BrowserTabsEvent, BrowserTabsOptions};
-use crate::{CommentRecord, SessionRecord, TabRecord};
+use crate::tabs::{BrowserTabs, BrowserTabsEvent, BrowserTabsOptions, PageLink};
+use crate::{PageIs, Who};
 
 /// What the page says to a question of `browser_act.js`, by its "op".
 type Answers = Box<dyn Fn(&str) -> Value>;
@@ -171,18 +179,50 @@ impl Engine for Fake {
     }
 }
 
-struct Wire(Rc<RefCell<Vec<Value>>>);
+/// What the window says, in its order.
+#[derive(Clone, Debug)]
+enum Said {
+    Page(PageNews),
+    Popup(PopupNews),
+    Answers(u64, Final),
+    Asks(u64, Command),
+    Types(Option<&'static str>),
+}
 
-impl BrowserLink for Wire {
-    fn send(&self, message: String) {
-        self.0.borrow_mut().push(serde_json::from_str(&message).unwrap());
+struct Link {
+    said: Rc<RefCell<Vec<Said>>>,
+    /// there is no core
+    lost: Rc<Cell<bool>>,
+}
+
+impl PageLink for Link {
+    fn reports(&self, news: TabNews) -> bool {
+        let said = match news {
+            TabNews::Page(news) => Said::Page(news),
+            TabNews::Popup(news) => Said::Popup(news),
+            other => panic!("no page's: {other:?}"),
+        };
+        if !self.lost.get() {
+            self.said.borrow_mut().push(said);
+        }
+        !self.lost.get()
+    }
+    fn answers(&self, call: u64, answer: Final) {
+        self.said.borrow_mut().push(Said::Answers(call, answer));
+    }
+    fn asks(&self, _: Option<Key>, ask: u64, command: Command) {
+        self.said.borrow_mut().push(Said::Asks(ask, command));
+    }
+    fn types(&self, widget: Option<&'static str>) {
+        self.said.borrow_mut().push(Said::Types(widget));
     }
 }
 
 pub(crate) struct Desk {
     pub cx: HeadlessAppContext,
     pub tabs: Entity<BrowserTabs>,
-    sent: Rc<RefCell<Vec<Value>>>,
+    sent: Rc<RefCell<Vec<Said>>>,
+    lost: Rc<Cell<bool>>,
     engine: Rc<Fake>,
     say: async_channel::Sender<(BrowserId, Report)>,
     toasts: Rc<RefCell<Vec<String>>>,
@@ -190,9 +230,36 @@ pub(crate) struct Desk {
     dir: tempfile::TempDir,
 }
 
-const USER: &str = r#"{"kind":"window"}"#;
-const PI: &str = r#"{"kind":"panel","tab_id":50}"#;
-const ATLAS: &str = r#"{"kind":"control"}"#;
+const USER: &str = "the user";
+const PI: &str = "pi";
+const ATLAS: &str = "Atlas";
+
+/// Who that is, and what the window knows of them.
+fn caller(name: &str) -> (Caller, Who) {
+    match name {
+        USER => (Caller::UserHere {}, Who::default()),
+        PI => (
+            serde_json::from_value(json!({ "kind": "agent", "agent": "agt_1", "role": "tab_agent" })).unwrap(),
+            Who { name: "pi".into(), session: Some("S".into()), pane: Some("pane_3".parse().unwrap()) },
+        ),
+        _ => (serde_json::from_value(json!({ "kind": "agent", "agent": "agt_2", "role": "atlas" })).unwrap(), Who { name: name.into(), ..Who::default() }),
+    }
+}
+
+/// The tab as the window has it: the first one of its id.
+fn key(tab: u64) -> Key {
+    Key { tab: TabId::here(tab), born: 1 }
+}
+
+fn row() -> PageIs {
+    PageIs { session: SessionId::here(1), title: "Kept".into(), opened_by: String::new() }
+}
+
+/// `{"type": "browser.read", "tab": "tab_9", …}`
+fn command(name: &str, tab: u64, mut args: Value) -> Command {
+    (args["type"], args["tab"]) = (format!("browser.{name}").into(), format!("tab_{tab}").into());
+    serde_json::from_value(args.clone()).unwrap_or_else(|why| panic!("{args}: {why}"))
+}
 
 impl Desk {
     fn new(room: usize) -> Self {
@@ -215,10 +282,10 @@ impl Desk {
             devtools: Cell::new(false),
             answers: RefCell::default(),
         });
-        let sent = Rc::new(RefCell::default());
+        let (sent, lost) = (Rc::new(RefCell::default()), Rc::new(Cell::new(false)));
         let toasts: Rc<RefCell<Vec<String>>> = Rc::default();
         let options = BrowserTabsOptions { data_dir: dir.path().join("data"), home: dir.path().into(), downloads_dir: dir.path().join("Downloads"), ..Default::default() };
-        let (link, used, told) = (Wire(Rc::clone(&sent)), if off { Rc::new(NoEngine) as Rc<dyn Engine> } else { engine.clone() }, Rc::clone(&toasts));
+        let (link, used, told) = (Link { said: Rc::clone(&sent), lost: Rc::clone(&lost) }, if off { Rc::new(NoEngine) as Rc<dyn Engine> } else { engine.clone() }, Rc::clone(&toasts));
         let tabs = cx.update(|cx| {
             let tabs = cx.new(|cx| BrowserTabs::with_engine(link, options, used, reports, cx));
             cx.subscribe(&tabs, move |_, event, _| {
@@ -229,7 +296,7 @@ impl Desk {
             .detach();
             tabs
         });
-        Self { cx, tabs, sent, engine, say, toasts, calls: 0, dir }
+        Self { cx, tabs, sent, lost, engine, say, toasts, calls: 0, dir }
     }
 
     fn settle(&mut self) {
@@ -243,86 +310,150 @@ impl Desk {
         r
     }
 
-    fn hear(&mut self, message: Value) -> bool {
-        let message = CoreMsg::parse(&message.to_string()).expect("a message the wire reads");
-        self.update(|tabs, cx| tabs.message(&message, cx))
-    }
-
-    /// One tab_host.call; its answer.
-    fn call_new(&mut self, tab_id: u64, caller: &str, request_id: u64, command: Value) -> Value {
+    /// The core asks for this. The call's number.
+    fn asked(&mut self, by: &str, tab: u64, command: Command) -> u64 {
         self.calls += 1;
-        let id = format!("h{}", self.calls);
-        let caller: Value = serde_json::from_str(caller).unwrap();
-        assert!(self.hear(json!({ "v": 1, "type": "tab_host.call", "id": id, "request_id": request_id, "tab_id": tab_id, "caller": caller, "command": command })));
+        let (call, (by, who)) = (self.calls, caller(by));
+        let asked = TabCall { tab: TabId::here(tab), by, command };
+        self.update(|tabs, cx| tabs.call(call, &asked, who, cx));
+        call
+    }
+
+    fn call(&mut self, by: &str, name: &str, tab: u64, args: Value) -> u64 {
+        self.asked(by, tab, command(name, tab, args))
+    }
+
+    /// What came of it, if anything did yet.
+    fn answer(&self, call: u64) -> Option<Result<Value, Refusal>> {
         let sent = self.sent.borrow();
-        let answers: Vec<&Value> = sent.iter().filter(|m| m["id"] == json!(id)).collect();
-        assert_eq!(answers.len(), 1, "one answer to {command}");
-        answers[0].clone()
+        let mut answers = sent.iter().filter_map(|said| if let Said::Answers(of, answer) = said { (*of == call).then_some(answer) } else { None });
+        let answer = answers.next()?;
+        assert!(answers.next().is_none(), "one answer to a call");
+        Some(match answer {
+            Final::Ok(done) => Ok(done.reply.read().unwrap()),
+            Final::Refused(refused) => Err(refused.refusal.clone()),
+        })
     }
 
-    fn call(&mut self, caller: &str, request_id: u64, command: Value) -> Value {
-        self.call_new(0, caller, request_id, command)["result"].clone()
+    #[track_caller]
+    fn done(&self, call: u64) -> Value {
+        self.answer(call).expect("an answer").unwrap_or_else(|why| panic!("{why}"))
     }
 
-    /// The answer a pending request ended with.
-    fn ended(&self, request_id: u64) -> Option<Value> {
-        let sent = self.sent.borrow();
-        let ends: Vec<&Value> = sent.iter().filter(|m| m["type"] == "finished" && m["request_id"] == request_id).collect();
-        assert!(ends.len() <= 1, "a request ends once: {ends:?}");
-        ends.first().map(|m| (*m).clone())
+    #[track_caller]
+    fn refused(&self, call: u64) -> Refusal {
+        self.answer(call).expect("an answer").expect_err("a refusal")
     }
 
-    fn say(&mut self, tab_id: u64, report: Report) {
-        let id = self.browser(tab_id).expect("a browser");
+    #[track_caller]
+    fn code(&self, call: u64) -> ErrorCode {
+        self.refused(call).code()
+    }
+
+    #[track_caller]
+    fn waits(&self, call: u64) {
+        assert!(self.answer(call).is_none(), "{:?}", self.answer(call));
+    }
+
+    /// The user's, which is done.
+    #[track_caller]
+    fn does(&mut self, name: &str, tab: u64, args: Value) {
+        let call = self.call(USER, name, tab, args);
+        self.done(call);
+    }
+
+    /// The window's own commands.
+    fn commands(&self) -> Vec<(u64, Value)> {
+        self.sent.borrow().iter().filter_map(|said| if let Said::Asks(ask, command) = said { Some((*ask, json!(command))) } else { None }).collect()
+    }
+
+    fn ended(&mut self, ask: u64, reply: Result<Value, &str>) {
+        let end = reply.map(|reply| Some(Typed::of(&reply))).map_err(String::from);
+        self.update(|tabs, cx| tabs.ended(ask, end, cx));
+    }
+
+    fn lose_the_core(&mut self, tabs: &[u64]) {
+        self.lost.set(true);
+        self.update(|t, cx| tabs.iter().for_each(|tab| t.work_ends(key(*tab), cx)));
+    }
+
+    fn have_a_core(&mut self, tabs: &[u64]) {
+        self.lost.set(false);
+        self.update(|t, cx| tabs.iter().for_each(|tab| t.tell_again(key(*tab), cx)));
+    }
+
+    fn say(&mut self, tab: u64, report: Report) {
+        let id = self.browser(tab).expect("a browser");
         self.say.try_send((id, report)).unwrap();
         self.settle();
     }
 
-    fn browser(&mut self, tab_id: u64) -> Option<BrowserId> {
-        self.update(|tabs, _| tabs.page(tab_id).and_then(|p| p.browser))
+    fn browser(&mut self, tab: u64) -> Option<BrowserId> {
+        self.update(|tabs, _| tabs.page(key(tab)).and_then(|p| p.browser))
+    }
+
+    fn message(&mut self, tab: u64) -> String {
+        self.update(|tabs, _| tabs.page(key(tab)).unwrap().message.clone())
     }
 
     /// The tab's document is there, and our world in it.
-    fn document(&mut self, tab_id: u64, frame: Value) {
-        self.say(tab_id, Report::Devtools { call: 0, ok: true, method: "Page.frameNavigated".into(), json: json!({ "frame": frame }).to_string() });
-        let hello = json!({ "t": "hello", "url": frame["url"], "title": "T", "sx": 0, "sy": 0, "vw": 800, "vh": 600 }).to_string();
-        self.bind(tab_id, 7, &hello);
+    fn document(&mut self, tab: u64, url: &str) {
+        self.say(tab, Report::Devtools { call: 0, ok: true, method: "Page.frameNavigated".into(), json: json!({ "frame": { "id": "F", "url": url } }).to_string() });
+        let hello = json!({ "t": "hello", "url": url, "title": "T", "sx": 0, "sy": 0, "vw": 800, "vh": 600 }).to_string();
+        self.bind(tab, 7, &hello);
     }
 
-    fn bind(&mut self, tab_id: u64, world: i64, payload: &str) {
+    fn bind(&mut self, tab: u64, world: i64, payload: &str) {
         let json = json!({ "name": "__pdAnnot", "executionContextId": world, "payload": payload }).to_string();
-        self.say(tab_id, Report::Devtools { call: 0, ok: true, method: "Runtime.bindingCalled".into(), json });
+        self.say(tab, Report::Devtools { call: 0, ok: true, method: "Runtime.bindingCalled".into(), json });
     }
 
-    fn open(&mut self, tab_id: u64, url: &str) {
-        let answer = self.call_new(tab_id, USER, 0, json!({ "browser_open": { "session": 1, "url": url } }));
-        assert_eq!((&answer["result"]["ok"], &answer["result"]["created_id"]), (&json!(true), &json!(tab_id)));
+    /// The core has this tab.
+    fn comes(&mut self, tab: u64, url: &str) {
+        self.update(|t, cx| t.comes(key(tab), url, row(), cx));
+    }
+
+    /// ...since the user just opened it.
+    fn open(&mut self, tab: u64, url: &str) {
+        self.comes(tab, url);
+        let opens = serde_json::from_value(json!({ "type": "browser.open", "url": url })).unwrap();
+        let call = self.asked(USER, tab, opens);
+        assert_eq!(self.done(call), json!({ "tab": format!("tab_{tab}"), "session": "ses_1" }));
     }
 
     /// Open, loaded and ready for an agent.
-    fn page(&mut self, tab_id: u64, url: &str) {
-        self.open(tab_id, url);
-        self.document(tab_id, json!({ "id": "F", "url": url }));
-    }
-
-    fn session(&mut self, tabs: &[(u64, &str)]) {
-        let tabs = tabs.iter().map(|(tab_id, url)| TabRecord { tab_id: *tab_id, title: "Kept".into(), url: (*url).into(), opened_by: String::new() }).collect();
-        let panes = BTreeMap::from([(50, 1), (9, 2)]);
-        let comment = CommentRecord { id: 3, tab_id: 9, source: "browser".into(), what: "area".into(), text: "wide".into(), has_crop: true };
-        self.update(|t, cx| t.set_sessions(vec![SessionRecord { id: 1, title: "S".into(), tabs, panes, comments: vec![comment] }], cx));
+    fn page(&mut self, tab: u64, url: &str) {
+        self.open(tab, url);
+        self.document(tab, url);
     }
 
     pub fn log(&self) -> Vec<String> {
         std::mem::take(&mut self.engine.log.borrow_mut())
     }
 
-    fn facts(&self, tab_id: u64) -> Value {
+    /// How many times the core heard of a page, and what it heard last.
+    fn heard(&self, tab: u64) -> (usize, Option<PageNews>) {
         let sent = self.sent.borrow();
-        sent.iter().rev().find(|m| m["type"] == "window.tab_facts" && m["tab_id"] == tab_id).map_or(Value::Null, |m| m["facts"].clone())
+        let news: Vec<&PageNews> = sent.iter().filter_map(|said| if let Said::Page(news) = said { Some(news) } else { None }).filter(|news| news.tab == TabId::here(tab)).collect();
+        (news.len(), news.last().map(|news| (*news).clone()))
     }
 
-    fn events(&self) -> Vec<Value> {
-        self.sent.borrow().iter().filter(|m| m["type"] == "tab_host.event").map(|m| m["command"].clone()).collect()
+    #[track_caller]
+    fn news(&self, tab: u64) -> PageNews {
+        self.heard(tab).1.expect("news of the page")
+    }
+
+    fn state(&self, tab: u64) -> PageState {
+        self.news(tab).page.page
+    }
+
+    /// The question the page asks.
+    fn ask(&self, tab: u64) -> AskId {
+        match self.news(tab).page.asks.expect("a question") {
+            PageAsks::Dialog(it) => it.ask,
+            PageAsks::Permission(it) => it.ask,
+            PageAsks::Upload(it) => it.ask,
+        }
     }
 
     /// Nothing is left to wake the window.
@@ -339,28 +470,75 @@ fn a_tab_opens_reports_and_closes() {
     d.open(9, "example.com");
     let log = d.log();
     assert!(log.starts_with(&["start".into(), "open 1 https://example.com".into()]), "{log:?}");
-    assert_eq!(d.facts(9)["page"], "open");
+    assert_eq!(d.state(9), PageState::Open);
 
     d.say(9, Report::Address("https://example.com/a".into()));
     d.say(9, Report::Title("Example".into()));
     d.say(9, Report::Nav { loading: false, can_back: true, can_forward: false });
-    let told = d.events();
-    assert_eq!(told.len(), 3);
-    assert_eq!(told[0]["browser_update"], json!({ "tab_id": 9, "what": ["url"], "url": "https://example.com/a", "title": "" }));
-    assert_eq!((&told[1]["browser_update"]["title"], &told[2]["browser_update"]["can_back"]), (&json!("Example"), &json!(true)));
+    let news = d.news(9);
+    assert_eq!((&*news.title, &*news.page.url, news.page.can_go_back, news.page.can_go_forward), ("Example", "https://example.com/a", Some(true), Some(false)));
+    let times = d.heard(9).0;
+    d.say(9, Report::Title("Example".into()));
+    assert_eq!(d.heard(9).0, times, "the same isn't told again");
 
-    assert_eq!(d.call(USER, 0, json!({ "browser_navigate": { "tab_id": 9, "url": "b.org" } }))["ok"], true);
+    d.does("navigate", 9, json!({ "url": "b.org" }));
     for name in ["back", "forward", "reload", "stop"] {
-        assert_eq!(d.call(USER, 0, json!({ format!("browser_{name}"): { "tab_id": 9 } }))["ok"], true);
+        d.does(name, 9, json!({}));
     }
     assert_eq!(d.log().iter().filter(|l| l.starts_with("nav") || l.starts_with("hist")).cloned().collect::<Vec<_>>(), ["navigate https://b.org", "history 0", "history 1", "history 2", "history 3"]);
-    assert_eq!(d.call(USER, 0, json!({ "browser_navigate": { "tab_id": 9, "url": "javascript:alert(1)" } }))["ok"], false);
-    assert_eq!(d.call(USER, 0, json!({ "browser_reload": { "tab_id": 77 } }))["error"], "no such tab");
+    let bad = d.call(USER, "navigate", 9, json!({ "url": "javascript:alert(1)" }));
+    let nobody = d.call(USER, "reload", 77, json!({}));
+    assert_eq!((d.code(bad), d.code(nobody)), (ErrorCode::BadArguments, ErrorCode::Gone));
 
-    d.update(|t, cx| t.close(9, cx));
+    d.update(|t, cx| t.close(key(9), cx));
     assert_eq!(d.log().last().unwrap(), "close 1");
-    assert_eq!(d.facts(9), Value::Null, "the core forgets its facts");
     d.assert_idle();
+}
+
+// Its id can be another tab's by then: whatever was meant for this one goes nowhere.
+#[test]
+fn nothing_late_reaches_the_tab_that_has_its_id_now() {
+    let mut d = Desk::new(8);
+    let old = Key { born: 0, ..key(9) };
+    d.update(|t, cx| t.comes(old, "https://a.b", row(), cx));
+    d.update(|t, cx| t.set_visible(old, true, cx));
+    d.update(|t, cx| t.close(old, cx));
+    d.comes(9, "https://c.d");
+    d.log();
+    let late = PageIs { title: "Late".into(), ..row() };
+    d.update(|t, cx| {
+        t.set_visible(old, true, cx);
+        t.is(old, late, cx);
+        t.work_ends(old, cx);
+        t.user_command(old, command("back", 9, json!({})));
+        assert!(t.with(old, cx, |_, _| ()).is_none() && t.page(old).is_none());
+        t.typing(old, "browser_url", true);
+        t.close(old, cx);
+    });
+    let page = d.update(|t, _| t.page(key(9)).map(|p| (p.visible, p.title.clone())));
+    assert_eq!(page, Some((false, "Kept".into())));
+    assert!(d.log().is_empty() && !d.sent.borrow().iter().any(|said| matches!(said, Said::Types(_))));
+    assert_eq!(d.commands(), [], "what the user did in the one before is nothing for this one");
+}
+
+#[test]
+fn closing_one_old_page_during_store_switch_does_not_report_another_unheard_page() {
+    let mut d = Desk::new(8);
+    let (a, b) = (key(9), key(10));
+    d.page(9, "https://a.b");
+    d.page(10, "https://c.d");
+    d.update(|t, cx| {
+        t.work_ends(a, cx);
+        t.work_ends(b, cx);
+    });
+    // Page B's title changes while disconnected, before store 2 closes A then B
+    d.say(10, Report::Title("Changed offline".into()));
+    d.sent.borrow_mut().clear();
+    d.update(|t, cx| t.close(a, cx));
+    assert!(!d.sent.borrow().iter().any(|said| matches!(said, Said::Page(p) if p.tab == b.tab)), "closing A must not leak B's old state to a new store");
+    // Same-store reconnect calls tell_again and then reports B
+    d.update(|t, cx| t.tell_again(b, cx));
+    assert!(d.sent.borrow().iter().any(|said| matches!(said, Said::Page(p) if p.tab == b.tab && p.title == "Changed offline")));
 }
 
 #[test]
@@ -379,16 +557,19 @@ fn a_hidden_idle_page_has_no_timer() {
 #[test]
 fn restored_tabs_load_when_shown_and_close_with_the_record() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b"), (10, "https://c.d")]);
+    d.comes(9, "https://a.b");
+    d.comes(10, "https://c.d");
     assert!(d.log().is_empty(), "nothing loads unseen");
-    assert_eq!((d.facts(9)["page"].clone(), d.facts(10)["page"].clone()), (json!("unloaded"), json!("unloaded")));
+    assert_eq!((d.state(9), d.state(10)), (PageState::Unloaded, PageState::Unloaded));
+    assert_eq!(d.news(9).title, "Kept");
     // an agent that reads it loads it, unseen
-    assert_eq!(d.call(PI, 5, json!({ "browser_read": { "tab_id": 10 } }))["pending"], true);
+    let read = d.call(PI, "read", 10, json!({}));
+    d.waits(read);
     assert_eq!(d.log()[..2], ["start", "open 1 https://c.d"]);
-    d.session(&[(9, "https://a.b")]);
-    assert_eq!(d.ended(5).unwrap()["result"]["data"]["code"], "tab_gone");
+    d.update(|t, cx| t.close(key(10), cx));
+    assert_eq!(d.code(read), ErrorCode::Gone);
     assert!(d.log().contains(&"close 1".into()));
-    assert_eq!(d.update(|t, _| t.tab_ids().collect::<Vec<_>>()), [9]);
+    assert_eq!(d.update(|t, _| t.tab_ids().collect::<Vec<_>>()), [TabId::here(9)]);
 }
 
 #[test]
@@ -397,9 +578,9 @@ fn a_tab_with_no_room_waits_and_opens_when_there_is_some() {
     d.open(9, "https://a.b");
     d.open(10, "https://c.d");
     assert!(d.browser(9).is_some() && d.browser(10).is_none());
-    assert_eq!((d.facts(10)["page"].clone(), d.update(|t, _| t.page(10).unwrap().message.clone())), (json!("waiting"), WAITS.into()));
+    assert_eq!((d.state(10), d.message(10)), (PageState::Waiting, WAITS.into()));
     d.assert_idle();
-    d.update(|t, cx| t.close(9, cx));
+    d.update(|t, cx| t.close(key(9), cx));
     assert!(d.browser(10).is_some(), "it took the place");
 }
 
@@ -409,10 +590,9 @@ fn an_engine_that_does_not_start_is_told_once() {
     d.open(9, "https://a.b");
     d.open(10, "https://c.d");
     assert_eq!(d.log(), ["start"]);
-    let messages = d.update(|t, _| [9, 10].map(|id| t.page(id).unwrap().message.clone()));
-    assert_eq!(messages, [NOT_STARTED, NOT_STARTED]);
-    assert_eq!(d.call(ATLAS, 6, json!({ "browser_read": { "tab_id": 9 } }))["pending"], true);
-    assert_eq!(d.ended(6).unwrap()["result"]["data"]["code"], "no_page");
+    assert_eq!([d.message(9), d.message(10)], [NOT_STARTED, NOT_STARTED]);
+    let read = d.call(ATLAS, "read", 9, json!({}));
+    assert_eq!(d.code(read), ErrorCode::NoPage);
 }
 
 // ---- without a browser ----
@@ -422,57 +602,51 @@ fn an_engine_that_does_not_start_is_told_once() {
 fn without_an_engine_every_call_is_answered() {
     let mut d = Desk::build(HeadlessAppContext::new(Arc::new(NoopTextSystem::new())), 0, false, true);
     assert!(!d.update(|t, _| t.available()));
-    d.session(&[(9, "https://a.b")]);
+    d.comes(9, "https://a.b");
     d.open(10, "https://user:secret@c.d/x");
-    let page = d.update(|t, _| (t.page(9).unwrap().message.clone(), t.page(10).unwrap().message.clone(), t.page(10).unwrap().shown_address()));
-    assert_eq!(page, (NOT_BUILT_IN.into(), NOT_BUILT_IN.into(), "https://c.d/x".into()));
+    let shown = d.update(|t, _| t.page(key(10)).unwrap().shown_address());
+    assert_eq!((d.message(9), d.message(10), &*shown, &*d.news(10).page.url), (NOT_BUILT_IN.into(), NOT_BUILT_IN.into(), "https://c.d/x", "https://c.d/x"));
 
-    let target = json!({ "selector": "a" });
+    let at = json!({ "kind": "selector", "selector": "a" });
     let calls = [
         ("read", json!({})),
         ("screenshot", json!({})),
-        ("page_wait", json!({ "what": "load" })),
-        ("click", json!({ "target": target, "button": "left" })),
-        ("hover", json!({ "target": target })),
+        ("wait", json!({ "until": { "kind": "loaded" } })),
+        ("wait", json!({ "until": { "kind": "url", "url": "nowhere" } })),
+        ("click", json!({ "at": at })),
+        ("hover", json!({ "at": at })),
         ("scroll", json!({ "dy": 10.0 })),
         ("type", json!({ "text": "x" })),
         ("press", json!({ "keys": "Enter" })),
-        ("select", json!({ "selector": "a", "label": "x", "has_label": true })),
+        ("select", json!({ "selector": "a", "option": { "by": "label", "label": "x" } })),
     ];
-    for (i, (name, mut fields)) in calls.into_iter().enumerate() {
-        let request = 100 + i as u64;
-        fields["tab_id"] = json!(9);
-        let answer = d.call(ATLAS, request, json!({ format!("browser_{name}"): fields }));
-        let end = if answer["pending"] == true { d.ended(request).unwrap_or_else(|| panic!("{name} hangs"))["result"].clone() } else { answer };
-        assert_eq!((&end["ok"], &end["data"]["code"]), (&json!(false), &json!("no_page")), "{name}: {end}");
-        assert!(end["error"].as_str().unwrap().contains(NOT_BUILT_IN), "{name}: {end}");
+    for (name, args) in calls {
+        let call = d.call(ATLAS, name, 9, args);
+        let why = d.refused(call);
+        assert_eq!(why.code(), ErrorCode::NoPage, "{name}: {why}");
+        assert!(why.message().contains(NOT_BUILT_IN), "{name}: {why}");
     }
-    for (name, fields) in [("back", json!({})), ("reload", json!({})), ("zoom", json!({ "step": "in" })), ("find", json!({ "text": "x" })), ("devtools", json!({})), ("edit", json!({ "op": "copy" }))]
+    for (name, args) in
+        [("back", json!({})), ("reload", json!({})), ("zoom", json!({ "step": "in" })), ("find", json!({ "text": "x" })), ("devtools", json!({})), ("edit", json!({ "action": "copy" }))]
     {
-        let mut fields = fields;
-        fields["tab_id"] = json!(9);
-        let end = d.call(USER, 0, json!({ format!("browser_{name}"): fields }));
-        assert_eq!((&end["ok"], &end["error"]), (&json!(false), &json!("the page is not loaded")), "{name}");
+        let call = d.call(USER, name, 9, args);
+        assert_eq!(d.code(call), ErrorCode::NoPage, "{name}");
     }
-    // the tab still keeps an address, and lists
-    assert_eq!(d.call(USER, 0, json!({ "browser_navigate": { "tab_id": 9, "url": "e.org" } }))["ok"], true);
-    assert_eq!(d.update(|t, _| t.page(9).unwrap().message.clone()), NOT_BUILT_IN);
-    assert_eq!(d.call(ATLAS, 0, json!({ "browser_tabs": {} }))["data"]["tabs"][0]["page"], "closed");
+    // the tab still keeps an address
+    d.does("navigate", 9, json!({ "url": "e.org" }));
+    assert_eq!((d.message(9), &*d.news(9).page.url, d.state(9)), (NOT_BUILT_IN.into(), "https://e.org", PageState::Closed));
     d.cx.advance_clock(Duration::from_secs(10)); // (the agent strip goes)
     d.settle();
     d.assert_idle();
 }
 
 #[test]
-fn an_unreadable_call_is_answered_and_another_surfaces_is_left() {
+fn a_call_that_no_page_does_is_answered() {
     let mut d = Desk::new(8);
-    let answer = d.call(ATLAS, 0, json!({ "browser_dance": { "tab_id": 1 } }));
-    assert!(answer["error"].as_str().unwrap().contains("unknown command"), "{answer}");
-    let answer = d.call(ATLAS, 0, json!({ "browser_type": { "tab_id": 1, "text": 7 } }));
-    assert!(answer["error"].as_str().unwrap().contains("wrong type"), "{answer}");
-    let call = |command: Value| json!({ "v": 1, "type": "tab_host.call", "id": "h", "request_id": 0, "tab_id": 0, "caller": {}, "command": command });
-    assert!(!d.hear(call(json!({ "app_open": {} }))));
-    assert!(!d.hear(call(json!({ "request_cancel": { "request_id": 12 } }))));
+    d.open(9, "https://a.b");
+    let app = serde_json::from_value(json!({ "type": "app.restart", "tab": "tab_9" })).unwrap();
+    let call = d.asked(ATLAS, 9, app);
+    assert_eq!(d.code(call), ErrorCode::WrongKind);
 }
 
 // ---- agents ----
@@ -481,40 +655,58 @@ fn an_unreadable_call_is_answered_and_another_surfaces_is_left() {
 fn a_read_is_private_and_asked_again_in_a_new_document() {
     let mut d = Desk::new(8);
     d.page(9, "https://a.b");
-    assert_eq!(d.call(ATLAS, 5, json!({ "browser_read": { "tab_id": 9 } }))["pending"], true);
-    assert!(d.ended(5).is_none(), "the page does not answer");
+    let read = d.call(ATLAS, "read", 9, json!({}));
+    d.waits(read); // the page does not answer
     // its document goes with the question: the next one is asked
     *d.engine.answers.borrow_mut() = Some(Box::new(|_| json!({ "text": "hi", "url": "https://a.b/?token=hunter2" })));
-    d.document(9, json!({ "id": "F", "url": "https://a.b/2" }));
+    d.document(9, "https://a.b/2");
     d.bind(9, 8, r#"{"t":"hello","url":"https://a.b/2"}"#);
     d.cx.advance_clock(Duration::from_secs(1));
     d.settle();
-    let end = d.ended(5).expect("read");
-    assert_eq!((&end["private"], &end["result"]["ok"]), (&json!(true), &json!(true)), "{end}");
-    let data = end["result"].to_string();
-    assert!(data.contains("hi") && !data.contains("hunter2"), "{data}");
+    let end = d.done(read);
+    assert_eq!((&end["text"], &end["mode"], &end["url"]), (&json!("hi"), &json!("text"), &json!("https://a.b/?token=***")));
 }
 
 #[test]
-fn a_waiting_request_ends_once_by_its_cancel_or_its_deadline() {
+fn a_waiting_request_ends_once_by_stop_or_its_deadline() {
     let mut d = Desk::new(8);
     d.page(9, "https://a.b");
-    d.call(PI, 5, json!({ "browser_page_wait": { "tab_id": 9, "what": "text", "value": "x", "timeout_ms": 900 } }));
-    d.call(PI, 6, json!({ "browser_page_wait": { "tab_id": 9, "what": "text", "value": "y", "timeout_ms": 900 } }));
-    assert_eq!(d.facts(9)["browser"]["agent"]["busy"], true);
-    assert_eq!(d.call(ATLAS, 0, json!({ "request_cancel": { "request_id": 5, "closed": true } }))["ok"], true);
-    assert_eq!(d.ended(5).unwrap()["result"]["data"]["code"], "cancelled");
-    assert!(d.ended(6).is_none());
+    let wait = |d: &mut Desk, text: &str| d.call(PI, "wait", 9, json!({ "until": { "kind": "text", "text": text }, "timeout_ms": 900 }));
+    let first = wait(&mut d, "x");
+    assert_eq!(d.news(9).page.agent, Some("agt_1".parse().unwrap()));
+    assert_eq!(d.news(9).page.doing.unwrap().as_str(), "waiting on");
+    d.does("stop_agent", 9, json!({}));
+    assert_eq!(d.code(first), ErrorCode::Stopped);
+    assert_eq!(d.news(9).page.agent, None);
+    let second = wait(&mut d, "y");
+    d.waits(second);
     d.cx.advance_clock(Duration::from_secs(1));
     d.settle();
-    assert_eq!(d.ended(6).unwrap()["result"]["data"]["code"], "timeout");
-    assert_eq!(d.facts(9)["browser"]["agent"]["busy"], false);
+    assert_eq!(d.code(second), ErrorCode::Timeout);
+}
+
+#[test]
+fn a_wait_for_an_address_ends_when_the_page_is_there() {
+    let mut d = Desk::new(8);
+    d.page(9, "https://a.b");
+    let wait = |d: &mut Desk, part: &str| d.call(PI, "wait", 9, json!({ "until": { "kind": "url", "url": part }, "timeout_ms": 900 }));
+    let (there, comes, never) = (wait(&mut d, "a.b"), wait(&mut d, "/done"), wait(&mut d, "hunter2"));
+    assert_eq!(d.done(there), json!({ "waited_ms": 0 }));
+    d.waits(comes);
+    d.say(9, Report::Address("https://a.b/done?token=hunter2".into()));
+    d.done(comes);
+    d.waits(never); // (nobody finds out a secret in it by guessing)
+    d.cx.advance_clock(Duration::from_secs(1));
+    d.settle();
+    assert_eq!(d.code(never), ErrorCode::Timeout);
 }
 
 fn act_answers(kind: &'static str) -> Answers {
     Box::new(move |expression| match expression {
-        e if e.contains(r#""op":"target""#) => json!({ "x": 10, "y": 20, "hit": { "role": "textbox", "name": "Name" }, "sensitive": kind == "sensitive" }),
+        e if e.contains(r#""op":"target""#) => json!({ "x": 10, "y": 20, "hit": { "role": "textbox", "name": "Name", "tag": "input", "ref": "e3" }, "sensitive": kind == "sensitive" }),
         e if e.contains(r#""op":"check""#) => json!({ "kind": kind, "plain": true }),
+        e if e.contains(r#""op":"scroll""#) => json!({ "x": 0, "y": if kind == "text" { 0 } else { 40 }, "inner": 0 }),
+        e if e.contains(r#""op":"select""#) => json!({ "hit": { "role": "listbox", "name": "Size", "tag": "select" }, "chosen": { "label": "Large" } }),
         _ => Value::Null,
     })
 }
@@ -524,18 +716,50 @@ fn an_agent_types_into_a_field_and_never_into_a_password() {
     let mut d = Desk::new(8);
     d.page(9, "https://a.b");
     *d.engine.answers.borrow_mut() = Some(act_answers("text"));
-    let typed = json!({ "browser_type": { "tab_id": 9, "selector": "input", "text": "hello" } });
-    assert_eq!(d.call(ATLAS, 5, typed.clone())["pending"], true);
+    let typed = json!({ "selector": "input", "text": "hello" });
+    let call = d.call(ATLAS, "type", 9, typed.clone());
+    d.waits(call);
     d.cx.advance_clock(Duration::from_secs(1));
     d.settle();
-    let end = d.ended(5).expect("typed");
-    assert_eq!((&end["result"]["ok"], end["result"]["data"]["chars"].as_u64()), (&json!(true), Some(5)), "{end}");
+    let hit = json!({ "role": "textbox", "name": "Name", "tag": "input", "reference": "e3" });
+    assert_eq!(d.done(call), json!({ "page": { "url": "https://a.b", "navigated": false, "loading": false, "hit": hit }, "chars": 5, "submitted": false }));
     assert!(d.log().contains(&"Input.insertText hello".into()));
 
     *d.engine.answers.borrow_mut() = Some(act_answers("sensitive"));
-    d.call(ATLAS, 6, typed);
-    assert_eq!(d.ended(6).unwrap()["result"]["data"]["code"], "sensitive_field");
-    assert!(!d.log().iter().any(|l| l.starts_with("Input.")), "nothing was typed");
+    let call = d.call(ATLAS, "type", 9, typed);
+    let why = d.refused(call);
+    assert_eq!(why.code(), ErrorCode::SensitiveField);
+    assert!(!why.message().contains("hello") && !d.log().iter().any(|l| l.starts_with("Input.")), "nothing was typed");
+}
+
+/// Each answer is one of its own command's.
+#[test]
+fn what_an_agent_does_is_answered_as_the_command_has_it() {
+    let mut d = Desk::new(8);
+    d.page(9, "https://a.b");
+    *d.engine.answers.borrow_mut() = Some(act_answers("text"));
+    let on = json!({ "kind": "selector", "selector": "a" });
+    let calls = [
+        ("click", json!({ "at": on, "button": "right", "double": true, "modifiers": ["shift"] }), "at", json!({ "x": 10.0, "y": 20.0 })),
+        ("hover", json!({ "at": { "kind": "point", "x": 10, "y": 20 } }), "at", json!({ "x": 10.0, "y": 20.0 })),
+        ("press", json!({ "keys": "a Tab" }), "pressed", json!(2)),
+        ("select", json!({ "selector": "select", "option": { "by": "value", "value": "l" } }), "chosen", json!("Large")),
+        ("scroll", json!({ "dy": 40 }), "scrolled_to", json!({ "x": 0.0, "y": 0.0 })),
+    ];
+    for (name, args, field, want) in calls {
+        let call = d.call(ATLAS, name, 9, args);
+        for _ in 0..4 {
+            d.cx.advance_clock(Duration::from_millis(400));
+            d.settle();
+        }
+        let done = d.done(call);
+        assert_eq!((&done[field], &done["page"]["url"]), (&want, &json!("https://a.b")), "{name}: {done}");
+    }
+    let clicks = d.log().iter().filter(|l| l.starts_with("Input.dispatchMouseEvent mousePressed")).count();
+    assert_eq!(clicks, 2, "a double click");
+    let nowhere = d.call(ATLAS, "scroll", 9, json!({ "at": { "kind": "point", "x": 1, "y": 1 } }));
+    let unsupported = d.call(ATLAS, "click", 9, json!({ "at": { "kind": "selector", "selector": "input[value^=a]" } }));
+    assert_eq!((d.code(nowhere), d.code(unsupported)), (ErrorCode::BadArguments, ErrorCode::BadArguments));
 }
 
 #[test]
@@ -543,33 +767,35 @@ fn an_action_ends_when_the_page_changes_under_it() {
     let mut d = Desk::new(8);
     d.page(9, "https://a.b");
     *d.engine.answers.borrow_mut() = Some(act_answers("text"));
-    d.call(ATLAS, 5, json!({ "browser_press": { "tab_id": 9, "keys": "a b" } }));
+    let call = d.call(ATLAS, "press", 9, json!({ "keys": "a b" }));
     assert!(d.log().iter().any(|l| l.starts_with("Input.dispatchKeyEvent")), "the first chord went");
-    d.document(9, json!({ "id": "F", "url": "https://bank.example" }));
+    d.document(9, "https://bank.example");
     d.cx.advance_clock(Duration::from_secs(1));
     d.settle();
-    let end = d.ended(5).unwrap()["result"].clone();
-    assert_eq!(end["data"]["code"], "page_changed");
-    assert!(end["error"].as_str().unwrap().contains("1 of 2 chords"), "{end}");
+    let why = d.refused(call);
+    assert_eq!(why.code(), ErrorCode::PageChanged);
+    assert!(why.message().contains("1 of 2 chords"), "{why}");
     assert!(!d.log().iter().any(|l| l.starts_with("Input.")), "the second did not");
 }
 
 #[test]
 fn the_users_own_click_takes_the_tab_over() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b")]);
+    d.comes(9, "https://a.b");
     d.show(9);
-    d.document(9, json!({ "id": "F", "url": "https://a.b" }));
-    assert_eq!(d.call(PI, 5, json!({ "browser_hover": { "tab_id": 9, "target": { "selector": "a" } } }))["pending"], true);
+    d.document(9, "https://a.b");
+    let hover = d.call(PI, "hover", 9, json!({ "at": { "kind": "selector", "selector": "a" } }));
+    d.waits(hover);
     d.with(9, |p, step| p.mouse_down(0, 1, Modifiers::default(), step));
-    assert_eq!(d.ended(5).unwrap()["result"]["data"]["code"], "user_has_control");
-    assert_eq!(d.facts(9)["browser"]["agent"]["user"], true);
-    let refused = d.call(PI, 6, json!({ "browser_read": { "tab_id": 9 } }));
-    assert_eq!(refused["data"]["code"], "user_has_control");
-    assert_eq!(d.call(USER, 0, json!({ "browser_agent_take_over": { "tab_id": 9, "on": false } }))["ok"], true);
-    assert_eq!(d.call(PI, 7, json!({ "browser_read": { "tab_id": 9 } }))["pending"], true);
-    assert_eq!(d.call(USER, 0, json!({ "browser_agent_stop": { "tab_id": 9 } }))["ok"], true);
-    assert_eq!(d.ended(7).unwrap()["result"]["data"]["code"], "stopped");
+    assert_eq!(d.code(hover), ErrorCode::UserHasControl);
+    assert_eq!(d.news(9).page.taken_over, Some(true));
+    let read = d.call(PI, "read", 9, json!({}));
+    assert_eq!(d.code(read), ErrorCode::UserHasControl);
+    d.does("take_over", 9, json!({ "on": false }));
+    let read = d.call(PI, "read", 9, json!({}));
+    d.waits(read);
+    d.does("stop_agent", 9, json!({}));
+    assert_eq!(d.code(read), ErrorCode::Stopped);
 }
 
 #[test]
@@ -580,33 +806,42 @@ fn an_upload_waits_for_the_user_and_checks_its_files_again() {
     std::fs::write(&file, "x").unwrap();
     d.update(|t, _| t.places_mut().home = file.parent().unwrap().into());
     *d.engine.answers.borrow_mut() = Some(act_answers("text"));
-    let upload = json!({ "browser_upload": { "tab_id": 9, "selector": "input", "paths": [file] } });
-    let answer = d.call(ATLAS, 5, upload.clone());
-    assert_eq!(answer["pending"], true, "{answer}");
-    assert_eq!(d.facts(9)["browser"]["upload_ask"], json!({ "files": ["a.txt"], "who": "Atlas" }));
-    assert_eq!(d.call(ATLAS, 6, json!({ "browser_read": { "tab_id": 9 } }))["pending"], true, "reads go on");
-    assert_eq!(d.call(ATLAS, 7, json!({ "browser_click": { "tab_id": 9, "target": { "selector": "a" } } }))["data"]["code"], "busy");
-    d.call(USER, 0, json!({ "browser_upload_answer": { "tab_id": 9, "allow": false } }));
-    assert_eq!(d.ended(5).unwrap()["result"]["data"]["code"], "upload_blocked");
-    assert_eq!(d.facts(9)["browser"].get("upload_ask"), None);
+    let upload = |d: &mut Desk| d.call(PI, "upload", 9, json!({ "selector": "input", "paths": [&file] }));
+    let first = upload(&mut d);
+    d.waits(first);
+    let ask = d.ask(9);
+    assert_eq!(json!(d.news(9).page.asks), json!({ "asks": "upload", "ask": ask, "files": [&file], "by": "pi in “S”", "origin": "https://a.b" }));
+    let read = d.call(ATLAS, "read", 9, json!({}));
+    d.waits(read); // reads go on
+    let click = d.call(ATLAS, "click", 9, json!({ "at": { "kind": "selector", "selector": "a" } }));
+    assert_eq!(d.code(click), ErrorCode::Busy);
+    d.does("answer_upload", 9, json!({ "ask": ask, "allow": false }));
+    assert_eq!(d.code(first), ErrorCode::Declined);
+    assert_eq!(d.news(9).page.asks, None);
 
-    d.call(ATLAS, 8, upload);
+    let second = upload(&mut d);
+    let late = d.call(USER, "answer_upload", 9, json!({ "ask": ask, "allow": true }));
+    assert_eq!(d.code(late), ErrorCode::Gone, "that was for the first");
+    d.waits(second);
     std::fs::remove_file(&file).unwrap();
-    d.call(USER, 0, json!({ "browser_upload_answer": { "tab_id": 9, "allow": true } }));
-    assert_eq!(d.ended(8).unwrap()["result"]["data"]["code"], "bad_file");
+    let ask = d.ask(9);
+    d.does("answer_upload", 9, json!({ "ask": ask, "allow": true }));
+    assert_eq!(d.code(second), ErrorCode::NotReadable);
 }
 
 #[test]
 fn a_lost_core_is_answered_nothing_and_a_new_one_hears_everything() {
     let mut d = Desk::new(8);
     d.page(9, "https://a.b");
-    d.call(ATLAS, 5, json!({ "browser_read": { "tab_id": 9 } }));
-    d.update(|t, cx| t.link_lost(cx));
-    assert!(d.ended(5).is_none(), "its request is unknown to the next core");
+    let read = d.call(ATLAS, "read", 9, json!({}));
+    d.lose_the_core(&[9]);
+    d.waits(read); // the next core knows nothing of it
+    d.say(9, Report::Title("Meanwhile".into()));
     d.sent.borrow_mut().clear();
-    d.update(|t, cx| t.link_up(cx));
-    assert_eq!(d.facts(9)["page"], "open");
-    assert_eq!(d.events().len(), 2, "address and navigation");
+    d.have_a_core(&[9]);
+    assert_eq!((d.state(9), d.news(9).title), (PageState::Open, "Meanwhile".into()));
+    d.have_a_core(&[9]);
+    assert_eq!(d.heard(9).0, 2, "each link's core, also when nothing is another");
     assert!(!d.log().iter().any(|l| l.starts_with("close")), "the page stayed");
 }
 
@@ -618,25 +853,46 @@ fn popup(d: &mut Desk, opener: u64, background: bool) -> BrowserId {
     popup
 }
 
+fn popups(d: &Desk) -> Vec<Value> {
+    d.sent.borrow().iter().filter_map(|said| if let Said::Popup(news) = said { Some(json!(news)) } else { None }).collect()
+}
+
 #[test]
 fn a_popup_keeps_its_browser_and_what_it_said_before_its_tab_came() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b")]);
+    d.comes(9, "https://a.b");
     d.show(9);
     let id = popup(&mut d, 9, false);
-    let asked = d.sent.borrow().iter().rfind(|m| m["type"] == "tab_host.event").unwrap().clone();
-    assert_eq!(asked["command"]["browser_popup_open"], json!({ "opener": 9, "url": "https://p.op", "background": false, "pane": 0 }));
+    assert_eq!(popups(&d), [json!({ "opener": "tab_9", "url": "https://p.op", "background": false })]);
     d.say.try_send((id, Report::Title("Early".into()))).unwrap();
     d.settle();
-    // the core's record comes before its answer: the tab opens no browser of its own
     d.log();
-    d.session(&[(9, "https://a.b"), (10, "https://p.op")]);
-    assert!(d.browser(10).is_none() && !d.log().iter().any(|l| l.starts_with("open")));
-    assert!(d.hear(json!({ "v": 1, "type": "result", "id": asked["id"], "result": { "ok": true, "created_id": 10 } })));
-    assert_eq!(d.browser(10), Some(id));
-    assert_eq!(d.update(|t, _| t.page(10).unwrap().title.clone()), "Early");
-    d.update(|t, cx| t.close(10, cx));
+    // of another session, or elsewhere: not the one that was made for it
+    d.update(|t, cx| t.comes(key(10), "https://p.op", PageIs { session: SessionId::here(2), ..row() }, cx));
+    d.comes(11, "https://else.where");
+    d.comes(12, "https://p.op");
+    assert_eq!([10, 11, 12].map(|tab| d.browser(tab)), [None, None, Some(id)]);
+    assert!(!d.log().iter().any(|l| l.starts_with("open")), "it opens no browser of its own");
+    assert_eq!((d.news(12).title, d.state(12)), ("Early".into(), PageState::Open));
+    d.comes(13, "https://p.op");
+    assert_eq!(d.browser(13), None, "there was one");
+    d.update(|t, cx| t.close(key(12), cx));
     assert!(!d.engine.live(id));
+}
+
+#[test]
+fn an_agents_popup_opens_behind_in_its_own_pane() {
+    let mut d = Desk::new(8);
+    d.page(9, "https://a.b");
+    *d.engine.answers.borrow_mut() = Some(act_answers("text"));
+    let click = d.call(PI, "click", 9, json!({ "at": { "kind": "selector", "selector": "a" } }));
+    d.waits(click);
+    popup(&mut d, 9, false);
+    assert_eq!(popups(&d), [json!({ "opener": "tab_9", "url": "https://p.op", "background": true, "pane": "pane_3" })]);
+    d.comes(10, "https://p.op");
+    d.cx.advance_clock(Duration::from_secs(1));
+    d.settle();
+    assert_eq!(d.done(click)["page"]["popup"], "tab_10");
 }
 
 #[test]
@@ -644,21 +900,28 @@ fn a_refused_popup_closes_and_a_blocked_one_is_told() {
     let mut d = Desk::new(8);
     d.open(9, "https://a.b");
     let id = popup(&mut d, 9, true);
-    let asked = d.sent.borrow().iter().rfind(|m| m["type"] == "tab_host.event").unwrap()["id"].clone();
-    d.hear(json!({ "v": 1, "type": "result", "id": asked, "result": { "ok": false, "error": "no" } }));
-    assert!(!d.engine.live(id), "nobody has it");
-    let id = popup(&mut d, 9, true);
-    d.update(|t, cx| t.link_lost(cx));
-    assert!(!d.engine.live(id), "nobody will answer");
+    d.cx.advance_clock(Duration::from_secs(9));
+    d.settle();
+    assert!(d.engine.live(id));
+    d.cx.advance_clock(Duration::from_secs(2));
+    d.settle();
+    assert!(!d.engine.live(id), "no tab came: nobody has it");
+    d.assert_idle();
     for n in ["1", "2"] {
         d.say(9, Report::PopupBlocked(format!("https://ad.s/{n}")));
     }
-    assert_eq!(d.facts(9)["browser"]["popups_blocked"], 2);
-    let blocked = |d: &Desk| d.events().iter().filter_map(|e| e["browser_update"]["blocked"].as_str().map(String::from)).collect::<Vec<_>>();
-    assert_eq!(blocked(&d), ["https://ad.s/1"], "told once a second at most");
+    assert_eq!(d.news(9).page.popups_blocked, Some(2));
+    let blocked = |d: &Desk| d.news(9).page.popup.unwrap();
+    let first = blocked(&d);
+    assert_eq!(first.url, "https://ad.s/1", "told once a second at most");
     d.cx.advance_clock(Duration::from_secs(2));
     d.settle();
-    assert_eq!(blocked(&d), ["https://ad.s/1", "https://ad.s/2"]);
+    let second = blocked(&d);
+    assert_eq!(second.url, "https://ad.s/2");
+    let late = d.call(USER, "answer_popup", 9, json!({ "ask": first.ask, "open": true }));
+    assert_eq!(d.code(late), ErrorCode::Gone, "a click on the one before");
+    d.does("answer_popup", 9, json!({ "ask": second.ask, "open": true }));
+    assert_eq!((d.news(9).page.popup, d.news(9).page.popups_blocked), (None, None));
 }
 
 // A popup nobody can be asked about closes at once, and holds no later tab back.
@@ -666,63 +929,66 @@ fn a_refused_popup_closes_and_a_blocked_one_is_told() {
 fn a_popup_while_disconnected_holds_nothing_back() {
     let mut d = Desk::new(8);
     d.open(9, "https://a.b");
-    d.update(|t, cx| t.link_lost(cx));
+    d.lose_the_core(&[9]);
     let id = popup(&mut d, 9, false);
     assert!(!d.engine.live(id), "nobody can make its tab");
     assert_eq!(d.toasts.borrow().len(), 1, "and the user is told");
-    d.update(|t, cx| t.link_up(cx));
+    d.have_a_core(&[9]);
     d.open(10, "https://c.d");
-    assert!(!d.update(|t, _| t.page(10).unwrap().held_back));
     assert!(d.browser(10).is_some(), "its page loads");
 
-    // one that was asked on a link whose end was not heard of
+    // one that was told on a link that was lost: its tab can have been made
     let id = popup(&mut d, 9, false);
-    d.update(|t, cx| t.link_up(cx));
-    assert!(!d.engine.live(id));
-    d.open(11, "https://e.f");
-    assert!(d.browser(11).is_some());
+    d.lose_the_core(&[9, 10]);
+    d.have_a_core(&[9, 10]);
+    d.comes(11, "https://p.op");
+    assert_eq!(d.browser(11), Some(id));
 }
 
+// Its opener closes before its tab came, by the user or because the store is another: it closes too, and no tab with its address, in a
+// session with that number, gets its browser and what that said.
 #[test]
-fn the_users_comments_are_their_sessions_whatever_is_on_screen() {
+fn a_popup_goes_with_the_tab_that_opened_it() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b")]);
-    let asked = |d: &mut Desk, caller: &str| d.call(caller, 0, json!({ "browser_comments": {} }));
-    assert_eq!(asked(&mut d, USER)["error"], "session or tab_id is needed", "no session is on screen");
-    // the session's terminal is in front: none of its pages is on screen
-    d.update(|t, _| t.set_current_session(1));
-    let got = asked(&mut d, USER);
-    assert_eq!((&got["ok"], &got["data"]["session"]), (&json!(true), &json!(1)), "{got}");
-    assert_eq!(got["data"]["comments"][0]["text"], "wide");
-    assert_eq!(asked(&mut d, ATLAS)["error"], "session or tab_id is needed", "an agent names it");
-    assert_eq!(asked(&mut d, PI)["data"]["session"], 1, "a pi tab has its own");
+    d.open(9, "https://a.b");
+    d.open(8, "https://e.f");
+    let (id, other) = (popup(&mut d, 9, false), popup(&mut d, 8, false));
+    d.lose_the_core(&[8, 9]);
+    d.update(|t, cx| {
+        t.close(key(9), cx);
+        t.comes(Key { born: 2, ..key(9) }, "https://a.b", row(), cx);
+    });
+    assert_eq!((d.engine.live(id), d.engine.live(other)), (false, true), "only what it opened itself");
+    d.update(|t, cx| t.close(key(8), cx));
+    d.comes(10, "https://p.op");
+    assert_eq!((d.browser(10), d.engine.live(other)), (None, false));
 }
 
 // ---- the user's input, bars ----
 
 impl Desk {
-    fn with(&mut self, tab_id: u64, f: impl FnOnce(&mut crate::page::Page, &mut crate::step::Step)) {
+    fn with(&mut self, tab: u64, f: impl FnOnce(&mut crate::page::Page, &mut crate::step::Step)) {
         self.update(|t, cx| {
-            t.with(tab_id, cx, f).expect("a page");
+            t.with(key(tab), cx, f).expect("a page");
             t.turn(cx);
         });
     }
 
     /// On screen in a pane of 400 by 300, with the keyboard.
-    fn show(&mut self, tab_id: u64) {
-        self.update(|t, cx| t.set_visible(tab_id, true, cx));
-        self.with(tab_id, |p, _| {
+    fn show(&mut self, tab: u64) {
+        self.update(|t, cx| t.set_visible(key(tab), true, cx));
+        self.with(tab, |p, _| {
             p.layout = Some(deckhand_surfaces::SurfaceLayout { x: 0, y: 0, width: 800, height: 600, scale: 2.0 });
             p.keys_here = true;
         });
-        self.with(tab_id, |_, _| ());
+        self.with(tab, |_, _| ());
     }
 }
 
 #[test]
 fn a_page_out_of_reach_gets_no_input_and_what_was_held_is_let_go() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b")]);
+    d.comes(9, "https://a.b");
     d.show(9);
     let (a, none) = (Keystroke::parse("a").unwrap(), Modifiers::default());
     let press = |d: &mut Desk| {
@@ -747,7 +1013,7 @@ fn a_page_out_of_reach_gets_no_input_and_what_was_held_is_let_go() {
 
     d.update(|t, cx| t.set_covered(false, cx));
     assert!(press(&mut d).0);
-    d.update(|t, cx| t.set_visible(9, false, cx));
+    d.update(|t, cx| t.set_visible(key(9), false, cx));
     let log = d.log();
     assert!(log.contains(&"up 0 (0, 0)".into()) && log.contains(&"hidden true".into()), "{log:?}");
     let (taken, log) = press(&mut d);
@@ -757,88 +1023,127 @@ fn a_page_out_of_reach_gets_no_input_and_what_was_held_is_let_go() {
 #[test]
 fn bars_ask_and_their_answers_reach_the_page() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b")]);
+    d.comes(9, "https://a.b");
     d.show(9);
+    d.say(9, Report::Permission(1 << 2, "https://a.b".into()));
+    let permission = d.ask(9);
     d.say(9, Report::Dialog { kind: 2, message: "Name?".into(), default_text: "x".into(), origin: "https://a.b".into() });
-    assert_eq!(d.facts(9)["browser"]["dialog"], json!({ "kind": "prompt", "message": "Name?", "origin": "https://a.b" }));
+    let ask = d.ask(9);
+    let Some(PageAsks::Dialog(PageDialog { message, origin, .. })) = d.news(9).page.asks else { panic!("a dialog holds up all else") };
+    assert_eq!((message.as_str(), origin.as_str()), ("Name?", "https://a.b"));
     let now = d.cx.background_executor().now();
-    assert!(!d.update(|t, _| t.page(9).unwrap().bars_take_clicks(now)), "a bar that just came takes no click");
-    assert!(d.update(|t, _| t.page(9).unwrap().bars_take_clicks(now + Duration::from_secs(1))));
+    assert!(!d.update(|t, _| t.page(key(9)).unwrap().bars_take_clicks(now)), "a bar that just came takes no click");
+    assert!(d.update(|t, _| t.page(key(9)).unwrap().bars_take_clicks(now + Duration::from_secs(1))));
     d.log();
-    assert_eq!(d.call(USER, 0, json!({ "browser_dialog": { "tab_id": 9, "ok": true, "text": "me" } }))["ok"], true);
-    assert_eq!(d.call(USER, 0, json!({ "browser_dialog": { "tab_id": 9, "ok": true } }))["ok"], false, "it was answered");
-    d.say(9, Report::Permission(1, "https://a.b".into()));
-    assert_eq!(d.call(USER, 0, json!({ "browser_permission": { "tab_id": 9, "allow": false } }))["ok"], true);
-    d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "x" } }));
+    let answer = json!({ "ask": ask, "accept": true, "text": "me" });
+    d.does("answer_dialog", 9, answer.clone());
+    let again = d.call(USER, "answer_dialog", 9, answer);
+    assert_eq!(d.code(again), ErrorCode::Gone, "it was answered");
+    assert_eq!(d.ask(9), permission, "what the page asked before is next");
+    d.does("answer_permission", 9, json!({ "ask": permission, "allow": false }));
+    d.does("find", 9, json!({ "text": "x" }));
     // (a match is selected once all are marked: a request on the heels of the first one is lost, or goes one too far)
+    let find = |d: &Desk| json!(d.news(9).page.find);
     d.say(9, Report::Find { count: 3, active: 0, last: false });
-    assert_eq!(d.facts(9)["browser"]["find"], json!({ "text": "x", "matches": 3, "active": 0 }));
+    assert_eq!(find(&d), json!({ "text": "x", "matches": 3, "active": 0 }));
     for active in [0, 1] {
         d.say(9, Report::Find { count: 3, active, last: true });
     }
-    assert_eq!(d.facts(9)["browser"]["find"], json!({ "text": "x", "matches": 3, "active": 1 }));
-    d.call(USER, 0, json!({ "browser_find_close": { "tab_id": 9 } }));
+    assert_eq!(find(&d), json!({ "text": "x", "matches": 3, "active": 1 }));
+    d.does("find_close", 9, json!({}));
     let log = d.log();
     assert_eq!(log, ["dialog true me", "permission false", "find \"x\" true false", "find \"x\" true true", "find \"\" true false"]);
-    d.call(USER, 0, json!({ "browser_zoom": { "tab_id": 9, "step": "in" } }));
-    assert!(d.facts(9)["browser"]["zoom"].as_f64().unwrap() > 1.0);
+    d.does("zoom", 9, json!({ "step": "in" }));
+    assert_eq!(d.news(9).page.per_cent_zoom, 110);
 }
 
 #[test]
 fn a_download_no_click_asked_for_asks_the_user() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b")]);
+    d.comes(9, "https://a.b");
     d.show(9);
     d.say(9, Report::DownloadAsks { id: 4, suggested: "../a.zip".into() });
-    let name = d.facts(9)["browser"]["download_ask"]["name"].as_str().unwrap().to_string();
-    assert!(name.ends_with("a.zip") && !name.contains('/'), "{name}");
+    let row = |d: &Desk| json!(d.news(9).page.downloads.expect("a download")[0]);
+    assert_eq!(row(&d), json!({ "download": "dl_4", "name": "a.zip", "received": 0, "done": false, "asks_first": true }));
     d.log();
-    assert_eq!(d.call(USER, 0, json!({ "browser_download": { "download_id": 4, "op": "allow" } }))["ok"], true);
+    d.does_download(4, "accept");
     assert_eq!(d.log(), ["download 4 true"]);
-    let path = PathBuf::from(d.facts(9)["browser"]["downloads"][0]["path"].as_str().unwrap());
+    let path = PathBuf::from(row(&d)["path"].as_str().unwrap());
     assert_eq!(path.parent(), Some(&*d.dir.path().join("Downloads")));
     d.say.try_send((NO_BROWSER, Report::Download { id: 4, state: 2, received: 5, total: 5, path: String::new(), quarantined: true })).unwrap();
     d.settle();
-    assert_eq!(d.facts(9)["browser"]["downloads"][0]["state"], "done");
+    assert_eq!((&row(&d)["done"], &row(&d)["received"]), (&json!(true), &json!(5)));
     // it outlives its tab
-    d.update(|t, cx| t.close(9, cx));
-    assert!(d.update(|t, _| t.downloads().bar(9).is_some()));
+    d.update(|t, cx| t.close(key(9), cx));
+    assert!(d.update(|t, _| t.downloads().bar(key(9)).is_some()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "x").unwrap();
+    for action in ["reveal", "clear"] {
+        d.does_download(4, action);
+    }
+}
+
+impl Desk {
+    #[track_caller]
+    fn does_download(&mut self, id: u32, action: &str) {
+        let command = serde_json::from_value(json!({ "type": "browser.download", "download": format!("dl_{id}"), "action": action })).unwrap();
+        let call = self.asked(USER, 9, command);
+        self.done(call);
+    }
 }
 
 #[test]
 fn a_picked_element_becomes_a_comment_with_a_marker() {
     let mut d = Desk::new(8);
-    d.session(&[(9, "https://a.b")]);
+    d.comes(9, "https://a.b");
     d.show(9);
-    d.document(9, json!({ "id": "F", "url": "https://a.b" }));
+    d.document(9, "https://a.b");
     d.with(9, |p, step| {
         p.comment_mode(true, step);
         p.comment_down((30.0, 40.0));
         p.comment_up((30.0, 40.0), step);
     });
     d.bind(9, 7, r#"{"t":"pick","seq":1,"r":[10,20,30,40],"tag":"button","name":"Save","sel":"button"}"#);
-    let picked = d.update(|t, _| t.page(9).unwrap().overlay.draft.as_ref().map(|p| p.pick.head()));
+    let picked = d.update(|t, _| t.page(key(9)).unwrap().overlay.draft.as_ref().map(|p| p.pick.head()));
     assert_eq!(picked.as_deref(), Some("button \"Save\""));
-    d.update(|t, cx| t.add_comment(9, " wrong colour ", cx));
-    let sent = d.sent.borrow().iter().rfind(|m| m["id"].as_str().is_some_and(|id| id.starts_with("browser:"))).unwrap().clone();
-    let add = &sent["command"]["comment_add"];
-    assert_eq!((&add["text"], &add["tab_id"], &add["source"]), (&json!("wrong colour"), &json!(9), &json!("browser")), "{sent}");
-    d.hear(json!({ "v": 1, "type": "result", "id": sent["id"], "result": { "ok": true, "created_id": 3 } }));
-    let marker = &d.facts(9)["browser"]["markers"][0];
-    assert_eq!((&marker["comment_id"], &marker["n"], &marker["where_"]), (&json!(3), &json!(1), &json!("on")), "{marker}");
-    // sent to an agent, it is no longer pending
-    d.update(|t, cx| t.set_sessions(vec![SessionRecord { id: 1, tabs: vec![TabRecord { tab_id: 9, ..Default::default() }], ..Default::default() }], cx));
-    assert_eq!(d.facts(9)["browser"]["markers"], json!([]));
+    d.update(|t, cx| t.add_comment(key(9), " wrong colour ", cx));
+    let (ask, add) = d.commands().pop().unwrap();
+    assert_eq!((&add["type"], &add["text"], &add["on"]["kind"], &add["on"]["tab"]), (&json!("comment.add"), &json!("wrong colour"), &json!("tab"), &json!("tab_9")));
+    let command: Command = serde_json::from_value(add).unwrap();
+    assert!(matches!(command, Command::CommentAdd(it) if matches!(&it.on, CommentOn::Tab(on) if on.what.as_str().starts_with("button \"Save\""))));
+    d.ended(ask, Ok(json!({ "comment": "com_3" })));
+    // its number is the user's own, by the list of what wasn't sent yet
+    let marks = |d: &mut Desk| d.update(|t, _| t.page(key(9)).unwrap().drawn(t.numbers(SessionId::here(1))).markers.into_iter().map(|m| (m.comment.to_string(), m.label)).collect::<Vec<_>>());
+    let lists = |d: &mut Desk, comments: Value| {
+        let (ask, list) = d.commands().pop().unwrap();
+        assert_eq!(list, json!({ "type": "comment.list", "session": "ses_1" }));
+        d.ended(ask, Ok(json!({ "comments": comments })));
+    };
+    let comment = json!({ "comment": "com_3", "number": 2, "source": "page", "session": "ses_1", "what": "", "text": "", "resolved": false, "has_crop": false });
+    lists(&mut d, json!([comment]));
+    assert_eq!(marks(&mut d), [("com_3".into(), "2".into())]);
+    let before = d.commands().len();
+    d.update(|t, cx| t.unsent(SessionId::here(1), 1, cx));
+    assert_eq!(d.commands().len(), before + 1);
+    // sent to an agent, it is no longer there
+    lists(&mut d, json!([]));
+    assert!(marks(&mut d).is_empty());
+    d.update(|t, cx| t.unsent(SessionId::here(1), 0, cx));
+    assert_eq!(d.commands().len(), before + 1, "no marker is left: nobody has to ask");
 }
 
 #[test]
 fn a_failed_command_of_the_users_is_told() {
     let mut d = Desk::new(8);
-    d.update(|t, _| t.user_command(json!({ "type": "browser_back", "tab_id": 9 })));
-    let id = d.sent.borrow().last().unwrap()["id"].clone();
-    assert!(d.hear(json!({ "v": 1, "type": "result", "id": id, "result": { "ok": false, "error": "no such tab" } })));
-    assert_eq!(*d.toasts.borrow(), ["no such tab"]);
-    assert!(!d.hear(json!({ "v": 1, "type": "result", "id": "doc:1", "result": { "ok": true } })), "another's");
+    d.comes(9, "https://a.b");
+    for (end, told) in [(Ok(json!({})), 0), (Err("There is no such tab."), 1)] {
+        d.update(|t, _| t.user_command(key(9), command("back", 9, json!({}))));
+        let (ask, back) = d.commands().pop().unwrap();
+        assert_eq!(back, json!({ "type": "browser.back", "tab": "tab_9" }));
+        d.ended(ask, end);
+        assert_eq!(d.toasts.borrow().len(), told);
+    }
+    assert_eq!(*d.toasts.borrow(), ["There is no such tab."]);
 }
 
 // ---- in a window ----
@@ -873,7 +1178,7 @@ mod window {
 
     impl Render for Pane {
         fn render(&mut self, _: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
-            let view = self.tabs.read(cx).view(9).cloned();
+            let view = self.tabs.read(cx).view(TabId::here(9)).cloned();
             div()
                 .size_full()
                 .when_some(self.width, |d, w| d.w(px(w)))
@@ -903,7 +1208,7 @@ mod window {
             });
             let mut d = Desk::build(cx, 8, true, off);
             d.engine.paints.set(!off);
-            d.session(&[(9, "https://a.b/x")]);
+            d.comes(9, "https://a.b/x");
             let tabs = d.tabs.clone();
             let opening = d.cx.update(|cx| {
                 let bounds = Bounds { origin: Default::default(), size: size(px(900.0), px(400.0)) };
@@ -917,7 +1222,7 @@ mod window {
             d.cx.simulate_window_scale_factor_change(window, 1.0);
             d.cx.update_window(window, |_, window, _| window.activate_window()).unwrap();
             let mut shown = Self { d, window, pane, seq: 0, reveals: Rc::default(), _gpu: gpu };
-            shown.d.update(|t, cx| t.set_visible(9, true, cx));
+            shown.d.update(|t, cx| t.set_visible(key(9), true, cx));
             shown.draw();
             shown.shot(); // (a drawn window has the GPU)
             shown.d.cx.advance_clock(Duration::from_secs(1));
@@ -969,7 +1274,7 @@ mod window {
         }
 
         fn paint_as(&mut self, seq: u64) {
-            let slot = self.d.update(|t, _| t.page(9).unwrap().slot.clone()).expect("a slot");
+            let slot = self.d.update(|t, _| t.page(key(9)).unwrap().slot.clone()).expect("a slot");
             assert!(slot.ring_mut().resize(1024, 512, 1.0));
             let Acquired::Slot { generation, slot: index, surface, .. } = slot.ring_mut().acquire(900, 368) else { panic!("no slot") };
             // SAFETY: a slot this producer holds; locked while its rows are written.
@@ -1012,7 +1317,7 @@ mod window {
                 json!({ "revealed": shows.get(), "tainted": tainted, "reveal_epoch": reveals.get() })
             }));
             self.frame();
-            self.d.document(9, json!({ "id": "F", "url": "https://a.b/x" }));
+            self.d.document(9, "https://a.b/x");
             self.wait(1000);
         }
 
@@ -1021,9 +1326,10 @@ mod window {
             self.d.settle();
         }
 
-        fn shoot(&mut self, request_id: u64) {
-            let answer = self.d.call(ATLAS, request_id, json!({ "browser_screenshot": { "tab_id": 9 } }));
-            assert_eq!(answer["pending"], true, "{answer}");
+        fn shoot(&mut self) -> u64 {
+            let call = self.d.call(ATLAS, "screenshot", 9, json!({}));
+            self.d.waits(call);
+            call
         }
 
         fn pngs(&self) -> Vec<PathBuf> {
@@ -1042,7 +1348,7 @@ mod window {
         }
 
         fn commands(&self) -> Vec<Value> {
-            self.d.sent.borrow().iter().filter(|m| m["type"] == "command").map(|m| m["command"].clone()).collect()
+            self.d.commands().into_iter().map(|(_, command)| command).collect()
         }
     }
 
@@ -1104,12 +1410,12 @@ mod window {
         s.keys("cmd-l e x . o r g");
         assert!(s.commands().is_empty());
         s.keys("enter");
-        assert_eq!(s.commands(), [json!({ "type": "browser_navigate", "tab_id": 9, "url": "ex.org" })]);
+        assert_eq!(s.commands(), [json!({ "type": "browser.navigate", "tab": "tab_9", "url": "ex.org" })]);
         s.d.log();
         s.keys("b");
         assert!(s.d.log().iter().any(|l| l == "key 3 0 98"), "the page has the keyboard again");
         s.keys("cmd-f");
-        assert_eq!(s.commands().last().unwrap(), &json!({ "type": "browser_find", "tab_id": 9, "text": "" }));
+        assert_eq!(s.commands().last().unwrap(), &json!({ "type": "browser.find", "tab": "tab_9", "text": "", "back": false }));
         s.keys("cmd-=");
         assert_eq!(s.commands().last().unwrap()["step"], "in");
     }
@@ -1124,60 +1430,59 @@ mod window {
             t.turn(cx);
         });
         s.draw();
-        let focus = s.d.cx.read_entity(&s.d.tabs, |t, cx| gpui_kit::Focusable::focus_handle(t.view(9).unwrap().read(cx), cx));
+        let focus = s.d.cx.read_entity(&s.d.tabs, |t, cx| gpui_kit::Focusable::focus_handle(t.view(TabId::here(9)).unwrap().read(cx), cx));
         s.d.cx.update_window(s.window, |_, window, cx| window.focus(&focus, cx)).unwrap();
         s.draw();
         s.keys("e x . o r g enter");
-        assert_eq!(s.commands(), [json!({ "type": "browser_navigate", "tab_id": 9, "url": "ex.org" })]);
+        assert_eq!(s.commands(), [json!({ "type": "browser.navigate", "tab": "tab_9", "url": "ex.org" })]);
     }
 
     // The core says who has the keyboard, and it knows of a field only by the window.
     #[test]
     fn the_core_hears_which_field_the_user_types_in() {
         let mut s = Shown::new(false);
-        let said = |s: &mut Shown| -> Vec<(String, String)> {
-            let said = |m: Value| m["command"].as_object().unwrap().iter().map(|(name, of)| (name.clone(), of["widget"].as_str().unwrap_or_default().to_owned())).collect::<Vec<_>>();
+        let said = |s: &mut Shown| -> Vec<Option<&'static str>> {
             s.draw();
-            s.d.sent.borrow_mut().extract_if(.., |m| m["type"] == "window.command").flat_map(said).collect()
+            s.d.sent.borrow_mut().extract_if(.., |said| matches!(said, Said::Types(_))).map(|said| if let Said::Types(widget) = said { widget } else { None }).collect()
         };
-        let one = |command: &str, widget: &str| (command.to_owned(), widget.to_owned());
+        let (url, find) = (Some("browser_url"), Some("browser_find"));
         s.click(point(px(300.0), px(200.0)));
         assert!(said(&mut s).is_empty(), "the page is no field");
         s.keys("cmd-l");
-        assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+        assert_eq!(said(&mut s), [url]);
         s.keys("e x");
         assert!(said(&mut s).is_empty(), "once");
         s.click(point(px(300.0), px(200.0)));
-        assert_eq!(said(&mut s), [one("focus_release", "browser_url")], "the page has it");
+        assert_eq!(said(&mut s), [None], "the page has it");
 
         // from one field to another: the last word is of the one that has it
         s.keys("cmd-f");
-        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "" } }));
-        assert_eq!(said(&mut s).last(), Some(&one("focus_take", "browser_find")));
+        s.d.does("find", 9, json!({ "text": "" }));
+        assert_eq!(said(&mut s).last(), Some(&find));
         s.keys("cmd-l");
-        assert_eq!(said(&mut s).last(), Some(&one("focus_take", "browser_url")));
+        assert_eq!(said(&mut s).last(), Some(&url));
 
         // another link's core has heard nothing, and one whose tab goes is let go of
-        s.d.update(|t, cx| t.link_up(cx));
-        assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+        s.d.have_a_core(&[9]);
+        assert_eq!(said(&mut s), [url]);
         // out of sight, or under a dialog, it has no keyboard; the user comes back to it and types on
         s.keys("e x");
         type Goes = fn(&mut BrowserTabs, bool, &mut gpui_kit::Context<BrowserTabs>);
-        let ways: [Goes; 2] = [|t, back, cx| t.set_visible(9, back, cx), |t, back, cx| t.set_covered(!back, cx)];
+        let ways: [Goes; 2] = [|t, back, cx| t.set_visible(key(9), back, cx), |t, back, cx| t.set_covered(!back, cx)];
         for goes in ways {
             s.d.update(|t, cx| goes(t, false, cx));
-            assert_eq!(said(&mut s), [one("focus_release", "browser_url")]);
-            s.d.update(|t, cx| t.link_up(cx));
+            assert_eq!(said(&mut s), [None]);
+            s.d.have_a_core(&[9]);
             assert!(said(&mut s).is_empty(), "nor for another link's core");
             s.d.update(|t, cx| goes(t, true, cx));
-            assert_eq!(said(&mut s), [one("focus_take", "browser_url")]);
+            assert_eq!(said(&mut s), [url]);
         }
         s.keys(". o r g enter");
         assert_eq!(s.commands().last().unwrap()["url"], "ex.org");
         s.keys("cmd-l");
         said(&mut s);
-        s.d.update(|t, cx| t.close(9, cx));
-        assert_eq!(said(&mut s), [one("focus_release", "browser_url")]);
+        s.d.update(|t, cx| t.close(key(9), cx));
+        assert_eq!(said(&mut s), [None]);
     }
 
     // The menus open and step the find bar with the keyboard anywhere, and it takes it.
@@ -1189,20 +1494,20 @@ mod window {
             s.d.cx
                 .update_window(s.window, |_, window, cx| {
                     window.blur(cx);
-                    let view = view.read(cx).view(9).unwrap().clone();
+                    let view = view.read(cx).view(TabId::here(9)).unwrap().clone();
                     view.update(cx, |v, cx| v.find_again(back, window, cx));
                 })
                 .unwrap();
             s.draw();
             s.commands().pop().unwrap()
         };
-        let command = |text: &str| json!({ "type": "browser_find", "tab_id": 9, "text": text });
+        let command = |text: &str| json!({ "type": "browser.find", "tab": "tab_9", "text": text, "back": false });
         assert_eq!(find(&mut s, false), command(""), "nothing to step to yet: it opens");
-        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "" } }));
+        s.d.does("find", 9, json!({ "text": "" }));
         s.draw();
         s.keys("h i");
         assert_eq!(s.commands().pop().unwrap(), command("hi"), "the bar has the keyboard");
-        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "hi" } }));
+        s.d.does("find", 9, json!({ "text": "hi" }));
         s.draw();
         // (letters so fast that the field tells of the first when all are in it)
         s.d.cx
@@ -1216,9 +1521,9 @@ mod window {
         let asked = s.commands().iter().filter(|c| **c == command("hits")).count();
         assert_eq!(asked, 1, "once: asking again goes on to the next match");
         s.keys("backspace backspace");
-        s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "hi" } }));
+        s.d.does("find", 9, json!({ "text": "hi" }));
         s.draw();
-        assert_eq!(find(&mut s, true), json!({ "type": "browser_find", "tab_id": 9, "text": "hi", "back": true }));
+        assert_eq!(find(&mut s, true), json!({ "type": "browser.find", "tab": "tab_9", "text": "hi", "back": true }));
     }
 
     #[test]
@@ -1238,20 +1543,19 @@ mod window {
         let revealed = Rc::new(Cell::new(0));
         let mut s = Shown::new(false);
         s.ready(&revealed);
-        s.shoot(5);
-        assert!(s.d.ended(5).is_none() && s.pngs().is_empty(), "it waits for a frame");
+        let shot = s.shoot();
+        assert!(s.pngs().is_empty(), "it waits for a frame");
         s.frame();
-        let end = s.d.ended(5).expect("a picture")["result"].clone();
-        assert_eq!((&end["ok"], &end["data"]["w"], &end["data"]["on_screen"]), (&json!(true), &json!(900), &json!(true)), "{end}");
-        let path = PathBuf::from(end["data"]["path"].as_str().unwrap());
+        let done = s.d.done(shot);
+        assert_eq!((&done["width"], &done["on_screen"], &done["rect"]), (&json!(900), &json!(true), &json!({ "x": 0.0, "y": 0.0, "w": 900.0, "h": 368.0 })), "{done}");
+        let path = PathBuf::from(done["path"].as_str().unwrap());
         assert_eq!(image::open(&path).unwrap().to_rgba8().get_pixel(3, 3).0, PAGE);
 
         // the password is shown after the page was looked at, before its frame came
-        s.shoot(6);
+        let shot = s.shoot();
         revealed.set(1);
         s.frame();
-        let end = s.d.ended(6).expect("refused")["result"].clone();
-        assert_eq!(end["data"]["code"], "sensitive_visible", "{end}");
+        assert_eq!(s.d.code(shot), ErrorCode::SensitiveVisible);
         assert_eq!(s.pngs(), [path], "the frame went nowhere");
     }
 
@@ -1262,18 +1566,16 @@ mod window {
         let revealed = Rc::new(Cell::new(0));
         let mut s = Shown::new(false);
         s.ready(&revealed);
-        s.shoot(5);
-        assert!(s.d.ended(5).is_none(), "looked at, and waiting for a frame");
+        let shot = s.shoot(); // looked at, and waiting for a frame
         s.reveals.set(s.reveals.get() + 1); // shown, and hidden again
         s.frame();
         assert_eq!(revealed.get(), 0, "none shows now");
-        let end = s.d.ended(5).expect("refused")["result"].clone();
-        assert_eq!((&end["ok"], &end["data"]["code"]), (&json!(false), &json!("sensitive_visible")), "{end}");
+        assert_eq!(s.d.code(shot), ErrorCode::SensitiveVisible);
         assert_eq!(s.pngs(), Vec::<PathBuf>::new());
         // what showed before a shot is not in it
-        s.shoot(6);
+        let shot = s.shoot();
         s.frame();
-        assert_eq!(s.d.ended(6).expect("a picture")["result"]["ok"], true);
+        s.d.done(shot);
         assert_eq!(s.pngs().len(), 1);
     }
 
@@ -1283,35 +1585,36 @@ mod window {
         let mut s = Shown::new(false);
         s.ready(&revealed);
         // another document comes while it waits for a frame: a login, with its password shown
-        s.shoot(5);
+        let shot = s.shoot();
         revealed.set(1);
-        s.d.document(9, json!({ "id": "F", "url": "https://a.b/login" }));
+        s.d.document(9, "https://a.b/login");
         s.frame();
-        assert!(s.d.ended(5).is_none() && s.pngs().is_empty(), "this frame may be of either document");
+        s.d.waits(shot); // this frame may be of either document
+        assert!(s.pngs().is_empty());
         s.wait(700);
         s.frame();
-        assert_eq!(s.d.ended(5).expect("refused")["result"]["data"]["code"], "sensitive_visible");
+        assert_eq!(s.d.code(shot), ErrorCode::SensitiveVisible);
 
         // a navigation makes it look again before any frame; a page with nothing to hide is shot
         revealed.set(0);
-        s.shoot(6);
+        let shot = s.shoot();
         revealed.set(1);
         s.d.say(9, Report::Navigated);
-        assert_eq!(s.d.ended(6).expect("refused")["result"]["data"]["code"], "sensitive_visible");
+        assert_eq!(s.d.code(shot), ErrorCode::SensitiveVisible);
         revealed.set(0);
-        s.shoot(8);
+        let shot = s.shoot();
         s.d.say(9, Report::Navigated);
         s.frame();
-        assert_eq!(s.d.ended(8).expect("a picture")["result"]["ok"], true);
+        s.d.done(shot);
         assert_eq!(s.pngs().len(), 1);
 
         // a page that does not answer once its frame is there gives none
-        s.shoot(7);
+        let shot = s.shoot();
         *s.d.engine.answers.borrow_mut() = None;
         s.frame();
-        assert!(s.d.ended(7).is_none());
+        s.d.waits(shot);
         s.wait(5100);
-        assert_eq!(s.d.ended(7).expect("late")["result"]["data"]["code"], "timeout");
+        assert_eq!(s.d.code(shot), ErrorCode::Timeout);
         assert_eq!(s.pngs().len(), 1);
     }
 
@@ -1319,29 +1622,26 @@ mod window {
     // until its worker is done.
     #[test]
     fn a_shot_that_is_called_off_leaves_no_file_and_no_answer() {
-        const FOUR: std::ops::Range<u64> = 10..14;
         let revealed = Rc::new(Cell::new(0));
         let mut s = Shown::new(false);
         s.ready(&revealed);
         type Ends = fn(&mut BrowserTabs, &mut gpui_kit::Context<BrowserTabs>);
-        fn run(t: &mut BrowserTabs, cx: &mut gpui_kit::Context<BrowserTabs>, command: Value) {
-            let call = json!({ "v": 1, "type": "tab_host.call", "id": "e", "request_id": 0, "tab_id": 0, "caller": { "kind": "window" }, "command": command });
-            assert!(t.message(&CoreMsg::parse(&call.to_string()).unwrap(), cx));
+        fn run(t: &mut BrowserTabs, cx: &mut gpui_kit::Context<BrowserTabs>, name: &str, args: Value) {
+            let (by, who) = caller(USER);
+            t.call(1000, &TabCall { tab: TabId::here(9), by, command: command(name, 9, args) }, who, cx);
         }
-        let ends: [(Option<&str>, Ends); 6] = [
-            (Some("stopped"), |t, cx| run(t, cx, json!({ "browser_agent_stop": { "tab_id": 9 } }))),
-            (Some("user_has_control"), |t, cx| {
-                run(t, cx, json!({ "browser_agent_take_over": { "tab_id": 9, "on": true } }));
-                run(t, cx, json!({ "browser_agent_take_over": { "tab_id": 9, "on": false } }));
+        let ends: [(Option<ErrorCode>, Ends); 4] = [
+            (Some(ErrorCode::Stopped), |t, cx| run(t, cx, "stop_agent", json!({}))),
+            (Some(ErrorCode::UserHasControl), |t, cx| {
+                run(t, cx, "take_over", json!({ "on": true }));
+                run(t, cx, "take_over", json!({ "on": false }));
             }),
-            (Some("cancelled"), |t, cx| FOUR.for_each(|id| run(t, cx, json!({ "request_cancel": { "request_id": id } })))),
-            (None, |t, cx| t.link_lost(cx)),
-            (None, |t, cx| t.link_up(cx)), // the lost one was not heard of
-            (Some("tab_gone"), |t, cx| t.close(9, cx)),
+            (None, |t, cx| t.work_ends(key(9), cx)),
+            (Some(ErrorCode::Gone), |t, cx| t.close(key(9), cx)),
         ];
         for (code, end) in ends {
             s.d.sent.borrow_mut().clear();
-            FOUR.for_each(|id| s.shoot(id));
+            let shots = [(); 4].map(|()| s.shoot());
             let answers = s.d.engine.answers.take(); // the page looks again, and is slow to say
             s.frame();
             *s.d.engine.answers.borrow_mut() = answers;
@@ -1350,7 +1650,7 @@ mod window {
             s.d.cx.update(|cx| {
                 tabs.update(cx, |t, cx| {
                     let nothing = json!({ "result": { "value": r#"{"revealed":0}"# } }).to_string();
-                    t.with(9, cx, |p, step| {
+                    t.with(key(9), cx, |p, step| {
                         (1..1000).for_each(|call| {
                             p.reported(Report::Devtools { call, ok: true, method: String::new(), json: nothing.clone() }, step);
                         })
@@ -1359,14 +1659,14 @@ mod window {
                     assert_eq!(t.writing(), 4, "{code:?}: all being written");
                     end(t, cx);
                     assert_eq!(t.writing(), 4, "{code:?}: called off, but their workers are not done");
-                    assert_eq!(t.with(9, cx, |_, step| step.pictures).unwrap_or(0), 0, "no more until then");
+                    assert_eq!(t.with(key(9), cx, |_, step| step.pictures).unwrap_or(0), 0, "no more until then");
                 })
             });
             s.d.settle();
             assert_eq!(s.d.update(|t, _| t.writing()), 0);
             assert_eq!(s.pngs(), Vec::<PathBuf>::new(), "{code:?}");
-            for id in FOUR {
-                assert_eq!(s.d.ended(id).map(|e| e["result"]["data"]["code"].clone()), code.map(|c| json!(c)), "{id}");
+            for shot in shots {
+                assert_eq!(s.d.answer(shot).map(|answer| answer.unwrap_err().code()), code, "{shot}");
             }
         }
     }
@@ -1380,10 +1680,10 @@ mod window {
         std::fs::create_dir_all(&deep).unwrap();
         let files = [deep.join("report.txt"), home.join("id_rsa_backup"), home.join("a\u{202e}txt.exe")];
         files.iter().for_each(|f| std::fs::write(f, "x").unwrap());
-        s.d.document(9, json!({ "id": "F", "url": "https://a.b/x" }));
+        s.d.document(9, "https://a.b/x");
         *s.d.engine.answers.borrow_mut() = Some(Box::new(|_| json!({ "x": 10, "y": 20, "hit": {}, "multiple": true })));
-        let answer = s.d.call(ATLAS, 5, json!({ "browser_upload": { "tab_id": 9, "selector": "input", "paths": files } }));
-        assert_eq!(answer["pending"], true, "{answer}");
+        let upload = s.d.call(ATLAS, "upload", 9, json!({ "selector": "input", "paths": files }));
+        s.d.waits(upload);
 
         let texts = s.texts();
         let shown = |path: &str| texts.iter().find(|t| t.text() == path).unwrap_or_else(|| panic!("{path} is not on screen: {:?}", texts.iter().map(|t| t.text().to_string()).collect::<Vec<_>>()));
@@ -1405,8 +1705,6 @@ mod window {
             let file = home.join("a.txt");
             std::fs::write(&file, "x").unwrap();
             let title = "A session about a great many things, and with a title that goes on and on ".repeat(4);
-            let session = SessionRecord { id: 1, title, tabs: vec![TabRecord { tab_id: 9, url: origin.into(), ..Default::default() }], panes: BTreeMap::from([(50, 1), (9, 2)]), ..Default::default() };
-            s.d.update(|t, cx| t.set_sessions(vec![session], cx));
             let pane = s.pane.clone();
             s.d.cx.update(|cx| {
                 pane.update(cx, |pane, cx| {
@@ -1415,11 +1713,13 @@ mod window {
                 })
             });
             s.d.say(9, Report::Address(format!("{origin}/upload")));
-            s.d.document(9, json!({ "id": "F", "url": format!("{origin}/upload") }));
+            s.d.document(9, &format!("{origin}/upload"));
             *s.d.engine.answers.borrow_mut() = Some(Box::new(|_| json!({ "x": 10, "y": 20, "hit": {}, "multiple": true })));
-            let answer = s.d.call(PI, 5, json!({ "browser_upload": { "tab_id": 9, "selector": "input", "paths": [file] } }));
-            assert_eq!(answer["pending"], true, "{answer}");
-            assert!(s.d.facts(9)["browser"]["upload_ask"]["who"].as_str().unwrap().len() > 200);
+            let (by, who) = caller(PI);
+            let asked = TabCall { tab: TabId::here(9), by, command: command("upload", 9, json!({ "selector": "input", "paths": [&file] })) };
+            s.d.update(|t, cx| t.call(5, &asked, Who { session: Some(title), ..who }, cx));
+            s.d.waits(5);
+            let ask = s.d.ask(9);
 
             let texts = s.texts();
             let shown = |text: &str| texts.iter().find(|t| t.text() == text).unwrap_or_else(|| panic!("{text} is not on screen: {:?}", texts.iter().map(|t| t.text().to_string()).collect::<Vec<_>>()));
@@ -1440,7 +1740,7 @@ mod window {
                 }
                 y += 6.0;
             }
-            assert_eq!(s.commands().first(), Some(&json!({ "type": "browser_upload_answer", "tab_id": 9, "allow": true })), "Allow is under it, and in the pane");
+            assert_eq!(s.commands().first(), Some(&json!({ "type": "browser.answer_upload", "tab": "tab_9", "ask": ask, "allow": true })), "Allow is under it, and in the pane");
         }
     }
 
@@ -1461,7 +1761,7 @@ mod window {
                 s.d.say(9, Report::ContextMenu { flags: 0, edit: 0, link: String::new() });
                 s.draw();
             }
-            assert!(s.d.update(|t, _| t.page(9).unwrap().menu_open), "own menu: {own_menu}");
+            assert!(s.d.update(|t, _| t.page(key(9)).unwrap().menu_open), "own menu: {own_menu}");
             let input = |log: Vec<String>| log.into_iter().filter(|l| ["down", "up", "move", "wheel", "key"].iter().any(|k| l.starts_with(k))).collect::<Vec<_>>();
             s.d.log();
             s.send(PlatformInput::Scroll(ScrollEvent { position: inside, delta: ScrollDelta::Lines(point(0.0, -1.0)), ..Default::default() }));
@@ -1481,7 +1781,7 @@ mod window {
             s.send(PlatformInput::MouseDown(MouseDownEvent { button, position, click_count: 1, ..Default::default() }));
             s.send(PlatformInput::MouseUp(MouseUpEvent { button, position, click_count: 1, ..Default::default() }));
             assert_eq!(input(s.d.log()), [""; 0], "the click that closed it, own menu: {own_menu}");
-            assert!(!s.d.update(|t, _| t.page(9).unwrap().menu_open), "it closed");
+            assert!(!s.d.update(|t, _| t.page(key(9)).unwrap().menu_open), "it closed");
             // and the page has the pointer and the keyboard again
             s.click(inside);
             s.keys("a");

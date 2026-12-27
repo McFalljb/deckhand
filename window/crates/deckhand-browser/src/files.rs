@@ -3,6 +3,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use deckhand_protocol::error::ErrorCode;
+
 use crate::text::one_line;
 
 const FILES_MAX: usize = 20;
@@ -73,44 +75,44 @@ impl Places {
     }
 
     /// The files' real paths. Err: a code and why.
-    pub fn check(&self, paths: &[String]) -> Result<Vec<PathBuf>, (&'static str, String)> {
-        let bad = |why: String| Err(("bad_file", why));
+    pub fn check(&self, paths: &[String]) -> Result<Vec<PathBuf>, (ErrorCode, String)> {
+        let bad = |why: String| Err((ErrorCode::NotReadable, why));
         if paths.is_empty() {
-            return bad("paths is empty (absolute paths of the files to upload)".into());
+            return bad("There is no file to upload.".into());
         }
         if paths.len() > FILES_MAX {
-            return bad(format!("at most {FILES_MAX} files"));
+            return bad(format!("At most {FILES_MAX} files can be uploaded at once."));
         }
         paths.iter().map(|p| self.check_one(p)).collect()
     }
 
-    fn check_one(&self, given: &str) -> Result<PathBuf, (&'static str, String)> {
-        let not_allowed = |why: String| Err(("path_not_allowed", why));
+    fn check_one(&self, given: &str) -> Result<PathBuf, (ErrorCode, String)> {
+        let not_allowed = |why: String| Err((ErrorCode::CredentialsFile, why));
         if !Path::new(given).is_absolute() {
-            return Err(("bad_file", format!("{given:?} is not an absolute path")));
+            return Err((ErrorCode::NotReadable, format!("{given:?} isn't a whole path.")));
         }
         let path = clean(Path::new(given));
         let shown = self.shown(&path);
         // by name first: nothing in a protected folder is opened or even looked at
         if self.protected(&path) {
-            return not_allowed(format!("{shown} is in a folder agents never upload from (keys, credentials, pi's and Deckhand's own files)"));
+            return not_allowed(format!("{shown} is in a folder that agents never upload from: keys, credentials, and what Deckhand and the agents keep."));
         }
         if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-            return not_allowed(format!("{shown} is a symbolic link: give the file's real path"));
+            return not_allowed(format!("{shown} is a symbolic link. Name the file itself."));
         }
         let (Ok(real), Ok(meta)) = (path.canonicalize(), path.metadata()) else {
-            return Err(("bad_file", format!("{given:?} does not exist (or cannot be read)")));
+            return Err((ErrorCode::NotReadable, format!("{given:?} isn't there, or can't be read.")));
         };
         if self.protected(&real) {
-            return not_allowed(format!("{shown} is in a folder agents never upload from (through a link)"));
+            return not_allowed(format!("{shown} leads by a link into a folder that agents never upload from."));
         }
         if !meta.is_file() {
-            return Err(("bad_file", format!("{given:?} is not a regular file (directories and devices are never uploaded)")));
+            return Err((ErrorCode::NotReadable, format!("{given:?} is no file: folders and devices are never uploaded.")));
         }
         // a hard link is another name for a file that may be anywhere (a key under ~/.ssh)
         #[cfg(unix)]
         if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
-            return not_allowed(format!("{shown} has other names (hard links): agents never upload such a file"));
+            return not_allowed(format!("{shown} has other names, by hard links. Agents never upload such a file."));
         }
         Ok(real)
     }
@@ -138,14 +140,14 @@ mod tests {
         assert_eq!(code("docs/a.txt"), Ok(vec![home.join("docs/a.txt")]));
         assert_eq!(code("docs/../docs/./a.txt"), Ok(vec![home.join("docs/a.txt")]));
         for no in [".ssh/id", ".SSH/id", ".ssh/not-there", "docs/../.ssh/id", "data/browser/cookies", "docs/link", "docs/keys/id", "docs/hard"] {
-            assert_eq!(code(no), Err("path_not_allowed"), "{no}");
+            assert_eq!(code(no), Err(ErrorCode::CredentialsFile), "{no}");
         }
         for no in ["docs", "docs/none"] {
-            assert_eq!(code(no), Err("bad_file"), "{no}");
+            assert_eq!(code(no), Err(ErrorCode::NotReadable), "{no}");
         }
-        assert_eq!(places.check(&[]).unwrap_err().0, "bad_file");
-        assert_eq!(places.check(&["a.txt".into()]).unwrap_err().0, "bad_file");
-        assert_eq!(places.check(&vec!["/x".to_string(); FILES_MAX + 1]).unwrap_err().0, "bad_file");
+        assert_eq!(places.check(&[]).unwrap_err().0, ErrorCode::NotReadable);
+        assert_eq!(places.check(&["a.txt".into()]).unwrap_err().0, ErrorCode::NotReadable);
+        assert_eq!(places.check(&vec!["/x".to_string(); FILES_MAX + 1]).unwrap_err().0, ErrorCode::NotReadable);
         assert_eq!(places.shown(&home.join("docs/a\nb")), "~/docs/a b");
     }
 }

@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn views(value: Value) -> Views {
+pub(crate) fn views(value: Value) -> Views {
     serde_json::from_value(value).unwrap()
 }
-fn core(epoch: u64, store: u64) -> CoreIs {
+pub(crate) fn core(epoch: u64, store: u64) -> CoreIs {
     let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": epoch.to_string(), "os": "x", "arch": "x", "managed": false });
     let welcome = json!({ "protocol": 2, "core": core, "store_epoch": format!("{store:016x}"), "caller": { "kind": "user_here" }, "commands": [] });
     CoreIs::from(&serde_json::from_value::<Welcome>(welcome).unwrap())

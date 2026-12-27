@@ -4,49 +4,49 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use deckhand_wire::result::CommandResult;
+use deckhand_protocol::error::Refusal;
+use deckhand_protocol::id::{DownloadId, TabId};
+use deckhand_protocol::message::Final;
+use deckhand_shown::tabs::Key;
 use serde_json::Value;
 
 use crate::agent::Picture;
 use crate::engine::{BrowserId, Engine};
 use crate::files::Places;
+use crate::page::download_id;
 use crate::polish::{DOWNLOADS_PER_TAB, Download, DownloadState};
-use crate::records::{CommentRecord, SessionRecord};
 
 #[derive(Debug)]
 pub enum Effect {
-    /// a tab_host.event command
-    Report(Value),
-    /// a request that was answered pending ends
+    /// what the core asked for has its answer
     Finish {
-        request_id: u64,
-        result: CommandResult,
-        private: bool,
+        call: u64,
+        answer: Final,
     },
-    /// a request ends with this picture of the tab
+    /// ...which is this picture of the tab
     Shot {
-        request_id: u64,
-        tab_id: u64,
+        call: u64,
+        tab: TabId,
         picture: Picture,
     },
-    /// the tab's pictures that are being written are nobody's any more: their requests end with this
+    /// the tab's pictures that are being written are nobody's any more: this is the answer instead
     CallOffShots {
-        tab_id: u64,
-        result: CommandResult,
+        tab: TabId,
+        why: Refusal,
     },
     /// the user is told
     Toast(String),
     OpenUrl(String),
     OpenFile(PathBuf),
     Reveal(PathBuf),
-    /// the tab's comment is being written: its crop is made now
-    Draft(u64),
+    /// the tab's comment is being written: its picture is made now
+    Draft(TabId),
 }
 
 /// A download, and the tab whose bar shows it. It outlives its tab.
 #[derive(Debug)]
 pub struct TabDownload {
-    pub tab_id: u64,
+    pub tab: Key,
     pub file: Download,
 }
 
@@ -54,36 +54,36 @@ pub struct TabDownload {
 pub struct Downloads(pub Vec<TabDownload>);
 
 impl Downloads {
-    pub fn find(&mut self, id: u64) -> Option<&mut Download> {
-        self.0.iter_mut().map(|d| &mut d.file).find(|d| u64::from(d.id) == id)
+    pub fn find(&mut self, id: DownloadId) -> Option<&mut Download> {
+        self.0.iter_mut().map(|d| &mut d.file).find(|d| download_id(d.id) == id)
     }
 
-    pub fn of(&self, tab_id: u64) -> impl DoubleEndedIterator<Item = &Download> {
-        self.0.iter().filter(move |d| d.tab_id == tab_id).map(|d| &d.file)
+    pub fn of(&self, tab: Key) -> impl DoubleEndedIterator<Item = &Download> {
+        self.0.iter().filter(move |d| d.tab == tab).map(|d| &d.file)
     }
 
     /// The one the tab's bar shows: its newest that was not dismissed.
-    pub fn bar(&self, tab_id: u64) -> Option<&Download> {
-        self.of(tab_id).rev().find(|d| !d.dismissed)
+    pub fn bar(&self, tab: Key) -> Option<&Download> {
+        self.of(tab).rev().find(|d| !d.dismissed)
     }
 
-    pub fn going(&self, tab_id: u64) -> usize {
-        self.of(tab_id).filter(|d| d.state == DownloadState::Going).count()
+    pub fn going(&self, tab: Key) -> usize {
+        self.of(tab).filter(|d| d.state == DownloadState::Going).count()
     }
 
     /// At most [`DOWNLOADS_PER_TAB`] a tab: the oldest finished go.
-    pub fn add(&mut self, tab_id: u64, id: u32, path: PathBuf) {
+    pub fn add(&mut self, tab: Key, id: u32, path: PathBuf) {
         self.0.retain(|d| d.file.id != id); // one CEF used before
-        self.0.push(TabDownload { tab_id, file: Download::new(id, path) });
-        while self.of(tab_id).count() > DOWNLOADS_PER_TAB {
-            let Some(oldest) = self.0.iter().position(|d| d.tab_id == tab_id && d.file.state != DownloadState::Going) else { break };
+        self.0.push(TabDownload { tab, file: Download::new(id, path) });
+        while self.of(tab).count() > DOWNLOADS_PER_TAB {
+            let Some(oldest) = self.0.iter().position(|d| d.tab == tab && d.file.state != DownloadState::Going) else { break };
             self.0.remove(oldest);
         }
     }
 
-    /// What CEF says of one. The tab, if Deckhand named that download and its bar changes.
-    pub fn update(&mut self, id: u32, state: i32, received: i64, total: i64, path: &str, quarantined: bool) -> Option<u64> {
-        let TabDownload { tab_id, file } = self.0.iter_mut().find(|d| d.file.id == id)?;
+    /// What CEF says of one. False: Deckhand didn't name it.
+    pub fn update(&mut self, id: u32, state: i32, received: i64, total: i64, path: &str, quarantined: bool) -> bool {
+        let Some(TabDownload { file, .. }) = self.0.iter_mut().find(|d| d.file.id == id) else { return false };
         let was = file.state;
         (file.received, file.total) = (received, total);
         if !path.is_empty() {
@@ -101,7 +101,7 @@ impl Downloads {
         if file.state != was && matches!(file.state, DownloadState::Cancelled | DownloadState::Failed) {
             remove_empty(&file.path);
         }
-        Some(*tab_id)
+        true
     }
 }
 
@@ -121,7 +121,6 @@ pub struct Step<'a> {
     pub downloads: &'a mut Downloads,
     pub places: &'a Places,
     pub downloads_dir: &'a std::path::Path,
-    pub sessions: &'a [SessionRecord],
     /// a dialog, a menu or another layer of Deckhand's is over the panes: no page gets input
     pub covered: bool,
     /// how many more frames may be copied for screenshots
@@ -142,13 +141,8 @@ impl Step<'_> {
         self.due(at + wait)
     }
 
-    pub fn finish(&mut self, request_id: u64, result: CommandResult, private: bool) {
-        self.effects.push(Effect::Finish { request_id, result, private });
-    }
-
-    /// The session's pending comments, in their order.
-    pub fn comments(&self, session: u64) -> &[CommentRecord] {
-        self.sessions.iter().find(|s| s.id == session).map_or(&[], |s| &s.comments)
+    pub fn finish(&mut self, call: u64, answer: impl Into<Final>) {
+        self.effects.push(Effect::Finish { call, answer: answer.into() });
     }
 
     pub fn devtools(&self, id: BrowserId, message: &Value) -> bool {

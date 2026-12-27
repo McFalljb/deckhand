@@ -1,10 +1,6 @@
-//! A command's result in its two wire forms.
-//!
-//! - [`CommandResult`]: write_result's form (src/core/json_write.odin), in `result` and `finished`
-//!   messages: `{"ok":…,"error":…,"created_id":…,"pending":true,"needs_confirmation":{…},"data":<JSON>}`,
-//!   empty fields left out, `data` raw JSON as the core wrote it.
-//! - [`WireResult`]: the reflected Result struct (state_wire.odin's wire_write), inside a
-//!   window.reply's `reply.result`: every field, `data` a string holding JSON.
+//! A command's result, in `result` and `finished` messages: write_result's form (src/core/json_write.odin),
+//! `{"ok":…,"error":…,"created_id":…,"pending":true,"needs_confirmation":{…},"data":<JSON>}`, empty fields
+//! left out, `data` raw JSON as the core wrote it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -77,41 +73,6 @@ impl CommandResult {
     }
 }
 
-/// The Result struct as the reflected codec writes it (all fields).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct WireResult {
-    pub ok: bool,
-    pub error: String,
-    pub created_id: u64,
-    pub pending: bool,
-    pub confirm_token: String,
-    pub confirm_summary: String,
-    pub confirm_by_user: bool,
-    pub confirm_id: u64,
-    /// query results (JSON text)
-    pub data: String,
-    pub remote: u64,
-}
-
-impl From<&CommandResult> for WireResult {
-    fn from(r: &CommandResult) -> Self {
-        let nc = r.needs_confirmation.clone().unwrap_or_default();
-        WireResult {
-            ok: r.ok,
-            error: r.error.clone(),
-            created_id: r.created_id,
-            pending: r.pending,
-            confirm_token: nc.token,
-            confirm_summary: nc.summary,
-            confirm_by_user: nc.by == "user",
-            confirm_id: nc.id,
-            data: r.data_text().to_string(),
-            remote: 0,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,7 +85,5 @@ mod tests {
         assert_eq!(r.data_text(), r#"{"b":1,"a":[2]}"#); // as the core wrote it: key order kept
         assert_eq!(serde_json::to_string(&r).unwrap(), text);
         assert_eq!(serde_json::to_string(&CommandResult::ok()).unwrap(), r#"{"ok":true}"#);
-        let w = WireResult::from(&r);
-        assert!(w.confirm_by_user && w.confirm_id == 4 && w.data == r#"{"b":1,"a":[2]}"#);
     }
 }

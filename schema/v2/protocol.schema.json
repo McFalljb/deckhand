@@ -3154,8 +3154,11 @@
       "type": "object"
     },
     "AppEnv": {
-      "description": "What its program gets in its environment, the token of this start among it.",
+      "description": "What its program gets in its environment, the token of this start among it. `attempt`: the one of the `app.starts` that it\nanswers. The window starts nothing with that of another: it can come late, and that token is no longer good.",
       "properties": {
+        "attempt": {
+          "$ref": "#/$defs/Count"
+        },
         "env": {
           "additionalProperties": {
             "$ref": "#/$defs/Secret"
@@ -3168,6 +3171,7 @@
       },
       "required": [
         "tab",
+        "attempt",
         "env"
       ],
       "type": "object"
@@ -7222,6 +7226,9 @@
           "additionalProperties": false,
           "description": "Only from this machine's window, as the next one is.",
           "properties": {
+            "attempt": {
+              "$ref": "#/$defs/Count"
+            },
             "tab": {
               "$ref": "#/$defs/TabId"
             },
@@ -7232,7 +7239,8 @@
           },
           "required": [
             "type",
-            "tab"
+            "tab",
+            "attempt"
           ],
           "type": "object"
         },

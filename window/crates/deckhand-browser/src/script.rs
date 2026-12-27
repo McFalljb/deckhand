@@ -6,6 +6,8 @@ use deckhand_surfaces::SurfaceSlot;
 use gpui_kit::{Pixels, Point, point, px};
 use serde_json::Value;
 
+use deckhand_protocol::id::TabId;
+
 use crate::engine::BrowserId;
 use crate::page::Page;
 use crate::tabs::BrowserTabs;
@@ -93,46 +95,46 @@ impl Page {
 
 impl BrowserTabs {
     /// `want`, if it has a page; else one that is on screen.
-    pub fn script_tab(&self, want: u64) -> Option<u64> {
-        self.page(want).or_else(|| self.tab_ids().filter_map(|id| self.page(id)).find(|page| page.visible)).map(|page| page.tab_id)
+    pub fn script_tab(&self, want: Option<TabId>) -> Option<TabId> {
+        want.and_then(|want| self.page_of(want)).or_else(|| self.tab_ids().filter_map(|id| self.page_of(id)).find(|page| page.visible)).map(|page| page.key.tab)
     }
 
-    fn script_browser(&self, tab_id: u64) -> Option<BrowserId> {
-        self.page(tab_id)?.browser
+    fn script_browser(&self, tab: TabId) -> Option<BrowserId> {
+        self.page_of(tab)?.browser
     }
 
     /// One thing of a tab's page, in words: `focused`, `sent:Runtime.enable`... None: no such tab or thing.
-    pub fn script_fact(&self, tab_id: u64, what: &str) -> Option<String> {
-        self.page(tab_id)?.fact(what)
+    pub fn script_fact(&self, tab: TabId, what: &str) -> Option<String> {
+        self.page_of(tab)?.fact(what)
     }
 
     /// Where the page's point is in the window. None: it was never drawn.
-    pub fn script_point(&self, tab_id: u64, (x, y): (f32, f32)) -> Option<Point<Pixels>> {
-        let layout = self.page(tab_id).filter(|page| page.visible)?.layout?;
+    pub fn script_point(&self, tab: TabId, (x, y): (f32, f32)) -> Option<Point<Pixels>> {
+        let layout = self.page_of(tab).filter(|page| page.visible)?.layout?;
         Some(point(px(layout.x as f32 / layout.scale + x), px(layout.y as f32 / layout.scale + y)))
     }
 
     /// The colour of the page's point in the frame on screen: red, green, blue.
-    pub fn script_pixel(&self, tab_id: u64, (x, y): (f32, f32)) -> Option<[u8; 3]> {
-        let page = self.page(tab_id)?;
+    pub fn script_pixel(&self, tab: TabId, (x, y): (f32, f32)) -> Option<[u8; 3]> {
+        let page = self.page_of(tab)?;
         let pixel = page.slot.as_ref()?.ring().read([(x * page.view.1) as u32, (y * page.view.1) as u32, 1, 1])?;
         let [b, g, r, _] = pixel[..] else { return None };
         Some([r, g, b])
     }
 
     /// Runs code in the page. False: there is none.
-    pub fn script_js(&self, tab_id: u64, code: &str) -> bool {
-        self.script_browser(tab_id).inspect(|id| self.engine().test_js(*id, code)).is_some()
+    pub fn script_js(&self, tab: TabId, code: &str) -> bool {
+        self.script_browser(tab).inspect(|id| self.engine().test_js(*id, code)).is_some()
     }
 
     /// The page's process dies. False: there is none.
-    pub fn script_crash(&self, tab_id: u64) -> bool {
-        self.script_browser(tab_id).inspect(|id| self.engine().navigate(*id, "chrome://crash")).is_some()
+    pub fn script_crash(&self, tab: TabId) -> bool {
+        self.script_browser(tab).inspect(|id| self.engine().navigate(*id, "chrome://crash")).is_some()
     }
 
     /// Of a tab, or of the engine alone.
-    pub fn script_stats(&self, tab_id: u64) -> PaintStats {
-        self.engine().test_stats(self.script_browser(tab_id))
+    pub fn script_stats(&self, tab: Option<TabId>) -> PaintStats {
+        self.engine().test_stats(tab.and_then(|tab| self.script_browser(tab)))
     }
 
     /// `rings` and `surfaces_peak` count from now on.

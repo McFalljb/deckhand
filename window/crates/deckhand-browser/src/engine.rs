@@ -59,7 +59,7 @@ pub enum Report {
         edit: i32,
         link: String,
     },
-    /// an index into [`crate::polish::DIALOG_NAMES`]
+    /// an index into [`crate::polish::DIALOGS`]
     Dialog {
         kind: usize,
         message: String,

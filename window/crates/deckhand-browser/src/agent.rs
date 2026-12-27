@@ -9,21 +9,29 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use deckhand_wire::msg::TabHostCaller;
-use deckhand_wire::result::CommandResult;
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::pages::{
+    BrowserConsole, BrowserNetwork, BrowserRead, BrowserReadReply, BrowserWait, BrowserWaitReply, LogLevel, PageEvent, PageLog, PageLogReply, PageLogRow, PageNetworkReply, PageRecording,
+    PageRequestRow, ReadMode,
+};
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::message::Final;
+use deckhand_protocol::number::{Count, Positive};
+use deckhand_protocol::text::SomeLine;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::command::{Command, Rect, done, pending, refused};
 use crate::page::{Answer, Call, Page, string_value};
-use crate::shot::frame_rect;
+use crate::records::By;
+use crate::shot::{Rect, frame_rect};
 use crate::step::{Effect, Step};
 use crate::text::{self, SELECTOR_UNSUPPORTED, cut, masked, selector_ok, text_masked};
 
 pub const READ_JS: &str = include_str!("../../../../src/native/browser_read.js");
 pub const ACT_JS: &str = include_str!("../../../../src/native/browser_act.js");
 
-const READ_DEFAULT: i64 = 20_000;
-const READ_MAX: i64 = 200_000;
+const READ_DEFAULT: u32 = 20_000;
+const READ_MAX: u32 = 200_000;
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
 const WAIT_DEFAULT: Duration = Duration::from_secs(10);
 const WAIT_MAX: Duration = Duration::from_secs(120);
@@ -48,9 +56,9 @@ const URL_MAX: usize = 500;
 /// The strip stays this long after the last command.
 const STRIP_LINGER: Duration = Duration::from_secs(4);
 
-pub const USER_HAS_CONTROL: &str =
-    "the user has taken over this tab (Take over, or their own click or key in it while you acted): stop using it and wait for the user, who hands it back with Hand back";
-const STOPPED: &str = "stopped by the user (Stop on the page's agent strip)";
+pub const NO_ROOM: &str = "Too many pages are open, and the user's tabs keep theirs.";
+pub const USER_HAS_CONTROL: &str = "The user has taken over this tab, with Take over or by a click or key of their own while an agent acted in it. Hand back gives it back.";
+const STOPPED: &str = "The user pressed Stop on this page.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Doing {
@@ -89,13 +97,9 @@ impl Doing {
     }
 }
 
-pub fn is_agent(caller: &TabHostCaller) -> bool {
-    matches!(caller.kind.as_str(), "panel" | "control" | "mod")
-}
-
 #[derive(Clone, Debug)]
 enum Entry {
-    Console { level: String, text: String, source: String },
+    Console { level: LogLevel, text: String, source: String },
     Network(Request),
 }
 
@@ -105,7 +109,7 @@ struct Request {
     method: String,
     url: String,
     kind: String,
-    status: i64,
+    status: u16,
     mime: String,
     failed: String,
     done: bool,
@@ -137,10 +141,8 @@ impl Recording {
 
 #[derive(Default)]
 pub struct Agent {
-    /// what the user calls Deckhand's own agent
-    pub name: std::rc::Rc<str>,
     /// the last agent that used the tab
-    caller: TabHostCaller,
+    pub by: By,
     doing: Doing,
     last: Option<Instant>,
     /// what the action is about: the page wrote it
@@ -161,7 +163,7 @@ pub struct Agent {
 
 struct Read {
     id: u64,
-    request_id: u64,
+    call: u64,
     what: What,
     started: Instant,
     deadline: Instant,
@@ -173,10 +175,12 @@ struct Read {
 
 enum What {
     Read {
-        mode: String,
+        mode: ReadMode,
         selector: String,
-        max: i64,
+        max: u32,
     },
+    /// an address with this in it
+    Address(String),
     /// a load, a selector or a text
     Wait {
         mode: &'static str,
@@ -215,42 +219,38 @@ pub struct Picture {
     pub on_screen: bool,
 }
 
-fn read_max(max: i64) -> i64 {
-    if max <= 0 { READ_DEFAULT } else { max.clamp(100, READ_MAX) }
+fn read_max(max: Option<Positive>) -> u32 {
+    max.map_or(READ_DEFAULT, |max| max.get().clamp(100, READ_MAX))
 }
 
-fn wait_timeout(ms: i64) -> Duration {
-    u64::try_from(ms).ok().filter(|ms| *ms > 0).map_or(WAIT_DEFAULT, |ms| Duration::from_millis(ms).min(WAIT_MAX))
+fn wait_timeout(ms: Option<Positive>) -> Duration {
+    ms.map_or(WAIT_DEFAULT, |ms| Duration::from_millis(ms.get().into()).min(WAIT_MAX))
 }
 
-pub fn shots_busy() -> CommandResult {
-    refused("busy", "screenshots are still being written; try again")
+/// The words that browser_read.js has for them.
+fn mode_name(mode: ReadMode) -> &'static str {
+    match mode {
+        ReadMode::Text => "text",
+        ReadMode::Outline => "outline",
+        ReadMode::Html => "html",
+    }
 }
 
-pub fn unsupported_selector() -> CommandResult {
-    refused("selector_unsupported", SELECTOR_UNSUPPORTED)
+pub fn shots_busy() -> Refusal {
+    Refusal::new(ErrorCode::Busy, "Screenshots are still being written.")
+}
+
+/// A selector as agents may use it.
+pub fn selector(selector: &SomeLine) -> Result<String, Refusal> {
+    let selector = selector.as_str();
+    if selector_ok(selector) { Ok(selector.into()) } else { Err(Refusal::new(ErrorCode::BadArguments, SELECTOR_UNSUPPORTED)) }
 }
 
 impl Agent {
     /// The strip shows an agent's use of the tab, never the user's own or a script's.
-    pub fn touch(&mut self, caller: &TabHostCaller, doing: Doing, now: Instant) {
-        if is_agent(caller) {
-            (self.caller, self.doing, self.last) = (caller.clone(), doing, Some(now));
-        }
-    }
-
-    /// Who the strip names.
-    pub fn who(&self) -> &str {
-        self.who_is(&self.caller)
-    }
-
-    pub fn who_is(&self, caller: &TabHostCaller) -> &str {
-        match caller.kind.as_str() {
-            "panel" if caller.claude => "Claude",
-            "panel" => "pi",
-            "control" => &self.name,
-            "mod" => "mod",
-            _ => "An agent",
+    pub fn touch(&mut self, by: &By, doing: Doing, now: Instant) {
+        if by.is_agent() {
+            (self.by, self.doing, self.last) = (by.clone(), doing, Some(now));
         }
     }
 
@@ -258,18 +258,14 @@ impl Agent {
         self.last = self.last.map(|_| now);
     }
 
-    /// An agent's call on a tab the user has taken over.
-    pub fn refusal(&self, caller: &TabHostCaller) -> Option<CommandResult> {
-        (self.user_control && is_agent(caller)).then(|| refused("user_has_control", USER_HAS_CONTROL))
+    /// Agents may do nothing in a tab the user has taken over.
+    pub fn may(&self, by: &By) -> Result<(), Refusal> {
+        if self.user_control && by.is_agent() { Err(Refusal::new(ErrorCode::UserHasControl, USER_HAS_CONTROL)) } else { Ok(()) }
     }
 
-    pub fn recording(&self) -> &'static str {
-        match (self.console.wanted, self.network.wanted) {
-            (true, true) => "console,network",
-            (true, false) => "console",
-            (false, true) => "network",
-            _ => "",
-        }
+    /// Which of the page's logs are kept now.
+    pub fn recording(&self) -> Vec<PageLog> {
+        [(self.console.wanted, PageLog::Console), (self.network.wanted, PageLog::Network)].into_iter().filter(|(wanted, _)| *wanted).map(|(_, log)| log).collect()
     }
 
     /// The browser is gone, and its domains with it.
@@ -302,9 +298,9 @@ impl Agent {
         }
     }
 
-    fn log(&mut self, level: &str, text: &str, source: String) {
+    fn log(&mut self, level: LogLevel, text: &str, source: String) {
         self.seq += 1;
-        self.console.add(self.seq, Entry::Console { level: cut(level, 40).into(), text: cut(&text_masked(text), TEXT_MAX).into(), source: cut(&source, URL_MAX).into() });
+        self.console.add(self.seq, Entry::Console { level, text: cut(&text_masked(text), TEXT_MAX).into(), source: cut(&source, URL_MAX).into() });
     }
 
     /// A recorded event, or a new top document.
@@ -323,17 +319,18 @@ impl Agent {
             "Runtime.consoleAPICalled" if self.console.wanted => {
                 let args: Vec<String> = v["args"].as_array().into_iter().flatten().map(remote_text).collect();
                 let frame = &v["stackTrace"]["callFrames"][0];
-                self.log(v["type"].as_str().unwrap_or_default(), &args.join(" "), source(frame));
+                self.log(level(v["type"].as_str().unwrap_or_default()), &args.join(" "), source(frame));
             }
             "Runtime.exceptionThrown" if self.console.wanted => {
                 let d = &v["exceptionDetails"];
                 let text = d["exception"]["description"].as_str().or(d["text"].as_str()).unwrap_or_default();
-                self.log("exception", text, source(d));
+                self.log(LogLevel::Error, text, source(d));
             }
             "Log.entryAdded" if self.console.wanted => {
                 let e = &v["entry"];
-                let level = format!("{} ({})", str(&e["level"]), str(&e["source"]));
-                self.log(&level, e["text"].as_str().unwrap_or_default(), masked(e["url"].as_str().unwrap_or_default()));
+                // (what the browser itself has to say has no line of the page's, only what it is about)
+                let from = e["url"].as_str().filter(|url| !url.is_empty()).map_or_else(|| str(&e["source"]), masked);
+                self.log(level(e["level"].as_str().unwrap_or_default()), e["text"].as_str().unwrap_or_default(), from);
             }
             "Network.requestWillBeSent" if self.network.wanted => {
                 let field = |v: &Value, max| cut(v.as_str().unwrap_or_default(), max).to_string();
@@ -356,7 +353,7 @@ impl Agent {
                     }
                     match method {
                         "Network.responseReceived" => {
-                            request.status = v["response"]["status"].as_f64().map_or(request.status, |s| s as i64);
+                            request.status = v["response"]["status"].as_f64().map_or(request.status, |s| s as u16);
                             request.mime = cut(v["response"]["mimeType"].as_str().unwrap_or_default(), 100).into();
                         }
                         "Network.loadingFailed" => {
@@ -373,27 +370,67 @@ impl Agent {
         }
     }
 
-    /// The entries after `since`, by their seq.
-    fn entries(&self, console: bool, since: u64, limit: i64, started: bool) -> Value {
-        let limit = usize::try_from(limit).ok().filter(|l| *l > 0).map_or(100, |l| l.min(ENTRIES_MAX));
-        let mut newer: Vec<_> = if console { &self.console } else { &self.network }.entries.iter().filter(|(seq, _)| *seq > since).collect();
+    /// The entries after `after`, by their seq, at most `limit`. And from where to ask again: `more`, if there is more by now.
+    fn entries(&self, log: PageLog, after: Option<Count>, limit: Option<Positive>) -> Entries<'_> {
+        let after = after.map_or(0, Count::get);
+        let mut newer: Vec<_> = if log == PageLog::Console { &self.console } else { &self.network }.entries.iter().filter(|(seq, _)| *seq > after).collect();
         newer.sort_by_key(|(seq, _)| *seq);
-        newer.truncate(limit);
-        let next = newer.last().map_or(since, |(seq, _)| *seq);
-        let entries: Vec<Value> = newer.into_iter().map(|(seq, entry)| entry_json(*seq, entry)).collect();
-        json!({ "recording": { "on": true, "started_now": started, "for_s": RECORD_FOR.as_secs() }, "entries": entries, "next": next })
+        let all = newer.len();
+        newer.truncate(limit.map_or(100, |limit| (limit.get() as usize).min(ENTRIES_MAX)));
+        let next = count(newer.last().map_or(after, |(seq, _)| *seq));
+        Entries { more: (newer.len() < all).then_some(next), next, rows: newer }
+    }
+
+    fn console(&self, it: &BrowserConsole, recording: PageRecording) -> PageLogReply {
+        let Entries { rows, next, more } = self.entries(PageLog::Console, it.after, it.limit);
+        let row = |(seq, entry): &(u64, Entry)| match entry {
+            Entry::Console { level, text, source } => Some(PageLogRow { seq: count(*seq), level: *level, text: text.clone(), source: some(source) }),
+            Entry::Network(_) => None,
+        };
+        PageLogReply { entries: rows.into_iter().filter_map(row).collect(), next, recording, after: more }
+    }
+
+    fn network(&self, it: &BrowserNetwork, recording: PageRecording) -> PageNetworkReply {
+        let Entries { rows, next, more } = self.entries(PageLog::Network, it.after, it.limit);
+        let row = |(seq, entry): &(u64, Entry)| match entry {
+            Entry::Network(r) => Some(PageRequestRow {
+                seq: count(*seq),
+                method: r.method.clone(),
+                url: r.url.clone(),
+                kind: r.kind.clone(),
+                done: r.done,
+                failed: some(&r.failed),
+                status: (r.status != 0).then_some(r.status),
+                mime: some(&r.mime),
+            }),
+            Entry::Console { .. } => None,
+        };
+        PageNetworkReply { entries: rows.into_iter().filter_map(row).collect(), next, recording, after: more }
     }
 }
 
-fn entry_json(seq: u64, entry: &Entry) -> Value {
-    let mut out = match entry {
-        Entry::Console { level, text, source } => json!({ "seq": seq, "level": level, "text": text, "source": source }),
-        Entry::Network(r) => json!({ "seq": seq, "method": r.method, "url": r.url, "type": r.kind, "status": r.status, "mime": r.mime, "failed": r.failed, "done": r.done }),
-    };
-    if let Some(o) = out.as_object_mut() {
-        o.retain(|k, v| !(matches!(k.as_str(), "source" | "mime" | "failed") && v == "" || k == "status" && *v == 0));
+struct Entries<'a> {
+    rows: Vec<&'a (u64, Entry)>,
+    next: Count,
+    more: Option<Count>,
+}
+
+fn count(n: u64) -> Count {
+    Count::default().plus(n)
+}
+
+fn some(text: &str) -> Option<String> {
+    (!text.is_empty()).then(|| text.into())
+}
+
+/// Of the console's kinds, and of the browser's own levels.
+fn level(name: &str) -> LogLevel {
+    match name {
+        "error" | "assert" => LogLevel::Error,
+        "warning" => LogLevel::Warning,
+        "debug" | "verbose" => LogLevel::Debug,
+        _ => LogLevel::Info,
     }
-    out
 }
 
 /// A console argument as text: a primitive's value, else the object's description.
@@ -414,88 +451,92 @@ fn source(frame: &Value) -> String {
 
 enum Next {
     Wait,
-    Done(CommandResult, bool),
+    Done(Final),
+    /// ...by a picture that is written now
+    Picture(Picture),
 }
 
-fn ended(code: &str, why: impl Into<String>) -> Next {
-    Next::Done(refused(code, why), false)
+fn ended(code: ErrorCode, why: impl Into<String>) -> Next {
+    Next::Done(Refusal::new(code, why).into())
+}
+
+/// What browser_read.js answers.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Text {
+    url: String,
+    title: String,
+    text: String,
+    chars: u32,
+    truncated: bool,
+    frames: u32,
 }
 
 impl Page {
-    pub fn agent_command(&mut self, command: Command, caller: &TabHostCaller, request_id: u64, step: &mut Step) -> Answer {
-        if let Some(refusal) = self.agent.refusal(caller) {
-            return refusal.into();
-        }
+    pub fn agent_command(&mut self, command: &Command, by: &By, call: u64, step: &mut Step) -> Answer {
+        self.agent.may(by)?;
         let (what, timeout, doing) = match command {
-            Command::BrowserRead { mode, selector, max, .. } => {
-                if !["", "text", "outline", "html"].contains(&mode.as_str()) {
-                    return CommandResult::fail("mode is text, outline or html").into();
-                }
-                if !selector.is_empty() && !selector_ok(&selector) {
-                    return unsupported_selector().into();
-                }
-                let mode = if mode.is_empty() { "text".into() } else { mode };
-                (What::Read { mode, selector, max: read_max(max) }, READ_TIMEOUT, Doing::Reading)
+            Command::BrowserRead(it) => {
+                let selector = it.selector.as_ref().map(selector).transpose()?.unwrap_or_default();
+                (What::Read { mode: it.mode.unwrap_or(ReadMode::Text), selector, max: read_max(it.max_chars) }, READ_TIMEOUT, Doing::Reading)
             }
-            Command::BrowserPageWait { what, value, timeout_ms, .. } => {
-                let mode = match what.as_str() {
-                    "" | "load" => "ready",
-                    "selector" => "has_selector",
-                    "text" => "has_text",
-                    _ => return CommandResult::fail("for is load, selector or text").into(),
+            Command::BrowserWait(it) => {
+                let what = match &it.until {
+                    PageEvent::Loaded(_) => What::Wait { mode: "ready", value: String::new() },
+                    PageEvent::Selector(on) => What::Wait { mode: "has_selector", value: selector(&on.selector)? },
+                    PageEvent::Text(on) => What::Wait { mode: "has_text", value: on.text.as_str().into() },
+                    PageEvent::Url(on) => What::Address(on.url.as_str().into()),
                 };
-                if mode != "ready" && value.is_empty() {
-                    return CommandResult::fail("value is needed (the selector or the text)").into();
-                }
-                if mode == "has_selector" && !selector_ok(&value) {
-                    return unsupported_selector().into();
-                }
-                (What::Wait { mode, value }, wait_timeout(timeout_ms), Doing::Waiting)
+                (what, wait_timeout(it.timeout_ms), Doing::Waiting)
             }
-            Command::BrowserScreenshot { rect, has_rect, .. } => {
-                if has_rect && !(rect.w > 0.0 && rect.h > 0.0) {
-                    return refused("bad_args", "rect needs a width and a height").into();
-                }
-                let shot = Shot { rect: has_rect.then_some(rect), of: self.document_id(), since: Some(step.now), ..Shot::default() };
-                (What::Shot(shot), SHOT_TIMEOUT, Doing::Reading)
+            Command::BrowserScreenshot(it) => {
+                let rect = it.rect.as_ref().map(|it| [it.x, it.y, it.w, it.h].map(|v| v as f32));
+                (What::Shot(Shot { rect, of: self.document_id(), since: Some(step.now), ..Shot::default() }), SHOT_TIMEOUT, Doing::Reading)
             }
-            Command::BrowserConsole { since, limit, .. } => return self.record(true, since, limit, caller, step.now),
-            Command::BrowserNetwork { since, limit, .. } => return self.record(false, since, limit, caller, step.now),
-            _ => return CommandResult::fail("not a browser agent command").into(),
+            Command::BrowserConsole(it) => {
+                let recording = self.record(PageLog::Console, by, step.now);
+                return Ok(Some(Final::ok::<BrowserConsole>(&self.agent.console(it, recording))));
+            }
+            Command::BrowserNetwork(it) => {
+                let recording = self.record(PageLog::Network, by, step.now);
+                return Ok(Some(Final::ok::<BrowserNetwork>(&self.agent.network(it, recording))));
+            }
+            other => return Err(Refusal::new(ErrorCode::WrongKind, format!("{} reads no page.", other.name().as_str()))),
         };
         self.agent.next_id += 1;
-        let read = Read { id: self.agent.next_id, request_id, what, started: step.now, deadline: step.now + timeout, next_try: step.now, asked: None, reply: None };
+        let read = Read { id: self.agent.next_id, call, what, started: step.now, deadline: step.now + timeout, next_try: step.now, asked: None, reply: None };
         self.agent.reads.push(read);
-        self.agent.touch(caller, doing, step.now);
-        Answer { wait_ms: timeout.as_millis() as u64, ..Answer::from(pending()).changed() }
+        self.agent.touch(by, doing, step.now);
+        Ok(None)
     }
 
-    /// browser_console, browser_network: what was recorded; the first call starts it.
-    fn record(&mut self, console: bool, since: u64, limit: i64, caller: &TabHostCaller, now: Instant) -> Answer {
-        let recording = if console { &mut self.agent.console } else { &mut self.agent.network };
-        let started = !std::mem::replace(&mut recording.wanted, true);
+    /// It is kept from now on, and for a while after the last call for it.
+    fn record(&mut self, log: PageLog, by: &By, now: Instant) -> PageRecording {
+        let recording = if log == PageLog::Console { &mut self.agent.console } else { &mut self.agent.network };
+        let began_now = !std::mem::replace(&mut recording.wanted, true);
         self.agent.record_until = Some(now + RECORD_FOR);
-        if started {
+        if began_now {
             self.agent.record_origin = text::real_origin(&self.url);
         }
-        self.agent.touch(caller, Doing::Reading, now);
-        Answer { private: true, ..Answer::from(done(self.agent.entries(console, since, limit, started))).changed() }
+        self.agent.touch(by, Doing::Reading, now);
+        PageRecording { on: true, began_now, seconds: RECORD_FOR.as_secs() as u32 }
     }
 
     /// Everything agents have running or queued on the tab ends with this.
-    pub fn end_agents(&mut self, step: &mut Step, code: &str, why: &str) {
-        step.effects.push(Effect::CallOffShots { tab_id: self.tab_id, result: refused(code, why) });
+    pub fn end_agents(&mut self, step: &mut Step, code: ErrorCode, why: &str) {
+        let why = Refusal::new(code, why);
+        step.effects.push(Effect::CallOffShots { tab: self.key.tab, why: why.clone() });
         for read in std::mem::take(&mut self.agent.reads) {
-            step.finish(read.request_id, refused(code, why), false);
+            step.finish(read.call, why.clone());
         }
         while let Some(act) = self.acts.pop_front() {
-            self.act_ended(act, refused(code, why), step);
+            self.act_ended(act, Err(why.clone()), step);
         }
     }
 
     pub fn stop_agents(&mut self, step: &mut Step) {
         self.agent.end_recording();
-        self.end_agents(step, "stopped", STOPPED);
+        self.end_agents(step, ErrorCode::Stopped, STOPPED);
         self.agent.last = None;
     }
 
@@ -505,23 +546,8 @@ impl Page {
         }
         self.agent.last = Some(step.now);
         if on {
-            self.end_agents(step, "user_has_control", USER_HAS_CONTROL);
+            self.end_agents(step, ErrorCode::UserHasControl, USER_HAS_CONTROL);
         }
-    }
-
-    /// The requester is gone, or no longer wants it. False: nothing of it runs here.
-    pub fn cancel(&mut self, request_id: u64, why: &str, step: &mut Step) -> bool {
-        let result = || refused("cancelled", why);
-        if let Some(i) = self.agent.reads.iter().position(|r| r.request_id == request_id) {
-            self.agent.reads.swap_remove(i);
-            step.finish(request_id, result(), false);
-            return true;
-        }
-        let Some(i) = self.acts.iter().position(|a| a.request_id == request_id) else { return false };
-        if let Some(act) = self.acts.remove(i) {
-            self.act_ended(act, result(), step);
-        }
-        true
     }
 
     pub fn agent_busy(&self) -> bool {
@@ -535,14 +561,14 @@ impl Page {
         self.sync_recording(step);
         for mut read in std::mem::take(&mut self.agent.reads) {
             match self.read_step(&mut read, step) {
-                Next::Wait => self.agent.reads.push(read),
-                Next::Done(result, private) => {
-                    if !result.pending {
-                        step.finish(read.request_id, result, private);
-                    }
-                    self.agent.linger(step.now); // from the end
+                Next::Wait => {
+                    self.agent.reads.push(read);
+                    continue;
                 }
+                Next::Done(answer) => step.finish(read.call, answer),
+                Next::Picture(picture) => step.effects.push(Effect::Shot { call: read.call, tab: self.key.tab, picture }),
             }
+            self.agent.linger(step.now); // from the end
         }
         if !self.agent_busy() && self.agent.last.is_some_and(|at| step.since(at, STRIP_LINGER)) {
             self.agent.last = None;
@@ -579,12 +605,19 @@ impl Page {
         if self.browser.is_none() {
             self.lazy = false;
             if !self.message.is_empty() && !self.waiting {
-                return ended("no_page", format!("the page is not open: {} (browser_reload opens it again)", self.message));
+                return ended(ErrorCode::NoPage, format!("The page isn't open: {}.", self.message));
             }
             return match (late, self.waiting) {
                 (false, _) => Next::Wait,
-                (true, true) => ended("no_slot", "no page slot is free: too many open pages (the user's tabs keep theirs); close a browser tab or try later"),
-                (true, false) => ended("timeout", "the page did not open in time"),
+                (true, true) => ended(ErrorCode::Busy, NO_ROOM),
+                (true, false) => ended(ErrorCode::Timeout, "The page didn't open in time."),
+            };
+        }
+        if let What::Address(part) = &read.what {
+            return match late {
+                _ if masked(&self.url).contains(part) => waited(step.now - read.started),
+                false => Next::Wait,
+                true => ended(ErrorCode::Timeout, format!("The page's address still didn't have {part:?} in it after {} ms.", (step.now - read.started).as_millis())),
             };
         }
         let world = self.overlay.world;
@@ -606,7 +639,7 @@ impl Page {
             read.asked = None;
             let value = match reply.and_then(|json| string_value(&json)) {
                 Ok(value) => value,
-                Err(why) if late => return ended("page_error", format!("the page did not answer: {why}")),
+                Err(why) if late => return ended(ErrorCode::PageError, format!("The page didn't answer: {why}.")),
                 Err(_) => {
                     // its document went while it ran: the new one is asked
                     read.next_try = step.now + POLL;
@@ -614,38 +647,32 @@ impl Page {
                     return Next::Wait;
                 }
             };
-            let Ok(mut answer @ Value::Object(_)) = serde_json::from_str::<Value>(&value) else { return ended("page_error", "the page's answer was not readable") };
+            let unreadable = || ended(ErrorCode::PageError, "The page's answer can't be read.");
+            let Ok(answer @ Value::Object(_)) = serde_json::from_str::<Value>(&value) else { return unreadable() };
             if let Some(why) = answer["error"].as_str() {
-                return ended("bad_args", why);
+                return ended(ErrorCode::NotOnPage, why); // (what can be wrong with a selector by itself was looked at before)
             }
             match &mut read.what {
-                What::Read { .. } => {
-                    if let Some(url) = answer["url"].as_str().map(masked) {
-                        answer["url"] = url.into();
-                    }
-                    return Next::Done(done(answer), true);
+                What::Read { mode, .. } => {
+                    let Ok(Text { url, title, text, chars, truncated, frames }) = serde_json::from_value(answer) else { return unreadable() };
+                    return Next::Done(Final::ok::<BrowserRead>(&BrowserReadReply { mode: *mode, url: masked(&url), title, text, chars: chars.into(), truncated, frames }));
                 }
                 What::Wait { .. } => {
                     if answer["found"] == true || answer["ready"] == true {
-                        return Next::Done(done(json!({ "waited_ms": (step.now - read.started).as_millis() as u64 })), false);
+                        return waited(step.now - read.started);
                     }
                     read.next_try = step.now + POLL;
                 }
+                What::Address(_) => {}
                 What::Shot(shot) => {
                     if answer["revealed"].as_i64().unwrap_or(0) > 0 {
-                        return ended(
-                            "sensitive_visible",
-                            "a password field on the page shows its text (a \"show password\" button was used): no screenshot while it shows. Ask the user to hide it, or to press Take over",
-                        );
+                        return ended(ErrorCode::SensitiveVisible, "A password field on the page shows its text. There is no screenshot while it does.");
                     }
                     if answer["tainted"] == true {
-                        return ended(
-                            "sensitive_visible",
-                            "a password field on the page showed its text while the screenshot was taken, which was thrown away: take it again once the field is hidden",
-                        );
+                        return ended(ErrorCode::SensitiveVisible, "A password field on the page showed its text while the screenshot was taken, which was thrown away.");
                     }
                     if let Some(picture) = shot.picture.take() {
-                        return self.shot_taken(read.request_id, picture, step);
+                        return Next::Picture(picture);
                     }
                     shot.passed = Some(self.newest_frame());
                 }
@@ -662,28 +689,28 @@ impl Page {
             if shot.passed.is_some() && shot.picture.is_none() {
                 let last = step.due(read.deadline - SHOT_VERIFY);
                 if let Err(refusal) = self.take_picture(shot, last, step) {
-                    return Next::Done(refusal, false);
+                    return Next::Done(refusal.into());
                 }
                 if shot.picture.is_none() {
                     return Next::Wait;
                 }
             }
             if no_world && let Some(picture) = shot.picture.take() {
-                return self.shot_taken(read.request_id, picture, step);
+                return Next::Picture(picture);
             }
         }
         if late {
             return match &read.what {
                 What::Wait { mode, .. } => {
                     let what = match *mode {
-                        "ready" => "the page to load",
-                        "has_selector" => "a visible element matching the selector",
-                        _ => "the text",
+                        "ready" => "The page hadn't loaded",
+                        "has_selector" => "Nothing visible matched the selector",
+                        _ => "The text wasn't on the page",
                     };
-                    ended("timeout", format!("timed out after {} ms waiting for {what}", (step.now - read.started).as_millis()))
+                    ended(ErrorCode::Timeout, format!("{what} after {} ms.", (step.now - read.started).as_millis()))
                 }
-                _ if world.is_none() => ended("timeout", "the page is not ready to be read (no document yet)"),
-                _ => ended("timeout", "the page did not answer in time"),
+                _ if world.is_none() => ended(ErrorCode::Timeout, "The page can't be read yet: it has no document."),
+                _ => ended(ErrorCode::Timeout, "The page didn't answer in time."),
             };
         }
         let Some(context) = world.filter(|_| read.asked.is_none()) else { return Next::Wait };
@@ -691,7 +718,8 @@ impl Page {
             return Next::Wait;
         }
         let expression = match &read.what {
-            What::Read { mode, selector, max } => format!("({READ_JS})({},{},{max},\"\")", json!(mode), json!(selector)),
+            What::Read { mode, selector, max } => format!("({READ_JS})({},{},{max},\"\")", json!(mode_name(*mode)), json!(selector)),
+            What::Address(_) => return Next::Wait,
             What::Wait { mode, value } => {
                 if *mode == "ready" && self.load_awaited(step) {
                     return Next::Wait;
@@ -740,7 +768,7 @@ impl Page {
     /// Copies the frame a screenshot waits for, once it is there. A tab on screen gives one from
     /// after its size settled; one that is not is painted for this, unseen. `last`: a tab whose size
     /// never settles gives what it has, if that was painted after the page was looked at.
-    fn take_picture(&mut self, shot: &mut Shot, last: bool, step: &mut Step) -> Result<(), CommandResult> {
+    fn take_picture(&mut self, shot: &mut Shot, last: bool, step: &mut Step) -> Result<(), Refusal> {
         let (Some(id), Some(passed)) = (self.browser, shot.passed) else { return Ok(()) };
         let newest = self.newest_frame();
         if shot.newer_than.is_none() && (!self.visible || step.since(self.resized, SHOT_SETTLE) && step.since(self.paint_since, SHOT_SETTLE)) {
@@ -748,26 +776,21 @@ impl Page {
             step.engine.set_hidden(id, false);
             step.engine.invalidate(id);
         }
-        let no_frame = |why: &str| refused("no_frame", why);
+        let no_frame = |why: &str| Refusal::new(ErrorCode::NoFrame, why);
         if !shot.newer_than.is_some_and(|before| newest > before) && !(last && newest > passed) {
-            return if last { Err(no_frame("the page has painted no frame yet")) } else { Ok(()) };
+            return if last { Err(no_frame("The page has drawn nothing yet.")) } else { Ok(()) };
         }
         if step.pictures == 0 {
             return Err(shots_busy());
         }
         let slot = self.slot.clone();
-        let Some((slot, frame)) = slot.and_then(|s| s.ring().newest().map(|f| (s.clone(), f))) else { return Err(no_frame("the page has painted no frame yet")) };
+        let Some((slot, frame)) = slot.and_then(|s| s.ring().newest().map(|f| (s.clone(), f))) else { return Err(no_frame("The page has drawn nothing yet.")) };
         let scale = self.view.1;
-        let Some(area) = frame_rect(shot.rect, scale, (frame.width, frame.height)) else { return Err(refused("bad_args", "the rect is outside the page")) };
-        let Some(pixels) = slot.ring().read(area) else { return Err(no_frame("the frame could not be read")) };
+        let Some(area) = frame_rect(shot.rect, scale, (frame.width, frame.height)) else { return Err(Refusal::new(ErrorCode::BadArguments, "`rect`: nothing of the page is in it.")) };
+        let Some(pixels) = slot.ring().read(area) else { return Err(no_frame("What it has drawn could not be read.")) };
         step.pictures -= 1;
         shot.picture = Some(Picture { pixels, area, scale, on_screen: self.visible });
         Ok(())
-    }
-
-    fn shot_taken(&self, request_id: u64, picture: Picture, step: &mut Step) -> Next {
-        step.effects.push(Effect::Shot { request_id, tab_id: self.tab_id, picture });
-        Next::Done(pending(), false)
     }
 
     // ---- the strip ----
@@ -782,12 +805,10 @@ impl Page {
             return None;
         }
         let a = &self.agent;
-        let who = a.who();
-        let doing = a.last.is_some() || self.agent_busy();
-        let recording = match a.recording() {
-            "" => String::new(),
-            what => format!("recording {}", what.replace(',', ", ")),
-        };
+        let who = a.by.name();
+        let doing = self.agent_doing().is_some();
+        let recording: Vec<&str> = a.recording().into_iter().map(|log| if log == PageLog::Console { "console" } else { "network" }).collect();
+        let recording = if recording.is_empty() { String::new() } else { format!("recording {}", recording.join(", ")) };
         Some(match () {
             () if a.user_control => format!("You have control · {who} waits"),
             () if doing && !recording.is_empty() => format!("{who} is {} · {recording}", a.doing.words()),
@@ -799,12 +820,14 @@ impl Page {
         })
     }
 
-    pub fn agent_facts(&self) -> Option<Value> {
-        let a = &self.agent;
-        self.strip_shows().then(
-            || json!({ "who": a.who(), "doing": a.doing.words(), "busy": self.agent_busy(), "recording": a.recording(), "target": a.target, "acting": !self.acts.is_empty(), "user": a.user_control }),
-        )
+    /// What the agent does here, while it does it.
+    pub fn agent_doing(&self) -> Option<&'static str> {
+        (self.agent.last.is_some() || self.agent_busy()).then(|| self.agent.doing.words())
     }
+}
+
+fn waited(time: Duration) -> Next {
+    Next::Done(Final::ok::<BrowserWait>(&BrowserWaitReply { waited_ms: count(time.as_millis() as u64) }))
 }
 
 #[cfg(test)]
@@ -813,8 +836,17 @@ mod tests {
 
     #[test]
     fn limits_are_clamped() {
-        assert_eq!((read_max(0), read_max(-1), read_max(5), read_max(500), read_max(i64::MAX)), (READ_DEFAULT, READ_DEFAULT, 100, 500, READ_MAX));
-        assert_eq!((wait_timeout(0), wait_timeout(-5), wait_timeout(50), wait_timeout(i64::MAX)), (WAIT_DEFAULT, WAIT_DEFAULT, Duration::from_millis(50), WAIT_MAX));
+        assert_eq!([0, 5, 500, u32::MAX].map(|max| read_max(Positive::new(max))), [READ_DEFAULT, 100, 500, READ_MAX]);
+        assert_eq!([0, 50, u32::MAX].map(|ms| wait_timeout(Positive::new(ms))), [WAIT_DEFAULT, Duration::from_millis(50), WAIT_MAX]);
+    }
+
+    fn recorded(a: &Agent, after: u32, limit: u32) -> (Value, Value) {
+        let (after, limit) = (Some(Count::from(after)), Positive::new(limit));
+        let recording = || PageRecording { on: true, began_now: true, seconds: 300 };
+        let tab = deckhand_protocol::id::TabId::here(1);
+        let console = a.console(&BrowserConsole { tab, after, limit }, recording());
+        let network = a.network(&BrowserNetwork { tab, after, limit }, recording());
+        (json!(console), json!(network))
     }
 
     fn recording(origin: &str) -> Agent {
@@ -832,13 +864,14 @@ mod tests {
         );
         a.event("Runtime.exceptionThrown", &json!({"exceptionDetails": {"text": "Uncaught", "exception": {"description": "Error: no"}, "url": "", "lineNumber": 1}}));
         a.event("Log.entryAdded", &json!({"entry": {"level": "error", "source": "network", "text": "404"}}));
-        let got = a.entries(true, 0, 0, true);
-        assert_eq!(got["entries"][0], json!({"seq": 1, "level": "log", "text": "see https://a.b/?token=*** 3 null Object NaN", "source": "https://a.b/x.js?key=***:5"}));
-        assert_eq!(got["entries"][1], json!({"seq": 2, "level": "exception", "text": "Error: no"}));
-        assert_eq!(got["entries"][2]["level"], "error (network)");
-        assert_eq!((&got["next"], &got["recording"]), (&json!(3), &json!({"on": true, "started_now": true, "for_s": 300})));
-        assert_eq!(a.entries(true, 1, 1, false)["entries"].as_array().unwrap().len(), 1);
-        assert_eq!(a.entries(true, 3, 0, false)["next"], 3);
+        let (got, _) = recorded(&a, 0, 0);
+        assert_eq!(got["entries"][0], json!({"seq": 1, "level": "info", "text": "see https://a.b/?token=*** 3 null Object NaN", "source": "https://a.b/x.js?key=***:5"}));
+        assert_eq!(got["entries"][1], json!({"seq": 2, "level": "error", "text": "Error: no"}));
+        assert_eq!(got["entries"][2], json!({"seq": 3, "level": "error", "text": "404", "source": "network"}));
+        assert_eq!((&got["next"], got.get("after"), &got["recording"]), (&json!(3), None, &json!({"on": true, "began_now": true, "seconds": 300})));
+        let (part, _) = recorded(&a, 1, 1);
+        assert_eq!((part["entries"].as_array().unwrap().len(), &part["next"], &part["after"]), (1, &json!(2), &json!(2)), "there is more");
+        assert_eq!(recorded(&a, 3, 0).0["next"], 3);
     }
 
     #[test]
@@ -848,10 +881,10 @@ mod tests {
             a.event("Network.requestWillBeSent", &json!({"requestId": id, "type": "XHR", "request": {"method": "GET", "url": "https://u:[REDACTED]@a.b/?sig=hunter2"}}));
         }
         a.event("Network.responseReceived", &json!({"requestId": "1", "response": {"status": 200, "mimeType": "text/html"}}));
-        let got = a.entries(false, 2, 0, false);
-        assert_eq!(got["entries"], json!([{"seq": 3, "method": "GET", "url": "https://a.b/?sig=***", "type": "XHR", "status": 200, "mime": "text/html", "done": false}]));
+        let (_, got) = recorded(&a, 2, 0);
+        assert_eq!(got["entries"], json!([{"seq": 3, "method": "GET", "url": "https://a.b/?sig=***", "kind": "XHR", "status": 200, "mime": "text/html", "done": false}]));
         a.event("Network.loadingFailed", &json!({"requestId": "2"}));
-        assert_eq!(a.entries(false, 3, 0, false)["entries"][0]["failed"], "failed");
+        assert_eq!(recorded(&a, 3, 0).1["entries"][0]["failed"], "failed");
         for id in 0..ENTRIES_MAX * 2 {
             a.event("Network.requestWillBeSent", &json!({"requestId": id.to_string()}));
         }
@@ -861,13 +894,13 @@ mod tests {
     #[test]
     fn another_origin_ends_the_recording_and_what_led_there() {
         let mut a = recording("");
-        a.log("log", "x", String::new());
+        a.log(LogLevel::Info, "x", String::new());
         let to = |url: &str| json!({"frame": {"url": url}});
         a.event("Page.frameNavigated", &to("https://a.b/1"));
         a.event("Page.frameNavigated", &to("https://a.b/2"));
-        assert_eq!((a.recording(), a.console.entries.len()), ("console,network", 1));
+        assert_eq!((a.recording(), a.console.entries.len()), (vec![PageLog::Console, PageLog::Network], 1));
         a.event("Page.frameNavigated", &to("https://c.d"));
-        assert_eq!((a.recording(), a.console.entries.len()), ("", 0));
+        assert_eq!((a.recording(), a.console.entries.len()), (vec![], 0));
         a.event("Runtime.consoleAPICalled", &json!({"type": "log", "args": []}));
         assert_eq!(a.console.entries.len(), 0, "its domains are still on");
     }

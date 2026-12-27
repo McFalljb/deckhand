@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckhand_wire::{Frame, Kind};
+use deckhand_protocol::id::TabId;
+use deckhand_session::InTerminal;
 use ghostty_sys::raw::{GHOSTTY_KEY_ARROW_DOWN, GHOSTTY_KEY_ARROW_UP};
 use ghostty_sys::{
     CursorShape, ImageLayer, ImagePlacement, KeyAction, KeyEncoder, KittyImage, Mods, MouseAction, MouseEncoder, MouseGeometry, MouseInput, PixelFormat, PointSpace, Screen, Terminal, Wide,
@@ -82,9 +83,9 @@ pub enum TerminalEvent {
     SearchChanged,
     /// The stream attached, or the terminal went ([`TerminalView::state`]).
     StateChanged(StreamState),
-    /// The user put something in what the program reads: by a key (never Enter or Escape alone), a paste or
-    /// an input method. Text of the core's own goes to the program there and never through a view.
-    Typed,
+    /// So many bytes that were typed last never got to the program. `is_refused`: it reads no more. Else it is another one now, or
+    /// nobody knows.
+    NotTyped { bytes: usize, is_refused: bool },
 }
 
 struct Selecting {
@@ -128,11 +129,9 @@ struct Preedit {
 
 type Send = Box<dyn Fn(Outgoing)>;
 
-/// A terminal. Make one per tab with where its frames go, give it the core's
-/// ([`TerminalView::on_json`], [`TerminalView::on_frame`]), and tell it when its tab is on screen
-/// ([`TerminalView::set_visible`]): it attaches and detaches itself, also when it is dropped. (One dropped
-/// before the core answered its attach can't: a `term.attached` that no view says is its own has a channel
-/// to detach.)
+/// A terminal. Make one per tab with where to say what it says, tell it all that the session says of its tab
+/// ([`TerminalView::hears`]), when its tab is on screen ([`TerminalView::set_visible`]) and when that closes
+/// ([`TerminalView::close`]): it attaches and detaches itself, also when it is dropped.
 pub struct TerminalView {
     stream: TermStream,
     send: Send,
@@ -147,7 +146,6 @@ pub struct TerminalView {
     /// has the keyboard, in the active window
     focused: bool,
     told: StreamState,
-    told_focus: bool,
     resized: Option<Instant>,
     // input
     selecting: Option<Selecting>,
@@ -185,12 +183,8 @@ pub struct TerminalView {
 impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl Drop for TerminalView {
-    /// A pane that closes: the core streams to nobody.
     fn drop(&mut self) {
-        self.stream.detach();
-        for out in self.stream.take_outgoing() {
-            (self.send)(out);
-        }
+        self.close();
     }
 }
 
@@ -206,8 +200,8 @@ fn fits(room: Pixels, cell: Pixels) -> i32 {
 }
 
 impl TerminalView {
-    /// `send` is called with every frame for the core, in order.
-    pub fn new(tab_id: u64, options: TerminalOptions, send: impl Fn(Outgoing) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Result<Self, ghostty_sys::Error> {
+    /// `send` is called with all that it says to the session, in order.
+    pub fn new(tab: TabId, options: TerminalOptions, send: impl Fn(Outgoing) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Result<Self, ghostty_sys::Error> {
         let focus = cx.focus_handle();
         let subscriptions = [
             cx.on_focus(&focus, window, |v, window, cx| v.focus_changed(window, cx)),
@@ -215,7 +209,7 @@ impl TerminalView {
             cx.observe_window_activation(window, |v, window, cx| v.focus_changed(window, cx)),
         ];
         Ok(Self {
-            stream: TermStream::new(tab_id, options.palette.clone()),
+            stream: TermStream::new(tab, options.palette.clone()),
             send: Box::new(send),
             options,
             focus,
@@ -227,7 +221,6 @@ impl TerminalView {
             visible: false,
             focused: false,
             told: StreamState::Detached,
-            told_focus: false,
             resized: None,
             selecting: None,
             reported: Vec::new(),
@@ -256,26 +249,29 @@ impl TerminalView {
         })
     }
 
+    /// Its tab closed: it detaches, and says nothing more to the session, which can have another terminal for the same tab by now. (The
+    /// window's last picture still has this view for a while.)
+    pub fn close(&mut self) {
+        self.stream.detach();
+        let send = std::mem::replace(&mut self.send, Box::new(|_| {}));
+        self.stream.take_outgoing().into_iter().for_each(send);
+    }
+
     // ---- the stream ----
 
-    pub fn tab_id(&self) -> u64 {
-        self.stream.tab_id()
+    pub fn tab(&self) -> TabId {
+        self.stream.tab()
     }
 
     pub fn state(&self) -> StreamState {
         self.stream.state()
     }
 
-    /// The channel the core gave the stream (0: none yet), to route frames by.
-    pub fn channel(&self) -> u32 {
-        self.stream.channel()
-    }
-
     pub fn stream(&self) -> &TermStream {
         &self.stream
     }
 
-    /// This window's copy of the terminal, once its snapshot came.
+    /// This window's copy of the terminal, once its picture came.
     pub fn terminal(&self) -> Option<&Terminal> {
         self.stream.terminal()
     }
@@ -284,10 +280,8 @@ impl TerminalView {
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if visible {
             self.hidden = None;
-            if self.stream.state() == StreamState::Detached {
-                self.stream.attach();
-                self.flush(cx);
-            }
+            self.stream.attach();
+            self.flush(cx);
         } else if self.visible {
             self.wake = None;
             self.blink_at = None;
@@ -304,15 +298,15 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// The connection to the core went: input goes nowhere until [`TerminalView::connected`].
-    pub fn disconnected(&mut self, cx: &mut Context<Self>) {
-        self.stream.disconnected();
+    /// The link to the core is lost: nothing is typed until the session has the terminal again, which it says by itself.
+    pub fn link_lost(&mut self, cx: &mut Context<Self>) {
+        self.stream.link_lost();
         self.flush(cx);
         cx.notify();
     }
 
-    /// There is a connection again.
-    pub fn connected(&mut self, cx: &mut Context<Self>) {
+    /// Something new runs in it. One that isn't on screen looks when it is.
+    pub fn attach_again(&mut self, cx: &mut Context<Self>) {
         if self.visible {
             self.stream.attach();
             self.flush(cx);
@@ -320,33 +314,27 @@ impl TerminalView {
         }
     }
 
-    /// A JSON message (channel 0). True: it was this terminal's.
-    pub fn on_json(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        let mine = self.stream.on_json(text);
-        if mine {
-            self.touched = true; // scrolled down, maybe
-            self.flush(cx);
-            cx.notify();
+    /// What the session says of its tab. Output is parsed at the next draw.
+    pub fn hears(&mut self, what: InTerminal, cx: &mut Context<Self>) {
+        // a picture is another terminal: what is typed from now on is for its modes
+        let at_once = !self.visible || matches!(what, InTerminal::Picture { .. });
+        if let InTerminal::NotTyped { bytes, is_refused } = what {
+            cx.emit(TerminalEvent::NotTyped { bytes, is_refused });
         }
-        mine
-    }
-
-    /// A frame on a terminal channel. True: it was this terminal's. It is parsed at the next draw.
-    pub fn on_frame(&mut self, frame: &Frame<'_>, cx: &mut Context<Self>) -> bool {
         let now = cx.background_executor().now();
-        if !self.stream.on_frame(frame, now) {
-            return false;
-        }
+        self.stream.hears(what, now);
         if self.visible {
             cx.notify();
         }
-        // Undrawn, nothing else keeps the core's credit coming until it detaches. And a snapshot is another
-        // terminal: what is typed from now on is for its modes.
-        if !self.visible || frame.kind == Kind::Snapshot as u8 {
+        if at_once {
             self.pump(now);
         }
         self.flush(cx);
-        true
+    }
+
+    /// Off screen it reads on only when something comes. True: there is more to read.
+    pub fn reads_on(&mut self, cx: &mut Context<Self>) -> bool {
+        self.pump(cx.background_executor().now())
     }
 
     /// Parses what waits. True: there is more.
@@ -364,17 +352,12 @@ impl TerminalView {
                 s.invalidate();
             }
         }
+        self.touched |= done.went_down;
         done.more
     }
 
     fn flush(&mut self, cx: &mut Context<Self>) {
-        // a new stream does not know who has the keyboard
-        if self.stream.channel() == 0 {
-            self.told_focus = false;
-        } else if self.told_focus != self.focused {
-            self.told_focus = self.focused;
-            self.stream.focus(self.focused);
-        }
+        self.stream.focus(self.focused);
         for out in self.stream.take_outgoing() {
             (self.send)(out);
         }
@@ -409,20 +392,12 @@ impl TerminalView {
 
     // ---- input ----
 
-    /// [`Self::input`] that adds to what the user is writing.
-    fn write(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        if !bytes.is_empty() && self.stream.takes_input() {
-            cx.emit(TerminalEvent::Typed);
-        }
-        self.input(bytes, cx);
-    }
-
     /// Bytes for the program, as typed: the view goes to the bottom.
     pub fn input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if bytes.is_empty() {
             return;
         }
-        self.stream.input(bytes);
+        self.stream.input(false, bytes.into());
         self.scroll_to_bottom(cx);
         self.blink_at = None;
         if !std::mem::replace(&mut self.blink_on, true) {
@@ -432,7 +407,7 @@ impl TerminalView {
     }
 
     /// Text as a paste. `submit`: with bracketed paste on, its last newlines are an Enter after it, so
-    /// that a shell runs it (term_paste_bytes).
+    /// that a shell runs it.
     pub fn paste_text(&mut self, text: &str, submit: bool, cx: &mut Context<Self>) {
         let Some(t) = self.stream.terminal() else { return };
         let bracketed = t.dec_mode(2004) == Some(true);
@@ -441,7 +416,7 @@ impl TerminalView {
         if body.len() < text.len() {
             out.push(b'\r');
         }
-        self.write(&out, cx);
+        self.input(&out, cx);
     }
 
     /// Pastes the clipboard's text. False: it has none.
@@ -509,12 +484,7 @@ impl TerminalView {
                 } else {
                     return; // the window's
                 }
-                // (Enter sends what is there, Escape adds nothing)
-                if matches!(k.key.as_str(), "enter" | "escape") {
-                    self.input(&out, cx)
-                } else {
-                    self.write(&out, cx)
-                }
+                self.input(&out, cx);
                 true
             }
         };
@@ -532,7 +502,7 @@ impl TerminalView {
         if let Some(key) = TermKey::of(&e.keystroke) {
             key.encode(&mut self.key_encoder, t, KeyAction::Release, &mut out);
         }
-        self.stream.input(&out);
+        self.stream.input(false, out);
         self.flush(cx);
     }
 
@@ -549,7 +519,7 @@ impl TerminalView {
             for (action, key) in keys::modifier_keys(&before, &now) {
                 key.encode(&mut self.key_encoder, t, action, &mut out);
             }
-            self.stream.input(&out);
+            self.stream.input(false, out);
             self.flush(cx);
         }
         if keys::command(&before) != keys::command(&now) && self.hover.is_some() {
@@ -622,7 +592,7 @@ impl TerminalView {
             for _ in 0..rows.unsigned_abs() {
                 key.encode(&mut self.key_encoder, t, KeyAction::Press, &mut out);
             }
-            self.stream.input(&out);
+            self.stream.input(true, out);
         } else {
             self.scroll_by(-rows, cx);
         }
@@ -672,7 +642,7 @@ impl TerminalView {
         let input = MouseInput { action, button, mods: keys::mods(modifiers), x: device(at.x), y: device(at.y), pressed: !self.reported.is_empty() };
         let mut out = Vec::new();
         let _ = self.mouse_encoder.encode(t, geometry, &input, &mut out);
-        self.stream.input(&out);
+        self.stream.input(true, out);
     }
 
     /// What may be the link at a point of the window, the likeliest first.
@@ -1059,16 +1029,12 @@ impl TerminalView {
         let mut wake = |at: Option<Instant>| due = [due, at].into_iter().flatten().min();
 
         // the grid the pane fits
-        if let Some((cols, rows)) = m.fits(bounds.size, self.options.padding) {
-            let cell = (f32::from(m.cell_w) * scale, f32::from(m.cell_h) * scale);
+        if let Some(grid) = m.fits(bounds.size, self.options.padding).filter(|grid| self.stream.would_fit(*grid)) {
             match self.resized.map(|at| at + RESIZE_THROTTLE).filter(|at| now < *at) {
-                Some(at) if self.stream.would_resize(cols, rows, cell) => wake(Some(at)),
-                Some(_) => {}
+                Some(at) => wake(Some(at)),
                 None => {
-                    if self.stream.would_resize(cols, rows, cell) {
-                        self.stream.request_size(cols, rows, cell);
-                        self.resized = Some(now);
-                    }
+                    self.stream.fits(grid);
+                    self.resized = Some(now);
                 }
             }
         }
@@ -1366,7 +1332,7 @@ impl Render for TerminalView {
             LinkTarget::File(f) => link_label(&f.line.map_or_else(|| f.path.display().to_string(), |n| format!("{}:{n}", f.path.display())), LINK_TIP_MAX),
         });
         div()
-            .id(("terminal", self.stream.tab_id()))
+            .id(SharedString::from(format!("terminal-{}", self.stream.tab())))
             .key_context("Terminal")
             .track_focus(&self.focus)
             .size_full()
@@ -1526,7 +1492,7 @@ impl EntityInputHandler for TerminalView {
 
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.preedit = None;
-        self.write(text.as_bytes(), cx);
+        self.input(text.as_bytes(), cx);
         cx.notify();
     }
 

@@ -1,23 +1,24 @@
-//! Every app tab of the window: the core's messages in, the commands' answers out, and closed tabs
-//! until their program is gone.
+//! Every app tab of the window: which there are, what the core says of them, and how their programs end.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::future::Future as _;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use deckhand_surfaces::FrameService;
-use deckhand_wire::commands::{AppSocketOp, WindowCommand};
-use deckhand_wire::msg::{TabHostCaller, out};
-use deckhand_wire::request::WindowOp;
-use deckhand_wire::{CoreMsg, result::CommandResult};
+use deckhand_protocol::command::Command;
+use deckhand_protocol::command::desk::{CountReply, Done, TabReply};
+use deckhand_protocol::command::pages::{AppInput, AppInspect, AppOpen, AppRestart};
+use deckhand_protocol::error::{ErrorCode, Refusal};
+use deckhand_protocol::id::{SessionId, TabId};
+use deckhand_protocol::message::{AppEnv, AppNews, AppStarts, Final, FromApp, TabCall, ToApp};
+use deckhand_shown::tabs::Key;
 use gpui_kit::{App, AppContext as _, AsyncApp, Context, Entity, KeyBinding, NoAction};
-use serde_json::{Value, json};
 
 use crate::process::{Process, ProcessEvent, Signal};
-use crate::view::{AppStatus, AppTabView, KEY_CONTEXT};
-use crate::{shot, wire};
+use crate::shot;
+use crate::view::{AppTabView, KEY_CONTEXT};
 
 /// App tabs a session's agents may have running at once, closing ones included.
 const AGENT_MAX: usize = 8;
@@ -29,13 +30,18 @@ const GROUP_LOOK: Duration = Duration::from_millis(20);
 /// Quitting: how long programs have between SIGTERM and SIGKILL.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(300);
 
-/// The way to the core. Both are called while a tab is being updated: queue, do not call back.
+/// The way to the core. All of it is called while a tab is being updated: nothing here calls back.
 pub trait AppLink {
-    /// A channel-0 message (`deckhand_wire::msg::out`), in order.
-    fn send(&self, message: String);
-    /// The frame service runs: window.facts has its name and device from now on, and must reach
-    /// the core before the messages sent after this. An app's hello reply is made of them.
-    fn frame_service(&self, service: &FrameService);
+    /// A program is about to be started: its environment comes ([`AppTabs::env`]), with this number. `false`: there is no core to ask.
+    fn starts(&self, what: AppStarts) -> bool;
+    /// A line for the program. `false`: no core passes it on.
+    fn line(&self, line: ToApp) -> bool;
+    /// How the program is.
+    fn reports(&self, news: AppNews) -> bool;
+    /// What came of a [`AppTabs::call`], once.
+    fn answers(&self, call: u64, answer: Final);
+    /// The user's own command. How it ended comes with the same number ([`AppTabs::ended`]).
+    fn asks(&self, tab: Key, ask: u64, command: Command);
 }
 
 pub struct AppTabsOptions {
@@ -49,62 +55,36 @@ pub struct AppTabsOptions {
     pub pane_size: (f32, f32),
 }
 
-/// What a tab runs.
+/// What a tab runs, as its row says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
-    pub tab_id: u64,
-    pub session: u64,
+    pub session: SessionId,
     pub title: String,
     pub argv: Vec<String>,
-    pub cwd: PathBuf,
+    /// `None`: where it was started isn't known, and so it isn't started again
+    pub folder: Option<PathBuf>,
     /// a session's agent opened it: counted against [`AGENT_MAX`]
     pub by_agent: bool,
 }
 
 /// What the tabs share.
 pub(crate) struct Shared {
-    link: Box<dyn AppLink>,
+    pub link: Box<dyn AppLink>,
     pub options: RefCell<AppTabsOptions>,
     /// screenshots being written, each with a copy of its frame
     pub shots_running: Cell<usize>,
-    /// comments' pictures written so far
-    pub crops: Cell<u64>,
-    service: RefCell<Option<FrameService>>,
-}
-
-impl Shared {
-    pub fn send(&self, message: String) {
-        self.link.send(message);
-    }
-
-    pub fn socket(&self, id: &str, tab_id: u64, op: AppSocketOp, line: String) {
-        // Mint and Forget run as they are read: never after a token minted since
-        self.send(out::window_command(id, &WindowCommand::AppSocket { tab_id, op, line }, op != AppSocketOp::Send));
-    }
-
-    pub fn frame_service(&self, service: FrameService) {
-        if self.service.borrow().as_ref() != Some(&service) {
-            self.link.frame_service(&service);
-            *self.service.borrow_mut() = Some(service);
-        }
-    }
-
-    pub fn finish(&self, request_id: u64, result: &CommandResult) {
-        if request_id != 0 {
-            self.send(out::tab_host_done(request_id, result, false));
-        }
-    }
 }
 
 pub struct AppTabs {
     shared: Rc<Shared>,
-    tabs: BTreeMap<u64, Entity<AppTabView>>,
-    /// closed tabs whose program still runs: tab → its session, if an agent opened it
-    closing: BTreeMap<u64, Closing>,
+    tabs: BTreeMap<TabId, Entity<AppTabView>>,
+    /// closed tabs whose program still runs
+    closing: BTreeMap<Key, Closing>,
 }
 
 struct Closing {
-    agents_of: Option<u64>,
+    /// its session, if an agent opened it
+    agents_of: Option<SessionId>,
     process: Rc<RefCell<Option<Process>>>,
 }
 
@@ -118,15 +98,11 @@ impl AppTabs {
             async {}
         })
         .detach();
-        Self {
-            shared: Rc::new(Shared { link: Box::new(link), options: RefCell::new(options), shots_running: Cell::new(0), crops: Cell::new(0), service: RefCell::default() }),
-            tabs: BTreeMap::new(),
-            closing: BTreeMap::new(),
-        }
+        Self { shared: Rc::new(Shared { link: Box::new(link), options: RefCell::new(options), shots_running: Cell::new(0) }), tabs: BTreeMap::new(), closing: BTreeMap::new() }
     }
 
-    pub fn view(&self, tab_id: u64) -> Option<&Entity<AppTabView>> {
-        self.tabs.get(&tab_id)
+    pub fn view(&self, tab: TabId) -> Option<&Entity<AppTabView>> {
+        self.tabs.get(&tab)
     }
 
     /// Whether a program of an app tab runs, a closed tab's included.
@@ -152,51 +128,50 @@ impl AppTabs {
         }
     }
 
-    /// The window has a core (again): it hears every tab's facts, one that shows nothing new too.
-    pub fn link_up(&mut self, cx: &mut Context<Self>) {
-        for tab in self.tabs.values() {
-            tab.update(cx, |tab, cx| tab.link_up(cx));
-        }
+    /// The core has heard nothing of this tab on this link. `same_core`: it is the one from before, so that it still has the
+    /// program's own link.
+    pub fn tell_again(&mut self, key: Key, same_core: bool, cx: &mut Context<Self>) {
+        self.of(key, cx, |tab, cx| tab.tell_again(same_core, cx));
     }
 
-    /// The core's word on whether the tab's program is on its socket (`tab.live.app_connected`),
-    /// with every state it sends.
-    pub fn set_connected(&mut self, tab_id: u64, connected: bool, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(&tab_id) {
-            tab.update(cx, |tab, cx| tab.set_connected(connected, cx));
-        }
+    /// Nobody waits any more for what was asked of it on the link that is lost.
+    pub fn work_ends(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.of(key, cx, AppTabView::work_ends);
     }
 
-    /// A tab the core still lists from an earlier window, whose program went with that window. It
-    /// shows as exited; only Restart runs it.
-    pub fn restore(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        let tab_id = launch.tab_id;
-        if self.tabs.contains_key(&tab_id) {
-            return;
-        }
-        self.shared.socket("", tab_id, AppSocketOp::Forget, String::new());
+    /// A tab that has a row. Whatever that says of its program, none runs here: that went with the window which had started it, or the
+    /// core is about to ask for it ([`AppTabs::call`]): `starts` says whether it may be. Only that runs it, and the user's Restart, which
+    /// comes the same way.
+    pub fn comes(&mut self, key: Key, launch: Launch, starts: bool, cx: &mut Context<Self>) {
         let shared = self.shared.clone();
-        let view = cx.new(|cx| AppTabView::new(launch, shared, cx));
-        view.update(cx, |tab, _| tab.report());
-        self.tabs.insert(tab_id, view);
+        let view = cx.new(|cx| AppTabView::new(key, launch, shared, cx));
+        // (whoever is being started isn't told of as one that has ended)
+        if !starts {
+            view.update(cx, |tab, _| tab.report());
+        }
+        self.tabs.insert(key.tab, view);
         cx.notify();
+    }
+
+    fn of(&self, key: Key, cx: &mut Context<Self>, does: impl FnOnce(&mut AppTabView, &mut Context<AppTabView>)) {
+        if let Some(tab) = self.tabs.get(&key.tab).filter(|tab| tab.read(cx).key() == key) {
+            tab.update(cx, does);
+        }
     }
 
     /// The tab closed: its surfaces go now, its program is asked to quit, then stopped.
-    pub fn close(&mut self, tab_id: u64, cx: &mut Context<Self>) {
-        let Some(view) = self.tabs.remove(&tab_id) else { return };
+    pub fn close(&mut self, key: Key, cx: &mut Context<Self>) {
+        let Some(view) = self.tabs.get(&key.tab).filter(|tab| tab.read(cx).key() == key).cloned() else { return };
+        self.tabs.remove(&key.tab);
         let (process, launch) = view.update(cx, |tab, cx| (tab.close(cx), tab.launch().clone()));
         cx.notify();
-        let Some(process) = process else {
-            return self.shared.socket("", tab_id, AppSocketOp::Forget, String::new());
-        };
+        let Some(process) = process else { return };
         let process = Rc::new(RefCell::new(Some(process)));
-        self.closing.insert(tab_id, Closing { agents_of: launch.by_agent.then_some(launch.session), process: process.clone() });
+        self.closing.insert(key, Closing { agents_of: launch.by_agent.then_some(launch.session), process: process.clone() });
         cx.spawn(async move |tabs, cx| {
             stop(&process, cx).await;
             let _ = tabs.update(cx, |tabs, cx| {
-                tabs.closing.remove(&tab_id);
-                tabs.shared.socket("", tab_id, AppSocketOp::Forget, String::new());
+                tabs.closing.remove(&key);
                 cx.notify();
             });
         })
@@ -214,109 +189,81 @@ impl AppTabs {
         processes.into_iter().for_each(|p| p.stop_by(deadline));
     }
 
-    /// A message from the core. False: not an app tab's.
-    pub fn message(&mut self, message: &CoreMsg, cx: &mut Context<Self>) -> bool {
-        match message {
-            CoreMsg::Result { id, result, .. } | CoreMsg::Finished { id, result, .. } => {
-                let Some(tab_id) = id.strip_prefix("app.").and_then(|rest| rest.split_once('.')).and_then(|(tab, _)| tab.parse().ok()) else { return false };
-                if let Some(tab) = self.tabs.get::<u64>(&tab_id) {
-                    tab.update(cx, |tab, cx| tab.result(id, result, cx));
-                }
-                true
-            }
-            CoreMsg::WindowRequest { request, .. } if request.op == WindowOp::AppBoxes => {
-                if let (Some(tab), Some(boxes)) = (self.tabs.get(&request.tab_id), wire::boxes(&request.text)) {
-                    tab.update(cx, |tab, cx| tab.set_boxes(boxes, cx));
-                }
-                true
-            }
-            CoreMsg::TabHostCall { id, request_id, tab_id, caller, command } => {
-                let Some((name, args)) = command.as_object().filter(|c| c.len() == 1).and_then(|c| c.iter().next()) else { return false };
-                let Some((result, changed)) = self.command(name, args, *tab_id, caller, *request_id, cx) else { return false };
-                self.shared.send(out::tab_host_finished(id, &result, changed, false, 0));
-                true
-            }
-            _ => false,
+    /// What the program that is about to be started gets in its environment.
+    pub fn env(&mut self, env: AppEnv, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(&env.tab) {
+            tab.update(cx, |tab, cx| tab.env_came(env, cx));
         }
     }
 
-    /// An app command's answer, and whether the core's record changes. None: not an app command.
-    fn command(&mut self, name: &str, args: &Value, new_tab: u64, caller: &TabHostCaller, request_id: u64, cx: &mut Context<Self>) -> Option<(CommandResult, bool)> {
-        let by_agent = caller.kind == "panel";
-        if name == "new_app_tab" {
-            return Some(self.open(args, new_tab, by_agent, cx));
+    /// The program connected, or its connection is gone.
+    pub fn connected(&mut self, tab: TabId, up: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(&tab) {
+            tab.update(cx, |tab, cx| tab.connected(up, cx));
         }
-        if !["app_restart", "app_input", "app_call", "app_call_done", "app_screenshot", "app_inspect"].contains(&name) {
-            return None;
+    }
+
+    /// A line of the program's.
+    pub fn said(&mut self, from: &FromApp, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(&from.tab) {
+            tab.update(cx, |tab, cx| tab.said(from.line.as_str(), cx));
         }
-        let tab_id = args["tab_id"].as_u64().unwrap_or(0);
-        let Some(tab) = self.tabs.get(&tab_id).cloned() else {
-            // an answer to a tab that closed: nobody waits
-            return Some((if name == "app_call_done" { CommandResult::ok() } else { CommandResult::fail("no such app tab") }, false));
+    }
+
+    /// How a command of the user's ended. `Err`: why it wasn't done.
+    pub fn ended(&mut self, key: Key, ask: u64, end: Result<(), String>, cx: &mut Context<Self>) {
+        self.of(key, cx, |tab, cx| tab.ended(ask, end, cx));
+    }
+
+    /// The core asks for something, and gets one answer by this number. `launch`: as the tab's row has it now.
+    pub fn call(&mut self, call: u64, asked: &TabCall, launch: Option<Launch>, cx: &mut Context<Self>) {
+        let answer = match (self.tabs.get(&asked.tab).cloned(), launch) {
+            (Some(tab), Some(launch)) => self.does(call, asked, &tab, launch, cx),
+            _ => Err(Refusal::new(ErrorCode::Gone, "This app tab isn't there any more.")),
         };
-        if name == "app_restart" {
-            let (session, counted) = tab.read_with(cx, |t, _| (t.launch().session, by_agent && t.launch().by_agent && !t.running()));
-            if counted && let Some(refusal) = self.too_many(session, cx) {
-                return Some((refusal, false));
-            }
+        match answer {
+            Ok(None) => {}
+            Ok(Some(answer)) => self.shared.link.answers(call, answer),
+            Err(why) => self.shared.link.answers(call, why.into()),
         }
-        Some(tab.update(cx, |tab, cx| match name {
-            "app_restart" => {
-                tab.restart(cx);
-                (CommandResult::ok(), true)
-            }
-            "app_input" => (tab.agent_input(args), false),
-            "app_call" => (tab.call(args, request_id, cx), false),
-            "app_call_done" => {
-                tab.call_done(args, cx);
-                (CommandResult::ok(), false)
-            }
-            "app_screenshot" => match wire::shot_rect(args) {
-                Ok(rect) => (tab.screenshot(rect, request_id, cx), false),
-                Err(why) => (wire::refused(why, "bad_args"), false),
-            },
-            _ => {
-                let changed = tab.set_inspect(args["on"] == true, cx);
-                (CommandResult::ok(), changed)
-            }
-        }))
     }
 
-    fn open(&mut self, args: &Value, tab_id: u64, by_agent: bool, cx: &mut Context<Self>) -> (CommandResult, bool) {
-        let text = |k: &str| args[k].as_str().unwrap_or_default().to_string();
-        let argv: Vec<String> = args["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-        let session = args["session"].as_u64().unwrap_or(0);
-        if tab_id == 0 || argv.is_empty() {
-            return (CommandResult::fail("no app to start"), false);
+    /// `None`: the answer comes later.
+    fn does(&mut self, call: u64, asked: &TabCall, tab: &Entity<AppTabView>, launch: Launch, cx: &mut Context<Self>) -> Result<Option<Final>, Refusal> {
+        match &asked.command {
+            Command::AppOpen(_) | Command::AppRestart(_) => {
+                let opens = matches!(asked.command, Command::AppOpen(_));
+                if opens && tab.read(cx).running() {
+                    return Err(Refusal::new(ErrorCode::AlreadyExists, "The app of this tab runs already."));
+                }
+                if launch.by_agent && !tab.read(cx).running() {
+                    self.has_room(launch.session, cx)?;
+                }
+                tab.update(cx, |tab, cx| tab.restart(launch, cx));
+                Ok(Some(if opens { Final::ok::<AppOpen>(&TabReply { tab: asked.tab, session: tab.read(cx).launch().session }) } else { Final::ok::<AppRestart>(&Done {}) }))
+            }
+            Command::AppInput(it) => tab.update(cx, |tab, _| tab.agent_input(it.events.as_slice())).map(|taken| Some(Final::ok::<AppInput>(&CountReply { count: taken }))),
+            Command::AppCall(it) => tab.update(cx, |tab, cx| tab.call(it, call, cx)).map(|()| None),
+            Command::AppScreenshot(it) => tab.update(cx, |tab, cx| tab.screenshot(it.rect.clone(), call, cx)).map(|()| None),
+            Command::AppInspect(it) => {
+                tab.update(cx, |tab, cx| tab.set_inspect(it.on, cx));
+                Ok(Some(Final::ok::<AppInspect>(&Done {})))
+            }
+            other => Err(Refusal::new(ErrorCode::WrongKind, format!("{} is nothing that an app tab does.", other.name().as_str()))),
         }
-        if self.tabs.contains_key(&tab_id) {
-            return (CommandResult::fail("the tab is open already"), false);
-        }
-        if by_agent && let Some(refusal) = self.too_many(session, cx) {
-            return (refusal, false);
-        }
-        let launch = Launch { tab_id, session, title: text("title"), argv, cwd: text("cwd").into(), by_agent };
-        let shared = self.shared.clone();
-        let view = cx.new(|cx| AppTabView::new(launch, shared, cx));
-        view.update(cx, |tab, cx| tab.start(cx));
-        self.tabs.insert(tab_id, view);
-        cx.notify();
-        (CommandResult { created_id: tab_id, ..CommandResult::ok() }, true)
     }
 
-    fn too_many(&self, session: u64, cx: &App) -> Option<CommandResult> {
+    fn has_room(&self, session: SessionId, cx: &App) -> Result<(), Refusal> {
         let open = self.tabs.values().filter(|t| {
             let t = t.read(cx);
             t.launch().by_agent && t.launch().session == session && t.running()
         });
         let closing = self.closing.values().filter(|c| c.agents_of == Some(session));
         let running = open.count() + closing.count();
-        (running >= AGENT_MAX).then(|| CommandResult::fail(format!("this session already has {running} app tabs its agents opened running (or still closing): close one first (app_close)")))
-    }
-
-    /// [`AppStatus`] of a tab, for the shell's own marks.
-    pub fn status(&self, tab_id: u64, cx: &App) -> Option<AppStatus> {
-        Some(self.tabs.get(&tab_id)?.read(cx).status())
+        if running < AGENT_MAX {
+            return Ok(());
+        }
+        Err(Refusal::new(ErrorCode::TooManyTabs, format!("This session already has {running} apps running that its agents opened, or that are still closing. Close one first.")))
     }
 }
 
@@ -345,9 +292,4 @@ async fn stop(process: &RefCell<Option<Process>>, cx: &mut AsyncApp) {
     let (mut exited, mut escalate) = (std::pin::pin!(exited), std::pin::pin!(escalate));
     std::future::poll_fn(|cx| if exited.as_mut().poll(cx).is_ready() { std::task::Poll::Ready(()) } else { escalate.as_mut().poll(cx) }).await;
     process.borrow_mut().take();
-}
-
-/// `{"<command>":{…}}` for the core (tab_host.event).
-pub(crate) fn report(tab_id: u64, status: AppStatus, exit_code: i32) -> String {
-    out::tab_host_event("", &json!({"app_update": {"tab_id": tab_id, "status": status.name(), "exit_code": exit_code}}).to_string(), true)
 }

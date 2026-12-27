@@ -1,17 +1,19 @@
 //! app_screenshot's files: `<data>/apps/shots/<tab>-<n>.png`, the last few of a tab, none older
-//! than a day (an agent reads its file right after the reply). And the picture a comment on a box carries.
+//! than a day (an agent reads its file right after the reply). And the picture that a comment on a box carries.
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use deckhand_protocol::id::TabId;
 use image::ImageEncoder as _;
 
 /// Screenshots kept per tab.
 const KEPT: u64 = 32;
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-/// The longer side of a comment's picture (COMMENT_CROP_SIDE, src/core/comments.odin).
+/// The longer side of a comment's picture.
 const CROP_SIDE: u32 = 1024;
 
 pub fn dir(data: &Path) -> PathBuf {
@@ -37,7 +39,8 @@ impl CalledOff {
 /// A screenshot on its way. Dropped, it is called off and leaves no file; [`Shot::done`] keeps it.
 pub struct Shot {
     pub n: u64,
-    pub request_id: u64,
+    /// the core's, that it answers
+    pub call: u64,
     pub deadline: Instant,
     /// None: it stays
     path: Option<PathBuf>,
@@ -45,8 +48,8 @@ pub struct Shot {
 }
 
 impl Shot {
-    pub fn new(dir: &Path, tab_id: u64, n: u64, request_id: u64, deadline: Instant) -> Self {
-        Self { n, request_id, deadline, path: Some(file(dir, tab_id, n)), off: CalledOff::default() }
+    pub fn new(dir: &Path, tab: TabId, n: u64, call: u64, deadline: Instant) -> Self {
+        Self { n, call, deadline, path: Some(file(dir, tab, n)), off: CalledOff::default() }
     }
 
     /// Its file, if one was written, stays.
@@ -65,13 +68,13 @@ impl Drop for Shot {
     }
 }
 
-fn file(dir: &Path, tab_id: u64, n: u64) -> PathBuf {
-    dir.join(format!("{tab_id}-{n}.png"))
+fn file(dir: &Path, tab: TabId, n: u64) -> PathBuf {
+    dir.join(format!("{tab}-{n}.png"))
 }
 
 /// Writes the tab's `n`th screenshot from BGRA rows, whole or not at all, for this user only, unless
 /// it is called off. The file and its bytes.
-pub fn write(dir: &Path, tab_id: u64, n: u64, mut pixels: Vec<u8>, (width, height): (u32, u32), off: &CalledOff) -> io::Result<(PathBuf, usize)> {
+pub fn write(dir: &Path, tab: TabId, n: u64, mut pixels: Vec<u8>, (width, height): (u32, u32), off: &CalledOff) -> io::Result<(PathBuf, usize)> {
     drop(off.check()?);
     for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
@@ -80,7 +83,7 @@ pub fn write(dir: &Path, tab_id: u64, n: u64, mut pixels: Vec<u8>, (width, heigh
     image::codecs::png::PngEncoder::new(&mut png).write_image(&pixels, width, height, image::ExtendedColorType::Rgba8).map_err(io::Error::other)?;
     drop(off.check()?);
     std::fs::create_dir_all(dir)?;
-    let (path, tmp) = (file(dir, tab_id, n), dir.join(format!("{tab_id}-{n}.png.tmp")));
+    let (path, tmp) = (file(dir, tab, n), dir.join(format!("{tab}-{n}.png.tmp")));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -94,14 +97,13 @@ pub fn write(dir: &Path, tab_id: u64, n: u64, mut pixels: Vec<u8>, (width, heigh
         return Err(e);
     }
     if let Some(old) = n.checked_sub(KEPT) {
-        let _ = std::fs::remove_file(file(dir, tab_id, old));
+        let _ = std::fs::remove_file(file(dir, tab, old));
     }
     Ok((path, png.len()))
 }
 
-/// A comment's picture, from BGRA rows. The core takes only this name, from this folder, and has the file
-/// from then on. (`a`: the crops of web pages are numbered by themselves, in the same process.)
-pub fn write_crop(data: &Path, n: u64, mut pixels: Vec<u8>, (width, height): (u32, u32)) -> io::Result<PathBuf> {
+/// A comment's picture, from BGRA rows: a PNG, in base64.
+pub fn crop(mut pixels: Vec<u8>, (width, height): (u32, u32)) -> io::Result<String> {
     for px in pixels.as_chunks_mut::<4>().0 {
         *px = [px[2], px[1], px[0], 255];
     }
@@ -111,25 +113,9 @@ pub fn write_crop(data: &Path, n: u64, mut pixels: Vec<u8>, (width, height): (u3
         let scaled = |v: u32| (u64::from(v) * u64::from(CROP_SIDE) / u64::from(long)).max(1) as u32;
         picture = image::imageops::thumbnail(&picture, scaled(width), scaled(height));
     }
-    let dir = data.join("comments");
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&dir)?;
-    let path = dir.join(format!("c-{}-a{n}.png", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut png = io::Cursor::new(Vec::new());
     picture.write_to(&mut png, image::ImageFormat::Png).map_err(io::Error::other)?;
-    let written = options.open(&path).and_then(|mut f| f.write_all(png.get_ref()));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&path);
-        return Err(e);
-    }
-    Ok(path)
+    Ok(BASE64.encode(png.get_ref()))
 }
 
 /// Removes the screenshots nobody will read any more.
@@ -149,14 +135,18 @@ pub fn prune(dir: &Path, now: SystemTime) {
 mod tests {
     use super::*;
 
+    fn tab(n: u64) -> TabId {
+        TabId::here(n)
+    }
+
     #[test]
     fn files_hold_the_pixels_and_do_not_pile_up() {
         let data = tempfile::tempdir().unwrap();
         let dir = dir(data.path());
         for n in 1..=KEPT + 3 {
-            write(&dir, 7, n, vec![1, 2, 3, 255, 4, 5, 6, 255], (2, 1), &CalledOff::default()).unwrap();
+            write(&dir, tab(7), n, vec![1, 2, 3, 255, 4, 5, 6, 255], (2, 1), &CalledOff::default()).unwrap();
         }
-        let (path, bytes) = write(&dir, 8, 1, vec![1, 2, 3, 255, 4, 5, 6, 255], (2, 1), &CalledOff::default()).unwrap();
+        let (path, bytes) = write(&dir, tab(8), 1, vec![1, 2, 3, 255, 4, 5, 6, 255], (2, 1), &CalledOff::default()).unwrap();
         assert_eq!(bytes as u64, path.metadata().unwrap().len());
         assert_eq!(image::open(&path).unwrap().to_rgba8().into_raw(), [3, 2, 1, 255, 6, 5, 4, 255]);
         let count = || std::fs::read_dir(&dir).unwrap().count() as u64;
@@ -166,7 +156,7 @@ mod tests {
         assert_eq!(count(), KEPT + 2);
         prune(&dir, SystemTime::now() + MAX_AGE + Duration::from_secs(60));
         assert_eq!(count(), 1, "only what is not ours");
-        assert!(write(&dir.join("notes.txt"), 1, 1, vec![0; 4], (1, 1), &CalledOff::default()).is_err());
+        assert!(write(&dir.join("notes.txt"), tab(1), 1, vec![0; 4], (1, 1), &CalledOff::default()).is_err());
     }
 
     // Called off before, while or after it is written: no file. Done: it stays.
@@ -174,8 +164,8 @@ mod tests {
     fn a_screenshot_nobody_waits_for_leaves_no_file() {
         let data = tempfile::tempdir().unwrap();
         let dir = dir(data.path());
-        let shot = |n| Shot::new(&dir, 7, n, 1, Instant::now());
-        let save = |n, off: &CalledOff| write(&dir, 7, n, vec![9; 256 * 256 * 4], (256, 256), off);
+        let shot = |n| Shot::new(&dir, tab(7), n, 1, Instant::now());
+        let save = |n, off: &CalledOff| write(&dir, tab(7), n, vec![9; 256 * 256 * 4], (256, 256), off);
         let files = || std::fs::read_dir(&dir).map_or(0, |d| d.count());
         let before = shot(1);
         let off = before.off.clone();
@@ -199,6 +189,6 @@ mod tests {
         let kept = shot(90);
         save(90, &kept.off).unwrap();
         kept.done();
-        assert!(file(&dir, 7, 90).exists());
+        assert!(file(&dir, tab(7), 90).exists());
     }
 }

@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use deckhand_protocol::frame;
+use deckhand_protocol::limits::{COLUMNS_MAX, ROWS_MAX};
 use ghostty_sys::{Cell, Colors, Cursor, Dirty, RenderState, Rgb, Row, Style, StyleColor, Terminal, Underline, Wide};
 use gpui_kit::{
     App, Bounds, ContentMask, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, LineLayout, Pixels, Point, Rgba, ShapedGlyph, ShapedLine, ShapedRun, SharedString, Size, TextAlign,
@@ -97,11 +99,16 @@ impl Metrics {
         Self { cell_w: px(cell_w), cell_h: px(cell_h), scale, baseline: px(baseline), line: px(line), underline_y: px(underline_y), strike_y: px(strike_y), fonts, font_size: font.size }
     }
 
-    /// The columns and rows that a terminal's place has room for, with `padding` all around. None: for none.
-    pub fn fits(&self, room: Size<Pixels>, padding: Pixels) -> Option<(u16, u16)> {
+    /// The grid that a terminal's place has room for, with `padding` all around. None: for none.
+    pub fn fits(&self, room: Size<Pixels>, padding: Pixels) -> Option<frame::Grid> {
         let fits = |room: Pixels, cell: Pixels| ((room - padding * 2.0) / cell).floor() as i32;
         let (cols, rows) = (fits(room.width, self.cell_w), fits(room.height, self.cell_h));
-        (cols >= 2 && rows >= 2).then(|| (cols.min(i32::from(u16::MAX)) as u16, rows.min(i32::from(u16::MAX)) as u16))
+        if cols < 2 || rows < 2 {
+            return None;
+        }
+        let (cols, rows) = (cols.min(COLUMNS_MAX.into()) as u16, rows.min(ROWS_MAX.into()) as u16);
+        let pixels = |cells: u16, cell: Pixels| (f32::from(cells) * f32::from(cell) * self.scale).round() as u16;
+        Some(frame::Grid { cols, rows, width: pixels(cols, self.cell_w), height: pixels(rows, self.cell_h) })
     }
 
     /// A light box line's thickness in device pixels.

@@ -76,7 +76,6 @@ uses() { # RULE PATTERN LIST PATHSPEC...: how often each file has PATTERN is wha
 uses pre_exec 'pre_exec *\(|::pre_exec' '' 'crates/*.rs' 'window/*.rs' ':!crates/*/tests/*' ':!window/crates/*/tests/*'
 uses v1-names 'workspace\.json|machines\.json|PI_DESK_|pi-desk' '
 1 crates/deckhand-os/src/places.rs
-6 window/crates/deckhand-app-tab/src/wire.rs
 1 window/crates/deckhand-browser/src/files.rs
 5 window/crates/deckhand-core-client/src/env.rs
 1 window/crates/deckhand-core-client/src/login_env.rs

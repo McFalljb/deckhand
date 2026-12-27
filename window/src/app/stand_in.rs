@@ -106,7 +106,7 @@ impl Window {
     }
     pub fn nobody_dials(&mut self) -> bool {
         self.cx.run_until_parked();
-        let ended = self.cx.read_entity(&self.view, |v, _| v.core.as_ref().is_some_and(|c| matches!(c.session.link(), LinkIs::Ended(_))));
+        let ended = self.cx.read_entity(&self.view, |v, _| v.core.as_ref().is_some_and(|c| matches!(c.session.borrow().link(), LinkIs::Ended(_))));
         ended && self.listener.accept().is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
     }
     /// The next message. `None`: the window has hung up.
@@ -134,7 +134,7 @@ impl Window {
         let mut peer = self.peer();
         let mut said = vec![self.hears(&mut peer).unwrap()];
         assert_eq!((&said[0]["type"], &said[0]["client"]["token"]), (&json!("hello"), &json!("a".repeat(64))), "{said:?}");
-        peer.says(welcome(1));
+        peer.says(welcome(1, 1));
         while said.last().unwrap()["type"] != "view.subscribe" {
             said.push(self.hears(&mut peer).unwrap());
         }
@@ -150,8 +150,8 @@ impl Window {
         self.cx.update_window(self.handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap()
     }
 }
-fn welcome(store: u64) -> Value {
-    let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": "1", "os": "x", "arch": "x", "managed": false, "version": "2.0.0" });
+fn welcome(store: u64, run: u64) -> Value {
+    let core = json!({ "machine": "0123456789abcdef", "name": "x", "epoch": run.to_string(), "os": "x", "arch": "x", "managed": false, "version": "2.0.0" });
     json!({ "type": "welcome", "protocol": 2, "core": core, "store_epoch": format!("{store:016x}"), "caller": { "kind": "user_here" }, "commands": [] })
 }
 impl Peer {
@@ -173,6 +173,8 @@ impl Peer {
 /// The same end once the window is somebody else's.
 pub struct Core {
     peer: Peer,
+    /// Which one with its store this is.
+    pub run: u64,
     rev: u64,
     serial: u64,
     calls: u64,
@@ -181,13 +183,13 @@ pub struct Core {
 }
 impl Core {
     pub fn new(peer: Peer, listener: UnixListener, place: tempfile::TempDir) -> Self {
-        Self { peer, rev: 1, serial: 0, calls: 0, listener, _place: place }
+        Self { peer, run: 1, rev: 1, serial: 0, calls: 0, listener, _place: place }
     }
     /// It shows these views, and no others.
     pub fn shows(&mut self, views: &Value) {
         drop(serde_json::from_value::<Views>(views.clone()).expect("the protocol has such views"));
         self.rev += 1;
-        self.peer.says(json!({ "type": "view.full", "at": { "epoch": "1", "rev": self.rev }, "views": views }));
+        self.peer.says(json!({ "type": "view.full", "at": { "epoch": self.run.to_string(), "rev": self.rev }, "views": views }));
     }
     /// The end of this request.
     pub fn ends(&mut self, asked: &Value, answer: Value) {
@@ -198,7 +200,7 @@ impl Core {
         let mut messages = vec![];
         for (sessions, asked, reply) in all {
             (self.rev, self.serial) = (self.rev + 1, self.serial + 1);
-            let at = json!({ "epoch": "1", "rev": self.rev });
+            let at = json!({ "epoch": self.run.to_string(), "rev": self.rev });
             messages.push(json!({ "type": "view.delta", "after": self.rev - 1, "at": at, "moved": { "sessions": sessions } }));
             messages.push(json!({ "type": "result", "id": asked["id"], "serial": self.serial, "needs": at, "result": { "state": "final", "answer": { "end": "ok", "reply": reply } } }));
         }
@@ -222,16 +224,22 @@ impl Core {
     }
     /// A core with this store takes the link, and shows these views.
     pub fn welcomes(&mut self, store: u64, views: &Value) {
-        self.peer.says(welcome(store));
+        self.peer.says(welcome(store, self.run));
         (self.rev, self.serial) = (0, 0);
         self.shows(views);
     }
     pub fn answers(&mut self, asked: &Value, result: Value) {
         self.serial += 1;
-        self.peer.says(json!({ "type": "result", "id": asked["id"], "serial": self.serial, "needs": { "epoch": "1", "rev": self.rev }, "result": result }));
+        self.peer.says(json!({ "type": "result", "id": asked["id"], "serial": self.serial, "needs": { "epoch": self.run.to_string(), "rev": self.rev }, "result": result }));
     }
     pub fn says(&mut self, message: Value) {
         self.peer.says(message);
+    }
+    /// A frame of a stream.
+    pub fn streams(&mut self, frame: &Frame) {
+        let mut bytes = vec![];
+        frame.write(&mut bytes);
+        self.peer.link.write_all(&bytes).unwrap();
     }
     /// Everything that the window has said by now, and it has heard everything from here.
     pub fn hears(&mut self, cx: &mut HeadlessAppContext) -> Vec<Value> {
@@ -261,16 +269,19 @@ impl Core {
     }
 }
 impl Peer {
-    /// The next message, if all of it is here.
+    /// The next message, if all of it is here. (What the window says in a stream is the session's, and tried there.)
     fn has(&mut self) -> Option<Value> {
         let mut piece = [0; 4096];
         while let Ok(bytes @ 1..) = self.link.read(&mut piece) {
             self.came.extend_from_slice(&piece[..bytes]);
         }
-        let (frame, length) = Frame::split(&self.came, FRAME_BYTES_MAX).unwrap()?;
-        let Frame::Message(message) = frame else { panic!("{frame:?}") };
-        let message = serde_json::from_slice(message).unwrap();
-        self.came.drain(..length);
-        Some(message)
+        loop {
+            let (frame, length) = Frame::split(&self.came, FRAME_BYTES_MAX).unwrap()?;
+            let message = if let Frame::Message(message) = frame { Some(serde_json::from_slice(message).unwrap()) } else { None };
+            self.came.drain(..length);
+            if message.is_some() {
+                return message;
+            }
+        }
     }
 }

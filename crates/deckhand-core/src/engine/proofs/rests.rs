@@ -23,9 +23,9 @@ use crate::{
 
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// What it is needed for, each by itself: it doesn't end while that lasts, and ten minutes after it.
+/// What it is needed for, each by itself: it doesn't end while that lasts, and ten minutes after it: `limits::REST`.
 #[test]
-pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
+fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
     type Does = fn(&mut Desk);
     let window: Does = |desk| _ = desk.window();
     let request: Does = |desk| {

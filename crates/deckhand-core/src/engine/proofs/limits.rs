@@ -1,7 +1,5 @@
 //! How much there can be of what the domains here keep.
 
-use super::*;
-
 /// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
 /// (`scripts/check-rust-domains.py` wants every one of them named.)
 const _: fn(crate::limits::Which) -> fn() = |of| {

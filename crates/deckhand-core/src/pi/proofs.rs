@@ -364,7 +364,7 @@ fn trial_core_pins_version_dir_and_symlinks_are_rejected() {
 
 #[test]
 fn agent_extension_command_persists_updates_settings_view_and_marks_restart_need() {
-    let mut desk = Desk::new();
+    let mut desk = Desk::with_adapters();
     let dir_str = "/fake/dev/integrations/pi";
     let dir = Place::new(dir_str).unwrap();
     put_fake_integration(&desk, dir_str);
@@ -488,7 +488,15 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
 
     // 2. CopyOf + Atlas skill + no-shell without ReadOnly.
     let source = ConversationId::named("22222222-2222-4222-8222-222222222222").unwrap();
-    let wish_atlas = base_wish(Talk::CopyOf(source), StartedBy::User { role: AgentRole::Atlas, asked: None });
+    let mut wish_atlas = base_wish(Talk::CopyOf(source), StartedBy::User { role: AgentRole::Atlas, asked: None });
+    let source_file = Place::new("/fake/home/session.jsonl").unwrap();
+    let fork = "33333333-3333-4333-8333-333333333333";
+    wish_atlas.atlas = Some(Box::new(harness::AtlasLaunch {
+        session_dir: Place::new("/fake/home").unwrap(),
+        source: Some(source_file.clone()),
+        fork_id: Some(ConversationId::named(fork).unwrap()),
+        extra_args: vec!["--append-system-prompt".into(), "/fake/ATLAS.md".into()],
+    }));
     let own_atlas = PI
         .plan(&Ready {
             model: desk.model(),
@@ -498,18 +506,20 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
             program: &program,
             account: None,
             prompt: None,
-            conversation_file: None,
+            conversation_file: Some(&source_file),
             confine: Confinement::None,
             shell: false,
             tools: None,
             data: desk.model().engine.data(),
             installed: None,
-            fresh: "33333333-3333-4333-8333-333333333333",
+            fresh: fork,
         })
         .expect("atlas plan succeeds");
     assert!(!own_atlas.shell);
-    assert!(own_atlas.args.windows(2).any(|w| w == ["--fork", "22222222-2222-4222-8222-222222222222"]));
-    assert!(own_atlas.args.windows(2).any(|w| w == ["--session-id", "33333333-3333-4333-8333-333333333333"]));
+    assert!(own_atlas.args.windows(2).any(|w| w == ["--session-dir", "/fake/home"]));
+    assert!(own_atlas.args.windows(2).any(|w| w == ["--fork", "/fake/home/session.jsonl"]));
+    assert!(own_atlas.args.windows(2).any(|w| w == ["--session-id", fork]));
+    assert!(own_atlas.args.windows(2).any(|w| w == ["--append-system-prompt", "/fake/ATLAS.md"]));
     assert!(own_atlas.args.windows(2).any(|w| w == ["--tools", "read,grep,find,ls,edit,write"]));
     assert!(own_atlas.args.windows(2).any(|w| w == ["--skill", "/fake/dev/integrations/pi/skills/deckhand-desk"]));
 
@@ -1234,7 +1244,7 @@ fn drain_pi_jobs(desk: &mut Desk) {
 
 #[test]
 fn production_boot_loads_bundled_integration_models_watches_and_plans_e_args() {
-    let mut desk = Desk::new();
+    let mut desk = Desk::with_adapters();
     let home = String::from(desk.model().engine.home().unwrap().clone());
     let data = String::from(desk.model().engine.data().clone());
 
@@ -1333,7 +1343,7 @@ fn production_boot_loads_bundled_integration_models_watches_and_plans_e_args() {
 
 #[test]
 fn default_managed_pi_install_discovered_and_old_version_gated() {
-    let mut desk = Desk::new();
+    let mut desk = Desk::with_adapters();
     let home = String::from(desk.model().engine.home().unwrap().clone());
     let pi_bin = format!("{home}/.pi/agent/bin/pi");
     {
@@ -1356,7 +1366,7 @@ fn default_managed_pi_install_discovered_and_old_version_gated() {
 }
 
 fn pi_before_load() -> (Desk, Someone, AgentStart) {
-    let mut desk = Desk::new();
+    let mut desk = Desk::with_adapters();
     let home = String::from(desk.model().engine.home().unwrap().clone());
     let pi_bin = format!("{home}/.pi/agent/bin/pi");
     {
@@ -1772,7 +1782,7 @@ fn first_prompt_precedes_parked_and_expired_parked_never_dispatches() {
 
 #[test]
 fn restart_and_reload_refresh_saved_integration_baseline() {
-    let mut desk = Desk::new();
+    let mut desk = Desk::with_adapters();
     let home = String::from(desk.model().engine.home().unwrap().clone());
     let data = String::from(desk.model().engine.data().clone());
     let ver = "1.5.0-aabbccddeeff";

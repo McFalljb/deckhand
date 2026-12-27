@@ -283,6 +283,9 @@ impl Hand {
         for it in all {
             self.desk.there.0.borrow().files.put(format!("/home/ada/.scripted-{it}/signed-in"), "");
         }
+        self.refresh_harnesses();
+    }
+    fn refresh_harnesses(&mut self) {
         self.desk.does(harness::looks_anew);
         while self.desk.is_at_work("Scans(") || self.desk.is_at_work("OnDisk") {
             if self.desk.is_at_work("Scans(") {
@@ -2081,7 +2084,7 @@ fn a_yes_to_an_agent_on_another_account_is_for_that_very_account() {
 
 #[test]
 fn claude_restart_checks_the_file_before_ending_and_drops_the_old_permission_grant() {
-    let mut hand = Hand::new();
+    let mut hand = Hand::with(Desk::with_adapters());
     let disk = workspace::testing::files(&hand.desk);
     let program = "/home/ada/bin/claude";
     let install = |version: &str| {
@@ -2104,10 +2107,7 @@ fn claude_restart_checks_the_file_before_ending_and_drops_the_old_permission_gra
     hand.turn(it.agent, false);
     disk.delete(program);
     install("2.1.296");
-    hand.desk.does(harness::looks_anew);
-    while hand.desk.is_at_work("OnDisk {") {
-        hand.desk.works("OnDisk {");
-    }
+    hand.refresh_harnesses();
     assert_eq!(harness::needs(hand.desk.model(), it.agent, OfferKind::Version), Some(true));
     hand.desk.watch(&mut hand.window, &[ViewName::Tabs, ViewName::Status]);
     let offered = |hand: &Hand| hand.window.views.views().status.as_ref().unwrap().offers.clone();
@@ -2135,7 +2135,7 @@ fn claude_restart_checks_the_file_before_ending_and_drops_the_old_permission_gra
 
 #[test]
 fn claude_does_not_take_a_script_or_a_hook_for_the_users_permission() {
-    let mut hand = Hand::new();
+    let mut hand = Hand::with(Desk::with_adapters());
     let disk = workspace::testing::files(&hand.desk);
     disk.put("/home/ada/bin/claude", "");
     disk.mode("/home/ada/bin/claude", 0o755);
@@ -2173,7 +2173,7 @@ fn claude_does_not_take_a_script_or_a_hook_for_the_users_permission() {
 
 #[test]
 fn claude_restores_only_when_the_user_looks_not_when_an_agent_changes_tabs() {
-    let mut hand = Hand::new();
+    let mut hand = Hand::with(Desk::with_adapters());
     let disk = workspace::testing::files(&hand.desk);
     disk.put("/home/ada/bin/claude", "");
     disk.mode("/home/ada/bin/claude", 0o755);
@@ -2187,7 +2187,9 @@ fn claude_restores_only_when_the_user_looks_not_when_an_agent_changes_tabs() {
     hand.turn(it.agent, true);
     hand.turn(it.agent, false);
     hand.reboots();
-    let agent = hand.agent(None, Level::Free);
+    hand.allows(Level::Free);
+    let caller = hand.starts(AgentStart { harness: "claude".parse().unwrap(), ..start(None) });
+    let agent = hand.of(caller.agent, caller.session, caller.tab);
     let other = hand.desk.tries(|cx| Ok(opens(cx, [888]))).unwrap();
     hand.desk.does_as(&agent, |cx| {
         opens_one(cx, session, 881, a_tab(session, Kind::Doc, false), Front::Behind);

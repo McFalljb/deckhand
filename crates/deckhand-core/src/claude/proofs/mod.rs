@@ -679,7 +679,7 @@ fn claude_lookup_rechecks_identity_and_refuses_ambiguous_or_linked_files() {
 #[test]
 fn claude_accounts_need_no_readable_sign_in_and_removal_keeps_the_guard() {
     use deckhand_protocol::command::agents::{AgentAccountRemove, AgentAccountRename};
-    let mut desk = Desk::new();
+    let mut desk = Desk::with_adapters();
     let mut window = desk.window();
     desk.watch(&mut window, &[ViewName::Settings]);
     let home = setup().home;

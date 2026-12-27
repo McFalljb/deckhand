@@ -452,7 +452,7 @@ fn claude_history_never_repoints_a_verified_file() {
 #[test]
 fn claude_opens_only_the_listed_account_and_transcript() {
     use deckhand_protocol::command::agents::AgentAccountRemove;
-    let mut hand = Hand::new();
+    let mut hand = Hand::with(Desk::with_adapters());
     let disk = files(&hand.desk);
     disk.put("/home/ada/bin/claude", "");
     disk.mode("/home/ada/bin/claude", 0o755);
@@ -515,7 +515,7 @@ fn claude_symlinked_account_discovers_resumes_and_restarts_while_rejecting_linke
         command::agents::{AgentRestart, AgentSet, OneAgent},
         text::HostPath,
     };
-    let mut hand = Hand::new();
+    let mut hand = Hand::with(Desk::with_adapters());
     hand.desk.watch(&mut hand.window, &[ViewName::History, ViewName::Tabs]);
     let disk = files(&hand.desk);
     disk.put("/home/ada/bin/claude", "");
@@ -583,7 +583,7 @@ fn claude_symlinked_account_discovers_resumes_and_restarts_while_rejecting_linke
 #[test]
 fn claude_account_identity_survives_rename_and_name_swap() {
     use deckhand_protocol::{activity::Seen, agent::ConversationFact, command::agents::AgentAccountRename};
-    let mut hand = Hand::new();
+    let mut hand = Hand::with(Desk::with_adapters());
     hand.desk.watch(&mut hand.window, &[ViewName::History, ViewName::Tabs, ViewName::Sessions]);
     let disk = files(&hand.desk);
     disk.put("/home/ada/bin/claude", "");

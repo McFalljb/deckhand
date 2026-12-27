@@ -176,7 +176,7 @@ impl Domain for Pi {
                 prompts::on_gone(cx, *agent);
                 extension::on_gone(cx, *agent);
             }
-            activity::News::Untold(_) | activity::News::Shown(..) | activity::News::TakenBack(_) | activity::News::Rang { .. } => {}
+            activity::News::Untold(_) | activity::News::Shown(..) | activity::News::TakenBack(_) | activity::News::Rang { .. } | activity::News::MailShown(..) | activity::News::FailedTurn { .. } => {}
         }
     }
 
@@ -228,7 +228,7 @@ pub(super) fn sync_watches(cx: &mut Cx<'_>) {
 }
 
 fn begin_load_pi(cx: &mut Cx<'_>) {
-    if cx.waiting::<PiLoaded>().next().is_some() {
+    if cx.waiting::<PiLoaded>().next().is_some() || harness::of(cx.model, &"pi".parse().expect("Pi harness id")).is_err() {
         return;
     }
     let setup = cx.model.engine.setup();
@@ -371,6 +371,9 @@ impl Harness for PiAdapter {
 
         // 2. Conversation selection (`--session <file>` when resuming a discovered transcript,
         //    `--session-id` for new chats, and `--fork` + `--session-id` for copies).
+        if let Some(atlas) = &ready.wish.atlas {
+            args.extend(["--session-dir".into(), atlas.session_dir.told().into_string()]);
+        }
         let conversation = match &ready.wish.talk {
             Talk::New => {
                 let conv = ConversationId::named(ready.fresh).expect("a fresh UUID is a valid conversation id");
@@ -387,7 +390,8 @@ impl Harness for PiAdapter {
             }
             Talk::CopyOf(source) => {
                 let conv = ConversationId::named(ready.fresh).expect("a fresh UUID is a valid conversation id");
-                args.extend(["--fork".into(), source.local.as_str().into(), "--session-id".into(), conv.local.as_str().into()]);
+                let from = ready.conversation_file.map_or_else(|| source.local.as_str().to_owned(), |path| path.told().into_string());
+                args.extend(["--fork".into(), from, "--session-id".into(), conv.local.as_str().into()]);
                 Some(conv)
             }
         };
@@ -417,6 +421,9 @@ impl Harness for PiAdapter {
 
         // 5. Validated user flags.
         args.extend(ready.wish.chosen.flags.iter().cloned());
+        if let Some(atlas) = &ready.wish.atlas {
+            args.extend(atlas.extra_args.iter().cloned());
+        }
 
         // 6. Atlas desk skill (if bundled integration provides it).
         if matches!(ready.wish.by, StartedBy::User { role: AgentRole::Atlas, .. })

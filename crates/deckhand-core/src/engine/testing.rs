@@ -16,6 +16,16 @@ use crate::{
 pub static ALL: Cast = Cast { domains: &WITH_SCRIPTS, is_on, says: crate::probe::says, at_the_end: check_all, at_first: finds_copies };
 made_up::desk!(crate::engine::testing::ALL);
 
+#[cfg(test)]
+impl Desk {
+    /// Production adapters with the same made-up files, programs and holder as the scripted desk.
+    pub(crate) fn with_adapters() -> Self {
+        static DOMAINS: crate::model::Domains = crate::model::Domains { commands: crate::probe::handlers, ..crate::tables::OF_ALL };
+        static CAST: Cast = Cast { domains: &DOMAINS, ..ALL };
+        Self::of(setup(), &CAST)
+    }
+}
+
 pub fn start(there: &There) -> Result<Core, String> {
     made_up::start(there, setup(), &ALL)
 }

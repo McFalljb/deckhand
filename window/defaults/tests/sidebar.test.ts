@@ -3,13 +3,13 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT, STATES } from "./load";
-import { ACTIONS, answers, begin, button, change, choose, chosen, click, COMMANDS, createDeckhandStore, cx, dialog, draw, DryDocks, FILES, LANE, lastSent, LIBRARY, listed, menu, model, named, newSession, OWN, panel, pick, pills, press, PROJECTS, projects, ran, read, rig, rows, sent, session, settled, setUi, show, Sidebar, startIn, starts, state, StatusBar, store, submit, texts, toasts, views, watching } from "./sidebar";
+import { ACTIONS, answers, begin, button, change, choose, chosen, click, COMMANDS, createDeckhandStore, cx, dialog, draw, FILES, LANE, lastSent, LIBRARY, listed, menu, model, named, newSession, OWN, panel, pick, pills, press, PROJECTS, projects, ran, read, rig, rows, sent, session, settled, setUi, show, Sidebar, startIn, starts, state, StatusBar, store, submit, texts, toasts, views, watching } from "./sidebar";
 beforeEach(begin);
 
 describe("the files", () => {
   test("each manifest is of a slot the layout has", () => {
     const manifests = LANE.map((name) => JSON.parse(read(`panels/${name}/panel.json`)));
-    expect(manifests).toEqual([{ slot: "sidebar", order: 0 }, { slot: "overlays", order: 20 }, { slot: "status_bar", order: 0 }]);
+    expect(manifests).toEqual([{ slot: "sidebar", order: 0, not_yet: true }, { slot: "status_bar", order: 0 }]);
     const layout = JSON.parse(read("layouts/main.json"));
     const placed = JSON.stringify([layout.root, layout.layers]);
     for (const { slot } of manifests) expect([slot, layout.slots.includes(slot) && placed.includes(`"slot":"${slot}"`)]).toEqual([slot, true]);
@@ -71,17 +71,6 @@ const LOOKS: [string, () => void][] = [
     change((v) => Object.assign(v, { sessions: { open: [] }, workspaces: { items: [] } }));
     show(Sidebar);
   }],
-  ["the docks", () => {
-    setUi({ dry_dock_open: true });
-    show(DryDocks);
-    panel.opened = "checkout";
-    panel.adding = panel.folder(cx);
-  }],
-  ["a new dock", () => {
-    setUi({ dry_dock_open: true });
-    show(DryDocks);
-    click("Use the template Full stack");
-  }],
   ["the status bar", () => {
     setUi({ core: { state: "offline", detail: "no answer" } });
     show(StatusBar);
@@ -135,7 +124,7 @@ describe.each(LOOKS)("%s", (name, look) => {
 
 test("before the core said anything, and after it said nothing much, each is drawn", () => {
   store.setState(createDeckhandStore().getState(), true);
-  for (const Panel of [Sidebar, DryDocks, StatusBar]) {
+  for (const Panel of [Sidebar, StatusBar]) {
     show(Panel);
     expect(draw().length).toBeGreaterThan(0);
   }

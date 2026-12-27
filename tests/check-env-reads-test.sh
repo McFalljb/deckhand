@@ -81,8 +81,8 @@ mod tests {
 RS
   printf 'fn main() { std::env::var("CARGO_ANYTHING"); }\n' > "$T/window/crates/x/build.rs"
   printf 'fn v() { std::env::var("VENDORED"); }\n' > "$T/window/crates/x/vendor/y/lib.rs"
-  # window/src/app.rs's listed read
-  printf 'fn f() { ctl_target(|k| env.get(k)); }\n' > "$T/window/src/app.rs"
+  # window/src/surfaces.rs's listed read
+  printf 'fn hook(name: &str) { env.get(name); }\n' > "$T/window/src/surfaces.rs"
   printf '// process.env in a comment\nconst processed = "process.env.HOME";\nconst t = `process.env.HOME\n${processed} process.env.HOME`;\n' > "$T/window/defaults/panels/ok.js"
 }
 reset
@@ -198,6 +198,6 @@ printf 'const a = `\n`; const x = process.env.HOME;\n' > "$T/window/defaults/pan
 if $CHECK > "$T/out" 2>&1 || ! grep -q "bad\.js:2:" "$T/out"; then echo "check-env-reads-test: a read after a template of several lines passed"; exit 1; fi
 # a listed read that is gone
 reset
-printf 'fn f() {}\n' > "$T/window/src/app.rs"
+printf 'fn f() {}\n' > "$T/window/src/surfaces.rs"
 if $CHECK > "$T/out" 2>&1 || ! grep -q "no longer reads it" "$T/out"; then echo "check-env-reads-test: a stale RUST_OK entry passed"; exit 1; fi
 echo "check-env-reads-test: ok"

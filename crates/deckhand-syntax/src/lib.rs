@@ -1,7 +1,7 @@
 //! Highlighting and symbols, with Tree-sitter and the grammars in vendor/tree-sitter.
 //!
 //! [`Syntax::read`] takes a whole text and gives its colours and its outline, or the reason there are none.
-//! Nothing is kept between two calls but the compiled queries. A text is a file somebody else may have
+//! [`outline`] gives only the outline. Nothing is kept between two calls but the compiled queries. A text is a file somebody else may have
 //! written, so all work asks the caller's [`Limits`] again and again whether to go on.
 
 mod highlight;
@@ -97,6 +97,10 @@ pub struct Symbol {
     pub end_line: u32,
     /// How deep it is nested; 0 is the top.
     pub depth: u32,
+    /// Where its name is: the line and the column in characters, both from 1. A heading's is where its line begins.
+    pub at: (u32, u32),
+    /// What it is in, without `impl`; for a method of Go its receiver, and for a test of Zig `test`. Else empty.
+    pub of: String,
 }
 
 impl Symbol {
@@ -174,45 +178,58 @@ impl Syntax {
     /// Reads all of `text`. Lines end with `\n` or `\r\n`; a lone `\r` ends none. What is cancelled before this returns
     /// gives [`Refused::Cancelled`]; whether it was cancelled since then is for the caller to look at.
     pub fn read(&self, language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
-        if text.len() > limits.bytes.min(u32::MAX as usize - 1) {
-            return Err(Refused::TooLong);
-        }
-        if text.contains('\0') {
-            return Err(Refused::NotText);
-        }
-        let code = std::thread::scope(|scope| {
-            let stack = STACK_BASE + STACK_FOR_A_BYTE * text.len();
-            let reader = std::thread::Builder::new().name("syntax".into()).stack_size(stack).spawn_scoped(scope, || self.read_here(language, text, limits));
-            reader.map_err(|_| Refused::NoThread)?.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })?;
-        Watch::new(limits).check()?; // here, because taking the syntax tree apart takes time as well
-        Ok(code)
-    }
-
-    fn read_here(&self, language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
-        let watch = Watch::new(limits);
-        watch.check()?;
-        // Markdown sees a heading's underline only when its line ends, so it gets an end, which is cut off below
-        let ended = if language == Language::MARKDOWN && !text.ends_with('\n') { Cow::Owned(format!("{text}\n")) } else { Cow::Borrowed(text) };
-        let tree = parse(language, &ended, &watch)?;
-        let mut colours = vec![Token::Plain; ended.len()];
-        self.highlights(language).paint(&tree, &ended, &mut colours, &watch)?;
-        let (symbols, more_symbols) = if language == Language::MARKDOWN {
-            self.paint_markdown(&tree, &ended, &mut colours, &watch)?;
-            let last_line = 1 + text.matches('\n').count() as u32;
-            markdown::headings(&tree, &ended, last_line, limits.symbols, &watch)?
-        } else {
-            outline::symbols(language, &tree, &ended, limits.symbols, &watch)?
-        };
-        let spans = highlight::spans(&colours[..text.len()], &watch)?;
-        let code = Code { spans, symbols, more_symbols };
-        debug_assert_eq!(code.check(text, limits), Ok(()));
-        Ok(code)
+        read_apart(language, text, limits, |tree, ended, watch| {
+            let mut colours = vec![Token::Plain; ended.len()];
+            self.highlights(language).paint(tree, ended, &mut colours, watch)?;
+            if language == Language::MARKDOWN {
+                self.paint_markdown(tree, ended, &mut colours, watch)?;
+            }
+            highlight::spans(&colours[..text.len()], watch)
+        })
     }
 
     fn highlights(&self, language: Language) -> &highlight::Highlights {
         self.highlights[language.index()].get_or_init(|| highlight::Highlights::new(language))
     }
+}
+
+/// The same without the colours, and so in less time: for whoever has other colours.
+pub fn outline(language: Language, text: &str, limits: &Limits) -> Result<Code, Refused> {
+    read_apart(language, text, limits, |_, _, _| Ok(Vec::new()))
+}
+
+/// Reads `text` on a thread of its own. `paint` gives its colours: it gets the tree, and the text as it was parsed.
+fn read_apart(language: Language, text: &str, limits: &Limits, paint: impl FnOnce(&Tree, &str, &Watch) -> Result<Vec<Span>, Refused> + Send) -> Result<Code, Refused> {
+    if text.len() > limits.bytes.min(u32::MAX as usize - 1) {
+        return Err(Refused::TooLong);
+    }
+    if text.contains('\0') {
+        return Err(Refused::NotText);
+    }
+    let read = || {
+        let watch = Watch::new(limits);
+        watch.check()?;
+        // Markdown sees a heading's underline only when its line ends, so it gets an end, which isn't painted
+        let ended = if language == Language::MARKDOWN && !text.ends_with('\n') { Cow::Owned(format!("{text}\n")) } else { Cow::Borrowed(text) };
+        let tree = parse(language, &ended, &watch)?;
+        let spans = paint(&tree, &ended, &watch)?;
+        let (symbols, more_symbols) = if language == Language::MARKDOWN {
+            let last_line = 1 + text.matches('\n').count() as u32;
+            markdown::headings(&tree, &ended, last_line, limits.symbols, &watch)?
+        } else {
+            outline::symbols(language, &tree, &ended, limits.symbols, &watch)?
+        };
+        let code = Code { spans, symbols, more_symbols };
+        debug_assert_eq!(code.check(text, limits), Ok(()));
+        Ok(code)
+    };
+    let code = std::thread::scope(|scope| {
+        let stack = STACK_BASE + STACK_FOR_A_BYTE * text.len();
+        let reader = std::thread::Builder::new().name("syntax".into()).stack_size(stack).spawn_scoped(scope, read);
+        reader.map_err(|_| Refused::NoThread)?.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })?;
+    Watch::new(limits).check()?; // here, because taking the syntax tree apart takes time as well
+    Ok(code)
 }
 
 impl Code {
@@ -229,7 +246,15 @@ impl Code {
         let lines = 1 + text.bytes().filter(|b| *b == b'\n').count();
         for symbol in &self.symbols {
             let name = &symbol.name;
-            if name.trim().is_empty() || name.len() > Symbol::NAME_BYTES || name.contains('\n') || symbol.line == 0 || symbol.end_line < symbol.line || symbol.end_line as usize > lines {
+            if name.trim().is_empty()
+                || name.len() > Symbol::NAME_BYTES
+                || name.contains('\n')
+                || symbol.line == 0
+                || symbol.end_line < symbol.line
+                || symbol.end_line as usize > lines
+                || !(symbol.line..=symbol.end_line).contains(&symbol.at.0)
+                || symbol.at.1 == 0
+            {
                 return Err(format!("{symbol:?} in {lines} lines"));
             }
         }

@@ -59,7 +59,8 @@ pub trait SurfaceHost {
 
 /// What the shell needs of the window around it.
 pub trait HostApi: SurfaceHost {
-    /// Sends `request.command()` to the core. Give its result to [`crate::Shell::reply`] with `id`.
+    /// Has the core or the window do it. Give its one end to [`crate::Shell::ended`] with `id`, however late that is; that the
+    /// user is asked first is none.
     fn send(&self, id: u64, request: Request, cx: &mut App);
     /// Runs an action, as its menu item and shortcut do, for a script of `origin`.
     fn run_action(&self, action: &'static deckhand_kit::ActionSpec, origin: Origin, cx: &mut App);
@@ -67,6 +68,8 @@ pub trait HostApi: SurfaceHost {
     fn pick_folder(&self, chosen: Chosen, cx: &mut App);
     /// Puts files on the clipboard, as the Finder's Copy does.
     fn copy_files(&self, paths: Vec<String>, cx: &mut App);
+    /// Puts a secret on the clipboard, marked as one, and takes it off again soon.
+    fn copy_secret(&self, text: String, cx: &mut App);
     /// Calls `heard` once with the files that are on the clipboard, the Finder's or [`Self::copy_files`]'s; none: other things are.
     fn copied_files(&self, heard: Copied, cx: &mut App);
     /// Looks something up in the files of this Mac, off the window's thread, and sends what it finds as

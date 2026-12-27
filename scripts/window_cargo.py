@@ -38,9 +38,9 @@ KEPT = 3
 OLD = 1577836800  # 2020-01-01
 # the sources in the repository that the kept dependencies are made of: folders, then files
 FOLDERS = ["window/vendor", "window/crates/deckhand-shell/vendor", "vendor/tree-sitter/rust"] + [f"vendor/tree-sitter/grammars/{name}/src" for name in ("dockerfile", "ini", "objc", "odin")]
-FILES = ["window/Cargo.lock", "window/Cargo.toml", "window/rust-toolchain.toml", "window/crates/deckhand-editor/build.rs", "window/crates/deckhand-find/build.rs"]
-# of these crates of ours the build script is kept, which compiles the grammars and names no folder of the checkout
-GRAMMARS = ("deckhand-editor", "deckhand-find")
+FILES = ["window/Cargo.lock", "window/Cargo.toml", "window/rust-toolchain.toml", "window/crates/deckhand-editor/build.rs"]
+# of this crate of ours the build script is kept, which compiles grammars and names no folder of the checkout
+GRAMMARS = ("deckhand-editor",)
 # an object file of an incremental build: its crate, the part of it, and the build
 OBJECT = re.compile(r"(.+-[0-9a-f]{16})\.[0-9a-z]+\.([0-9a-z]+)\.rcgu\.o")
 

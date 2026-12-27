@@ -86,6 +86,8 @@ limits! {
     APP_EARLY_BYTES_MAX: usize = 64 << 10, Wire DropLink;
     /// Units that one turn does. The rest waits for the next one, which comes at once: after whatever else has happened.
     UNITS_PER_TURN_MAX: usize = 1_000, Wire Wait;
+    /// Rows of the store that one unit reads (`Cx::read`): it takes some microseconds each, and nobody else is served meanwhile.
+    FAR_READS_MAX: usize = 1_000, Wire Refuse;
 
     /// From the first byte of a link to its hello.
     HELLO_WAIT: Duration = Duration::from_secs(5), Wait DropLink;

@@ -1,9 +1,9 @@
-// The example mods, their workers and their panes. (What draws them: mods.ts.)
+// The example mods, their workers and their panes. (What runs them: examples.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, COMPONENTS, last, load } from "./load";
-import { asked, begin, button, change, cx, draw, elements, EXAMPLES, files, handler, make, manifest, mod, Mods, named, of, open, press, read, rig, row, rows, said, settle, shown, start, turn, views, watch, worker } from "./mods";
+import { asked, begin, button, change, COMMANDS, cx, draw, elements, EXAMPLES, files, make, manifest, named, press, read, REPO, rig, said, settle, shown, start, views, watch, worker } from "./examples";
 beforeEach(begin);
 
 // ---- the example mods ----
@@ -19,6 +19,10 @@ const TOP = ["id", "version", "api", "name", "description", "created_by", "claim
 const SCRIPTED = ["blocked-permission-bell", "finished-sessions-panel", "git-fetch-all", "worktree-session"];
 const IDS = [...SCRIPTED, "lazygit-pane"].sort();
 describe("the example mods", () => {
+  test("are held to the old core's table, which was read whole", () => {
+    expect(COMMANDS.size).toBe([...read(`${REPO}src/core/command_table.odin`).matchAll(/^\t\{type = "/gm)].length);
+  });
+
   test("are these five, and none has Lua left", () => {
     expect(readdirSync(EXAMPLES).sort()).toEqual(IDS);
     for (const id of SCRIPTED) expect(files(id)).toEqual(["mod.toml", "ui/main.js", "worker/main.js"]);

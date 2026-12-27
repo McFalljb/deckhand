@@ -17,7 +17,7 @@ use deckhand_protocol::{
     version::Release,
 };
 
-pub use self::programs::{Look, Looked, Run, UsersGit, UsersOwn};
+pub use self::programs::{BeganWith, Look, Looked, Run, UsersGit, UsersOwn};
 use self::{
     files::Files,
     git::{Git, Ran},
@@ -206,7 +206,7 @@ pub struct Stored {
 /// What a store holds, and how it was found.
 #[derive(Debug, Default)]
 pub struct Found {
-    /// Every row, as `commit` was given it.
+    /// Every row, as `commit` was given it, but for those of a [`crate::model::rows::Far`].
     pub rows: Vec<Stored>,
     /// Of the last commit that is in it.
     pub revision: u64,
@@ -269,6 +269,8 @@ pub trait Chance {
 pub trait Storage {
     /// An error if there is a store and it can't be read. Never as if there were none.
     fn load(&mut self) -> Result<Found, String>;
+    /// The text of one row, as the last commit has it: of a table that `load` leaves out. `None`: there is none. An error: nobody can tell.
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal>;
     /// All of it or nothing. The store's new revision. `PowerCut` is for this and for every commit before it, and can come
     /// without a change: then the drive only has to have the others.
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal>;
@@ -381,12 +383,15 @@ pub trait Work: Debug + PartialEq + Send + 'static {
 pub trait Outside {
     /// The user's files and folders.
     fn files(&mut self) -> &mut dyn Files;
+    /// Puts a file of our own there, in place of the one before: that one stays if this fails. Nobody but the user can read it, and the folder
+    /// is made. It doesn't wait for the drive: only for what is worth nothing after a power cut.
+    fn puts_own(&mut self, at: &Place, bytes: &[u8]) -> Result<(), Refusal>;
     /// The memory's databases. An error if they can't be opened. Only work in `Pool::Index`, which does one thing at a time, may ask for
     /// them: any other is a mistake of ours, and ends here.
     fn index(&mut self) -> Result<&mut Index, Refusal>;
-    /// Runs a program that only looks, to its end. It is in a process group of its own, and all of that is killed when it has
-    /// ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first MiB counts, and
-    /// the rest is read and thrown away.
+    /// Runs a program that only looks, to its end. It leads a session of its own, without a terminal, and all of its process group is
+    /// killed when it has ended, or when the job should end before that: nothing of it stays. Of each of its outputs the first 4 MiB
+    /// count, and the rest is read and thrown away: `Looked::cut` says so.
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal>;
     /// Runs a program that changes something and then ends, like a skill's own check: where, with what and for how long at most it was
     /// told. In a group of its own, as with `look`, which is ended at its end, however that comes. An error: it never began. All else

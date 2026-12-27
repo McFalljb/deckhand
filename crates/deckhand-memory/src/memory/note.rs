@@ -16,7 +16,7 @@ use deckhand_protocol::{
     },
     error::{Detail, ErrorCode, Refusal, RoomDetail},
     id::{AgentId, ChangeId, ConversationId, NoteId},
-    memory::{NoteRef, NoteRev},
+    memory::{NoteOrEntry, NoteRef, NoteRev},
     number::Count,
     policy::{Level, Reach},
     text::{HarnessId, Line, Text, Wall},
@@ -25,12 +25,12 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
 use super::{
-    Act, Chat, Memory, Owner, Row, Sees, SignIn, Those, What, asked,
+    Act, Chat, Memory, Owner, Row, Sees, SignIn, Those, What, Whose, asked,
     close::Runs,
     forget::{folded, forgets, may_be_saved},
     own_project,
     scan::{a_text, an_error},
-    unasked,
+    timeline, unasked,
 };
 use crate::{
     engine::{Cx, Handle, Outcome, tokens::Given},
@@ -104,11 +104,16 @@ pub struct Replaced {
     was_forgotten: bool,
 }
 
+/// All that a note or an entry is, in short.
+pub(super) fn rev_of(row: &impl Serialize) -> NoteRev {
+    let hash = sha2::Sha256::digest(serde_json::to_vec(row).expect("a row is JSON"));
+    NoteRev([hash[0], hash[1], hash[2], hash[3]])
+}
+
 impl Note {
     /// Its name with all that it is now: whoever changes it says that they have seen this.
     pub fn name(&self, id: &NoteId) -> NoteRef {
-        let hash = sha2::Sha256::digest(serde_json::to_vec(self).expect("a row is JSON"));
-        NoteRef { note: id.clone(), rev: NoteRev([hash[0], hash[1], hash[2], hash[3]]) }
+        NoteRef { note: id.clone(), rev: rev_of(self) }
     }
     fn may(&self, sees: &Sees, act: Act) -> bool {
         sees.may(act, &Row { owner: &self.owner, what: What::Note { locked: self.locked } })
@@ -126,11 +131,13 @@ impl Note {
     }
     /// The chats that it came from, as far as somebody sees them.
     fn chats_for<'a>(&'a self, sees: &'a Sees) -> impl Iterator<Item = &'a ConversationId> {
-        let sees_it = |it: &From| match &it.sign_in {
-            Some(sign_in) => sees.may(Act::See, &Row { owner: &it.owner, what: What::Speech(&Chat { sign_in: sign_in.clone(), conversation: it.conversation.clone() }) }),
-            None => sees.speech == Those::All && sees.sign_ins == Those::All,
-        };
-        self.chats.iter().filter(move |it| sees_it(it)).map(|it| &it.conversation)
+        self.chats.iter().filter(move |it| chat_is_seen(it, sees)).map(|it| &it.conversation)
+    }
+}
+pub(super) fn chat_is_seen(it: &From, sees: &Sees) -> bool {
+    match &it.sign_in {
+        Some(sign_in) => sees.may(Act::See, &Row { owner: &it.owner, what: What::Speech(&Chat { sign_in: sign_in.clone(), conversation: it.conversation.clone() }) }),
+        None => sees.speech == Those::All && sees.sign_ins == Those::All,
     }
 }
 
@@ -157,12 +164,10 @@ pub fn brings_note(cx: &mut Cx<'_>, id: &NoteId, note: Note) -> Result<bool, Ref
 }
 /// Over all agents together: so none fills the memory of the others.
 pub fn is_within_the_day(cx: &Cx<'_>) -> Result<(), Refusal> {
-    let Caller::Agent { agent, .. } = cx.caller else { return Ok(()) };
-    let level = policy::rights_of(cx.model, agent).map_or(Level::Strict, |rights| rights.level());
-    let most = match level {
-        Level::Strict => NOTES_A_DAY_STRICT,
-        Level::Balanced => NOTES_A_DAY_BALANCED,
-        Level::Free => return Ok(()),
+    let most = match level_of(cx) {
+        Some(Level::Strict) => NOTES_A_DAY_STRICT,
+        Some(Level::Balanced) => NOTES_A_DAY_BALANCED,
+        Some(Level::Free) | None => return Ok(()),
     };
     if ledger::made_since(cx.model, LedgerKind::Memory, Wall::at(cx.now().wall.ms() - 86_400_000)) < most {
         return Ok(());
@@ -170,11 +175,17 @@ pub fn is_within_the_day(cx: &Cx<'_>) -> Result<(), Refusal> {
     Err(Refusal::new(ErrorCode::RateLimited, format!("Agents have changed notes {most} times within a day, which is the most that they may. Say it in your answer, or let the user save it.")))
 }
 
+/// `None`: it isn't an agent.
+pub(super) fn level_of(cx: &Cx<'_>) -> Option<Level> {
+    let Caller::Agent { agent, .. } = cx.caller else { return None };
+    Some(policy::rights_of(cx.model, agent).map_or(Level::Strict, |rights| rights.level()))
+}
+
 // ---- what the commands share
 
 /// What each of them is about. **Nobody is asked about what can't be:** `looks` says why at once, to whoever may do such a thing at all, and
 /// hears of notes without a question. To whoever doesn't, nothing is said before the user has agreed: then `run` says it.
-fn about<C: CommandArgs>(cx: &Cx<'_>, is: Is, looks: impl FnOnce(&Sees) -> Result<(), Refusal>) -> Result<Target, Refusal> {
+pub(super) fn about<C: CommandArgs>(cx: &Cx<'_>, is: Is, looks: impl FnOnce(&Sees) -> Result<(), Refusal>) -> Result<Target, Refusal> {
     let off = (!cx.model[Memory].is_on()).then_some(CommandName::MemorySetEnabled);
     let sees = asked(cx);
     if offers(cx.caller.asker(&Given(cx.model)), C::NAME) && (off.is_none() || cx.caller.is_user()) && hears_at_once(cx, &sees) {
@@ -241,7 +252,7 @@ fn fits(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
         }
         a_text(&to.text)?;
         to.error.as_deref().map_or(Ok(()), an_error)?;
-        [Some(&to.text), to.error.as_ref()].into_iter().flatten().try_for_each(|text| may_be_saved(model, &to.owner, text))?;
+        [Some(&to.text), to.error.as_ref()].into_iter().flatten().try_for_each(|text| may_be_saved(model, &Whose::Of(to.owner.clone()), text))?;
         let text = folded(&to.text);
         if let Some((id, note)) = all.iter().find(|(its, note)| *its != id && note.owner == to.owner && folded(&note.text) == text) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, format!("This very note is there already: {}.", note.told(id))));
@@ -338,7 +349,7 @@ fn checked<'a>(new: &MemoryNote, cx: &'a Cx<'_>, sees: &Sees) -> Result<Checked<
     if !cx.caller.is_user() && new.pin.is_none() && old.is_some_and(|old| old.pinned) {
         return Err(Refusal::new(ErrorCode::NotNow, "This note is pinned, so each agent there would get the new text at its start. Say whether it stays pinned: with a pin the user is asked."));
     }
-    [Some(&*text), new.error.as_ref().map(Text::as_str)].into_iter().flatten().try_for_each(|text| may_be_saved(cx.model, &owner, text))?;
+    [Some(&*text), new.error.as_ref().map(Text::as_str)].into_iter().flatten().try_for_each(|text| may_be_saved(cx.model, &Whose::Of(owner.clone()), text))?;
     Ok(Checked { text, owner, old })
 }
 /// Whom a note is to be for, if they may write for that one. Whoever may only write for their own project hears the same of every other,
@@ -402,18 +413,26 @@ impl Handle<Memory> for MemoryNote {
 }
 impl Handle<Memory> for MemoryForget {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        about::<Self>(cx, Is::Shared, |sees| find(cx.model, sees, &self.note).map(drop))
+        about::<Self>(cx, Is::Shared, |sees| match &self.what {
+            NoteOrEntry::Note(note) => find(cx.model, sees, note).map(drop),
+            NoteOrEntry::Entry(entry) => timeline::forget::finds(cx, sees, entry).map(drop),
+        })
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ForgetReply> {
+        let seen = match self.what {
+            NoteOrEntry::Note(note) => note,
+            NoteOrEntry::Entry(entry) => return timeline::forget::forgets_entry(cx, &entry),
+        };
         is_within_the_day(cx)?;
-        let (sees, id) = (asked(cx), self.note.note.clone());
-        let note = find(cx.model, &sees, &self.note)?.clone();
+        let (sees, id) = (asked(cx), seen.note.clone());
+        let note = find(cx.model, &sees, &seen)?.clone();
         // (they stay: nobody has said that these are to be forgotten, too)
         let reaches = |its: &Owner| its.is_for(&note.owner) || note.owner.is_for(its);
         let same = notes(cx.model, &sees)?.filter(|(its, it)| **its != id && reaches(&it.owner) && folded(&it.text) == folded(&note.text));
         let (also, still_in): (Vec<_>, Vec<_>) = (same.map(|(id, it)| it.name(id)).collect(), note.chats_for(&sees).cloned().collect());
         let change = forgets(cx, &id, &note, None);
-        Ok(ForgetReply { note: id, change, still_in: Some(still_in).filter(|all| !all.is_empty()), also: Some(also).filter(|all| !all.is_empty()) }.into())
+        let entries = cx.model[Memory].forgotten.get(&change).is_some_and(|it| it.text.is_some()).then(timeline::forget::others_go);
+        Ok(ForgetReply { change, note: Some(id), still_in: Some(still_in).filter(|all| !all.is_empty()), also: Some(also).filter(|all| !all.is_empty()), entries }.into())
     }
 }
 impl Handle<Memory> for MemoryPin {
@@ -472,6 +491,12 @@ impl Handle<Memory> for MemoryMove {
     }
 }
 
+/// Whether whoever asks may undo this. What the user decided or agreed to, and all from before that, no agent does.
+pub(super) fn is_theirs_to_undo(cx: &Cx<'_>, id: ChangeId) -> Result<(), Refusal> {
+    let decided = &cx.model[Memory].decided;
+    let is_the_users = decided.has_unread() || decided.get(&()).is_some_and(|last| *last >= id);
+    if is_the_users && !cx.caller.is_user() { Err(Refusal::new(ErrorCode::UserOnly, "This is the user's to undo.")) } else { Ok(()) }
+}
 /// What this change replaced, for whoever may put it back.
 fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replaced, Refusal> {
     let memory = cx.model[Memory].is_readable()?;
@@ -482,9 +507,7 @@ fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replace
     if !ends().all(|note| note.may(sees, Act::See)) {
         return Err(ledger::unknown(id));
     }
-    if !cx.caller.is_user() && (memory.decided.has_unread() || memory.decided.get(&()).is_some_and(|last| *last >= id)) {
-        return Err(Refusal::new(ErrorCode::UserOnly, "This is the user's to undo."));
-    }
+    is_theirs_to_undo(cx, id)?;
     // (its project came to where the same was said, or forgotten: `go_along`)
     if ends().next().is_none() {
         return Err(Refusal::new(ErrorCode::Gone, "This note isn't there any more, so nothing was undone. If another one says the same, have that forgotten."));
@@ -494,15 +517,21 @@ fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replace
 /// The ledger has this done, for whoever undoes a change of a note there.
 impl Handle<Memory> for MemoryUndo {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        about::<Self>(cx, Is::Shared, |sees| replaced(self.change, cx, sees).map(drop))
+        about::<Self>(cx, Is::Shared, |sees| timeline::forget::may_go_back(cx, sees, self.change).unwrap_or_else(|| replaced(self.change, cx, sees).map(drop)))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        if let Some(may) = timeline::forget::may_go_back(cx, &asked(cx), self.change) {
+            may?;
+            timeline::forget::goes_back(cx, self.change)?;
+            return Ok(Done {}.into());
+        }
         let Replaced { note: id, was, was_forgotten } = replaced(self.change, cx, &asked(cx))?.clone();
         let now = cx.model[Memory].notes.get(&id).cloned();
         match (was, now) {
             (Some(was), _) => {
                 // **A forgotten text comes back only so.** (If the note doesn't, this stays, too: the whole unit goes)
                 let was_forgotten = cx.model[Memory].forgotten.remove(&self.change).is_some();
+                timeline::forget::remembered(cx, self.change);
                 fits(cx.model, &id, &was)?;
                 writes(cx, "undone", &id, Some(was), Some(self.change), was_forgotten);
             }
@@ -517,7 +546,7 @@ impl Handle<Memory> for MemoryUndo {
 // ---- who writes it, and whose it is
 
 /// All that is said of a text's author. They don't say it themselves.
-fn by_whom(cx: &Cx<'_>, old: Option<&Note>) -> (Author, Vec<From>) {
+pub(super) fn by_whom(cx: &Cx<'_>, old: Option<&Note>) -> (Author, Vec<From>) {
     let mut chats = old.map(|old| old.chats.clone()).unwrap_or_default();
     let Caller::Agent { agent, role } = cx.caller else { return (Author { source: Source::User, agent: None, harness: None }, chats) };
     // (an agent that writes a job's note anew doesn't make it somebody else's)
@@ -544,7 +573,7 @@ fn whose_agent(cx: &Cx<'_>, sees: &Sees) -> Result<Owner, Refusal> {
         Those::These(_) => Refusal::new(ErrorCode::UserOnly, "You aren't in a project, so this would be nobody's note. Say it in your answer, and the user or Atlas can save it."),
     })
 }
-fn meant(cx: &Cx<'_>, owner: &NoteOwner) -> Result<Owner, Refusal> {
+pub(super) fn meant(cx: &Cx<'_>, owner: &NoteOwner) -> Result<Owner, Refusal> {
     match owner {
         NoteOwner::Everyone(_) => Ok(Owner::Everyone),
         NoteOwner::Project(OwnedByProject { project }) => {

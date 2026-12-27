@@ -13,7 +13,10 @@
 //! What the table can't know, the domains hold: which file it is, whose note, whether a skill is locked. The rules of
 //! v1 for that are listed with the part that owns each, in `tests/v1/refuses.txt`.
 
+mod grant;
 mod table;
+
+pub use grant::{GrantFacts, GrantPlace, GrantTaken};
 
 use crate::{
     agent::Confinement,
@@ -165,6 +168,10 @@ pub struct Row {
     pub act: Option<Act>,
     pub effect: Effect,
     pub asks: Asks,
+    /// Of agents only Atlas, whatever the others may handle.
+    pub atlas_only: bool,
+    /// On Strict no agent does it, whatever is set for the kind of act.
+    pub not_on_strict: bool,
     pub scripts: bool,
     /// What agents and scripts got from v1's `deckhand do`: on their own machine alone, and never the agent of a job.
     pub as_in_do: bool,
@@ -190,6 +197,7 @@ impl Row {
         // (what somebody asked for themselves they take back wherever the user may)
         matches!(self.agents, Agents::Itself if !self.users.elsewhere)
             || matches!(self.agents, Agents::May { control: Control::Deckhand, .. } | Agents::May { capability: Capability::Services, .. })
+            || matches!(self.agents, Agents::May { capability: Capability::Memory, .. } if !self.users.elsewhere)
             || matches!(self.act, Some(Act::WriteNote | Act::CurateNotes | Act::Customise))
             || self.as_in_do
     }
@@ -605,6 +613,9 @@ fn whatever_is_set(rights: &AgentRights, row: &Row, target: &Target) -> Result<(
         Is::Agent { muted: true, .. } if row.act == Some(Act::MessageAgent) => return Err(Refusal::new(ErrorCode::Muted, "The user muted this agent.")),
         _ => {}
     }
+    if row.atlas_only && rights.role != AgentRole::Atlas {
+        return Err(users_only("Only the user and Atlas do this."));
+    }
     if rights.role == AgentRole::Job {
         if row.as_in_do {
             return Err(users_only("A job's agent can't do this."));
@@ -757,7 +768,8 @@ fn by_its_rights(rights: &AgentRights, capability: Capability, control: Control,
         asked = true;
         under = (!waits).then_some((Liftable::Unattended, Level::Free));
     }
-    if target.is.atlas() && row.act == Some(Act::MessageAgent) && rights.level() == Level::Strict {
+    let is_to_atlas = target.is.atlas() && row.act == Some(Act::MessageAgent);
+    if (is_to_atlas || row.not_on_strict) && rights.level() == Level::Strict {
         under = Some((Liftable::NotPermitted, Level::Balanced));
     }
     if grant_waits {
@@ -814,7 +826,7 @@ const fn why_not(first: &(Liftable, SettingRef)) -> &'static str {
         (Liftable::Unattended, _) => "This needs the user's yes, and nobody watches a job.",
         (Liftable::NotPermitted, Some(PolicyChange::Capability(_))) => "Agents may not do this kind of work here.",
         (Liftable::NotPermitted, Some(PolicyChange::Control(_))) => "This is beyond what the agent may handle.",
-        (Liftable::NotPermitted, Some(PolicyChange::Preset(_))) => "On Strict, agents can't write to Atlas.",
+        (Liftable::NotPermitted, Some(PolicyChange::Preset(_))) => "On Strict, no agent can do this.",
         (Liftable::NotPermitted, Some(PolicyChange::Script(_))) => "Scripts may not make this kind of change here.",
         (Liftable::NotPermitted, _) => "Agents may not make this kind of change here.",
     }

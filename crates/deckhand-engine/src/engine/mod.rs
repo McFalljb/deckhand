@@ -156,6 +156,7 @@ pub struct Setup {
     pub large_view: usize,
     /// [`HOLDER_NEEDS`]. Only a test has less.
     pub holder_needs: Duration,
+    pub began_with: io::BeganWith,
 }
 
 /// The core can't go on: something that did a part of what it should broke off. The next one starts from the last commit.
@@ -308,6 +309,9 @@ impl Core {
                     Goes::Step { of, step, came, did, never_left } => self.go_on(of, &*step, came, did, never_left)?,
                 }
             }
+            if self.life.is_over() {
+                return Ok(());
+            }
             if !self.end_questions()? && !self.end_tokens()? && !self.let_apps_in()? {
                 return self.let_go_of_too_many();
             }
@@ -315,8 +319,10 @@ impl Core {
     }
     fn take(&mut self, event: Event) -> Ran {
         // Once it is stored that this core ends, it begins nothing any more. Whoever asks for something hears nothing, and asks the
-        // next one. What has happened counts still, and is told to whoever waits for it.
-        if self.ending.is_some() && matches!(event, Event::Opened { .. } | Event::Said { .. } | Event::Deadline) {
+        // next one. What has happened counts still, and is told to whoever waits for it: until its last turn is over (`Core::end`). From then
+        // on it only hears of its jobs, and `Life` has none go on but those for the end.
+        let is_too_late = matches!(event, Event::Opened { .. } | Event::Said { .. } | Event::OnDisk(_) | Event::Deadline);
+        if self.ending.is_some() && is_too_late || self.life.is_over() && !matches!(event, Event::Done { .. }) {
             return Ok(());
         }
         match event {
@@ -631,7 +637,8 @@ impl Core {
         match effect {
             Effect::Looks => return Ok(()),
             Effect::Acts if self.unsynced || self.model.owes() => self.pay(Lasts::PowerCut)?,
-            Effect::Writes if self.model.owes() => self.pay(Lasts::Crash)?,
+            // (nothing is stored after the end: that was tried in the last turn)
+            Effect::Writes if self.model.owes() && !self.life.is_over() => self.pay(Lasts::Crash)?,
             Effect::Writes | Effect::Acts => {}
         }
         self.life.acts(id);
@@ -642,7 +649,7 @@ impl Core {
     fn start_jobs(&mut self, pool: Pool) {
         while let Some(wait) = self.life.next_job(pool) {
             match self.may_leave(wait) {
-                Ok(()) => self.life.start(pool, self.io.now().mono, &mut *self.io),
+                Ok(()) => self.life.start(pool, wait, self.io.now().mono, &mut *self.io),
                 Err(why) => self.life.refused(wait, why),
             }
         }
@@ -952,28 +959,29 @@ impl Core {
         self.io.end_link(link, last);
     }
     fn answer(&mut self, request: &Living, answer: Final) {
-        let Asked { id, caller, .. } = &request.whole.asked;
-        if request.told {
-            self.numbered(*id, caller, |serial, needs| CoreMessage::Finished(Finished { id: *id, serial, needs, answer }));
-        } else {
-            self.say(*id, caller, |_| Said::Final(Finally { answer }));
-        }
+        let Asked { id, caller, command, .. } = &request.whole.asked;
+        let (id, instead) = (*id, requests::instead_of(command.name(), &answer));
+        let message = |serial, needs, answer| {
+            if request.told { CoreMessage::Finished(Finished { id, serial, needs, answer }) } else { CoreMessage::Result(ResultMessage { id, serial, needs, result: Said::Final(Finally { answer }) }) }
+        };
+        self.numbered(id, caller, |serial, needs| (message(serial, needs, answer), instead.map(|instead| message(serial, needs, instead))));
     }
     fn say(&mut self, id: RequestId, caller: &Caller, result: impl FnOnce(&See<'_>) -> Said) {
         let result = result(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) });
-        self.numbered(id, caller, |serial, needs| CoreMessage::Result(ResultMessage { id, serial, needs, result }));
+        self.numbered(id, caller, |serial, needs| (CoreMessage::Result(ResultMessage { id, serial, needs, result }), None));
     }
-    /// Sends an answer, and keeps it until the client says that it has it. `needs`: the view that shows what it speaks of.
-    /// While a client has no views, that is the next one it gets.
-    fn numbered(&mut self, id: RequestId, caller: &Caller, message: impl FnOnce(Count, ViewRev) -> CoreMessage) {
+    /// Sends an answer, and keeps it, or what is said instead of it, until the client says that it has it. `needs`: the view that shows
+    /// what it speaks of. While a client has no views, that is the next one it gets.
+    fn numbered(&mut self, id: RequestId, caller: &Caller, message: impl FnOnce(Count, ViewRev) -> (CoreMessage, Option<CoreMessage>)) {
         let link = self.model.engine.link_of(id.client);
         let shown = link.and_then(|link| self.shown.get(&link)).map(Shown::rev);
         let run = self.run();
         let Some(client) = self.clients.0.get_mut(&id.client) else { return };
         let needs = ViewRev { epoch: run, rev: shown.unwrap_or_else(|| crate::views::next(self.last_rev)) };
-        let message = message(client.next(), needs);
-        let message = write(&See { model: &self.model, who: caller, client: Some(ClientId(id.client)) }.message(message));
-        client.keep(id, &message);
+        let (message, instead) = message(client.next(), needs);
+        let see = See { model: &self.model, who: caller, client: Some(ClientId(id.client)) };
+        let (message, instead) = (write(&see.message(message)), instead.map(|instead| write(&see.message(instead))));
+        client.keep(id, instead.as_ref().unwrap_or(&message));
         if let Some(link) = link {
             self.send_bytes(link, message);
         }

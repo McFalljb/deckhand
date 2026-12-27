@@ -30,7 +30,8 @@ use std::{
 
 use deckhand_core_client::env::Env;
 use deckhand_editor::settings::FileRules;
-use deckhand_find::{Found, Guard, Places, Plan, Query, list, replace::keep_put_in, score, search};
+use deckhand_find::{Account, Agent, Found, Guard, Places, Plan, Query, list, replace::keep_put_in, score, search};
+use deckhand_protocol::view::AccountRow;
 use deckhand_shell::Finds;
 use gpui_kit::{App, Entity};
 use serde::Deserialize;
@@ -67,42 +68,76 @@ struct Wanted {
     most: usize,
 }
 
-/// The folders of the Claude and Codex accounts the user added, as State has them, and whether each was
-/// taken from the list again.
-static ACCOUNTS: Mutex<Accounts> = Mutex::new([Vec::new(), Vec::new()]);
-pub type Accounts = [Vec<(PathBuf, bool)>; 2];
+/// The folders of the accounts that the user added, of Claude, Codex and Antigravity, and whether each was taken from the list
+/// since: its sign-in can still be there.
+type Accounts = [Vec<(PathBuf, bool)>; 3];
+const NO_ACCOUNTS: Accounts = [Vec::new(), Vec::new(), Vec::new()];
+#[cfg(not(test))]
+static ACCOUNTS: Mutex<Accounts> = Mutex::new(NO_ACCOUNTS);
+// (each test has a thread and a user of its own)
+#[cfg(test)]
+thread_local!(static ACCOUNTS: Mutex<Accounts> = const { Mutex::new(NO_ACCOUNTS) });
 
-pub fn know_accounts(accounts: Accounts) {
-    *ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()) = accounts;
+fn accounts<T>(of: impl FnOnce(&mut Accounts) -> T) -> T {
+    let of = |accounts: &Mutex<Accounts>| of(&mut accounts.lock().unwrap_or_else(|broken| broken.into_inner()));
+    #[cfg(test)]
+    {
+        ACCOUNTS.with(of)
+    }
+    #[cfg(not(test))]
+    {
+        of(&ACCOUNTS)
+    }
 }
 
-/// The Antigravity accounts', and those that were (`agy_accounts_file`, src/core/agy_accounts.odin).
+/// These are the user's accounts now.
+pub fn know_accounts(rows: &[AccountRow]) {
+    accounts(|known| listed(known, rows));
+}
+
+fn listed(known: &mut Accounts, rows: &[AccountRow]) {
+    for (known, harness) in known.iter_mut().zip(["claude", "codex", "antigravity"]) {
+        let now = rows.iter().filter(|row| row.harness.as_str() == harness).filter_map(|row| Some(PathBuf::from(row.folder.as_ref()?.get().as_str())));
+        known.iter_mut().for_each(|(_, removed)| *removed = true);
+        for dir in now {
+            known.retain(|(known, _)| *known != dir);
+            known.push((dir, false));
+        }
+    }
+}
+
+/// Antigravity's accounts and those that were, by the list that Deckhand and Pi share (`deckhand_files::accounts`). The core's views
+/// don't have the second ones, and a window that has just started has seen neither.
 fn antigravity_accounts(data: &Path) -> Vec<(PathBuf, bool)> {
     let list: Value = std::fs::read(data.join("antigravity/accounts.json")).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
-    let rows = |name: &str| list[name].as_array().cloned().unwrap_or_default().into_iter();
-    let dir = |said: &Value, removed| said.as_str().map(|dir| (dir.into(), removed));
-    rows("accounts").filter_map(|account| dir(&account["dir"], false)).chain(rows("removedDirs").filter_map(|folder| dir(&folder, true))).collect()
+    let rows = |name: &str| list[name].as_array().into_iter().flatten();
+    let of = |folder: &Value, removed| folder.as_str().map(|folder| (folder.into(), removed));
+    rows("accounts").filter_map(|account| of(&account["dir"], false)).chain(rows("removedDirs").filter_map(|folder| of(folder, true))).collect()
 }
 
 /// What is never shown. It is made anew each time: an account may have come since.
 pub fn guard() -> Guard {
     // (a test has no user, and does not look at this one's files)
     let (env, data) = if cfg!(test) { (Env::fixed(true, &[("HOME", "/nobody")]), "/nobody/data".into()) } else { (Env::process(TEST_HOOKS), user_data_dir().unwrap_or_default()) };
-    guard_of(&env, data, ACCOUNTS.lock().unwrap_or_else(|broken| broken.into_inner()).clone())
+    guard_of(&env, data, accounts(|known| known.clone()))
 }
 
-pub fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts]: Accounts) -> Guard {
+fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts, mut antigravity_accounts]: Accounts) -> Guard {
+    let place = |said: Option<String>| said.map(PathBuf::from);
+    let home = place(env.get("HOME"));
+    let run = if cfg!(target_os = "linux") { home.as_ref().map(|home| home.join(".local/state/deckhand/run")) } else { Some(data.join("run")) };
+    antigravity_accounts.extend(self::antigravity_accounts(&data));
+    let accounts = [(Agent::Claude, claude_accounts), (Agent::Codex, codex_accounts), (Agent::Antigravity, antigravity_accounts)];
     Guard::new(&Places {
-        home: env.get("HOME"),
-        pi: env.get("PI_CODING_AGENT_DIR"),
-        claude: env.get("CLAUDE_CONFIG_DIR"),
-        codex: env.get("CODEX_HOME"),
-        copilot: env.get("COPILOT_HOME"),
-        config: env.get("XDG_CONFIG_HOME"),
-        antigravity_accounts: antigravity_accounts(&data),
+        home,
+        pi: place(env.get("PI_CODING_AGENT_DIR")),
+        claude: place(env.get("CLAUDE_CONFIG_DIR")),
+        codex: place(env.get("CODEX_HOME")),
+        copilot: place(env.get("COPILOT_HOME")),
+        config: place(env.get("XDG_CONFIG_HOME")),
         data,
-        claude_accounts,
-        codex_accounts,
+        run,
+        accounts: accounts.into_iter().flat_map(|(agent, dirs)| dirs.into_iter().map(move |(dir, removed)| Account { agent, dir, removed })).collect(),
     })
 }
 
@@ -342,5 +377,88 @@ mod tests {
         // the folder's part of a match is not the name's
         assert_eq!(found("src/ma")[0]["at"], json!([[0, 2]]));
         assert!(found("zzz").is_empty());
+    }
+
+    // Deckhand has just started, and no view has come: an account that was taken from the list long ago is in the list's file alone.
+    #[cfg(unix)] // (elsewhere the guard hides every file)
+    #[test]
+    fn a_former_accounts_sign_in_is_withheld_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (data, project) = (root.join("data"), root.join("project"));
+        for dir in [&project, &data.join("antigravity")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let other_name = |folder: &str| {
+            let sign_in = root.join(folder).join("antigravity-acp/acp_token.json");
+            std::fs::create_dir_all(sign_in.parent().unwrap()).unwrap();
+            std::fs::write(&sign_in, "made up").unwrap();
+            std::fs::hard_link(sign_in, project.join(format!("{folder}.txt"))).unwrap();
+            project.join(format!("{folder}.txt"))
+        };
+        let (removed, listed, nobodys) = (other_name("removed"), other_name("listed"), other_name("nobodys"));
+        let list = json!({ "accounts": [{ "name": "work", "dir": root.join("listed") }, { "name": "default" }], "removedDirs": [root.join("removed"), 3] });
+        let withheld = || {
+            let guard = guard_of(&Env::fixed(false, &[("HOME", root.join("me").to_str().unwrap())]), data.clone(), Accounts::default());
+            [&removed, &listed, &nobodys].map(|file| guard.withholds(file))
+        };
+        assert_eq!(withheld(), [false; 3], "there is no list");
+        std::fs::write(data.join("antigravity/accounts.json"), list.to_string()).unwrap();
+        assert_eq!(withheld(), [true, true, false]);
+    }
+
+    // Everything the core keeps from being read, told as the window is told of it: by the environment and by its views.
+    #[cfg(unix)] // (elsewhere the guard hides every file, and AccountRow.folder requires a Unix HostPath)
+    #[test]
+    fn the_sign_ins_the_core_guards_are_never_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        // (never `paths::data_dir`: that is this user's own, whatever HOME says)
+        let (home, away, data) = (root.join("me"), root.join("away"), root.join("data"));
+        let env = Env::fixed(false, &[("HOME", home.to_str().unwrap()), ("PI_CODING_AGENT_DIR", "~"), ("COPILOT_HOME", home.to_str().unwrap())]);
+        // (under a name that says nothing, a sign-in is known by the file it is)
+        let sign_ins = [
+            home.join("oauth.json"),
+            home.join("mcp-auth.json"),
+            home.join("cursor-sdk-1.json"),
+            home.join("intercom/anything"),
+            home.join("config.json"),
+            home.join("providers.json"),
+            home.join("mcp-secrets/a"),
+            data.join("web_push_vapid.json"),
+            away.join("agy/antigravity-acp/acp_token.json"),
+            away.join("agy-was/antigravity-acp/acp_token.json"),
+            away.join("claude-was/.credentials.json"),
+            away.join("codex-was/auth.json"),
+        ];
+        let hidden = [data.join("antigravity/profiles/new/GEMINI.md"), away.join("codex-had/sessions/a.jsonl"), away.join("agy-had/brain/a.md")];
+        // (a folder that is no account any more and has nothing of one is the user's again)
+        let shown = [home.join("code/config.json"), away.join("agy-back/a.md"), away.join("claude-back/a.md"), away.join("codex-back/a.md")];
+        for (n, file) in sign_ins.iter().chain(&hidden).chain(&shown).chain([&away.join("agy-had/antigravity/installation_id")]).enumerate() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "made up").unwrap();
+            std::fs::hard_link(file, root.join(format!("{n}.txt"))).unwrap();
+        }
+        let rows = |names: &[(&str, &str)]| -> Vec<AccountRow> {
+            let row = |(harness, name): &(&str, &str)| json!({ "harness": harness, "account": name, "is_default": false, "can_remove": true, "folder": away.join(name) });
+            names.iter().map(|name| serde_json::from_value(row(name)).unwrap()).collect()
+        };
+        let gone = ["agy-was", "agy-had", "agy-back"]
+            .map(|name| ("antigravity", name))
+            .into_iter()
+            .chain([("claude", "claude-was"), ("claude", "claude-back")])
+            .chain(["codex-was", "codex-had", "codex-back"].map(|name| ("codex", name)));
+        let mut accounts = Accounts::default();
+        listed(&mut accounts, &rows(&gone.collect::<Vec<_>>()));
+        listed(&mut accounts, &rows(&[("antigravity", "agy")]));
+        let guard = guard_of(&env, data, accounts);
+        let known = |n: usize| guard.withholds(&root.join(format!("{n}.txt")));
+        for (n, file) in sign_ins.iter().enumerate() {
+            assert!(known(n) && guard.hides(file), "{}", file.display());
+        }
+        assert!(sign_ins.iter().all(|file| guard.withholds(file)) && (sign_ins.len()..sign_ins.len() + hidden.len()).all(|n| !known(n)));
+        for (file, hides) in hidden.iter().map(|file| (file, true)).chain(shown.iter().map(|file| (file, false))) {
+            assert_eq!(guard.withholds(file), hides, "{}", file.display());
+        }
     }
 }

@@ -431,6 +431,26 @@ fn a_project_that_somebody_else_added_shows_in_the_window() {
 }
 
 #[test]
+fn a_core_that_has_ended_looks_at_nothing_any_more() {
+    let mut desk = Desk::new();
+    files(&desk).put("/w/site/a.txt", "");
+    projects(&mut desk, ["/w/site"]);
+    looks(&mut desk);
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::FileTree]);
+    lists(&mut desk);
+    desk.turn(Event::OnDisk(Where::Anywhere));
+    desk.core.end(crate::engine::ends::Ending::Quit);
+    let before = desk.there.0.borrow().trail.len();
+    // (what was begun before that ends, and nobody makes anything of it)
+    files(&desk).put("/w/site/b.txt", "");
+    lists(&mut desk);
+    desk.turn(Event::OnDisk(Where::Anywhere));
+    desk.turn(Event::Deadline);
+    assert!(!desk.is_at_work("Lists"));
+    assert_eq!(desk.there.0.borrow().trail[before..], [""; 0]);
+}
+#[test]
 fn our_own_change_is_visible_even_when_the_watch_says_nothing() {
     let mut desk = Desk::new();
     let disk = files(&desk);

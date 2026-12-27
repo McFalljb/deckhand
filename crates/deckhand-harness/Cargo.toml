@@ -39,3 +39,4 @@ deckhand-terminal = { workspace = true, features = ["testing"] }
 deckhand-workspace = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true

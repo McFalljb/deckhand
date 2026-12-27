@@ -377,7 +377,9 @@ fn has_not_ended(pid: libc::pid_t) -> bool {
     // SAFETY: a zeroed siginfo_t is a valid out value, and pid is our child.
     unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
-        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 && info.si_pid() == 0
+        let known = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0;
+        // (macOS tells of one that is only stopped, too, though it isn't asked)
+        known && ![libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED].contains(&info.si_code)
     }
 }
 
@@ -395,4 +397,44 @@ pub fn ssh_command(folder: &Path) -> Option<String> {
     let program = |path: String| format!("'{}'", path.replace('\'', r"'\''"));
     let ssh = some(std::env::var("GIT_SSH_COMMAND")).or_else(|| own("core.sshCommand")).or_else(|| some(std::env::var("GIT_SSH")).map(program)).unwrap_or_else(|| "ssh".into());
     Some(format!("{ssh} -o BatchMode=yes"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Whatever becomes of the test, it is ended.
+    struct Runs(Child);
+    impl Drop for Runs {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn one_that_is_only_stopped_has_not_ended() {
+        let mut cat = Runs(Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        let pid = cat.0.id() as libc::pid_t;
+        assert!(has_not_ended(pid));
+        // SAFETY: it is our child, and not waited for; a zeroed siginfo_t is a valid out value.
+        unsafe {
+            libc::kill(pid, libc::SIGSTOP);
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            assert_eq!(libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WSTOPPED | libc::WNOWAIT), 0);
+            assert_eq!(info.si_code, libc::CLD_STOPPED);
+        }
+        assert!(has_not_ended(pid), "it goes on when somebody lets it");
+        // SAFETY: as above.
+        unsafe { libc::kill(pid, libc::SIGCONT) };
+        drop(cat.0.stdin.take());
+        // (its end of the pipe closes as it ends)
+        cat.0.stdout.take().unwrap().read_to_end(&mut Vec::new()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while has_not_ended(pid) {
+            assert!(Instant::now() < until, "it has ended, and nobody notices");
+            std::thread::yield_now();
+        }
+        assert_eq!(cat.0.wait().unwrap().code(), Some(0), "it still waited to be reaped");
+    }
 }

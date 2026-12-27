@@ -121,6 +121,29 @@ pub fn part(links: &Links, holder: Option<&holder::Link>, until: Instant) -> Res
     Ok(())
 }
 
+/// What terminals show is kept for the next core, in a time of its own (`limits::SCREENS_WAIT`). Meanwhile everybody reads their last words.
+/// Before each thing that is heard the core looks whether that time is over: whatever goes on ending makes it no longer.
+fn keeps_screens(core: &mut Core, links: &Links, around: &mut Around) -> Result<(), String> {
+    links.part();
+    let mut has_more = false;
+    while let Some(until) = core.keeps_screens() {
+        links.have_parted();
+        wait(links, around.holder.as_ref(), Some(if has_more { Duration::ZERO } else { until.since((around.now)()) }))?;
+        if (around.now)() >= until {
+            break;
+        }
+        links.hear(false);
+        while links.next().is_some() {}
+        around.holder.iter().for_each(|holder| holder.hear(true));
+        let event = (around.ended)();
+        has_more = event.is_some();
+        if let Some(event) = event {
+            core.turn(event).map_err(|Broken| "a part of Deckhand broke off at its end".to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// The end of every core that ends as it should, also of one that never began. It began then, and once this is over nothing more
 /// is said to anybody. Whoever knows of a holder has said how it leaves ([`holder::Link::leave`]).
 fn leaves(links: &Links, holder: Option<&holder::Link>, began: Instant) -> Result<End, String> {
@@ -219,6 +242,7 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
             if let Some(holder) = &around.holder {
                 holder.leave(how.leave(), Some(how == Ending::Successor || core.keeps_sessions()));
             }
+            keeps_screens(&mut core, &links, &mut around)?;
         }
         lived
     };

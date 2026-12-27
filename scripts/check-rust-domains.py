@@ -36,7 +36,7 @@ PACKAGES = {it.parent.name.replace("-", "_"): it.parent.name.removeprefix("deckh
 PURE = ["deckhand_protocol", "deckhand_holder_wire", "deckhand_syntax"]
 PURE += ["deckhand_files::parsers", "deckhand_files::transcript", "deckhand_files::save::Saved", "deckhand_files::save::Why"]
 PURE += ["deckhand_files::save::is_left_of", "deckhand_files::save::before_left_of"]  # they look at a name
-PURE += ["deckhand_files::secrets"]
+PURE += ["deckhand_files::secrets", "deckhand_files::sqlite::rows::FAR"]  # (the second is the beginning of a name)
 PURE += ["deckhand_files::acts"]  # they work on the disk that somebody gives them, and none is in there
 # What goes into the memory's index and comes out of it. (Not the module: that opens files.)
 PURE += [f"deckhand_files::sqlite::memory::{name}" for name in """

@@ -13,7 +13,7 @@ use std::{
         unix::fs::{PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, ExitCode, Stdio},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,11 +26,12 @@ use std::{
 use deckhand_core::{
     engine::{
         HOLDER_NEEDS, Setup,
-        io::{Chance, Clock, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch},
+        io::{BeganWith, Chance, Clock, Event, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch, Where},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
 };
+use deckhand_files::sqlite::rows::FAR;
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
     frame::measure,
@@ -54,8 +55,9 @@ use deckhand_protocol::{
     version::{PROTOCOL, Release},
 };
 use deckhand_serve::{
+    command::{Wish, obey},
     holder::{self, Looks, There},
-    launch::system::{WAITS, Waits},
+    launch::system::{Manager, System, WAITS, Waits},
     link::{Around, ByteStream, Door, End, Links, Parts, serve, the_lock},
 };
 use serde_json::{Value, json};
@@ -70,6 +72,10 @@ static BEGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// of its own.)
 static AHEAD: AtomicU64 = AtomicU64::new(0);
 static A_LOOK: AtomicU64 = AtomicU64::new(0);
+/// The drive never finishes what it reads back. From the first such job on workers have news without an end.
+static HANGS: AtomicBool = AtomicBool::new(false);
+static IS_AT_IT: AtomicBool = AtomicBool::new(false);
+static NEWS: AtomicU64 = AtomicU64::new(0);
 fn mono() -> Moment {
     Moment(BEGIN.elapsed().as_nanos() as u64).after(Duration::from_millis(AHEAD.fetch_add(A_LOOK.load(Ordering::SeqCst), Ordering::SeqCst)))
 }
@@ -83,6 +89,8 @@ struct World {
     rows: Arc<Mutex<Rows>>,
     revision: u64,
     notes: Arc<Mutex<Vec<String>>>,
+    /// What there is no drive for.
+    refused: mpsc::Sender<Slot>,
 }
 impl Clock for World {
     fn now(&self) -> Now {
@@ -98,8 +106,12 @@ impl Chance for World {
 }
 impl Storage for World {
     fn load(&mut self) -> Result<Found, String> {
-        let rows = self.rows.lock().unwrap().iter().map(|((table, key), row)| Stored { table: table.clone(), key: key.clone(), row: row.clone() }).collect();
+        let rows =
+            self.rows.lock().unwrap().iter().filter(|((table, _), _)| !table.starts_with(FAR)).map(|((table, key), row)| Stored { table: table.clone(), key: key.clone(), row: row.clone() }).collect();
         Ok(Found { rows, ..Found::default() })
+    }
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
+        Ok(self.rows.lock().unwrap().get(&(table.into(), key.into())).cloned())
     }
     fn commit(&mut self, changes: &[Change], _: Lasts) -> Result<u64, Refusal> {
         let mut rows = self.rows.lock().unwrap();
@@ -150,7 +162,15 @@ impl Holder for World {
     }
 }
 impl Process for World {
-    fn start(&mut self, _: Slot, job: Box<dyn Job>) {
+    fn start(&mut self, slot: Slot, job: Box<dyn Job>) {
+        if HANGS.load(Ordering::SeqCst) && format!("{job:?}").starts_with("AtDrive(ReadBack") {
+            return IS_AT_IT.store(true, Ordering::SeqCst);
+        }
+        // (the screens that a core before this one has kept)
+        if format!("{job:?}").starts_with("AtDrive(") {
+            self.refused.send(slot).unwrap();
+            return self.links.waker().wake();
+        }
         // (at its start a core looks for copies of unsaved text. Here nobody answers it, which holds nobody up)
         assert!(format!("{job:?}").starts_with("Scans("), "nothing here has work to do: {job:?}");
     }
@@ -245,10 +265,19 @@ impl Home {
             begun(links);
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
-            let (ended, lasts) = (Box::new(|| None), self.lasts.clone());
+            let (refused, slots) = mpsc::channel();
+            let no = || Err(Refusal::new(ErrorCode::Internal, "There is no drive here."));
+            let ended = Box::new(move || {
+                if IS_AT_IT.load(Ordering::SeqCst) {
+                    assert!(NEWS.fetch_add(1, Ordering::SeqCst) < 100_000, "it hears of them for ever");
+                    return Some(Event::OnDisk(Where::Anywhere));
+                }
+                slots.try_recv().ok().map(|slot| Event::Done { slot, made: no() })
+            });
+            let lasts = self.lasts.clone();
             let holder = self.holder.clone().map(|looks| holder::Link::new(looks, links, None, Waits { goodbye: Duration::from_millis(500), ..WAITS }));
             Ok(Parts {
-                io: Box::new(World { links: links.clone(), holder: holder.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone() }),
+                io: Box::new(World { links: links.clone(), holder: holder.clone(), rows: self.rows.clone(), revision: 0, notes: self.notes.clone(), refused }),
                 setup: Box::new(move |window| Setup {
                     home: Place::new("/home/ada").unwrap(),
                     data: Place::new("/home/ada/.local/share/deckhand").unwrap(),
@@ -269,6 +298,7 @@ impl Home {
                     window,
                     large_view: FRAME_BYTES_MAX as usize,
                     holder_needs: HOLDER_NEEDS,
+                    began_with: BeganWith::default(),
                 }),
                 around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder },
                 last: Box::new(move |within| {
@@ -556,6 +586,14 @@ fn played() {
                 Box::new(move || is_over.load(Ordering::SeqCst)),
             );
             assert_eq!(ended, Ok(End::Over));
+        }
+        // The program itself: `Program`.
+        "program" => {
+            let account = places::Account { home: path("home"), name: "ada".into(), shell: path("shell") };
+            // (none of the system's own programs is asked for anything)
+            let system = System { account: Some(account), manager: Manager::Launchd { launchctl: "/nowhere".into() }, ..System::here() };
+            let end = obey(&Wish::Serve { goes_on: false, run: path("run"), data: path("data") }, &system);
+            std::process::exit([0, 3].into_iter().find(|code| end == ExitCode::from(*code)).unwrap_or(1).into());
         }
         other => panic!("{other}"),
     }
@@ -1152,26 +1190,16 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
     rustix::net::sockopt::set_socket_send_buffer_size(&there, 64 << 10).unwrap();
     let (unread, here, mut there) = (here.try_clone().unwrap(), Mutex::new(Some(here)), File::from(there));
     home.holder = Some(Arc::new(move |_, _| Ok(here.lock().unwrap().take().map(|link| There { link, who: ProcessId { pid: 1, started: 1 }, child: None }))));
-    let (mut list, mut out, mut more) = (vec![], vec![], vec![]);
-    ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }.put(&mut list).unwrap();
-    ToCore::Holder(HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }).put(&mut list).unwrap();
+    let (list, mut out, mut more) = (a_list(&home, ALL), vec![], vec![]);
     for n in 1..=ALL {
-        let runs = json!({ "Runs": { "pid": 1000, "started": n } });
-        let start = json!({ "owner": { "Tab": format!("tab_{n}") }, "how": runs, "holder": Instance([1; 16]), "boot": "one", "token": null });
-        let child = ("probe".into(), format!("\"child.{n}\"")); // (who has it, in a build with that part)
-        home.rows.lock().unwrap().extend([(("starts".into(), serde_json::to_string(&key(n)).unwrap()), start.to_string()), (child, format!("\"{n}\""))]);
-        let record = json!({ "label": "", "process": "running", "program": { "pid": 1000, "born": n }, "input": { "state": "open", "accepted": 0, "written": 0 },
-            "output_base": 0, "age_ms": 0, "size": { "columns": 80, "rows": 24, "width": 0, "height": 0 } });
-        ToCore::Child { key: key(n), kind: deckhand_holder_wire::launch::Kind::Terminal, record: serde_json::from_value(record).unwrap() }.put(&mut list).unwrap();
         let bytes = format!("\x1b[?3001$p{}\x1b[?3002$p", "x".repeat(300));
         ToCore::Output { key: key(n), piece: Piece { offset: 0, bytes: bytes.as_bytes() } }.put(&mut out).unwrap();
         ToCore::Output { key: key(n), piece: Piece { offset: bytes.len() as u64, bytes: b"more" } }.put(&mut more).unwrap();
     }
-    ToCore::Listed.put(&mut list).unwrap();
     there.write_all(&list).unwrap();
 
-    // Each round begins with this: the holder does what it can do just then.
-    there.write_all(&out).unwrap();
+    // Each round begins with this: the holder does what it can do just then. It says nothing before it was asked for all of them.
+    let mut asked = 0;
     let (mut waiting, mut read, mut answers, mut rounds) = (0, vec![], BTreeMap::<_, Vec<u8>>::new(), 0);
     let round = move || {
         A_LOOK.store(4, Ordering::SeqCst);
@@ -1181,8 +1209,15 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
         _ = there.read_to_end(&mut read);
         while let Some(count) = read.get(..HEADER_BYTES).map(|header| measure(header).unwrap()).filter(|count| read.len() >= *count) {
             let frame: Vec<_> = read.drain(..count).collect();
-            if let Ok(ToHolder::Input { key, piece }) = ToHolder::read(&deckhand_holder_wire::frame::Frame::parse(&frame, false).unwrap()) {
-                answers.entry(key).or_default().extend(piece.bytes);
+            match ToHolder::read(&deckhand_holder_wire::frame::Frame::parse(&frame, false).unwrap()) {
+                Ok(ToHolder::Input { key, piece }) => answers.entry(key).or_default().extend(piece.bytes),
+                Ok(ToHolder::Confirm { offset: 0, .. }) => {
+                    asked += 1;
+                    if asked == ALL {
+                        there.write_all(&out).unwrap();
+                    }
+                }
+                _ => {}
             }
         }
         assert!(answers.len() - before <= 1, "{} were heard in one round", answers.len() - before);
@@ -1196,6 +1231,40 @@ fn a_round_hears_the_holder_for_its_time_and_reads_on_when_that_is_done() {
     };
     let round = std::cell::RefCell::new(round);
     assert_eq!(home.lives(|_| {}, Box::new(move || (round.borrow_mut())())), Ok(End::Over));
+}
+
+/// At its end a core waits 2 s for the pictures of its terminals. Whatever else goes on beside that makes it no longer.
+#[test]
+fn news_without_an_end_make_the_end_of_a_core_no_longer() {
+    let mut home = Home::new();
+    let (here, there) = sock::pair().unwrap();
+    let (here, mut there) = (Mutex::new(Some(here)), File::from(there));
+    home.holder = Some(Arc::new(move |_, _| Ok(here.lock().unwrap().take().map(|link| There { link, who: ProcessId { pid: 1, started: 1 }, child: None }))));
+    let list = a_list(&home, 1);
+    there.write_all(&list).unwrap();
+    HANGS.store(true, Ordering::SeqCst);
+    A_LOOK.store(1, Ordering::SeqCst);
+    assert_eq!(home.lives(|_| {}, Box::new(|| IS_AT_IT.load(Ordering::SeqCst))), Ok(End::Over));
+    let heard = NEWS.load(Ordering::SeqCst);
+    assert!((100..=2_000 + 64).contains(&heard), "{heard} times 1 ms, and one round before that");
+}
+/// What a holder says first: it runs so many programs in terminals, and this core knows them.
+fn a_list(home: &Home, count: u64) -> Vec<u8> {
+    let mut list = vec![];
+    ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" }.put(&mut list).unwrap();
+    ToCore::Holder(HolderRecord { pid: 1, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true }).put(&mut list).unwrap();
+    for n in 1..=count {
+        let key = ChildKey::new(n).unwrap();
+        let runs = json!({ "Runs": { "pid": 1000, "started": n } });
+        let start = json!({ "owner": { "Tab": format!("tab_{n}") }, "how": runs, "holder": Instance([1; 16]), "boot": "one", "token": null });
+        let child = ("probe".into(), format!("\"child.{n}\"")); // (who has it, in a build with that part)
+        home.rows.lock().unwrap().extend([(("starts".into(), serde_json::to_string(&key).unwrap()), start.to_string()), (child, format!("\"{n}\""))]);
+        let record = json!({ "label": "", "process": "running", "program": { "pid": 1000, "born": n }, "input": { "state": "open", "accepted": 0, "written": 0 },
+            "output_base": 0, "age_ms": 0, "size": { "columns": 80, "rows": 24, "width": 0, "height": 0 } });
+        ToCore::Child { key, kind: deckhand_holder_wire::launch::Kind::Terminal, record: serde_json::from_value(record).unwrap() }.put(&mut list).unwrap();
+    }
+    ToCore::Listed.put(&mut list).unwrap();
+    list
 }
 
 // ---- its folder
@@ -1367,26 +1436,22 @@ fn of_two_that_start_at_once_one_serves_whole() {
 
 // ---- the program
 
-/// The released program, as it is, for a place of the test's. (Only it reads who this user is. It touches nothing of theirs.)
+/// The program as it is released, but for who its user is: the released one reads that from the system, and a core asks its user's login
+/// shell for their environment. So it would run the shell of whoever runs this test, with all that is in their files. This user has a
+/// folder of the test's, and a shell that says where it was asked and ends. (`played` is it, which ends by itself, too.)
 struct Program(Child);
 impl Program {
-    #[expect(clippy::disallowed_methods, reason = "a test may fork, and only so the program can have an alarm")]
     fn with_log(home: &Home, log: Stdio) -> Self {
-        // (from a place without a session holder beside it: it would ask the user's own system to start that)
-        let program = home.root.path().join(places::CORE);
-        if !program.exists() {
-            fs::copy(env!("CARGO_BIN_EXE_deckhand-core-serve"), &program).unwrap();
+        let [its, shell] = ["home", "shell"].map(|name| home.root.path().join(name));
+        if !shell.exists() {
+            fs::create_dir(&its).unwrap();
+            fs::write(&shell, "#!/bin/sh\npwd >> asked\n").unwrap();
+            fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let mut command = Command::new(program);
-        command.arg("serve").arg("--run").arg(&home.run).arg("--data").arg(&home.data).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
-        // SAFETY: a system call without conditions. If this test is killed, the core ends all the same.
-        unsafe {
-            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
-                libc::alarm(300);
-                Ok(())
-            })
-        };
-        Self(command.spawn().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        let mut child = command.args(["--exact", "hello::played", "--nocapture"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log).spawn().unwrap();
+        writeln!(child.stdin.take().unwrap(), "{}", json!({ "is": "program", "run": home.run, "data": home.data, "home": its, "shell": shell })).unwrap();
+        Self(child)
     }
     fn new(home: &Home) -> Self {
         Self::with_log(home, Stdio::piped())
@@ -1433,6 +1498,14 @@ fn the_program_serves_and_goes_on_after_it_was_killed() {
 
     let mut core = Program::new(&home);
     core.serves(&home);
+    // (the shell of the user that it was given, in their own folder, and nobody else's)
+    let (its, begin) = (home.root.path().join("home"), Instant::now());
+    let asked = || fs::read_to_string(its.join("asked")).unwrap_or_default();
+    while !asked().contains('\n') {
+        assert!(begin.elapsed() < Duration::from_secs(5), "it never asks its user's shell");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(asked().lines().next(), its.to_str());
     let of_window = home.window_token();
     let mut client = Client::at(&home, true);
     let first = client.hello(program(&token)).unwrap();

@@ -41,6 +41,9 @@ use std::{
 /// `core.db`. **There is never a second step:** a core that came before this one opens the same store, and it knows only the
 /// steps of its own time. What is in a row can grow.
 const SCHEMA: Schema = Schema { id: 0x4468_636f, steps: &[STEP] };
+/// What the names of tables begin with whose rows nobody gets at the start, for there can be millions of them. Whoever wants one asks for it:
+/// [`Rows::row`].
+pub const FAR: &str = "far/";
 /// The newest step that this program knows. A core that knows another one can't be gone back to.
 pub const STEPS: usize = SCHEMA.steps.len();
 
@@ -88,11 +91,12 @@ pub struct Rows {
 }
 
 impl Rows {
-    /// Opens the store, and makes it if there is none, and gives all its rows: each its table, its key and its text, by table and
-    /// key. `start`: this start of the machine, by a name that no other one has.
+    /// Opens the store, and makes it if there is none, and gives all its rows but those that are [`FAR`]: each its table, its key and its
+    /// text, by table and key. `start`: this start of the machine, by a name that no other one has.
     ///
     /// A store that is there is opened on a full disk, too. One that can't be read as a whole is refused, and keeps every byte,
-    /// its log too. It never counts as none. So all of it is read before the first byte is written.
+    /// its log too. It never counts as none. So all that it gives is read before the first byte is written. (That one of the others can't be
+    /// read, whoever asks for it hears.)
     ///
     /// **Whoever calls this has the folder to itself.** Two that open an empty one at once would make their stores in the same
     /// place, and one of them could give its name to what the other has only begun. The core has the lock on its folder before
@@ -150,13 +154,14 @@ impl Rows {
     }
 
     fn load(connection: &Connection) -> rusqlite::Result<Vec<[String; 3]>> {
-        let mut rows = connection.prepare(r#"SELECT "table", key, row FROM rows"#)?;
+        // (`0` is the letter behind `/`. In two parts, so that it goes past those between and looks at none)
+        let mut rows = connection.prepare(r#"SELECT "table", key, row FROM rows WHERE "table" < 'far/' UNION ALL SELECT "table", key, row FROM rows WHERE "table" >= 'far0'"#)?;
         rows.query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?.collect()
     }
 
-    /// The text of one row.
+    /// The text of one row, as the last commit has it.
     pub fn row(&self, table: &str, key: &str) -> rusqlite::Result<Option<String>> {
-        self.connection.query_row(r#"SELECT row FROM rows WHERE "table" = ?1 AND key = ?2"#, [table, key], |row| row.get(0)).optional()
+        self.connection.prepare_cached(r#"SELECT row FROM rows WHERE "table" = ?1 AND key = ?2"#)?.query_row([table, key], |row| row.get(0)).optional()
     }
 
     /// Does all of these, or none, and says the new revision. After an error the store is as it was, also for the next program.

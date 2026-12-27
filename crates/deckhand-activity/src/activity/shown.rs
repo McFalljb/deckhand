@@ -25,7 +25,7 @@ use deckhand_protocol::{
     news::Is as HowFar,
     policy::Reach,
     table::Table,
-    text::Line,
+    text::{HarnessId, Line},
 };
 
 use super::{
@@ -117,12 +117,15 @@ fn how_far(see: &See<'_>, own: Option<AgentId>, agent: AgentId) -> Reach {
 pub(super) fn project_of(model: &Model, agent: AgentId) -> Option<ProjectId> {
     policy::origin(model, &agent).and_then(|origin| origin.project)
 }
+/// Its harness, and the folder of its account unless it has the one that everybody has. By these two it is told whose it is.
+pub fn account_of(model: &Model, agent: AgentId) -> Option<(&HarnessId, Option<&Place>)> {
+    let its = &model[Activity];
+    Some((its.doing.get(&agent)?.activity.harness(), its.agents.get(&agent)?.known.account.as_ref().map(|account| &account.folder)))
+}
 /// Of the caller's harness, on another account. Somebody of whom nobody knows the account sees none.
 fn is_of_another_account(see: &See<'_>, agent: AgentId) -> bool {
-    let its = &see.model[Activity];
-    let of = |agent| Some((its.doing.get(&agent)?.activity.harness(), its.agents.get(&agent)?.known.account.as_ref().map(|account| &account.folder)));
     let Some(own) = itself(see.who) else { return false };
-    match (of(own), of(agent)) {
+    match (account_of(see.model, own), account_of(see.model, agent)) {
         (Some((harness, account)), Some((other, its))) => harness == other && account != its,
         _ => true,
     }

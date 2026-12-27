@@ -817,8 +817,7 @@ want another one than the address's (for another port, add a `Host` entry with i
 sessions are open there, and what is wrong with it in plain words and in ssh's own. Its button is
 there when there is something to do: **Log in…** (ssh wants a password, a host key or a code: a
 shell tab here runs `ssh` to it so you can answer, in a new chat if no session is open, and the
-link connects once you are in), **Connect**, **Take back**, **Try again**, **Install…**, **Retry**
-(a failed install), **Update** or **Keep running…** (see
+link connects once you are in), **Connect**, **Try again**, **Install…** or **Update** (see
 [Installing and updating other machines](#installing-and-updating-other-machines)), and **Cancel**
 while an install runs. The icons beside it connect again, open a web page of the machine, rename it
 and remove it.
@@ -845,6 +844,13 @@ A machine that refuses this Mac says to turn on **Allow other machines to connec
 that is not a Mac or Linux says so; fix it there, then click **Try again**. Deckhand retries an
 offline machine on its own, less and less often, but never one that needs you (to log in, or to
 allow this Mac) until you click.
+
+**Repair** (the wrench) pairs a machine again over ssh, when nothing else reaches it. Deckhand knows
+each machine by the key it was paired with, and pairing again replaces that key with the one the
+machine shows then. So **Repair**, **Log in…** and **Install…** ask first, and say so. A machine that is
+*Refused* may show another key than before: go on only if you know why, for example because you set it up
+anew. If you don't, another computer may be answering at its address. **Try again** and **Connect** never
+replace a key.
 
 **Its sessions and projects.** The desktop Bridge shows open sessions under the machine
 header. It doesn't repeat the project library. Open **Projects** and choose **Remote** to
@@ -3559,8 +3565,7 @@ on it is deleted, and its sessions keep running there. An address can be pasted 
 `ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
 edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
 connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed elsewhere** and
-who has them, with **Take Back** (also **Take back the view** in its palette); its sessions keep
-running either way. A remote machine can never
+who has them, with **Take Back**; its sessions keep running either way. A remote machine can never
 use this Mac's clipboard, open links, notify or ask for a confirmation here. Its sessions show in
 the sidebar ([Projects, sessions and chats](#projects-sessions-and-chats)).
 
@@ -3624,6 +3629,14 @@ that project's row and ⌘T, as above).
 - **Linger (Linux).** If lingering is off there, the machine's jobs stop when you log out of it,
   and its row offers **Keep running…**: a click asks that machine's login manager to turn it on
   for you (no password, no `sudo`). If it refuses, run `loginctl enable-linger` there yourself.
+
+#### Panels of other machines' plugins
+
+A plugin that runs on another machine can have a panel. It is drawn on this Mac only after you review it
+here: Settings › Web & Machines › **Machines** lists each one, with its machine and its version.
+**Review…** asks about that version, for that plugin on that machine. Another version, or the same plugin on
+another machine, needs a yes of its own. Nothing of the plugin runs on this Mac. **Take back…** ends it, for
+every machine with that same version: the question names them.
 
 #### Removing Deckhand's core from a machine
 
@@ -5725,7 +5738,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Browser: take over from the agent, Browser: hand back to the agent, Browser: stop the agent |  | the agent's strip on the browser tab on screen ([Browser tabs](#browser-tabs)) |
 | Add a machine… |  | the form in the [Machines window](#work-on-another-machine) (machines off: the button there that turns them on) |
 | Machines settings… |  | the [Machines window](#work-on-another-machine) |
-| Connect to, Take back, Log in to, Remove machine |  | a row for each machine, by its name, with what it needs now; removal asks first |
+| Connect to, Log in to, Remove machine |  | a row for each machine, by its name, with what it needs now; logging in and removal ask first |
 | Open web page on, Add folder on |  | a row for each online machine: a port, or a folder there |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
 | Close tab | ⌘W | close the current (non-pi) tab |
@@ -5807,7 +5820,6 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Machines over SSH |  | on by default: on or off; see [Settings › Web & Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
-| Take back the view |  | only while this Mac's sessions are viewed elsewhere: show them here again |
 | Restart session holder |  | development builds only, with a session holder running: upgrade it in place to the holder you built |
 | Reload all pi tabs |  | `/reload` every idle pi tab, busy ones once idle ([Hot reload](#hot-reload)) |
 | Check for Updates… |  | check for a newer Deckhand now ([Updates](#updates)) |

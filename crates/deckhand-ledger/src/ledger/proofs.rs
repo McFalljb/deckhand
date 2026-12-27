@@ -5,9 +5,13 @@
 //! - [`meddles`]: somebody else at the places of a change that broke off, in every moment until it is back.
 //! - [`trace`]: an undo of several that is killed again and again.
 //! - [`single`]: what those don't show.
+//! - [`grants`]: what the user lets agents change without being asked: whom, what, for how long, and how all of it goes back.
+//! - [`history`]: what the user chose for agents is a change like any other.
 //! - [`effect`]: what is in effect, worked out in another way, for each of them.
 
 pub(super) mod effect;
+mod grants;
+mod history;
 mod meddles;
 mod single;
 mod trace;
@@ -157,6 +161,11 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::CHANGES_KEPT_MAX | W::LAST_CHANGES_MAX => single::of_too_many_changes_the_oldest_goes_with_what_was_kept,
         W::PARTS_MAX | W::KEPT_TEXT_BYTES_MAX | W::HASHED_FILE_BYTES_MAX | W::FOLDER_BYTES_MAX | W::FOLDER_ENTRIES_MAX | W::FOLDER_DEPTH_MAX => single::what_is_too_large_to_be_kept_isnt_changed,
         W::CHANGE_WAIT => single::whoever_waits_too_long_doesnt_have_it,
+        W::GRANTS_MAX => grants::of_too_many_grants_the_oldest_that_is_over_goes,
+        W::GRANT_TARGETS_MAX => grants::a_grant_says_whom_and_what_it_is_for,
+        W::GROUPS_MAX => grants::of_too_many_groups_the_oldest_goes,
+        W::GROUP_IDLE => grants::a_run_of_changes_is_one_group,
+        W::PAIRED_LATELY => grants::a_browser_gives_only_just_after_it_was_paired,
         W::BACK_AGAIN => single::what_cant_go_back_is_tried_again,
     }
 };

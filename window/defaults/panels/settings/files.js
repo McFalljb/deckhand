@@ -4,6 +4,8 @@
 
 import { run, toast } from "deckhand";
 
+/** @typedef {import("./main.js").default} Settings */
+
 /** The agents' own files for every project, and the action that opens each. */
 export const FILES = [
   { id: "file-pi-settings", harness: "pi", name: "settings.json", hint: "Its settings.", action: /** @type {const} */ ("edit_pi_settings") },
@@ -13,32 +15,34 @@ export const FILES = [
   { id: "file-claude-md", harness: "claude", name: "CLAUDE.md", hint: "What it reads itself in every project.", action: /** @type {const} */ ("edit_claude_md") },
 ];
 
-const name = (path) => path.split("/").pop();
+const name = (/** @type {string} */ path) => path.split("/").pop();
 
 /**
  * Opens a file and leaves Settings for it. With no session on screen it opens in Atlas's. One that is not there
  * is made if the user says so, but only where the core lets a file be made from here: in a project (`make`).
+ * @param {Settings} v
+ * @param {import("gpui-kit").Context} cx
+ * @param {string} path
  */
 export function openFile(v, cx, path, make = false) {
   const behind = !v.session.value;
   v.do(
     cx,
-    { type: "open_file", path, ...(behind && { background: true }) },
-    ({ refused }) => {
-      if (refused) return toast(refused, "danger");
+    { type: "file.open", path, ...(behind && { background: true }) },
+    () => {
       v.leave();
       if (behind) toast(`${name(path)} is open in Atlas's tabs`);
     },
-    (error, cx) => {
-      if (error !== "no such file") return false;
+    (ended, cx) => {
+      if (ended.end !== "refused" || ended.refusal.code !== "not_found") return false;
       if (!make) return toast(`There is no ${path} yet. Its agent makes it, or you can in a shell.`, "warning"), true;
       v.ask(cx, {
         title: `Create ${name(path)}?`,
         description: `There is no ${path} yet. An empty one is made and opened.`,
         submit: "Create file",
         fields: [],
-        run: () => ({ type: "create_file", path }),
-        then: ({ path: made }, cx) => openFile(v, cx, made ?? path, make),
+        run: () => ({ type: "file.create", path }),
+        then: (/** @type {Partial<import("../../lib/protocol.gen.js").PathReply>} */ made, cx) => openFile(v, cx, made.path ?? path, make),
       });
       return true;
     },
@@ -47,6 +51,7 @@ export function openFile(v, cx, path, make = false) {
 
 /**
  * Opens a file that is for every project, and leaves Settings for it. The window does it once this is done.
+ * @param {Settings} v
  * @param {import("deckhand").ActionId} action
  */
 export function openOwn(v, action) {

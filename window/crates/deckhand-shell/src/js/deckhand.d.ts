@@ -1,7 +1,7 @@
 declare module "deckhand" {
   import type { DeckhandState, DeckhandStore, Ended, PanelCommand, PanelCommandName } from "@lib/store.js";
 
-  /** Everything the core shows this window: `store.getState().sessions`. A mod's has no more than a mod may see. */
+  /** Everything the core shows this window: `store.getState().views`. A mod's has no more than a mod may see. */
   export const store: DeckhandStore;
 
   /**
@@ -11,34 +11,26 @@ declare module "deckhand" {
    */
   export function watch<T>(selector: (state: DeckhandState) => T, equality?: (a: T, b: T) => boolean): { readonly value: T };
 
-  /** What the old core said to a command. It is always an answer, never an exception: look at `ok`. (goes with the old core) */
-  export interface Result {
-    readonly ok: boolean;
-    readonly error?: string;
-    readonly data?: any;
-    readonly created_id?: number;
-    readonly needs_confirmation?: { readonly summary: string; readonly by: string; readonly token: string };
-  }
-
   /**
    * Sends a command as the user. Not in `render`. A mod may not: it has `action`.
    *
    *     await command({ type: "session.close", session });
-   *
-   * As long as the window is on the old core it takes that one's instead: `close_session`. (goes with the old core: the first of these two.
-   * `quit` is in both, and has that one's types until then.)
+   * It never fails, and always ends (`Ended`). If the user is asked first, that is after their answer. What no panel may send, and what
+   * of it a panel gets, stands at the head of `lib/store.d.ts`.
    */
-  export function command(command: Command): Promise<Result>;
   export function command<T extends PanelCommandName>(command: PanelCommand<T>): Promise<Ended<T>>;
 
   /**
    * For a mod: runs one of its own actions, as the mod. Only when the user asks for it: in the handler
    * of a click, a key or a submit, before its first `await`.
    */
-  export function action(id: string): Promise<Result>;
+  export function action(id: string): Promise<Ended>;
 
   /** Runs one of the window's actions, as its shortcut and its menu item do. Not for a mod. */
   export function run(id: ActionId): void;
+
+  /** Each of the window's actions: what it is called, and the key it has unless `keys.json` gives it another. For a mod there are none. */
+  export const ACTIONS: readonly { readonly id: ActionId; readonly label: string; readonly shortcut: string | null }[];
 
   /** Changes the `ui` slice of the store for every panel. `null` takes a field out. */
   export function setUi(partial: { readonly [field: string]: unknown }): void;
@@ -55,6 +47,12 @@ declare module "deckhand" {
 
   /** Puts files on the clipboard, as the Finder's Copy does: it pastes them, and a text field their paths. Not for a mod. */
   export function copyFiles(paths: readonly string[]): void;
+
+  /**
+   * Puts a secret on the clipboard, marked so that no clipboard manager shows or keeps it. After a minute it is taken off
+   * again, unless something else was copied since. Only when the user asks for it, as `pickFolder()`. Not for a mod.
+   */
+  export function copySecret(text: string): void;
 
   /** The files on the clipboard, those of `copyFiles()` or the Finder's: their whole paths, none when it holds other things. Not for a mod. */
   export function copiedFiles(): Promise<string[]>;

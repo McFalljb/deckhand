@@ -3,6 +3,8 @@
 //!
 //! It needs two programs: `cargo build -p deckhand-sim && cargo build -p deckhand-client --examples`.
 
+#![cfg(unix)]
+
 mod orders;
 mod played;
 mod rig;

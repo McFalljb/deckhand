@@ -2,6 +2,8 @@
 //! the views, the terminals that are shown, and coming back after a loss. No screen sees a frame, and none chooses a link.
 //!
 //! ```no_run
+//! # #[cfg(unix)]
+//! # {
 //! # use deckhand_session::{Door, LinkIs, News, Session};
 //! # fn draws(_: Option<&deckhand_protocol::view::Views>) {}
 //! # fn some_door() -> Door { unimplemented!() }
@@ -17,13 +19,15 @@
 //!         }
 //!     }
 //! }
+//! # }
 //! ```
 //!
 //! # What its owner does
 //! It has one owner, on one thread, and nothing here ever waits for the socket. When `wake` was called, the owner takes
 //! [`Session::news`] until there is none. **What it doesn't take isn't read
 //! from the socket either,** so nothing piles up. Each piece of news is dealt with before the next one is taken: at that moment
-//! [`Session::views`] shows exactly what there was when it came, and a terminal's bytes count as read.
+//! [`Session::views`] shows exactly what there was when it came, and a terminal's bytes count as read. (Whoever shows many changes of
+//! the views as one keeps the questions and the ends until then: the views show no less by that time.)
 //!
 //! # What it promises
 //! It holds the client's side of the promises at the head of `deckhand_protocol::message`.
@@ -43,14 +47,55 @@
 //!    more. Then only [`Session::start`] dials.
 //! 6. The core's last word is heard, also if nothing could be sent any more. After `close_window` it never dials again.
 //! 7. The token goes to nobody that the [`Door`]'s check hasn't passed, and is read anew for each link.
+//!
+//! Elsewhere than on Unix only [`End`] and [`WhyNot`] are there, for the window's shell.
 
+#[cfg(unix)]
 mod io;
+#[cfg(unix)]
 mod redial;
+#[cfg(unix)]
 mod requests;
+#[cfg(unix)]
 mod session;
+#[cfg(unix)]
 mod terminals;
 
+use deckhand_protocol::{error::Refusal, json::Typed};
+
+#[cfg(unix)]
 pub use io::{Door, Waits};
-pub use requests::{End, WhyNot};
+#[cfg(unix)]
 pub use session::{Called, LinkIs, News, Over, Seen, Session, Tell};
+#[cfg(unix)]
 pub use terminals::InTerminal;
+
+/// How a command ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    /// `texts`: what the reply only names, by its field there: a document's text, an image. `None`: it was lost on the way, and
+    /// never comes again. Ask anew for it.
+    Done {
+        reply: Typed,
+        texts: Vec<(&'static str, Option<Vec<u8>>)>,
+    },
+    /// It is done, by this or before it, and its answer isn't there any more.
+    AlreadyDone,
+    Refused(Refusal),
+    /// It did nothing, and never will.
+    NotRun(WhyNot),
+    /// It may have been done, all or in part. Show that, and never send it again without the user.
+    Unknown(Option<Refusal>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNot {
+    /// The link isn't live.
+    Offline,
+    /// It is larger than the core takes.
+    TooLarge,
+    /// Too many wait already.
+    TooMany,
+    /// It was a yes or a no to a question, and its link was lost before the core had it.
+    LinkLost,
+}

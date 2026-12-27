@@ -1,11 +1,14 @@
 // The update bar, and the status bar beside it. (What draws them: inspector.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
+import type { StatusView } from "../lib/protocol.gen.js";
 import { all, last, ROOT } from "./load";
 import { badIcons, begin, change, control, draw, element, ids, named, open, panel, press, ran, read, REPO, rig, said, sends, StatusBar, told, UpdateBar } from "./inspector";
 beforeEach(begin);
 
 describe("the update bar", () => {
-  const update = (updates: any) => open(UpdateBar, { ui: { core: { state: "connected" } }, settings: { updates } });
+  const status = (update: object, more = {}): any => ({ views: { status: { version: "1.0", holder: "connected", offers: [], update: { state: "up_to_date", checks: true, later: false, signed: true, ...update }, ...more } satisfies StatusView } });
+  const update = (update: object) => open(UpdateBar, { ui: { core: { state: "connected" } }, ...status(update) });
+  beforeEach(() => (rig.answer = { end: "ok", reply: {} }));
   /** One element with no children, no padding and no height: all it was told is that there are none. */
   const empty = () => expect(draw().map((one) => [one.component, one.calls])).toEqual([["Stack", [{ name: "children", args: [[]] }]]]);
 
@@ -27,8 +30,8 @@ describe("the update bar", () => {
       open(UpdateBar, { ui: { core: state && { state } } });
       empty();
     }
-    for (const phase of ["none", "checking", "installed"]) {
-      update({ phase, current: "1.0" });
+    for (const state of ["up_to_date", "checking"]) {
+      update({ state });
       empty();
     }
   });
@@ -36,7 +39,7 @@ describe("the update bar", () => {
   test("says that the link is lost, and only that", async () => {
     const titles = { reconnecting: "Reconnecting to Deckhand's core…", offline: "Not connected to Deckhand's core", disconnected: "Not connected to Deckhand's core", viewed_elsewhere: "Viewed elsewhere" };
     for (const [state, title] of Object.entries(titles)) {
-      open(UpdateBar, { ui: { core: { state, detail: "why" } }, desk: { holder_lost: true }, atlas: { notes_warning: "x" }, settings: { updates: { phase: "ready" } } });
+      open(UpdateBar, { ui: { core: { state, detail: "why" } }, views: { ...status({ state: "ready" }, { holder: "lost" }).views, atlas: { notes_problem: "x" } } });
       expect(said()).toContain(title);
       expect(said().some((text) => text.startsWith("why"))).toBe(true);
       expect(named("Divider")).toHaveLength(1);
@@ -62,54 +65,61 @@ describe("the update bar", () => {
   });
 
   test("a lost session holder can be started again", async () => {
-    open(UpdateBar, { desk: { holder_lost: true } });
+    open(UpdateBar, status({}, { holder: "lost" }));
     expect(said()).toContain("Session holder disconnected");
-    expect(await sends("holder_recover")).toEqual({ type: "holder_recover" });
-  });
-
-  test("an update is offered, downloaded, and installed", async () => {
-    update({ phase: "none", offered: true, latest: "1.2" });
-    expect(said()).toContain("Deckhand 1.2 is available");
-    for (const type of ["update_download", "update_later", "update_skip"]) expect(await sends(type)).toEqual({ type });
-    expect(last(control("update_later"), "label")).toBe("Later"); // it is offered again
-    change({ settings: { updates: { phase: "downloading", latest: "1.2", dismissed: true } } });
-    expect(said()).toContain("Downloading Deckhand 1.2…");
-    expect(ids()).toEqual([]);
-    change({ settings: { updates: { phase: "ready", latest: "1.2", can_install: true, effects: "2 agents stop" } } });
-    expect(said()).toEqual(expect.arrayContaining(["Deckhand 1.2 is ready", "2 agents stop", "Restart to Update"]));
-    expect(await sends("update_install")).toEqual({ type: "update_install" });
-    change({ settings: { updates: { phase: "ready", can_install: false, cannot: "Move it to Applications" } } });
-    expect(said()).toContain("Move it to Applications");
-    expect(last(control("update_install"), "disabled")).toBe(true);
-    change({ settings: { updates: { phase: "failed", offered: true, message: "No space" } } });
-    expect(said()).toEqual(expect.arrayContaining(["The update failed", "No space", "Retry"]));
-    change({ settings: { updates: { phase: "ready", offered: true, dismissed: true } } });
+    expect(await sends("holder.recover")).toEqual({ type: "holder.recover" });
+    // (what becomes of one from another build is asked by Deckhand's own prompt)
+    open(UpdateBar, status({}, { holder: "from_another_build" }));
     empty();
   });
 
-  test("a refusal is said; a question of the window's is not one", async () => {
-    update({ phase: "ready" });
-    rig.answer = { ok: false, error: "No" };
-    expect((await press("update_install")).map(({ what }) => what)).toEqual(["command", "toast"]);
-    rig.answer = { ok: false, needs_confirmation: true };
-    expect((await press("update_install")).map(({ what }) => what)).toEqual(["command"]);
+  test("an update is offered, downloaded, and installed", async () => {
+    update({ state: "available", version: "1.2" });
+    expect(said()).toContain("Deckhand 1.2 is available");
+    for (const type of ["update.download", "update.later", "update.skip"]) expect(await sends(type)).toEqual({ type });
+    expect(last(control("update.later"), "label")).toBe("Later"); // it is offered again
+    change(status({ state: "downloading", version: "1.2", later: true }));
+    expect(said()).toContain("Downloading Deckhand 1.2…");
+    expect(ids()).toEqual([]);
+    change(status({ state: "ready", version: "1.2", effects: "2 agents stop" }));
+    expect(said()).toEqual(expect.arrayContaining(["Deckhand 1.2 is ready", "2 agents stop", "Restart to Update"]));
+    expect(await sends("update.install")).toEqual({ type: "update.install" });
+    for (const [why, words] of [[{ cannot: "Move it to Applications" }, "Move it to Applications"], [{ signed: false }, "It isn't signed by Deckhand"]] as const) {
+      change(status({ state: "ready", ...why }));
+      expect(said()).toContain(words);
+      expect(last(control("update.install"), "disabled")).toBe(true);
+    }
+    change(status({ state: "failed", problem: "No space" }));
+    expect(said()).toEqual(expect.arrayContaining(["The update failed", "No space", "Retry"]));
+    change(status({ state: "ready", later: true }));
+    empty();
+  });
+
+  test("why it wasn't done is said, but not to who said no", async () => {
+    update({ state: "ready" });
+    const refused = (code: string) => ({ end: "refused", refusal: { code, message: "Busy" } });
+    for (const [ended, words] of [[refused("busy"), "Busy"], [refused("declined"), undefined], [{ end: "unknown" }, "It may have been done or not: look before you do it again."], [{ end: "not_run", why: "offline" }, "Deckhand could not do that. Try it again."], [{ end: "done" }, undefined]] as const) {
+      rig.answer = ended;
+      expect((await press("update.install")).slice(1).map(({ what, args }) => [what, args[0]])).toEqual(words ? [["toast", words]] : []);
+    }
   });
 
   test("a warning leads to its page, and is gone once dismissed, until it says something else", async () => {
-    open(UpdateBar, { settings: { project_harnesses_invalid: true }, atlas: { notes_warning: "Notes are not saved" } });
+    open(UpdateBar, { views: { settings: { choices_problem: "bad JSON" }, atlas: { notes_problem: "Notes are not saved" } } });
     expect(await ran("open-harnesses")).toEqual(["settings"]);
     expect(await ran("open-notes")).toEqual(["atlas_tab_chat"]);
     await press("dismiss-notes");
     expect(said()).not.toContain("Notes are not saved");
     await press("dismiss-harnesses");
     empty();
-    change({ atlas: { notes_warning: "The folder is gone" } });
+    change({ views: { atlas: { notes_problem: "The folder is gone" } } });
     expect(said()).toContain("The folder is gone");
   });
 
   test("other settings, and the same update again, do not draw it again", () => {
-    update({ phase: "none" });
-    expect(change({ settings: { theme: "x", updates: { phase: "none" } }, desk: { left_width: 1 }, usage: { items: [] } })).toBe(false);
+    const now = status({ state: "available" });
+    open(UpdateBar, now);
+    expect(change({ views: { status: { ...now.views.status, offers: [{ harness: "pi", offer: "restart", later: false }] }, settings: { setup_done: true }, usage: {} } })).toBe(false);
   });
 });
 
@@ -121,14 +131,14 @@ describe("the status bar", () => {
   const empty = () => expect(draw().map((one) => [one.component, one.calls])).toEqual([["Stack", []]]);
 
   test("is one element with no size while all is well", () => {
-    open(StatusBar, { ui: { core: { state: "connected", detail: "1.2.3" } }, desk: { holder_lost: false }, jobs: { unread: 4 }, settings: { theme: "warm" } });
+    open(StatusBar, { ui: { core: { state: "connected", detail: "1.2.3" } }, views: { status: { holder: "connected" }, jobs: { unread: 4 } } });
     empty();
-    expect(change({ jobs: { unread: 5 }, notifications: { unread: 1 }, desk: { left_open: false }, settings: { theme: "ghostty" } })).toBe(false);
+    expect(change({ views: { jobs: { unread: 5 }, notifications: { unread: 1 } } })).toBe(false);
   });
 
   test("says what is wrong with the link, and why, until it is well again", () => {
     for (const [state, tone, word] of [["connecting", "accent", "Connecting"], ["reconnecting", "warning", "Reconnecting"], ["offline", "danger", "Disconnected"], ["viewed_elsewhere", "info", "Viewed elsewhere"], ["new_one", "neutral", "New_one"]]) {
-      open(StatusBar, { ui: { core: { state, detail: "why" } }, desk: { holder_lost: false } });
+      open(StatusBar, { ui: { core: { state, detail: "why" } }});
       expect(pills()).toEqual([[tone, word]]);
       expect(said()).toContain("why");
       expect([named("Divider").length, ids()]).toEqual([1, []]);
@@ -138,7 +148,7 @@ describe("the status bar", () => {
   });
 
   test("leaves a lost session holder to the update bar while connected", () => {
-    open(StatusBar, { ui: { core: { state: "connected", detail: "1.2.3" } }, desk: { holder_lost: true } });
+    open(StatusBar, { ui: { core: { state: "connected", detail: "1.2.3" } }, views: { status: { holder: "lost" } } });
     empty();
   });
 });

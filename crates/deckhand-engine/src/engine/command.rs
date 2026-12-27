@@ -62,7 +62,7 @@ pub(crate) const fn only_looks(command: CommandName) -> bool {
             | FileList | FileFind | FileSearch | DocCompare | DocImage | DocState | ChangesList | DockList
             | BrowserTabs | BrowserRead | BrowserScreenshot | BrowserWait | BrowserConsole | BrowserNetwork | AppList | AppEvents | AppScreenshot
             // memory, the library, jobs and plugins
-            | MemorySearch | MemoryOpen | MemorySql | SkillList | SkillLint | AgentProfileList | LibraryTools | LibraryInstructions | LibraryInstructionPlan | LibraryAdoptions
+            | MemorySearch | MemoryOpen | MemoryTimeline | MemorySql | SkillList | SkillLint | AgentProfileList | LibraryTools | LibraryInstructions | LibraryInstructionPlan | LibraryAdoptions
             | LedgerList | ProposalList | ProposalRejected | GrantList
             | JobList | JobRuns | JobReport | ServiceList | ServiceLogs | PluginList | PluginCheck | PluginExecStatus
     )

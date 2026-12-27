@@ -119,6 +119,9 @@ above! {
         /// The link has room for more of them.
         fn flows(cx: &mut Cx<'_>, link: LinkId) {}
         fn panes(cx: &mut Cx<'_>, link: LinkId, it: Panes) {}
+        /// This core ends, and its programs go on: what they show is kept for the next one. `Some`: something is on its way to the drive,
+        /// so this is asked again once a job has ended, or then at the latest.
+        fn keeps_screens(cx: &mut Cx<'_>) -> Option<Moment> { None }
     }
     programs: Programs {
         /// Which program got this token.

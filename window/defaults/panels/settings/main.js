@@ -10,6 +10,7 @@ import {
   Badge, Checkbox, CodeEditor, CodeEditorState, ConfirmModal, FormModal, HighlightedText, InlineEditState, Input, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Select, SelectState, Stack, Text,
 } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
+import { shallow } from "../../lib/store.js";
 import { RAIL, body, detail, frame, header, railRow, railTitle, split } from "../modals/chrome.js";
 import { browseButton } from "../modals/folder.js";
 import { alerts } from "./alerts.js";
@@ -20,24 +21,30 @@ import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { gathered, library, libraryRail, locate, projectTools, spread } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMITS, PAGES, TABS, elsewhere, focused, index, isOpen, nameOf, placeFor, placeName, placeOf, search, targetOf, titled,
+  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, able, described, elsewhere, focusOf, focused, held, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
-import { safety } from "./safety.js";
+import { loses, named, safety } from "./safety.js";
 import { sessions } from "./sessions.js";
+import { switchOf } from "./switches.js";
 import { tools } from "./tools.js";
 import { web } from "./web.js";
 
-/** @typedef {import("deckhand").Command} Command */
+/** @typedef {import("gpui-kit").Context} Context */
+/** @typedef {ReturnType<typeof viewsOf>} Shown */
+/** What is sent: the protocol's, or the old core's for a page that is still on that. @typedef {import("../../lib/protocol.gen.js").Command | import("deckhand").Command} Command */
+/** @typedef {import("../../lib/store.js").Ended} Ended */
+/** What the core answered, or the old one: whoever asked knows what it has. @typedef {(data: object, cx: Context) => void} Then */
+/** @typedef {import("gpui-kit").Element} Element */
 /** @typedef {Record<string, string>} Values */
 /** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
-/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], check?: (values: Values) => string, warn?: (values: Values) => string, then?: (data: any, cx: any) => void }} Form */
-/** @typedef {{ title: string, message: string, label: string, command: Command | Command[], then?: (data: any, cx: any) => void }} Question */
+/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values) => void, check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then }} Form */
+/** @typedef {{ title: string, readonly message: string, label: string, command: Command | Command[], then?: Then }} Question */
 
-/** @type {Record<string, (v: any) => any[]>} */
+/** @type {Record<string, (v: Settings) => unknown[]>} */
 const DRAW = { appearance, layout, sessions, editor, alerts, harnesses, instructions, tools, project, atlas, safety, web };
-/** The pages with a bar of their own, over a list that is about one thing. @type {Record<string, (v: any) => any>} */
+/** The pages with a bar of their own, over a list that is about one thing. @type {Record<string, (v: Settings) => Element>} */
 const WHOLE = { library, project_tools: projectTools };
 const SCOPE = {
   appearance: "On this Mac, for every project.",
@@ -57,41 +64,45 @@ const SCOPE = {
 /** What there are notifications of, and when macOS shows one. */
 const NOTICES = ["finished", "waiting", "errors", "jobs"];
 const DELIVERY = [["never", "Never"], ["background", "In background"], ["always", "Always"]];
+/** @type {import("../../lib/protocol.gen.js").NoticeSound[]} */
+const SOUNDS = ["none", "tink", "glass", "pop", "ping", "purr", "hero", "bottle", "basso"];
 const WIDTHS = [240, 280, 320, 400, 480, 560];
 const RETENTION = [30, 90, 365, 0];
 
 /** `[value, label]` rows, with the value that is set when they do not have it. */
 const withValue = (options, value, label = titled) => (value === "" || options.some(([own]) => own === value) ? options : [...options, [value, label(value)]]);
 
-const settingOf = (s, id) => s.settings?.items?.find((item) => item.id === id);
-const noticeOf = (s, kind) => s.settings?.notifications?.find((one) => one.kind === kind);
-const daysOf = (s) => String(s.settings?.memory_fts_retention ?? "");
-const widthOf = (s) => String(Math.round(s.status?.right_width ?? 0) || "");
-const modelOf = (s) => settingOf(s, "atlas_model")?.value ?? "";
+const noticeOf = ({ settings }, kind) => valueOf(settings, "notifications")?.[kind];
+const daysOf = ({ settings }) => String(settings?.memory_days ?? "");
+const widthOf = ({ navigation }) => String(Math.round(navigation?.right_width ?? 0) || "");
+const modelOf = ({ atlas }) => atlas?.model ?? "";
+const listenOf = ({ settings }) => {
+  const at = settings?.web.listen;
+  return at && "address" in at ? at.address : "";
+};
 
-/** The dropdowns that show a value of the core's: which page draws it, which value it is, and what it offers. @type {Record<string, [string, (s: any) => string, (s: any) => string[][]]>} */
+/** The dropdowns that show a value of the core's: which page draws it, which value it is, and what it offers. @type {Record<string, [string, (views: Shown) => string, (views: Shown) => string[][]]>} */
 const DROPDOWNS = {
-  width: ["layout", widthOf, (s) => withValue(WIDTHS.map((width) => [String(width), `${width} px`]), widthOf(s), (width) => `${width} px`)],
-  model: ["atlas", modelOf, (s) => withValue([["", "pi's own default"], ...(s.settings?.choices?.models ?? []).map((model) => [model.id, model.id])], modelOf(s), String)],
-  retention: ["atlas", daysOf, (s) => withValue(RETENTION.map((days) => [String(days), days ? `${days} days` : "Unlimited"]), daysOf(s), (days) => `${days} days`)],
+  width: ["layout", widthOf, (views) => withValue(WIDTHS.map((width) => [String(width), `${width} px`]), widthOf(views), (width) => `${width} px`)],
+  model: ["atlas", modelOf, (views) => withValue([["", "pi's own default"], ...(views.tools?.harnesses.find(({ harness }) => harness === "pi")?.models ?? []).map((model) => [model, model])], modelOf(views), String)],
+  retention: ["atlas", daysOf, (views) => withValue(RETENTION.map((days) => [String(days), days ? `${days} days` : "Unlimited"]), daysOf(views), (days) => `${days} days`)],
   ...Object.fromEntries(
     NOTICES.flatMap((kind) => [
-      [`sound_${kind}`, ["alerts", (s) => noticeOf(s, kind)?.sound ?? "", (s) => (s.settings?.choices?.sound ?? ["none"]).map((sound) => [sound, titled(sound)])]],
-      [`os_${kind}`, ["alerts", (s) => noticeOf(s, kind)?.os ?? "", () => DELIVERY]],
+      [`sound_${kind}`, ["alerts", (views) => noticeOf(views, kind)?.sound ?? "", () => SOUNDS.map((sound) => [sound, titled(sound)])]],
+      [`os_${kind}`, ["alerts", (views) => noticeOf(views, kind)?.system ?? "", () => DELIVERY]],
     ]),
   ),
 };
 
-/** The values that are edited in place: which page draws it, its label, and what it is now. @type {Record<string, [string, string, (s: any) => any]>} */
+/** The values that are edited in place: which page draws it, its label, and what it is now. @type {Record<string, [string, string, (views: Shown) => string | number | undefined]>} */
 const EDITS = {
-  agent_name: ["atlas", "Atlas's name", (s) => s.settings?.agent_name],
-  pi_path: ["atlas", "pi for jobs", (s) => s.settings?.pi_path],
-  web_listen: ["web", "Address", (s) => s.settings?.web_listen],
-  ...Object.fromEntries(Object.entries(LIMITS).map(([id, [label]]) => [id, ["atlas", label, (s) => s.settings?.job_limits?.[id]]])),
+  agent_name: ["atlas", "Atlas's name", ({ atlas }) => atlas?.name],
+  pi_path: ["atlas", "pi for jobs", ({ settings }) => settings?.job_pi],
+  web_listen: ["web", "Address", listenOf],
+  ...Object.fromEntries(Object.entries(LIMITS).map(([id, [label]]) => [id, ["atlas", label, ({ jobs }) => jobs?.limits[LIMIT[id]]]])),
 };
 
 const LIBRARY = { value: "0", label: "Every project" };
-const NO_PROJECT = { value: "0", label: "Choose a project…" };
 /** What a list of tools can be cut down to. */
 const FILTERS = [["all", "All"], ["library", "Library"], ["local", "Project only"], ["review", "Needs review"], ["archived", "Archived"]];
 /** An icon for each part of the page about the tools themselves (`TABS.tools`). */
@@ -99,9 +110,11 @@ const TOOL_ICONS = ["book-open", "network", "blocks", "bot", "package", "copy"];
 /** How long a title may be on the button that leads back to it. */
 const RETURN_MAX = 28;
 /** What only reads or shows something: nothing that Undo would be asked for. (`apply` writes what it planned.) */
-const LOOKS = ["atlas_overview", "copy_control_token", "instruction_plan", "open_file", "open_workspace", "rescan", "reveal_in_finder", "setup_sheet", "skill_verify", "update_check"];
+const LOOKS = ["file.open", "file.reveal_outside", "instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "token.copy_control", "update.check", "workspace.open"];
 const looks = (/** @type {{ type: string, apply?: unknown }} */ { type, apply }) => LOOKS.includes(type) && !apply;
 const SECOND = 1000;
+/** Sends one, whichever core it is for. (The types of `command` have the old core's answer for the old one's commands.) @type {(request: Command) => Promise<Ended>} */
+const ask = (request) => command(/** @type {import("../../lib/store.js").PanelCommand} */ (request));
 
 /** The fields of a form that only a view of this has: the ones ticked. As the kit's states, but its own. */
 const manyState = (heard) => {
@@ -111,9 +124,21 @@ const manyState = (heard) => {
 
 /** What the button that closes Settings goes back to: the session on screen, or its project. */
 function origin(s) {
-  const session = s.sessions?.open?.find((one) => one.id === s.sessions.current);
-  const name = session ? session.title || nameOf(s.workspaces?.items?.find((one) => one.id === session.project)) : nameOf(s.tools?.project);
+  const { desk, sessions, projects } = s.views;
+  const name = sessions?.[desk?.session]?.title || projects?.[projectOnScreen(s)]?.name || "";
   return name.length > RETURN_MAX ? `${name.slice(0, RETURN_MAX - 1).trimEnd()}…` : name;
+}
+
+/** How a setting that would lift a refusal is named, what is sent for it, and what that takes away: nothing to send where only the user can say to what. @param {Settings} v @param {import("../../lib/protocol.gen.js").SettingRef} ref */
+function lifting(v, ref) {
+  if (ref.kind === "setting") return { said: described(SHOWN.set[ref.name]).label };
+  if (ref.kind === "switch") {
+    const found = switchOf(ref.command);
+    return found ? { said: `turn on “${described(found.id).label}”`, send: found.on } : {};
+  }
+  const { change, place } = ref;
+  const where = "project" in place ? v.views.projects?.[place.project]?.name ?? "that project" : "every project";
+  return { said: `${named(change)}, in ${where}`, takes: loses(v, ref), send: /** @type {Command} */ ({ type: "policy.set", change, place }) };
 }
 
 export default class Settings extends View {
@@ -129,7 +154,7 @@ export default class Settings extends View {
     this.formGen = 0; // of the form's, and of what is read for one
     /** @type {Record<string, number>} */
     this.readGen = {}; // of each command that reads
-    this.pointGen = 0; // of where the core is told to have its focus
+    this.pointGen = 0; // of where this window's focus is told to be
     /** @type {string | undefined} */
     this.pointed = undefined; // where it was told to, until it answers
     this.turning = false; // whether that is for a page the window asked for: what the core points at before it answers was pressed before
@@ -140,21 +165,21 @@ export default class Settings extends View {
     this.opened = watch(isOpen);
     this.reads = 0;
     this.seen = watch(() => this.reads);
-    this.settings = shown((s) => s.settings);
-    this.status = shown((s) => s.status);
+    /** What the pages show of the core's views: `views`. */
+    this.now = watch((s) => (isOpen(s) || this.shell.is_open() ? viewsOf(s) : null), shallow);
+    /** The project on screen; none for a chat. The sidebar may have another one selected. */
+    this.here = shown(projectOnScreen);
+    /** The session on screen. */
+    this.session = shown((s) => s.views.desk?.session);
     /** How the editors are, as the window keeps it. */
     this.editor = shown((s) => s.ui?.editor);
+    // (what follows is the old core's, for the pages that still read it, and goes with the last of them)
+    this.settings = shown((s) => s.settings);
     this.projects = shown((s) => s.workspaces?.items);
-    this.selected = shown((s) => s.workspaces?.selected);
-    /** The project the core has its focus on, that of the session on screen: the sidebar may have another one selected. */
-    this.focusProject = shown((s) => s.tools?.project);
     this.mods = shown((s) => s.atlas?.mods);
-    this.log = shown((s) => s.atlas?.log);
     this.setups = shown((s) => s.tools?.templates);
     this.files = shown((s) => s.tools?.project_files);
     this.plans = shown((s) => s.tools?.plans);
-    /** The session on screen; 0 for none. */
-    this.session = shown((s) => s.sessions?.current);
     this.origin = shown(origin);
 
     this.page = PAGES[0][0];
@@ -174,8 +199,11 @@ export default class Settings extends View {
     /** The code shown to pair a browser, `{ code, address, ends, known }`, or `{ over }`: why it is gone. */
     this.pairing = null;
     this.clock = undefined; // counts it down
-    /** The core's own state, for what no view has: folders, and where accounts are. */
-    this.core = null;
+    this.codeGen = 0; // of those hidden by hand: one asked for before that is not shown
+    /** The rules for the harnesses' setup, as last read. @type {(Partial<import("../../lib/protocol.gen.js").AgentRuleListReply> & { error?: string }) | null} */
+    this.rules = null;
+    /** The tools of the project that Project Settings shows, as last read. @type {(Partial<import("../../lib/protocol.gen.js").ToolsReply> & { project: string, error?: string }) | null} */
+    this.projectTools = null;
     this.formerHome = ""; // the main folder before the one chosen here
     this.finder = InputState.new("Find a tool");
     this.finder.on("change", (_, cx) => this.sift(cx));
@@ -192,8 +220,10 @@ export default class Settings extends View {
     this.apart = null;
     this.apartGen = 0;
     this.fresh = false; // whether the tools were compared since the last change
-    this.lastChange = 0; // the change that Undo takes back: the last thing that was done here, 0 when that is in no history
+    /** The change that Undo takes back: the last thing that was done here, "" when that is in no history. @type {import("../../lib/protocol.gen.js").ChangeId | ""} */
+    this.lastChange = "";
     this.sending = 0; // how many changes the core has not answered
+    this.stale = false; // whether one of them was refused, and a control still shows what it asked for
     this.verified = null;
     this.verifyGen = 0; // of what a skill is checked for
     this.checked = "";
@@ -206,14 +236,16 @@ export default class Settings extends View {
     this.planGen = 0; // of what is read for it
     this.planFor = 0; // the project it is read for
     this.backups = null;
+    /** What agents may change without asking, and what was changed, as last read. @type {(Partial<import("../../lib/protocol.gen.js").GrantsReply> & { error?: string }) | null} */
     this.access = null;
-    this.granting = null;
-    this.caller = "control";
+    /** @type {(Partial<import("../../lib/protocol.gen.js").LedgerReply> & { error?: string }) | null} */
+    this.history = null;
+    /** The project whose permissions are shown; "" is every project. @type {import("../../lib/protocol.gen.js").ProjectId | ""} */
+    this.ruled = "";
 
     // empty until it opens, and then as the core has them (`sync`)
     this.selects = Object.fromEntries(Object.keys(DROPDOWNS).map((key) => [key, SelectState.new([], [])]));
     this.scope = SelectState.new([LIBRARY.value], [LIBRARY.label], LIBRARY.value);
-    this.grantee = SelectState.new([NO_PROJECT.value], [NO_PROJECT.label], NO_PROJECT.value);
     this.filters = {
       state: SelectState.new(FILTERS.map(([id]) => id), FILTERS.map(([, label]) => label), "all"),
       harness: SelectState.new(["", ...Object.keys(HARNESSES)], ["Every harness", ...Object.values(HARNESSES).map(({ name }) => name)], ""),
@@ -221,7 +253,7 @@ export default class Settings extends View {
     this.edits = Object.fromEntries(Object.entries(EDITS).map(([key, [, label]]) => [key, InlineEditState.new(label, "")]));
     /** @type {Record<string, string>} */
     this.synced = {};
-    /** @type {any} */
+    /** @type {(Omit<Form, "fields"> & { fields: (Field & { state: { value(): string | null, set_value(value: string): void } })[] }) | null} */
     this.form = null;
     /** @type {Question} */
     this.question = null;
@@ -236,13 +268,18 @@ export default class Settings extends View {
 
     // A subscription to the store itself would outlive a reload of this file; a `watch` goes with the view.
     // The last of them, so that the others have their values by the time it opens anything.
-    this.place = placeOf({});
+    this.place = placeOf({ views: {} });
     watch((s) => this.follow(s));
   }
 
   // ---- what the pages read ----
 
-  /** The core's settings, before it sent them too. */
+  /** What there is of the core's views, before it sent them too. @returns {Partial<Shown>} */
+  get views() {
+    return this.now.value ?? {};
+  }
+
+  /** The old core's settings, for the pages that still read those. */
   get s() {
     return this.settings.value ?? {};
   }
@@ -252,14 +289,14 @@ export default class Settings extends View {
     return this.s.can_manage_tools === true;
   }
 
-  /** A setting as the core's registry describes it. */
+  /** What a setting is called. (`value` is the old core's.) */
   item(id) {
-    return this.s.items?.find((item) => item.id === id) ?? {};
+    return { ...described(id), value: this.s.items?.find((item) => item.id === id)?.value };
   }
 
-  /** Whether the last thing that was done here can be taken back. The core offers the last one of its history, whatever was done after it. */
+  /** Whether the last thing that was done here can be taken back: nothing was changed after it, by whoever. */
   get undoable() {
-    return this.lastChange > 0 && this.s.undo?.change_id === this.lastChange;
+    return this.lastChange !== "" && this.views.atlas?.last_change === this.lastChange;
   }
 
   /** The tab of the page that is shown. */
@@ -274,7 +311,7 @@ export default class Settings extends View {
   /** The project the tools are shown for, listed, made, copied and checked in; 0 is the library. */
   get project() {
     if (this.page === "library") return this.by === "place" ? this.placed : 0;
-    return this.ofProject ? this.planTarget.id : Number(this.scope.value() || 0);
+    return this.ofProject ? this.planTarget.id : (this.views.projects?.[this.scope.value()]?.project ?? 0);
   }
 
   /** Whether the page is about one project. */
@@ -288,8 +325,7 @@ export default class Settings extends View {
   }
 
   projectOf(id) {
-    const found = id ? this.localProjects().find((project) => project.id === id) : undefined;
-    return found && { id, name: nameOf(found), cwd: found.cwd ?? "" };
+    return id ? this.localProjects().find((project) => project.id === id) : undefined;
   }
 
   /** What was last read of the tools; `null` while that is another project's. */
@@ -303,10 +339,12 @@ export default class Settings extends View {
     return chosen ? { id: chosen.id, name: chosen.name, workspace: chosen.cwd } : this.current;
   }
 
-  /** The project on screen: of its files and its memory the core tells, of another one's it does not. */
+  /** The project on screen, or Chats for a session without one. */
   get current() {
-    const { id = 0, label = "", workspace = "" } = this.focusProject.value ?? {};
-    return { id, name: label, workspace };
+    const { name = "", folder = "" } = this.views.projects?.[this.here.value] ?? {};
+    if (this.here.value) return { id: this.here.value, name, workspace: folder };
+    const [chats] = this.session.value ? this.chats : [];
+    return { id: chats?.id ?? 0, name: chats?.name ?? "", workspace: chats?.cwd ?? "" };
   }
 
   /** A tool of the catalog, as it was last read. */
@@ -314,28 +352,33 @@ export default class Settings extends View {
     return this.byId.get(id);
   }
 
-  /** The tools of the catalog by their ids; none while it is another project's. @returns {Map<string, any>} */
+  /** The tools of the catalog by their ids; none while it is another project's. @returns {ReturnType<typeof gathered>["byId"]} */
   get byId() {
     return this.catalog ? this.listed.byId : new Map();
   }
 
-  /** The tools of a kind, by their names. @returns {any[]} */
+  /** The tools of a kind, by their names. */
   ofKind(kind) {
     return (this.catalog && this.listed.kinds.get(kind)) || [];
   }
 
-  localProjects(items = this.projects.value) {
-    return (items ?? []).filter((project) => project.id && !project.machine && !project.missing && project.group !== "chats");
+  /** The projects of this Mac that are there. (An id with `@` in it is another machine's.) */
+  localProjects(projects = this.views.projects) {
+    return Object.entries(projects ?? {})
+      .filter(([id, { missing }]) => !id.includes("@") && !missing)
+      .map(([, one]) => ({ id: one.project, name: one.name, cwd: one.folder, icon: one.dock ? "dry-dock" : "folder", hidden: one.hidden || one.temporary }))
+      .toSorted((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Where chats have their tools. (As the old core has it: a project of its own.) */
+  get chats() {
+    return (this.projects.value ?? []).filter((one) => one.id && one.group === "chats" && !one.machine && !one.missing).map((one) => ({ id: one.id, name: "Chats", cwd: one.cwd ?? "", icon: "message-circle", aside: false }));
   }
 
   /** Where tools are on or off: Chats, and the projects of this Mac. `aside`: a hidden one that has no choices of its own and is not on screen. */
   allPlaces() {
     const { id: here } = this.current;
-    const chats = (this.projects.value ?? []).filter((one) => one.id && one.group === "chats" && !one.machine && !one.missing).map((one) => ({ id: one.id, name: "Chats", cwd: one.cwd ?? "", icon: "message-circle", aside: false }));
-    const projects = this.localProjects()
-      .map((one) => ({ id: one.id, name: nameOf(one), cwd: one.cwd ?? "", icon: one.kind === "dry_dock" ? "dry-dock" : "folder", aside: Boolean(one.hidden || one.tidied) && one.id !== here && !this.compared?.at.has(one.cwd) }))
-      .toSorted((a, b) => a.name.localeCompare(b.name));
-    return [...chats, ...projects];
+    return [...this.chats, ...this.localProjects().map(({ hidden, ...one }) => ({ ...one, aside: hidden && one.id !== here && !this.compared?.at.has(one.cwd) }))];
   }
 
   /** Those the library lists. */
@@ -368,12 +411,13 @@ export default class Settings extends View {
     else if (now.focused && (now.widget !== was.widget || now.target !== was.target)) this.turning || this.enter(s);
     else if (this.up && elsewhere(was, now, this.pointed === "settings")) this.drop();
     if (!this.up) return "";
-    if (now.settings !== was.settings || now.status !== was.status) this.sync(s);
-    if (now.projects !== was.projects) {
-      const { project } = this;
+    if (!shallow(now.views, was.views)) this.sync(s);
+    if (now.views.projects !== was.views.projects) {
+      const chosen = () => (this.page === "library" || this.ofProject ? this.project : this.scope.value());
+      const project = chosen();
       this.offerScopes(s);
       if (this.placed && !this.placeAt(this.placed)) this.placed = 0;
-      if (project !== this.project) {
+      if (project !== chosen()) {
         this.pages = {};
         this.refresh(); // it is gone: the library's are shown
       } else if (this.page === "library" && this.apart?.left === 0) void locate(this, false);
@@ -382,6 +426,7 @@ export default class Settings extends View {
       Object.assign(this, { planFor: this.planTarget.id, planned: null, planGen: this.planGen + 1, pages: {} });
       if (this.ofProject) this.refresh();
     }
+    if (this.page === "safety" && now.views.atlas?.last_change !== was.views.atlas?.last_change) this.refresh(); // (something new was changed, or undone)
     if (this.pairing?.code) this.paired();
     return this.where;
   }
@@ -399,7 +444,7 @@ export default class Settings extends View {
       this.up = true;
       this.openGen += 1;
       this.planFor = this.planTarget.id;
-      this.priorFocus = s.navigation?.focus_widget ? `${s.navigation.focus_widget}:${s.navigation.focus_target ?? ""}` : "";
+      this.priorFocus = focusOf(s);
       this.sync(s, true);
       this.offerScopes(s);
       this.shell.open();
@@ -410,7 +455,7 @@ export default class Settings extends View {
     // the core gathers what the pages show (models, skills, plugins, subagents) only while it has its focus here
     if (turned) this.point("settings", true);
     else if (now.widget === "shortcuts" || (opens && (this.pointed ?? (focused(s) ? "settings" : "")) === "")) this.point("settings");
-    if (opens || was !== this.where) this.refresh();
+    if (opens || was !== this.where) this.refresh(opens);
   }
 
   /**
@@ -431,21 +476,22 @@ export default class Settings extends View {
     this.up = false;
     this.openGen += 1;
     this.formGen += 1;
+    this.clock?.cancel();
+    Object.assign(this, { pairing: null, clock: undefined }); // (now: opened again at once, `closed` is left out)
     return true;
   }
 
   /** It is closed: say so to whoever had it open. */
   closed() {
     this.ended();
-    this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, granting: null, planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
+    Object.assign(this, { access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
     this.projectSearch.set_value("");
     this.finder.set_value("");
     const now = store.getState();
     const pending = now.ui?.settings_pending === true;
     if (now.ui?.settings_open || pending) setUi({ settings_open: false, settings_page: null, ...(pending ? { settings_pending: null } : {}) });
-    const nowFocus = now.navigation?.focus_widget ? `${now.navigation.focus_widget}:${now.navigation.focus_target ?? ""}` : "";
+    const nowFocus = focusOf(now);
     const otherFocus = Boolean(nowFocus) && !focused(now) && nowFocus !== this.priorFocus;
     if (!otherFocus && ((this.pointed ?? (focused(now) ? "settings" : "")) !== "" || pending)) this.point("");
     else if (otherFocus && this.pointed === "settings") this.pointed = undefined;
@@ -460,7 +506,7 @@ export default class Settings extends View {
   async point(widget, turning = false) {
     const own = (this.pointGen += 1);
     Object.assign(this, { pointed: widget, turning });
-    const result = await command({ type: "set_focus", widget });
+    const ended = await command({ type: "view.focus", widget });
     if (own === this.pointGen) {
       Object.assign(this, { pointed: undefined, turning: false });
       const s = store.getState();
@@ -469,7 +515,7 @@ export default class Settings extends View {
         setUi({});
       } else if (widget === "" && focused(s)) setUi({}); // it is asked for again already, which follow() took for the old focus
     }
-    if (!result.ok) toast(result.error || "The core refused it", "danger");
+    if (!went(ended)) toast(whyNot(ended), "danger");
   }
 
   /** For what is done elsewhere in the window: closed first, so that what comes next has the focus. */
@@ -485,7 +531,7 @@ export default class Settings extends View {
     if (!place) return;
     const { page, tab } = place;
     // the way to a project's settings is by its files, which nobody looked for: the page is shown from its top
-    Object.assign(this, { page, sought: ["project_files", "library", "project_tools"].includes(target) ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0 });
+    Object.assign(this, { page, sought: ["project_files", "library", "project_tools"].includes(target) ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0, ruled: "", pairing: null });
     if (page === "harnesses" && tab) this.harness = String(tab);
     else if (tab !== undefined) this.tab = tab;
     else if (page === "project_tools") this.tab = 0;
@@ -502,7 +548,7 @@ export default class Settings extends View {
     this.sought = id;
     const s = store.getState();
     this.sync(s);
-    if (this.page === "tools" || this.page === "safety") this.offerScopes(s);
+    if (this.page === "tools") this.offerScopes(s);
     this.refresh();
     cx.notify();
   }
@@ -513,10 +559,10 @@ export default class Settings extends View {
   }
 
   show(page, cx) {
-    Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1 });
+    Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1, ruled: "", pairing: null });
     const s = store.getState();
     this.sync(s);
-    if (page === "tools" || page === "safety") this.offerScopes(s);
+    if (page === "tools") this.offerScopes(s);
     this.refresh();
     cx.notify();
   }
@@ -530,7 +576,7 @@ export default class Settings extends View {
 
   /** Shows another part of the page. */
   turn(cx, part) {
-    Object.assign(this, { ...part, unfolded: "", sought: "", pages: {}, verified: null, visits: this.visits + 1 });
+    Object.assign(this, { ...part, unfolded: "", sought: "", pages: {}, verified: null, visits: this.visits + 1, pairing: null });
     this.refresh();
     cx.notify();
   }
@@ -554,12 +600,11 @@ export default class Settings extends View {
   // ---- commands ----
 
   /**
-   * Sends a command and says why when it is refused. What the core asks the user first is asked by the
-   * window itself: a control then goes back to what is set until the answer. When Settings was closed before
-   * the answer, nothing comes of it but the reason of a refusal.
+   * Sends a command and says why when it is refused. What the core asks the user first is asked by the window itself: it
+   * ends when they have answered. When Settings was closed before that, nothing comes of it but the reason of a refusal.
    * @param {Command | Command[]} requests one, or some to do in turn until one is refused
-   * @param {(data: any, cx: any) => void} [then]
-   * @param {(error: string, cx: any) => boolean} [refused] whether it did something about a refusal: then it is not said
+   * @param {Then} [then]
+   * @param {(ended: Ended, cx: Context) => boolean} [refused] whether it did something about a refusal: then it is not said
    * @param {boolean} [reads] whether it only reads something
    */
   do(cx, requests, then, refused, reads) {
@@ -567,14 +612,15 @@ export default class Settings extends View {
     this.fresh = false; // the tools are read again after this, and what is still to come of them is from before it
     this.readGen.catalog_list = (this.readGen.catalog_list ?? 0) + 1;
     cx.spawn(async (cx) => {
-      const result = await this.send(cx, [requests].flat(), reads);
+      const ended = await this.send(cx, [requests].flat(), reads);
       const here = openGen === this.openGen && this.up && this.shell.is_open();
-      const dealt = !result.ok && here && refused?.(result.error ?? "", cx);
-      if (!result.ok && !result.needs_confirmation && !dealt) toast(result.error || "The core refused it", "danger");
+      if (!went(ended) && !(here && refused?.(ended, cx))) this.tell(cx, ended, here);
       if (!here) return;
-      if (result.ok) then?.(result.data ?? {}, cx);
-      else {
-        this.synced = {};
+      if (went(ended)) then?.(ended.end === "ok" ? ended.reply : {}, cx);
+      else this.stale = true;
+      // a control goes back to what is set, but not while a newer change of the user's is under way
+      if (this.stale && this.sending === 0) {
+        Object.assign(this, { stale: false, synced: {} });
         this.sync(store.getState(), true);
       }
       this.refresh();
@@ -582,11 +628,44 @@ export default class Settings extends View {
     });
   }
 
+  /** Says why something was not done. @param {Ended} ended */
+  tell(cx, ended, here = true) {
+    if (here && this.offer(cx, ended)) return;
+    const why = whyNot(ended);
+    if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
+  }
+
+  /**
+   * Where the core says what would allow what it refused (`lift`), that is offered: every setting by its name, changed only
+   * when the user says so. False when there is nothing to offer.
+   * @param {Ended} ended
+   */
+  offer(cx, ended) {
+    const lift = ended.end === "refused" && ended.refusal.lift;
+    if (!lift || this.sure.is_open()) return false;
+    const refs = [lift.setting, ...lift.also];
+    const all = refs.map((ref) => lifting(this, ref));
+    if (!all.every(({ send }) => send)) return false;
+    const why = whyNot(ended);
+    const self = this;
+    this.confirm(cx, {
+      title: "Allow it?",
+      get message() {
+        const now = refs.map((ref) => lifting(self, ref));
+        return [`${why} It takes: ${now.map(({ said }) => said).join("; ")}.`, ...now.map(({ takes }) => takes)].filter(Boolean).join(" ");
+      },
+      label: "Change that",
+      command: all.map(({ send }) => send),
+      then: () => toast("Changed. Try it again.", "success"),
+    });
+    return true;
+  }
+
   /**
    * Reads what a form starts from, then lets `ask` open it: unless Settings was closed by then, or another
    * form was asked for.
    * @param {Command} request
-   * @param {(data: any, cx: any) => void} ask
+   * @param {Then} ask
    */
   load(cx, request, ask) {
     const own = (this.formGen += 1);
@@ -601,15 +680,17 @@ export default class Settings extends View {
   async send(cx, requests, reads = false) {
     const changes = !reads && !requests.every((request) => looks(request));
     this.sending += Number(changes);
-    let result;
+    if (changes) cx.notify();
+    /** @type {Ended} */
+    let ended = { end: "done" };
     for (const request of requests) {
-      result = await command(request);
-      if (!reads && !looks(request) && (result.ok || result.needs_confirmation)) this.lastChange = result.data?.sync_change_id || result.data?.change_id || 0;
-      if (!result.ok) break;
+      ended = await ask(request);
+      if (!reads && !looks(request) && went(ended)) this.lastChange = ended.end === "ok" && "change" in ended.reply ? ended.reply.change : "";
+      if (!went(ended)) break;
     }
     this.sending -= Number(changes);
     cx.notify();
-    return result;
+    return ended;
   }
 
   /**
@@ -633,27 +714,28 @@ export default class Settings extends View {
 
   /** Puts what the core has in the controls of the page on screen: in those it changed for, or in all of them. */
   sync(s, all = false) {
+    const views = viewsOf(s);
     const moved = (key, value) => this.synced[key] !== value && ((this.synced[key] = value), true);
     for (const [key, [page, value, options]] of Object.entries(DROPDOWNS)) {
       if (page !== this.page) continue;
-      const [state, own, offered] = [this.selects[key], value(s), options(s)];
+      const [state, own, offered] = [this.selects[key], value(views), options(views)];
       const others = moved(`${key} options`, JSON.stringify(offered));
       if (others) state.set_options(offered.map(([value, label]) => ({ value, label })));
       if (moved(key, own) || others || all) state.set_value(own);
     }
     for (const [key, [page, , value]] of Object.entries(EDITS)) {
       if (page !== this.page) continue;
-      const own = String(value(s) ?? "");
+      const own = String(value(views) ?? "");
       if (moved(key, own) || all) this.edits[key].set_value(own);
     }
   }
 
   /** Reads again what the store does not have, for the page that shows it. What it gives back ends when the tools are read. */
-  refresh() {
-    if (!this.shell.is_open()) return;
+  refresh(opens = false) {
+    if (!this.up || !this.shell.is_open()) return;
     const { page, project } = this;
     let tools;
-    if (page === "tools" || page === "library" || this.ofProject) {
+    if (["tools", "library", "project_tools"].includes(page)) {
       this.fresh = false;
       tools = this.read({ type: "catalog_list", project_id: project, ...(page === "library" && { compare: true }) }, (catalog) => {
         this.listed = { project, catalog, ...gathered(catalog) };
@@ -663,8 +745,12 @@ export default class Settings extends View {
       });
     }
     if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
-    if (page === "safety") this.read({ type: "grant_list" }, (access) => (this.access = access));
-    if (page === "sessions" || page === "harnesses") this.read({ type: "get_state" }, (state) => (this.core = state));
+    if (page === "safety") {
+      this.read({ type: "grant.list" }, (access) => (this.access = access));
+      this.read({ type: "ledger.list" }, (history) => (this.history = history));
+    }
+    if (page === "project" && this.projectOf(project)) this.read({ type: "library.tools", place: { project } }, (tools) => (this.projectTools = { ...tools, project }));
+    if (opens || page === "harnesses") this.read({ type: "agent.rule.list" }, (rules) => (this.rules = rules)); // (the list of pages says how many wait)
     if (page === "layout") this.perf = measured();
     return tools;
   }
@@ -696,36 +782,35 @@ export default class Settings extends View {
    * watched instead, and the store told to look. An answer is kept if it is the last that was asked for. It ends when
    * what `keep` goes on with has.
    * @param {Command} request
-   * @param {(data: any) => void} keep
+   * @param {(data: object) => unknown} keep
    * @param {string} [as] what it is read for, when one command is for several
    */
   async read(request, keep, as) {
     as ??= request.type;
     const own = (this.readGen[as] = (this.readGen[as] ?? 0) + 1);
     const { openGen } = this;
-    const result = await command(request);
+    const ended = await ask(request);
     if (own !== this.readGen[as] || openGen !== this.openGen || !this.shell.is_open()) return;
-    const kept = keep(result.ok ? result.data : { error: result.error || "The core did not answer" });
+    const kept = keep(ended.end === "ok" ? ended.reply : { error: whyNot(ended) || "The core did not answer" });
     this.reads += 1;
     setUi({});
     await kept;
   }
 
   offerScopes(s) {
-    const projects = this.localProjects(s.workspaces?.items).map((project) => ({ value: String(project.id), label: nameOf(project) }));
-    for (const { state, none } of [{ state: this.scope, none: LIBRARY }, { state: this.grantee, none: NO_PROJECT }]) {
-      const options = [none, ...projects];
-      const chosen = state.value();
-      state.set_options(options);
-      state.set_value(options.some(({ value }) => value === chosen) ? chosen : none.value); // one that is gone is nobody's any more
-    }
+    const projects = this.localProjects(s.views.projects).map(({ id, name }) => ({ value: String(id), label: name }));
+    const options = [LIBRARY, ...projects];
+    const chosen = this.scope.value();
+    this.scope.set_options(options);
+    this.scope.set_value(options.some(({ value }) => value === chosen) ? chosen : LIBRARY.value); // one that is gone is nobody's any more
   }
 
   // ---- a code to pair a browser with ----
 
   /** Shows a code for as long as the core takes it. */
-  pair(cx, { code, address, expires_in = 0 }) {
-    this.set(cx, { pairing: { code, address, ends: Date.now() + expires_in * SECOND, known: (this.s.web?.devices ?? []).map(({ id }) => id) } });
+  pair(cx, { code, address, until }) {
+    this.set(cx, { pairing: { code, address, ends: until, known: (this.views.settings?.web.browsers ?? []).map(({ device }) => device) } });
+    this.paired(); // (it may be over before it is here)
     this.tick();
   }
 
@@ -743,12 +828,13 @@ export default class Settings extends View {
     this.cx.notify();
   }
 
-  /** Drops the code once it was used, or web access is off: nobody can pair with it then. */
+  /** Drops the code once it was used, or web access is off, or the core has another or none (`web.pairing`): nobody can pair with it then. */
   paired() {
-    const { enabled, listening, devices = [] } = this.s.web ?? {};
-    const added = devices.find(({ id }) => !this.pairing.known.includes(id));
+    const web = this.views.settings?.web;
+    const added = web?.browsers.find(({ device }) => !this.pairing.known.includes(device));
     if (added) this.pairing = { over: `${added.name || "A browser"} is paired. The code cannot be used again.` };
-    else if (enabled === false || listening === false) this.pairing = { over: "Web access is off, so the code no longer works." };
+    else if (web && !(web.on && web.listening)) this.pairing = { over: "Web access is off, so the code no longer works." };
+    else if (web?.pairing !== this.pairing.ends) this.pairing = { over: "The code no longer works. Show a new one." };
   }
 
   // ---- the form and the question ----
@@ -761,7 +847,7 @@ export default class Settings extends View {
     const fields = form.fields.map((field) => ({ value: "", kind: "text", ...field, state: field.kind === "many" ? manyState(() => this.typed(this.cx)) : free[field.kind ?? "text"].shift() }));
     Object.assign(this, { form: { ...form, fields }, problem: "", busy: false });
     for (const { kind, options, state, value } of fields) {
-      if (kind === "choice") /** @type {any} */ (state).set_options(options.map(([own, label]) => ({ value: own, label })));
+      if (kind === "choice") /** @type {import("deckhand-ui").SelectState} */ (state).set_options(options.map(([own, label]) => ({ value: own, label })));
       state.set_value(value);
     }
     this.dialog.set_dirty(false);
@@ -799,24 +885,32 @@ export default class Settings extends View {
 
   submit(cx) {
     const form = this.form;
-    if (!form || this.busy || this.missing()) return;
-    const requests = [form.run(this.values())].flat();
+    if (!form || this.busy || held(this) || this.missing()) return;
+    const values = this.values();
+    const requests = [form.run(values)].flat();
     this.set(cx, { busy: true, problem: "" });
     cx.spawn(async (cx) => {
-      const result = await this.send(cx, requests);
-      if (this.form !== form) return;
+      const ended = await this.send(cx, requests);
+      if (this.form !== form) return went(ended) || this.tell(cx, ended, false);
       this.busy = false;
-      // what the core asks the user first is out of this form's hands
-      if (!result || result.ok || result.needs_confirmation) {
-        this.dialog.commit();
-        if (result?.ok) form.then?.(result.data ?? {}, cx);
+      // what comes back is about what was sent: what was typed since stays, and is not what is wrong
+      const same = shallow(values, this.values());
+      if (went(ended)) {
+        form.saved?.(values);
+        if (same) {
+          this.dialog.commit();
+          form.then?.(ended.end === "ok" ? ended.reply : {}, cx); // (it may open something else, or leave)
+        }
         this.refresh();
-      } else this.problem = result.error || "The core refused it";
+      } else if (same) {
+        this.problem = whyNot(ended);
+        this.offer(cx, ended);
+      } else this.tell(cx, ended);
       cx.notify();
     });
   }
 
-  /** Asks before what cannot be taken back. Not for what the core asks about itself. @param {Question} question */
+  /** Asks before what cannot be taken back, or what widens what agents may do. Not for what the core asks about itself. @param {Question} question */
   confirm(cx, question) {
     this.question = question;
     this.sure.open();
@@ -837,7 +931,7 @@ export default class Settings extends View {
     return options.length > 8 ? ScrollArea.new(`ticks-${key}`).h(160).child(Stack.new().spacing("xs").children(boxes)) : Row.new().spacing("md").flex_wrap().children(boxes);
   }
 
-  field({ key, label, hint, kind, options, state, folder }) {
+  field({ key, label, hint = "", kind = "text", options = [], state, folder = false }) {
     const { form } = this;
     const control =
       kind === "many" ? this.ticks({ key, options, state }) :
@@ -846,7 +940,7 @@ export default class Settings extends View {
       .spacing("xs")
       .child(Text.new(label).weight("medium"))
       .child(folder ? Row.new().spacing("sm").child(control.flex_1().min_w_0()).child(browseButton(`browse-${key}`, (path) => this.form === form && state.set_value(path))) : control)
-      .when(Boolean(hint), (it) => it.child(Text.new(hint).size("sm").ink("muted").wrap()));
+      .when(hint !== "", (it) => it.child(Text.new(hint).size("sm").ink("muted").wrap()));
   }
 
   overlays() {
@@ -859,7 +953,7 @@ export default class Settings extends View {
           .when(Boolean(form.description), (it) => it.description(form.description))
           .width(560)
           .submit_label(form.submit)
-          .submit_disabled(missing !== "")
+          .submit_disabled(missing !== "" || held(this))
           .submitting(this.busy)
           .on_submit((cx) => void this.submit(cx))
           .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
@@ -871,7 +965,7 @@ export default class Settings extends View {
         ConfirmModal.new(this.sure, question.title, question.message)
           .confirm_label(question.label)
           .danger()
-          .on_confirm((cx) => void this.do(cx, question.command, question.then)),
+          .on_confirm((cx) => void ([question.command].flat().every(({ type }) => able(this, type)) && this.do(cx, question.command, question.then))),
     ].filter(Boolean);
   }
 
@@ -880,7 +974,7 @@ export default class Settings extends View {
     const query = this.projectSearch.value().trim().toLowerCase();
     const { page } = this;
     // (Chats have tools of their own, and no settings)
-    const all = page === "project_tools" ? this.allPlaces() : this.localProjects().map((project) => ({ id: project.id, name: nameOf(project), cwd: project.cwd ?? "", icon: "folder" })).toSorted((a, b) => a.name.localeCompare(b.name));
+    const all = page === "project_tools" ? this.allPlaces() : this.localProjects();
     const found = all.filter(({ name, cwd }) => `${name}\n${cwd}`.toLowerCase().includes(query));
     const entry = ({ id, name, icon }) => railRow({ icon, name, selected: id === this.planTarget.id, go: (cx) => this.pickProject(id, cx, page) }, id === this.current.id && Badge.new("On screen"));
     const every = railRow({ icon: "arrow-left", name: "All settings", go: (cx) => this.show(PAGES[0][0], cx) });
@@ -926,12 +1020,13 @@ export default class Settings extends View {
 
   /** How many things on a page wait for the user. */
   waiting(page) {
-    if (page === "harnesses") return (this.s.harness_overlays ?? []).filter(({ status }) => status === "pending").length;
-    return page === "alerts" && this.s.updates?.offered ? 1 : 0;
+    if (page === "harnesses") return (this.rules?.rules ?? []).filter(({ pending }) => pending).length;
+    const { update } = this.views.status ?? {};
+    return page === "alerts" && ["available", "ready"].includes(update?.state) && !update.later ? 1 : 0;
   }
 
   found() {
-    return search(index(this.s.items), this.search.value());
+    return search(index(), this.search.value());
   }
 
   result(one, i, query) {
@@ -968,7 +1063,7 @@ export default class Settings extends View {
     return detail(
       header(
         { id: "settings", icon, title, about: this.scopeOf(page), close: () => this.shell.close() },
-        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: this.sending > 0 }),
+        undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: this.sending > 0 || this.views.offline }),
         Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),
       ),
       // by the visit: what is gone to is seen from its top
@@ -995,6 +1090,9 @@ export default class Settings extends View {
   }
 
   undo(cx) {
-    this.do(cx, { type: "ledger_undo", change_id: this.lastChange }, () => toast("Undone", "success"));
+    this.do(cx, { type: "ledger.undo", what: { kind: "change", change: /** @type {import("../../lib/protocol.gen.js").ChangeId} */ (this.lastChange) } }, (/** @type {Partial<import("../../lib/protocol.gen.js").UndoReply>} */ { undone }) =>
+      // (done without a reply: it was undone already, or while the link was lost)
+      undone?.length === 0 ? toast("Nothing was undone: it was changed again since.", "warning") : toast("Undone", "success"),
+    );
   }
 }

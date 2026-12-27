@@ -1,4 +1,4 @@
-// The sidebar, the Dry Docks and the status bar, against the shipped store and a `deckhand-ui` that writes
+// The sidebar and the status bar, against the shipped store and a `deckhand-ui` that writes
 // down what it is told. What the real runtime refuses is refused here too: a method a component does not
 // have, a handler that answers with a promise, a command or an argument the core does not know, an action
 // there is none of.
@@ -6,13 +6,14 @@
 import { test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { unmoved } from "./unmoved";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
-export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
-export const LANE = ["sidebar", "dry_dock", "status_bar"];
+export const { applyViewDelta, applyViewFull, createDeckhandStore, store } = unmoved(lib);
+export const LANE = ["sidebar", "status_bar"];
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 export const UI = read("types/deckhand-ui.d.ts");
-export const API = read("types/deckhand.d.ts");
+export const API = read("types/deckhand.d.ts") + read("tests/unmoved_types.d.ts");
 
 /** What the types say a component does not have. The last three they allow, and the runtime does not. */
 export const REFUSED = new Map([...UI.matchAll(/export type (\w+)Element = [^\n]*\{\n([\s\S]*?)\n  \};?/g)].map(([, name, body]) => [name, new Set([...body.matchAll(/^    (\w+)\(unavailable: never\)/gm)].map(([, method]) => method))]));
@@ -155,9 +156,9 @@ export const DECKHAND = {
   },
 };
 
-export const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { newSession, starts }, { startIn }] = await load(
+export const [{ default: Sidebar }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { newSession, starts }, { startIn }] = await load(
   { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
-  "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js", "panels/sidebar/act.js",
+  "panels/sidebar/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js", "panels/sidebar/act.js",
 );
 
 // ---- looking at a panel ----

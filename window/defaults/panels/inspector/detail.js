@@ -1,114 +1,76 @@
 // All that is known of one worker of the crew, or of one background shell, over the window.
 
 import { Button, Card, FormModal, Icon, KeyValueRow, Row, Section, Stack, StatusPill, Text } from "deckhand-ui";
+import { harnessIcon } from "../../lib/words.js";
 import { meter } from "./meter.js";
-import { ENDS, actionsOf, crewActions, crewDetails, crewFacts, crewOf, crewState, elapsedOf, fillTone, harnessIcon, harnessName, inFront, nameOf, panelKind, shellDetails, shellFacts, shellsOf } from "./model.js";
-import { TEXT_MAX } from "./session.js";
+import { agentContext, allOf, crewDetails, crewOf, crewState, elapsedOf, ending, fillTone, inFront, nameOf, shellDetails, shellsOf } from "./model.js";
+import { workers } from "./session.js";
 
-/** What is inspected, as it is now: `{ kind, agent, panel, entry }`; undefined once it left its panel. */
+/** @import { Command, TaskRow } from "../../lib/protocol.gen.js" */
+/** @import { Worker } from "./model.js" */
+
+/** What is inspected, as it is now; undefined once it is no longer listed. @returns {{ worker?: Worker, task?: TaskRow } | undefined} */
 function find(view) {
-  const flat = (entries) => entries.flatMap((entry) => [entry, ...flat(entry.steps)]);
-  for (const agent of inFront(view.agents.value ?? [], view.session.value?.tab)) {
-    for (const panel of agent.panels ?? []) {
-      const kind = panelKind(panel);
-      const entries = kind === "crew" ? flat(crewOf(panel).runs) : kind === "shells" ? shellsOf(panel).shells : [];
-      const entry = entries.find((one) => `${agent.tab}:${one.key}` === view.inspected);
-      if (entry) return { kind, agent, panel, entry };
-    }
+  for (const { tab, row } of inFront(view.agents(), view.session.value?.tab)) {
+    const worker = crewOf(row, view.rows.value).flatMap(allOf).find((one) => `${tab}:${one.key}` === view.inspected);
+    const task = shellsOf(row).find((one) => `${tab}:${one.task}` === view.inspected);
+    if (worker || task) return { worker, task };
   }
   return undefined;
 }
 
 export function detail(view, cx) {
   const found = view.details.is_open() ? find(view) : undefined;
-  const title = !found ? "No longer listed" : found.kind === "crew" ? nameOf(found.entry.row) : "Background shell";
-  const writing = Boolean(found) && view.writing?.key.startsWith(writingKey(view));
-  const modal = FormModal.new(view.details, title)
-    .width(found ? 560 : 400)
-    .submit_label(writing ? "Send" : "Done")
-    // Enter in the field of a reply is the form's
-    .on_submit((cx) => void (writing ? view.submit(cx) : view.details.commit()))
-    .on_close((_, cx) => {
-      if (view.writing?.key.startsWith(writingKey(view))) view.write(cx);
-      cx.notify();
-    });
+  const title = !found ? "No longer listed" : found.worker ? nameOf(found.worker) : "Background shell";
+  const modal = FormModal.new(view.details, title).width(found ? 560 : 400).submit_label("Done").on_submit(() => void view.details.commit())
+    .on_close((_, cx) => cx.notify());
   if (!found) return modal.child(Text.new("It finished, or left its panel.").ink("muted").wrap());
-  return modal.children(found.kind === "crew" ? worker(view, cx, found) : shell(view, found));
+  return modal.children(found.worker ? worker(view, cx, found.worker) : shell(found.task));
 }
-
-const writingKey = (view) => `detail-${view.inspected}-`;
 
 const factRows = (facts) => (facts.length > 0 ? [Stack.new().children(facts.map(([name, value]) => KeyValueRow.new(name, value)))] : []);
 
-/** A text as a whole: the dialog scrolls. Of a very long one, its end. */
-function block(title, text, mono = false) {
-  if (!text) return [];
-  const body = Text.new(text.length > TEXT_MAX ? `…${text.slice(-TEXT_MAX)}` : text).wrap();
-  return [Section.new(title).child(mono ? Card.new().child(body.size("sm").mono()) : body)];
-}
+const output = (text) => (text ? [Section.new("Latest output").child(Card.new().child(Text.new(ending(text)).wrap().size("sm").mono()))] : []);
 
-function worker(view, cx, { agent, panel, entry }) {
-  const { row, steps, notes } = entry;
-  const { ratio, todos } = crewFacts(row);
-  const [tone, status] = crewState(row);
+/** @param {Worker} one */
+function worker(view, cx, one) {
+  const { task, agent, steps } = one;
+  const [tone, status] = crewState(one);
+  const ratio = agentContext(agent)?.ratio ?? 0;
+  const said = agent?.last_message;
   return [
-    Row.new()
-      .spacing("sm")
-      .child(Icon.new(harnessIcon(agent.harness)))
-      .child(Text.new(harnessName(agent.harness)).ink("secondary"))
-      .when(status !== "", (el) => el.child(StatusPill.new(tone, status)))
+    Row.new().spacing("sm")
+      .children(agent ? [Icon.new(harnessIcon(agent.harness)), Text.new(view.harnesses.value?.find((one) => one.harness === agent.harness)?.name ?? agent.harness).ink("secondary")] : [])
+      .child(StatusPill.new(tone, status))
       .child(Stack.new().flex_1())
-      .child(Text.new(elapsedOf(row)).size("sm").ink("muted").mono()),
-    ...block("Task", row.task || row.subtitle),
-    ...factRows(crewDetails(entry)),
+      .child(Text.new(elapsedOf(task)).size("sm").ink("muted").mono()),
+    ...factRows(crewDetails(one)),
     ...(ratio > 0 ? [meter(cx, ratio, fillTone(ratio))] : []),
-    ...(steps.length > 0 ? [Section.new("Steps").count(steps.length).children(steps.map((step) => stepRow(view, agent, step)))] : []),
-    ...(notes.length > 0 ? [Section.new(todos ? `Todos ${todos}` : "Todos").children(notes.map((note) => Text.new(note).size("sm").wrap()))] : []),
-    ...block("Latest output", row.output, true),
-    ...buttons(view, agent, panel, row, crewActions(entry)),
+    ...(steps.length > 0 ? [Section.new("Steps").count(steps.length).children(steps.flatMap((step) => workers(view, cx, view.inspected.split(":")[0], step, 0)))] : []),
+    ...(said ? [Section.new("Last message").child(Text.new(said).wrap())] : []),
+    ...output(task?.last_output),
+    ...buttons(view, one),
   ];
 }
 
-/** A step of the run: a click goes on to its own details. */
-function stepRow(view, agent, { key, row }) {
-  const [tone, status] = crewState(row);
-  return Row.new()
-    .label(`Details for ${nameOf(row)}`)
-    .spacing("sm")
-    .inset("xs")
-    .on_click((_, cx) => view.inspect(cx, `${agent.tab}:${key}`))
-    .child(Text.new(nameOf(row)).size("sm").weight("medium").min_w_0())
-    .when(status !== "", (el) => el.child(StatusPill.new(tone, status)))
-    .child(Text.new(crewFacts(row).model ?? "").size("sm").ink("muted").flex_1().min_w_0())
-    .child(Text.new(elapsedOf(row)).size("xs").ink("muted").mono());
-}
+/** @param {TaskRow} task */
+const shell = (task) => [Card.new().child(Text.new(ending(task.title)).size("sm").mono().wrap()), ...factRows(shellDetails(task)), ...output(task.last_output)];
 
-function shell(view, { agent, panel, entry }) {
-  const { row } = entry;
-  return [
-    Card.new().child(Text.new(row.task || shellFacts(entry).command).size("sm").mono().wrap()),
-    ...factRows(shellDetails(entry)),
-    ...block("Latest output", row.output, true),
-    ...buttons(view, agent, panel, row, actionsOf(row)),
-  ];
-}
-
-/** A row's own actions. Each is done with the dialog, but a reply, which is written in it. */
-function buttons(view, agent, panel, row, actions) {
-  if (actions.length === 0) return [];
-  const may = view.mayAct.value;
-  const act = (action, more = {}) => /** @type {const} */ ({ type: "panel.action", tab_id: agent.tab, panel: panel.id, row: row.id, action: action.id, ...more });
-  const button = (action) => {
-    const id = `${writingKey(view)}${action.id}`;
-    if (action.prompt && may) return view.composer(id, action.label, (text) => act(action, { text }));
-    return Button.new(id)
-      .label(action.asks ? `${action.label}…` : action.label)
-      .variant(ENDS.has(action.id) ? "danger" : "secondary")
-      .disabled(!may)
+/**
+ * A worker is watched and stopped here; its session directs the work, so nothing is written to it. Only one that Deckhand
+ * started has a tab, or can be stopped by itself.
+ */
+function buttons(view, /** @type {Worker} */ { agent }) {
+  if (!agent) return [];
+  const button = (id, label, variant, /** @type {Command} */ request) =>
+    Button.new(`detail-${agent.agent}-${id}`).label(label).variant(variant).disabled(!view.may(request.type))
       .on_click(() => {
         view.details.commit();
-        void view.send(act(action));
+        void view.send(request);
       });
-  };
-  return [Row.new().spacing("xs").flex_wrap().children(actions.map(button))];
+  const all = [
+    ...(agent.tab ? [button("open", "Open its tab", "secondary", { type: "tab.focus", tab: agent.tab })] : []),
+    ...(agent.activity.state !== "exited" && agent.activity.state !== "not_started" ? [button("stop", "Stop", "danger", { type: "agent.stop", agent: agent.agent })] : []),
+  ];
+  return all.length > 0 ? [Row.new().spacing("xs").flex_wrap().children(all)] : [];
 }

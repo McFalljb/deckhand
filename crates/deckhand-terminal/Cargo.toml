@@ -26,6 +26,7 @@ deckhand-settings.workspace = true
 ghostty-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 deckhand-engine = { workspace = true, features = ["testing"] }

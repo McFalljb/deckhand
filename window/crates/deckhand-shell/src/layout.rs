@@ -34,7 +34,7 @@ pub struct Node {
     pub grow: bool,
     /// Its width in a row, its height in a column. Without one it is as large as what is in it.
     size: Option<Size>,
-    /// Shown only while this is true: a view's field (`desk.left_open`) or the window's own
+    /// Shown only while this is true: one of [`FIELDS`] (`navigation.left_open`) or the window's own
     /// (`ui.ide_open`, and `ui.inspector_shown`, which it works out itself), `!` before it for the opposite.
     when: Option<String>,
     /// It stays there while `when` is not so, this large: the panel in it draws what fits.
@@ -157,11 +157,14 @@ impl Node {
     }
 }
 
+/// What of the core's views a layout can go by.
+pub(crate) const FIELDS: [&str; 6] = ["navigation.left_open", "navigation.right_open", "navigation.left_width", "navigation.right_width", "navigation.drawer_width", "desk.atlas_open"];
+
 fn path(path: &str) -> Result<(), String> {
-    match path.split_once('.') {
-        Some((view, field)) if !view.is_empty() && !field.is_empty() => Ok(()),
-        _ => Err(format!("`{path}` is not a view and a field of it, as `desk.left_open` is")),
+    if FIELDS.contains(&path) || path.strip_prefix("ui.").is_some_and(|field| !field.is_empty()) {
+        return Ok(());
     }
+    Err(format!("`{path}` is nothing that a layout can go by: that is `ui.` and a field of the window's own, or {}", FIELDS.join(", ")))
 }
 
 impl Layout {
@@ -218,6 +221,9 @@ pub struct Manifest {
     pub order: i32,
     /// Its height, when it shares its slot. Those without one share what is left.
     pub height: Option<f32>,
+    /// It isn't on the core's views and commands yet, so it isn't started: it could only fail. Whoever moves it takes this out.
+    #[serde(default)]
+    pub not_yet: bool,
 }
 
 impl Manifest {
@@ -261,10 +267,10 @@ mod tests {
             (json!({"row": [{"slot": "work"}, {"column": [{"slot": "work"}]}]}), "twice"),
             (json!({"slot": "work", "when": "open"}), "`open`"),
             (json!({"slot": "work", "size": 0}), "size"),
-            (json!({"slot": "work", "size": {"from": "a.b", "default": 5, "min": 10, "max": 20}}), "min"),
+            (json!({"slot": "work", "size": {"from": "ui.b", "default": 5, "min": 10, "max": 20}}), "min"),
             (json!({"slot": "work", "widht": 1}), "widht"),
             (json!({"slot": "work", "collapsed_size": 48}), "collapsed_size"),
-            (json!({"slot": "work", "when": "a.b", "collapsed_size": 0}), "collapsed_size"),
+            (json!({"slot": "work", "when": "ui.b", "collapsed_size": 0}), "collapsed_size"),
             (json!({"row": [{"slot": "work"}], "stack": true}), "`stack`"),
             (json!({"column": [{"slot": "work"}], "stack": true}), "`stack`"),
         ] {

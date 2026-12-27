@@ -690,7 +690,8 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
   launches a core through launchd (a `gui/<uid>` job whose own process is the core, so it never
   descends from the window and the login's end stops it) and waits up to 15 s. The core streams its
   views, `view.full`, then `view.delta`s ([PROTOCOL.md](PROTOCOL.md), "View stream"); the window
-  keeps them (`window/crates/deckhand-wire/src/view_store.rs`) and its panels draw from them. Its
+  keeps them (`crates/deckhand-session`), works out once for each revision what came and went
+  (`crates/deckhand-shown`), and its panels draw from them. Its
   commands go to the core, which decides what they may do. If the connection ends, the window dials
   again and relaunches a core if needed. A failed attempt (the core dropped the new link, sent no
   state, a hello or peer check failed) is retried after a backoff (250 ms, doubling to 4 s); the

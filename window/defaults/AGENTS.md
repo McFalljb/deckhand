@@ -60,9 +60,9 @@ space.
       {
         "grow": true,
         "row": [
-          { "slot": "inspector", "when": "desk.right_open", "size": 320 },
+          { "slot": "inspector", "when": "navigation.right_open", "size": 320 },
           { "slot": "work", "grow": true },
-          { "slot": "sidebar", "when": "desk.left_open", "size": { "from": "desk.left_width", "default": 280, "min": 200, "max": 480 }, "collapsed_size": 48 }
+          { "slot": "sidebar", "when": "navigation.left_open", "size": { "from": "navigation.left_width", "default": 280, "min": 200, "max": 480 }, "collapsed_size": 48 }
         ]
       },
       { "slot": "status_bar" }
@@ -73,13 +73,14 @@ space.
 ```
 
 - `grow`: takes the space that is left. `size`: that many pixels, or a field that has the number.
-- `when`: there only while the field is true; `!` before it turns that around. A field is one of a
-  slice of the store (`desk.left_open`) or of the window's own (`ui.ide_open`).
+- `when`: there only while the field is true; `!` before it turns that around. A field is
+  `navigation.left_open`, `navigation.right_open`, `navigation.left_width`, `navigation.right_width`,
+  `navigation.drawer_width`, `desk.atlas_open` or one of the window's own (`ui.ide_open`).
 - `collapsed_size`: with a `when`, the slot stays while the field is not true, that many pixels wide.
-  Its panel is still drawn and has to fit: the shipped sidebar is 48 wide while `desk.left_open` is
-  false, and draws a slim rail when it reads that field.
-- Columns of a row have a thin line between them. One whose `size` is from `desk.left_width`,
-  `desk.right_width` or a `ui.` field is resized by dragging its edge; a double click there sets
+  Its panel is still drawn and has to fit: the shipped sidebar is 48 wide while `navigation.left_open`
+  is false, and draws a slim rail when it reads that field.
+- Columns of a row have a thin line between them. One whose `size` is from `navigation.left_width`,
+  `navigation.right_width` or a `ui.` field is resized by dragging its edge; a double click there sets
   `default` again. The one with `grow` keeps 360 pixels: in a small window the others get narrower.
 - `layers`: slots over the whole window, the last on top. Keep `overlays`: dialogs are in it.
 
@@ -104,12 +105,12 @@ import { command, run, watch } from "deckhand";
 
 export default class extends View {
   init() {
-    this.sessions = watch((s) => s.sessions.open);
-    this.current = watch((s) => s.sessions.current);
+    this.sessions = watch((s) => s.views.sessions);
+    this.current = watch((s) => s.views.desk?.session);
   }
 
   render() {
-    const sessions = this.sessions.value ?? [];
+    const sessions = Object.values(this.sessions.value ?? {});
     if (sessions.length === 0) {
       return EmptyState.new("No sessions").action(Button.new("new").label("New session").on_click(() => run("new_session")));
     }
@@ -119,10 +120,10 @@ export default class extends View {
         Row.new()
           .spacing("sm")
           .inset("md", "xs")
-          .selected(s.id === this.current.value)
-          .on_click(() => command({ type: "focus_session", session: s.id }))
+          .selected(s.session === this.current.value)
+          .on_click(() => command({ type: "session.focus", session: s.session }))
           .child(Text.new(s.title))
-          .child(StatusPill.new("neutral", s.status)))));
+          .child(StatusPill.new("neutral", s.mark)))));
   }
 }
 ```
@@ -132,12 +133,12 @@ export default class extends View {
   (`shallow`), and your own files by a relative path. Each is described in its `.d.ts`. There is no
   npm, no network and no file access.
 - **What a panel gets of the core, can send and never gets** stands at the head of `lib/store.d.ts`.
-- **State:** the core's state is in the store, one slice for each view of
-  docs/PROTOCOL.md, "View stream". Any field can be missing. `watch` the smallest part you draw: a
-  view is drawn again when that value changes, and only then. When the selector makes a new list or
+- **State:** what the core shows is in the store's `views`, each as the protocol has it. One that is
+  missing was not read yet; an empty one has nothing. `watch` the smallest part you draw: a view is drawn again when that value changes, and only then. When the selector makes a new list or
   object, give `watch` the function `shallow` too, or it is drawn on every change.
-- **Actions:** `command(...)` sends one of the core's commands as the user and resolves to its answer:
-  look at `ok`. `run(id)` does what a shortcut does. `setUi({...})` changes the `ui` slice, which all
+- **Actions:** `command(...)` sends one of the core's commands as the user and resolves once it
+  ended: look at `end`, which is `"ok"` when it was done. It never fails, and that the user is asked
+  first is no end. `run(id)` does what a shortcut does. `setUi({...})` changes the `ui` slice, which all
   panels see and which is gone with the window. None of them works in `render`: use an event handler.
 - **Your own fields:** after a handler changes one, `cx.notify()` draws the view again. Use the `cx` the
   handler is given, its last argument: that of `init` or `render` is no longer valid by then.

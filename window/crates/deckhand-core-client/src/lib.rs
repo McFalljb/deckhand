@@ -1,34 +1,21 @@
-//! The window's core lifecycle (docs/plans/gpui-frontend-rewrite.md, W0-B), ported from
-//! src/client_core.odin, src/core/{platform,socket_posix,holder_install,core_versions,
-//! login_env}.odin and main.odin:
+//! What the window needs before it has a link: whether it may begin, and that a core runs.
 //!
 //! - [`args`]: the command line (`--ctl`, `--fresh`, `--claude DIR`, `DIR`, `shot`, `check`).
-//! - [`ctl`]: `deckhand --ctl`, a control socket's client; [`ctl::run_v2`] is v2's.
 //! - [`env`]: the environment and the test hooks it reads.
-//! - [`paths`]: the data and runtime dirs, core.sock, the window token, the installed cores.
-//! - [`gate`]: whether the window may begin at all; [`programs`]: the check, `install`, `launch` and `use-previous` of the core
-//!   that the app brings along. What follows up to `successor` starts v1's core, until the window's link is v2's.
-//! - [`launch`]: core install and launch (launchd, systemd, or directly).
-//! - [`client`]: the dial, the framed hello, the skew handover and the reconnect policy.
-//! - [`supervise`]: the question to the holder's supervisor when no core comes up.
-//! - [`login`]: a core from an ended GUI login (#202); [`successor`]: an update's successor secret.
+//! - [`paths`]: where this user's Deckhand is, and the core that this app brings along.
+//! - [`gate`]: whether the window may begin at all; [`programs`]: the check, `install`, `launch` and `use-previous` of that core.
 //! - [`login_env`]: the login shell's environment for a window opened from the Dock; [`run`]: one run of a program that answers.
+//! - [`ctl`]: `deckhand --ctl`, a small client for scripts and tests. (The window's own link is `deckhand-session`.)
 
 pub mod args;
 pub mod env;
 
-// core.sock, launchd/systemd and the login shell are Unix's: elsewhere only the arguments and the
+// The core's socket and the login shell are Unix's: elsewhere only the arguments and the
 // environment build (the window's callers of the rest are cfg(unix) too).
-#[cfg(unix)]
-pub mod client;
 #[cfg(unix)]
 pub mod ctl;
 #[cfg(unix)]
 pub mod gate;
-#[cfg(unix)]
-pub mod launch;
-#[cfg(unix)]
-pub mod login;
 #[cfg(unix)]
 pub mod login_env;
 #[cfg(unix)]
@@ -40,13 +27,6 @@ mod program;
 pub mod programs;
 #[cfg(unix)]
 pub mod run;
-#[cfg(unix)]
-pub mod successor;
-#[cfg(unix)]
-pub mod supervise;
-
-#[cfg(unix)]
-pub use client::{Dial, DialError, Link, Reconnect, Turn};
 
 /// Gives this process the user's environment, if it was opened from the Dock or the like.
 ///

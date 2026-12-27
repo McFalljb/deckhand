@@ -52,7 +52,10 @@ pub(in crate::terminal) struct Stage {
 }
 impl Stage {
     pub(in crate::terminal) fn new() -> Self {
-        let mut it = Self { desk: Desk::new(), children: BTreeMap::new() };
+        Self::of(Desk::new())
+    }
+    pub(in crate::terminal) fn of(desk: Desk) -> Self {
+        let mut it = Self { desk, children: BTreeMap::new() };
         it.desk.attaches();
         it.starts(1, SIZE);
         it.shows(TAB, Some(1), false);
@@ -89,6 +92,9 @@ impl Stage {
             cx.model[Terminals].screens.get_mut(&child).unwrap().vt = Vt::new(size, &look()).unwrap();
             terminal::is_anew(cx, child, offset);
         });
+    }
+    pub(in crate::terminal) fn count(&self) -> u64 {
+        self.children.len() as u64
     }
     pub(in crate::terminal) fn key(&self, n: u64) -> ChildKey {
         self.children[&n]
@@ -680,7 +686,7 @@ pub(crate) fn a_picture_that_cant_be_made_is_tried_again() {
     let mut pauses = vec![];
     for _ in 0..9 {
         let now = stage.desk.there.0.borrow().now;
-        let at = stage.desk.model()[Terminals].work_at().expect("it is tried again").0.div_ceil(1_000_000);
+        let at = stage.desk.model()[Terminals].next_work().expect("it is tried again").0.div_ceil(1_000_000);
         pauses.push(at - now);
         stage.desk.later(std::time::Duration::from_millis(at - now));
     }
@@ -689,10 +695,10 @@ pub(crate) fn a_picture_that_cant_be_made_is_tried_again() {
     page.reads_one(&mut stage);
     assert!(page.channel.is_some() && page.pictures == 0);
     // However often somebody asks.
-    let at = stage.desk.model()[Terminals].work_at();
+    let at = stage.desk.model()[Terminals].next_work();
     page.attaches();
     page.arrives(&mut stage, 1);
-    assert_eq!(stage.desk.model()[Terminals].work_at(), at);
+    assert_eq!(stage.desk.model()[Terminals].next_work(), at);
     stage.prints(1, b"\x1b\\there");
     stage.desk.later(PICTURE_AGAIN_MAX);
     page.settles(&mut stage);
@@ -843,7 +849,7 @@ fn makes_one(stage: &mut Stage, takes: u64) {
     }
     stage.desk.happens(|cx| {
         there.0.borrow_mut().ticks = takes;
-        goes_on(cx);
+        goes_on(cx, true);
         there.0.borrow_mut().ticks = 0;
     });
 }

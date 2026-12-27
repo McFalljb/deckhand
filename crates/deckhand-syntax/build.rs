@@ -7,6 +7,10 @@ fn main() {
     let grammars = here.join("../../vendor/tree-sitter/grammars");
     let mut build = cc::Build::new();
     build.warnings(false).flag_if_supported("-w");
+    build.std("c11"); // C++'s scanner says `static_assert`, which Microsoft's compiler has only then
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        build.flag("/utf-8"); // (or it reads the sources in the machine's own code page)
+    }
     build.include(grammars.join("typescript/src")); // for common/scanner.h; the others find their headers themselves
     for grammar in folders(&grammars) {
         let name = grammar.file_name().and_then(|n| n.to_str()).expect("an ASCII name").to_owned();
@@ -19,6 +23,12 @@ fn main() {
             build.file(bounded);
         } else if scanner.exists() {
             build.file(scanner);
+        }
+        // Names of their own: the window has its editor's versions of the same grammars, too, and a linker takes one for both
+        // without a word. (`_scan_multiline_string_end`: TOML's)
+        for part in ["", "_create", "_destroy", "_scan", "_serialize", "_deserialize", "_scan_multiline_string_end"] {
+            let known = format!("tree_sitter_{name}{}{part}", if part.is_empty() { "" } else { "_external_scanner" });
+            build.define(&known, &*format!("deckhand_{known}"));
         }
     }
     build.compile("deckhand-grammars");

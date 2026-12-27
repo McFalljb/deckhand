@@ -39,6 +39,10 @@ impl Storage for Store {
     fn load(&mut self) -> Result<Found, String> {
         self.open().map_err(|why| format!("Deckhand can't read its store, and has left it as it is. {}: {why}", self.path.display()))
     }
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
+        let row = self.rows.as_ref().expect("it was loaded").row(table, key);
+        row.map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("Deckhand's store can't be read: {why}.")))
+    }
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
         let lasts = match lasts {
             Lasts::Crash => write::Lasts::Crash,
@@ -148,5 +152,122 @@ mod tests {
         let mut store = Store::of(data.path());
         measure("opening and loading them", 5_000, 1, &mut |_| assert_eq!(store.load().unwrap().rows.len(), 10_000));
         println!("{} bytes", path.metadata().unwrap().len());
+    }
+
+    fn far(key: &str, row: &str) -> Change {
+        Change { table: "far/entries", key: key.into(), row: Some(row.into()) }
+    }
+    /// A start gives none of them, and is none the worse for a broken page under one. Whoever asks for that row is told so.
+    #[test]
+    fn a_far_row_is_read_when_somebody_asks_for_it() {
+        let (data, path) = data();
+        let mut store = Store::of(data.path());
+        store.load().unwrap();
+        let rows: Vec<_> = (0..100).map(|n| far(&format!("\"{n:03}\""), &format!("\"{n:03}{}\"", "x".repeat(1000)))).collect();
+        store.commit(&[&rows[..], &[change("\"a\"", Some("1"))]].concat(), Lasts::Crash).unwrap();
+        drop(store);
+        let mut store = Store::of(data.path());
+        assert_eq!(texts(store.load().unwrap()), ["tabs \"a\" 1"]);
+        let row = |store: &Store, n: usize| store.row("far/entries", &format!("\"{n:03}\"")).map_err(|why| why.code());
+        assert_eq!((row(&store, 50), row(&store, 100)), (Ok(rows[50].row.clone()), Ok(None)));
+        drop(store);
+        let mut file = fs::read(&path).unwrap();
+        let at = file.windows(9).position(|it| it == b"\"050xxxxx").unwrap() & !4095;
+        file[at..at + 100].fill(0xff);
+        fs::write(&path, file).unwrap();
+        let mut store = Store::of(data.path());
+        assert_eq!(texts(store.load().unwrap()), ["tabs \"a\" 1"]);
+        assert_eq!((row(&store, 50), row(&store, 0)), (Err(ErrorCode::NoAccess), Ok(rows[0].row.clone())));
+    }
+
+    /// Ten years of 40 entries a day in one timeline and in thirty, each with all its blocks: what a start takes, one that is read as it is
+    /// when nothing is summed up (each line is a block that isn't there and two entries), an entry more, and 500 that are looked at.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "measures: says something only for an optimized build on a quiet machine"]
+    fn ten_years_of_thirty_timelines() {
+        const LONG: u64 = 146_000;
+        let entry = |of: usize, n: u64| format!("\"tl_{of:012}.{n:010}\"");
+        let block = |of: usize, n: u64, wide: u64| format!("\"tl_{of:012}.{n:010}.{wide}\"");
+        let text = "Moved the timeline's rows into the core's store, since a worker can't read it. ".repeat(2);
+        let said =
+            serde_json::json!({ "at": 1_800_000_000_000_u64, "by": { "source": "agent", "agent": "agt_1234", "harness": "claude" }, "chat": "0b9a4b5e-3c1f-4b7a-9d53-1f1f7e0a2b3c", "text": text })
+                .to_string();
+        let summed = &serde_json::json!({ "rev": 1, "text": text }).to_string();
+        let blocks = |table: &'static str, key: String, row: &String| Change { table, key, row: Some(row.clone()) };
+        for timelines in [0, 1, 30] {
+            let (data, path) = data();
+            let mut store = Store::of(data.path());
+            store.load().unwrap();
+            let near: Vec<_> = (0..1_000).map(|n| change(&n.to_string(), Some(&said))).collect();
+            store.commit(&near, Lasts::Crash).unwrap();
+            for of in 0..timelines {
+                for from in (0..LONG).step_by(8192) {
+                    let to = LONG.min(from + 8192);
+                    let its = (from..to).flat_map(|n| {
+                        let full = (1..18).map(|power| 1 << power).take_while(move |wide| (n + 1) % wide == 0);
+                        let full = full.map(move |wide| blocks("far/blocks", block(of, n + 1 - wide, wide), summed));
+                        [blocks("far/entries", entry(of, n), &said)].into_iter().chain(full.collect::<Vec<_>>())
+                    });
+                    store.commit(&its.collect::<Vec<_>>(), Lasts::Crash).unwrap();
+                }
+            }
+            store.commit(&[], Lasts::PowerCut).unwrap();
+            drop(store);
+            let forgets = || {
+                let file = fs::File::open(&path).unwrap();
+                file.sync_all().unwrap();
+                rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
+            };
+            let took = |does: &mut dyn FnMut()| {
+                let begun = Instant::now();
+                does();
+                begun.elapsed()
+            };
+            println!("{timelines} timelines, {} MB", path.metadata().unwrap().len() >> 20);
+            for how in ["cold", "warm"] {
+                if how == "cold" {
+                    forgets();
+                }
+                let mut store = Store::of(data.path());
+                println!("  a start, {how}: {:?}", took(&mut || assert_eq!(store.load().unwrap().rows.len(), 1_000)));
+            }
+            if timelines == 0 {
+                continue;
+            }
+            // The lines of v1's cover, from the newest.
+            let (mut left, mut most, mut keys) = (LONG, 1, vec![]);
+            while left > 0 {
+                while most <= (LONG - left) / 4 {
+                    most *= 2;
+                }
+                let wide = most.min(1 << left.trailing_zeros());
+                left -= wide;
+                keys.extend([("far/blocks", block(timelines / 2, left, wide)), ("far/entries", entry(timelines / 2, left)), ("far/entries", entry(timelines / 2, left + wide - 1))]);
+            }
+            forgets();
+            let mut store = Store::of(data.path());
+            store.load().unwrap();
+            let reads = |store: &Store, keys: &[(&str, String)]| {
+                keys.iter().filter(|(table, key)| store.row(table, key).unwrap().is_some_and(|row| serde_json::from_str::<serde_json::Value>(&row).is_ok())).count()
+            };
+            for how in ["cold", "warm", "warm"] {
+                println!("  {} lines, {} reads, {how}: {:?}", keys.len() / 3, keys.len(), took(&mut || _ = reads(&store, &keys)));
+            }
+            let look: Vec<_> = (LONG / 2..LONG / 2 + 500).map(|n| ("far/entries", entry(0, n))).collect();
+            for how in ["cold", "warm"] {
+                println!("  500 to look through, {how}: {:?}", took(&mut || assert_eq!(reads(&store, &look), 500)));
+            }
+            for (lasts, times) in [(Lasts::Crash, 200), (Lasts::PowerCut, 50)] {
+                let mut n = LONG;
+                let took = took(&mut || {
+                    for _ in 0..times {
+                        n += 1;
+                        store.commit(&[blocks("far/entries", entry(0, n), &said), change("\"tl\"", Some(&said))], lasts).unwrap();
+                    }
+                });
+                println!("  one entry more, {lasts:?}: {:?}", took / times);
+            }
+        }
     }
 }

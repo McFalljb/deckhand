@@ -1,9 +1,8 @@
 //! The child behind a terminal: a program that the holder keeps, and how far its output is read here.
 //!
-//! **The holder's last 1 MiB of its output is all that outlives a core.** So a new one begins with an empty terminal, and reads
-//! that. What is gone by then is said in the terminal, in a line. The same line stands where output is missing for any other
-//! reason: `misses` is the only place where some is left out. How the program ended stands in the last one, and no later core reads
-//! that from anywhere: it writes it anew.
+//! **What outlives a core is the holder's last 1 MiB of its output, and a picture of what was before that** (`checkpoint`). A new core
+//! begins with that (`adopt`), and reads on. What is gone by then is said in the terminal, in a line. The same line stands where output
+//! is missing for any other reason: `misses` is the only place where some is left out. How the program ended stands in the last one.
 //!
 //! **What it asks is answered once.** `told` is how far any core before this one was sent its output: what it asked in that was
 //! answered then, or never will be. What comes after it nobody has answered, also if it was printed with no core there.
@@ -24,7 +23,8 @@ use deckhand_holder_wire::{
 use deckhand_protocol::activity::Exit;
 
 use super::{
-    Sole, Terminals,
+    Sole, Terminals, adopt,
+    checkpoint::Kept,
     look::Look,
     typing, viewers,
     vt::{Read, Vt},
@@ -56,7 +56,17 @@ pub(super) struct Child {
     /// place behind that.
     rest: Option<u64>,
     /// The line that says how it ended is there.
-    has_last_line: bool,
+    pub(super) has_last_line: bool,
+    pub(super) kept: Kept,
+}
+impl Child {
+    /// One that a core before this one had. `rest`: from here on the holder is asked for more.
+    pub(super) fn back(record: &ChildRecord, rest: u64, has_last_line: bool, kept: Kept) -> Self {
+        Self { record: record.clone(), told: record.told, rest: Some(rest), has_last_line, kept }
+    }
+    pub(super) fn told(&self) -> u64 {
+        self.told
+    }
 }
 
 impl Terminals {
@@ -65,13 +75,13 @@ impl Terminals {
         self.screen(child).expect("whoever asks has looked").tail.end().offset
     }
     /// So far that has come.
-    fn has(&self, child: ChildKey) -> u64 {
+    pub(super) fn has(&self, child: ChildKey) -> u64 {
         self.read(child) + self.waits.get(&child).map_or(0, VecDeque::len) as u64
     }
     /// Some of its output isn't read here yet, of what a core before this one was sent or of what has come: so what its terminal says of its
     /// program is old.
     pub(super) fn is_behind(&self, child: ChildKey) -> bool {
-        self.waits.contains_key(&child) || self.children.get(&child).is_some_and(|it| self.read(child) < it.told)
+        self.waits.contains_key(&child) || self.is_coming_back(child)
     }
     /// Those that aren't there any more, and whose memory goes in the next turn.
     pub(super) fn let_go(&self) -> impl Iterator<Item = ChildKey> {
@@ -79,6 +89,7 @@ impl Terminals {
     }
     pub(super) fn check_children(&self) {
         assert!(self.children.iter().all(|(key, _)| self.screens.contains_key(key) && self.starts.get(key).is_none()), "one is there, or only starts");
+        self.check_returns();
         assert!(self.typed.iter().all(|(key, _)| self.children.get(key).is_some()), "something is typed for a terminal that isn't there");
         assert!(self.waits.values().all(|waits| (1..=OUTPUT_WAITS_MAX).contains(&waits.len())));
         assert!(self.waits.keys().all(|child| self.screens.contains_key(child)), "something waits for a terminal that isn't there");
@@ -97,23 +108,27 @@ pub(super) fn listed(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
     let (Some(size), Process::Running | Process::Ended { .. }) = (record.size, &record.process) else { return };
     if let Some(child) = terminals.children.change(&key) {
         (child.record, child.rest) = (record.clone(), rest);
+    } else if starts.is_none() {
+        return adopt::listed(cx, key, record);
     } else {
-        // (if it was only starting when this core began, no other was ever asked anything)
-        let told = if starts.is_some() { 0 } else { record.told };
+        // (no core before this one was ever asked anything, and none has kept anything)
         let vt = Vt::new(size, &Look::now(cx.model)).expect("there is memory for an empty terminal");
         super::begins(cx, key, vt, 0, record, starts.flatten());
-        cx.model[Terminals].children.insert(key, Child { record: record.clone(), told, rest, has_last_line: false });
+        cx.model[Terminals].children.insert(key, Child { record: record.clone(), told: 0, rest, has_last_line: false, kept: Kept::nothing(size) });
     }
     asks_for_the_rest(cx, key);
 }
-fn asks_for_the_rest(cx: &mut Cx<'_>, key: ChildKey) {
+pub(super) fn asks_for_the_rest(cx: &mut Cx<'_>, key: ChildKey) {
     let terminals = &mut cx.model[Terminals];
-    if terminals.waits.contains_key(&key) || terminals.holder().is_none() {
+    if terminals.waits.contains_key(&key) {
         return;
     }
     let Some(base) = terminals.children.change(&key).and_then(|child| child.rest.take()) else { return };
     if terminals.read(key) < base {
         misses(cx, key, base);
+    }
+    if cx.model[Terminals].holder().is_none() {
+        return;
     }
     let offset = cx.model[Terminals].read(key);
     cx.tell_holder(Sole(()), &ToHolder::Confirm { key, offset }, Effect::Looks).expect("it always fits");
@@ -122,6 +137,9 @@ fn asks_for_the_rest(cx: &mut Cx<'_>, key: ChildKey) {
 pub(super) fn said(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
     if let Some(child) = cx.model[Terminals].children.change(&key) {
         child.record = record.clone();
+    } else if let Some(it) = cx.model[Terminals].returns.change(&key) {
+        // (its output is asked for from where the list had it: `misses` sees to what is gone since)
+        it.record = ChildRecord { output_base: it.record.output_base, ..record.clone() };
     } else if cx.model[Terminals].starts.get(&key).is_some() {
         listed(cx, key, record);
     }
@@ -232,10 +250,11 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     viewers::show(cx, key);
     asks_for_the_rest(cx, key);
     super::tell_end(cx, key, &record);
+    adopt::begins_next(cx);
 }
 
-/// What is left to do, a part of it each turn.
-pub(super) fn goes_on(cx: &mut Cx<'_>) {
+/// What is left to do, a part of it each turn. `has_time`: something may be read in this one.
+pub(super) fn goes_on(cx: &mut Cx<'_>, has_time: bool) {
     let gone: Vec<_> = cx.model[Terminals].let_go().collect();
     for key in gone {
         viewers::ends(cx, key);
@@ -247,7 +266,7 @@ pub(super) fn goes_on(cx: &mut Cx<'_>) {
     let terminals = &mut cx.model[Terminals];
     let after = terminals.read_last.get(&()).map_or(Bound::Unbounded, |last| Bound::Excluded(*last));
     let next = terminals.waits.range((after, Bound::Unbounded)).next().or(terminals.waits.first_key_value()).map(|(key, _)| *key);
-    if let Some(key) = next {
+    if let Some(key) = next.filter(|_| has_time) {
         terminals.read_last.insert((), key);
         reads(cx, key);
     }

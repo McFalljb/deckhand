@@ -32,6 +32,9 @@
 
 mod change;
 mod check;
+mod grants;
+mod groups;
+mod history;
 mod image;
 mod line;
 mod list;
@@ -51,13 +54,15 @@ use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{Command, library::LedgerKind},
     error::Refusal,
-    id::ChangeId,
+    id::{ChangeId, GrantId, RequestId},
     text::{Line, Sha256, Wall},
     view::AttentionView,
 };
 use serde::{Deserialize, Serialize};
 
-pub use change::{Change, Part, change, chosen, is_open};
+pub use change::{Change, Part, change, chosen, chosen_for_good, is_open};
+pub use grants::{Above, Item, change_item, chosen_item, covers};
+pub use groups::undo_group;
 pub use image::{Image, Seen, look};
 pub use undo::{undo, unknown};
 
@@ -68,10 +73,11 @@ use crate::{
         io::files::{Id, Kind},
     },
     model::{
-        Domain, Model,
+        Domain, Model, News as AnyNews,
         place::{Place, Words},
         rows::state,
     },
+    policy,
     views::See,
 };
 use line::Stood;
@@ -90,6 +96,16 @@ state! {
         /// Changes that couldn't begin, as long as somebody still has to hear of it: nothing of them was done. With what a look found at its
         /// place, as a change of whoever did that. (That one's own row can be gone by then.)
         unbegun: Live<ChangeId, Option<Row>>,
+        /// What the user lets agents change without being asked, also what they have taken back.
+        grants: Kept<GrantId, grants::Grant> = "grants",
+        /// Which request has taken a grant for one time. It answers for that until the request is over.
+        takers: Live<GrantId, RequestId>,
+        /// Which request has an open library change under way, and under which grant (if any).
+        bound: Live<RequestId, (ChangeId, Option<grants::Under>)>,
+        /// What was changed under one grant in one go, by its first change.
+        groups: Kept<ChangeId, groups::Group> = "grant_groups",
+        /// Those that a next change can still join. None does in another core.
+        open: Live<(GrantId, Item), groups::Open>,
         /// Told: agents hear of changes of notes now.
         notes_are_heard: Live<(), ()>,
     }
@@ -137,6 +153,12 @@ struct Row {
     /// taken away once it is undone, or turns out to be no more. If it is forgotten, it still lies there: nobody says any more what it left.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     over: BTreeMap<u32, ChangeId>,
+    /// The grant that answered for the user, and for what.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    under: Option<grants::Under>,
+    /// Once it is done: the group that it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<ChangeId>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,7 +230,7 @@ struct Left {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Piece {
-    /// All of what is at a place. If it `was` as it `is`, nobody knows what was there before.
+    /// All of what is at a place. If it was only [`Seen`](How::Seen), and `was` as it `is`, nobody knows what was there before.
     Whole {
         at: Place,
         was: Image,
@@ -245,8 +267,9 @@ enum Piece {
     /// Nothing on the disk: something in the store.
     Choice {
         what: Line,
-        /// It sets that back, by the rights of whoever undoes it.
-        back: Box<Command>,
+        /// It sets that back, by the rights of whoever undoes it. `None`: nothing or no single command does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back: Option<Box<Command>>,
     },
 }
 /// How one thing came to be in the place of another, and so what is kept of the first.
@@ -275,11 +298,15 @@ impl Piece {
             Self::Choice { .. } => &[],
         }
     }
+    /// Nobody knows what was there before. (Whoever saves the same text once more knows it: that is a change like any other.)
+    fn is_unknown_before(&self) -> bool {
+        matches!(self, Self::Whole { was, is, how: How::Seen, .. } if was == is)
+    }
     /// What it was before, if anything was there, and what it is since. For whoever is told of numbers.
     fn hashes(&self) -> (Option<Sha256>, Sha256) {
         let none = Image::Nothing.hash();
         match self {
-            Self::Whole { was, is, .. } => ((*was != Image::Nothing && was != is).then(|| was.hash()), is.hash()),
+            Self::Whole { was, is, .. } => ((*was != Image::Nothing && !self.is_unknown_before()).then(|| was.hash()), is.hash()),
             Self::Line { was, is, .. } => (*was, is.unwrap_or(none)),
             Self::Moved { .. } | Self::Choice { .. } => (None, none),
         }
@@ -356,6 +383,8 @@ pub enum News {
     Changed(ChangeId),
     /// This change isn't in effect any more. `by`: the one that undid it, which is one that can be undone like any other.
     Undone { change: ChangeId, by: Option<ChangeId> },
+    /// Too much of what was changed under this grant was undone. It answers nobody until the user lets it go on.
+    Suspended(GrantId),
 }
 impl Domain for Ledger {
     commands! {
@@ -364,6 +393,12 @@ impl Domain for Ledger {
     }
     fn start(cx: &mut Cx<'_>) {
         change::start(cx);
+        grants::start(cx);
+    }
+    fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
+        if let Some(news) = news.of::<policy::News>() {
+            history::hears(cx, news);
+        }
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
         model[Ledger].due.iter().map(|(_, at)| *at).min()
@@ -373,6 +408,8 @@ impl Domain for Ledger {
     }
     fn check(model: &Model) {
         change::check(model);
+        grants::check(model);
+        groups::check(model);
     }
 }
 
@@ -410,5 +447,5 @@ pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 
 stubs! {
     Ledger;
-    library: ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList GrantPause GrantResume GrantRevoke GrantNarrow;
+    library: ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore;
 }

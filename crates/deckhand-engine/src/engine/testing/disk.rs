@@ -17,7 +17,7 @@ use std::{
 };
 
 use deckhand_files::{
-    acts::{Acts, Kind, Sync, Thing},
+    acts::{self, Acts, Gate as _, Kind, Sync, Thing},
     credentials::{Credentials, Places},
     system::{System, Trash},
 };
@@ -29,6 +29,7 @@ use self::{
 };
 use super::HOME;
 use crate::engine::io::files::Files;
+use deckhand_protocol::text::Wall;
 
 /// What a system does with a folder that its owner can't write to.
 #[derive(Clone, Copy, Default)]
@@ -99,6 +100,18 @@ impl Disk {
         let node = tree.new_in(folder, name, Holds::File(vec![]), 0o644, None);
         tree.set_text(node, text.into());
     }
+    /// `Outside::puts_own`, as `deckhand_files::write::own` does it.
+    pub fn puts_own(&self, path: &Path, bytes: &[u8]) -> Result<(), acts::Errno> {
+        // (a core can be killed right before it)
+        self.steps.through(&mut || _ = self.steps.goes_on());
+        let tree = &mut *self.tree.borrow_mut();
+        tree.takes(bytes.len() as u64 + 1)?;
+        tree.make_folders(path.parent().expect("in a folder"))?;
+        tree.drop_at(path);
+        let node = tree.new_at(path, Holds::File(vec![]), 0o600, None);
+        tree.set_text(node, bytes.into());
+        Ok(())
+    }
     pub fn folder(&self, path: impl AsRef<Path>) {
         self.tree.borrow_mut().folder_at(path.as_ref());
     }
@@ -167,6 +180,10 @@ impl Disk {
     /// Whether `realpath` takes `file/.` for the file, as a Mac's does.
     pub fn passes_files(&self, does: bool) {
         self.tree.borrow_mut().passes_files = does;
+    }
+    /// Whether unlisted agent folders are told by their files, as on this machine.
+    pub fn marks_folders(&self, does: bool) {
+        self.tree.borrow_mut().marks_folders = does;
     }
     /// What is trashed goes by the system, and not into a folder as on Linux. `says`: whether it tells where it put something.
     pub fn has_the_systems_trash(&self, says: bool) {
@@ -241,10 +258,12 @@ impl Disk {
         self.tree.borrow().all()
     }
 
-    /// How it is while a job is done.
-    pub(super) fn works(&self, is_cancelled: bool, is_full: bool) {
+    /// How it is while a job is done, and what time it is then at least.
+    pub(super) fn works(&self, is_cancelled: bool, is_full: bool, at: Wall) {
         self.steps.is_cancelled(is_cancelled);
-        self.tree.borrow_mut().is_full = is_full;
+        let tree = &mut *self.tree.borrow_mut();
+        tree.is_full = is_full;
+        tree.now = tree.now.max(at.ms() * 1_000_000);
     }
     /// Where the sign-ins are is looked up once for each job (here only if anything was changed: it takes long). What the one before
     /// knew.

@@ -61,7 +61,7 @@ const [{ default: KitGallery, FAMILIES, ICONS, SECTIONS, SESSIONS, duration, tit
   {
     "gpui-kit": { View: class {} },
     "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
-    deckhand: { setUi: tell("setUi"), toast: tell("toast"), command: tell("command"), run: tell("run"), watch: (select: any) => ({ get value() { return select({ settings }); } }) },
+    deckhand: { setUi: tell("setUi"), toast: tell("toast"), command: tell("command"), run: tell("run"), watch: (select: any) => ({ get value() { return select({ ui: {}, views: { settings: { settings: Object.entries(settings).map(([name, value]) => ({ name, value })) } } }); } }) },
   },
   "panels/kit_gallery/main.js",
 );

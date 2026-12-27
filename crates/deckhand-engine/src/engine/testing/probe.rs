@@ -42,7 +42,7 @@ use crate::{
     model::{
         Domain, Model, News as AnyNews,
         place::Place,
-        rows::{Rows, state},
+        rows::{Far, Rows, state},
     },
     views::{self, See},
 };
@@ -50,6 +50,8 @@ use crate::{
 state! {
     pub struct Probe {
         rows: Kept<String, String> = "probe",
+        /// Rows that are only in the store.
+        far: Far<String, String> = "far/probe",
         live: Live<String, String>,
         loose: Loose<String, String>,
         /// What of a script the domains do that this core has.
@@ -104,6 +106,12 @@ impl Probe {
     }
     pub fn takes(&mut self, key: &str) -> Option<String> {
         self.rows.remove(&key.into())
+    }
+    pub fn far(&mut self) -> &mut Far<String, String> {
+        &mut self.far
+    }
+    pub fn read_far(cx: &Cx<'_>, key: &str) -> Result<Option<String>, Refusal> {
+        cx.read(&cx.model[Probe].far, &key.into())
     }
     pub fn rows(&mut self) -> &mut Rows<String, String> {
         &mut self.rows
@@ -191,6 +199,10 @@ impl Domain for Probe {
 /// A job that nobody asked for, and what is done after it.
 pub fn begin(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
     cx.begin(on::work(Acts(job.into())), Rest::<String>(then.into(), PhantomData))
+}
+/// The same for one that only looks, among those that have to do with files.
+pub fn begin_to_look(cx: &mut Cx<'_>, job: &str, then: &str) -> Result<(), Refusal> {
+    cx.begin(on::work(Looks(job.into())), Rest::<String>(then.into(), PhantomData))
 }
 /// The same for a new file.
 pub fn begin_to_save(cx: &mut Cx<'_>, to: &str, text: &str) -> Result<(), Refusal> {

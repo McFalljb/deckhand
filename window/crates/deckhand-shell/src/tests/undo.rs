@@ -5,7 +5,9 @@ use super::*;
 const MAIN: &str = r#"
 import { Ops } from "../ide/ops.js";
 import { View, div } from "gpui-kit";
-import { command, setUi, watch } from "deckhand";
+import { look, setUi, watch } from "deckhand";
+// (this module isn't on the core's commands yet: what it sends comes out by another door)
+const command = async (asked) => (await look({ type: "files", asked }).next());
 export default class extends View {
   init() {
     const ops = new Ops(command, () => {});
@@ -111,13 +113,15 @@ fn order(rig: &mut Rig, disk: &mut Disk, turn: &mut usize, does: &str, given: Va
     let order = json!({ "turn": *turn, "does": does, "given": given }).to_string();
     rig.update(|shell, _, cx| shell.set_ui(serde_json::from_value(json!({ "order": order })).unwrap(), cx));
     loop {
-        let asked = rig.host.sent.take();
+        let asked = rig.host.looks.take();
         if asked.is_empty() {
             break;
         }
-        for (id, request) in asked {
-            let answer = disk.answer(&request.command()).to_string();
-            rig.update(|shell, _, _| shell.reply(id, &answer));
+        for (request, found) in asked {
+            let answer = disk.answer(&request["asked"]).to_string();
+            found.try_send(answer).unwrap();
+            drop(found);
+            rig.settle();
         }
     }
     let done = rig.update(|shell, _, _| shell.state())["ui"]["done"].take();

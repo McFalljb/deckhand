@@ -125,6 +125,7 @@ pub const SERVICE: Arg = must("service", Text, "a service's id, like `u/web`");
 pub const PLUGIN: Arg = must("plugin", Text, "a plugin's id");
 pub const SKILL: Arg = must("skill", Text, "a skill's name");
 pub const NOTE: Arg = must("note", Text, "a note's whole id as it was printed, like `note_k3x9#9f3c01aa`");
+pub const BLOCK: Arg = must("block", Text, "a block's whole id as it was printed, like `tl_k3x9.1232-1235#2`");
 pub const REQUEST: Arg = must("request", Text, "a request's id, starting with `req_`");
 /// (in the command it is its `role`)
 pub const PROFILE: Arg = must("profile", Line, "an agent profile's name, like `reviewer`").into("role");

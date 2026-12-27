@@ -1,4 +1,4 @@
-// The inspector, the update bar and the status bar against a `deckhand-ui` that writes down what it is told, and a
+// The update bar, the status bar and the work's rail (the inspector has inspector_core.ts) against a `deckhand-ui` that writes down what it is told, and a
 // store whose watchers are counted: what is drawn of the views, which commands the controls send,
 // and which changes draw again. The real runtime loads them in `cargo test -p deckhand-shell`.
 
@@ -7,9 +7,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, ROOT } from "./load";
 
 export const REPO = `${ROOT}../../`;
-export const PANELS = ["inspector", "update_bar", "status_bar"];
 export const read = (path: string) => readFileSync(path, "utf8");
-export const API = read(`${ROOT}types/deckhand.d.ts`);
+export const API = read(`${ROOT}types/deckhand.d.ts`) + read(`${ROOT}tests/unmoved_types.d.ts`);
 
 /**
  * The icons of the library's that the panels use, each one of `default-icons.txt` of gpui-kit-assets:
@@ -19,11 +18,8 @@ export const LIBRARY_ICONS = ["arrow-down", "arrow-right", "bell", "book-open", 
 export const OWN_ICONS = readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""));
 export const badIcons = new Set<string>();
 
-/** A handler as the window calls it: a promise from one is refused. */
-export const handler = (name: string, given: any) => (...args: any[]) => {
-  // (the status bar's "Reconnect" still gives one)
-  if (given(...args) instanceof Promise && panel instanceof Inspector) throw new Error(`${name} answers a promise`);
-};
+/** A handler as the window calls it: nobody waits for what it gives. */
+export const handler = (given: any) => (...args: any[]) => void given(...args);
 
 /** An element: every method is written down and gives it back; `when` runs its branch, as the real one. */
 export function element(component: string, args: any[]): any {
@@ -34,7 +30,7 @@ export function element(component: string, args: any[]): any {
   const self: any = new Proxy({}, {
     get: (_, name) =>
       name === "drawn" ? drawn : (...given: any[]) => {
-        drawn.calls.push({ name: String(name), args: given.map((one) => (String(name).startsWith("on_") ? handler(String(name), one) : one)) });
+        drawn.calls.push({ name: String(name), args: given.map((one) => (String(name).startsWith("on_") ? handler(one) : one)) });
         if (name === "icon") icon(given[0]);
         if (name === "when" && given[0]) given[1](self);
         return self;
@@ -87,7 +83,7 @@ export const MODULES: Record<string, any> = {
 };
 
 // (Rail: the agent sidebar while it is shut)
-export const [{ default: Inspector }, { default: UpdateBar }, { default: StatusBar }, Rail] = await load(MODULES, "panels/inspector/main.js", "panels/update_bar/main.js", "panels/status_bar/main.js", "panels/work/rail.js");
+export const [{ default: UpdateBar }, { default: StatusBar }, Rail] = await load(MODULES, "panels/update_bar/main.js", "panels/status_bar/main.js", "panels/work/rail.js");
 
 /** The views change as deltas do: only the slices given are new. True when the panel would draw again. */
 export function change(slices: any): boolean {
@@ -160,7 +156,7 @@ export const begin = () => {
   told = [];
   spawned = [];
   answer = { ok: true };
-  views = Object.fromEntries(["workspaces", "sessions", "tabs", "agents", "files", "usage", "settings", "desk", "navigation", "atlas", "mods", "notifications", "attention", "ui"].map((name) => [name, {}]));
+  views = Object.fromEntries(["workspaces", "sessions", "tabs", "agents", "files", "usage", "settings", "desk", "navigation", "atlas", "mods", "notifications", "attention", "ui", "views"].map((name) => [name, {}]));
   change({
     workspaces: { items: [{ id: "p1", label: "App" }] },
     sessions: { open: [SESSION, { id: 8, title: "Review", project: "p1" }] },

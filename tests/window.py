@@ -272,7 +272,7 @@ def main():
         env["DECKHAND_FAKE_APP"] = fake_app(env.get("DECKHAND_FAKE_APP"))
     with concurrent.futures.ThreadPoolExecutor(args.programs) as pool:
         build = subprocess.Popen(**cargo("--no-run", "--message-format=json-render-diagnostics", *chosen), cwd=WINDOW, stdout=subprocess.PIPE, text=True, encoding="utf-8")
-        started, tests, said = set(), [], []
+        started, tests, later, said = set(), [], [], []
         for line in build.stdout:
             said.append(line)
             found = program(json.loads(line)) if line.startswith("{") else None
@@ -282,11 +282,18 @@ def main():
                 if crate not in wanted or (wanted[crate] is not None and target not in wanted[crate]):
                     continue
                 started.add(path)
-                tests.append(pool.submit(run, name, [path, *([args.only] if args.only else [])], folder, env, env.get("DECKHAND_FAKE_APP") if name == "deckhand-app-tab app_tab" and not args.only else None))
+                job = (name, [path, *([args.only] if args.only else [])], folder, env, env.get("DECKHAND_FAKE_APP") if name == "deckhand-app-tab app_tab" and not args.only else None)
+                # integration tests of `deckhand` (e.g. `gate`) spawn `CARGO_BIN_EXE_deckhand`, which may still be linking
+                if crate == "deckhand" and target:
+                    later.append(job)
+                else:
+                    tests.append(pool.submit(run, *job))
         if build.wait() != 0:
             print("window.py: the build failed", file=sys.stderr)
             pool.shutdown(cancel_futures=True)
             return 1
+        for job in later:
+            tests.append(pool.submit(run, *job))
         built = time.monotonic() - start
         window_cargo.tidy()
         # (of the same crates, a program alone too: with others the dependencies have other features, and are

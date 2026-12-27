@@ -848,15 +848,34 @@ jobs:
     if: needs.paths.outputs.native == 'true'
     runs-on: macos-15
     timeout-minutes: ${{ github.event_name == 'pull_request' && 12 || 20 }}
-    name: ${{ github.event_name == 'pull_request' && 'scenes' || 'scenes build' }}
+    name: ${{ (github.ref != 'refs/heads/main' && github.base_ref != 'main') && 'scenes (v2 window)' || github.event_name == 'pull_request' && 'scenes' || 'scenes build' }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "${{ github.event_name != 'pull_request' || needs.paths.outputs.cef }}", web: "true", rust: "true", kept: scenes }
+        with:
+          odin: "${{ github.ref == 'refs/heads/main' || github.base_ref == 'main' }}"
+          cef: "${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && (github.event_name != 'pull_request' || needs.paths.outputs.cef == 'true') }}"
+          web: "${{ github.ref == 'refs/heads/main' || github.base_ref == 'main' }}"
+          rust: "true"
+          kept: "${{ (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'scenes' || 'window-macOS-0' }}"
+      # On feat/rust-core (and its branches), the window speaks v2 (W2-F F4 / W2-I T1) and no longer
+      # runs v1 Odin GUI scenes; gate on the real signed v2 window <-> core <-> holder attach scene
+      # until full v2 GUI scenes land in W5-B N3/N4/Z. main keeps the v1 Odin scenes unchanged.
+      - name: Restore kept macOS core build (v2 window scene)
+        if: github.ref != 'refs/heads/main' && github.base_ref != 'main'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 -I .github/scripts/kept.py get mac
+      - name: Scene (signed v2 window <-> core <-> holder)
+        if: github.ref != 'refs/heads/main' && github.base_ref != 'main'
+        env:
+          DECKHAND_NO_CEF: "1"
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: sh tests/scripts/window-signed-attach.sh
       # what Odin compiled, for a commit that changes none of it: build.sh goes by the contents of all that a
       # program is made of (scripts/odin_build.py) and builds it again whatever this key says
       - name: Cache the core, the CLI, the mod host and the stand-in
+        if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
         uses: actions/cache@v4
         with:
           path: |
@@ -873,6 +892,7 @@ jobs:
           key: odin-programs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ODIN_VERSION }}-${{ hashFiles('src/**', 'tools/**', 'tests/fake-app/**', 'build.sh', 'scripts/**', 'docs/GUIDE.md', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/quickjs-ng/**', 'web/src/**', 'web/tools/**', 'web/build.mjs', 'web/package*.json', 'web/index.html', 'web/public/**', 'window/defaults/themes/*.json') }}
           restore-keys: odin-programs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ODIN_VERSION }}- # (each has a stamp of its own)
       - name: Build (debug, with CEF but on a pull request that touches no browser file) and scene stand-in
+        if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
         env:
           WITH_CEF: ${{ github.event_name != 'pull_request' || needs.paths.outputs.cef == 'true' }}
         run: |
@@ -883,7 +903,7 @@ jobs:
           fi
           ./build.sh fake-app
       - name: Scenes (PR smoke)
-        if: github.event_name == 'pull_request'
+        if: (github.ref == 'refs/heads/main' || github.base_ref == 'main') && github.event_name == 'pull_request'
         timeout-minutes: 10
         env:
           SCENE_JOBS: "2"
@@ -893,11 +913,11 @@ jobs:
           python3 tests/scenes.py --pr-smoke --ci --list
           python3 tests/scenes.py --pr-smoke --ci --no-build
       - name: Chromium smoke test
-        if: github.event_name == 'pull_request' && needs.paths.outputs.cef == 'true'
+        if: (github.ref == 'refs/heads/main' || github.base_ref == 'main') && github.event_name == 'pull_request' && needs.paths.outputs.cef == 'true'
         timeout-minutes: 3
         run: sh tests/scripts/browser.sh browser
       - name: Pack the build for the scene jobs
-        if: github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' || github.base_ref == 'main') && github.event_name != 'pull_request'
         run: |
           git rev-parse HEAD > build/.ci-commit
           du -sh build/* | sort -h | tail -12
@@ -907,7 +927,7 @@ jobs:
             --exclude 'build/.minos-probe-*' build | zstd -T0 -3 -q -o "$RUNNER_TEMP/scenes-build.tar.zst"
           ls -l "$RUNNER_TEMP/scenes-build.tar.zst"
       - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' || github.base_ref == 'main') && github.event_name != 'pull_request'
         with:
           name: scenes-build
           path: ${{ runner.temp }}/scenes-build.tar.zst
@@ -922,12 +942,14 @@ jobs:
           path: |
             build/scenes
             build/shots
+            build/window-signed-attach
+            build/window-signed-attach.png
             build/**/*.log
           if-no-files-found: ignore
 
   scenes-main:
     needs: scenes-build
-    if: github.event_name != 'pull_request'
+    if: (github.ref == 'refs/heads/main' || github.base_ref == 'main') && github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 12
     strategy:

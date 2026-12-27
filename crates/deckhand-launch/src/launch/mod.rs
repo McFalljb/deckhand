@@ -45,7 +45,7 @@ use deckhand_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use env::{Env, For, UsersOwn};
+pub use env::{Env, For, SYSTEMS_PATH, UsersOwn};
 pub use plan::{LaunchPlan, Program, Speaker, Speaks, Spec, ToRun};
 
 pub use crate::engine::io::{Look, Looked, Run, UsersGit};
@@ -364,7 +364,11 @@ pub fn let_go(cx: &mut Cx<'_>, child: ChildKey) {
 }
 /// For `cx.wait(on::work(launch::look(cx, spec)?), …)`: a worker runs a program that only looks.
 pub fn look(cx: &Cx<'_>, spec: Spec) -> Result<Look, Refusal> {
-    spec.launch(&*users(cx)?, BTreeMap::new(), Role::Stdio, String::new()).map(|it| Look::new(Sole(()), it))
+    look_with(&*users(cx)?, spec)
+}
+/// The same in this environment instead of the user's: whoever asks the login shell for that.
+pub fn look_with(users: &UsersOwn, spec: Spec) -> Result<Look, Refusal> {
+    spec.launch(users, BTreeMap::new(), Role::Stdio, String::new()).map(|it| Look::new(Sole(()), it))
 }
 
 /// For a job that runs a program which changes something: `Outside::run`.

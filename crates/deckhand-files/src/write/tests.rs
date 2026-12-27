@@ -36,6 +36,17 @@ fn a_write_that_fails_at_any_step_leaves_the_old_file_or_the_new_one() {
 }
 
 #[test]
+fn a_file_of_our_own_is_the_users_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run/screens/1");
+    for text in ["old", "new"] {
+        own(&path, text.as_bytes()).unwrap();
+        assert_eq!((fs::read_to_string(&path).unwrap().as_str(), mode_of(&path), mode_of(folder_of(&path))), (text, 0o600, 0o700));
+        assert_eq!(names(folder_of(&path)), ["1"]);
+    }
+}
+
+#[test]
 fn a_write_that_may_not_survive_a_power_cut_says_so() {
     // a file that no disk has, and that can't be told to stay
     let file = File::open(if cfg!(target_vendor = "apple") { "/dev" } else { "/proc/version" }).unwrap();

@@ -26,23 +26,23 @@ use crate::{
 mod model;
 
 /// Its rows, from the top, without what is empty at their ends.
-fn rows(vt: &Vt) -> Vec<String> {
+pub(in crate::terminal) fn rows(vt: &Vt) -> Vec<String> {
     String::from_utf8(vt.terminal().plain_text().unwrap()).unwrap().trim_end().lines().map(|row| row.trim_end().to_string()).collect()
 }
-fn waits(stage: &Stage, n: u64) -> usize {
+pub(in crate::terminal) fn waits(stage: &Stage, n: u64) -> usize {
     stage.desk.model()[Terminals].waits.get(&stage.key(n)).map_or(0, VecDeque::len)
 }
 /// So much time goes by at each look at the clock.
-fn takes(stage: &Stage, ms: u64) {
+pub(in crate::terminal) fn takes(stage: &Stage, ms: u64) {
     stage.desk.there.0.borrow_mut().ticks = ms;
 }
 /// One turn in which nothing else happens.
-fn turn(stage: &mut Stage) {
+pub(in crate::terminal) fn turn(stage: &mut Stage) {
     assert!(stage.desk.model()[Terminals].work_at().is_some(), "something is left to do");
     stage.desk.turn(Event::Deadline);
 }
 /// A new core, that has a link and reads what the holder has.
-fn begins_again(stage: &mut Stage) {
+pub(in crate::terminal) fn begins_again(stage: &mut Stage) {
     stage.desk.restart(Ends::Killed);
     stage.desk.attaches();
     stage.desk.holder(|holder| holder.reads_all());
@@ -123,7 +123,7 @@ pub(crate) fn of_what_a_slow_terminal_hasnt_read_the_oldest_goes_and_it_says_so(
         stage.prints(1, &all);
         assert_eq!(waits(&stage, 1), if more == 0 { OUTPUT_WAITS_MAX } else { OUTPUT_WAITS_MAX / 2 });
         takes(&stage, 0);
-        turn(&mut stage);
+        stage.desk.later(Duration::ZERO);
         stage.prints(1, b"\r\nlast");
         assert_eq!(waits(&stage, 1), 0);
         let rows = rows(&stage.screen(1).vt);

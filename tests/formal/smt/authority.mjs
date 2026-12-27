@@ -127,6 +127,8 @@ export async function authority(table = load('authority')) {
       when('confined', Not(fits)),
       And(fact('beside'), Not(r.opens_tabs)),
       when('atlas', And(fact('atlas'), act('message_agent'), strict)),
+      when('atlas_only', And(row.atlas_only ? yes : no, Not(r.role.eq(on('role', 'atlas'))))),
+      when('not_on_strict', And(row.not_on_strict ? yes : no, strict)),
     ];
 
     const canBeHarmless = row.effect === 'may_start_programs' ? no : Or(row.about === 'new_agent' ? yes : no, act('close_tab', 'write_files', 'write_library', 'open_link'));
@@ -273,6 +275,14 @@ export async function authority(table = load('authority')) {
   const writes = (off) => among('a message', (row) => row.act === 'message_agent' && FACTS[row.about].includes('atlas'), (row) => And(t.atlas, r.level.eq(on('level', 'strict')), agent(row, r, t, off).gt(REFUSE)));
   await p.never('on Strict no agent writes to Atlas', world, writes());
   await p.caught('on Strict no agent writes to Atlas, without that rule', world, writes('atlas'));
+  // §3.16 G, by name: a word that is gone from a row must not hide it.
+  const opens = (off) => And(Not(r.role.eq(on('role', 'atlas'))), agent(table.commands['memory.forget_block'], r, t, off).gt(REFUSE));
+  await p.never('of agents only Atlas has a block of a timeline summed up anew', world, opens());
+  await p.caught('of agents only Atlas has one summed up anew, without that rule', world, opens('atlas_only'));
+  await p.sometimes('Atlas has one summed up anew', world, agent(table.commands['memory.forget_block'], r, t).eq(ALLOW));
+  const sums = (off) => And(r.level.eq(on('level', 'strict')), agent(table.commands['memory.nap'], r, t, off).gt(REFUSE));
+  await p.never('on Strict no agent sums up a timeline', world, sums());
+  await p.caught('on Strict no agent sums up a timeline, without that rule', world, sums('not_on_strict'));
   const reloads = (off) => among('about agents that go on', (row) => row.about === 'reload', (row) => And(t.several, Or(agent(row, r, t, off).eq(ALLOW), And(job, agent(row, r, t, off).gt(REFUSE)))));
   await p.never('no agent has several others reload without a yes, on Free either', world, reloads());
   await p.caught('no agent has several others reload without a yes, if it went by its settings', world, reloads('several'));
@@ -307,7 +317,9 @@ export async function authority(table = load('authority')) {
   // Whoever has less gets less: so narrowing the rights is all it takes to narrow what an agent can do.
   const less = rights('less');
   const within = (but = '') => And(...['level', 'control', 'reach', 'capability', 'act', 'also'].filter((axis) => axis !== but).map((axis) => less[axis].le(r[axis])),
-    less.confinement.ge(r.confinement), Implies(less.shell, r.shell), Implies(less.opens_tabs, r.opens_tabs), less.role.eq(on('role', 'job')).eq(job));
+    less.confinement.ge(r.confinement), Implies(less.shell, r.shell), Implies(less.opens_tabs, r.opens_tabs), less.role.eq(on('role', 'job')).eq(job),
+    // (Atlas has a rule of its own that gives it more)
+    Implies(less.role.eq(on('role', 'atlas')), r.role.eq(on('role', 'atlas'))));
   const more = any((row) => agent(row, r, t).lt(agent(row, less, t)));
   await p.never('who has at most the rights of another gets at most its answers', world, less.there, within(), more);
   for (const axis of ['level', 'control', 'reach', 'capability', 'act', 'also']) {
@@ -348,6 +360,8 @@ export async function flippedRows() {
     ['a browser removes checkouts without a yes', flip('worktree.remove', { users: { ...table.commands['worktree.remove'].users, browser: 'allow' } })],
     ['a browser is asked about nothing by itself', flip('worktree.remove', { most: { ...table.commands['worktree.remove'].most, browser: ['allow', 'refuse'] } })],
     ['a read-only agent may forget notes', flip('memory.forget', { lasts: false })],
+    ['every agent that looks after Deckhand has blocks summed up anew', flip('memory.forget_block', { atlas_only: false })],
+    ['agents sum up timelines on Strict', flip('memory.nap', { not_on_strict: false })],
     ['a read-only agent leaves something for good that is its own', flip('action_item.set', { lasts: true, effect: 'lasts' })],
     ['reading a message changes nothing any more', flip('agent.inbox', { lasts: false, effect: 'none' })],
     ['a job may run jobs, as if they were tabs', flip('job.run', { about: 'thing', most: { ...table.commands['job.run'].most, job: ['allow', 'refuse'] } })],

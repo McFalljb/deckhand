@@ -25,6 +25,7 @@ use crate::{
         testing::{Heard::*, *},
         tokens::{self, Gets, Token},
     },
+    model::rows::Kept,
     probe::{Probe, Rest, a_script},
 };
 
@@ -1101,4 +1102,126 @@ fn a_choice_is_on_the_drive_before_it_is_answered() {
     let mut window = desk.window();
     desk.asks(&mut window, choose(None, preset(Level::Strict)));
     assert!(desk.answer(&mut window) == Heard::Done && on_drive(&desk));
+}
+
+/// What holds at a place now, and in a project also once the user chose each preset for everywhere: so it shows what the project chose itself.
+fn sooner_or_later(set: &Policies, place: Option<&ProjectId>) -> Vec<Rules> {
+    let later = Level::ALL.iter().filter(|_| place.is_some()).map(|level| {
+        let mut set = set.clone();
+        set.change(None, preset(*level)).unwrap();
+        set.within(place)
+    });
+    [set.within(place)].into_iter().chain(later).collect()
+}
+/// Whoever hears of a choice is told what held before, and the one choice that brings it back, if one does: chosen, it does, also for whatever
+/// is chosen for everywhere later.
+#[test]
+fn a_choice_says_how_what_held_before_comes_back() {
+    let act = |decision| PolicyChange::Act(PolicyAct { role: TAB, act: Act::Delete, decision });
+    let one = |preset| PolicyChange::Preset(PolicyPreset { preset, role: Some(TAB) });
+    let follow = || PolicyChange::Follow(PolicyFollow {});
+    let everything = [
+        vec![preset(Level::Strict), preset(Level::Balanced), preset(Level::Free)],
+        vec![one(Level::Strict), one(Level::Free), act(Decision::Deny), act(Decision::Allow), files(TAB, Decision::Deny)],
+        vec![PolicyChange::Control(PolicyControl { role: TAB, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role: TAB, reach: Reach::AllLocal })],
+        vec![PolicyChange::Script(PolicyScript { act: Act::Delete, decision: Decision::Deny }), follow()],
+    ]
+    .concat();
+    let mut seen = [0; 3];
+    for place in [None, Some(project(1))] {
+        // Each choice after each two others, with presets before single-field overrides too.
+        for (first, second) in everything.iter().enumerate().flat_map(|(n, first)| everything[n..].iter().map(move |second| (first, second))) {
+            let mut policy = Policy::default();
+            policy.work_out();
+            drop(policy.choose(&place, first.clone()));
+            drop(policy.choose(&place, second.clone()));
+            for change in &everything {
+                let mut now = Policy { chosen: Kept::named("policy"), ..Policy::default() };
+                policy.chosen.iter().for_each(|(place, row)| drop(now.chosen.insert(*place, row.clone())));
+                now.work_out();
+                let before = now.set().clone();
+                if now.choose(&place, change.clone()).is_err() {
+                    continue;
+                }
+                let was = sooner_or_later(&before, place.as_ref());
+                let (is, back) = (sooner_or_later(now.set(), place.as_ref()), now.back(place.as_ref(), &before));
+                seen[match &back {
+                    Back::AsItWas => {
+                        assert_eq!(is, was, "{first:?}, {second:?}, {change:?}");
+                        0
+                    }
+                    Back::By(by) => {
+                        now.choose(&place, by.clone()).unwrap();
+                        assert_eq!(sooner_or_later(now.set(), place.as_ref()), was, "{first:?}, {second:?}, {change:?}: {by:?}");
+                        1
+                    }
+                    Back::ByNone => {
+                        for by in &everything {
+                            let mut set = now.set().clone();
+                            let is_back = set.change(place.as_ref(), by.clone()).is_ok() && set.within(place.as_ref()) == was[0] && sooner_or_later(&set, place.as_ref()) == was;
+                            assert!(!is_back, "{first:?}, {second:?}, {change:?}: {by:?}");
+                        }
+                        2
+                    }
+                }] += 1;
+            }
+        }
+    }
+    assert!(seen.iter().all(|times| *times > 50), "{seen:?}");
+}
+/// What nobody here could read is no more once the user chose anew, and nothing says that a choice would bring it back.
+#[test]
+fn nothing_brings_back_what_nobody_could_read() {
+    for row in unreadable() {
+        let mut desk = Desk::new();
+        finds(&mut desk, "policy", &json!(null), &row);
+        desk.does(|cx| {
+            let policy = &mut cx.model[Policy];
+            let before = policy.set().clone();
+            policy.choose(&None, preset(Level::Free)).unwrap();
+            assert_eq!(policy.back(None, &before), Back::ByNone);
+        });
+    }
+}
+/// A project chose something for a while. Undone, it follows what holds everywhere again, and doesn't keep what that was at the time. If it has
+/// something else of its own, no single choice does that, and none is offered that would only seem to.
+#[test]
+fn what_a_project_chose_for_a_while_doesnt_stay_with_it() {
+    let writes = |decision| PolicyChange::Act(PolicyAct { role: TAB, act: Act::WriteSkill, decision });
+    for has_another in [false, true] {
+        let mut policy = Policy::default();
+        policy.work_out();
+        if has_another {
+            policy.choose(&Some(project(1)), files(TAB, Decision::Ask)).unwrap();
+        }
+        let before = policy.set().clone();
+        policy.choose(&Some(project(1)), writes(Decision::Deny)).unwrap();
+        let back = policy.back(Some(&project(1)), &before);
+        assert_eq!(back, if has_another { Back::ByNone } else { Back::By(PolicyChange::Follow(PolicyFollow {})) });
+        let Back::By(by) = back else { continue };
+        policy.choose(&Some(project(1)), by).unwrap();
+        policy.choose(&None, writes(Decision::Deny)).unwrap();
+        assert_eq!(policy.set().within(Some(&project(1))).roles[&TAB].acts[&Act::WriteSkill], Decision::Deny);
+    }
+}
+/// A project had chosen one thing of its own, whichever, and follows again. That one choice brings it back, also if just the same held
+/// everywhere at the time.
+#[test]
+fn the_one_thing_that_a_project_had_chosen_comes_back() {
+    for only in [
+        PolicyChange::Act(PolicyAct { role: TAB, act: Act::Delete, decision: Decision::Deny }),
+        PolicyChange::Act(PolicyAct { role: TAB, act: Act::WriteSkill, decision: Decision::Allow }),
+        files(TAB, Decision::Ask),
+        PolicyChange::Control(PolicyControl { role: TAB, control: Control::Deckhand }),
+        PolicyChange::Reach(PolicyReach { role: TAB, reach: Reach::OwnSession }),
+        PolicyChange::Preset(PolicyPreset { preset: Level::Free, role: Some(AgentRole::Job) }),
+        preset(Level::Strict),
+    ] {
+        let mut policy = Policy::default();
+        policy.work_out();
+        policy.choose(&Some(project(1)), only.clone()).unwrap();
+        let before = policy.set().clone();
+        policy.choose(&Some(project(1)), PolicyChange::Follow(PolicyFollow {})).unwrap();
+        assert_eq!(policy.back(Some(&project(1)), &before), Back::By(only));
+    }
 }

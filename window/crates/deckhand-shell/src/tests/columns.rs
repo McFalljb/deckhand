@@ -15,7 +15,7 @@ fn columns(views: Value) -> Rig {
 }
 
 fn desk(left_open: bool, right_open: bool, left: u32, right: u32) -> Value {
-    json!({ "desk": { "left_open": left_open, "right_open": right_open, "left_width": left, "right_width": right }, "sessions": { "current": 1 } })
+    json!({ "navigation": { "left_open": left_open, "right_open": right_open, "left_width": left, "right_width": right }, "desk": { "session": "ses_1" } })
 }
 
 impl Rig {
@@ -82,7 +82,7 @@ fn an_edge_that_is_dragged_sets_the_columns_width_once() {
     }
     assert_eq!(rig.sent(), [] as [Value; 0], "while it is dragged the core hears nothing");
     rig.drop_at(350.);
-    assert_eq!(rig.sent(), [json!({ "type": "set_layout", "left_width": 350.0 })]);
+    assert_eq!(rig.sent(), [json!({ "type": "view.layout", "left_width": 350 })]);
     assert_eq!(rig.spans()[0], (0., 350.), "until the core says so");
     rig.delta(2, desk(true, true, 350, 320));
     rig.delta(3, desk(true, true, 200, 320));
@@ -94,7 +94,7 @@ fn an_edge_that_is_dragged_sets_the_columns_width_once() {
     rig.point_at(100., true);
     rig.drop_at(100.);
     rig.drop_at(100.); // (a click of its own)
-    assert_eq!(rig.sent()[1..], [json!({ "type": "set_layout", "right_width": 560.0 })]);
+    assert_eq!(rig.sent()[1..], [json!({ "type": "view.layout", "right_width": 560 })]);
     rig.point_at(900., false);
     assert_eq!(rig.spans()[2], (640., 1200.), "nothing follows the pointer now");
 }
@@ -103,7 +103,7 @@ fn an_edge_that_is_dragged_sets_the_columns_width_once() {
 fn an_edge_clicked_twice_is_where_it_was_at_first() {
     let mut rig = columns(desk(true, true, 300, 400));
     for (rev, x, width, then) in
-        [(2, 299., json!({ "type": "set_layout", "left_width": 280.0 }), desk(true, true, 280, 400)), (3, 801., json!({ "type": "set_layout", "right_width": 320.0 }), desk(true, true, 280, 320))]
+        [(2, 299., json!({ "type": "view.layout", "left_width": 280 }), desk(true, true, 280, 400)), (3, 801., json!({ "type": "view.layout", "right_width": 320 }), desk(true, true, 280, 320))]
     {
         rig.grab(x, 1);
         rig.drop_at(x);
@@ -121,7 +121,7 @@ fn an_edge_clicked_twice_is_where_it_was_at_first() {
 #[test]
 fn a_page_over_the_work_leaves_the_sidebar() {
     // (a page of the window's own keeps the mouse from what is under it in the same way)
-    let fill = panel("this.by = props.panel;", "div().size_full().on_mouse_down('left', (_, cx) => { command({ type: 'pressed', by: this.by }); cx.stop_propagation(); })");
+    let fill = panel("this.by = props.panel;", "div().size_full().on_mouse_down('left', (_, cx) => { command({ type: 'view.focus', widget: this.by }); cx.stop_propagation(); })");
     let mut files = [in_slot("side", "sidebar", &fill), in_slot("a_page", "work", &fill), in_slot("z_work", "work", &fill)].concat();
     files[2].1 = json!({ "slot": "work", "order": 40 }).to_string();
     let mut rig = Rig::new(&[], &files);
@@ -134,18 +134,17 @@ fn a_page_over_the_work_leaves_the_sidebar() {
     for x in [600., 100.] {
         rig.press(x, 400.);
     }
-    let by: Vec<Value> = rig.sent().iter().map(|sent| sent["by"].clone()).collect();
+    let by: Vec<Value> = rig.sent().iter().map(|sent| sent["widget"].clone()).collect();
     assert_eq!(by, ["a_page", "side"], "the last in the order is on top, and the sidebar is beside it");
 }
 
 #[test]
 fn the_inspector_is_there_only_with_something_to_inspect() {
     let mut rig = columns(desk(true, true, 280, 320));
-    let nav = |left: &str, widget: &str, target: &str| json!({ "left_tab": left, "focus_widget": widget, "focus_target": target });
     let mut rev = 1;
     let mut shown = |views: Value, ui: Value| {
         // everything the last one had goes first
-        let mut all = json!({ "navigation": nav("sessions", "", ""), "sessions": { "current": 0 }, "atlas": { "open": false }, "files": {}, "desk": { "left_open": true, "right_open": true } });
+        let mut all = json!({ "navigation": { "left_open": true, "right_open": true }, "desk": {} });
         all.as_object_mut().unwrap().extend(views.as_object().unwrap().clone());
         let mut slice = json!({ "jobs_open": null, "mods_open": null, "atlas_open": null, "settings_open": null });
         slice.as_object_mut().unwrap().extend(ui.as_object().unwrap().clone());
@@ -158,35 +157,36 @@ fn the_inspector_is_there_only_with_something_to_inspect() {
         assert!(spans.len() == 3 || spans[1..] == [(281., 1200.)], "{spans:?}");
         spans.len() == 3
     };
-    let session = json!({ "current": 3 });
+    let session = json!({ "session": "ses_3" });
+    let on = |left: &str| json!({ "session": "ses_3", "left_tab": left });
+    let at = |focus: &str| json!({ "left_open": true, "right_open": true, "focus": focus });
     for (views, ui) in [
-        (json!({ "sessions": session }), json!({})),
-        (json!({ "sessions": session }), json!({ "settings_open": true })),
-        (json!({ "sessions": session, "navigation": nav("sessions", "fleet", "") }), json!({})),
-        (json!({ "sessions": session, "navigation": nav("sessions", "atlas", "chat"), "atlas": { "open": true } }), json!({})),
-        (json!({ "files": { "workspace": "/p" } }), json!({})),
-        (json!({ "desk": { "left_open": true, "right_open": true, "workspace": "p" } }), json!({})),
-        (json!({ "atlas": { "open": true } }), json!({})),
+        (json!({ "desk": session }), json!({})),
+        (json!({ "desk": session }), json!({ "settings_open": true })),
+        (json!({ "desk": session, "navigation": at("fleet") }), json!({})),
+        (json!({ "desk": { "session": "ses_3", "atlas_open": true }, "navigation": at("atlas:chat") }), json!({})),
+        (json!({ "desk": { "project": "prj_1" } }), json!({})),
+        (json!({ "desk": { "atlas_open": true } }), json!({})),
     ] {
         assert!(shown(views.clone(), ui.clone()), "{views} {ui}");
     }
     for (views, ui) in [
         (json!({}), json!({})),
         (json!({}), json!({ "inspector_shown": true })), // no script's to say
-        (json!({ "sessions": session, "desk": { "left_open": true, "right_open": false } }), json!({})),
-        (json!({ "sessions": session, "navigation": nav("jobs", "", "") }), json!({})),
-        (json!({ "sessions": session, "navigation": nav("all_jobs", "", "") }), json!({})),
-        (json!({ "sessions": session, "navigation": nav("mods", "", "") }), json!({})),
-        (json!({ "sessions": session, "navigation": nav("services", "", "") }), json!({})),
-        (json!({ "sessions": session, "navigation": nav("sessions", "atlas", "memory") }), json!({})),
-        (json!({ "atlas": { "open": true } }), json!({ "atlas_open": true })),
-        (json!({ "sessions": session }), json!({ "jobs_open": true })),
-        (json!({ "sessions": session }), json!({ "mods_open": true })),
-        (json!({ "sessions": session }), json!({ "atlas_open": true })),
+        (json!({ "desk": session, "navigation": { "left_open": true, "right_open": false } }), json!({})),
+        (json!({ "desk": on("jobs") }), json!({})),
+        (json!({ "desk": on("all_jobs") }), json!({})),
+        (json!({ "desk": on("plugins") }), json!({})),
+        (json!({ "desk": on("services") }), json!({})),
+        (json!({ "desk": session, "navigation": at("atlas:memory") }), json!({})),
+        (json!({ "desk": { "atlas_open": true } }), json!({ "atlas_open": true })),
+        (json!({ "desk": session }), json!({ "jobs_open": true })),
+        (json!({ "desk": session }), json!({ "mods_open": true })),
+        (json!({ "desk": session }), json!({ "atlas_open": true })),
     ] {
         assert!(!shown(views.clone(), ui.clone()), "{views} {ui}");
     }
-    assert!(shown(json!({ "sessions": session }), json!({})), "it comes back by itself");
+    assert!(shown(json!({ "desk": session }), json!({})), "it comes back by itself");
 }
 
 /// The files' width is the window's own; a closed sidebar has no edge to drag.
@@ -213,7 +213,7 @@ fn the_line_is_the_looks_faint_one() {
     let mut rig = Rig::on(cx, &[in_slot("a", "sidebar", &fill), in_slot("c", "work", &wide)].concat(), &[], Watch::Nothing);
     for (rev, theme) in ["standard", "deckhand", "ghostty", "warm"].into_iter().enumerate() {
         let mut views = desk(true, false, 280, 320);
-        views["settings"] = json!({ "theme": theme, "appearance": "dark" });
+        views["settings"] = look(theme, "dark");
         if rev == 0 {
             rig.full(views)
         } else {

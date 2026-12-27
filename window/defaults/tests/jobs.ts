@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { unmoved } from "./unmoved";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 export const CORE = `${ROOT}../../src/core/`;
@@ -15,7 +16,7 @@ export const read = (path: string) => readFileSync(path, "utf8");
 
 export type Args = Map<string, boolean>; // each argument, and whether it must be there
 export const TYPED = new Map<string, Args>(
-  [...read(`${ROOT}types/deckhand.d.ts`).matchAll(/^ {4}"(\w+)": \{(.*)\};$/gm)].map(([, type, args]) => [type, new Map([...args.matchAll(/"(\w+)"(\??): unknown/g)].map(([, name, optional]) => [name, !optional]))]),
+  [...read(`${ROOT}tests/unmoved_types.d.ts`).matchAll(/^ {4}"(\w+)": \{(.*)\};$/gm)].map(([, type, args]) => [type, new Map([...args.matchAll(/"(\w+)"(\??): unknown/g)].map(([, name, optional]) => [name, !optional]))]),
 );
 export const TABLE = new Map<string, Args>(
   [...read(`${CORE}command_table.odin`).matchAll(/\{type = "(\w+)"(?:, args = "([^"]*)")?/g)].map(([, type, args = ""]) => [type, new Map(args.split(", ").filter(Boolean).map((name) => [name.replace("?", ""), !name.endsWith("?")]))]),
@@ -84,7 +85,7 @@ export function state(kind: string, args: any[]) {
   return self;
 }
 
-export const store: any = lib.createDeckhandStore();
+export const store: any = unmoved(lib).createDeckhandStore();
 export let sent: Command[] = [];
 export let toasts: string[] = [];
 export let copied = "";
@@ -99,6 +100,7 @@ export let focused = 0;
 
 /** `answers[type]`: the data of its answer, a function of the command, or an Error that refuses it. */
 export async function command(request: Command) {
+  if (request.type.includes(".")) return { end: "done" }; // Atlas is on the new core (atlas_core.ts): here it only shows its memory
   sent.push(request);
   let data = answers[request.type];
   if (typeof data === "function") data = data(request);
@@ -142,13 +144,13 @@ export const setUi = (partial: any) => {
   store.setState({ ui: { ...store.getState().ui, ...partial } });
 };
 
-export const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }, { default: Services, offers }] = await load(
+export const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }] = await load(
   {
     "gpui-kit": { View: class {}, div: () => element("div", []) },
     "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
     deckhand: { store: { getState: () => store.getState() }, setUi, command, pickFolder: async () => null, toast: (text: string) => void toasts.push(text), run() {}, watch },
   },
-  "panels/jobs/main.js", "panels/atlas/main.js", "panels/atlas/bar.js", "panels/jobs/note.js", "panels/jobs/steps.js", "panels/services/main.js",
+  "panels/jobs/main.js", "panels/atlas/main.js", "panels/atlas/bar.js", "panels/jobs/note.js", "panels/jobs/steps.js",
 );
 
 // ---- what is drawn ----
@@ -262,6 +264,7 @@ export const period = (tokens: number, cost: number, turns: number) => ({ tokens
 export const periods = (n: number) => ({ today: period(n, n / 1000, 2), week: period(n * 3, n / 100, 9), month: period(n * 9, n / 10, 30) });
 export const VIEWS = () => ({
   rev: 1,
+  views: {},
   ui: {},
   navigation: { focus_widget: "", left_tab: "sessions" },
   status: { session_project: 1 },
@@ -281,10 +284,6 @@ export const VIEWS = () => ({
     items: [job("a1", "Morning review", { unread: 1, last_status: "needs_you", needs_you: ["Two pull requests wait"] }), job("a2", "Benchmark", { running: true }), job("a3", "Digest", { paused: true, last_status: "failed", owner_kind: "atlas", owner: "", owner_project: 0 })],
     // another machine's job may have the id of one here
     remote: [job("a1", "Disk check", { machine: 2 })],
-  },
-  services: {
-    keep_sessions: true, max: 32, may_run: true, may_save: true, may_delete: true,
-    items: [{ id: "u/web", name: "Web", status: "running", health: "ok", ports: [5173], open: "http://127.0.0.1:5173/", start: "deckhand" }, { id: "u/db", name: "Database", status: "failed", ports: [5432], note: "It exited 5 times", start: "manual" }],
   },
   usage: {
     items: [
@@ -320,7 +319,6 @@ export async function add(Panel: any) {
   await settle();
 }
 export const atlas = (atlas_tab: string) => open(Atlas, { atlas_open: true, atlas_tab });
-export const services = (more: any = {}) => open(Services, {}, { navigation: { focus_widget: "", left_tab: "services" }, ...more });
 /** What Atlas's bar has as shown, "" while Atlas has no page on screen. */
 export const page = () => (isClosed() ? "" : IDS[last(control("atlas-tabs"), "index")]);
 /** Presses one of Atlas's bar. */

@@ -66,6 +66,7 @@ allowed-tools:
   - Bash(deckhand app inspect *)
   - Bash(deckhand memory search *)
   - Bash(deckhand memory open *)
+  - Bash(deckhand memory timeline *)
   - Bash(deckhand skill list *)
   - Bash(deckhand skill lint *)
   - Bash(deckhand agent profile list *)

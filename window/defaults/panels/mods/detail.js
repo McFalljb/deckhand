@@ -2,55 +2,66 @@
 
 import { Badge, Button, Card, IconButton, KeyValueRow, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { ModSlot } from "deckhand";
-import { STRIKES, addsOf, capability, commandLine, groupOf, isEmpty, isHeld, isWaiting, nameOf, runs, shortHash, statusOf } from "./model.js";
+import { ago, plural } from "../../lib/words.js";
+import { machineOf } from "../overlays/model.js";
+import { STRIKES, addsOf, badCommand, capability, commandLine, groupOf, isCandidate, isEmpty, isHeld, isReviewable, nameOf, opensOf, runs, shortHash, statusOf, whyNoShell } from "./model.js";
+
+/** @typedef {import("./main.js").default} View */
+/** @typedef {import("./model.js").Mod} Mod */
+/** @typedef {import("./model.js").Adds} Adds */
+/** @typedef {import("./model.js").Pane} Pane */
 
 const note = (text) => Text.new(text).size("sm").ink("muted").wrap();
 const card = (...lines) => Card.new().children(lines.filter(Boolean));
-/** Whether Deckhand has something to ask about it: a held mod's approved version, or one that waits (`ModReview::asked_for`, window/src/protected.rs). */
-const isReviewable = (mod) => !mod.archived && ((isHeld(mod) && !!mod.approved_hash) || ((isHeld(mod) || isWaiting(mod)) && !!mod.hash && mod.hash !== mod.approved_hash));
 
+/** @param {View} view @param {Mod} mod */
 export function detail(view, mod) {
   const power = view.power();
-  const adds = addsOf(mod, view.adds, view.live.value);
-  return ScrollArea.new(`mods-detail-${mod.id}`).child(
+  const adds = addsOf(mod);
+  const far = view.machineName(mod.plugin);
+  return ScrollArea.new(`mods-detail-${mod.plugin}`).child(
     Stack.new()
       .spacing("lg")
       .inset("lg")
-      .child(heading(view, mod, power))
-      .when(mod.description, (el) => el.child(Text.new(mod.description).wrap()))
-      .children([state(mod), waiting(view, mod, adds.next)].filter(Boolean))
+      .child(heading(view, mod, power, far))
+      .when(!!mod.description, (el) => el.child(Text.new(mod.description).wrap()))
+      .children([state(mod), ...waiting(mod, far)].filter(Boolean))
       .child(overview(view, mod))
-      .child(capabilities("What it may do", mod.caps, mod.approved_hash ? "It asks for nothing." : "Nothing: no version of it is approved."))
-      .children(adds.now ? added(view, mod, adds.now, runs(mod, power)) : mod.approved_hash ? [Section.new("What it adds").child(note(view.adds ? "Deckhand did not say." : "Reading…"))] : []),
+      .child(capabilities("What it may do", far, mod.capabilities, mod.approved ? "It asks for nothing." : "Nothing: no version of it is approved."))
+      .children(!mod.approved ? [] : adds ? added(view, mod, adds, runs(mod, power)) : [Section.new("What it adds").child(note("Deckhand did not say."))]),
   );
 }
 
 // ---- the mod ----
 
-function heading(view, mod, power) {
+/** @param {View} view @param {Mod} mod */
+function heading(view, mod, power, far) {
+  const { plugin } = mod;
   const name = nameOf(mod);
-  const busy = (type) => view.busy.has(`${type}:${mod.id}`);
-  const ask = (type, id, label, asked) => Button.new(id).label(label).loading(busy(type)).on_click(() => view.ask({ mod, verb: label, request: { type, id: mod.id }, ...asked }));
-  const opens = mod.open && mod.open !== "details" && runs(mod, power);
-  const first = isWaiting(mod) && !mod.approved_hash;
+  /** A button for a command: it waits for its answer, and for the connection. */
+  const button = (id, label, key, press) => Button.new(id).label(label).disabled(view.offline.value === true).loading(view.busy.has(`${key}:${plugin}`)).on_click(press);
+  const first = !mod.approved;
+  const held = isHeld(mod);
+  const opens = runs(mod, power) && opensOf(mod);
+  const disable = /** @type {const} */ ({ type: "plugin.disable", which: { plugin } });
   const bar = [
-    // The window's own command, not the core's: it opens Deckhand's prompt, and only the answer there approves.
-    // It is taken in the click itself, never after an `await`; `act` sends it before its first.
-    isReviewable(mod) &&
-      Button.new("mod-review").label(isHeld(mod) ? "Review & enable…" : "Review in Deckhand…").variant("primary").loading(busy("review_mod")).on_click(() => view.act(`review_mod:${mod.id}`, { type: "review_mod", id: mod.id })),
-    opens && Button.new("mod-open").label("Open").icon("external-link").variant("primary").tooltip(mod.open_label || "").loading(busy("mod_open")).on_click(() => view.act(`mod_open:${mod.id}`, { type: "mod_open", mod_id: mod.id })),
-    Button.new("mod-reload").label("Reload").icon("rotate-cw").tooltip("Load it from its folder again. It stays off when it is off.").loading(busy("mod_reload")).on_click(() => view.act(`mod_reload:${mod.id}`, { type: "mod_reload", id: mod.id }, () => view.read())),
-    mod.has_previous &&
-      ask("mod_revert", "mod-revert", "Revert", {
-        title: `Revert ${name}?`,
-        message: "The version before this one takes the place of its files, and the mod is turned off. To run it again needs your approval in Deckhand's own prompt.",
-      }),
-    first && !isHeld(mod) && ask("mod_disable", "mod-reject", "Reject", { title: `Reject ${name}?`, message: "It does not run, and Deckhand does not ask about it again. Its files stay where they are." }),
-    !first && !isHeld(mod) &&
-      ask("mod_disable", "mod-disable", "Disable", {
-        title: `Disable ${name}?`,
-        message: "It stops at once, with its panes, actions and commands. To turn it on again is an approval, which this page cannot give.",
-      }),
+    // It opens Deckhand's own prompt, and only the answer there approves.
+    isReviewable(mod) && button("mod-review", held ? "Review & enable…" : "Review in Deckhand…", "review", () => view.review(mod)).variant("primary"),
+    opens && button("mod-open", "Open", "open", () => view.open(mod)).icon("external-link").variant("primary").tooltip(opens),
+    // (another machine reads its folder itself)
+    !machineOf(plugin) && button("mod-reload", "Reload", "reload", () => view.act(`reload:${plugin}`, { type: "plugin.reload", which: { plugin } })).icon("rotate-cw").tooltip("Load it from its folder again. It stays off when it is off."),
+    ...(mod.can_revert ? [false, true] : []).map((restore_data) => {
+      const label = restore_data ? "Revert with its data" : "Revert";
+      const data = restore_data ? "What it stored goes back to how it was then, too: what came since is lost." : "What it stored stays as it is.";
+      return button(restore_data ? "mod-revert-data" : "mod-revert", label, "revert", () =>
+        view.ask({ mod, key: "revert", verb: label, title: `Revert ${name}${restore_data ? " with its data" : ""}?`, message: `The version before this one takes its place, and the mod is turned off. ${data} To run it again needs your approval in Deckhand's own prompt.`, request: { type: "plugin.revert", plugin, restore_data } }),
+      );
+    }),
+    first && !held && button("mod-reject", "Reject", "disable", () => view.ask({ mod, key: "disable", verb: "Reject", title: `Reject ${name}?`, message: "It does not run, and Deckhand does not ask about it again. Its files stay where they are.", request: disable })),
+    !first && !held &&
+      button("mod-disable", "Disable", "disable", () =>
+        view.ask({ mod, key: "disable", verb: "Disable", title: `Disable ${name}?`, message: "It stops at once, with its panes, actions and commands. To turn it on again is an approval, which this page cannot give.", request: disable }),
+      ),
   ];
   return Row.new()
     .align("start")
@@ -62,15 +73,15 @@ function heading(view, mod, power) {
         .spacing("xs")
         .min_w_0()
         .child(Text.new(name).size("lg").weight("semibold"))
-        .child(Row.new().spacing("sm").child(StatusPill.new(...statusOf(mod, power))).child(note([mod.version && `v${mod.version}`, mod.created_by === "agent" ? "Made by an agent" : mod.created_by && "Made by you"].filter(Boolean).join(" · ")))),
+        .child(Row.new().spacing("sm").child(StatusPill.new(...statusOf(mod, power))).child(note([mod.version && `v${mod.version}`, mod.by_agent ? "Made by an agent" : "Made by you", far && `On ${far}`].filter(Boolean).join(" · ")))),
     )
     .child(Row.new().spacing("xs").flex_wrap().children(bar.filter(Boolean)));
 }
 
-/** Why it does not run as it is, when that takes a word. */
+/** Why it does not run as it is, when that takes a word. @param {Mod} mod */
 function state(mod) {
-  const group = groupOf(mod);
-  if (group === "quarantined") {
+  if (mod.archived) return null;
+  if (mod.state === "quarantined") {
     return card(
       Row.new().child(StatusPill.new("danger", "Quarantined")),
       Text.new(`It failed ${STRIKES} times in a row, so Deckhand turned it off: its worker is stopped and its access is taken back.`).wrap(),
@@ -78,50 +89,57 @@ function state(mod) {
       note("There is no reset. Reload reads its files again but keeps it off: running it again is an approval, which only Deckhand itself can ask you for: Review & enable opens its prompt."),
     );
   }
-  if (group === "disabled" && isHeld(mod)) {
+  if (mod.state === "disabled") {
     return card(
       Row.new().child(StatusPill.new("neutral", "Turned off")),
       Text.new("You turned it off, or rejected or reverted it. It stays off through reloads and restarts.").wrap(),
       note("Turning it on is an approval: only Deckhand itself can ask you for one, never a panel. Review & enable opens its prompt."),
     );
   }
-  if (mod.status === "out_of_band") return card(Row.new().child(StatusPill.new("danger", "Changed on disk")), Text.new("Its files are not the ones you approved. The approved worker goes on; its panes are taken out. Reload to have the new version reviewed.").wrap());
-  if (mod.status === "error") return card(Row.new().child(StatusPill.new("danger", "It could not be loaded")), Text.new(mod.last_error || "Its folder is gone or its mod.toml is wrong.").ink("danger").wrap());
+  if (mod.state === "changed") return card(Row.new().child(StatusPill.new("danger", "Changed on disk")), Text.new("Its files are not the ones you approved. What runs is Deckhand's own copy of those. Reload to have the new version reviewed.").wrap());
+  if (mod.state === "broken") return card(Row.new().child(StatusPill.new("danger", "It could not be loaded")), Text.new(mod.last_error || "Its folder is gone or its plugin.toml is wrong.").ink("danger").wrap());
   return null;
 }
 
-/** A version the user has not approved: what it asks for, and where to answer. */
-function waiting(view, mod, adds) {
-  if (!isWaiting(mod)) return null;
-  const has = new Set(mod.caps ?? []);
-  return Section.new("Waiting for your approval")
-    .child(
-      card(
-        Row.new().spacing("sm").child(StatusPill.new("warning", mod.approved_hash ? "A new version" : "Never approved")).child(note(shortHash(mod.hash))),
-        Text.new(
-          isHeld(mod)
-            ? "The mod is off, so Deckhand does not ask about this version."
-            : "Deckhand asks about it in its own prompt, over the window, with the exact version and what it may do. Only you can answer there: no panel or mod can approve one.",
-        ).wrap(),
-        mod.approved_hash && !isHeld(mod) && note("Until you answer, the version you approved goes on running."),
-      ),
-    )
-    .child(capabilities("It asks for", mod.pending_caps, "It asks for nothing.", (cap) => mod.approved_hash && !has.has(cap)))
-    .when(adds && !isEmpty(adds), (el) => el.child(card(...plain(adds))));
+/** A version the user has not approved: what it asks for, and where to answer. @param {Mod} mod */
+function waiting(mod, far) {
+  if (!isCandidate(mod) || mod.archived) return [];
+  const held = isHeld(mod);
+  const adds = mod.would_add;
+  return [
+    Section.new("Waiting for your approval")
+      .child(
+        card(
+          Row.new().spacing("sm").child(StatusPill.new("warning", mod.approved ? "A new version" : "Never approved")).child(note(shortHash(mod.package))),
+          Text.new(
+            held
+              ? "The mod is off, so Deckhand does not ask about this version."
+              : "Deckhand asks about it in its own prompt, over the window, with the exact version and what it may do. Only you can answer there: no panel or mod can approve one.",
+          ).wrap(),
+          mod.approved && !held && note("Until you answer, the version you approved goes on running."),
+        ),
+      )
+      .child(capabilities("It asks for", far, mod.asks_for, mod.asks_for ? "It asks for nothing." : "Deckhand did not say.", (cap) => !!mod.approved && !mod.capabilities.includes(cap)))
+      .when(!!adds && !isEmpty(adds), (el) => el.child(card(...plain(adds)))),
+  ];
 }
 
+/** @param {View} view @param {Mod} mod */
 function overview(view, mod) {
-  const path = view.folder && `${view.folder}/${mod.id}`;
+  const path = view.folder && !machineOf(mod.plugin) && `${view.folder}/${mod.plugin}`;
+  const { used } = mod;
+  const last = ago(used?.last / 1000);
+  /** @type {[string, string, boolean?][]} */
   const facts = [
-    ["Id", mod.id, true],
+    ["Id", mod.plugin, true],
     ["Version", mod.version],
-    ["Hash", mod.hash, true],
-    ["Approved hash", mod.approved_hash === mod.hash ? "" : mod.approved_hash || "None", true],
-    ["Claims", mod.claim],
-    ["Strikes", `${mod.errors ?? 0} of ${STRIKES}`],
+    ["Hash", mod.package, true],
+    ["Approved hash", mod.approved === mod.package ? "" : mod.approved || "None", true],
+    ["Claims", mod.promise?.claim],
+    ["Strikes", `${mod.errors} of ${STRIKES}`],
     // a quarantined one says it above
-    ["Last error", groupOf(mod) === "quarantined" || mod.status === "error" ? "" : mod.last_error],
-    ["Used", mod.use_count > 0 ? `${mod.use_count} ${mod.use_count === 1 ? "time" : "times"}${mod.last_used ? `, last ${mod.last_used === "now" ? "just now" : `${mod.last_used} ago`}` : ""}` : "Not yet"],
+    ["Last error", groupOf(mod) === "quarantined" || mod.state === "broken" ? "" : mod.last_error],
+    ["Used", used?.runs > 0 ? `${plural(used.runs, "time")}${last && `, last ${last === "now" ? "just now" : `${last} ago`}`}` : "Not yet"],
   ];
   return Section.new("Overview").child(
     card(
@@ -131,12 +149,13 @@ function overview(view, mod) {
   );
 }
 
-function capabilities(title, caps, none, isNew = (_) => false) {
+/** @param {import("./model.js").Capability[]} [caps] */
+function capabilities(title, far, caps = [], none = "", isNew = (_) => false) {
   return Section.new(title).child(
-    caps?.length > 0
+    caps.length > 0
       ? card(
           ...caps.map((cap) => {
-            const [text, warns] = capability(cap);
+            const [text, warns] = capability(cap, far);
             return Row.new()
               .spacing("sm")
               .child(Badge.new(cap).tone(warns ? "warning" : "neutral"))
@@ -152,21 +171,23 @@ function capabilities(title, caps, none, isNew = (_) => false) {
 
 const linkText = ({ action, pane }) => (action ? `Runs its action ${action}` : `Opens its pane ${pane}`);
 
-/** In words alone: what a version that does not run would add. */
+/** In words alone: what a version that does not run would add. @param {Adds} adds */
 const plain = (adds) => [
   Text.new("It would add").weight("medium"),
-  ...adds.actions.map((one) => KeyValueRow.new("Action", one.label || one.id)),
-  ...adds.panes.map((one) => KeyValueRow.new("Pane", one.kind === "command" ? `${one.title}: ${commandLine(one)}` : one.title)),
+  ...adds.actions.map((one) => KeyValueRow.new("Action", one.title || one.id)),
+  ...adds.panes.map((one) => KeyValueRow.new("Pane", one.kind === "terminal" ? `${one.title}: ${commandLine(one) || badCommand(one)}` : one.title)),
   ...adds.link_handlers.map((one) => KeyValueRow.new("Links", one.pattern).mono()),
-  ...adds.events.map((one) => KeyValueRow.new("Event", one).mono()),
+  ...adds.events.map(({ event }) => KeyValueRow.new("Event", event).mono()),
+  ...adds.services.map(({ name }) => KeyValueRow.new("Service", name)),
 ];
 
+/** @param {View} view @param {Mod} mod @param {Adds} adds @param {boolean} on */
 function added(view, mod, adds, on) {
-  if (isEmpty(adds)) return [Section.new("What it adds").child(note("Nothing that its mod.toml or its worker names."))];
-  const why = on ? "" : "The mod does not run";
+  if (isEmpty(adds)) return [Section.new("What it adds").child(note("Nothing that its plugin.toml or its worker names."))];
+  const why = !on ? "The mod does not run" : view.offline.value ? "Deckhand is not connected" : "";
   const group = (title, list, draw) => (list.length > 0 ? [Section.new(title).count(list.length).children(list.map(draw))] : []);
   return [
-    ...group("Actions", adds.actions, ({ id, label, description, shortcut }) =>
+    ...group("Actions", adds.actions, ({ id, title, subtitle, shortcut }) =>
       Row.new()
         .spacing("sm")
         .child(
@@ -174,35 +195,38 @@ function added(view, mod, adds, on) {
             .spacing("xxs")
             .flex_1()
             .min_w_0()
-            .child(Text.new(label || id))
-            .child(note([description, shortcut].filter(Boolean).join(" · ") || id)),
+            .child(Text.new(title || id))
+            .child(note([subtitle, shortcut].filter(Boolean).join(" · ") || id)),
         )
-        .child(Button.new(`action-${id}`).label("Run").icon("play").size("sm").disabled(!on).tooltip(why || "Run it as the mod").loading(view.busy.has(`run:${mod.id}:${id}`)).on_click(() => view.runAction(mod, { id, label }))),
+        .child(Button.new(`action-${id}`).label("Run").icon("play").size("sm").disabled(why !== "").tooltip(why || "Run it as the mod").loading(view.busy.has(`run:${mod.plugin}:${id}`)).on_click(() => view.runAction(mod, { id, label: title }))),
     ),
-    ...group("Panes", adds.panes, (pane) => (pane.kind === "command" ? commandPane(view, mod, pane, why) : gpuiPane(view, mod, pane))),
+    ...group("Panes", adds.panes, (pane) => (pane.kind === "terminal" ? commandPane(view, mod, pane, why) : ownPane(view, mod, pane))),
     ...group("Links", adds.link_handlers, (one) => card(KeyValueRow.new("Matches", one.pattern).mono(), note(linkText(one)))),
-    ...group("Events", adds.events, (one) => Row.new().child(Text.new(one).mono())),
+    ...group("Events", adds.events, ({ event }) => Row.new().child(Text.new(event).mono())),
+    ...group("Services", adds.services, ({ name, description }) => card(Text.new(name).weight("medium"), description && note(description))),
   ];
 }
 
+/** @param {Pane} pane */
 const paneTitle = (pane, ...rest) =>
   Row.new()
     .spacing("sm")
     .child(Text.new(pane.title || pane.id).weight("medium").flex_1().min_w_0())
-    .child(Badge.new(pane.placement))
+    .when(!!pane.placement, (el) => el.child(Badge.new(pane.placement)))
     .children(rest);
 
-/** The mod's own interface, as it runs now: the window has it only of a mod that runs as it was approved. */
-function gpuiPane(view, mod, pane) {
-  const live = (view.live.value ?? []).some((one) => one.id === mod.id && one.contributes?.panes?.some(({ id }) => id === pane.id));
-  return card(paneTitle(pane), live ? Stack.new().h(280).child(ModSlot.new(`mods-${mod.id}-${pane.id}`, { mod: mod.id, pane: pane.id })) : note("It is shown while the mod runs."));
+/** The mod's own interface, as it runs now: the window has it only of a mod that runs as it was approved. @param {View} view @param {Mod} mod @param {Pane} pane */
+function ownPane(view, mod, pane) {
+  const live = view.live.value?.some((one) => one.id === mod.plugin && one.hash === mod.approved);
+  return card(paneTitle(pane), live ? Stack.new().h(280).child(ModSlot.new(`mods-${mod.plugin}-${pane.id}`, { mod: mod.plugin, pane: pane.id })) : note("It is shown while the mod runs."));
 }
 
+/** @param {View} view @param {Mod} mod @param {Pane} pane @param {string} off */
 function commandPane(view, mod, pane, off) {
-  const why = off || (view.session.value ? "" : "Open a session first: its shell opens there");
+  const why = off || whyNoShell(mod, pane, view.session.value);
   return card(
-    paneTitle(pane, Button.new(`launch-${pane.id}`).label("Open in a shell").icon("terminal").size("sm").disabled(why !== "").tooltip(why || "Types the command into a new shell. Return runs it.").loading(view.busy.has(`launch:${mod.id}:${pane.id}`)).on_click(() => view.launch(mod, pane))),
-    Text.new(commandLine(pane)).mono().wrap(),
-    pane.cwd && KeyValueRow.new("Runs in", pane.cwd).mono(),
+    paneTitle(pane, Button.new(`launch-${pane.id}`).label("Open in a shell").icon("terminal").size("sm").disabled(why !== "").tooltip(why || "Types the command into a new shell. Return runs it.").loading(view.busy.has(`launch:${mod.plugin}:${pane.id}`)).on_click(() => view.launch(mod, pane))),
+    Text.new(commandLine(pane) || badCommand(pane)).mono().wrap(),
+    pane.folder && KeyValueRow.new("Runs in", pane.folder).mono(),
   );
 }

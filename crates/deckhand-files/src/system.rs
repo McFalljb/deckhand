@@ -79,7 +79,8 @@ impl System {
         let kind = at.kind;
         let is_sign_in = match kind {
             Kind::Link => self.credentials.refuses(path),
-            _ => self.credentials.is_credential(path) || (kind == Kind::File && self.credentials.is_sign_in(at.id)),
+            Kind::File => self.credentials.is_credential_file(path) || self.credentials.is_sign_in(at.id),
+            _ => self.credentials.is_credential(path),
         };
         let sign_in = match kind {
             _ if is_sign_in => SignIn::Is,

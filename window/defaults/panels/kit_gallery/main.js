@@ -200,12 +200,15 @@ const field = (label, control, hint, error = "") =>
 /** A shell at the size of a specimen, in a card's edge. */
 const framed = (shell) => Card.new().inset("none").spacing("none").overflow_hidden().h_full().min_w_0().child(shell);
 
+/** What the user set, which is nothing while it is the default. */
+const chosen = (state, name) => state.views.settings?.settings.find((one) => one.name === name)?.value;
+
 const chosenIndex = (list, value) => Math.max(0, list.indexOf(value));
 
 export default class KitGallery extends View {
   init() {
-    this.theme = watch((s) => s.settings.theme);
-    this.appearance = watch((s) => s.settings.appearance);
+    this.theme = watch((s) => chosen(s, "theme"));
+    this.appearance = watch((s) => chosen(s, "appearance"));
 
     this.family = FAMILIES[0];
     this.search = InputState.new("Search components");

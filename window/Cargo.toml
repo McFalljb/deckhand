@@ -48,8 +48,12 @@ deckhand-shell = { path = "crates/deckhand-shell" }
 deckhand-find = { path = "crates/deckhand-find" }
 
 # of the root workspace, shared with the core
+deckhand-files = { path = "../crates/deckhand-files", default-features = false }
 deckhand-os = { path = "../crates/deckhand-os" }
 deckhand-protocol = { path = "../crates/deckhand-protocol" }
+deckhand-session = { path = "../crates/deckhand-session" }
+deckhand-shown = { path = "../crates/deckhand-shown" }
+deckhand-syntax = { path = "../crates/deckhand-syntax" }
 deckhand-trust = { path = "../crates/deckhand-trust" }
 ghostty-sys = { path = "../crates/ghostty-sys" }
 
@@ -104,6 +108,8 @@ cef = ["deckhand-browser/cef"]
 anyhow.workspace = true
 async-channel = "2.5"
 deckhand-protocol.workspace = true
+deckhand-session.workspace = true
+deckhand-shown.workspace = true
 deckhand-wire.workspace = true
 deckhand-core-client.workspace = true
 deckhand-app-tab.workspace = true
@@ -121,6 +127,8 @@ serde_json.workspace = true
 similar = "2.7" # deckhand-editor's
 
 [target.'cfg(unix)'.dependencies]
+deckhand-os.workspace = true
+deckhand-trust.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

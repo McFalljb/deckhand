@@ -421,9 +421,17 @@ fn listed() -> Vec<(Pid, String)> {
     let of_one = |entry: std::io::Result<fs::DirEntry>| {
         let pid = Pid::from_raw(entry.ok()?.file_name().to_str()?.parse().ok()?)?;
         let arguments = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-        Some((pid, String::from_utf8_lossy(&arguments).replace('\0', " ").trim().to_owned()))
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<i32>().ok().and_then(Pid::from_raw);
+        Some((pid, ppid, String::from_utf8_lossy(&arguments).replace('\0', " ").trim().to_owned()))
     };
-    fs::read_dir("/proc").unwrap().filter_map(of_one).collect()
+    let all: Vec<_> = fs::read_dir("/proc").unwrap().filter_map(of_one).collect();
+    // A child between `fork` and `execve` (e.g. a startup probe spawned by `serve`) still carries its parent's
+    // `/proc/<pid>/cmdline`. Exclude such transient pre-exec clones while still catching two real cores.
+    all.iter()
+        .filter(|(_, ppid, args)| !ppid.is_some_and(|parent| !args.is_empty() && all.iter().any(|(other, _, other_args)| *other == parent && other_args == args)))
+        .map(|(pid, _, args)| (*pid, args.clone()))
+        .collect()
 }
 #[cfg(target_os = "macos")]
 fn listed() -> Vec<(Pid, String)> {

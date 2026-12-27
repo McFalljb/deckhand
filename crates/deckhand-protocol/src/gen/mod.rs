@@ -53,22 +53,28 @@ pub fn stale(folder: &Path, files: &Files) -> io::Result<Vec<PathBuf>> {
         };
         for entry in there {
             let (entry, is) = entry.and_then(|entry| Ok((inside.join(entry.file_name()), entry.file_type()?)))?;
-            let wanted = if is.is_file() { entry.to_str().and_then(|name| missing.remove(name)) } else { None };
-            if is.is_dir() && needed.contains(&entry) {
+            let key = entry.to_str().map(|name| name.replace('\\', "/"));
+            let wanted = if is.is_file() { key.as_deref().and_then(|name| missing.remove(name)) } else { None };
+            if is.is_dir() && key.as_deref().is_some_and(|name| needed.contains(name)) {
                 left.push(entry);
             } else if wanted.is_none_or(|text| !fs::read(folder.join(&entry)).is_ok_and(|found| found == text.as_bytes())) {
                 stale.push(folder.join(entry));
             }
         }
     }
-    stale.extend(missing.keys().map(|name| folder.join(name)).filter(|path| !stale.contains(path)).collect::<Vec<_>>());
+    stale.extend(missing.keys().map(|name| native(folder, name)).filter(|path| !stale.contains(path)).collect::<Vec<_>>());
     stale.sort();
     Ok(stale)
 }
 
-/// The folders in which the files are, each before those in it.
-fn folders(files: &Files) -> BTreeSet<PathBuf> {
-    files.keys().flat_map(|name| Path::new(name).ancestors().skip(1)).filter(|folder| *folder != Path::new("")).map(Into::into).collect()
+/// Joins a `/`-separated key onto `folder` using the platform's separator.
+fn native(folder: &Path, name: &str) -> PathBuf {
+    name.split('/').fold(folder.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The folders in which the files are, each before those in it (`/`-separated).
+fn folders(files: &Files) -> BTreeSet<String> {
+    files.keys().flat_map(|name| Path::new(name).ancestors().skip(1)).filter_map(|folder| folder.to_str()).filter(|folder| !folder.is_empty()).map(|folder| folder.replace('\\', "/")).collect()
 }
 
 /// Writes every file beside its place and then puts all of them there, so a link in a file's place is replaced and never
@@ -78,14 +84,14 @@ pub fn write(folder: &Path, files: &Files) -> io::Result<()> {
     let is_folder = |path: &Path| fs::symlink_metadata(path).map(|is| is.is_dir());
     let in_the_way = |path: &Path| Err(io::Error::other(format!("{} is in the way", path.display())));
     fs::create_dir_all(folder)?;
-    for path in folders(files).iter().map(|inside| folder.join(inside)) {
+    for path in folders(files).iter().map(|inside| native(folder, inside)) {
         match is_folder(&path) {
             Ok(true) => {}
             Ok(false) => return in_the_way(&path),
             Err(_) => fs::create_dir(&path)?,
         }
     }
-    let places = files.keys().map(|name| folder.join(name));
+    let places = files.keys().map(|name| native(folder, name));
     if let Some(path) = places.clone().find(|path| is_folder(path).unwrap_or(false)) {
         return in_the_way(&path);
     }

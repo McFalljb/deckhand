@@ -1,326 +1,485 @@
-// Memory: the notes Atlas keeps, the conversations it can search, and the timelines it writes.
+// Memory: the notes that agents are told of, what was said in old chats, and how much of that can be searched.
 
 import { Badge, Card, CodeEditor, CodeEditorState, Divider, Icon, Input, InputState, ListDetailShell, Row, ScrollArea, Section, SegmentedControl, Select, SelectState, Stack, StatusPill, Switch, Text } from "deckhand-ui";
-import { store, toast, watch } from "deckhand";
-import { ask } from "./ask.js";
-import { entry, facts, line, matches, note, plural, press, sentence } from "./words.js";
+import { command, store, toast } from "deckhand";
+import { chooseFolder } from "../modals/folder.js";
+import { harnessName, machineOf, may, send, shows } from "../modals/parts.js";
+import { went, whyNot } from "../settings/model.js";
+import { clash, entry, facts, line, matches, moment, note, plural, press, sentence } from "./words.js";
 
-const TIERS = ["all", "loaded", "recall"];
-const KINDS = ["all", "user", "memory", "fact", "preference", "lesson", "project"];
-/** What a search can be kept to, by the core's names: what was found has other kinds than a note. */
-const FOUND = [["", "Search everything"], ["transcript", "Search conversations"], ["memory", "Search notes"], ["skill", "Search skills"], ["timeline", "Search timelines"]];
-const ABOUT = "about";
+/** @typedef {import("gpui-kit").Context | import("gpui-kit").AsyncContext} Context */
+/** @typedef {import("../../lib/protocol.gen.js").MemoryHit} Hit */
+/** @typedef {import("../../lib/protocol.gen.js").MemoryRef} Ref */
+/** @template {"memory.search" | "memory.open"} T @typedef {import("../../lib/protocol.gen.js").Commands[T]["reply"]} Reply */
+/** @typedef {Reply<"memory.search">} Hits */
+/** @typedef {Reply<"memory.open">} Opened */
+/** @typedef {import("../../lib/protocol.gen.js").NoteRow} NoteRow */
+/** @typedef {import("../../lib/protocol.gen.js").NoteOwner} Owner */
+/** @typedef {import("../../lib/protocol.gen.js").NoteReply} NoteReply */
+/** What was asked last, and what is known by it: `reply` is the last answer to the same `key`. @template T @typedef {{ key: string, reply?: T, problem: string, code: string, asked: boolean }} Got */
+/** A note's new text. `base`: the note that it is a new text of; `similar`: the text that was refused, since another note says nearly that. @typedef {{ base: string, field: import("deckhand-ui").CodeEditorState, similar: string }} Edit */
+
+/** What a search can be kept to, by the core's names. */
+const FOUND = [["", "Search everything"], ["chats", "Search conversations"], ["notes", "Search notes"], ["skills", "Search skills"]];
 const HITS = 30;
+/** What is searched for as long as the user says nothing: all notes, the newest first. */
+const NOTES = JSON.stringify({ only: "notes" });
+/** For how many days chats can be searched; 0 is for ever. */
+const DAYS = [30, 90, 365, 0];
 
+const actions = shows("actions");
+/** @typedef {import("gpui-kit").Element | null | undefined | false | ""} Part */
+/** What there is of these, beside each other. */
+const side = (/** @type {Part[]} */ ...parts) => Row.new().spacing("sm").children(parts.filter((one) => one));
+/** One under the other, over the whole detail. */
+const page = (/** @type {string} */ id, /** @type {Part[]} */ ...parts) => ScrollArea.new(id).child(Stack.new().inset("lg").spacing("lg").children(parts.filter((one) => one)));
 /** Text the core took a secret out of: writing it back would lose what was there. */
-const redacted = (text) => text.includes("[REDACTED");
-const bodyOf = (one) => one.body ?? one.text ?? "";
+const redacted = (/** @type {string} */ text) => text.includes("[REDACTED");
+/** What stays the same of a thing while it is changed: a note's name has its revision behind it. @param {Pick<Hit, "open" | "kind">} hit */
+const keyOf = ({ open, kind }) => (kind === "notes" ? open.split("#")[0] : open);
+/** The projects of this machine, by name. */
+const projects = () => Object.values(store.getState().views.projects ?? {}).filter((one) => !machineOf(one.project) && !one.temporary).sort((a, b) => a.name.localeCompare(b.name));
+const projectName = (/** @type {string} */ id) => store.getState().views.projects?.[id]?.name ?? "A project that is not listed";
+
+/** Whose a note is. @param {Owner} [owner] @param {string} [name] */
+function ownerText(owner, name) {
+  if (!owner || owner.kind === "unknown") return "Owner unknown";
+  return owner.kind === "everyone" ? "Every project" : name || (owner.kind === "project" ? projectName(owner.project) : owner.folder);
+}
 
 export class Memory {
+  /** @param {import("./main.js").default} atlas */
   constructor(atlas, cx) {
     this.atlas = atlas;
-    this.state = watch((s) => s.atlas.memory);
-    this.indexing = watch((s) => s.atlas.memory_indexing === true);
-    this.chosen = ABOUT;
+    /** What is read, and nothing for the page about the memory itself. @type {Hit | null} */
+    this.hit = null;
+    /** @type {Got<Hits> | null} */
+    this.notes = null;
+    /** What was searched for: its `key` is that, as JSON. @type {Got<Hits> | null} */
+    this.found = null;
+    /** What `hit` says in full. @type {Got<Opened> | null} */
+    this.opened = null;
+    /** By the note's id. One that is left stays until it is saved or cancelled. @type {Map<string, Edit>} */
+    this.edits = new Map();
+    /** The new note that was refused, since another says nearly that. @type {{ text: string, value: string, owner: Owner } | null} */
+    this.similar = null;
+    /** The last change, for its undo. @type {{ text: string, change: import("../../lib/protocol.gen.js").ChangeId } | null} */
+    this.done = null;
 
     this.search = InputState.new("Search notes and conversations");
     this.search.on("change", (_, cx) => cx.notify());
     this.search.on("submit", (_, cx) => this.find(cx));
-    this.tier = 0;
-    this.kind = SelectState.new(KINDS, ["Every kind", ...KINDS.slice(1).map(sentence)], "all");
     this.within = SelectState.new(FOUND.map(([value]) => value), FOUND.map(([, label]) => label), "");
-
-    this.pages = []; // of notes, after the ones the core shows by itself
-    this.next = null; // where the page after those starts
-    this.reads = 0; // of the times `pages` was begun again: an answer from before is of old ones
-    this.asked = null; // {query, kind} that `found` answers
-    this.finds = 0; // of the searches, the last one
-    this.found = null;
-    this.around = null; // {id, content} of the hit that is read
-
+    this.project = SelectState.new([""], ["Every project"], "");
+    this.harness = SelectState.new([""], ["Every harness"], "");
     this.remember = InputState.new("Remember…");
     this.remember.on("change", (_, cx) => cx.notify());
-    this.text = CodeEditorState.new("markdown", "What to remember");
-    this.text.on("change", (_, cx) => cx.notify());
-    this.edited = null; // {id, version, text} as the edit began
-    this.timeline = null; // what memory_timeline said last
-    this.view = {}; // and what it was asked
+    this.owner = SelectState.new(["everyone"], ["Every project"], "everyone");
+    this.to = SelectState.new([""], ["Move to…"], "");
+    this.offer();
   }
 
-  shown() {}
+  hidden() {
+    if (this.hit?.kind !== "notes") this.hit = null;
+    this.opened = null;
+  }
 
-  hidden() {}
+  /** The projects and harnesses there are to choose from now. */
+  offer() {
+    const named = projects().map(({ project, name }) => ({ value: project, label: name }));
+    const owners = [{ value: "everyone", label: "Every project" }, ...named, { value: "folder", label: "A folder…" }];
+    this.project.set_options([{ value: "", label: "Every project" }, ...named]);
+    this.harness.set_options([{ value: "", label: "Every harness" }, ...(store.getState().views.tools?.harnesses ?? []).map(({ harness, name }) => ({ value: harness, label: name }))]);
+    this.owner.set_options(owners);
+    this.to.set_options([{ value: "", label: "Move to…" }, ...owners]);
+  }
 
   // ---- what it asks ----
 
+  /** Asks the core, and keeps the answer in `name`: only the one to the last question, and one that can't be read leaves the one before. @template {"memory.search" | "memory.open"} T @param {Context} cx @param {"notes" | "found" | "opened"} name @param {string} key @param {import("../../lib/store.js").PanelCommand<T>} request @param {(reply: Reply<T>, before?: Reply<T>) => Reply<T>} [join] */
+  ask(cx, name, key, request, join = (reply) => reply) {
+    if (!may(actions(store.getState()), request.type)) return;
+    const got = { key, reply: /** @type {Reply<T> | undefined} */ (this[name]?.key === key ? this[name].reply : undefined), problem: "", code: "", asked: true };
+    Object.assign(this, { [name]: got });
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const ended = await command(request);
+      if (this[name] !== got) return;
+      const reply = ended.end === "ok" ? join(ended.reply, got.reply) : got.reply;
+      Object.assign(this, { [name]: { key, reply, problem: whyNot(ended), code: ended.end === "refused" ? ended.refusal.code : "", asked: false } });
+      cx.notify();
+    });
+  }
+
+  /** What there is to see, again, as far as it was read. */
+  read(cx) {
+    this.offer();
+    this.list(cx, "notes", NOTES);
+    if (this.found) this.list(cx, "found", this.found.key);
+    if (this.hit?.kind === "notes") this.open(cx, this.hit.open);
+  }
+
+  /** @param {Context} cx @param {"notes" | "found"} name @param {string} key what is searched for, as JSON @param {string} [after] where the page after what is there begins */
+  list(cx, name, key, after) {
+    const had = this[name]?.key === key ? (this[name].reply?.hits.length ?? 0) : 0;
+    /** @type {(more: Hits, before?: Hits) => Hits} */
+    const join = (more, before) => ({ ...more, hits: [...before.hits, ...more.hits] });
+    /** @type {import("../../lib/store.js").PanelCommand<"memory.search">} */
+    const request = { type: "memory.search", ...JSON.parse(key), limit: after ? HITS : Math.max(HITS, had), ...(after && { after }) };
+    this.ask(cx, name, key, request, after ? join : undefined);
+  }
+
+  /** What is searched for as it stands now, as JSON: "{}" for nothing. */
+  filters() {
+    const given = { words: this.search.value().trim(), only: this.within.value(), project: this.project.value(), harness: this.harness.value() };
+    return JSON.stringify(Object.fromEntries(Object.entries(given).filter(([, value]) => value)));
+  }
+
   /** Searches what every session said, not only the notes. */
   find(cx) {
-    const query = this.search.value().trim();
-    if (!query) return;
-    const kind = this.within.value();
-    Object.assign(this, { asked: { query, kind }, found: null });
-    const turn = ++this.finds;
-    ask(
-      cx,
-      { type: "memory_search", query, limit: HITS, ...(kind && { kind }) },
-      (found) => {
-        if (turn === this.finds) this.found = found;
-      },
-      (why) => {
-        if (turn !== this.finds) return;
-        this.asked = null;
-        this.atlas.refused(why);
-      },
-    );
+    const key = this.filters();
+    if (this.hit?.kind !== "notes" && this.found?.key !== key) Object.assign(this, { hit: null, opened: null });
+    if (key === "{}") this.found = null;
+    else this.list(cx, "found", key);
     cx.notify();
   }
 
-  curate(cx, op, one, to) {
-    ask(cx, { type: "memory_curate", op, id: one.id, version: one.version, ...(to && { to }) }, () => {
-      this.fresh();
-      if (op === "forget") toast("Forgotten. The Audit Log can undo it.");
-    });
+  /** Another filter is searched for at once, but not with words that nobody has searched for yet. */
+  narrow(cx) {
+    if (this.hit?.kind !== "notes") Object.assign(this, { hit: null, opened: null });
+    const { words } = JSON.parse(this.filters());
+    if (!words || (this.found && JSON.parse(this.found.key).words === words)) this.find(cx);
+    else cx.notify();
   }
 
-  /** After a change the pages that were read are old: the core sends the first one again. */
-  fresh() {
-    Object.assign(this, { pages: [], next: null, reads: this.reads + 1 });
-  }
-
-  more(cx, after) {
-    const turn = ++this.reads;
-    ask(cx, { type: "memory_list", after }, (page) => void (turn === this.reads && Object.assign(this, { pages: [...this.pages, ...(page.items ?? [])], next: page })));
-  }
-
-  edit(cx, one) {
-    this.edited = { id: one.id, version: one.version, text: bodyOf(one) };
-    this.text.set_value(bodyOf(one));
+  clear(cx) {
+    this.found = null;
+    if (this.hit?.kind !== "notes") Object.assign(this, { hit: null, opened: null });
+    for (const one of [this.search, this.within, this.project, this.harness]) one.set_value("");
     cx.notify();
   }
 
-  save(cx) {
-    const { edited } = this;
-    const { id, version } = edited;
-    const text = this.text.value();
-    ask(cx, { type: "memory_write", op: "update", id, version, text }, (said) => {
-      this.fresh();
-      if (this.edited !== edited) return; // another edit began: it is not this answer's
-      // typed on meanwhile: the rest is an edit of what was saved
-      this.edited = this.text.value() === text ? null : { id, version: said.version ?? version, text };
+  /** @param {Context} cx @param {Hit | null} hit */
+  pick(cx, hit) {
+    Object.assign(this, { hit, opened: null });
+    this.to.set_value("");
+    if (hit?.kind === "notes") this.open(cx, hit.open);
+    cx.notify();
+  }
+
+  /** @param {Context} cx @param {Ref} what @param {string} [after] where the page after what is there begins */
+  open(cx, what, after) {
+    /** @type {(more: Opened, before?: Opened) => Opened} */
+    const join = (more, before) => ({ ...more, text: `${before.text}\n${more.text}`, turns: [...(before.turns ?? []), ...(more.turns ?? [])] });
+    this.ask(cx, "opened", keyOf(this.hit), { type: "memory.open", what, ...(after && { after }) }, after ? join : undefined);
+  }
+
+  // ---- what it changes ----
+
+  /** A note is like this now. (What was asked of it before that doesn't count any more.) @param {Context} cx @param {NoteReply} reply @param {string} text @param {Partial<NoteRow>} [now] */
+  changed(cx, { note, owner, change }, text, now) {
+    if (change) this.done = { text, change };
+    const { hit, opened } = this;
+    if (hit?.kind !== "notes" || keyOf(hit) !== note.split("#")[0] || !opened?.reply?.note) return;
+    const row = { ...opened.reply.note, ...now, note, owner };
+    this.opened = { ...opened, reply: { ...opened.reply, note: row } };
+    this.open(cx, note);
+  }
+
+  /** Saves a note, and hears also why it wasn't. @param {Context} cx @param {string} key @param {import("../../lib/store.js").PanelCommand<"memory.note">} request @param {(ended: import("../../lib/store.js").Ended<"memory.note">, cx: Context) => void} heard */
+  write(cx, key, request, heard) {
+    const { sending } = this.atlas;
+    if (sending.has(key) || !may(actions(store.getState()), request.type)) return;
+    sending.add(key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const ended = await send(request);
+      sending.delete(key);
+      heard(ended, cx);
+      cx.notify();
     });
   }
 
-  look(cx, view) {
-    const asked = { ...view }; // the same one can be asked for twice
-    this.view = asked;
-    ask(cx, { type: "memory_timeline", ...view }, (said) => void (this.view === asked && (this.timeline = said)));
+  /** Whose something is to be, by what is chosen. A folder is chosen in the Mac's own window first. @param {Context} cx @param {string} value @param {(cx: Context, owner: Owner) => void} then */
+  whose(cx, value, then) {
+    if (value === "folder") chooseFolder(cx, (folder, cx) => then(cx, { kind: "folder", folder }));
+    else then(cx, value === "everyone" ? { kind: "everyone" } : { kind: "project", project: /** @type {import("../../lib/protocol.gen.js").ProjectId} */ (value) });
+  }
+
+  /** Valid chosen owner value right now: never falls back to "everyone" when a selected project disappears. */
+  validOwner() {
+    const value = this.owner.value();
+    if (!value) return "";
+    if (value === "everyone" || value === "folder") return value;
+    return projects().some((one) => one.project === value) ? value : "";
+  }
+
+  /** `both`: also if another note says nearly the same. */
+  add(cx, both = false) {
+    const text = this.remember.value().trim();
+    const value = this.validOwner();
+    if (!text || !value) return;
+    this.whose(cx, value, (cx, owner) => {
+      const same = Boolean(both && this.similar && this.similar.text === text && this.similar.value === value && JSON.stringify(this.similar.owner) === JSON.stringify(owner));
+      this.write(cx, "memory-remember", { type: "memory.note", text, owner, ...(same && { keep_both: true }) }, (ended, cx) => {
+        this.similar = ended.end === "refused" && ended.refusal.code === "similar_exists" ? { text, value, owner } : null;
+        if (!went(ended)) return;
+        if (this.remember.value().trim() === text) this.remember.set_value("");
+        if (ended.end === "ok") this.changed(cx, ended.reply, "Remembered.");
+      });
+    });
+  }
+
+  /** @param {Context} cx @param {string} id @param {NoteRow} row */
+  edit(cx, id, row) {
+    const field = CodeEditorState.new("markdown", "What to remember", row.text);
+    field.on("change", (_, cx) => cx.notify());
+    this.edits.set(id, { base: row.note, field, similar: "" });
+    cx.notify();
+  }
+
+  /** @param {Context} cx @param {string} id @param {NoteRow} row what is replaced: the user sees it */
+  save(cx, id, row, both = false) {
+    const edit = this.edits.get(id);
+    const text = edit.field.value();
+    this.write(cx, `save-${id}`, { type: "memory.note", text, replace: row.note, ...(both && { keep_both: true }) }, (ended, cx) => {
+      const code = ended.end === "refused" ? ended.refusal.code : "";
+      const isIts = this.edits.get(id) === edit; // or else another edit of it began: that is not this answer's
+      if (isIts) edit.similar = code === "similar_exists" ? JSON.stringify([text, row.note]) : "";
+      if (ended.end === "ok") {
+        this.changed(cx, ended.reply, "Saved.", { text });
+        if (isIts) edit.base = ended.reply.note; // typed on meanwhile: the rest is an edit of what was saved
+      }
+      if (isIts && went(ended) && edit.field.value() === text) this.leave(cx, id);
+      if (code === "stale" && this.hit && keyOf(this.hit) === id) this.open(cx, this.hit.open);
+    });
+  }
+
+  leave(cx, id) {
+    this.edits.get(id).field.release();
+    this.edits.delete(id);
+    cx.notify();
   }
 
   // ---- drawing ----
 
-  notes() {
-    const { recent = [] } = this.state.value ?? {};
-    const all = new Map([...this.pages, ...recent].map((one) => [one.id, one]));
-    const kind = this.kind.value() ?? "all";
-    return [...all.values()].filter((one) => (this.tier === 0 || one.tier === TIERS[this.tier]) && (kind === "all" || one.kind === kind) && matches(this.search.value(), one.title, one.preview, one.kind, bodyOf(one), one.project, one.source));
-  }
-
   render() {
-    const state = this.state.value ?? {};
-    const notes = this.notes();
-    const query = this.search.value().trim();
-    const asked = query !== "" && this.asked?.query === query && this.asked.kind === this.within.value();
-    const hits = asked ? (this.found?.hits ?? []) : [];
-    const chosen = notes.find((one) => one.id === this.chosen) ?? hits.find((one) => one.id === this.chosen);
-    const cursor = this.next ?? state;
-    const choose = (id) => (cx) => ((this.chosen = id), cx.notify());
-    const filtered = query || this.tier > 0 || (this.kind.value() ?? "all") !== "all";
+    const key = this.filters();
+    const asked = key !== "{}" && this.found?.key === key;
+    const got = asked ? this.found : this.notes;
+    const hits = (got?.reply?.hits ?? []).filter((one) => asked || matches(this.search.value(), one.title, one.snippet, ownerText(one.owner, one.owner_name)));
+    const chosen = this.hit && keyOf(this.hit);
+    const after = got?.reply?.after;
+    const part = (/** @type {import("gpui-kit").Element} */ child) => Row.new().inset("sm").child(child);
+    const filter = (/** @type {import("deckhand-ui").SelectState} */ state, /** @type {string} */ label) => Select.new(state).label(label).size("sm").on_change((_, cx) => this.narrow(cx));
 
     const shell = ListDetailShell.new("atlas-memory", "Memory", this.search)
-      .count(notes.length)
+      .count(hits.length)
       .list_width(340, 280, 520)
-      .filter(SegmentedControl.new("memory-tier", TIERS.map(sentence)).index(this.tier).on_select((tier, cx) => ((this.tier = tier), cx.notify())))
-      .filter(Select.new(this.kind).label("Kind").size("sm").on_change((_, cx) => cx.notify()))
-      .when(query, (el) => el.filter(Select.new(this.within).label("Search in").size("sm").on_change((_, cx) => (this.asked?.query === query ? this.find(cx) : cx.notify()))))
-      .when(filtered, (el) => el.filter(press("memory-clear", "Clear filters", (cx) => this.clear(cx)).size("sm").variant("ghost")));
-    shell.row(entry("About Atlas’s memory", !chosen, choose(ABOUT), note("Switches, a new note, timelines")));
-    for (const one of notes) shell.row(this.row(one, one === chosen, choose(one.id)));
-    if (notes.length === 0) shell.row(Row.new().inset("sm").child(note(filtered ? "No note matches." : "No notes yet.")));
-    if (cursor.has_more && cursor.next_cursor) shell.row(Row.new().inset("sm").child(press("memory-more", "Load more notes", (cx) => this.more(cx, cursor.next_cursor)).size("sm")));
-    if (query && !asked) shell.row(Row.new().inset("sm").child(press("memory-find", "Search conversations too", (cx) => this.find(cx)).icon("search").size("sm")));
-    if (asked) {
-      shell.row(Row.new().inset("sm").child(note(this.found ? `${plural(this.found.total ?? hits.length, "result")} in conversations and notes${this.found.partial || this.found.indexing ? ", still indexing" : ""}` : "Searching…")));
-      for (const hit of hits) shell.row(entry(hit.title || sentence(hit.kind), hit === chosen, choose(hit.id), note(hit.excerpt.slice(0, 120)), note([sentence(hit.kind), hit.harness, hit.project, hit.date].filter(Boolean).join(" · "))));
-    }
-    return shell.detail(!chosen ? this.about(state) : chosen.excerpt === undefined ? this.detail(chosen) : this.hit(chosen));
+      .filter(filter(this.within, "Search in"))
+      .filter(filter(this.project, "Project"))
+      .filter(filter(this.harness, "Harness"))
+      .when(key !== "{}", (el) => el.filter(press("memory-clear", "Clear filters", (cx) => this.clear(cx)).size("sm").variant("ghost")));
+    shell.row(entry("About Atlas’s memory", !chosen, (cx) => this.pick(cx, null), note("The switch, a new note, the index")));
+    if (asked) shell.row(part(note(this.foundText())));
+    for (const hit of hits) shell.row(this.row(hit, keyOf(hit) === chosen));
+    if (got?.problem) shell.row(part(line(`Could not be read: ${got.problem}`, "danger")));
+    else if (!asked && hits.length === 0) shell.row(part(note(!got?.reply ? "Not read yet" : this.search.value().trim() ? "No note matches." : "No notes yet.")));
+    if (after) shell.row(part(press("memory-more", asked ? "Load more results" : "Load more notes", (cx) => this.list(cx, asked ? "found" : "notes", got.key, after)).size("sm").disabled(got.asked || !this.atlas.can("memory.search"))));
+    if (key !== "{}" && !asked) shell.row(part(press("memory-find", "Search conversations too", (cx) => this.find(cx)).icon("search").size("sm").disabled(!this.atlas.can("memory.search"))));
+    shell.detail(!this.hit ? this.about() : this.hit.kind === "notes" ? this.note(this.hit) : this.text(this.hit));
+    return Stack.new()
+      .size_full()
+      .spacing("none")
+      .when(this.done, (el) => el.child(this.undo(this.done)))
+      .child(Stack.new().flex_1().min_h_0().child(shell));
   }
 
-  clear(cx) {
-    Object.assign(this, { asked: null, found: null, finds: this.finds + 1 }); // a search on its way is of what is cleared
-    this.search.set_value("");
-    this.kind.set_value("all");
-    this.within.set_value("");
-    this.tier = 0;
-    cx.notify();
+  foundText() {
+    const { reply, problem } = this.found;
+    if (!reply) return problem ? "Nothing was searched." : "Searching…";
+    const { hits, after, nowhere = [], indexed } = reply;
+    const many = `${hits.length}${after ? "+" : ""} ${hits.length === 1 && !after ? "result" : "results"} in conversations and notes`;
+    return [indexed === undefined ? many : `${many}, still indexing: ${Math.floor(indexed / 10)} % is searched`, nowhere.length > 0 && `Found nowhere: ${nowhere.join(", ")}`].filter(Boolean).join(" · ");
   }
 
-  row(one, selected, choose) {
+  undo(done) {
+    const over = () => void (this.done === done && (this.done = null));
+    const undo = this.atlas.act("memory-undo", "Undo", { type: "ledger.undo", what: { kind: "change", change: done.change } }, (reply) => (clash(reply), over()));
+    const ok = press("memory-done", "OK", (cx) => (over(), cx.notify()));
+    return Row.new().inset("lg", "sm").justify("between").child(line(done.text)).child(side(undo.icon("undo-2").size("sm"), ok.size("sm").variant("ghost")));
+  }
+
+  /** @param {Hit} hit */
+  words(hit) {
+    if (hit.kind === "notes") return [ownerText(hit.owner, hit.owner_name), moment(hit.date)];
+    return [sentence(hit.kind.slice(0, -1)), hit.harness && harnessName(this.atlas.views, hit.harness), hit.project && projectName(hit.project), hit.turns && plural(hit.turns, "turn"), hit.failed_calls && plural(hit.failed_calls, "failed call"), moment(hit.date)];
+  }
+
+  /** @param {Hit} hit */
+  row(hit, selected) {
     return entry(
-      one.title || one.preview || one.id,
+      hit.title || sentence(hit.kind),
       selected,
-      choose,
+      (cx) => this.pick(cx, hit),
+      note(hit.snippet.slice(0, 120)),
       Row.new()
         .spacing("xs")
-        .child(Badge.new(sentence(one.tier)).tone(one.tier === "loaded" ? "accent" : "neutral"))
-        .child(Text.new([sentence(one.kind), one.project || "Every project"].join(" · ")).size("sm").ink("muted").flex_1().min_w_0())
-        .when(one.locked, (el) => el.child(Icon.new("star-fill").size("sm").ink("muted"))),
+        .child(Text.new(this.words(hit).filter(Boolean).join(" · ")).size("sm").ink("muted").flex_1().min_w_0())
+        .when(hit.pinned, (el) => el.child(Icon.new("pin").size("sm").ink("muted")))
+        .when(hit.locked, (el) => el.child(Icon.new("lock").size("sm").ink("muted"))),
     );
   }
 
-  detail(one) {
-    const { id } = one;
-    const body = bodyOf(one);
-    const secret = redacted(body);
-    const editing = this.edited?.id === id;
-    const fixed = one.locked || one.archived;
-    const text = this.text.value();
-    const stale = editing && this.edited.version !== one.version;
-    const act = (key, label, op, to) => press(`note-${key}`, label, (cx) => this.curate(cx, op, one, to));
-    return ScrollArea.new(`memory-note-${id}`).child(
-      Stack.new()
-        .inset("lg")
-        .spacing("lg")
-        .child(
-          Row.new()
-            .justify("between")
-            .align("start")
-            .child(
-              Row.new()
-                .spacing("sm")
-                .child(Badge.new(sentence(one.tier)).tone(one.tier === "loaded" ? "accent" : "neutral"))
-                .child(Badge.new(sentence(one.kind)))
-                .when(one.archived, (el) => el.child(StatusPill.new("neutral", "Archived"))),
-            )
-            .child(act("lock", one.locked ? "Unpin" : "Pin", one.locked ? "unlock" : "lock").icon(one.locked ? "star-off" : "star").tooltip("A pinned note is locked: nobody changes or removes it").disabled(!!one.archived)),
-        )
-        .child(editing ? CodeEditor.new(this.text).label("Note").height(260) : Text.new(body || one.preview || "").wrap())
-        .when(secret, (el) => el.child(line("A secret was taken out of what is shown. Edit the note in its file.", "warning")))
-        .when(stale, (el) => el.child(line("The note changed since you began. Cancel to see it as it is now.", "warning")))
-        .child(
-          editing
-            ? Row.new()
-                .spacing("sm")
-                .child(press("note-save", "Save", (cx) => this.save(cx)).variant("primary").disabled(!text.trim() || stale || redacted(text)))
-                .child(press("note-cancel", "Cancel", (cx) => ((this.edited = null), cx.notify())))
-            : Row.new()
-                .spacing("sm")
-                .flex_wrap()
-                .child(press("note-edit", "Edit", (cx) => this.edit(cx, one)).icon("pencil").disabled(fixed || secret))
-                .child(act("move", one.tier === "loaded" ? "Move to Recall" : "Move to USER.md", "move", one.tier === "loaded" ? "recall" : "user").disabled(fixed))
-                .child(act("archive", "Archive", "archive").disabled(fixed))
-                .child(act("forget", "Forget", "forget").variant("ghost").disabled(fixed)),
-        )
-        .child(Card.new().children(facts([["Project", one.project || "Every project"], ["Date", one.date], ["Source", one.source], ["File", one.file], ["Version", String(one.version ?? "")]]))),
-    );
-  }
-
-  hit(hit) {
-    const around = this.around?.id === hit.id ? this.around : null;
-    return ScrollArea.new(`memory-hit-${hit.id}`).child(
-      Stack.new()
-        .inset("lg")
-        .spacing("lg")
-        .child(Text.new(hit.title || sentence(hit.kind)).size("lg").weight("semibold").wrap())
-        .child(Text.new(around ? around.content : hit.excerpt).wrap())
-        .when(!around, (el) => el.child(Row.new().child(press("hit-open", "Read around it", (cx) => ask(cx, { type: "memory_open", id: hit.id }, (said) => void (this.chosen === hit.id && (this.around = said)))))))
-        .child(Card.new().children(facts([["Kind", sentence(hit.kind)], ["Harness", hit.harness], ["Said by", hit.role], ["Project", hit.project], ["Account", hit.account], ["Date", hit.date]]))),
-    );
-  }
-
-  about(state) {
-    const caps = state.capacities ?? {};
-    const days = state.fts_retention_days;
-    const words = this.remember.value().trim();
-    return ScrollArea.new("memory-about").child(
-      Stack.new()
-        .inset("lg")
-        .spacing("lg")
-        .when(state.error, (el) => el.child(line(state.error, "danger")))
-        .child(
-          Card.new()
-            .child(Switch.new("memory-learns").label("Agent memory").checked(!!state.atlas_learns).on_change((on, cx) => ask(cx, { type: "set_atlas_learns", on })))
-            .child(Switch.new("memory-recall").label("Prompt recall").checked(!!state.prompt_recall).disabled(!state.atlas_learns).on_change((on, cx) => ask(cx, { type: "set_prompt_recall", on })))
-            .child(note(state.atlas_learns ? "Projects share memory once they are linked in Project Settings." : "Prompt recall needs Agent memory.")),
-        )
-        .child(
-          Section.new("New note").child(
-            Row.new()
-              .spacing("sm")
-              .child(Stack.new().flex_1().min_w_0().child(Input.new(this.remember).label("New note")))
-              .child(
-                press("memory-remember", "Remember", (cx) =>
-                  ask(cx, { type: "remember", text: words }, () => {
-                    if (this.remember.value().trim() === words) this.remember.set_value("");
-                    this.fresh();
-                  }),
-                )
-                  .variant("primary")
-                  .disabled(!words),
-              ),
-          ),
-        )
-        .child(
-          Section.new("Index")
-            .children(
-              facts([
-                ["Notes", String(state.total ?? "Not known")],
-                ["USER.md", caps.user_cap ? `${caps.user_used} of ${caps.user_cap} characters` : ""],
-                ["Conversations kept", days === undefined ? "" : days === 0 ? "Forever" : plural(days, "day")],
-              ]),
-            )
-            .child(
-              Row.new()
-                .spacing("sm")
-                .child(this.indexing.value ? StatusPill.new("accent", "Indexing") : StatusPill.new("success", "Up to date"))
-                .child(press("memory-rebuild", "Rebuild index", (cx) => ask(cx, { type: "memory_rebuild", async: true })).size("sm").disabled(this.indexing.value)),
-            ),
-        )
-        .child(Divider.new())
-        .child(this.timelines()),
-    );
-  }
-
-  /** The timelines of Atlas and of each project, a line for each stretch of entries. */
-  timelines() {
-    const said = this.timeline;
-    const again = (cx) => this.look(cx, this.view);
-    const section = Section.new("Timelines").action(press("timelines-list", said ? "All timelines" : "Browse timelines", (cx) => this.look(cx, { pending_only: true })).size("sm"));
-    if (!said) return section.child(note("What happened, kept in summaries of summaries."));
-    if (said.scopes) {
-      const waits = (one) => (one ? ` · ${one.pending_count} to summarize` : "");
-      const projects = (store.getState().workspaces.items ?? []).filter((one) => !one.machine && one.group !== "chats");
-      const known = new Set(projects.map((one) => one.id));
-      const closed = said.scopes.filter((one) => one.scope !== "atlas" && !known.has(one.project_id));
-      const row = (id, label, view) => Row.new().child(press(id, label, (cx) => this.look(cx, view)).variant("ghost"));
-      return section
-        .child(row("timeline-atlas", `Atlas${waits(said.scopes.find((one) => one.scope === "atlas"))}`, { scope: "atlas" }))
-        .children(projects.map(({ id, label }) => row(`timeline-${id}`, `${label}${waits(said.scopes.find((one) => one.project_id === id))}`, { project_id: id })))
-        .children(closed.map((one, i) => row(`timeline-closed-${i}`, `${one.label}${waits(one)}`, { scope: one.scope })));
-    }
-    const { scope, lines = [] } = said;
-    return section
-      .child(Text.new(scope).size("sm").mono())
-      .when(said.omitted_entries, (el) => el.child(note(`${plural(said.omitted_entries, "older entry")} not shown`)))
-      .when(lines.length === 0, (el) => el.child(note("No entries yet")))
-      .children(
-        lines.map(({ lo, hi, width, kind, text }) =>
-          Row.new()
-            .align("start")
-            .spacing("sm")
-            .child(Text.new(text).wrap().flex_1().min_w_0())
-            .when(width > 1, (el) => el.child(press(`timeline-zoom-${lo}`, "Zoom in", (cx) => this.look(cx, { scope, block: `${lo}-${hi}` })).size("sm").variant("ghost")))
-            .when(kind === "summary", (el) => el.child(press(`timeline-forget-${lo}`, "Forget summary", (cx) => ask(cx, { type: "memory_forget_block", scope, lo, width }, (_, cx) => again(cx))).size("sm").variant("ghost"))),
-        ),
+  /** @param {Hit} hit */
+  note(hit) {
+    const { reply, problem, code } = this.opened ?? {};
+    const [id, row, isGone] = [keyOf(hit), reply?.note, code === "not_found"];
+    const why = problem && line(isGone ? "This note is not there any more." : `Could not be read: ${problem}`, "danger");
+    const edit = this.edits.get(id);
+    if (!row) {
+      return page(
+        `memory-note-${id}`,
+        Text.new(hit.snippet).wrap(),
+        why || note("Not read yet"),
+        ...(edit ? [CodeEditor.new(edit.field).label("Draft").height(260), side(press("note-cancel", "Discard draft", (cx) => this.leave(cx, id)))] : []),
       );
+    }
+    const secret = redacted(row.text);
+    const owner = ownerText(row.owner, row.owner_name);
+    const said = (/** @type {import("../../lib/protocol.gen.js").ConversationId} */ chat, /** @type {number} */ i) =>
+      press(`note-chat-${i}`, "Read where it was said", (cx) => {
+        this.pick(cx, { open: chat, kind: "chats", title: "Where it was said", snippet: "", date: row.date });
+        this.open(cx, chat);
+      }).size("sm").disabled(!this.atlas.can("memory.open"));
+    return page(
+      `memory-note-${id}`,
+      side(Badge.new(owner), row.pinned && StatusPill.new("accent", "Pinned"), row.locked && StatusPill.new("neutral", "Locked")),
+      why,
+      row.owner.kind === "unknown" && line("Nobody knows whose note this is, so only you and Atlas see it. Move it to say whose it is.", "warning"),
+      secret && line("A secret was taken out of what is shown, so it cannot be edited here.", "warning"),
+      ...(edit ? this.editing(id, row, edit, isGone || secret) : [Text.new(row.text).wrap(), this.acts(id, row, isGone, secret)]),
+      Card.new().children(facts([["Owner", owner], ["Date", moment(row.date)], ["Written by", row.author.kind.startsWith("user") ? "You" : sentence(row.author.kind)], ["Answers the error", row.error], ["Note", row.note]])),
+      side(...(row.chats ?? []).map(said)).flex_wrap(),
+    );
+  }
+
+  /** @param {string} id @param {NoteRow} row @param {Edit} edit @param {boolean} fixed */
+  editing(id, row, edit, fixed) {
+    const text = edit.field.value();
+    const stale = edit.base !== row.note;
+    const off = fixed || !text.trim() || redacted(text) || this.atlas.sending.has(`save-${id}`) || !this.atlas.can("memory.note");
+    return [
+      CodeEditor.new(edit.field).label("Note").height(260),
+      ...(stale ? [line("The note changed since you began. This is what it says now:", "warning"), Text.new(row.text).wrap()] : []),
+      side(
+        press("note-save", stale ? "Save over it" : "Save", (cx) => this.save(cx, id, row)).variant("primary").disabled(off),
+        text && edit.similar === JSON.stringify([text, row.note]) && press("note-both", "Keep both", (cx) => this.save(cx, id, row, true)).disabled(off),
+        press("note-cancel", "Cancel", (cx) => this.leave(cx, id)),
+      ),
+    ];
+  }
+
+  /** @param {string} id @param {NoteRow} row */
+  acts(id, row, isGone, secret) {
+    const { note, pinned, locked } = row;
+    const to = this.to.value();
+    const now = row.owner.kind === "project" ? row.owner.project : row.owner.kind === "everyone" ? "everyone" : "";
+    /** @template {"memory.pin" | "memory.lock" | "memory.forget"} T @param {string} key @param {string} label @param {import("../../lib/store.js").PanelCommand<T>} request @param {(reply: import("../../lib/protocol.gen.js").Commands[T]["reply"], cx: Context) => void} done */
+    const act = (key, label, request, done) => {
+      const button = this.atlas.act(`note-${key}`, label, request, done, `${key}-${id}`);
+      return isGone ? button.disabled(true) : button;
+    };
+    const move = (cx) => this.whose(cx, to, (cx, owner) => this.atlas.send(/** @type {import("gpui-kit").Context} */ (cx), { type: "memory.move", note, owner }, `move-${id}`, (reply, cx) => this.changed(cx, reply, "Moved.", { owner_name: undefined })));
+    return side(
+      press("note-edit", "Edit", (cx) => this.edit(cx, id, row)).icon("pencil").disabled(isGone || secret || !this.atlas.can("memory.note")),
+      act("pin", pinned ? "Unpin" : "Pin", { type: "memory.pin", note, pinned: !pinned }, (reply, cx) => this.changed(cx, reply, pinned ? "Unpinned." : "Pinned.", { pinned: !pinned })).icon(pinned ? "pin-off" : "pin").tooltip("Its agents read a pinned note at every start"),
+      act("lock", locked ? "Unlock" : "Lock", { type: "memory.lock", note, locked: !locked }, (reply, cx) => this.changed(cx, reply, locked ? "Unlocked." : "Locked.", { locked: !locked })).icon(locked ? "lock-open" : "lock").tooltip("No agent changes or removes a locked note"),
+      Select.new(this.to).label("Move to").on_change((_, cx) => cx.notify()),
+      press("note-move", "Move", move).disabled(isGone || !to || to === now || this.atlas.sending.has(`move-${id}`) || !this.atlas.can("memory.move")),
+      act("forget", "Forget", { type: "memory.forget", what: note }, (reply) => this.forgotten(id, reply)).variant("ghost"),
+    ).flex_wrap();
+  }
+
+  /** @param {string} id @param {import("../../lib/protocol.gen.js").ForgetReply} reply */
+  forgotten(id, { change, still_in = [], also = [] }) {
+    toast("Forgotten. The Audit Log can undo it.");
+    const stays = [still_in.length > 0 && `${plural(still_in.length, "chat")} where it was said`, also.length > 0 && `${plural(also.length, "other note")} that ${also.length === 1 ? "says" : "say"} the same`].filter(Boolean);
+    this.done = { change, text: stays.length > 0 ? `Forgotten. What stays: ${stays.join(", ")}.` : "Forgotten." };
+    if (this.hit && keyOf(this.hit) === id) Object.assign(this, { hit: null, opened: null });
+  }
+
+  /** A chat, some of its turns, or a skill. @param {Hit} hit */
+  text(hit) {
+    const { reply, problem, asked } = this.opened ?? {};
+    const chat = hit.kind === "chats" ? hit.open.split("#")[0] : "";
+    const off = Boolean(asked) || !this.atlas.can("memory.open");
+    const open = (/** @type {string} */ id, /** @type {string} */ label, /** @type {string} */ what, /** @type {string} */ after) => press(id, label, (cx) => this.open(cx, /** @type {Ref} */ (what), after)).size("sm").disabled(off);
+    const turns = (reply?.turns ?? []).map(({ turn, speaker, first_line }) => side(open(`hit-turn-${turn}`, String(turn), `${chat}#${turn}-${turn}`, "").variant("ghost"), Text.new(`${sentence(speaker)}: ${first_line}`).wrap().flex_1().min_w_0()));
+    return page(
+      `memory-hit-${keyOf(hit)}`,
+      Text.new(reply?.title || hit.title || sentence(hit.kind)).size("lg").weight("semibold").wrap(),
+      Text.new(reply ? reply.text : hit.snippet).wrap(),
+      problem && line(`Could not be read: ${problem}`, "danger"),
+      ...turns,
+      side(!reply && open("hit-open", "Read around it", hit.open, ""), reply?.after && open("hit-more", "Read on", reply.what, reply.after), chat && reply && reply.what !== chat && open("hit-all", "The whole chat", chat, "")),
+      Card.new().children(facts([["Kind", sentence(hit.kind)], ["Harness", hit.harness && harnessName(this.atlas.views, hit.harness)], ["Project", hit.project && projectName(hit.project)], ["Date", moment(hit.date)]])),
+    );
+  }
+
+  about() {
+    const { settings, atlas } = this.atlas.views;
+    const isIndexing = atlas?.memory_indexing;
+    const words = this.remember.value().trim();
+    const ownerValue = this.validOwner();
+    const off = !words || !ownerValue || this.atlas.sending.has("memory-remember") || !this.atlas.can("memory.note");
+    const days = settings ? [...new Set([...DAYS, settings.memory_days])] : [];
+    const rebuild = (/** @type {string} */ id, /** @type {string} */ label, /** @type {boolean} */ from_scratch) => {
+      const button = this.atlas.act(id, label, { type: "memory.rebuild", ...(from_scratch && { from_scratch }) }).size("sm");
+      return isIndexing ? button.disabled(true) : button;
+    };
+    return page(
+      "memory-about",
+      Card.new()
+        .child(this.toggle("memory-learns", "Agent memory", settings?.memory_on, "memory.set_enabled", (on) => ({ type: "memory.set_enabled", on }), (_, cx) => this.read(cx)))
+        .child(note(!settings ? "Not read yet" : settings.memory_on ? "Agents read notes and old chats, and save what the next one needs." : "Agents have no memory while this is off.")),
+      Section.new("New note").child(
+        side(
+          Stack.new().flex_1().min_w_0().child(Input.new(this.remember).label("New note")),
+          Select.new(this.owner).label("For whom").on_change((_, cx) => cx.notify()),
+          press("memory-remember", "Remember", (cx) => this.add(cx)).variant("primary").disabled(off),
+          words && this.similar?.text === words && this.similar.value === ownerValue && press("memory-both", "Keep both", (cx) => this.add(cx, true)).disabled(off),
+        ),
+      ),
+      Section.new("Index")
+        .child(note(settings ? "Conversations that can be searched. Older ones stay in the lists." : "Not read yet"))
+        .when(settings, (el) => el.child(SegmentedControl.new("memory-days", days.map((one) => (one ? plural(one, "day") : "Forever"))).index(days.indexOf(settings.memory_days)).on_select((at, cx) => this.atlas.send(cx, { type: "memory.set_retention", days: days[at] }, "memory-days"))))
+        .child(
+          side(
+            !atlas ? StatusPill.new("neutral", "Not read yet") : isIndexing ? StatusPill.new("accent", "Indexing") : StatusPill.new("success", "Up to date"),
+            rebuild("memory-rebuild", "Rebuild index", false),
+            rebuild("memory-rebuild-all", "Rebuild from scratch", true).variant("ghost").tooltip("Leaves nothing of the old index: also not what is too old or was deleted"),
+          ),
+        ),
+      Divider.new(),
+      this.links(settings?.memory_links),
+    );
+  }
+
+  /** A switch of the core's. @param {string} id @param {string} label @param {boolean | undefined} on @param {import("../../lib/store.js").PanelCommandName} type @param {(on: boolean) => import("../../lib/store.js").PanelCommand} make @param {(reply: object, cx: import("gpui-kit").Context) => void} [done] */
+  toggle(id, label, on, type, make, done) {
+    return Switch.new(id).label(label).checked(on === true).disabled(on === undefined || this.atlas.sending.has(id) || !this.atlas.can(type)).on_change((on, cx) => this.atlas.send(cx, make(on), id, done));
+  }
+
+  /** The projects whose memory is read together with that of the project on screen. @param {readonly import("../../lib/protocol.gen.js").MemoryLink[]} [links] */
+  links(links) {
+    const all = projects();
+    const here = all.find((one) => one.project === store.getState().views.desk?.project);
+    const others = here && links ? all.filter((one) => one !== here) : [];
+    const about = !here ? "Open a session of a project to link its memory with others." : !links ? "Not read yet" : others.length > 0 ? "Each reads the notes and chats of the other. Links are not passed on." : "There is no other project here.";
+    const isOn = (/** @type {import("../../lib/protocol.gen.js").ProjectId} */ other) => links.some((one) => [one.project, one.other].includes(here.project) && [one.project, one.other].includes(other));
+    return Section.new(here ? `Memory linked with ${here.name}` : "Linked memory")
+      .child(note(about))
+      .children(others.map(({ project, name }) => this.toggle(`memory-link-${project}`, name, isOn(project), "memory.link_projects", (linked) => ({ type: "memory.link_projects", project: here.project, other: project, linked }))));
   }
 }

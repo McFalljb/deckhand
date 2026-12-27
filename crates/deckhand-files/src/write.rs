@@ -91,6 +91,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32, lasts: Lasts) -> Resul
     write_atomic_with(path, bytes, mode, lasts, &mut |_| Ok(()))
 }
 
+/// A file of our own that is worth nothing after a power cut: nobody but the user reads it, and its folder is made.
+pub fn own(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
+    make_folders(folder_of(path), None)?;
+    write_atomic(path, bytes, 0o600, Lasts::Crash)
+}
+
 /// Where a write stands when it can still fail.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum At {

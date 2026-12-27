@@ -42,7 +42,7 @@ KINDS = ["window_action", "window_own_action", "menu_item", "shortcut", "window_
 # of these a row says only that something is there: its words, its place, its key
 CLOSES = {"menu_item", "shortcut", "notice", "confirm", "settings_page", "panel", "slot", "look"}
 # What v2 calls the commands of v1's window whose own rows name none (all others do, by `v2` or `into`)
-NAMED = {"claude_status_dismiss": "agent.dismiss_banner", "memory_forget_block": "memory.forget", "memory_timeline": "memory.search"}
+NAMED = {"claude_status_dismiss": "agent.dismiss_banner", "memory_forget_block": "memory.forget_block", "memory_timeline": "memory.timeline"}
 
 
 class Window(v1.Inventory):
@@ -278,17 +278,17 @@ def close(root, files):
 
 # ---- does it see what is taken away? ------------------------------------------------------------------------
 
-ACTIONS, MODEL, FORM, MENUS = "window/crates/deckhand-kit/src/actions.rs", "window/defaults/panels/settings/model.js", "window/defaults/panels/services/main.js", "window/src/menubar.rs"
+ACTIONS, MODEL, FORM, MENUS = "window/crates/deckhand-kit/src/actions.rs", "window/defaults/panels/settings/model.js", "window/defaults/panels/jobs/main.js", "window/src/menubar.rs"
 TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that are named, and no others)
     ("an action, a notice and a setting", [
         (ACTIONS, r'(?m)^    a\("add_cursor_above".*\n', ""),
         ("window/defaults/panels/atlas/log.js", r'toast\(`\$\{plural\(undone', 'say(`${plural(undone'),
-        (MODEL, r'(?m)^.*"tab_size", "editor", "Tab size".*\n', "")],
-     ["window_action:add_cursor_above", "notice:window/defaults/panels/atlas/log.js:Log:*", "settings_page:editor/tab_size"]),
+        (MODEL, r'(?m)^.*"skill-new", "tools\.0", "Write a skill".*\n', "")],
+     ["window_action:add_cursor_above", "notice:window/defaults/panels/atlas/log.js:Log:*", "settings_page:tools.0/skill-new"]),
     ("a shortcut that is another", [("window/defaults/keys.json", r'"attention_view": "[^"]*"', '"attention_view": "alt-9"')], ["shortcut:keys:attention_view"]),
     ("a menu's word", [(MENUS, "About Deckhand", "About")], ["menu_item:about-about-deckhand"]),
-    ("a button's word", [(FORM, '"Delete service"', '"Delete"')], ["confirm:*:delete-service", "control:window/defaults/panels/services/main.js:*"]),
-    ("a panel", [("window/defaults/panels/jobs/panel.json", r'"order": 40', '"order": 41')], ["panel:jobs"]),
+    ("a button's word", [(FORM, '"Discard changes"', '"Discard"')], ["confirm:*:discard-changes", "control:window/defaults/panels/jobs/main.js:*"]),
+    ("a panel", [("window/defaults/panels/status_bar/panel.json", r'"order": 0', '"order": 1')], ["panel:status_bar"]),
     ("a notice that moved to another file", [("window/defaults/panels/atlas/log.js", r"(?s)\A(.*)\Z", ""), ("window/defaults/panels/atlas/diary.js", r"(?s)\A.*\Z", None)], []),
     ("a shortcut that only macOS keeps", [("window/defaults/keys.json", r'"attention_view": "[^"]*",', ""), ("window/defaults/keys-macos.json", r"\A\Z", '{"attention_view": "alt-cmd-."}')], ["shortcut:keys:attention_view"]),
     ("a menu item in another menu", [(MENUS, r'Run\("find_prev"\),\n', ""), (MENUS, r'(?=Run\("deck_view"\),)', 'Run("find_prev"),\n')], ["menu_item:find-prev"]),
@@ -298,8 +298,8 @@ TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that ar
     ("a notice whose words only a row with a test of its own still says", [
         (parity.ROWS, r'(?<=KitGallery:would-run-commands-find-one-one-id-id-label", status = "kept", )', 'progress = "done", test = "v2:own", '),
         ("window/defaults/panels/kit_gallery/main.js", r'Would run “\$\{id\}”', "Ran it")], ["notice:*:KitGallery:would-run-id"]),
-    ("a button's word that only a comment has", [(FORM, '"Close Services"', '"Bye" /* Close Services */')], ["control:*services-close"]),
-    ("a file that is gone", [("window/defaults/layouts/main.json", r"(?s)\A.*\Z", "")], ["look:layouts/main", *["slot:*"] * 8]),
+    ("a button's word that only a comment has", [(FORM, '"Close Jobs"', '"Bye" /* Close Jobs */')], ["control:*jobs-close"]),
+    ("a file that is gone", [("window/defaults/layouts/main.json", r"(?s)\A.*\Z", "")], ["slot:*"] * 8),
 ]
 
 

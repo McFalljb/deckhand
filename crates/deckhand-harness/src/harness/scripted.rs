@@ -47,13 +47,30 @@ pub struct Scripted {
     /// Whether it can be told what a new conversation is called.
     names: bool,
 }
-pub static NAMES: Scripted = Scripted { facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", home: ".scripted", ways: WAYS, flags: FLAGS, types: Some(&TYPES) }, names: true };
+pub static NAMES: Scripted =
+    Scripted { facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", installs: &INSTALLS, home: ".scripted", ways: WAYS, flags: FLAGS, types: Some(&TYPES) }, names: true };
 /// This one chooses that itself, and runs only in a terminal.
 pub static SILENT: Scripted = Scripted {
-    facts: &Facts { harness: "silent", name: "Silent", program: "silent", home: ".silent", ways: &[TERMINAL], flags: FLAGS, types: Some(&Types { begins_silent: true, ..TYPES }) },
+    facts: &Facts {
+        harness: "silent",
+        name: "Silent",
+        program: "silent",
+        installs: &Installs { folders: &[], npm: None, called: &[], versions: None },
+        home: ".silent",
+        ways: &[TERMINAL],
+        flags: FLAGS,
+        types: Some(&Types { begins_silent: true, ..TYPES }),
+    },
     names: false,
 };
 
+/// Each way that there is.
+const INSTALLS: Installs = Installs {
+    folders: &[Folder { var: Some("SCRIPTED_DIR"), at: &[], inside: "bin", keeps: Keeps::Programs }, Folder { var: None, at: &[".scripted/bin", ".local/bin"], inside: "", keeps: Keeps::Programs }],
+    npm: Some("@scripts/scripted"),
+    called: &["scripted", "scripted@latest"],
+    versions: Some("/scripted/versions/"),
+};
 const fn release(major: u32) -> Release {
     Release { major, minor: 0, patch: 0 }
 }

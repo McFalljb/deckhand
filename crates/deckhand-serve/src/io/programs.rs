@@ -2,8 +2,9 @@
 //! to its end, and one that is to be gone.
 
 use std::{
+    ffi::OsStr,
     os::unix::process::ExitStatusExt,
-    process::Command,
+    path::Path,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     thread::sleep,
     time::{Duration, Instant},
@@ -22,8 +23,8 @@ use deckhand_protocol::{
 };
 use rustix::process::{Pid, getpgid};
 
-/// What counts of each output.
-const SAYS_MOST: usize = 1 << 20;
+/// What counts of each output. (A login shell says all of the user's environment, and whatever else its files print.)
+const SAYS_MOST: usize = 4 << 20;
 /// Between asking a program to end and killing it.
 const ASKED: Duration = Duration::from_secs(5);
 /// And until it is gone then: one that waits for a dead disk takes as long as that does.
@@ -33,17 +34,17 @@ const KILLED: Duration = Duration::from_secs(2);
 pub fn look(launch: &Launch, stop: &AtomicBool) -> Result<Looked, Refusal> {
     let (program, args) = launch.argv.split_first().expect("a launch has a program");
     let name = program.rsplit('/').next().unwrap_or_default();
-    let mut command = Command::new(program);
-    command.args(args).current_dir(&launch.cwd).env_clear().envs(launch.env.iter().filter_map(|variable| variable.split_once('=')));
+    let args: Vec<_> = args.iter().map(OsStr::new).collect();
+    let env: Vec<_> = launch.env.iter().filter_map(|variable| variable.split_once('=')).map(|(name, is)| (name, OsStr::new(is))).collect();
     let limits = RunLimits { time: Duration::MAX, grace: Duration::ZERO, output: SAYS_MOST };
     let is_stopped = || stop.load(Relaxed);
-    let ended = if is_stopped() { Err(RunError::Stopped) } else { program::look(command, limits, &is_stopped) };
+    let ended = if is_stopped() { Err(RunError::Stopped) } else { program::look(Path::new(program), &args, &env, Path::new(&launch.cwd), limits, &is_stopped) };
     let ended = ended.map_err(|why| match why {
         RunError::Stopped => Refusal::new(ErrorCode::Cancelled, format!("{name} was stopped.")),
         why => Refusal::new(ErrorCode::ProgramFailed, format!("{name} can't be run: {why}.")),
     })?;
     let exit = ended.status.code().map(Exit::Code).or_else(|| ended.status.signal().map(Exit::Signal)).expect("it has ended");
-    Ok(Looked { exit, out: ended.out, err: ended.err })
+    Ok(Looked { exit, out: ended.out, err: ended.err, cut: ended.cut })
 }
 
 /// Ends it and its process group. `Ok`: it is surely gone, whoever ended it. Whatever can't be told is an error.

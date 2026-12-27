@@ -68,6 +68,9 @@ impl<B, H> Storage for World<B, H> {
     fn load(&mut self) -> Result<Found, String> {
         self.found.take().map_or_else(|| self.store.load(), Ok)
     }
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
+        self.store.row(table, key)
+    }
     fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
         self.store.commit(changes, lasts)
     }

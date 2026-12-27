@@ -1,4 +1,4 @@
-/** What the presets set, and what choosing one over another does (docs/plans/rust-core-rewrite.md §3.13). */
+/** What the presets set, what choosing one over another does, and when a saved grant answers for the user (docs/plans/rust-core-rewrite.md §3.13). */
 
 import { load, prover } from './prover.mjs';
 
@@ -51,5 +51,80 @@ export async function safetyDial(table = load('safety_dial')) {
   await p.caught('a preset for one role sets nothing of another, if the role were forgotten', any, role.ge(0), others('role'));
   await p.never('a preset for all of them leaves nothing as it was', any, role.eq(everybody), Or(...WHOSE.map((whose) => Not(chosen(before, preset, role)[whose].eq(preset)))));
 
+  await grants(p, table);
   return p.done;
+}
+
+/** A grant answers a question of the matrix's, and nothing else. `off`: the rule that a mistake would leave out. */
+async function grants(p, table) {
+  const { And, Or, Not, If, Int, Bool } = p;
+  const [on, is] = [p.on(table.scales), p.on(table.grant)];
+  const [some, any] = [p.some(table.scales), p.some(table.grant)];
+  const { state, taken, place } = table.grant;
+  if (new Set(table.grants.map(({ answers, ...it }) => JSON.stringify(it))).size !== state.length * taken.length * place.length * 8) throw new Error('safety-dial: not every grant is an example');
+  const answers = (it, off = '') => {
+    const its = (scale, word) => it[scale].eq(is(scale, word));
+    return And(
+      off === 'state' ? Not(its('taken', 'by_another')) : Or(And(its('state', 'active'), off === 'taken' ? true : Not(its('taken', 'by_another'))), And(its('state', 'used'), its('taken', 'by_this_request'))),
+      off === 'account' ? true : it.same_account,
+      Or(its('place', 'here'), off === 'place' && its('place', 'elsewhere'), And(its('place', 'anywhere'), off === 'default' ? true : Not(it.default_account))),
+      off === 'item' ? true : it.names_it,
+    );
+  };
+  const value = (it) => ({
+    ...Object.fromEntries(['state', 'taken', 'place'].map((scale) => [scale, Int.val(is(scale, it[scale]))])),
+    ...Object.fromEntries(['same_account', 'default_account', 'names_it'].map((fact) => [fact, Bool.val(it[fact])])),
+  });
+  await p.agrees('a grant answers as the program does it', table.grants.map((it) => [answers(value(it)), it.answers]));
+
+  // What an agent hears, by the least that is set for the area and for the act. The words, from no to yes.
+  const HEARS = ['refuse', 'ask', 'granted', 'allow'];
+  const hears = (word) => HEARS.indexOf(word);
+  const says = ({ role, level, area, act }, granted, off = '') => {
+    const set = off === 'act' ? area : p.min(area, act);
+    const asks = If(role.eq(on('role', 'job')), hears('refuse'), hears('ask'));
+    const by_grant = And(granted, off === 'strict' ? true : Not(level.eq(on('level', 'strict'))));
+    const question = If(by_grant, hears('granted'), asks);
+    return If(set.eq(on('decision', 'deny')), off === 'deny' ? question : hears('refuse'), If(set.eq(on('decision', 'ask')), question, hears('allow')));
+  };
+  const { role, level, decision } = table.scales;
+  if (new Set(table.granted.map((it) => [it.role, it.level, it.area, it.act].join())).size !== role.length * level.length * decision.length ** 2) throw new Error('safety-dial: not every setting is an example');
+  await p.agrees('what an agent hears with a grant, and without', table.granted.flatMap((it) => {
+    const set = { role: Int.val(on('role', it.role)), level: Int.val(on('level', it.level)), area: Int.val(on('decision', it.area)), act: Int.val(on('decision', it.act)) };
+    return [[says(set, Bool.val(false)), hears(it.without)], [says(set, Bool.val(true)), hears(it.with)]];
+  }));
+
+  // For any grant, any setting and any agent: both together.
+  const [facts, held] = [{}, []];
+  for (const scale of ['state', 'taken', 'place']) { const [it, there] = any(scale, `grant_${scale}`); facts[scale] = it; held.push(there); }
+  for (const fact of ['same_account', 'default_account', 'names_it']) facts[fact] = Bool.const(fact);
+  const set = {};
+  for (const [name, scale] of [['role', 'role'], ['level', 'level'], ['area', 'decision'], ['act', 'decision']]) { const [it, there] = some(scale, `set_${name}`); set[name] = it; held.push(there); }
+  const world = And(...held);
+  const with_it = (off) => says(set, answers(facts, off), off);
+  const without = says(set, Bool.val(false));
+  const denied = Or(set.area.eq(on('decision', 'deny')), set.act.eq(on('decision', 'deny')));
+  const asked = And(Not(denied), Or(set.area.eq(on('decision', 'ask')), set.act.eq(on('decision', 'ask'))));
+  const by_grant = (off) => with_it(off).eq(hears('granted'));
+  const isnt = (scale, word) => Not(facts[scale].eq(is(scale, word)));
+  /** What must never be, and the rule without which it would. */
+  const RULES = [
+    ['a grant never says yes where the user said no', denied, (off) => with_it(off).gt(hears('refuse')), ['deny', 'act']],
+    ['a grant changes nothing but the answer to a question', Not(asked), (off) => Not(with_it(off).eq(without)), ['deny', 'act']],
+    ['no grant answers on Strict', set.level.eq(on('level', 'strict')), by_grant, ['strict']],
+    ['one that is paused, suspended, over or taken back answers nobody anew', isnt('state', 'active'), (off) => And(isnt('taken', 'by_this_request'), by_grant(off)), ['state']],
+    ['one that was taken back or paused answers not even who had taken it', And(isnt('state', 'active'), isnt('state', 'used')), by_grant, ['state']],
+    ['one for one time answers one request', facts.taken.eq(is('taken', 'by_another')), by_grant, ['taken']],
+    ['a grant answers nobody of another account', Not(facts.same_account), by_grant, ['account']],
+    ['a grant that names projects answers in no other', facts.place.eq(is('place', 'elsewhere')), by_grant, ['place']],
+    ['the default account has a grant only within a project', And(facts.default_account, isnt('place', 'here')), by_grant, ['default', 'place']],
+    ['a grant answers for nothing that it does not name', Not(facts.names_it), by_grant, ['item']],
+  ];
+  for (const [name, where, wrong, rules] of RULES) {
+    await p.never(name, world, where, wrong(''));
+    for (const off of rules) await p.caught(`${name}, without the rule for ${off}`, world, where, wrong(off));
+  }
+  await p.sometimes('a grant answers a question, on Balanced', world, set.level.eq(on('level', 'balanced')), asked, by_grant(''));
+  await p.sometimes('and for a job, that nobody could be asked for', world, set.role.eq(on('role', 'job')), without.eq(hears('refuse')), by_grant(''));
+  await p.sometimes('and until the end for the request that used it up', world, facts.state.eq(is('state', 'used')), by_grant(''));
 }

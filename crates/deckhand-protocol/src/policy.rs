@@ -120,7 +120,7 @@ sentences! {
         WriteFiles "Create, move or copy files outside its own project.",
         OpenLink "Open a link from a document in a browser.",
         WriteLibrary "Change skills, agent profiles, tools, templates or jobs. This can be undone.",
-        WriteNote "Save a note for later agents, or replace one.",
+        WriteNote "Save a note for later agents, replace one, or add to a timeline.",
         CurateNotes "Pin, move or forget notes.",
         WriteSkill "Write a skill.",
         Customise "Change the instructions every agent gets, or where a skill is offered.",
@@ -668,8 +668,8 @@ impl AgentRights {
     /// Whether it allows nothing that `other` doesn't.
     pub fn is_within(&self, other: &Self) -> bool {
         let (own, others) = (self.all(), other.all());
-        // Nobody is there for a job, so it may less than others with the same rights.
-        let role = self.role == AgentRole::Job || other.role != AgentRole::Job;
+        // Nobody is there for a job, so it may less than others with the same rights; Atlas has rules of its own that give it more.
+        let role = (self.role == AgentRole::Job || other.role != AgentRole::Job) && (self.role != AgentRole::Atlas || other.role == AgentRole::Atlas);
         role && self.opens_tabs <= other.opens_tabs && own.both(&others) == own
     }
 

@@ -16,6 +16,7 @@ use deckhand_protocol::{
 
 use super::{
     Came, Due, Ledger, Left, News, Piece, Put, Row, Stands, check, folder,
+    grants::{self, Under},
     image::{Image, hash},
     is_within, purge,
     spot::{Known, Spot, UNSEEN},
@@ -92,7 +93,7 @@ fn holds(cx: &mut Cx<'_>, id: ChangeId, who: Begun) -> Result<(), Refusal> {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Draft {
     order: Arc<Order>,
-    row: Arc<Row>,
+    pub(super) row: Arc<Row>,
     /// Of its folder.
     name: String,
     is_kept: bool,
@@ -101,7 +102,7 @@ pub(super) struct Draft {
     settles: Option<ChangeId>,
 }
 impl Begun {
-    fn draft(&self) -> Option<&Draft> {
+    pub(super) fn draft(&self) -> Option<&Draft> {
         if let Self::Draft(draft) = self { Some(draft) } else { None }
     }
 }
@@ -118,10 +119,14 @@ impl Begun {
 /// - A line is known by its text, in whatever file has that path by then. A whole file goes into whatever folder has the path then, if what is
 ///   said to be there is there: what is compared is the text, and not which folder it is.
 pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> {
+    wants(cx, change, None).map(|(_, on)| on)
+}
+/// The same, with its number. `under`: the grant that answered for the user.
+pub(super) fn wants(cx: &mut Cx<'_>, change: Change, under: Option<Under>) -> Result<(ChangeId, On<ChangeId>), Refusal> {
     let Change { kind, action, summary, why, parts, is_kept } = change;
-    let row = Row { summary, why, ..Row::new(cx, kind, action.as_str()) };
+    let row = Row { summary, why, under, ..Row::new(cx, kind, action.as_str()) };
     let todo = parts.into_iter().map(todo).collect::<Result<_, _>>()?;
-    begin(cx, Start { is_kept, ..Start::new(row, todo) }).map(|(_, on)| on)
+    begin(cx, Start { is_kept, ..Start::new(row, todo) })
 }
 fn todo(part: Part) -> Result<Todo, Refusal> {
     Ok(match part {
@@ -188,6 +193,8 @@ impl Row {
             undone_for: None,
             as_before: None,
             over: BTreeMap::new(),
+            under: None,
+            group: None,
         }
     }
 }
@@ -235,11 +242,19 @@ pub(super) fn begin(cx: &mut Cx<'_>, start: Start) -> Result<(ChangeId, On<Chang
 /// back, by [`can_go_back`](super::can_go_back): it panics if it can't.
 pub fn chosen(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line, undoes: Option<ChangeId>, back: impl FnOnce(ChangeId) -> Command) -> ChangeId {
     assert!(undoes.is_none_or(|id| undo::why_not(cx.model, id).is_none()), "whoever names what this sets back asks `can_go_back` first");
+    chooses(cx, Row::new(cx, kind, action.as_str()), what, undoes, |change| Some(back(change)))
+}
+/// The same of something that nothing sets back.
+pub fn chosen_for_good(cx: &mut Cx<'_>, kind: LedgerKind, action: Line, what: Line) -> ChangeId {
+    chooses(cx, Row::new(cx, kind, action.as_str()), what, None, |_| None)
+}
+/// The same for a row that is written but for its part, and `back` can be none: then it is only remembered.
+pub(super) fn chooses(cx: &mut Cx<'_>, row: Row, what: Line, undoes: Option<ChangeId>, back: impl FnOnce(ChangeId) -> Option<Command>) -> ChangeId {
     let change = cx.new_id();
-    let parts = vec![Piece::Choice { what, back: Box::new(back(change)) }];
-    let is_same = |id: &ChangeId| cx.model[Ledger].changes.get(id).is_some_and(|row| row.kind == kind && parts[0].covers(&row.parts[0]));
+    let parts = vec![Piece::Choice { what, back: back(change).map(Box::new) }];
+    let is_same = |id: &ChangeId| cx.model[Ledger].changes.get(id).is_some_and(|other| other.kind == row.kind && parts[0].covers(&other.parts[0]));
     let undoes = undoes.or_else(|| undo::undone_by_this(cx).map(|(id, _)| id)).filter(is_same);
-    let row = Row { parts, undoes, ..Row::new(cx, kind, action.as_str()) };
+    let row = Row { parts, undoes, ..row };
     cx.model[Ledger].changes.insert(change, row);
     undo::takes_effect(cx, change);
     drop_oldest(cx);
@@ -308,6 +323,7 @@ impl Step for Preparing {
             let (end, seen) = if let Some(found) = found { is_there(cx, id, draft, *found, why) } else { (Err(why), None) };
             wakes(cx, Due::Clear, Duration::ZERO);
             cx.model[Ledger].unbegun.insert(id, seen);
+            grants::is_free(cx, id);
             cx.end_of::<ChangeId>(&id, &end);
         }
         // (whoever has to hear it still waits then, also if that has come. All others never will)
@@ -373,6 +389,7 @@ fn prepared(cx: &mut Cx<'_>, id: ChangeId, ready: Ready) -> Result<(), Refusal> 
     if !cx.is_awaited::<ChangeId>(&id) {
         return Err(not_wanted());
     }
+    grants::answers_still(cx.model, id, &draft.row)?;
     // (only now is it known which things they really are)
     let its = [Some(id), draft.settles].into_iter().flatten().collect::<Vec<_>>();
     is_free(cx.model, &its, ready.pieces.iter().flat_map(Piece::places), &ready.known)?;
@@ -423,11 +440,15 @@ fn is_over(cx: &mut Cx<'_>, id: ChangeId) {
     // (else the next core could take back, after a power cut, what somebody was told is done)
     cx.lasts();
     undo::takes_effect(cx, id);
+    grants::is_done(cx, id);
     cx.tell(News::Changed(id));
     drop_oldest(cx);
     cx.end_of(&id, &Ok(id));
 }
 impl Unasked for Acting {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        self.is_granted_still(cx).is_ok()
+    }
     fn is_for(&self) -> Option<on::EndOf> {
         Some(on::EndOf::of::<ChangeId>(&self.order.change))
     }
@@ -449,7 +470,7 @@ impl Step for Acting {
             // The row said that it begins, and it never did. So nobody touches its place.
             Err(why) if cx.never_left() => {
                 came_to(cx, id, part, None);
-                Err(why)
+                Err(self.is_granted_still(cx).err().unwrap_or(why))
             }
             // Nobody knows what became of it, or the store doesn't take that. So what the row says holds: it has begun.
             Err(why) => Err(why),
@@ -459,7 +480,13 @@ impl Step for Acting {
     }
 }
 impl Acting {
+    /// Asked before each part, for the user can have taken it back while the one before was written.
+    fn is_granted_still(&self, cx: &Cx<'_>) -> Result<(), Refusal> {
+        let id = self.order.change;
+        grants::answers_still(cx.model, id, cx.model[Ledger].changes.get(&id).expect("it is under way"))
+    }
     fn goes_on(self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
+        let still = self.is_granted_still(cx);
         let Self { order, ready, part } = self;
         let (id, next) = (order.change, part + 1);
         if !cx.is_awaited::<ChangeId>(&id) {
@@ -468,6 +495,7 @@ impl Acting {
         if next as usize == ready.pieces.len() {
             is_done(cx, id);
         } else {
+            still?;
             does(cx, order, ready, next)?;
             came_to(cx, id, next, Some(Came::Begun));
         }
@@ -553,10 +581,12 @@ impl Step for GoingBack {
 /// All of it is as it was before, but for what is left. What that changes in the row, or that it goes, lasts: as in [`came_to`].
 fn went_back(cx: &mut Cx<'_>, id: ChangeId, why: &Refusal, stays: Vec<(u32, NotBack)>) {
     cx.model[Ledger].begun.remove(&id);
+    grants::unbind(cx, id);
     if stays.is_empty() {
         cx.lasts();
         forget_kept(cx, id);
         cx.model[Ledger].changes.remove(&id);
+        grants::is_free(cx, id);
         return cx.end_of::<ChangeId>(&id, &Err(why.clone()));
     }
     if stays.iter().any(|(_, it)| !it.theirs) {
@@ -619,6 +649,8 @@ pub(super) fn settle(cx: &mut Cx<'_>, id: ChangeId, right: &Place) {
         forget_kept(cx, id);
         cx.model[Ledger].changes.remove(&id);
         cx.model[Ledger].due.remove(&Due::Back(id));
+        // (something of it was there until now)
+        grants::is_used(cx, id);
     } else {
         // (the next try passes it over)
         cx.model[Ledger].changes.change(&id).expect("just found").stands = Stands::UnderWay { came, left, known };

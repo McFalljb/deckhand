@@ -330,11 +330,15 @@ impl Drive for Disk {
     }
 
     fn is_secret(&self, path: &Path) -> bool {
-        let credentials = &self.tree.borrow().credentials;
-        credentials.is_credential(path) || credentials.is_secret_place(path)
+        let tree = self.tree.borrow();
+        let credentials = tree.credentials.clone();
+        let is_cred = if tree.marks_folders { credentials.is_credential_on(&*tree, path) } else { credentials.is_credential(path) };
+        is_cred || credentials.is_secret_place(path)
     }
     fn class(&self, path: &Path) -> SignIn {
-        self.tree.borrow().credentials.class(path)
+        let tree = self.tree.borrow();
+        let credentials = tree.credentials.clone();
+        if tree.marks_folders { credentials.class_on(&*tree, path) } else { credentials.class(path) }
     }
     fn nonce(&mut self) -> String {
         format!("{:016x}", self.tree.borrow_mut().tick())

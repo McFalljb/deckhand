@@ -31,28 +31,28 @@ macro_rules! grammars {
 }
 
 grammars! {
-    "c" tree_sitter_c [highlights!("c")] [".c", ".h"];
-    "odin" tree_sitter_odin [highlights!("odin")] [".odin"];
-    "javascript" tree_sitter_javascript [highlights!("javascript"), JSX] [".js", ".mjs", ".cjs", ".jsx"];
-    "typescript" tree_sitter_typescript [highlights!("javascript"), highlights!("typescript")] [".ts", ".mts", ".cts"];
-    "tsx" tree_sitter_tsx [highlights!("javascript"), JSX, highlights!("tsx")] [".tsx"];
-    "json" tree_sitter_json [highlights!("json")] [".json", ".jsonc", ".json5"];
-    "markdown" tree_sitter_markdown [highlights!("markdown")] [".md", ".markdown", ".mdx"];
-    "python" tree_sitter_python [highlights!("python")] [".py", ".pyi", ".pyw"];
-    "go" tree_sitter_go [highlights!("go")] [".go"];
-    "rust" tree_sitter_rust [highlights!("rust")] [".rs"];
-    "shell" tree_sitter_bash [highlights!("bash")] [".sh", ".bash", ".zsh", ".bashrc", ".zshrc", ".profile", ".zprofile", ".envrc"];
-    "yaml" tree_sitter_yaml [highlights!("yaml")] [".yml", ".yaml"];
-    "toml" tree_sitter_toml [highlights!("toml")] [".toml"];
-    "cpp" tree_sitter_cpp [highlights!("c"), highlights!("cpp")] [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl"];
-    "objc" tree_sitter_objc [highlights!("c"), highlights!("objc")] [".m", ".mm"];
-    "html" tree_sitter_html [highlights!("html")] [".html", ".htm", ".xhtml"];
-    "css" tree_sitter_css [highlights!("css")] [".css"];
-    "lua" tree_sitter_lua [highlights!("lua")] [".lua"];
-    "zig" tree_sitter_zig [highlights!("zig")] [".zig", ".zon"];
-    "make" tree_sitter_make [highlights!("make")] ["makefile", "gnumakefile", ".mk", ".mak"];
-    "dockerfile" tree_sitter_dockerfile [highlights!("dockerfile")] ["dockerfile", "containerfile", ".dockerfile"];
-    "ini" tree_sitter_ini [highlights!("ini")] [".ini", ".editorconfig", ".gitconfig"];
+    "c" deckhand_tree_sitter_c [highlights!("c")] [".c", ".h"];
+    "odin" deckhand_tree_sitter_odin [highlights!("odin")] [".odin"];
+    "javascript" deckhand_tree_sitter_javascript [highlights!("javascript"), JSX] [".js", ".mjs", ".cjs", ".jsx"];
+    "typescript" deckhand_tree_sitter_typescript [highlights!("javascript"), highlights!("typescript")] [".ts", ".mts", ".cts"];
+    "tsx" deckhand_tree_sitter_tsx [highlights!("javascript"), JSX, highlights!("tsx")] [".tsx"];
+    "json" deckhand_tree_sitter_json [highlights!("json")] [".json", ".jsonc", ".json5"];
+    "markdown" deckhand_tree_sitter_markdown [highlights!("markdown")] [".md", ".markdown", ".mdx"];
+    "python" deckhand_tree_sitter_python [highlights!("python")] [".py", ".pyi", ".pyw"];
+    "go" deckhand_tree_sitter_go [highlights!("go")] [".go"];
+    "rust" deckhand_tree_sitter_rust [highlights!("rust")] [".rs"];
+    "shell" deckhand_tree_sitter_bash [highlights!("bash")] [".sh", ".bash", ".zsh", ".bashrc", ".zshrc", ".profile", ".zprofile", ".envrc"];
+    "yaml" deckhand_tree_sitter_yaml [highlights!("yaml")] [".yml", ".yaml"];
+    "toml" deckhand_tree_sitter_toml [highlights!("toml")] [".toml"];
+    "cpp" deckhand_tree_sitter_cpp [highlights!("c"), highlights!("cpp")] [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl"];
+    "objc" deckhand_tree_sitter_objc [highlights!("c"), highlights!("objc")] [".m", ".mm"];
+    "html" deckhand_tree_sitter_html [highlights!("html")] [".html", ".htm", ".xhtml"];
+    "css" deckhand_tree_sitter_css [highlights!("css")] [".css"];
+    "lua" deckhand_tree_sitter_lua [highlights!("lua")] [".lua"];
+    "zig" deckhand_tree_sitter_zig [highlights!("zig")] [".zig", ".zon"];
+    "make" deckhand_tree_sitter_make [highlights!("make")] ["makefile", "gnumakefile", ".mk", ".mak"];
+    "dockerfile" deckhand_tree_sitter_dockerfile [highlights!("dockerfile")] ["dockerfile", "containerfile", ".dockerfile"];
+    "ini" deckhand_tree_sitter_ini [highlights!("ini")] [".ini", ".editorconfig", ".gitconfig"];
 }
 
 const fn position(name: &str) -> Language {

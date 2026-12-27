@@ -1664,10 +1664,14 @@ dependencies = [
  "deckhand-editor",
  "deckhand-find",
  "deckhand-kit",
+ "deckhand-os",
  "deckhand-protocol",
+ "deckhand-session",
  "deckhand-shell",
+ "deckhand-shown",
  "deckhand-surfaces",
  "deckhand-terminal",
+ "deckhand-trust",
  "deckhand-wire",
  "gpui-fast-apple",
  "gpui-kit",
@@ -1735,10 +1739,8 @@ dependencies = [
  "deckhand-os",
  "deckhand-protocol",
  "deckhand-trust",
- "deckhand-wire",
  "libc",
  "rustix",
- "serde",
  "serde_json",
  "tempfile",
 ]
@@ -1766,10 +1768,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-files"
+version = "0.1.0"
+dependencies = [
+ "deckhand-os",
+ "jiff 1.1.1",
+ "libc",
+ "process-wrap",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "toml_edit 0.25.22+spec-1.1.0",
+]
+
+[[package]]
 name = "deckhand-find"
 version = "0.1.0"
 dependencies = [
- "cc",
+ "deckhand-files",
+ "deckhand-syntax",
  "globset",
  "grep-matcher",
  "grep-regex",
@@ -1779,24 +1798,9 @@ dependencies = [
  "proptest",
  "rustix",
  "serde",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-go",
- "tree-sitter-javascript",
- "tree-sitter-json",
- "tree-sitter-language",
- "tree-sitter-lua",
- "tree-sitter-make",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "tree-sitter-yaml",
- "tree-sitter-zig",
 ]
 
 [[package]]
@@ -1830,12 +1834,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "deckhand-session"
+version = "0.1.0"
+dependencies = [
+ "deckhand-os",
+ "deckhand-protocol",
+ "deckhand-trust",
+ "rustix",
+ "serde",
+]
+
+[[package]]
 name = "deckhand-shell"
 version = "0.1.0"
 dependencies = [
  "async-channel",
  "deckhand-kit",
- "deckhand-wire",
+ "deckhand-protocol",
+ "deckhand-session",
+ "deckhand-shown",
  "getrandom 0.4.4",
  "gpui-fast-apple",
  "gpui-kit",
@@ -1847,6 +1864,13 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+]
+
+[[package]]
+name = "deckhand-shown"
+version = "0.1.0"
+dependencies = [
+ "deckhand-protocol",
 ]
 
 [[package]]
@@ -1862,6 +1886,14 @@ dependencies = [
  "objc2-core-video",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
+]
+
+[[package]]
+name = "deckhand-syntax"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -5575,6 +5607,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6811,6 +6855,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "11.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a09c5e166b18572c1a5a18ba88b6626bb6c869fb63f1f20da7246b173e9e140"
+dependencies = [
+ "indexmap",
+ "nix",
 ]
 
 [[package]]
@@ -8859,6 +8913,7 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 

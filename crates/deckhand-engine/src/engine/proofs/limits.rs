@@ -131,6 +131,17 @@ fn a_new_epoch_forgets_nobody_who_can_come_back() {
     assert!(!desk.core.model.engine.never_ran(RequestId { epoch, client: 77, seq: 9.into() }));
 }
 
+/// And the next unit reads as many again.
+#[test]
+fn a_unit_reads_so_much_of_the_store_and_no_more() {
+    use crate::limits::FAR_READS_MAX;
+    let mut desk = Desk::new();
+    let reads = |cx: &mut Cx<'_>, most: usize| (0..most).try_for_each(|n| Probe::read_far(cx, &n.to_string()).map(drop));
+    for (most, is_too_much) in [(FAR_READS_MAX, false), (FAR_READS_MAX + 1, true), (FAR_READS_MAX, false)] {
+        assert_eq!(desk.tries(|cx| reads(cx, most)).err().map(|why| why.code()), is_too_much.then_some(ErrorCode::TooLarge));
+    }
+}
+
 /// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
 /// (`scripts/check-rust-domains.py` wants every one of them named.)
 const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
@@ -150,6 +161,7 @@ const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
         W::CLIENTS_KEPT_MAX => of_too_many_clients_the_store_forgets_the_old_ones_and_says_so,
         W::CLIENTS_AWAY_MAX => ends::of_too_many_that_are_away_the_first_goes,
         W::UNITS_PER_TURN_MAX => waits::what_never_ends_lets_the_others_go_on,
+        W::FAR_READS_MAX => a_unit_reads_so_much_of_the_store_and_no_more,
         W::HELLO_WAIT => links::before_its_hello_a_link_is_nobody,
         W::CALL_WAIT | W::PAGE_WAIT | W::PERSON_WAIT | W::ASKED_WAIT_MAX => waits::a_call_has_as_long_as_what_it_does_takes,
         W::QUEUE_WAIT => waits::whoever_gets_no_place_is_told_so,

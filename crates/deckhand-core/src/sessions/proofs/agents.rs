@@ -325,12 +325,21 @@ fn a_tab_is_there_before_its_program_and_goes_with_a_start_that_fails() {
             assert!(hand.why(new).is_some());
         }
     }
-    // One in a session of its own takes that along.
+    // One in a session of its own takes that along. And what is known of its program is looked at once more: it was there.
+    hand.desk.does(harness::looks_anew);
+    let known = |hand: &mut Hand| {
+        while hand.desk.is_at_work("OnDisk") {
+            hand.desk.works("OnDisk");
+        }
+        harness::installed(hand.desk.model(), &"scripted".parse().unwrap()).unwrap().program.is_some()
+    };
+    assert!(known(&mut hand));
     let sessions = hand.desk.model()[Sessions].sessions.len();
     hand.desk.there.0.borrow().files.mode(PROGRAM, 0o644);
     assert_eq!(hand.asks(start(None)), Pending);
     hand.looked();
     assert_eq!((hand.desk.answer(&mut hand.window), hand.desk.model()[Sessions].sessions.len()), (finished(Refused(ErrorCode::NotInstalled)), sessions));
+    assert!(!known(&mut hand), "whoever starts one next is told what is so now");
 }
 fn tab_of(n: u64) -> TabId {
     TabId::here(n)

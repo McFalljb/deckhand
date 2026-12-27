@@ -196,7 +196,7 @@ args! {
     /// knows of the program, it says in `tab.report`. `attempt`: which start of this tab's it is, by the window's own count.
     pub struct AppStarts { tab: TabId, attempt: Count }
     /// A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.
-    pub struct ToApp { tab: TabId, line: AppLine }
+    pub struct ToApp { tab: TabId, attempt: Count, line: AppLine }
 }
 
 args! {
@@ -507,7 +507,7 @@ args! {
     pub struct PageNews { tab: TabId, number: Count, document: Count, title: String, page: BrowserTab }
     /// `pid`: of the program that the window has started, which alone may use the token of that start. `door`: when it is
     /// ready, and when it moved to another screen. The app's hello is answered once both are known.
-    pub struct AppNews { tab: TabId, state: AppState ; message: Line, pid: u32, door: AppDoor }
+    pub struct AppNews { tab: TabId, attempt: Count, state: AppState ; message: Line, pid: u32, door: AppDoor, exit: Exit }
     /// What an app's program needs to draw in its tab: the port its pictures go to and the key for this tab
     /// (`docs/ENGINE-BRIDGE.md`), the graphics device to make them on, and how often and how finely the screen shows them.
     pub struct AppDoor { service: Line, key: Secret, device: Count, fps: u32, scale: f64 }
@@ -620,6 +620,7 @@ fn read_asked(bytes: &[u8], most: u32, limits: JsonLimits) -> Result<ClientMessa
     let read = if bytes.len() > most as usize { Err(too_large()) } else { json::check(bytes, limits).map_err(|BadJson(why)| (ErrorCode::BadMessage, format!("This can't be read: {why}."))) };
     let read = read.and_then(|()| json::parse(bytes).map_err(|why| wrong(bytes, &json::why(&why))));
     let read = read.and_then(|message| match &message {
+        ClientMessage::Command(Request { command, .. }) | ClientMessage::AgentCommand(AgentRequest { command, .. }) => one_line(command, bytes).map(|()| message),
         ClientMessage::Panes(Panes { room: Some(room), .. }) => room.check().map_err(|why| wrong(bytes, why)).map(|()| message),
         _ => Ok(message),
     });
@@ -660,15 +661,24 @@ fn wrong_command(name: &str, why: &str) -> (ErrorCode, String) {
         None => (ErrorCode::UnknownCommand, format!("There is no command {:?}.", json::short(name))),
     }
 }
+/// An app gets its parameters verbatim. Check the original bytes, before `Json` made a line of them.
+fn one_line(command: &Command, bytes: &[u8]) -> Result<(), (ErrorCode, String)> {
+    if matches!(command, Command::AppCall(_)) && bytes.iter().any(|c| matches!(c, b'\r' | b'\n')) {
+        return Err(wrong_command("app.call", "a call to an app must be one line"));
+    }
+    Ok(())
+}
 /// One command by itself, for a program of ours that sends what somebody else wrote: a plugin's worker, a script. It is
 /// refused as the core would refuse it.
 pub fn read_command(bytes: &[u8]) -> Result<Command, Refusal> {
     let refuse = |(code, message): (_, String)| Refusal::new(code, message);
     json::check(bytes, CLIENT_JSON).map_err(|BadJson(why)| refuse((ErrorCode::BadMessage, format!("This can't be read: {why}."))))?;
-    json::parse(bytes).map_err(|why| {
+    let command = json::parse(bytes).map_err(|why| {
         let ([kind], why) = (json::words(bytes, [&["type"]]), json::why(&why));
         refuse(wrong_command(kind.as_str().unwrap_or_default(), &why))
-    })
+    })?;
+    one_line(&command, bytes).map_err(refuse)?;
+    Ok(command)
 }
 
 /// What a client does with something that the core sent.

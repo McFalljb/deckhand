@@ -27,7 +27,7 @@ use deckhand_protocol::{
     json::Typed,
     message::{CallWhat, CoreMessage, Final, Happened, WithReply},
     stream::Streamed,
-    text::{FileArg, Secret, Sha256},
+    text::{AppLine, FileArg, Secret, Sha256},
     view::NoticeRow,
 };
 
@@ -204,6 +204,7 @@ pub(super) struct ForHolder {
 /// What a client is told, beside its views.
 pub(super) enum ForClient {
     Message(Box<CoreMessage>),
+    App(AppLine),
     /// Of a terminal, as it is on the wire.
     Frame(Vec<u8>),
 }
@@ -440,6 +441,11 @@ impl Cx<'_> {
         assert!(!message.is_for_window() || matches!(who, None | Some(Caller::UserHere {})), "{who:?} is sent something of the apps in this machine's window");
         assert!(!matches!(who, Some(Caller::App { .. })), "an app is sent lines of its own protocol, and nothing else");
         self.turn.to_clients.push((link, ForClient::Message(Box::new(message))));
+    }
+    /// One line of the app's own protocol. Only for a link whose hello has been answered.
+    pub fn send_app(&mut self, link: LinkId, line: AppLine) {
+        assert!(matches!(self.model.engine.links.get(&link).and_then(|it| it.caller.as_ref()), Some(Caller::App { .. })));
+        self.turn.to_clients.push((link, ForClient::App(line)));
     }
     /// A frame of a terminal for one client, behind all that this unit has said to it before. Only `terminal` can call this, and
     /// only if the link `flows`: so no link ever has more of them than its limit and one frame.

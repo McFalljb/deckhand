@@ -1110,7 +1110,7 @@ export type AppListReply = { session: SessionId, apps: Array<AppRow>, };
  * `pid`: of the program that the window has started, which alone may use the token of that start. `door`: when it is
  * ready, and when it moved to another screen. The app's hello is answered once both are known.
  */
-export type AppNews = { tab: TabId, state: AppState, message?: Line, pid?: number, door?: AppDoor, };
+export type AppNews = { tab: TabId, attempt: Count, state: AppState, message?: Line, pid?: number, door?: AppDoor, exit?: Exit, };
 /**
  * One of the project's apps by `name`, or a program by `argv` that nobody saves.
  */
@@ -3725,7 +3725,7 @@ export type TimerMs = number;
 /**
  * A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.
  */
-export type ToApp = { tab: TabId, line: AppLine, };
+export type ToApp = { tab: TabId, attempt: Count, line: AppLine, };
 export type Toast = { text: Line, tone: Tone, };
 /**
  * `doing`: the same as something under way, "Fixing the build".

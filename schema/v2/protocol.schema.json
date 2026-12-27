@@ -7354,6 +7354,9 @@
           "additionalProperties": false,
           "description": "A line for the app, as it is: it is shown or not, what the user typed in it, what an agent asks it.",
           "properties": {
+            "attempt": {
+              "$ref": "#/$defs/Count"
+            },
             "line": {
               "$ref": "#/$defs/AppLine"
             },
@@ -7368,6 +7371,7 @@
           "required": [
             "type",
             "tab",
+            "attempt",
             "line"
           ],
           "type": "object"
@@ -49111,10 +49115,23 @@
           "additionalProperties": false,
           "description": "`pid`: of the program that the window has started, which alone may use the token of that start. `door`: when it is\nready, and when it moved to another screen. The app's hello is answered once both are known.",
           "properties": {
+            "attempt": {
+              "$ref": "#/$defs/Count"
+            },
             "door": {
               "anyOf": [
                 {
                   "$ref": "#/$defs/AppDoor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "exit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Exit"
                 },
                 {
                   "type": "null"
@@ -49153,6 +49170,7 @@
           "required": [
             "kind",
             "tab",
+            "attempt",
             "state"
           ],
           "type": "object"

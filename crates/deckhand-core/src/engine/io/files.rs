@@ -80,6 +80,8 @@ pub trait Files {
     /// Whether a place is a sign-in's, a key's or another secret's by its name, whatever is there. [`read`](Files::read) refuses only
     /// sign-ins: whoever remembers a text, or shows it to somebody else, asks this first.
     fn is_secret(&self, place: &Place) -> bool;
+    /// How secret what is there is by its name alone. What a link leads to has two names, and [`Thing::sign_in`] is only of the second.
+    fn class(&self, place: &Place) -> SignIn;
     /// Whether two names in this folder that differ only in their case are one: the disk says so.
     fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal>;
     /// Where an item is, with its name as its folder has it: a disk can take several for one, or write a new one in another way.
@@ -92,7 +94,11 @@ pub trait Files {
 
     /// Makes this where nothing is, whole or not at all. Its folder has to be there: [`folders_above`]. A text is on the disk when
     /// this returns, as far as the disk can promise that.
-    fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone>;
+    fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone> {
+        self.make_kept(at, what).map(|(item, _)| item)
+    }
+    /// The same for whoever lets go of an older copy then. An error beside the item: it is there, and the drive failed to keep it.
+    fn make_kept(&mut self, at: &Place, what: &New) -> Result<(Item, Result<(), Hitch>), NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
     /// Copies it there, where nothing is. Of a folder it copies the `entries` that [`Files::list`] said were in it, without what the
@@ -256,6 +262,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn is_secret(&self, place: &Place) -> bool {
         Acts::is_secret(self, place.path())
     }
+    fn class(&self, place: &Place) -> SignIn {
+        Acts::class(self, place.path())
+    }
     fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal> {
         Acts::ignores_case(self, folder.path()).map_err(|why| refusal(folder, why))
     }
@@ -275,16 +284,17 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         Ok(Page { entries: entries.into_iter().map(|(name, is)| (way(name), is)).collect(), more: more.map(way) })
     }
 
-    fn make(&mut self, at: &Place, what: &New) -> Result<Item, NotDone> {
+    fn make_kept(&mut self, at: &Place, what: &New) -> Result<(Item, Result<(), Hitch>), NotDone> {
         let made = match what {
             New::Folder(NewFolder { mode, files }) => {
                 let files = files.iter().map(|(way, file)| (way.path(), &*file.text, file.mode)).collect();
-                Acts::make(self, at.path(), &acts::New::Folder { mode: *mode, files })
+                Acts::make_kept(self, at.path(), &acts::New::Folder { mode: *mode, files })
             }
-            New::File(NewFile { text, mode }) => Acts::make(self, at.path(), &acts::New::File { text, mode: *mode }),
-            New::Link(to) => Acts::make(self, at.path(), &acts::New::Link(to.told().as_ref())),
+            New::File(NewFile { text, mode }) => Acts::make_kept(self, at.path(), &acts::New::File { text, mode: *mode }),
+            New::Link(to) => Acts::make_kept(self, at.path(), &acts::New::Link(to.told().as_ref())),
         };
-        Ok(Item { at: at.clone(), is: made.map_err(not_done)? })
+        let (is, kept) = made.map_err(not_done)?;
+        Ok((Item { at: at.clone(), is }, kept))
     }
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone> {
         let is = Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;

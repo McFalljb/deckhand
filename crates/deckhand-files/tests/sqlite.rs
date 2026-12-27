@@ -333,44 +333,30 @@ fn the_memory_store_keeps_what_exists_nowhere_else() {
     let mut store = sqlite::open(&folder.path().join("memory.db"), &memory::STORE, Lasts::PowerCut, WAIT).unwrap();
     store
         .execute_batch(
-            "INSERT INTO owner (id, kind, path, file) VALUES (10, 'project', '/p', 'p'), (11, 'folder', '/p', 'p-all');
-             INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('claude', 'c', '', 10, 1), ('claude', 'c', 'work', 2, 1);
-             INSERT INTO forgotten (owner, text, at) VALUES (NULL, zeroblob(32), 1), (10, zeroblob(32), 1);
-             INSERT INTO forgotten (note, at) VALUES ('mem_1', 1);
-             INSERT INTO history (owner, kind, source, revision, at, text) VALUES (10, 'summary', 's:0:2', 1, 1, 'x'), (10, 'waiting', 's:2:2', 3, 1, NULL);",
+            "INSERT INTO owner (id, kind, path) VALUES (10, 'project', '/p'), (11, 'folder', '/p');
+             INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('claude', 'c', '', 10, 1), ('claude', 'c', 'work', 2, 1);",
         )
         .unwrap();
     refused(
         &mut store,
         &[
-            // one everyone, one unknown, one of each folder, and no two in one file
-            "INSERT INTO owner (kind, file) VALUES ('everyone', 'x')",
-            "INSERT INTO owner (kind, file) VALUES ('unknown', 'x')",
-            "INSERT INTO owner (kind, path, file) VALUES ('project', '/p', 'x')",
-            "INSERT INTO owner (kind, path, file) VALUES ('project', '/q', 'P')",
-            "INSERT INTO owner (kind, file) VALUES ('project', 'x')",
-            "INSERT INTO owner (kind, path, file) VALUES ('everyone', '/q', 'x')",
-            "INSERT INTO owner (kind, path, file) VALUES ('project', 'q', 'x')",
-            "INSERT INTO owner (kind, path, file) VALUES ('project', '/q', '../x')",
-            "INSERT INTO owner (kind, path, file) VALUES ('user', '/q', 'x')",
+            // one everyone, one unknown, one of each folder
+            "INSERT INTO owner (kind) VALUES ('everyone')",
+            "INSERT INTO owner (kind) VALUES ('unknown')",
+            "INSERT INTO owner (kind, path) VALUES ('project', '/p')",
+            "INSERT INTO owner (kind) VALUES ('project')",
+            "INSERT INTO owner (kind, path) VALUES ('everyone', '/q')",
+            "INSERT INTO owner (kind, path) VALUES ('project', 'q')",
+            "INSERT INTO owner (kind, path) VALUES ('user', '/q')",
             // a chat has one owner, which exists
             "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('claude', 'c', '', 10, 1)",
             "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('claude', 'd', '', 99, 1)",
             "INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('other', 'd', '', 10, 1)",
             "DELETE FROM owner WHERE id = 10",
             // the index knows it by its tag
-            "INSERT INTO owner (kind, path, file, tag) SELECT 'project', '/q', 'q', tag FROM owner WHERE id = 10",
-            "INSERT INTO owner (kind, path, file, tag) VALUES ('project', '/q', 'q', x'00')",
+            "INSERT INTO owner (kind, path, tag) SELECT 'project', '/q', tag FROM owner WHERE id = 10",
+            "INSERT INTO owner (kind, path, tag) VALUES ('project', '/q', x'00')",
             "INSERT INTO chat (harness, conversation, account, owner, first_seen, tag) SELECT 'pi', 'd', '', 10, 1, tag FROM chat",
-            // what is forgotten is forgotten once
-            "INSERT INTO forgotten (owner, text, at) VALUES (NULL, zeroblob(32), 1)",
-            "INSERT INTO forgotten (owner, text, at) VALUES (10, zeroblob(32), 1)",
-            "INSERT INTO forgotten (note, at) VALUES ('mem_1', 1)",
-            "INSERT INTO forgotten (text, at) VALUES (zeroblob(31), 1)",
-            "INSERT INTO forgotten (at) VALUES (1)",
-            "INSERT INTO history (owner, kind, source, at, text) VALUES (10, 'summary', 's:0:2', 1, 'x')",
-            "INSERT INTO history (owner, kind, source, at, text) VALUES (10, 'waiting', 'n', 1, 'x')",
-            "INSERT INTO history (owner, kind, source, at) VALUES (10, 'summary', 'n', 1)",
         ],
     );
     healthy(&store);
@@ -392,7 +378,7 @@ fn no_owner_and_no_chat_gets_the_tag_of_another_also_after_a_copy_was_put_back()
         let store = open();
         store
             .execute_batch(
-                "DELETE FROM chat; DELETE FROM owner WHERE path IS NOT NULL; INSERT INTO owner (kind, path, file) VALUES ('project', '/p', 'p');
+                "DELETE FROM chat; DELETE FROM owner WHERE path IS NOT NULL; INSERT INTO owner (kind, path) VALUES ('project', '/p');
                  INSERT INTO chat (harness, conversation, account, owner, first_seen) VALUES ('pi', 'c', '', last_insert_rowid(), 1)",
             )
             .unwrap();
@@ -416,7 +402,7 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
              -- (its reading, its place in that, and its kind: speech, a call, a note)
              INSERT INTO piece (id, turn, at, title, body) VALUES (1 << 20, 0, 1, 'Café', ''), (1 << 20 | 4, 1, 1, '', 'ranking pages'), (1 << 20 | 9, 2, 1, '', 'ranked'), (2 << 20 | 4, 1, 1, '', 'ranks');
              INSERT INTO piece (id, at, body) VALUES (3 << 20 | 6, 1, 'rank rank rank');
-             INSERT INTO note (piece, id, revision) VALUES (3 << 20 | 6, 'mem_1', zeroblob(32));",
+             INSERT INTO note (piece, id, revision) VALUES (3 << 20 | 6, 'mem_1', zeroblob(4));",
         )
         .unwrap();
     let found = |index: &Connection, words: &str| -> Vec<i64> {
@@ -443,7 +429,7 @@ fn the_index_finds_what_is_there_and_nothing_that_is_gone() {
             // one for a file, and none has half of its text
             "UPDATE reading SET path = '/a' WHERE id = 2",
             "UPDATE reading SET has_text = 2 WHERE id = 1",
-            "INSERT INTO note (piece, id, revision) VALUES (9, 'mem_1', zeroblob(32))",
+            "INSERT INTO note (piece, id, revision) VALUES (9, 'mem_1', zeroblob(4))",
         ],
     );
     index.execute("UPDATE piece SET body = 'other' WHERE id = 3 << 20 | 6", []).unwrap();

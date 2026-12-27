@@ -172,6 +172,51 @@ fn the_processor_time_of_a_group() {
     }
 }
 
+/// It, what it started, and somebody else's: that one is there too, also if little can be told of it.
+#[test]
+fn all_that_live_in_one_look() {
+    let (_guard, mut leader) = start(Command::new("/bin/sh").args(["-c", "exec 3<&0; /bin/sh -c 'i=0; while [ $i -lt 50000 ]; do i=$((i+1)); done; echo $$; read x' <&3 & wait"]));
+    let mut hears = std::io::BufReader::new(leader.stdout.take().unwrap());
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut hears, &mut line).unwrap();
+    let command = Pid::from_raw(line.trim().parse().unwrap()).unwrap();
+    let number = |pid: Pid| pid.as_raw_nonzero().get().unsigned_abs();
+    let find = |pid: u32| process::all().unwrap().into_iter().find(|it| it.pid == pid);
+    let its = find(number(command)).unwrap();
+    assert_eq!((its.born, its.parent, its.group), (born(command).unwrap(), number(pid(&leader)), number(pid(&leader))));
+    assert!(its.cpu.is_some_and(|cpu| cpu > Duration::ZERO && Some(cpu) <= group_cpu(pid(&leader))), "{its:?}");
+    assert_eq!(find(number(pid(&leader))).unwrap().parent, std::process::id());
+    let first = find(1).unwrap();
+    assert!(first.cpu.is_some() == cfg!(target_os = "linux") && first.parent == 0, "{first:?}");
+    kill_process(pid(&leader), Signal::KILL).unwrap();
+    let start = Instant::now();
+    while find(number(pid(&leader))).is_some() {
+        assert!(start.elapsed() < SOON.unwrap(), "it waits to be reaped, so it doesn't live");
+    }
+    // (it gets another parent, in its own time)
+    while find(number(command)).expect("it goes on").parent == number(pid(&leader)) {
+        assert!(start.elapsed() < SOON.unwrap());
+    }
+    // (`wait` would close what the command reads, and it would end by itself)
+    kill_process(command, Signal::KILL).unwrap();
+    while find(number(command)).is_some() {
+        assert!(start.elapsed() < SOON.unwrap());
+    }
+    leader.wait().unwrap();
+}
+
+/// So a shell works whose compilers all come and go between two looks.
+#[test]
+fn what_a_child_used_counts_as_its_parents_once_it_has_ended() {
+    let (_guard, mut shell) = start(Command::new("/bin/sh").args(["-c", "(ulimit -t 1; while :; do :; done) 2>/dev/null; echo; read x"]));
+    shell.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+    let its = process::all().unwrap().into_iter().find(|it| it.pid == shell.id()).unwrap();
+    let used = its.cpu.unwrap();
+    assert!(used > Duration::from_millis(900) && used < Duration::from_secs(5), "{used:?}");
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
+}
+
 /// Each has a child and ends. So whoever goes through the list meanwhile can find that one gone, and the child wasn't there yet.
 #[test]
 fn a_group_lives_on_while_one_of_it_follows_the_other() {

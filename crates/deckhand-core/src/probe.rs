@@ -124,8 +124,8 @@ impl Domain for Probe {
     fn next(model: &Model, now: crate::engine::Now) -> Option<deckhand_holder_wire::Moment> {
         model.probe.rows.get(&"due".into()).map(|_| now.mono)
     }
-    fn keeps_awake(&self, _: crate::engine::Now) -> bool {
-        self.row("awake").is_some()
+    fn keeps_awake(model: &Model, _: crate::engine::Now) -> bool {
+        model.probe.row("awake").is_some()
     }
     fn due(cx: &mut Cx<'_>) {
         if let Some(script) = cx.model.probe.rows.remove(&"due".into()) {
@@ -436,9 +436,6 @@ impl Step for Part {
     }
 }
 impl Unasked for Part {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
     fn is_for(&self) -> Option<on::EndOf> {
         Some(on::EndOf::of::<String>(&self.0))
     }
@@ -545,7 +542,7 @@ fn run(cx: &mut Cx<'_>, script: &str) -> Outcome<Done> {
                 let before = cx.model.probe.row(two().0).unwrap_or("-").to_string();
                 cx.model.probe.set(two().0, two().1);
                 let what = Line::new(two().0).unwrap();
-                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, a_script(&format!("choose {} {before}", two().0)));
+                ledger::chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), what, None, |_| a_script(&format!("choose {} {before}", two().0)));
             }
             "wait" => return go_on(cx, on::word::<String>(Duration::from_secs(30)), rest),
             "copy" => return go_on(cx, on::call(None, CallWhat::CopyText(CopyText { text: Text::new(with).unwrap() })), rest),

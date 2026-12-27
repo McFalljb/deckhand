@@ -65,6 +65,8 @@ settings! {
     AtlasNotifications(bool) = "atlas_notifications";
     Notifications(NotificationSettings) = "notifications";
     CloseConfirm(CloseConfirm) = "close_confirm";
+    /// So many minutes nothing happens in an agent, or in what it runs, before somebody is told that it stands still. 1 to 1440.
+    StallMinutes(u16) = "stall_minutes";
 }
 
 impl HasIds for Setting {

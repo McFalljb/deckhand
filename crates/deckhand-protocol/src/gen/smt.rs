@@ -101,6 +101,7 @@ fn facts(is: Is) -> Vec<(&'static str, bool)> {
     match is {
         Is::Itself | Is::Deckhand | Is::Shared | Is::Job => vec![],
         Is::Thing { started, taken_over } => vec![("started", started), ("taken_over", taken_over)],
+        Is::NewNote { pinned } => vec![("pinned", pinned)],
         Is::LibraryItem { granted } => vec![("granted", granted)],
         Is::Agent { started, taken_over, muted, other_account, atlas } => {
             vec![("started", started), ("taken_over", taken_over), ("muted", muted), ("other_account", other_account), ("atlas", atlas)]
@@ -123,6 +124,7 @@ fn all_facts(about: About) -> Vec<Is> {
             About::Shared => Is::Shared,
             About::Job => Is::Job,
             About::Thing => Is::Thing { started: bit(0), taken_over: bit(1) },
+            About::NewNote => Is::NewNote { pinned: bit(0) },
             About::LibraryItem => Is::LibraryItem { granted: bit(0) },
             About::Agent => Is::Agent { started: bit(0), taken_over: bit(1), muted: bit(2), other_account: bit(3), atlas: bit(4) },
             About::NewAgent => Is::NewAgent { beside: bit(0), started: bit(1), other_account: bit(2) },
@@ -205,8 +207,8 @@ fn authority() -> String {
         let mut is: Vec<_> = facts(target.is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
         let flags = [("harmless", target.harmless), ("shell", to.shell), ("opens_tabs", opens_tabs)];
         is.extend(flags.into_iter().filter(|(_, there)| *there).map(|(name, _)| name));
-        // (the same decision for every area and act)
-        let scales = json!([role, to.level, to.control, to.reach, to.capability(Capability::Files), to.act(Act::Delete), to.confinement, target.at]);
+        // (the same decision for every area and act, but for the second of two acts: the last word)
+        let scales = json!([role, to.level, to.control, to.reach, to.capability(Capability::Files), to.act(Act::Delete), to.confinement, target.at, to.act(Act::CurateNotes)]);
         json!([command, scales, is, answer(&decide(Asker::Agent(&rights), command, &target))]).to_string()
     };
     let by_chance = (0..800).map(|_| {
@@ -220,7 +222,7 @@ fn authority() -> String {
         example(command, role, opens_tabs, &Bounds { confinement, shell, ..all_of(level, control, reach, capability, act) }, target)
     });
     let mut examples: Vec<_> = by_chance.collect();
-    // Two commands have a rule of their own, and chance doesn't get there.
+    // Three commands have a rule of their own, and chance doesn't get there.
     for (confinement, shell) in Confinement::ALL.iter().flat_map(|confinement| [false, true].map(|shell| (*confinement, shell))) {
         let to = Bounds { confinement, shell, ..all_of(Level::Free, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow) };
         examples.extend(all_facts(About::App).into_iter().map(|is| example(CommandName::AppRestart, AgentRole::TabAgent, false, &to, Target::new(Reach::OwnSession, is))));
@@ -228,6 +230,14 @@ fn authority() -> String {
     for (role, level) in AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().map(move |level| (*role, *level))) {
         let to = all_of(level, Control::Deckhand, Reach::AllLocal, Decision::Allow, Decision::Allow);
         examples.extend(all_facts(About::HarnessSetting).into_iter().map(|is| example(CommandName::AgentConfigure, role, false, &to, Target::new(Reach::AllLocal, is))));
+    }
+    for (role, level, act, also) in AgentRole::ALL
+        .iter()
+        .flat_map(|role| [Level::Balanced, Level::Free].into_iter().flat_map(move |level| Decision::ALL.iter().flat_map(move |act| Decision::ALL.iter().map(move |also| (*role, level, *act, *also)))))
+    {
+        let mut to = all_of(level, Control::Deckhand, Reach::AllLocal, Decision::Allow, act);
+        to.acts.insert(Act::CurateNotes, also);
+        examples.extend(all_facts(About::NewNote).into_iter().map(|is| example(CommandName::MemoryNote, role, false, &to, Target::new(Reach::OwnSession, is))));
     }
     lines(json!({ "scales": scales() }), &[("commands", commands.collect()), ("examples", examples), ("users", user_examples())])
 }
@@ -238,7 +248,7 @@ fn user_examples() -> Vec<String> {
     for command in CommandName::ALL {
         for (at, is) in [Reach::OwnSession, Reach::PairedMachines].into_iter().flat_map(|at| all_facts(row(*command).about).into_iter().map(move |is| (at, is))) {
             let there: Vec<_> = facts(is).into_iter().filter(|(_, there)| *there).map(|(name, _)| name).collect();
-            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. } | Is::Restart { .. }) || there.is_empty();
+            let of_users = matches!(is, Is::Extent { .. } | Is::Setting { .. } | Is::Restart { .. } | Is::NewNote { .. }) || there.is_empty();
             for (place, asker) in [("here", Asker::UserHere), ("browser", Asker::UserInBrowser), ("elsewhere", Asker::UserElsewhere)] {
                 let answer = answer(&decide(asker, *command, &Target::new(at, is)));
                 if of_users {

@@ -150,7 +150,8 @@ impl Holder for World {
 }
 impl Process for World {
     fn start(&mut self, _: Slot, job: Box<dyn Job>) {
-        panic!("nothing here has work to do: {job:?}");
+        // (at its start a core looks for copies of unsaved text. Here nobody answers it, which holds nobody up)
+        assert!(format!("{job:?}").starts_with("Scans("), "nothing here has work to do: {job:?}");
     }
     fn cancel(&mut self, _: Slot) {}
     fn runs(&self, it: ProcessId) -> bool {

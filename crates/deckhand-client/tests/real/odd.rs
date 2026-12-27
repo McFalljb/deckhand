@@ -84,7 +84,7 @@ impl Peer {
     }
     /// The answer to `doc.compare`, and the beginning of its text.
     fn begins_a_text(&mut self, to: &Value) {
-        self.is_done(to, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+        self.is_done(to, json!({ "with": "disk", "rev": 1, "text": Streamed::new(Channel::MIN, b"abc") }));
         self.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"ab" });
     }
 }
@@ -180,15 +180,15 @@ fn a_command_whose_text_is_wrong_or_cut_off_was_done() {
         ("a text larger than any may be", |peer, asked| {
             let mut text = json!(Streamed::new(Channel::MIN, b""));
             text["bytes"] = (DOC_BYTES_MAX + 1).into();
-            peer.is_done(asked, json!({ "with": "disk", "text": text }));
+            peer.is_done(asked, json!({ "with": "disk", "rev": 1, "text": text }));
         }),
         ("a piece too many", |peer, asked| {
-            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+            peer.is_done(asked, json!({ "with": "disk", "rev": 1, "text": Streamed::new(Channel::MIN, b"abc") }));
             peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abc" });
             peer.sends(&Frame::Data { channel: Channel::MIN, offset: 3, bytes: b"d" });
         }),
         ("another text than the one that was announced", |peer, asked| {
-            peer.is_done(asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, b"abc") }));
+            peer.is_done(asked, json!({ "with": "disk", "rev": 1, "text": Streamed::new(Channel::MIN, b"abc") }));
             peer.sends(&Frame::Data { channel: Channel::MIN, offset: 0, bytes: b"abx" });
             peer.sends(&Frame::Close { channel: Channel::MIN });
         }),
@@ -275,7 +275,7 @@ fn a_refusal_that_comes_instead_of_the_cancelled_end_is_told() {
 #[test]
 fn a_reply_of_another_shape_was_an_answer_all_the_same() {
     let server = server(|next| {
-        for reply in [json!([]), json!({ "with": "disk" })] {
+        for reply in [json!([]), json!({ "with": "disk", "rev": 1 })] {
             let mut peer = next();
             peer.welcomes(script());
             let asked = peer.hears().unwrap();
@@ -312,7 +312,7 @@ fn what_was_done_is_said_to_be_done_as_far_as_the_core_can_say() {
     let text = json!(Streamed::new(Channel::MIN, b"abc"));
     let cases: [(Value, Is); 6] = [
         (json!({ "state": "done", "answer": { "command": "doc.compare" } }), |it| matches!(it, Err(Unanswered { fate: Fate::Done, why: Why::Lost }))),
-        (json!({ "state": "done", "answer": { "command": "doc.compare", "reply": { "with": "disk", "text": text } } }), has_lost_its_text),
+        (json!({ "state": "done", "answer": { "command": "doc.compare", "reply": { "with": "disk", "rev": 1, "text": text } } }), has_lost_its_text),
         (json!({ "state": "refused", "command": "doc.compare", "refusal": { "code": "busy", "message": "No." } }), |it| matches!(it, Ok(Answer::Refused(why)) if why.message() == "No.")),
         (json!({ "state": "of a later build" }), is_nonsense),
         // Of another command than the one that was asked about.
@@ -656,7 +656,7 @@ fn a_reply_of_many_megabytes_is_looked_at_once() {
         // And a text, whose pieces come between two halves of nothing.
         let asked = [peer.hears().unwrap(), peer.hears().unwrap()].into_iter().find(|it| it["type"] == "command").unwrap();
         peer.serial = 1;
-        peer.is_done(&asked, json!({ "with": "disk", "text": Streamed::new(Channel::MIN, its.as_bytes()) }));
+        peer.is_done(&asked, json!({ "with": "disk", "rev": 1, "text": Streamed::new(Channel::MIN, its.as_bytes()) }));
         deckhand_protocol::stream::pieces(its.as_bytes()).for_each(|(offset, bytes)| peer.sends(&Frame::Data { channel: Channel::MIN, offset, bytes }));
         peer.sends(&Frame::Close { channel: Channel::MIN });
         peer.hears()

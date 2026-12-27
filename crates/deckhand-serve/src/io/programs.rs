@@ -9,10 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_core::{engine::io::ProcessId, launch::Looked};
+use deckhand_core::{
+    engine::io::{Lives, ProcessId},
+    launch::Looked,
+};
 use deckhand_files::program::{self, RunError, RunLimits};
 use deckhand_holder_wire::launch::Launch;
-use deckhand_os::process::{Life, born, group_life, life, signal, signal_group};
+use deckhand_os::process::{self, Life, born, group_life, life, signal, signal_group};
 use deckhand_protocol::{
     activity::Exit,
     error::{ErrorCode, Refusal},
@@ -51,6 +54,12 @@ pub fn end(program: ProcessId) -> Result<(), Refusal> {
 }
 fn not_known() -> Refusal {
     Refusal::new(ErrorCode::Busy, "Nobody can tell whether the program still runs.")
+}
+
+/// Every one that lives.
+pub fn all() -> Result<Vec<Lives>, Refusal> {
+    let all = process::all().map_err(|why| Refusal::new(ErrorCode::Busy, format!("Nobody can tell which programs run: {why}.")))?;
+    Ok(all.into_iter().map(|it| Lives { id: ProcessId { pid: it.pid, started: it.born }, parent: it.parent, group: it.group, cpu: it.cpu }).collect())
 }
 
 /// Something that can be ended.

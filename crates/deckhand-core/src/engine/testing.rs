@@ -171,6 +171,8 @@ pub struct World {
     pub watched: BTreeSet<Place>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
+    /// What a worker finds that looks at all of them.
+    pub processes: Vec<Lives>,
     /// The system doesn't say which programs are there.
     pub cant_tell: bool,
     pub notes: Vec<String>,
@@ -504,7 +506,12 @@ impl Outside for Worker {
             return Err(Refusal::new(ErrorCode::Busy, "Nobody can tell whether it is there."));
         }
         world.holder.is_killed(program);
+        world.processes.retain(|it| it.id != program);
         Ok(())
+    }
+    fn processes(&mut self) -> Result<Vec<Lives>, Refusal> {
+        let world = self.there.0.borrow();
+        if world.cant_tell { Err(Refusal::new(ErrorCode::Busy, "Nobody can tell which are there.")) } else { Ok(world.processes.clone()) }
     }
     fn cancelled(&self) -> bool {
         self.steps.is_stopped()
@@ -713,7 +720,14 @@ impl Desk {
     }
     pub(crate) fn of(setup: Setup, handlers: Handlers) -> Self {
         let there = There::default();
-        Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup }
+        let mut desk = Self { core: start_as(&there, setup.clone(), handlers).unwrap(), there, inbox: Inbox::default(), round: VecDeque::new(), turns: 0, shown_anew: 0, cores: 1, links: 0, setup };
+        desk.finds_copies();
+        desk
+    }
+    /// Each core reads first of all which copies of unsaved text there are (`docs`). No other test is to wait for that.
+    fn finds_copies(&mut self) {
+        self.works("Scans(Place");
+        self.turns = 0;
     }
     /// A core that ended, and the next one.
     pub fn restart(&mut self, how: Ends) {
@@ -749,6 +763,7 @@ impl Desk {
         }
         self.core = start_as(&self.there, self.setup.clone(), self.core.handlers).unwrap();
         self.check();
+        self.finds_copies();
     }
     /// What the core holds of itself, and what the world saw it do: nobody is ever told that such a request never ran.
     fn check(&self) {

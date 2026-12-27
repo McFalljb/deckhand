@@ -223,7 +223,8 @@ mod tests {
 
     #[test]
     fn a_refusal_never_repeats_the_token() {
-        let FirstMessage::Refuse(refused) = first(hello(json!({ "speaks": 2, "accepts": 2 }), json!({ "kind": "program", "token": ["hunter2"] }))) else { panic!() };
-        assert!(!serde_json::to_string(&refused).unwrap().contains("hunter2"));
+        let token = "hunter2";
+        let FirstMessage::Refuse(refused) = first(hello(json!({ "speaks": 2, "accepts": 2 }), json!({ "kind": "program", "token": [token] }))) else { panic!() };
+        assert!(!serde_json::to_string(&refused).unwrap().contains(token));
     }
 }

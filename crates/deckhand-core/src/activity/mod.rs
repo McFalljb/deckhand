@@ -11,6 +11,7 @@
 //! | whoever reads what one without a terminal prints | as it comes, and at its end | `saw`, as an integration says it with `agent.report`, and `was_read` |
 //! | whoever gives it a prompt, or ends it | in that unit | `prompted`, `stops` |
 //! | whoever has something to tell it | in the unit in which it happened, and when it isn't wanted any more | `tell`, `withdraw` |
+//! | whoever says something to it for another agent | in that unit. Whether that still waits, and for what, it can ask at any time | `says`, `held_up` |
 //! | whoever speaks with its harness themselves | they hear `News::Untold`, and then when it was shown, or couldn't be | `takes`, `was_shown`, `wasnt_shown` |
 //! | whoever keeps what it asked another agent | when it waits (`tables::ANSWERED_ABOVE`) | `Answered` |
 //! | whoever has the tabs | one without an agent is looked at (`tables::TABS`), changes, or goes | `Tabs`, `tab_changed`, `tab_went` |
@@ -30,6 +31,7 @@ mod notices;
 pub(crate) mod proofs;
 mod report;
 mod shown;
+mod stall;
 mod wait;
 mod watch;
 
@@ -46,7 +48,7 @@ pub use agents::{
     Account, Known, New, Title, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_linked, is_there, known, mute, prompted, stops, taken_over, warned, was_read,
 };
 pub use asks::in_confirmations;
-pub use news::{Voice, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
+pub use news::{Voice, held_up, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 #[cfg(test)]
 pub(crate) use notices::proofs::the_bell_holds_so_many_and_takes_one_post_in_so_long;
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
@@ -60,7 +62,6 @@ use crate::{
     model::{self, Domain, Model, rows::state},
 };
 
-// (`stall` is still to be built, which reads a setting and what a program in a terminal does)
 stubs! {}
 
 state! {
@@ -92,6 +93,11 @@ state! {
         /// When each came that is there since a moment ago.
         rang: Live<NoticeId, Moment>,
         posted: Live<(), notices::Posted>,
+        /// The process that a task of its harness is.
+        programs: Kept<(AgentId, TaskId), stall::Runs> = "agent_task_programs",
+        /// What the last look at each of those found that could stand still. And whether somebody looks now.
+        evidence: Live<stall::Who, stall::Evidence>,
+        looks: Live<(), stall::Looks>,
     }
 }
 #[derive(Debug)]
@@ -125,13 +131,14 @@ impl Domain for Activity {
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let its = &model.activity;
-        [agents::next(its, now), asks::next(its), wait::next(model, now), news::next(its, now)].into_iter().flatten().min()
+        [agents::next(its, now), asks::next(its), wait::next(model, now), news::next(its, now), stall::next(model, now)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let now = cx.now();
         agents::due(cx);
         asks::due(cx, now);
         wait::due(cx, now);
+        stall::due(cx, now);
         // (last: so what has just happened goes along)
         news::due(cx, now);
     }
@@ -141,5 +148,6 @@ impl Domain for Activity {
         asks::check(model);
         watch::check(model);
         notices::check(model);
+        stall::check(model);
     }
 }

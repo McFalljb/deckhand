@@ -65,6 +65,25 @@ impl Text {
         });
         edit::inverse(edits, deleted)
     }
+    /// The batch that makes another text of this one: one edit, of what is between the part that both begin with and the one that both end
+    /// with. None if they are the same.
+    pub fn to(&self, other: &Self) -> Vec<Edit> {
+        let (old, new) = (self.pieces.concat(), other.pieces.concat());
+        if old == new {
+            return vec![];
+        }
+        let is_place = |text: &str, at: usize| text.is_char_boundary(at) && !(text[..at].ends_with('\r') && text[at..].starts_with('\n'));
+        let mut from = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+        while !(is_place(&old, from) && is_place(&new, from)) {
+            from -= 1;
+        }
+        let rest = old.as_bytes()[from..].iter().rev().zip(new.as_bytes()[from..].iter().rev());
+        let mut rest = rest.take_while(|(a, b)| a == b).count();
+        while !(is_place(&old, old.len() - rest) && is_place(&new, new.len() - rest)) {
+            rest -= 1;
+        }
+        vec![Edit { at: from, delete: old.len() - rest - from, insert: new[from..new.len() - rest].into() }]
+    }
     fn go(&self) -> Going<'_> {
         Going { pieces: &self.pieces, n: 0, before: 0 }
     }

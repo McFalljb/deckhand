@@ -211,9 +211,7 @@ impl Tree {
         let sign_in = match about.kind {
             _ if is_one(path, node) || leads() => SignIn::Is,
             Kind::Folder if self.credentials.is_above_one(path) => SignIn::Holds,
-            _ if self.credentials.is_private(path) => SignIn::Private,
-            _ if self.credentials.is_an_agents(path) => SignIn::Agents,
-            _ => SignIn::No,
+            _ => self.credentials.class_of_no_sign_in(path),
         };
         Thing { sign_in, ..about.clone() }
     }

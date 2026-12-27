@@ -1,0 +1,594 @@
+//! Notes: a row for each, and to save one, to forget one, to pin, lock and move it, and to put one back. **All that is decided, the note and the
+//! ledger's line about it are one unit.** So of two at once one is after the other, and a kill or a full disk leaves all of it, or nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use deckhand_files::secrets::hidden;
+use deckhand_protocol::{
+    authority::{Is, Target, offers},
+    caller::{AgentRole, Caller},
+    command::{
+        CommandArgs, CommandName,
+        desk::Done,
+        library::{
+            ForgetReply, LedgerKind, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteOwner, NoteReply, OwnedByEveryone, OwnedByFolder, OwnedByProject, OwnerUnknown,
+        },
+    },
+    error::{Detail, ErrorCode, Refusal, RoomDetail},
+    id::{AgentId, ChangeId, ConversationId, NoteId},
+    memory::{NoteRef, NoteRev},
+    number::Count,
+    policy::{Level, Reach},
+    text::{HarnessId, Line, Text, Wall},
+};
+use serde::{Deserialize, Serialize};
+use sha2::Digest;
+
+use super::{
+    Act, Chat, Memory, Owner, Row, Sees, SignIn, Those, What, asked,
+    close::Runs,
+    forget::{folded, forgets, may_be_saved},
+    own_project,
+    scan::{a_text, an_error},
+    unasked,
+};
+use crate::{
+    engine::{Cx, Handle, Outcome, tokens::Given},
+    ledger,
+    limits::{NOTES_A_DAY_BALANCED, NOTES_A_DAY_STRICT, NOTES_MAX, NOTES_OF_ONE_MAX, PINNED_CHARS_MAX},
+    model::{Model, place::Place},
+    policy,
+    views::See,
+    workspace,
+};
+
+/// A note, as it is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub owner: Owner,
+    /// On one line, and `scan` has let it in.
+    pub text: String,
+    /// The change that made it what it is, also if that has put it back: so its name is never again what it was.
+    pub version: ChangeId,
+    /// When the text was written, and by whom.
+    pub at: Wall,
+    pub by: Author,
+    /// The exact error that it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The chats that it came from, the newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<From>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Author {
+    pub source: Source,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<HarnessId>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    User,
+    Agent,
+    Atlas,
+    /// It stays a job's, whichever agent writes it anew.
+    Job,
+}
+/// A chat that a note came from. That it is named says nothing of who may see that chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct From {
+    pub conversation: ConversationId,
+    /// `None`: nobody can tell with which account it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
+    pub owner: Owner,
+}
+/// So many of them, the newest.
+const CHATS_MAX: usize = 4;
+/// What a change took the place of, for as long as the ledger has that change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Replaced {
+    pub(super) note: NoteId,
+    /// `None`: it wasn't there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) was: Option<Note>,
+    /// It had been forgotten, and this change brought it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    was_forgotten: bool,
+}
+
+impl Note {
+    /// Its name with all that it is now: whoever changes it says that they have seen this.
+    pub fn name(&self, id: &NoteId) -> NoteRef {
+        let hash = sha2::Sha256::digest(serde_json::to_vec(self).expect("a row is JSON"));
+        NoteRef { note: id.clone(), rev: NoteRev([hash[0], hash[1], hash[2], hash[3]]) }
+    }
+    fn may(&self, sees: &Sees, act: Act) -> bool {
+        sees.may(act, &Row { owner: &self.owner, what: What::Note { locked: self.locked } })
+    }
+    fn may_change(&self, sees: &Sees) -> Result<(), Refusal> {
+        match (self.may(sees, Act::Change), self.locked) {
+            (true, _) => Ok(()),
+            (_, true) => Err(Refusal::new(ErrorCode::Locked, "The user locked this note.")),
+            _ => Err(Refusal::new(ErrorCode::UserOnly, "This note isn't your project's, so you can only read it.")),
+        }
+    }
+    /// What it says, in a sentence for somebody who may see it.
+    fn told(&self, id: &NoteId) -> String {
+        format!("{} ({}{})", quoted(&self.text), self.name(id), if self.pinned { ", pinned" } else { "" })
+    }
+    /// The chats that it came from, as far as somebody sees them.
+    fn chats_for<'a>(&'a self, sees: &'a Sees) -> impl Iterator<Item = &'a ConversationId> {
+        let sees_it = |it: &From| match &it.sign_in {
+            Some(sign_in) => sees.may(Act::See, &Row { owner: &it.owner, what: What::Speech(&Chat { sign_in: sign_in.clone(), conversation: it.conversation.clone() }) }),
+            None => sees.speech == Those::All && sees.sign_ins == Those::All,
+        };
+        self.chats.iter().filter(move |it| sees_it(it)).map(|it| &it.conversation)
+    }
+}
+
+// ---- what others use
+
+/// All notes that somebody sees, and to the user all there are. An index follows them: one that it has with another `version` it reads anew, and
+/// what isn't here goes.
+pub fn notes<'a>(model: &'a Model, sees: &'a Sees) -> Result<impl Iterator<Item = (&'a NoteId, &'a Note)>, Refusal> {
+    Ok(model.memory.is_readable()?.notes.iter().filter(|(_, note)| note.may(sees, Act::See)))
+}
+/// What a pinned note takes of the text that each agent gets at its start: with what stands around it there.
+pub fn takes_at_start(text: &str) -> usize {
+    text.chars().count() + 30
+}
+/// Brings a note in as it was elsewhere, but for its version. All that was forgotten there came first. `false`: there is one with this id.
+pub fn brings_note(cx: &mut Cx<'_>, id: &NoteId, note: Note) -> Result<bool, Refusal> {
+    if cx.model.memory.notes.find(id).is_some() {
+        return Ok(false);
+    }
+    let note = Note { text: a_text(&note.text)?, version: cx.new_id(), ..note };
+    fits(cx.model, id, &note)?;
+    cx.model.memory.notes.insert(id.clone(), note);
+    Ok(true)
+}
+/// Over all agents together: so none fills the memory of the others.
+pub fn is_within_the_day(cx: &Cx<'_>) -> Result<(), Refusal> {
+    let Caller::Agent { agent, .. } = cx.caller else { return Ok(()) };
+    let level = policy::rights_of(cx.model, agent).map_or(Level::Strict, |rights| rights.level());
+    let most = match level {
+        Level::Strict => NOTES_A_DAY_STRICT,
+        Level::Balanced => NOTES_A_DAY_BALANCED,
+        Level::Free => return Ok(()),
+    };
+    if ledger::made_since(cx.model, LedgerKind::Memory, Wall::at(cx.now().wall.ms() - 86_400_000)) < most {
+        return Ok(());
+    }
+    Err(Refusal::new(ErrorCode::RateLimited, format!("Agents have changed notes {most} times within a day, which is the most that they may. Say it in your answer, or let the user save it.")))
+}
+
+// ---- what the commands share
+
+/// What each of them is about. **Nobody is asked about what can't be:** `looks` says why at once, to whoever may do such a thing at all, and
+/// hears of notes without a question. To whoever doesn't, nothing is said before the user has agreed: then `run` says it.
+fn about<C: CommandArgs>(cx: &Cx<'_>, is: Is, looks: impl FnOnce(&Sees) -> Result<(), Refusal>) -> Result<Target, Refusal> {
+    let off = (!cx.model.memory.is_on()).then_some(CommandName::MemorySetEnabled);
+    let sees = asked(cx);
+    if offers(cx.caller.asker(&Given(cx.model)), C::NAME) && (off.is_none() || cx.caller.is_user()) && hears_at_once(cx, &sees) {
+        looks(&sees)?;
+    }
+    Ok(Target { off, ..Target::new(Reach::OwnSession, is) })
+}
+/// Whether nobody has to be asked before they hear of notes. `sees`: once somebody was.
+fn hears_at_once(cx: &Cx<'_>, sees: &Sees) -> bool {
+    unasked(cx.model, cx.caller) == *sees
+}
+/// The note that somebody has seen, to change it. **If it isn't there as they have seen it, nothing may be done to it.**
+pub(super) fn find<'a>(model: &'a Model, sees: &Sees, seen: &NoteRef) -> Result<&'a Note, Refusal> {
+    let id = &seen.note;
+    let now = match model.memory.is_readable()?.notes.find(id) {
+        Some(Ok(now)) if now.may(sees, Act::See) => now,
+        Some(Err(_)) if sees.notes == Those::All => return Err(Refusal::new(ErrorCode::CoreOutdated, format!("A newer Deckhand wrote {id}, and this one can't read it. It stays as it is."))),
+        _ => return Err(Refusal::new(ErrorCode::NotFound, format!("There is no {id}, or not any more."))),
+    };
+    if now.name(id) != *seen {
+        return Err(Refusal::new(ErrorCode::Stale, format!("This note was changed since. Now it says: {}.", now.told(id))));
+    }
+    now.may_change(sees).map(|()| now)
+}
+/// **The one way to change a note:** with the ledger's line about it, and what was there before. `to`: `None` if it goes. `undoes`: the change
+/// that this sets back, whoever asked for that.
+pub(super) fn writes(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Option<Note>, undoes: Option<ChangeId>, was_forgotten: bool) -> ChangeId {
+    let change = ledger::chosen(cx, LedgerKind::Memory, Line::cleaned(action), Line::cleaned(&id.to_string()), undoes, |change| MemoryUndo { change }.into());
+    let memory = &mut cx.model.memory;
+    let was = memory.notes.get(id).cloned();
+    // (what they did or agreed to, and all from before that, no agent undoes)
+    if cx.caller.is_user() || action == "forgotten" || was.iter().chain(&to).any(|note| note.pinned) {
+        memory.decided.insert((), change);
+    }
+    if let Some(to) = to {
+        drop(memory.notes.insert(id.clone(), Note { version: change, ..to }))
+    } else {
+        drop(memory.notes.remove(id))
+    }
+    memory.replaced.insert(change, Replaced { note: id.clone(), was, was_forgotten });
+    // (whoever is told so can rely on it, also after a power cut)
+    cx.lasts();
+    change
+}
+fn answers(cx: &mut Cx<'_>, action: &str, id: &NoteId, to: Note) -> Outcome<NoteReply> {
+    is_within_the_day(cx)?;
+    fits(cx.model, id, &to)?;
+    let change = writes(cx, action, id, Some(to), None, false);
+    reply(cx, id, Some(change))
+}
+fn reply(cx: &Cx<'_>, id: &NoteId, change: Option<ChangeId>) -> Outcome<NoteReply> {
+    let note = cx.model.memory.notes.get(id).expect("it stays");
+    Ok(NoteReply { note: note.name(id), owner: told(&cx.see(), &note.owner), change }.into())
+}
+
+/// Whether this may be a note of theirs, whoever wants it there: its text, how many there are, and what the pinned ones take. Nobody is
+/// refused what changes none of that.
+fn fits(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
+    let all = &model.memory.notes;
+    let was = all.get(id);
+    if was.is_none_or(|was| (&was.owner, &was.text, &was.error) != (&to.owner, &to.text, &to.error)) {
+        if model.memory.is_forgotten_note(id) {
+            return Err(Refusal::new(ErrorCode::Forgotten, "The user has had this note forgotten."));
+        }
+        a_text(&to.text)?;
+        to.error.as_deref().map_or(Ok(()), an_error)?;
+        [Some(&to.text), to.error.as_ref()].into_iter().flatten().try_for_each(|text| may_be_saved(model, &to.owner, text))?;
+        let text = folded(&to.text);
+        if let Some((id, note)) = all.iter().find(|(its, note)| *its != id && note.owner == to.owner && folded(&note.text) == text) {
+            return Err(Refusal::new(ErrorCode::AlreadyExists, format!("This very note is there already: {}.", note.told(id))));
+        }
+    }
+    // (one that can't be read here can be anybody's)
+    let unread = all.unread().count();
+    let its = || all.iter().filter(|(_, note)| note.owner == to.owner).count() + unread;
+    if was.is_none() && all.len() + unread >= NOTES_MAX || was.is_none_or(|was| was.owner != to.owner) && its() >= NOTES_OF_ONE_MAX {
+        let why = format!("There can be {NOTES_MAX} notes in all, and {NOTES_OF_ONE_MAX} for one project, a folder or everyone. Have some forgotten that aren't needed any more, or replace one.");
+        return Err(Refusal::new(ErrorCode::NoRoom, why));
+    }
+    if to.pinned && was.is_none_or(|was| !was.pinned || was.owner != to.owner || was.text != to.text) { has_room_for_pins(model, id, to) } else { Ok(()) }
+}
+/// All pinned notes that one agent gets have to fit, whole. Nobody is refused what makes them fewer. (What is nobody's no agent gets.)
+fn has_room_for_pins(model: &Model, id: &NoteId, to: &Note) -> Result<(), Refusal> {
+    // (what those of each owner take, before and after)
+    let mut takes = BTreeMap::from([(&to.owner, [0, takes_at_start(&to.text)])]);
+    for (its, note) in model.memory.notes.iter().filter(|(_, note)| note.pinned) {
+        let (sums, much) = (takes.entry(&note.owner).or_default(), takes_at_start(&note.text));
+        *sums = [sums[0] + much, sums[1] + if its == id { 0 } else { much }];
+    }
+    for who in takes.keys().filter(|who| ***who != Owner::Unknown && to.owner.is_for(who)) {
+        let [used, would_be] = [0, 1].map(|n| takes.iter().filter(|(owner, _)| owner.is_for(who)).map(|(_, sums)| sums[n]).sum::<usize>());
+        if would_be > PINNED_CHARS_MAX && would_be > used {
+            let why = format!("The pinned notes that one agent gets at its start would take {would_be} of {PINNED_CHARS_MAX} characters. Shorten one, or take a pin off.");
+            let [used, would_be, limit] = [used, would_be, PINNED_CHARS_MAX].map(|n| Count::from(n as u32));
+            return Err(Refusal::new(ErrorCode::NoRoom, why).with(Detail::Room(RoomDetail { used, would_be, limit })));
+        }
+    }
+    Ok(())
+}
+fn may_pin(who: &Caller, pinned: bool, note: Option<&Note>) -> Result<(), Refusal> {
+    let is_a_jobs = matches!(who, Caller::Agent { role: AgentRole::Job, .. }) || note.is_some_and(|note| note.by.source == Source::Job);
+    if pinned && is_a_jobs && !who.is_user() { Err(Refusal::new(ErrorCode::UserOnly, "What a job wrote only the user can pin.")) } else { Ok(()) }
+}
+
+/// Projects went from one place to another, all at once, and their notes with them: what they had forgotten is there by now. Wherever
+/// something came to, a note is there once, or not at all if it was forgotten there or by who came. **Who looks only at those that moved
+/// misses what stood there before.**
+pub(super) fn go_along(memory: &mut Memory, went: &[(Place, Place)], now: ChangeId) {
+    let goes = |note: &mut Note| [&mut note.owner].into_iter().chain(note.chats.iter_mut().map(|it| &mut it.owner)).for_each(|owner| owner.went(went));
+    let mut came = BTreeSet::new();
+    memory.notes.change_each(|id, note| {
+        let before = note.clone();
+        goes(note);
+        if note.owner != before.owner {
+            came.insert(id.clone());
+        }
+        if *note != before {
+            note.version = now;
+        }
+    });
+    memory.replaced.change_each(|_, it| it.was.iter_mut().for_each(goes));
+    let came_to = |owner: &Owner| went.iter().any(|(_, to)| matches!(owner, Owner::Folder(at) | Owner::Project(at) if at == to));
+    // (of two that say the same the one stays that was there, also if one of its chats moved)
+    let mut there: Vec<_> = memory.notes.iter().filter(|(_, note)| came_to(&note.owner)).map(|(id, _)| (!came.contains(id), id.clone())).collect();
+    there.sort();
+    for (_, id) in there {
+        let note = memory.notes.get(&id).expect("each is there once");
+        let is_twice = memory.notes.iter().any(|(its, it)| *its != id && it.owner == note.owner && folded(&it.text) == folded(&note.text));
+        if is_twice || memory.is_forgotten(&note.owner, &note.text) {
+            memory.notes.remove(&id);
+        }
+    }
+}
+pub(super) fn check(model: &Model) {
+    let (memory, mut said) = (&model.memory, BTreeSet::new());
+    for (id, note) in memory.notes.iter() {
+        assert!(!memory.is_forgotten(&note.owner, &note.text) && !memory.is_forgotten_note(id), "{id} was forgotten, and is there");
+        assert!(said.insert((&note.owner, folded(&note.text))), "{id} is there twice");
+    }
+}
+
+// ---- the commands
+
+/// What a new note, or a new text of one, is once all that can be said before the user is asked has let it in.
+struct Checked<'a> {
+    text: String,
+    owner: Owner,
+    old: Option<&'a Note>,
+}
+fn checked<'a>(new: &MemoryNote, cx: &'a Cx<'_>, sees: &Sees) -> Result<Checked<'a>, Refusal> {
+    let text = a_text(new.text.as_str())?;
+    new.error.as_ref().map_or(Ok(()), |error| an_error(error.as_str()))?;
+    let old = new.replace.as_ref().map(|seen| find(cx.model, sees, seen)).transpose()?;
+    may_pin(cx.caller, new.pin == Some(true), old)?;
+    let owner = match (&new.owner, old) {
+        (Some(_), Some(_)) => return Err(Refusal::new(ErrorCode::BadArguments, "A note is replaced where it is. Leave out for whom it is, or move it.")),
+        (Some(owner), None) => gets_there(sees, meant(cx, owner))?,
+        (None, Some(old)) => old.owner.clone(),
+        (None, None) => gets_there(sees, Ok(whose_agent(cx, sees)?))?,
+    };
+    if !cx.caller.is_user() && new.pin.is_none() && old.is_some_and(|old| old.pinned) {
+        return Err(Refusal::new(ErrorCode::NotNow, "This note is pinned, so each agent there would get the new text at its start. Say whether it stays pinned: with a pin the user is asked."));
+    }
+    [Some(&*text), new.error.as_ref().map(Text::as_str)].into_iter().flatten().try_for_each(|text| may_be_saved(cx.model, &owner, text))?;
+    Ok(Checked { text, owner, old })
+}
+/// Whom a note is to be for, if they may write for that one. Whoever may only write for their own project hears the same of every other,
+/// also of one that isn't there: which there are is nothing for them.
+fn gets_there(sees: &Sees, owner: Result<Owner, Refusal>) -> Result<Owner, Refusal> {
+    match owner {
+        Ok(owner) if sees.may(Act::Change, &Row { owner: &owner, what: What::Note { locked: false } }) => Ok(owner),
+        Err(why) if sees.changes == Those::All => Err(why),
+        _ => Err(Refusal::new(ErrorCode::UserOnly, "You can only save notes for your own project. For everyone, a folder or another project the user or Atlas does it.")),
+    }
+}
+impl Handle for MemoryNote {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        // (to take a pin off is to change it, too. Whoever names a note as it is has seen that it is pinned. To whoever doesn't hear of notes
+        // at once it isn't said by this either: for them each note counts as pinned, there or not)
+        let sees = asked(cx);
+        let was_pinned = || self.replace.as_ref().is_some_and(|seen| !hears_at_once(cx, &sees) || find(cx.model, &sees, seen).is_ok_and(|old| old.pinned));
+        let pinned = self.pin.is_some_and(|pin| pin || was_pinned());
+        about::<Self>(cx, Is::NewNote { pinned }, |sees| checked(self, cx, sees).map(drop))
+    }
+    /// All of the text as it will stand there, whatever else has to be shorter for it.
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        let Ok(Checked { text, owner, .. }) = checked(self, cx, &asked(cx)) else { return Self::NAME.about().into() };
+        let whom = if self.owner.is_none() && self.replace.is_none() { "every agent of its project".into() } else { agents_of(cx, &owner) };
+        let how = match self.pin {
+            Some(true) => format!("Tell this to {whom} at its start"),
+            Some(false) => format!("Save this, unpinned, for {whom}"),
+            None => format!("Save this for {whom}"),
+        };
+        format!("{how}: {}", quoted(&text))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<NoteReply> {
+        let sees = asked(cx);
+        let Checked { text, owner, old } = checked(&self, cx, &sees)?;
+        if self.keep_both != Some(true) {
+            let runs = Runs::of(&text);
+            let replaces = |id: &NoteId| self.replace.as_ref().is_some_and(|seen| seen.note == *id);
+            let mut others = cx.model.memory.notes.iter().filter(|(id, note)| !replaces(id) && note.owner == owner && note.may(&sees, Act::Change));
+            // (the very same is told as that)
+            if let Some((id, note)) = others.find(|(_, note)| runs.are_close(&note.text) && folded(&note.text) != folded(&text)) {
+                return Err(Refusal::new(ErrorCode::SimilarExists, format!("Nothing was saved, for nearly the same is there already: {}.", note.told(id))));
+            }
+        }
+        let (by, chats) = by_whom(cx, old);
+        let note = Note {
+            owner,
+            text,
+            // (`writes` gives it its own)
+            version: ChangeId::here(1),
+            at: cx.now().wall,
+            by,
+            error: self.error.map(|error| error.as_str().into()).or_else(|| old?.error.clone()),
+            chats,
+            pinned: self.pin.unwrap_or(old.is_some_and(|old| old.pinned)),
+            locked: old.is_some_and(|old| old.locked),
+        };
+        let action = if old.is_some() { "replaced" } else { "saved" };
+        let id = self.replace.map_or_else(|| NoteId::named(&cx.nonce()[..12]).expect("letters and digits"), |seen| seen.note);
+        answers(cx, action, &id, note)
+    }
+}
+impl Handle for MemoryForget {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about::<Self>(cx, Is::Shared, |sees| find(cx.model, sees, &self.note).map(drop))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<ForgetReply> {
+        is_within_the_day(cx)?;
+        let (sees, id) = (asked(cx), self.note.note.clone());
+        let note = find(cx.model, &sees, &self.note)?.clone();
+        // (they stay: nobody has said that these are to be forgotten, too)
+        let reaches = |its: &Owner| its.is_for(&note.owner) || note.owner.is_for(its);
+        let same = notes(cx.model, &sees)?.filter(|(its, it)| **its != id && reaches(&it.owner) && folded(&it.text) == folded(&note.text));
+        let (also, still_in): (Vec<_>, Vec<_>) = (same.map(|(id, it)| it.name(id)).collect(), note.chats_for(&sees).cloned().collect());
+        let change = forgets(cx, &id, &note, None);
+        Ok(ForgetReply { note: id, change, still_in: Some(still_in).filter(|all| !all.is_empty()), also: Some(also).filter(|all| !all.is_empty()) }.into())
+    }
+}
+impl Handle for MemoryPin {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about::<Self>(cx, Is::Shared, |sees| find(cx.model, sees, &self.note).and_then(|note| may_pin(cx.caller, self.pinned, Some(note))))
+    }
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        let Ok(note) = find(cx.model, &asked(cx), &self.note) else { return Self::NAME.about().into() };
+        let whom = if self.pinned { format!("{} at its start", agents_of(cx, &note.owner)) } else { "no agent at its start any more".into() };
+        format!("Tell this to {whom}: {}", quoted(&note.text))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<NoteReply> {
+        let note = find(cx.model, &asked(cx), &self.note)?.clone();
+        may_pin(cx.caller, self.pinned, Some(&note))?;
+        if note.pinned == self.pinned {
+            return reply(cx, &self.note.note, None);
+        }
+        answers(cx, if self.pinned { "pinned" } else { "unpinned" }, &self.note.note, Note { pinned: self.pinned, ..note })
+    }
+}
+impl Handle for MemoryLock {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about::<Self>(cx, Is::Itself, |sees| find(cx.model, sees, &self.note).map(drop))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<NoteReply> {
+        let note = find(cx.model, &asked(cx), &self.note)?.clone();
+        if note.locked == self.locked {
+            return reply(cx, &self.note.note, None);
+        }
+        answers(cx, if self.locked { "locked" } else { "unlocked" }, &self.note.note, Note { locked: self.locked, ..note })
+    }
+}
+/// The note as it is there then.
+fn moved(command: &MemoryMove, cx: &Cx<'_>, sees: &Sees) -> Result<Note, Refusal> {
+    let (note, owner) = (find(cx.model, sees, &command.note)?, gets_there(sees, meant(cx, &command.owner))?);
+    if owner == note.owner {
+        return Err(Refusal::new(ErrorCode::AlreadyDone, format!("This note is already for {}.", called(&cx.see(), &owner))));
+    }
+    // (others would get it at their start, and the user has only agreed for those before)
+    if note.pinned && !cx.caller.is_user() {
+        return Err(Refusal::new(ErrorCode::NotNow, "This note is pinned. Take the pin off first, and pin it again where it is then."));
+    }
+    Ok(Note { owner, ..note.clone() })
+}
+impl Handle for MemoryMove {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about::<Self>(cx, Is::Shared, |sees| moved(self, cx, sees).map(drop))
+    }
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        let Ok(note) = moved(self, cx, &asked(cx)) else { return Self::NAME.about().into() };
+        format!("Give this note to {}: {}", called_shortly(cx, &note.owner), quoted(&note.text))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<NoteReply> {
+        let note = moved(&self, cx, &asked(cx))?;
+        answers(cx, "moved", &self.note.note, note)
+    }
+}
+
+/// What this change replaced, for whoever may put it back.
+fn replaced<'a>(id: ChangeId, cx: &'a Cx<'_>, sees: &Sees) -> Result<&'a Replaced, Refusal> {
+    let memory = cx.model.memory.is_readable()?;
+    // (before all else: of a change that is none of a note's, or that they don't hear of, nobody learns anything by its number)
+    let it = memory.replaced.get(&id).ok_or_else(|| ledger::unknown(id))?;
+    ledger::can_go_back(cx.model, cx.caller, id)?;
+    let ends = || it.was.iter().chain(memory.notes.get(&it.note));
+    if !ends().all(|note| note.may(sees, Act::See)) {
+        return Err(ledger::unknown(id));
+    }
+    if !cx.caller.is_user() && (memory.decided.has_unread() || memory.decided.get(&()).is_some_and(|last| *last >= id)) {
+        return Err(Refusal::new(ErrorCode::UserOnly, "This is the user's to undo."));
+    }
+    // (its project came to where the same was said, or forgotten: `go_along`)
+    if ends().next().is_none() {
+        return Err(Refusal::new(ErrorCode::Gone, "This note isn't there any more, so nothing was undone. If another one says the same, have that forgotten."));
+    }
+    ends().try_for_each(|note| note.may_change(sees)).map(|()| it)
+}
+/// The ledger has this done, for whoever undoes a change of a note there.
+impl Handle for MemoryUndo {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about::<Self>(cx, Is::Shared, |sees| replaced(self.change, cx, sees).map(drop))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let Replaced { note: id, was, was_forgotten } = replaced(self.change, cx, &asked(cx))?.clone();
+        let now = cx.model.memory.notes.get(&id).cloned();
+        match (was, now) {
+            (Some(was), _) => {
+                // **A forgotten text comes back only so.** (If the note doesn't, this stays, too: the whole unit goes)
+                let was_forgotten = cx.model.memory.forgotten.remove(&self.change).is_some();
+                fits(cx.model, &id, &was)?;
+                writes(cx, "undone", &id, Some(was), Some(self.change), was_forgotten);
+            }
+            (None, Some(now)) if was_forgotten => _ = forgets(cx, &id, &now, Some(self.change)),
+            (None, Some(_)) => _ = writes(cx, "undone", &id, None, Some(self.change), false),
+            (None, None) => unreachable!("`replaced` says that it is gone"),
+        }
+        Ok(Done {}.into())
+    }
+}
+
+// ---- who writes it, and whose it is
+
+/// All that is said of a text's author. They don't say it themselves.
+fn by_whom(cx: &Cx<'_>, old: Option<&Note>) -> (Author, Vec<From>) {
+    let mut chats = old.map(|old| old.chats.clone()).unwrap_or_default();
+    let Caller::Agent { agent, role } = cx.caller else { return (Author { source: Source::User, agent: None, harness: None }, chats) };
+    // (an agent that writes a job's note anew doesn't make it somebody else's)
+    let source = match role {
+        _ if old.is_some_and(|old| old.by.source == Source::Job) => Source::Job,
+        AgentRole::Atlas => Source::Atlas,
+        AgentRole::TabAgent => Source::Agent,
+        AgentRole::Job => Source::Job,
+    };
+    let runs = cx.model.memory.runs.get(agent);
+    if let Some((conversation, sign_in)) = runs.and_then(|runs| Some((runs.conversation.clone()?, runs.sign_in.clone()))) {
+        // (under one id another account has another chat)
+        chats.retain(|it| (&it.conversation, it.sign_in.as_ref()) != (&conversation, Some(&sign_in)));
+        chats.drain(..(chats.len() + 1).saturating_sub(CHATS_MAX));
+        chats.push(From { conversation, sign_in: Some(sign_in), owner: own_project(cx.model, agent).map_or(Owner::Unknown, Owner::Project) });
+    }
+    (Author { source, agent: Some(*agent), harness: runs.map(|runs| runs.sign_in.harness.clone()) }, chats)
+}
+/// Without a word of whose it is to be: an agent's is its project's.
+fn whose_agent(cx: &Cx<'_>, sees: &Sees) -> Result<Owner, Refusal> {
+    let project = if let Caller::Agent { agent, .. } = cx.caller { own_project(cx.model, agent) } else { None };
+    project.map(Owner::Project).ok_or_else(|| match sees.changes {
+        Those::All => Refusal::new(ErrorCode::BadArguments, "Say for whom this is: for everyone, a folder or a project."),
+        Those::These(_) => Refusal::new(ErrorCode::UserOnly, "You aren't in a project, so this would be nobody's note. Say it in your answer, and the user or Atlas can save it."),
+    })
+}
+fn meant(cx: &Cx<'_>, owner: &NoteOwner) -> Result<Owner, Refusal> {
+    match owner {
+        NoteOwner::Everyone(_) => Ok(Owner::Everyone),
+        NoteOwner::Project(OwnedByProject { project }) => {
+            workspace::is_listed(cx.model, *project)?;
+            workspace::main_of(cx.model, *project).cloned().map(Owner::Project).ok_or_else(|| Refusal::new(ErrorCode::NotNow, format!("Nobody could look at the folder of {project} yet.")))
+        }
+        NoteOwner::Folder(OwnedByFolder { folder }) => {
+            let at = cx.place(folder, None)?;
+            // (by another way to it no agent would ever get the note)
+            let why = || Refusal::new(ErrorCode::NotFound, format!("There is no project in {} that Deckhand knows. Name the folder by its real path, without a link in it.", cx.see().named(&at)));
+            if workspace::is_around_a_project(cx.model, &at) { Ok(Owner::Folder(at)) } else { Err(why()) }
+        }
+        NoteOwner::Unknown(_) => Err(Refusal::new(ErrorCode::BadArguments, "Say whose it is to be. Nobody can give a note to nobody.")),
+    }
+}
+/// For whoever may see the note.
+pub fn told(see: &See<'_>, owner: &Owner) -> NoteOwner {
+    let folder = |at: &Place| NoteOwner::Folder(OwnedByFolder { folder: see.file(at) });
+    match owner {
+        Owner::Everyone => NoteOwner::Everyone(OwnedByEveryone {}),
+        Owner::Folder(at) => folder(at),
+        // (one that isn't in the list any more is still that folder's)
+        Owner::Project(at) => workspace::project_at(see.model, at).map_or_else(|| folder(at), |project| NoteOwner::Project(OwnedByProject { project })),
+        Owner::Unknown => NoteOwner::Unknown(OwnerUnknown {}),
+    }
+}
+fn called(see: &See<'_>, owner: &Owner) -> String {
+    match owner {
+        Owner::Everyone => "everyone".into(),
+        Owner::Folder(at) => format!("all projects in {}", see.named(at)),
+        Owner::Project(at) => see.named(at),
+        Owner::Unknown => "nobody that is known".into(),
+    }
+}
+/// The end of it, so that a question has room for all of a text beside it: 4 KiB, of which that can take 4,000 bytes. A folder's name is a
+/// text of somebody's, too. (First it is cleaned, and then cut: half a secret isn't seen)
+fn called_shortly(cx: &Cx<'_>, owner: &Owner) -> String {
+    let whose = Line::cleaned(&hidden(&called(&cx.see(), owner))).as_str().replace(['“', '”'], "\"");
+    if whose.len() <= 40 { whose } else { format!("…{}", &whose[whose.ceil_char_boundary(whose.len() - 37)..]) }
+}
+fn agents_of(cx: &Cx<'_>, owner: &Owner) -> String {
+    if *owner == Owner::Everyone { "every agent".into() } else { format!("every agent of {}", called_shortly(cx, owner)) }
+}
+/// A text of somebody's in a sentence: as data, and without secrets.
+fn quoted(text: &str) -> String {
+    format!("“{}”", hidden(text).replace(['“', '”'], "\""))
+}

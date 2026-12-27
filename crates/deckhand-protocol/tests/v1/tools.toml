@@ -30,7 +30,7 @@ since = "after"
 [why]
 account = "§3.16 C: which accounts' chats a caller sees is the core's rule, not a wish of the caller"
 all_projects = "§3.16 C: without `project` it is everything the caller may see"
-diary = "§3.16 A: the diary and its summaries go"
+timelines = "§3.16 G: the timelines and their summaries have commands of their own, which aren't there yet"
 until = "§3.16 A: no filter of the approved search. The newest chats come first, and `after` goes on to older ones"
 where = "§3.16 A: a query says it itself (`WHERE`), and only the user and Atlas can make one"
 author = "§3.16 B: who wrote a note is worked out by the core"
@@ -337,7 +337,7 @@ into = ["memory.rebuild"]
 args.full = "from_scratch"
 [[v1]]
 what = ["cli memory.timeline", "pi memory_timeline", "cli memory.nap", "pi memory_nap", "cli memory.pending-naps", "cli memory.forget-block"]
-gone = "diary"
+gone = "timelines"
 [[v1]]
 what = ["cli memory.loaded"]
 gone = "§3.16 D: the core writes an agent's start-up text when it starts it, so no hook asks for it"

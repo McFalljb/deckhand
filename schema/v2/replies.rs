@@ -255,6 +255,7 @@ pub static REPLIES: &[&Is] = &[
     &NoteReply, // memory.pin
     &NoteReply, // memory.lock
     &NoteReply, // memory.move
+    &Done, // memory.undo
     &SqlReply, // memory.sql
     &Done, // memory.rebuild
     &Done, // memory.set_enabled
@@ -377,10 +378,10 @@ pub static AgentCapabilitiesReply: Is = Record(&[must("harnesses", &List(&Harnes
 pub static AgentInboxReply: Is = Record(&[must("mail", &List(&MailRow))]);
 pub static AgentListReply: Is = Record(&[must("agents", &List(&AgentRow)), may("level", &Choice), may("watching", &List(&WatchRow))]);
 pub static AgentNeed: Is = Record(&[may("offer", &Choice), must("restart", &Truth), may("runs", &Text(Others)), must("state", &Choice)]);
-pub static AgentNews: Is = Record(&[must("activity", &ActivityState), must("agent", &Ident("agent")), may("result", &Text(Others)), must("title", &Text(Others))]);
+pub static AgentNews: Is = Record(&[must("activity", &ActivityState), must("agent", &Ident("agent")), may("result", &Text(Others)), may("stalled", &Moment), must("title", &Text(Others)), may("unheard", &Text(Others))]);
 pub static AgentPanel: Is = Record(&[must("panel", &Text(Others)), must("rows", &List(&PanelRow)), must("title", &Text(Others))]);
 pub static AgentProfileListReply: Is = Record(&[must("native", &List(&NativeRow)), must("profiles", &List(&ProfileRow)), must("templates", &List(&ProfileTemplate))]);
-pub static AgentRow: Is = Record(&[may("account", &Text(Others)), must("activity", &ActivityState), must("agent", &Ident("agent")), must("confinement", &Choice), may("context", &ContextUse), may("conversation", &Ident("conversation")), may("folder", &Text(Others)), must("harness", &Ident("")), may("last_message", &Text(Others)), may("model", &Text(Others)), may("muted", &Truth), may("parent", &Ident("agent")), must("placement", &Placement), must("role", &Choice), may("session", &Ident("session")), may("tab", &Ident("tab")), may("tasks", &List(&TaskRow)), may("thinking", &Text(Others)), may("title", &Text(Others))]);
+pub static AgentRow: Is = Record(&[may("account", &Text(Others)), must("activity", &ActivityState), must("agent", &Ident("agent")), must("confinement", &Choice), may("context", &ContextUse), may("conversation", &Ident("conversation")), may("folder", &Text(Others)), must("harness", &Ident("")), may("last_message", &Text(Others)), may("model", &Text(Others)), may("muted", &Truth), may("parent", &Ident("agent")), must("placement", &Placement), must("role", &Choice), may("session", &Ident("session")), may("stalled", &Moment), may("tab", &Ident("tab")), may("tasks", &List(&TaskRow)), may("thinking", &Text(Others)), may("title", &Text(Others))]);
 pub static AgentRuleListReply: Is = Record(&[must("rules", &List(&AgentRuleRow))]);
 pub static AgentRuleReply: Is = Record(&[must("pending", &Truth), must("rule", &Ident("rule"))]);
 pub static AgentRuleRow: Is = Record(&[must("by", &Caller), may("created", &Moment), must("harness", &Ident("")), may("install", &Text(Others)), may("min_version", &Text(Others)), must("pending", &Truth), must("row", &Text(Others)), must("rule", &Ident("rule")), may("runs_install", &Text(Others)), may("runs_update", &Text(Others)), must("status", &List(&StatusRule)), may("update", &Text(Others)), may("why", &Text(Others))]);
@@ -444,8 +445,8 @@ pub static ConversationSearchReply: Is = Record(&[must("hits", &List(&Ident("con
 pub static CountReply: Is = Record(&[must("count", &Number)]);
 pub static CurrentRun: Is = Record(&[may("agent", &Ident("agent")), may("output", &Text(Others)), may("progress", &Text(Others)), must("run", &Ident("run")), may("scheduled", &Moment), must("started", &Moment), must("turns", &Number)]);
 pub static Detail: Is = Kinds("kind", &[("quota", &QuotaDetail), ("room", &RoomDetail), ("present", &PresentDetail), ("choice", &ChoiceDetail), ("answered", &AnsweredDetail), ("held", &HeldDetail), ("app", &AppErrorDetail)]);
-pub static DocCloseReply: Is = Record(&[must("closed", &Truth)]);
-pub static DocCompareReply: Is = Record(&[must("text", &Streamed), must("with", &Choice)]);
+pub static DocCloseReply: Is = Record(&[must("closed", &Truth), may("why", &Text(Others))]);
+pub static DocCompareReply: Is = Record(&[must("rev", &Number), must("text", &Streamed), must("with", &Choice)]);
 pub static DocEditReply: Is = Record(&[must("rebased", &Truth), must("rev", &Number)]);
 pub static DocGit: Is = Record(&[must("added", &Number), must("modified", &Number), must("removed", &Number), must("tracked", &Truth)]);
 pub static DocImageReply: Is = Record(&[must("image", &Streamed), must("kind", &Choice)]);
@@ -475,7 +476,7 @@ pub static FileFindReply: Is = Record(&[must("loading", &Truth), must("more", &N
 pub static FileListReply: Is = Record(&[must("entries", &List(&FileEntry)), must("git_pending", &Truth), may("more", &Number), must("path", &Text(Others)), may("problem", &Text(Others))]);
 pub static FileShowReply: Is = Record(&[must("already_open", &Truth), must("path", &Text(Others)), must("session", &Ident("session")), must("shown_as", &Choice), must("tab", &Ident("tab"))]);
 pub static FileTrashReply: Is = Record(&[must("failed", &List(&PathProblem)), must("trashed", &List(&TrashedFile))]);
-pub static ForgetReply: Is = Record(&[must("change", &Ident("change")), must("note", &Ident("note")), may("still_in", &List(&Ident("conversation")))]);
+pub static ForgetReply: Is = Record(&[may("also", &List(&Ident(""))), must("change", &Ident("change")), must("note", &Ident("note")), may("still_in", &List(&Ident("conversation")))]);
 pub static GrantGroupRow: Is = Record(&[must("changes", &Number), must("grant", &Ident("grant")), must("group", &Ident("change")), must("last", &Moment), must("opened", &Moment), must("state", &Choice), must("target", &Text(Others))]);
 pub static GrantReply: Is = Record(&[must("grant", &Ident("grant"))]);
 pub static GrantRow: Is = Record(&[must("actions", &List(&Choice)), must("created", &Moment), may("ended", &Moment), must("grant", &Ident("grant")), must("harness", &Ident("")), may("last_used", &Moment), must("lasts", &Choice), must("profile", &Text(Others)), must("state", &Choice), must("targets", &List(&Text(Others)))]);
@@ -660,7 +661,7 @@ pub static TabRow: Is = Record(&[must("mark", &Choice), may("opened_by", &Ident(
 pub static TabShows: Is = Kinds("kind", &[("shell", &ShellTab), ("agent", &AgentTab), ("doc", &DocTab), ("changes", &ChangesTab), ("browser", &Record(&[may("agent", &Ident("agent")), may("asks", &PageAsks), may("can_go_back", &Truth), may("can_go_forward", &Truth), may("devtools", &Truth), may("doing", &Text(Others)), may("downloads", &List(&DownloadRow)), may("error", &Text(Others)), may("find", &PageFind), must("loading", &Truth), must("page", &Choice), must("per_cent_zoom", &Number), may("popup", &BlockedPopup), may("popups_blocked", &Number), must("private_page", &Truth), may("taken_over", &Truth), must("url", &Text(Others))])), ("app", &AppTab), ("atlas", &AtlasTab)]);
 pub static TaskNamed: Is = Record(&[must("name", &Text(Others)), must("task", &Ident("task"))]);
 pub static TaskNews: Is = Record(&[must("task", &TaskRow)]);
-pub static TaskRow: Is = Record(&[may("agent", &Ident("agent")), may("ended", &Moment), may("exit", &Exit), must("kind", &Choice), may("last_output", &Text(Others)), may("outcome", &Outcome), must("started", &Moment), must("task", &Ident("task")), must("title", &Text(Others))]);
+pub static TaskRow: Is = Record(&[may("agent", &Ident("agent")), may("ended", &Moment), may("exit", &Exit), must("kind", &Choice), may("last_output", &Text(Others)), may("outcome", &Outcome), may("stalled", &Moment), must("started", &Moment), must("task", &Ident("task")), must("title", &Text(Others))]);
 pub static TemplateChange: Is = Record(&[must("set", &Choice), must("tool", &Text(Others)), may("why_not", &Text(Others))]);
 pub static TemplateLink: Is = Record(&[must("applied", &List(&Text(Others))), must("applied_rev", &Number), must("blocked", &List(&Text(Others))), must("changes", &List(&TemplateChange)), must("overridden", &List(&Text(Others))), may("pinned_rev", &Number), must("place", &TemplatePlace), must("template", &Ident("template"))]);
 pub static TemplatePlace: Is = Record(&[may("chats", &Truth), may("project", &Ident("project"))]);

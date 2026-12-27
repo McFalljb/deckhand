@@ -64,6 +64,7 @@ pub fn a_core_that_nobody_needs_ends_after_ten_minutes_without_a_break() {
         ("text that isn't saved", text, |desk| {
             desk.does(|cx| docs::save(cx, DocId::here(1)).unwrap());
             desk.works("Save");
+            docs::proofs::copies_are_done(desk);
         }),
         ("a domain", of_a_domain, |desk| desk.does(|cx| cx.model.probe.unset("awake"))),
     ];

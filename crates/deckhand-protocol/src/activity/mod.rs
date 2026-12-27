@@ -619,6 +619,14 @@ impl Activity {
     pub fn stalled(&mut self, task: TaskId, computed: Wall, now: Wall, quiet_ms: u32) -> Option<Wall> {
         self.kept.tasks.stalled(task, computed, now, quiet_ms)
     }
+    /// Since when nothing was heard of a task of which that can be asked at all.
+    pub fn quiet_since(&self, task: TaskId) -> Option<Wall> {
+        self.kept.tasks.quiet_since(task)
+    }
+    /// Until when its tasks alone can be why nothing is heard of it. `None`: nobody knows, for another program does the work.
+    pub fn held_up_until(&self) -> Option<Wall> {
+        self.kept.tasks.held_up_until()
+    }
 
     /// What it is doing. If several fit, the first of the order at [`ActivityState`]. `children`: the agents that it started, that still
     /// run, and whose end will wake it, each by its line among its tasks.

@@ -215,7 +215,7 @@ impl Case {
             (About::Thing | About::App, _) if self.at > Reach::OwnSession => Control::Workspace,
             // (that Atlas alone gets there is W3-D's to say: §3.16 C goes by role)
             (About::Shared, Some(Capability::Memory)) if self.row().act.is_none() && self.at > Reach::LinkedProjects => Control::Deckhand,
-            (About::Shared, Some(Capability::Memory)) if self.row().act.is_some() && self.at > Reach::SameProject => Control::Deckhand,
+            (About::Shared | About::NewNote, Some(Capability::Memory)) if self.row().act.is_some() && self.at > Reach::SameProject => Control::Deckhand,
             // What else projects share is the user's outside its own.
             (About::Shared, Some(Capability::Git | Capability::Library)) if self.at > Reach::SameProject => Control::Workspace,
             _ => Control::OwnWork,
@@ -238,8 +238,11 @@ impl Case {
         self.is(self.of.area).min(given)
     }
     fn of_act(&self) -> Decision {
+        // ("Pin, move or forget notes": to save one with a pin is that, too)
+        let is_two = self.is == Is::NewNote { pinned: true };
         match self.act() {
             None => Decision::Allow,
+            Some(_) if is_two && self.of.act == Chosen::Alone && !self.is_unread() => Decision::Deny,
             Some(_) if self.of.from == From::LessAct => Decision::Deny,
             Some(_) => self.is(self.of.act),
         }
@@ -260,7 +263,7 @@ impl Case {
     }
     /// D19, and §3.16 B for a note that is there at every start: "asks the user, except on Free".
     fn asks_below_free(&self) -> bool {
-        (self.row().asks == Asks::UnlessFree || self.is == (Is::JobText { beyond_author: true })) && self.level() < Level::Free
+        (self.row().asks == Asks::UnlessFree || matches!(self.is, Is::JobText { beyond_author: true } | Is::NewNote { pinned: true })) && self.level() < Level::Free
     }
     /// What the user is asked about each time, whatever they chose.
     fn always_asks(&self) -> bool {
@@ -462,6 +465,7 @@ fn facts(about: About) -> Vec<(usize, Is)> {
         About::Job => vec![(0, Is::Job)],
         About::Thing => bits(2, |[started, taken_over, ..]| Is::Thing { started, taken_over }),
         About::Agent => bits(5, |[started, taken_over, muted, other_account, atlas]| Is::Agent { started, taken_over, muted, other_account, atlas }),
+        About::NewNote => bits(1, |[pinned, ..]| Is::NewNote { pinned }),
         About::LibraryItem => bits(1, |[granted, ..]| Is::LibraryItem { granted }),
         About::NewAgent => bits(3, |[beside, started, other_account, ..]| Is::NewAgent { beside, started, other_account }),
         About::Reload => bits(2, |[several, other_account, ..]| Is::Reload { several, other_account }),

@@ -295,8 +295,10 @@ impl Judge {
         let mut written = vec![];
         for (at, row) in &commit.changes {
             let Some(row) = row else { continue };
-            // (if others change it too, it is of one that this commit speaks of)
-            let whose = self.rows.get(at).into_iter().flatten().filter(|(n, nth)| self.book[*n].does[*nth].fits(row) && (is_said(*n) || !self.book[*n].does[*nth].is_shared()));
+            // (if others change it too, it is of one that this commit speaks of. Not of one that had been refused before: that is only said now, for
+            // the disk was full then)
+            let is_its = |n: usize| is_said(n) && self.book[n].refused().is_none();
+            let whose = self.rows.get(at).into_iter().flatten().filter(|(n, nth)| self.book[*n].does[*nth].fits(row) && (is_its(*n) || !self.book[*n].does[*nth].is_shared()));
             let Some((n, nth)) = whose.min_by_key(|(n, _)| (!is_said(*n), !self.book[*n].lives())).copied() else { continue };
             let asked = &self.book[n];
             if asked.has_made(nth) {

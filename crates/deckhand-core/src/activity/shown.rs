@@ -187,6 +187,7 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
         context: activity.context().cloned(),
         tasks: Some(works(see, agent, whole)),
         last_message: activity.last_words().filter(|_| is_told_all(see)).cloned(),
+        stalled: row.stalled,
     }))
 }
 /// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result. `whole`: with all

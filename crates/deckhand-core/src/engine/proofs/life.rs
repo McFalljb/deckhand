@@ -15,11 +15,7 @@ impl Step for Wake {
         Ok(Did {}.into())
     }
 }
-impl Unasked for Wake {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for Wake {}
 /// Two thousand that wait, twice.
 fn sleepers(d: &mut Desk) {
     d.does(|cx| (0..4 * limits::UNITS_PER_TURN_MAX).for_each(|n| cx.begin(on::word(Duration::from_secs(2)), Wake((n % 2) as u8)).unwrap()));

@@ -333,6 +333,9 @@ impl Drive for Disk {
         let credentials = &self.tree.borrow().credentials;
         credentials.is_credential(path) || credentials.is_secret_place(path)
     }
+    fn class(&self, path: &Path) -> SignIn {
+        self.tree.borrow().credentials.class(path)
+    }
     fn nonce(&mut self) -> String {
         format!("{:016x}", self.tree.borrow_mut().tick())
     }

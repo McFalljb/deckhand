@@ -2,7 +2,7 @@
 
 use super::{
     Kind,
-    read::{Reader, address, argument, block, cookie, fields, fragment, in_quotes, query, word},
+    read::{Reader, address, all_in, argument, block, cookie, fields, fragment, in_quotes, query, word},
 };
 use regex::bytes::{Regex, RegexBuilder};
 use std::sync::LazyLock;
@@ -58,6 +58,8 @@ pub(super) static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         Rule { is_one: is_no_flag, ..certain(&format!("(?i)(?:(--(?:no|print|show)-[a-z_-]+)|--(?:[a-z0-9]+[_-])*(?:{NAME}|bearer){NEXT})"), argument) },
         certain(&format!(r"(?i)(?:{NAME}|[?&][\w.%-]*{NAME}[\w.%-]*)=+"), word),
         Rule { is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(&format!(r#"(?i){NAME}\\*["'][ \t]*(?::|=>?){GAP}"#), in_quotes) },
+        // (a list or an object is the secret's as a whole, and what is left is still one)
+        Rule { is_one: |_, value| !WORDS.is_match(value.as_bytes()), ..certain(&format!(r#"(?i){NAME}\\*["'][ \t]*:{GAP}[\[{{]"#), all_in) },
         Rule { is_one: |before, value| before.ends_with(['"', '\'']) && !WORDS.is_match(value.as_bytes()), ..certain(r"(?i)passw(?:or)?d[ \t]*[:=]>?\s*", word) },
         certain(&format!(r#"(?i){NAME}["']?:[ \t]*[|>][0-9+-]*[ \t]*(?:#[^\n]*)?\r?\n"#), block),
         // (`ssh://git@…` and `git+https://git@…` name nobody's token)

@@ -1,0 +1,2 @@
+["note_0a1b2c3d",{"owner":{"project":"/w/site"},"text":"Use pnpm, not npm.","at":1766772000000,"by":{"source":"agent","agent":"agt_2","harness":"claude"},"error":"npm: command not found","chats":[{"conversation":"conv_a","sign_in":{"harness":"claude","folder":"/acc/own"},"owner":{"project":"/w/site"}},{"conversation":"conv_b","owner":"unknown"}],"pinned":true,"locked":true,"version":"chg_12"}]
+["note_1a2b3c4d",{"owner":"everyone","text":"Ask before a deploy.","at":1766772000000,"by":{"source":"user"},"version":"chg_9"}]

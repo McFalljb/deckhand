@@ -19,7 +19,7 @@ use super::{
     News,
     agents::{self, Did},
     fits::both_ends,
-    news, shown,
+    news, shown, stall,
 };
 use crate::{
     engine::{Cx, Handle, Outcome},
@@ -71,6 +71,7 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
     let mut seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };
     seen.conversation.iter_mut().filter_map(|it| it.permission_mode.as_mut()).for_each(line);
     let did = agents::hears(cx, agent, Report::Saw(seen.clone()))?;
+    stall::saw(cx, agent, &seen.facts);
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     cx.tell(News::Saw { agent, seen });
     Ok((did, if begins { put_together(cx.model, agent, TOLD_AT_START) } else { None }))

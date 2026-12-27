@@ -928,11 +928,7 @@ impl Step for Said {
         Ok(Done {}.into())
     }
 }
-impl Unasked for Said {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for Said {}
 
 #[test]
 fn a_launch_too_large_for_the_wire_fails_before_the_old_one_ends() {

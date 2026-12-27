@@ -767,7 +767,7 @@ fn an_agent_without_a_shell_can_do_all_that_help_tells_it_of() {
     let told = names(&helps(&mut desk, &mut agent, ""));
     let has = |name: &str| told.iter().any(|it| it.as_str() == name);
     let without = "state.get notice.list browser.read browser.click app.call app.screenshot comment.list file.show memory.search memory.note agent.list \
-        agent.inbox action_item.set agent.watch skill.list library.instructions help";
+        agent.inbox action_item.set action_item.withdraw agent.watch skill.list library.instructions help";
     assert_eq!(without.split_whitespace().filter(|name| !has(name)).collect::<Vec<_>>(), [""; 0]);
     // (another agent it may start: that one has what its harness gives it)
     assert_eq!(["app.open", "service.start", "job.run"].map(has), [false; 3]);

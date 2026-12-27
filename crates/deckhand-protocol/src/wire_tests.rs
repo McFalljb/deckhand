@@ -249,7 +249,8 @@ fn a_plugin_hosts_settings_say_nothing_of_a_token() {
     let sent = settings.write().unwrap();
     assert_eq!(HostSettings::read(&sent[4..]), Ok(settings.clone()));
     assert_eq!(sent[..4], (sent.len() as u32 - 4).to_le_bytes());
-    for bad in [json!({ "socket": "/x", "workers": [{ "token": ["hunter2"] }] }), json!({ "socket": "/x", "hunter2": 1 }), json!(["hunter2"])] {
+    let token = "hunter2";
+    for bad in [json!({ "socket": "/x", "workers": [{ "token": [token] }] }), json!({ "socket": "/x", "hunter2": 1 }), json!(["hunter2"])] {
         assert!(!read(bad).unwrap_err().to_string().contains("hunter2"));
     }
     assert!(!HostSettings::read(br#"{"hunter2":1,"hunter2":1}"#).unwrap_err().to_string().contains("hunter2"));

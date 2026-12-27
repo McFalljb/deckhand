@@ -485,6 +485,8 @@ pub(super) const fn of(command: CommandName) -> Offer {
         AgentCapabilities => gets!(Reads [HARNESS.may("every harness").placed()] "codex"),
         AgentRuleList => gets!(Reads [] ""),
         AgentReport | PanelSet | PanelRemove | CommentTake => Offer::Integration,
+        // (`ledger undo` does it, for a change of a note)
+        MemoryUndo => Offer::Integration,
          // (as in v1, `deckhand do` is the way)
          AgentRuleSet | AgentRuleRemove => Offer::Integration,
         ActionItemSet => gets!(Changes [

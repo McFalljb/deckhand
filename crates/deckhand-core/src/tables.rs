@@ -64,8 +64,8 @@ macro_rules! domains {
                 DUES.iter().filter_map(|(next, _)| next(self, now)).min()
             }
             pub(crate) fn keeps_awake(&self, now: Now) -> bool {
-                $( $(#[$m])* if self.$name.keeps_awake(now) { return true; } )*
-                self.engine.keeps_awake(now)
+                $( $(#[$m])* if <crate::$name::$state as Domain>::keeps_awake(self, now) { return true; } )*
+                <crate::engine::Own as Domain>::keeps_awake(self, now)
             }
             pub(crate) fn keeps_for(&self, client: ClientId) -> bool {
                 $( $(#[$m])* if self.$name.keeps_for(client) { return true; } )*
@@ -209,7 +209,7 @@ commands! {
     docs: DocOpen DocEdit DocSave DocReload DocKeep DocCompare DocUndo DocRedo DocClose DocRecover DocImage DocState;
     activity: AgentReport AgentStatus AgentList AgentWatch AgentUnwatch AskAnswer AskUser Wait;
     usage: UsageRefresh UsageSetSources;
-    memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
+    memory: MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemoryUndo MemorySql MemoryRebuild MemorySetEnabled MemorySetRetention
         MemoryLinkProjects ConversationSearch;
     library: SkillList SkillWrite SkillLint SkillGraduate SkillScope SkillTrust SkillVerify SkillRemove SkillPurge SkillRecordUse SkillAdopt AgentProfileList
         AgentProfileSet AgentProfileCreate AgentProfileClone AgentProfileRemove AgentProfileArchive AgentProfilePurge AgentProfileAdopt LibraryInstructions
@@ -259,6 +259,12 @@ pub(crate) const ABOVE_FOLDERS: &[&dyn workspace::Above] = &[
     &docs::InFolders,
     #[cfg(test)]
     &workspace::proofs::FirstReader,
+];
+
+/// Whoever has rules for what a file may say, and stands above `docs`. Each is asked before a document is saved.
+pub(crate) const RULES_FOR_FILES: &[&dyn docs::Rules] = &[
+    #[cfg(test)]
+    &docs::proofs::NoTabs,
 ];
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.

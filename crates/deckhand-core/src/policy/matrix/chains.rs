@@ -228,11 +228,12 @@ impl Tries {
         let is_new = |command: &CommandName| {
             let row = row(*command);
             let Agents::May { capability, .. } = row.agents else { return false };
-            matches!(row.about, About::Thing | About::Shared | About::NewAgent | About::JobText | About::Agent) && seen.insert((capability, row.act, row.about))
+            matches!(row.about, About::Thing | About::Shared | About::NewNote | About::NewAgent | About::JobText | About::Agent) && seen.insert((capability, row.act, row.about))
         };
         let is = |about| match about {
             About::Thing => Is::Thing { started: false, taken_over: false },
             About::Shared => Is::Shared,
+            About::NewNote => Is::NewNote { pinned: true },
             About::NewAgent => Is::NewAgent { beside: true, started: false, other_account: false },
             About::JobText => Is::JobText { beyond_author: true },
             _ => Is::Agent { started: false, taken_over: false, muted: false, other_account: false, atlas: false },

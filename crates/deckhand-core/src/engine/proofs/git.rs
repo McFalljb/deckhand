@@ -225,11 +225,7 @@ impl Step for IsMade {
         Ok(Done {}.into())
     }
 }
-impl Unasked for IsMade {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for IsMade {}
 #[derive(Debug, Clone, PartialEq)]
 struct IsTakenBack;
 impl Step for IsTakenBack {
@@ -241,11 +237,7 @@ impl Step for IsTakenBack {
         Ok(Done {}.into())
     }
 }
-impl Unasked for IsTakenBack {
-    fn still(&self, _: &Cx<'_>) -> bool {
-        true
-    }
-}
+impl Unasked for IsTakenBack {}
 
 const HEAD: &str = "/w/r: rev-parse --verify -q HEAD";
 const NEW_BRANCH: &str = "/w/r: branch -- task c0";

@@ -1151,8 +1151,8 @@ fn hex(bytes: &[u8]) -> String {
 
 impl Domain for Own {
     /// (A client that only can come back isn't there.)
-    fn keeps_awake(&self, _: Now) -> bool {
-        self.links().next().is_some()
+    fn keeps_awake(model: &Model, _: Now) -> bool {
+        model.engine.links().next().is_some()
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
         let its = &model.engine;

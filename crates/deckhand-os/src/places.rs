@@ -239,6 +239,20 @@ pub fn store(data: &Path) -> PathBuf {
     data_v2(data).join("core.db")
 }
 
+/// `<data>/v2` is Deckhand's own, and there are texts of the user in it. If others can enter it, now they can't any more. Says whether that was
+/// so. Whoever starts a core asks for it, with [`Cores::make`] before.
+pub fn close_to_others(data: &Path) -> Result<bool, String> {
+    let v2 = data_v2(data);
+    let bad = |e: io::Error| format!("others can enter {}, and that can't be changed: {e}", v2.display());
+    // (this very folder, whatever has its name by then)
+    let folder = open_ours(&v2, ANYTHING)?.ok_or_else(|| format!("{} is gone", v2.display()))?;
+    let is_open = folder.metadata().map_err(bad)?.mode() & ENTER.0 != 0;
+    if is_open {
+        folder.set_permissions(std::fs::Permissions::from_mode(0o700)).map_err(bad)?;
+    }
+    Ok(is_open)
+}
+
 // ---- the installed cores
 
 pub const CORE: &str = "deckhand-core-serve";

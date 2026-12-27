@@ -868,7 +868,7 @@ Memory tells the next agent **what happened here**: what was said, decided, trie
 | An agent in a project | Chats, notes and timelines of its project and of projects linked directly to it; notes for everyone; notes of a folder that holds its project. **From a linked project's chats only what was said, never tool output,** as in v1 | Notes of its own project that aren't locked, and its own project's timeline |
 | Atlas | Everything on this machine | Everything that isn't locked |
 | The user, in the window | Everything | Everything, locks included |
-| A paired browser, or the user of a paired machine | Notes and skills of which somebody knows whose they are. Of chats what is said, with the accounts that the user has chosen, **never tool output,** as in v1 | Such notes, if they aren't locked, as its permissions allow |
+| A paired browser, or the user of a paired machine | Notes and skills of which somebody knows whose they are. Of chats what is said, with the accounts that the user has chosen, **never tool output,** as in v1 | Such notes, if they aren't locked, as its permissions allow. It can neither pin a note nor undo a change: that takes this machine's window |
 | A job's agent | As an agent of the job's project. Without a project: notes and skills for everyone | The same, but nothing if it is read-only |
 | A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes and skills for everyone | Nothing |
 
@@ -1158,7 +1158,7 @@ Line counts are v1 production lines at v0.32.0. They add up to all of `src/core`
 | Commands, wire, socket | 15,725 | `engine`; `deckhand-protocol`; serve | W1-A, W2-A, W2-D | Confirmations, tokens, event replay |
 | Persistence, files | 4,438 | `deckhand-files` | W1-C | Atomic 0600 writes, corrupt files moved aside |
 | Projects, files, git | 9,918 | `workspace` | W3-A | Stage, hunk, commit, worktrees, Dry Docks, Trash and restore |
-| Documents | 2,574 | `docs`, `viewer`; `deckhand-syntax` | W3-A | Revisioned edits, undo, crash journal, **symbol outline**. Text that was typed, deleted and brought back can be undone (v1 left it). Only the user gives up unsaved text, or whoever wrote all of it (in v1 any agent could) |
+| Documents | 2,574 | `docs`, `viewer`; `deckhand-syntax` | W3-A | Revisioned edits, undo, **symbol outline**, and a crash journal: what was typed two seconds ago is there after a crash, a power cut, an update or *Quit*, nothing is written over a version that nobody saw, and a copy is as secret as its file was when it was made, for as long as it lies there. Text that was typed, deleted and brought back can be undone (v1 left it). Only the user gives up unsaved text, or whoever wrote all of it (in v1 any agent could) |
 | Sessions, tabs, panes | 5,230 | `sessions` | W3-B | Split trees, lazy restore, titles, needing-you order |
 | Settings of no other domain | – | `settings` | W2-A | Text size, motion, folders, the setup screen. (Its lines are counted in the first two rows) |
 | Notifications | 776 | `sessions` | W3-B | Per-group policy, bursts |

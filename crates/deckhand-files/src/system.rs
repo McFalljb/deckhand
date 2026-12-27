@@ -84,9 +84,7 @@ impl System {
         let sign_in = match kind {
             _ if is_sign_in => SignIn::Is,
             Kind::Folder if self.credentials.is_above_one(path) => SignIn::Holds,
-            _ if self.credentials.is_private(path) => SignIn::Private,
-            _ if self.credentials.is_an_agents(path) => SignIn::Agents,
-            _ => SignIn::No,
+            _ => self.credentials.class_of_no_sign_in(path),
         };
         Thing {
             id: at.id,
@@ -407,6 +405,9 @@ impl Drive for System {
 
     fn is_secret(&self, path: &Path) -> bool {
         self.credentials.is_credential(path) || self.credentials.is_secret_place(path)
+    }
+    fn class(&self, path: &Path) -> SignIn {
+        self.credentials.class(path)
     }
     fn nonce(&mut self) -> String {
         nonce()

@@ -38,6 +38,11 @@ impl<D: Drive, G: Gate> Acts<D, G> {
     /// Makes this where nothing is. Its folder has to be there. A text is on the disk before its name is, and this waits once until
     /// both are. (Some disks can't promise that. Only [`crate::save`] says so.)
     pub fn make(&mut self, at: &Path, what: &New<'_>) -> Done<Thing> {
+        self.make_kept(at, what).map(|(is, _)| is)
+    }
+    /// The same for whoever lets go of an older copy then, and has to know whether the drive has this one: an error with it says that the
+    /// drive failed. It has its name, and stays.
+    pub fn make_kept(&mut self, at: &Path, what: &New<'_>) -> Done<(Thing, Result<(), Hitch>)> {
         self.act(|it| {
             let (folder, name) = it.above_new(at)?;
             it.is_free((&folder, name))?;
@@ -48,11 +53,8 @@ impl<D: Drive, G: Gate> Acts<D, G> {
                 it.rename(&is, new, (&folder, name), at)
             });
             let is = done.map_err(|not| it.discard(new, Path::new(""), &made, not))?;
-            if what.has_text() {
-                // (it has its name, and stays)
-                let _ = it.drive.sync(Open::Folder(&folder), Sync::Kept);
-            }
-            Ok(is)
+            let kept = if what.has_text() { if_it_can(it.drive.sync(Open::Folder(&folder), Sync::Kept)) } else { Ok(()) };
+            Ok((is, kept))
         })
     }
     fn make_all<'a>(&mut self, new: At<'_, D::Folder>, what: &New<'a>, made: &mut Made<'a>) -> Result<Thing, Hitch> {

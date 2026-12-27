@@ -24,6 +24,8 @@ state! {
         starts: Kept<ChildKey, Start> = "starts",
     }
 }
+#[allow(dead_code, reason = "it tells nothing")]
+pub enum News {}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Start {
     pub how: How,

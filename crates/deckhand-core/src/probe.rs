@@ -49,6 +49,7 @@ state! {
     /// It hears the domains for the scripts, and what they own is in `Probe`.
     pub struct Owners {}
 }
+pub enum News {}
 impl Domain for Owners {
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
         if let Some(news) = news.of::<terminal::News>() {

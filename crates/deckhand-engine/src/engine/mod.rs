@@ -75,7 +75,7 @@ use events::{About, Events};
 use gate::Whose;
 use io::{Effect, Found, FromHolder, Lasts, Mark, OnChannel, Peer, Pool, Sent};
 use life::{At, Goes, Leaves, Life, Living};
-use links::{Client, Clients, Link};
+use links::{Client, Clients, Link, News};
 use requests::{Asked, End, Known, LetGo, Question, Record, begin_run, half_done};
 use tokens::Token;
 

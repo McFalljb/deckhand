@@ -43,7 +43,7 @@ use super::{
     requests::Asked,
 };
 use crate::{
-    model::{Model, News, place::Place},
+    model::{IsNews, Model, News, place::Place},
     views::See,
 };
 
@@ -362,7 +362,7 @@ impl Cx<'_> {
         self.io.runs(process)
     }
     /// To the domains that use this one: each hears it in this turn, after the handler.
-    pub fn tell(&mut self, news: impl Any) {
+    pub fn tell(&mut self, news: impl IsNews) {
         self.turn.news.push_back(News::new(news));
     }
     /// An event, for whoever listens. Say it before you take away what it is about: whose that was is noted here.

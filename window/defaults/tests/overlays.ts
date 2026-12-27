@@ -1,6 +1,5 @@
 // The overlays (panels/overlays) on the test core that all panels have (core.ts: Deckhand's own engine): what the core shows
-// at first, and what a test presses. A `deckhand-ui` that writes down what it is told; layers close as the window's do. What
-// machines.js still sends goes to the old core: `old` has it.
+// at first, and what a test presses. A `deckhand-ui` that writes down what it is told; layers close as the window's do.
 //
 // Not a test file itself.
 
@@ -60,7 +59,7 @@ function state(kind: string, args: any[]) {
     self.set_dirty = (dirty: boolean) => void (self.dirty = dirty);
     self.leave = (committed = false) => {
       self.shown = self.dirty = false;
-      last(named("FormModal", self)[0], "on_close")?.(committed, cx);
+      last(named("FormModal", self)[0] ?? named("ConfirmModal", self)[0], "on_close")?.(committed, cx);
     };
     // with all that is over it, and not while one of those holds a draft: the user is asked about that
     self.close = () => {
@@ -125,8 +124,8 @@ export let core: Rig["core"];
 export let store: Rig["store"];
 export let view: any;
 let shown: { [view: string]: any } = {};
-/** What was sent, in order, what was asked of the old core, what the window was to do, and what it said. */
-export let sent: any[] = [], old: any[] = [], ran: string[] = [], toasts: any[][] = [], copied: string[] = [];
+/** What was sent, in order, what the window was to do, and what it said. */
+export let sent: any[] = [], ran: string[] = [], toasts: any[][] = [], copied: string[] = [];
 /** What the window looked up in the files, and what it is told: `null` is its end. */
 export let looks: { request: any; stopped: boolean; say: (said: any) => void }[] = [];
 /** How often a change drew it again. */
@@ -149,7 +148,6 @@ function look(request: any) {
   return { next: () => new Promise((done) => (one.stopped ? done(null) : told.length ? done(told.shift()) : heard.push(done))), stop: () => void (one.stopped = true) }; // (the window ends it later: `say(null)`)
 }
 function asks(request: any) {
-  if (!request.type.includes(".")) return old.push(request), Promise.resolve({ ok: true });
   sent.push(request);
   return rig.deckhand.command(request);
 }
@@ -187,9 +185,10 @@ export async function settle() {
   if (failed.length > 0) throw failed.shift();
   view.render(cx);
 }
+/** A new window. A view that is `undefined` was not read yet. */
 export async function start(uiFields: object = {}, views: { [view: string]: any } = {}) {
-  [sent, old, ran, toasts, copied, looks, layers, failed, redraws, own.folder] = [[], [], [], [], [], [], [], [], 0, null];
-  shown = Object.fromEntries(Object.entries({ ...SEEN, ...views }).map(([name, value]) => [name, JSON.parse(JSON.stringify({ ...(SEEN as any)[name], ...value }))]));
+  [sent, ran, toasts, copied, looks, layers, failed, redraws, own.folder] = [[], [], [], [], [], [], [], 0, null];
+  shown = Object.fromEntries(Object.entries({ ...SEEN, ...views }).filter(([, value]) => value !== undefined).map(([name, value]) => [name, JSON.parse(JSON.stringify({ ...(SEEN as any)[name], ...value }))]));
   rig = await standIn({ views: shown as Views });
   ({ core, store } = rig);
   core.on("view.focus", ({ widget }) => (focus(widget), {}));

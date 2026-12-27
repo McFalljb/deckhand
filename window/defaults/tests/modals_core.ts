@@ -1,7 +1,6 @@
 // The dialogs over the work (panels/modals) on the test core that all panels have (core.ts: Deckhand's own engine): what the
 // core shows at first, and what a test presses. A `deckhand-ui` that writes down what it is told, refuses what the window
-// refuses, and closes its layers as that does: `on_close` comes after the handler that closed one. The machines' dialog is
-// still on the old core (modals.ts): what it sends is in `old`.
+// refuses, and closes its layers as that does: `on_close` comes after the handler that closed one.
 //
 // Not a test file itself.
 
@@ -169,8 +168,8 @@ export let core: Rig["core"];
 export let store: Rig["store"];
 export let panel: any;
 let shown: Seen = {};
-/** What was sent, in order; what was asked of the old core; what the window was to do; and what it said. */
-export let sent: any[] = [], old: any[] = [], ran: string[] = [], toasts: string[] = [];
+/** What was sent, in order; what the window was to do; and what it said. */
+export let sent: any[] = [], ran: string[] = [], toasts: string[] = [];
 /** How often a change drew the panel again. */
 export let redraws = 0;
 export let timers: (() => void)[] = [];
@@ -191,7 +190,6 @@ const deckhand = {
   setUi,
   get store() { return rig.store; },
   command(request: any) {
-    if (!request.type.includes(".")) return old.push(request), Promise.resolve({ ok: true });
     sent.push(request);
     return rig.deckhand.command(request);
   },
@@ -241,7 +239,7 @@ export async function settled() {
 
 /** A new window, on a core with these views. `null`: it said nothing yet. */
 export async function show(edit: ((views: Seen) => void) | null = () => {}, ui: object = {}) {
-  [sent, old, ran, toasts, timers, failed, redraws, own.folder] = [[], [], [], [], [], [], 0, null];
+  [sent, ran, toasts, timers, failed, redraws, own.folder] = [[], [], [], [], [], 0, null];
   shown = edit ? plain(SEEN) : {};
   edit?.(shown);
   shown = plain(shown);

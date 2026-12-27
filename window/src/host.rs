@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use deckhand_core_client::env::Env;
 use deckhand_kit::{ActionSpec, KitThemeExt as _};
@@ -27,6 +28,8 @@ use crate::surfaces::{CommitFile, CoreLink, Surfaces, SurfacesEvent};
 const ID_PREFIX: &str = "script:";
 /// TERM_TEXT_MIN and TERM_TEXT_MAX (src/core/term_text_core.odin).
 const TEXT_PT: std::ops::RangeInclusive<u64> = 9..=28;
+/// How long a secret stays on the clipboard.
+const SECRET_FOR: Duration = Duration::from_secs(60);
 const NOT_CONNECTED: &str = r#"{"ok":false,"error":"Deckhand is not connected to its background core"}"#;
 
 pub struct Host {
@@ -268,6 +271,18 @@ impl HostApi for Host {
     fn copy_files(&self, paths: Vec<String>, cx: &mut App) {
         let app = self.app.borrow().clone();
         cx.defer(move |cx| drop(app.update(cx, |app, cx| app.machine().clipboard_set_files(&paths, cx))));
+    }
+
+    fn copy_secret(&self, text: String, cx: &mut App) {
+        let app = self.app.borrow().clone();
+        cx.defer(move |cx| {
+            let Ok(Some(count)) = app.update(cx, |app, cx| app.machine().clipboard_secret(&text, cx)) else { return };
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(SECRET_FOR).await;
+                let _ = app.update(cx, |app, _| app.machine().clipboard_clear_if(count));
+            })
+            .detach();
+        });
     }
 
     fn copied_files(&self, heard: Copied, cx: &mut App) {

@@ -108,6 +108,8 @@ ALLOWED: dict[str, str] = {
     "grant_pause": "grant.pause.",
     "grant_resume": "grant.resume.",
     "grant_revoke": "grant.revoke.",
+    "web_pair": "web.pair.",
+    "web_revoke": "web.revoke.",
     "grant_undo_group": "grant.undo_group.",
     "harness_overlay_approve": "agent.rule.approve.",
     "harness_overlay_remove": "agent.rule.reject, and agent.rule.remove.",

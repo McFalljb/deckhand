@@ -21,7 +21,7 @@ import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { gathered, library, libraryRail, locate, projectTools, spread } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, described, elsewhere, focusOf, focused, held, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
+  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, able, described, elsewhere, focusOf, focused, held, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
@@ -199,6 +199,7 @@ export default class Settings extends View {
     /** The code shown to pair a browser, `{ code, address, ends, known }`, or `{ over }`: why it is gone. */
     this.pairing = null;
     this.clock = undefined; // counts it down
+    this.codeGen = 0; // of those hidden by hand: one asked for before that is not shown
     /** The rules for the harnesses' setup, as last read. @type {(Partial<import("../../lib/protocol.gen.js").AgentRuleListReply> & { error?: string }) | null} */
     this.rules = null;
     /** The tools of the project that Project Settings shows, as last read. @type {(Partial<import("../../lib/protocol.gen.js").ToolsReply> & { project: string, error?: string }) | null} */
@@ -475,14 +476,15 @@ export default class Settings extends View {
     this.up = false;
     this.openGen += 1;
     this.formGen += 1;
+    this.clock?.cancel();
+    Object.assign(this, { pairing: null, clock: undefined }); // (now: opened again at once, `closed` is left out)
     return true;
   }
 
   /** It is closed: say so to whoever had it open. */
   closed() {
     this.ended();
-    this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
+    Object.assign(this, { access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
     this.projectSearch.set_value("");
     this.finder.set_value("");
@@ -529,7 +531,7 @@ export default class Settings extends View {
     if (!place) return;
     const { page, tab } = place;
     // the way to a project's settings is by its files, which nobody looked for: the page is shown from its top
-    Object.assign(this, { page, sought: ["project_files", "library", "project_tools"].includes(target) ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0, ruled: "" });
+    Object.assign(this, { page, sought: ["project_files", "library", "project_tools"].includes(target) ? "" : target, unfolded: "", pages: {}, visits: this.visits + 1, picked: 0, ruled: "", pairing: null });
     if (page === "harnesses" && tab) this.harness = String(tab);
     else if (tab !== undefined) this.tab = tab;
     else if (page === "project_tools") this.tab = 0;
@@ -557,7 +559,7 @@ export default class Settings extends View {
   }
 
   show(page, cx) {
-    Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1, ruled: "" });
+    Object.assign(this, { page, unfolded: "", sought: "", pages: {}, visits: this.visits + 1, ruled: "", pairing: null });
     const s = store.getState();
     this.sync(s);
     if (page === "tools") this.offerScopes(s);
@@ -574,7 +576,7 @@ export default class Settings extends View {
 
   /** Shows another part of the page. */
   turn(cx, part) {
-    Object.assign(this, { ...part, unfolded: "", sought: "", pages: {}, verified: null, visits: this.visits + 1 });
+    Object.assign(this, { ...part, unfolded: "", sought: "", pages: {}, verified: null, visits: this.visits + 1, pairing: null });
     this.refresh();
     cx.notify();
   }
@@ -808,6 +810,7 @@ export default class Settings extends View {
   /** Shows a code for as long as the core takes it. */
   pair(cx, { code, address, until }) {
     this.set(cx, { pairing: { code, address, ends: until, known: (this.views.settings?.web.browsers ?? []).map(({ device }) => device) } });
+    this.paired(); // (it may be over before it is here)
     this.tick();
   }
 
@@ -825,12 +828,13 @@ export default class Settings extends View {
     this.cx.notify();
   }
 
-  /** Drops the code once it was used, or web access is off: nobody can pair with it then. */
+  /** Drops the code once it was used, or web access is off, or the core has another or none (`web.pairing`): nobody can pair with it then. */
   paired() {
     const web = this.views.settings?.web;
     const added = web?.browsers.find(({ device }) => !this.pairing.known.includes(device));
     if (added) this.pairing = { over: `${added.name || "A browser"} is paired. The code cannot be used again.` };
     else if (web && !(web.on && web.listening)) this.pairing = { over: "Web access is off, so the code no longer works." };
+    else if (web?.pairing !== this.pairing.ends) this.pairing = { over: "The code no longer works. Show a new one." };
   }
 
   // ---- the form and the question ----
@@ -961,7 +965,7 @@ export default class Settings extends View {
         ConfirmModal.new(this.sure, question.title, question.message)
           .confirm_label(question.label)
           .danger()
-          .on_confirm((cx) => void (held(this) || this.do(cx, question.command, question.then))),
+          .on_confirm((cx) => void ([question.command].flat().every(({ type }) => able(this, type)) && this.do(cx, question.command, question.then))),
     ].filter(Boolean);
   }
 

@@ -445,6 +445,7 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
         });
         return module
             .function("pick_folder", move |_| Err(HostError::new(format!("the mod {asks} may not ask for a folder"))))
+            .function("copy_secret", |_| Err(HostError::new("a mod may not write the clipboard")))
             .function("toast", move |_| Err(HostError::new(format!("the mod {id} may not show a message as the window"))))
             .function("perf_snapshot", move |_| Err(HostError::new(format!("the mod {own} may not see how long the window takes"))));
     }
@@ -467,6 +468,13 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
     let module = module.function("copy_files", move |args| {
         let (paths, api) = (paths_of(args.string(0)?)?, to.api.clone());
         later(move |cx| api.copy_files(paths, cx))?;
+        Ok(HostValue::Null)
+    });
+    let to = link.clone();
+    let module = module.function("copy_secret", move |args| {
+        by_hand("copySecret()")?;
+        let (text, api) = (args.string(0)?.to_string(), to.api.clone());
+        later(move |cx| api.copy_secret(text, cx))?;
         Ok(HostValue::Null)
     });
     let to = link.clone();

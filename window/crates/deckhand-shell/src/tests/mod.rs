@@ -33,6 +33,7 @@ struct FakeWindow {
     mounted: RefCell<Vec<SurfaceMount>>,
     choosers: RefCell<Vec<Chosen>>,
     copied: RefCell<Vec<String>>,
+    secrets: RefCell<Vec<String>>,
     looks: RefCell<Vec<(Value, Finds)>>,
     replaces: RefCell<Vec<Value>>,
     gits: RefCell<Vec<(Value, Finds)>>,
@@ -60,6 +61,10 @@ impl HostApi for FakeWindow {
 
     fn copy_files(&self, paths: Vec<String>, _: &mut App) {
         *self.copied.borrow_mut() = paths;
+    }
+
+    fn copy_secret(&self, text: String, _: &mut App) {
+        self.secrets.borrow_mut().push(text);
     }
 
     fn copied_files(&self, heard: Copied, _: &mut App) {
@@ -564,6 +569,26 @@ fn a_mod_asks_for_no_folder() {
     rig.settle();
     assert!(rig.pane("tidy", "main").contains("the mod tidy may not ask for a folder"), "{}", rig.pane("tidy", "main"));
     assert_eq!(rig.host.choosers.borrow().len(), 0);
+}
+
+#[test]
+fn a_secret_is_copied_as_the_user_clicks_and_never_by_a_mod() {
+    let init = "this.said = []; this.ask = (when) => { try { deckhand.copySecret(when); this.said.push(`${when} done`); } catch (e) { this.said.push(`${when} ${e}`); } cx.notify(); }; this.ask('init'); cx.timer.after(20, () => this.ask('timer'));";
+    let body = "div().id('all').size_full().on_click(() => { this.ask('click'); Promise.resolve().then(() => this.ask('later')); }).child(text(this.said.join()))";
+    let source = panel(init, body);
+    let clicked = |rig: &mut Rig| {
+        rig.cx.advance_clock(std::time::Duration::from_millis(100));
+        rig.settle();
+        rig.press(600., 400.);
+        rig.settle();
+        rig.host.secrets.take()
+    };
+    let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);
+    assert_eq!(clicked(&mut rig), ["click"], "{}", rig.tree("own"));
+    let mut rig = Rig::new(&in_slot("own", "work", &panel("", "deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' })")), &[]);
+    rig.mods(json!([a_mod("tidy", "h", &[("main.js", &source)])]));
+    assert_eq!(clicked(&mut rig), [""; 0]);
+    assert!(rig.pane("tidy", "main").contains("a mod may not write the clipboard"), "{}", rig.pane("tidy", "main"));
 }
 
 /// What is asked of the files comes bit by bit, ends, and is let go of by whoever asked.

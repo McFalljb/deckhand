@@ -9,10 +9,10 @@ import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { harnessIcon } from "../../lib/words.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
-import { send as sendOld } from "../sidebar/act.js";
-import { Prompt } from "../sidebar/dialogs.js";
+import { Ask, may } from "../modals/parts.js";
+import { follow } from "../sidebar/act.js";
 import { Find } from "./find.js";
-import { machineRows } from "./machines.js";
+import { machineRows, repair, repairable } from "./machines.js";
 import {
   BROWSE, CHATS, OPENS, TABS, canTell, defaultHarness, folderItems, hostSession, installed, isOffline, isTab, jump, launch, machineOf, opensFor, paletteItems, projectsOf, recentFolders, startsIn, versionsOf, went, whyNot,
 } from "./model.js";
@@ -59,10 +59,22 @@ export default class Overlays extends View {
     this.cx = cx; // good across an `await`, which a handler's is not
 
     this.find = new Find(send);
-    this.asking = new Prompt(); // what a machine's row asks for
+    this.asking = new Ask(); // what a machine's row asks for
     this.sure = OverlayState.new("modal");
     /** What `sure` asks, and what is done at the yes. @type {{ title: string, message: string, yes: string, act: () => void } | null} */
     this.question = null;
+    /** The machine it asks about instead, to pair it again: by how that is while it asks (`questionNow`). @type {import("./machines.js").MachineRow["machine"] | ""} */
+    this.repairing = "";
+    const canRepair = (s, id) => {
+      const one = repairable(s.views, id);
+      return one && may({ offline: isOffline(s.ui), actions: s.views.actions }, "machine.repair") ? one : null;
+    };
+    this.canRepair = canRepair;
+    follow((s) => (this.repairing && !canRepair(s, this.repairing) ? Symbol() : null), (gone) => {
+      if (!gone) return;
+      this.repairing = "";
+      this.sure.dismiss();
+    });
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -254,7 +266,8 @@ export default class Overlays extends View {
     if (id === "jobs_stop_all" || id === "claude_held_drop") return this.askFirst(id, front);
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
-    if (machine?.command) return void sendOld(machine.command); // (until S7: machines.js is on the old core)
+    if (machine?.command) return void (await send(machine.command));
+    if (machine?.repair) return this.askRepair(machine.repair);
     const to = jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
@@ -276,6 +289,24 @@ export default class Overlays extends View {
       this.question = { title: "Drop the waiting messages?", message: "Every message that waits for Claude in this tab will be dropped, and not sent.", yes: "Drop messages", act: () => void send({ type: "agent.held", agent, action: "drop_all", revision }) };
     }
     this.sure.open();
+  }
+
+  /** Asks before a machine is trusted by another key. @param {import("./machines.js").MachineRow["machine"]} machine */
+  askRepair(machine) {
+    this.repairing = machine;
+    this.sure.open();
+  }
+
+  /** What `sure` asks now. */
+  questionNow() {
+    if (!this.repairing) return this.question;
+    const one = this.canRepair(store.getState(), this.repairing);
+    if (!one) return null;
+    const { command, ...question } = repair(one);
+    const act = () => {
+      if (this.canRepair(store.getState(), one.machine)) void send(command);
+    };
+    return { ...question, act };
   }
 
   /** Shows a project's files, or a folder's that is no project, in the IDE. */
@@ -600,9 +631,10 @@ export default class Overlays extends View {
       )
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
       .child(this.asking.draw());
-    if (this.question) {
-      const { title, message, yes, act } = this.question;
-      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(act));
+    const question = this.questionNow();
+    if (question) {
+      const { title, message, yes, act } = question;
+      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(act).on_close(() => void (this.repairing = "")));
     }
     return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }

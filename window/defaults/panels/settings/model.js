@@ -387,10 +387,13 @@ export const targetOf = (s) => (focused(s) ? WIDGETS[widgetOf(s)] || focusOf(s).
  * said how its link is, there are no views either.)
  * @param {{ ui?: { readonly [field: string]: unknown }, views: Views }} s
  */
-export const viewsOf = ({ ui, views: { settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage } }) => ({ offline: (/** @type {{ state: string } | undefined} */ (ui?.core)?.state ?? "connected") !== "connected", settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage });
+export const viewsOf = ({ ui, views: { settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage, workspaces, plugins, actions } }) => ({ offline: (/** @type {{ state: string } | undefined} */ (ui?.core)?.state ?? "connected") !== "connected", settings, status, jobs, atlas, navigation, desk, tools, projects, start, usage, workspaces, plugins, actions });
 
 /** Whether nothing may be changed now: there is no link, or a change is under way and what is shown may be from before it. @param {{ views: { offline?: boolean }, sending: number }} v */
 export const held = (v) => v.views.offline === true || v.sending > 0;
+
+/** Whether this may be sent now: nothing is held, and the core takes it from this window. @param {{ views: { offline?: boolean, actions?: Views["actions"] }, sending: number }} v @param {string} type */
+export const able = (v, type) => !held(v) && (v.views.actions?.can.includes(type) ?? true);
 
 /** The project of the session on screen; without one, the one that is chosen. @param {{ views: Views }} s */
 export const projectOnScreen = ({ views: { desk, sessions } }) => (desk?.session ? sessions?.[desk.session]?.project : desk?.project);

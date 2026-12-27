@@ -4,12 +4,11 @@ import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT, STATES } from "./load";
 import {
-  agent, at, BOX, button, cards, change, checkout, click, conversation, core, cx, draw, escape, flags, focus, FOCUS, forget, groupOf, ICONS, LATER, messageTo, MINI, Modals, named, nothings, NOW, OFF, old, ON, open, opened, own, PAGES, panel, pick,
+  agent, at, BOX, button, cards, change, checkout, click, conversation, core, cx, draw, escape, flags, focus, FOCUS, forget, groupOf, ICONS, LATER, messageTo, MINI, Modals, named, nothings, NOW, OFF, ON, open, opened, own, PAGES, panel, pick,
   press, pressable, ran, read, redraws, refusalOf, refuse, rows, sent, session, sessionRefusal, settled, setUi, show, spanOf, store, submit, tab, takersOf, texts, toasts, top, TREE, until, WIDTHS,
 } from "./modals_core";
 
 const TITLES = [["projects", "Projects"], ["chats", "Chats"], ["machines", "Machines"], ["fleet", "Fleet"], ["usage", "Usage"], ["notifications", "Notifications"]];
-const OWN = TITLES.filter(([name]) => name !== "machines"); // what is on this core
 /** The same of each dialog, and a failure says of which. */
 const every = (dialogs: string[][], check: (name: string, title: string) => Promise<void>) => async () => {
   for (const [name, title] of dialogs) {
@@ -28,8 +27,7 @@ test("the panel is over the work, before the pages that cover it, and its script
     const source = read(`panels/modals/${file}`);
     expect([file, lint(source, file)]).toEqual([file, []]);
     expect([file, source.includes("kit-lint-allow"), /\.close\(\)/.test(source)]).toEqual([file, false, false]);
-    // the machines' alone is still on the old core
-    expect([file, /type: "\w+"/.test(source.replaceAll('type: "ui"', ""))]).toEqual([file, file === "machines.js"]);
+    expect([file, /type: "\w+"/.test(source.replaceAll('type: "ui"', ""))]).toEqual([file, false]); // (the old core's)
   }
 });
 
@@ -133,7 +131,7 @@ test("no two controls share an id, no two a state, and every icon is in the wind
 }));
 
 // (the core of the tests refuses what the protocol doesn't have, and `settled` fails then)
-test("whatever is pressed answers with nothing, and asks the core only for what it knows", every(OWN, async (name, title) => {
+test("whatever is pressed answers with nothing, and asks the core only for what it knows", every(TITLES, async (name, title) => {
   await opened(name);
   const count = draw().filter(pressable).length;
   expect(count).toBeGreaterThan(1);
@@ -147,10 +145,9 @@ test("whatever is pressed answers with nothing, and asks the core only for what 
   for (const { args } of named("SegmentedControl")) for (let i = 0; i < args[1].length; i++) await pick(args[0], i);
   await opened(name);
   if (last(top(), "on_submit") && last(top(), "submit_disabled") !== true) await submit(); // Enter
-  expect(old).toEqual([]);
 }));
 
-test("before the core said anything it says that, claims no emptiness and has nothing to press but the way out", every(OWN, async (name, title) => {
+test("before the core said anything it says that, claims no emptiness and has nothing to press but the way out", every(TITLES, async (name, title) => {
   await opened(name, null);
   expect(nothings()).toEqual(["Not read yet"]);
   const ways = draw().filter(pressable).map((one) => one.args[0] ?? last(one, "label"));
@@ -158,7 +155,7 @@ test("before the core said anything it says that, claims no emptiness and has no
   expect([rows().filter((label) => label !== "Add project…"), sent]).toEqual([[], []]);
 }));
 
-test("without a link it shows what it last had, says so, and nothing in it can be sent", every(OWN, async (name, title) => {
+test("without a link it shows what it last had, says so, and nothing in it can be sent", every(TITLES, async (name, title) => {
   await opened(name);
   const before = rows();
   setUi(OFF);

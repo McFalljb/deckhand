@@ -3,13 +3,13 @@ import { describe, expect, test } from "bun:test";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last } from "./load";
 import {
-  ACTIONS, button, choose, core, EDITOR_KEYS, escape, focus, form, LATER, layer, looks, model, mountedOnce, named, of, old, opened, own, press, project, ran, read, redraws, refuse, REPO, row, SEEN, sent, session, settle, setUi, show, start, STARTS, store, submit, tab, texts, toasts, ui, view, cx,
+  ACTIONS, button, choose, core, EDITOR_KEYS, escape, focus, form, LATER, layer, looks, model, mountedOnce, named, of, opened, own, press, project, ran, read, redraws, refuse, REPO, row, SEEN, sent, session, settle, setUi, show, start, STARTS, store, submit, tab, texts, toasts, ui, view, cx,
 } from "./overlays";
 
 const OFF = { core: { state: "offline" } }, ON = { core: { state: "connected" } };
 
 test("the scripts keep to the kit, with no exception and no `any`", () => {
-  for (const name of ["main", "model", "find", "recent", "setup"]) {
+  for (const name of ["main", "model", "find", "recent", "setup", "machines"]) {
     const source = read(`panels/overlays/${name}.js`);
     expect([name, lint(source, `overlays/${name}.js`), source.includes("kit-lint-allow"), /\{(any|\*)\}|\bany\b[\[>|]/.test(source)]).toEqual([name, [], false, false]);
   }
@@ -251,22 +251,91 @@ describe("the palette", () => {
     expect("disabled" in last()).toBe(false);
   });
 
-  test("has each machine by name, with what it needs now, and asks for a port or a folder there", async () => {
-    const machines = [{ no: 7, name: "box", status: "offline", action: "Connect" }, { no: 8, name: "mini", status: "online", action: "", hub_add_project: true }, { no: 9, name: "far", status: "needs_login", action: "Log in…" }, { no: 10, name: "raw", status: "not_installed", action: "Install…" }];
-    await start();
-    const rows = async (allowed = {}) => {
-      store.setState({ workspaces: { machines, allowed } } as any); // (machines.js is still on the old core)
-      setUi({ palette_open: true });
+  describe("has each machine by name, with what it needs now", () => {
+    const id = (n: number) => `00000000000000b${n}`;
+    const machines = [["box", "offline"], ["mini", "online"], ["far", "needs_login"], ["raw", "not_installed"], ["keyed", "refused"]].map(([name, state], n) => ({ machine: id(n), name, state, os: "linux", arch: "x86_64" }));
+    const begin = (views: object = {}, on = true) => start({ palette_open: true }, { workspaces: { machines }, settings: { machines_on: on }, ...views });
+    const rows = () => layer("palette_open").items.filter((one: any) => one.section === "Machines").map((one: any) => one.label);
+    const asked = () => named("ConfirmModal").find((one) => one.args[0].is_open());
+
+    test("only what can be sent now", async () => {
+      await begin();
+      expect(rows()).toEqual([
+        "Connect to box", "Remove machine box", "Open web page on mini", "Add folder on mini", "Remove machine mini", "Log in to far", "Remove machine far", "Remove machine raw", "Connect to keyed", "Remove machine keyed",
+      ]);
+      await begin({ actions: { can: ["machine.connect", "machine.open_page"] } });
+      expect(rows()).toEqual(["Connect to box", "Open web page on mini", "Connect to keyed"]);
+      setUi({ core: { state: "reconnecting" } });
       await settle();
-      return layer("palette_open").items.filter((one: any) => one.section === "Machines").map((one: any) => one.label);
-    };
-    expect(await rows({ machine_remove: false, machine_login: false })).toEqual(["Connect to box", "Open web page on mini", "Add folder on mini"]);
-    expect(await rows()).toEqual(["Connect to box", "Remove machine box", "Open web page on mini", "Add folder on mini", "Remove machine mini", "Log in to far", "Remove machine far", "Remove machine raw"]);
-    await choose("palette_open", "machine-back:7");
-    await choose("palette_open", "machine-remove:8");
-    expect([old, sent]).toEqual([[{ type: "machine_connect", no: 7 }, { type: "machine_remove", no: 8 }], []]);
-    await choose("palette_open", "machine-folder:8");
-    expect([view.asking.modal.is_open(), named("FormModal", view.asking.modal)[0].args[1]]).toEqual([true, "Add folder on mini"]);
+      expect(rows()).toEqual([]);
+      await begin({}, false);
+      expect(rows()).toEqual([]);
+      for (const unread of ["workspaces", "settings"]) {
+        await begin({ [unread]: undefined });
+        expect([unread, rows()]).toEqual([unread, []]);
+      }
+    });
+
+    test("one is connected to or removed at once, and says why not", async () => {
+      await begin();
+      core.on("machine.connect", () => refuse("unreachable", "It is off."));
+      await choose("palette_open", `machine-back:${id(0)}`);
+      await choose("palette_open", `machine-remove:${id(1)}`);
+      expect([sent, toasts]).toEqual([[{ type: "machine.connect", machine: id(0) }, { type: "machine.remove", machine: id(1) }], [["It is off.", "danger"]]]);
+    });
+
+    test("a port and a folder are asked for, and what cannot be one is not sent", async () => {
+      for (const [what, title, wrong, typed, request] of [
+        ["page", "Open web page on mini", "70000", "3000/docs", { type: "machine.open_page", machine: id(1), port: 3000, path: "/docs" }],
+        ["folder", "Add folder on mini", "code/app", "~/code/app", { type: "project.add", what: { kind: "folder", folder: "~/code/app", machine: id(1) } }],
+      ] as const) {
+        await begin();
+        core.on("machine.open_page", () => ({ tab: "tab_1", session: "ses_1" }));
+        await choose("palette_open", `machine-${what}:${id(1)}`);
+        const form = () => named("FormModal", view.asking.modal)[0];
+        expect([view.asking.modal.is_open(), form().args[1]]).toEqual([true, title]);
+        for (const text of [wrong, typed]) {
+          view.asking.field.set_value(text);
+          last(form(), "on_submit")(cx);
+          await settle();
+          expect([text, sent, view.asking.problem !== "", view.asking.modal.is_open()]).toEqual([text, text === wrong ? [] : [request], text === wrong, text === wrong]);
+        }
+      }
+    });
+
+    test("to log in pairs it again, so its key is asked about first", async () => {
+      await begin();
+      await choose("palette_open", `machine-back:${id(2)}`);
+      expect([sent, asked()!.args[1]]).toEqual([[], "Pair far again and replace its key?"]);
+      last(asked(), "on_confirm")(cx);
+      await settle();
+      expect(sent).toEqual([{ type: "machine.repair", machine: id(2) }]);
+    });
+
+    test("that question goes by how the machine is by then, and ends with it", async () => {
+      const now = (edit: (all: typeof machines) => typeof machines) => show({ workspaces: { machines: edit(machines) } });
+      const ask = async () => (await begin(), await choose("palette_open", `machine-back:${id(2)}`));
+      await ask();
+      expect(asked()!.args[2]).not.toContain("Its key may have changed");
+      now((all) => all.map((one) => (one.name === "far" ? { ...one, state: "refused" } : one)));
+      await settle();
+      expect(asked()!.args[2]).toContain("Its key may have changed");
+      for (const ends of [() => now((all) => all.filter(({ name }) => name !== "far")), () => show({ settings: { machines_on: false } })]) {
+        await ask();
+        const [{ args: [layer] }] = [asked()!];
+        ends();
+        await settle();
+        expect([layer.is_open(), named("ConfirmModal"), view.repairing]).toEqual([false, [], ""]);
+      }
+      // losing the link or the right to repair closes the prompt so no stale button stays enabled
+      for (const hold of [() => setUi({ core: { state: "reconnecting" } }), () => show({ actions: { can: ["machine.connect"] } })]) {
+        await ask();
+        const [{ args: [layer] }] = [asked()!];
+        hold();
+        await settle();
+        expect([layer.is_open(), named("ConfirmModal"), view.repairing, sent, toasts]).toEqual([false, [], "", [], []]);
+      }
+    });
   });
 });
 

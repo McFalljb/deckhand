@@ -25,6 +25,7 @@ use super::{
     state::{Folder, Seen},
 };
 use crate::{
+    docs::ExpectedFolders,
     engine::{
         Cx, GivenUp, Outcome, Step, Unasked, UnitNo,
         io::{
@@ -54,10 +55,9 @@ pub fn notes_are_in(cx: &mut Cx<'_>, place: Option<Place>) {
         return;
     }
     jobs.notes.remove_each(|_, _| true);
-    jobs.runs.remove_each(|_, run| run.waits());
     jobs.folder.remove(&());
     if let Some(named) = place {
-        let folder = Folder { named, real: None, zone: None, since: (now.mono, now.wall), is_looking: false, next: now.mono, not_before: now.mono, written: cx.unit(), limit: None };
+        let folder = Folder { named, real: None, zone: None, since: (now.mono, now.wall), is_looking: false, settled: false, next: now.mono, not_before: now.mono, written: cx.unit(), limit: None };
         cx.model[Jobs].folder.insert((), folder);
     }
 }
@@ -180,14 +180,21 @@ impl Look {
                 nameless = Some(note.why_broken().unwrap_or("it has no `id`").to_owned());
             }
             let place = owner::place(&self.home, &note.folder);
-            let has_folder = place.is_some_and(|place| files.at(&place, Last::Followed).is_ok_and(|at| at.is.is_some_and(|is| is.kind == Kind::Folder)));
-            notes.insert(file, Seen { text: text.into(), note: Arc::new(note), nameless, has_folder });
+            let at = place.and_then(|place| files.at(&place, Last::Followed).ok());
+            let execution = at.filter(|at| at.is.as_ref().is_some_and(|is| is.kind == Kind::Folder)).map(|at| at.real);
+            notes.insert(file, Seen { text: text.into(), note: Arc::new(note), nameless, execution });
         }
         Ok(notes)
     }
 }
+impl Folder {
+    pub(super) fn contains_note(&self, file: &Place) -> bool {
+        let contains = |folder: &Place| folder.way_to(file).is_some_and(|name| !name.contains('/') && is_note(name));
+        contains(&self.named) || self.real.as_ref().is_some_and(contains)
+    }
+}
 /// The name of a file right in the folder.
-pub(super) fn is_note(name: &str) -> bool {
+fn is_note(name: &str) -> bool {
     name.ends_with(".md") && !name.starts_with('.')
 }
 
@@ -200,14 +207,17 @@ pub(super) enum Change {
         file: Place,
         is: Sha256,
         text: Arc<str>,
+        folders: ExpectedFolders,
     },
     /// In the folder, under this name or the next that is free.
     New {
         folder: Place,
         name: String,
         text: Arc<str>,
+        folders: ExpectedFolders,
     },
     Trash {
+        folders: ExpectedFolders,
         file: Place,
         is: Sha256,
     },
@@ -230,10 +240,12 @@ impl Work for Change {
     const AT_MOST: Duration = Duration::from_secs(30);
     fn work(self, outside: &mut dyn Outside) -> Result<Place, Refusal> {
         let files = outside.files();
+        let (Self::Text { folders, .. } | Self::New { folders, .. } | Self::Trash { folders, .. }) = &self;
+        folders.check(files)?;
         match self {
-            Self::Text { file, is, text } => saves(files, file, is, &text),
-            Self::New { folder, name, text } => makes(files, &folder, &name, &text),
-            Self::Trash { file, is } => {
+            Self::Text { file, is, text, .. } => saves(files, file, is, &text),
+            Self::New { folder, name, text, .. } => makes(files, &folder, &name, &text),
+            Self::Trash { file, is, .. } => {
                 let found = files.at(&file, Last::Itself)?;
                 let Some(thing) = found.is.filter(|thing| found.real == file && thing.kind == Kind::File) else {
                     return Err(is_another());

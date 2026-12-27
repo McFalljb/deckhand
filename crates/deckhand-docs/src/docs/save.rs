@@ -28,9 +28,13 @@ use super::{
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked,
-        io::{Effect, Outside, Pool, Save, Work, files::Last},
+        io::{
+            Effect, Outside, Pool, Save, Work,
+            files::{Files, Kind, Last},
+        },
         on,
     },
+    model::place::Place,
     workspace::For,
 };
 
@@ -58,20 +62,35 @@ fn begin(cx: &mut Cx<'_>, id: DocId, replacing: Option<OnDisk>) -> Result<(), Re
     }
     let (rev, text) = (doc.rev, doc.text.bytes());
     let instead_of = replacing.unwrap_or_else(|| doc.disk.clone());
+    let mut folders = ExpectedFolders::default();
     for rule in cx.model.given::<AllRules>().0 {
-        rule.may_say(cx, &doc.opened.real, &instead_of, &text)?;
+        folders.0.extend(rule.may_say(cx, &doc.opened.real, &instead_of, &text)?.0);
     }
     let hash = hash_of(&text);
     let work = Save { to: doc.opened.real.clone(), text, instead_of, within: None };
-    cx.begin(on::work(Writes(work)), Saving { doc: id, rev, hash })?;
+    cx.begin(on::work(Writes(work, folders)), Saving { doc: id, rev, hash })?;
     let doc = cx.model[Docs].open.change(&id).expect("just seen");
     (doc.saving, doc.tried) = (Some(rev), Some((rev, hash)));
     Ok(())
 }
+/// Folders a write relies on: each name must still lead to this real directory at write time.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExpectedFolders(pub Vec<(Place, Place)>);
+impl ExpectedFolders {
+    pub fn check(&self, files: &mut dyn Files) -> Result<(), Refusal> {
+        for (named, real) in &self.0 {
+            let at = files.at(named, Last::Followed)?;
+            if at.real != *real || !at.is.is_some_and(|is| is.kind == Kind::Folder) {
+                return Err(Refusal::new(ErrorCode::Stale, "A folder no longer leads where expected. Nothing was written."));
+            }
+        }
+        Ok(())
+    }
+}
 /// Only the very place that whoever saves may write to: something there, or a folder above it, can have become a link to somewhere else since
 /// it was opened. The next look says where it leads, and who may write there is asked anew.
 #[derive(Debug, Clone, PartialEq)]
-struct Writes(Save);
+struct Writes(Save, ExpectedFolders);
 impl Work for Writes {
     type Made = Saved;
     const POOL: Pool = <Save as Work>::POOL;
@@ -83,6 +102,7 @@ impl Work for Writes {
         if above.as_ref().is_some_and(|(is_itself, _)| !is_itself) || files.at(to, Last::Followed)?.real != *to {
             return Ok(Saved::Untouched(Why::Changed));
         }
+        self.1.check(files)?;
         let within = above.and_then(|(_, is)| is).map(|is| is.id);
         Ok(files.save(&Save { within, ..self.0 }))
     }
@@ -154,7 +174,8 @@ impl Step for Saving {
     }
 }
 fn is_over(cx: &mut Cx<'_>, id: DocId, rev: &Result<Count, Refusal>) {
-    cx.tell(News::Saved { doc: id, rev: rev.clone() });
+    let real = cx.model[Docs].open.get(&id).expect("a save of an open document").opened.real.clone();
+    cx.tell(News::Saved { doc: id, real, rev: rev.clone() });
     let hash = cx.model[Docs].open.get(&id).and_then(|doc| if let OnDisk::File(it) = &doc.disk { Some(it.hash) } else { None });
     let saved = rev.clone().and_then(|saved| Ok(DocSaveReply { saved, disk: hash.ok_or_else(|| Refusal::new(ErrorCode::Gone, "It isn't open any more."))? }));
     cx.end(&saved, |step: &Saves| step.0.doc == id);

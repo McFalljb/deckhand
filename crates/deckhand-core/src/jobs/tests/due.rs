@@ -151,6 +151,32 @@ fn a_clock_that_was_wrong_holds_no_job_up() {
     assert_eq!(room.running(), ["often"]);
 }
 
+#[test]
+fn every_after_a_future_end_keeps_one_due_time_across_scans() {
+    for restart in [false, true] {
+        let mut room = Room::new();
+        room.is(date(2030, 1, 7).at(9, 0, 0, 0));
+        room.job("often", "every 1m", "");
+        room.passes(LOOK);
+        room.runs_now("often").unwrap();
+        if restart {
+            room.desk.restart(Ends::PowerCut);
+            room.window = room.desk.window();
+            room.knows();
+        } else {
+            room.ends("often", RunStatus::Ok);
+        }
+        room.is(march(2, 9, 0));
+        let due = room.row("often").next.unwrap();
+        room.passes(3 * LOOK);
+        assert_eq!(room.row("often").next, Some(due));
+        room.passes(3 * LOOK);
+        assert_eq!(room.running(), ["often"]);
+        assert_eq!(room.row("often").current.unwrap().scheduled, Some(due));
+        assert_eq!(room.runs().len(), 2);
+    }
+}
+
 /// Deckhand wasn't there, or the machine slept.
 #[test]
 fn what_was_due_before_this_core_is_told_as_closed() {
@@ -212,7 +238,8 @@ fn who_waited_is_still_due_after_a_crash() {
     room.desk.restart(Ends::PowerCut);
     room.window = room.desk.window();
     // The one that had its place has used up its time, and isn't started again.
-    assert_eq!((room.ended("a"), room.waiting()), (vec![RunStatus::Unknown], vec![]));
+    assert_eq!(room.ended("a"), [RunStatus::Unknown]);
+    assert!(room.running().is_empty());
     room.knows();
     assert_eq!(room.running(), ["b"]);
     assert!(!room.row("a").paused);
@@ -610,25 +637,46 @@ fn waiting_job_is_not_jumped_by_simultaneous_new_arrival() {
     assert_eq!((room.running(), room.waiting()), (vec!["b".into()], vec!["c".into()]));
 }
 
-/// Dequeuing re-validates revision/shape, hours window, and spending limits instead of overwriting stale work.
 #[test]
-fn dequeue_revalidates_revision_shape_hours_and_spending() {
-    // 1. Replacing a waiting job's note (same id & schedule, new script/folder) drops the stale waiting admission.
-    let mut room = Room::new();
-    room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
-    room.job("first", "0 10 * * *", "");
-    room.job("waits", "1 10 * * *", "");
-    room.passes(LOOK);
-    room.is(march(2, 10, 0));
-    room.passes(2 * MINUTE);
-    assert_eq!((room.running(), room.waiting()), (vec!["first".into()], vec!["waits".into()]));
-    let replaced = on("waits", "1 10 * * *", "folder: /w/site\n").replace("## Prompt\n", "## Script\n```\necho hi\n```\n\n## Prompt\n");
-    room.has("waits", replaced);
-    room.passes(LOOK);
-    room.ends("first", RunStatus::Ok);
-    assert!(room.running().is_empty() && room.ended("waits").is_empty());
+fn queued_revision_survives_folder_changes_and_restart() {
+    for action in ["rescan", "switch", "clear", "restart"] {
+        for changed in [false, true] {
+            let mut room = Room::new();
+            room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
+            room.job("first", "0 10 * * *", "");
+            room.job("waits", "1 10 * * *", "");
+            room.passes(LOOK);
+            room.is(march(2, 10, 0));
+            room.passes(2 * MINUTE);
+            assert_eq!((room.running(), room.waiting()), (vec!["first".into()], vec!["waits".into()]));
+            let due = room.row("waits").next.unwrap();
+            let folder = if action == "switch" { "/w/site" } else { NOTES };
+            if action == "clear" {
+                room.desk.does(|cx| notes_are_in(cx, None));
+            }
+            let old = room.says("waits").unwrap();
+            let new = if changed { old.replace("## Prompt\n", "## Script\n```\necho hi\n```\n\n## Prompt\n") } else { old };
+            files(&room.desk).put(format!("{folder}/waits.md"), new);
+            if action == "restart" {
+                room.desk.restart(Ends::PowerCut);
+                room.window = room.desk.window();
+                room.knows();
+            } else {
+                room.desk.does(|cx| notes_are_in(cx, Some(place(folder))));
+                room.passes(LOOK);
+                if room.running().contains(&"first".to_string()) {
+                    room.ends("first", RunStatus::Ok);
+                }
+            }
+            assert_eq!(room.row("waits").current.and_then(|run| run.scheduled), (!changed).then_some(due), "{action} changed={changed}");
+            assert!(room.waiting().is_empty() && room.ended("waits").is_empty());
+        }
+    }
+}
 
-    // 2. Hours window closing while waiting skips on dequeue instead of starting outside hours.
+#[test]
+fn dequeue_revalidates_hours_and_spending() {
+    // Hours window closing while waiting skips on dequeue instead of starting outside hours.
     let mut room = Room::new();
     room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
     room.job("first", "0 10 * * *", "");
@@ -642,7 +690,7 @@ fn dequeue_revalidates_revision_shape_hours_and_spending() {
     assert!(room.running().is_empty() && room.waiting().is_empty());
     assert_eq!(room.recent("hours"), ["2026-03-02 10:01 skipped (outside hours)"]);
 
-    // 3. Spending limit reached while waiting skips on dequeue instead of starting over budget.
+    // Spending limit reached while waiting skips on dequeue instead of starting over budget.
     let mut room = Room::new();
     room.limits(JobSetLimits { at_once: Some(1), day_usd: Some(1.), ..NO_LIMITS });
     room.job("first", "0 10 * * *", "");
@@ -756,9 +804,9 @@ fn run_id_avoids_collision_in_same_second() {
     assert_ne!(second, predicted);
 }
 
-/// Clearing the notes folder drops orphaned `Phase::Waits` rows so `keeps_awake` does not stay true forever.
+/// With no folder a queued occurrence is dormant. With one again it must still be within grace.
 #[test]
-fn clearing_notes_folder_drops_orphaned_waiting_runs() {
+fn clearing_notes_folder_leaves_no_active_wait() {
     let mut room = Room::new();
     room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
     room.job("a", "0 10 * * *", "");
@@ -768,11 +816,16 @@ fn clearing_notes_folder_drops_orphaned_waiting_runs() {
     room.passes(2 * MINUTE);
     assert_eq!((room.running(), room.waiting()), (vec!["a".into()], vec!["b".into()]));
     room.desk.does(|cx| notes_are_in(cx, None));
-    assert!(room.waiting().is_empty());
     room.ends("a", RunStatus::Ok);
-    let mut awake = true;
-    room.desk.does(|cx| awake = Jobs::keeps_awake(cx.model, cx.now()));
-    assert!(!awake);
+    assert!(room.running().is_empty());
+    room.desk.does(|cx| {
+        assert!(!Jobs::keeps_awake(cx.model, cx.now()));
+        assert!(Jobs::next(cx.model, cx.now()).is_none());
+    });
+    room.shows(march(2, 15, 0));
+    room.knows();
+    assert!(room.running().is_empty() && room.waiting().is_empty());
+    assert_eq!(room.recent("b"), ["2026-03-02 10:01 skipped (closed)"]);
 }
 
 #[test]

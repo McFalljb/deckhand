@@ -47,12 +47,11 @@ pub(super) fn next(model: &Model, now: Now) -> Option<Moment> {
 }
 pub(super) fn keeps_awake(model: &Model) -> bool {
     let jobs = &model[Jobs];
-    jobs.folder.get(&()).is_some() && jobs.jobs.iter().any(|(_, job)| job.next.is_some()) || jobs.runs.iter().any(|(_, run)| run.runs() || run.waits())
+    jobs.folder.get(&()).is_some() && jobs.jobs.iter().any(|(_, job)| job.next.is_some()) || jobs.runs.iter().any(|(_, run)| run.runs())
 }
 /// What the core before this one left. Whatever waited is still due. What had a place, and nobody was told to start, isn't started now:
 /// nobody can tell whether the user still wants it, and its time is used up.
 pub(super) fn starts(cx: &mut Cx<'_>) {
-    cx.model[Jobs].runs.remove_each(|_, run| run.waits());
     let begun: Vec<_> = cx.model[Jobs].runs.iter().filter(|(_, run)| run.owes.contains(&Owed::Start)).map(|(id, _)| id.clone()).collect();
     for id in begun {
         ends(cx, &id, RunStatus::Unknown, "Deckhand ended before it began, and it wasn't started again");
@@ -69,14 +68,16 @@ pub(super) fn settle(cx: &mut Cx<'_>) {
         return;
     }
     let now = cx.now();
+    let ready = environment_ready(cx.model, now, since);
+    let first = ready && !folder.settled;
     turns_off(cx);
     gates(cx);
     let jobs = &cx.model[Jobs];
     let ids: BTreeSet<JobId> = jobs.jobs.iter().map(|(id, _)| id).chain(jobs.notes.iter().filter_map(|(_, seen)| seen.id())).cloned().collect();
     for id in &ids {
-        times(cx, &zone, id);
+        times(cx, &zone, id, first);
     }
-    if environment_ready(cx.model, now, since) {
+    if ready {
         leave_the_queue(cx, &zone, &rules);
         let mut due: Vec<_> = ids.iter().filter_map(|id| Some((cx.model[Jobs].jobs.get(id)?.next.as_ref()?.at, id))).filter(|(at, _)| *at <= now.wall).collect();
         due.sort();
@@ -88,36 +89,41 @@ pub(super) fn settle(cx: &mut Cx<'_>) {
     let running: BTreeSet<_> = cx.model[Jobs].runs.iter().filter(|(_, run)| run.runs()).map(|(id, _)| id.clone()).collect();
     cx.model[Jobs].spending.remove_each(|id, spent| spent.at.ms() < oldest && !running.contains(id));
     let limit = state::limit(cx.model, &rules.limits, &zone, now.wall);
-    cx.model[Jobs].folder.change(&()).expect("just seen").limit = limit;
+    let folder = cx.model[Jobs].folder.change(&()).expect("just seen");
+    folder.limit = limit;
+    folder.settled |= ready;
 }
 
 /// Its next time, by what its note says now. Whoever waits for another one doesn't wait any more.
-fn times(cx: &mut Cx<'_>, zone: &TimeZone, id: &JobId) {
+fn times(cx: &mut Cx<'_>, zone: &TimeZone, id: &JobId, first: bool) {
     let Ok(job) = cx.model[Jobs].jobs.find(id).transpose() else { return };
     let job = job.cloned().unwrap_or_default();
-    let active = seen(cx.model, id).filter(|(_, seen)| seen.note.enabled && !seen.note.is_broken());
-    let schedule = active.and_then(|(_, seen)| Some((seen.note.schedule.as_ref()?, seen.note.when(), seen)));
+    let active = seen(cx.model, id).map(|(_, seen)| seen).filter(|seen| seen.note.enabled && !seen.note.is_broken());
+    let schedule = active.and_then(|seen| Some((seen.note.schedule.as_ref()?, seen.note.when(job.last.as_ref()))));
     let now = cx.now().wall;
-    if let Some((_, run)) = waiting(cx.model, id) {
-        let same_note = active.is_some_and(|(_, seen)| seen.hash() == run.note && shape(&seen.note) == run.shape);
-        let same_schedule = schedule.is_some_and(|(_, of, _)| job.next.as_ref().is_some_and(|next| next.of == of));
-        if !same_note && same_schedule {
-            cx.model[Jobs].runs.remove_each(|_, run| run.job == *id && run.waits());
-            uses_up(cx, zone, id);
-            return;
-        }
-    }
-    let next = schedule.and_then(|(schedule, of, _)| {
-        let ended_after = matches!(schedule, Schedule::Every(_)) && waiting(cx.model, id).is_none() && job.ended.is_some_and(|ended| job.next.as_ref().is_some_and(|next| ended > next.from));
-        let stays = job.next.clone().filter(|next| !ended_after && next.of == of && clock::between(now, next.from) <= SET_BACK_MAX && schedule.has(zone, next.at));
+    let next = schedule.and_then(|(schedule, of)| {
+        let stays = job.next.clone().filter(|next| next.of == of && clock::between(now, next.from) <= SET_BACK_MAX && schedule.has(zone, next.at));
         let anew = || schedule.next(zone, now, job.ended).filter(|_| !is_used_up(&job, schedule)).map(|at| Next { at, of, from: now });
         stays.or_else(anew)
     });
+    if let Some((run_id, run)) = waiting(cx.model, id) {
+        let same_note = active.is_some_and(|seen| seen.hash() == run.note && shape(&seen.note) == run.shape);
+        let same_schedule = schedule.is_some_and(|(_, of)| job.next.as_ref().is_some_and(|next| next.of == of));
+        // Only after checking the queued revision can a new folder or core reconsider its time (including grace).
+        if first || !same_note || next != job.next {
+            let run_id = run_id.clone();
+            cx.lasts();
+            cx.model[Jobs].runs.remove(&run_id);
+            if !same_note && same_schedule {
+                uses_up(cx, zone, id);
+                return;
+            }
+        }
+    }
     if next != job.next {
         let job = Job { next, ..job };
         cx.lasts();
         cx.model[Jobs].jobs.insert(id.clone(), job);
-        cx.model[Jobs].runs.remove_each(|_, run| run.job == *id && run.waits());
     }
 }
 pub(super) fn is_used_up(job: &Job, schedule: &Schedule) -> bool {
@@ -128,7 +134,7 @@ fn uses_up(cx: &mut Cx<'_>, zone: &TimeZone, id: &JobId) {
     let now = cx.now().wall;
     let (_, seen) = seen(cx.model, id).expect("only a job with a note is due");
     let schedule = seen.note.schedule.clone().expect("only one with a schedule is due");
-    let of = seen.note.when();
+    let of = seen.note.when(cx.model[Jobs].jobs.get(id).and_then(|job| job.last.as_ref()));
     cx.lasts();
     let job = cx.model[Jobs].jobs.change(id).expect("what is due has a row");
     // (`every`: from the end of the run, once that is known)
@@ -145,7 +151,8 @@ fn turns_off(cx: &mut Cx<'_>) {
         seen.note.enabled && !seen.note.is_broken() && job.zip(seen.note.schedule.as_ref()).is_some_and(|(job, schedule)| is_used_up(job, schedule))
     };
     let over = cx.model[Jobs].notes.iter().filter(|(_, seen)| is_over(seen));
-    let all: Vec<_> = over.filter_map(|(file, seen)| Some(look::Change::Text { file: file.clone(), is: seen.hash(), text: edit::switched(&seen.text, false).ok()?.into() })).collect();
+    let all: Vec<_> =
+        over.filter_map(|(file, seen)| Some(look::Change::Text { file: file.clone(), is: seen.hash(), text: edit::switched(&seen.text, false).ok()?.into(), folders: Default::default() })).collect();
     for change in all {
         // (without room for it now, the next look tries again)
         _ = cx.begin(on::work(change), look::Changed);
@@ -180,6 +187,7 @@ fn is_due(cx: &mut Cx<'_>, zone: &TimeZone, rules: &Rules, since: Wall, id: &Job
         let run_id = new_run(cx);
         gets_a_place(cx, &rules.limits, run_id, run);
     } else {
+        cx.lasts();
         let run_id = new_run(cx);
         cx.model[Jobs].runs.insert(run_id, run);
     }
@@ -189,23 +197,15 @@ fn skips(cx: &mut Cx<'_>, zone: &TimeZone, id: &JobId, due: Wall, why: Skip) {
     let line = Line::cleaned(&format!("{} skipped ({})", stamp(zone, due), why.words()));
     cx.model[Jobs].jobs.change(id).expect("just seen").did(line, Some(why));
 }
-/// In the order in which they were due. Before a waiting run gets a place, its note revision/shape, pause, hours and spending limits are looked at again.
+/// In the order in which they were due. Before a waiting run gets a place, its pause, hours and spending limits are looked at again.
 fn leave_the_queue(cx: &mut Cx<'_>, zone: &TimeZone, rules: &Rules) {
     let now = cx.now().wall;
     while state::has_place(cx.model, &rules.limits) {
         let jobs = &cx.model[Jobs];
-        let free = jobs.runs.iter().filter(|(_, run)| run.waits() && !state::may_be_running(cx.model, &run.job));
+        let free = jobs.runs.iter().filter(|(_, run)| run.waits() && jobs.jobs.get(&run.job).is_some() && !state::may_be_running(cx.model, &run.job));
         let Some((run_id, run)) = free.min_by_key(|(id, run)| (run.due, *id)).map(|(id, run)| (id.clone(), run.clone())) else { return };
         let due = run.due.expect("only a time waits");
-        let Some((_, seen)) = seen(cx.model, &run.job).filter(|(_, seen)| seen.note.enabled && !seen.note.is_broken()) else {
-            cx.model[Jobs].runs.remove(&run_id);
-            continue;
-        };
-        if seen.hash() != run.note || shape(&seen.note) != run.shape {
-            cx.model[Jobs].runs.remove(&run_id);
-            uses_up(cx, zone, &run.job);
-            continue;
-        }
+        let (_, seen) = seen(cx.model, &run.job).expect("`times` checked the waiting revision");
         let paused = rules.paused || jobs.jobs.get(&run.job).is_some_and(|job| job.paused.is_some());
         let skipped = if paused {
             Some(Skip::Paused)
@@ -247,7 +247,7 @@ fn new_run(cx: &mut Cx<'_>) -> RunId {
 fn gets_a_place(cx: &mut Cx<'_>, limits: &Limits, id: RunId, run: Run) {
     assert!(state::has_place(cx.model, limits), "{id} gets a place, and there is none");
     assert!(!state::may_be_running(cx.model, &run.job), "{} runs already", run.job);
-    let has_folder = seen(cx.model, &run.job).is_some_and(|(_, seen)| seen.has_folder);
+    let has_folder = seen(cx.model, &run.job).is_some_and(|(_, seen)| seen.execution.is_some());
     let now = cx.now().wall;
     cx.lasts();
     let jobs = &mut cx.model[Jobs];
@@ -365,9 +365,6 @@ pub fn ends(cx: &mut Cx<'_>, id: &RunId, status: RunStatus, why: &str) {
     let begun = zone.map_or_else(|| stamp(&TimeZone::UTC, begun) + " UTC", |zone| stamp(&zone, begun));
     let line = format!("{begun} {} after {}{}", words(status), so_long(clock::between(since, now)), why.as_ref().map_or(String::new(), |why| format!(": {why}")));
     let limits = state::rules(cx.model).unwrap_or_default().limits;
-    let is_waiting = waiting(cx.model, &run.job).is_some();
-    let is_every = seen(cx.model, &run.job).is_some_and(|(_, seen)| matches!(seen.note.schedule, Some(Schedule::Every(_))));
-
     cx.lasts();
     let jobs = &mut cx.model[Jobs];
     let end = End { at: now, since, status, why };
@@ -378,9 +375,6 @@ pub fn ends(cx: &mut Cx<'_>, id: &RunId, status: RunStatus, why: &str) {
     let mut job = jobs.jobs.get(&run.job).cloned().unwrap_or_default();
     (job.ended, job.last) = (Some(now), Some(id.clone()));
     job.did(Line::cleaned(&line), None);
-    if is_every && !is_waiting {
-        job.next = None; // from now
-    }
     use RunStatus as S;
     let pauses = match status {
         S::Failed | S::Timeout | S::Looping | S::Stalled | S::CheckFailed => {

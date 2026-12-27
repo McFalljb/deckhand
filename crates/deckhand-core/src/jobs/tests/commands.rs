@@ -418,17 +418,21 @@ fn a_job_that_paused_itself_wants_attention_and_one_that_somebody_paused_doesnt(
     assert!(files(&room.desk).get(format!("{NOTES}/b.md")).is_some());
 }
 
-/// Authority follows execution `folder` (never `for_project`), checks both old and new targets on edits,
-/// and re-checks freshly scanned notes on `JobRun`.
-#[test]
-fn authority_follows_execution_folder_and_rechecks_on_run_now() {
-    let mut room = Room::new();
+fn same_project_agent(room: &mut Room) -> (Someone, ProjectId, ProjectId) {
     let [p1, p2] = projects(&mut room.desk, ["/w/p1", "/w/p2"]);
     let control = PolicyChange::Control(PolicyControl { role: AgentRole::TabAgent, control: Control::Deckhand });
     let act = PolicyChange::Act(PolicyAct { role: AgentRole::TabAgent, act: Act::WriteLibrary, decision: Decision::Allow });
     room.desk.does(|cx| is_on(cx, AgentId::here(1), p1, Level::Free, bounds(Some(Reach::SameProject)).into_iter().chain([control, act])));
     room.window = room.desk.window();
-    let mut agent = room.desk.program(for_agent(1));
+    (room.desk.program(for_agent(1)), p1, p2)
+}
+
+/// Authority follows execution `folder` (never `for_project`), checks both old and new targets on edits,
+/// and re-checks freshly scanned notes on `JobRun`.
+#[test]
+fn authority_follows_execution_folder_and_rechecks_on_run_now() {
+    let mut room = Room::new();
+    let (mut agent, p1, p2) = same_project_agent(&mut room);
 
     // JobCreate: owner P1 with folder P2 must be refused; owner P2 with folder P1 must be refused; P1/P1 allowed.
     let wish = |owner: Option<ProjectId>, folder: Option<&str>| JobCreate {
@@ -472,29 +476,99 @@ fn authority_follows_execution_folder_and_rechecks_on_run_now() {
     assert!(room.running().is_empty());
 }
 
-/// Comparing against the replaced disk revision prevents re-enabling an externally disabled powerful note via `doc.save`.
+#[test]
+fn authority_follows_links_even_when_run_now_reads_identical_bytes() {
+    for retarget in [true, false] {
+        let mut room = Room::new();
+        let (mut agent, _, _) = same_project_agent(&mut room);
+        files(&room.desk).link("/w/p1/link", if retarget { "/w/p1" } else { "/w/p2" });
+        room.job("it", "manual", "folder: /w/p1/link\n");
+        room.passes(LOOK);
+        if retarget {
+            room.desk.asks(&mut agent, JobRun { job: id("it") });
+            assert!(room.desk.is_at_work("Look {"));
+            files(&room.desk).delete("/w/p1/link");
+            files(&room.desk).link("/w/p1/link", "/w/p2");
+            room.works();
+            assert_eq!(code(answer::<JobRun>(room.desk.hears(&mut agent)).unwrap()).unwrap_err(), ErrorCode::OutOfReach);
+        } else {
+            assert_eq!(code(room.asked(&mut agent, JobRun { job: id("it") })).unwrap_err(), ErrorCode::OutOfReach);
+        }
+        assert!(room.running().is_empty());
+    }
+}
+
+#[test]
+fn job_writes_verify_execution_folders_before_writing() {
+    for changes_old in [false, true] {
+        let mut room = Room::new();
+        let (mut agent, _, _) = same_project_agent(&mut room);
+        files(&room.desk).link("/w/p1/link", "/w/p1");
+        let direct = on("it", "manual", "folder: /w/p1\n");
+        let link = on("it", "manual", "folder: /w/p1/link\n");
+        let (old, new) = if changes_old { (link, direct) } else { (direct, link) };
+        room.has("it", old.clone());
+        room.passes(LOOK);
+        room.desk.asks(&mut agent, JobSave { job: Some(id("it")), hash: Some(hash_of(&old)), text: Text::new(new).unwrap() });
+        assert!(room.desk.is_at_work("note "));
+        files(&room.desk).delete("/w/p1/link");
+        files(&room.desk).link("/w/p1/link", "/w/p2");
+        room.works();
+        assert_eq!(code(answer::<JobSave>(room.desk.hears(&mut agent)).unwrap()).unwrap_err(), ErrorCode::Stale);
+        assert_eq!(room.says("it").unwrap(), old);
+    }
+}
+
+fn replace_doc(room: &mut Room, agent: &mut Someone, old: &str, new: &str) -> Result<(), ErrorCode> {
+    let target = DocTarget::Path(DocAtPath { path: FileArg::new(format!("{NOTES}/it.md")).unwrap() });
+    let doc = room.asked_of_all(agent, DocOpen { target, attach: Some(true), interactive: None }).unwrap();
+    assert_eq!(room.desk.bytes(agent.link, &doc.text), old.as_bytes());
+    let change = DocChange { at: Count::from(0), delete: Count::from(old.len() as u32), insert: new.into() };
+    let rev = room.asked_of_all(agent, DocEdit { doc: doc.doc, base_rev: doc.rev, changes: vec![change], group: None }).unwrap().rev;
+    code(room.asked_of_all(agent, DocSave { doc: doc.doc, rev, replacing: None })).map(|_| ())
+}
+
+#[test]
+fn doc_save_checks_both_execution_folders_even_on_free() {
+    let alias = format!("{NOTES}/link");
+    for level in [Level::Free, Level::Balanced] {
+        for (from, to, expected) in [
+            (NOTES, "/w/p2", Err(ErrorCode::OutOfReach)),
+            ("/w/p2", NOTES, Err(ErrorCode::OutOfReach)),
+            (&alias, NOTES, Err(ErrorCode::OutOfReach)),
+            (NOTES, &alias, Err(ErrorCode::Stale)),
+            (NOTES, NOTES, Ok(())),
+        ] {
+            let mut room = Room::new();
+            let [project, _] = projects(&mut room.desk, [NOTES, "/w/p2"]);
+            room.desk.does(|cx| is_on(cx, AgentId::here(1), project, level, bounds(Some(Reach::SameProject))));
+            files(&room.desk).link(&alias, "/w/p2");
+            let old = on("it", "manual", &format!("folder: {from}\n"));
+            let new = on("it", "manual", &format!("folder: {to}\nnotify: never\n"));
+            room.has("it", old.clone());
+            room.passes(LOOK);
+            let mut agent = room.desk.program(for_agent(1));
+            let result = replace_doc(&mut room, &mut agent, &old, &new);
+            assert_eq!(result, expected, "{level:?} {from} -> {to}");
+            assert_eq!(room.says("it").unwrap(), if result.is_ok() { new } else { old });
+        }
+    }
+}
+
 #[test]
 fn doc_save_compares_against_replaced_disk_revision_not_stale_cache() {
-    let mut room = Room::new();
-    let enabled_text = script("mighty");
-    let disabled_text = off(&enabled_text);
-    room.has("mighty", enabled_text.clone());
-    let [project] = projects(&mut room.desk, [NOTES]);
-    room.desk.does(|cx| is_on(cx, AgentId::here(1), project, Level::Balanced, bounds(Some(Reach::AllLocal))));
-    room.passes(LOOK);
-
-    // External editor disables the note before the next jobs scan.
-    room.has("mighty", disabled_text.clone());
-    let mut agent = room.desk.program(for_agent(1));
-    let target = DocTarget::Path(DocAtPath { path: FileArg::new(format!("{NOTES}/mighty.md")).unwrap() });
-    let doc = room.asked_of_all(&mut agent, DocOpen { target, attach: Some(true), interactive: None }).unwrap();
-    assert_eq!(room.desk.bytes(agent.link, &doc.text), disabled_text.as_bytes());
-    let at = disabled_text.find("enabled: false").unwrap();
-    let change = DocChange { at: Count::from(at as u32), delete: Count::from("enabled: false".len() as u32), insert: "enabled: true".into() };
-    let rev = room.asked_of_all(&mut agent, DocEdit { doc: doc.doc, base_rev: doc.rev, changes: vec![change], group: None }).unwrap().rev;
-    let saved = room.asked_of_all(&mut agent, DocSave { doc: doc.doc, rev, replacing: None });
-    assert_eq!(code(saved.map(|_| ())), Err(ErrorCode::UserOnly));
-    assert_eq!(room.says("mighty").unwrap(), disabled_text);
+    let enabled = script("it");
+    for (disk, new) in [(off(&enabled), enabled.clone()), (enabled.replace("ls", "pwd"), on("it", "manual", ""))] {
+        let mut room = Room::new();
+        room.has("it", enabled.clone());
+        let [project] = projects(&mut room.desk, [NOTES]);
+        room.desk.does(|cx| is_on(cx, AgentId::here(1), project, Level::Balanced, bounds(Some(Reach::AllLocal))));
+        room.passes(LOOK);
+        room.has("it", disk.clone());
+        let mut agent = room.desk.program(for_agent(1));
+        assert_eq!(replace_doc(&mut room, &mut agent, &disk, &new), Err(ErrorCode::UserOnly));
+        assert_eq!(room.says("it").unwrap(), disk);
+    }
 }
 
 /// `doc.save` blocks `AgentRole::Job`, confined (`Sandboxed`/`ReadOnly`), and `!shell` agents even on `Level::Free`.
@@ -624,6 +698,39 @@ fn docs_save_and_disk_news_invalidate_in_flight_scan() {
     room.desk.does(|cx| cx.tell(workspace::News::OnDisk([place(NOTES)].into())));
     let saw = Saw { real: Some(folder.clone()), folder, zone: Some(TimeZone::UTC), notes: stale_notes };
     room.desk.does(|cx| assert!(!takes_in(cx, began.unwrap(), saw)));
+}
+
+#[test]
+fn unrelated_saves_during_scheduled_and_manual_scans_do_not_delay_admission() {
+    for manual in [true, false] {
+        let mut room = Room::new();
+        room.job("it", if manual { "manual" } else { "0 10 * * *" }, "");
+        room.passes(LOOK);
+        let path = "/w/site/other.md";
+        files(&room.desk).put(path, "other");
+        let mut editor = room.desk.window();
+        let target = DocTarget::Path(DocAtPath { path: FileArg::new(path).unwrap() });
+        let doc = room.asked_of_all(&mut editor, DocOpen { target, attach: Some(true), interactive: None }).unwrap();
+        assert_eq!(room.desk.bytes(editor.link, &doc.text), b"other");
+        let mut rev = doc.rev;
+        if manual {
+            room.desk.asks(&mut editor, JobRun { job: id("it") });
+        } else {
+            room.shows(jiff::civil::date(2026, 3, 2).at(10, 0, 0, 0));
+            room.desk.later(LOOK);
+        }
+        assert!(room.desk.is_at_work("Look {"));
+        for _ in 0..5 {
+            let change = DocChange { at: Count::from(0), delete: Count::from(0), insert: "x".into() };
+            room.desk.asks(&mut editor, DocEdit { doc: doc.doc, base_rev: rev, changes: vec![change], group: None });
+            rev = answer::<DocEdit>(room.desk.hears(&mut editor)).unwrap().unwrap().rev;
+            room.desk.asks(&mut editor, DocSave { doc: doc.doc, rev, replacing: None });
+            room.desk.works("Writes");
+            answer::<DocSave>(room.desk.hears(&mut editor)).unwrap().unwrap();
+        }
+        room.desk.works("Look {");
+        assert_eq!(room.running(), ["it"], "manual={manual}");
+    }
 }
 
 /// `JobRun` waits passively while a write is active instead of spinning `Look` jobs, and caps repeated stale scans cleanly.

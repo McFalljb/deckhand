@@ -36,7 +36,7 @@ use super::{
     text_for, view,
 };
 use crate::{
-    docs,
+    docs::{self, ExpectedFolders},
     engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on, tokens::Given},
     model::{Model, place::Place},
     policy, workspace,
@@ -45,19 +45,47 @@ use crate::{
 // ---- what a command is about
 
 /// How far from the caller a project owner is.
-fn at_owner(cx: &Cx<'_>, owner: Option<JobOwner>) -> Reach {
-    let own: Option<ProjectId> = if let Caller::Agent { agent, .. } = cx.caller { policy::origin(cx.model, agent).and_then(|origin| origin.project) } else { None };
+fn at_owner(model: &Model, caller: &Caller, owner: Option<JobOwner>) -> Reach {
+    let own: Option<ProjectId> = if let Caller::Agent { agent, .. } = caller { policy::origin(model, agent).and_then(|origin| origin.project) } else { None };
     let theirs = if let Some(JobOwner::Project(it)) = owner { Some(it.project) } else { None };
-    policy::between(cx.model, own, theirs)
+    policy::between(model, own, theirs)
 }
-/// How far from the caller the folder where a job runs is. Never `for_project`.
-fn at_folder(cx: &Cx<'_>, folder: &str) -> Reach {
-    at_owner(cx, view::places(cx.model).of_folder(folder))
+/// The old execution directory is known by its real path. For a new name, reach is conditional on the worker
+/// proving that it leads to itself. A missing directory never gives project-local reach.
+fn execution(model: &Model, caller: &Caller, old: Option<&Seen>, proposed: Option<&Note>) -> (Reach, ExpectedFolders) {
+    let places = view::places(model);
+    let mut folders = ExpectedFolders::default();
+    let mut reach = Reach::OwnSession;
+    let mut include = |named: Option<Place>, real: Option<&Place>| {
+        let owner = real.and_then(|real| places.by_folder(real));
+        reach = reach.max(at_owner(model, caller, owner));
+        if let (Some(named), Some(real)) = (named, real) {
+            folders.0.push((named, real.clone()));
+        }
+    };
+    if let Some(seen) = old {
+        include(places.place(&seen.note.folder), seen.execution.as_ref());
+    }
+    if let Some(note) = proposed.filter(|note| old.is_none_or(|seen| seen.note.folder != note.folder)) {
+        let named = places.place(&note.folder);
+        include(named.clone(), named.as_ref());
+    }
+    (reach, folders)
+}
+fn replacement(model: &Model, caller: &Caller, old: Option<&Seen>, text: &str) -> (Target, ExpectedFolders) {
+    let note = Note::read(text, "");
+    let (mut reach, folders) = execution(model, caller, old, Some(&note));
+    if !note.for_project.trim().is_empty() && old.is_none_or(|seen| seen.note.for_project != note.for_project) {
+        let owner = view::places(model).whose(&note.for_project, &note.folder).owner;
+        reach = reach.max(at_owner(model, caller, owner));
+    }
+    let judged = judge(old.map(|seen| &*seen.text), text);
+    (Target::new(reach, Is::JobText { beyond_author: judged.beyond_author }), folders)
 }
 /// Of one that is gone by its own doing, nobody asks any more.
 fn about(cx: &Cx<'_>, job: &JobId, is: impl FnOnce(&Seen) -> Is, gone: Is) -> Result<Target, Refusal> {
     match named(cx.model, job) {
-        Ok((_, seen)) => Ok(Target::new(at_folder(cx, &seen.note.folder), is(seen))),
+        Ok((_, seen)) => Ok(Target::new(execution(cx.model, cx.caller, Some(seen), None).0, is(seen))),
         Err(_) if cx.has_begun() => Ok(Target::new(Reach::OwnSession, gone)),
         Err(why) => Err(why),
     }
@@ -133,7 +161,8 @@ fn new_id(cx: &mut Cx<'_>) -> JobId {
 fn makes(cx: &mut Cx<'_>, id: JobId, text: String) -> Outcome<JobReply> {
     let note = Note::read(&text, "");
     let name = file_name(note.told(&secrets_of(cx.model, &note)).name.as_str());
-    let change = Change::New { folder: folder(cx)?, name, text: text.into() };
+    let (_, folders) = execution(cx.model, cx.caller, None, Some(&note));
+    let change = Change::New { folder: folder(cx)?, name, text: text.into(), folders };
     cx.wait(on::work(change), Written(id))
 }
 /// Over the text that it was made from, and no other. Nothing is written that is there already.
@@ -143,28 +172,19 @@ fn changes(cx: &mut Cx<'_>, job: &JobId, new: impl FnOnce(&Seen) -> Result<Strin
     if *text == *seen.text {
         return Ok(Done {}.into());
     }
-    let change = Change::Text { file: file.clone(), is: seen.hash(), text: text.into() };
+    let (_, folders) = execution(cx.model, cx.caller, Some(seen), None);
+    let change = Change::Text { file: file.clone(), is: seen.hash(), text: text.into(), folders };
     cx.wait(on::work(change), Changed)
 }
 
 impl Handle<Jobs> for JobSave {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        let places = view::places(cx.model);
-        let note = Note::read(self.text.as_str(), "");
-        let folder_reach = at_owner(cx, places.of_folder(&note.folder));
-        let owner_reach = |for_project: &str| {
-            if for_project.trim().is_empty() { folder_reach } else { folder_reach.max(at_owner(cx, places.whose(for_project, &note.folder).owner)) }
+        let old = match self.job.as_ref().map(|job| named(cx.model, job)).transpose() {
+            Ok(found) => found.map(|(_, seen)| seen),
+            Err(_) if cx.has_begun() => return Ok(Target::new(Reach::OwnSession, Is::JobText { beyond_author: false })),
+            Err(why) => return Err(why),
         };
-        let Some(job) = &self.job else {
-            return Ok(Target::new(owner_reach(&note.for_project), Is::JobText { beyond_author: judge(None, self.text.as_str()).beyond_author }));
-        };
-        let mut target = about_text(cx, job, |_| Some(self.text.as_str().into()))?;
-        let new_reach = match named(cx.model, job) {
-            Ok((_, seen)) if note.for_project == seen.note.for_project => folder_reach,
-            _ => owner_reach(&note.for_project),
-        };
-        target.at = target.at.max(new_reach);
-        Ok(target)
+        Ok(replacement(cx.model, cx.caller, old, self.text.as_str()).0)
     }
     fn asks(&self, _: &Cx<'_>) -> String {
         let new = version(hash_of(self.text.as_str()));
@@ -177,16 +197,17 @@ impl Handle<Jobs> for JobSave {
         folder(cx)?;
         let note = Note::read(self.text.as_str(), "").here(zone(cx.model));
         let secrets = secrets_of(cx.model, &note);
-        let old = self.job.as_ref().map(|job| named(cx.model, job)).transpose()?.map(|(file, seen)| (file.clone(), seen.text.clone()));
-        let text = save(old.as_ref().map(|(_, text)| &**text), self.text.as_str(), self.hash, &secrets)?;
+        let old = self.job.as_ref().map(|job| named(cx.model, job)).transpose()?;
+        let text = save(old.map(|(_, seen)| &*seen.text), self.text.as_str(), self.hash, &secrets)?;
         if let Some(why) = note.why_broken() {
             return Err(edit::cant_be(why, &secrets));
         }
-        let id = note.id.expect("one that isn't broken has one");
+        let id = note.id.clone().expect("one that isn't broken has one");
         match old {
-            Some((file, old)) => {
-                let is = hash_of(&old);
-                cx.wait(on::work(Change::Text { file, is, text: text.into() }), Written(id))
+            Some((file, seen)) => {
+                let (_, folders) = execution(cx.model, cx.caller, Some(seen), Some(&note));
+                let change = Change::Text { file: file.clone(), is: seen.hash(), text: text.into(), folders };
+                cx.wait(on::work(change), Written(id))
             }
             None if state::seen(cx.model, &id).is_some() => Err(Refusal::new(ErrorCode::AlreadyExists, format!("There is a job with the id {id} already. Give this one its own."))),
             None => makes(cx, id, text),
@@ -208,12 +229,7 @@ impl Handle<Jobs> for JobCreate {
         let places = view::places(cx.model);
         // (whatever id it gets)
         let text = create(&of_here(cx, self)?, &places, &JobId::named("new").expect("a name"), today(cx), &Secrets::default())?;
-        let note = Note::read(&text, "");
-        let mut reach = at_owner(cx, places.of_folder(&note.folder));
-        if let Some(owner) = &self.owner {
-            reach = reach.max(at_owner(cx, Some(owner.clone())));
-        }
-        Ok(Target::new(reach, Is::JobText { beyond_author: judge(None, &text).beyond_author }))
+        Ok(replacement(cx.model, cx.caller, None, &text).0)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<JobReply> {
         folder(cx)?;
@@ -248,7 +264,7 @@ impl Handle<Jobs> for JobSetOwner {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let mut target = about_text(cx, &self.job, |seen| view::places(cx.model).set_owner(&seen.text, self.owner.as_ref())?.ok())?;
         if let Some(owner) = &self.owner {
-            target.at = target.at.max(at_owner(cx, Some(owner.clone())));
+            target.at = target.at.max(at_owner(cx.model, cx.caller, Some(owner.clone())));
         }
         Ok(target)
     }
@@ -284,7 +300,8 @@ impl Handle<Jobs> for JobTrash {
         if current(cx.model, &self.job).is_some() {
             return Err(Refusal::new(ErrorCode::NotNow, "This job is running: stop it first."));
         }
-        let change = Change::Trash { file: file.clone(), is: seen.hash() };
+        let (_, folders) = execution(cx.model, cx.caller, Some(seen), None);
+        let change = Change::Trash { file: file.clone(), is: seen.hash(), folders };
         cx.wait(on::work(change), Changed)
     }
 }
@@ -363,8 +380,7 @@ impl Step for RunsNow {
             return looks_or_waits(cx, self.job, self.was, self.tries + 1, self.until);
         }
         admit::settle(cx);
-        let (_, seen) = named(cx.model, &self.job)?;
-        let now = Target::new(at_folder(cx, &seen.note.folder), Is::Job);
+        let now = about_job(cx, &self.job)?;
         match decide(cx.caller.asker(&Given(cx.model)), CommandName::JobRun, &now) {
             Verdict::Allow | Verdict::Granted => {}
             Verdict::Refuse(why) => return Err(why),
@@ -382,7 +398,7 @@ impl Handle<Jobs> for JobStop {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         match &self.which {
             OrAll::This(one) => match named(cx.model, &one.job) {
-                Ok((_, seen)) => Ok(Target::new(at_folder(cx, &seen.note.folder), Is::Job)),
+                Ok((_, seen)) => Ok(Target::new(execution(cx.model, cx.caller, Some(seen), None).0, Is::Job)),
                 Err(_) if current(cx.model, &one.job).is_some() => Ok(Target::new(Reach::AllLocal, Is::Job)),
                 Err(_) if cx.has_begun() => Ok(Target::new(Reach::OwnSession, Is::Job)),
                 Err(why) => Err(why),
@@ -521,18 +537,16 @@ impl Handle<Jobs> for ViewJobForm {
 /// yes, and only a command about jobs can ask for that.
 pub struct InNotes;
 impl docs::Rules for InNotes {
-    fn may_say(&self, cx: &Cx<'_>, file: &Place, replacing: &OnDisk, text: &[u8]) -> Result<(), Refusal> {
+    fn may_say(&self, cx: &Cx<'_>, file: &Place, replacing: &OnDisk, text: &[u8]) -> Result<ExpectedFolders, Refusal> {
         may_write_note(cx.model, cx.caller, file, replacing, text)
     }
 }
-pub(super) fn may_write_note(model: &Model, caller: &Caller, file: &Place, replacing: &OnDisk, text: &[u8]) -> Result<(), Refusal> {
-    let Some(folder) = model[Jobs].folder.get(&()) else { return Ok(()) };
-    let is_in = |folder: &Place| folder.way_to(file).is_some_and(|name| !name.contains('/') && look::is_note(name));
-    if ![Some(&folder.named), folder.real.as_ref()].into_iter().flatten().any(is_in) {
-        return Ok(());
+pub(super) fn may_write_note(model: &Model, caller: &Caller, file: &Place, replacing: &OnDisk, text: &[u8]) -> Result<ExpectedFolders, Refusal> {
+    if !model[Jobs].folder.get(&()).is_some_and(|folder| folder.contains_note(file)) {
+        return Ok(ExpectedFolders::default());
     }
-    let asks = match caller {
-        who if who.is_user() || matches!(who, Caller::Core {}) => false,
+    let rights = match caller {
+        who if who.is_user() || matches!(who, Caller::Core {}) => return Ok(ExpectedFolders::default()),
         Caller::Sandboxed { .. } => {
             return Err(Refusal::new(ErrorCode::UserOnly, "This agent is confined, and this would get past that."));
         }
@@ -549,18 +563,28 @@ pub(super) fn may_write_note(model: &Model, caller: &Caller, file: &Place, repla
             if rights.bounds.confinement != Confinement::None || !rights.bounds.shell {
                 return Err(Refusal::new(ErrorCode::UserOnly, "This agent is confined, and this would get past that."));
             }
-            rights.level() != Level::Free
+            Some(rights)
         }
-        _ => true,
+        _ => None,
     };
-    if !asks {
-        return Ok(());
+    let old = match replacing {
+        OnDisk::Nothing(_) => None,
+        OnDisk::File(DiskHas { hash }) => {
+            let seen = model[Jobs].notes.get(file).filter(|seen| seen.hash() == *hash);
+            Some(seen.ok_or_else(|| Refusal::new(ErrorCode::UserOnly, "Deckhand hasn't read this revision of the job yet. Wait for it to refresh before saving."))?)
+        }
+    };
+    let (target, folders) = replacement(model, caller, old, &String::from_utf8_lossy(text));
+    if rights.is_some_and(|rights| target.at > rights.reach()) {
+        // The policy names the settings that can lift this refusal, including any inherited bounds.
+        let document = Target::new(target.at, Is::Thing { started: false, taken_over: false });
+        return Err(match decide(caller.asker(&Given(model)), CommandName::DocSave, &document) {
+            Verdict::Refuse(why) => why,
+            _ => Refusal::new(ErrorCode::GivenLess, "This job is outside the projects the agent can reach."),
+        });
     }
-    let old = model[Jobs].notes.get(file).filter(|seen| matches!(replacing, OnDisk::File(DiskHas { hash }) if *hash == seen.hash())).map(|seen| &*seen.text);
-    // (what isn't text is no note, and what can't be read could do the most)
-    let judged = judge(old, &String::from_utf8_lossy(text));
-    if !judged.beyond_author {
-        return Ok(());
+    if rights.is_some_and(|rights| rights.level() == Level::Free) || matches!(target.is, Is::JobText { beyond_author: false }) {
+        return Ok(folders);
     }
     Err(Refusal::new(
         ErrorCode::UserOnly,
@@ -569,11 +593,9 @@ pub(super) fn may_write_note(model: &Model, caller: &Caller, file: &Place, repla
 }
 /// Whether something in this news can have changed a note.
 pub(super) fn heard(cx: &mut Cx<'_>, news: &crate::model::News) {
-    let is_saved = news.of::<docs::News>().is_some();
-    let is_near = match (news.of(), cx.model[Jobs].folder.get(&())) {
-        (Some(workspace::News::OnDisk(places)), Some(folder)) => places.contains(&folder.named) || folder.real.as_ref().is_some_and(|real| places.contains(real)),
-        _ => false,
-    };
+    let Some(folder) = cx.model[Jobs].folder.get(&()) else { return };
+    let is_saved = matches!(news.of(), Some(docs::News::Saved { real, .. }) if folder.contains_note(real));
+    let is_near = matches!(news.of(), Some(workspace::News::OnDisk(places)) if places.contains(&folder.named) || folder.real.as_ref().is_some_and(|real| places.contains(real)));
     if is_saved || is_near {
         look::changed_outside(cx);
     }

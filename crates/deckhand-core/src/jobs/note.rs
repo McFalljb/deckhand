@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_files::parsers::frontmatter::{self, BlankFirst, Split, Value};
 use deckhand_protocol::{
     command::automation::{JobAccess, JobNote, JobNotify, StepKind},
-    id::JobId,
+    id::{JobId, RunId},
     text::{Line, Sha256},
 };
 use jiff::{civil::DateTime, tz::TimeZone};
@@ -482,9 +482,12 @@ impl Note {
         }
     }
 
-    /// Which schedule it has, by its words.
-    pub(super) fn when(&self) -> Sha256 {
-        hash_of(&self.schedule_text)
+    /// Only `every` depends on the last run. Keep the stored schedule hash for all other times.
+    pub(super) fn when(&self, last: Option<&RunId>) -> Sha256 {
+        match (&self.schedule, last) {
+            (Some(Schedule::Every(_)), Some(last)) => hash_of(&format!("{}\0{last}", self.schedule_text)),
+            _ => hash_of(&self.schedule_text),
+        }
     }
     /// The same where this is the local time: clocks there can go past the minute that it names.
     pub(super) fn here(mut self, zone: Option<&TimeZone>) -> Self {

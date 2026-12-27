@@ -86,12 +86,8 @@ impl Places {
             _ => Err(Unknown::Several),
         }
     }
-    /// Whose a job is by where it runs alone.
-    pub(super) fn of_folder(&self, folder: &str) -> Option<JobOwner> {
-        self.place(folder).and_then(|folder| self.by_folder(&folder))
-    }
     /// The deepest that it is in. Of the home folder and the root only a job that runs right there is.
-    fn by_folder(&self, folder: &Place) -> Option<JobOwner> {
+    pub(super) fn by_folder(&self, folder: &Place) -> Option<JobOwner> {
         let holds_all = |place: &Place| *place == self.home || place.folder().is_none();
         let projects = self.projects.iter().filter(|project| !project.hidden && (project.folder == *folder || !holds_all(&project.folder)));
         let chats = self.chats.iter().map(|place| (place, JobOwner::Chats(OwnedByChats {})));

@@ -272,8 +272,8 @@ pub struct Seen {
     pub note: Arc<Note>,
     /// Why no command can name its job: it can't be read, or another note has its id.
     pub nameless: Option<String>,
-    /// Where it runs is a folder.
-    pub has_folder: bool,
+    /// The real folder where it runs, if there is one.
+    pub execution: Option<Place>,
 }
 impl Seen {
     pub fn id(&self) -> Option<&JobId> {
@@ -294,6 +294,8 @@ pub struct Folder {
     /// When this core began with these notes: whatever was due before that, it missed.
     pub since: (Moment, Wall),
     pub is_looking: bool,
+    /// Waiting runs from before this folder was configured have been reconciled.
+    pub settled: bool,
     /// The next look, if nothing is due before that.
     pub next: Moment,
     /// Nor for anything that is due: the last one didn't settle it.
@@ -353,8 +355,11 @@ pub fn check(model: &Model) {
         match &run.phase {
             Phase::Ended(_) => continue,
             Phase::Waits => {
-                let next = jobs.jobs.get(&run.job).and_then(|job| job.next.as_ref()).map(|next| next.at);
-                assert!(run.due.is_some() && run.due == next, "{id} waits for a time that its job doesn't have: {run:?}, {next:?}");
+                assert!(run.due.is_some(), "{id} waits without a time");
+                if let Ok(job) = jobs.jobs.find(&run.job).transpose() {
+                    let next = job.and_then(|job| job.next.as_ref()).map(|next| next.at);
+                    assert_eq!(run.due, next, "{id} waits for a time that its job doesn't have: {run:?}");
+                }
             }
             Phase::Runs { .. } => assert!(jobs.spending.find(id).is_some(), "nobody counts what {id} costs"),
         }

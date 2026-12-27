@@ -2,12 +2,11 @@
 // pages, so that nothing of it moves on the way from one to the other.
 
 import { HeaderBar, HeaderTabs, Icon, IconButton, Row, Text } from "deckhand-ui";
-import { waiting } from "./inbox.js";
 
 /** As high as any session's. */
 const HEIGHT = 44;
 
-/** Each page: its id in `ui.atlas_tab`, its name, and the focus that makes the core gather what it shows. */
+/** Each page: its id, in `ui.atlas_tab` and in the core's own tab for it; its name; and the focus that is on it. */
 export const TABS = [
   ["inbox", "Inbox", "atlas:inbox"],
   ["memory", "Memory", "atlas:memory"],
@@ -15,11 +14,8 @@ export const TABS = [
 ];
 export const IDS = ["chat", ...TABS.map(([id]) => id)];
 
-/** The core keeps a tab for each page in Atlas's session, by the page's name: ⌘2 and the next tab go there. */
-export const pageOf = (tab) => (tab?.kind === "atlas_view" ? (TABS.find(([, name]) => name === tab.title)?.[0] ?? "") : "");
-
-/** What waits in the inbox. */
-export const waitsOf = (s) => waiting(s.atlas, s.settings).count;
+/** How much waits in the inbox, of every kind: the core counts it. @param {import("../../lib/store.js").DeckhandState} s */
+export const waitsOf = (s) => s.views.attention?.proposals ?? 0;
 
 /**
  * `on`: which of `IDS` is on screen, "" for a tab that Atlas has open. `go` takes one of them, `back` leaves Atlas.

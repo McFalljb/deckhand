@@ -25,7 +25,7 @@ mod index;
 mod links;
 mod note;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod scan;
 
 use std::collections::BTreeSet;
@@ -38,12 +38,16 @@ use deckhand_protocol::{
         library::{MemorySetEnabled, MemorySetRetention},
     },
     id::{AgentId, ChangeId, ConversationId, NoteId},
-    view::SettingsView,
+    view::{SettingsView, ViewName, Views},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{
-    engine::{Cx, Handle, Now, Outcome, command::stubs, tokens::Given},
+    engine::{
+        Cx, Handle, Now, Outcome,
+        command::{commands, stubs},
+        tokens::Given,
+    },
     ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     policy,
@@ -118,6 +122,17 @@ pub enum News {
     Forgotten(ChangeId),
 }
 impl Domain for Memory {
+    commands! {
+        MemorySearch MemoryOpen MemoryNote MemoryForget MemoryPin MemoryLock MemoryMove MemoryUndo MemorySql MemoryRebuild MemorySetEnabled
+        MemorySetRetention MemoryLinkProjects ConversationSearch
+    }
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        match view {
+            ViewName::Projects => into.projects.iter_mut().for_each(|view| in_projects(see, view)),
+            ViewName::Settings => into.settings.iter_mut().for_each(|view| in_settings(see, view)),
+            _ => {}
+        }
+    }
     fn start(cx: &mut Cx<'_>) {
         let is_on = cx.model[Memory].is_on();
         ledger::notes_are_heard(cx, is_on);

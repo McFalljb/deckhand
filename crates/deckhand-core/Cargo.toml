@@ -26,6 +26,7 @@ deckhand-files.workspace = true
 deckhand-holder-wire.workspace = true
 deckhand-launch.workspace = true
 deckhand-ledger.workspace = true
+deckhand-memory.workspace = true
 deckhand-policy.workspace = true
 deckhand-protocol.workspace = true
 deckhand-release.workspace = true

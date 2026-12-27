@@ -181,6 +181,7 @@ tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
 tokio: deckhand-launch leads to it
 tokio: deckhand-ledger leads to it
+tokio: deckhand-memory leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-policy leads to it
 tokio: deckhand-protocol leads to it

@@ -20,7 +20,6 @@ pub mod library;
 pub mod limits;
 pub mod machines;
 pub mod mail;
-pub mod memory;
 pub mod pi;
 pub mod plugins;
 #[cfg(any(test, feature = "sim"))]
@@ -42,6 +41,7 @@ use deckhand_engine::engine::testing::probe as script;
 pub use deckhand_engine::{HAS_TESTING, model, views};
 pub use deckhand_launch as launch;
 pub use deckhand_ledger as ledger;
+pub use deckhand_memory as memory;
 pub use deckhand_policy as policy;
 pub use deckhand_settings as settings;
 pub use deckhand_terminal as terminal;

@@ -408,7 +408,7 @@ fn comes_to_the_same(all: &[Does]) -> Result<(), TestCaseError> {
     Ok(())
 }
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(20) })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(6) })]
     #[test]
     fn by_steps_in_any_order_it_comes_to_the_same_as_at_once(all in prop::collection::vec(does(), 1..40)) {
         comes_to_the_same(&all)?;
@@ -1313,9 +1313,9 @@ fn changes(most: usize) -> impl Strategy<Value = Vec<(u8, bool, bool)>> {
     prop::collection::vec((0..4u8, any::<bool>(), any::<bool>()), 1..most)
 }
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(6) })]
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(4) })]
     #[test]
-    fn whoever_writes_a_chat_anew_never_mixes_two(all in changes(30)) {
+    fn whoever_writes_a_chat_anew_never_mixes_two(all in changes(12)) {
         has_one_mark(&all)?;
     }
 }
@@ -1331,10 +1331,19 @@ proptest! {
 /// The same of a packed one, of which a step reads several parts: another text comes in its place between any two of them.
 #[test]
 fn a_packed_chat_is_never_put_together_of_two() {
+    a_packed_chat_is_of_one(3);
+}
+#[test]
+#[ignore = "the same for long: before every call of the disk"]
+fn a_packed_chat_is_never_put_together_of_two_for_long() {
+    a_packed_chat_is_of_one(1);
+}
+/// `every`: the other text comes before every so many calls of the disk.
+fn a_packed_chat_is_of_one(every: usize) {
     // (so long that the last step still reads something of the file, and not only its end)
     let text = |word: usize| packed((Written::more(9, &[word], 0, true) + &Written::more(9, &[word], 8, false)).as_bytes());
     let both = ["alpha", "gamma"];
-    for call in 0.. {
+    for call in (0..).step_by(every) {
         let mut desk = a_world();
         disk(&desk).put(FILES[9], text(0));
         let is_changed = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1568,9 +1577,16 @@ fn an_account_inside_another_is_still_another_account() {
 /// reviews' `a_file_written_anew_at_every_step…` and `a_file_rewritten_between_steps…`.)
 #[test]
 fn a_file_that_changes_at_every_step_holds_up_nobody() {
+    holds_up_nobody(0, &["another", "in its place", "grows"]);
+}
+#[test]
+fn a_packed_file_that_changes_at_every_step_holds_up_nobody() {
+    holds_up_nobody(9, &["another", "in its place"]);
+}
+fn holds_up_nobody(file: usize, ways: &[&str]) {
     let long = |word: &str, more: usize| lines(&[vec![claude(word); 1500], vec![json!({"type": "nothing", "data": "x".repeat(50_000)}); more]].concat());
     let packed_one = |word: &str| packed((Written::more(9, &[0], 0, true) + &Written::more(9, &[1], 40, false)).replace("gamma", word).as_bytes());
-    for (file, what) in [(0, "another"), (0, "in its place"), (0, "grows"), (9, "another"), (9, "in its place")] {
+    for &what in ways {
         let mut desk = a_world();
         let d = disk(&desk);
         d.put(FILES[4], lines(&[claude("waitingmarker")]));

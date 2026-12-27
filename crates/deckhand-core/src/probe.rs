@@ -13,7 +13,7 @@ use crate::{
         Owner,
         testing::{launched, starts},
     },
-    ledger, memory,
+    ledger,
     model::{Domain, Model, News as AnyNews, rows::state},
     sessions::Sessions,
     tables, terminal,
@@ -44,9 +44,6 @@ impl Domain for Owners {
         }
         if let Some(news) = news.of::<ledger::News>() {
             cx.model[Probe].adds("ledger", &format!("{news:?}"));
-        }
-        if let Some(news) = news.of::<memory::News>() {
-            cx.model[Probe].adds("memory", &format!("{news:?}"));
         }
         if let Some(activity::News::Rang { notice, again, .. }) = news.of()
             && cx.model[Probe].row("listens").is_some()

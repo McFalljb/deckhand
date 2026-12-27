@@ -91,6 +91,7 @@ runs:
       with:
         path: ${{ runner.temp }}/deckhand-build
         key: vendor-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}-${{ hashFiles('scripts/cache-archive.sh', 'scripts/build-tree-sitter.sh', 'scripts/build-zstd.sh', 'scripts/build-sqlite.sh', 'scripts/build-quickjs.sh', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/quickjs-ng/**', 'src/js_sandbox/guard.c') }}
+        restore-keys: vendor-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.vendor.outputs.toolchain }}-${{ env.ODIN_VERSION }}- # (each archive has a key of its own in there)
 
     - name: Set up Node for the embedded web client and integration tests
       if: inputs.web == 'true'

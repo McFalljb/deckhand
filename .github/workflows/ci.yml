@@ -79,6 +79,7 @@ jobs:
       - id: changed
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }} # (which run of the trunk was the last green one)
         run: .github/scripts/ci-lanes.sh
       # A record, nothing gates on it: the scenes `--changed` would pick for this pull request, to
       # compare with later failures on main and nightly before anything changes what PRs run.
@@ -141,7 +142,7 @@ jobs:
     needs: paths
     if: needs.paths.outputs.window == 'true' || needs.paths.outputs.web == 'true' || needs.paths.outputs.native == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: "1" # (kept.yml: the same) these tests ask the core much, and wait for each answer
     steps:
@@ -193,7 +194,7 @@ jobs:
         include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"},{"os":"ubuntu-latest","part":"1/1"},{"os":"windows-latest","part":"1/1"}]' || needs.paths.outputs.crates == 'true' && '[{"os":"macos-15","part":"1/2"},{"os":"macos-15","part":"2/2"}]' || '[{"os":"macos-15","part":"1/2"}]') }}
     name: window (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25 # (Windows without a kept build: 18)
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 12 || 25 }} # (Windows, which no pull request runs, without a kept build: 18)
     env:
       DECKHAND_NO_CEF: "1"
       WINDOW_PART: ${{ matrix.part }} # (its cache is its own: .github/actions/setup)
@@ -338,7 +339,7 @@ jobs:
     if: needs.paths.outputs.rust == 'true'
     name: rust (macos-15)
     runs-on: macos-15
-    timeout-minutes: ${{ inputs.mac_all && 45 || 15 }} # (8 to 11 today: its tests start programs, and wait. More of them at a time and some are late)
+    timeout-minutes: ${{ inputs.mac_all && 45 || 12 }} # (8 to 11 today: its tests start programs, and wait. More of them at a time and some are late)
     env:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -413,6 +414,23 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+  # (what `ci-ok` says of the other runs)
+  rust-long-times:
+    needs: rust-long
+    if: ${{ always() && inputs.long }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { pattern: rust-junit-*, path: target/junit }
+      - name: Where the time went
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 -I .github/scripts/job-times.py target/junit
+
   # What every branch begins from: for the trunk kept.yml does it after each push
   keep:
     if: ${{ inputs.keep }}
@@ -429,6 +447,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
+      - name: Nothing here can make a run long again unseen (scripts/check-ci.py)
+        run: python3 -I scripts/check-ci.py && python3 -I scripts/check-ci.py --self-test
       - name: Everything v1 does has an answer in v2's list
         run: python3 scripts/check-parity.py && python3 scripts/check-parity.py --self-test
       - name: Nothing of v1's window is lost (scripts/check-window-rows.py)
@@ -521,9 +541,10 @@ jobs:
   # The small packages (src/js_sandbox, tools/deckhand-cli) run in `unit checks`. More shards: more
   # rows, each I/N of the same N.
   unit:
-    if: ${{ !(inputs.rust_only || inputs.long || inputs.keep) }}
+    needs: paths
+    if: needs.paths.outputs.core == 'true'
     runs-on: macos-15 # arm64
-    timeout-minutes: 15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -536,23 +557,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
-      # the paths job's lanes, here so this job need not wait for it (ci-lanes.sh)
-      - id: lanes
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false", web: "true" }
       - name: The test binary (and the mod host and holder its tests run)
-        if: steps.lanes.outputs.core == 'true'
         run: ./build.sh test build ${{ matrix.pkg }}
       - name: Unit tests
-        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/unit.py --no-build --package ${{ matrix.pkg }} --shard ${{ matrix.shard }}
       # each chunk's seconds, for tests/unit-weights.json (tests/unit.py --merge-weights)
       - uses: actions/upload-artifact@v4
-        if: always() && steps.lanes.outputs.core == 'true'
+        if: always()
         continue-on-error: true
         with:
           name: unit-times-${{ matrix.id }}
@@ -568,9 +581,10 @@ jobs:
           if-no-files-found: ignore
 
   unit-checks:
-    if: ${{ !(inputs.rust_only || inputs.long || inputs.keep) }}
+    needs: paths
+    if: needs.paths.outputs.core == 'true'
     runs-on: macos-15 # arm64
-    timeout-minutes: 15
+    timeout-minutes: 12
     name: unit checks
     env:
       TEST_JOBS: "3"
@@ -578,16 +592,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
-      # the paths job's lanes, here so this job need not wait for it (ci-lanes.sh)
-      - id: lanes
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false", web: "true" }
       - name: The other test and compiler checks (bindings, wires, parsers and holder, targets, link, CLI, JavaScript sandbox, guards)
-        if: steps.lanes.outputs.core == 'true'
         run: ./build.sh test checks
 
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
@@ -595,23 +602,17 @@ jobs:
   # (tests/linux-core-smoke.py). ./build.sh test type-checks the same packages on a Mac.
   # Two jobs at once: the core's unit tests (the longest build and run) and the rest.
   linux-core:
-    if: ${{ !(inputs.rust_only || inputs.long || inputs.keep) }}
+    needs: paths
+    if: needs.paths.outputs.core == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     name: linux (core unit tests)
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
-      # the paths job's lanes, here so this job need not wait for it (ci-lanes.sh)
-      - id: lanes
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false" }
       - name: Build the core's test binary and the mod host its tests run
-        if: steps.lanes.outputs.core == 'true'
         run: |
           mkdir -p build/logs
           # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
@@ -639,7 +640,6 @@ jobs:
           done
           exit $fail
       - name: The core's unit tests (parallel per-file processes)
-        if: steps.lanes.outputs.core == 'true'
         run: |
           python3 - <<'PY'
           import concurrent.futures as cf, glob, os, re, shutil, signal, subprocess, sys, tempfile, time
@@ -766,22 +766,16 @@ jobs:
           PY
 
   linux:
-    if: ${{ !(inputs.rust_only || inputs.long || inputs.keep) }}
+    needs: paths
+    if: needs.paths.outputs.core == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
-      # the paths job's lanes, here so this job need not wait for it (ci-lanes.sh)
-      - id: lanes
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.core == 'true'
         with: { cef: "false" }
       - name: Build the core, the session holder and the test binaries (in parallel)
-        if: steps.lanes.outputs.core == 'true'
         run: |
           mkdir -p build/logs
           # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
@@ -821,7 +815,6 @@ jobs:
           done
           exit $fail
       - name: File I/O, transcript, wire, trust, parser and js_sandbox tests
-        if: steps.lanes.outputs.core == 'true'
         run: |
           build/fsio-tests
           build/transcript-tests
@@ -831,19 +824,14 @@ jobs:
           build/parsers-tests
           build/js-sandbox-tests
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
-        if: steps.lanes.outputs.core == 'true'
         run: TMPDIR="$RUNNER_TEMP" build/holder-tests
       - name: The core serves
-        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/linux-core-smoke.py build/deckhand-core-serve
       - name: The core serves from the default dirs (~/.local/state/deckhand/run)
-        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/linux-core-smoke.py --default-dirs build/deckhand-core-serve
       - name: Sessions outlive the core (SIGTERM, kill -9)
-        if: steps.lanes.outputs.core == 'true'
         run: python3 tests/linux-holder-smoke.py build/deckhand-core-serve
       - name: Sessions outlive systemctl --user stop (the holder in its own scope)
-        if: steps.lanes.outputs.core == 'true'
         run: |
           sudo loginctl enable-linger "$(id -un)" # nobody is logged in here, and systemd only has a user's programs for who is
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -856,27 +844,19 @@ jobs:
   # a pull request the job that builds runs the smoke scenes itself: handing the build to another took
   # longer than they do, and that one had to wait for a Mac. With CEF only when `cef`.
   scenes-build:
-    if: ${{ !(inputs.rust_only || inputs.long || inputs.keep) }}
+    needs: paths
+    if: needs.paths.outputs.native == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 12 || 20 }}
     name: ${{ github.event_name == 'pull_request' && 'scenes' || 'scenes build' }}
-    outputs:
-      native: ${{ steps.lanes.outputs.native }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: "${{ github.event_name == 'pull_request' && 2 || 1 }}", persist-credentials: false }
-      # the paths job's lanes, here so this job need not wait for it (ci-lanes.sh)
-      - id: lanes
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: .github/scripts/ci-lanes.sh
       - uses: ./.github/actions/setup
-        if: steps.lanes.outputs.native == 'true'
-        with: { cef: "${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef }}", web: "true", rust: "true", kept: scenes }
+        with: { cef: "${{ github.event_name != 'pull_request' || needs.paths.outputs.cef }}", web: "true", rust: "true", kept: scenes }
       # what Odin compiled, for a commit that changes none of it: build.sh goes by the contents of all that a
       # program is made of (scripts/odin_build.py) and builds it again whatever this key says
       - name: Cache the core, the CLI, the mod host and the stand-in
-        if: steps.lanes.outputs.native == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -891,10 +871,10 @@ jobs:
             build/deckhand-mod-host.stamp
             build/fake-app.stamp
           key: odin-programs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ODIN_VERSION }}-${{ hashFiles('src/**', 'tools/**', 'tests/fake-app/**', 'build.sh', 'scripts/**', 'docs/GUIDE.md', 'vendor/tree-sitter/**', 'vendor/zstd/**', 'vendor/sqlite/**', 'vendor/quickjs-ng/**', 'web/src/**', 'web/tools/**', 'web/build.mjs', 'web/package*.json', 'web/index.html', 'web/public/**', 'window/defaults/themes/*.json') }}
+          restore-keys: odin-programs-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ODIN_VERSION }}- # (each has a stamp of its own)
       - name: Build (debug, with CEF but on a pull request that touches no browser file) and scene stand-in
-        if: steps.lanes.outputs.native == 'true'
         env:
-          WITH_CEF: ${{ github.event_name != 'pull_request' || steps.lanes.outputs.cef == 'true' }}
+          WITH_CEF: ${{ github.event_name != 'pull_request' || needs.paths.outputs.cef == 'true' }}
         run: |
           if [ "$WITH_CEF" = true ]; then
             ./build.sh debug
@@ -903,8 +883,8 @@ jobs:
           fi
           ./build.sh fake-app
       - name: Scenes (PR smoke)
-        if: github.event_name == 'pull_request' && steps.lanes.outputs.native == 'true'
-        timeout-minutes: 12
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 10
         env:
           SCENE_JOBS: "2"
           SCENE_TIMEOUT_X: "5"
@@ -913,11 +893,11 @@ jobs:
           python3 tests/scenes.py --pr-smoke --ci --list
           python3 tests/scenes.py --pr-smoke --ci --no-build
       - name: Chromium smoke test
-        if: github.event_name == 'pull_request' && steps.lanes.outputs.cef == 'true'
+        if: github.event_name == 'pull_request' && needs.paths.outputs.cef == 'true'
         timeout-minutes: 3
         run: sh tests/scripts/browser.sh browser
       - name: Pack the build for the scene jobs
-        if: github.event_name != 'pull_request' && steps.lanes.outputs.native == 'true'
+        if: github.event_name != 'pull_request'
         run: |
           git rev-parse HEAD > build/.ci-commit
           du -sh build/* | sort -h | tail -12
@@ -927,7 +907,7 @@ jobs:
             --exclude 'build/.minos-probe-*' build | zstd -T0 -3 -q -o "$RUNNER_TEMP/scenes-build.tar.zst"
           ls -l "$RUNNER_TEMP/scenes-build.tar.zst"
       - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request' && steps.lanes.outputs.native == 'true'
+        if: github.event_name != 'pull_request'
         with:
           name: scenes-build
           path: ${{ runner.temp }}/scenes-build.tar.zst
@@ -947,9 +927,9 @@ jobs:
 
   scenes-main:
     needs: scenes-build
-    if: github.event_name != 'pull_request' && needs.scenes-build.outputs.native == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -1008,10 +988,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - name: How long each job took
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { pattern: rust-junit-*, path: target/junit }
+      - name: Where the time went
         continue-on-error: true
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: python3 -I .github/scripts/job-times.py
+        run: python3 -I .github/scripts/job-times.py target/junit
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

@@ -25,7 +25,7 @@ KIT = window.WINDOW / "crates/deckhand-kit"
 CARGO = '#!/bin/sh\ncase "$*" in *--doc*) echo "doc tests of $*"; exit 0 ;; esac\ncat "$FAKE/build"\nexit "$(cat "$FAKE/code")"\n'
 
 # (a pull request whose changed files are $CHANGED's; no merge commit: ci-lanes.sh takes $BASE)
-GIT = '#!/bin/sh\ncase "$*" in *HEAD^2*) exit 1 ;; diff*) exec cat "$CHANGED" ;; rev-parse*) exit 0 ;; esac\nexit 9\n'
+GIT = '#!/bin/sh\ncase "$*" in *HEAD^2*) exit 1 ;; diff*) exec cat "$CHANGED" ;; *fetch*gone) exit 1 ;; rev-parse*|fetch*) exit 0 ;; esac\nexit 9\n'
 
 BUN = """<testsuites name="bun test"><testsuite name="tests/ide.test.ts" file="tests/ide.test.ts">
 <testcase name="alone" classname="" file="tests/ide.test.ts"/>
@@ -72,15 +72,17 @@ class Window(unittest.TestCase):
         # (one for all: macOS scans each new program before its first run, up to seconds on a busy Mac)
         cls.fake = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.fake.cleanup)
-        git = Path(cls.fake.name, "git")
-        git.write_text(GIT)
-        git.chmod(0o755)
+        for name, script in {"git": GIT, "gh": '#!/bin/sh\necho "$GREEN"\n'}.items():
+            program = Path(cls.fake.name, name)
+            program.write_text(script)
+            program.chmod(0o755)
 
-    def lanes(self, *changed):
-        """What ci-lanes.sh says of a pull request that changes these files."""
+    def lanes(self, *changed, event=None):
+        """What ci-lanes.sh says of a pull request that changes these files, or of another event."""
         with tempfile.TemporaryDirectory() as made:
             Path(made, "changed").write_text("".join(path + "\0" for path in changed))
             env = {**os.environ, "PATH": f"{self.fake.name}:{os.environ['PATH']}", "CHANGED": f"{made}/changed", "BASE": "base", "GITHUB_EVENT_NAME": "pull_request", "RUNNER_TEMP": made, "GITHUB_OUTPUT": f"{made}/out"}
+            env |= event or {}
             subprocess.run([window.WINDOW.parent / ".github/scripts/ci-lanes.sh"], env=env, check=True, capture_output=True)
             return dict(line.split("=") for line in Path(made, "out").read_text().split())
 
@@ -144,6 +146,29 @@ class Window(unittest.TestCase):
                 named = re.search(r'"(?:[^"]*/)?window/(?:src|crates|defaults|vendor)\b', line.split("//")[0])
                 self.assertIsNone(named, f"{path.relative_to(top)} reads the window's files: ci-lanes.sh must start the core's jobs for them")
 
+    def test_what_only_v2_has_starts_nothing_of_v1s(self):
+        shared = [path for path in ("crates/deckhand-protocol/src/lib.rs", "crates/ghostty-sys/build.rs") if f'name = "{path.split("/")[1]}"' in (window.WINDOW / "Cargo.lock").read_text()]
+        self.assertEqual(len(shared), 2)
+        v2 = {"rust": ["schema/v2/protocol.gen.ts", "schema/smt/caps.json", "schema/holder-v2.json", "tests/import-v1/make.py", "tests/readonly-corpus/words.txt", "tests/fixtures.lock", "crates/deckhand-core/src/lib.rs", *shared],
+              "rules": ["tests/parity/run.py", "scripts/check-parity.py", "scripts/parity_inventory.py", "scripts/check-ci.py"]}
+        for lane, paths in v2.items():
+            for path in paths:
+                said = self.lanes(path)
+                self.assertEqual((said["native"], said["core"], said["pi"], said[lane]), ("false", "false", "false", "true"), path)
+        for path in ["schema/v2/protocol.gen.ts", *shared]:
+            self.assertEqual({self.lanes(path)[lane] for lane in ("window", "crates", "web")}, {"true"}, path)
+        self.assertEqual(self.lanes("scripts/check-ui-parity.py")["native"], "true", "that one is the window's")
+        # a push to v2's trunk is looked at like a pull request, from the last one that was green. If nobody knows that one, all runs
+        trunk = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/feat/rust-core", "GITHUB_REPOSITORY": "a/b", "GREEN": "0123abc"}
+        self.assertEqual(self.lanes("crates/deckhand-core/src/lib.rs", event=trunk), self.lanes("crates/deckhand-core/src/lib.rs"))
+        self.assertEqual(self.lanes("src/core/jobs.odin", event=trunk)["core"], "true")
+        for all_run in [{"GREEN": ""}, {"GREEN": "gone"}, {"GITHUB_REF": "refs/heads/main"}]:
+            said = self.lanes("crates/deckhand-core/src/lib.rs", event={**trunk, **all_run})
+            self.assertEqual({said[lane] for lane in said if lane != "pi"}, {"true"}, all_run)
+        # and no runner starts only to look: whoever has a lane waits for the job that knows them
+        ci = (window.WINDOW.parent / ".github/workflows/ci.yml").read_text()
+        self.assertEqual(ci.count("run: .github/scripts/ci-lanes.sh"), 1)
+
     def test_the_proofs_run_when_what_they_read_changed(self):
         for changed, formal in {"schema/smt/authority.json": "true", "tests/formal/smt/run.mjs": "true", "schema/v2/protocol.gen.ts": "true", "schema/v2/agent/pi.gen.ts": "true", "schema/released-v1.json": "false"}.items():
             self.assertEqual(self.lanes(changed)["formal"], formal, changed)
@@ -157,9 +182,9 @@ class Window(unittest.TestCase):
             uses = [part for folder in new for part in re.split(r"(?m)^(?=\[)", (top / folder / "Cargo.toml").read_text()) if re.match(r"\[(.*\.)?(build-)?dependencies\]", part)]
             new = {folders[name] for part in uses for name in re.findall(r"(?m)^([\w-]+)", part) if name in folders} - built
         self.assertLess({"crates/deckhand-core", "crates/deckhand-protocol", "crates/deckhand-holder", "crates/ghostty-sys"}, built)
-        for changed in [f"{folder}/src/a" for folder in built] + ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml", "schema/smt/authority.json", "web/src/main.ts"]:
+        for changed in [f"{folder}/src/a" for folder in built] + ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml", "schema/v2/protocol.gen.ts", "web/src/main.ts"]:
             self.assertEqual(self.lanes(changed)["web"], "true", f"{changed}: ci-lanes.sh")
-        for changed in ["crates/deckhand-cli/src/main.rs", "clippy.toml", "docs/TESTING.md"]:
+        for changed in ["crates/deckhand-cli/src/main.rs", "clippy.toml", "docs/TESTING.md", "schema/smt/authority.json"]:
             self.assertEqual(self.lanes(changed)["web"], "false", changed)
         self.assertRegex((top / ".github/workflows/ci.yml").read_text(), r"\n  window-defaults:\n    needs: paths\n    if: .*outputs\.web == 'true'", "the panels' tests have the same core")
 

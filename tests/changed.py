@@ -21,7 +21,8 @@ JOBS = ["hooks", "unit", "window", "window-defaults", "javascript", "guards", "l
 # a change here can change any of them
 ALL = ("build.sh", "vendor/", "scripts/build-", "scripts/cache-archive.sh", "scripts/odin_build.py", "scripts/check-minos.sh", "scripts/sign.sh", "tests/changed.py", ".gitmodules")
 # what no test of the core reads: the rest of the repository may be one of its fixtures
-NOT_CORE = ("crates/", "Cargo.toml", "Cargo.lock", "window/src/", "window/crates/", "window/vendor/", "window/Cargo", "window/defaults/panels/", "web/src/", "web/tests/", ".github/", "scripts/", "tests/scripts/", "tests/fake-app/")
+V2 = ("schema/v2/", "schema/smt/", "schema/holder-v2.json", "tests/fixtures.lock", "tests/import-v1/", "tests/readonly-corpus/", "tests/parity/")  # (ci-lanes.sh has them too)
+NOT_CORE = (*V2, "crates/", "Cargo.toml", "Cargo.lock", "window/src/", "window/crates/", "window/vendor/", "window/Cargo", "window/defaults/panels/", "web/src/", "web/tests/", ".github/", "scripts/", "tests/scripts/", "tests/fake-app/")
 BUT_CORE = ("web/src/app/atlas_wire.gen.ts",)  # (made from the core's types: atlas_wire_test)
 # the packages `wires` tests (build.sh's test_wires), and what their tests read beside src/
 WIRES = ("src/fsio/", "src/transcript/", "src/holderwire/", "src/corewire/", "src/trust/", "src/parsers/", "src/holder/", "src/jsonguard/", "src/zstd/", "schema/", "tests/")
@@ -53,7 +54,7 @@ def jobs(files):
         found["javascript"] = ""
     if under("src/", "integrations/", "docs/", "tools/"):
         found["link-check"] = found["targets"] = ""
-    if any(f.startswith(WIRES) and not f.endswith((".py", ".sh", ".txt")) for f in files):
+    if any(f.startswith(WIRES) and not f.startswith(V2) and not f.endswith((".py", ".sh", ".txt")) for f in files):
         found["hooks"] = found["wires"] = ""
     if under("tests/", "scripts/", ".github/", "window/", "tools/", "src/"):
         found["runner-tests"] = ""

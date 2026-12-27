@@ -4,9 +4,10 @@ nextest-version = "0.9.146"
 [profile.default]
 # every result, also after a failure: scripts/check-parity.py --ran reads them
 fail-fast = false
-# an everyday test that takes two minutes is ended: it hangs, or it belongs to the long ones. (One is enough as soon as the proofs
-# of deckhand-core take a second or two: today the longest take 20 s alone, and 60 on a busy machine)
-slow-timeout = { period = "10s", terminate-after = 12 }
+# An everyday test is called SLOW after 5 s, and ended after 24 times that, two minutes: it hangs, or it belongs to the long ones.
+# Today the longest proofs take 20 s alone and 60 on a busy machine. The lanes that make the tests fast (fast-a and fast-b) bring
+# `terminate-after` down to 6 (30 s) when they land.
+slow-timeout = { period = "5s", terminate-after = 24 }
 # What a test starts of another crate's, and what cargo wrote down of what that was built from. (Its own crate's programs are in
 # a pack anyway, but not cargo's notes)
 archive.include = [

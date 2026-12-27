@@ -7,24 +7,30 @@ use deckhand_protocol::{
     caller::AgentRole,
     command::{
         Command, CommandArgs,
-        desk::{ConfirmAccept, TabClose},
-        files::{ChangeScope, ChangedFile, ChangesCommit, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage, GitState, SelectedChange, Staged},
+        desk::{ConfirmAccept, Direction, LeftTab, PaneContent, PaneSplit, SessionFocus, TabClose, TabFocus, TabMove, ViewLeftTab, WorkspaceOpen},
+        files::{
+            ChangeScope, ChangedFile, ChangesCommit, ChangesDiffFile, ChangesDiscard, ChangesList, ChangesListReply, ChangesOpen, ChangesSelect, ChangesStage, ChangesUnstage, CompareWith,
+            DocFollowLink, DocGoto, DocInTab, DocOpen, DocOpenMarkdown, DocScroll, DocTarget, DocViewSource, DocWrap, FileOpen, FileShow, FileTreeFilter, FileTreeReveal, GitState, SelectedChange,
+            Staged,
+        },
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId, SessionId, TabId},
     message::{CoreMessage, Finally, Finished, ResultMessage, Said},
+    number::Positive,
     policy::{Control, Level, PolicyChange, PolicyControl, PolicyReach, Reach},
-    text::{FileArg, Text},
+    text::{FileArg, Heading, Line, Text, WebAddress},
+    view::{DocView, TabShows, ViewName},
 };
 
 use crate::{
     engine::{
-        testing::{Desk, HOME, Someone, for_agent, is_on},
+        testing::{Desk, HOME, Heard, Someone, finished, for_agent, is_on},
         tokens::Token,
     },
     launch,
     model::place::Place,
-    sessions,
+    sessions::{self, Sessions, Side},
     workspace::{self, OpenIn, testing},
 };
 
@@ -58,6 +64,7 @@ impl Machine {
         it.git(&["add", "."]);
         it.git(&["commit", "-qm", "first"]);
         it.writes("b\n");
+        it.desk.does(|cx| _ = cx.new_id::<deckhand_protocol::id::Session>());
         it.session(1, "w/site", None);
         it
     }
@@ -79,7 +86,7 @@ impl Machine {
         let folder = Place::new(self.path(folder).as_str()).unwrap();
         self.desk.does(|cx| {
             sessions::put(cx, TabId::here(90 + n), SessionId::here(n), "sh", None);
-            workspace::works_in(cx, SessionId::here(n), Some(OpenIn { folder, project, alone: false }));
+            sessions::works_in(cx, SessionId::here(n), OpenIn { folder, project, alone: false });
         });
     }
     /// An agent in session 3, which is in this project's folder. It reaches no farther than its own session.
@@ -192,8 +199,6 @@ fn atlas_session_guarded_and_own_session_agent_can_list_changes() {
     let mut it = Machine::new();
     let (mut atlas, folder) = (SessionId::here(1), Place::new(it.path("w/site").as_str()).unwrap());
     it.desk.does(|cx| {
-        // (the first number is of the session that the test has made by hand)
-        _ = cx.new_id::<deckhand_protocol::id::Session>();
         atlas = sessions::begin(cx, true);
         workspace::works_in(cx, atlas, Some(OpenIn { folder, project: None, alone: false }));
     });
@@ -201,5 +206,302 @@ fn atlas_session_guarded_and_own_session_agent_can_list_changes() {
     assert_eq!(it.asks(&mut agent, ChangesOpen { session: Some(atlas), path: None }).0.unwrap_err().code(), ErrorCode::UserOnly);
     for path in [None, Some(FileArg::new("sub").unwrap())] {
         assert_eq!(names(&it.asks(&mut agent, ChangesList { tab: None, path }).0.unwrap()), ["a.txt", "sub/b.txt"]);
+    }
+}
+
+fn file(path: &str) -> FileOpen {
+    FileOpen { path: FileArg::new(path).unwrap(), session: Some(SessionId::here(1)), line: None, column: None, preview: None, background: None, unsaved: None }
+}
+fn markdown(session: SessionId) -> DocOpenMarkdown {
+    DocOpenMarkdown { session: Some(session), path: Some(FileArg::new("plan.md").unwrap()), anchor: None }
+}
+fn shown(path: &str) -> FileShow {
+    FileShow { path: FileArg::new(path).unwrap(), session: None, line: None, anchor: None, press: None }
+}
+fn close(tab: TabId) -> TabClose {
+    TabClose { tab, comments: None, unsaved: None }
+}
+impl Machine {
+    fn watch(&mut self) {
+        self.desk.watch(&mut self.window, &[ViewName::Desk, ViewName::Tabs, ViewName::Panes, ViewName::FileTree]);
+        self.works();
+        self.desk.hears(&mut self.window);
+    }
+    fn location(&self, tab: TabId) -> (Side, deckhand_protocol::id::PaneId) {
+        let sessions = &self.desk.model()[Sessions];
+        let layout = sessions.layout(sessions.tab(tab).unwrap().session).unwrap();
+        let pane = layout.pane_of(tab).unwrap();
+        (layout.side_of(pane).unwrap(), pane)
+    }
+    fn active(&mut self) -> Option<TabId> {
+        self.desk.hears(&mut self.window);
+        self.window.views.views().desk.as_ref().unwrap().tab
+    }
+}
+
+#[test]
+fn only_the_user_moves_a_preview_to_files_with_its_place() {
+    let mut it = Machine::new();
+    fs::write(it.root.join("w/site/plan.md"), "# Plan").unwrap();
+    let (session, own, other) = (SessionId::here(3), TabId::here(93), TabId::here(94));
+    let mut agent = it.confined("w/site", it.site);
+    it.desk.does(|cx| sessions::put(cx, other, session, "sh", None));
+    it.watch();
+    it.does(SessionFocus { session }).unwrap();
+    let pane = it.location(own).1;
+    it.does(PaneSplit { direction: Direction::Right, content: PaneContent::Move(other), pane: Some(pane), focus: Some(true) }).unwrap();
+    assert_eq!(it.active(), Some(other));
+    let invalid = FileShow { press: Some(42u32.into()), ..shown("plan.md") };
+    assert_eq!(it.asks(&mut agent, invalid).0.unwrap_err().code(), ErrorCode::Stale);
+    let reply = it.asks(&mut agent, shown("plan.md")).0.unwrap();
+    assert_eq!((reply.shown_as, reply.already_open), (DocView::Page, false));
+    let tab = reply.tab;
+    assert_eq!(it.location(tab), (Side::Main, pane));
+    assert_eq!(it.desk.model()[Sessions].sight(session, sessions::Viewer::Window).unwrap().shows(pane), Some(own));
+    assert_eq!(it.active(), Some(other));
+    it.does(DocScroll { tab, line: Positive::new(73), anchor: None }).unwrap();
+    let editor = it.does(FileOpen { session: Some(session), ..file("a.txt") }).unwrap().tab;
+    assert_eq!(it.location(editor).0, Side::Files);
+    assert_eq!(it.active(), Some(editor));
+    let in_files = it.does(markdown(session)).unwrap().tab;
+    assert_eq!(in_files, tab);
+    assert_eq!(it.location(in_files), it.location(editor));
+    assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.line, Positive::new(73));
+    it.does(TabFocus { tab: other }).unwrap();
+    let again = it.asks(&mut agent, shown("plan.md")).0.unwrap();
+    assert!(again.already_open);
+    assert_eq!(again.tab, tab);
+    assert_eq!(it.location(tab), it.location(editor));
+    assert_eq!(it.active(), Some(other));
+    let new = it.asks(&mut agent, shown("sub/b.txt")).0.unwrap();
+    assert_eq!(it.location(new.tab), it.location(editor), "wrong tree falls back to the Files pane");
+    assert_eq!(it.active(), Some(other));
+}
+
+#[test]
+fn an_open_in_flight_follows_the_agent_not_the_old_pane() {
+    let mut it = Machine::new();
+    fs::write(it.root.join("w/site/plan.md"), "# Plan").unwrap();
+    let (session, own, other) = (SessionId::here(3), TabId::here(93), TabId::here(94));
+    let mut agent = it.confined("w/site", it.site);
+    it.desk.does(|cx| sessions::put(cx, other, session, "sh", None));
+    it.watch();
+    it.does(SessionFocus { session }).unwrap();
+    let from = it.location(own).1;
+    let to = it.does(PaneSplit { direction: Direction::Right, content: PaneContent::Move(other), pane: Some(from), focus: Some(true) }).unwrap().pane;
+    it.desk.asks(&mut agent, shown("plan.md"));
+    it.desk.asks(&mut it.window, TabMove { tab: own, pane: to, index: None });
+    it.desk.hears(&mut it.window);
+    assert_eq!(it.location(own).1, to);
+    it.works();
+    let CoreMessage::Finished(result) = it.desk.hears(&mut agent).pop().unwrap() else { panic!("no file") };
+    let opened = result.answer.read::<FileShow>().unwrap();
+    assert_eq!(it.location(opened.tab), (Side::Main, to));
+    assert_ne!(it.active(), Some(opened.tab));
+}
+
+#[test]
+fn the_editor_keeps_its_document_and_position_but_a_replaced_preview_is_gone() {
+    let mut it = Machine::new();
+    it.watch();
+    let first = it.does(FileOpen { preview: Some(true), ..file("a.txt") }).unwrap().tab;
+    let tab = it.does(FileOpen { preview: Some(true), line: Positive::new(8), column: Positive::new(2), ..file("sub/b.txt") }).unwrap().tab;
+    assert_ne!(first, tab);
+    assert_eq!(it.does(DocWrap { tab: first, on: true }).unwrap_err().code(), ErrorCode::NotFound);
+    let state = |it: &Machine| it.desk.model()[super::Viewer].pages.get(&tab).unwrap().clone();
+    assert_eq!((state(&it).position.line, state(&it).position.column), (Positive::new(8), Positive::new(2)));
+    it.does(DocWrap { tab, on: true }).unwrap();
+    it.does(DocGoto { tab, line: Positive::new(11).unwrap(), column: None }).unwrap();
+    assert_eq!((state(&it).position.line, state(&it).position.column, state(&it).wrap), (Positive::new(11), None, Some(true)));
+    it.desk.asks(&mut it.window, DocOpen { target: DocTarget::Tab(DocInTab { tab }), attach: Some(true), interactive: None });
+    it.works();
+    let answers = it.desk.hears_until(&mut it.window, |it| matches!(it, CoreMessage::Finished(_)));
+    let Some(CoreMessage::Finished(result)) = answers.last() else { panic!("{answers:?}") };
+    let opened = result.answer.clone().read::<DocOpen>().unwrap();
+    assert_eq!(it.desk.bytes(it.window.link, &opened.text), b"b\n");
+    let was = state(&it);
+    assert_eq!(it.does(file("sub/b.txt")).unwrap().tab, tab);
+    assert_eq!(state(&it), was);
+    let row = &it.window.views.views().tabs.as_ref().unwrap().0[&tab];
+    assert!(!row.preview);
+    assert!(matches!(&row.shows, TabShows::Doc(doc) if doc.doc == Some(opened.doc) && doc.view == DocView::Editor));
+    assert_eq!(it.does(DocViewSource { tab, source: true }).unwrap_err().code(), ErrorCode::WrongKind);
+    assert_eq!(it.does(DocGoto { tab: TabId::here(91), line: Positive::new(1).unwrap(), column: None }).unwrap_err().code(), ErrorCode::NotFound);
+    assert_eq!(state(&it), was);
+}
+
+#[test]
+fn a_relative_link_stays_inside_the_folder_even_through_a_link_on_disk() {
+    let mut it = Machine::new();
+    for name in ["plan.md", "more notes.md", "id_test", "../elsewhere.txt"] {
+        fs::write(it.root.join("w/site").join(name), "# Plan").unwrap();
+    }
+    std::os::unix::fs::symlink("../elsewhere.txt", it.root.join("w/site/away")).unwrap();
+    std::os::unix::fs::symlink("id_test", it.root.join("w/site/disguise")).unwrap();
+    it.watch();
+    let tab = it.does(markdown(SessionId::here(1))).unwrap().tab;
+    let follow = |url: &str| DocFollowLink { tab, url: WebAddress::new(url).unwrap() };
+    for url in ["https://example.invalid", "data:text/plain,b", "%66ile%3A/a", "//somewhere", "../elsewhere.txt", "%2e%2e/elsewhere.txt", "away", "id_test", "disguise"] {
+        assert!(it.does(follow(url)).is_err(), "{url}");
+        assert_eq!(it.active(), Some(tab));
+    }
+    assert_eq!(it.does(file("id_test")).unwrap_err().code(), ErrorCode::CredentialsFile);
+    assert_eq!(it.does(follow("#plan")).unwrap().tab, Some(tab));
+    assert_eq!(it.desk.model()[super::Viewer].pages.get(&tab).unwrap().position.anchor, Some(Heading::new("plan").unwrap()));
+    let next = it.does(follow("./more%20notes.md#plan")).unwrap().tab.unwrap();
+    it.does(DocViewSource { tab: next, source: true }).unwrap();
+    assert!(matches!(&it.window.views.views().tabs.as_ref().unwrap().0[&next].shows, TabShows::Doc(doc) if doc.view == DocView::Editor));
+    it.does(DocViewSource { tab: next, source: false }).unwrap();
+    let text = it.does(follow("sub/b.txt#L3")).unwrap().tab.unwrap();
+    assert_eq!(it.desk.model()[super::Viewer].pages.get(&text).unwrap().position.line, Positive::new(3));
+    assert_eq!(it.does(file("sub/b.txt")).unwrap().tab, text);
+}
+
+#[test]
+fn revealing_opens_the_path_and_never_follows_it_out_of_the_tree() {
+    let mut it = Machine::new();
+    fs::write(it.root.join("w/outside"), "outside").unwrap();
+    std::os::unix::fs::symlink("../outside", it.root.join("w/site/away")).unwrap();
+    it.watch();
+    let tab = it.does(file("sub/b.txt")).unwrap().tab;
+    it.does(FileTreeFilter { text: Line::new("other").unwrap() }).unwrap();
+    let reveal = |name: &str| FileTreeReveal { path: Some(FileArg::new(name).unwrap()), tab: None };
+    assert_eq!(it.does(reveal("away")).unwrap_err().code(), ErrorCode::OutsideProject);
+    assert!(it.does(reveal("../outside")).is_err());
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().filter.as_str(), "other");
+    it.does(FileTreeReveal { path: None, tab: Some(tab) }).unwrap();
+    it.desk.hears(&mut it.window);
+    let tree = it.window.views.views().file_tree.as_ref().unwrap();
+    assert!(tree.filter.as_str().is_empty());
+    assert_eq!(tree.expanded, [it.path("w/site/sub")]);
+    assert!(tree.tree.rows.iter().any(|row| row.name == "b.txt" && row.depth == 1));
+}
+
+#[test]
+fn comparisons_use_the_editors_file_and_the_requested_version() {
+    let mut it = Machine::new();
+    it.watch();
+    let tab = it.does(file("sub/b.txt")).unwrap().tab;
+    let diff = |with| ChangesDiffFile { tab, with };
+    let disk = it.does(diff(CompareWith::Disk)).unwrap().tab;
+    assert_eq!(it.does(diff(CompareWith::Disk)).unwrap().tab, disk);
+    let recovery = it.does(diff(CompareWith::Recovery)).unwrap().tab;
+    assert_ne!(disk, recovery);
+    let row = &it.window.views.views().tabs.as_ref().unwrap().0[&recovery];
+    assert!(matches!(&row.shows, TabShows::Doc(doc) if doc.compared_with == Some(CompareWith::Recovery) && doc.view == DocView::Diff));
+    let changes = it.does(diff(CompareWith::Head)).unwrap().tab;
+    assert_eq!(it.active(), Some(changes));
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().selected.as_ref().unwrap().file.path, "sub/b.txt");
+    it.does(ChangesStage { tab: changes, file: modified("sub/b.txt"), hunk: None }).unwrap();
+    assert_eq!(it.does(diff(CompareWith::Head)).unwrap().tab, changes);
+    assert_eq!(it.list(changes)[1], ("sub/b.txt".into(), Staged::All));
+    assert_eq!(it.does(ChangesDiffFile { tab: changes, with: CompareWith::Head }).unwrap_err().code(), ErrorCode::NotFound);
+}
+
+#[test]
+fn only_files_in_a_folder_or_project_but_no_files_side_for_atlas() {
+    let mut it = Machine::new();
+    fs::create_dir(it.root.join("loose")).unwrap();
+    fs::write(it.root.join("loose/plan.md"), "# Plan").unwrap();
+    it.watch();
+    assert_eq!(it.does(WorkspaceOpen { path: it.path("w/site/.git") }).unwrap_err().code(), ErrorCode::OutsideProject);
+    let folder = WorkspaceOpen { path: it.path("loose") };
+    let loose = it.does(folder.clone()).unwrap().session;
+    assert_eq!(it.does(folder).unwrap().session, loose);
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().root, it.path("loose"));
+    it.does(ViewLeftTab { tab: LeftTab::Sessions, keep_layout: None }).unwrap();
+    let tab = it.does(markdown(loose)).unwrap().tab;
+    assert_eq!(it.location(tab).0, Side::Files);
+    let main = it.desk.model()[Sessions].layout(loose).unwrap().panes_of(Side::Main).next().unwrap();
+    assert_eq!(it.does(TabMove { tab, pane: main, index: None }).unwrap_err().code(), ErrorCode::WrongKind);
+    let project = it.does(WorkspaceOpen { path: it.path("w/site") }).unwrap().session;
+    assert_ne!(project, loose);
+    let opened = it.does(WorkspaceOpen { path: it.path("w/site/a.txt") }).unwrap();
+    assert_eq!(opened.session, project);
+    assert_eq!(it.active(), opened.tab);
+    assert_eq!(it.window.views.views().file_tree.as_ref().unwrap().root, it.path("w/site"));
+    it.does(close(tab)).unwrap();
+    assert!(it.desk.model()[Sessions].session(loose).is_err());
+    let folder = Place::new(it.path("w/site").as_str()).unwrap();
+    let atlas = it
+        .desk
+        .tries(|cx| {
+            let id = sessions::begin(cx, true);
+            sessions::works_in(cx, id, OpenIn { folder, project: None, alone: false });
+            Ok(id)
+        })
+        .unwrap();
+    let tab = it.does(FileOpen { session: Some(atlas), ..file("a.txt") }).unwrap().tab;
+    assert_eq!(it.location(tab).0, Side::Main);
+}
+
+#[test]
+fn a_closed_tab_is_not_a_source_for_a_late_link() {
+    let mut it = Machine::new();
+    fs::write(it.root.join("w/site/plan.md"), "# Plan").unwrap();
+    it.watch();
+    let tab = it.does(markdown(SessionId::here(1))).unwrap().tab;
+    let mut other = it.desk.another_user();
+    it.desk.asks(&mut other, DocFollowLink { tab, url: WebAddress::new("sub/b.txt").unwrap() });
+    it.does(close(tab)).unwrap();
+    assert_eq!(it.desk.heard(&mut other), [Heard::Pending, finished(Heard::Refused(ErrorCode::NotFound))]);
+    assert_eq!(it.window.views.views().tabs.as_ref().unwrap().0.len(), 1);
+    assert_eq!(it.does(DocScroll { tab, line: Positive::new(1), anchor: None }).unwrap_err().code(), ErrorCode::NotFound);
+}
+
+#[test]
+fn a_late_reopen_cannot_resurrect_the_document_that_was_closed() {
+    let mut it = Machine::new();
+    it.watch();
+    let tab = it.does(file("a.txt")).unwrap().tab;
+    let mut other = it.desk.another_user();
+    it.desk.asks(&mut other, file("a.txt"));
+    it.does(close(tab)).unwrap();
+    assert_eq!(it.desk.heard(&mut other), [Heard::Pending, finished(Heard::Refused(ErrorCode::Stale))]);
+    assert_eq!(it.window.views.views().tabs.as_ref().unwrap().0.len(), 1);
+}
+
+#[test]
+fn an_editor_whose_page_is_missing_is_stale() {
+    let mut it = Machine::new();
+    let tab = it.does(file("a.txt")).unwrap().tab;
+    // The session was restored but the tab's document row was unreadable.
+    it.desk.does(|cx| _ = cx.model[super::Viewer].pages.remove(&tab));
+    assert_eq!(it.does(DocWrap { tab, on: true }).unwrap_err().code(), ErrorCode::Stale);
+}
+
+/// The same three placements as persist_ide_preview_keeps_its_set, across two cold starts.
+#[test]
+fn the_ide_split_the_session_preview_and_atlas_keep_their_places() {
+    let mut it = Machine::new();
+    for name in ["plan.md", "read.md"] {
+        fs::write(it.root.join("w/site").join(name), "# Plan").unwrap();
+    }
+    let session = SessionId::here(1);
+    let beside = it.does(markdown(session)).unwrap().tab;
+    let code = it.does(file("a.txt")).unwrap().tab;
+    let split = it.does(DocOpenMarkdown { path: Some(FileArg::new("read.md").unwrap()), ..markdown(session) }).unwrap().tab;
+    let pane = it.does(PaneSplit { direction: Direction::Right, content: PaneContent::Move(split), pane: Some(it.location(code).1), focus: Some(true) }).unwrap().pane;
+    it.does(DocScroll { tab: split, line: Positive::new(27), anchor: None }).unwrap();
+    let folder = Place::new(it.path("w/site").as_str()).unwrap();
+    let atlas = it
+        .desk
+        .tries(|cx| {
+            let id = sessions::begin(cx, true);
+            sessions::works_in(cx, id, OpenIn { folder, project: None, alone: false });
+            Ok(id)
+        })
+        .unwrap();
+    let home = it.does(markdown(atlas)).unwrap().tab;
+    for _ in 0..2 {
+        it.desk.restart(crate::engine::testing::Ends::Killed);
+        assert_eq!(it.location(split), (Side::Files, pane));
+        assert_ne!(it.location(code).1, pane);
+        assert_eq!(it.location(beside).0, Side::Main);
+        assert_eq!(it.location(home).0, Side::Main);
+        let model = it.desk.model();
+        assert!(model[Sessions].layout(atlas).unwrap().tree(Side::Files).is_none());
+        assert_eq!(model[Sessions].sight(session, sessions::Viewer::Window).unwrap().shows(pane), Some(split));
+        assert_eq!(model[super::Viewer].pages.get(&split).unwrap().position.line, Positive::new(27));
     }
 }

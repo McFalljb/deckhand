@@ -37,7 +37,7 @@ const HELD = {
 
 const read = shows("tabs", "agents", "sessions", "projects", "workspaces", "tools", "start", "atlas", "desk", "actions");
 /** @typedef {ReturnType<typeof read>} Read */
-/** An agent that a message can go to. @typedef {{ tab: TabId, session: SessionId, icon: string, name: string, about: string, pill: ReturnType<typeof statusOf> | null, stop?: string, note?: string }} Taker */
+/** An agent that a message can go to. @typedef {{ tab: TabId, session: SessionId, conversation?: import("../../lib/protocol.gen.js").ConversationId, icon: string, name: string, about: string, pill: ReturnType<typeof statusOf> | null, stop?: string, note?: string }} Taker */
 
 /** Every agent that runs, can be reached and takes a text, the last used first and the one in front of the user last. @param {Read} v @returns {Taker[]} */
 export function takersOf(v) {
@@ -52,13 +52,13 @@ export function takersOf(v) {
     .toSorted((a, b) => Number(a.tab === v.desk?.tab) - Number(b.tab === v.desk?.tab) || used(b.session) - used(a.session))
     .map((one) => {
       const { tab, session, title, shows } = one;
-      const { harness, role } = agentIn(v, tab);
+      const { harness, role, conversation } = agentIn(v, tab);
       const [its, called] = [v.sessions?.[session], harnessName(v, harness)];
       const name = (role === "atlas" && v.atlas?.name) || its?.title || title;
       const own = title !== name && !called.startsWith(title) && all.some((other) => other !== one && other.session === session) && title; // which of them it is
       const { held = [], held_why: why } = /** @type {import("../../lib/protocol.gen.js").AgentTab} */ (shows);
       return {
-        tab, session, icon: iconOf(harness), name, pill: statusOf(one),
+        tab, session, ...(conversation && { conversation }), icon: iconOf(harness), name, pill: statusOf(one),
         about: words(its?.project ? v.projects?.[its.project]?.name : "Chats", own, called, machineIn(v, tab)?.name),
         note: words(HELD[why] ?? (held.length > 0 && "Held until it is idle."), held.length > 0 && `${plural(held.length, "message")} ${held.length === 1 ? "waits" : "wait"} already.`),
       };
@@ -86,6 +86,8 @@ export class Message {
     this.limit = PAGE;
     /** What was typed for each tab, until it is sent. @type {Map<TabId, string>} */
     this.drafts = new Map();
+    /** The conversation a draft was started for, so a replacement never receives it. @type {Map<TabId, import("../../lib/protocol.gen.js").ConversationId | undefined>} */
+    this.draftFor = new Map();
     /** The tabs whose message is on its way. @type {Set<TabId>} */
     this.sending = new Set();
     this.search = InputState.new("Search agents");
@@ -95,7 +97,10 @@ export class Message {
     });
     this.field = TextAreaState.new("Write a message");
     this.field.on("change", (_, cx) => {
-      if (this.to) this.drafts.set(this.to, this.field.value());
+      if (this.to) {
+        this.drafts.set(this.to, this.field.value());
+        if (!this.draftFor.has(this.to)) this.draftFor.set(this.to, this.last?.conversation);
+      }
       this.problem = "";
       cx.notify();
     });
@@ -132,21 +137,23 @@ export class Message {
   }
 
   /** Whatever is on screen when the answer comes: it is about the tab it was sent to, and touches no other's. */
-  send(cx, /** @type {Taker} */ { tab, name, stop }) {
+  send(cx, /** @type {Taker} */ { tab, name, stop, conversation }) {
     const typed = this.field.value();
     const text = typed.trim();
     if (!text || stop || this.sending.has(tab)) return;
+    const forConv = this.draftFor.has(tab) ? this.draftFor.get(tab) : (this.last?.tab === tab ? this.last.conversation : conversation);
     this.sending.add(tab);
     this.problem = "";
     cx.notify();
     cx.spawn(async (cx) => {
-      const ended = await command({ type: "agent.send", to: tab, text, wake: true });
+      const ended = await command({ type: "agent.send", to: tab, text, wake: true, ...(forConv && { conversation: forConv }) });
       this.sending.delete(tab);
       if (went(ended)) {
         const { state = "delivered", waits = "" } = ended.end === "ok" ? ended.reply : {};
         toast(waits ? `${name} gets it later: ${waits}` : state === "queued" ? `${name} gets it once it is idle` : `Sent to ${name}`, "success");
         if (this.drafts.get(tab) === typed) {
           this.drafts.delete(tab);
+          this.draftFor.delete(tab);
           if (this.to === tab) this.host.end("message");
         }
       } else if (this.to === tab) {

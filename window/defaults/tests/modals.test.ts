@@ -884,4 +884,58 @@ describe("a message", () => {
     await again({ tab: "tab_21" });
     expect(field().value()).toBe("Half a");
   });
+
+  test("a draft stays bound to the conversation it started for", async () => {
+    await ask({ tab: "tab_10" }, (v) => (v.agents.agt_10.conversation = "conv_1"));
+    type("For conv one");
+    await change((v) => (v.agents.agt_10.conversation = "conv_2"));
+    await press("message-send");
+    expect(sent).toEqual([{ type: "agent.send", to: "tab_10", text: "For conv one", wake: true, conversation: "conv_1" }]);
+  });
+});
+
+describe("review invariants", () => {
+  test("a held refusal shows the tab that holds it, and hidden urgent sessions stay in project details", async () => {
+    await opened("chats", (v) => {
+      v.sessions.ses_99 = session(99, "Urgent hidden", { project: "prj_1", hidden: true, mark: "waiting" });
+    });
+    // held refusal focuses the holding tab
+    core.on("session.open", () => Object.assign(refuse("still_running"), { refusal: { code: "still_running", message: "Open in another tab", detail: { kind: "held", agent: "agt_10", tab: "tab_10" } } }) as any);
+    await press("chats-go-conv_3");
+    expect(sent).toEqual([{ type: "session.open", conversation: "conv_3" }, { type: "tab.focus", tab: "tab_10" }]);
+    // hidden waiting session stays visible in Projects
+    await opened("projects", (v) => {
+      v.sessions.ses_99 = session(99, "Urgent hidden", { project: "prj_1", hidden: true, mark: "waiting" });
+    });
+    expect(rows().some((label) => label.includes("Urgent hidden"))).toBe(true);
+  });
+
+  test("Chats Enter respects session.open permission, and an open prompt checks permissions and ignores late refusals on newer text", async () => {
+    await opened("chats", (v) => {
+      v.actions = { can: ["session.focus", "conversation.rename", "session.hide", "agent.start"] };
+    });
+    named("SearchInput")[0].args[0].set_value("question");
+    draw();
+    expect(last(top(), "submit_disabled")).toBe(true);
+    last(top(), "on_submit")(cx);
+    await settled();
+    expect(sent).toEqual([]);
+    // open rename prompt cannot submit while offline, and a late refusal does not attach to newer text
+    await opened("chats");
+    await press("chats-rename-ses_5");
+    setUi(OFF);
+    await settled();
+    await submit();
+    expect([sent, texts().some((t) => String(t).includes("Not connected"))]).toEqual([[], true]);
+    setUi(ON);
+    await settled();
+    core.on("conversation.rename", () => LATER);
+    named("Input")[0].args[0].set_value("First try");
+    await submit();
+    named("Input")[0].args[0].set_value("Second try");
+    core.finish(core.running("conversation.rename"), refuse("busy", "Old error"));
+    await settled();
+    expect(texts()).not.toContain("Old error");
+    expect(toasts.some((msg) => String(msg).includes("Old error"))).toBe(true);
+  });
 });

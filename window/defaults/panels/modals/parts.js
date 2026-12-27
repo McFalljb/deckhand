@@ -52,6 +52,9 @@ export const unread = (icon) => empty(icon, "Not read yet", "It is listed here a
  */
 export async function send(request) {
   const ended = await command(request);
+  if (ended.end === "refused" && ended.refusal.code === "still_running" && ended.refusal.detail?.kind === "held" && ended.refusal.detail.tab) {
+    void command({ type: "tab.focus", tab: ended.refusal.detail.tab });
+  }
   const why = whyNot(ended);
   if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
   return ended;
@@ -62,15 +65,24 @@ export class Ask extends Prompt {
   submit(/** @type {Context | import("gpui-kit").AsyncContext} */ cx, text = this.field.value().trim()) {
     const [{ question }, typed] = [this, this.field.value()];
     if (!question || this.sending || (!text && !question.blank)) return;
+    const req = /** @type {import("../../lib/store.js").PanelCommand<import("../../lib/store.js").PanelCommandName>} */ (question.make(text));
+    const s = store.getState();
+    if (!may({ offline: isOffline(s), actions: s.views.actions }, req.type)) {
+      this.problem = isOffline(s) ? "Not connected." : "Not allowed right now.";
+      cx.notify();
+      return;
+    }
     this.sending = true;
     cx.notify();
     cx.spawn(async (cx) => {
-      const ended = await command(/** @type {import("../../lib/store.js").PanelCommand<import("../../lib/store.js").PanelCommandName>} */ (question.make(text)));
+      const ended = await command(req);
       const why = whyNot(ended);
       if (this.question !== question) return void (why && toast(why, "danger")); // it was left, and may ask for something else by now
       this.sending = false;
-      if (!went(ended)) this.problem = why;
-      else if (this.field.value() === typed) this.modal.commit(); // (what was typed since is still to be sent)
+      if (!went(ended)) {
+        if (this.field.value() === typed) this.problem = why;
+        else if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
+      } else if (this.field.value() === typed) this.modal.commit(); // (what was typed since is still to be sent)
       cx.notify();
     });
   }

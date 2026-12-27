@@ -34,7 +34,7 @@ const read = shows("projects", "workspaces", "sessions", "history", "tabs", "age
 export function projectsOf(v, query) {
   /** @type {Map<string, SessionRow[]>} */
   const open = new Map();
-  for (const s of Object.values(v.sessions ?? {})) if (s.project && !s.hidden && !isAtlas(v, s)) open.set(s.project, [...(open.get(s.project) ?? []), s]);
+  for (const s of Object.values(v.sessions ?? {})) if (s.project && (!s.hidden || (online(v, s.session) && NEEDS.includes(s.mark))) && !isAtlas(v, s)) open.set(s.project, [...(open.get(s.project) ?? []), s]);
   const place = new Map(v.workspaces?.order.map((id, i) => [id, i]));
   return Object.values(v.projects ?? {})
     .map((project) => ({ project, sessions: byUse(open.get(project.project) ?? []) }))

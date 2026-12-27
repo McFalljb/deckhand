@@ -82,12 +82,12 @@ export class Chats {
     const v = this.state.value;
     const query = this.search.value().trim();
     const { open, saved } = chatsOf(v, query);
-    const [first, resumable] = [open.find((s) => !s.missing), saved.find((c) => !c.gone)];
+    const [first, resumable] = [open.find((s) => !s.missing), may(v, "session.open") ? saved.find((c) => !c.gone) : undefined];
     const [agents, able] = [startsIn(v), may(v, "agent.start")];
     // a new one is with the agent that was started last
     const usual = agents.find((one) => one.harness === v.start.last) ?? agents[0];
     const known = v.sessions && v.history;
-    const enter = () => (first ? this.focus(first) : this.resume(resumable));
+    const enter = () => (first ? this.focus(first) : resumable && this.resume(resumable));
     // Enter in the search goes to the first of what it finds
     return frame(this.modal, "Chats", "feed")
       .submit_disabled(v.offline || (!first && !resumable))

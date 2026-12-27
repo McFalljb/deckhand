@@ -1,8 +1,17 @@
-"""Rust's sources as text: without comments, strings and what only tests have. For scripts/check-rust-*.py, which compile nothing."""
+"""Rust's sources as text: without comments, strings and what only tests have. For scripts/check-rust-*.py, which compile nothing.
+Run at the root of a tree it names the packages of the core that stand below deckhand-core."""
 import re
+from pathlib import Path
 
 NOT_CODE = re.compile(r"""//[^\n]*|/\*.*?\*/|\bb?r(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.[^']*|[^'\\])'""", re.S)
 PUB = r"\bpub\b\s*(?:\([^)]*\)\s*)?"
+
+
+def packages():
+    """The engine, and each domain that has a package of its own: deckhand-core passes them on. This is the one list of them."""
+    names = re.findall(r"^pub use (deckhand_\w+)(?: as |::)", Path("crates/deckhand-core/src/lib.rs").read_text(encoding="utf-8"), re.M)
+    assert "deckhand_engine" in names, "crates/deckhand-core/src/lib.rs doesn't pass the packages on as this reads it"
+    return sorted(name.replace("_", "-") for name in names)
 
 
 def blank(text):  # (every line keeps its number)
@@ -34,3 +43,7 @@ def read(file):
     text = re.sub(r'any\(test, feature = "(sim|testing)"\)', "test", text)
     code = NOT_CODE.sub(lambda it: blank(it[0]), text)
     return without_tests(code), re.findall(rf"#\[cfg\(test\)\]\s*(?:{PUB})?mod\s+(\w+)\s*;", code)
+
+
+if __name__ == "__main__":
+    print(*packages())

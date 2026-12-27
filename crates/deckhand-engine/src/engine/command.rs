@@ -147,6 +147,20 @@ pub fn told<R: Wire>(answer: Answer<R>) -> Told {
     }
 }
 
+/// The commands of a domain, in its `impl Domain`: `commands! { SettingSet TokenCopyControl }`.
+#[macro_export]
+macro_rules! commands {
+    ($($command:ident)*) => {
+        fn command(command: &deckhand_protocol::command::Command) -> Option<Box<dyn $crate::engine::command::AnyCommand + '_>> {
+            match command {
+                $( deckhand_protocol::command::Command::$command(it) => Some($crate::engine::command::by::<Self, _>(it)), )*
+                _ => None,
+            }
+        }
+    };
+}
+pub use commands;
+
 /// Commands that a domain doesn't have yet, by the protocol's modules. Whoever builds one takes its name out of the list
 /// and writes its `Handle`.
 ///

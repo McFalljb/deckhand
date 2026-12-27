@@ -42,12 +42,16 @@ use deckhand_protocol::{
     id::{AgentId, ProjectId},
     number::Count,
     policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, Reach, StandingApproval, Stranded},
-    view::{PolicyView, PolicyWithin, SettingsView},
+    view::{PolicyView, PolicyWithin, SettingsView, ViewName, Views},
     which::{Place, Yes},
 };
 
 use crate::{
-    engine::{Cx, Handle, Outcome, above},
+    engine::{
+        Cx, Handle, Outcome,
+        above::{self, ForEngine},
+        command::commands,
+    },
     model::{
         Domain, Model,
         rows::{State as _, Unread, state},
@@ -327,6 +331,13 @@ pub fn standing<'a>(model: &'a Model, project: &'a ProjectId, role: AgentRole) -
 pub const FOR_ENGINE: above::Rights = above::Rights { stands, everywhere: |model| model[Policy].everywhere() };
 
 impl Domain for Policy {
+    const FOR_ENGINE: ForEngine = ForEngine::Rights(FOR_ENGINE);
+    commands! { PolicySet StandingApprovalAdd StandingApprovalRevoke }
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        if let (ViewName::Settings, Some(all)) = (view, &mut into.settings) {
+            in_settings(see, all);
+        }
+    }
     fn start(cx: &mut Cx<'_>) {
         cx.model[Policy].work_out();
     }

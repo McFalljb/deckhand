@@ -19,7 +19,11 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::{Cx, Now, Own, above::Above, command::AnyCommand},
+    engine::{
+        Cx, Now, Own,
+        above::{Above, ForEngine},
+        command::AnyCommand,
+    },
     views::See,
 };
 use rows::{Change, State, Table};
@@ -49,6 +53,21 @@ pub trait Domain: State {
     }
     /// Its invariants. After every turn of every test.
     fn check(model: &Model) {}
+
+    // ---- what a core has of it that is put together of parts, as each package's tests do (`engine::testing::cast`). It stands here, and
+    // whoever stands above writes none of it again. (The program has tables of all, so that nothing is left out: deckhand-core's `tables.rs`)
+    /// What it does for the engine.
+    const FOR_ENGINE: ForEngine = ForEngine::Nothing;
+    /// Its own, by `commands! { … }`.
+    fn command(command: &Command) -> Option<Box<dyn AnyCommand + '_>> {
+        None
+    }
+    /// Makes this view, or fills in what is its own once those below have made it.
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {}
+    /// Of a view that it makes: `Domains::names_agents`.
+    fn names_agents(view: ViewName) -> bool {
+        false
+    }
 }
 
 /// What a domain, or the engine's links, tells those that use it: `if let Some(settings::News::Colours) = news.of()`.
@@ -83,10 +102,25 @@ pub struct Part {
     pub next: fn(&Model, Now) -> Option<Moment>,
     pub due: fn(&mut Cx<'_>),
     check: fn(&Model),
+    pub for_engine: ForEngine,
+    pub command: fn(&Command) -> Option<Box<dyn AnyCommand + '_>>,
+    pub view: fn(ViewName, &See<'_>, &mut Views),
+    pub names_agents: fn(ViewName) -> bool,
 }
 impl Part {
     pub const fn of<D: Domain>() -> Self {
-        Self { new: || Box::new(D::default()), start: D::start, hear: D::hear, next: D::next, due: D::due, check: D::check }
+        Self {
+            new: || Box::new(D::default()),
+            start: D::start,
+            hear: D::hear,
+            next: D::next,
+            due: D::due,
+            check: D::check,
+            for_engine: D::FOR_ENGINE,
+            command: D::command,
+            view: D::view,
+            names_agents: D::names_agents,
+        }
     }
 }
 /// A domain's state, whatever is in it.

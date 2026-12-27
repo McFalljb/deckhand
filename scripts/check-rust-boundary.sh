@@ -15,6 +15,7 @@
 #   modules   a source file that no `mod` declares, which would never be compiled, or a #[path], which
 #             could hide one
 #   lints     a crate without the workspace's lints
+#   clippy    a package of the core without the core's clippy.toml: Clippy reads only the one beside the manifest
 # and what the domains of the core use of each other: scripts/check-rust-domains.py, whose head names its rules
 # and what once went wrong is written again: scripts/check-rust-lessons.py
 #
@@ -42,7 +43,7 @@ only() { # RULE PATTERN CRATE...: no other crate of ours leads to a package with
   done
 }
 only tokio '(tokio|mio|hyper|axum|quinn)(-.*)?' deckhand-serve
-CORE='deckhand-core deckhand-serve deckhand-sim' ENGINE='deckhand-engine deckhand-settings deckhand-policy deckhand-terminal deckhand-launch deckhand-workspace'
+CORE='deckhand-core deckhand-serve deckhand-sim' ENGINE=$(python3 -I "$scripts/rust_source.py")
 # shellcheck disable=SC2086 # lists of crates
 only sqlite 'rusqlite|(lib)?sqlite.*' deckhand-files $ENGINE $CORE
 only appkit 'cocoa.*|appkit.*|objc2-app-kit' deckhand-serve
@@ -106,6 +107,10 @@ for file in $(find crates/*/src -name '*.rs' | grep -vE '^crates/[^/]*/src/((lib
 done
 for manifest in crates/*/Cargo.toml; do
   grep -A1 '^\[lints\]$' "$manifest" | grep -qx 'workspace = true' || fail lints "$manifest lacks: [lints] workspace = true"
+done
+
+for part in $ENGINE; do
+  [ "$(readlink "crates/$part/clippy.toml")" = ../deckhand-core/clippy.toml ] || fail clippy "crates/$part/clippy.toml isn't a link to ../deckhand-core/clippy.toml"
 done
 
 python3 -I "$scripts/check-rust-domains.py" || failed=1

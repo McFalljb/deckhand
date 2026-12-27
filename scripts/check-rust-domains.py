@@ -8,9 +8,9 @@ without comments, strings and what only tests have. Fails if:
   door      a part of a domain is public for more than the domain. What its mod.rs offers is all that others use
   passed-on something of a domain is offered by somebody else, so that its users wouldn't seem to use that domain
   handlers  a command's handler isn't in the folder of the domain that has the command in `commands!`
-  place     a domain has a state, and no line in `domains!`: whoever asks the model for it would stop the core
-  keys      somebody but `launch` says of a type that it starts programs, or but `terminal` that it speaks for the terminals. The
-            engine can't name them, so to the compiler anybody may (engine/above.rs)
+  place     a `state!` isn't the one that `domains!` has for this domain: whoever asks the model for it would stop the core
+  keys      somebody but `launch` names what says of a type that it starts programs, or but `terminal` that it speaks for the
+            terminals. The engine can't name them, so to the compiler anybody may (engine/above.rs)
   limits    a limit is named by no test: each package's tests name those that they show full
   files     the core uses something of our other crates that reaches files or programs (Clippy knows those of the standard
             library: clippy.toml beside the core's manifest)
@@ -23,13 +23,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-from rust_source import PUB, blank, end_of, read
+from rust_source import PUB, blank, end_of, packages, read
 
 CRATES = Path("crates")
 CORE = CRATES / "deckhand-core/src"
+ENGINE = CRATES / "deckhand-engine/src"
 # The engine, and each domain that has a package of its own. In all of them a part stands where it would in deckhand-core.
-SPLIT = sorted(it for it in CRATES.glob("deckhand-*/src") if it == CRATES / "deckhand-engine/src" or re.search(
-    rf"^pub use {it.parent.name.replace('-', '_')} as \w+;", (CORE / "lib.rs").read_text(encoding="utf-8"), re.M))
+SPLIT = [CRATES / name / "src" for name in packages()]
 PACKAGES = {it.parent.name.replace("-", "_"): it.parent.name.removeprefix("deckhand-") for it in SPLIT}
 # What the core may use of our other crates: it is data, or works only on what it is given. All else may read, write, lock,
 # connect or start something, and so may whatever is new.
@@ -219,7 +219,7 @@ def check_passed_on(source):
     for at, path in source.passed_on:
         path = source.whole(path)
         other = domain_in(path)
-        if other and other != source.home and path != ["crate", other]:  # (`pub use deckhand_policy as policy;` in lib.rs)
+        if other and other != source.home and not (source.file == CORE / "lib.rs" and path == ["crate", other]):  # (`pub use deckhand_policy as policy;`)
             fail("passed-on", source.at(at), f"`{'::'.join(path)}` is offered here, and is `{other}`'s",
                  f"Whoever needs it takes it from `{other}` itself, and has that on their line.")
 
@@ -243,24 +243,32 @@ KEYS = {"StartsPrograms": "launch", "SpeaksForTerminals": "terminal"}
 
 
 def check_keys(source):
-    for it in re.finditer(r"\bimpl\b[^{;]*?(\w+(?:\s*::\s*\w+)*)\s+for\b", source.code):
-        key = source.whole(re.split(r"\s*::\s*", it[1]))[-1]
-        if KEYS.get(key, source.home) != source.home:
-            fail("keys", source.at(it.start(1)), f"only `{KEYS[key]}` may say of a type that it is `{key}`",
-                 f"Ask `{KEYS[key]}` for what you need.")
+    if source.file.is_relative_to(ENGINE):
+        return
+    for key, domain in KEYS.items():
+        # (an import is enough: under another name a part could go on with it, and nobody would see that)
+        if source.home != domain and (it := re.search(rf"\b{key}\b", source.code)):
+            fail("keys", source.at(it.start()), f"only `{domain}` may name `{key}`", f"Ask `{domain}` for what you need.")
+
+
+def check_place(source):
+    for it in re.finditer(r"\bstate!\s*\{[^{]*?\bstruct\s+(\w+)", source.code):
+        if domain_of_state.get(it[1]) != source.home and not (it[1] == "Own" and source.file.is_relative_to(ENGINE)):
+            fail("place", source.at(it.start()), f"`{source.home}` has a state `{it[1]}`, and no line of `domains!` (tables.rs) says so",
+                 "Nobody would start or check it, and `model[...]` would panic. A domain has one state: put its tables there, or give a new domain a line.")
 
 
 def check_limits():
-    file = CRATES / "deckhand-engine/src/limits.rs"
-    if not file.exists():  # (a tree of the test's)
-        return
-    listed = re.search(r"^limits! \{(.*?)^\}", file.read_text(encoding="utf-8"), re.S | re.M)[1]
-    names = re.findall(r"^\s*([A-Z][A-Z0-9_]*):", listed, re.M)
-    assert len(names) > 50, "the list in limits.rs isn't written as this reads it"
-    shown = {name for root in (*SPLIT, CORE) for it in root.rglob("*.rs") for name in re.findall(r"\bW::([A-Z][A-Z0-9_]*)", it.read_text(encoding="utf-8"))}
-    for name in names:
-        if name not in shown:
-            fail("limits", file, f"no test is named for `{name}`", "Write one that shows it full, and name it as `W::...` in the proofs of its package.")
+    for root in (*SPLIT, CORE):
+        if not (file := root / "limits.rs").exists():
+            continue
+        listed = re.search(r"^(?:\w+::)?limits! \{(.*?)^\}", file.read_text(encoding="utf-8"), re.S | re.M)
+        names = re.findall(r"^\s*([A-Z][A-Z0-9_]*):", listed[1], re.M) if listed else []
+        assert names, f"the list in {file} isn't written as this reads it"
+        shown = {name for it in root.rglob("*.rs") for name in re.findall(r"\bW::([A-Z][A-Z0-9_]*)", it.read_text(encoding="utf-8"))}
+        for name in names:
+            if name not in shown:
+                fail("limits", file, f"no test is named for `{name}`", "Write one that shows it full, and name it as `W::...` in the proofs of its package.")
 
 
 def is_pure(path):
@@ -288,7 +296,6 @@ for source in sources:
     check_handlers(source)
     check_files(source)
     check_keys(source)
-    if source.home not in (*line_of, "engine") and (state := re.search(r"\bstate!\s*\{", source.code)):
-        fail("place", source.at(state.start()), f"`{source.home}` has a state, and isn't in `domains!` (tables.rs)", "Give it a line there.")
+    check_place(source)
 check_limits()
 sys.exit(failed)

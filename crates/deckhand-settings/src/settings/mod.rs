@@ -26,12 +26,16 @@ use deckhand_protocol::{
     policy::{Level, Reach},
     settings::{Appearance, CloseConfirm, CloseRule, NotificationSettings, NotifyBy, Setting, SettingName, Settings as Values, TabKind, TextSize},
     text::{HarnessId, Line},
-    view::{PolicyView, SettingsView, WebView},
+    view::{PolicyView, SettingsView, ViewName, Views, WebView},
 };
 use serde::de::DeserializeOwned;
 
 use crate::{
-    engine::{Cx, Handle, LinkId, Outcome, above},
+    engine::{
+        Cx, Handle, LinkId, Outcome,
+        above::{self, ForEngine},
+        command::commands,
+    },
     limits::CLOSE_RULES_MAX,
     model::{
         Domain, Model,
@@ -66,6 +70,13 @@ pub enum News {
     Colours,
 }
 impl Domain for Settings {
+    const FOR_ENGINE: ForEngine = ForEngine::Keeping(FOR_ENGINE);
+    commands! { SettingSet TokenCopyControl }
+    fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
+        if view == ViewName::Settings {
+            into.settings = Some(settings(see));
+        }
+    }
     fn check(model: &Model) {
         let of_one_harness = model[Settings].of_one_harness().count();
         assert!(of_one_harness <= CLOSE_RULES_MAX, "{of_one_harness} rules for closing are of one harness");

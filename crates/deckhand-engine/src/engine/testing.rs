@@ -672,6 +672,24 @@ impl Drop for Desk {
         }
     }
 }
+/// A core of the engine, whoever does what a script says (`probe`), and these domains, each after those that it uses. What they do says
+/// each of them once, in its `impl Domain`. What a test has otherwise stands before it: `Cast { at_the_end, ..cast!(Settings, Policy) }`.
+#[macro_export]
+macro_rules! cast {
+    ($($state:ty),*) => {{
+        use $crate::{engine::testing::probe, model::{Domains, Part}};
+        const PARTS: &[Part] = &[Part::of::<probe::Probe>(), $( Part::of::<$state>() ),*];
+        static DOMAINS: Domains = Domains {
+            parts: PARTS,
+            commands: |command| PARTS.iter().find_map(|part| (part.command)(command)).unwrap_or(Box::new(probe::Nobodys)),
+            views: |view, see, into| PARTS.iter().for_each(|part| (part.view)(view, see, into)),
+            names_agents: |view| PARTS.iter().any(|part| (part.names_agents)(view)),
+            above: probe::ABOVE.with(PARTS),
+        };
+        $crate::engine::testing::Cast { domains: &DOMAINS, is_on: probe::is_on, says: probe::says, at_the_end: |_| {} }
+    }};
+}
+pub use cast;
 /// `Desk` for the tests of one package, with its `Cast`: all else is this one's.
 #[macro_export]
 macro_rules! desk {

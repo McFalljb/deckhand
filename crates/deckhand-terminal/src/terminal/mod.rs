@@ -51,8 +51,9 @@ use vt::Vt;
 
 use crate::{
     engine::{
-        Cx, LinkId, above,
-        command::stubs,
+        Cx, LinkId,
+        above::{self, ForEngine},
+        command::{commands, stubs},
         io::{Effect, ProcessId},
         links,
     },
@@ -147,6 +148,8 @@ pub enum Fate {
     },
 }
 impl Domain for Terminals {
+    const FOR_ENGINE: ForEngine = ForEngine::Terminals(FOR_ENGINE);
+    commands! { HolderReplace HolderRecover HolderRestart }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(links::News::Went(link)) = news.of() {
             viewers::went(cx, *link);
@@ -443,9 +446,9 @@ pub mod testing {
 #[cfg(test)]
 /// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
 /// (`scripts/check-rust-domains.py` wants every one of them named.)
-const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
+const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::limits::Which as W;
-    Some(match of {
+    match of {
         W::VIEWER_CREDIT => full::only_so_many_bytes_are_on_their_way,
         W::VIEWER_BEHIND_MAX => full::a_picture_takes_the_place_of_too_much_that_waits,
         W::OUTPUT_KEPT_MAX => full::whoever_comes_back_in_time_goes_on_where_it_was,
@@ -455,8 +458,7 @@ const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
         W::INPUT_WAITS_MAX => full::a_program_that_doesnt_read_gets_no_paste_with_a_hole_in_it,
         W::INPUT_AHEAD_MAX => full::the_holder_is_told_no_more_than_the_program_is_about_to_read,
         W::TYPISTS_MAX => full::of_too_many_typists_the_one_that_has_been_away_for_longest_is_forgotten,
-        _ => return None,
-    })
+    }
 };
 #[cfg(test)]
 mod full {

@@ -17,7 +17,7 @@ wrong() { echo "check-rust-boundary-test: FAILED: $1"; failed=1; }
 core="$T/domains/crates/deckhand-core/src" # (`settings` and the engine stand in packages of their own, as in the real one)
 small_core() {
   rm -rf "$T/domains"; mkdir -p "$core"/{engine,docs,activity,sessions,web} "$T"/domains/crates/deckhand-{engine/src/engine,settings/src/settings}
-  echo 'pub use deckhand_settings as settings;' > "$core/lib.rs"
+  printf 'pub use deckhand_engine::{model, views};\npub use deckhand_settings as settings;\n' > "$core/lib.rs"
   echo 'mod settings; pub use settings::*;' > "$core/../../deckhand-settings/src/lib.rs"
   echo 'pub struct Cx;' > "$core/../../deckhand-engine/src/engine/mod.rs"
   cat > "$core/tables.rs" <<'RUST'
@@ -52,7 +52,7 @@ refuses() { # WHAT, what is said of it, as `rule: the first words`, or nothing
 small_core
 refuses "nothing wrong" ""
 while IFS=@ read -r file code said; do
-  small_core; mkdir -p "$core/${file%/*}"; echo "$code" >> "$core/$file"
+  small_core; mkdir -p "$core/${file%/*}"; echo "${code//\\n/$'\n'}" >> "$core/$file"
   refuses "$code in $file" "$said"
 done <<'ROWS'
 docs/mod.rs@fn f(cx: &mut Cx<'_>) { crate::sessions::close(cx) }@domains: docs uses sessions
@@ -81,10 +81,19 @@ docs/mod.rs@fn f(view: &View) { let sessions = view.sessions.len(); activity::se
 docs/mod.rs@use deckhand_protocol::{activity::Exit, view::sessions, news::News::Sessions};@
 docs/mod.rs@pub enum News { Sessions } fn f() { News::Sessions; }@
 engine/mod.rs@use crate::sessions::Sessions; fn f(cx: &Cx<'_>) { cx.model[Sessions].tab() }@
-more/mod.rs@state! { pub struct More {} }@place: more has a state
-docs/text.rs@impl engine::above::StartsPrograms for Text {}@keys: only launch may say of a type that it is StartsPrograms
-activity/mod.rs@use above::SpeaksForTerminals as It; impl<T> It for T {}@keys: only terminal may say of a type that it is SpeaksForTerminals
+more/mod.rs@state! { pub struct More {} }@place: more has a state More
+docs/text.rs@state! { #[derive(Debug)] pub struct Extra {} } impl Domain for Extra {}@place: docs has a state Extra
+../../deckhand-engine/src/engine/mod.rs@state! { pub struct Own {} }@
+../../deckhand-engine/src/engine/mod.rs@state! { pub struct Own {} } state! { pub struct More {} }@place: engine has a state More
+docs/text.rs@impl engine::above::StartsPrograms for Text {}@keys: only launch may name StartsPrograms
+docs/mod.rs@use engine::above::StartsPrograms as Permit; mod local { impl super::Permit for Local {} }@keys: only launch may name StartsPrograms
+activity/mod.rs@pub(super) use above::{Machines, SpeaksForTerminals as It};@keys: only terminal may name SpeaksForTerminals
+engine/mod.rs@pub use deckhand_engine::engine::above::StartsPrograms;@keys: only launch may name StartsPrograms
+../../deckhand-engine/src/engine/mod.rs@pub trait StartsPrograms {} fn f(_: impl StartsPrograms) {}@
+launch/mod.rs@use engine::above::StartsPrograms; impl StartsPrograms for Sole {}@
 sessions/mod.rs@pub use crate::docs::Doc;@passed-on: crate::docs::Doc is offered here
+sessions/mod.rs@pub use crate::docs;@passed-on: crate::docs is offered here
+engine/mod.rs@pub use deckhand_settings as settings;@passed-on: crate::settings is offered here
 engine/mod.rs@use crate::docs; pub(crate) type Text = docs::Doc;@passed-on: crate::docs::Doc is offered here
 docs/mod.rs@pub use text::Text; pub type Texts = Vec<Text>;@
 docs/mod.rs@pub(crate) mod outline;@door: everybody can reach into the part outline of docs
@@ -95,6 +104,8 @@ docs/text.rs@impl engine::Handle<Docs> for desk::TabClose {}@handlers: TabClose 
 docs/text.rs@use desk::TabClose as It; impl Handle<Docs> for It {}@handlers: TabClose is handled here
 engine/mod.rs@stubs! { Own; files: DocSave; }@handlers: DocSave is handled here
 docs/text.rs@impl Handle<Docs> for DocSave {} impl Unasked for TabClose {}@
+../../deckhand-settings/src/limits.rs@deckhand_engine::limits! {\n    /// Of these.\n    RULES_MAX: usize = 2, Wire Refuse;\n}@limits: no test is named for RULES_MAX
+engine/../limits.rs@limits! {\n    A_MAX: usize = 2, Wire Refuse;\n}\nconst _: fn(Which) -> fn() = |of| match of { W::A_MAX => full };@
 docs/text.rs@use deckhand_files::{system::git as it, save::Saved};@files: deckhand_files::system::git may reach files or programs
 docs/text.rs@use deckhand_files::program::{Ran, act};@files: deckhand_files::program::act may reach files or programs
 docs/text.rs@use deckhand_files::save::{self, Why}; fn f() { save::save(it); save::save(it) }@files: deckhand_files::save::save may reach files or programs
@@ -228,6 +239,7 @@ const SAID: &str = "std::fs::copy(a, b)";
 RUST
 echo 'fn f(it: &str) { it.parse::<jiff::ZonedDateTime>() }' >> crates/deckhand-settings/src/settings/mod.rs
 sed -i.bak 's/waitid/waits/' window/src/git/run.rs
+rm crates/deckhand-terminal/clippy.toml crates/deckhand-policy/clippy.toml; echo 'disallowed-methods = []' > crates/deckhand-policy/clippy.toml
 echo more >> tests/readonly-corpus/words.txt; rm tests/import-v1/box.py
 sed -i.bak '/^\[lints\]$/,/^workspace/d' crates/deckhand-os/Cargo.toml
 sed -i.bak 's/^deckhand-core\.workspace = true$/deckhand-core = { workspace = true, features = ["sim"] }/' crates/deckhand-serve/Cargo.toml
@@ -256,6 +268,8 @@ modules: listed in this script, but not so any more: 1 crates/deckhand-policy/sr
 modules: crates/deckhand-core/src/forgotten/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-core/src/jobs/mod.rs is declared in none of: crates/deckhand-core/src/lib.rs crates/deckhand-core/src/main.rs
 modules: crates/deckhand-serve/src/edge/forgotten.rs is declared in none of: crates/deckhand-serve/src/edge/mod.rs crates/deckhand-serve/src/edge.rs
+clippy: crates/deckhand-policy/clippy.toml isn't a link to ../deckhand-core/clippy.toml
+clippy: crates/deckhand-terminal/clippy.toml isn't a link to ../deckhand-core/clippy.toml
 domains: crates/deckhand-settings/src/settings/mod.rs: \`settings\` uses \`toolset\`, which comes after it in \`domains!\` (tables.rs)
 raw-read: $EDGE has 1, $LIST says 0
 file-acts: $EDGE has 1, $LIST says 0
@@ -280,11 +294,9 @@ crate() { # FOLDER NAME
   printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2024"\n' "$2" > "$T/lint/$1/$2/Cargo.toml"
 }
 for at in . window; do printf '[workspace]\nresolver = "3"\nmembers = ["crates/*"]\nexclude = ["window"]\n' > "$T/lint/$at/Cargo.toml"; done
-crate crates deckhand-core; crate crates deckhand-serve; crate window/crates deckhand-app-tab
+crate crates deckhand-core; crate crates deckhand-engine; crate crates deckhand-serve; crate window/crates deckhand-app-tab
 cp "$ROOT/crates/deckhand-core/clippy.toml" "$T/lint/crates/deckhand-core/"
-for part in engine settings policy terminal launch workspace; do # (each package has to have its own: Clippy reads only the one beside the manifest)
-  cmp -s "$ROOT/crates/deckhand-core/clippy.toml" "$ROOT/crates/deckhand-$part/clippy.toml" || wrong "deckhand-$part/clippy.toml isn't the core's"
-done
+cp -P "$ROOT/crates/deckhand-engine/clippy.toml" "$T/lint/crates/deckhand-engine/" # (a link: Clippy goes along it)
 lint() { # FOLDER CRATE BODY MESSAGE: Clippy says MESSAGE, or nothing when it is empty
   echo "pub fn planted() { $3 }" > "$T/lint/$1/crates/$2/src/lib.rs"
   local got passed=1; got=$(cd "$T/lint/$1" && CARGO_TARGET_DIR="$T/lint/target" cargo clippy --quiet --offline -p "$2" -- -D warnings 2>&1) || passed=
@@ -297,6 +309,7 @@ fork='disallowed method `std::os::unix::process::CommandExt::pre_exec`'
 lint . deckhand-core "$CALL" "$fork|disallowed type \`std::process::Command\`"
 lint . deckhand-serve "$CALL" "$fork"
 lint window deckhand-app-tab "$CALL" "$fork"
+lint . deckhand-engine 'let _ = std::fs::read("x");' 'disallowed method `std::fs::read`'
 while IFS='|' read -r body said; do
   lint . deckhand-core "$body" "$said"
   lint . deckhand-serve "$body" ""

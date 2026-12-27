@@ -11,10 +11,11 @@ use deckhand_protocol::{
     agent::Integration,
     bridge::{self, AppHello},
     caller::Caller,
-    command::desk::Done,
+    command::{CommandName, desk::Done},
     error::{ErrorCode, Refusal},
     hello::{Again, Client as Kind, ClientRun, CoreInfo, FirstMessage, Hello, Welcome, read_hello},
     id::{AgentId, ClientId, RequestId, StoreEpoch, TabId},
+    json::Typed,
     message::{AppDoor, CallWhat, CloseWindow, CoreMessage, EventsSubscribe},
     number::Count,
     text::{Line, Secret, Sha256},
@@ -101,7 +102,7 @@ impl Link {
 }
 
 /// For the domains above.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum News {
     /// Their hello was accepted.
     Came(LinkId),
@@ -111,6 +112,8 @@ pub enum News {
     Went(LinkId),
     /// This run of a client doesn't come back any more, over whichever link: what a domain keeps for it goes (`Domain::keeps_for`).
     Left(ClientId),
+    /// Purely observational news of a command sent by a job agent (`AgentRole::Job`), whether it ran or was refused.
+    JobCommand { agent: AgentId, command: CommandName, refusal: Option<(ErrorCode, String)>, reply: Option<Typed> },
 }
 
 impl Own {

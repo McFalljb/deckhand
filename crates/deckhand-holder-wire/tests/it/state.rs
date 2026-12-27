@@ -175,7 +175,7 @@ fn a_terminals_last_output_may_be_a_little_more() {
 #[test]
 fn what_cannot_be_is_refused_by_both_ends() {
     type Spoil = fn(&mut State);
-    let rows: [(&str, Spoil); 30] = [
+    let rows: [(&str, Spoil); 31] = [
         ("a child still starting", |s| s.children[0].process = Process::Starting),
         ("running without a process", |s| s.children[0].program = None),
         ("failed, and yet with a process", |s| s.children[4].program = Some(Program { pid: 9, born: 1, file: None })),
@@ -183,6 +183,7 @@ fn what_cannot_be_is_refused_by_both_ends() {
         ("a service with a size", |s| s.children[1].size = s.children[0].size),
         ("a service with output", |s| s.children[1].output = b"x".to_vec()),
         ("a terminal with error output", |s| s.children[0].errors = b"x".to_vec()),
+        ("a terminal with an error stream offset", |s| s.children[0].errors_base = 1),
         ("a released child with output", |s| s.children[5].output = b"x".to_vec()),
         ("a released child that has ended", |s| s.children[5].process = ENDED),
         ("more written than accepted", |s| s.children[2].input.written = 11),
@@ -275,7 +276,10 @@ fn any_child(n: u64) -> impl Strategy<Value = Child> {
         if kind == Kind::Service {
             return c;
         }
-        (c.output_base, c.errors_base) = (base, base / 2);
+        c.output_base = base;
+        if kind == Kind::Stdio {
+            c.errors_base = base / 2;
+        }
         c.input = Input { state: InputState::Open, accepted: base + queued.len() as u64, written: base };
         match life {
             0 => {

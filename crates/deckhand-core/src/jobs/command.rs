@@ -5,23 +5,24 @@ use std::time::Duration;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    agent::Confinement,
+    agent::{Confinement, MailNews, NewsItem, Sender},
     authority::{Is, Target, Verdict, decide},
     caller::{AgentRole, Caller},
     command::{
         CommandName,
         automation::{
-            JobCreate, JobList, JobListReply, JobOwner, JobPause, JobReply, JobResume, JobRun, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobStop, JobTrash, RunStatus,
+            JobCreate, JobFollowUp, JobList, JobListReply, JobMarkRead, JobOpen, JobOwner, JobPart, JobPause, JobReply, JobReport, JobReportReply, JobResume, JobRun, JobRuns, JobRunsReply, JobSave,
+            JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobStop, JobTrash, RunStatus,
         },
-        desk::{CountReply, Done, ViewJobForm},
+        desk::{CountReply, Done, OpenedReply, ViewJobForm},
         files::{DiskHas, OnDisk},
     },
     error::{ErrorCode, Refusal},
-    id::{JobId, ProjectId},
-    message::{CallWhat, ShowJobForm},
+    id::{JobId, ProjectId, RunId},
+    message::{CallWhat, RevealPath, ShowJobForm},
     number::Count,
     policy::{Level, Reach},
-    text::{FileArg, FileKind, Line, Sha256, Text},
+    text::{FileArg, FileKind, HarnessId, Line, Sha256, Text},
     which::OrAll,
 };
 use jiff::{civil::Date, tz::TimeZone};
@@ -31,15 +32,24 @@ use super::{
     admit::{self, named},
     clock, create, edit, file_name, hash_of, judge,
     look::{self, Change, Changed, Written},
-    save, secrets_of,
-    state::{self, Pause, Rules, Seen, current},
+    report, save, script, secrets_of,
+    state::{self, Pause, Phase, Rules, Seen, current},
     text_for, view,
 };
 use crate::{
+    activity::{self, Voice},
     docs::{self, ExpectedFolders},
-    engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on, tokens::Given},
+    engine::{
+        Cx, Handle, Outcome, Step, UnitNo, Warning,
+        io::{
+            Effect, Outside, Pool, Work,
+            files::{Kind, Last, Over},
+        },
+        on,
+        tokens::Given,
+    },
     model::{Model, place::Place},
-    policy, workspace,
+    policy, sessions, workspace,
 };
 
 // ---- what a command is about
@@ -141,6 +151,237 @@ impl Handle<Jobs> for JobList {
     }
 }
 
+const DEFAULT_RUNS_LIMIT: usize = 50;
+
+/// Resolves a run of `job`: the explicit `run_id`, or else the newest ended run of `job`.
+fn resolve_run<'a>(model: &'a Model, job: &JobId, run_id: Option<&RunId>) -> Result<(RunId, &'a state::Run), Refusal> {
+    if let Some(id) = run_id {
+        let run = model[Jobs].runs.get(id).filter(|r| r.job == *job).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no run {id} for job {job}.")))?;
+        return Ok((id.clone(), run));
+    }
+    if let Some(last) = model[Jobs].jobs.get(job).and_then(|j| j.last.as_ref())
+        && let Some(run) = model[Jobs].runs.get(last)
+    {
+        return Ok((last.clone(), run));
+    }
+    let mut ended: Vec<_> = model[Jobs].runs.iter().filter(|(_, r)| r.job == *job && matches!(r.phase, Phase::Ended(_))).collect();
+    ended.sort_by_key(|(id, r)| {
+        let at = if let Phase::Ended(end) = &r.phase { end.at.ms() } else { 0 };
+        std::cmp::Reverse((at, (*id).clone()))
+    });
+    ended.into_iter().next().map(|(id, run)| (id.clone(), run)).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("Job {job} has no finished runs yet.")))
+}
+
+impl Handle<Jobs> for JobRuns {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<JobRunsReply> {
+        let has_job = state::seen(cx.model, &self.job).is_some() || cx.model[Jobs].jobs.get(&self.job).is_some() || state::runs(cx.model, &self.job).next().is_some();
+        if !has_job {
+            return Err(Refusal::new(ErrorCode::NotFound, format!("There is no job {}.", self.job)));
+        }
+        let limit = self.limit.map(|p| p.get() as usize).unwrap_or(DEFAULT_RUNS_LIMIT);
+        let see = cx.see();
+        let mut rows: Vec<_> = state::runs(cx.model, &self.job).filter_map(|(id, run)| view::run_row(&see, id, run)).collect();
+        rows.sort_by(|a, b| b.started.ms().cmp(&a.started.ms()).then_with(|| b.run.cmp(&a.run)));
+        rows.truncate(limit);
+        Ok(JobRunsReply { runs: rows }.into())
+    }
+}
+
+/// Reading inline does NOT mark the run read!
+impl Handle<Jobs> for JobReport {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<JobReportReply> {
+        let (run_id, run) = resolve_run(cx.model, &self.job, self.run.as_ref())?;
+        let see = cx.see();
+        let row = view::run_row(&see, &run_id, run).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "This run has not started yet."))?;
+        let (raw_text, truncated) = report::inline_report(cx.model, &run_id, run);
+        let visible_text = if see.is_elsewhere() {
+            // Strip local host paths for remote viewers.
+            see.words(&crate::model::place::Words::new(&raw_text))
+        } else {
+            raw_text
+        };
+        let text = Text::new(&visible_text).unwrap_or_else(|_| Text::new(script::cut_utf8(&visible_text, report::REPORT_INLINE_BYTES_MAX)).expect("text"));
+        Ok(JobReportReply { run: row, text, truncated }.into())
+    }
+}
+
+impl Handle<Jobs> for JobMarkRead {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        about_all(cx, &self.which)
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let one = match &self.which {
+            OrAll::This(it) => Some(it.job.clone()),
+            OrAll::All(_) => None,
+        };
+        if let Some(ref job) = one {
+            let exists = state::seen(cx.model, job).is_some() || cx.model[Jobs].jobs.get(job).is_some() || state::runs(cx.model, job).next().is_some();
+            if !exists {
+                return Err(Refusal::new(ErrorCode::NotFound, format!("There is no job {job}.")));
+            }
+        }
+        let mark_handled = self.handled == Some(true);
+        let target_ids: Vec<RunId> = cx.model[Jobs]
+            .runs
+            .iter()
+            .filter(|(id, run)| {
+                one.as_ref().is_none_or(|j| *j == run.job) && self.run.as_ref().is_none_or(|r| r == *id) && matches!(run.phase, Phase::Ended(_)) && (!run.read || (mark_handled && !run.handled))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Some(ref specific) = self.run {
+            let exists = cx.model[Jobs].runs.get(specific).is_some_and(|r| one.as_ref().is_none_or(|j| *j == r.job));
+            if !exists {
+                return Err(Refusal::new(ErrorCode::NotFound, format!("There is no run {specific}.")));
+            }
+        }
+        if !target_ids.is_empty() {
+            cx.lasts();
+            for id in target_ids {
+                if let Some(run) = cx.model[Jobs].runs.change(&id) {
+                    run.read = true;
+                    if mark_handled {
+                        run.handled = true;
+                    }
+                }
+            }
+        }
+        Ok(Done {}.into())
+    }
+}
+
+/// Step 2 of `JobFollowUp`: runs in a separate unit AFTER Step 1 durably committed `run.read = true`,
+/// so even if sending to Atlas fails, the run remains marked read!
+#[derive(Debug, Clone, PartialEq)]
+struct SendFollowUp {
+    job: JobId,
+    run_id: RunId,
+}
+impl Step for SendFollowUp {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, _came: Result<(), Refusal>) -> Outcome<Done> {
+        let Some(run) = cx.model[Jobs].runs.get(&self.run_id).cloned() else {
+            return Err(Refusal::new(ErrorCode::NotFound, format!("There is no run {}.", self.run_id)));
+        };
+        let secrets = state::seen(cx.model, &self.job).map_or_else(Secrets::default, |(_, s)| secrets_of(cx.model, &s.note));
+        let (summary, _) = report::inline_report(cx.model, &self.run_id, &run);
+        let see = cx.see();
+        let path_line = if see.is_elsewhere() {
+            String::new()
+        } else {
+            let p = state::report_path(cx.model, &self.job, &self.run_id);
+            format!("\nReport file: {}\n", p.path().display())
+        };
+        let prompt_str = secrets.hide(&format!("Follow up on job `{}` run `{}`.{path_line}\n{summary}", self.job, self.run_id));
+
+        sessions::shows_atlas(cx, true)?;
+        let atlas = sessions::atlas_agent(cx.model).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Atlas has no running agent to follow up with."))?;
+        let text = Text::new(&prompt_str).unwrap_or_else(|_| Text::new(script::cut_utf8(&prompt_str, 64 * 1024)).expect("text"));
+        let mail = cx.new_id();
+        let sender = Sender { agent: atlas, harness: HarnessId::new("pi").expect("pi"), title: Line::cleaned(&format!("Job {} follow-up", self.job)), tab: None, conversation: None };
+        activity::tell(cx, atlas, NewsItem::Mail(MailNews { mail, from: sender, text, expects_reply: false, images: None }), Voice::Wakes);
+        Ok(Done {}.into())
+    }
+}
+
+/// Marks the run read BEFORE sending to Atlas, so even if sending fails `read` stays `true`.
+impl Handle<Jobs> for JobFollowUp {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let (run_id, _) = resolve_run(cx.model, &self.job, self.run.as_ref())?;
+        cx.lasts();
+        if let Some(run) = cx.model[Jobs].runs.change(&run_id) {
+            run.read = true;
+        }
+        // Commit `read = true` in this unit before attempting Atlas delivery in the next unit!
+        cx.wait(on::word(Duration::ZERO), SendFollowUp { job: self.job, run_id })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Revealed;
+impl Step for Revealed {
+    type Came = Done;
+    type Reply = OpenedReply;
+    fn go_on(self, _: &mut Cx<'_>, came: Result<Done, Refusal>) -> Outcome<OpenedReply> {
+        came.map(|_| OpenedReply { tab: None }.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CheckReport(Place);
+impl Work for CheckReport {
+    type Made = ();
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(15);
+    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
+        let f = outside.files();
+        let found = f.at(&self.0, Last::Itself)?;
+        if found.real != self.0 || !found.is.is_some_and(|t| t.kind == Kind::File) {
+            return Err(Refusal::new(ErrorCode::NotFound, "The report is missing"));
+        }
+        f.read(&self.0, 1, Over::Head)?;
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct OpenReport {
+    path: Place,
+    run_id: RunId,
+    job: JobId,
+}
+impl Step for OpenReport {
+    type Came = ();
+    type Reply = OpenedReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<OpenedReply> {
+        came?;
+        resolve_run(cx.model, &self.job, Some(&self.run_id))?;
+        let tab = sessions::open_doc_tab(cx, self.path, &format!("Report {}", self.job))?;
+        cx.lasts();
+        cx.model[Jobs].runs.change(&self.run_id).unwrap().read = true;
+        Ok(OpenedReply { tab: Some(tab) }.into())
+    }
+}
+
+impl Handle<Jobs> for JobOpen {
+    fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        let reach = match state::seen(cx.model, &self.job) {
+            Some((_, seen)) => execution(cx.model, cx.caller, Some(seen), None).0,
+            None => Reach::AllLocal,
+        };
+        Ok(Target::new(reach, Is::Thing { started: false, taken_over: false }))
+    }
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<OpenedReply> {
+        match self.what {
+            JobPart::Note => {
+                let (file, seen) = named(cx.model, &self.job)?;
+                let file = file.clone();
+                let secrets = secrets_of(cx.model, &seen.note);
+                let title = seen.note.told(&secrets).name.to_string();
+                let tab = sessions::open_doc_tab(cx, file, &title)?;
+                Ok(OpenedReply { tab: Some(tab) }.into())
+            }
+            JobPart::Report => {
+                let (run_id, run) = resolve_run(cx.model, &self.job, None)?;
+                if run.owes.contains(&state::Owed::Report) {
+                    return Err(Refusal::new(ErrorCode::NotNow, "Report has not been saved yet"));
+                }
+                let path = state::report_path(cx.model, &self.job, &run_id);
+                cx.wait(on::work(CheckReport(path.clone())), OpenReport { path, run_id, job: self.job })
+            }
+            JobPart::RunFolder => {
+                let (run_id, _) = resolve_run(cx.model, &self.job, None)?;
+                let dir = state::run_dir(cx.model, &self.job, &run_id);
+                let Some(host_path) = cx.see().host(&dir) else {
+                    return Err(Refusal::new(ErrorCode::UserOnly, "Revealing folders is only possible on this machine."));
+                };
+                cx.wait(on::call(None, CallWhat::Reveal(RevealPath { path: host_path })), Revealed)
+            }
+        }
+    }
+}
+
 // ---- writing a note
 
 /// Where a new one goes.
@@ -179,7 +420,7 @@ fn changes(cx: &mut Cx<'_>, job: &JobId, new: impl FnOnce(&Seen) -> Result<Strin
     }
     let (_, folders) = execution(cx.model, cx.caller, Some(seen), None);
     let change = Change::Text { file: file.clone(), is: seen.hash(), text: text.into(), folders };
-    cx.wait(on::work(change), Changed)
+    cx.wait(on::work(change), Changed(None))
 }
 
 impl Handle<Jobs> for JobSave {
@@ -307,7 +548,7 @@ impl Handle<Jobs> for JobTrash {
         }
         let (_, folders) = execution(cx.model, cx.caller, Some(seen), None);
         let change = Change::Trash { file: file.clone(), is: seen.hash(), folders };
-        cx.wait(on::work(change), Changed)
+        cx.wait(on::work(change), Changed(None))
     }
 }
 

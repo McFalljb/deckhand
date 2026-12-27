@@ -675,8 +675,9 @@ fn queued_revision_survives_folder_changes_and_restart() {
 }
 
 #[test]
-fn dequeue_revalidates_hours_and_spending() {
-    // Hours window closing while waiting skips on dequeue instead of starting outside hours.
+fn dequeue_does_not_recheck_hours_or_spending() {
+    // Per v1 & W4-F §2: admitted queued work revalidates existence/enabled/pause/occurrence on dequeue,
+    // without rechecking hours or period spending.
     let mut room = Room::new();
     room.limits(JobSetLimits { at_once: Some(1), ..NO_LIMITS });
     room.job("first", "0 10 * * *", "");
@@ -687,10 +688,10 @@ fn dequeue_revalidates_hours_and_spending() {
     assert_eq!((room.running(), room.waiting()), (vec!["first".into()], vec!["hours".into()]));
     room.is(march(2, 11, 30));
     room.ends("first", RunStatus::Ok);
-    assert!(room.running().is_empty() && room.waiting().is_empty());
-    assert_eq!(room.recent("hours"), ["2026-03-02 10:01 skipped (outside hours)"]);
+    assert_eq!(room.running(), vec!["hours".to_string()]);
+    assert!(room.waiting().is_empty());
 
-    // Spending limit reached while waiting skips on dequeue instead of starting over budget.
+    // Spending limit reached while waiting still starts admitted queued work on dequeue.
     let mut room = Room::new();
     room.limits(JobSetLimits { at_once: Some(1), day_usd: Some(1.), ..NO_LIMITS });
     room.job("first", "0 10 * * *", "");
@@ -702,8 +703,8 @@ fn dequeue_revalidates_hours_and_spending() {
     let first_run = room.runs().into_iter().find(|(_, r)| r.runs()).unwrap().0;
     room.desk.does(|cx| charge(cx, &first_run, Some(2.)));
     room.ends("first", RunStatus::Ok);
-    assert!(room.running().is_empty() && room.waiting().is_empty());
-    assert_eq!(room.recent("budget"), ["2026-03-02 10:01 skipped (limit reached)"]);
+    assert_eq!(room.running(), vec!["budget".to_string()]);
+    assert!(room.waiting().is_empty());
 }
 
 /// When startup recovery ends an interrupted `every` run as `Unknown` before notes are scanned,

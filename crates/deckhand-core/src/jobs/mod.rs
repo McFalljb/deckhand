@@ -8,13 +8,18 @@
 //! `state`: one row for each run, which is there before anything of it is started.
 
 mod admit;
+mod agent;
 mod clock;
 mod command;
 mod edit;
 mod form;
+mod handoff;
 mod look;
 mod note;
 mod owner;
+mod report;
+mod run;
+mod script;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -42,9 +47,11 @@ pub use self::{
     view::{in_attention, in_settings, jobs},
 };
 use crate::{
-    engine::{Cx, Now, command::stubs},
+    activity,
+    engine::{Cx, Now, command::stubs, links},
     launch,
     model::{self, Domain, Model, place::Place, rows::state},
+    terminal,
 };
 use deckhand_holder_wire::Moment;
 
@@ -60,6 +67,8 @@ state! {
         folder: Live<(), state::Folder>,
         /// Seen: each note, by its file.
         notes: Live<Place, state::Seen>,
+        /// Active per-run runtime buffers and monotonic watchdog deadlines.
+        live_steps: Live<RunId, state::LiveStep>,
     }
 }
 #[derive(Debug)]
@@ -70,14 +79,33 @@ impl Domain for Jobs {
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         command::heard(cx, news);
+        if let Some(n) = news.of::<terminal::News>() {
+            run::heard_terminal(cx, n);
+        }
+        if let Some(n) = news.of::<launch::News>() {
+            run::heard_launch(cx, n);
+        }
+        if let Some(n) = news.of::<activity::News>() {
+            handoff::heard_activity(cx, n);
+        }
+        if let Some(links::News::JobCommand { agent, command, refusal, reply }) = news.of::<links::News>() {
+            run::heard_job_command(cx, *agent, *command, refusal, reply);
+        }
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         admit::next(model, now)
     }
     fn due(cx: &mut Cx<'_>) {
-        if admit::next(cx.model, cx.now()).is_some_and(|next| next <= cx.now().mono) {
-            look::begins(cx);
+        if let Some(folder) = cx.model[Jobs].folder.get(&()).filter(|f| !f.is_looking) {
+            let can_tell = folder.zone.is_some() && state::rules(cx.model).is_some() && !cx.model[Jobs].runs.has_unread();
+            let due_at = cx.model[Jobs].jobs.iter().filter(|(id, _)| can_tell && state::waiting(cx.model, id).is_none()).filter_map(|(_, job)| job.next.as_ref()).map(|next| next.at).min();
+            let look_at = due_at.map_or(folder.next, |due| state::when(cx.now(), due).min(folder.next)).max(folder.not_before);
+            if look_at <= cx.now().mono {
+                look::begins(cx);
+            }
         }
+        run::tick(cx);
+        report::tick(cx);
     }
     fn keeps_awake(model: &Model, _: Now) -> bool {
         admit::keeps_awake(model)
@@ -106,7 +134,7 @@ fn hash_of_bytes(bytes: &[u8]) -> Sha256 {
 }
 
 /// What a job's scripts get of Deckhand's environment (`script_env`). A value is hidden whole, and each line of it alone.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Secrets(BTreeSet<String>);
 /// A shorter one is in every other word.
 const SECRET_BYTES_MIN: usize = 4;
@@ -118,10 +146,57 @@ impl Secrets {
         let parts = values.into_iter().flat_map(lines).flat_map(|line| [line.trim().to_owned(), line]);
         Self(parts.filter(|part| part.len() >= SECRET_BYTES_MIN && !part.trim().is_empty()).collect())
     }
+    fn with_escapes(mut self) -> Self {
+        // Also protect a partial JSONL record or JSON script output before it can be parsed.
+        let escaped: Vec<_> = self
+            .0
+            .iter()
+            .map(|part| {
+                let json = serde_json::to_string(part).expect("string");
+                json[1..json.len() - 1].to_owned()
+            })
+            .collect();
+        self.0.extend(escaped);
+        self
+    }
     /// The whole text without them, and without what else looks like a secret. Cut it afterwards, never before.
     pub fn hide(&self, text: &str) -> String {
         let text = as_seen(text);
         secrets::hidden_with_parts(&text, self.0.iter().flat_map(|secret| places(&text, secret)))
+    }
+    /// Leave an incomplete UTF-8 character or possible secret prefix with the holder for replay.
+    fn checkpoint(&self, bytes: &[u8]) -> (String, usize) {
+        let valid = match std::str::from_utf8(bytes) {
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            _ => bytes.len(),
+        };
+        let text = String::from_utf8_lossy(&bytes[..valid]);
+        let suffix = self.0.iter().filter_map(|value| value.char_indices().rev().map(|(n, _)| n).find(|&n| text.ends_with(&value[..n]))).max().unwrap_or(0);
+        // Redact complete values first, including one that overlaps a possible suffix.
+        let mut clean = self.hide(&text);
+        let mut held = bytes.len() - valid;
+        if suffix > 0 && clean.ends_with(&text[text.len() - suffix..]) {
+            clean.truncate(clean.len() - suffix);
+            held += suffix;
+        }
+        (clean, held)
+    }
+    fn clean_json(&self, value: &mut serde_json::Value) {
+        use serde_json::Value;
+        match value {
+            Value::String(s) => *s = self.hide(s),
+            Value::Object(map) => {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(key, mut v)| {
+                        self.clean_json(&mut v);
+                        (self.hide(&key), v)
+                    })
+                    .collect()
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.clean_json(v)),
+            _ => {}
+        }
     }
     pub fn line(&self, text: &str) -> Line {
         Line::cleaned(&self.hide(text))
@@ -147,7 +222,12 @@ fn as_seen(text: &str) -> String {
     secrets::plain(text).chars().filter(|c| c.is_control() || !unseen(*c)).collect()
 }
 
-stubs! {
-    Jobs;
-    automation: JobRuns JobReport JobFollowUp JobMarkRead JobOpen;
+/// Whether `run` currently owns an active child process (used by the test probe's launch ownership check).
+#[cfg(any(test, feature = "sim"))]
+pub(crate) fn owns_child(model: &Model, run: &RunId) -> bool {
+    model[Jobs].runs.get(run).is_some_and(|r| r.runs())
 }
+
+// All Jobs commands are implemented; keep an empty `stubs!` while `Viewer`/`Atlas`/`Settings`/`Ledger`
+// on `jobs`'s `domains!` line in `tables.rs` await remaining cross-lane integrations.
+stubs! {}

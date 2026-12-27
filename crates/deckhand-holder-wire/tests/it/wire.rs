@@ -70,7 +70,21 @@ fn record() -> impl Strategy<Value = (Kind, ChildRecord)> {
                 (output_base, told) = (output_base.min(*out_end), told.min(*out_end));
             }
             let program = matches!(process, Process::Running | Process::Ended { .. }).then_some(program);
-            (kind, ChildRecord { label, process, program, input, output_base, told, age_ms, size: (kind == Kind::Terminal).then_some(size), adopted })
+            (
+                kind,
+                ChildRecord {
+                    label,
+                    process,
+                    program,
+                    input,
+                    output_base,
+                    told,
+                    errors_end: if kind == Kind::Stdio { told } else { 0 },
+                    age_ms,
+                    size: (kind == Kind::Terminal).then_some(size),
+                    adopted,
+                },
+            )
         },
     )
 }
@@ -354,6 +368,7 @@ fn records_of_newer_and_older_holders_are_read() {
         input: Input { state: InputState::Open, accepted: 5, written: 3 },
         output_base: 9,
         told: 0,
+        errors_end: 0,
         age_ms: 4,
         size: None,
         adopted: false,

@@ -310,13 +310,19 @@ impl Step for Written {
 }
 /// For one that doesn't, and for the core itself.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Changed;
+pub(super) struct Changed(pub Option<deckhand_protocol::id::RunId>);
 impl Unasked for Changed {}
 impl Step for Changed {
     type Came = Place;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<Done> {
         was_written(cx, came.is_ok());
+        if came.is_ok()
+            && let Some(id) = self.0
+            && let Some(run) = cx.model[Jobs].runs.change(&id)
+        {
+            run.note_updated = true;
+        }
         came.map(|_| Done {}.into())
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {

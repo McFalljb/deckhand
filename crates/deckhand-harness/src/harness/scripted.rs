@@ -47,6 +47,21 @@ pub struct Scripted {
     /// Whether it can be told what a new conversation is called.
     names: bool,
 }
+/// A link-reporting tab for exercising the actual Pi integration handshake without starting Pi.
+pub static PI: Scripted = Scripted {
+    facts: &Facts {
+        harness: "pi",
+        name: "Pi",
+        program: "pi",
+        installs: &INSTALLS,
+        home: ".pi",
+        ways: &[Way { reporter: Reporter::Link, ..TERMINAL }],
+        flags: FLAGS,
+        accounts: None,
+        types: Some(&TYPES),
+    },
+    names: true,
+};
 pub static NAMES: Scripted = Scripted {
     facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", installs: &INSTALLS, home: ".scripted", ways: WAYS, flags: FLAGS, accounts: Some(&ACCOUNTS), types: Some(&TYPES) },
     names: true,

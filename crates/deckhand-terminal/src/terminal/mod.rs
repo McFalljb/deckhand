@@ -64,10 +64,19 @@ use crate::{
     settings::{self, Settings},
 };
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Stdio {
+    output: u64,
+    errors: u64,
+    ended: Option<ChildRecord>,
+}
+
 state! {
     pub struct Terminals {
         /// The holder that there is a link to.
         holder: Live<(), Instance>,
+        /// Per link: Child may arrive before the last Output and Errors frames.
+        stdio: Live<ChildKey, Stdio>,
         /// The terminals that the holder was asked to start, until their programs run.
         starts: Live<ChildKey, Option<StartsWith>>,
         /// Those that it has, and that somebody wants.
@@ -263,7 +272,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
                 input_stands(cx, *key, record);
             }
         }
-        tell_end(cx, *key, record);
+        recorded(cx, *key, *kind, record);
     }
     cx.model[Terminals].sweeps.insert((), ());
     adopt::begins_next(cx);
@@ -271,6 +280,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
 pub fn holder_gone(cx: &mut Cx<'_>) {
     adopt::loses_its_link(cx);
     cx.model[Terminals].holder.remove(&());
+    cx.model[Terminals].stdio.remove_each(|_, _| true);
     cx.model[Terminals].all().into_iter().for_each(|child| stops_listening(cx, child));
     cx.tell(News::HolderGone);
     adopt::begins_next(cx);
@@ -289,17 +299,19 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
                 child::said(cx, key, &record);
                 input_stands(cx, key, &record);
             }
-            tell_end(cx, key, &record);
+            recorded(cx, key, kind, &record);
         }
         ToCore::Output { key, piece } => {
             if cx.model[Terminals].children.get(&key).is_some() {
                 child::printed(cx, key, piece);
             } else {
                 cx.tell(News::StdioOutput { child: key, offset: piece.offset, bytes: piece.bytes.into() });
+                drained(cx, key, piece.offset + piece.bytes.len() as u64, 0);
             }
         }
         ToCore::Errors { key, piece } => {
             cx.tell(News::StdioErrors { child: key, offset: piece.offset, bytes: piece.bytes.into() });
+            drained(cx, key, 0, piece.offset + piece.bytes.len() as u64);
         }
         ToCore::Refused { key: Some(key), code: code @ (Code::InputFull | Code::Gap), .. } => {
             if cx.model[Terminals].children.get(&key).is_some() {
@@ -311,6 +323,13 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
         // (also of one that it was asked something else about: whoever waits for its start knows)
         ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
         _ => {}
+    }
+}
+/// Tells the holder how far a `Kind::Stdio` child's stdout has been consumed, releasing holder buffer space.
+pub fn confirm_stdio(cx: &mut Cx<'_>, child: ChildKey, offset: u64) {
+    if cx.model[Terminals].holder().is_some() {
+        cx.tell_holder(Sole(()), &ToHolder::Confirm { key: child, offset }, Effect::Writes).expect("it always fits");
+        drained(cx, child, offset, 0);
     }
 }
 fn stops_listening(cx: &mut Cx<'_>, child: ChildKey) {
@@ -344,6 +363,23 @@ fn exit(record: &ChildRecord) -> Option<Option<Exit>> {
     Some(code.map(Exit::Code).or(signal.map(Exit::Signal)))
 }
 /// If it has ended, and all that it printed is read.
+fn recorded(cx: &mut Cx<'_>, child: ChildKey, kind: Kind, record: &ChildRecord) {
+    if kind == Kind::Stdio {
+        if matches!(record.process, Process::Failed { .. }) {
+            cx.model[Terminals].stdio.remove(&child);
+            return;
+        }
+        if cx.model[Terminals].stdio.get(&child).is_none() {
+            cx.model[Terminals].stdio.insert(child, Stdio::default());
+        }
+        if exit(record).is_some() {
+            cx.model[Terminals].stdio.change(&child).unwrap().ended = Some(record.clone());
+            drained(cx, child, record.output_base, 0);
+        }
+        return;
+    }
+    tell_end(cx, child, record);
+}
 fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     let (Some(exit), Process::Ended { out_end, .. }) = (exit(record), &record.process) else { return };
     if cx.model[Terminals].is_coming_back(child) {
@@ -352,6 +388,21 @@ fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     // (of one that has no terminal here nobody reads any output)
     if cx.model[Terminals].children.get(&child).is_none() || *out_end <= cx.model[Terminals].read(child) {
         child::says_its_end(cx, child, exit);
+        cx.tell(News::Exited { child, exit });
+    }
+}
+
+fn drained(cx: &mut Cx<'_>, child: ChildKey, output: u64, errors: u64) {
+    let Some(stream) = cx.model[Terminals].stdio.change(&child) else { return };
+    stream.output = stream.output.max(output);
+    stream.errors = stream.errors.max(errors);
+    let Some(record) = &stream.ended else { return };
+    if let Process::Ended { out_end, .. } = record.process
+        && stream.output >= out_end
+        && stream.errors >= record.errors_end
+    {
+        let exit = exit(record).unwrap();
+        cx.model[Terminals].stdio.remove(&child);
         cx.tell(News::Exited { child, exit });
     }
 }
@@ -401,6 +452,7 @@ pub fn starts_with(cx: &mut Cx<'_>, child: ChildKey, it: Option<StartsWith>) {
 }
 /// Nobody wants it any more: it isn't there from now on, and no tab shows it. (Its memory goes in the next turn: `goes_on`.)
 pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
+    cx.model[Terminals].stdio.remove(&child);
     cx.model[Terminals].shown.remove_each(|_, shown| shown.child == child);
     cx.model[Terminals].starts.remove(&child);
     adopt::is_let_go(&mut cx.model[Terminals], child);

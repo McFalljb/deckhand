@@ -809,13 +809,14 @@ fn job_stop_stops_running_job_even_after_note_is_deleted_or_broken() {
         let mut room = Room::new();
         room.job("it", "manual", "");
         room.passes(LOOK);
+        room.desk.attaches();
         let run = room.runs_now("it").unwrap().run.unwrap();
-        // Mark the run as having an active child so it stays running after the note disappears.
-        room.desk.does(|cx| {
-            let child = Some(cx.new_child());
-            let run = cx.model[Jobs].runs.change(&run).unwrap();
-            (run.child, run.owes) = (child, std::collections::BTreeSet::new());
+        room.desk.holder(|h| {
+            let mut frames = h.reads_all();
+            frames.push(h.starts(h.starting()[0]));
+            frames
         });
+        assert!(room.desk.model()[Jobs].runs.get(&run).unwrap().child.is_some());
         match kind {
             "deleted" => files(&room.desk).delete(format!("{NOTES}/it.md")),
             "nameless" => room.has("it", "---\nenabled: true\nschedule: manual\n---\n## Prompt\nx\n"),

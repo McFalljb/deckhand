@@ -59,7 +59,7 @@ function state(kind: string, args: any[]) {
     self.set_dirty = (dirty: boolean) => void (self.dirty = dirty);
     self.leave = (committed = false) => {
       self.shown = self.dirty = false;
-      last(named("FormModal", self)[0], "on_close")?.(committed, cx);
+      last(named("FormModal", self)[0] ?? named("ConfirmModal", self)[0], "on_close")?.(committed, cx);
     };
     // with all that is over it, and not while one of those holds a draft: the user is asked about that
     self.close = () => {
@@ -185,9 +185,10 @@ export async function settle() {
   if (failed.length > 0) throw failed.shift();
   view.render(cx);
 }
+/** A new window. A view that is `undefined` was not read yet. */
 export async function start(uiFields: object = {}, views: { [view: string]: any } = {}) {
   [sent, ran, toasts, copied, looks, layers, failed, redraws, own.folder] = [[], [], [], [], [], [], [], 0, null];
-  shown = Object.fromEntries(Object.entries({ ...SEEN, ...views }).map(([name, value]) => [name, JSON.parse(JSON.stringify({ ...(SEEN as any)[name], ...value }))]));
+  shown = Object.fromEntries(Object.entries({ ...SEEN, ...views }).filter(([, value]) => value !== undefined).map(([name, value]) => [name, JSON.parse(JSON.stringify({ ...(SEEN as any)[name], ...value }))]));
   rig = await standIn({ views: shown as Views });
   ({ core, store } = rig);
   core.on("view.focus", ({ widget }) => (focus(widget), {}));

@@ -199,6 +199,7 @@ export default class Settings extends View {
     /** The code shown to pair a browser, `{ code, address, ends, known }`, or `{ over }`: why it is gone. */
     this.pairing = null;
     this.clock = undefined; // counts it down
+    this.codeGen = 0; // of those hidden by hand: one asked for before that is not shown
     /** The rules for the harnesses' setup, as last read. @type {(Partial<import("../../lib/protocol.gen.js").AgentRuleListReply> & { error?: string }) | null} */
     this.rules = null;
     /** The tools of the project that Project Settings shows, as last read. @type {(Partial<import("../../lib/protocol.gen.js").ToolsReply> & { project: string, error?: string }) | null} */
@@ -475,14 +476,15 @@ export default class Settings extends View {
     this.up = false;
     this.openGen += 1;
     this.formGen += 1;
+    this.clock?.cancel();
+    Object.assign(this, { pairing: null, clock: undefined }); // (now: opened again at once, `closed` is left out)
     return true;
   }
 
   /** It is closed: say so to whoever had it open. */
   closed() {
     this.ended();
-    this.clock?.cancel();
-    Object.assign(this, { pairing: null, clock: undefined, access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
+    Object.assign(this, { access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", compared: null, fresh: false, apart: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
     this.projectSearch.set_value("");
     this.finder.set_value("");

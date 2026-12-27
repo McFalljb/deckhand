@@ -106,6 +106,31 @@ describe("a pairing code", () => {
     }
   });
 
+  test("hidden while a new one is asked for, neither is shown", async () => {
+    await shown();
+    core.on("web.pair", () => LATER);
+    await press("web-pair-go");
+    await press("web-pair-hide");
+    show({ settings: { web: { ...WEB, pairing: UNTIL + 5000 } } });
+    core.finish(core.running("web.pair"), { ...reply, until: UNTIL + 5000, code: "XYZ-789" } as any);
+    await settle();
+    expect([kept(), kept("XYZ-789"), view.pairing]).toEqual([NOWHERE, NOWHERE, null]);
+    pairs(UNTIL + 9000);
+    await press("web-pair-go"); // and one that is asked for after that is
+    expect(kept()).toEqual(HERE);
+  });
+
+  test("is gone at once when Settings closes, also when it is opened again before anything else", async () => {
+    await shown();
+    setUi({ palette_open: true });
+    expect([view.up, view.pairing, timers]).toEqual([false, null, []]);
+    setUi({ palette_open: false, settings_open: false });
+    setUi({ settings_open: true });
+    expect([view.up, view.pairing, kept()]).toEqual([true, null, NOWHERE]);
+    await settle();
+    expect([kept(), timers]).toEqual([NOWHERE, []]);
+  });
+
   test("a new one takes the place of the last, and a refusal is said", async () => {
     await shown();
     pairs(UNTIL + 5000, "XYZ-789");
@@ -140,18 +165,30 @@ describe("web access", () => {
   test("the switch, and an address that can be one: any other stays what it was", async () => {
     await open("web");
     await flip("web_access", false);
-    for (const text of [" 0.0.0.0:80 ", "[::1]:7433", ""]) await save(text);
-    expect(changes()).toEqual([
-      { type: "web.set_access", on: false }, { type: "web.set_listen", at: { address: "0.0.0.0:80" } }, { type: "web.set_listen", at: { address: "[::1]:7433" } }, { type: "web.set_listen", at: { all_interfaces: true } },
-    ]);
+    const good = ["0.0.0.0:80", "[::1]:7433", "[::]:7433", "[2001:db8::1]:7433", "[1:2:3:4:5:6:7:8]:1", "[1:2:3:4:5:6:7::]:1", "[::ffff:127.0.0.1]:65535"];
+    for (const text of [...good.map((one) => ` ${one} `), ""]) await save(text);
+    expect(changes()).toEqual([{ type: "web.set_access", on: false }, ...good.map((address) => ({ type: "web.set_listen", at: { address } })), { type: "web.set_listen", at: { all_interfaces: true } }]);
     await open("web");
-    for (const text of ["localhost:80", "7433", "1.2.3.4", "1.2.3.400:80", "1.2.3.4:0", "1.2.3.4:65536", "http://1.2.3.4:80"]) {
+    for (const text of ["localhost:80", "7433", "1.2.3.4", "1.2.3.400:80", "1.2.3.4:0", "1.2.3.4:65536", "http://1.2.3.4:80", "01.2.3.4:80", "1.2.3:80", "[dead]:7433", "[]:80", "[:::]:80", "[1::2::3]:80", "[1:2:3:4:5:6:7]:80", "[1:2:3:4:5:6:7:8:9]:80", "[1:2:3:4::5:6:7:8]:80", "[12345::1]:80", "[1.2.3.4::]:80", "[::1.2.3.400]:80", "[::1]", "[::1]:0", "::1:80"]) {
       await save(text);
       expect([text, changes(), toasts.length, view.edits.web_listen.value()]).toEqual([text, [], 1, "127.0.0.1:7433"]);
       toasts.length = 0;
     }
     await web({ listen: { all_interfaces: true } });
     expect([view.edits.web_listen.value(), texts().includes("It listens on every network this Mac is on.")]).toEqual(["", true]);
+  });
+
+  test("an address that cannot be sent by the time it is saved is not shown as if it were", async () => {
+    for (const hold of [() => setUi({ core: { state: "reconnecting" } }), () => show({ actions: { can: [] } }), () => (core.on("web.set_access", () => LATER), view.do(cx, { type: "web.set_access", on: true }))]) {
+      await begin();
+      await open("web");
+      const [row] = named("InlineEditRow", view.edits.web_listen);
+      hold();
+      await settle();
+      view.edits.web_listen.set_value("0.0.0.0:80");
+      last(row, "on_save")("0.0.0.0:80", cx);
+      expect([view.edits.web_listen.value(), changes().filter(({ type }) => type === "web.set_listen"), toasts]).toEqual(["127.0.0.1:7433", [], []]);
+    }
   });
 
   test("says how it is: off, starting, listening, or why it could not", async () => {
@@ -180,8 +217,8 @@ test("whether machines are on, and how many there are; they have a window of the
 
 // ---- the panels of other machines' plugins ----
 
-const NO_PANES = { actions: [], events: [], panes: [], link_handlers: [], services: [] };
-const remotely = (id: string, approved: string | undefined, more: object = {}) => ({ [id]: { about: { plugin: id, name: "Board", version: "1.2", state: "running", package: approved ?? ONE, ...(approved && { approved }), capabilities: [], errors: 0, ...more }, shown: { bars: [], styles: [], actions: [] }, data: {} } });
+const adds = (...kinds: string[]) => ({ actions: [], events: [], panes: kinds.map((kind) => ({ id: kind, kind, title: "Board" })), link_handlers: [], services: [] });
+const remotely = (id: string, approved: string | undefined, more: object = {}) => ({ [id]: { about: { plugin: id, name: "Board", version: "1.2", state: "running", package: approved ?? ONE, ...(approved && { approved }), capabilities: [], errors: 0, adds: adds("panel"), ...more }, shown: { bars: [], styles: [], actions: [] }, data: {} } });
 const given = (machine: string, plugin: string, hash: string) => ({ machine, plugin, package: hash, at: NOW - DAY });
 const on = (id: string, plugin: string, hash: string) => `panel-${id}-${plugin}-${hash.slice(0, 12)}`;
 const remote = async (plugins: object, ...remote_panels: object[]) => (await begin({ plugins, settings: settings({ remote_panels }) }), await open("web/Machines"));
@@ -222,11 +259,13 @@ describe("a panel of another machine's plugin", () => {
   });
 
   test("only what draws one there is listed; none, and not read yet, are said", async () => {
-    await remote({ ...remotely("own", ONE), ...remotely(`new@${BOX}`, undefined), ...remotely(`plain@${BOX}`, ONE, { adds: NO_PANES }), ...remotely(`gone@${BOX}`, ONE, { archived: true }) });
+    await remote({ ...remotely("own", ONE), ...remotely(`new@${BOX}`, undefined), ...remotely(`plain@${BOX}`, ONE, { adds: adds() }), ...remotely(`bare@${BOX}`, ONE, { adds: undefined }), ...remotely(`top@${BOX}`, ONE, { adds: adds("terminal") }), ...remotely(`gone@${BOX}`, ONE, { archived: true }) });
     expect([rows("panel-"), texts().some((text) => text.startsWith("None. A plugin that runs on another machine"))]).toEqual([[], true]);
-    await begin({ plugins: undefined });
+    await remote({ ...remotely(`both@${BOX}`, ONE, { adds: adds("terminal", "panel") }) });
+    expect(rows("panel-")).toEqual(["Board"]);
+    await begin({ plugins: undefined, settings: settings({ remote_panels: [given(BOX, `board@${BOX}`, ONE)] }) }); // (whether it runs there is not known)
     await open("web/Machines");
-    expect([rows("panel-"), texts().includes("Not read yet")]).toEqual([[], true]);
+    expect([rows("panel-"), pills(), texts().includes("Not read yet")]).toEqual([[], [], true]);
   });
 });
 

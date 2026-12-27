@@ -8,6 +8,7 @@ import { pageOf } from "../sidebar/model.js";
 /** @typedef {import("../../lib/store.js").PanelCommand} Request */
 /** @typedef {import("../../lib/protocol.gen.js").MachineRow} MachineRow */
 /** @typedef {import("../../lib/protocol.gen.js").MachineState} MachineState */
+/** @typedef {Pick<import("../../lib/store.js").PanelViews, "settings" | "workspaces">} Views */
 /** What needs the user's yes, in words of its own. @typedef {{ title: string, message: string, yes: string, command: Request }} Sure */
 /** One field, and what is sent of it, or what is wrong with that. @typedef {{ title: string, label: string, submit: string, value?: string, help?: string, make: (text: string) => Request | string, then?: () => void }} Asked */
 
@@ -35,6 +36,9 @@ export const repair = ({ machine, name, address, state }) => ({
   command: { type: "machine.repair", machine },
 });
 
+/** The machine a question to pair it again is about, as it is now. None once it is gone or machines are off: then nothing is asked. @param {Views} v @param {MachineRow["machine"] | ""} id */
+export const repairable = ({ settings, workspaces }, id) => (settings?.machines_on ? workspaces?.machines.find(({ machine }) => machine === id) : undefined);
+
 /** A page that machine serves: the core opens it in a tab, and its address is not one of this Mac's. @param {MachineRow} one @param {() => void} [then] @returns {Asked} */
 export const openPage = ({ machine, name }, then) => ({
   title: `Open web page on ${name}`, label: "Port", submit: "Open page", help: "A port or a port and a path, as 3000/docs.", then,
@@ -53,12 +57,12 @@ const addFolder = ({ machine, name }) => ({ title: `Add folder on ${name}`, labe
 /** The palette's rows: each what it does, or what is asked for first. Only what can be sent now. @param {import("../../lib/store.js").DeckhandState} s */
 export function machineRows(s) {
   const { workspaces, actions, settings } = s.views;
-  if (isOffline(s) || settings?.machines_on === false) return [];
+  if (isOffline(s) || !settings?.machines_on) return [];
   return (workspaces?.machines ?? []).flatMap((one) => {
     const [needs, online] = [NEEDS[one.state], one.state === "online"];
-    /** @type {([string, string, { command?: Request, sure?: Sure, ask?: Asked }, Request["type"]] | false)[]} */
+    /** @type {([string, string, { command?: Request, repair?: MachineRow["machine"], ask?: Asked }, Request["type"]] | false)[]} */
     const rows = [
-      needs !== undefined && ["back", BACK[needs], needs === "login" ? { sure: repair(one) } : { command: connect(one) }, needs === "login" ? "machine.repair" : "machine.connect"],
+      needs !== undefined && ["back", BACK[needs], needs === "login" ? { repair: one.machine } : { command: connect(one) }, needs === "login" ? "machine.repair" : "machine.connect"],
       online && ["page", "Open web page on", { ask: openPage(one) }, "machine.open_page"],
       online && ["folder", "Add folder on", { ask: addFolder(one) }, "project.add"],
       ["remove", "Remove machine", { command: { type: "machine.remove", machine: one.machine } }, "machine.remove"],

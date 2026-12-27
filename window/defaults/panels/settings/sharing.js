@@ -54,7 +54,7 @@ const short = (/** @type {Panel} */ panel) => panel.package.slice(0, 12);
 const offered = (v) =>
   Object.values(v.views.plugins ?? {}).flatMap(({ about }) => {
     const [plugin, machine] = about.plugin.split("@");
-    return machine && about.approved && !about.archived && about.adds?.panes.length !== 0 ? [{ machine, plugin, package: about.approved, name: about.name || plugin, version: about.version }] : [];
+    return machine && about.approved && !about.archived && about.adds?.panes.some(({ kind }) => kind === "panel") ? [{ machine, plugin, package: about.approved, name: about.name || plugin, version: about.version }] : [];
   });
 
 /** The user's yes to these, by the plugin's id on its machine. @param {Settings} v */
@@ -115,6 +115,6 @@ export function remotePanels(v) {
           beside(pill(is ? ["success", "Shown here"] : before ? ["warning", "Another version"] : ["neutral", "Not shown here"]), is ? back(one, one.name, id) : act(`${id}-review`, "Review…", (cx) => review(v, cx, one))),
         );
       }),
-    gone.map((one) => row(idOf(one), one.plugin, facts(machineName(v, one.machine), short(one), `Approved ${when(one.at / 1000)}`), beside(pill(["neutral", "Not running there"]), back(one, one.plugin, idOf(one))))),
+    v.views.plugins && gone.map((one) => row(idOf(one), one.plugin, facts(machineName(v, one.machine), short(one), `Approved ${when(one.at / 1000)}`), beside(pill(["neutral", "Not running there"]), back(one, one.plugin, idOf(one))))),
   );
 }

@@ -270,8 +270,10 @@ describe("the palette", () => {
       expect(rows()).toEqual([]);
       await begin({}, false);
       expect(rows()).toEqual([]);
-      await start({ palette_open: true }, { workspaces: undefined });
-      expect(rows()).toEqual([]);
+      for (const unread of ["workspaces", "settings"]) {
+        await begin({ [unread]: undefined });
+        expect([unread, rows()]).toEqual([unread, []]);
+      }
     });
 
     test("one is connected to or removed at once, and says why not", async () => {
@@ -308,6 +310,32 @@ describe("the palette", () => {
       last(asked(), "on_confirm")(cx);
       await settle();
       expect(sent).toEqual([{ type: "machine.repair", machine: id(2) }]);
+    });
+
+    test("that question goes by how the machine is by then, and ends with it", async () => {
+      const now = (edit: (all: typeof machines) => typeof machines) => show({ workspaces: { machines: edit(machines) } });
+      const ask = async () => (await begin(), await choose("palette_open", `machine-back:${id(2)}`));
+      await ask();
+      expect(asked()!.args[2]).not.toContain("Its key may have changed");
+      now((all) => all.map((one) => (one.name === "far" ? { ...one, state: "refused" } : one)));
+      await settle();
+      expect(asked()!.args[2]).toContain("Its key may have changed");
+      for (const ends of [() => now((all) => all.filter(({ name }) => name !== "far")), () => show({ settings: { machines_on: false } })]) {
+        await ask();
+        const [{ args: [layer] }] = [asked()!];
+        ends();
+        await settle();
+        expect([layer.is_open(), named("ConfirmModal"), view.repairing]).toEqual([false, [], ""]);
+      }
+      // a yes when it cannot be sent any more is none
+      for (const hold of [() => setUi({ core: { state: "reconnecting" } }), () => show({ actions: { can: ["machine.connect"] } })]) {
+        await ask();
+        hold();
+        await settle();
+        last(asked(), "on_confirm")(cx);
+        await settle();
+        expect([sent, toasts]).toEqual([[], []]);
+      }
     });
   });
 });

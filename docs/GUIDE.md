@@ -817,8 +817,7 @@ want another one than the address's (for another port, add a `Host` entry with i
 sessions are open there, and what is wrong with it in plain words and in ssh's own. Its button is
 there when there is something to do: **Log in…** (ssh wants a password, a host key or a code: a
 shell tab here runs `ssh` to it so you can answer, in a new chat if no session is open, and the
-link connects once you are in), **Connect**, **Take back**, **Try again**, **Install…**, **Retry**
-(a failed install), **Update** or **Keep running…** (see
+link connects once you are in), **Connect**, **Try again**, **Install…** or **Update** (see
 [Installing and updating other machines](#installing-and-updating-other-machines)), and **Cancel**
 while an install runs. The icons beside it connect again, open a web page of the machine, rename it
 and remove it.

@@ -9,9 +9,10 @@ import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { harnessIcon } from "../../lib/words.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
-import { Ask } from "../modals/parts.js";
+import { Ask, may } from "../modals/parts.js";
+import { follow } from "../sidebar/act.js";
 import { Find } from "./find.js";
-import { machineRows } from "./machines.js";
+import { machineRows, repair, repairable } from "./machines.js";
 import {
   BROWSE, CHATS, OPENS, TABS, canTell, defaultHarness, folderItems, hostSession, installed, isOffline, isTab, jump, launch, machineOf, opensFor, paletteItems, projectsOf, recentFolders, startsIn, versionsOf, went, whyNot,
 } from "./model.js";
@@ -62,6 +63,13 @@ export default class Overlays extends View {
     this.sure = OverlayState.new("modal");
     /** What `sure` asks, and what is done at the yes. @type {{ title: string, message: string, yes: string, act: () => void } | null} */
     this.question = null;
+    /** The machine it asks about instead, to pair it again: by how that is while it asks (`questionNow`). @type {import("./machines.js").MachineRow["machine"] | ""} */
+    this.repairing = "";
+    follow((s) => (this.repairing ? repairable(s.views, this.repairing) ?? "gone" : ""), (one) => {
+      if (one !== "gone") return;
+      this.repairing = "";
+      this.sure.dismiss();
+    });
     // each by the field of `ui` that opens it
     this.layers = {
       palette_open: PaletteState.new(),
@@ -254,7 +262,7 @@ export default class Overlays extends View {
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
     if (machine?.command) return void (await send(machine.command));
-    if (machine?.sure) return this.askRepair(machine.sure);
+    if (machine?.repair) return this.askRepair(machine.repair);
     const to = jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
@@ -278,10 +286,23 @@ export default class Overlays extends View {
     this.sure.open();
   }
 
-  /** Asks before a machine is trusted by another key. @param {import("./machines.js").Sure} sure */
-  askRepair({ command, ...question }) {
-    this.question = { ...question, act: () => void send(command) };
+  /** Asks before a machine is trusted by another key. @param {import("./machines.js").MachineRow["machine"]} machine */
+  askRepair(machine) {
+    this.repairing = machine;
     this.sure.open();
+  }
+
+  /** What `sure` asks now. */
+  questionNow() {
+    if (!this.repairing) return this.question;
+    const one = repairable(store.getState().views, this.repairing);
+    if (!one) return null;
+    const { command, ...question } = repair(one);
+    const act = () => {
+      const s = store.getState();
+      if (repairable(s.views, one.machine) && may({ offline: isOffline(s.ui), actions: s.views.actions }, command.type)) void send(command);
+    };
+    return { ...question, act };
   }
 
   /** Shows a project's files, or a folder's that is no project, in the IDE. */
@@ -606,9 +627,10 @@ export default class Overlays extends View {
       )
       .child(CommandPalette.new(folder_open).on_run((id, cx) => this.chooseToBrowse(id, cx)))
       .child(this.asking.draw());
-    if (this.question) {
-      const { title, message, yes, act } = this.question;
-      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(act));
+    const question = this.questionNow();
+    if (question) {
+      const { title, message, yes, act } = question;
+      all.child(ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(act).on_close(() => void (this.repairing = "")));
     }
     return this.switcher.value ? all.child(switcher(this.switcher.value)) : all;
   }

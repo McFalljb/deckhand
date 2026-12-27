@@ -75,7 +75,13 @@ describe("the machines", () => {
     await change((v) => (v.workspaces.machines[1].state = "refused"));
     expect(question()[1]).toContain("Its key may have changed");
     await change((v) => (v.workspaces.machines = v.workspaces.machines.filter(({ machine }: any) => machine !== id(2))));
-    expect(question()).toBeUndefined();
+    expect([question(), page().sure.is_open(), page().repairing, open()]).toEqual([undefined, false, "", ["Machines"]]);
+    await having(ROWS);
+    await press(`machines-repair-${id(2)}`);
+    await change((v) => (v.settings.machines_on = false));
+    expect([question(), page().sure.is_open(), page().repairing, nothings()]).toEqual([undefined, false, "", ["Machines are off"]]);
+    await change((v) => (v.settings.machines_on = true));
+    expect([question(), page().sure.is_open()]).toEqual([undefined, false]); // (it is not asked again by itself)
     await having(ROWS);
     await press(`machines-repair-${id(2)}`);
     setUi({ machines_open: null }); // by somebody else
@@ -90,6 +96,26 @@ describe("the machines", () => {
       await settled();
       await yes();
       expect([sent, toasts]).toEqual([[], []]);
+    }
+  });
+
+  test("a login that is done leaves the form alone: what is typed there, and one that was opened since", async () => {
+    const type = (text: string) => page().target.set_value(text);
+    const opens = () => press("machines-add");
+    for (const [name, before, since, stays] of [
+      ["nothing", () => {}, () => {}, false], ["empty all along", opens, () => {}, false], ["typed since", () => {}, async () => (await opens(), type("me@nuc")), true],
+      ["opened since", () => {}, opens, true], ["typed in the one there was", opens, () => type("me@nuc"), true], ["typed before", async () => (await opens(), type("me@nuc")), () => {}, true],
+    ] as const) {
+      await having(ROWS);
+      core.on("machine.repair", () => LATER);
+      await before();
+      await press(act(3));
+      await yes();
+      await since();
+      const typed = page().target.value();
+      core.finish(core.running("machine.repair"), {});
+      await settled();
+      expect([name, open(), page().target.value(), toasts]).toEqual([name, stays ? ["Machines"] : [], typed, []]);
     }
   });
 

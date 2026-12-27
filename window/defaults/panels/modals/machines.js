@@ -4,7 +4,7 @@
 import { Button, ConfirmModal, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, StatusPill, Text } from "deckhand-ui";
 import { command, store, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
-import { connect, openPage, rename, repair } from "../overlays/machines.js";
+import { connect, openPage, rename, repair, repairable } from "../overlays/machines.js";
 import { went, whyNot } from "../settings/model.js";
 import { count, follow } from "../sidebar/act.js";
 import { body, empty, frame, group, header, inside, page, row } from "./chrome.js";
@@ -43,6 +43,7 @@ export class Machines {
     this.sure = OverlayState.new("modal");
     /** The machine that is to be paired again, once the user says so. @type {MachineRow["machine"] | ""} */
     this.repairing = "";
+    follow((s) => this.repairing !== "" && !repairable(s.views, this.repairing), (gone) => gone && this.unasked());
     /** What is drawn beside the dialog, for Enter there is not the dialog's. */
     this.prompt = { draw: () => [this.ask.draw(), ...this.question()] };
     /** The machines that something is sent for. */
@@ -70,14 +71,24 @@ export class Machines {
 
   closed() {
     this.ask.modal.dismiss();
-    this.sure.dismiss();
-    this.repairing = "";
+    this.unasked();
     this.fresh();
+  }
+
+  /** Takes back the question whether to pair a machine again. */
+  unasked() {
+    this.repairing = "";
+    this.sure.dismiss();
+  }
+
+  /** Whether something is typed in the form. */
+  get draft() {
+    return [this.target, this.name].some((field) => field.value() !== "");
   }
 
   /** What is typed is asked about before it is lost. */
   edited() {
-    this.modal.set_dirty([this.target, this.name].some((field) => field.value() !== ""));
+    this.modal.set_dirty(this.draft);
   }
 
   /** The form is done with, however it ended. */
@@ -164,12 +175,15 @@ export class Machines {
 
   /** That question, by how the machine is now. */
   question() {
-    const one = this.state.value?.workspaces?.machines.find(({ machine }) => machine === this.repairing);
+    const one = repairable(store.getState().views, this.repairing);
     if (!one) return [];
     const { title, message, yes, command } = repair(one);
-    // to log in is done in a shell tab, over which this would be
-    const then = () => one.state === "needs_login" && this.host.end("machines");
-    return [ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm((cx) => this.run(cx, one.machine, command, then)).on_close(() => void (this.repairing = ""))];
+    const pair = (/** @type {Context} */ cx) => {
+      const { adding } = this;
+      // to log in is done in a shell tab, over which this would be; but the form stays, if it was opened since or something is typed in it
+      this.run(cx, one.machine, command, () => one.state === "needs_login" && adding === this.adding && !this.draft && this.host.end("machines"));
+    };
+    return [ConfirmModal.new(this.sure, title, message).confirm_label(yes).danger().on_confirm(pair).on_close(() => void (this.repairing = ""))];
   }
 
   // ---- drawing ----

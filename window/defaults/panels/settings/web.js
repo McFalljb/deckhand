@@ -14,10 +14,10 @@ import { control, setting } from "./switches.js";
 
 // ---- a browser ----
 
-/** Asks for a code. It is shown only where it was asked for: after another page, or Settings anew, nobody waits for it. @param {Settings} v @param {Context} cx */
+/** Asks for a code. It is shown only where it was asked for: after another page, Settings anew or *Hide code*, nobody waits for it. @param {Settings} v @param {Context} cx */
 function askCode(v, cx) {
-  const { visits } = v;
-  if (able(v, "web.pair")) v.do(cx, { type: "web.pair" }, (reply, cx) => visits === v.visits && v.pair(cx, reply));
+  const { visits, codeGen } = v;
+  if (able(v, "web.pair")) v.do(cx, { type: "web.pair" }, (reply, cx) => visits === v.visits && codeGen === v.codeGen && v.pair(cx, reply));
 }
 
 /** The code is a secret: it is on this page while it is good and the page is shown, and nowhere else. @param {Settings} v */
@@ -31,7 +31,7 @@ function pairing(v) {
       "Pair a browser",
       listening ? "Shows a code to type in the browser. It works once, for a short time." : v.views.settings ? "Turn web access on first." : lacking(undefined, undefined),
       beside(
-        shown && button("web-pair-hide", "Hide code", (cx) => v.set(cx, { pairing: null }), { variant: "ghost" }),
+        shown && button("web-pair-hide", "Hide code", (cx) => v.set(cx, { pairing: null, codeGen: v.codeGen + 1 }), { variant: "ghost" }),
         button("web-pair-go", shown ? "New code" : "Pair a device", (cx) => askCode(v, cx), { disabled: !listening || !able(v, "web.pair"), variant: shown ? "secondary" : "primary" }),
       ),
     ),
@@ -47,19 +47,33 @@ function pairing(v) {
   ];
 }
 
+/** @param {string} text */
+function isIPv4(text) {
+  const parts = text.split(".");
+  return parts.length === 4 && parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+}
+
+/** Eight groups, or fewer around one `::`; the last two can be an IPv4 address. @param {string} text */
+function isIPv6(text) {
+  const halves = text.split("::").map((half) => (half ? half.split(":") : []));
+  const end = halves.at(-1);
+  if (isIPv4(end.at(-1) ?? "")) end.splice(-1, 1, "0", "0");
+  const groups = halves.flat();
+  return groups.every((group) => /^[\da-f]{1,4}$/i.test(group)) && (halves.length === 1 ? groups.length === 8 : halves.length === 2 && groups.length < 8);
+}
+
 /** An IP address and a port, as the core takes one: `127.0.0.1:7433` or `[::1]:7433`. @param {string} text */
 function isAddress(text) {
-  const [, four, six, port] = /^(?:(\d{1,3}(?:\.\d{1,3}){3})|\[([\da-f:.]+)\]):(\d{1,5})$/i.exec(text) ?? [];
-  return Boolean(six || four?.split(".").every((part) => Number(part) <= 255)) && Number(port) >= 1 && Number(port) <= 65535;
+  const [, six, four, port] = /^(?:\[(.*)\]|([\d.]+)):(\d{1,5})$/.exec(text) ?? [];
+  return (six !== undefined ? isIPv6(six) : isIPv4(four ?? "")) && Number(port) >= 1 && Number(port) <= 65535;
 }
 
 /** @param {Settings} v @param {Context} cx @param {string} address */
 function listenAt(v, cx, address) {
-  if (!able(v, "web.set_listen")) return;
-  if (!address || isAddress(address)) return v.do(cx, { type: "web.set_listen", at: address ? { address } : { all_interfaces: true } });
-  toast("Address: enter an IP address and a port, as 127.0.0.1:7433.", "danger");
-  const at = v.views.settings?.web.listen;
-  v.edits.web_listen.set_value(at && "address" in at ? at.address : ""); // the row shows what was typed as if it were saved
+  const may = able(v, "web.set_listen");
+  if (may && (!address || isAddress(address))) return v.do(cx, { type: "web.set_listen", at: address ? { address } : { all_interfaces: true } });
+  if (may) toast("Address: enter an IP address and a port, as 127.0.0.1:7433.", "danger");
+  v.edits.web_listen.set_value(v.synced.web_listen ?? ""); // the row shows what was typed as if it were saved
 }
 
 /** Where it listens. What was not read, or cannot be sent, is only shown. @param {Settings} v */

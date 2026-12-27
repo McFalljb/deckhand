@@ -21,6 +21,7 @@ testing = ["deckhand-engine/testing"]
 deckhand-engine.workspace = true
 deckhand-files.workspace = true
 deckhand-holder-wire.workspace = true
+deckhand-policy.workspace = true
 deckhand-protocol.workspace = true
 jiff.workspace = true
 serde.workspace = true

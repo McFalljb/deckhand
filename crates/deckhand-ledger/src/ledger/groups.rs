@@ -1,0 +1,249 @@
+//! What an agent changed under one grant, of one thing and in one go, is a group: twenty saves are one undo.
+//!
+//! **A change goes on with the group that is open** as long as it follows on the last one of it: nobody changed the thing in between, here or
+//! past Deckhand, no more than [`GROUP_IDLE`] went by, and it is the same core. Else a new one begins. A group is named by its first change.
+//!
+//! **An undo of a group writes nothing if somebody changed the thing since.** It says then what was there before, what the agent left and what
+//! is there now. Everything is looked at before the first change goes back.
+//!
+//! **An agent whose work is undone again and again loses that one grant** until the user lets it go on. Groups are counted and not changes, so
+//! one long run counts once, however it was undone.
+
+use deckhand_holder_wire::Moment;
+use deckhand_protocol::{
+    command::library::{GrantGroupRow, GrantGroupState, GrantState, UndoConflict, UndoReply},
+    error::{ErrorCode, Refusal},
+    id::{ChangeId, GrantId},
+    policy::Level,
+    text::{Line, Sha256, Wall},
+};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Image, Ledger, News, Piece, Row, Stands,
+    check::{Compare, Differs, expected},
+    grants::{Item, Under},
+    undo::{self, Part, Undoes},
+};
+use crate::{
+    engine::{Cx, Outcome, Step, on},
+    limits::{GROUP_IDLE, GROUPS_MAX},
+    model::Model,
+    policy,
+};
+
+/// A group, as it is stored. Which changes are in it, each of those says (`Row::group`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Group {
+    grant: GrantId,
+    item: Item,
+    opened: Wall,
+    last: Wall,
+    changes: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undone: bool,
+    /// That it was undone was once too often for its grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    suspended: bool,
+}
+/// The group with which a grant goes on for one thing.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Open {
+    group: ChangeId,
+    last: ChangeId,
+    at: Moment,
+}
+
+/// In the unit in which a change is done that was made under a grant.
+pub(super) fn joins(cx: &mut Cx<'_>, id: ChangeId, under: Under) {
+    let (now, Under { grant, item }) = (cx.now(), under);
+    let key = (grant, item);
+    let open = cx.model[Ledger].open.get(&key).filter(|open| now.mono.since(open.at) <= GROUP_IDLE && follows(cx.model, id, open));
+    let group = open.map_or(id, |open| open.group);
+    let ledger = &mut cx.model[Ledger];
+    if group == id {
+        if ledger.groups.len() >= GROUPS_MAX {
+            let is_open = |id: &ChangeId| ledger.open.iter().any(|(_, open)| open.group == *id);
+            let oldest = ledger.groups.iter().min_by_key(|(id, group)| (is_open(id), group.last)).map(|(id, _)| *id).expect("it is full");
+            ledger.open.remove_each(|_, open| open.group == oldest);
+            ledger.groups.remove(&oldest);
+        }
+        ledger.groups.insert(id, Group { grant: key.0.clone(), item: key.1.clone(), opened: now.wall, last: now.wall, changes: 0, undone: false, suspended: false });
+        if let Some(grant) = ledger.grants.change(&key.0) {
+            grant.groups += 1;
+        }
+    }
+    let its = ledger.groups.change(&group).expect("it is open");
+    (its.changes, its.last) = (its.changes + 1, now.wall);
+    ledger.changes.change(&id).expect("it is done").group = Some(group);
+    // (one that was taken away in the last moment, or was for one time, has no more to come)
+    if ledger.grants.get(&key.0).is_some_and(|grant| grant.state == GrantState::Active) {
+        ledger.open.insert(key, Open { group, last: id, at: now.mono });
+    } else {
+        ledger.open.remove(&key);
+    }
+}
+/// Whether this change found what the last one of the group had left, and nobody else's in between.
+fn follows(model: &Model, id: ChangeId, open: &Open) -> bool {
+    let changes = &model[Ledger].changes;
+    let new = &changes.get(&id).expect("it is done").parts;
+    let is_as_left = |left: &Piece| {
+        new.iter().all(|it| match (left, it) {
+            (Piece::Whole { at, is, .. }, Piece::Whole { at: there, was, .. }) => at != there || is == was,
+            _ => true,
+        })
+    };
+    let is_right = |other: ChangeId, row: &Row, n: u32| if row.group == Some(open.group) { is_as_left(&row.parts[n as usize]) } else { other < open.last };
+    changes.iter().all(|(other, row)| row.over.iter().filter(|(_, over)| **over == id).all(|(n, _)| is_right(*other, row, *n)))
+}
+
+/// In the unit in which a change of a group is undone, however that came. With the last one of them the group is.
+pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId) {
+    let level = cx.model[policy::Policy].everywhere().level;
+    let ledger = &mut cx.model[Ledger];
+    let Some(of) = ledger.changes.get(&id).and_then(|row| row.group) else { return };
+    // (somebody has looked at it. What the agent does then is something new)
+    ledger.open.remove_each(|_, open| open.group == of);
+    if members(ledger, of).any(|(_, row)| !matches!(row.stands, Stands::Undone { .. })) {
+        return;
+    }
+    let Some(group) = ledger.groups.change(&of).filter(|group| !group.undone) else { return };
+    group.undone = true;
+    let Some(grant) = ledger.grants.change(&group.grant) else { return };
+    grant.undone = grant.groups.min(grant.undone + 1);
+    let is_too_much = match level {
+        Level::Strict => grant.groups >= 5 && grant.undone * 10 > grant.groups * 3,
+        Level::Balanced => grant.groups >= 10 && grant.undone * 2 > grant.groups,
+        Level::Free => false,
+    };
+    if is_too_much && grant.state == GrantState::Active {
+        (grant.state, group.suspended) = (GrantState::Suspended, true);
+        let grant = group.grant.clone();
+        ledger.open.remove_each(|(of, _), _| *of == grant);
+        cx.lasts();
+        cx.tell(News::Suspended(grant));
+    }
+}
+/// The grant that is held since this group was undone.
+pub(super) fn suspended(model: &Model, group: ChangeId) -> Option<GrantId> {
+    model[Ledger].groups.get(&group).filter(|group| group.suspended).map(|group| group.grant.clone())
+}
+/// Its changes that are remembered, the oldest first.
+fn members(ledger: &Ledger, group: ChangeId) -> impl DoubleEndedIterator<Item = (ChangeId, &Row)> {
+    ledger.changes.iter().filter(move |(_, row)| row.group == Some(group)).map(|(id, row)| (*id, row))
+}
+/// A part of the group over which somebody else's change lies, and that change.
+fn foreign(ledger: &Ledger, group: ChangeId) -> Option<(Part, ChangeId)> {
+    let is_ours = |id: &ChangeId| ledger.changes.get(id).is_some_and(|row| row.group == Some(group));
+    members(ledger, group).rev().find_map(|(id, row)| row.over.iter().find(|(_, over)| !is_ours(over)).map(|(n, over)| ((id, *n), *over)))
+}
+
+pub(super) fn listed(cx: &Cx<'_>, with_undone: bool) -> Vec<GrantGroupRow> {
+    let ledger = &cx.model[Ledger];
+    let is_open = |id: ChangeId| ledger.open.iter().any(|(_, open)| open.group == id && cx.now().mono.since(open.at) <= GROUP_IDLE);
+    let state = |id: ChangeId, group: &Group| match () {
+        () if group.undone => GrantGroupState::Undone,
+        () if foreign(ledger, id).is_some() => GrantGroupState::Conflict,
+        () if is_open(id) => GrantGroupState::Open,
+        () => GrantGroupState::Closed,
+    };
+    let row =
+        |(id, it): (&ChangeId, &Group)| GrantGroupRow { group: *id, grant: it.grant.clone(), target: it.item.told(), opened: it.opened, last: it.last, changes: it.changes, state: state(*id, it) };
+    ledger.groups.iter().filter(|(_, group)| with_undone || !group.undone).map(row).collect()
+}
+
+// ---- its undo
+/// All of a group goes back, as one undo: for `grant.undo_group`. Nothing is written if somebody has changed the thing since: then it says
+/// what they would lose.
+pub fn undo_group(cx: &mut Cx<'_>, group: ChangeId) -> Outcome<UndoReply> {
+    let changes = match plan(cx, group)? {
+        Plan::Not(reply) => return Ok((*reply).into()),
+        Plan::Undo(changes) => changes,
+    };
+    let in_effect = undo::in_effect(cx.model);
+    let (parts, places): (Vec<_>, Vec<_>) = in_effect.into_iter().filter(|(id, _)| changes.contains(id)).filter_map(|part| Some((part, expected(cx.model, part)?))).unzip();
+    let looks = Looks { group, parts };
+    if places.is_empty() { looks.goes_on(cx, &[]) } else { cx.wait(on::work(Compare(places)), looks) }
+}
+enum Plan {
+    /// These, one after the other.
+    Undo(Vec<ChangeId>),
+    /// Somebody else was there.
+    Not(Box<UndoReply>),
+}
+fn plan(cx: &Cx<'_>, id: ChangeId) -> Result<Plan, Refusal> {
+    let ledger = &cx.model[Ledger];
+    let group = ledger.groups.get(&id).ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("There is no group of changes {id}, or not any more.")))?;
+    if group.undone {
+        return Err(Refusal::new(ErrorCode::AlreadyDone, "It is undone already."));
+    }
+    let can_go_back = |row: &Row| row.kept.is_some() || matches!(row.parts[..], [Piece::Choice { back: Some(_), .. }]) || matches!(row.stands, Stands::Undone { .. });
+    // (what was there before the first of them is what this is about, and not what was there in the middle)
+    if members(ledger, id).count() < group.changes as usize || !members(ledger, id).all(|(_, row)| can_go_back(row)) {
+        return Err(Refusal::new(ErrorCode::Gone, "Not all of its changes are kept any more, so it can't go back as one."));
+    }
+    if let Some((part, by)) = foreign(ledger, id) {
+        let theirs = ledger.changes.get(&by).and_then(|row| row.parts.iter().find(|it| it.covers(&ledger.changes.get(&part.0).expect("just found").parts[part.1 as usize])));
+        let now = theirs.map(|piece| piece.hashes().1).ok_or_else(|| undo::why_not(cx.model, part.0).expect("something lies over it"))?;
+        let why = format!("It was changed again since, by {by}. Undo that first, or leave it.");
+        return Ok(Plan::Not(compared(cx, id, part, now, &why).into()));
+    }
+    Ok(Plan::Undo(members(ledger, id).rev().filter(|(_, row)| row.stands == Stands::Done).map(|(id, _)| id).collect()))
+}
+/// What was there before the group, what it left and what is there now.
+fn compared(cx: &Cx<'_>, group: ChangeId, (id, n): Part, now: Sha256, why: &str) -> UndoReply {
+    let (see, ledger, nothing) = (cx.see(), &cx.model[Ledger], Image::Nothing.hash());
+    let left = &ledger.changes.get(&id).expect("it is of the group").parts[n as usize];
+    let first = members(ledger, group).flat_map(|(_, row)| &row.parts).find(|part| part.covers(left)).expect("at least that one");
+    let conflict = UndoConflict {
+        target: ledger.groups.get(&group).expect("just looked").item.told(),
+        why: Line::cleaned(why),
+        before: first.hashes().0.and_then(|it| see.here(it)).unwrap_or(nothing),
+        by_agent: left.hashes().1,
+        now,
+    };
+    UndoReply { undone: vec![], skipped: vec![], conflict: Some(conflict), suspended: None }
+}
+/// A worker looks whether all is as the group left it. (Each undo looks once more, while nobody else can be at its places.)
+#[derive(Debug, Clone, PartialEq)]
+struct Looks {
+    group: ChangeId,
+    parts: Vec<Part>,
+}
+impl Step for Looks {
+    type Came = Vec<Differs>;
+    type Reply = UndoReply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Vec<Differs>, Refusal>) -> Outcome<UndoReply> {
+        self.goes_on(cx, &came?)
+    }
+}
+impl Looks {
+    fn goes_on(self, cx: &mut Cx<'_>, came: &[Differs]) -> Outcome<UndoReply> {
+        let changes = match plan(cx, self.group)? {
+            Plan::Not(reply) => return Ok((*reply).into()),
+            Plan::Undo(changes) => changes,
+        };
+        let in_effect = undo::in_effect(cx.model);
+        for (part, differs) in self.parts.iter().zip(came).filter(|(part, _)| in_effect.contains(part)) {
+            if let Some(now) = differs.as_ref().map_err(Refusal::clone)? {
+                return Ok(compared(cx, self.group, *part, now.hash(), "Somebody has changed it since, and not here. Compare the two before you put anything back.").into());
+            }
+        }
+        Undoes::group(self.group, &changes).goes_on(cx)
+    }
+}
+
+/// What always holds.
+pub(super) fn check(model: &Model) {
+    let ledger = &model[Ledger];
+    assert!(ledger.groups.len() <= GROUPS_MAX, "more groups than are kept");
+    for (id, group) in ledger.groups.iter() {
+        let its = members(ledger, *id).count();
+        assert!(group.changes > 0 && its <= group.changes as usize, "{id} has {its} changes, and says that it has {}", group.changes);
+    }
+    for ((grant, item), open) in ledger.open.iter() {
+        let its = ledger.groups.get(&open.group).expect("an open group that isn't there");
+        assert!(its.grant == *grant && its.item == *item && !its.undone, "{} is open for something else, or is undone", open.group);
+        assert!(ledger.grants.get(grant).is_some_and(|grant| matches!(grant.state, GrantState::Active | GrantState::Paused)), "{} is open, and its grant is over", open.group);
+    }
+}

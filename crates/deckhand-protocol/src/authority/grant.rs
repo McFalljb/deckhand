@@ -49,8 +49,6 @@ impl GrantFacts {
     #[cfg(any(test, feature = "export"))]
     pub fn all() -> impl Iterator<Item = Self> {
         let states = GrantState::ALL.iter().flat_map(|state| GrantTaken::ALL.iter().flat_map(move |taken| GrantPlace::ALL.iter().map(move |place| (*state, *taken, *place))));
-        states.flat_map(|(state, taken, place)| {
-            (0..8).map(move |n| Self { state, taken, same_account: n & 1 == 0, default_account: n & 2 == 0, place, names_it: n & 4 == 0 })
-        })
+        states.flat_map(|(state, taken, place)| (0..8).map(move |n| Self { state, taken, same_account: n & 1 == 0, default_account: n & 2 == 0, place, names_it: n & 4 == 0 }))
     }
 }

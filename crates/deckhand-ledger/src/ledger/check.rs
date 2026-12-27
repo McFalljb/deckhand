@@ -30,9 +30,9 @@ use crate::{
 
 /// Whether these places are as the changes left them.
 #[derive(Debug, Clone, PartialEq)]
-struct Compare(Vec<(Place, Ours)>);
+pub(super) struct Compare(pub Vec<(Place, Ours)>);
 /// What is there instead, if something else is. An error: nobody can tell.
-type Differs = Result<Option<Image>, Refusal>;
+pub(super) type Differs = Result<Option<Image>, Refusal>;
 impl Work for Compare {
     type Made = Vec<Differs>;
     const POOL: Pool = Pool::Files;
@@ -58,7 +58,7 @@ impl Handle<Ledger> for LedgerCheck {
     }
 }
 /// What the ledger knows to be ours in that place.
-fn expected(model: &Model, (id, n): Part) -> Option<(Place, Ours)> {
+pub(super) fn expected(model: &Model, (id, n): Part) -> Option<(Place, Ours)> {
     let row = model[Ledger].changes.get(&id)?;
     let folder = row.kept.as_ref().map(|kept| Ledger::folder(model, kept));
     undo::ours(folder.as_ref(), row, n)

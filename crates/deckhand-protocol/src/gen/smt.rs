@@ -480,7 +480,8 @@ fn safety_dial() -> String {
         json!({ "state": state, "taken": taken, "place": place, "same_account": same_account, "default_account": default_account, "names_it": names_it, "answers": it.answers() }).to_string()
     });
     // What an agent hears of a change of something in the library, with what is set for the area and for the act, if a grant answers and if none does.
-    let granted = AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().flat_map(move |level| Decision::ALL.iter().flat_map(move |area| Decision::ALL.iter().map(move |act| (*role, *level, *area, *act)))));
+    let granted =
+        AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().flat_map(move |level| Decision::ALL.iter().flat_map(move |area| Decision::ALL.iter().map(move |act| (*role, *level, *area, *act)))));
     let granted = granted.map(|(role, level, area, act)| {
         let rights = rights(role, &all_of(level, Control::Deckhand, Reach::AllLocal, area, act));
         let hears = |granted| match decide(Asker::Agent(&rights), CommandName::SkillWrite, &Target::new(Reach::OwnSession, Is::LibraryItem { granted })) {
@@ -490,8 +491,5 @@ fn safety_dial() -> String {
         json!({ "role": role, "level": level, "area": area, "act": act, "without": hears(false), "with": hears(true) }).to_string()
     });
     let words = json!({ "state": GrantState::ALL, "taken": GrantTaken::ALL, "place": GrantPlace::ALL });
-    lines(
-        json!({ "scales": scales(), "grant": words, "presets": presets }),
-        &[("chosen", one_after_another.collect()), ("grants", grants.collect()), ("granted", granted.collect())],
-    )
+    lines(json!({ "scales": scales(), "grant": words, "presets": presets }), &[("chosen", one_after_another.collect()), ("grants", grants.collect()), ("granted", granted.collect())])
 }

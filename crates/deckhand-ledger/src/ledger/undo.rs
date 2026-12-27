@@ -17,7 +17,7 @@ use super::{
     How, Ledger, News, Piece, Row, Stands,
     change::{Start, again, begin, forget_kept, isnt_over},
     check::note,
-    hears_of,
+    groups, hears_of,
     image::Image,
     work::{Moves, Ours, Text, To, Todo, kept_at, left_at},
 };
@@ -138,7 +138,8 @@ fn covering(model: &Model, id: ChangeId) -> Option<ChangeId> {
 /// Why this change can't be undone. What is on the disk only a worker can tell.
 pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
     let Some(row) = model[Ledger].changes.get(&id) else { return Some(unknown(id)) };
-    let is_choice = matches!(row.parts[..], [Piece::Choice { .. }]);
+    let is_choice = matches!(row.parts[..], [Piece::Choice { back: Some(_), .. }]);
+    let is_known_back = !matches!(row.parts[..], [Piece::Choice { back: None, .. }]);
     let is_known = row.kept.is_some() && !row.parts.iter().all(|part| matches!(part, Piece::Whole { was, is, .. } if was == is));
     let (code, why) = match &row.stands {
         Stands::UnderWay { .. } => return None,
@@ -147,6 +148,7 @@ pub(super) fn why_not(model: &Model, id: ChangeId) -> Option<Refusal> {
             let first = covering(model, id).map_or("How isn't known here any more.".into(), |by| format!("Undo {by} first."));
             (ErrorCode::Stale, format!("The same was changed again since. {first}"))
         }
+        Stands::Done if !is_known_back => (ErrorCode::Gone, "No single choice brings back what there was before.".into()),
         Stands::Done if !is_known && !is_choice => (ErrorCode::Gone, "What was there before isn't kept.".into()),
         Stands::Done => return None,
     };
@@ -221,6 +223,7 @@ pub(super) fn is_undone(cx: &mut Cx<'_>, id: ChangeId, by: Option<ChangeId>) {
         (row.stands, row.undone_for) = (Stands::Undone { by }, undone_for);
         forget_kept(cx, id);
         cx.tell(News::Undone { change: id, by });
+        groups::is_undone(cx, id);
     }
     sets_right(cx);
 }
@@ -243,7 +246,7 @@ fn moment(at: Wall) -> String {
     format!("{} UTC", at.strftime("%Y-%m-%d %H:%M:%S"))
 }
 
-/// Settings of a harness can weaken what it asks the user. Whoever undoes a change of those says so of each one, at this machine. Nobody
+/// Settings of a harness can weaken what it asks the user, and those for agents say what they may. Whoever undoes a change of those says so of each one, at this machine. Nobody
 /// but the user is even asked about it.
 fn is_only_here(row: &Row) -> bool {
     row.kind == LedgerKind::Settings
@@ -261,7 +264,7 @@ impl Handle<Ledger> for LedgerUndo {
         let wide = match &self.what {
             UndoWhat::Since(_) => true,
             UndoWhat::Change(UndoChange { change }) => match cx.model[Ledger].changes.get(change).filter(|row| hears_of(cx.model, cx.caller, row)) {
-                Some(row) if is_only_here(row) && !cx.caller.is_user() => return Err(Refusal::new(ErrorCode::UserOnly, "Settings of a harness are the user's to undo.")),
+                Some(row) if is_only_here(row) && !cx.caller.is_user() => return Err(Refusal::new(ErrorCode::UserOnly, "Settings are the user's to undo.")),
                 Some(row) => is_only_here(row),
                 // (it has gone back, or it was the oldest: nothing more is done with it but to say so)
                 None if cx.has_begun() => false,
@@ -280,16 +283,16 @@ impl Handle<Ledger> for LedgerUndo {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<UndoReply> {
         match self.what {
-            UndoWhat::Change(UndoChange { change }) => Undoes { now: change, by: None, rest: vec![], undone: vec![], skipped: vec![], is_one: true }.unless(cx, None),
+            UndoWhat::Change(UndoChange { change }) => Undoes { now: change, by: None, rest: vec![], undone: vec![], skipped: vec![], of: Of::One }.unless(cx, None),
             UndoWhat::Since(UndoSince { since: at }) => {
                 let changes = &cx.model[Ledger].changes;
                 let (skipped, all): (Vec<_>, Vec<_>) =
                     since(cx.model, at).into_iter().filter(|id| hears_of(cx.model, cx.caller, changes.get(id).expect("it is in effect"))).partition(|id| changes.get(id).is_some_and(is_only_here));
-                let skipped = skipped.into_iter().map(|id| (id, "Settings of a harness are undone one by one.".into())).collect();
+                let skipped = skipped.into_iter().map(|id| (id, "Settings are undone one by one.".into())).collect();
                 let Some((first, rest)) = all.split_first() else {
                     return Ok(reply(&cx.see(), vec![], skipped).into());
                 };
-                Undoes { now: *first, by: None, rest: rest.into(), undone: vec![], skipped, is_one: false }.goes_on(cx)
+                Undoes { now: *first, by: None, rest: rest.into(), undone: vec![], skipped, of: Of::Many }.goes_on(cx)
             }
         }
     }
@@ -298,7 +301,7 @@ impl Handle<Ledger> for LedgerUndo {
 /// covers. One that can't begin is passed over. One that broke off ends it, for nobody knows what else would fail. What was undone before
 /// that stays undone.
 #[derive(Debug, Clone, PartialEq)]
-struct Undoes {
+pub(super) struct Undoes {
     now: ChangeId,
     /// The change of files that undoes it, if there is one.
     by: Option<ChangeId>,
@@ -306,7 +309,15 @@ struct Undoes {
     undone: Vec<ChangeId>,
     /// What stays as it is, and why.
     skipped: Vec<(ChangeId, String)>,
-    is_one: bool,
+    of: Of,
+}
+/// What somebody wanted undone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Of {
+    One,
+    Many,
+    /// All of this group's, and each of them lies over the next. So the first that can't be ends it.
+    Group(ChangeId),
 }
 #[derive(Debug, Clone, PartialEq)]
 struct ByFiles(Undoes);
@@ -344,6 +355,19 @@ impl Step for Unless {
 }
 
 impl Undoes {
+    /// These changes of a group, the newest first.
+    pub fn group(group: ChangeId, all: &[ChangeId]) -> Self {
+        let (now, rest) = all.split_first().expect("a group that isn't undone has some that aren't");
+        Self { now: *now, by: None, rest: rest.into(), undone: vec![], skipped: vec![], of: Of::Group(group) }
+    }
+    /// Nothing is undone yet of the one thing that was wanted.
+    fn is_one(&self) -> bool {
+        match self.of {
+            Of::One => true,
+            Of::Many => false,
+            Of::Group(_) => self.undone.is_empty(),
+        }
+    }
     /// The only one that is meant, unless something is over it. `looked`: at whether this one still is, and so are all that are newer.
     fn unless(self, cx: &mut Cx<'_>, looked: Option<ChangeId>) -> Outcome<UndoReply> {
         let id = self.now;
@@ -358,7 +382,7 @@ impl Undoes {
         conflict(cx, id, theirs).map(|reply| reply.into()).ok_or(why)
     }
     /// Begins the next one that can be undone.
-    fn goes_on(mut self, cx: &mut Cx<'_>) -> Outcome<UndoReply> {
+    pub fn goes_on(mut self, cx: &mut Cx<'_>) -> Outcome<UndoReply> {
         loop {
             let id = self.now;
             let row = cx.model[Ledger].changes.get(&id);
@@ -366,14 +390,18 @@ impl Undoes {
                 Some(row) if row.is_under_way() => again(cx, id).map(|on| (None, on)),
                 Some(Row { stands: Stands::Done, parts, .. }) if matches!(parts[..], [Piece::Choice { .. }]) && why_not(cx.model, id).is_none() => {
                     let [Piece::Choice { back, .. }] = &parts[..] else { unreachable!("just looked") };
-                    let back = (**back).clone();
+                    let back = (**back.as_ref().expect("`why_not` said so")).clone();
                     return cx.wait(on::command(back), ByCommand(Self { by: None, ..self }, cx.unit()));
                 }
                 _ => begins(cx, id).map(|(by, on)| (Some(by), on)),
             };
             match begun {
                 Ok((by, on)) => return cx.wait(on, ByFiles(Self { by, ..self })),
-                Err(why) if self.is_one => return Err(why),
+                Err(why) if self.is_one() => return Err(why),
+                Err(why) if self.of != Of::Many => {
+                    self.stops(&why);
+                    return self.ends(cx);
+                }
                 Err(why) => self.skipped.push((id, why.message().into())),
             }
             if !self.next() {
@@ -389,7 +417,12 @@ impl Undoes {
         is_more
     }
     fn ends(self, cx: &Cx<'_>) -> Outcome<UndoReply> {
-        Ok(reply(&cx.see(), self.undone, self.skipped).into())
+        let suspended = if let Of::Group(group) = self.of { groups::suspended(cx.model, group) } else { None };
+        Ok(UndoReply { suspended, ..reply(&cx.see(), self.undone, self.skipped) }.into())
+    }
+    fn stops(&mut self, why: &Refusal) {
+        self.skipped.push((self.now, why.message().into()));
+        self.skipped.extend(self.rest.drain(..).map(|id| (id, "It wasn't tried after that.".into())));
     }
     /// `is_begun`: something of it can have been done.
     fn came(mut self, cx: &mut Cx<'_>, came: Result<(), Refusal>, is_begun: bool) -> Outcome<UndoReply> {
@@ -399,21 +432,20 @@ impl Undoes {
             Ok(()) => self.undone.push(id),
             // (it was somebody else's, and what was there before them is there again)
             Err(_) if !is_begun && is_gone(id) && self.by.is_some_and(is_gone) => {
-                if self.is_one {
+                if self.is_one() {
                     return Err(Refusal::new(ErrorCode::AlreadyDone, "What was there before is there again."));
                 }
             }
-            Err(why) if self.is_one => {
+            Err(why) if self.is_one() => {
                 let theirs = self.by.filter(|_| !is_begun);
                 return theirs.and_then(|theirs| conflict(cx, id, theirs)).map(|reply| reply.into()).ok_or(why);
             }
-            Err(why) if !is_begun => self.skipped.push((id, why.message().into())),
+            Err(why) if !is_begun && self.of == Of::Many => self.skipped.push((id, why.message().into())),
             Err(why) => {
                 if self.undone.is_empty() && (self.skipped.is_empty() || why.code() == ErrorCode::Cancelled) {
                     return Err(why);
                 }
-                self.skipped.push((id, why.message().into()));
-                self.skipped.extend(self.rest.drain(..).map(|id| (id, "It wasn't tried after that.".into())));
+                self.stops(&why);
             }
         }
         if self.next() { self.goes_on(cx) } else { self.ends(cx) }

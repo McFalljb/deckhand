@@ -1,0 +1,3 @@
+["grant_9f3c",{"harness":"pi","items":["skill:tidy","theme:dark"],"projects":["prj_1"],"lasts":"until_revoked","state":"active","created":1767323045000,"last_used":1767323046000,"groups":3,"undone":1}]
+["grant_a1",{"harness":"claude","account":{"name":"work","folder":"/home/ada/.claude-work"},"items":["memory:chg-notes"],"lasts":"once","state":"active","created":0,"taken":"chg_4","groups":0,"undone":0}]
+["grant_b2",{"harness":"pi","items":["skill:tidy"],"projects":["prj_1"],"lasts":"session","state":"expired","created":0,"ended":1767323045000}]

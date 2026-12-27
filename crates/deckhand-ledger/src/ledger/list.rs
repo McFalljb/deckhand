@@ -78,7 +78,7 @@ fn listed(see: &See<'_>, change: ChangeId, row: &Row, undoable: bool) -> LedgerR
         before: before.and_then(|before| see.here(before)),
         why: line(&row.why),
         summary: line(&open(row).or_else(|| theirs(row))).or_else(|| line(&row.summary)),
-        group: None,
+        group: row.group.filter(|group| see.model[Ledger].groups.get(group).is_some()),
         undone_with: None,
     }
 }

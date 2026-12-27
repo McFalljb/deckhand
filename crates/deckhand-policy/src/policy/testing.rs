@@ -5,7 +5,7 @@ use deckhand_protocol::{
     caller::AgentRole,
     command::desk::PolicySet,
     id::{AgentId, ProjectId},
-    policy::{Level, PolicyChange, PolicyPreset, Reach},
+    policy::{Level, Policies, PolicyChange, PolicyPreset, Reach},
     which,
 };
 
@@ -28,6 +28,10 @@ pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, 
     }
     let user = StartedBy::User { role: AgentRole::TabAgent, asked: None };
     begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
+}
+/// What holds everywhere, and in each project that has its own.
+pub fn all_set(model: &Model) -> &Policies {
+    model[Policy].set()
 }
 /// For `Cast::at_the_end`.
 pub fn check_all(model: &Model) {

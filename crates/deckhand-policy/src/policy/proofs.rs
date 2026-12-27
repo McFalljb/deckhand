@@ -1126,8 +1126,7 @@ fn a_choice_says_how_what_held_before_comes_back() {
             drop(policy.choose(&place, first.clone()));
             drop(policy.choose(&place, second.clone()));
             for change in &everything {
-                let mut now = Policy::default();
-                now.chosen = Kept::named("policy");
+                let mut now = Policy { chosen: Kept::named("policy"), ..Policy::default() };
                 policy.chosen.iter().for_each(|(place, row)| drop(now.chosen.insert(*place, row.clone())));
                 now.work_out();
                 let before = now.set().clone();

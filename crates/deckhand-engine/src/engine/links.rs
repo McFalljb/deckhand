@@ -14,7 +14,7 @@ use deckhand_protocol::{
     command::desk::Done,
     error::{ErrorCode, Refusal},
     hello::{Again, Client as Kind, ClientRun, CoreInfo, FirstMessage, Hello, Welcome, read_hello},
-    id::{ClientId, RequestId, StoreEpoch, TabId},
+    id::{AgentId, ClientId, RequestId, StoreEpoch, TabId},
     message::{AppDoor, CallWhat, CloseWindow, CoreMessage, EventsSubscribe},
     number::Count,
     text::{Line, Secret, Sha256},
@@ -50,6 +50,8 @@ pub struct Link {
     pub(super) events: Option<EventsSubscribe>,
     /// What it is shown (`Core::shown`), and nothing of that is kept beyond it.
     pub views: Vec<ViewName>,
+    /// If `Some`, only these agents' entries are included in `ViewName::Chat`. `None` means all chats.
+    pub chat_agents: Option<BTreeSet<AgentId>>,
     /// When it has to have said hello.
     pub(super) until: Option<Moment>,
     /// It is the program of an app tab, and is answered in its own protocol.
@@ -72,7 +74,7 @@ struct Early {
 }
 impl Link {
     pub(super) fn new(peer: Peer, epoch: StoreEpoch, until: Moment) -> Self {
-        Self { peer, caller: None, integration: None, client: None, epoch, token: None, events: None, views: vec![], until: Some(until), app: None }
+        Self { peer, caller: None, integration: None, client: None, epoch, token: None, events: None, views: vec![], chat_agents: None, until: Some(until), app: None }
     }
     /// Which run of a client it is.
     pub fn client(&self) -> Option<ClientId> {

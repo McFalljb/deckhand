@@ -29,7 +29,7 @@ use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
     attach::Attached,
     launch::{Kind, Size},
-    message::{Code, ToCore, ToHolder},
+    message::{Code, Fault, Piece, ToCore, ToHolder},
     record::{ChildRecord, Process, Step},
 };
 use deckhand_protocol::{
@@ -155,6 +155,12 @@ pub enum News {
     Status(ChildKey),
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
+    /// Bytes printed on stdout by a non-terminal (`Kind::Stdio`) child.
+    StdioOutput { child: ChildKey, offset: u64, bytes: Box<[u8]> },
+    /// Bytes printed on stderr by a non-terminal (`Kind::Stdio`) child.
+    StdioErrors { child: ChildKey, offset: u64, bytes: Box<[u8]> },
+    /// The holder's latest record for a `Kind::Stdio` child (on attach or change).
+    StdioRecord { child: ChildKey, record: ChildRecord },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
@@ -247,11 +253,15 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
     cx.model[Terminals].children.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].typed.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].shown.remove_each(|_, shown| is_gone(&shown.child));
-    for (key, _, record) in all {
+    for (key, kind, record) in all {
         if wants(cx.model, *key) {
-            child::listed(cx, *key, record);
-            size::stands(cx, *key, record.size);
-            input_stands(cx, *key, record);
+            if *kind == Kind::Stdio {
+                cx.tell(News::StdioRecord { child: *key, record: record.clone() });
+            } else {
+                child::listed(cx, *key, record);
+                size::stands(cx, *key, record.size);
+                input_stands(cx, *key, record);
+            }
         }
         tell_end(cx, *key, record);
     }
@@ -271,15 +281,32 @@ pub fn holder_has_room(cx: &mut Cx<'_>) {
 }
 pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
     match said {
-        ToCore::Child { key, record, .. } => {
+        ToCore::Child { key, kind, record } => {
             cx.tell(News::Started { child: key, fate: fate(&record) });
-            child::said(cx, key, &record);
-            input_stands(cx, key, &record);
+            if kind == Kind::Stdio {
+                cx.tell(News::StdioRecord { child: key, record: record.clone() });
+            } else {
+                child::said(cx, key, &record);
+                input_stands(cx, key, &record);
+            }
             tell_end(cx, key, &record);
         }
-        ToCore::Output { key, piece } => child::printed(cx, key, piece),
-        ToCore::Refused { key: Some(key), code: Code::InputFull | Code::Gap, .. } => {
-            stops_listening(cx, key);
+        ToCore::Output { key, piece } => {
+            if cx.model[Terminals].children.get(&key).is_some() {
+                child::printed(cx, key, piece);
+            } else {
+                cx.tell(News::StdioOutput { child: key, offset: piece.offset, bytes: piece.bytes.into() });
+            }
+        }
+        ToCore::Errors { key, piece } => {
+            cx.tell(News::StdioErrors { child: key, offset: piece.offset, bytes: piece.bytes.into() });
+        }
+        ToCore::Refused { key: Some(key), code: code @ (Code::InputFull | Code::Gap), .. } => {
+            if cx.model[Terminals].children.get(&key).is_some() {
+                stops_listening(cx, key);
+            } else {
+                cx.tell(News::Refused { child: key, code });
+            }
         }
         // (also of one that it was asked something else about: whoever waits for its start knows)
         ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
@@ -447,6 +474,21 @@ pub fn stop(cx: &mut Cx<'_>, child: ChildKey) {
     if let Some(front) = cx.model[Terminals].fronts.change(&child) {
         front.stopping = true;
     }
+}
+
+// ---- for stdio children (pipes)
+
+/// Confirms how far a stdio child's output is stored, freeing the holder's buffer before `offset`.
+pub fn stdio_confirm(cx: &mut Cx<'_>, child: ChildKey, offset: u64) -> Result<(), Fault> {
+    cx.tell_holder(Sole(()), &ToHolder::Confirm { key: child, offset }, Effect::Writes)
+}
+/// Sends bytes to a stdio child's stdin starting at `offset`, once the commit that recorded them is on the drive.
+pub fn stdio_input(cx: &mut Cx<'_>, child: ChildKey, offset: u64, bytes: &[u8]) -> Result<(), Fault> {
+    cx.tell_holder(Sole(()), &ToHolder::Input { key: child, piece: Piece { offset, bytes } }, Effect::Acts)
+}
+/// Closes a stdio child's stdin after `offset` bytes, once the commit is on the drive.
+pub fn stdio_close_input(cx: &mut Cx<'_>, child: ChildKey, offset: u64) -> Result<(), Fault> {
+    cx.tell_holder(Sole(()), &ToHolder::CloseInput { key: child, offset }, Effect::Acts)
 }
 
 stubs! {

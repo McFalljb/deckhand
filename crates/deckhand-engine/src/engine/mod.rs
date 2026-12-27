@@ -24,7 +24,7 @@ pub mod testing;
 use std::{
     any::Any,
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::Duration,
@@ -519,8 +519,11 @@ impl Core {
                 self.send(link, CoreMessage::Pong(Pong { n: ping.n }));
                 Ok(())
             }
-            M::ViewSubscribe(it) => self.watch(link, views::named(&it.views)),
-            M::ViewUnsubscribe(_) => self.watch(link, vec![]),
+            M::ViewSubscribe(it) => {
+                let (views, chat_agents) = views::select(&it.views);
+                self.watch(link, views, chat_agents)
+            }
+            M::ViewUnsubscribe(_) => self.watch(link, vec![], None),
             M::EventsSubscribe(it) => self.listen(link, Some(it)),
             M::EventsUnsubscribe(_) => self.listen(link, None),
             // What a client tells and gets no answer to. It is a hint, never a permission.
@@ -1066,12 +1069,13 @@ impl Core {
     }
 
     // ---- views
-    fn watch(&mut self, link: LinkId, views: Vec<ViewName>) -> Ran {
+    fn watch(&mut self, link: LinkId, views: Vec<ViewName>, chat_agents: Option<BTreeSet<deckhand_protocol::id::AgentId>>) -> Ran {
         let waits = self.hide(link);
         let wants = !views.is_empty();
-        if self.model.engine.links.get(&link).is_some_and(|it| it.views != views) {
+        if self.model.engine.links.get(&link).is_some_and(|it| it.views != views || it.chat_agents != chat_agents) {
             self.news(None, |cx| {
-                cx.model.engine.links.change(&link).expect("it is there").views = views;
+                let it = cx.model.engine.links.change(&link).expect("it is there");
+                (it.views, it.chat_agents) = (views, chat_agents);
                 cx.tell(links::News::Shows(link));
             })?;
         }
@@ -1102,14 +1106,14 @@ impl Core {
         let (run, large) = (self.run(), self.large_view());
         for (link, shown) in &mut self.shown {
             let Some((see, it)) = self.model.engine.links.get(link).and_then(|link| Some((See::over(&self.model, link)?, link))) else { continue };
-            shown.moved(&it.views, &see, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            shown.moved(&it.views, it.chat_agents.as_ref(), &see, &mut To { link: *link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
     fn show_all(&mut self, link: LinkId) {
         let (run, large) = (self.run(), self.large_view());
         let Some((see, it)) = self.model.engine.links.get(&link).and_then(|link| Some((See::over(&self.model, link)?, link))) else { return };
         if let Some(shown) = self.shown.get_mut(&link) {
-            shown.all(&it.views, &see, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
+            shown.all(&it.views, it.chat_agents.as_ref(), &see, &mut To { link, run, large, io: &mut *self.io, channel: &|| next_channel(&self.last_channel) });
         }
     }
 
@@ -1128,8 +1132,8 @@ impl Core {
             assert!(self.clients.0.contains_key(&id.client), "nobody comes for the answer of {id}");
         }
         for (id, shown) in &self.shown {
-            let views = &own.links.get(id).expect("a view is of a link").views;
-            shown.check(views, &self.see(*id).expect("a view is of a link"));
+            let link = own.links.get(id).expect("a view is of a link");
+            shown.check(&link.views, link.chat_agents.as_ref(), &self.see(*id).expect("a view is of a link"));
         }
         for (id, link) in own.links.iter() {
             assert!(!link.waits() || link.caller.is_none() && link.until.is_some(), "{} waits for an answer to its hello, and has it", id.0);

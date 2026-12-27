@@ -107,6 +107,7 @@ pub static REPLIES: &[&Is] = &[
     &AgentStarted, // agent.start
     &AgentStarted, // agent.resume
     &Done, // agent.stop
+    &Done, // agent.interrupt
     &AgentSetReply, // agent.restart
     &AgentSetReply, // agent.reload
     &Done, // agent.reload_later

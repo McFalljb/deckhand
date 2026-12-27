@@ -480,6 +480,11 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("new", &[Job, Tab], "@own_session..same_project", "memory.undo", "the same, and §3.16 C: for notes of its own project"),
     ("new", &[Here, Browser], "", "ask.answer confirm.accept doc.image", "the user's answers, and #633"),
     ("new", &[Elsewhere], "@local", "ask.answer confirm.accept doc.image", "the same"),
+    ("new", &[Here, Browser], "", "agent.interrupt", "§3.14 E: ends a turn of a stdio agent or an integration that supports it"),
+    ("new", &[Atlas], "atlas foreign started taken_over", "agent.interrupt", "the same, with agent.send's rights"),
+    ("new", &[Job], "atlas foreign started taken_over @local", "agent.interrupt", "the same"),
+    ("new", &[Elsewhere, Script, Plugin], "@local", "agent.interrupt", "the same"),
+    ("new", &[Tab], "foreign started taken_over @own_session..linked_projects, atlas @local", "agent.interrupt", "the same"),
     // ---- one command for several
     ("part", &[Tab], "@own_session..linked_projects", "agent.start", "§3.7: v1's pi_tab_open, which a tab's agent had, and new_chat, which it hadn't. What it starts gets at most its own rights"),
     ("part", &[Plugin], "@local", "agent.start", "the same: new_chat, which plugins had, and pi_tab_open, which they hadn't"),

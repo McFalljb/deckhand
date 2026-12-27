@@ -116,9 +116,9 @@ views! {
     history History: sessions::history;
     docs Docs: docs::docs;
     recoverable Recoverable: docs::recoverable;
-    chat Chat: acp::chat;
+    chat Chat shown: acp::chat;
     start Start: harness::in_start + machines::in_start;
-    confirmations Confirmations shown: engine::questions + activity::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
+    confirmations Confirmations shown: engine::questions + activity::in_confirmations + acp::in_confirmations + plugins::in_confirmations #[cfg(any(test, feature = "sim"))] + probe::in_confirmations;
     attention Attention shown: sessions::attention + ledger::in_attention + mail::in_attention + services::in_attention + jobs::in_attention;
     notifications Notifications shown: toolset::bell;
     workspaces Workspaces: machines::workspaces + workspace::in_workspaces;
@@ -174,6 +174,7 @@ commands! {
         AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater SetupOpen
         SetupRefreshShellEnv FolderSet;
     claude: AgentDismissBanner;
+    acp: AgentInterrupt;
     sessions: SessionOpen SessionFocus SessionShowNone SessionNextNeedingYou SessionClose SessionHide SessionPin SessionMarkUnread ConversationInfo
         ConversationRename ConversationReceiveCopy ShellOpen TabClose TabFocus TabKeep TabMove PaneSplit PaneClose PaneFocus PaneResize PaneEqualize PaneZoom
         ViewFocus ViewLayout ViewPanel ViewPanelCollapse ViewSidebar ViewFold ViewSort ViewFilter ViewLeftTab ViewPageDetail AgentStart AgentResume AgentStop
@@ -276,7 +277,8 @@ const ABOVE_LEDGER: ledger::Above =
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
 /// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
-const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[&mail::Questions], &[&sessions::Tabs]).with_hooks(&[&crate::claude::Hooks]);
+const ABOVE_AGENTS: activity::AllAbove =
+    activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[&mail::Questions], &[&sessions::Tabs]).with_hooks(&[&crate::claude::Hooks]).with_asks(&[&crate::acp::Asks]);
 
 /// How each harness is asked how much of its plan is used: its adapter knows (`claude`, W4-A; `agents`, W4-B). They stand above `usage`,
 /// which says when.

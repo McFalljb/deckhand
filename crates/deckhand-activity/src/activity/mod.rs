@@ -50,10 +50,10 @@ use deckhand_protocol::{
 };
 
 pub use agents::{
-    Account, Known, New, Title, address, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, is_at, is_ending, is_linked, is_there, known, link, mute, never_ran,
-    prompted, stops, taken_over, warned, was_read,
+    Account, Known, New, Title, address, again, answered, asked, asks_there, began, comes, does, does_behind, ended, forgotten, interrupt_link, is_at, is_ending, is_linked, is_there, known, link,
+    mute, never_ran, prompted, stops, taken_over, warned, was_read,
 };
-pub use asks::in_confirmations;
+pub use asks::{AskHandler, in_confirmations};
 pub use news::{Voice, bind_sender, can_tell, has_unread_news, held_up, is_held, revoke, says, seen as news_seen, takes, tell, was_shown, wasnt_shown, withdraw};
 pub use notices::{InFront, Notice, Turn, bell, clear, in_front, kind_of, mark_read, post, posted, ring};
 pub use report::{AtItsStart, Follows, Hooks, as_it_is_kept, flags_are_the_users, record, saw, screen};
@@ -201,6 +201,7 @@ pub struct AllAbove {
     answered: &'static [&'static dyn Answered],
     tabs: &'static [&'static dyn Tabs],
     hooks: &'static [&'static dyn Hooks],
+    asks: &'static [&'static dyn AskHandler],
 }
 impl AllAbove {
     pub const fn new(
@@ -209,11 +210,15 @@ impl AllAbove {
         answered: &'static [&'static dyn Answered],
         tabs: &'static [&'static dyn Tabs],
     ) -> Self {
-        Self { told_at_start, follow, answered, tabs, hooks: &[] }
+        Self { told_at_start, follow, answered, tabs, hooks: &[], asks: &[] }
     }
     /// Adapters that have to reconcile what their hooks say with other evidence before it is told.
     pub const fn with_hooks(mut self, hooks: &'static [&'static dyn Hooks]) -> Self {
         self.hooks = hooks;
+        self
+    }
+    pub const fn with_asks(mut self, asks: &'static [&'static dyn AskHandler]) -> Self {
+        self.asks = asks;
         self
     }
 }

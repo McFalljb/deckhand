@@ -3,13 +3,14 @@
 pub mod pages;
 pub mod see;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_protocol::{
     authority::{Is, Target, Verdict, decide, offers},
     caller::Caller,
     command::CommandName,
     frame::Channel,
+    id::AgentId,
     message::{CoreMessage, write},
     number::{Count, Serial},
     policy::Reach,
@@ -104,13 +105,37 @@ pub fn offered(model: &Model, who: &Caller) -> Vec<OrNew<CommandName>> {
     CommandName::ALL.iter().filter(|name| offers(asker, **name)).map(|name| OrNew::Known(*name)).collect()
 }
 
+/// Those that somebody asks for, and whether `chat` is narrowed to specific agents (`None` means all).
+pub fn select(wanted: &[Selector]) -> (Vec<ViewName>, Option<BTreeSet<AgentId>>) {
+    let mut views = vec![];
+    let mut all_chats = false;
+    let mut only_chats = BTreeSet::new();
+    let mut push = |view: ViewName| {
+        if !views.contains(&view) {
+            views.push(view);
+        }
+    };
+    for selector in wanted {
+        match selector {
+            Selector::View(one) => {
+                if one.view == ViewName::Chat {
+                    all_chats = true;
+                }
+                push(one.view);
+            }
+            Selector::Mirror(_) => MIRROR.iter().copied().for_each(&mut push),
+            Selector::Chat(one) => {
+                only_chats.insert(one.agent);
+                push(ViewName::Chat);
+            }
+        }
+    }
+    let chat_agents = (!all_chats && !only_chats.is_empty()).then_some(only_chats);
+    (views, chat_agents)
+}
 /// Those that somebody asks for.
 pub fn named(wanted: &[Selector]) -> Vec<ViewName> {
-    let each = |selector: &Selector| match selector {
-        Selector::View(one) => vec![one.view],
-        Selector::Mirror(_) => MIRROR.to_vec(),
-    };
-    wanted.iter().flat_map(each).collect()
+    select(wanted).0
 }
 
 impl Shown {
@@ -133,15 +158,15 @@ impl Shown {
     }
 
     /// Everything whole: at first, and where a slow reader has room again.
-    pub fn all(&mut self, wanted: &[ViewName], see: &See<'_>, to: &mut To<'_>) {
-        self.build_all(wanted, see);
+    pub fn all(&mut self, wanted: &[ViewName], chat_agents: Option<&BTreeSet<AgentId>>, see: &See<'_>, to: &mut To<'_>) {
+        self.build_all(wanted, chat_agents, see);
         self.rev = next(self.rev);
         self.waits = false;
         self.send_whole(to);
     }
     /// What moved. Built again is only what was built from something that moved. A change is only of what was there and still
     /// is: if a view comes or goes, everything is sent whole.
-    pub fn moved(&mut self, wanted: &[ViewName], see: &See<'_>, to: &mut To<'_>) {
+    pub fn moved(&mut self, wanted: &[ViewName], chat_agents: Option<&BTreeSet<AgentId>>, see: &See<'_>, to: &mut To<'_>) {
         if self.waits {
             return;
         }
@@ -149,14 +174,14 @@ impl Shown {
         let has_moved = |read: &Read| read.iter().any(|(table, generation)| now[*table] != *generation);
         if self.read.get(&None).is_some_and(has_moved) {
             let before = std::mem::take(&mut self.views);
-            self.build_all(wanted, see);
+            self.build_all(wanted, chat_agents, see);
             let moved = (before.there() == self.views.there()).then(|| before.diff(&self.views));
             return self.send_moved(moved, to);
         }
         let (mut old, mut new) = (Views::default(), Views::default());
         let views: Vec<_> = self.read.iter().filter(|(_, read)| has_moved(read)).filter_map(|(view, _)| *view).collect();
         for view in views {
-            self.build(view, see, &mut new);
+            self.build(view, chat_agents, see, &mut new);
             self.views.take(view, &mut old);
         }
         let moved = (old.there() == new.there()).then(|| old.diff(&new));
@@ -164,18 +189,18 @@ impl Shown {
         self.send_moved(moved, to);
     }
 
-    fn build_all(&mut self, wanted: &[ViewName], see: &See<'_>) {
+    fn build_all(&mut self, wanted: &[ViewName], chat_agents: Option<&BTreeSet<AgentId>>, see: &See<'_>) {
         let mut seen = vec![];
         let who = noting(see.model, || seen = wanted.iter().copied().filter(|view| may_see(see, *view)).collect());
         self.read = BTreeMap::from([(None, who)]);
         let mut views = Views::default();
-        seen.into_iter().for_each(|view| self.build(view, see, &mut views));
+        seen.into_iter().for_each(|view| self.build(view, chat_agents, see, &mut views));
         self.views = views;
     }
-    fn build(&mut self, view: ViewName, see: &See<'_>, into: &mut Views) {
+    fn build(&mut self, view: ViewName, chat_agents: Option<&BTreeSet<AgentId>>, see: &See<'_>, into: &mut Views) {
         #[cfg(test)]
         self.built.push(view);
-        self.read.insert(Some(view), noting(see.model, || (see.model.domains().views)(view, see, into)));
+        self.read.insert(Some(view), noting(see.model, || build_view(view, chat_agents, see, into)));
     }
     /// `moved`: `None` if that can't be said as a change.
     fn send_moved(&mut self, moved: Option<Option<ViewsDelta>>, to: &mut To<'_>) {
@@ -209,13 +234,13 @@ impl Shown {
     }
 
     /// What was put together from changes is what it would be if it were built now.
-    pub fn check(&self, wanted: &[ViewName], see: &See<'_>) {
+    pub fn check(&self, wanted: &[ViewName], chat_agents: Option<&BTreeSet<AgentId>>, see: &See<'_>) {
         if self.waits {
             return;
         }
         let mut fresh = Views::default();
         for view in wanted.iter().filter(|view| may_see(see, **view)) {
-            (see.model.domains().views)(*view, see, &mut fresh);
+            build_view(*view, chat_agents, see, &mut fresh);
         }
         assert_eq!(self.views, fresh, "{:?} sees something old", see.who);
         #[cfg(any(test, feature = "testing"))]
@@ -223,6 +248,14 @@ impl Shown {
             return; // (what a stand-in shows is its test's, and no domain knows the agents in it)
         }
         fresh.there().into_iter().for_each(|view| check_names(view, see, &mut fresh));
+    }
+}
+fn build_view(view: ViewName, chat_agents: Option<&BTreeSet<AgentId>>, see: &See<'_>, into: &mut Views) {
+    (see.model.domains().views)(view, see, into);
+    if view == ViewName::Chat
+        && let (Some(only), Some(chat)) = (chat_agents, &mut into.chat)
+    {
+        chat.0.retain(|agent, _| only.contains(agent));
     }
 }
 /// Whoever looks is told of no agent that `activity` hides from them, nor of the tab that it is in.

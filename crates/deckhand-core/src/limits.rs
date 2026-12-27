@@ -86,4 +86,22 @@ deckhand_engine::limits! {
     PLUGIN_ENV_MAX: usize = 64, Wire Refuse;
     /// Active packages made by agents outside Free.
     AGENT_PLUGINS_MAX: usize = 128, Workers Refuse;
+    /// One line on an ACP child's stdout, newline included. Past this ends that channel with a typed error.
+    ACP_LINE_BYTES_MAX: usize = 16 << 20, Wire Refuse;
+    /// Partial line buffer for an ACP child's stderr (scanned only for sign-in links).
+    ACP_STDERR_LINE_BYTES_MAX: usize = 64 << 10, Wire DropOldest;
+    /// Open requests in each direction (`client -> server` and `server -> client` counted separately).
+    ACP_PENDING_REQUESTS_MAX: usize = 64, Wire Refuse;
+    /// Queued outgoing bytes waiting to be accepted by the holder for one ACP child.
+    ACP_OUTBOX_BYTES_MAX: usize = 4 << 20, Wire Refuse;
+    /// Unresolved tool calls tracked per ACP channel for id-only permission requests.
+    ACP_TOOL_CALLS_MAX: usize = 256, Wire DropOldest;
+    /// Accumulated paths kept per tool call; past this marks paths incomplete so no setting auto-allows.
+    ACP_TOOL_PATHS_MAX: usize = 256, Wire Refuse;
+    /// Early `available_commands_update` session buckets kept before `session/new` returns.
+    ACP_EARLY_COMMANDS_MAX: usize = 16, Wire DropOldest;
+    /// Chat items retained in `ViewName::Chat` for one ACP channel.
+    ACP_CHAT_ITEMS_MAX: usize = 2_000, Wire DropOldest;
+    /// How long after `session/cancel` the core waits before ending the process.
+    ACP_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(10), Wait Refuse;
 }

@@ -31,7 +31,11 @@ pub enum News {}
 impl Domain for Owners {
     fn hear(cx: &mut Cx<'_>, news: &AnyNews) {
         if let Some(news) = news.of::<terminal::News>() {
-            cx.model[Probe].adds("holder", &format!("{news:?}"));
+            match news {
+                terminal::News::StdioOutput { child, offset, bytes } => cx.model[Probe].adds("holder", &format!("StdioOutput({child:?}, {offset}, {}B)", bytes.len())),
+                terminal::News::StdioErrors { child, offset, bytes } => cx.model[Probe].adds("holder", &format!("StdioErrors({child:?}, {offset}, {}B)", bytes.len())),
+                _ => cx.model[Probe].adds("holder", &format!("{news:?}")),
+            }
         }
         if let Some(news) = news.of() {
             let has_owner = |model: &Model, whose: &Owner| match whose {

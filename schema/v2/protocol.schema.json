@@ -1160,6 +1160,19 @@
       ],
       "type": "object"
     },
+    "AgentInterrupt": {
+      "additionalProperties": false,
+      "description": "Ends the agent's current turn and leaves the agent running.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentRef"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "type": "object"
+    },
     "AgentList": {
       "additionalProperties": false,
       "properties": {
@@ -10202,6 +10215,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "End an agent's current turn without stopping the agent.",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentRef"
+            },
+            "type": {
+              "const": "agent.interrupt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "agent"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Start agents again on the same conversation.",
           "properties": {
             "losing_work": {
@@ -18457,6 +18488,11 @@
         {
           "const": "agent.stop",
           "description": "End an agent.",
+          "type": "string"
+        },
+        {
+          "const": "agent.interrupt",
+          "description": "End an agent's current turn without stopping the agent.",
           "type": "string"
         },
         {
@@ -39939,6 +39975,22 @@
         {
           "properties": {
             "command": {
+              "const": "agent.interrupt",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
               "const": "agent.restart",
               "type": "string"
             },
@@ -45065,6 +45117,24 @@
           },
           "required": [
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One agent's entry in the `chat` view.",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/AgentId"
+            },
+            "kind": {
+              "const": "chat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "agent"
           ],
           "type": "object"
         }
@@ -53964,6 +54034,15 @@
       },
       "reply": {
         "$ref": "#/$defs/OpenedReply"
+      }
+    },
+    "agent.interrupt": {
+      "about": "End an agent's current turn without stopping the agent.",
+      "arguments": {
+        "$ref": "#/$defs/AgentInterrupt"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
       }
     },
     "agent.list": {

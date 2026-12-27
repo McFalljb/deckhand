@@ -33,7 +33,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Activity, answered, asked,
+    Activity, above, answered, asked,
     news::{Voice, tell},
     report, shown,
 };
@@ -139,10 +139,23 @@ pub(super) fn end(cx: &mut Cx<'_>, agent: AgentId, why: &str) {
     }
 }
 
+/// Someone above `activity` who also publishes questions in `confirmations` and accepts `ask.answer` for them.
+pub trait AskHandler: Sync {
+    /// Returns `Some(...)` if this domain owns `ask`; `None` if it is not theirs.
+    fn answer(&self, cx: &mut Cx<'_>, ask: AskId, chosen: Vec<u32>, text: Option<Text>) -> Option<Result<(), Refusal>>;
+}
+
 impl Handle<Activity> for AskAnswer {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let Self { ask, chosen, text } = self;
-        let it = cx.model[Activity].asks.get(&ask).ok_or_else(|| Refusal::new(ErrorCode::AlreadyAnswered, "This was answered, or isn't asked any more."))?;
+        let Some(it) = cx.model[Activity].asks.get(&ask) else {
+            for handler in above(cx.model).asks {
+                if let Some(outcome) = handler.answer(cx, ask, chosen.clone().unwrap_or_default(), text.clone()) {
+                    return outcome.map(|()| Done {}.into());
+                }
+            }
+            return Err(Refusal::new(ErrorCode::AlreadyAnswered, "This was answered, or isn't asked any more."));
+        };
         let (chosen, text) = it.takes(chosen.unwrap_or_default(), text)?;
         let Question { agent, request, question, .. } = ends(cx, ask).expect("just seen");
         let is_heard = request.is_some_and(|request| cx.is_there(request));

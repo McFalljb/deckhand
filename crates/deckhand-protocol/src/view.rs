@@ -232,6 +232,8 @@ impl ViewName {
 args! {
     pub struct OneView { view: ViewName }
     pub struct TheMirror {}
+    /// One agent's chat, instead of every chat in `ViewName::Chat`.
+    pub struct AgentChat { agent: AgentId }
 }
 union! {
     "kind"
@@ -240,6 +242,8 @@ union! {
         View(OneView) = "view",
         /// Everything one machine shows another: `MIRROR`.
         Mirror(TheMirror) = "mirror",
+        /// One agent's entry in the `chat` view.
+        Chat(AgentChat) = "chat",
     }
 }
 

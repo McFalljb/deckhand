@@ -1,43 +1,93 @@
 // "Message": the user's own prompt to an agent, without going to its tab. Who gets it is in the bar at the top;
 // asked for without one, or for a session with several, the agent is chosen first. What is typed is kept for
-// that agent until the core has taken it.
+// that agent until the core has taken it. Whether it is taken is the core's to say.
 
 import { Button, Divider, Icon, IconButton, Input, InputState, Kbd, OverlayState, Row, Stack, StatusPill, Text, TextArea, TextAreaState } from "deckhand-ui";
 import { command, run, store, toast, watch } from "deckhand";
+import { shallow } from "../../lib/store.js";
+import { plural } from "../../lib/words.js";
+import { went, whyNot } from "../settings/model.js";
 import { matches } from "../sidebar/model.js";
-import { takersOf } from "./agents.js";
 import { body, empty, frame, group, header, more, page, row, toolbar } from "./chrome.js";
-import { showTab } from "./parts.js";
+import { about, agentIn, harnessName, iconOf, machineIn, may, online, showTab, shows, statusOf, unread, words } from "./parts.js";
+
+/** @typedef {import("../../lib/protocol.gen.js").TabId} TabId */
+/** @typedef {import("../../lib/protocol.gen.js").SessionId} SessionId */
 
 const HEIGHT = 360;
 /** How many agents are listed at first, and with each "Show more". */
 const PAGE = 30;
 const GONE = "This agent is no longer running. Your text is kept.";
+const AWAY = "Its machine is offline. Your text is kept.";
+const OFFLINE = "Deckhand is not connected. Your text is kept.";
 
-/** The list is made anew at each change of the core's: the same agents are the same list. */
-const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+/** Until when a text that came now would be held, by what the core says it would wait for. @type {Record<import("../../lib/protocol.gen.js").HeldWhy, string>} */
+const HELD = {
+  working: "Held until its turn is over.",
+  waiting_for_user: "It waits for your answer. This is held until it has that and its turn is over.",
+  user_typing: "Held until nothing is typed in its tab.",
+  starting: "Held until it is up.",
+  sending: "Held until it has the message before this one.",
+  parked: "Its limit is reached. This is held until it can go on.",
+  no_paste: "Held until it takes pasted text again.",
+  unknown: "Held until it is known to be idle.",
+  maybe_there: "Held: it may have the message before this one already. Its tab shows whether it does.",
+  not_running: GONE,
+};
 
-/** The core's refusals that name its own parts, in plain words. */
-const PLAIN = [
-  [/waiting for the user/, "pi waits for your answer first."],
-  [/no bridge connected/, "pi is not ready yet. Try again in a moment."],
-];
-const reasonOf = (error = "") => PLAIN.find(([words]) => /** @type {RegExp} */ (words).test(error))?.[1] ?? (error ? error[0].toUpperCase() + error.slice(1) : "Deckhand refused it");
+const read = shows("tabs", "agents", "sessions", "projects", "workspaces", "tools", "start", "atlas", "desk", "actions");
+/** @typedef {ReturnType<typeof read>} Read */
+/** An agent that a message can go to. @typedef {{ tab: TabId, session: SessionId, icon: string, name: string, about: string, pill: ReturnType<typeof statusOf> | null, stop?: string, note?: string }} Taker */
 
-/** @param {ReturnType<typeof import("../sidebar/model.js").statusOf> | null} pill */
-const pillIn = (pill) => pill && StatusPill.new(...pill);
+/** Every agent that runs, can be reached and takes a text, the last used first and the one in front of the user last. @param {Read} v @returns {Taker[]} */
+export function takersOf(v) {
+  const all = Object.values(v.tabs ?? {}).filter((tab) => agentIn(v, tab.tab));
+  const used = (session) => v.sessions?.[session]?.used ?? 0;
+  return all
+    .filter(({ tab }) => {
+      const { harness, activity } = agentIn(v, tab);
+      const never = v.tools?.harnesses.find((one) => one.harness === harness)?.can.prompt === "no";
+      return !never && online(v, tab) && activity.state !== "exited" && activity.state !== "not_started";
+    })
+    .toSorted((a, b) => Number(a.tab === v.desk?.tab) - Number(b.tab === v.desk?.tab) || used(b.session) - used(a.session))
+    .map((one) => {
+      const { tab, session, title, shows } = one;
+      const { harness, role } = agentIn(v, tab);
+      const [its, called] = [v.sessions?.[session], harnessName(v, harness)];
+      const name = (role === "atlas" && v.atlas?.name) || its?.title || title;
+      const own = title !== name && !called.startsWith(title) && all.some((other) => other !== one && other.session === session) && title; // which of them it is
+      const { held = [], held_why: why } = /** @type {import("../../lib/protocol.gen.js").AgentTab} */ (shows);
+      return {
+        tab, session, icon: iconOf(harness), name, pill: statusOf(one),
+        about: words(its?.project ? v.projects?.[its.project]?.name : "Chats", own, called, machineIn(v, tab)?.name),
+        note: words(HELD[why] ?? (held.length > 0 && "Held until it is idle."), held.length > 0 && `${plural(held.length, "message")} ${held.length === 1 ? "waits" : "wait"} already.`),
+      };
+    });
+}
+
+/** Why it was not sent, by the refusal's code. @param {import("../../lib/store.js").Ended} ended */
+function reasonOf(ended) {
+  const { code, detail } = ended.end === "refused" ? ended.refusal : { code: "", detail: undefined };
+  if (code === "queue_full" && detail?.kind === "room") return `${plural(detail.used, "message")} ${detail.used === 1 ? "waits" : "wait"} for it already, and no more can.`;
+  return whyNot(ended) || "You said no.";
+}
 
 export class Message {
   constructor(host) {
     this.host = host;
     this.modal = OverlayState.new("modal");
-    this.to = 0; // the tab it is for; 0 while that is chosen
-    this.session = 0; // whose agents there are to choose from; 0: all
-    this.last = null; // who that was when it was chosen, for when it is gone
+    /** The tab it is for; "" while that is chosen. @type {TabId | ""} */
+    this.to = "";
+    /** Whose agents there are to choose from; "": all. @type {SessionId | ""} */
+    this.session = "";
+    /** Who that was when it was chosen, for when it is gone. @type {Taker | null} */
+    this.last = null;
     this.problem = "";
     this.limit = PAGE;
-    this.drafts = new Map(); // what was typed for each tab, until it is sent
-    this.sending = new Set(); // the tabs whose message is on its way
+    /** What was typed for each tab, until it is sent. @type {Map<TabId, string>} */
+    this.drafts = new Map();
+    /** The tabs whose message is on its way. @type {Set<TabId>} */
+    this.sending = new Set();
     this.search = InputState.new("Search agents");
     this.search.on("change", (_, cx) => {
       this.limit = PAGE;
@@ -49,56 +99,60 @@ export class Message {
       this.problem = "";
       cx.notify();
     });
-    this.agents = watch(host.whileOpen("message", takersOf), same);
+    /** @type {{ readonly value: Read }} */
+    this.state = watch(host.whileOpen("message", read), shallow);
   }
 
   opened() {
-    const { tab = 0, session = 0 } = /** @type {any} */ (store.getState().ui.message_to) ?? {};
+    const { tab, session = "" } = /** @type {{ tab?: TabId, session?: SessionId }} */ (store.getState().ui.message_to) ?? {};
     this.session = session;
-    const all = this.among(takersOf(store.getState()));
+    const all = this.among(takersOf(read(store.getState())));
     const only = tab ? all.find((one) => one.tab === tab) : all.length === 1 ? all[0] : null;
     if (only) this.write(only);
     else this.choose();
   }
 
   closed() {
-    this.to = 0; // before the fields: what is kept stays kept
+    this.to = ""; // before the fields: what is kept stays kept
     this.field.set_value("");
     this.search.set_value("");
   }
 
-  among = (all) => (this.session ? all.filter((one) => one.session === this.session) : all);
+  among = (/** @type {Taker[]} */ all) => (this.session ? all.filter((one) => one.session === this.session) : all);
 
   choose() {
-    Object.assign(this, { to: 0, limit: PAGE });
+    Object.assign(this, { to: "", limit: PAGE });
     this.search.focus();
   }
 
-  write(who) {
+  write(/** @type {Taker} */ who) {
     Object.assign(this, { to: who.tab, last: who, problem: "" });
     this.field.set_value(this.drafts.get(who.tab) ?? "");
     this.field.focus();
   }
 
   /** Whatever is on screen when the answer comes: it is about the tab it was sent to, and touches no other's. */
-  send(cx, { tab, kind, name, away, stop }) {
-    const text = this.field.value().trim();
+  send(cx, /** @type {Taker} */ { tab, name, stop }) {
+    const typed = this.field.value();
+    const text = typed.trim();
     if (!text || stop || this.sending.has(tab)) return;
     this.sending.add(tab);
     this.problem = "";
     cx.notify();
     cx.spawn(async (cx) => {
-      const { ok, error, data } = await command({ type: kind === "pi" ? "pi_prompt" : "claude_prompt", tab_id: tab, text });
+      const ended = await command({ type: "agent.send", to: tab, text, wake: true });
       this.sending.delete(tab);
-      if (ok) {
-        this.drafts.delete(tab);
-        // another machine does not say whether it waits
-        toast(data?.waits ? `${name} gets it later: ${data.waits}` : away && kind !== "pi" ? `${name} gets it once it is idle` : `Sent to ${name}`, "success");
-        if (this.to === tab) this.host.end("message");
+      if (went(ended)) {
+        const { state = "delivered", waits = "" } = ended.end === "ok" ? ended.reply : {};
+        toast(waits ? `${name} gets it later: ${waits}` : state === "queued" ? `${name} gets it once it is idle` : `Sent to ${name}`, "success");
+        if (this.drafts.get(tab) === typed) {
+          this.drafts.delete(tab);
+          if (this.to === tab) this.host.end("message");
+        }
       } else if (this.to === tab) {
-        this.problem = `Not sent. ${reasonOf(error)}`;
+        this.problem = ended.end === "unknown" ? reasonOf(ended) : `Not sent. ${reasonOf(ended)}`;
         this.field.focus();
-      } else toast(`${name} did not get your message, which is kept. ${reasonOf(error)}`, "danger");
+      } else toast(ended.end === "unknown" ? `${name}: ${reasonOf(ended)}` : `${name} did not get your message, which is kept. ${reasonOf(ended)}`, "danger");
       cx.notify();
     });
   }
@@ -107,32 +161,36 @@ export class Message {
 
   close = () => this.host.end("message");
 
-  choosing(all) {
+  choosing(/** @type {Taker[]} */ all) {
+    const v = this.state.value;
     const found = all.filter((one) => matches(this.search.value().trim(), one.name, one.about));
     const go = (who, cx) => (this.write(who), cx.notify());
     const none = all.length === 0;
+    const known = v.tabs && v.agents;
     return {
       title: "Message an agent",
       submit: found.length > 0 ? (cx) => go(found[0], cx) : null,
       parts: [
-        header({ id: "message", icon: "message-circle", title: "Message an agent", close: this.close }),
+        header({ id: "message", icon: "message-circle", title: "Message an agent", about: about(v.offline, ""), close: this.close }),
         !none && toolbar(Input.new(this.search).label("Search agents").prefix(Icon.new("search").size("sm").ink("muted")).flex_1()),
         body("message-agents", [
           found.length > 0 &&
-            group("", 0, found.slice(0, this.limit).map((one) => row({ icon: Icon.new(one.icon).ink("secondary"), name: one.name, about: one.about, label: `Message ${one.name}, ${one.about}`, go: (cx) => go(one, cx) }, pillIn(one.pill)))),
+            group("", 0, found.slice(0, this.limit).map((one) => row({ icon: Icon.new(one.icon).ink("secondary"), name: one.name, about: one.about, label: `Message ${one.name}, ${one.about}`, go: (cx) => go(one, cx) }, StatusPill.new(...one.pill)))),
           more("message-more", found.length - this.limit, () => (this.limit += PAGE)),
-          none
-            ? empty("message-circle", "No agent to write to", "An agent that runs in a session is listed here.", Button.new("message-new").label("New session…").on_click(() => this.host.leave("message", () => run("new_session"))))
-            : found.length === 0 && empty("search", "No agent found", "No session, project or agent has these words."),
+          !known && unread("message-circle"),
+          known && none && empty("message-circle", "No agent to write to", "An agent that runs in a session is listed here.", Button.new("message-new").label("New session…").on_click(() => this.host.leave("message", () => run("new_session")))),
+          !none && found.length === 0 && empty("search", "No agent found", "No session, project or agent has these words."),
         ]),
       ],
     };
   }
 
-  writing(who, others) {
-    const { name, icon, about, pill, stop = "", note = "", tab, session } = who;
+  writing(/** @type {Taker} */ who, others) {
+    const { name, icon, about, pill, note = "", tab, session } = who;
+    const v = this.state.value;
+    const stop = v.offline ? OFFLINE : (who.stop ?? "");
     const sending = this.sending.has(tab);
-    const ready = !stop && !sending && this.field.value().trim() !== "";
+    const ready = !stop && !sending && may(v, "agent.send") && this.field.value().trim() !== "";
     const said = this.problem || stop || note;
     return {
       title: `Message ${name}`,
@@ -140,9 +198,9 @@ export class Message {
       parts: [
         header(
           { id: "message", icon, title: name, about, close: this.close },
-          pillIn(pill),
+          pill && StatusPill.new(...pill),
           others && IconButton.new("message-other", "users", "Choose another agent").on_click((_, cx) => (this.choose(), cx.notify())),
-          stop !== GONE && IconButton.new("message-tab", "arrow-right", "Show its tab").on_click(() => this.host.leave("message", () => showTab(session, tab))),
+          v.tabs?.[tab] && !v.offline && IconButton.new("message-tab", "arrow-right", "Show its tab").on_click(() => this.host.leave("message", () => showTab(session, tab))),
         ),
         Stack.new().flex_1().min_h_0().inset("lg", "md").child(TextArea.new(this.field).label(`Message to ${name}`).height(230).disabled(sending)),
         Divider.new(),
@@ -158,8 +216,8 @@ export class Message {
   }
 
   draw(cx) {
-    const all = this.among(this.agents.value ?? []);
-    const who = this.to ? (all.find((one) => one.tab === this.to) ?? { ...this.last, pill: null, stop: GONE }) : null;
+    const all = this.among(takersOf(this.state.value));
+    const who = this.to ? (all.find((one) => one.tab === this.to) ?? { ...this.last, pill: null, stop: online(this.state.value, this.to) ? GONE : AWAY }) : null;
     const { title, submit, parts } = who ? this.writing(who, all.some((one) => one !== who)) : this.choosing(all);
     return frame(this.modal, title, "note")
       .height(HEIGHT)

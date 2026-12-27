@@ -1,10 +1,11 @@
-// The dialogs over the work, against the shipped store and a `deckhand-ui` that writes down what it is
-// told and closes its layers as the runtime does: `on_close` comes after the handler that closed one. What
-// the runtime refuses is refused here too: a method a component does not have, a handler that answers with a
-// promise, a command, an argument, an action or an icon there is none of.
+// The machines' dialog (panels/modals/machines.js), which is still on the old core, against the shipped store and a
+// `deckhand-ui` that writes down what it is told and closes its layers as the runtime does: `on_close` comes after the
+// handler that closed one. What the runtime refuses is refused here too: a method a component does not have, a handler that
+// answers with a promise, a command or an argument there is none of. (The other dialogs: modals_core.ts. This goes with S7.)
+//
+// Not a test file itself.
 
-import { test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 
 export const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
@@ -20,11 +21,7 @@ export const COMMANDS = new Map(
     type, new Map(args.split(/, | \| /).filter(Boolean).map((arg) => [arg.replace("?", ""), arg.endsWith("?")])),
   ]),
 );
-/** What the window's own link takes besides (`cmd:"ui"` in commands.odin; `harness` of New_Claude_Session, claude.odin). */
-export const BESIDES = new Map([["focus_session", ["reopen"]], ["new_claude_session", ["harness"]]]);
-export const ACTIONS = new Set([...API.slice(API.indexOf("export type ActionId ="), API.indexOf("export interface Commands {")).matchAll(/^    \| "([\w.]+)"/gm)].map(([, id]) => id));
-/** The icons that are in the window: the library's (assets.rs of deckhand-shell compares the list with it), and Deckhand's own. */
-export const ICONS = new Set([...read("tests/library-icons.txt").split("\n"), ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))]);
+const ACTIONS = new Set([...API.slice(API.indexOf("export type ActionId ="), API.indexOf("export interface Commands {")).matchAll(/^    \| "([\w.]+)"/gm)].map(([, id]) => id));
 
 // ---- the runtime ----
 
@@ -135,10 +132,11 @@ export const DECKHAND = {
   pickFolder: async () => null,
   toast: (text: string) => void toasts.push(text),
   async command(request: any) {
+    if (request.type === "view.focus") return sent.push(request), { end: "ok", reply: {} }; // the panel's own is the new core's
     const known = COMMANDS.get(request.type);
     if (!known) throw new Error(`no command ${request.type}`);
     const given = Object.keys(request).filter((name) => name !== "type" && request[name] !== undefined);
-    const wrong = given.filter((name) => !known.has(name) && !BESIDES.get(request.type)?.includes(name));
+    const wrong = given.filter((name) => !known.has(name));
     const missing = [...known].filter(([name, optional]) => !optional && !given.includes(name)).map(([name]) => name);
     if (wrong.length > 0 || missing.length > 0) throw new Error(`${request.type}: unknown ${wrong}, missing ${missing}`);
     sent.push(request);
@@ -155,9 +153,9 @@ export const DECKHAND = {
   },
 };
 
-export const [{ messageTo, refusalOf, sessionRefusal, takersOf }, { default: Modals, FOCUS }, { WIDTHS }, { groupOf }, { spanOf, until }] = await load(
+export const [{ default: Modals }] = await load(
   { "gpui-kit": { View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
-  "panels/modals/agents.js", "panels/modals/main.js", "panels/modals/chrome.js", "panels/modals/fleet.js", "panels/modals/usage.js",
+  "panels/modals/main.js",
 );
 
 // ---- looking at the panel ----
@@ -176,13 +174,6 @@ export const press = (id: string) => {
   if (!button(id) || !pressable(button(id))) throw new Error(`cannot press ${id}`);
   act(() => last(button(id), "on_click")({}, cx));
 };
-export const rows = () => named("Row").filter(pressable).map((row) => last(row, "label"));
-export const click = (label: string) => {
-  const row = named("Row").find((one) => pressable(one) && last(one, "label") === label);
-  if (!row) throw new Error(`no row ${label} in ${rows().join(" | ")}`);
-  act(() => last(row, "on_click")({}, cx));
-};
-export const pick = (id: string, index: number) => act(() => last(named("SegmentedControl", id)[0], "on_select")(index, cx));
 /** The dialogs on screen, by their titles. */
 export const open = () => named("FormModal").filter((one) => one.args[0].is_open()).map((one) => one.args[1]);
 export const top = () => named("FormModal").filter((one) => one.args[0].is_open()).at(-1)!;
@@ -196,46 +187,12 @@ export const flags = () => Object.keys(store.getState().ui).filter((name) => /^(
 
 // ---- the core's views ----
 
-export const NOW = Math.floor(Date.now() / 1000);
-export const session = (id: number, more: any = {}) => ({
-  id, project: 1, title: `Session ${id}`, agent: "pi", machine: 0, active_tab: id * 10, pi_session_id: `pi-${id}`, quick: "idle", attention_rank: 4, shown_at: NOW - 60 * id,
-  sort_order: { recent: id, name: id, created: id, attention: id }, ...more,
-});
-export const spent = (tokens: number, cost: number) => ({ tokens, input: tokens, output: 0, cache_read: 0, cache_write: 0, turns: 3, cost });
+export const session = (id: number, more: any = {}) => ({ id, project: 1, title: `Session ${id}`, agent: "pi", machine: 0, ...more });
 export const VIEWS = () => ({
-  workspaces: {
-    selected: 1, host: "studio", sort: "name", allowed: {}, can_forget_missing: true, recent_folders: [{ id: "r1", label: "notes", path: "/me/notes" }], machines_enabled: true,
-    machines: [{ no: 7, name: "box", status: "online", label: "Online", harnesses: { pi: true, claude: true, codex: false } }, { no: 8, name: "mini", status: "offline", label: "Offline", harnesses: {} }],
-    items: [
-      { id: 1, name: "deckhand", label: "me/deckhand", cwd: "/me/deckhand", repo: true, listed: true, machine: 0 },
-      { id: 2, name: "website", label: "me/website", cwd: "/me/website", repo: true, listed: true, pinned: true, pin_index: 0, machine: 0 },
-      { id: 4, label: "Chats", group: "chats", kind: "chat", machine: 0 },
-      { id: 6, name: "server", label: "me/server", cwd: "/srv/server", repo: true, listed: true, machine: 7, launch_revision: "rev-1" },
-      { id: 7, name: "far", label: "me/far", cwd: "/srv/far", repo: true, listed: true, machine: 8 },
-    ],
-    docks: [],
-  },
-  sessions: {
-    current: 1,
-    open: [
-      session(1, { working: true, quick: "running", attention_rank: 3 }),
-      session(2, { project: 2, title: "Fix login", agent: "claude", harness: "claude", waiting: true, quick: "waiting", attention_rank: 1 }),
-      session(3, { title: "Broken", error: true, attention_rank: 1 }),
-      session(4, { project: 4, title: "What is Odin", agent: "claude", harness: "claude" }),
-      session(5, { project: 4, title: "Rename me", pi_rename: true, unseen: true, done: true, attention_rank: 2 }),
-      session(6, { project: 6, machine: 7, title: "Far away" }),
-      session(7, { project: 7, machine: 8, title: "Out of reach", working: true }),
-      session(9, { home: true, title: "Atlas itself" }),
-    ],
-    history: [{ id: "old", project_id: 1, title: "Old work", harness: "pi", updated_ts: NOW - 7200 }, { id: "gone", project_id: 1, title: "Lost work", harness: "pi", gone: true, updated_ts: 10 }],
-    chat_history: [{ id: "chat", project_id: 4, title: "A question", harness: "pi", updated_ts: NOW - 3600 }, { id: "rec", resume_id: "claude-uuid", record: true, project_id: 4, title: "A record", harness: "claude", updated_ts: 50 }],
-  },
-  desk: { left_tab: "sessions", left_open: true },
-  files: { worktrees: [{ path: "/me/deckhand", branch: "main", dirty: 3, ahead: 2, behind: 1 }, { path: "/me/wt/x", branch: "feat/x", merged: true }] },
-  attention: { needing_you: 2 },
+  workspaces: { machines_enabled: true, allowed: {}, items: [], machines: [{ no: 7, name: "box", status: "online", label: "Online" }, { no: 8, name: "mini", status: "offline", label: "Offline" }] },
+  sessions: { open: [session(1), session(6, { machine: 7 }), session(7, { machine: 8 })] },
   navigation: {},
   settings: {
-    harnesses: [{ id: "pi", installed: true }, { id: "claude", installed: true }, { id: "codex", installed: false }],
     machines: {
       enabled: true,
       items: [
@@ -246,28 +203,6 @@ export const VIEWS = () => ({
       ],
     },
   },
-  tabs: { items: [{ id: 20, session: 2 }, { id: 21, session: 2 }] },
-  usage: {
-    items: [
-      {
-        label: ".claude-work", source: "claude", provider: "Claude Code", plan: "Max", status: "ok", age: "5m ago", limit_hit: true, credits: "$4 left", extra_spend: "extra usage $2",
-        today: spent(1200, 1), week: spent(12000, 10), month: spent(4_000_000, 40),
-        bars: [{ name: "", known: true, used: 96, window_mins: 300, resets_at: NOW + 7000 }, { name: "opus", known: false, used: 0, window_mins: 10080, resets_at: 0 }],
-        models: [{ model: "opus", today: spent(1000, 0.9), week: spent(11000, 9), month: spent(3_000_000, 35) }, { model: "haiku", today: spent(0, 0), week: spent(1000, 1), month: spent(1000, 1) }],
-      },
-      { label: "codex", source: "codex", status: "signed_out", bars: [], models: [] },
-    ],
-    totals: { today: spent(1200, 1), week: spent(12000, 10), month: spent(4_000_000, 40) },
-  },
-  notifications: {
-    unread: 2,
-    items: [
-      { id: 1, kind: "waiting", title: "Fix login", place: "website", read: false, session: 2, tab: 21, job: "", at: NOW - 60 },
-      { id: 2, kind: "job_finished", title: "Nightly", place: "", read: false, session: 0, tab: 0, job: "nightly", at: NOW - 120 },
-      { id: 3, kind: "error", title: "Account", place: "", read: true, session: 0, tab: 0, job: "", code: "project_account_unavailable", at: NOW - 180 },
-      { id: 4, kind: "finished", title: "Long gone", place: "", read: true, session: 0, tab: 0, job: "", at: NOW - 240 },
-    ],
-  },
 });
 export let views: any;
 export let rev = 0;
@@ -276,11 +211,15 @@ export const change = (edit: (views: any) => void) => {
   applyViewDelta({ type: "view.delta", rev: ++rev, views: structuredClone(views) });
   flush();
 };
-export const focus = (name: string) => change((v) => ([v.navigation.focus_widget, v.navigation.focus_target] = name.split(":")));
+/** (this window's focus is of the new core's views, and machines.js reads the old one's) */
+export const focus = (name: string) => {
+  store.setState((s: any) => ({ views: { ...s.views, navigation: { focus: name } } }));
+  change((v) => ([v.navigation.focus_widget, v.navigation.focus_target] = name.split(":")));
+};
 
 export function show(edit = (_: any) => {}) {
   [sent, ran, toasts, tasks, timers, effects, watching] = [[], [], [], [], [], [], []];
-  answers = { list_worktrees: { ok: true, data: { worktrees: [{ path: "/me/website", branch: "next" }], loading: false } } };
+  answers = {};
   store.setState(createDeckhandStore().getState(), true);
   views = VIEWS();
   edit(views);
@@ -298,14 +237,3 @@ export const opened = async (name: string, edit?: (views: any) => void) => {
 
 /** The cards on screen, by their names and how many are in each. */
 export const cards = () => named("SettingsGroup").map((one) => one.args[0]);
-
-export const TITLES: [string, string][] = [["projects", "Projects"], ["chats", "Chats"], ["machines", "Machines"], ["fleet", "Fleet"], ["usage", "Usage"], ["notifications", "Notifications"]];
-
-// ---- the files ----
-
-/** What a test sets anew. (It reads them by their names.) */
-export const rig = {
-  set panel(value: typeof panel) { panel = value; },
-  set sent(value: typeof sent) { sent = value; },
-  set watching(value: typeof watching) { watching = value; },
-};

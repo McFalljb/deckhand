@@ -6,7 +6,7 @@
     "jobs/ask.js": 1, "jobs/editor.js": 5, "jobs/form.js": 3, "jobs/main.js": 3, "jobs/note.js": 5,
     "modals/chrome.js": 6, "modals/folder.js": 3, "modals/message.js": 1, "modals/notifications.js": 1, "modals/parts.js": 3, "modals/projects.js": 2,
     "mods/main.js": 3,
-    "overlays/machines.js": 1, "overlays/main.js": 4,
+    "overlays/machines.js": 1,
     "settings/library.js": 4, "settings/safety.js": 1, "settings/tools.js": 1,
     "sidebar/act.js": 2, "sidebar/dialogs.js": 1, "sidebar/main.js": 23, "sidebar/menus.js": 5, "sidebar/model.js": 16,
     "status_bar/main.js": 1,

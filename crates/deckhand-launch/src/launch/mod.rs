@@ -279,6 +279,15 @@ pub fn may_run(model: &Model, child: ChildKey) -> MayRun {
 pub fn runs_now(model: &Model, child: ChildKey) -> bool {
     matches!(written(model, child), (Some(Ok(Start { how: How::Runs(_), boot: Some(boot), .. })), None) if boot == model.engine.boot())
 }
+/// It was told to end, or nothing here could do that: no start of it can be read.
+pub fn is_ending(model: &Model, child: ChildKey) -> bool {
+    model[Launches].get(child).is_none() || model[Launches].to_end.find(&child).is_some()
+}
+/// The programs of agents without a tab that are over, or may be, and whose start is still here for what they printed.
+pub fn agents_over(model: &Model) -> impl Iterator<Item = (ChildKey, AgentId)> {
+    let is_over = |start: &Start| matches!(start.how, How::Over(_));
+    model[Launches].starts.iter().filter_map(move |(child, start)| if let Owner::Agent(agent) = start.owner { is_over(start).then_some((*child, agent)) } else { None })
+}
 /// **Nobody can ever say what becomes of it:** no start of it can be read, the holder that is attached doesn't have it, and no worker is
 /// to end it.
 pub fn is_lost(model: &Model, child: ChildKey) -> bool {

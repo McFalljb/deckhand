@@ -1233,7 +1233,7 @@
       "type": "object"
     },
     "AgentNews": {
-      "description": "`unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.\n`stalled`: it stands still in its turn, since then.",
+      "description": "`result_file`: all of a result that is too long for `agent.status`.\n`unheard`: which messages of the reader's came too late, since it has ended, and what to do about it.\n`stalled`: it stands still in its turn, since then.",
       "properties": {
         "activity": {
           "$ref": "#/$defs/ActivityState"
@@ -1245,6 +1245,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
             },
             {
               "type": "null"
@@ -1308,7 +1318,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "A subagent of the caller.",
+          "description": "A subagent of the caller: it works for its result, and ends with that. It ends with the caller, too, but not with only the\ncaller's program. At most 16 run at once, and of those that may write one in each checkout.",
           "properties": {
             "kind": {
               "const": "child",
@@ -1766,8 +1776,14 @@
     },
     "AgentResume": {
       "additionalProperties": false,
-      "description": "`prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had. `pick_model`: its\nmodel chooser opens once it is up.",
+      "description": "`prompt`: what it is to do now. Without one it waits for a message. `model`: another one than it had. `pick_model`: its\nmodel chooser opens once it is up. `anew`: a subagent does what it was started for once more, from the beginning: with its first\nprompt, model and folder, in a new conversation. Without a prompt it is told to go on where it stopped.",
       "properties": {
+        "anew": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "model": {
           "anyOf": [
             {
@@ -2472,7 +2488,7 @@
     },
     "AgentStart": {
       "additionalProperties": false,
-      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running. `flags`: from the user\nand their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and\nasks less. `use_default_for_now`: if what the project chose can't be read (`choices_unreadable`), this one start does\nwithout it. Nothing else is passed by that: not an account that is gone (`project_choice_gone`).",
+      "description": "`key`: the caller's own name for this agent. The same key again gives the one already running, and of the caller's own\nsubagents also one that has ended, as long as `agent.status` knows it (`already_running` is false then). `flags`: from the user\nand their scripts. An agent that gives any is refused (`user_only`): with them a harness starts other programs, and\nasks less. `use_default_for_now`: if what the project chose can't be read (`choices_unreadable`), this one start does\nwithout it. Nothing else is passed by that: not an account that is gone (`project_choice_gone`).",
       "properties": {
         "account": {
           "anyOf": [
@@ -2632,6 +2648,7 @@
       "type": "object"
     },
     "AgentStarted": {
+      "description": "`already_running`: there was one with this `key`. If it is false, that one has ended: `agent.status` has its result.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentId"
@@ -2709,7 +2726,7 @@
       "type": "object"
     },
     "AgentStatusReply": {
-      "description": "`tail`: the oldest first.",
+      "description": "`tail`: the oldest first. `result_file`: all of a `result` that is too long to stand here.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentRow"
@@ -2718,6 +2735,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result_file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostPath"
             },
             {
               "type": "null"
@@ -9949,6 +9976,12 @@
           "additionalProperties": false,
           "description": "Go on with an agent that has ended, or with an old conversation.",
           "properties": {
+            "anew": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "model": {
               "anyOf": [
                 {
@@ -35850,7 +35883,7 @@
     },
     "ProfileFields": {
       "additionalProperties": false,
-      "description": "`harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In\nwhat the core sends, one of these three that isn't there is `all`. An empty list of the others is none.",
+      "description": "`harnesses`, `projects`: whose agents can start it, and where. `tools`: `all` is whatever its harness gives it. In\nwhat the core sends, one of these three that isn't there is `all`. An empty list of the others is none. `may_start_agents`: one that\nan agent starts may start others itself. Without it, it can't.",
       "properties": {
         "background": {
           "type": [
@@ -35885,6 +35918,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "may_start_agents": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "mcp_servers": {
@@ -45297,6 +45336,27 @@
             "value"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "So many hours an agent that another one started may be at work, unless its profile says otherwise. 1 to 168.",
+          "properties": {
+            "name": {
+              "const": "subagent_hours",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "value"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -45350,6 +45410,11 @@
         {
           "const": "stall_minutes",
           "description": "So many minutes nothing happens in an agent, or in what it runs, before somebody is told that it stands still. 1 to 1440.",
+          "type": "string"
+        },
+        {
+          "const": "subagent_hours",
+          "description": "So many hours an agent that another one started may be at work, unless its profile says otherwise. 1 to 168.",
           "type": "string"
         }
       ]
@@ -47312,12 +47377,22 @@
       "type": "string"
     },
     "Stopped": {
-      "description": "Without `by` it was somebody whom the caller may not see.",
+      "description": "Without `by` it was somebody whom the caller may not see. `why`: if that isn't simply that they wanted it.",
       "properties": {
         "by": {
           "anyOf": [
             {
               "$ref": "#/$defs/Caller"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
             },
             {
               "type": "null"

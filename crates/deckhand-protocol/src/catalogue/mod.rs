@@ -311,6 +311,7 @@ pub const NOT_GIVEN: &[(&str, &str)] = &[
     ("setting.name=notifications", "only the user sets it"),
     ("setting.name=close_confirm", "only the user sets it"),
     ("setting.name=stall_minutes", "only the user sets it"),
+    ("setting.name=subagent_hours", "only the user sets it"),
     ("owner.kind=unknown", "nobody gives a note to nobody"),
 ];
 

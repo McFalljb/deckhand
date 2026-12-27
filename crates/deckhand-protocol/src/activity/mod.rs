@@ -147,8 +147,8 @@ wire! {
 
     pub struct Quota { harness: HarnessId ; account: Line }
     pub struct Failed { code: ErrorCode ; message: Line }
-    /// Without `by` it was somebody whom the caller may not see.
-    pub struct Stopped { ; by: Caller }
+    /// Without `by` it was somebody whom the caller may not see. `why`: if that isn't simply that they wanted it.
+    pub struct Stopped { ; by: Caller, why: Line }
     pub struct Lost {}
 }
 
@@ -262,8 +262,10 @@ pub struct Now {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Report {
     /// It ended, and is to go on: its tab is there again, or somebody resumes it. Nothing of its last run counts any more, but for
-    /// the conversation that was in it.
-    GoesOn,
+    /// the conversation that was in it. `anew`: it begins another one, and it is still whose it was.
+    GoesOn {
+        anew: bool,
+    },
     /// Its program was started. If another one still runs, this one takes its place: it has begun a while ago, and what its hooks
     /// have seen since counts. (So see to it that the other one can't say anything more.)
     Started,
@@ -284,6 +286,7 @@ pub enum Report {
     /// Somebody ends it, and its program will follow.
     Stopping {
         by: Caller,
+        why: Option<Line>,
     },
     /// Its program ended. `None`: nobody knows how, as after a restart of the machine.
     Ended {
@@ -402,6 +405,8 @@ pub struct Kept {
     warnings: Vec<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped: Option<Caller>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why_stopped: Option<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     never_ran: Option<Failed>,
     #[serde(default)]
@@ -539,6 +544,7 @@ impl Activity {
             result: None,
             warnings: vec![],
             stopped: None,
+            why_stopped: None,
             never_ran: None,
             tasks: Tasks::default(),
         };
@@ -685,7 +691,7 @@ impl Activity {
         let done = || Outcome::Done(Succeeded::with(self.warnings(exit)));
         match (exit, &self.kept.stopped) {
             _ if self.has_result() => done(),
-            (_, Some(by)) => Outcome::Stopped(Stopped { by: Some(by.clone()) }),
+            (_, Some(by)) => Outcome::Stopped(Stopped { by: Some(by.clone()), why: self.kept.why_stopped.clone() }),
             (None, None) => self.kept.never_ran.clone().map_or(Outcome::Lost(Lost {}), Outcome::Failed),
             (Some(_), None) if self.kept.quota.is.is_some() => failed(ErrorCode::QuotaExhausted),
             (Some(exit), None) if !exit.is_good() => failed(ErrorCode::ProgramFailed),
@@ -735,13 +741,17 @@ impl Activity {
 
     fn take(&mut self, at: At, report: Report) -> Result<Vec<Came>, Odd> {
         match (&report, self.kept.run) {
-            (Report::GoesOn, Run::Now) => return Err(Odd::Started),
-            (Report::GoesOn | Report::Started | Report::Asked(_) | Report::AskEnded(_), _) | (Report::Warned(_), Run::NotYet) | (_, Run::Now) => {}
+            (Report::GoesOn { .. }, Run::Now) => return Err(Odd::Started),
+            (Report::GoesOn { .. } | Report::Started | Report::Asked(_) | Report::AskEnded(_), _) | (Report::Warned(_), Run::NotYet) | (_, Run::Now) => {}
             (_, Run::NotYet) => return Err(Odd::NotStarted),
             (_, Run::Over(..)) => return Err(Odd::Over),
         }
         match report {
-            Report::GoesOn => return Ok(self.another_run(at, Run::NotYet)),
+            Report::GoesOn { anew } => {
+                let came = self.another_run(at, Run::NotYet);
+                self.kept.stretch.conversation = self.kept.stretch.conversation.take().filter(|_| !anew);
+                return Ok(came);
+            }
             Report::Started => return Ok(self.another_run(at, Run::Now)),
             Report::Saw(_) => unreachable!("`report` takes it apart"),
             Report::LinkLost => _ = self.silent.get_or_insert(at.wall),
@@ -761,7 +771,8 @@ impl Activity {
                 }
             }
             // (whoever was first ended it)
-            Report::Stopping { by } => _ = self.kept.stopped.get_or_insert(by),
+            Report::Stopping { by, why } if self.kept.stopped.is_none() => (self.kept.stopped, self.kept.why_stopped) = (Some(by), why),
+            Report::Stopping { .. } => {}
             Report::Ended { exit } => self.kept.run = Run::Over(exit),
             Report::NeverRan(why) => (self.kept.run, self.kept.never_ran) = (Run::Over(None), Some(why)),
         }
@@ -944,7 +955,7 @@ impl Who {
             Outcome::Done(Succeeded::with(warnings))
         } else if end.stopped == Some(true) {
             // (its agent did: what others stop is said by the core)
-            Outcome::Stopped(Stopped { by: Some(Caller::Agent { agent: self.agent, role: self.role }) })
+            Outcome::Stopped(Stopped { by: Some(Caller::Agent { agent: self.agent, role: self.role }), why: None })
         } else if failed || badly.is_some() {
             Outcome::Failed(Failed { code: ErrorCode::ProgramFailed, message: end.message.clone() })
         } else {

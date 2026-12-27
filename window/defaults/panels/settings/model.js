@@ -148,7 +148,7 @@ const WORDS = {
 export const SHOWN = {
   set: {
     theme: "look", appearance: "appearance", text_size: "text_size", terminal_text_size: "term_text", reduce_motion: "reduce_motion", dim_panes: "dim_panes",
-    keep_sessions: "keep_sessions", tidy_projects: "tidy_projects", atlas_notifications: "agent_notify", notifications: "notify_grid", close_confirm: "confirm_close", stall_minutes: "crew", // (its place: there is no control for it yet)
+    keep_sessions: "keep_sessions", tidy_projects: "tidy_projects", atlas_notifications: "agent_notify", notifications: "notify_grid", close_confirm: "confirm_close", stall_minutes: "crew", subagent_hours: "crew", // (their place: no controls yet)
   },
   view: {
     policy: "permission_level", accounts: "claude_accounts", choices: "claude_default_flags", choices_problem: "claude_default_flags", folders: "subfolders", extensions: "pi_ext_shell", usage_sources: "claude_usage_statusline",

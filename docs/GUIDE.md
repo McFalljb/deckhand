@@ -3559,8 +3559,7 @@ on it is deleted, and its sessions keep running there. An address can be pasted 
 `ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
 edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
 connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed elsewhere** and
-who has them, with **Take Back** (also **Take back the view** in its palette); its sessions keep
-running either way. A remote machine can never
+who has them, with **Take Back**; its sessions keep running either way. A remote machine can never
 use this Mac's clipboard, open links, notify or ask for a confirmation here. Its sessions show in
 the sidebar ([Projects, sessions and chats](#projects-sessions-and-chats)).
 
@@ -5807,7 +5806,6 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Machines over SSH |  | on by default: on or off; see [Settings › Web & Machines](#machines) |
 | Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
-| Take back the view |  | only while this Mac's sessions are viewed elsewhere: show them here again |
 | Restart session holder |  | development builds only, with a session holder running: upgrade it in place to the holder you built |
 | Reload all pi tabs |  | `/reload` every idle pi tab, busy ones once idle ([Hot reload](#hot-reload)) |
 | Check for Updates… |  | check for a newer Deckhand now ([Updates](#updates)) |

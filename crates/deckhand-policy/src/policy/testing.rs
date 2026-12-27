@@ -26,7 +26,7 @@ pub fn is_on(cx: &mut Cx<'_>, agent: AgentId, project: ProjectId, level: Level, 
     for change in [preset].into_iter().chain(rest) {
         drop(PolicySet { change, place: which::Place::Project(project) }.run(cx).unwrap());
     }
-    let user = StartedBy::User { role: AgentRole::TabAgent };
+    let user = StartedBy::User { role: AgentRole::TabAgent, asked: None };
     begins(cx, agent, Origin::new(user, Some(project), Confinement::None, true)).unwrap();
 }
 /// For `Cast::at_the_end`.

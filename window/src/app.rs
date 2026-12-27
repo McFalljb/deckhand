@@ -7428,7 +7428,9 @@ mod link_tests {
     #[test]
     fn no_row_of_the_palette_is_refused_for_what_it_sends() {
         let model = include_str!("../defaults/panels/overlays/model.js");
-        let rows: Vec<&str> = model.lines().filter_map(|line| line.strip_prefix("    [\"")?.split_once("\", \"")).map(|(id, _)| id).filter(|id| deckhand_kit::action(id).is_some()).collect();
+        let rows = model.split_once("export const COMMANDS = {").and_then(|(_, rest)| rest.split_once("\n};")).expect("the palette's rows").0;
+        // `id: "more words"`
+        let rows: Vec<&str> = rows.split(": \"").filter_map(|before| before.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()).filter(|id| deckhand_kit::action(id).is_some()).collect();
         assert!(rows.len() > 150, "{rows:?}");
         let mut sent = HashSet::new();
         for kind in ["browser", "claude", "pi", "shell", "app", "markdown", "editor", "changes"] {

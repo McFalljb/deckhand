@@ -376,7 +376,6 @@ fn what_isnt_a_command_is_checked_too() {
         (own(Own::Do, "steps.js --max-steps=-1"), "`--max-steps` can't be -1: "),
         (watch(json!({ "after_ms": 9_007_199_254_740_992_u64 })), "`after_ms` is a whole number from 60000 to 3600000, and not 9007199254740992."),
         (watch(json!({ "prompt": "Look." })), "Say one of these: `command`, `id` or `after_ms`."),
-        (given::values(Tool::Local(Local::Workflow).args(), args(r#"{ "steps": "all" }"#), &CALL).map(Value::from), "`steps` is a list: "),
     ] {
         let is = is.unwrap_err();
         assert!(is.message().starts_with(said), "{}\n{said}", is.message());
@@ -460,7 +459,7 @@ fn the_two_tools_start_no_program() {
     let call = |json: Value| tools::call(Tool::Run, args(&json.to_string()), &CALL).map(|called| called.command.unwrap());
     assert_eq!(call(json!({ "cmd": "deckhand agent reply mail_3 -", "input": "it's $5 | ok" })), reply(Some("it's $5 | ok")));
     assert!(why(call(json!({ "input": "a" }))).starts_with("`command` is missing: "));
-    assert_eq!(tools::call(Tool::Local(Local::Workflow), args("{}"), &CALL).unwrap_err().code(), ErrorCode::UnknownCommand);
+    assert_eq!(tools::call(Tool::Local(Local::BgControl), args("{}"), &CALL).unwrap_err().code(), ErrorCode::UnknownCommand);
 }
 
 /// A line goes on there as in a shell, and an answer to a call can be read further by a line.

@@ -9,14 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_kit::Toast;
+use deckhand_kit::{ACTIONS, ActionSpec, Toast};
 use gpui_kit::{AnyElement, AnyWindowHandle, App, AppContext as _, Entity, EntityId, IntoElement as _, Pixels, SharedString, Size, WeakEntity, Window};
 use gpui_shell::{
     Capabilities, ComponentArgs, EmbedOptions, HostError, HostModule, HostResult, HostValue, ScopePhase, ScriptBudgets, ScriptError, ScriptView, ShellRuntime,
     anyhow::{self, Context as _},
     policy::Policy,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{
     components, inspect,
@@ -432,6 +432,11 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
             }
             Ok(HostValue::Null)
         });
+    let own_actions = !matches!(trust, Trust::Mod(_));
+    let module = module.function("actions", move |_| {
+        let row = |a: &ActionSpec| json!({ "id": a.id, "label": a.label, "shortcut": a.default_shortcut });
+        Ok(HostValue::Str(ACTIONS.iter().filter(|_| own_actions).map(row).collect::<Value>().to_string()))
+    });
     if let Trust::Mod(id) = trust {
         let (id, own, asks) = (id.clone(), id.clone(), id.clone());
         let module = ["copy_files", "copied_files", "file_stamps"].into_iter().fold(module, |module, name| {

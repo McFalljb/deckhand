@@ -67,6 +67,8 @@ settings! {
     CloseConfirm(CloseConfirm) = "close_confirm";
     /// So many minutes nothing happens in an agent, or in what it runs, before somebody is told that it stands still. 1 to 1440.
     StallMinutes(u16) = "stall_minutes";
+    /// So many hours an agent that another one started may be at work, unless its profile says otherwise. 1 to 168.
+    SubagentHours(u16) = "subagent_hours";
 }
 
 impl HasIds for Setting {

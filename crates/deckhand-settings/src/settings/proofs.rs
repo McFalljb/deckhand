@@ -90,6 +90,7 @@ fn others() -> Vec<Setting> {
         setting("atlas_notifications", json!(false)),
         setting("notifications", json!({ "finished": by, "waiting": by, "errors": by, "jobs": by, "dock_badge": false })),
         setting("stall_minutes", json!(1440)),
+        setting("subagent_hours", json!(168)),
         setting("close_confirm", json!({ "kind": "shell", "rule": "never" })),
         setting("close_confirm", json!({ "kind": "agent", "rule": "always", "harness": "pi" })),
     ]
@@ -115,6 +116,7 @@ fn a_new_deckhand_shows_every_setting_as_v1_begins() {
             "finished": by("never", "none"), "waiting": by("background", "tink"), "errors": by("background", "none"), "jobs": by("background", "none"), "dock_badge": true,
         } }),
         json!({ "name": "stall_minutes", "value": 15 }),
+        json!({ "name": "subagent_hours", "value": 6 }),
     ];
     at_first.extend(["agent", "shell", "editor", "diff", "markdown", "image", "browser", "app", "changes"].map(|kind| json!({ "name": "close_confirm", "value": { "kind": kind, "rule": "auto" } })));
     assert_eq!(serde_json::to_value(&all).unwrap(), json!(at_first));
@@ -182,6 +184,9 @@ fn a_value_that_makes_no_sense_is_refused() {
     }
     for no in ["mine", "", "Deckhand", "../warm"] {
         assert_eq!(sets(&mut desk, &mut window, setting("theme", json!(no))), Refused(ErrorCode::BadArguments), "{no}");
+    }
+    for no in [0, 169, u16::MAX] {
+        assert_eq!(sets(&mut desk, &mut window, Setting::SubagentHours(no)), Refused(ErrorCode::BadArguments), "{no}");
     }
     // (14 points are the look's own size, which is so already)
     assert_eq!(sets(&mut desk, &mut window, Setting::TerminalTextSize(14)), Did);

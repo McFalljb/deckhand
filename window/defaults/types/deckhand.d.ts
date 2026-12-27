@@ -43,6 +43,9 @@ declare module "deckhand" {
   /** Runs one of the window's actions, as its shortcut and its menu item do. Not for a mod. */
   export function run(id: ActionId): void;
 
+  /** Each of the window's actions: what it is called, and the key it has unless `keys.json` gives it another. For a mod there are none. */
+  export const ACTIONS: readonly { readonly id: ActionId; readonly label: string; readonly shortcut: string | null }[];
+
   /** Changes the `ui` slice of the store for every panel. `null` takes a field out. */
   export function setUi(partial: { readonly [field: string]: unknown }): void;
 

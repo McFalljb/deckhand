@@ -172,7 +172,7 @@ fn agent() -> AgentId {
     AgentId::here(1_u64)
 }
 fn known() -> Known {
-    Known { tab: None, session: None, placement: Placement::Host, account: None, folder: None, title: None }
+    Known { tab: None, session: None, placement: Placement::Host, account: None, folder: None, title: None, result_file: None }
 }
 /// Something that happened: a task of its own has ended.
 fn an_event(n: u64) -> NewsItem {
@@ -250,7 +250,7 @@ impl Activity {
             (1..n).for_each(|n| _ = probe::closes(cx, &format!("child.{}", 1_000 + n)));
             if !is_new {
                 activity::ended(cx, agent());
-                activity::again(cx, agent(), known());
+                activity::again(cx, agent(), known(), false);
             }
             launch::testing::runs_as(cx, 1_000 + n, key(n), id(program(n)));
             activity::began(cx, agent(), key(n));

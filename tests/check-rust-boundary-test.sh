@@ -172,12 +172,17 @@ needs deckhand-protocol tokio dependencies 'optional = true'
 sed -i.bak 's/^deckhand-protocol\.workspace = true$/deckhand-protocol = { workspace = true, features = ["planted-tokio"] }/' "$T/tree/crates/deckhand-serve/Cargo.toml"
 relock
 says "a feature that deckhand-serve turns on" "\
+tokio: deckhand-activity leads to it
 tokio: deckhand-cli leads to it
 tokio: deckhand-client leads to it
 tokio: deckhand-core leads to it
+tokio: deckhand-docs leads to it
 tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
+tokio: deckhand-harness leads to it
 tokio: deckhand-launch leads to it
+tokio: deckhand-ledger leads to it
+tokio: deckhand-memory leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-policy leads to it
 tokio: deckhand-protocol leads to it
@@ -218,7 +223,7 @@ cd "$T/tree"
 mkdir crates/deckhand-core/src/forgotten window/defaults
 echo '//! In a folder that nobody declares.' > crates/deckhand-core/src/forgotten/mod.rs
 echo '//! Beside modules that are declared.' > crates/deckhand-serve/src/edge/forgotten.rs
-sed -i.bak '/^pub mod jobs;$/d; s/^pub mod ledger;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
+sed -i.bak '/^pub mod jobs;$/d; s/^pub mod web;$/#[path = "other.inc"]\n&/' crates/deckhand-core/src/lib.rs
 echo '#[path = "elsewhere.rs"] mod elsewhere;' >> crates/deckhand-policy/src/policy/matrix/mod.rs # which has one already
 echo 'use crate::toolset;' >> crates/deckhand-settings/src/settings/mod.rs
 echo 'const OLD: &str = "machines.json";' > crates/deckhand-core/src/other.inc

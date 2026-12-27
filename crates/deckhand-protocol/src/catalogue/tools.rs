@@ -5,7 +5,7 @@
 //! |---|---|
 //! | nine commands, those whose entry is `native` | every harness |
 //! | `deckhand_read`, `deckhand_run` | where the agent's shell is off, or can't reach Deckhand |
-//! | `bg_shell`, `bg_control`, `workflow` | Pi, which runs them itself. The first two only where the shell is on |
+//! | `bg_shell`, `bg_control` | Pi, which runs them itself, where the shell is on |
 
 use std::collections::BTreeMap;
 
@@ -13,8 +13,7 @@ use serde_json::Value;
 
 use super::{
     Arg, Does,
-    Many::Again,
-    Takes::{Between, Json, Long, Path, Text, Word},
+    Takes::{Between, Long, Path, Text, Word},
     args::{may, must, on},
     commands,
     given::{self, Called, Edge, Given, Named},
@@ -109,7 +108,6 @@ impl serde::Serialize for Tool {
 pub enum Local {
     BgShell,
     BgControl,
-    Workflow,
 }
 
 impl Profile {
@@ -122,9 +120,8 @@ impl Profile {
         if !self.shell {
             tools.extend([Tool::Read, Tool::Run]);
         }
-        if self.harness == Harness::Pi {
-            let local = [Local::BgShell, Local::BgControl, Local::Workflow];
-            tools.extend(local.into_iter().filter(|local| self.shell || !local.starts_programs()).map(Tool::Local));
+        if self.harness == Harness::Pi && self.shell {
+            tools.extend([Local::BgShell, Local::BgControl].map(Tool::Local));
         }
         tools
     }
@@ -255,7 +252,7 @@ impl Tool {
             // (whatever one of its commands does)
             Self::Read => Hints { read_only: true, destructive: false, open_world: true },
             Self::Run => Hints { read_only: false, destructive: true, open_world: true },
-            Self::Local(local) => Hints { read_only: false, destructive: local.starts_programs(), open_world: local.starts_programs() },
+            Self::Local(_) => Hints { read_only: false, destructive: true, open_world: true },
         }
     }
 
@@ -266,7 +263,6 @@ impl Tool {
             Self::Run => "deckhand_run".into(),
             Self::Local(Local::BgShell) => "bg_shell".into(),
             Self::Local(Local::BgControl) => "bg_control".into(),
-            Self::Local(Local::Workflow) => "workflow".into(),
         }
     }
     /// It names only the tool itself, lines that this very tool takes, and what is always there with it (`TOGETHER`). What
@@ -282,7 +278,6 @@ impl Tool {
                 "Start something that goes on beside your work: a command, a watch on what one prints, or a timer. You are told when it ends or matches, so never sleep or look again and again."
             }
             Self::Local(Local::BgControl) => "List what you started with {bg_shell}, or stop one of it: a command, a watch or a timer.",
-            Self::Local(Local::Workflow) => "Run several agents by a plan: one after the other, side by side, or one for each item. Not for a single agent.",
         }
     }
     /// What to know about when and how to use it, each as whole sentences. A harness that has no place of its own for that
@@ -340,42 +335,19 @@ impl Tool {
                     ]
                 }
             }
-            Self::Local(Local::Workflow) => {
-                const {
-                    &[
-                        must(
-                            "steps",
-                            Json,
-                            "a list of `{\"agent\": a profile, \"prompt\": what it is to do}`. In a prompt `{{previous}}` stands for the result of the step before. A list in the list runs side by side",
-                        ).many(Again),
-                        may("prompt", Long, "what all of it is about, for `{{task}}` in the steps", "the steps say it"),
-                        may("folder", Path, "where the agents work", "your own folder"),
-                        on("worktrees", "give each of those that run side by side a checkout of its own", "they share the folder"),
-                    ]
-                }
-            }
         }
     }
     pub const fn starts_programs(self) -> bool {
         match self {
             Self::Command(command) => row(command).can_start_programs(),
             Self::Read | Self::Run => false,
-            Self::Local(local) => local.starts_programs(),
+            Self::Local(_) => true,
         }
     }
 }
 const LINE: Arg = must("command", Long, "one command, as you would type it in a shell: {deckhand agent.inbox mail_3}");
 const INPUT: Arg = may("input", Long, "a long text, which a `-` in {--command} stands for", "nothing");
 const STARTS: &str = "{--command}, {--id} or {--after_ms}";
-
-impl Local {
-    pub const fn starts_programs(self) -> bool {
-        match self {
-            Self::BgShell | Self::BgControl => true,
-            Self::Workflow => false,
-        }
-    }
-}
 
 /// Whether these two tools take it. The core refuses such an agent a command that starts a program, too, whichever way it
 /// asks. One that only may start one is left to the core.

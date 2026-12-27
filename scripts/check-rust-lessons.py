@@ -85,15 +85,15 @@ RULES = [
 REASON = r"the same for long(?::|$)|measures: .|needs: ."
 LONG = "the same for long"
 NEVER_RUN = """
+1 crates/deckhand-activity/src/activity/proofs/told.rs
 3 crates/deckhand-client/tests/real/speed.rs
-1 crates/deckhand-core/src/activity/proofs/told.rs
-2 crates/deckhand-core/src/docs/proofs.rs
-1 crates/deckhand-core/src/docs/proofs/disk.rs
 1 crates/deckhand-core/src/engine/proofs/turns.rs
-1 crates/deckhand-core/src/ledger/proofs/single.rs
-1 crates/deckhand-core/src/ledger/proofs/whole.rs
 1 crates/deckhand-core/src/toolset/proofs.rs
+2 crates/deckhand-docs/src/docs/proofs.rs
+1 crates/deckhand-docs/src/docs/proofs/disk.rs
 2 crates/deckhand-holder/tests/logic/cost.rs
+1 crates/deckhand-ledger/src/ledger/proofs/single.rs
+1 crates/deckhand-ledger/src/ledger/proofs/whole.rs
 2 crates/deckhand-release/tests/it/published.rs
 1 crates/deckhand-serve/src/macos/trash.rs
 1 crates/deckhand-terminal/src/terminal/vt/tests/harm.rs

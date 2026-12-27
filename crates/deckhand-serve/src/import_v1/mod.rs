@@ -1,9 +1,16 @@
 //! Brings v1's data over, once. The only code that knows a v1 name or format.
 
+mod backup;
 pub mod chats;
 #[cfg(test)]
 mod chats_tests;
+pub mod locks;
+pub mod look;
+pub mod publish;
 pub mod read;
+pub mod stop;
+pub mod switch;
+pub use switch::{may_start_core, may_start_core_with_holder};
 pub mod rights;
 #[cfg(test)]
 mod rights_tests;
@@ -11,7 +18,7 @@ mod rights_tests;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use deckhand_os::places::{self, Folders};
+use deckhand_os::places::Folders;
 
 /// Where everything of one user is, and what runs. Whoever starts something in here hands it over: nothing below looks for a
 /// folder, a socket or a process anywhere else.
@@ -29,10 +36,21 @@ impl Places {
     /// **A program that was built for tests ends here if one of these is the real one of whoever runs it.**
     pub fn new(home: &Path, folders: Folders, processes: Vec<(i32, u64)>, scratch: &Path) -> Self {
         let places = Self { home: home.into(), folders, processes, scratch: scratch.into() };
-        if let Some(what) = cfg!(debug_assertions).then(|| places.real_one(is_real)).flatten() {
+        if let Some(what) = cfg!(any(test, debug_assertions)).then(|| places.real_one(is_real)).flatten() {
             panic!("a build for tests was handed {what} of the user who runs it: only a release may see that");
         }
+        if let Ok(scratch) = scratch.canonicalize() {
+            for source in [&places.folders.data, &places.folders.run] {
+                assert!(!source.canonicalize().is_ok_and(|root| scratch.starts_with(&root) || root.starts_with(scratch.join("v1-database"))), "database scratch must be separate from v1");
+            }
+        }
         places
+    }
+
+    fn drive(&self) -> deckhand_files::system::System {
+        use deckhand_files::system::{System, Trash};
+        let paths = deckhand_files::credentials::Places { home: Some(self.home.clone()), data: self.folders.data.clone(), run: Some(self.folders.run.clone()), ..Default::default() };
+        System::new(&paths, Trash::Folder(self.scratch.clone()))
     }
 
     /// Which of these is the real one of the user who runs this.
@@ -45,59 +63,79 @@ impl Places {
     }
 }
 
-/// Whether a path is one of the real user's things, **in a build for tests:** there nothing of theirs is opened or listed, whatever a
-/// made-up workspace names and wherever a link leads. If nobody can tell who that is, everything is.
-fn is_real(path: &Path) -> bool {
-    static KNOWN: LazyLock<Option<(PathBuf, [PathBuf; 2])>> = LazyLock::new(|| {
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
-        Some((real(&places::account()?.home), [real(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))), real(&std::env::temp_dir())]))
-    });
-    cfg!(debug_assertions) && KNOWN.as_ref().is_none_or(|(home, made_up)| is_theirs(path, home, made_up))
+fn safe(path: &Path) {
+    assert!(!is_real(path), "a test was handed a path outside its temporary folders");
 }
 
-/// Whether it is below their home, but not where tests make theirs up. (As it is written comes first: then it isn't even looked at.)
-fn is_theirs(path: &Path, home: &Path, made_up: &[PathBuf]) -> bool {
-    let is = |path: &Path| path.starts_with(home) && !made_up.iter().any(|top| path.starts_with(top));
-    is(path) || path.canonicalize().is_ok_and(|real| is(&real))
+/// Tests only use temporary folders. Reject everything else *before* even looking up the user's home.
+/// Walk links one at a time: canonicalizing the whole path would visit their targets, and a missing
+/// final component could hide that a parent leads outside the test.
+fn is_real(path: &Path) -> bool {
+    if !cfg!(any(test, debug_assertions)) {
+        return false;
+    }
+    static TEMP: LazyLock<[PathBuf; 3]> = LazyLock::new(|| {
+        let temp = std::env::temp_dir();
+        [temp.canonicalize().expect("temporary folder"), temp, Path::new("/tmp").canonicalize().expect("short socket folder")]
+    });
+    outside(path, &TEMP[..], 0)
+}
+
+fn outside(path: &Path, roots: &[PathBuf], depth: u8) -> bool {
+    let Some(root) = roots.iter().find(|root| path.starts_with(root)) else { return true };
+    if depth > 40 || path == root || root.parent().is_none() {
+        return true;
+    }
+    let mut at = root.clone();
+    let mut rest = path.strip_prefix(root).unwrap().components();
+    while let Some(part) = rest.next() {
+        if part == std::path::Component::ParentDir {
+            if at == *root {
+                return true;
+            }
+            at.pop();
+        } else {
+            at.push(part);
+            if let Ok(to) = at.read_link() {
+                return outside(&at.parent().unwrap().join(to).join(rest.as_path()), roots, depth + 1);
+            }
+        }
+    }
+    at == *root
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn places(home: &Path, data: &Path, run: &Path, processes: &[(i32, u64)]) -> Places {
-        Places { home: home.into(), folders: Folders { data: data.into(), run: run.into() }, processes: processes.into(), scratch: "/nowhere/copies".into() }
-    }
-
     #[test]
-    fn the_real_folders_and_processes_are_known_under_any_name() {
-        let folder = tempfile::tempdir().unwrap();
-        let [own, made_up, link] = ["ada", "ada/tmp/made-up", "link"].map(|name| folder.path().canonicalize().unwrap().join(name));
-        for path in [own.join(".local/share/deckhand"), own.join("Library/Application Support/Deckhand"), made_up.join("data/run")] {
-            std::fs::create_dir_all(path).unwrap();
-        }
-        std::os::unix::fs::symlink(&own, &link).unwrap();
-        let is_theirs = |path: &Path| is_theirs(path, &own, &[own.join("tmp")]);
-        let data = made_up.join("data");
-        let real_one = |home: &Path, data: &Path, run: &Path, processes: &[_]| places(home, data, run, processes).real_one(is_theirs);
-        assert_eq!(real_one(&made_up, &data, &data.join("run"), &[(4242, 7)]), None);
-        assert_eq!(real_one(&own, &data, &data, &[]), Some("the home folder"));
-        assert_eq!(real_one(&link, &data, &data, &[]), Some("the home folder"));
-        assert_eq!(real_one(&made_up, &places::data_folders(&own)[0], &data, &[]), Some("the data folder"));
-        assert_eq!(real_one(&made_up, &places::data_folders(&link)[0], &data, &[]), Some("the data folder"));
-        assert_eq!(real_one(&made_up, &data, &own.join(".local/state/deckhand/run"), &[]), Some("the runtime folder"));
-        assert_eq!(real_one(&made_up, &data, &data, &[(1, 0)]), Some("the processes"));
-        // whatever a made-up workspace names, and wherever a link in a made-up folder leads
-        std::os::unix::fs::symlink(own.join(".local"), data.join("recovery")).unwrap();
-        for (path, is) in [(own.join("work/jobs"), true), (data.join("recovery/share"), true), (own.join("tmp/../.local"), true), (data.join("run"), false), ("/nowhere".into(), false)] {
-            assert_eq!(is_theirs(&path), is, "{}", path.display());
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "the home folder of the user who runs it")]
     fn a_build_for_tests_refuses_the_real_home() {
-        let nowhere = Path::new("/nowhere");
-        Places::new(&places::account().unwrap().home, Folders { data: nowhere.into(), run: nowhere.into() }, vec![], nowhere);
+        // A stand-in outside the allowlist. Never ask the system for the actual account.
+        let home = Path::new("/home/not-a-fixture");
+        let temp = tempfile::tempdir().unwrap();
+        let ok = temp.path();
+        let make = |[home, data, run, scratch]: [&Path; 4], processes| Places::new(home, Folders { data: data.into(), run: run.into() }, processes, scratch);
+        let scratch = ok.join("scratch");
+        make([ok, ok, ok, &scratch], vec![(4242, 7)]);
+        let link = ok.join("link");
+        std::os::unix::fs::symlink(home, &link).unwrap();
+        for path in [
+            home.to_owned(),
+            home.join("Library/Application Support/Deckhand"),
+            home.join(".local/share/deckhand"),
+            home.join(".local/state/deckhand/run"),
+            link.join("missing"),
+            ok.join("../../outside"),
+        ] {
+            for index in 0..4 {
+                let mut names = [ok, ok, ok, &scratch];
+                names[index] = &path;
+                assert!(std::panic::catch_unwind(|| make(names, vec![])).is_err(), "{index}: {}", path.display());
+            }
+        }
+        assert!(std::panic::catch_unwind(|| make([ok, ok, ok, &scratch], vec![(1, 0)])).is_err());
     }
 }
+
+#[cfg(test)]
+mod cut_tests;

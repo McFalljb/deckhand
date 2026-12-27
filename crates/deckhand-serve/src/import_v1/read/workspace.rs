@@ -36,7 +36,16 @@ pub fn aside_at(name: &str) -> Option<i64> {
 
 pub fn aside(data: &Path, home: &Path) -> Found<Vec<Aside>> {
     let Here { it, lost, left } = each(data, |name| aside_at(name).is_some(), |file, at| read(file, home, at))?;
-    let mut it: Vec<_> = it.into_iter().filter_map(|file| Some(Aside { at: aside_at(&file.name)?, written: data.join(&file.name).metadata().and_then(|about| about.modified()).ok(), file })).collect();
+    let mut it: Vec<_> = it
+        .into_iter()
+        .filter_map(|file| {
+            Some(Aside {
+                at: aside_at(&file.name)?,
+                written: (!super::is_real(&data.join(&file.name))).then(|| data.join(&file.name).metadata().and_then(|about| about.modified()).ok()).flatten(),
+                file,
+            })
+        })
+        .collect();
     it.sort_by_key(|aside| aside.at);
     Ok(Here { it, lost, left })
 }

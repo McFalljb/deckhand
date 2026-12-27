@@ -3,7 +3,7 @@
 //!
 //! What a store says isn't judged here. But whatever can't be read is named, and never the same as nothing.
 
-mod database;
+pub(super) mod database;
 mod fields;
 pub mod jobs;
 pub mod ledger;
@@ -128,7 +128,7 @@ fn part_of_main_folder(workspace: &Found<Workspace>, part: &str, instead: Option
         (_, false) => (main, main.join(part)),
         _ => return Err(Not::Missing),
     };
-    if named.is_absolute() && named.is_dir() { Ok(path) } else { Err(says("no folder is there")) }
+    if named.is_absolute() && !is_real(named) && named.is_dir() { Ok(path) } else { Err(says("no folder is there")) }
 }
 
 // ---- what can't be read
@@ -212,7 +212,9 @@ fn bytes(path: &Path, links: Links, most: usize) -> Result<Vec<u8>, Not> {
     bytes_while(path, links, most, || {})
 }
 fn bytes_while(path: &Path, links: Links, most: usize, meanwhile: impl FnOnce()) -> Result<Vec<u8>, Not> {
-    assert!(!is_real(path), "a build for tests may open nothing of the user who runs it");
+    if is_real(path) {
+        return Err(Not::Readable("outside the test folder".into()));
+    }
     let mut file = read::open(path, links, Of::Deckhand).map_err(|why| not(path, why))?;
     let stamp = file.stamp();
     meanwhile();
@@ -286,7 +288,7 @@ fn each<T>(folder: &Path, is_one: impl Fn(&str) -> bool, one: impl Fn(&Path, &mu
 /// The folders in one.
 fn each_folder<T>(folder: &Path, one: impl Fn(&Path, &mut At) -> Result<T, Not>) -> Found<Vec<Entry<T>>> {
     // (one that can't be looked at is no file)
-    each(folder, |name| folder.join(name).metadata().map_or(true, |about| about.is_dir()), one)
+    each(folder, |name| is_real(&folder.join(name)) || folder.join(name).metadata().map_or(true, |about| about.is_dir()), one)
 }
 
 /// [`each`] of a folder that is v1's own. Every other name in it is in `left`.
@@ -321,7 +323,9 @@ fn own(folder: &Path) -> Result<(), Not> {
 /// The names in a folder, in order.
 fn folder_names(folder: &Path, at: &mut At) -> Result<Vec<String>, Not> {
     const MOST: usize = 100_000;
-    assert!(!is_real(folder), "a build for tests may list nothing of the user who runs it");
+    if is_real(folder) {
+        return Err(Not::Readable("outside the test folder".into()));
+    }
     let mut names = vec![];
     for entry in std::fs::read_dir(folder).map_err(|why| not(folder, why.into()))? {
         if names.len() == MOST {

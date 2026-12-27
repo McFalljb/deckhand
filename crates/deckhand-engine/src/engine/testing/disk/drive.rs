@@ -116,6 +116,9 @@ impl Drive for Disk {
         let is = tree.thing(node, &real);
         Ok((real, is))
     }
+    fn writable(&mut self, path: &Path) -> bool {
+        self.looks().is_ok_and(|tree| tree.walk(path, true, false).is_ok_and(|(_, node)| tree.may(node, WRITE).is_ok()))
+    }
     fn about(&mut self, within: &Folder, name: &OsStr) -> Result<Thing, Errno> {
         let tree = self.looks()?;
         let (name, node) = tree.child(within.node, name, false)?;

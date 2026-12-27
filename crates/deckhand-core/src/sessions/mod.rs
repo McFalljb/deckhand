@@ -351,10 +351,17 @@ impl Domain for Sessions {
         start::hear(cx, news);
         children::hear(cx, news);
         again::hear(cx, news);
-        if let Some(launch::News::Failed { owner: launch::Owner::Tab(tab), child, .. }) = news.of()
-            && cx.model[Sessions].tab(*tab).is_ok_and(|row| row.kind == Kind::Shell && row.child() == Some(*child))
+        // A new holder has no terminal left to report Exited for a shell from the previous one.
+        let ended = match news.of() {
+            Some(launch::News::Failed { owner: launch::Owner::Tab(tab), child, .. }) => Some((*tab, *child, None)),
+            Some(launch::News::Over { owner: launch::Owner::Tab(tab), child, exit }) => Some((*tab, *child, *exit)),
+            _ => None,
+        };
+        if let Some((tab, child, exit)) = ended
+            && cx.model[Sessions].tab(tab).is_ok_and(|row| row.kind == Kind::Shell && row.child() == Some(child))
         {
-            cx.model[Sessions].exits.insert(*tab, None);
+            cx.model[Sessions].exits.insert(tab, exit);
+            close::program_ended(cx, tab, &exit);
         }
         if let Some(terminal::News::Exited { child, exit }) = news.of() {
             let sessions = &mut cx.model[Sessions];

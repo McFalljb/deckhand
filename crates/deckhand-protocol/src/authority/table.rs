@@ -201,7 +201,7 @@ pub const fn of(command: CommandName) -> Row {
         // Settings and Deckhand itself
         SettingSet => workspace(Workspace, Setting).lasting().plugin(Display),
         PolicySet | StandingApprovalAdd | StandingApprovalRevoke | TokenCopyControl => trust_root(HERE),
-        SetupOpen => user(ALL),
+        SetupOpen => user(HERE),
         SetupRefreshShellEnv => deckhand(OWNER, Workspace, Deckhand),
         CommandName::Quit => workspace(Workspace, Deckhand).act(Act::Quit),
         UpdateCheck | UpdateSkip | UpdateLater | UpdateDownload => user(ALL),

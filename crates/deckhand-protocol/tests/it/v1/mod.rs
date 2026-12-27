@@ -413,6 +413,7 @@ const NOBODYS_NOTES: &str =
     "A plugin, a script without an agent's token, an agent of another machine, a run that has ended | Nothing, unless the matrix gives it memory, and then notes and skills for everyone | Nothing |";
 const AT_THE_WINDOW: &str = "It can neither pin a note nor undo a change: that takes this machine's window | + The window's Memory page has all of this, plus undo through the ledger, pin, lock, move to another owner, and *rebuild index*.";
 const BEYOND_AUTHOR: &str = "So creating or changing one asks the user, except on `Free` (D19).";
+const SETUP: &str = "Only this machine's window can open or dismiss Setup (`setup.open`) or see the installer terminal, which can show local paths and password prompts.";
 pub const TO_BE_DECIDED: &str = "to be decided";
 pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     // ---- more, for others than the user
@@ -534,6 +535,9 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("part", &[Atlas], "@linked_projects..paired_machines", "doc.save", "§3.7: doc_save asked it outside its own folders, and the older save_file didn't"),
     ("part", &[Job], "@linked_projects..all_local", "doc.save", "the same"),
     // ---- less
+    ("less", &[Browser], "", "setup.open", SETUP),
+    ("less", &[Elsewhere], "@local", "setup.open", SETUP),
+    ("less", &[Here], "@paired_machines", "setup.open", SETUP),
     ("less", &[Atlas], "@local", "service.save", TRUST_ROOT),
     ("less", &[Browser], "", "update.install", TRUST_ROOT),
     ("less", &[Elsewhere], "@local", "update.install", TRUST_ROOT),

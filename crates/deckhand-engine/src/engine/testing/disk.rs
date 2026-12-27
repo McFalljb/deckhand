@@ -163,6 +163,12 @@ impl Disk {
         let node = tree.there(path.as_ref());
         tree.node(node).about.mode = mode;
     }
+    /// Neither the user nor their group owns this, so only the last three permission bits apply.
+    pub fn not_ours(&self, path: impl AsRef<Path>) {
+        let tree = &mut *self.tree.borrow_mut();
+        let node = tree.there(path.as_ref());
+        tree.node(node).owned = false;
+    }
     /// From now on so many bytes fit, and each name takes one, too.
     pub fn has_room(&self, bytes: Option<u64>) {
         self.tree.borrow_mut().room = bytes;

@@ -150,6 +150,61 @@ fn finish_checks_both_before_making_either_and_keeps_them_together() {
 }
 
 #[test]
+fn a_non_owned_npm_prefix_is_copy_only() {
+    let (mut desk, mut user, disk, click) = checklist(true);
+    let prefix = "/home/ada/lib/node_modules";
+    disk.mode(prefix, 0o755);
+    disk.not_ours(prefix);
+    desk.does(looks_anew);
+    goes_on(&mut desk);
+    desk.hears(&mut user);
+    let offer = user.views.views().start.as_ref().unwrap().everywhere[0].install.clone().unwrap();
+    assert!(!offer.runs_here && !offer.command.as_str().is_empty());
+    assert_eq!(ask(&mut desk, &mut user, click), Heard::Refused(ErrorCode::Stale));
+}
+
+#[test]
+fn setup_is_offered_only_to_the_local_window() {
+    use deckhand_protocol::{command::CommandName, version::OrNew};
+    let mut desk = desk();
+    for (mut caller, local) in [(desk.window(), true), (desk.browser(), false), (desk.pairs(crate::engine::testing::a_machine()).unwrap(), false)] {
+        desk.watch(&mut caller, &[ViewName::Actions]);
+        assert_eq!(caller.views.views().actions.as_ref().unwrap().can.contains(&OrNew::Known(CommandName::SetupOpen)), local);
+    }
+}
+
+#[test]
+fn folders_cannot_contain_an_account() {
+    let mut desk = desk();
+    let mut user = desk.window();
+    let disk = desk.there.0.borrow().files.clone();
+    disk.folder("/w/root/private");
+    disk.link("/w/alias", "/w");
+    desk.does(|cx| workspace::holds(cx, [(workspace::Held::Account, place("/w/root/private")), (workspace::Held::Chats, place("/home/ada/Chats"))]));
+    for folder in [FolderKind::Main, FolderKind::Atlas, FolderKind::Jobs, FolderKind::Chats] {
+        for path in ["/w/root", "/w/alias/root"] {
+            let set = FolderSet { folder, path: Some(path.parse().unwrap()), create: Some(false), also: None, finish: None };
+            assert_eq!(ask(&mut desk, &mut user, set), Heard::Refused(ErrorCode::NoAccess));
+        }
+    }
+    assert!(disk.thing("/w/root/jobs").is_none());
+    assert_eq!(workspace::chats(desk.model()), Some(&place("/home/ada/Chats")));
+}
+
+#[test]
+fn chats_without_creation_refuse_even_a_dangling_link() {
+    let mut desk = desk();
+    let mut user = desk.window();
+    let disk = desk.there.0.borrow().files.clone();
+    disk.folder("/w/private");
+    desk.does(|cx| workspace::holds(cx, [(workspace::Held::Account, place("/w/private")), (workspace::Held::Chats, place("/home/ada/Chats"))]));
+    disk.link("/w/link", "/w/private/chats");
+    let set = FolderSet { folder: FolderKind::Chats, path: Some("/w/link".parse().unwrap()), create: Some(false), also: None, finish: None };
+    assert_eq!(ask(&mut desk, &mut user, set), Heard::Refused(ErrorCode::WrongKind));
+    assert_eq!(workspace::chats(desk.model()), Some(&place("/home/ada/Chats")));
+}
+
+#[test]
 fn an_unmanaged_copy_or_unusable_manager_means_copy_only() {
     let (mut desk, mut user, disk, click) = checklist(true);
     for target in ["/nix/store/scripted/bin/scripted", "/w/mise/installs/scripted/1/bin/scripted", "/w/.yarn/bin/scripted", "/odd/scripted", COPY, COPY] {

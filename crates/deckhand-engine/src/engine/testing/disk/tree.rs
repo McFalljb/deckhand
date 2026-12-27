@@ -51,6 +51,7 @@ pub(super) struct Tree {
 }
 pub(super) struct Node {
     pub about: Thing,
+    pub owned: bool,
     pub holds: Holds,
 }
 /// Which Trash there is: `deckhand_files::acts::Bin`. Its folders are made when something goes there.
@@ -88,7 +89,7 @@ impl Tree {
     pub fn new() -> Self {
         let id = Id { dev: 1, ino: ROOT, born: 0 };
         let about = Thing { id, kind: Kind::Folder, size: 0, written: 0, mode: 0o755, names: 1, link: None, is_mount: true, sign_in: SignIn::No };
-        let nodes = [(ROOT, Node { about, holds: Holds::folder() })].into();
+        let nodes = [(ROOT, Node { about, owned: true, holds: Holds::folder() })].into();
         Self {
             nodes,
             last: ROOT,
@@ -127,6 +128,7 @@ impl Tree {
     }
     pub fn may(&self, node: u64, what: u32) -> Result<(), Errno> {
         let Thing { mode, kind, .. } = self.nodes[&node].about;
+        let what = if self.nodes[&node].owned { what } else { what >> 6 };
         if kind == Kind::Other || mode & what == what { Ok(()) } else { Err(Errno::ACCESS) }
     }
 
@@ -268,7 +270,7 @@ impl Tree {
         };
         let id = Id { dev: self.nodes[&folder].about.id.dev, ino, born: now };
         let about = Thing { id, kind, size: 0, written: now, mode, names: 1, link, is_mount: false, sign_in: SignIn::No };
-        self.nodes.insert(ino, Node { about, holds });
+        self.nodes.insert(ino, Node { about, owned: true, holds });
         self.names_of(folder).insert(name, ino);
         self.changes(folder);
         if matches!(kind, Kind::File | Kind::Folder) {

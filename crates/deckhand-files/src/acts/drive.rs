@@ -18,6 +18,8 @@ pub trait Drive {
     fn enter(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Self::Folder, Errno>;
     /// Where a path leads, and the thing there. Links are followed.
     fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno>;
+    /// Whether the effective user can write here now. A hint, never permission for a later write.
+    fn writable(&mut self, path: &Path) -> bool;
     fn about(&mut self, within: &Self::Folder, name: &OsStr) -> Result<Thing, Errno>;
     /// The first `most` names in a folder, in the order of their bytes, and whether there are more.
     fn names(&mut self, folder: &Self::Folder, most: usize) -> Result<(Vec<OsString>, bool), Errno> {

@@ -76,7 +76,7 @@ fn instruction(update: bool, what: &str) -> Plan {
     Plan { command: Line::cleaned(what), update, argv: vec![], checks: vec![], writable: vec![], absent: vec![] }
 }
 fn writable(files: &mut dyn Files, at: &Place) -> bool {
-    files.at(at, Last::Followed).is_ok_and(|found| found.real == *at && found.is.is_some_and(|it| it.kind == Kind::Folder && it.mode & 0o222 != 0))
+    files.at(at, Last::Followed).is_ok_and(|found| found.real == *at && found.is.is_some_and(|it| it.kind == Kind::Folder)) && files.writable(at)
 }
 
 /// An unknown layout is never an invitation to install a second copy. The manager must be the one beside this copy.

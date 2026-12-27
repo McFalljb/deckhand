@@ -135,8 +135,9 @@ impl Work for Prepare {
             if !self.changed.contains_key(&kind) && !(default && self.changed.contains_key(&Main)) {
                 continue;
             }
-            let found = files.at(&path, Last::Followed)?;
-            if self.accounts.iter().any(|account| account.way_to(&path).is_some() || account.way_to(&found.real).is_some()) {
+            // The last name must be a folder itself, not even a dangling link mistaken for a missing folder.
+            let found = files.at(&path, Last::Itself)?;
+            if self.accounts.iter().any(|account| [&path, &found.real].into_iter().any(|at| account.way_to(at).is_some() || at.way_to(account).is_some())) {
                 return Err(Refusal::new(ErrorCode::NoAccess, "Choose a folder outside the agent's account."));
             }
             if files.is_secret(&path) || files.is_secret(&found.real) {

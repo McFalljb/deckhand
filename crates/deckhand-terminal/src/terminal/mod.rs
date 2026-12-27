@@ -327,7 +327,7 @@ fn tell_end(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRecord) {
     }
 }
 
-/// The tab shows this child's terminal from now on, or none any more. `only_here`: nobody types there or decides its size but in
+/// The tab shows this child's terminal from now on, or none any more. `only_here`: nobody sees it or types there but in
 /// this machine's own window, as in a setup, which installs programs here and asks for passwords.
 pub fn shows(cx: &mut Cx<'_>, tab: TabId, child: Option<ChildKey>, only_here: bool) {
     // (a request can do this, and still be refused. So whoever looks is told in the next turn: `goes_on`)

@@ -8,7 +8,7 @@ use crate::engine::io::{
 use deckhand_protocol::caller::Caller;
 use std::{collections::BTreeSet, time::Duration};
 
-pub(super) const BUNDLED: [(&str, &str); 4] = [
+pub(in crate::library) const BUNDLED: [(&str, &str); 4] = [
     ("delegate", include_str!("../../../../../../integrations/pi/prompts/delegate.md")),
     ("research", include_str!("../../../../../../integrations/pi/prompts/research.md")),
     ("review", include_str!("../../../../../../integrations/pi/prompts/review.md")),

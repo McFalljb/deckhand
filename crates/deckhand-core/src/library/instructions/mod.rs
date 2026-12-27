@@ -20,9 +20,79 @@ use deckhand_protocol::{
     text::{HarnessId, Line, Sha256, Text},
     which::{ForOneHarness, OrAll},
 };
-pub(super) use plan::{Preview, check};
+pub(super) use plan::{Preview, SessionInstructions, check};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256 as Digest};
+
+/// Ordered instruction file sources for one specific `(harness, account, project_folder)` launch.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::library) struct SessionSources {
+    pub layers: Vec<(LayerKind, Place)>,
+    pub modes: Place,
+    pub harness_file: Place,
+    pub managed_paths: Vec<Place>,
+    pub native_paths: Vec<Place>,
+    pub project_root: Option<Place>,
+}
+/// Build instruction sources strictly for one session's harness, account dirs and verified project folder.
+pub(in crate::library) fn session_sources_for(inst_dir: &Place, h: &HarnessId, project_folder: Option<&Place>, own_dirs: &[Place]) -> Result<SessionSources, Refusal> {
+    let h = harness(h.as_str())?;
+    let mut layers = vec![];
+    // Native user-level instruction files for THIS harness and THIS account ONLY.
+    for dir in own_dirs {
+        let names: &[&str] = match key(&h) {
+            "claude" => &["CLAUDE.md"],
+            "codex" => &["AGENTS.md", "AGENTS.override.md"],
+            "agy" => &["AGENTS.md", "GEMINI.md"],
+            "copilot" => &["copilot-instructions.md"],
+            _ => &["AGENTS.md"],
+        };
+        for name in names {
+            layers.push((LayerKind::Native, inside(dir, name)?));
+        }
+    }
+    let shared_file = inside(inst_dir, "AGENTS.md")?;
+    let shared = (LayerKind::Shared, shared_file);
+    let reads_project = matches!(key(&h), "pi" | "codex");
+    if let Some(root) = project_folder {
+        let names: &[&str] = match key(&h) {
+            "claude" => &["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"],
+            "codex" => &["AGENTS.override.md"],
+            "agy" => &["GEMINI.md"],
+            "copilot" => &[".github/copilot-instructions.md"],
+            _ => &[],
+        };
+        for name in names {
+            layers.push((LayerKind::Native, inside(root, name)?));
+        }
+        let local = (LayerKind::Project, inside(root, "AGENTS.md")?);
+        layers.extend(if reads_project { [local, shared] } else { [shared, local] });
+    } else {
+        layers.push(shared);
+    }
+    let h_name = match key(&h) {
+        "claude" => "CLAUDE.md".into(),
+        name => format!("{name}.md"),
+    };
+    let harness_file = inside(inst_dir, &h_name)?;
+    layers.push((LayerKind::Harness, harness_file.clone()));
+    let modes = inside(inst_dir, "overrides.json")?;
+    let mut managed_paths = vec![modes.clone()];
+    let mut native_paths = vec![];
+    for (kind, at) in &layers {
+        if matches!(*kind, LayerKind::Native | LayerKind::Project) {
+            native_paths.push(at.clone());
+        } else {
+            managed_paths.push(at.clone());
+        }
+    }
+    Ok(SessionSources { layers, modes, harness_file, managed_paths, native_paths, project_root: project_folder.cloned() })
+}
+/// Resolve a session's managed instructions from the already-read checked `Documents`.
+pub(in crate::library) fn resolve_session(sources: &SessionSources, docs: &Documents, h: &HarnessId) -> Result<SessionInstructions, Refusal> {
+    let m = mode(&docs[&sources.modes], h, &docs[&sources.harness_file].text)?;
+    Ok(plan::resolve_layers(h, m, &sources.layers, docs))
+}
 
 const HARNESSES: [&str; 5] = ["pi", "claude", "codex", "antigravity", "copilot"];
 fn harness(name: &str) -> Result<HarnessId, Refusal> {

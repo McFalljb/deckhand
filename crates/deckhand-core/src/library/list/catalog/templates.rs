@@ -190,7 +190,7 @@ impl Setup {
                 let set = choice_in_template.set;
                 let why_not = match rows.iter().find(|r| r.tool == *tool) {
                     None => Some(line("Tool not found")),
-                    Some(r) if r.locked || !r.managed || r.state != ToolState::Configured => r.reason.clone(),
+                    Some(r) if r.locked || !r.managed || matches!(r.state, ToolState::Unavailable | ToolState::ManagedElsewhere) => r.reason.clone(),
                     _ => None,
                 };
                 if why_not.is_some() {

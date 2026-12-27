@@ -14,6 +14,7 @@
 //! | `profile` | the starting points and changes to the user's and projects' profiles |
 //! | `list` | what somebody is told: first what is theirs at all, then all else |
 //! | `skill` | a skill's life (`write`), trust in companion files (`trust`), and per-chat use counts (`uses`) |
+//! | `give` | per-session delivery: one `Given` per launch, five pure exporters, verified staging and agent-reported `Loaded` |
 //!
 //! **What others use** is in this file.
 //! - **Whoever keeps the main folder and the accounts** says where all of it is: [`reads_from`], again whenever that changes.
@@ -23,6 +24,7 @@
 //! - **Whoever writes a file of the library's** says so: [`changed`].
 
 mod document;
+mod give;
 #[cfg_attr(not(test), expect(dead_code, reason = "whoever changes a profile (C4) writes with it"))]
 mod head;
 mod instructions;
@@ -37,18 +39,24 @@ mod skill;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
+    activity::ActivityState,
     command::library::ProfileFields,
     error::{ErrorCode, Refusal},
-    id::{ProjectId, SkillId},
+    id::{AgentId, ProjectId, SkillId},
     text::{HarnessId, Line, Wall},
 };
 
 use crate::{
-    activity::Account,
+    activity::{self, Account},
     engine::{Cx, Now, UnitNo, command::stubs},
     ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     workspace,
+};
+pub use give::{
+    ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
+    LiveMount, LoadedReport, Omission, ProfileOrigin, StageGive, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, export_given, forget_session, gather_for_launch, note_loaded, pin_delivery,
+    preview_profile_export, resolve_given, stage_for_launch,
 };
 pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};
@@ -73,6 +81,10 @@ state! {
         skill_uses: Kept<SkillId, skill::Uses> = "skill_uses",
         /// Bounded `(chat, skill)` deduplication rows so each skill counts at most once per chat.
         skill_seen_chats: Kept<(String, SkillId), Wall> = "skill_seen_chats",
+        /// Active staged mounts pinned by live sessions so GC never removes an in-use folder.
+        live_mounts: Live<AgentId, give::LiveMount>,
+        /// Verified agent reports matching a live mount's exact digest (`ToolState::Loaded`).
+        loaded_reports: Live<AgentId, give::LoadedReport>,
     }
 }
 /// Where the library is.
@@ -137,6 +149,12 @@ impl Domain for Library {
             Some(workspace::News::Stands { .. }) => scan::stand_otherwise(cx),
             _ => {}
         }
+        match news.of::<activity::News>() {
+            Some(activity::News::Gone(agent)) | Some(activity::News::Changed { agent, to: ActivityState::Exited(_), .. }) => {
+                give::forget_session(cx, *agent);
+            }
+            _ => {}
+        }
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
         scan::next(model)
@@ -148,6 +166,7 @@ impl Domain for Library {
         scan::check(model);
         skill::check(model);
         instructions::check(model);
+        give::check(model);
     }
 }
 

@@ -288,6 +288,63 @@ impl<'a> Head<'a> {
         }
         out + block.fence + block.body
     }
+    /// Clean harness-facing skill export: `name`, `description`, and — ONLY for user-owned skills (`keep_extra`) —
+    /// non-Deckhand extra frontmatter entries verbatim, stripping all Deckhand-internal fields.
+    /// Agent-authored skills (`keep_extra == false`) NEVER export extra frontmatter such as `hooks` or `allowed-tools`.
+    /// (v1: `skills.odin:439-461`)
+    pub fn export_skill_markdown(&self, slug: &str, description: &str, keep_extra: bool) -> String {
+        const INTERNAL: [Field; 12] = [
+            Field::NAME,
+            Field::DESCRIPTION,
+            Field::VERSION,
+            Field::STATUS,
+            Field::CREATED_BY,
+            Field::LOCKED,
+            Field::PINNED,
+            Field::EVIDENCE,
+            Field::ATLAS_MAY_CHANGE,
+            Field::SCOPE_FOLDERS,
+            Field::SCOPE_HARNESSES,
+            Field::SCOPE_MODELS,
+        ];
+        let mut out = format!("---\nname: {slug}\n");
+        let desc = Value::Text(description.to_owned());
+        for line in desc.written("description", "") {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if keep_extra && let Some(block) = &self.block {
+            for entry in &block.entries {
+                if INTERNAL.iter().any(|field| field.is(&entry.key)) || entry.key.starts_with("scope_") {
+                    continue;
+                }
+                for at in entry.lines.clone() {
+                    let line = block.plain[at];
+                    if !line.trim().is_empty() {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        out.push_str("---\n\n");
+        let body = self.body().trim();
+        if !body.is_empty() {
+            out.push_str(body);
+            out.push('\n');
+        }
+        out
+    }
+    /// Harness-specific optional profile fields (`isolation`, `permissionMode`) parsed strictly from known scalar lines.
+    /// (v1: `subagent_export.odin:236-292`)
+    pub fn profile_extra_fields(&self) -> (Option<String>, Option<String>) {
+        const ISOLATION: Field = Field(&["isolation"]);
+        const PERMISSION_MODE: Field = Field(&["permissionMode", "permission_mode"]);
+        const ALLOWED_MODES: [&str; 6] = ["default", "acceptEdits", "dontAsk", "bypassPermissions", "plan", "auto"];
+        let isolation = self.one_line(ISOLATION).ok().flatten().map(|raw| raw.trim().to_ascii_lowercase()).filter(|val| is_name(val));
+        let permission_mode = self.one_line(PERMISSION_MODE).ok().flatten().map(|raw| raw.trim().to_owned()).filter(|val| ALLOWED_MODES.contains(&val.as_str()));
+        (isolation, permission_mode)
+    }
 }
 
 impl<'a> Block<'a> {

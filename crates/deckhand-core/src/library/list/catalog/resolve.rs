@@ -1,24 +1,26 @@
 //! Restrict the sources before deduplication. Even an explanation must not reveal another project.
 use super::*;
 use deckhand_protocol::command::agents::Applies;
+use sha2::Digest as _;
 use std::collections::BTreeMap;
 
-struct Definition {
-    id: Line,
-    name: Line,
-    kind: &'static str,
-    owner: Line,
-    project: Option<ProjectId>,
-    harnesses: Vec<HarnessId>,
-    version: Option<Line>,
-    origin: Option<Line>,
-    locked: bool,
-    external: bool,
-    restricted: Option<&'static str>,
-    withheld: u32,
+/// One tool definition before rule resolution, shared by `LibraryTools` and `give` (`Given`).
+pub(in crate::library) struct ToolDef {
+    pub id: Line,
+    pub name: Line,
+    pub kind: &'static str,
+    pub owner: Line,
+    pub project: Option<ProjectId>,
+    pub harnesses: Vec<HarnessId>,
+    pub version: Option<Line>,
+    pub origin: Option<Line>,
+    pub locked: bool,
+    pub external: bool,
+    pub restricted: Option<&'static str>,
+    pub withheld: u32,
 }
-impl Definition {
-    fn new(prefix: &str, name: &str, kind: &'static str, owner: &str) -> Self {
+impl ToolDef {
+    pub fn new(prefix: &str, name: &str, kind: &'static str, owner: &str) -> Self {
         Self {
             id: line(&format!("{prefix}:{name}")),
             name: line(name),
@@ -34,65 +36,80 @@ impl Definition {
             withheld: 0,
         }
     }
-    fn resolve(self, setup: &Setup, who: &For, place: &ToolPlace) -> ToolRow {
-        let c = &setup.catalog;
-        let everywhere = choice(&c.choices, &DEFAULT, &self.id);
-        let local = if *place == DEFAULT { Inherited::Inherit } else { choice(&c.choices, place, &self.id) };
-        let assigned = choice(&c.assigned, place, &self.id);
-        let here = if local == Inherited::Inherit { assigned } else { local };
-        let mut steps = vec![];
-        let mut step = |name: &str, outcome: &str| steps.push(ToolStep { step: line(name), outcome: line(outcome) });
-        step("definition", if self.project.is_some() { "project" } else { "global" });
-        if self.withheld > 0 {
-            step("scope", &format!("{} other projects or folders", self.withheld));
-        }
-        let supported = self.harnesses.is_empty() || who.harnesses.is_empty() || self.harnesses.iter().any(|h| who.harnesses.contains(h));
-        let (why, on, reason) = if !supported {
-            (ToolRule::Unsupported, false, "Not supported by this harness")
-        } else if self.external {
-            (ToolRule::External, false, "Managed by the harness")
-        } else if let Some(why) = self.restricted {
-            (ToolRule::Restricted, false, why)
-        } else {
-            step("restriction", "none");
-            if self.locked {
-                (ToolRule::Lock, everywhere != Inherited::Off, "Locked to the default")
-            } else if local != Inherited::Inherit {
-                (ToolRule::Project, local == Inherited::On, "Local choice")
-            } else if assigned != Inherited::Inherit {
-                (ToolRule::Template, assigned == Inherited::On, "Template choice")
-            } else {
-                (ToolRule::Global, everywhere != Inherited::Off, "Library default")
-            }
-        };
-        step("decision", reason);
-        let state = match why {
-            ToolRule::External => ToolState::ManagedElsewhere,
-            ToolRule::Restricted | ToolRule::Unsupported => ToolState::Unavailable,
-            _ => ToolState::Configured,
-        };
-        ToolRow {
-            tool: self.id,
-            name: self.name,
-            kind: line(self.kind),
-            on,
-            managed: !self.external,
-            locked: self.locked,
-            state,
-            everywhere,
-            here,
-            applies: if state == ToolState::Configured { Applies::NextStart } else { Applies::Never },
-            owner: Some(self.owner),
-            origin: self.origin,
-            version: self.version,
-            harnesses: (!self.harnesses.is_empty()).then_some(self.harnesses),
-            why: Some(why),
-            reason: Some(line(reason)),
-            next_step: None,
-            project: self.project,
-            steps: Some(steps),
-        }
+}
+/// The single pure rule resolver: Missing -> Unsupported -> External -> Restricted -> Lock -> Project -> Template -> Global.
+pub(in crate::library) fn resolve_tool(c: &Catalog, def: ToolDef, who: &For, place: &ToolPlace) -> ToolRow {
+    let everywhere = choice(&c.choices, &DEFAULT, &def.id);
+    let local = if *place == DEFAULT { Inherited::Inherit } else { choice(&c.choices, place, &def.id) };
+    let assigned = choice(&c.assigned, place, &def.id);
+    let here = if local == Inherited::Inherit { assigned } else { local };
+    let mut steps = vec![];
+    let mut step = |name: &str, outcome: &str| steps.push(ToolStep { step: line(name), outcome: line(outcome) });
+    step("definition", if def.project.is_some() { "project" } else { "global" });
+    if def.withheld > 0 {
+        step("scope", &format!("{} other projects or folders", def.withheld));
     }
+    let supported = def.harnesses.is_empty() || who.harnesses.is_empty() || def.harnesses.iter().any(|h| who.harnesses.contains(h));
+    let (why, on, reason) = if !supported {
+        (ToolRule::Unsupported, false, "Not supported by this harness")
+    } else if def.external {
+        (ToolRule::External, false, "Managed by the harness")
+    } else if let Some(why) = def.restricted {
+        (ToolRule::Restricted, false, why)
+    } else {
+        step("restriction", "none");
+        if def.locked {
+            (ToolRule::Lock, everywhere != Inherited::Off, "Locked to the default")
+        } else if local != Inherited::Inherit {
+            (ToolRule::Project, local == Inherited::On, "Local choice")
+        } else if assigned != Inherited::Inherit {
+            (ToolRule::Template, assigned == Inherited::On, "Template choice")
+        } else {
+            (ToolRule::Global, everywhere != Inherited::Off, "Library default")
+        }
+    };
+    step("decision", reason);
+    let state = match why {
+        ToolRule::External => ToolState::ManagedElsewhere,
+        ToolRule::Restricted | ToolRule::Unsupported => ToolState::Unavailable,
+        _ => ToolState::Configured,
+    };
+    ToolRow {
+        tool: def.id,
+        name: def.name,
+        kind: line(def.kind),
+        on,
+        managed: !def.external,
+        locked: def.locked,
+        state,
+        everywhere,
+        here,
+        applies: if state == ToolState::Configured { Applies::NextStart } else { Applies::Never },
+        owner: Some(def.owner),
+        origin: def.origin,
+        version: def.version,
+        harnesses: (!def.harnesses.is_empty()).then_some(def.harnesses),
+        why: Some(why),
+        reason: Some(line(reason)),
+        next_step: None,
+        project: def.project,
+        steps: Some(steps),
+    }
+}
+/// Deterministic digest over active tool selections and managed-only policy, shared by `LibraryTools` and `Given`.
+pub(in crate::library) fn selection_digest(rows: &[ToolRow], managed_only: &ManagedOnly, harness: Option<&HarnessId>) -> Sha256 {
+    const DOMAIN: &[u8] = b"deckhand-library-selection-v2\0";
+    let mut active: Vec<&str> = rows.iter().filter(|r| r.on).map(|r| r.tool.as_str()).collect();
+    active.sort_unstable();
+    let mut h = sha2::Sha256::new();
+    h.update(DOMAIN);
+    for id in active {
+        h.update((id.len() as u64).to_be_bytes());
+        h.update(id.as_bytes());
+    }
+    let tracks_default = harness.is_some_and(|h| matches!(h.as_str(), "pi" | "antigravity"));
+    h.update([u8::from(managed_only.on), u8::from(tracks_default && managed_only.everywhere)]);
+    Sha256(h.finalize().into())
 }
 /// A tab's model, account and harness come from its identity, never the request. Only its execution folder inside its project counts.
 fn reader_for<'a>(cx: &'a Cx<'_>, place: &ToolPlace, execution: Option<&Place>, harness: Option<&HarnessId>, model: Option<&Line>) -> Result<(Reader<'a>, For), Refusal> {
@@ -113,11 +130,11 @@ impl Setup {
         let (reader, who) = reader_for(cx, place, self.execution.as_ref(), harness, model)?;
         let p = project(place);
         let mut rows = BTreeMap::new();
-        let mut add = |d: Definition| {
+        let mut add = |d: ToolDef| {
             if reader.only().is_some() && !d.harnesses.is_empty() && !d.harnesses.iter().any(|h| who.harnesses.contains(h)) {
                 return;
             }
-            let row = d.resolve(self, &who, place);
+            let row = resolve_tool(&self.catalog, d, &who, place);
             rows.insert(row.tool.clone(), row);
         };
         let native = natives(&reader, |own| own.folder() == reader.account && (who.harnesses.is_empty() || who.harnesses.contains(&own.harness)));
@@ -125,7 +142,7 @@ impl Setup {
             if skill.status() == SkillStatus::Archived {
                 continue;
             }
-            let mut d = Definition::new("skill", skill.name, "skills", "user");
+            let mut d = ToolDef::new("skill", skill.name, "skills", "user");
             if let Some(file) = skill.file {
                 d.locked = file.says.locked;
                 d.origin = Some(line(&reader.see.named(&file.at)));
@@ -161,7 +178,7 @@ impl Setup {
             if profile.archived {
                 continue;
             }
-            let mut d = Definition::new(if profile.project.is_some() { "profile:project" } else { "subagent" }, profile.role, "subagents", if profile.is_builtin() { "deckhand" } else { "user" });
+            let mut d = ToolDef::new(if profile.project.is_some() { "profile:project" } else { "subagent" }, profile.role, "subagents", if profile.is_builtin() { "deckhand" } else { "user" });
             d.project = profile.project;
             d.origin = profile.file().map(|f| line(&reader.see.named(&f.at)));
             let root = if d.project.is_some() { reader.place().cloned().map(Root::Project) } else { Some(Root::Instructions) };
@@ -183,12 +200,12 @@ impl Setup {
         }
         for prompt in self.prompts.iter().filter(|it| it.project.is_none() || it.project == p) {
             let mut d = if let Some(h) = &prompt.native {
-                let mut d = Definition::new(&format!("prompt:{h}"), &prompt.name, "prompts", h.as_str());
+                let mut d = ToolDef::new(&format!("prompt:{h}"), &prompt.name, "prompts", h.as_str());
                 d.harnesses.push(h.clone());
                 d.external = true;
                 d
             } else {
-                let mut d = Definition::new("prompt", &prompt.name, "prompts", "user");
+                let mut d = ToolDef::new("prompt", &prompt.name, "prompts", "user");
                 d.harnesses = ["pi", "claude"].into_iter().filter_map(head::harness).collect();
                 d
             };
@@ -206,12 +223,12 @@ impl Setup {
             if self.prompts.iter().any(|it| it.name == name && it.project.is_none() && it.native.is_none()) {
                 continue;
             }
-            let mut d = Definition::new("prompt:pi", name, "prompts", "deckhand");
+            let mut d = ToolDef::new("prompt:pi", name, "prompts", "deckhand");
             d.harnesses.push(head::harness("pi").expect("known"));
             if rows.get(&line(&format!("prompt:{name}"))).is_some_and(|r| r.on) {
                 d.restricted = Some("An active project prompt replaces this one");
             }
-            rows.entry(d.id.clone()).or_insert_with(|| d.resolve(self, &who, place));
+            rows.entry(d.id.clone()).or_insert_with(|| resolve_tool(&self.catalog, d, &who, place));
         }
         Ok(rows.into_values().collect())
     }
@@ -277,7 +294,11 @@ impl Action for LibraryTools {
                 }
             }
         }
-        let (_, who) = reader_for(cx, &places[0], setup.execution.as_ref(), harness.as_ref(), self.model.as_ref())?;
-        Ok(ToolsReply { tools, managed_only: setup.catalog.policy(&places[0], who.harnesses.first()), trace, compare }.into())
+        let (reader, who) = reader_for(cx, &places[0], setup.execution.as_ref(), harness.as_ref(), self.model.as_ref())?;
+        let managed_only = setup.catalog.policy(&places[0], who.harnesses.first());
+        let all_primary = setup.rows(cx, &places[0], harness.as_ref(), self.model.as_ref())?;
+        let digest = selection_digest(&all_primary, &managed_only, who.harnesses.first());
+        super::super::super::give::apply_runtime_state(cx.model, cx.caller, &places[0], who.harnesses.first(), reader.account.as_ref(), digest, &mut tools);
+        Ok(ToolsReply { tools, managed_only, trace, compare }.into())
     }
 }

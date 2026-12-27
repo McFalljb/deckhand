@@ -345,3 +345,214 @@ fn a_failed_receipt_commit_never_authorizes_removing_an_unknown_item() {
     assert_eq!(disk.get(&file).unwrap(), b"mine");
     assert!(list(&mut desk, &mut who)[0].unfinished.is_some());
 }
+
+#[test]
+fn rollback_does_not_claim_an_existing_branch_when_mount_fails() {
+    let mut it = repo();
+    let mut spec = resource("git", Worktree, it.at("w/site").told().as_str());
+    // Git refuses to mount the branch already checked out in the main checkout.
+    spec.branch = Some(Line::cleaned("main"));
+    let mut window = it.desk.window();
+    it.desk.asks(&mut window, create(vec![spec]));
+    it.desk.works("Resolve");
+    yes(&mut it.desk, &mut window);
+    assert!(end::<DockCreate>(&mut it.desk, &mut window).is_err());
+    assert!(list(&mut it.desk, &mut window).is_empty());
+    assert_eq!(it.git("w/site", &["branch", "--show-current"]).trim(), "main");
+}
+
+#[test]
+fn rollback_of_a_fresh_branch_is_relative_to_the_source_not_the_default() {
+    for detached in [false, true] {
+        let mut it = repo();
+        it.git("w/site", &["switch", "-qc", "topic"]);
+        it.put("new", "text");
+        it.commits("ahead");
+        let source = if detached {
+            it.git("w/site", &["switch", "--detach"]);
+            it.git("w/site", &["branch", "-d", "main"]);
+            "w/site"
+        } else {
+            it.git("w/site", &["switch", "main"]);
+            it.git("w/site", &["worktree", "add", "-q", "../topic", "topic"]);
+            "w/topic"
+        };
+        let mut spec = resource("git", Worktree, it.at(source).told().as_str());
+        spec.branch = Some(Line::cleaned("made"));
+        let mut window = it.desk.window();
+        let last = it.at("w/last");
+        std::fs::create_dir(last.path()).unwrap();
+        it.desk.asks(&mut window, create(vec![spec, resource("last", Copy, last.told().as_str())]));
+        it.desk.works("Resolve");
+        yes(&mut it.desk, &mut window);
+        for job in ["Resolve", "Mount", "Mount"] {
+            it.desk.works(job);
+        }
+        assert!(it.git("w/site", &["branch", "--list", "made"]).contains("made"));
+        std::fs::remove_dir(last.path()).unwrap();
+        assert!(end::<DockCreate>(&mut it.desk, &mut window).is_err());
+        assert!(it.git("w/site", &["branch", "--list", "made"]).is_empty());
+        assert!(list(&mut it.desk, &mut window).is_empty());
+    }
+}
+
+#[test]
+fn a_linked_checkout_of_a_bare_repository_can_be_removed() {
+    let mut it = Machine::with_project("w/first", |it| {
+        it.put("a", "base");
+        it.commits("base");
+        it.git("w/site", &["clone", "-q", "--bare", ".", "../bare.git"]);
+        for name in ["first", "second"] {
+            it.git("w/bare.git", &["worktree", "add", "-qb", name, &format!("../{name}")]);
+        }
+    });
+    let command = WorktreeRemove { path: it.at("w/second").told().into(), unsaved: None };
+    take(&mut it, command).unwrap();
+    assert!(!it.at("w/second").path().exists());
+    assert!(it.git("w/bare.git", &["branch", "--list", "second"]).contains("second"));
+}
+
+#[test]
+fn browser_removal_asks_here_once_about_the_checkout_that_will_go() {
+    let mut it = repo();
+    it.git("w/site", &["worktree", "add", "-qb", "topic", "../new"]);
+    it.desk.later(Duration::from_secs(3));
+    it.does(WorktreeList { path: Some(it.at("w/site").told().into()) }).unwrap();
+    let at = it.at("w/new");
+    let mut window = it.desk.window();
+    let mut page = it.desk.browser();
+    it.desk.does(|cx| cx.show_folder(&at));
+    let path = arg(&it.desk.model().engine.handle(&at).unwrap());
+    it.desk.asks(&mut page, WorktreeRemove { path, unsaved: None });
+    it.works();
+    assert!(at.path().exists());
+    assert!(yes(&mut it.desk, &mut window).contains("topic"));
+    end::<WorktreeRemove>(&mut it.desk, &mut page).unwrap();
+    assert!(!at.path().exists());
+}
+
+fn fill_git_workers(desk: &mut Desk, who: &mut Someone) {
+    for n in 0..crate::limits::workers(crate::engine::io::Pool::Git).0 {
+        desk.asks(who, DockCreate { name: Some(Line::cleaned(&format!("Other {n}"))), ..create(vec![resource("one", Copy, "/w/site")]) });
+        desk.works("Resolve");
+    }
+}
+
+#[test]
+fn cancelling_a_queued_or_completed_mount_rolls_back_just_that_operation() {
+    use deckhand_protocol::command::desk::RequestCancel;
+    for adding in [false, true] {
+        for queued in [false, true] {
+            let (mut desk, mut who, disk) = here();
+            disk.put("/w/site/a", "original");
+            let mount = resource("new", Copy, "/w/site");
+            let existing = adding.then(|| run(&mut desk, &mut who, create(vec![resource("old", Copy, "/w/site")])).unwrap().dock);
+            if queued {
+                fill_git_workers(&mut desk, &mut who);
+            }
+            let request =
+                if let Some(dock) = existing { desk.asks(&mut who, DockAddResource { dock, resource: mount }) } else { desk.asks(&mut who, create(vec![mount, resource("last", Copy, "/w/site")])) };
+            desk.works("Resolve");
+            if !adding && !queued {
+                desk.works("Mount");
+            }
+            let root = desk.model().engine.data().inside("docks/repair").unwrap();
+            let mut other = desk.browser();
+            desk.asks(&mut who, RequestCancel { request });
+            if !queued {
+                let slot = *desk.there.0.borrow().jobs.keys().next().unwrap();
+                assert!(desk.works_in(slot, true));
+            }
+            work(&mut desk);
+            let rows = list(&mut desk, &mut other);
+            let row = rows.iter().find(|it| it.name.as_str() == "Repair");
+            assert_eq!(row.is_some(), adding);
+            if let Some(row) = row {
+                assert!(row.unfinished.is_none());
+                assert_eq!(row.resources.len(), 1);
+                assert_eq!(disk.get(root.inside("old/a").unwrap().path()).unwrap(), b"original");
+            }
+            assert_eq!(disk.thing(root.path()).is_some(), adding);
+            assert!(disk.thing(root.inside("new").unwrap().path()).is_none());
+        }
+    }
+}
+
+#[test]
+fn explicit_removal_refuses_a_replacement_without_wedging_the_dock() {
+    let (mut desk, mut who, disk) = here();
+    disk.put("/w/site/a", "original");
+    run(&mut desk, &mut who, create(vec![resource("one", Copy, "/w/site")])).unwrap();
+    let row = list(&mut desk, &mut who).remove(0);
+    let at = row.resources[0].at.as_ref().unwrap().as_str();
+    disk.rename(at, "/kept");
+    disk.put(format!("{at}/a"), "other");
+    desk.asks(&mut who, remove(&row, "one"));
+    yes(&mut desk, &mut who);
+    assert!(end::<DockRemoveResource>(&mut desk, &mut who).is_err());
+    assert_eq!(disk.get(format!("{at}/a")).unwrap(), b"other");
+    assert_eq!(list(&mut desk, &mut who), [row]);
+}
+
+#[test]
+fn explicit_removal_can_remove_an_edited_copy() {
+    let (mut desk, mut who, disk) = here();
+    disk.put("/w/site/a", "original");
+    run(&mut desk, &mut who, create(vec![resource("one", Copy, "/w/site")])).unwrap();
+    let row = list(&mut desk, &mut who).remove(0);
+    let at = row.resources[0].at.as_ref().unwrap().as_str();
+    disk.put(format!("{at}/a"), "edited");
+    desk.asks(&mut who, remove(&row, "one"));
+    yes(&mut desk, &mut who);
+    end::<DockRemoveResource>(&mut desk, &mut who).unwrap();
+    assert!(disk.thing(at).is_none());
+    assert_eq!(disk.get("/w/site/a").unwrap(), b"original");
+    assert!(list(&mut desk, &mut who)[0].resources.is_empty());
+}
+
+#[test]
+fn cancelling_removal_before_it_starts_keeps_the_dock_ready() {
+    use deckhand_protocol::command::desk::RequestCancel;
+    let (mut desk, mut who, disk) = here();
+    disk.put("/w/site/a", "original");
+    run(&mut desk, &mut who, create(vec![resource("one", Copy, "/w/site")])).unwrap();
+    let row = list(&mut desk, &mut who).remove(0);
+    fill_git_workers(&mut desk, &mut who);
+    let request = desk.asks(&mut who, remove(&row, "one"));
+    yes(&mut desk, &mut who);
+    desk.asks(&mut who, RequestCancel { request });
+    work(&mut desk);
+    assert!(list(&mut desk, &mut who).contains(&row));
+    assert!(disk.thing(row.resources[0].at.as_ref().unwrap().as_str()).is_some());
+}
+
+#[test]
+fn running_programs_unsaved_text_and_open_sessions_prevent_both_removals() {
+    let mut it = repo();
+    it.git("w/site", &["worktree", "add", "-qb", "topic", "../new"]);
+    it.desk.later(Duration::from_secs(3));
+    it.does(WorktreeList { path: Some(it.at("w/site").told().into()) }).unwrap();
+    it.does(create(vec![resource("one", Copy, it.at("w/site").told().as_str())])).unwrap();
+    let row = it.does(DockList { query: None }).unwrap().docks.remove(0);
+    let mut window = it.desk.window();
+    let at = it.at("w/new");
+    for (checkout, folder) in [(true, at), (false, place(row.resources[0].at.as_ref().unwrap().as_str()))] {
+        let file = folder.inside("a").unwrap();
+        for guard in ["running", "unsaved", "session"] {
+            world::RUNNING.set((guard == "running").then(|| file.clone()));
+            UNSAVED.set((guard == "unsaved").then(|| file.clone()));
+            if guard == "session" {
+                works(&mut it.desk, 2, folder.told().as_str(), None);
+            }
+            let result = if checkout {
+                run(&mut it.desk, &mut window, WorktreeRemove { path: folder.told().into(), unsaved: None }).map(drop)
+            } else {
+                run(&mut it.desk, &mut window, remove(&row, "one")).map(drop)
+            };
+            assert_eq!(result, Err(if guard == "session" { ErrorCode::NotNow } else { ErrorCode::Busy }));
+            assert!(file.path().exists());
+        }
+        it.desk.does(|cx| crate::workspace::works_in(cx, SessionId::here(2), None));
+    }
+    assert_eq!(list(&mut it.desk, &mut window), [row]);
+}

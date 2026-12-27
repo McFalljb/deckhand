@@ -1,7 +1,7 @@
 //! A core for the tests here: this domain and those that it uses. In place of those above it somebody has the Changes tabs, knows of
 //! conversations and has texts that aren't saved.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use deckhand_protocol::{
     authority::{Is, Target},
@@ -39,8 +39,8 @@ deckhand_engine::desk!(CAST);
 struct Somebody;
 thread_local! {
     pub static READS: Cell<Option<&'static str>> = const { Cell::new(None) };
-    pub static RUNNING: Cell<Option<&'static str>> = const {Cell::new(None)};
-    pub static UNSAVED: Cell<Option<&'static str>> = const { Cell::new(None) };
+    pub static RUNNING: RefCell<Option<Place>> = const { RefCell::new(None) };
+    pub static UNSAVED: RefCell<Option<Place>> = const { RefCell::new(None) };
 }
 impl workspace::Above for Somebody {
     fn reads_again(&self, cx: &mut Cx<'_>, reading: Reading) -> bool {
@@ -49,10 +49,10 @@ impl workspace::Above for Somebody {
         true
     }
     fn running_in(&self, _: &crate::model::Model, folder: &Place) -> bool {
-        RUNNING.get().is_some_and(|path| folder.way_to(&super::place(path)).is_some())
+        RUNNING.with_borrow(|path| path.as_ref().is_some_and(|path| folder.way_to(path).is_some()))
     }
     fn unsaved_in(&self, cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
-        let text = super::place(UNSAVED.get()?);
+        let text = UNSAVED.with_borrow(Clone::clone)?;
         folder.way_to(&text).map(|_| Warning::new(&1, format!("{} has changes that aren't saved.", cx.see().named(&text))))
     }
 }
@@ -158,6 +158,7 @@ hands_on! {
 }
 
 impl Handle<ChangesTabs> for deckhand_protocol::command::files::DockCreate {
+    const PREFLIGHT: bool = true;
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(THING)
     }
@@ -166,6 +167,7 @@ impl Handle<ChangesTabs> for deckhand_protocol::command::files::DockCreate {
     }
 }
 impl Handle<ChangesTabs> for deckhand_protocol::command::desk::WorktreeRemove {
+    const PREFLIGHT: bool = true;
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(THING)
     }

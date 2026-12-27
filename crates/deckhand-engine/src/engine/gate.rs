@@ -60,31 +60,32 @@ impl<'a> Whose<'a> {
 
 impl<'a> Cx<'a> {
     /// What the user has to agree to before this request is done, and how it is put to them. `None`: it may be done.
-    pub(super) fn may(&mut self) -> Result<Option<(Seen, String)>, Refusal> {
+    pub(super) fn may(&mut self, may_look: bool) -> Result<Option<(Seen, String)>, Refusal> {
         let request = self.life.request(self.asked.expect("a request").id);
         if request.part.is_some() {
             // What it is a part of has to be right still, too.
-            agreed(self.may_do(&request.whole, None)?)?;
+            agreed(self.may_do(&request.whole, None, false)?)?;
         }
-        self.may_do(request.task(), None)
+        self.may_do(request.task(), None, may_look && !request.acted())
     }
-    /// A policy question was already answered: a later look must also bind that yes to what it found.
-    pub fn was_asked(&self) -> bool {
-        self.asked.is_some_and(|it| self.life.request(it.id).task().agreed.is_some())
+    /// Policy asks for a yes, or a previous yes must be checked against what this look found.
+    pub fn needs_confirmation(&self) -> bool {
+        self.turn.preflight || self.asked.is_some_and(|it| self.life.request(it.id).task().agreed.is_some())
     }
     /// After looking, before doing anything: return this answer if the user has yet to agree to what was found.
     /// A yes starts the command again, so it looks again. Never replay an act, even if the user would agree.
     pub fn confirm<R>(&mut self, warning: Warning) -> Result<Option<Answer<R>>, Refusal> {
         self.wanted()?;
         let request = self.life.request(self.asked.expect("a request").id);
-        if request.acted() || self.turn.did() {
+        if request.acted() || self.turn.did() || self.model.is_touched() || !self.turn.news.is_empty() {
             return Err(Refusal::new(ErrorCode::Interrupted, "Work has already begun. It cannot be repeated for confirmation."));
         }
-        let Some((seen, words)) = self.may_do(request.task(), Some(warning))? else { return Ok(None) };
+        let Some((seen, words)) = self.may_do(request.task(), Some(warning), false)? else { return Ok(None) };
         let Told::Asks(ask) = self.ask(seen, words)? else { unreachable!() };
+        self.turn.preflight = false;
         Ok(Some(Answer::Later(Later(Some(ask)))))
     }
-    fn may_do(&mut self, task: &'a Task, found: Option<Warning>) -> Result<Option<(Seen, String)>, Refusal> {
+    fn may_do(&mut self, task: &'a Task, found: Option<Warning>, preflight: bool) -> Result<Option<(Seen, String)>, Refusal> {
         let asked = &task.asked;
         self.asked = Some(asked);
         // (whoever only hung up has theirs still)
@@ -113,6 +114,10 @@ impl<'a> Cx<'a> {
         if task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {
             return Ok(None);
         }
+        if preflight && seen.lost.is_empty() && command.preflight() {
+            self.turn.preflight = true;
+            return Ok(None);
+        }
         let words = format!("{}{loses}", seen.words);
         Ok(Some((seen, words)))
     }
@@ -124,8 +129,8 @@ impl<'a> Cx<'a> {
         }
     }
     /// Whether what has begun may go on. Nobody is asked any more.
-    pub(super) fn still(&mut self) -> Result<(), Refusal> {
-        agreed(self.may()?)
+    pub(super) fn still(&mut self, may_look: bool) -> Result<(), Refusal> {
+        agreed(self.may(may_look)?)
     }
 }
 /// What has begun asks nobody any more.

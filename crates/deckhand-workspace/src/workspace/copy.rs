@@ -120,6 +120,7 @@ struct Copy {
     list: Arc<Listed>,
 }
 impl Handle<Workspace> for FileCopy {
+    const PREFLIGHT: bool = true;
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         place::about(cx, &[(&self.from, For::TakeIn), (&self.to, For::Change)])
     }
@@ -165,7 +166,7 @@ impl Step for Planned {
         let (plan, tree, skipped) = came?;
         place::check(cx, &plan.from.at, For::TakeIn)?;
         place::check(cx, &plan.to.at, For::Change)?;
-        if cx.was_asked()
+        if cx.needs_confirmation()
             && let Some(ask) = cx.confirm(Warning::new(&(&plan.from, tree, &plan.to), format!("Copy {} to {}?", cx.see().named(&plan.from.at), cx.see().named(&plan.to.at))))?
         {
             return Ok(ask);

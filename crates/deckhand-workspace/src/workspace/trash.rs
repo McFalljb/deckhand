@@ -49,6 +49,7 @@ struct InspectTrash {
     home: Option<Place>,
 }
 impl Handle<Workspace> for FileTrash {
+    const PREFLIGHT: bool = true;
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         if !(1..=500).contains(&self.paths.len()) {
             return Err(Refusal::new(ErrorCode::BadArguments, "Choose between 1 and 500 items for the Trash."));
@@ -96,7 +97,7 @@ impl Step for Checked {
             place::check(cx, &it.at, For::Change)?;
             place::free(cx, &it.at)?;
         }
-        if !can_undo || cx.was_asked() {
+        if !can_undo || cx.needs_confirmation() {
             let mut names = all.iter().collect::<Vec<_>>();
             names.sort_by_key(|it| it.item().is.kind != Kind::Folder);
             let label = |it: &&Spot| {

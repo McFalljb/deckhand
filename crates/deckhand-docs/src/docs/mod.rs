@@ -108,9 +108,13 @@ impl Domain for Docs {
         if let Some(workspace::News::Moved { from, to }) = news.of() {
             let moved = |at: &Place| from.way_to(at).and_then(|way| to.inside(way));
             let mut changed = vec![];
+            let mut aliases = BTreeMap::new();
             let unit = cx.unit();
             cx.model[Docs].open.change_each(|id, doc| {
                 if let Some(real) = moved(&doc.opened.real) {
+                    if doc.place != doc.opened.real {
+                        aliases.insert(doc.place.clone(), real.clone());
+                    }
                     doc.place = real.clone();
                     doc.opened.real = real;
                     doc.settled = unit;
@@ -120,7 +124,7 @@ impl Domain for Docs {
                 }
             });
             cx.model[Docs].shown.change_each(|_, at| {
-                if let Some(new) = moved(at) {
+                if let Some(new) = aliases.get(at).cloned().or_else(|| moved(at)) {
                     *at = new;
                 }
             });

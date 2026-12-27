@@ -56,7 +56,7 @@ fn a_batch_checks_every_name_and_tells_the_truth_about_each_move() {
     disk.put("/w/site/d/c", "two");
     disk.put("/w/site/e", "three");
     for last in ["gone", ".git", "../other", "d"] {
-        UNSAVED.set((last == "d").then_some("/w/site/d/c"));
+        UNSAVED.set((last == "d").then(|| place("/w/site/d/c")));
         assert!(run(&mut desk, &mut who, trash(&["a", last])).is_err());
         assert!(disk.get("/w/site/a").is_some());
     }
@@ -287,7 +287,7 @@ fn a_running_tab_and_a_late_collision_leave_the_originals_alone() {
     disk.put("/w/site/runs/nested/file", "ours");
     let at = arg("/w/site/runs");
     let mv = FileMove { from: at, to: arg("/w/site/other") };
-    world::RUNNING.set(Some("/w/site/runs/nested"));
+    world::RUNNING.set(Some(place("/w/site/runs/nested")));
     assert_eq!(run(&mut desk, &mut who, mv.clone()).unwrap_err(), ErrorCode::Busy);
     assert_eq!(run(&mut desk, &mut who, trash(&["runs"])).unwrap_err(), ErrorCode::Busy);
     world::RUNNING.set(None);
@@ -349,4 +349,26 @@ fn case_only_rename_and_copy_limits_are_decided_before_writing() {
     assert_eq!(run(&mut desk, &mut who, copy.clone()).unwrap_err(), ErrorCode::TooLarge);
     assert!(disk.thing("/w/site/new").is_none());
     assert_eq!(run(&mut desk, &mut who, FileCopy { to: arg("/w/site/deep/child"), ..copy }).unwrap_err(), ErrorCode::BadArguments);
+}
+
+#[test]
+fn agent_approval_includes_the_preflight_and_one_yes_is_enough() {
+    for level in [Level::Balanced, Level::Strict] {
+        let (mut desk, mut window, disk) = here();
+        desk.may(1, level, Some(Reach::AllLocal));
+        let mut agent = desk.program(for_agent(1));
+        disk.put("/w/site/a", "text");
+        let to = arg("/w/site/b");
+        desk.asks(&mut agent, FileCopy { from: arg("/w/site/a"), to: to.clone(), unique: None });
+        work(&mut desk);
+        assert!(disk.get(to.as_str()).is_none());
+        assert!(yes(&mut desk, &mut window).contains("/w/site/b"));
+        end::<FileCopy>(&mut desk, &mut agent).unwrap();
+        assert_eq!(disk.get(to.as_str()).unwrap(), b"text");
+        desk.asks(&mut agent, trash(&["b"]));
+        work(&mut desk);
+        assert!(yes(&mut desk, &mut window).contains("Undo may be unavailable"));
+        end::<FileTrash>(&mut desk, &mut agent).unwrap();
+        assert!(disk.get(to.as_str()).is_none());
+    }
 }

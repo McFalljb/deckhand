@@ -84,3 +84,21 @@ fn a_moved_folder_takes_open_documents_and_their_watches_along() {
         assert_eq!(cx.model[Docs].doc(doc).unwrap().opened.real, new);
     });
 }
+
+#[test]
+fn moving_the_target_of_a_link_keeps_the_tabs_that_opened_it() {
+    let mut desk = desk_with("actual", "text");
+    let disk = files(&desk);
+    disk.link(path("link"), path("actual"));
+    let tabs = [TabId::here(1), TabId::here(2)];
+    desk.does(|cx| tabs.iter().for_each(|tab| shows(cx, *tab, place("link"))));
+    let mut window = desk.window();
+    let (opened, _) = asks_to_open(&mut desk, &mut window, by_tab(1), true);
+    desk.hangs_up(&window);
+    disk.rename(path("actual"), path("after"));
+    desk.does(|cx| cx.tell(workspace::News::Moved { from: place("actual"), to: place("after") }));
+    let docs = &desk.model()[Docs];
+    assert!(docs.tabs(opened.doc).eq(tabs));
+    let mut window = desk.window();
+    assert_eq!(asks_to_open(&mut desk, &mut window, by_tab(2), true).0.doc, opened.doc);
+}

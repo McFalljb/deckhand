@@ -211,6 +211,8 @@ pub(super) enum ForClient {
 /// What was done besides changing the model. It leaves once that is stored.
 #[derive(Default)]
 pub(super) struct Turn {
+    /// Policy wants a yes, but the command hasn't said what it found yet.
+    pub preflight: bool,
     pub news: VecDeque<News>,
     /// What this request goes on with.
     pub waiting: Option<Begun>,
@@ -248,7 +250,10 @@ impl Turn {
         self.waiting.iter().chain(&self.begun)
     }
     pub fn did(&self) -> bool {
-        self.all_begun().next().is_some()
+        self.waiting.is_some() || self.did_besides_waiting()
+    }
+    pub fn did_besides_waiting(&self) -> bool {
+        !self.begun.is_empty()
             || self.ends.is_some()
             || self.watches.is_some()
             || !(self.decided.is_empty() && self.to_holder.is_empty() && self.events.is_empty() && self.to_clients.is_empty() && self.streams.is_empty() && self.ended.is_empty())

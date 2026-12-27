@@ -567,7 +567,7 @@ impl Core {
     }
     /// The command of a request, or of its part, from its beginning.
     fn does(&mut self, id: RequestId) -> Ran {
-        self.unit(Some(id), |cx| match cx.wanted().and_then(|()| cx.may()).map_err(|why| cx.because(why))? {
+        self.unit(Some(id), |cx| match cx.wanted().and_then(|()| cx.may(true)).map_err(|why| cx.because(why))? {
             None => Whose::of(&cx.asked.expect("a request").command, cx.model.domains().commands)?.it().run(cx),
             Some((seen, words)) => cx.ask(seen, words).map_err(|why| cx.because(why)),
         })
@@ -582,7 +582,7 @@ impl Core {
                 cx.never_left = never_left;
                 // (if it didn't come, that is the better reason)
                 if cx.asked.is_some()
-                    && let Err(refusal) = cx.still()
+                    && let Err(refusal) = cx.still(!did)
                 {
                     return Err(came.err().unwrap_or_else(|| cx.because(said(refusal))));
                 }
@@ -612,7 +612,7 @@ impl Core {
             return Err(Refusal::new(ErrorCode::Timeout, "It got no place in time."));
         }
         self.look(of, |cx| match cx.asked {
-            Some(_) => cx.still(),
+            Some(_) => cx.still(effect == Effect::Looks),
             None if cx.life.wait(id).step.still(cx) => Ok(()),
             None => Err(not_wanted()),
         })?;
@@ -623,7 +623,7 @@ impl Core {
                 may = may.or_else(|_| {
                     self.look(of, |cx| {
                         if cx.asked.is_some() {
-                            cx.still()
+                            cx.still(false)
                         } else if cx.life.wait(wait).step.still(cx) {
                             Ok(())
                         } else {
@@ -657,7 +657,7 @@ impl Core {
     /// Ends the questions about what is gone, and of whoever lost their rights. Whether there were any.
     fn end_questions(&mut self) -> Result<bool, Broken> {
         let all: Vec<_> = self.model.engine.asks.iter().map(|(ask, question)| (*ask, question.asked.id)).collect();
-        let gone: Vec<_> = all.into_iter().filter_map(|(ask, id)| Some((ask, self.look(Some(id), |cx| cx.may()).err()?))).collect();
+        let gone: Vec<_> = all.into_iter().filter_map(|(ask, id)| Some((ask, self.look(Some(id), |cx| cx.may(false)).err()?))).collect();
         if gone.is_empty() {
             return Ok(false);
         }
@@ -725,6 +725,16 @@ impl Core {
         self.unit.0 += 1;
         let ran = self.with(of, by, &mut turn, |cx| {
             let told = run(cx);
+            // Deferring a policy question permits only a read-only job, never an answer or any other effect.
+            if cx.turn.preflight
+                && told.is_ok()
+                && (cx.model.is_touched()
+                    || !cx.turn.news.is_empty()
+                    || cx.turn.did_besides_waiting()
+                    || !matches!(cx.turn.waiting.as_ref().map(|wait| &wait.what), Some(on::What::Job { effect: Effect::Looks, .. })))
+            {
+                return Err(Refusal::new(ErrorCode::Interrupted, "This needs confirmation before work can begin."));
+            }
             while let Some(news) = cx.turn.news.pop_front() {
                 cx.model.domains().parts.iter().for_each(|part| (part.hear)(cx, &news));
             }

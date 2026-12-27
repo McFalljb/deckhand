@@ -83,14 +83,25 @@ fn clean(git: &dyn Git, repo: &Repository) -> Result<(), Refusal> {
     Ok(())
 }
 /// `made` is only for undoing the creation of a branch. A different tip belongs to the user.
-pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup: bool, made: Option<(&str, &str)>, agreed: Option<&WorktreeGit>) -> Result<(), Refusal> {
+pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup: bool, made: Option<(&str, &str, &str)>, agreed: Option<&WorktreeGit>) -> Result<(), Refusal> {
     let repo = repository(files, git, at)?;
-    let main = repo.common_dir().parent().and_then(|it| Place::new(it.to_str()?).ok()).filter(|it| it != at).ok_or_else(|| refuse("The main checkout is never removed."))?;
-    let base = repository(files, git, &main)?;
-    if repo.common_dir() != base.common_dir() || repo.git_dir() == repo.common_dir() {
+    if repo.git_dir() == repo.common_dir() {
+        return Err(refuse("The main checkout is never removed."));
+    }
+    let records = says::records(git, &repo)?;
+    let main = records[0].folder.as_ref().ok_or_else(place::stale)?;
+    // Git's safe `branch -d` checks against HEAD. For rollback that is the checkout we created the branch from,
+    // which may itself be linked and ahead of main. A bare repository has no main checkout to run from.
+    let base = if let Some((_, _, source)) = made {
+        repository(files, git, &Place::new(source).map_err(|_| place::stale())?)?
+    } else if main.path() == repo.common_dir() {
+        repo.without_checkout()
+    } else {
+        repository(files, git, main)?
+    };
+    if base.common_dir() != repo.common_dir() || base.git_dir() == repo.git_dir() {
         return Err(place::stale());
     }
-    let records = says::records(git, &base)?;
     let row = &records.iter().skip(1).find(|row| row.folder.as_ref() == Some(at)).ok_or_else(place::stale)?.git;
     if agreed.is_some_and(|seen| seen != row) {
         return Err(place::stale());
@@ -101,13 +112,21 @@ pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup:
     clean(git, &repo)?;
     let branch = if cleanup || made.is_some() {
         let branch = row.branch.as_ref().ok_or_else(|| refuse("There is no branch to clean up."))?.as_str();
-        let default = says::default_branch(git, &base, || Ok(records.clone()))?.ok_or_else(says::no_answer)?;
-        let name = format!("refs/heads/{branch}");
-        if branch == default || !branch_ok(branch) || made.is_some_and(|(name, tip)| branch != name || row.commit.as_ref().map(Line::as_str) != Some(tip)) {
+        if !branch_ok(branch) {
             return Err(place::stale());
         }
-        if says::ask(git, &base, Look::MergeBase, ["--is-ancestor", &name, &format!("refs/heads/{default}")])?.is_none() {
-            return Err(refuse("The branch is not merged into the default branch."));
+        if let Some((name, tip, _)) = made {
+            if branch != name || row.commit.as_ref().map(Line::as_str) != Some(tip) {
+                return Err(place::stale());
+            }
+        } else {
+            let default = says::default_branch(git, &base, || Ok(records.clone()))?.ok_or_else(says::no_answer)?;
+            if branch == default {
+                return Err(place::stale());
+            }
+            if says::ask(git, &base, Look::MergeBase, ["--is-ancestor", &format!("refs/heads/{branch}"), &format!("refs/heads/{default}")])?.is_none() {
+                return Err(refuse("The branch is not merged into the default branch."));
+            }
         }
         Some(branch)
     } else {
@@ -117,7 +136,7 @@ pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup:
     change(git, &base, Change::WorktreeRemove, ["--", at.told().as_str()])?;
     if let Some(branch) = branch {
         let tip = revision(git, &base, &format!("refs/heads/{branch}"));
-        if !matches!(tip,Ok(Some(ref tip)) if Some(tip.as_str())==row.commit.as_ref().map(Line::as_str)) || change(git, &base, Change::Branch, ["-d", "--", branch]).is_err() {
+        if !matches!(tip, Ok(Some(ref tip)) if Some(tip.as_str()) == row.commit.as_ref().map(Line::as_str)) || change(git, &base, Change::Branch, ["-d", "--", branch]).is_err() {
             return Err(Refusal::new(ErrorCode::Interrupted, format!("The checkout is gone. Git could not confirm removal of branch {branch}.")));
         }
     }
@@ -188,7 +207,7 @@ fn act(cx: &mut Cx<'_>, at: &Place, add: Option<(Place, Option<Line>)>, cleanup:
     let check = InspectCheckout(job, cx.now().mono);
     cx.wait(on::work(check.clone()), check)
 }
-fn unused(cx: &Cx<'_>, at: &Place) -> Result<(), Refusal> {
+pub(super) fn unused(cx: &Cx<'_>, at: &Place) -> Result<(), Refusal> {
     place::free(cx, at)?;
     if cx.model[Workspace].open.iter().any(|(_, it)| at.way_to(&it.folder).is_some()) {
         return Err(refuse("A session works in this checkout."));

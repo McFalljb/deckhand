@@ -659,7 +659,7 @@ fn a_recent_folder_is_forgotten_and_its_unsaved_text_is_named_first() {
     desk.does(|cx| super::opened_alone(cx, &place("/w/alone")));
     looks(&mut desk);
     let mut window = desk.window();
-    UNSAVED.set(Some("/w/alone/a.md"));
+    UNSAVED.set(Some(place("/w/alone/a.md")));
     desk.asks(&mut window, WorkspaceForget { path: arg("/w/alone") });
     let [Heard::Asks(ask, says, Some(token))] = &desk.heard(&mut window)[..] else { panic!("it asks") };
     assert!(says.contains("a.md has changes that aren't saved"), "{says}");

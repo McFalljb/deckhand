@@ -183,7 +183,7 @@ impl Step for Inspect {
             check(cx, &old.at, For::Change)?;
             free(cx, &old.at)?;
         }
-        if cx.was_asked()
+        if cx.needs_confirmation()
             && let Some(ask) = cx.confirm(Warning::new(&(&put.from, &put.to), format!("Use {}?", cx.see().named(&put.to.at))))?
         {
             return Ok(ask);
@@ -239,6 +239,7 @@ fn put(cx: &mut Cx<'_>, from: Option<&FileArg>, to: &FileArg, folder: bool) -> O
     cx.wait(on::work(inspect.clone()), inspect)
 }
 impl Handle<Workspace> for FileCreate {
+    const PREFLIGHT: bool = true;
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &[(&self.path, For::Change)])
     }
@@ -247,6 +248,7 @@ impl Handle<Workspace> for FileCreate {
     }
 }
 impl Handle<Workspace> for FileCreateFolder {
+    const PREFLIGHT: bool = true;
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         about(cx, &[(&self.path, For::Change)])
     }
@@ -255,6 +257,7 @@ impl Handle<Workspace> for FileCreateFolder {
     }
 }
 impl Handle<Workspace> for FileMove {
+    const PREFLIGHT: bool = true;
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         free(cx, &path(cx, &self.from)?)?;
         about(cx, &[(&self.from, For::Change), (&self.to, For::Change)])

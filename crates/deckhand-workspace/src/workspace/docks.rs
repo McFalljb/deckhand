@@ -62,6 +62,7 @@ enum Phase {
 struct Receipt {
     id: Id,
     tree: [u8; 32],
+    /// The tip returned by a successful `worktree add -b`, never a branch that was already there.
     branch: Option<String>,
 }
 impl Dock {
@@ -138,7 +139,7 @@ struct Begin {
     recipe: Option<RecipeRow>,
     open: bool,
 }
-/// `sessions` starts here. The done commit comes before opening a project or applying a recipe's tools.
+/// `sessions` starts here with `Handle::PREFLIGHT`. The done commit comes before opening a project or applying a recipe's tools.
 pub fn make_dock(cx: &mut Cx<'_>, create: DockCreate) -> Outcome<DockReply> {
     let it = &cx.model[Workspace];
     let recipe = create.recipe.as_ref().map(|id| it.recipes.get(id).cloned().ok_or_else(place::missing)).transpose()?;
@@ -154,6 +155,7 @@ pub fn make_dock(cx: &mut Cx<'_>, create: DockCreate) -> Outcome<DockReply> {
     begin(cx, Begin { deadline: cx.now().mono.after(BUDGET), id, dock, recipe, open: create.open == Some(true) })
 }
 impl Handle<Workspace> for DockAddResource {
+    const PREFLIGHT: bool = true;
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(place::target(Reach::AllLocal))
     }
@@ -259,6 +261,9 @@ impl Step for Begin {
             return Err(place::stale());
         }
         if dock.phase == Phase::Adding {
+            if pending(cx, |id| *id == self.id) {
+                return Err(occupied());
+            }
             let mut was = dock.clone();
             was.resources.pop();
             was.phase = Phase::Done;
@@ -278,15 +283,17 @@ impl Step for Begin {
                 return Err(occupied());
             }
         }
-        if !warnings.is_empty() || cx.was_asked() {
+        if !warnings.is_empty() || cx.needs_confirmation() {
             let what = (&self.id, &target, &dock.name, &dock.resources, &sources, &self.recipe);
-            if let Some(ask) = cx.confirm(Warning::new(&what, format!("{}: {}", dock.name, warnings.join(" "))))? {
+            let words = if warnings.is_empty() { format!("Use these resources in {}?", dock.name) } else { format!("{}: {}", dock.name, warnings.join(" ")) };
+            if let Some(ask) = cx.confirm(Warning::new(&what, words))? {
                 return Ok(ask);
             }
         }
-        let step = Building { id: self.id.clone(), target, sources, deadline: self.deadline, open: self.open, recipe: self.recipe };
-        cx.model[Workspace].docks.insert(self.id, self.dock);
-        step.next(cx)
+        let step = Building { id: self.id.clone(), target, sources, deadline: self.deadline, recipe: self.recipe };
+        cx.model[Workspace].docks.insert(self.id.clone(), self.dock);
+        step.next(cx)?;
+        cx.wait(on::end_of(&self.id, BUDGET.saturating_add(AFTER)), Answer { open: self.open })
     }
 }
 
@@ -296,15 +303,21 @@ struct Building {
     id: DockId,
     sources: Vec<Source>,
     deadline: Moment,
-    open: bool,
     recipe: Option<RecipeRow>,
 }
+// The request waits for the dock, not the worker. Cancellation prevents a queued mount from starting,
+// but a worker that already acted still delivers its receipt and can start a rollback of its own.
+impl Unasked for Building {
+    fn is_for(&self) -> Option<on::EndOf> {
+        Some(on::EndOf::of::<DockReply>(&self.id))
+    }
+}
 impl Building {
-    fn next(self, cx: &mut Cx<'_>) -> Outcome<DockReply> {
+    fn next(self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
         let dock = cx.model[Workspace].docks.get(&self.id).expect("registered");
         let within = self.deadline.since(cx.now().mono);
         if within <= UNDO {
-            return undo(cx, self.id, Refusal::new(ErrorCode::Timeout, "The two minutes for making the dock are up."));
+            return Err(Refusal::new(ErrorCode::Timeout, "The two minutes for making the dock are up."));
         }
         let job = if let Some(root) = dock.root {
             let i = dock.made.len();
@@ -314,7 +327,7 @@ impl Building {
         } else {
             Mount { at: dock.folder.clone(), target: Some(self.target.clone()), resource: None, git: None, within: within - UNDO }
         };
-        cx.wait(on::work(job), self)
+        cx.begin(on::work(job), self)
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -393,23 +406,31 @@ impl Work for Mount {
 }
 impl Step for Building {
     type Came = <Mount as Work>::Made;
-    type Reply = DockReply;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<DockReply> {
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
         let (receipt, whole) = match came {
             Ok(done) => done,
             Err(why) => return undo(cx, self.id, why),
         };
+        let wanted = cx.is_awaited::<DockReply>(&self.id);
         let dock = cx.model[Workspace].docks.change(&self.id).expect("registered");
         if dock.root.is_none() {
             dock.root = Some(receipt.id)
         } else {
             dock.made.push(receipt)
         }
+        if !wanted {
+            return undo(cx, self.id, Refusal::new(ErrorCode::Cancelled, "Dock creation was cancelled."));
+        }
         if !whole {
             return undo(cx, self.id, Refusal::new(ErrorCode::Interrupted, "A resource was only partly made."));
         }
         if dock.made.len() != dock.resources.len() {
-            return self.next(cx);
+            let id = self.id.clone();
+            return match self.next(cx) {
+                Ok(()) => Ok(Done {}.into()),
+                Err(why) => undo(cx, id, why),
+            };
         }
         dock.phase = Phase::Done;
         dock.check();
@@ -419,14 +440,8 @@ impl Step for Building {
             done.missing = Some(tools.into_iter().map(|it| it.tool).collect());
             done.tools_problem = Some(Line::cleaned("The dock is ready. Its tools still need to be applied."));
         }
-        if self.open {
-            let what = NewProject::Dock(DockProject { dock: self.id });
-            match cx.wait(on::command(ProjectAdd { what }.into()), Opened(done.clone())) {
-                Ok(wait) => return Ok(wait),
-                Err(_) => done.tools_problem = Some(Line::cleaned("The dock is ready. Open its project separately.")),
-            }
-        }
-        Ok(done.into())
+        cx.end_of(&self.id, &Ok(done));
+        Ok(Done {}.into())
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -445,11 +460,12 @@ impl Step for Opened {
 
 // Removal and rollback both consume the same receipts, newest first. Even a second crash leaves the same names to check.
 impl Handle<Workspace> for DockRemoveResource {
+    const PREFLIGHT: bool = true;
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         if let Some(row) = cx.model[Workspace].docks.get(&self.dock) {
             for (i, spec) in row.resources.iter().enumerate() {
                 if spec.alias.as_str().eq_ignore_ascii_case(self.alias.as_str()) || row.targets().contains(&i) {
-                    place::free(cx, &row.at(i))?;
+                    worktrees::unused(cx, &row.at(i))?;
                 }
             }
         }
@@ -457,7 +473,7 @@ impl Handle<Workspace> for DockRemoveResource {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DockReply> {
         let id = self.dock;
-        if cx.waiting::<Building>().any(|step| step.id == id) || cx.waiting::<Removed>().any(|step| step.id == id) {
+        if pending(cx, |other| *other == id) {
             return Err(occupied());
         }
         let mut dock = cx.model[Workspace].docks.get(&id).ok_or_else(place::missing)?.clone();
@@ -467,27 +483,32 @@ impl Handle<Workspace> for DockRemoveResource {
         } else if !dock.targets().contains(&i) {
             return Err(occupied());
         }
-        if !matches!(dock.phase, Phase::Removing(_)) || dock.resources[i].method != Symlink || cx.was_asked() {
-            let warning = Warning::new(&(&id, &dock), format!("Remove {} from {}? Only unchanged resources made by Deckhand go.", self.alias, dock.name));
+        if !matches!(dock.phase, Phase::Removing(_)) || dock.resources[i].method != Symlink || cx.needs_confirmation() {
+            let words = match dock.phase {
+                Phase::Removing(_) => format!("Remove {} from {}? This deletes the mounted resource, including local changes to copies or clones.", self.alias, dock.name),
+                _ => format!("Retry rollback of {}? Only unchanged resources made by Deckhand go.", dock.name),
+            };
+            let warning = Warning::new(&(&id, &dock), words);
             if let Some(ask) = cx.confirm(warning)? {
                 return Ok(ask);
             }
         }
         cx.model[Workspace].docks.insert(id.clone(), dock);
-        sweep(cx, id, None)
+        sweep(cx, &id, None)?;
+        cx.wait(on::end_of(&id, BUDGET.saturating_add(AFTER)), Answer { open: false })
     }
 }
-fn undo(cx: &mut Cx<'_>, id: DockId, why: Refusal) -> Outcome<DockReply> {
-    sweep(cx, id, Some(why))
-}
-fn sweep(cx: &mut Cx<'_>, id: DockId, failure: Option<Refusal>) -> Outcome<DockReply> {
-    let dock = cx.model[Workspace].docks.get(&id).expect("registered").clone();
-    for i in dock.targets() {
-        place::free(cx, &dock.at(i))?;
+fn undo(cx: &mut Cx<'_>, id: DockId, why: Refusal) -> Outcome<Done> {
+    // Even if no worker is available, commit the last receipt for a later retry.
+    if let Err(why) = sweep(cx, &id, Some(why)) {
+        cx.end_of::<DockReply>(&id, &Err(why));
     }
+    Ok(Done {}.into())
+}
+fn sweep(cx: &mut Cx<'_>, id: &DockId, failure: Option<Refusal>) -> Result<(), Refusal> {
+    let dock = cx.model[Workspace].docks.get(id).expect("registered").clone();
     let job = Sweep { dock, git: launch::git(cx).ok() };
-    cx.begin(on::work(job), Removed { id: id.clone(), failure })?;
-    cx.wait(on::end_of(&id, BUDGET.saturating_add(AFTER)), Answer)
+    cx.begin(on::work(job), Removed { id: id.clone(), failure })
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Sweep {
@@ -508,7 +529,7 @@ impl Sweep {
             if !matches!(dock.phase, Phase::Removing(_))
                 && spec.method == Worktree
                 && let Some(branch) = &spec.branch
-                && dock.made.get(i).is_none_or(|it| it.branch.is_some())
+                && dock.made.get(i).is_some_and(|it| it.branch.is_some())
             {
                 let git = &*outside.git(self.git.as_ref().ok_or_else(place::missing)?, UNDO);
                 let at = Place::new(spec.source.as_str()).map_err(|_| place::missing())?;
@@ -521,12 +542,12 @@ impl Sweep {
         }
         let made = dock.made.get(i).ok_or_else(place::stale)?;
         let list = manifest(outside.files(), &at, made.id)?;
-        if digest(&list) != made.tree {
+        let undo = !matches!(dock.phase, Phase::Removing(_));
+        if undo && digest(&list) != made.tree {
             return Err(place::stale());
         }
         if spec.method == Worktree {
-            let undo = !matches!(dock.phase, Phase::Removing(_));
-            let branch = spec.branch.as_ref().zip(made.branch.as_ref()).filter(|_| undo).map(|(name, tip)| (name.as_str(), tip.as_str()));
+            let branch = spec.branch.as_ref().zip(made.branch.as_ref()).filter(|_| undo).map(|(name, tip)| (name.as_str(), tip.as_str(), spec.source.as_str()));
             let git = &*outside.git(self.git.as_ref().ok_or_else(place::missing)?, if undo { UNDO } else { BUDGET });
             worktrees::remove(outside.files(), git, &at, made.id, false, branch, None)
         } else {
@@ -571,7 +592,7 @@ struct Removed {
 }
 impl Unasked for Removed {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        cx.model[Workspace].docks.get(&self.id).is_some_and(|dock| dock.targets().all(|i| place::free(cx, &dock.at(i)).is_ok()))
+        !cx.is_at_work::<Building>(|step| step.id == self.id) && cx.model[Workspace].docks.get(&self.id).is_some_and(|dock| dock.targets().all(|i| worktrees::unused(cx, &dock.at(i)).is_ok()))
     }
     fn is_for(&self) -> Option<on::EndOf> {
         // Rollback belongs to the dock. A user's removal still belongs to the original request.
@@ -602,6 +623,11 @@ impl Step for Removed {
                 Phase::Done => unreachable!(),
             }
             self.failure.map_or_else(|| Ok(reply(self.id.clone())), Err)
+        } else if matches!(dock.phase, Phase::Removing(_)) {
+            dock.phase = Phase::Done;
+            dock.problem = None;
+            dock.check();
+            Err(Refusal::new(ErrorCode::Interrupted, left.join("; ")))
         } else {
             let words = format!("{} remains unfinished: {}. Check it and retry removal.", dock.name, left.join("; "));
             dock.problem = Some(Line::cleaned(&words));
@@ -612,15 +638,35 @@ impl Step for Removed {
     }
 }
 #[derive(Debug, Clone, PartialEq)]
-struct Answer;
+struct Answer {
+    open: bool,
+}
 impl Step for Answer {
     type Came = DockReply;
     type Reply = DockReply;
-    fn go_on(self, _: &mut Cx<'_>, came: Result<DockReply, Refusal>) -> Outcome<DockReply> {
-        came.map(Into::into)
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<DockReply, Refusal>) -> Outcome<DockReply> {
+        let mut done = came?;
+        if self.open {
+            let what = NewProject::Dock(DockProject { dock: done.dock.clone() });
+            match cx.wait(on::command(ProjectAdd { what }.into()), Opened(done.clone())) {
+                Ok(wait) => return Ok(wait),
+                Err(_) => done.tools_problem = Some(Line::cleaned("The dock is ready. Open its project separately.")),
+            }
+        }
+        Ok(done.into())
     }
 }
 pub fn busy(cx: &Cx<'_>, at: &Place) -> bool {
-    let acts = |id: &DockId| cx.model[Workspace].docks.get(id).is_some_and(|row| row.targets().any(|i| row.at(i) == *at || row.resources[i].source.as_str() == at.told().as_str()));
-    cx.waiting::<Building>().any(|step| acts(&step.id)) || cx.waiting::<Removed>().any(|step| acts(&step.id))
+    pending(cx, |id| {
+        cx.model[Workspace].docks.get(id).is_some_and(|row| {
+            // A timed-out removal may still be running after its refusal restored the dock.
+            let mut targets = if row.phase == Phase::Done { 0..row.resources.len() } else { row.targets() };
+            targets.any(|i| row.at(i) == *at || row.resources[i].source.as_str() == at.told().as_str())
+        })
+    })
+}
+fn pending(cx: &Cx<'_>, acts: impl Fn(&DockId) -> bool) -> bool {
+    let building = |step: &Building| acts(&step.id);
+    let removing = |step: &Removed| acts(&step.id);
+    cx.waiting().any(building) || cx.is_at_work(building) || cx.waiting().any(removing) || cx.is_at_work(removing)
 }

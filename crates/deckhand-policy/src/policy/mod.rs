@@ -41,7 +41,10 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId},
     number::Count,
-    policy::{AgentRights, Level, Policies, Policy as Rules, PolicyChange, Reach, StandingApproval, Stranded},
+    policy::{
+        AgentRights, Control, Decision, Level, Policies, Policy as Rules, PolicyAct, PolicyCapability, PolicyChange, PolicyControl, PolicyFollow, PolicyPreset, PolicyReach, PolicyScript, Reach,
+        StandingApproval, Stranded,
+    },
     view::{PolicyView, PolicyWithin, SettingsView, ViewName, Views},
     which::{Place, Yes},
 };
@@ -80,8 +83,18 @@ state! {
 type Standing = Result<AgentRights, Stranded>;
 #[derive(Debug)]
 pub enum News {
-    /// The user chose something else for agents or scripts. It holds from now on.
-    Set(PolicySet),
+    /// The user chose something else for agents or scripts. It holds from now on. `before`: what held at that place until then.
+    Set { set: PolicySet, before: Box<Rules>, back: Back },
+}
+/// How what held before can be had again.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Back {
+    /// It holds still: nothing else was chosen than what there was.
+    AsItWas,
+    /// By this one choice, at the same place.
+    By(PolicyChange),
+    /// Only by several, one after the other. (Between two of them something could be open that was closed before and is afterwards.)
+    ByNone,
 }
 
 impl Policy {
@@ -194,6 +207,22 @@ impl Policy {
         }
     }
 
+    /// The one choice that sets this place back to what held there before that change, **tried on what holds now** and not worked out from
+    /// what the change is about: a preset sets much at once. (In a project, what it had from everywhere can be a choice of its own then.)
+    fn back(&self, place: Option<&ProjectId>, before: &Policies, change: &PolicyChange) -> Back {
+        // (what nobody could read here is gone now. That no choice brings back)
+        let holds = |set: &Policies| set.unread == before.unread && set.within(place) == before.within(place);
+        let had_none = place.is_some_and(|project| before.projects.iter().all(|own| own.project != *project));
+        if self.set() == before || !had_none && !matches!(change, PolicyChange::Follow(_)) && holds(self.set()) {
+            return Back::AsItWas;
+        }
+        let gives_back = |by: &PolicyChange| {
+            let mut set = self.set().clone();
+            set.change(place, by.clone()).is_ok() && holds(&set)
+        };
+        let follow = had_none.then_some(PolicyChange::Follow(PolicyFollow {}));
+        follow.into_iter().chain(like(change)).find(gives_back).map_or(Back::ByNone, Back::By)
+    }
     fn choose(&mut self, place: &Option<ProjectId>, change: PolicyChange) -> Result<(), Refusal> {
         change.fits(place.as_ref())?;
         let mut row = match self.chosen.get(place) {
@@ -213,6 +242,21 @@ impl Policy {
         }
         self.work_out();
         Ok(())
+    }
+}
+
+/// Every choice about the same as this one.
+fn like(change: &PolicyChange) -> Vec<PolicyChange> {
+    use PolicyChange as C;
+    match change.clone() {
+        C::Preset(it) => Level::ALL.iter().map(|preset| C::Preset(PolicyPreset { preset: *preset, ..it.clone() })).collect(),
+        C::Capability(it) => Decision::ALL.iter().map(|decision| C::Capability(PolicyCapability { decision: *decision, ..it.clone() })).collect(),
+        C::Act(it) => Decision::ALL.iter().map(|decision| C::Act(PolicyAct { decision: *decision, ..it.clone() })).collect(),
+        C::Control(it) => Control::ALL.iter().map(|control| C::Control(PolicyControl { control: *control, ..it.clone() })).collect(),
+        C::Reach(it) => Reach::ALL.iter().map(|reach| C::Reach(PolicyReach { reach: *reach, ..it.clone() })).collect(),
+        C::Script(it) => Decision::ALL.iter().map(|decision| C::Script(PolicyScript { decision: *decision, ..it.clone() })).collect(),
+        // (what the project had chosen itself is gone, and that can have been one preset)
+        C::Follow(_) => Level::ALL.iter().map(|preset| C::Preset(PolicyPreset { preset: *preset, role: None })).collect(),
     }
 }
 
@@ -354,10 +398,12 @@ impl Domain for Policy {
 impl Handle<Policy> for PolicySet {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let place = if let Place::Project(project) = &self.place { Some(*project) } else { None };
+        let before = cx.model[Policy].set().clone();
         cx.model[Policy].choose(&place, self.change.clone())?;
         // (most choices give one more and another less, so none is told apart)
         cx.lasts();
-        cx.tell(News::Set(self));
+        let back = cx.model[Policy].back(place.as_ref(), &before, &self.change);
+        cx.tell(News::Set { set: self, before: before.within(place.as_ref()).into(), back });
         Ok(Done {}.into())
     }
 }

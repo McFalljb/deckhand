@@ -13,7 +13,10 @@
 //! What the table can't know, the domains hold: which file it is, whose note, whether a skill is locked. The rules of
 //! v1 for that are listed with the part that owns each, in `tests/v1/refuses.txt`.
 
+mod grant;
 mod table;
+
+pub use grant::{GrantFacts, GrantPlace, GrantTaken};
 
 use crate::{
     agent::Confinement,

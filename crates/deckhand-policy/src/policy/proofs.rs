@@ -25,6 +25,7 @@ use crate::{
         testing::{Heard::*, *},
         tokens::{self, Gets, Token},
     },
+    model::rows::Kept,
     probe::{Probe, Rest, a_script},
 };
 
@@ -1101,4 +1102,70 @@ fn a_choice_is_on_the_drive_before_it_is_answered() {
     let mut window = desk.window();
     desk.asks(&mut window, choose(None, preset(Level::Strict)));
     assert!(desk.answer(&mut window) == Heard::Done && on_drive(&desk));
+}
+
+/// Whoever hears of a choice is told what held before, and the one choice that brings it back, if one does: chosen, it does.
+#[test]
+fn a_choice_says_how_what_held_before_comes_back() {
+    let act = |decision| PolicyChange::Act(PolicyAct { role: TAB, act: Act::Delete, decision });
+    let one = |preset| PolicyChange::Preset(PolicyPreset { preset, role: Some(TAB) });
+    let follow = || PolicyChange::Follow(PolicyFollow {});
+    let everything = [
+        vec![preset(Level::Strict), preset(Level::Balanced), preset(Level::Free)],
+        vec![one(Level::Strict), one(Level::Free), act(Decision::Deny), act(Decision::Allow), files(TAB, Decision::Deny)],
+        vec![PolicyChange::Control(PolicyControl { role: TAB, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role: TAB, reach: Reach::AllLocal })],
+        vec![PolicyChange::Script(PolicyScript { act: Act::Delete, decision: Decision::Deny }), follow()],
+    ]
+    .concat();
+    let mut seen = [0; 3];
+    for place in [None, Some(project(1))] {
+        // Each choice after each two others.
+        for (first, second) in everything.iter().flat_map(|first| everything.iter().map(move |second| (first, second))) {
+            let mut policy = Policy::default();
+            policy.work_out();
+            drop(policy.choose(&place, first.clone()));
+            drop(policy.choose(&place, second.clone()));
+            for change in &everything {
+                let mut now = Policy::default();
+                now.chosen = Kept::named("policy");
+                policy.chosen.iter().for_each(|(place, row)| drop(now.chosen.insert(*place, row.clone())));
+                now.work_out();
+                let before = now.set().clone();
+                if now.choose(&place, change.clone()).is_err() {
+                    continue;
+                }
+                let (holds, back) = (now.set().within(place.as_ref()), now.back(place.as_ref(), &before, change));
+                seen[match &back {
+                    Back::AsItWas => {
+                        assert_eq!(holds, before.within(place.as_ref()));
+                        0
+                    }
+                    Back::By(by) => {
+                        now.choose(&place, by.clone()).unwrap();
+                        assert_eq!(now.set().within(place.as_ref()), before.within(place.as_ref()), "{first:?}, {second:?}, {change:?}: {by:?}");
+                        1
+                    }
+                    Back::ByNone => {
+                        assert!(matches!(change, PolicyChange::Preset(_) | PolicyChange::Follow(_)), "{first:?}, {second:?}, {change:?}");
+                        2
+                    }
+                }] += 1;
+            }
+        }
+    }
+    assert!(seen.iter().all(|times| *times > 50), "{seen:?}");
+}
+/// What nobody here could read is no more once the user chose anew, and nothing says that a choice would bring it back.
+#[test]
+fn nothing_brings_back_what_nobody_could_read() {
+    for row in unreadable() {
+        let mut desk = Desk::new();
+        finds(&mut desk, "policy", &json!(null), &row);
+        desk.does(|cx| {
+            let policy = &mut cx.model[Policy];
+            let before = policy.set().clone();
+            policy.choose(&None, preset(Level::Free)).unwrap();
+            assert_eq!(policy.back(None, &before, &preset(Level::Free)), Back::ByNone);
+        });
+    }
 }

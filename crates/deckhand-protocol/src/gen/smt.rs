@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `authority.json` | the authority table itself, with what `decide` answers |
 //! | `caps.json` | what a child gets: every value of every limit by itself, as `decide` shows it, and examples that mix them |
-//! | `safety_dial.json` | what each preset sets, and what is set after one was chosen over another |
+//! | `safety_dial.json` | what each preset sets, what is set after one was chosen over another, and when a saved grant answers for the user |
 //! | `tool_calls.json` | no proof: a validator holds the agents' tools to it |
 
 use std::collections::BTreeMap;
@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 
 use crate::{
     agent::Confinement,
-    authority::{About, Agents, Asker, Asks, Effect, InBrowser, Is, Plugins, Row, Target, Verdict, decide, row},
+    authority::{About, Agents, Asker, Asks, Effect, GrantFacts, GrantPlace, GrantTaken, InBrowser, Is, Plugins, Row, Target, Verdict, decide, row},
     caller::AgentRole,
-    command::CommandName,
+    command::{CommandName, library::GrantState},
     plugin::PluginCapability,
     policy::{Act, AgentRights, Bounds, Capability, Control, Decision, Level, Policies, Policy, PolicyChange, PolicyPreset, Reach, RolePolicy, ScriptPolicy, Starting},
 };
@@ -451,7 +451,7 @@ fn capabilities() -> String {
     lines(json!({ "scales": scales(), "limits": asks }), &sections)
 }
 
-/// What each preset sets.
+/// What each preset sets, and what a saved grant changes.
 fn safety_dial() -> String {
     let presets: BTreeMap<String, Value> = Level::ALL
         .iter()
@@ -474,5 +474,24 @@ fn safety_dial() -> String {
             json!({ "before": before, "chosen": to, "roles": roles, "scripts": scripts, "level": now.level }).to_string()
         })
     });
-    lines(json!({ "scales": scales(), "presets": presets }), &[("chosen", one_after_another.collect())])
+    // Whether a grant answers, by all that is known of it.
+    let grants = GrantFacts::all().map(|it| {
+        let GrantFacts { state, taken, same_account, default_account, place, names_it } = it;
+        json!({ "state": state, "taken": taken, "place": place, "same_account": same_account, "default_account": default_account, "names_it": names_it, "answers": it.answers() }).to_string()
+    });
+    // What an agent hears of a change of something in the library, with what is set for the area and for the act, if a grant answers and if none does.
+    let granted = AgentRole::ALL.iter().flat_map(|role| Level::ALL.iter().flat_map(move |level| Decision::ALL.iter().flat_map(move |area| Decision::ALL.iter().map(move |act| (*role, *level, *area, *act)))));
+    let granted = granted.map(|(role, level, area, act)| {
+        let rights = rights(role, &all_of(level, Control::Deckhand, Reach::AllLocal, area, act));
+        let hears = |granted| match decide(Asker::Agent(&rights), CommandName::SkillWrite, &Target::new(Reach::OwnSession, Is::LibraryItem { granted })) {
+            Verdict::Granted => "granted",
+            other => answer(&other),
+        };
+        json!({ "role": role, "level": level, "area": area, "act": act, "without": hears(false), "with": hears(true) }).to_string()
+    });
+    let words = json!({ "state": GrantState::ALL, "taken": GrantTaken::ALL, "place": GrantPlace::ALL });
+    lines(
+        json!({ "scales": scales(), "grant": words, "presets": presets }),
+        &[("chosen", one_after_another.collect()), ("grants", grants.collect()), ("granted", granted.collect())],
+    )
 }

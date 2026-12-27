@@ -486,8 +486,15 @@ fn each_choice_about_a_tool_says_where() {
 /// Where a skill is offered is said. Left out, it is never everywhere.
 #[test]
 fn a_scope_says_everywhere_or_names_something() {
-    let nothing =
-        [json!({}), json!({ "all": false }), json!({ "projects": [] }), json!({ "projects": ["prj_2"], "models": [] }), json!({ "all": true, "projects": ["prj_2"] }), json!({ "folders": [] }), json!({ "projects": null })];
+    let nothing = [
+        json!({}),
+        json!({ "all": false }),
+        json!({ "projects": [] }),
+        json!({ "projects": ["prj_2"], "models": [] }),
+        json!({ "all": true, "projects": ["prj_2"] }),
+        json!({ "folders": [] }),
+        json!({ "projects": null }),
+    ];
     let something = [json!({ "all": true }), json!({ "projects": ["prj_2"] }), json!({ "folders": ["/srv/notes"] }), json!({ "harnesses": ["pi"], "models": ["m"] })];
     // whether it can be left out
     for (command, without) in [

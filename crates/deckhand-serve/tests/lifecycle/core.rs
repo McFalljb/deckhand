@@ -436,6 +436,7 @@ fn a_history(rig: &Rig, seed: u64, acts: u32) -> Sometimes {
     let holder = rig.holder();
     // (the holder goes if it has nothing for ten seconds)
     Played::new(rig).begins(1, LONG);
+    rig.wait_until("it ran", || ran(rig).contains(&1));
 
     let (mut next, mut has_run, mut held) = (2, BTreeSet::from([1]), BTreeSet::from([1]));
     let (mut copy, mut is_touched) = (None, false);
@@ -453,6 +454,7 @@ fn a_history(rig: &Rig, seed: u64, acts: u32) -> Sometimes {
                     copy = Some(all_of(rig));
                 }
                 core.starts(next, if which == 1 { SHORT } else { LONG });
+                rig.wait_until("it ran", || ran(rig).contains(&next));
                 held.insert(next);
                 has_run.insert(next);
                 next += 1;

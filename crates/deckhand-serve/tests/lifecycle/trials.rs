@@ -42,7 +42,9 @@ use crate::{
 
 pub const TESTS: &[(&str, fn())] = &[
     ("a_version_that_ends_leaves_the_one_before", || each_with_two(["ends", "serves without an account", "is killed"], leaves_the_one_before)),
-    ("a_version_that_hangs_leaves_the_one_before", || each_with_two(["hangs", "is judged, and hangs", "serves, and hangs"], leaves_the_one_before)),
+    ("a_version_that_hangs_leaves_the_one_before", || one_with_two("hangs", leaves_the_one_before)),
+    ("a_version_that_is_judged_and_hangs_leaves_the_one_before", || one_with_two("is judged, and hangs", leaves_the_one_before)),
+    ("a_version_that_serves_and_hangs_leaves_the_one_before", || one_with_two("serves, and hangs", leaves_the_one_before)),
     ("a_version_that_failed_is_tried_again_only_if_the_user_says_so", a_version_that_failed_is_tried_again_only_if_the_user_says_so),
     ("a_version_that_works_stays_whatever_becomes_of_it_later", a_version_that_works_stays_whatever_becomes_of_it_later),
     ("a_core_that_ends_as_it_is_told_has_used_up_no_chance", || a_core_that_ends_as_it_is_told_has_used_up_no_chance(&[0, 10, 100])),
@@ -162,6 +164,10 @@ fn with_two() -> (Rig, String, String) {
     let two = rig.has(&["one", "two"]).remove(1);
     assert_eq!((rig.links(), rig.trial()), ([some(&one), None, None], tried(&two, 0)));
     (rig, one, two)
+}
+fn one_with_two<T>(it: T, test: impl Fn(T, &Rig, &str, &str)) {
+    let (rig, one, two) = with_two();
+    test(it, &rig, &one, &two);
 }
 fn each_with_two<T: Send, const N: usize>(all: [T; N], test: impl Fn(T, &Rig, &str, &str) + Sync) {
     each(all, |_| with_two(), test);

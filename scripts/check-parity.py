@@ -39,8 +39,9 @@ own; the group stays, with at least one. The fields:
   progress  "done", or left out while open. Done needs `test`, one or a list of
             "parity:<scenario>#<step>": the step of the scenario (tests/parity) that shows it: what it does, or
                                a fact it expects. The scenario has a recorded pass on v2 as it is written now
-            "v2:<suite>::<name>": as the runner writes them in its JUnit XML. A test of the web client is
-                               "v2:web/<file>::<name>" (web/tests/results.ts)
+            "v2:<suite>::<name>": as the runner writes them in its JUnit XML, without the `it` of `tests/it`, the
+                               program that a package's tests are in: "v2:<package>::<file>::<name>". A test of the web
+                               client is "v2:web/<file>::<name>" (web/tests/results.ts)
   no_v1_pass   for a kept or merged row without a parity scenario: why v1 can't be asked from outside,
   v1_cases     and the ids of the inventory's items whose cases the v2 test took
   note      for people. A file of tests/scripts that scenes of several lanes start says "shared: …"
@@ -349,7 +350,7 @@ def results(files):
             for case in suite.findall("testcase"):
                 said_of = {child.tag for child in case}
                 if "skipped" not in said_of:
-                    test = f"v2:{suite.get('name')}::{case.get('name')}"
+                    test = f"v2:{suite.get('name').removesuffix('::it')}::{case.get('name')}"
                     ran[test] = ran.get(test, True) and not said_of & {"failure", "error"}
     return ran
 
@@ -740,12 +741,12 @@ print("\\n".join(f.stem for f in cases.iterdir()) if sys.argv[1] == "--list" els
 """
 A_TEST = "v2:deckhand-core::it_works"
 CORE, WEB, SMT = "crates/deckhand-core/src/lib.rs", "web/tests/link.test.ts", "tests/formal/smt/run.mjs"
-CODE = {CORE: "#[test]\nfn it_works() {}\n#[test]\nfn it_fails() {}\nsays! { not_yet 7; }\n", WEB: "test('it says so', () => {});\n", SMT: "const SUITES = [\n  ['scope', scope],\n];\n"}
+CODE = {CORE: "#[test]\nfn it_works() {}\n#[test]\nfn it_fails() {}\n#[test]\nfn it_holds() {}\nsays! { not_yet 7; }\n", WEB: "test('it says so', () => {});\n", SMT: "const SUITES = [\n  ['scope', scope],\n];\n"}
 A_CASE = '[[step]]\ndo = "stage it"\nsee = { "what is staged" = 1 }\n'
 A_STEP = "#stage it"
 RAN = """<testsuites><testsuite name="deckhand-core">
 <testcase name="it_works"/><testcase name="it_fails"><failure/></testcase><testcase name="not_yet"><skipped/></testcase>
-</testsuite></testsuites>"""
+</testsuite><testsuite name="deckhand-core::it"><testcase name="rules::it_holds"/></testsuite></testsuites>"""
 
 
 class Tree:
@@ -1005,6 +1006,7 @@ def planted():
         ("results that can't be read", edit("ran.xml", lambda s: s[:-9]), lane, [("files.unreadable", "can't read the parity files")]),
         ("a test nobody wrote", in_lane(lambda t, p: behaviour(p).update(test=A_TEST + "_too")), lane, [("test.gone", "it_works_too isn't in the code any more"), ("test.not-passed", "it_works_too isn't among the results"), *USUAL]),
         ("an ignored test", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::not_yet")), lane, [("test.not-passed", "not_yet isn't among the results"), *USUAL]),
+        ("a test of `tests/it`", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::rules::it_holds")), lane, USUAL),
         ("a test that fails", in_lane(lambda t, p: behaviour(p).update(test="v2:deckhand-core::it_fails")), lane, [("test.not-passed", "it_fails failed"), *USUAL]),
         ("the same test, failed on another machine", both(in_lane(lambda t, p: None), edit("ran.xml", lambda s: s.replace("</testsuite>", '<testcase name="it_works"><error/></testcase></testsuite>'))), lane, [("test.not-passed", "it_works failed"), *USUAL]),
         ("rows that say they are procedures", in_lane(lambda t, p: bypass(p, p.rows, "logic:")), lane, [("row.field", "has no field covers"), ("done.no-test", "done without a test: "), *USUAL]),

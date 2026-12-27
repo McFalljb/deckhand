@@ -7,6 +7,9 @@ import { useGoes, useHost, usePage, usePlace, useUi, useViews } from "../app/con
 import { isCovered, type Page } from "../store/page.ts";
 import { agentOf, canClose, hasUnsaved, isClosable, leader, machineName, tabsOf } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
+import { Chat } from "./Chat.tsx";
+import { AgentInfo } from "./Inspector.tsx";
+import { Bars } from "./Plugins.tsx";
 import { Dot, MarkBadge, May, nameOf, Press, tabName, wordOf } from "./look.tsx";
 
 const ICONS: { readonly [K in TabShows["kind"]]: IconName } = { shell: "terminal", agent: "now", doc: "file", changes: "changes", browser: "now", app: "now", atlas: "atlas" };
@@ -68,6 +71,7 @@ export function TabList() {
     <>
       <div class="flex flex-col">{tabs.map((it) => <TabLine key={it.tab} row={it} isOn={it.tab === place?.tab} />)}</div>
       <div class="flex flex-wrap gap-2 px-3"><NewShell /></div>
+      <AgentInfo sheet />
     </>
   );
 }
@@ -107,17 +111,18 @@ export function SessionActions() {
 export function Work() {
   const place = usePlace(), row = useViews((views) => views.tabs?.[place?.tab!]);
   if (!row || row.session !== place?.session) return <Empty>{place?.tab ? "Opening…" : "This session has no tab open."}</Empty>;
-  return <Shown row={row} />;
+  return <><Bars /><Shown row={row} /></>;
 }
 /** (Every terminal has the same place here, so that whoever draws them can keep some of them.) */
 function Shown({ row }: { row: TabRow }) {
   const { core, parts } = usePage(), { tab, shows } = row, isPhone = useUi((it) => it.isPhone), isFree = useUi((it) => !isCovered(it));
+  const hasChat = useViews(({ chat }) => shows.kind === "agent" && !!chat?.[shows.agent]);
   switch (shows.kind) {
     case "shell":
     case "agent":
       return (
         <div class="flex min-h-0 flex-1 flex-col">
-          <parts.Terminal core={core} tab={tab} isShown={isFree} />
+          {hasChat && shows.kind === "agent" ? <Chat key={shows.agent} row={row} agent={shows.agent} /> : <parts.Terminal core={core} tab={tab} isShown={isFree} />}
           <NotRunning key={tab} row={row} />
         </div>
       );

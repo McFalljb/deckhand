@@ -3,7 +3,7 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Runs } from "../../net/core.ts";
-import type { CommandName, Commands, Mark, SessionRow, TabRow, Views } from "../../net/protocol.ts";
+import type { CommandName, Commands, Mark, SessionRow, TabRow, Tone as CoresTone, Views } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import { ago as since, Badge, Button, cx, Empty, harnessName as nameOf, Row, type Tone } from "../../ui/kit.tsx";
 import { useGoes, usePage, useShown, useViews } from "../app/context.ts";

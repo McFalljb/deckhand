@@ -1,25 +1,163 @@
 //! Skills, subagents and instructions: trust, export to each agent, adoption.
+//!
+//! **The files are the truth, and nothing of them is stored here.** What a worker read last is known to all, and nobody waits for a disk.
+//!
+//! | Part | |
+//! |---|---|
+//! | `head` | what a file says of itself, and how one thing in it is changed so that all else stays byte for byte |
+//! | `scope` | where something is offered. [`Scope::holds`] is the one rule: harness, project or folder, and model |
+//! | `lint` | whether a skill is good enough to be given to an agent |
+//! | `scan` | reads the folders, each by itself, and only those that somebody looks at or needs |
+//! | `list` | what somebody is told: first what is theirs at all, then all else |
+//!
+//! **What others use** is in this file.
+//! - **Whoever keeps the main folder and the accounts** says where all of it is: [`reads_from`], again whenever that changes.
+//! - **Whoever starts an agent** has the profiles read first ([`needs`], until [`are_ready`]; `News::Read` comes with each look that is over), and
+//!   asks [`profile`] then.
+//! - **A search** has its skills from [`for_search`].
+//! - **Whoever writes a file of the library's** says so: [`changed`].
 
+#[cfg_attr(not(test), expect(dead_code, reason = "whoever changes a skill (C2) or a profile (C4) writes with it"))]
+mod head;
+mod lint;
+mod list;
+#[cfg(test)]
+mod proofs;
+mod scan;
+#[cfg_attr(not(test), expect(dead_code, reason = "the same"))]
+mod scope;
+
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::library::ProfileFields,
-    error::{ErrorCode, Refusal},
+    error::Refusal,
     id::ProjectId,
     text::{HarnessId, Line},
-    view::LibraryView,
 };
 
 use crate::{
-    engine::command::stubs,
-    model::{Domain, Model, rows::state},
-    views::See,
+    activity::Account,
+    engine::{Cx, Now, command::stubs},
+    model::{self, Domain, Model, place::Place, rows::state},
+    workspace,
 };
+pub use list::{Searchable, for_search, library};
+use scan::{Root, Stands};
+use scope::For;
 
 state! {
-    pub struct Library {}
+    pub struct Library {
+        /// Told: where all of it is.
+        folders: Live<(), Folders>,
+        roots: Live<Root, Stands>,
+        /// Those that somebody has a view of.
+        viewed: Live<(), Vec<Root>>,
+    }
 }
-#[derive(Debug)]
-pub enum News {}
-impl Domain for Library {}
+/// Where the library is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Folders {
+    /// The user's skills, each in a folder of its own. `None`: the user has no main folder yet.
+    pub skills: Option<Place>,
+    /// The user's instructions, with the profiles in `agents`.
+    pub instructions: Option<Place>,
+    /// What each harness keeps itself, for each of its accounts.
+    pub own: Vec<Own>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Own {
+    pub harness: HarnessId,
+    /// `None`: the harness's own, and the only one that some have.
+    pub account: Option<Account>,
+    pub skills: Vec<Place>,
+    pub profiles: Vec<Place>,
+    /// Deckhand may move what is in there. (Not where the harness wouldn't find it any more, or that others own.)
+    pub can_change: bool,
+}
+impl Own {
+    fn folder(&self) -> Option<Place> {
+        self.account.as_ref().map(|account| account.folder.clone())
+    }
+    fn is_of(&self, harness: &HarnessId, account: Option<&Place>) -> bool {
+        self.harness == *harness && self.account.as_ref().map(|it| &it.folder) == account
+    }
+    fn name(&self) -> Option<Line> {
+        self.account.as_ref().map(|account| account.name.clone())
+    }
+}
+
+/// A role that Deckhand comes with. It is where the user begins: they switch it off, edit it, and set it back.
+struct Role {
+    name: &'static str,
+    /// If the user hasn't said anything else.
+    is_on: bool,
+    only_reads: bool,
+}
+const ROLES: [Role; 5] = [
+    Role { name: "worker", is_on: true, only_reads: false },
+    Role { name: "reviewer", is_on: true, only_reads: true },
+    Role { name: "researcher", is_on: true, only_reads: true },
+    Role { name: "simplifier", is_on: true, only_reads: true },
+    Role { name: "explorer", is_on: false, only_reads: true },
+];
+fn role(name: &str) -> Option<&'static Role> {
+    ROLES.iter().find(|it| it.name == name)
+}
+/// The same among skills.
+const STARTING_SKILLS: [&str; 5] = ["delegate", "adversarial-review", "research", "simplify", "worktree-discipline"];
+/// These are Deckhand's own: they come with each version as they are, and a file of the user's by such a name is offered to nobody.
+const DECKHANDS_OWN: [&str; 3] = ["deckhand", "deckhand-atlas", "peer"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    /// A look at some of it is over: it can be another now.
+    Read,
+}
+impl Domain for Library {
+    fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        match news.of() {
+            Some(workspace::News::OnDisk(folders)) => scan::changed(cx, folders),
+            Some(workspace::News::Stands { .. }) => scan::stand_otherwise(cx),
+            _ => {}
+        }
+    }
+    fn next(model: &Model, _: Now) -> Option<Moment> {
+        scan::next(model)
+    }
+    fn due(cx: &mut Cx<'_>) {
+        scan::due(cx);
+    }
+    fn check(model: &Model) {
+        scan::check(model);
+    }
+}
+
+// ---- what others tell
+
+/// Where all of it is, in place of what was said before. What was read elsewhere is forgotten, and what is still being read there counts no more.
+pub fn reads_from(cx: &mut Cx<'_>, folders: Folders) {
+    scan::reads_from(cx, folders);
+}
+/// Something changed right in these folders: whoever did it here says so.
+pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
+    scan::changed(cx, folders);
+}
+
+// ---- what others ask
+
+/// Has read what a start in this project goes by, unless somebody is at it already.
+pub fn needs(cx: &mut Cx<'_>, project: Option<ProjectId>) {
+    let roots = for_a_start(cx.model, project);
+    let new: Vec<_> = roots.into_iter().filter(|root| cx.model[Library].roots.get(root).is_none_or(|it| !it.is_being_read())).collect();
+    scan::want(cx, &new);
+}
+/// Whether that is over, as far as anybody can read it.
+pub fn are_ready(model: &Model, project: Option<ProjectId>) -> bool {
+    for_a_start(model, project).iter().all(|root| model[Library].roots.get(root).is_some_and(|it| !it.is_being_read()))
+}
+fn for_a_start(model: &Model, project: Option<ProjectId>) -> Vec<Root> {
+    scan::roots(model, project).into_iter().filter(|root| matches!(root, Root::Instructions | Root::Project(_))).collect()
+}
 
 /// A profile, as it counts for this harness in this project.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,21 +167,14 @@ pub struct Profile {
     pub builtin: bool,
     pub fields: ProfileFields,
 }
-/// (Until W4-C C1 keeps the user's, there are Deckhand's own four, and what those say `harness::pick` knows.)
-pub fn profile(_: &Model, _: &HarnessId, _: Option<ProjectId>, role: &Line) -> Result<Profile, Refusal> {
-    const OWN: [&str; 4] = ["worker", "reviewer", "researcher", "simplifier"];
-    let own = OWN.iter().find(|own| **own == role.as_str());
-    let none = || Refusal::new(ErrorCode::NotFound, format!("There is no profile {role}. These are there: {}.", OWN.join(", ")));
-    own.map(|_| Profile { role: role.clone(), builtin: true, fields: ProfileFields::default() }).ok_or_else(none)
-}
-
-pub fn library(_: &See<'_>) -> Option<LibraryView> {
-    None
+/// The one that an agent starts with. It is one that this harness is offered in this project, or none.
+pub fn profile(model: &Model, harness: &HarnessId, project: Option<ProjectId>, role: &Line) -> Result<Profile, Refusal> {
+    list::for_a_start(model, &For::new(model, Some(harness), project, None, None), role)
 }
 
 stubs! {
     Library;
-    library: SkillList SkillWrite SkillLint SkillGraduate SkillScope SkillTrust SkillVerify SkillRemove SkillPurge SkillRecordUse SkillAdopt AgentProfileList
+    library: SkillWrite SkillGraduate SkillScope SkillTrust SkillVerify SkillRemove SkillPurge SkillRecordUse SkillAdopt
         AgentProfileSet AgentProfileCreate AgentProfileClone AgentProfileRemove AgentProfileArchive AgentProfilePurge AgentProfileAdopt LibraryInstructions
         LibraryInstructionsSet LibraryInstructionsAdopt LibraryInstructionPlan LibraryInstructionApply LibraryTools LibraryToolActivate LibraryToolPolicy
         LibraryPromptCreate LibraryTemplateSave LibraryTemplateApply LibraryTemplateSync LibraryTemplateUnlink LibraryAdoptions LibraryAdoptionRestore

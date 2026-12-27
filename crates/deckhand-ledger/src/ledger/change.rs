@@ -26,7 +26,7 @@ use super::{
 use crate::{
     engine::{
         Cx, On, Outcome, Step, Unasked,
-        io::files::{Item, New, NewFile, NewFolder},
+        io::files::{Item, New, NewFolder},
         on,
     },
     limits::{BACK_AGAIN, CHANGE_WAIT, CHANGES_KEPT_MAX, FOLDER_BYTES_MAX, FOLDER_DEPTH_MAX, FOLDER_ENTRIES_MAX, HASHED_FILE_BYTES_MAX, LAST_CHANGES_MAX, PARTS_MAX},
@@ -57,7 +57,7 @@ pub enum Part {
     /// Like `Whole`, but at exactly this real place. No link on the way, also if one is put there while a change waits.
     Direct { at: Place, was: Image, to: Option<New> },
     /// A new copy at exactly this place. Rolls back with the change if it fails, but stays when the user takes the rest back.
-    Archive { at: Place, copy: NewFile },
+    Archive { at: Place, copy: New },
     /// One line of a file that others write, too, without its line end. A new one comes at the end. The file is made if it isn't there.
     Line { at: Place, was: Option<Arc<[u8]>>, to: Option<Arc<[u8]>> },
     /// To a place where nothing is, on the same disk. What is in a folder goes with it, whatever that is by then, and comes back with it.
@@ -137,7 +137,7 @@ fn todo(part: Part) -> Result<Todo, Refusal> {
     let direct = matches!(part, Part::Direct { .. });
     Ok(match part {
         Part::Archive { at, copy } => {
-            let copy = New::File(copy);
+            assert!(matches!(copy, New::File(_)), "an archive is a copy of a file");
             can_go_back(&copy)?;
             Todo::Whole { at, was: Image::Nothing, to: To::New(copy), undoes: None, route: Route::Archive }
         }

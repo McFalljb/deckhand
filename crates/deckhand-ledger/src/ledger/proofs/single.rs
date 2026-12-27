@@ -28,7 +28,7 @@ fn a_direct_change_follows_no_link_and_an_archive_stays_after_undo() {
         assert_eq!(tree(&desk), before);
         assert!(changes(&desk).is_empty());
     }
-    let copy = Part::Archive { at: Place::new("/w/old/a").unwrap(), copy: file() };
+    let copy = Part::Archive { at: Place::new("/w/old/a").unwrap(), copy: New::File(file()) };
     let remove = Part::Direct { at: Place::new("/w/a").unwrap(), was: Image::of_text(b"a"), to: None };
     run(&mut desk, vec![copy, remove]);
     assert_eq!(text(&desk, "/w/a"), "-");

@@ -62,6 +62,12 @@ declare module "deckhand" {
   /** Puts files on the clipboard, as the Finder's Copy does: it pastes them, and a text field their paths. Not for a mod. */
   export function copyFiles(paths: readonly string[]): void;
 
+  /**
+   * Puts a secret on the clipboard, marked so that no clipboard manager shows or keeps it. After a minute it is taken off
+   * again, unless something else was copied since. Only when the user asks for it, as `pickFolder()`. Not for a mod.
+   */
+  export function copySecret(text: string): void;
+
   /** The files on the clipboard, those of `copyFiles()` or the Finder's: their whole paths, none when it holds other things. Not for a mod. */
   export function copiedFiles(): Promise<string[]>;
 

@@ -67,6 +67,8 @@ pub trait HostApi: SurfaceHost {
     fn pick_folder(&self, chosen: Chosen, cx: &mut App);
     /// Puts files on the clipboard, as the Finder's Copy does.
     fn copy_files(&self, paths: Vec<String>, cx: &mut App);
+    /// Puts a secret on the clipboard, marked as one, and takes it off again soon.
+    fn copy_secret(&self, text: String, cx: &mut App);
     /// Calls `heard` once with the files that are on the clipboard, the Finder's or [`Self::copy_files`]'s; none: other things are.
     fn copied_files(&self, heard: Copied, cx: &mut App);
     /// Looks something up in the files of this Mac, off the window's thread, and sends what it finds as

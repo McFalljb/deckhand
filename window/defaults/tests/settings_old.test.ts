@@ -142,21 +142,6 @@ describe("an answer that comes late", () => {
     gone();
   });
 
-  test("leaves no pairing code behind", async () => {
-    await open("web");
-    for (const again of [false, true]) {
-      const answer = hold("web_pair");
-      await press("web-pair-go");
-      await escape();
-      if (again) await open("web");
-      await answer();
-      if (!again) gone();
-      expect(view.pairing).toBeNull();
-      await open("web");
-      expect(named("Text", "ABC-123")).toEqual([]);
-    }
-  });
-
   test("does not replace a newer form", async () => {
     await open("tools");
     view.set(cx, { unfolded: "skill-0" });
@@ -331,7 +316,6 @@ test("whatever is pressed, on any page, is a command the core has, with its argu
     "instructions_set",
     "catalog_set_activations", "catalog_set_policy", "skill_write", "skill_set_scope", "skill_graduate", "skill_trust_assets", "skill_verify", "skill_remove", "skill_purge", "skill_adopt", "skills_adopt_all", "skills_trust_all", "setup_template_save", "setup_template_apply", "setup_template_sync", "setup_template_unlink", "instruction_plan", "instructions_adopt", "adoption_restore", "adoption_purge", "prompt_create", "set_pi_extension",
     "subagent_profile_create", "subagent_profile_set", "subagent_profile_clone", "subagent_profile_archive", "subagent_profile_purge", "subagent_adopt", "subagents_adopt_all", "set_mods_enabled", "set_mods_paused", "mod_disable", "mod_revert", "mod_reload", "mod_check", "restart_without_mods",
-    "set_web_access", "set_web_listen", "web_pair", "web_revoke", "set_remote_machines", "set_machines_reachable",
     "open_file", "create_file",
   ])
     expect([type, types.has(type)]).toEqual([type, true]);

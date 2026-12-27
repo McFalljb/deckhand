@@ -5093,6 +5093,24 @@ mod link_tests {
             ask(&mut cx, json!({"op": "clipboard_clear_if", "count": count}));
             assert_eq!(cx.read_entity(&view, |v, _| v.machine.clipboard().0), None);
         }
+        // a panel's: marked, and gone after a minute, but not what the user copied since
+        #[cfg(target_os = "macos")]
+        for (since, left) in [(None, None), (Some("mine"), Some("mine"))] {
+            cx.update(|cx| view.update(cx, |v, cx| deckhand_shell::HostApi::copy_secret(&*v.host, "code".into(), cx)));
+            cx.run_until_parked();
+            let on_it = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, _| v.machine.clipboard());
+            let (text, marks) = on_it(&cx);
+            assert!(text.as_deref() == Some("code") && marks.iter().any(|mark| mark.ends_with("ConcealedType")), "{text:?} {marks:?}");
+            if let Some(text) = since {
+                cx.update(|cx| view.update(cx, |v, cx| v.machine.clipboard_set(text, cx)));
+            }
+            cx.advance_clock(Duration::from_secs(59));
+            cx.run_until_parked();
+            assert_eq!(on_it(&cx).0.as_deref(), Some(since.unwrap_or("code")));
+            cx.advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            assert_eq!(on_it(&cx).0.as_deref(), left);
+        }
         let welcome = |cx: &HeadlessAppContext| cx.read_entity(&view, |v, cx| v.shell.read(cx).state()["ui"]["welcome_open"].clone());
         for op in ["clear_error", "detect_again", "failed"] {
             ask(&mut cx, json!({"op": "setup_sheet", "setup": op, "text": "no such folder"}));

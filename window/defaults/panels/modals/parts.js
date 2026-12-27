@@ -65,7 +65,8 @@ export class Ask extends Prompt {
   submit(/** @type {Context | import("gpui-kit").AsyncContext} */ cx, text = this.field.value().trim()) {
     const [{ question }, typed] = [this, this.field.value()];
     if (!question || this.sending || (!text && !question.blank)) return;
-    const req = /** @type {import("../../lib/store.js").PanelCommand<import("../../lib/store.js").PanelCommandName>} */ (question.make(text));
+    const req = /** @type {import("../../lib/store.js").PanelCommand | string} */ (question.make(text));
+    if (typeof req === "string") return (this.problem = req), cx.notify(); // what is wrong with it
     const s = store.getState();
     if (!may({ offline: isOffline(s), actions: s.views.actions }, req.type)) {
       this.problem = isOffline(s) ? "Not connected." : "Not allowed right now.";
@@ -82,7 +83,10 @@ export class Ask extends Prompt {
       if (!went(ended)) {
         if (this.field.value() === typed) this.problem = why;
         else if (why) toast(why, ended.end === "unknown" ? "warning" : "danger");
-      } else if (this.field.value() === typed) this.modal.commit(); // (what was typed since is still to be sent)
+      } else if (this.field.value() === typed) {
+        this.modal.commit(); // (what was typed since is still to be sent)
+        question.then?.();
+      }
       cx.notify();
     });
   }

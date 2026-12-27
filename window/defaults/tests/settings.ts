@@ -231,7 +231,6 @@ export const REPLIES = {
   instructions_adopt: { dry_run: true, source_path: "/n/CLAUDE.md", dest_path: "/d/claude.md", digest: "nd", conflict: true, can_archive: true },
   setup_template_apply: { preview: { rev: 3, items: [{ id: "skill:review", mode: "on", status: "applies" }, { id: "extension:x", mode: "off", status: "blocked", reason: "policy" }] } },
   skills_trust_all: { trusted_count: 1, failed: [] },
-  web_pair: { code: "ABC-123", expires_in: 300, until: 9, address: "http://mac:7433" },
   mod_check: { checked: 2, out_of_band: [] },
 };
 export const CHATS = 50;
@@ -329,8 +328,8 @@ export const focuses = () => sent.filter(({ type }) => type === "set_focus").map
 export const shell = () => named("FormModal", view.shell);
 export const escape = async () => (view.shell.close(), await settle());
 
-/** The pages that are on the new core: settings_pages.test.ts, settings_harnesses.test.ts and settings_safety.test.ts have them. */
-export const MOVED = ["appearance", "layout", "sessions", "editor", "alerts", "harnesses", "project", "atlas", "safety"];
+/** The pages that are on the new core: settings_pages.test.ts, settings_harnesses.test.ts, settings_safety.test.ts and settings_web.test.ts have them. */
+export const MOVED = ["appearance", "layout", "sessions", "editor", "alerts", "harnesses", "project", "atlas", "safety", "web"];
 /** The others and their tabs: how each is reached. */
 export const SCENES: [string, () => void][] = PAGES.filter(([page]: string[]) => !MOVED.includes(page)).flatMap(([page]: string[]) =>
   page === "project_tools" ? KINDS.map(([, name]: string[], tab: number) => [`${page}: ${name}`, () => void view.set(cx, { page, tab })]) :

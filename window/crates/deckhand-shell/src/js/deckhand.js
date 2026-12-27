@@ -131,6 +131,11 @@ export function copyFiles(paths) {
   host.copy_files(JSON.stringify(paths));
 }
 
+/** Puts a secret on the clipboard: no clipboard manager keeps it, and it is taken off again after a minute. */
+export function copySecret(text) {
+  host.copy_secret(String(text));
+}
+
 /** The files on the clipboard, wherever they were copied: their whole paths. */
 export function copiedFiles() {
   return answer(host.copied_files());

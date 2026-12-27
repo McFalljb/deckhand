@@ -9,8 +9,7 @@ import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { harnessIcon } from "../../lib/words.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
-import { send as sendOld } from "../sidebar/act.js";
-import { Prompt } from "../sidebar/dialogs.js";
+import { Ask } from "../modals/parts.js";
 import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
 import {
@@ -59,7 +58,7 @@ export default class Overlays extends View {
     this.cx = cx; // good across an `await`, which a handler's is not
 
     this.find = new Find(send);
-    this.asking = new Prompt(); // what a machine's row asks for
+    this.asking = new Ask(); // what a machine's row asks for
     this.sure = OverlayState.new("modal");
     /** What `sure` asks, and what is done at the yes. @type {{ title: string, message: string, yes: string, act: () => void } | null} */
     this.question = null;
@@ -254,7 +253,8 @@ export default class Overlays extends View {
     if (id === "jobs_stop_all" || id === "claude_held_drop") return this.askFirst(id, front);
     const machine = machineRows(store.getState()).find((one) => one.id === id)?.does;
     if (machine?.ask) return this.asking.open(this.cx, machine.ask);
-    if (machine?.command) return void sendOld(machine.command); // (until S7: machines.js is on the old core)
+    if (machine?.command) return void (await send(machine.command));
+    if (machine?.sure) return this.askRepair(machine.sure);
     const to = jump(id);
     if (to) await send(to);
     else if (Object.hasOwn(OPENS, id)) this.show(id);
@@ -275,6 +275,12 @@ export default class Overlays extends View {
       // (of the list as it is now: with another message in it by the yes, the core drops none)
       this.question = { title: "Drop the waiting messages?", message: "Every message that waits for Claude in this tab will be dropped, and not sent.", yes: "Drop messages", act: () => void send({ type: "agent.held", agent, action: "drop_all", revision }) };
     }
+    this.sure.open();
+  }
+
+  /** Asks before a machine is trusted by another key. @param {import("./machines.js").Sure} sure */
+  askRepair({ command, ...question }) {
+    this.question = { ...question, act: () => void send(command) };
     this.sure.open();
   }
 

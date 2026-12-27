@@ -1,157 +1,273 @@
-// The dialog of the machines. (What draws them: modals.ts.)
+// The dialog of the machines. (What it is drawn on: modals_core.ts.)
 import { beforeEach, describe, expect, test } from "bun:test";
-import { act, answers, button, cards, change, draw, escape, flags, focus, named, open, opened, panel, press, pressable, sent, session, settled, setUi, show, submit, texts, toasts, top } from "./modals";
 import { last } from "./load";
-// ---- the machines ----
+import { at, button, cards, change, core, cx, draw, escape, focus, forget, LATER, named, nothings, OFF, ON, open, opened, panel, press, pressable, refuse, sent, settled, setUi, show, submit, texts, toasts, top } from "./modals_core";
+
+const id = (n: number) => `00000000000000b${n}`;
+const row = (n: number, name: string, state: string, more: object = {}) => ({ machine: id(n), name, state, os: "linux", arch: "x86_64", ...more });
+const ROWS = [
+  row(1, "box", "online", { address: "me@box", version: "2.0.0", core: "run-1" }), row(2, "mini", "offline", { address: "mini", os: "macOS", arch: "arm64", problem: "It did not answer", said: "ssh: timed out" }),
+  row(3, "far", "needs_login", { address: "me@far" }), row(4, "new", "not_installed"), row(5, "keyed", "refused", { address: "me@keyed", problem: "Its key is not the one it had" }),
+  row(6, "old", "needs_update", { can_update: true }), row(7, "theirs", "needs_update", { can_update: false }), row(8, "busy", "updating", { core: "run-8", doing: "Copying…" }), row(9, "late", "stale"),
+];
+const FAR = Object.fromEntries([60, 61].map((n) => [at(`ses_${n}`, id(1)), { session: at(`ses_${n}`, id(1)), title: "There", placement: "host", tabs: [], created: 1, unsent_comments: 0, mark: "quiet", unseen: false, missing: false, hidden: false }]));
+const page = () => panel.pages.machines;
+const having = (rows: object[], edit = (_: any) => {}) => opened("machines", (v) => ((v.workspaces.machines = rows), Object.assign(v.sessions, FAR), edit(v)));
+beforeEach(() => having(ROWS));
+
+const act = (n: number) => `machines-act-${id(n)}`;
+const can = (id: string) => Boolean(button(id) && pressable(button(id)));
+const fields = () => named("Input").map((one) => last(one, "label")).filter((label) => /^(Address|Name)$/.test(label));
+/** The question on screen, and the user's yes to it. */
+const question = () => named("ConfirmModal").filter((one) => one.args[0].is_open()).map((one) => one.args.slice(1) as string[])[0];
+async function yes() {
+  const [asked] = named("ConfirmModal");
+  asked.args[0].commit();
+  last(asked, "on_confirm")(cx);
+  await settled();
+}
+const COMMAND = (type: string, n: number, more: object = {}) => ({ type, machine: id(n), ...more });
 
 describe("the machines", () => {
-  beforeEach(() => opened("machines"));
-  const page = () => panel.pages.machines;
-  /** Of the form, while it is there. */
-  const fields = () => named("Input").map((one) => last(one, "label")).filter((label) => /^(Address|Name)$/.test(label));
-  const off = (v: any) => (v.settings.machines.enabled = v.workspaces.machines_enabled = false);
-
   test("are each listed with how they are, and how many sessions run there", () => {
-    expect(named("StatusPill").map((one) => one.args)).toEqual([["success", "Online"], ["neutral", "Offline"], ["warning", "Needs you to log in"], ["info", "Installing…"]]);
-    expect(texts()).toEqual(expect.arrayContaining(["me@box · Deckhand 0.31.3 · Linux x86_64 · 1 session", "It did not answer", "ssh: timed out"]));
+    expect(named("StatusPill").map((one) => one.args)).toEqual([
+      ["success", "Online"], ["neutral", "Offline"], ["warning", "Needs you to log in"], ["warning", "Not installed"], ["danger", "Refused"], ["warning", "Needs an update"], ["warning", "Needs an update"], ["info", "Copying…"], ["warning", "Not answering"],
+    ]);
+    expect(texts()).toEqual(expect.arrayContaining(["me@box · Deckhand 2.0.0 · Linux x86_64 · 2 sessions", "mini · macOS arm64", "It did not answer", "ssh: timed out", "Update Deckhand on that machine: this one did not install it there."]));
   });
 
-  test("each button sends its command, and only what goes to a tab closes the window", async () => {
-    for (const [id, request, stays] of [
-      ["machines-act-8", { type: "machine_connect", no: 8 }, true],
-      ["machines-act-10", { type: "machine_install", no: 10, cancel: true }, true],
-      ["machines-again-9", { type: "machine_connect", no: 9 }, true],
-      ["machines-remove-7", { type: "machine_remove", no: 7 }, true],
-      ["machines-act-9", { type: "machine_login", no: 9 }, false],
+  test("each button sends its command, and the window stays", async () => {
+    for (const [press_, request] of [
+      [act(2), COMMAND("machine.connect", 2)], [act(5), COMMAND("machine.connect", 5)], [act(9), COMMAND("machine.connect", 9)], [act(6), COMMAND("machine.update", 6)], [act(8), COMMAND("machine.update", 8, { cancel: true })],
+      [`machines-again-${id(3)}`, COMMAND("machine.connect", 3)], [`machines-remove-${id(1)}`, COMMAND("machine.remove", 1)],
     ] as const) {
-      await opened("machines");
-      press(id);
-      await settled();
-      expect([sent, open()]).toEqual([[request], stays ? ["Machines"] : []]);
+      await having(ROWS);
+      await press(press_);
+      expect([press_, sent, open(), question()]).toEqual([press_, [request], ["Machines"], undefined]);
     }
-    await opened("machines");
-    expect(["machines-act-7", "machines-again-7", "machines-again-8", "machines-again-10"].map(button)).toEqual([undefined, undefined, undefined, undefined]);
-    expect(pressable(button("machines-page-8"))).toBe(false); // it is off
-    change((v) => (v.workspaces.allowed = { machine_connect: false, machine_add: false }));
-    expect([pressable(button("machines-act-8")), pressable(button("machines-add"))]).toEqual([false, false]);
+    expect([act(1), act(7), `machines-again-${id(2)}`, `machines-repair-${id(1)}`].map(button)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(can(`machines-page-${id(2)}`)).toBe(false); // it is off
+    await having([row(1, "box", "online", { can_update: true }), row(8, "busy", "updating")]);
+    expect(last(button(act(1)), "label")).toBe("Update");
+    await press(act(8)); // over ssh, for nothing else is linked
+    expect(sent).toEqual([COMMAND("machine.repair", 8, { cancel: true })]);
+  });
+
+  test("a changed key is never taken without a yes to that: whatever pairs a machine again asks first, and says so", async () => {
+    for (const [n, button_, address] of [[2, `machines-repair-${id(2)}`, "mini"], [3, act(3), "me@far"], [4, act(4), "new"], [5, `machines-repair-${id(5)}`, "me@keyed"], [6, `machines-repair-${id(6)}`, "old"], [7, `machines-repair-${id(7)}`, "theirs"], [9, `machines-repair-${id(9)}`, "late"]] as const) {
+      await having(ROWS);
+      await press(button_);
+      const { name, state } = ROWS[n - 1];
+      const [title, message] = question();
+      expect([n, sent, title]).toEqual([n, [], `Pair ${name} again and replace its key?`]);
+      expect([n, message.includes(address), message.includes("trusts the key that computer shows now"), message.includes("Its key may have changed: then this can be another computer")]).toEqual([n, true, true, state === "refused"]);
+      named("ConfirmModal")[0].args[0].dismiss(); // no
+      await settled();
+      expect([n, sent, question(), open()]).toEqual([n, [], undefined, ["Machines"]]);
+      await press(button_);
+      await yes();
+      expect([n, sent, open()]).toEqual([n, [COMMAND("machine.repair", n)], state === "needs_login" ? [] : ["Machines"]]); // (it logs in in a tab, which this would be over)
+    }
+  });
+
+  test("that question goes by how the machine is by then, and with the window", async () => {
+    await press(`machines-repair-${id(2)}`);
+    await change((v) => (v.workspaces.machines[1].state = "refused"));
+    expect(question()[1]).toContain("Its key may have changed");
+    await change((v) => (v.workspaces.machines = v.workspaces.machines.filter(({ machine }: any) => machine !== id(2))));
+    expect(question()).toBeUndefined();
+    await having(ROWS);
+    await press(`machines-repair-${id(2)}`);
+    setUi({ machines_open: null }); // by somebody else
+    setUi({ machines_open: true });
+    await settled();
+    expect([question(), sent]).toEqual([undefined, []]);
+    // a yes when it cannot be sent any more is none
+    for (const hold of [() => setUi(OFF), () => change((v) => (v.actions = { can: ["machine.connect"] }))]) {
+      await having(ROWS);
+      await press(`machines-repair-${id(2)}`);
+      await hold();
+      await settled();
+      await yes();
+      expect([sent, toasts]).toEqual([[], []]);
+    }
+  });
+
+  test("one thing at a time is sent for a machine; what runs there can be cancelled, and the others wait for nothing", async () => {
+    core.on("machine.connect", () => LATER);
+    await press(act(2));
+    expect([act(2), `machines-repair-${id(2)}`, `machines-remove-${id(2)}`, act(9)].map(can)).toEqual([false, false, false, true]);
+    await change((v) => (v.workspaces.machines[1].state = "updating"));
+    expect(can(act(2))).toBe(true);
+    await change((v) => (v.workspaces.machines[1].state = "offline"));
+    core.finish(core.running("machine.connect"), refuse("busy", "Not now."));
+    await settled();
+    expect([toasts, can(act(2))]).toEqual([["Not now."], true]);
   });
 
   test("a name is changed over it; a page that opens closes it, one that does not leaves both", async () => {
-    press("machines-rename-7");
-    page().prompt.field.set_value("crate");
-    submit();
-    await settled();
-    expect([sent.splice(0), open()]).toEqual([[{ type: "machine_rename", no: 7, name: "crate" }], ["Machines"]]);
-    press("machines-page-7");
-    page().prompt.field.set_value("3000/docs");
-    answers.machine_open_page = { ok: false, error: "nothing listens there" };
-    submit();
-    await settled();
-    expect([sent.splice(0), toasts, open()]).toEqual([[{ type: "machine_open_page", no: 7, port: 3000, path: "/docs" }], ["nothing listens there"], ["Machines", "Open web page on box"]]);
-    delete answers.machine_open_page;
-    submit();
-    await settled();
-    expect([open(), flags()]).toEqual([[], []]);
-  });
-
-  test("one is added right there: once, and refused it stays with the reason", async () => {
-    expect(fields()).toEqual([]);
-    press("machines-add");
-    expect([page().target.focused > 0, last(top(), "submit_disabled")]).toEqual([true, true]);
-    expect(page().modal.dirty).toBe(false);
-    page().target.set_value(" me@nuc ");
-    expect(page().modal.dirty).toBe(true); // so that what is typed is asked about before it is lost
-    answers.machine_add = { ok: false, error: "me@nuc is already in your machines" };
-    submit(); // Enter
-    expect(last(top(), "submit_disabled")).toBe(true);
-    await settled();
-    expect([sent.splice(0), toasts, texts().includes("me@nuc is already in your machines"), page().target.value()]).toEqual([[{ type: "machine_add", target: "me@nuc" }], [], true, " me@nuc "]);
-    page().name.set_value("Nook");
-    expect(texts()).not.toContain("me@nuc is already in your machines");
-    delete answers.machine_add;
-    press("machines-add-go");
-    await settled();
-    expect(page().modal.dirty).toBe(false);
-    expect([sent, fields(), page().target.value(), open()]).toEqual([[{ type: "machine_add", target: "me@nuc", name: "Nook" }], [], "", ["Machines"]]);
-  });
-
-  /** An answer to `type` that comes when it is called. */
-  const late = (type: string) => {
-    let answer: (answer: any) => void = () => {};
-    answers[type] = new Promise((resolve) => (answer = resolve));
-    return answer;
-  };
-
-  test("an answer that comes after its form was left, or the window closed, does nothing to what is typed since", async () => {
-    for (const leave of [() => press("machines-cancel"), () => (escape(), setUi({ machines_open: true }))]) for (const said of [{ ok: true }, { ok: false, error: "no such host" }]) {
-      await opened("machines");
-      const answer = late("machine_add");
-      press("machines-add");
-      page().target.set_value("me@one");
-      submit();
-      leave();
-      expect(fields()).toEqual([]);
-      press("machines-add");
-      expect(page().target.value()).toBe("");
-      page().target.set_value("me@two");
-      expect([last(top(), "submit_disabled"), last(button("machines-add-go"), "loading")]).toEqual([false, false]);
-      answer(said);
-      await settled();
-      expect([page().target.value(), fields().length, last(top(), "submit_disabled"), texts().includes("no such host")]).toEqual(["me@two", 2, false, false]);
-    }
+    const ask = () => page().ask;
+    await press(`machines-rename-${id(1)}`);
+    ask().field.set_value("crate");
+    await submit();
+    expect([sent, open()]).toEqual([[COMMAND("machine.rename", 1, { name: "crate" })], ["Machines"]]);
+    forget();
+    await press(`machines-page-${id(1)}`);
+    ask().field.set_value("http://box:3000"); // no port of that machine
+    await submit();
+    expect([sent, texts().includes("Enter a port from 1 to 65535, and a path after it if you want one."), open()]).toEqual([[], true, ["Machines", "Open web page on box"]]);
+    core.on("machine.open_page", () => refuse("unreachable", "Nothing listens there."));
+    ask().field.set_value("3000/docs");
+    await submit();
+    expect([sent, texts().includes("Nothing listens there."), open()]).toEqual([[COMMAND("machine.open_page", 1, { port: 3000, path: "/docs" })], true, ["Machines", "Open web page on box"]]);
+    core.on("machine.open_page", () => ({ tab: "tab_10", session: "ses_1" }));
+    ask().field.set_value("3000");
+    await submit();
+    expect([sent.at(-1), open()]).toEqual([COMMAND("machine.open_page", 1, { port: 3000 }), []]);
   });
 
   test("a page that opens after the window was closed does not close the next one", async () => {
-    const answer = late("machine_open_page");
-    press("machines-page-7");
-    page().prompt.field.set_value("3000");
-    submit();
-    setUi({ machines_open: null }); // by somebody else
+    core.on("machine.open_page", () => LATER);
+    await press(`machines-page-${id(1)}`);
+    page().ask.field.set_value("3000");
+    await submit();
+    setUi({ machines_open: null });
+    await settled();
     setUi({ machines_open: true });
-    answer({ ok: true });
+    core.finish(core.running("machine.open_page"), { tab: "tab_10", session: "ses_1" });
     await settled();
     expect(open()).toEqual(["Machines"]);
   });
+});
 
-  test("turned on, the form for a first one has the keyboard; not in a window that was closed since", async () => {
-    const none = (v: any) => (off(v), (v.settings.machines.items = []));
-    for (const [leave, focused, adding] of [[() => {}, 1, true], [escape, 0, false], [() => (escape(), setUi({ machines_open: true })), 0, false]] as const) {
-      await opened("machines", none);
-      const answer = late("set_remote_machines");
-      press("machines-on");
-      leave();
-      const before = page().target.focused;
-      change((v) => (v.settings.machines.enabled = true));
-      answer({ ok: true });
-      await settled();
-      expect([page().target.focused - before, page().adding]).toEqual([focused, adding]);
+describe("one more", () => {
+  const pairs = (reply: any) => core.on("machine.pair", () => reply);
+  const type = (target: string, name = "") => (page().target.set_value(target), page().name.set_value(name));
+
+  test("is added right there: once, and refused it stays with the reason", async () => {
+    expect(fields()).toEqual([]);
+    await press("machines-add");
+    expect([page().target.focused > 0, last(top(), "submit_disabled"), page().modal.dirty]).toEqual([true, true, false]);
+    type(" me@nuc ");
+    expect(page().modal.dirty).toBe(true); // so that what is typed is asked about before it is lost
+    pairs(LATER);
+    await submit(); // Enter
+    expect(last(top(), "submit_disabled")).toBe(true);
+    core.finish(core.running("machine.pair"), refuse("conflict", "me@nuc is one of your machines."));
+    await settled();
+    expect([sent, toasts, texts().includes("me@nuc is one of your machines."), page().target.value()]).toEqual([[{ type: "machine.pair", target: "me@nuc" }], [], true, " me@nuc "]);
+    type("me@nuc", "Nook");
+    expect(texts()).not.toContain("me@nuc is one of your machines.");
+    pairs({ machine: id(1) });
+    forget();
+    await press("machines-add-go");
+    expect([sent, fields(), page().target.value(), page().modal.dirty, open()]).toEqual([[{ type: "machine.pair", target: "me@nuc", name: "Nook" }], [], "", false, ["Machines"]]);
+  });
+
+  test("where ssh asks for something, its tab is shown and this is out of the way", async () => {
+    pairs({ machine: id(1), tab: "tab_80" });
+    await press("machines-add");
+    type("me@nuc");
+    await submit();
+    expect([sent.at(-1), open()]).toEqual([{ type: "tab.focus", tab: "tab_80" }, []]);
+  });
+
+  test("an answer that comes after its form was left, closed or changed does nothing to what is typed since", async () => {
+    for (const [leave, kept] of [[() => press("machines-cancel"), false], [async () => (await escape(), setUi({ machines_open: true })), false], [async () => {}, true]] as const) {
+      for (const said of [{ machine: id(1), tab: "tab_80" }, refuse("unreachable", "No such host.")]) {
+        await having(ROWS);
+        pairs(LATER);
+        await press("machines-add");
+        type("me@one");
+        await submit();
+        await leave();
+        await settled();
+        if (!kept) {
+          expect(fields()).toEqual([]);
+          await press("machines-add");
+          expect(page().target.value()).toBe("");
+        }
+        type("me@two");
+        forget();
+        core.finish(core.running("machine.pair"), said as any);
+        await settled();
+        const failed = !("machine" in said);
+        expect([page().target.value(), fields().length, last(top(), "submit_disabled"), sent, texts().includes("No such host."), toasts]).toEqual(["me@two", 2, false, [], false, failed ? ["No such host."] : []]);
+      }
     }
   });
 
-  test("the action to add one opens the form, also when the window is there already", () => {
+  test("the action to add one opens the form, also when the window is there already", async () => {
     for (const before of [() => {}, () => focus("settings:machines"), () => setUi({ machines_open: true })]) {
-      show();
-      before();
-      focus("settings:machine_add");
-      expect([open(), fields().length, page().target.focused]).toEqual([["Machines"], 2, 1]);
-      escape();
+      await show();
+      await before();
+      await focus("settings:machine_add");
+      expect([open(), fields().length, page().target.focused > 0]).toEqual([["Machines"], 2, true]);
+      await escape();
       expect([open(), sent]).toEqual([[], [{ type: "view.focus", widget: "" }]]);
     }
   });
 
   test("without any the form is there, with nothing to cancel it for", async () => {
-    await opened("machines", (v) => (v.settings.machines.items = []));
+    await having([]);
     expect([fields().length, page().target.focused, button("machines-cancel"), button("machines-add"), cards()]).toEqual([2, 1, undefined, undefined, ["Add your first machine"]]);
   });
 
-  test("off, they are kept and can be turned on here; none is acted on, and none is added", async () => {
-    await opened("machines", off);
-    expect([cards(), draw().filter(pressable).map((one) => one.args[0])]).toEqual([["Kept · 4"], ["machines-close", "machines-on"]]);
-    expect(last(top(), "submit_disabled")).toBe(true);
-    press("machines-on");
-    await settled();
-    expect(sent).toEqual([{ type: "set_remote_machines", on: true }]);
-    change((v) => (v.settings.machines.enabled = true));
-    expect(button("machines-act-8")).toBeDefined();
+  test("offline or not allowed the form keeps what is typed, and sends nothing", async () => {
+    for (const hold of [() => setUi(OFF), () => change((v) => (v.actions = { can: ["machine.connect"] }))]) {
+      await having(ROWS);
+      await press("machines-add");
+      type("me@nuc");
+      await hold();
+      await settled();
+      expect([can("machines-add-go"), last(top(), "submit_disabled")]).toEqual([false, true]);
+      last(top(), "on_submit")(cx); // (Enter, before it was drawn again)
+      await settled();
+      expect([sent, page().target.value(), page().form.sending]).toEqual([[], "me@nuc", false]);
+      setUi(ON);
+      await change((v) => (v.actions = { can: ["machine.pair"] }));
+      pairs({ machine: id(1) });
+      await submit();
+      expect(sent).toEqual([{ type: "machine.pair", target: "me@nuc" }]);
+    }
   });
+});
+
+describe("while machines are off", () => {
+  const off = (v: any) => (v.settings.machines_on = false);
+
+  test("they are kept and can be turned on here; none is acted on, and none is added", async () => {
+    await having(ROWS, off);
+    expect([cards(), draw().filter(pressable).map((one) => one.args[0])]).toEqual([["Kept · 9"], ["machines-close", "machines-on"]]);
+    expect(last(top(), "submit_disabled")).toBe(true);
+    await press("machines-on");
+    expect(sent).toEqual([{ type: "machine.set_enabled", on: true }]);
+    await change((v) => (v.settings.machines_on = true));
+    expect(can(act(2))).toBe(true);
+  });
+
+  test("turned on, the form for a first one has the keyboard; not in a window that was closed since", async () => {
+    for (const [leave, focused, adding] of [[async () => {}, 1, true], [escape, 0, false], [async () => (await escape(), setUi({ machines_open: true })), 0, false]] as const) {
+      await having([], off);
+      core.on("machine.set_enabled", () => LATER);
+      await press("machines-on");
+      expect(can("machines-on")).toBe(false);
+      await leave();
+      await settled();
+      const before = page().target.focused;
+      await change((v) => (v.settings.machines_on = true));
+      core.finish(core.running("machine.set_enabled"), {});
+      await settled();
+      expect([page().target.focused - before, page().adding]).toEqual([focused, adding]);
+    }
+  });
+});
+
+test("not read yet is neither off nor none, and only what the core takes can be pressed", async () => {
+  for (const gone of ["settings", "workspaces"]) {
+    await opened("machines", (v) => delete v[gone]);
+    expect([gone, nothings(), fields(), draw().filter(pressable).map((one) => one.args[0])]).toEqual([gone, ["Not read yet"], [], ["machines-close"]]);
+  }
+  await having(ROWS, (v) => (v.actions = { can: ["machine.rename", "view.focus"] }));
+  expect(draw().filter(pressable).map((one) => one.args[0]).filter((id) => !id.startsWith("machines-rename-"))).toEqual(["machines-close"]);
 });

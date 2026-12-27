@@ -49,7 +49,9 @@ export let store: Rig["store"];
 export let view: any;
 export let ran: string[] = [];
 export let toasts: any[][] = [];
-/** What was sent, in order; and what a page asked the old core for. */
+/** What was put on the clipboard as a secret. (`copied` is what was put there in the open.) */
+export let secrets: string[] = [];
+/** What was sent, in order; and what a page asked the old core for, or the window itself. */
 export let sent: any[] = [];
 export let old: any[] = [];
 /** What the window itself answers: to a command that is its own (`set_editor`), to who asks for a folder, and how fast it draws. */
@@ -76,6 +78,7 @@ const deckhand = {
   toast: (...said: any[]) => void toasts.push(said),
   perfSnapshot: () => (own.measured++, own.perf),
   pickFolder: async () => own.folder,
+  copySecret: (text: string) => void secrets.push(text),
   Surface: { new: (...args: any[]) => element("Surface", args) },
 };
 export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SHORTCUTS, EDITOR_KEYS }, { WIDTHS }, { openFile }, { presetOf }] = await load(
@@ -100,7 +103,7 @@ export async function settle() {
 export async function start(views: { [view: string]: any } = {}, ui: object = {}) {
   fresh();
   Object.assign(own, { answers: {}, folder: null, perf: undefined, measured: 0 });
-  [ran, toasts, sent, old, redrawn, shown] = [[], [], [], [], 0, { ...SEEN, ...views }];
+  [ran, toasts, secrets, sent, old, redrawn, shown] = [[], [], [], [], [], 0, { ...SEEN, ...views }];
   rig = await standIn({ views: Object.fromEntries(Object.entries(shown).filter(([, view]) => view !== undefined)) as Views });
   ({ core, store } = rig);
   core.on("view.focus", ({ widget }) => (shown.navigation && focus(widget), {}));

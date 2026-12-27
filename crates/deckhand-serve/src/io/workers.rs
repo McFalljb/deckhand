@@ -11,12 +11,12 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use deckhand_core::{
     engine::io::{
-        Event, Job, Lives, Outside, Pool, ProcessId, Slot,
+        Event, Guarded, Job, Lives, Outside, Pool, ProcessId, Slot,
         files::Files,
         git::{Git, Ran},
     },
@@ -25,14 +25,17 @@ use deckhand_core::{
     model::place::Place,
 };
 use deckhand_files::{
+    accounts::{self, AccountsError},
     acts::{Acts, Gate},
-    credentials::Places,
+    credentials::{Account, Agent, Places},
+    lock::LockError,
     sqlite::memory::Index,
     system::{self, System, Trash},
 };
 use deckhand_holder_wire::launch::Launch;
 use deckhand_os::wake::Waker;
 use deckhand_protocol::error::{ErrorCode, Refusal};
+use serde_json::{Map, Value};
 
 use super::{memory::Memory, programs};
 
@@ -48,8 +51,8 @@ struct Shared {
     through: Condvar,
     /// Ends the loop's sleep.
     waker: Waker,
-    /// Where the sign-ins are, which no job may read.
-    places: Places,
+    /// Where the sign-ins are, which no job may read. Those of accounts are as [`Workers::guards`] was told last.
+    places: Mutex<Arc<Places>>,
     trash: Trash,
     memory: Memory,
 }
@@ -74,6 +77,9 @@ impl State {
 }
 
 impl Shared {
+    fn places(&self) -> MutexGuard<'_, Arc<Places>> {
+        self.places.lock().unwrap_or_else(PoisonError::into_inner)
+    }
     fn state(&self) -> MutexGuard<'_, State> {
         // (what is done with it can't be left half done)
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -83,7 +89,7 @@ impl Shared {
 impl Workers {
     pub fn new(places: Places, trash: Trash, waker: Waker) -> Self {
         let memory = Memory::of(&places.data);
-        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places, trash, memory }))
+        Self(Arc::new(Shared { state: Mutex::default(), through: Condvar::new(), waker, places: Mutex::new(Arc::new(places)), trash, memory }))
     }
 
     /// For [`Process::start`](deckhand_core::engine::io::Process::start).
@@ -119,6 +125,23 @@ impl Workers {
         if let Some(cancelled) = self.0.state().running.get(&slot) {
             cancelled.store(true, Relaxed);
         }
+    }
+
+    /// For [`Process::guards`](deckhand_core::engine::io::Process::guards). (What a harness that nobody here knows keeps in its folder, nobody
+    /// can tell.)
+    pub fn guards(&self, all: Vec<Guarded>) {
+        let of = |harness: &str| {
+            Some(match harness {
+                "pi" => Agent::Pi,
+                "claude" => Agent::Claude,
+                "codex" => Agent::Codex,
+                "antigravity" => Agent::Antigravity,
+                "copilot" => Agent::Copilot,
+                _ => return None,
+            })
+        };
+        let all = all.into_iter().filter_map(|it| Some(Account { agent: of(it.harness.as_str())?, dir: it.folder.path().into(), removed: it.removed }));
+        Arc::make_mut(&mut self.0.places()).accounts = all.collect();
     }
 
     /// Somebody is in the middle of something, or was told to end and hasn't: it may be stuck in the system, and then nobody knows whether
@@ -224,7 +247,22 @@ impl Outside for Worker {
     fn files(&mut self) -> &mut dyn Files {
         let Going { shared, .. } = &self.going;
         // (made anew for each job: accounts come and go)
-        self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places, shared.trash.clone()), gate: self.going.clone() })
+        self.files.get_or_insert_with(|| {
+            // (in a line of its own: the core's own thread waits for whoever has them, and this looks at the disk)
+            let places = shared.places().clone();
+            Acts { drive: System::new(&places, shared.trash.clone()), gate: self.going.clone() }
+        })
+    }
+    fn accounts(&mut self, file: &Place, change: &mut dyn FnMut(&mut Map<String, Value>) -> bool) -> Result<(), Refusal> {
+        let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;
+        accounts::update(file.path(), limits::ACCOUNTS_BYTES_MAX, SystemTime::now(), change).map_err(|why| {
+            let code = match why {
+                AccountsError::Lock(LockError::Held(_)) => ErrorCode::Busy,
+                AccountsError::Read(_) | AccountsError::NotAnObject => ErrorCode::NotReadable,
+                AccountsError::Lock(LockError::Io(_)) | AccountsError::Write(_) => ErrorCode::NoAccess,
+            };
+            Refusal::new(code, format!("The list of Antigravity accounts wasn't changed: {why}."))
+        })
     }
     fn puts_own(&mut self, at: &Place, bytes: &[u8]) -> Result<(), Refusal> {
         let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;

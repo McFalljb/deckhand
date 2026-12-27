@@ -22,7 +22,7 @@ use deckhand_protocol::{
     text::Line,
 };
 
-use super::{Harnesses, find, node};
+use super::{Harnesses, looks_anew, node};
 use crate::{
     engine::{
         Cx, Handle, Outcome, Step, Unasked,
@@ -327,7 +327,7 @@ fn gets(cx: &mut Cx<'_>, run: u64, users: UsersOwn, why: Option<Line>) {
     let login = login(cx);
     login.number += 1;
     login.why = why;
-    find::anew(cx);
+    looks_anew(cx);
     ends(cx, run, &Ok(()));
 }
 fn ends(cx: &mut Cx<'_>, run: u64, came: &Result<(), Refusal>) {

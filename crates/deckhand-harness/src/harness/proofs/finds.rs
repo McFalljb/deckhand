@@ -410,11 +410,11 @@ fn a_late_answer_of_an_earlier_look_says_nothing() {
     goes_on(&mut desk);
     assert_eq!(known(&desk).unwrap().0, None);
     let slots = |desk: &Desk| desk.there.0.borrow().jobs.iter().filter(|(_, job)| format!("{job:?}").contains("scripted")).map(|(slot, _)| *slot).collect::<Vec<_>>();
-    desk.does(looks_anew);
+    desk.does(find::anew);
     let old = slots(&desk);
     let disk = desk.there.0.borrow().files.clone();
     puts(&disk, "/home/ada/bin/scripted", RAN);
-    desk.does(looks_anew);
+    desk.does(find::anew);
     let new: Vec<_> = slots(&desk).into_iter().filter(|slot| !old.contains(slot)).collect();
     assert!(!old.is_empty() && !new.is_empty());
     new.into_iter().for_each(|slot| assert!(desk.works_in(slot, false)));

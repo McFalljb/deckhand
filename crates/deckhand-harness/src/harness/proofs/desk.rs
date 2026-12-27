@@ -9,20 +9,22 @@ use crate::{
     },
     harness::{
         self, AllAbove, Harness, Harnesses, How,
-        scripted::{NAMES, SILENT, Script},
+        scripted::{NAMES, SHARES, SILENT, Script},
     },
     launch::{self, Launches},
+    ledger::Ledger,
     model::{self, Domain, Model, rows::state},
     policy::{self, Policy},
     settings::Settings,
     terminal::Terminals,
+    workspace::{self, Workspace},
 };
 
-const BOTH: &[&dyn Harness] = &[&NAMES, &SILENT];
+const ALL: &[&dyn Harness] = &[&NAMES, &SILENT, &SHARES];
 static CAST: Cast = Cast {
     is_on: policy::testing::is_on,
     at_the_end: policy::testing::check_all,
-    ..cast!(Settings, Policy, Terminals, Launches, Activity, Harnesses, Script, Somebody; activity::AllAbove::new(&[], &[], &[], &[]), AllAbove::new(BOTH))
+    ..cast!(Settings, Policy, Terminals, Launches, Workspace, Ledger, Activity, Harnesses, Script, Somebody; workspace::AllAbove::new(&[]), activity::AllAbove::new(&[], &[], &[], &[]), AllAbove::new(ALL))
 };
 deckhand_engine::desk!(CAST);
 impl Desk {

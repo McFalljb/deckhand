@@ -24,7 +24,7 @@ use deckhand_protocol::{
     version::Release,
 };
 
-use super::{Has, Installs, Models, Program, Tools, Wish};
+use super::{Accounts, Applied, Flags, Has, Installs, Models, Program, Tools, Wish};
 use crate::{
     activity::Account,
     engine::{Cx, On, io::Outside},
@@ -86,8 +86,9 @@ pub struct Facts {
     pub home: &'static str,
     /// How it can be run. The first is taken that is as wished, and that the installed release has.
     pub ways: &'static [Way],
-    /// One that isn't here counts as one that weakens.
-    pub flags: &'static [Flag],
+    pub flags: &'static Flags,
+    /// `None`: it has only the one that is in its home.
+    pub accounts: Option<&'static Accounts>,
     /// How a text is typed for it. `None`: Deckhand never does (`Cans::prompt` has the reason in words).
     pub types: Option<&'static Types>,
 }
@@ -155,28 +156,17 @@ impl Can {
     }
 }
 
-#[derive(Debug)]
-pub struct Flag {
-    /// As it is written, like `--model`.
-    pub name: &'static str,
-    pub means: Means,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Means {
-    /// Deckhand gives it itself, from what stands in a wish. Nobody else does.
-    Ours,
-    /// Whoever sees it, and whoever gives it, nothing can come of that.
-    Safe,
-    /// With it the agent asks less, or may more.
-    Weakens,
-}
-
 /// What an adapter goes by: the wish, and what was found and decided about it.
 pub struct Ready<'a> {
+    /// With the model, how much it thinks and the flags that all of that comes to.
     pub wish: &'a Wish,
+    /// Who said the first two of these. **What is `From::Before` nobody has said now:** an agent that goes on can have another model by then
+    /// than the one that it was started with, and an adapter can leave that to its program.
+    pub applied: &'a Applied,
     pub way: &'static Way,
     pub program: &'a Program,
-    /// `None`: the harness's own home.
+    /// `None`: this harness has no accounts. **What tells its program which one it is by a variable, whoever starts it sets:** an adapter
+    /// says it only where that is an argument (`Accounts::var`).
     pub account: Option<&'a Account>,
     /// What it is given with the start. (One that it takes only later isn't here.)
     pub prompt: Option<&'a Text>,
@@ -241,19 +231,6 @@ pub fn of(model: &Model, harness: &HarnessId) -> Result<&'static dyn Harness, Re
     let its = all(model).iter().find(|it| it.facts().harness == harness.as_str());
     its.copied().ok_or_else(|| Refusal::new(ErrorCode::Unsupported, format!("This Deckhand can't start {harness}.")))
 }
-impl Facts {
-    /// Refuses flags that are Deckhand's to give, and those that weaken if nobody chose them who may. **Never with what stands behind
-    /// one, nor with one that isn't in the table:** that can be a secret.
-    pub(super) fn takes(&self, flags: &[String], may_weaken: bool) -> Result<(), Refusal> {
-        for word in flags.iter().filter(|word| word.starts_with('-')) {
-            let flag = self.flags.iter().find(|flag| word.split('=').next() == Some(flag.name));
-            let why = match flag.map_or(Means::Weakens, |flag| flag.means) {
-                Means::Ours => format!("Deckhand gives {} its `{}` itself.", self.name, flag.expect("it is in the table").name),
-                Means::Weakens if !may_weaken => format!("With one of these flags {} can ask less, or do more. Only the user starts it like that.", self.name),
-                Means::Safe | Means::Weakens => continue,
-            };
-            return Err(Refusal::new(ErrorCode::BadArguments, why));
-        }
-        Ok(())
-    }
+pub(super) fn id(harness: &dyn Harness) -> HarnessId {
+    harness.facts().harness.parse().expect("a harness has a name that is one")
 }

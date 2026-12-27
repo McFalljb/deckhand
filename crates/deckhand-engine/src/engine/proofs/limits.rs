@@ -1,6 +1,7 @@
 //! Each limit when it is full.
 
 use super::*;
+use crate::engine::io::Outside;
 
 #[test]
 fn one_client_too_many_is_told_so() {
@@ -142,6 +143,30 @@ fn a_unit_reads_so_much_of_the_store_and_no_more() {
     }
 }
 
+#[test]
+fn a_list_of_accounts_that_is_too_long_or_in_use_stays_as_it_is() {
+    let (disk, file) = (testing::disk::Disk::default(), Place::new("/w/accounts.json").unwrap());
+    let changes = |disk: &testing::disk::Disk| {
+        let mut was_asked = false;
+        let mut change = |_: &mut serde_json::Map<String, serde_json::Value>| {
+            was_asked = true;
+            false
+        };
+        let came = testing::a_worker(disk.files()).accounts(&file, &mut change).map_err(|why| why.code());
+        (came, was_asked)
+    };
+    let long = |bytes: usize| format!("{{{}}}", " ".repeat(bytes - 2));
+    disk.put(file.path(), long(crate::limits::ACCOUNTS_BYTES_MAX));
+    assert_eq!(changes(&disk), (Ok(()), true));
+    disk.put(file.path(), long(crate::limits::ACCOUNTS_BYTES_MAX + 1));
+    assert!(matches!(changes(&disk), (Err(_), false)));
+    disk.put(file.path(), "[]");
+    assert_eq!(changes(&disk), (Err(ErrorCode::NotReadable), false));
+    disk.put(file.path(), "{}");
+    disk.put("/w/accounts.json.lock", r#"{"pid":1}"#);
+    assert_eq!(changes(&disk), (Err(ErrorCode::Busy), false));
+}
+
 /// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
 /// (`scripts/check-rust-domains.py` wants every one of them named.)
 const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
@@ -160,6 +185,7 @@ const _: fn(crate::limits::Which) -> Option<fn()> = |of| {
         W::EVENTS_KEPT_BYTES_MAX => events::tests::many_large_ones_push_each_other_out,
         W::CLIENTS_KEPT_MAX => of_too_many_clients_the_store_forgets_the_old_ones_and_says_so,
         W::CLIENTS_AWAY_MAX => ends::of_too_many_that_are_away_the_first_goes,
+        W::ACCOUNTS_BYTES_MAX => a_list_of_accounts_that_is_too_long_or_in_use_stays_as_it_is,
         W::UNITS_PER_TURN_MAX => waits::what_never_ends_lets_the_others_go_on,
         W::FAR_READS_MAX => a_unit_reads_so_much_of_the_store_and_no_more,
         W::HELLO_WAIT => links::before_its_hello_a_link_is_nobody,

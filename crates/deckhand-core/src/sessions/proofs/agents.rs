@@ -18,7 +18,7 @@ use deckhand_protocol::{
         desk::{ConfirmAccept, PolicySet, TabFocus},
     },
     message::{CoreMessage, Finished},
-    policy::{Control, Level, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
+    policy::{Capability, Control, Decision, Level, PolicyCapability, PolicyChange, PolicyControl, PolicyPreset, PolicyReach, Reach},
     view::{AgentTab, TabShows},
     which,
 };
@@ -247,6 +247,26 @@ impl Hand {
         for change in allowed {
             assert_eq!(self.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
         }
+    }
+    /// The user is asked before any of them starts one.
+    fn asks_before_agents(&mut self) {
+        let change = PolicyChange::Capability(PolicyCapability { role: AgentRole::TabAgent, capability: Capability::Agents, decision: Decision::Ask });
+        assert_eq!(self.asks(PolicySet { change, place: which::Place::Default(which::Yes) }), Done);
+    }
+    /// The user has signed in in these, too: `.scripted-work` is *Work*.
+    fn has_accounts(&mut self, all: &[&str]) {
+        for it in all {
+            self.desk.there.0.borrow().files.put(format!("/home/ada/.scripted-{it}/signed-in"), "");
+        }
+        self.desk.does(harness::looks_anew);
+        while self.desk.is_at_work("Scans(") {
+            self.desk.works("Scans(");
+        }
+    }
+    fn has_silent(&mut self) {
+        let silent = "/home/ada/bin/silent";
+        self.desk.there.0.borrow().files.put(silent, "");
+        self.desk.there.0.borrow().files.mode(silent, 0o755);
     }
     /// They may restart others, too.
     fn handles_all(&mut self) {
@@ -557,6 +577,9 @@ fn flags_that_weaken_need_the_user() {
     hand.is_kept(its.agent);
     let mut other = hand.agent(None, Level::Free);
     let mut script = hand.desk.program(for_script());
+    let with = |all: &[&str]| AgentStart { flags: Some(all.iter().map(|it| it.to_string()).collect()), ..start(None) };
+    assert_eq!(hand.said(&mut other, with(&["--fast"])), Refused(ErrorCode::UserOnly));
+    assert_eq!(hand.asks(with(&["--go-on", "x"])), Refused(ErrorCode::BadArguments));
     for (by, has) in [(0, false), (1, true), (2, false)] {
         hand.exits(its.agent);
         let said = match by {
@@ -1888,4 +1911,123 @@ fn whoever_restarts_one_beside_a_silent_one_is_asked() {
     hand.looked();
     hand.ends_as_told();
     assert!(hand.is_looking() && hand.why(its.tab.unwrap()).is_none(), "what they agreed to is still so for the start itself");
+}
+
+// ---- what the user chose for a harness
+
+/// Nobody makes a tab for one of which it isn't known what it would be, and only the user at this window goes around that.
+#[test]
+fn what_cant_be_read_refuses_a_start_before_there_is_a_tab() {
+    let mut hand = Hand::new();
+    let key = ("harness_choices".to_string(), r#"[null,"scripted"]"#.to_string());
+    hand.desk.there.0.borrow_mut().store.insert(key, r#"{"newer":1}"#.into());
+    hand.again(Ends::Killed);
+    let once = || AgentStart { use_default_for_now: Some(true), ..start(None) };
+    let mut browser = hand.desk.browser();
+    assert_eq!(hand.asks(start(None)), Refused(ErrorCode::ChoicesUnreadable));
+    assert_eq!(hand.said(&mut browser, start(None)), Refused(ErrorCode::ChoicesUnreadable));
+    assert_eq!(hand.said(&mut browser, once()), Refused(ErrorCode::UserOnly));
+    assert_eq!((hand.desk.model()[Sessions].tabs.iter().count(), hand.is_looking()), (0, false));
+    hand.starts(once());
+    // It can be read again, and then there is nothing to go around.
+    let mut hand = Hand::new();
+    assert_eq!(hand.asks(once()), Refused(ErrorCode::BadArguments));
+}
+
+/// Nobody says that it would be the default account, or asks the user about that: only that nobody knows.
+#[test]
+fn an_agent_that_starts_one_where_nobody_can_read_what_was_chosen_hears_just_that() {
+    let mut hand = Hand::new();
+    hand.has_accounts(&["work"]);
+    hand.has_silent();
+    let own = hand.starts(AgentStart { account: Some("Work".parse().unwrap()), ..start(None) });
+    let other = hand.starts(AgentStart { harness: "silent".parse().unwrap(), ..start(None) });
+    hand.allows(Level::Free);
+    hand.asks_before_agents();
+    let key = ("harness_choices".to_string(), r#"[null,"scripted"]"#.to_string());
+    hand.desk.there.0.borrow_mut().store.insert(key, r#"{"newer":1}"#.into());
+    hand.again(Ends::Killed);
+    hand.has_accounts(&["work"]);
+    for its in [own, other] {
+        let mut who = hand.of(its.agent, its.session, its.tab);
+        assert_eq!(hand.said(&mut who, start(None)), Refused(ErrorCode::ChoicesUnreadable));
+        assert!(hand.desk.question(&mut hand.window).is_none());
+    }
+}
+
+/// Its name is another folder's while its program is looked for, or its pane is laid out, or its folder is looked at.
+#[test]
+fn a_start_never_goes_on_with_another_account_than_it_was_asked_for() {
+    use deckhand_protocol::command::{agents::AgentAccountRename, desk::StartSize};
+    let on_work = |more: AgentStart| AgentStart { account: Some("Work".parse().unwrap()), ..more };
+    for waits_for in ["Looks { harness", "a pane", "LooksIn {"] {
+        for is_renamed in [false, true] {
+            let mut hand = Hand::new();
+            hand.has_accounts(&["work", "play"]);
+            let mut it = on_work(start(None));
+            if waits_for == "LooksIn {" {
+                let [site] = workspace::testing::projects(&mut hand.desk, ["/w/site"]);
+                hand.window = looks(&mut hand.desk);
+                hand.desk.there.0.borrow().files.folder("/w/site/docs");
+                it.place = AgentPlace::Session(AsSession { project: Some(site) });
+                it.folder = Some(deckhand_protocol::text::FileArg::new("/w/site/docs").unwrap());
+            } else if waits_for == "a pane" {
+                it.size = Some(StartSize::NotLaidOut);
+            }
+            assert_eq!(hand.asks(it), Pending);
+            for (from, to) in [("Work", "Old"), ("Play", "Work")].into_iter().filter(|_| is_renamed) {
+                assert_eq!(hand.asks(AgentAccountRename { harness: "scripted".parse().unwrap(), account: from.parse().unwrap(), label: to.parse().unwrap() }), Done);
+            }
+            if waits_for == "a pane" {
+                hand.desk.later(Duration::from_secs(3));
+            } else {
+                hand.desk.works(waits_for);
+            }
+            if !is_renamed {
+                if hand.is_looking() {
+                    hand.looked();
+                }
+                hand.runs();
+                hand.started();
+                continue;
+            }
+            assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::NotNow)), "{waits_for}");
+            assert!(!hand.is_looking() && hand.desk.there.0.borrow().holder.ran.is_empty(), "{waits_for}");
+            assert_eq!(hand.desk.model()[Sessions].tabs.iter().count(), 0, "{waits_for}");
+        }
+    }
+}
+
+/// A yes is for the folder that was shown. Its name is another one's by then.
+#[test]
+fn a_yes_to_an_agent_on_another_account_is_for_that_very_account() {
+    use deckhand_protocol::command::agents::AgentAccountRename;
+    let mut hand = Hand::new();
+    hand.has_accounts(&["work", "play"]);
+    let account = |name: &str| Some(name.parse().unwrap());
+    let on_work = || AgentStart { account: account("Work"), ..start(None) };
+    // Of its own harness nobody finds another account.
+    let mut its = hand.agent(None, Level::Free);
+    assert_eq!(hand.said(&mut its, on_work()), Refused(ErrorCode::NotFound));
+    hand.has_silent();
+    let other = hand.starts(AgentStart { harness: "silent".parse().unwrap(), ..start(None) });
+    let mut other = hand.of(other.agent, other.session, other.tab);
+    hand.asks_before_agents();
+    let said = hand.said(&mut other, on_work());
+    assert!(matches!(said, Asks(..)), "{said:?}");
+    let (ask, shown, token) = hand.desk.question(&mut hand.window).unwrap();
+    assert!(shown.contains("Scripted as Work (/home/ada/.scripted-work)"), "{shown}");
+    for (from, to) in [("Work", "Old"), ("Play", "Work")] {
+        assert_eq!(hand.asks(AgentAccountRename { harness: "scripted".parse().unwrap(), account: from.parse().unwrap(), label: to.parse().unwrap() }), Done);
+    }
+    assert_eq!(hand.asks(ConfirmAccept { ask, token }), Done);
+    assert!(!hand.is_looking(), "that isn't what they agreed to");
+    // They are asked anew, for the one that it is now.
+    let (ask, shown, token) = hand.desk.question(&mut hand.window).unwrap();
+    assert!(shown.contains("Scripted as Work (/home/ada/.scripted-play)"), "{shown}");
+    assert_eq!(hand.asks(ConfirmAccept { ask, token }), Done);
+    hand.looked();
+    hand.runs();
+    let runs = hand.desk.there.0.borrow().holder.ran.last().unwrap().launch.env.clone();
+    assert!(runs.contains(&"SCRIPTED_HOME=/home/ada/.scripted-play".into()), "{runs:?}");
 }

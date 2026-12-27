@@ -245,17 +245,25 @@ struct InFolder {
     it: AgentStart,
     /// For whom it is to work.
     works_for: Option<AgentId>,
+    /// The account that it would have had when it was asked for.
+    account: Option<Place>,
+}
+fn account_of(it: &AgentStart, cx: &Cx<'_>, project: Option<ProjectId>) -> Option<Place> {
+    harness::account_for(cx.model, &it.harness, project, it.account.as_ref())
 }
 impl Step for InFolder {
     type Came = Place;
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<AgentStarted> {
-        let (Self { it, .. }, folder) = (self, came?);
+        let (Self { it, account, .. }, folder) = (self, came?);
         if let Some(it) = there(&it, cx) {
             return Ok(it.into());
         }
         let mut at = whereto(&it, cx)?;
         workspace::is_part_of(cx.model, &at.open, &folder)?;
+        if account.is_some_and(|was| account_of(&it, cx, at.open.project).is_some_and(|now| now != was)) {
+            return Err(harness::another_account());
+        }
         at.open.folder = folder;
         begins(it, at, cx)
     }
@@ -288,18 +296,24 @@ fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
     let (by_hand, placement) = (cx.caller.is_user(), it.placement.unwrap_or(Placement::Host));
     // (`about` has refused flags from anybody else)
     let gives_flags = by_hand || *cx.caller == (Caller::Script {});
-    let chosen = Chosen { profile: it.profile, model: it.model, thinking: it.thinking, account: it.account, flags: it.flags.unwrap_or_default(), rights: it.rights.map(Box::new) };
+    let chosen = Chosen { profile: it.profile, model: it.model, thinking: it.thinking, account: it.account, flags: it.flags.unwrap_or_default(), by_user: false, rights: it.rights.map(Box::new) };
     let tools = it.required_tools.unwrap_or_default();
-    let new = Wish { by_hand, gives_flags, placement, title, chosen, prompt: it.prompt, tools, ..plain(owner, agent, it.harness, by, (at.open.folder, at.open.project)) };
+    let use_default_for_now = it.use_default_for_now == Some(true);
+    let new = Wish { by_hand, gives_flags, use_default_for_now, placement, title, chosen, prompt: it.prompt, tools, ..plain(owner, agent, it.harness, by, (at.open.folder, at.open.project)) };
     Start { new: Some(Box::new(new)), size: it.size, ..Start::on(cx, agent) }.for_them(cx)
 }
 impl Handle<Sessions> for AgentStart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         activity::flags_are_the_users(self, cx.caller)?;
-        let Where { at, beside, .. } = whereto(self, cx)?;
-        Ok(Target::new(at, Is::NewAgent { beside, started: false, other_account: false }))
+        let Where { at, beside, open, .. } = whereto(self, cx)?;
+        let other_account = harness::is_another_account(cx, &self.harness, open.project, self.account.as_ref())?;
+        Ok(Target::new(at, Is::NewAgent { beside, started: false, other_account }))
     }
-    // (`use_default_for_now` and `launch_revision` are about what a project chose: H3 has that, and reads them)
+    fn asks(&self, cx: &Cx<'_>) -> String {
+        let project = whereto(self, cx).ok().and_then(|at| at.open.project);
+        let what = harness::asks_for(cx.model, &self.harness, project, self.account.as_ref());
+        what.map_or_else(|| CommandName::AgentStart.about().into(), |what| format!("Start {what}."))
+    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
         if let Some(it) = there(&self, cx) {
             return Ok(it.into());
@@ -307,8 +321,8 @@ impl Handle<Sessions> for AgentStart {
         let at = whereto(&self, cx)?;
         let Some(folder) = &at.named else { return begins(self, at, cx) };
         let within = workspace::bounds(cx.model, cx.caller, folder, For::List)?;
-        let works_for = whose(cx).filter(|_| !at.beside);
-        cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), InFolder { it: self, works_for })
+        let (works_for, account) = (whose(cx).filter(|_| !at.beside), account_of(&self, cx, at.open.project));
+        cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), InFolder { it: self, works_for, account })
     }
 }
 

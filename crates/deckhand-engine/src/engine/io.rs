@@ -13,9 +13,10 @@ use deckhand_protocol::{
     error::Refusal,
     frame::{Channel, Frame, Grid},
     id::{DeviceId, MachineId, RequestId, StoreEpoch},
-    text::Wall,
+    text::{HarnessId, Wall},
     version::Release,
 };
+use serde_json::{Map, Value};
 
 pub use self::programs::{BeganWith, Look, Looked, Run, UsersGit, UsersOwn};
 use self::{
@@ -46,6 +47,15 @@ pub struct Lives {
     pub group: u32,
     /// The computing time that it has used. `None`: that can't be told.
     pub cpu: Option<Duration>,
+}
+
+/// A folder with a harness's sign-in, chats and settings in it, beside the one that it has by itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Guarded {
+    pub harness: HarnessId,
+    pub folder: Place,
+    /// It is no account any more. It is still guarded while it holds the harness's files.
+    pub removed: bool,
 }
 
 /// What a program's signature says of it.
@@ -302,6 +312,12 @@ pub trait Process {
     fn start(&mut self, slot: Slot, job: Box<dyn Job>);
     /// Its end still comes, and says what became of it.
     fn cancel(&mut self, slot: Slot);
+    /// These accounts' folders, and no others: no job that starts from now on reads a sign-in or a chat in one as a file. What is said
+    /// while a core starts comes before its first job.
+    fn guards(&mut self, all: Vec<Guarded>);
+    /// A small file of Deckhand's own, for what a part has to know before the first job. It waits for the drive, so this is only for a
+    /// core that starts. `None`: there is none. An error: it is longer than `most`, or can't be read.
+    fn own_file(&self, file: &Place, most: usize) -> Result<Option<Vec<u8>>, Refusal>;
     /// Whether it still runs, and is the same one. When in doubt, no.
     fn runs(&self, process: ProcessId) -> bool;
     /// For the session holder, after each commit and before anything that follows from it leaves.
@@ -386,6 +402,10 @@ pub trait Outside {
     /// Puts a file of our own there, in place of the one before: that one stays if this fails. Nobody but the user can read it, and the folder
     /// is made. It doesn't wait for the drive: only for what is worth nothing after a power cut.
     fn puts_own(&mut self, at: &Place, bytes: &[u8]) -> Result<(), Refusal>;
+    /// Changes the list of the user's Antigravity accounts, which Pi's extension changes, too: under the lock that both take, so `change`
+    /// is given what is there by then, and nothing that somebody else wrote is lost. It says whether there is anything to write. An error:
+    /// nothing was. `busy`: the other one is at it, and `change` wasn't asked.
+    fn accounts(&mut self, file: &Place, change: &mut dyn FnMut(&mut Map<String, Value>) -> bool) -> Result<(), Refusal>;
     /// The memory's databases. An error if they can't be opened. Only work in `Pool::Index`, which does one thing at a time, may ask for
     /// them: any other is a mistake of ours, and ends here.
     fn index(&mut self) -> Result<&mut Index, Refusal>;

@@ -114,6 +114,20 @@ fn a_core_starts_from_what_the_one_before_it_stored() {
     assert!(start()[0].epoch != second[0].epoch);
 }
 
+/// What a core has to know before its first job.
+#[test]
+fn a_file_of_its_own_is_there_or_not_or_cant_be_read() {
+    let data = tempfile::tempdir().unwrap();
+    let world = world(data.path(), &Told::default());
+    let file = data.path().join("accounts.json");
+    let reads = || world.own_file(&Place::new(file.to_str().unwrap()).unwrap(), 4).map_err(|why| why.code());
+    assert_eq!(reads(), Ok(None));
+    fs::write(&file, "four").unwrap();
+    assert_eq!(reads(), Ok(Some(b"four".into())));
+    fs::write(&file, "fives").unwrap();
+    assert_eq!(reads(), Err(ErrorCode::NotReadable));
+}
+
 #[test]
 fn its_clocks_go_on_and_its_chance_never_says_the_same() {
     let data = tempfile::tempdir().unwrap();

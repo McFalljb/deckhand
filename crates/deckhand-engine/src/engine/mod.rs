@@ -213,6 +213,8 @@ pub struct Core {
     /// Since when nobody has needed it.
     rests: Option<Moment>,
     ending: Option<Ending>,
+    /// Each part has started, so jobs can: by now the world knows what to guard from them.
+    has_started: bool,
 }
 
 type Ran = Result<(), Broken>;
@@ -261,6 +263,7 @@ impl Core {
             not_before: Moment(0),
             rests: None,
             ending: None,
+            has_started: false,
         };
         core.first_units(may_lack).map_err(|Broken| "a part of Deckhand can't start from what is in its store")?;
         // Whoever asked before can come back to hear what became of it. If that is too much, the first go: those of which nobody
@@ -282,6 +285,8 @@ impl Core {
         for part in self.model.domains().parts {
             self.news(None, part.start)?;
         }
+        self.has_started = true;
+        Pool::ALL.into_iter().for_each(|pool| self.start_jobs(pool));
         self.go_on_with_all()
     }
 
@@ -647,7 +652,9 @@ impl Core {
     }
     /// Gives free places to the jobs that wait for one.
     fn start_jobs(&mut self, pool: Pool) {
-        while let Some(wait) = self.life.next_job(pool) {
+        while self.has_started
+            && let Some(wait) = self.life.next_job(pool)
+        {
             match self.may_leave(wait) {
                 Ok(()) => self.life.start(pool, wait, self.io.now().mono, &mut *self.io),
                 Err(why) => self.life.refused(wait, why),
@@ -812,6 +819,9 @@ impl Core {
     fn leave(&mut self, unit: Unit, of: Option<RequestId>) {
         let Unit { turn, told, lasting, .. } = unit;
         // (what it waits for counts when it leaves: `may_leave`. What is begun beside it is nobody's by then, so it counts now: `Cx::begin`)
+        if let Some(all) = turn.guards {
+            self.io.guards(all);
+        }
         let acts = turn.to_holder.iter().any(|word| word.effect > Effect::Looks) || turn.begun.iter().any(|begun| begun.what.effect() > Effect::Looks);
         if let Some(id) = of.filter(|_| lasting || acts || turn.is_noticed) {
             self.life.did(id);

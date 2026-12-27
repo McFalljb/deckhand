@@ -39,6 +39,7 @@ use deckhand_protocol::{
 };
 
 use deckhand_files::sqlite::{memory::Index, rows::FAR};
+use serde_json::{Map, Value};
 use sha2::Digest as _;
 
 use super::{
@@ -48,7 +49,7 @@ use super::{
     tokens::*,
     *,
 };
-use crate::model::rows::Change;
+use crate::model::{place::Place, rows::Change};
 use probe::{Probe, Say, a_script};
 
 /// Folders that nobody elsewhere may be told of: the user's own, and others.
@@ -174,6 +175,8 @@ pub struct World {
     pub cancelled: BTreeSet<Slot>,
     /// What `Watch::watches` was told last.
     pub watched: BTreeSet<Place>,
+    /// What `Process::guards` was told last.
+    pub guarded: Vec<Guarded>,
     /// The programs that are there, beside those that the holder ran.
     pub runs: BTreeSet<ProcessId>,
     /// What a worker finds that looks at all of them.
@@ -407,6 +410,18 @@ impl Process for There {
         world.adds(format_args!("cancel {slot:?}"), &[]);
         world.cancelled.insert(slot);
     }
+    fn guards(&mut self, all: Vec<Guarded>) {
+        let mut world = self.0.borrow_mut();
+        world.trail.push("guards".into());
+        world.guarded = all;
+    }
+    fn own_file(&self, file: &Place, most: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        let disk = self.0.borrow().files.clone();
+        match files::Files::read(&mut disk.files(), file, most, files::Over::Refuse) {
+            Err(why) if why.code() == ErrorCode::NotFound => Ok(None),
+            came => came.map(|read| Some(read.bytes)),
+        }
+    }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
         process == program(1) || !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))
@@ -494,6 +509,20 @@ impl Outside for Worker {
     fn puts_own(&mut self, at: &Place, bytes: &[u8]) -> Result<(), Refusal> {
         let put = if self.is_real { deckhand_files::write::own(at.path(), bytes).is_ok() } else { self.disk.puts_own(at.path(), bytes).is_ok() };
         put.then_some(()).ok_or_else(|| Refusal::new(ErrorCode::DiskFull, "There is no room."))
+    }
+    /// (Somebody has the lock as long as a file has its name.)
+    fn accounts(&mut self, file: &Place, change: &mut dyn FnMut(&mut Map<String, Value>) -> bool) -> Result<(), Refusal> {
+        let lock = file.folder().and_then(|folder| folder.inside(&format!("{}.lock", file.name()))).expect("it is in a folder");
+        if self.files().at(&lock, files::Last::Itself)?.is.is_some() {
+            return Err(Refusal::new(ErrorCode::Busy, "Somebody else is changing the list of accounts."));
+        }
+        let is_there = self.files().at(file, files::Last::Followed)?.is.is_some();
+        let text = if is_there { self.files().read(file, crate::limits::ACCOUNTS_BYTES_MAX, files::Over::Refuse)?.bytes } else { b"{}".into() };
+        let mut all = serde_json::from_slice(&text).map_err(|_| Refusal::new(ErrorCode::NotReadable, "The list of accounts is no list."))?;
+        if change(&mut all) {
+            self.disk.put(file.path(), serde_json::to_vec_pretty(&all).expect("JSON"));
+        }
+        Ok(())
     }
     /// The real one, in memory. The world keeps it, also when a core is killed.
     fn index(&mut self) -> Result<&mut Index, Refusal> {
@@ -794,7 +823,7 @@ impl Desk {
             world.effect = None;
             let all: Vec<_> = (1..=self.links).map(LinkId).collect();
             world.dropped.extend(all);
-            (world.jobs, world.cancelled, world.watched, world.links) = Default::default();
+            (world.jobs, world.cancelled, world.watched, world.guarded, world.links) = Default::default();
             world.was_killed = true;
             (world.lives, world.is_dead) = (None, false);
             world.marked = world.revision;

@@ -1,0 +1,2 @@
+[["prj_1","claude"],{"account":{"name":"Work","folder":"/home/ada/.claude-work"},"model":"opus","thinking":"high","fallback":"sonnet","flags":["--verbose"],"never_asks":false,"used":true}]
+[[null,"codex"],{"flags":[],"never_asks":true}]

@@ -26,7 +26,7 @@ use std::{
 use deckhand_core::{
     engine::{
         HOLDER_NEEDS, Setup,
-        io::{BeganWith, Chance, Clock, Event, Found, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch, Where},
+        io::{BeganWith, Chance, Clock, Event, Found, Guarded, Holder, Job, Lasts, LinkId, Log, MessageBus, Now, Peer, Process, ProcessId, Sent, Signed, Slot, Storage, Stored, Watch, Where},
         tokens::{self, Gets, Good, Token},
     },
     model::{place::Place, rows::Change},
@@ -175,6 +175,10 @@ impl Process for World {
         assert!(format!("{job:?}").starts_with("Scans("), "nothing here has work to do: {job:?}");
     }
     fn cancel(&mut self, _: Slot) {}
+    fn guards(&mut self, _: Vec<Guarded>) {}
+    fn own_file(&self, _: &Place, _: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        Ok(None)
+    }
     fn runs(&self, it: ProcessId) -> bool {
         rustix::process::Pid::from_raw(it.pid as i32).and_then(process::born) == Some(it.started)
     }

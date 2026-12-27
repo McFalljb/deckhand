@@ -6,16 +6,20 @@
 //! | whoever starts one with a profile | `pick` first: model, tools and bounds for its `Wish` (`pick.rs`) |
 //! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
 //! | whoever wants something of one that runs | `can`, `tell` |
+//! | whoever has a command that starts one | `asks_for` in its `Handle::asks`: a yes is for the account whose folder it was. `is_another_account` in its `about`. If it starts it only later: `account_for`, and `another_account` if that is another one by then |
 //! | whoever has to know what one runs with | `started` |
 //! | whoever has to know whether a harness is there, and which release | `installed`; and `looks_anew` once somebody has installed one |
-//! | whoever's start came to nothing | `looks_again`, in its `given_up`: its program may be somewhere else by now |
+//! | whoever's start came to nothing | `looks_again`, in its `given_up`: what is known of its program and its accounts may not be so any more |
 //! | an adapter, in a domain above | implements `Harness`, and is in the `AllAbove` that the core is given |
 //! | whoever has a text for one in a terminal | `give`, then `until_taken` or `News::Composed`. `may_give` says whether it could go at once, and `words_for` why not. Nobody else types there for somebody |
 //! | whoever shows them, or acts for the user | `in_tab`, `send_first`, `drop_all`; `take_back` for whoever gave one |
 
+mod accounts;
 mod adapter;
+mod choices;
 mod composer;
 mod find;
+mod flags;
 mod login;
 mod manifest;
 mod node;
@@ -33,18 +37,21 @@ use deckhand_protocol::{
         agents::{AgentReloadLater, OfferKind},
         desk::Done,
     },
-    id::AgentId,
+    id::{AgentId, ChangeId, ProjectId},
     text::HarnessId,
     view::{SettingsView, StartView, StatusView, ToolsView, ViewName, Views},
 };
 
-pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Flag, Found, Harness, Means, Own, Ready, Types, Way, Which};
+pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From};
+pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Own, Ready, Types, Way, Which};
+pub use choices::{Applied, account_for, asks_for, is_another_account};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
-pub use find::{Installed, again as looks_again, anew as looks_anew, installed};
+pub use find::{Installed, installed};
+pub use flags::{ANTIGRAVITY as ANTIGRAVITYS_FLAGS, CLAUDE as CLAUDES_FLAGS, CODEX as CODEXS_FLAGS, COPILOT as COPILOTS_FLAGS, Flag, Flags, Means, PI as PIS_FLAGS, Value};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
-pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, looks, restarts, start, warns};
+pub use start::{Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns};
 pub use started::{Started, begins, can, has_run, started, tell, writers, writes};
 
 use crate::{
@@ -53,9 +60,10 @@ use crate::{
         Cx, Handle, Now, Outcome,
         command::{commands, stubs},
     },
-    launch,
-    model::{self, Domain, Model, rows::state},
+    launch, ledger,
+    model::{self, Domain, Model, place::Place, rows::state},
     views::See,
+    workspace,
 };
 
 state! {
@@ -76,6 +84,18 @@ state! {
         login: Live<(), login::Login>,
         /// What was found of each harness's program.
         found: Live<HarnessId, find::Known>,
+        /// What the user chose for a harness: in a project, and everywhere under `None`.
+        choices: Kept<(Option<ProjectId>, HarnessId), choices::Choice> = "harness_choices",
+        /// What each change of those took the place of.
+        replaced: Kept<ChangeId, choices::Replaced> = "harness_choices_replaced",
+        /// What they said of the folder of an account.
+        accounts: Kept<(HarnessId, Place), accounts::Listed> = "harness_accounts",
+        /// What they started last: in a project, and anywhere under `None`.
+        last: Kept<(Option<ProjectId>, HarnessId), accounts::Used> = "harness_last",
+        /// The accounts' folders as a worker saw them.
+        seen: Live<HarnessId, accounts::Known>,
+        /// Of a harness whose accounts are in a file: the last list that could be read, from a core's first moment on.
+        lists: Live<HarnessId, accounts::List>,
     }
 }
 #[derive(Debug)]
@@ -106,6 +126,7 @@ impl Domain for Harnesses {
         let gone: Vec<_> = begins.filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
         // (a loss is told with the name of its harness)
         composer::start(cx);
+        accounts::start(cx);
         started::sweeps(cx, &gone);
         login::start(cx);
     }
@@ -118,6 +139,12 @@ impl Domain for Harnesses {
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         composer::hear(cx, news);
+        if news.of::<ledger::News>().is_some() {
+            choices::sweeps(cx);
+        }
+        if let Some(workspace::News::Gone(project)) = news.of() {
+            choices::forgets(cx, *project);
+        }
         match news.of() {
             Some(activity::News::Saw { agent, seen }) => {
                 if let Some(it) = &seen.conversation {
@@ -138,6 +165,8 @@ impl Domain for Harnesses {
         composer::check(model);
         login::check(model);
         find::check(model);
+        choices::check(model);
+        accounts::check(model);
     }
 }
 
@@ -154,17 +183,28 @@ impl Handle<Harnesses> for AgentReloadLater {
     }
 }
 
-/// Which harnesses are there. (Accounts and what a project chose come with H3, what can be installed with H4.)
+/// **Everything is looked for once more:** each harness's program, and its accounts.
+pub fn looks_anew(cx: &mut Cx<'_>) {
+    find::anew(cx);
+    accounts::anew(cx);
+}
+/// **A start came to nothing.** Then its program may be somewhere else by now, or its account another one.
+pub fn looks_again(cx: &mut Cx<'_>, harness: &HarnessId) {
+    find::again(cx, harness);
+    accounts::again(cx, harness);
+}
+/// Which harnesses are there, and what one would be started with. (What can be installed comes with H4.)
 pub fn in_start(see: &See<'_>) -> Option<StartView> {
-    let everywhere: Vec<_> = adapter::all(see.model).iter().map(|it| find::row(see.model, it.facts())).collect();
-    (!everywhere.is_empty()).then_some(StartView { everywhere, projects: vec![], machines: None, last: None })
+    choices::in_start(see)
 }
 pub fn tools(_: &See<'_>) -> Option<ToolsView> {
     None
 }
 
-/// Its accounts and extensions.
-pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
+/// Its accounts and what was chosen for it.
+pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
+    choices::in_settings(see, view);
+}
 /// Why the login shell gave no environment.
 pub fn in_status(see: &See<'_>, status: &mut StatusView) {
     status.shell_env_problem = login::why(see.model);
@@ -172,7 +212,7 @@ pub fn in_status(see: &See<'_>, status: &mut StatusView) {
 
 stubs! {
     Harnesses;
-    agents: AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
-        AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentDismissBanner;
+    agents: AgentInstall AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
+        AgentRuleRemove AgentDismissBanner;
     desk: SetupOpen FolderSet;
 }

@@ -248,6 +248,30 @@ fn what_goes_into_the_trash_comes_back() {
 }
 
 /// Tries every other act that changes something.
+/// Pi's extension has the same file, and takes the same lock.
+#[test]
+fn a_list_of_accounts_is_changed_as_it_is_by_then_and_never_while_pi_is_at_it() {
+    let home = tempfile::tempdir().unwrap();
+    let (workers, wakes) = workers(home.path());
+    let list = home.path().join("data/antigravity/accounts.json");
+    let adds = |name: &'static str| {
+        let file = Place::new(list.to_str().unwrap()).unwrap();
+        does(&workers, &wakes, move |outside| {
+            let mut change = |all: &mut Map<String, Value>| all.insert(name.into(), true.into()).is_none();
+            outside.accounts(&file, &mut change).map_err(|why| why.code())
+        })
+    };
+    assert_eq!(adds("one"), Ok(()));
+    let lock = list.with_file_name("accounts.json.lock");
+    fs::write(&lock, format!(r#"{{"pid":{}}}"#, std::os::unix::process::parent_id())).unwrap();
+    assert_eq!(adds("two"), Err(ErrorCode::Busy));
+    fs::remove_file(&lock).unwrap();
+    fs::write(&list, r#"{"pis":1,"one":true}"#).unwrap();
+    assert_eq!(adds("two"), Ok(()));
+    let now: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+    assert_eq!((&now["pis"], &now["one"], &now["two"]), (&Value::from(1), &Value::from(true), &Value::from(true)));
+}
+
 fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
     let to = there.folder().unwrap().inside("to").unwrap();
     let item = Item { at: there.clone(), is: files.at(there, Last::Itself).unwrap().is.unwrap() };
@@ -260,6 +284,72 @@ fn changes_nothing(files: &mut dyn Files, there: &Place) -> Vec<Option<Hitch>> {
         files.bring_back(&trashed).err().map(|not| not.why),
         files.remove(&Listed::only(item.clone())).err().map(|not| not.why),
     ]
+}
+
+/// Codex's own folder is known by its name, and an account's is only said.
+#[test]
+fn an_accounts_folder_is_guarded_from_the_next_job_on_also_once_it_is_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let (workers, wakes) = workers(&home);
+    let chat = "sessions/2026/chat.jsonl";
+    for folder in ["work", "old", "empty"] {
+        fs::create_dir_all(home.join(folder).join("sessions/2026")).unwrap();
+        for name in ["auth.json", chat, "AGENTS.md"] {
+            fs::write(home.join(folder).join(name), "text").unwrap();
+        }
+    }
+    // (nothing of Codex's is in it any more)
+    fs::remove_dir_all(home.join("empty/sessions")).unwrap();
+    fs::rename(home.join("empty/auth.json"), home.join("empty/mine.json")).unwrap();
+    let reads = |way: &str| {
+        let at = Place::new(home.join(way).to_str().unwrap()).unwrap();
+        does(&workers, &wakes, move |outside| outside.files().read(&at, 9, Over::Refuse).map(drop).map_err(|why| why.code()))
+    };
+    let secret = Err(ErrorCode::CredentialsFile);
+    let guarded = |folder: &str, removed| Guarded { harness: "codex".parse().unwrap(), folder: Place::new(home.join(folder).to_str().unwrap()).unwrap(), removed };
+    assert_eq!(reads("work/auth.json"), Ok(()), "nobody has said that it is one");
+    workers.guards(vec![guarded("work", false), guarded("old", true), guarded("empty", true)]);
+    for folder in ["work", "old"] {
+        assert_eq!([reads(&format!("{folder}/auth.json")), reads(&format!("{folder}/{chat}")), reads(&format!("{folder}/AGENTS.md"))], [secret, secret, Ok(())], "{folder}");
+    }
+    assert_eq!(reads("empty/mine.json"), Ok(()));
+    // (all at once, in place of those before; and a harness that nobody knows is no mistake)
+    workers.guards(vec![guarded("old", true), Guarded { harness: "another".parse().unwrap(), ..guarded("work", false) }]);
+    assert_eq!([reads("work/auth.json"), reads("old/auth.json")], [Ok(()), secret]);
+}
+
+/// The core says which folders are guarded on its own thread, so it never waits for a job that looks at them, on a slow disk.
+#[test]
+fn nobody_waits_for_a_job_that_looks_where_the_sign_ins_are() {
+    let home = tempfile::tempdir().unwrap();
+    let (workers, wakes) = workers(home.path());
+    let accounts = (0..3_000).map(|n| Account { agent: Agent::Codex, dir: home.path().join(n.to_string()), removed: false }).collect();
+    Arc::make_mut(&mut workers.0.places()).accounts = accounts;
+    // (the job has them as well while it looks: so whoever gets them then didn't have to wait)
+    let is_looking = || Arc::strong_count(&workers.0.places()) > 1;
+    let mut was_looking = false;
+    for round in 0..50 {
+        let is_through = Arc::new(AtomicBool::new(false));
+        let (says_so, files) = (is_through.clone(), slot(Pool::Files, 0, round));
+        workers.start(
+            files,
+            job(move |outside| {
+                outside.files();
+                says_so.store(true, Relaxed);
+                says(())
+            }),
+        );
+        while !was_looking && !is_through.load(Relaxed) {
+            was_looking = is_looking();
+            thread::yield_now();
+        }
+        ends(&workers, &wakes, 1);
+        if was_looking {
+            return;
+        }
+    }
+    panic!("they were kept from everybody else for as long as a job looked");
 }
 
 /// Another core has the files then.

@@ -23,20 +23,22 @@ deckhand-engine.workspace = true
 deckhand-files.workspace = true
 deckhand-holder-wire.workspace = true
 deckhand-launch.workspace = true
+deckhand-ledger.workspace = true
 deckhand-policy.workspace = true
 deckhand-protocol.workspace = true
 deckhand-terminal.workspace = true
 deckhand-workspace.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 deckhand-activity = { workspace = true, features = ["testing"] }
 deckhand-engine = { workspace = true, features = ["testing"] }
 deckhand-launch = { workspace = true, features = ["testing"] }
+deckhand-ledger = { workspace = true, features = ["testing"] }
 deckhand-policy = { workspace = true, features = ["testing"] }
 deckhand-settings.workspace = true
 deckhand-terminal = { workspace = true, features = ["testing"] }
 deckhand-workspace = { workspace = true, features = ["testing"] }
 proptest.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true

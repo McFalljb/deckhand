@@ -819,7 +819,11 @@ export type AdoptionsReply = { backups: Array<AdoptionRow>, };
  * is a new one, and brings them. (All of it: `message`, 4.)
  */
 export type Again = { after: Count, up_to: Count, };
-export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, sign_in?: SignIn, };
+/**
+ * `name`: only for Antigravity, and needed there without a `folder`, for a new profile: the name that stays whatever it is
+ * called. Its folder and Pi's provider go by it, so it is short, in lower case, of letters, digits and `-`.
+ */
+export type AgentAccountAdd = { harness: HarnessId, folder?: HostPath, label?: AccountName, name?: AccountName, sign_in?: SignIn, };
 export type AgentAccountRemove = { harness: HarnessId, account: AccountName, };
 export type AgentAccountRename = { harness: HarnessId, account: AccountName, label: AccountName, };
 /**
@@ -834,9 +838,10 @@ export type AgentChanged = { agent: AgentId, harness: HarnessId, from: ActivityS
  */
 export type AgentConfigure = { harness: HarnessId, set: HarnessSetting, place: Place, };
 /**
- * Every project's own choices go back to the defaults.
+ * Every project's own choices go back to the defaults. With `change`: instead, what that change of `agent.configure`, or of this,
+ * had set is as it was before. `ledger.undo` has it done.
  */
-export type AgentConfigureReset = Record<symbol, never>;
+export type AgentConfigureReset = { change?: ChangeId, };
 export type AgentDismissBanner = { agent: AgentRef, };
 export type AgentExtension = { harness: HarnessId, extension: Line, on: boolean, };
 /**

@@ -7,7 +7,7 @@ use crate::{
     activity::{Exit, NonEmpty},
     agent::{AgentRef, AgentRow, ConversationFact, Fact, News, Sender, TaskRow, WaitFor, Watched, WatchedFor},
     caller::{Caller, Placement},
-    id::{AgentId, AskId, AttachmentId, CommentId, ConversationId, MailId, ProjectId, RuleId, SessionId, TabId, TaskId},
+    id::{AgentId, AskId, AttachmentId, ChangeId, CommentId, ConversationId, MailId, ProjectId, RuleId, SessionId, TabId, TaskId},
     json::Json,
     macros::{args, choice, union, wire},
     number::{Count, Positive, Serial},
@@ -177,7 +177,9 @@ pub fn may_write(options: Option<&[AskOption]>, only_options: Option<bool>) -> b
 
 // ---- accounts, installing and configuring
 args! {
-    pub struct AgentAccountAdd { harness: HarnessId ; folder: HostPath, label: AccountName, sign_in: SignIn }
+    /// `name`: only for Antigravity, and needed there without a `folder`, for a new profile: the name that stays whatever it is
+    /// called. Its folder and Pi's provider go by it, so it is short, in lower case, of letters, digits and `-`.
+    pub struct AgentAccountAdd { harness: HarnessId ; folder: HostPath, label: AccountName, name: AccountName, sign_in: SignIn }
     pub struct AgentAccountRemove { harness: HarnessId, account: AccountName }
     pub struct AgentAccountRename { harness: HarnessId, account: AccountName, label: AccountName }
     /// Without `account`: the harness's own default again.
@@ -186,8 +188,9 @@ args! {
     pub struct AgentInstall { harness: HarnessId, action: InstallAction ; command: Line }
     /// Without a value the setting is the default again.
     pub struct AgentConfigure { harness: HarnessId, set: HarnessSetting, place: Place }
-    /// Every project's own choices go back to the defaults.
-    pub struct AgentConfigureReset {}
+    /// Every project's own choices go back to the defaults. With `change`: instead, what that change of `agent.configure`, or of this,
+    /// had set is as it was before. `ledger.undo` has it done.
+    pub struct AgentConfigureReset { ; change: ChangeId }
     pub struct AgentExtension { harness: HarnessId, extension: Line, on: bool }
     pub struct AgentCapabilities { ; harness: HarnessId }
 

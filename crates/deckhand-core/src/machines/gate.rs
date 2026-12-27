@@ -1,90 +1,55 @@
-//! Untrusted view ingestion (`told_by` + boundary validation), delta/full view budgets, frozen picture, and `view_rev` result barrier.
+//! Untrusted view ingestion (`told_by` + boundary validation), delta/full view budgets, frozen picture, and coverage queries.
+//!
+//! `ViewGate` owns ONLY the mirrored replica, budgets, frozen snapshot, and retry timing.
+//! Request outcomes and barrier holding live in `RequestResume` (one bounded slot per obligation).
 
 use std::{sync::Arc, time::Duration};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
-    command::desk::RequestOutcomeReply,
+    agent::AgentRow,
+    command::{
+        CommandName,
+        agents::{AgentListReply, AgentStatusReply},
+        automation::{JobListReply, JobReply, JobReportReply, JobRow, JobRunsReply, RunRow, ServiceListReply, ServiceLogsReply, ServiceReply},
+        desk::{AtlasOverviewReply, ConversationInfoReply, PathReply, WorktreeListReply},
+        files::{ChangesListReply, DocStateReply, DockListReply, DockReply, DockRow, FileCopyReply, FileFindReply, FileListReply, FileShowReply, FileTrashReply, RecipeRow},
+        library::{AgentProfileListReply, NativeRow, ProfileRow, Shadow, SkillListReply, SkillRow},
+        pages::{AppListReply, ScreenshotReply},
+    },
     error::{ErrorCode, Refusal},
-    id::{HasIds, MachineId, RequestId, told_by},
-    json,
+    id::{HasIds, MachineId, told_by},
+    json::{self, Typed},
     limits::{CORE_JSON, VIEWS_BYTES_MAX},
-    message::{Final, NeedsConfirmation},
     table::TableDelta,
     text::{FileArg, FileKind},
     view::{
-        ConversationRow, DocRow, FileTreeView, JobsView, NavigationView, PageAsks, ProjectRow, RecoverableRow, Replica, SessionRow, SettingsView, StartView, StatusView, TabRow, TabShows, ToolsView,
-        ViewDelta, ViewFull, ViewRev, Views, ViewsDelta, WorkspacesView,
+        ConversationRow, DocRow, FileTreeView, JobsView, LibraryView, NavigationView, PageAsks, ProjectRow, RecoverableRow, Replica, SessionRow, SettingsView, StartView, StatusView, TabRow, TabShows,
+        ToolsView, ViewDelta, ViewFull, ViewRev, Views, ViewsDelta, WorkspacesView,
     },
+    which::OrAll,
 };
-use serde::{Deserialize, Serialize};
 
-use super::link::ConnGen;
+use super::{link::ConnGen, resume::Coverage};
 
 /// Cumulative decoded delta bytes allowed between full views before asking for a fresh whole view (v1: 4 MiB).
 /// A full view has its own bound (`VIEWS_BYTES_MAX`) and never counts toward this budget.
 pub const MIRROR_DELTA_BUDGET_MAX: usize = 4 << 20;
 /// Wait before requesting another full view after a full view failed to decode or validate (v1: 30 s).
 pub const FULL_RETRY_WAIT: Duration = Duration::from_secs(30);
-/// Maximum number of results held waiting for their `view_rev` on one machine link.
-pub const HELD_RESULTS_MAX: usize = 256;
-
-/// Any command-related outcome that must wait behind its `view_rev` barrier before delivery.
-/// Uses externally-tagged serde (NOT `#[serde(tag = ...)]`) because `Final` and `RequestOutcomeReply`
-/// contain `Typed` (`Box<serde_json::value::RawValue>`), which cannot deserialize through serde's `Content` buffer.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BarrierPayload {
-    Final { id: RequestId, answer: Final },
-    Pending { id: RequestId },
-    NeedsConfirmation { id: RequestId, ask: NeedsConfirmation },
-    Reconciled { target: RequestId, outcome: RequestOutcomeReply },
-}
-
-/// An event released from the `view_rev` barrier once its required view has been applied.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReleasedEvent {
-    pub payload: BarrierPayload,
-    pub needs: ViewRev,
-    pub from_gen: ConnGen,
-}
-
-/// A final result released from the `view_rev` barrier once its required view has been applied.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReleasedResult {
-    pub id: RequestId,
-    pub answer: Final,
-    pub needs: ViewRev,
-    pub from_gen: ConnGen,
-}
-
-/// Durable representation of a held barrier item persisted across hub restarts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SavedHeld {
-    pub payload: BarrierPayload,
-    pub needs: ViewRev,
-}
 
 /// What the caller should send or do after feeding a view message into [`ViewGate`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateAction {
-    /// View was applied; these held events are now covered and ready to deliver (in arrival order).
-    Applied(Vec<ReleasedEvent>),
+    /// A valid whole view or delta updated the replica (`whole` is true for `ViewFull`/`ViewLarge`).
+    Applied { whole: bool },
     /// Delta ignored (waiting for a full view) or bad full view waiting for its 30 s retry timer.
     Skip,
     /// Ask the peer once for a fresh whole view (`view.subscribe` with `Selector::Mirror`).
     RequestFull,
 }
 
-/// Event held back until the mirror view covers `needs` (or the new link's first whole view arrives).
-#[derive(Debug, Clone, PartialEq)]
-struct HeldItem {
-    payload: BarrierPayload,
-    needs: ViewRev,
-    from_gen: ConnGen,
-}
-
-/// Per-machine view replica, stream budget, and `view_rev` barrier.
+/// Per-machine mirrored view replica, stream budget, frozen picture, and coverage oracle.
 ///
 /// Large immutable mirror snapshots are held behind `Arc` so cloning `LiveLink` for engine undo
 /// during heartbeats, timers, or stale messages is O(1).
@@ -109,8 +74,6 @@ pub struct ViewGate {
     want_full: bool,
     /// When a refused full view may be requested again (`now + 30 s`).
     full_retry_at: Option<Moment>,
-    /// Events held back waiting for their `view_rev` (or for the new link's first whole view).
-    held: Vec<HeldItem>,
 }
 
 impl ViewGate {
@@ -127,7 +90,6 @@ impl ViewGate {
             delta_bytes: 0,
             want_full: false,
             full_retry_at: None,
-            held: Vec::new(),
         }
     }
 
@@ -144,7 +106,6 @@ impl ViewGate {
             delta_bytes: 0,
             want_full: true,
             full_retry_at: None,
-            held: Vec::new(),
         }
     }
 
@@ -169,40 +130,28 @@ impl ViewGate {
         self.want_full
     }
 
-    pub fn held_count(&self) -> usize {
-        self.held.len()
-    }
-
     pub fn full_retry_at(&self) -> Option<Moment> {
         self.full_retry_at
     }
 
-    /// Exports held barrier items for durable persistence across hub restarts.
-    pub fn to_saved_held(&self) -> Vec<SavedHeld> {
-        self.held.iter().map(|h| SavedHeld { payload: h.payload.clone(), needs: h.needs }).collect()
-    }
-
-    /// Restores persisted held barrier items after a hub restart (anchored to pre-restart `ConnGen(0)`
-    /// so the new link's first whole view releases them regardless of `ViewRev`).
-    pub fn restore_held(&mut self, saved: Vec<SavedHeld>) {
-        self.held = saved.into_iter().take(HELD_RESULTS_MAX).map(|s| HeldItem { payload: s.payload, needs: s.needs, from_gen: ConnGen(0) }).collect();
-    }
-
-    /// Whether `gate_event(conn_gen, ..., needs)` would succeed without overflowing `HELD_RESULTS_MAX`.
-    pub fn can_accept(&self, conn_gen: ConnGen, needs: ViewRev) -> bool {
-        if self.active_gen != Some(conn_gen) {
-            return true;
-        }
-        if self.has_full_on_current && self.active.covers(needs) {
-            return true;
-        }
-        self.held.len() < HELD_RESULTS_MAX
-    }
-
-    /// Switches ownership to a newly adopted connection generation.
+    /// Whether the active connection's applied replica covers `coverage`.
     ///
-    /// Keeps the frozen picture and any previously held events (whose `from_gen < new_gen` will wait
-    /// for the new link's first whole view regardless of revision number).
+    /// A whole view on the active link satisfies `Coverage::NextWhole` (and any `OnLink` from an
+    /// older generation) regardless of revision number (`message.rs` promise 9).
+    pub fn covers(&self, coverage: Coverage) -> bool {
+        let Some(cur_gen) = self.active_gen else {
+            return false;
+        };
+        if !self.has_full_on_current {
+            return false;
+        }
+        match coverage {
+            Coverage::NextWhole => true,
+            Coverage::OnLink(from_gen, needs) => from_gen < cur_gen || self.active.covers(needs),
+        }
+    }
+
+    /// Switches ownership to a newly adopted connection generation while keeping the frozen picture.
     pub fn adopt_connection(&mut self, new_gen: ConnGen) {
         assert!(new_gen.0 > self.last_gen, "connection generation must strictly increase");
         self.last_gen = new_gen.0;
@@ -215,7 +164,7 @@ impl ViewGate {
         self.full_retry_at = None;
     }
 
-    /// Link dropped: invalidates `active_gen`, freezes the last valid views, and stops accepting deltas
+    /// Link dropped: invalidates `active_gen`, freezes the last valid views, and ignores deltas
     /// until a new connection is adopted and sends a whole view.
     pub fn on_disconnect(&mut self) {
         self.active_gen = None;
@@ -228,9 +177,6 @@ impl ViewGate {
     }
 
     /// Applies an untrusted `ViewFull` received on `conn_gen`.
-    ///
-    /// Tags every id with `self.machine` via `told_by` and rejects third-machine `MachineId`,
-    /// `HostPath`, local-path `FileArg`, oversized payloads, or same-link backwards `ViewRev`.
     pub fn take_full(&mut self, conn_gen: ConnGen, mut full: ViewFull, encoded_bytes: usize, now: Moment) -> GateAction {
         if self.active_gen != Some(conn_gen) {
             return GateAction::Skip;
@@ -243,8 +189,6 @@ impl ViewGate {
     }
 
     /// Applies raw JSON bytes of a `ViewLarge` stream received on `conn_gen`.
-    ///
-    /// Bounded independently by `VIEWS_BYTES_MAX` and `CORE_JSON`; a bad whole view waits 30 s before retrying.
     pub fn take_large(&mut self, conn_gen: ConnGen, at: ViewRev, bytes: &[u8], now: Moment) -> GateAction {
         if self.active_gen != Some(conn_gen) {
             return GateAction::Skip;
@@ -267,7 +211,7 @@ impl ViewGate {
     /// Applies an untrusted `ViewDelta` received on `conn_gen`.
     ///
     /// A bad or over-budget delta asks ONCE for a whole view and ignores all further deltas until it arrives,
-    /// leaving the frozen picture intact (never publishing half a replacement).
+    /// leaving the frozen picture intact.
     pub fn take_delta(&mut self, conn_gen: ConnGen, mut delta: ViewDelta, encoded_bytes: usize) -> GateAction {
         if self.active_gen != Some(conn_gen) || self.want_full {
             return GateAction::Skip;
@@ -294,7 +238,7 @@ impl ViewGate {
         self.active = Arc::new(next);
         self.current_at = Some(next_at);
         self.delta_bytes = self.delta_bytes.saturating_add(encoded_bytes);
-        GateAction::Applied(self.drain_ready())
+        GateAction::Applied { whole: false }
     }
 
     /// Checks whether a 30 s retry timer after a bad full view has expired.
@@ -307,34 +251,8 @@ impl ViewGate {
         None
     }
 
-    /// Submits any command event (`Final`, `Pending`, `NeedsConfirmation`, or `Reconciled`) to the `view_rev` barrier.
-    pub fn gate_event(&mut self, conn_gen: ConnGen, payload: BarrierPayload, needs: ViewRev) -> Result<Option<ReleasedEvent>, Refusal> {
-        if self.active_gen != Some(conn_gen) {
-            return Ok(None);
-        }
-        let item = HeldItem { payload, needs, from_gen: conn_gen };
-        if self.is_satisfied(&item) {
-            return Ok(Some(ReleasedEvent { payload: item.payload, needs: item.needs, from_gen: item.from_gen }));
-        }
-        if self.held.len() >= HELD_RESULTS_MAX {
-            return Err(Refusal::new(ErrorCode::QueueFull, "Too many results are waiting for that machine's views."));
-        }
-        self.held.push(item);
-        Ok(None)
-    }
-
-    /// Convenience wrapper for submitting a final command result to the `view_rev` barrier.
-    pub fn gate_result(&mut self, conn_gen: ConnGen, id: RequestId, answer: Final, needs: ViewRev) -> Result<Option<ReleasedResult>, Refusal> {
-        let Some(released) = self.gate_event(conn_gen, BarrierPayload::Final { id, answer }, needs)? else {
-            return Ok(None);
-        };
-        let BarrierPayload::Final { id, answer } = released.payload else { unreachable!("just wrapped Final") };
-        Ok(Some(ReleasedResult { id, answer, needs: released.needs, from_gen: released.from_gen }))
-    }
-
-    /// Checks invariants on the gate and its held results / frozen replica.
+    /// Checks invariants on the gate and its frozen replica.
     pub fn check(&self) {
-        assert!(self.held.len() <= HELD_RESULTS_MAX, "held results exceed limit");
         if let Some(active) = self.active_gen {
             assert_eq!(active.0, self.last_gen, "active ConnGen must equal last_gen");
         }
@@ -354,7 +272,6 @@ impl ViewGate {
 
     fn commit_full(&mut self, full: ViewFull, now: Moment) -> GateAction {
         // Only the FIRST whole view of a new link may reset or decrease `ViewRev` (Promise 9).
-        // A same-link `ViewFull` must never roll the replica backwards!
         if self.has_full_on_current && self.current_at.is_some_and(|prev| full.at < prev) {
             self.fail_full(now);
             return GateAction::Skip;
@@ -370,43 +287,16 @@ impl ViewGate {
         self.delta_bytes = 0;
         self.want_full = false;
         self.full_retry_at = None;
-        GateAction::Applied(self.drain_ready())
+        GateAction::Applied { whole: true }
     }
 
     fn fail_full(&mut self, now: Moment) {
         self.want_full = true;
         self.full_retry_at = Some(now.after(FULL_RETRY_WAIT));
     }
-
-    fn is_satisfied(&self, item: &HeldItem) -> bool {
-        let Some(cur_gen) = self.active_gen else {
-            return false;
-        };
-        if !self.has_full_on_current {
-            return false;
-        }
-        if item.from_gen < cur_gen {
-            // Promise 9: the first whole view of a new link satisfies every held event from an older link,
-            // whatever its ViewRev number is (even after store rollback + clock set back).
-            return true;
-        }
-        self.active.covers(item.needs)
-    }
-
-    fn drain_ready(&mut self) -> Vec<ReleasedEvent> {
-        let mut ready = Vec::new();
-        let mut remaining = Vec::with_capacity(self.held.len());
-        for item in std::mem::take(&mut self.held) {
-            if self.is_satisfied(&item) {
-                ready.push(ReleasedEvent { payload: item.payload, needs: item.needs, from_gen: item.from_gen });
-            } else {
-                remaining.push(item);
-            }
-        }
-        self.held = remaining;
-        ready
-    }
 }
+
+// ---- Boundary validation (IDs, machine refs, FileArg handles, HostPath absence)
 
 /// Validates that an untrusted value from `machine` contains ONLY local ids of `machine` (never a third
 /// machine or pre-tagged id), tagging every id with `Some(machine)`.
@@ -424,8 +314,7 @@ pub fn is_safe_remote_file_arg(arg: &FileArg) -> bool {
     }
 }
 
-/// Tags every structured id in `views` with `machine` and enforces the incoming machine/path boundary
-/// (no third-machine `MachineId`, no `HostPath`, no local-path `FileArg`).
+/// Tags every structured id in `views` with `machine` and enforces the incoming machine/path boundary.
 pub fn sanitize_untrusted_views(machine: MachineId, views: &mut Views) -> Result<(), Refusal> {
     sanitize_untrusted(machine, views)?;
     validate_views_boundary(machine, views)
@@ -435,6 +324,180 @@ pub fn sanitize_untrusted_views(machine: MachineId, views: &mut Views) -> Result
 pub fn sanitize_untrusted_delta(machine: MachineId, delta: &mut ViewsDelta) -> Result<(), Refusal> {
     sanitize_untrusted(machine, delta)?;
     validate_delta_boundary(machine, delta)
+}
+
+/// Enforces remote `FileArg` and `HostPath` boundaries on any typed `Final::Ok` reply from a paired machine
+/// (used identically for live `Result`/`Finished` answers and recovered `RequestOutcomeReply::Done` answers).
+pub fn validate_reply_boundary(command: CommandName, reply: &Typed) -> Result<(), Refusal> {
+    fn read<R: serde::de::DeserializeOwned>(reply: &Typed) -> Result<R, Refusal> {
+        reply.read().map_err(|_| Refusal::new(ErrorCode::BadMessage, "Peer returned a malformed reply for this command."))
+    }
+
+    match command {
+        CommandName::FileCreate | CommandName::FileCreateFolder | CommandName::FileMove | CommandName::FileRestore => {
+            let r: PathReply = read(reply)?;
+            check_file_arg(&r.path)
+        }
+        CommandName::FileList => {
+            let r: FileListReply = read(reply)?;
+            check_file_arg(&r.path)
+        }
+        CommandName::FileFind => {
+            let r: FileFindReply = read(reply)?;
+            check_file_arg(&r.root)
+        }
+        CommandName::FileCopy => {
+            let r: FileCopyReply = read(reply)?;
+            check_file_arg(&r.path)?;
+            for p in r.skipped.iter().chain(r.failed.iter()) {
+                check_file_arg(&p.path)?;
+            }
+            Ok(())
+        }
+        CommandName::FileTrash => {
+            let r: FileTrashReply = read(reply)?;
+            for t in &r.trashed {
+                check_file_arg(&t.path)?;
+            }
+            for f in &r.failed {
+                check_file_arg(&f.path)?;
+            }
+            Ok(())
+        }
+        CommandName::FileShow => {
+            let r: FileShowReply = read(reply)?;
+            check_file_arg(&r.path)
+        }
+        CommandName::DocState => {
+            let r: DocStateReply = read(reply)?;
+            check_file_arg(&r.path)
+        }
+        CommandName::ChangesList => {
+            let r: ChangesListReply = read(reply)?;
+            check_file_arg(&r.root)
+        }
+        CommandName::WorktreeList => {
+            let r: WorktreeListReply = read(reply)?;
+            check_file_arg(&r.root)?;
+            check_opt_file_arg(r.base.as_ref())?;
+            for wt in &r.worktrees {
+                check_file_arg(&wt.path)?;
+            }
+            Ok(())
+        }
+        CommandName::ConversationInfo => {
+            let r: ConversationInfoReply = read(reply)?;
+            check_file_arg(&r.folder)?;
+            if r.file.is_some() {
+                return Err(bad_path());
+            }
+            Ok(())
+        }
+        CommandName::BrowserScreenshot => {
+            let r: ScreenshotReply = read(reply)?;
+            check_file_arg(&r.path)
+        }
+        CommandName::AppList => {
+            let r: AppListReply = read(reply)?;
+            for app in &r.apps {
+                check_file_arg(&app.folder)?;
+            }
+            Ok(())
+        }
+        CommandName::DockCreate | CommandName::DockAddResource | CommandName::DockRemoveResource => {
+            let r: DockReply = read(reply)?;
+            if r.folder.is_some() { Err(bad_path()) } else { Ok(()) }
+        }
+        CommandName::DockList => {
+            let r: DockListReply = read(reply)?;
+            for d in &r.docks {
+                check_dock_row(d)?;
+            }
+            for rec in &r.recipes {
+                check_recipe_row(rec)?;
+            }
+            Ok(())
+        }
+        CommandName::JobCreate | CommandName::JobSave | CommandName::JobRun => {
+            let r: JobReply = read(reply)?;
+            if r.path.is_some() { Err(bad_path()) } else { Ok(()) }
+        }
+        CommandName::JobList => {
+            let r: JobListReply = read(reply)?;
+            if r.folder.is_some() {
+                return Err(bad_path());
+            }
+            for broken in &r.broken {
+                check_file_arg(&broken.note)?;
+            }
+            for job in &r.jobs {
+                check_job_row(job)?;
+            }
+            Ok(())
+        }
+        CommandName::JobRuns => {
+            let r: JobRunsReply = read(reply)?;
+            for run in &r.runs {
+                check_run_row(run)?;
+            }
+            Ok(())
+        }
+        CommandName::JobReport => {
+            let r: JobReportReply = read(reply)?;
+            check_run_row(&r.run)
+        }
+        CommandName::ServiceList => {
+            let r: ServiceListReply = read(reply)?;
+            if r.text.as_ref().and_then(|t| t.program.as_ref()).is_some() { Err(bad_path()) } else { Ok(()) }
+        }
+        CommandName::ServiceLogs => {
+            let r: ServiceLogsReply = read(reply)?;
+            if r.path.is_some() { Err(bad_path()) } else { Ok(()) }
+        }
+        CommandName::ServiceSave => {
+            let r: ServiceReply = read(reply)?;
+            if r.program.is_some() { Err(bad_path()) } else { Ok(()) }
+        }
+        CommandName::AgentStatus => {
+            let r: AgentStatusReply = read(reply)?;
+            if r.result_file.is_some() {
+                return Err(bad_path());
+            }
+            check_agent_row(&r.agent)
+        }
+        CommandName::AgentList => {
+            let r: AgentListReply = read(reply)?;
+            for agent in &r.agents {
+                check_agent_row(agent)?;
+            }
+            Ok(())
+        }
+        CommandName::AtlasOverview => {
+            let r: AtlasOverviewReply = read(reply)?;
+            if r.plugins_folder.is_some() || r.main_folder.is_some() { Err(bad_path()) } else { Ok(()) }
+        }
+        CommandName::SkillList => {
+            let r: SkillListReply = read(reply)?;
+            for skill in &r.skills {
+                check_skill_row(skill)?;
+            }
+            for native in &r.native {
+                check_native_row(native)?;
+            }
+            Ok(())
+        }
+        CommandName::AgentProfileList => {
+            let r: AgentProfileListReply = read(reply)?;
+            for profile in &r.profiles {
+                check_profile_row(profile)?;
+            }
+            for native in &r.native {
+                check_native_row(native)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn bad_machine() -> Refusal {
@@ -454,6 +517,95 @@ fn check_opt_file_arg(arg: Option<&FileArg>) -> Result<(), Refusal> {
         check_file_arg(a)?;
     }
     Ok(())
+}
+
+fn check_agent_row(agent: &AgentRow) -> Result<(), Refusal> {
+    if agent.folder.is_some() { Err(bad_path()) } else { Ok(()) }
+}
+
+fn check_dock_row(d: &DockRow) -> Result<(), Refusal> {
+    if d.folder.is_some() {
+        return Err(bad_path());
+    }
+    for res in &d.resources {
+        if res.at.is_some() {
+            return Err(bad_path());
+        }
+        check_file_arg(&res.resource.source)?;
+    }
+    Ok(())
+}
+
+fn check_recipe_row(r: &RecipeRow) -> Result<(), Refusal> {
+    for res in &r.resources {
+        check_file_arg(&res.source)?;
+    }
+    Ok(())
+}
+
+fn check_run_row(run: &RunRow) -> Result<(), Refusal> {
+    if let Some(blocked) = &run.blocked {
+        for b in blocked {
+            if b.folder.is_some() {
+                return Err(bad_path());
+            }
+        }
+    }
+    if let Some(opened) = &run.opened {
+        for o in opened {
+            if o.folder.is_some() {
+                return Err(bad_path());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_job_row(job: &JobRow) -> Result<(), Refusal> {
+    if job.path.is_some() || job.owner_folder.is_some() {
+        return Err(bad_path());
+    }
+    if let Some(last) = &job.last {
+        check_run_row(last)?;
+    }
+    Ok(())
+}
+
+fn check_shadows(shadows: Option<&Vec<Shadow>>) -> Result<(), Refusal> {
+    if let Some(list) = shadows {
+        for s in list {
+            if s.path.is_some() {
+                return Err(bad_path());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_skill_row(skill: &SkillRow) -> Result<(), Refusal> {
+    if skill.path.is_some() {
+        return Err(bad_path());
+    }
+    check_shadows(skill.shadowed_by.as_ref())?;
+    if let Some(OrAll::This(scope)) = &skill.scope
+        && let Some(folders) = &scope.folders
+    {
+        for f in folders.as_slice() {
+            check_file_arg(f)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_profile_row(profile: &ProfileRow) -> Result<(), Refusal> {
+    if profile.path.is_some() {
+        return Err(bad_path());
+    }
+    check_shadows(profile.shadowed_by.as_ref())
+}
+
+fn check_native_row(native: &NativeRow) -> Result<(), Refusal> {
+    if native.path.is_some() || native.links.as_ref().is_some_and(|l| !l.is_empty()) { Err(bad_path()) } else { Ok(()) }
 }
 
 fn check_project_row(row: &ProjectRow) -> Result<(), Refusal> {
@@ -526,15 +678,10 @@ fn check_workspaces_view(machine: MachineId, ws: &WorkspacesView) -> Result<(), 
         check_file_arg(&r.folder)?;
     }
     for d in &ws.docks {
-        if d.folder.is_some() {
-            return Err(bad_path());
-        }
-        for res in &d.resources {
-            if res.at.is_some() {
-                return Err(bad_path());
-            }
-            check_file_arg(&res.resource.source)?;
-        }
+        check_dock_row(d)?;
+    }
+    for r in &ws.recipes {
+        check_recipe_row(r)?;
     }
     Ok(())
 }
@@ -558,9 +705,20 @@ fn check_jobs_view(jobs: &JobsView) -> Result<(), Refusal> {
         check_file_arg(&broken.note)?;
     }
     for job in &jobs.jobs {
-        if job.path.is_some() || job.owner_folder.is_some() {
-            return Err(bad_path());
-        }
+        check_job_row(job)?;
+    }
+    Ok(())
+}
+
+fn check_library_view(lib: &LibraryView) -> Result<(), Refusal> {
+    for skill in &lib.skills {
+        check_skill_row(skill)?;
+    }
+    for profile in &lib.profiles {
+        check_profile_row(profile)?;
+    }
+    for native in &lib.native {
+        check_native_row(native)?;
     }
     Ok(())
 }
@@ -586,10 +744,7 @@ fn check_settings_view(settings: &SettingsView) -> Result<(), Refusal> {
 }
 
 fn check_status_view(status: &StatusView) -> Result<(), Refusal> {
-    if status.watch.is_some() {
-        return Err(bad_path());
-    }
-    Ok(())
+    if status.watch.is_some() { Err(bad_path()) } else { Ok(()) }
 }
 
 fn check_navigation_view(nav: &NavigationView) -> Result<(), Refusal> {
@@ -651,6 +806,9 @@ fn validate_views_boundary(machine: MachineId, views: &Views) -> Result<(), Refu
     if let Some(jobs) = &views.jobs {
         check_jobs_view(jobs)?;
     }
+    if let Some(lib) = &views.library {
+        check_library_view(lib)?;
+    }
     if let Some(tools) = &views.tools {
         check_tools_view(tools)?;
     }
@@ -696,6 +854,9 @@ fn validate_delta_boundary(machine: MachineId, delta: &ViewsDelta) -> Result<(),
     }
     if let Some(jobs) = &delta.jobs {
         check_jobs_view(jobs)?;
+    }
+    if let Some(lib) = &delta.library {
+        check_library_view(lib)?;
     }
     if let Some(tools) = &delta.tools {
         check_tools_view(tools)?;

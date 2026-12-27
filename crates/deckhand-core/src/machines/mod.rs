@@ -41,10 +41,7 @@ use deckhand_protocol::{
 };
 
 pub use self::{
-    gate::{
-        BarrierPayload, FULL_RETRY_WAIT, GateAction, HELD_RESULTS_MAX, MIRROR_DELTA_BUDGET_MAX, ReleasedEvent, ReleasedResult, SavedHeld, ViewGate, is_safe_remote_file_arg, sanitize_untrusted,
-        sanitize_untrusted_delta, sanitize_untrusted_views,
-    },
+    gate::{FULL_RETRY_WAIT, GateAction, MIRROR_DELTA_BUDGET_MAX, ViewGate, is_safe_remote_file_arg, sanitize_untrusted, sanitize_untrusted_delta, sanitize_untrusted_views, validate_reply_boundary},
     link::{ConnGen, DueOutcome, IDLE_STALE_AFTER, LinkEffects, LiveLink, MachineJournal, RECONNECT_AFTER, STALE_AFTER, mirror_subscribe, state_for_refusal},
     pairing::{PENDING_PAIRS_MAX, PairCommit, PairHandle, PairKey, PairOffer, PairSide, PairStage, PendingPair, check_not_self},
     record::{
@@ -52,8 +49,8 @@ pub use self::{
         UpdateProgress, clean_name, clean_os_arch, clean_target, default_name, is_known_arch, is_known_os, name_key, validate_name, validate_target, waits_for_user,
     },
     resume::{
-        COMPLETED_MAX, FlightState, IN_FLIGHT_MAX, INPUT_BUFFER_MAX, InFlight, InputChunk, InputStream, OutputStream, OutputTake, PeerViolation, RequestResume, ResumeEvent, SavedFlight, SavedResume,
-        TERMINAL_CREDIT_MAX, sanitize_final,
+        Answer, COMPLETED_MAX, Coverage, IN_FLIGHT_MAX, INPUT_BUFFER_MAX, InputChunk, InputStream, OUTCOME_POLL_WAIT, OpenPhase, OutputStream, OutputTake, PeerViolation, PendingProgress,
+        ProgressOutcome, ReleasedResult, RequestResume, ResumeBatch, SavedSlot, Slot, SlotState, TERMINAL_CREDIT_MAX, TerminalOutcome, sanitize_final,
     },
     shown::{in_settings, in_start, workspaces},
 };
@@ -64,31 +61,39 @@ use crate::{
 };
 
 /// Concrete link effect queued by domain timers or commands for R2/transport to execute.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LinkEffect {
     /// Dial / reconnect `MachineId` now.
     Reconnect(MachineId),
     /// Send `mirror_subscribe()` on the active `ConnGen` (30 s bad-full-view retry expired).
     SubscribeWhole { machine: MachineId, conn_gen: ConnGen },
+    /// Send follow-up outbound protocol messages on the active `ConnGen` (e.g. `request.outcome` poll for restored `Running`).
+    Send { machine: MachineId, conn_gen: ConnGen, messages: Vec<ClientMessage> },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct PendingLinkEffects {
     reconnect_due: bool,
     subscribe_whole: Option<ConnGen>,
+    send: Option<(ConnGen, Vec<ClientMessage>)>,
 }
 
 impl PendingLinkEffects {
     fn is_empty(&self) -> bool {
-        !self.reconnect_due && self.subscribe_whole.is_none()
+        !self.reconnect_due && self.subscribe_whole.is_none() && self.send.is_none()
     }
-    fn to_vec(self, machine: MachineId) -> Vec<LinkEffect> {
+    fn to_vec(&self, machine: MachineId) -> Vec<LinkEffect> {
         let mut out = Vec::new();
         if self.reconnect_due {
             out.push(LinkEffect::Reconnect(machine));
         }
         if let Some(conn_gen) = self.subscribe_whole {
             out.push(LinkEffect::SubscribeWhole { machine, conn_gen });
+        }
+        if let Some((conn_gen, messages)) = &self.send
+            && !messages.is_empty()
+        {
+            out.push(LinkEffect::Send { machine, conn_gen: *conn_gen, messages: messages.clone() });
         }
         out
     }
@@ -144,23 +149,25 @@ impl Machines {
     fn settings_mut(&mut self) -> MachineSettings {
         self.settings.get(&()).copied().unwrap_or_default()
     }
-    fn ensure_link(&mut self, machine: MachineId, fallback_client_run: ClientId) -> &mut LiveLink {
-        if self.links.get(&machine).is_none() {
-            let journal = self.journal.get(&machine).cloned();
-            self.links.insert(machine, LiveLink::from_journal(machine, fallback_client_run, journal.as_ref()));
-        }
-        self.links.change(&machine).expect("just inserted")
+}
+
+/// Returns the live link for `machine`, allocating a fresh `ClientId` ONCE only when creating a new `LiveLink`.
+fn ensure_link<'a>(cx: &'a mut Cx<'_>, machine: MachineId) -> &'a mut LiveLink {
+    if cx.model[Machines].links.get(&machine).is_none() {
+        let client_run = alloc_client_run(cx);
+        let journal = cx.model[Machines].journal.get(&machine).cloned();
+        cx.model[Machines].links.insert(machine, LiveLink::from_journal(machine, client_run, journal.as_ref()));
     }
+    cx.model[Machines].links.change(&machine).expect("just inserted")
 }
 
 impl Domain for Machines {
     fn start(cx: &mut Cx<'_>) {
-        // Restore offline LiveLink entries for every stored paired machine from durable journal state
-        // (preserving monotonic ConnGen, client_run, received watermark, unknown in-flight requests, and held results).
+        // Restore offline LiveLink entries for every stored paired machine with a fresh live ClientId
+        // and durable ConnGen + request obligation slots.
         let ids: Vec<MachineId> = cx.model[Machines].records.iter().map(|(id, _)| *id).collect();
         for id in ids {
-            let run = alloc_client_run(cx);
-            cx.model[Machines].ensure_link(id, run);
+            let _ = ensure_link(cx, id);
         }
     }
 
@@ -196,12 +203,13 @@ impl Domain for Machines {
                 None => continue,
             };
             if let Some((old_gen, next_state)) = outcome.disconnected {
-                clear_subscribe_effect(cx, id, old_gen);
-                sync_journal(cx, id);
-                cx.tell(News::Disconnected(id, old_gen, next_state));
+                publish_disconnect(cx, id, old_gen, next_state);
             }
             if let Some(conn_gen) = outcome.subscribe_whole {
                 queue_subscribe_whole(cx, id, conn_gen);
+            }
+            if let Some((conn_gen, messages)) = outcome.send {
+                queue_send(cx, id, conn_gen, messages);
             }
             if outcome.should_reconnect {
                 queue_reconnect(cx, id);
@@ -385,9 +393,10 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
         let wall = cx.now().wall;
         cx.model[Machines].pending_effects.remove(&machine);
         let old = cx.model[Machines].links.change(&machine).and_then(|link| link.stop_for_disabled(wall));
-        sync_journal(cx, machine);
         if let Some(old_gen) = old {
-            cx.tell(News::Disconnected(machine, old_gen, MachineState::Offline));
+            publish_disconnect(cx, machine, old_gen, MachineState::Offline);
+        } else {
+            sync_journal(cx, machine);
         }
     }
     Ok(())
@@ -403,18 +412,17 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
         return Err(Refusal::new(ErrorCode::SwitchedOff, "Turn on Machines in Settings first."));
     }
     let clean = validate_name(name)?;
+    let key = PairKey { local: self_id, peer };
     {
         let state = &cx.model[Machines];
         pairing::check_capacity(&state.records, peer)?;
-        pairing::check_unique_key(&state.records, peer, peer_key)?;
+        pairing::check_peer_reservation(&state.records, &state.pending, peer, peer_key, Some(&key))?;
         if pairing::name_taken(&state.records, &state.pending, clean.as_str(), Some(peer)) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, format!("A machine is already called {clean}.")));
         }
-        let key = PairKey { local: self_id, peer };
         pairing::check_pending_capacity(&state.pending, &key)?;
     }
 
-    let key = PairKey { local: self_id, peer };
     let attempt = next_pair_attempt(cx);
     let started_removal_clock = current_removal_clock(cx);
     let rev = pairing::removal_rev(&cx.model[Machines].removed, peer);
@@ -422,7 +430,6 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
         key: key.clone(),
         attempt,
         initiator_attempt: attempt,
-        peer_known: true,
         side: PairSide::Initiator,
         stage: PairStage::Started,
         name: clean,
@@ -465,9 +472,9 @@ pub fn accept_pair_offer(cx: &mut Cx<'_>, offer: PairOffer, responder_key: Publi
 
     let (key, rev, name) = {
         let state = &cx.model[Machines];
-        pairing::check_capacity(&state.records, offer.initiator_machine)?;
-        pairing::check_unique_key(&state.records, offer.initiator_machine, offer.initiator_key)?;
         let key = PairKey { local: self_id, peer: offer.initiator_machine };
+        pairing::check_capacity(&state.records, offer.initiator_machine)?;
+        pairing::check_peer_reservation(&state.records, &state.pending, offer.initiator_machine, offer.initiator_key, Some(&key))?;
         pairing::check_pending_capacity(&state.pending, &key)?;
         if matches!(state.removed.find(&offer.initiator_machine), Some(Err(_))) {
             return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand recorded a removal for this machine that this version can't read."));
@@ -486,7 +493,6 @@ pub fn accept_pair_offer(cx: &mut Cx<'_>, offer: PairOffer, responder_key: Publi
         key: key.clone(),
         attempt,
         initiator_attempt: offer.initiator_attempt,
-        peer_known: true,
         side: PairSide::Responder,
         stage: PairStage::PeerCommitted,
         name,
@@ -538,18 +544,18 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
     if pending.attempt != handle.attempt || commit.initiator_attempt != pending.attempt {
         return Err(Refusal::new(ErrorCode::Gone, "That pairing commit belongs to an older or superseded attempt."));
     }
-    if pending.peer_known {
-        if commit.responder_machine != pending.key.peer {
+    if let Some((bound_peer, bound_key)) = pending.bound_peer() {
+        if commit.responder_machine != bound_peer {
             return Err(Refusal::new(ErrorCode::NotDeckhand, "Pairing commit machine identity does not match the pending exchange."));
         }
-        if pending.peer_key != Some(commit.responder_key) {
+        if commit.responder_key != bound_key {
             return Err(Refusal::new(ErrorCode::NotDeckhand, "Pairing commit public key does not match the pending exchange."));
         }
     }
 
     // Verify neither the placeholder nor the real peer identity was removed *after* this pairing started.
     pairing::check_not_removed_since(&cx.model[Machines].removed, handle.key.peer, pending.removal_rev)?;
-    if commit.responder_machine != handle.key.peer {
+    if pending.bound_peer().is_none() {
         if matches!(cx.model[Machines].removed.find(&commit.responder_machine), Some(Err(_))) {
             return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand recorded a removal for this machine that this version can't read."));
         }
@@ -565,7 +571,7 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
     {
         let state = &cx.model[Machines];
         pairing::check_capacity(&state.records, commit.responder_machine)?;
-        pairing::check_unique_key(&state.records, commit.responder_machine, commit.responder_key)?;
+        pairing::check_peer_reservation(&state.records, &state.pending, commit.responder_machine, commit.responder_key, Some(&handle.key))?;
         if pairing::name_taken(&state.records, &state.pending, pending.name.as_str(), Some(handle.key.peer)) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, format!("A machine is already called {}.", pending.name)));
         }
@@ -589,12 +595,11 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
         enabled: true,
         update: None,
     };
-    let client_run = alloc_client_run(cx);
     cx.model[Machines].pending.remove(&handle.key);
     cx.model[Machines].records.insert(commit.responder_machine, record);
-    cx.model[Machines].ensure_link(commit.responder_machine, client_run);
+    let _ = ensure_link(cx, commit.responder_machine);
     sync_journal(cx, commit.responder_machine);
-    cx.tell(News::Paired(commit.responder_machine));
+    tell_news(cx, News::Paired(commit.responder_machine));
     Ok(commit.responder_machine)
 }
 
@@ -616,8 +621,7 @@ pub fn commit_pair_remote(cx: &mut Cx<'_>, handle: &PairHandle, expected_removal
     if pending.removal_rev != expected_removal_rev {
         return Err(Refusal::new(ErrorCode::Gone, "That pairing confirmation carries a stale removal revision."));
     }
-    let peer = pending.key.peer;
-    let Some(peer_key) = pending.peer_key else {
+    let Some((peer, peer_key)) = pending.bound_peer() else {
         return Err(Refusal::new(ErrorCode::BadArguments, "Pending pairing lacks the peer's public key."));
     };
     pairing::check_not_self(self_id, local_key, peer, peer_key)?;
@@ -626,7 +630,7 @@ pub fn commit_pair_remote(cx: &mut Cx<'_>, handle: &PairHandle, expected_removal
     let final_name = {
         let state = &cx.model[Machines];
         pairing::check_capacity(&state.records, peer)?;
-        pairing::check_unique_key(&state.records, peer, peer_key)?;
+        pairing::check_peer_reservation(&state.records, &state.pending, peer, peer_key, Some(&handle.key))?;
         if pairing::name_taken(&state.records, &state.pending, pending.name.as_str(), Some(peer)) {
             pairing::pick_responder_name(&state.records, &state.pending, &pending.name, peer)
         } else {
@@ -649,12 +653,11 @@ pub fn commit_pair_remote(cx: &mut Cx<'_>, handle: &PairHandle, expected_removal
         enabled: true,
         update: None,
     };
-    let client_run = alloc_client_run(cx);
     cx.model[Machines].pending.remove(&handle.key);
     cx.model[Machines].records.insert(peer, record);
-    cx.model[Machines].ensure_link(peer, client_run);
+    let _ = ensure_link(cx, peer);
     sync_journal(cx, peer);
-    cx.tell(News::Paired(peer));
+    tell_news(cx, News::Paired(peer));
     Ok(peer)
 }
 
@@ -708,14 +711,13 @@ pub fn adopt_connection(cx: &mut Cx<'_>, machine: MachineId) -> Result<(ConnGen,
     let setup = cx.model.engine.setup();
     let (local_name, local_version) = (setup.name.clone(), setup.version.clone());
     let now = cx.now().mono;
-    let client_run = alloc_client_run(cx);
     let (conn_gen, hello) = {
-        let link = cx.model[Machines].ensure_link(machine, client_run);
+        let link = ensure_link(cx, machine);
         link.adopt_connection(self_id, local_name, local_version, now)
     };
     cx.model[Machines].pending_effects.remove(&machine);
     sync_journal(cx, machine);
-    cx.tell(News::Connected(machine, conn_gen));
+    tell_news(cx, News::Connected(machine, conn_gen));
     Ok((conn_gen, hello))
 }
 
@@ -732,12 +734,12 @@ pub fn dispatch_on_link(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, 
     Ok(out)
 }
 
-/// Queues `request.outcome` probes on `conn_gen` for any requests left `Unknown` after a link cut.
+/// Queues `request.outcome` probes on `conn_gen` for any requests left `Uncertain` after a link cut.
 pub fn probe_unknown(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) -> Vec<ClientMessage> {
     if !cx.model[Machines].links.get(&machine).is_some_and(|l| l.is_current(conn_gen)) {
         return Vec::new();
     }
-    let probes = cx.model[Machines].links.change(&machine).expect("checked").resume.probe_unknown(conn_gen);
+    let probes = cx.model[Machines].links.change(&machine).expect("checked").resume.probe_uncertain(conn_gen);
     if !probes.is_empty() {
         sync_journal(cx, machine);
     }
@@ -766,9 +768,13 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
         rec.managed = info.managed;
         rec.runs_without_login = info.runs_without_login;
     }
-    sync_journal(cx, machine);
-    if effects.mirror_updated || effects.core_info.is_some() {
-        cx.tell(News::MirrorUpdated(machine, conn_gen));
+    if let Some((old_gen, next_state)) = effects.disconnected {
+        publish_disconnect(cx, machine, old_gen, next_state);
+    } else {
+        sync_journal(cx, machine);
+    }
+    if effects.mirror_updated {
+        tell_news(cx, News::MirrorUpdated(machine, conn_gen));
     }
     Ok(effects)
 }
@@ -782,7 +788,7 @@ pub fn on_view_large(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, at:
     let effects = cx.model[Machines].links.change(&machine).expect("checked").on_view_large(conn_gen, at, bytes, now);
     sync_journal(cx, machine);
     if effects.mirror_updated {
-        cx.tell(News::MirrorUpdated(machine, conn_gen));
+        tell_news(cx, News::MirrorUpdated(machine, conn_gen));
     }
     effects
 }
@@ -796,9 +802,7 @@ pub fn on_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, nex
     let enabled = cx.model[Machines].is_enabled() && cx.model[Machines].records.get(&machine).is_some_and(|r| r.enabled);
     let applied = cx.model[Machines].links.change(&machine).expect("checked").on_disconnect(conn_gen, next_state, problem, said, now.mono, now.wall, enabled);
     if applied {
-        clear_subscribe_effect(cx, machine, conn_gen);
-        sync_journal(cx, machine);
-        cx.tell(News::Disconnected(machine, conn_gen, next_state));
+        publish_disconnect(cx, machine, conn_gen, next_state);
     }
     applied
 }
@@ -826,13 +830,14 @@ impl Handle<Machines> for MachineSetEnabled {
             } else {
                 cx.model[Machines].pending_effects.remove(&id);
                 let old = cx.model[Machines].links.change(&id).and_then(|link| link.stop_for_disabled(wall));
-                sync_journal(cx, id);
                 if let Some(old_gen) = old {
-                    cx.tell(News::Disconnected(id, old_gen, MachineState::Offline));
+                    publish_disconnect(cx, id, old_gen, MachineState::Offline);
+                } else {
+                    sync_journal(cx, id);
                 }
             }
         }
-        cx.tell(News::SettingsChanged { enabled: settings.enabled, reachable: settings.reachable });
+        tell_news(cx, News::SettingsChanged { enabled: settings.enabled, reachable: settings.reachable });
         Ok(Done {}.into())
     }
 }
@@ -862,7 +867,7 @@ impl Handle<Machines> for MachineSetReachable {
                 cx.end_link(link, Refusal::new(ErrorCode::NotAccepting, "This machine no longer allows other machines to connect."));
             }
         }
-        cx.tell(News::SettingsChanged { enabled: settings.enabled, reachable: settings.reachable });
+        tell_news(cx, News::SettingsChanged { enabled: settings.enabled, reachable: settings.reachable });
         Ok(Done {}.into())
     }
 }
@@ -926,7 +931,6 @@ impl Handle<Machines> for MachinePair {
             key: key.clone(),
             attempt,
             initiator_attempt: attempt,
-            peer_known: false,
             side: PairSide::Initiator,
             stage: PairStage::Started,
             name,
@@ -973,9 +977,9 @@ impl Handle<Machines> for MachineRemove {
         pairing::bump_removal(&mut cx.model[Machines].removed, self.machine);
         let clock = next_removal_clock(cx);
 
-        // Preserve monotonic `last_gen` in durable journal across remove + re-pair while clearing resume/held state!
+        // Preserve monotonic `last_gen` in durable journal across remove + re-pair while clearing request obligations!
         let prev_gen = cx.model[Machines].links.get(&self.machine).map(LiveLink::last_gen).unwrap_or(0).max(cx.model[Machines].journal.get(&self.machine).map_or(0, |j| j.last_gen));
-        cx.model[Machines].journal.insert(self.machine, MachineJournal { last_gen: prev_gen, last_removed_clock: clock, resume: None, held: Vec::new() });
+        cx.model[Machines].journal.insert(self.machine, MachineJournal { last_gen: prev_gen, last_removed_clock: clock, slots: Vec::new() });
 
         // Only remove takes the frozen mirror picture, held results, pending effects, and live link away.
         cx.model[Machines].links.remove(&self.machine);
@@ -987,7 +991,7 @@ impl Handle<Machines> for MachineRemove {
             cx.end_link(link, Refusal::new(ErrorCode::NotAccepting, "This machine was removed."));
         }
 
-        cx.tell(News::Removed(self.machine));
+        tell_news(cx, News::Removed(self.machine));
         Ok(Done {}.into())
     }
 }
@@ -1013,7 +1017,7 @@ impl Handle<Machines> for MachineRename {
         if triggered {
             queue_reconnect(cx, self.machine);
         }
-        cx.tell(News::Renamed(self.machine));
+        tell_news(cx, News::Renamed(self.machine));
         Ok(Done {}.into())
     }
 }
@@ -1030,11 +1034,7 @@ impl Handle<Machines> for MachineConnect {
             return Err(Refusal::new(ErrorCode::SwitchedOff, "This machine is disabled."));
         }
         let now = cx.now().mono;
-        let client_run = alloc_client_run(cx);
-        let triggered = {
-            let link = cx.model[Machines].ensure_link(self.machine, client_run);
-            link.request_connect(now, true)
-        };
+        let triggered = ensure_link(cx, self.machine).request_connect(now, true);
         if triggered {
             queue_reconnect(cx, self.machine);
         }
@@ -1078,31 +1078,73 @@ fn sync_journal(cx: &mut Cx<'_>, machine: MachineId) {
     }
 }
 
+fn publish_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, next_state: MachineState) {
+    clear_conn_effects(cx, machine, conn_gen);
+    sync_journal(cx, machine);
+    tell_news(cx, News::Disconnected(machine, conn_gen, next_state));
+}
+
 fn queue_reconnect(cx: &mut Cx<'_>, machine: MachineId) {
-    let mut eff = cx.model[Machines].pending_effects.get(&machine).copied().unwrap_or_default();
+    let mut eff = cx.model[Machines].pending_effects.get(&machine).cloned().unwrap_or_default();
     eff.reconnect_due = true;
     cx.model[Machines].pending_effects.insert(machine, eff);
-    cx.tell(News::ReconnectDue(machine));
+    tell_news(cx, News::ReconnectDue(machine));
 }
 
 fn queue_subscribe_whole(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) {
-    let mut eff = cx.model[Machines].pending_effects.get(&machine).copied().unwrap_or_default();
+    let mut eff = cx.model[Machines].pending_effects.get(&machine).cloned().unwrap_or_default();
     eff.subscribe_whole = Some(conn_gen);
     cx.model[Machines].pending_effects.insert(machine, eff);
-    cx.tell(News::SubscribeWholeDue(machine, conn_gen));
+    tell_news(cx, News::SubscribeWholeDue(machine, conn_gen));
 }
 
-fn clear_subscribe_effect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) {
-    if let Some(mut eff) = cx.model[Machines].pending_effects.get(&machine).copied()
-        && eff.subscribe_whole == Some(conn_gen)
-    {
-        eff.subscribe_whole = None;
-        if eff.is_empty() {
-            cx.model[Machines].pending_effects.remove(&machine);
-        } else {
-            cx.model[Machines].pending_effects.insert(machine, eff);
+fn queue_send(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, messages: Vec<ClientMessage>) {
+    if messages.is_empty() {
+        return;
+    }
+    let mut eff = cx.model[Machines].pending_effects.get(&machine).cloned().unwrap_or_default();
+    match &mut eff.send {
+        Some((existing_gen, existing)) if *existing_gen == conn_gen => existing.extend(messages),
+        slot => *slot = Some((conn_gen, messages)),
+    }
+    cx.model[Machines].pending_effects.insert(machine, eff);
+}
+
+fn clear_conn_effects(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) {
+    if let Some(mut eff) = cx.model[Machines].pending_effects.get(&machine).cloned() {
+        let mut changed = false;
+        if eff.subscribe_whole == Some(conn_gen) {
+            eff.subscribe_whole = None;
+            changed = true;
+        }
+        if eff.send.as_ref().is_some_and(|(g, _)| *g == conn_gen) {
+            eff.send = None;
+            changed = true;
+        }
+        if changed {
+            if eff.is_empty() {
+                cx.model[Machines].pending_effects.remove(&machine);
+            } else {
+                cx.model[Machines].pending_effects.insert(machine, eff);
+            }
         }
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_NEWS: std::cell::RefCell<Vec<News>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(super) fn take_test_news() -> Vec<News> {
+    TEST_NEWS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+}
+
+fn tell_news(cx: &mut Cx<'_>, news: News) {
+    #[cfg(test)]
+    TEST_NEWS.with(|log| log.borrow_mut().push(news.clone()));
+    cx.tell(news);
 }
 
 fn no_such_machine(machine: MachineId) -> Refusal {

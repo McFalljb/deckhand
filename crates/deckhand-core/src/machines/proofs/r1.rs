@@ -82,12 +82,33 @@ fn target_cleaning_validation_and_default_names() {
     assert!(validate_target("me@nuc -p 22").unwrap_err().message().contains("Type only the machine"));
     assert!(validate_target(&"a".repeat(256)).is_err());
 
-    // Default display names.
+    // Default display names (including IPv6 safe neutral default — never exposing SSH username).
     assert_eq!(default_name("me@nuc.home.arpa"), "nuc");
     assert_eq!(default_name("studio-mac-mini.local"), "studio-mac-mini");
     assert_eq!(default_name("nuc"), "nuc");
     assert_eq!(default_name("me@192.168.1.5"), "192.168.1.5");
     assert_eq!(default_name("Lab-Box"), "Lab-Box");
+    assert_eq!(default_name("alice@::1"), "machine");
+    assert_eq!(default_name("bob@::1"), "machine");
+    assert_eq!(default_name("me@fd00:1234::"), "machine");
+    assert_eq!(default_name("fd00::"), "machine");
+
+    // End-to-end IPv6 pairing: `alice@::1`, `bob@::1`, `me@fd00:1234::` disambiguate cleanly without leaking usernames!
+    let mut ipv6_desk = make_desk("Mac-A", "macos", "arm64", 0x16);
+    let mut ipv6_win = ipv6_desk.window();
+    let mut ipv6_browser = ipv6_desk.browser();
+    watch_machines(&mut ipv6_desk, &mut ipv6_browser);
+    for (target, want_name) in [("alice@::1", "machine"), ("bob@::1", "machine (2)"), ("me@fd00:1234::", "machine (3)")] {
+        ipv6_desk.asks(&mut ipv6_win, MachinePair { target: line(target), name: None });
+        let rep: MachineReply = ipv6_desk.reply::<MachinePair>(&mut ipv6_win);
+        let pair_key = crate::machines::PairKey { local: ipv6_desk.model().engine.machine(), peer: rep.machine };
+        assert_eq!(pending_pair_of(ipv6_desk.model(), &pair_key).unwrap().name.as_str(), want_name);
+    }
+    let _ = ipv6_desk.hears(&mut ipv6_browser);
+    let ws = ipv6_browser.views.views().workspaces.as_ref().unwrap();
+    for row in &ws.machines {
+        assert!(!row.name.as_str().contains("alice") && !row.name.as_str().contains("bob") && !row.name.as_str().contains('@'), "IPv6 default name leaked username: {}", row.name);
+    }
 
     // Machine names: single line, stripped bidi/control, <= 64 UTF-8 bytes on whole char boundary.
     assert_eq!(clean_name("  my\tbox\u{202e} "), "my box");
@@ -239,6 +260,78 @@ fn pairing_commit_binds_identity_key_side_stage_attempt_and_removal_rev() {
     // P0 #2: replacing an already-paired machine's key is refused (must remove first)!
     let err = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, PublicKey([0x77; 32]), "Linux-B-NewKey", PairedHow::Direct, &[])).unwrap_err();
     assert_eq!(err.code(), ErrorCode::AlreadyExists);
+
+    // Finding 3: concurrent identity-bound pending `C/K1` vs `MachinePair` placeholder committing `C/K2` (or `D/K1`)!
+    let mut excl = make_desk("Mac-Excl", "macos", "arm64", 0x11);
+    let mut excl_win = excl.window();
+    let id_c = MachineId([0xC1; 8]);
+    let id_d = MachineId([0xD1; 8]);
+    let k1 = PublicKey([0x51; 32]);
+    let k2 = PublicKey([0x52; 32]);
+
+    // Identity-bound pending exchange reserves `(id_c, k1)`.
+    let (h_bound, _) = excl.tries(|cx| begin_pair_with_identity(cx, id_c, k1, "Peer-C", PairedHow::Direct, &[])).unwrap();
+    // Concurrent `MachinePair` placeholder has no bound identity yet.
+    excl.asks(&mut excl_win, MachinePair { target: line("me@peer-c.local"), name: Some(line("Placeholder")) });
+    let r_ph: MachineReply = excl.reply::<MachinePair>(&mut excl_win);
+    let h_ph = pending_handle_of(excl.model(), r_ph.machine).unwrap();
+
+    // Placeholder committing `(id_c, k2)` MUST be refused (contradicts bound pending `C/K1`)!
+    let bad_commit_same_id = PairCommit {
+        initiator_attempt: h_ph.attempt,
+        responder_attempt: 1,
+        responder_machine: id_c,
+        responder_key: k2,
+        responder_name: line("Peer-C"),
+        responder_addresses: vec![],
+        responder_os: line("linux"),
+        responder_arch: line("x86_64"),
+        responder_version: None,
+        responder_managed: false,
+        responder_runs_without_login: None,
+        responder_removal_rev: 0,
+    };
+    assert_eq!(excl.tries(|cx| commit_pair_local(cx, &h_ph, bad_commit_same_id)).unwrap_err().code(), ErrorCode::AlreadyExists);
+
+    // Placeholder committing `(id_d, k1)` MUST also be refused (reuses key reserved by `C/K1`)!
+    let bad_commit_same_key = PairCommit {
+        initiator_attempt: h_ph.attempt,
+        responder_attempt: 1,
+        responder_machine: id_d,
+        responder_key: k1,
+        responder_name: line("Peer-D"),
+        responder_addresses: vec![],
+        responder_os: line("linux"),
+        responder_arch: line("x86_64"),
+        responder_version: None,
+        responder_managed: false,
+        responder_runs_without_login: None,
+        responder_removal_rev: 0,
+    };
+    assert_eq!(excl.tries(|cx| commit_pair_local(cx, &h_ph, bad_commit_same_key)).unwrap_err().code(), ErrorCode::AlreadyExists);
+
+    // A second identity-bound begin claiming `k1` for `id_d` is ALSO refused by the shared reservation check!
+    assert_eq!(excl.tries(|cx| begin_pair_with_identity(cx, id_d, k1, "Peer-D", PairedHow::Direct, &[])).unwrap_err().code(), ErrorCode::AlreadyExists);
+    excl.core.check();
+
+    // Once the conflicting bound pending is cancelled, placeholder can commit `(id_c, k2)` cleanly!
+    assert!(excl.tries(|cx| Ok(cancel_pair(cx, &h_bound))).unwrap());
+    let ok_commit = PairCommit {
+        initiator_attempt: h_ph.attempt,
+        responder_attempt: 1,
+        responder_machine: id_c,
+        responder_key: k2,
+        responder_name: line("Peer-C"),
+        responder_addresses: vec![],
+        responder_os: line("linux"),
+        responder_arch: line("x86_64"),
+        responder_version: None,
+        responder_managed: false,
+        responder_runs_without_login: None,
+        responder_removal_rev: 0,
+    };
+    assert_eq!(excl.tries(|cx| commit_pair_local(cx, &h_ph, ok_commit)).unwrap(), id_c);
+    excl.core.check();
 }
 
 #[test]
@@ -421,14 +514,20 @@ fn pair_rename_case_insensitive_and_remove_preserves_addresses() {
     assert!(record_of(desk.model(), id1).is_none());
 }
 
-/// P1 #14: full Unicode case-folding uniqueness (`Σ` vs `ς`, `ß` vs `SS`) and guaranteed-unique responder fallback names.
+/// Full default non-Turkic Unicode case-folding uniqueness (`ı != i`, `I == i`, `Σ == ς == σ`, `ß == SS == ẞ`,
+/// `İ == i\u{0307}`, `K == k`, ligatures) verified via `MachinePair` and `MachineRename`, plus responder fallback uniqueness.
 #[test]
 fn unicode_case_folding_and_responder_fallback_uniqueness() {
+    assert_ne!(name_key("ı"), name_key("i"), "non-Turkic folding must keep dotless ı distinct from i");
+    assert_eq!(name_key("I"), name_key("i"));
     assert_eq!(name_key("Σ"), name_key("ς"));
+    assert_eq!(name_key("Σ"), name_key("σ"));
     assert_eq!(name_key("ΟΔΥΣΣΕΥΣ"), name_key("οδυσσευς"));
     assert_eq!(name_key("ß"), name_key("SS"));
     assert_eq!(name_key("ẞ"), name_key("ss"));
+    assert_eq!(name_key("İ"), name_key("i\u{0307}"));
     assert_eq!(name_key("K"), name_key("k"));
+    assert_eq!(name_key("ﬁ"), name_key("FI"));
 
     let mut desk = make_desk("Mac-A", "macos", "arm64", 0x10);
     let mut win = desk.window();
@@ -438,23 +537,57 @@ fn unicode_case_folding_and_responder_fallback_uniqueness() {
     desk.asks(&mut win, MachinePair { target: line("me@beta"), name: Some(line("ς")) });
     assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
 
-    // Commit `Σ`, then rename collision with `ς` / `σ` is refused too.
-    let h1 = pending_handle_of(desk.model(), r1.machine).unwrap();
-    let c1 = PairCommit {
-        initiator_attempt: h1.attempt,
-        responder_attempt: 1,
-        responder_machine: MachineId([0xA1; 8]),
-        responder_key: PublicKey([0xA1; 32]),
-        responder_name: line("alpha"),
-        responder_addresses: vec![],
-        responder_os: line("linux"),
-        responder_arch: line("x86_64"),
-        responder_version: None,
-        responder_managed: false,
-        responder_runs_without_login: None,
-        responder_removal_rev: 0,
+    // Non-Turkic `ı` vs `i`: pairing BOTH `"ı"` and `"i"` MUST succeed, while `"I"` collides with `"i"`,
+    // and `"İ"` collides with `"i\u{0307}"`!
+    desk.asks(&mut win, MachinePair { target: line("me@dotless"), name: Some(line("ı")) });
+    let r_dotless: MachineReply = desk.reply::<MachinePair>(&mut win);
+    desk.asks(&mut win, MachinePair { target: line("me@dotted"), name: Some(line("i")) });
+    let r_dotted: MachineReply = desk.reply::<MachinePair>(&mut win);
+    desk.asks(&mut win, MachinePair { target: line("me@upper-i"), name: Some(line("I")) });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
+
+    desk.asks(&mut win, MachinePair { target: line("me@turk-cap"), name: Some(line("İ")) });
+    let _: MachineReply = desk.reply::<MachinePair>(&mut win);
+    desk.asks(&mut win, MachinePair { target: line("me@i-dot"), name: Some(line("i\u{0307}")) });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
+
+    // Commit `Σ`, `ı`, and `i` so we also verify Unicode case folding through `MachineRename`!
+    let commit_one = |desk: &mut Desk, ph: MachineId, id: MachineId, kb: u8| {
+        let h = pending_handle_of(desk.model(), ph).unwrap();
+        let c = PairCommit {
+            initiator_attempt: h.attempt,
+            responder_attempt: 1,
+            responder_machine: id,
+            responder_key: PublicKey([kb; 32]),
+            responder_name: line("remote"),
+            responder_addresses: vec![],
+            responder_os: line("linux"),
+            responder_arch: line("x86_64"),
+            responder_version: None,
+            responder_managed: false,
+            responder_runs_without_login: None,
+            responder_removal_rev: 0,
+        };
+        desk.tries(|cx| commit_pair_local(cx, &h, c)).unwrap();
     };
-    desk.tries(|cx| commit_pair_local(cx, &h1, c1)).unwrap();
+    let id_sigma = MachineId([0xA1; 8]);
+    let id_dotless = MachineId([0xA2; 8]);
+    let id_dotted = MachineId([0xA3; 8]);
+    commit_one(&mut desk, r1.machine, id_sigma, 0xA1);
+    commit_one(&mut desk, r_dotless.machine, id_dotless, 0xA2);
+    commit_one(&mut desk, r_dotted.machine, id_dotted, 0xA3);
+
+    // Renaming `ı` to `I` collides with `i` -> refused!
+    desk.asks(&mut win, MachineRename { machine: id_dotless, name: line("I") });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
+    // Renaming `ı` to `σ` collides with `Σ` -> refused!
+    desk.asks(&mut win, MachineRename { machine: id_dotless, name: line("σ") });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
+    // Renaming `ı` to `ß` succeeds, then renaming `i` to `SS` collides -> refused!
+    desk.asks(&mut win, MachineRename { machine: id_dotless, name: line("ß") });
+    assert_eq!(desk.answer(&mut win), Heard::Done);
+    desk.asks(&mut win, MachineRename { machine: id_dotted, name: line("SS") });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
 
     // Responder fallback collision test: pre-occupy preferred name, suffixed name, AND raw machine-ID string!
     let peer_id = MachineId([0xB2; 8]);

@@ -20,9 +20,9 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    gate::{BarrierPayload, GateAction, ReleasedEvent, ReleasedResult, SavedHeld, ViewGate},
+    gate::{GateAction, ViewGate},
     record::{Backoff, clean_os_arch, waits_for_user},
-    resume::{PeerViolation, RequestResume, ResumeEvent, SavedResume},
+    resume::{Answer, PeerViolation, ReleasedResult, RequestResume, ResumeBatch, SavedSlot},
 };
 
 /// Heartbeat staleness thresholds (plan §3.6): stale at 3 s, reconnecting at 5 s with viewer, 15 s idle.
@@ -43,6 +43,9 @@ impl ConnGen {
 }
 
 /// Durable per-machine journal persisted in `Kept` storage across restarts and removal/re-pairing.
+///
+/// Persists ONLY monotonic `last_gen`, `last_removed_clock`, and bounded durable request obligation `slots`.
+/// Live client-run state (`client_run`, `next_seq`, `received`, `peer_epoch`, `completed`, `probes`) is NEVER stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MachineJournal {
     /// Highest connection generation ever adopted for this machine (monotonic across remove + re-pair & restarts).
@@ -51,19 +54,18 @@ pub struct MachineJournal {
     /// Global removal clock recorded when this machine was last removed (0 if never removed).
     #[serde(default)]
     pub last_removed_clock: u64,
-    /// Persisted request-resume state (`client_run`, `received`, in-flight `RequestId`s & `CommandName`s, probes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume: Option<SavedResume>,
-    /// Persisted barrier-held events waiting for the peer's next whole view across hub restarts.
+    /// Durable request obligations (original `RequestId`, `CommandName`, and optional validated held terminal).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub held: Vec<SavedHeld>,
+    pub slots: Vec<SavedSlot>,
 }
 
 /// Concrete effects produced when advancing due timers on a [`LiveLink`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DueOutcome {
     /// A 30 s bad-full-view retry timer fired on this active connection generation: send `mirror_subscribe()`.
     pub subscribe_whole: Option<ConnGen>,
+    /// Follow-up `request.outcome` probes due for restored requests still reporting `Running`.
+    pub send: Option<(ConnGen, Vec<ClientMessage>)>,
     /// A backoff retry timer or heartbeat timeout requires dialing/reconnecting this machine now.
     pub should_reconnect: bool,
     /// If a heartbeat timeout disconnected an active generation, reports `(old_gen, next_state)`.
@@ -90,6 +92,8 @@ pub struct LinkEffects {
     pub mirror_updated: bool,
     /// Updated validated `(os, arch, version, managed, runs_without_login)` learned from `Welcome`.
     pub core_info: Option<CoreInfo>,
+    /// Set when an inbound `Refused` cleanly disconnected `active_gen` so the domain emits `News::Disconnected` once.
+    pub disconnected: Option<(ConnGen, MachineState)>,
 }
 
 /// All live (non-persisted) state for one paired machine, anchored to its active [`ConnGen`].
@@ -121,16 +125,12 @@ pub struct LiveLink {
 }
 
 impl LiveLink {
-    /// Creates an offline `LiveLink` initialized from durable `journal` state (if any).
-    pub fn from_journal(machine: MachineId, fallback_client_run: ClientId, journal: Option<&MachineJournal>) -> Self {
+    /// Creates an offline `LiveLink` under a **fresh** live `client_run`, restoring ONLY durable `last_gen` and `slots`.
+    pub fn from_journal(machine: MachineId, client_run: ClientId, journal: Option<&MachineJournal>) -> Self {
         let last_gen = journal.map_or(0, |j| j.last_gen);
-        let resume = journal.and_then(|j| j.resume.clone()).map_or_else(|| RequestResume::new(machine, fallback_client_run), |saved| RequestResume::from_saved(machine, saved));
-        let mut gate = ViewGate::new_offline(machine, last_gen);
-        if let Some(j) = journal
-            && !j.held.is_empty()
-        {
-            gate.restore_held(j.held.clone());
-        }
+        let saved_slots = journal.map_or_else(Vec::new, |j| j.slots.clone());
+        let resume = RequestResume::from_saved(machine, client_run, saved_slots);
+        let gate = ViewGate::new_offline(machine, last_gen);
         Self {
             machine,
             active_gen: None,
@@ -173,17 +173,16 @@ impl LiveLink {
         self.gate.views()
     }
 
-    /// Snapshots durable journal fields (`last_gen`, `resume`, `held`) while preserving `last_removed_clock`.
+    /// Snapshots durable journal fields (`last_gen`, `slots`) while preserving `last_removed_clock`.
     pub fn to_journal(&self, last_removed_clock: u64) -> MachineJournal {
-        MachineJournal { last_gen: self.last_gen, last_removed_clock, resume: Some(self.resume.to_saved()), held: self.gate.to_saved_held() }
+        MachineJournal { last_gen: self.last_gen, last_removed_clock, slots: self.resume.to_saved() }
     }
 
     /// Atomically adopts a new connection in one unit, bumping `ConnGen` strictly above `last_gen`
     /// and shutting out every older connection (including any previously open one!).
-    /// Returns the new `ConnGen` and the `Hello` to send to the peer.
+    /// Keeps the live `client_run`, `next_seq`, and contiguous `received` watermark across same-process reconnects.
     pub fn adopt_connection(&mut self, local_machine: MachineId, local_name: Line, local_version: Option<Line>, now: Moment) -> (ConnGen, Hello) {
         if let Some(old_gen) = self.active_gen {
-            // Replacing an open connection without an explicit disconnect still transitions its dispatched requests to Unknown.
             self.resume.on_disconnect(old_gen);
         }
         let new_gen = ConnGen(self.last_gen.checked_add(1).expect("connection generation overflow"));
@@ -203,8 +202,7 @@ impl LiveLink {
         (new_gen, hello)
     }
 
-    /// Dispatches a command on `conn_gen`, re-checking that `conn_gen` is still current and
-    /// counting held barrier results against `IN_FLIGHT_MAX`.
+    /// Dispatches a command on `conn_gen`, allocating one slot inside `RequestResume` (`slots.len() < IN_FLIGHT_MAX`).
     pub fn dispatch(&mut self, conn_gen: ConnGen, command: Command) -> Result<(RequestId, ClientMessage), Refusal> {
         if !self.is_current(conn_gen) {
             return Err(Refusal::new(ErrorCode::Stale, "This machine connection has already been replaced."));
@@ -212,13 +210,13 @@ impl LiveLink {
         if !matches!(self.state, MachineState::Online | MachineState::Stale) {
             return Err(Refusal::new(ErrorCode::MachineOffline, "That machine can't be reached right now."));
         }
-        self.resume.dispatch_with_held(conn_gen, command, self.gate.held_count())
+        self.resume.dispatch(conn_gen, command)
     }
 
     /// Processes an inbound `CoreMessage` arriving on `conn_gen`.
     ///
     /// If `conn_gen` is not the active generation (including after disconnect!), returns
-    /// `Ok(LinkEffects { ignored: true, .. })` without mutating any state!
+    /// `Ok(LinkEffects { ignored: true, .. })` without mutating any state.
     pub fn on_core_message(&mut self, conn_gen: ConnGen, msg: CoreMessage, encoded_bytes: usize, now: Moment, wall: Wall, enabled: bool) -> Result<LinkEffects, PeerViolation> {
         if !self.is_current(conn_gen) {
             return Ok(LinkEffects { ignored: true, ..LinkEffects::default() });
@@ -247,42 +245,30 @@ impl LiveLink {
                 self.backoff.up(now);
                 self.subscribed_views = true;
                 effects.core_info = Some(cleaned_core);
-                // Subscribe to the mirror view first so the first whole view unlocks any held results.
+                // Subscribe to the mirror view first so the first whole view unlocks any held terminals.
                 effects.send.push(mirror_subscribe());
                 effects.send.extend(probes);
             }
-            CoreMessage::ViewFull(full) => match self.gate.take_full(conn_gen, full, encoded_bytes, now) {
-                GateAction::Applied(events) => {
-                    effects.mirror_updated = true;
-                    push_released_events(events, &mut effects);
-                }
-                GateAction::RequestFull => effects.send.push(mirror_subscribe()),
-                GateAction::Skip => {}
-            },
-            CoreMessage::ViewDelta(delta) => match self.gate.take_delta(conn_gen, delta, encoded_bytes) {
-                GateAction::Applied(events) => {
-                    effects.mirror_updated = true;
-                    push_released_events(events, &mut effects);
-                }
-                GateAction::RequestFull => effects.send.push(mirror_subscribe()),
-                GateAction::Skip => {}
-            },
+            CoreMessage::ViewFull(full) => {
+                let action = self.gate.take_full(conn_gen, full, encoded_bytes, now);
+                self.apply_gate_action(action, &mut effects);
+            }
+            CoreMessage::ViewDelta(delta) => {
+                let action = self.gate.take_delta(conn_gen, delta, encoded_bytes);
+                self.apply_gate_action(action, &mut effects);
+            }
             CoreMessage::Result(result) => {
-                let gate = &self.gate;
-                let (ev, outbound) = self.resume.on_result_checked(conn_gen, result, |needs| gate.can_accept(conn_gen, needs))?;
-                effects.send.extend(outbound);
-                self.apply_resume_event(conn_gen, ev, &mut effects)?;
+                self.apply_answer(conn_gen, Answer::from(result), now, &mut effects)?;
             }
             CoreMessage::Finished(finished) => {
-                let gate = &self.gate;
-                let (ev, outbound) = self.resume.on_finished_checked(conn_gen, finished, |needs| gate.can_accept(conn_gen, needs))?;
-                effects.send.extend(outbound);
-                self.apply_resume_event(conn_gen, ev, &mut effects)?;
+                self.apply_answer(conn_gen, Answer::from(finished), now, &mut effects)?;
             }
             CoreMessage::Refused(refused) => {
                 let next_state = state_for_refusal(refused.refusal.code());
                 let problem = Some(Line::cleaned(refused.refusal.message()));
-                self.on_disconnect(conn_gen, next_state, problem, None, now, wall, enabled);
+                if self.on_disconnect(conn_gen, next_state, problem, None, now, wall, enabled) {
+                    effects.disconnected = Some((conn_gen, next_state));
+                }
             }
             CoreMessage::Pong(_) if self.state == MachineState::Stale => {
                 self.state = MachineState::Online;
@@ -299,24 +285,18 @@ impl LiveLink {
         }
         self.last_heard = Some(now);
         let mut effects = LinkEffects::default();
-        match self.gate.take_large(conn_gen, at, bytes, now) {
-            GateAction::Applied(events) => {
-                effects.mirror_updated = true;
-                push_released_events(events, &mut effects);
-            }
-            GateAction::RequestFull => effects.send.push(mirror_subscribe()),
-            GateAction::Skip => {}
-        }
+        let action = self.gate.take_large(conn_gen, at, bytes, now);
+        self.apply_gate_action(action, &mut effects);
         effects
     }
 
-    /// Handles a link close or failure on `conn_gen`.
+    /// Single disconnect transition for explicit close, inbound `Refused`, disable, and heartbeat timeout.
     ///
-    /// Returns `false` and changes NOTHING if `conn_gen` is not the active connection!
-    /// Immediately invalidates `active_gen`, keeps the frozen mirror picture, marks in-flight requests `Unknown`,
-    /// and schedules backoff retry if `enabled && !waits_for_user(state)`.
+    /// Returns `false` and changes NOTHING if `conn_gen` is not the active connection.
+    /// Immediately invalidates `active_gen`, freezes the mirror picture, marks open slots `Uncertain`
+    /// and held terminals `Coverage::NextWhole`, and schedules backoff retry if `schedule_backoff && !waits_for_user(state)`.
     #[allow(clippy::too_many_arguments, reason = "explicit link disconnect transition facts")]
-    pub fn on_disconnect(&mut self, conn_gen: ConnGen, next_state: MachineState, problem: Option<Line>, said: Option<Text>, now: Moment, wall: Wall, enabled: bool) -> bool {
+    pub fn on_disconnect(&mut self, conn_gen: ConnGen, next_state: MachineState, problem: Option<Line>, said: Option<Text>, now: Moment, wall: Wall, schedule_backoff: bool) -> bool {
         if !self.is_current(conn_gen) {
             return false;
         }
@@ -330,7 +310,7 @@ impl LiveLink {
         self.said = said;
         self.doing = None;
         self.has_running_work = false;
-        if enabled && !waits_for_user(next_state) && matches!(next_state, MachineState::Offline | MachineState::Reconnecting) {
+        if schedule_backoff && !waits_for_user(next_state) && matches!(next_state, MachineState::Offline | MachineState::Reconnecting) {
             let wait = self.backoff.down(now);
             self.retry_at = Some(now.after(wait));
         } else {
@@ -340,7 +320,6 @@ impl LiveLink {
     }
 
     /// Resets backoff and requests an immediate reconnect (user clicked Connect or edited a waiting machine).
-    /// Returns `true` if a reconnect should be initiated now.
     pub fn request_connect(&mut self, _now: Moment, enabled: bool) -> bool {
         if !enabled {
             return false;
@@ -376,12 +355,14 @@ impl LiveLink {
         old
     }
 
-    /// Earliest timer deadline for this machine (backoff retry, heartbeat staleness, or 30 s bad-full view retry).
+    /// Earliest timer deadline for this machine (backoff retry, heartbeat staleness, 30 s full-view retry, or restored `Running` poll).
     pub fn next_deadline(&self, enabled: bool) -> Option<Moment> {
+        let online = matches!(self.state, MachineState::Online | MachineState::Stale) && self.active_gen.is_some();
         let retry = if enabled && !waits_for_user(self.state) { self.retry_at } else { None };
-        let full_retry = if matches!(self.state, MachineState::Online | MachineState::Stale) && self.active_gen.is_some() { self.gate.full_retry_at() } else { None };
+        let full_retry = if online { self.gate.full_retry_at() } else { None };
+        let outcome_poll = if online { self.resume.next_poll_deadline() } else { None };
         let heartbeat = self.heartbeat_deadline();
-        [retry, full_retry, heartbeat].into_iter().flatten().min()
+        [retry, full_retry, outcome_poll, heartbeat].into_iter().flatten().min()
     }
 
     /// Advances any due timers at `now` / `wall` and returns concrete effects for the domain to emit.
@@ -394,19 +375,17 @@ impl LiveLink {
             if let Some(GateAction::RequestFull) = self.gate.due(now) {
                 out.subscribe_whole = Some(active);
             }
+            let probes = self.resume.due_probes(active, now);
+            if !probes.is_empty() {
+                out.send = Some((active, probes));
+            }
             if let Some(last) = self.last_heard {
                 let elapsed = now.since(last);
                 if self.viewer_attached {
                     if elapsed >= RECONNECT_AFTER {
-                        // Timed-out link must be disconnected cleanly so delayed frames on it are ignored.
-                        self.active_gen = None;
-                        self.resume.on_disconnect(active);
-                        self.gate.on_disconnect();
-                        self.subscribed_views = false;
-                        self.has_running_work = false;
-                        self.state = MachineState::Reconnecting;
-                        self.since = Some(wall);
+                        self.on_disconnect(active, MachineState::Reconnecting, None, None, now, wall, false);
                         out.subscribe_whole = None;
+                        out.send = None;
                         out.disconnected = Some((active, MachineState::Reconnecting));
                         out.should_reconnect = enabled;
                     } else if elapsed >= STALE_AFTER && self.state == MachineState::Online {
@@ -457,34 +436,35 @@ impl LiveLink {
         }
     }
 
-    fn apply_resume_event(&mut self, conn_gen: ConnGen, ev: ResumeEvent, effects: &mut LinkEffects) -> Result<(), PeerViolation> {
-        let (payload, needs) = match ev {
-            ResumeEvent::ResultForBarrier { id, answer, needs } => (BarrierPayload::Final { id, answer }, needs),
-            ResumeEvent::BecamePending { id, needs } => (BarrierPayload::Pending { id }, needs),
-            ResumeEvent::AskedConfirmation { id, ask, needs } => (BarrierPayload::NeedsConfirmation { id, ask }, needs),
-            ResumeEvent::Reconciled { target, outcome, needs } => (BarrierPayload::Reconciled { target, outcome }, needs),
-            ResumeEvent::Duplicate => {
-                effects.ignored = true;
-                return Ok(());
+    fn apply_gate_action(&mut self, action: GateAction, effects: &mut LinkEffects) {
+        match action {
+            GateAction::Applied { .. } => {
+                effects.mirror_updated = true;
+                let gate = &self.gate;
+                let batch = self.resume.drain_covered(|cov| gate.covers(cov));
+                merge_batch(batch, effects);
             }
-        };
-        match self.gate.gate_event(conn_gen, payload, needs) {
-            Ok(Some(released)) => push_released_events(vec![released], effects),
-            Ok(None) => {}
-            Err(refusal) => return Err(PeerViolation(refusal)),
+            GateAction::RequestFull => effects.send.push(mirror_subscribe()),
+            GateAction::Skip => {}
         }
+    }
+
+    fn apply_answer(&mut self, conn_gen: ConnGen, answer: Answer, now: Moment, effects: &mut LinkEffects) -> Result<(), PeerViolation> {
+        let gate = &self.gate;
+        let batch = self.resume.on_answer(conn_gen, answer, now, |cov| gate.covers(cov))?;
+        merge_batch(batch, effects);
         Ok(())
     }
 }
 
-fn push_released_events(events: Vec<ReleasedEvent>, effects: &mut LinkEffects) {
-    for ev in events {
-        match ev.payload {
-            BarrierPayload::Final { id, answer } => effects.released.push(ReleasedResult { id, answer, needs: ev.needs, from_gen: ev.from_gen }),
-            BarrierPayload::Pending { id } => effects.pending.push(id),
-            BarrierPayload::NeedsConfirmation { id, ask } => effects.confirmations.push((id, ask)),
-            BarrierPayload::Reconciled { target, outcome } => effects.reconciled.push((target, outcome)),
-        }
+fn merge_batch(batch: ResumeBatch, effects: &mut LinkEffects) {
+    effects.send.extend(batch.send);
+    effects.released.extend(batch.released);
+    effects.pending.extend(batch.pending);
+    effects.confirmations.extend(batch.confirmations);
+    effects.reconciled.extend(batch.reconciled);
+    if batch.duplicate {
+        effects.ignored = true;
     }
 }
 

@@ -4,7 +4,7 @@
 //! A cancel, a local save failure, or a late login never leaves an unaccounted-for trusted peer and
 //! never undoes a later removal.
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 use deckhand_protocol::{
     error::{ErrorCode, Refusal},
@@ -75,13 +75,11 @@ pub struct PendingPair {
     /// Initiator's attempt token (echoed in `PairOffer` and `PairCommit` to bind replies to this attempt).
     #[serde(default)]
     pub initiator_attempt: u64,
-    /// True when `key.peer` and `peer_key` are already bound to the real peer identity (vs a `MachinePair` placeholder).
-    #[serde(default)]
-    pub peer_known: bool,
     pub side: PairSide,
     pub stage: PairStage,
     pub name: Line,
     pub how: PairedHow,
+    /// Present iff this exchange is bound to the real peer identity (`key.peer`); `None` for an unbound SSH placeholder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_key: Option<PublicKey>,
     #[serde(default)]
@@ -102,6 +100,13 @@ pub struct PendingPair {
     #[serde(default)]
     pub started_removal_clock: u64,
     pub created: Wall,
+}
+
+impl PendingPair {
+    /// Returns `(peer_machine, peer_key)` when this pending exchange is bound to a real peer identity.
+    pub fn bound_peer(&self) -> Option<(MachineId, PublicKey)> {
+        self.peer_key.map(|key| (self.key.peer, key))
+    }
 }
 
 /// First message of the two-sided pairing exchange (from initiator to responder).
@@ -208,9 +213,13 @@ pub fn check_pending_capacity(pending: &Kept<PairKey, PendingPair>, key: &PairKe
     Ok(())
 }
 
-/// Ensures no *other* paired machine already owns `public_key`, and never silently replaces an
-/// existing paired machine's public key (a machine must be removed before re-pairing with a new key).
-pub fn check_unique_key(records: &Kept<MachineId, Record>, machine: MachineId, public_key: PublicKey) -> Result<(), Refusal> {
+/// Single exclusivity reservation check over BOTH established records AND identity-bound pending exchanges.
+///
+/// Enforces:
+/// - No other established record or bound pending exchange already owns `public_key`.
+/// - No existing record for `machine` carries a different key (must remove first to re-pair).
+/// - No other identity-bound pending exchange (other than `except_key`) is already in progress for `machine`.
+pub fn check_peer_reservation(records: &Kept<MachineId, Record>, pending: &Kept<PairKey, PendingPair>, machine: MachineId, public_key: PublicKey, except_key: Option<&PairKey>) -> Result<(), Refusal> {
     if records.iter().any(|(id, rec)| *id != machine && rec.public_key == public_key) {
         return Err(Refusal::new(ErrorCode::AlreadyExists, "A machine with this key is already paired under another identity."));
     }
@@ -218,6 +227,20 @@ pub fn check_unique_key(records: &Kept<MachineId, Record>, machine: MachineId, p
         && existing.public_key != public_key
     {
         return Err(Refusal::new(ErrorCode::AlreadyExists, "This machine is already paired with a different key. Remove it first to re-pair."));
+    }
+    for (key, pair) in pending.iter() {
+        if except_key == Some(key) {
+            continue;
+        }
+        let Some((bound_machine, bound_key)) = pair.bound_peer() else {
+            continue;
+        };
+        if bound_machine != machine && bound_key == public_key {
+            return Err(Refusal::new(ErrorCode::AlreadyExists, "A machine with this key is already pairing under another identity."));
+        }
+        if bound_machine == machine {
+            return Err(Refusal::new(ErrorCode::AlreadyExists, "A pairing exchange for this machine is already in progress."));
+        }
     }
     Ok(())
 }
@@ -272,17 +295,22 @@ pub fn clean_pair_addresses(addresses: &[Line]) -> Vec<Line> {
 pub fn check(model: &Model, pending: &Kept<PairKey, PendingPair>, records: &Kept<MachineId, Record>) {
     let self_id = model.engine.machine();
     assert!(pending.len() <= PENDING_PAIRS_MAX, "too many pending pairings");
+    let mut seen_pending_keys = BTreeSet::new();
     for (key, pair) in pending.iter() {
         assert_eq!(&pair.key, key, "pending pair key mismatch");
         assert_eq!(pair.key.local, self_id, "pending pair local identity must match this core");
         assert_ne!(pair.key.peer, self_id, "self-pairing must never be recorded");
         assert!(!pair.name.as_str().trim().is_empty(), "pending pair must have a name");
         assert!(pair.name.as_str().len() <= super::record::NAME_BYTES_MAX, "pending pair name too long");
-        // An uncommitted pending pair must never simultaneously have a conflicting key in records.
-        if let Some(peer_key) = pair.peer_key
-            && let Some(rec) = records.get(&pair.key.peer)
-        {
-            assert_eq!(rec.public_key, peer_key, "pending pair key conflicts with stored record");
+        if let Some((bound_peer, peer_key)) = pair.bound_peer() {
+            assert!(seen_pending_keys.insert(peer_key), "duplicate public key across identity-bound pending pairings");
+            for (rec_id, rec) in records.iter() {
+                if *rec_id == bound_peer {
+                    assert_eq!(rec.public_key, peer_key, "pending pair key conflicts with stored record");
+                } else {
+                    assert_ne!(rec.public_key, peer_key, "pending pair reuses another paired machine's public key");
+                }
+            }
         }
     }
 }

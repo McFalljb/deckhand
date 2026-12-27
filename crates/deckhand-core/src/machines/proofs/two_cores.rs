@@ -22,7 +22,10 @@ use crate::{
         io::{Event, Peer},
         testing::{Desk, Ends},
     },
-    machines::{adopt_connection, complete_login, dispatch_on_link, link_state, on_core_message, on_disconnect, probe_unknown, record_of, removal_rev_of, views_of},
+    machines::{
+        LinkEffect, OUTCOME_POLL_WAIT, adopt_connection, complete_login, dispatch_on_link, link_state, on_core_message, on_disconnect, probe_unknown, record_of, removal_rev_of, take_pending_effects,
+        views_of,
+    },
 };
 
 /// Creates a fake in-memory directory on `desk` and returns a `ProjectAdd` command for it.
@@ -311,4 +314,111 @@ fn two_cores_both_killed_store_rollback_and_removal_plus_repairing() {
     let req_after = cores.send_a_to_b(SettingSet { setting: Setting::DimPanes(false) }.into());
     cores.pump_b_to_a();
     assert_eq!(cores.delivered_on_a.iter().filter(|r| r.id == req_after).count(), 1);
+}
+
+/// Finding 1 (live ClientRun vs durable obligations):
+/// Snapshot A -> dispatch & complete command X on B -> restore A alone -> reconnect -> dispatch different command Y
+/// against unchanged B -> distinct `RequestId`s (fresh `ClientId`) and BOTH X and Y have exact, distinct outcomes!
+#[test]
+fn two_cores_hub_rollback_allocates_fresh_client_run_and_never_reuses_request_ids() {
+    let mut cores = TwoCores::new();
+    cores.pair_both_and_reach();
+
+    // Snapshot Hub A right after pairing.
+    TwoCores::snapshot_store(&mut cores.a);
+
+    // Dispatch & complete command X on unchanged B.
+    let _g1 = cores.connect_a_to_b();
+    let cmd_x = project_add_on(&cores.b, "/work/cmd-x");
+    let req_x = cores.send_a_to_b(cmd_x);
+    finish_looks(&mut cores.b);
+    cores.pump_b_to_a();
+    let rel_x = cores.delivered_on_a.iter().find(|r| r.id == req_x).expect("X delivered").clone();
+    let reply_x: ProjectReply = rel_x.answer.read::<ProjectAdd>().expect("X ProjectReply");
+    assert_eq!(project_count(&cores.b), 1);
+
+    // Restore Hub A ALONE (`Ends::PutBack`) while Peer B remains unchanged!
+    cores.cut_a_to_b();
+    cores.a.restart(Ends::PutBack);
+    cores.win_a = cores.a.window();
+
+    // Reconnect A -> B and dispatch a DIFFERENT command Y against unchanged B.
+    let _g2 = cores.connect_a_to_b();
+    let cmd_y = project_add_on(&cores.b, "/work/cmd-y");
+    let req_y = cores.send_a_to_b(cmd_y);
+    assert_ne!(req_y, req_x, "restored hub must NEVER reuse RequestId after snapshot rollback");
+    assert_ne!(req_y.client, req_x.client, "restored hub must allocate a fresh live ClientId");
+
+    finish_looks(&mut cores.b);
+    cores.pump_b_to_a();
+    let rel_y = cores.delivered_on_a.iter().find(|r| r.id == req_y).expect("Y delivered").clone();
+    let reply_y: ProjectReply = rel_y.answer.read::<ProjectAdd>().expect("Y ProjectReply");
+    assert_ne!(reply_y.project, reply_x.project, "Y must receive its own ProjectId, NOT X's cached reply");
+    assert_eq!(reply_y.project.machine, Some(cores.id_b));
+    assert_eq!(project_count(&cores.b), 2, "B executed both distinct commands X and Y");
+
+    let mirror = views_of(cores.a.model(), cores.id_b).unwrap().projects.as_ref().unwrap();
+    assert!(mirror.0.values().any(|r| r.name.as_str() == "cmd-x"));
+    assert!(mirror.0.values().any(|r| r.name.as_str() == "cmd-y"));
+}
+
+/// Restored `Running` request proof: because `engine/mod.rs::numbered` routes `Finished` to the original
+/// pre-restart `ClientRun`, a restored request whose initial `request.outcome` probe returns `Running` MUST
+/// schedule a follow-up `request.outcome` query via `Machines::due` until terminal resolution (never waiting
+/// forever and never resending the original command).
+#[test]
+fn two_cores_restored_running_request_resolves_via_followup_outcome_poll() {
+    let mut cores = TwoCores::new();
+    cores.pair_both_and_reach();
+    let _g1 = cores.connect_a_to_b();
+
+    // Dispatch `ProjectAdd` to B, leaving it IN PROGRESS in B's `Looks` work queue (NOT finished yet!).
+    let cmd = project_add_on(&cores.b, "/work/still-running");
+    let req_id = cores.send_a_to_b(cmd);
+    assert!(cores.b.is_at_work("Looks {"), "command is still running on peer B");
+    assert_eq!(project_count(&cores.b), 0);
+
+    // Kill & restart Hub A while `req_id` is STILL running on Peer B!
+    if let Some(link) = cores.b_link_for_a.take() {
+        cores.b.turn(Event::Closed { link, by_them: false });
+    }
+    cores.a.restart(Ends::Killed);
+    cores.win_a = cores.a.window();
+
+    // Reconnect A -> B under A's fresh ClientId: initial `request.outcome` probe receives `Running`!
+    let g2 = cores.connect_a_to_b();
+    assert!(cores.delivered_on_a.is_empty(), "command is still running on B");
+    assert!(cores.reconciled_on_a.iter().any(|(id, o)| *id == req_id && matches!(o, RequestOutcomeReply::Running(_))), "initial probe must observe Running: {:?}", cores.reconciled_on_a);
+
+    // Now B finishes `Looks`: B routes `Finished` to the pre-restart ClientRun, NOT to A's new link!
+    finish_looks(&mut cores.b);
+    assert_eq!(project_count(&cores.b), 1);
+    cores.pump_b_to_a();
+    assert!(cores.delivered_on_a.is_empty(), "new ClientRun does not receive pre-restart Finished directly");
+
+    // Advance A's fake clock by OUTCOME_POLL_WAIT and fire Deadline -> emits follow-up `request.outcome`!
+    cores.a.there.0.borrow_mut().now += OUTCOME_POLL_WAIT.as_millis() as u64;
+    cores.a.turn(Event::Deadline);
+    let mut effs = Vec::new();
+    cores.a.does(|cx| effs = take_pending_effects(cx, cores.id_b));
+    let link_b = cores.b_link_for_a.expect("b link");
+    let mut sent_followup = false;
+    for eff in effs {
+        if let LinkEffect::Send { machine, conn_gen, messages } = eff {
+            assert_eq!(machine, cores.id_b);
+            assert_eq!(conn_gen, g2);
+            for msg in messages {
+                sent_followup = true;
+                cores.b.turn(Event::Said { link: link_b, bytes: write(&msg) });
+            }
+        }
+    }
+    assert!(sent_followup, "deadline must emit follow-up request.outcome poll for restored Running slot");
+
+    // Pump B -> A: follow-up probe returns `Done(ProjectAdd)` -> delivered ONCE with peer-tagged ProjectId!
+    cores.pump_b_to_a();
+    assert_eq!(cores.delivered_on_a.iter().filter(|r| r.id == req_id).count(), 1, "restored Running request resolved once via follow-up poll");
+    let reply: ProjectReply = cores.delivered_on_a.iter().find(|r| r.id == req_id).unwrap().answer.clone().read::<ProjectAdd>().unwrap();
+    assert_eq!(reply.project.machine, Some(cores.id_b));
+    assert_eq!(project_count(&cores.b), 1, "original command was never resent");
 }

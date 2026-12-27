@@ -104,7 +104,7 @@ fn open<'a>(files: &'a mut dyn Files, root: &Place, id: &ConversationId, name: &
 
 fn read(files: &mut dyn Files, root: &Place, id: &ConversationId) -> Result<Conversation, Refusal> {
     let mut chat = open(files, root, id, "events.jsonl")?;
-    let mut result = Conversation { conversation: id.clone(), folder: None, began: None };
+    let mut result = Conversation { conversation: id.clone(), folder: None, began: None, file: None };
     let mut started = false;
     lines(&mut *chat, HEADER, |line| {
         let copilot::Line::Start(start) = copilot::line(line) else { return Ok(false) };

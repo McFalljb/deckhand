@@ -297,7 +297,12 @@ impl Work for Looks {
             let Some(path) = &self.source else { return self.harness.find(outside, &self.home, Which::One(it)) };
             match outside.files().at(path, Last::Itself) {
                 Ok(found) => {
-                    let them = found.is.filter(|thing| thing.kind == Kind::File).into_iter().map(|_| adapter::Conversation { conversation: it.clone(), folder: None, began: None }).collect();
+                    let them = found
+                        .is
+                        .filter(|thing| thing.kind == Kind::File)
+                        .into_iter()
+                        .map(|_| adapter::Conversation { conversation: it.clone(), folder: None, began: None, file: Some(path.clone()) })
+                        .collect();
                     Found { them, whole: Ok(()) }
                 }
                 Err(why) => Found { them: vec![], whole: Err(why) },

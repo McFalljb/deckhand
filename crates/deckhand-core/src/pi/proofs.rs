@@ -444,6 +444,7 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
         placement: Placement::Host,
         title: None,
         talk,
+        atlas: None,
         anew: false,
         chosen: Chosen::default(),
         picked: None,
@@ -457,7 +458,7 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
 
     // 1. ReadOnly job: `--tools read,grep,find,ls --exclude-tools mcp__* --no-mcp`, confinement=ReadOnly, shell=false.
     let wish = base_wish(Talk::New, StartedBy::User { role: AgentRole::Job, asked: None });
-    let applied = Applied { model: Some((Line::new("ollama/llama3:8b:high").unwrap(), ChoiceFrom::Said)), thinking: None, account: None };
+    let applied = Applied { model: Some((Line::new("ollama/llama3:8b:high").unwrap(), ChoiceFrom::Said)), ..Applied::default() };
     let own: Own = PI
         .plan(&Ready {
             model: desk.model(),
@@ -471,6 +472,8 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
             confine: Confinement::ReadOnly,
             shell: false,
             tools: None,
+            data: desk.model().engine.data(),
+            installed: None,
             fresh: "11111111-1111-4111-8111-111111111111",
         })
         .expect("plan succeeds");
@@ -499,6 +502,8 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
             confine: Confinement::None,
             shell: false,
             tools: None,
+            data: desk.model().engine.data(),
+            installed: None,
             fresh: "33333333-3333-4333-8333-333333333333",
         })
         .expect("atlas plan succeeds");
@@ -512,7 +517,7 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
     let existing = ConversationId::named("44444444-4444-4444-8444-444444444444").unwrap();
     let transcript = Place::new("/fake/home/.pi/agent/sessions/--work--/2026-01-02_44444444-4444-4444-8444-444444444444.jsonl").unwrap();
     let wish_go = base_wish(Talk::GoesOn { conversation: existing, began: None, or_new: false }, StartedBy::User { role: AgentRole::TabAgent, asked: None });
-    let applied_before = Applied { model: Some((Line::new("anthropic/claude-opus-4-6").unwrap(), ChoiceFrom::Before)), thinking: None, account: None };
+    let applied_before = Applied { model: Some((Line::new("anthropic/claude-opus-4-6").unwrap(), ChoiceFrom::Before)), ..Applied::default() };
     let own_go = PI
         .plan(&Ready {
             model: desk.model(),
@@ -526,6 +531,8 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
             confine: Confinement::None,
             shell: true,
             tools: Some(&Tools { only: None, without: BTreeSet::new(), servers: None }),
+            data: desk.model().engine.data(),
+            installed: None,
             fresh: "55555555-5555-4555-8555-555555555555",
         })
         .expect("goes_on plan succeeds");
@@ -549,6 +556,8 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
             confine: Confinement::None,
             shell: true,
             tools: None,
+            data: desk.model().engine.data(),
+            installed: None,
             fresh: "66666666-6666-4666-8666-666666666666",
         })
         .expect("plan succeeds");
@@ -574,6 +583,7 @@ fn empty_tool_intersection_passes_no_tools_never_default_tools() {
         placement: Placement::Host,
         title: None,
         talk: Talk::New,
+        atlas: None,
         anew: false,
         chosen: Chosen::default(),
         picked: None,
@@ -597,6 +607,8 @@ fn empty_tool_intersection_passes_no_tools_never_default_tools() {
             confine,
             shell,
             tools: Some(tools),
+            data: desk.model().engine.data(),
+            installed: None,
             fresh: "11111111-1111-4111-8111-111111111111",
         })
         .expect("plan succeeds")

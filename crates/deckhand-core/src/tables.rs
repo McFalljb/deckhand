@@ -325,6 +325,6 @@ pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Copilot, &crate::pi::PI, &crate::claude::Code];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS);
 #[cfg(test)]
-const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];
+const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT, &crate::pi::PI, &crate::claude::Code];
 #[cfg(test)]
 const TEST_HARNESS: harness::AllAbove = harness::AllAbove::new(TEST_ADAPTERS);

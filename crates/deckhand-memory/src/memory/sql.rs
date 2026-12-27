@@ -18,7 +18,10 @@ use super::{
     note::about,
     timeline,
 };
-use crate::engine::{Cx, Handle, Outcome};
+use crate::{
+    engine::{Cx, Handle, Outcome},
+    limits::PAGE_BYTES_MAX,
+};
 
 /// So many rows, if they don't say how many, and at most.
 const ROWS: u32 = 50;
@@ -27,7 +30,7 @@ const ROWS_MAX: u32 = 1000;
 const MOST: Most = if cfg!(test) { Most { chats: 50, entries: 50 } } else { Most { chats: 2000, entries: 20_000 } };
 const BLOCKS_MAX: usize = if cfg!(test) { 20 } else { 2000 };
 const LIMITS: QueryLimits =
-    QueryLimits { sql_bytes: 16 << 10, value_bytes: 256 << 10, columns: 100, depth: 50, selects: 20, steps: 100_000_000, rows: ROWS as usize, bytes: 1 << 20, memory: 256 << 20 };
+    QueryLimits { sql_bytes: 16 << 10, value_bytes: 256 << 10, columns: 100, depth: 50, selects: 20, steps: 100_000_000, rows: ROWS as usize, bytes: PAGE_BYTES_MAX, memory: 256 << 20 };
 
 impl Question for MemorySql {
     type Reply = SqlReply;

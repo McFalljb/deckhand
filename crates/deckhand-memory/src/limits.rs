@@ -14,7 +14,7 @@ deckhand_engine::limits! {
     /// How often all agents together change notes within a day, on two of the levels.
     NOTES_A_DAY_STRICT: usize = 50, Wire Refuse;
     NOTES_A_DAY_BALANCED: usize = 200, Wire Refuse;
-    /// A page of what somebody opens, in bytes.
+    /// A page of what somebody opens, and the rows that a query tells, in bytes.
     PAGE_BYTES_MAX: usize = 32 << 10, Wire Wait;
     /// Entries of one timeline: 68 years at 40 a day.
     ENTRIES_MAX: u32 = 1_000_000, Wire Refuse;

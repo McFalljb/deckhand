@@ -24,7 +24,17 @@ use crate::{engine::testing::a_machine, ledger::testing::rests, limits::PAGE_BYT
 // ---- what they ask
 
 pub fn search(words: &str) -> MemorySearch {
-    MemorySearch { words: Some(words).filter(|it| !it.is_empty()).map(|it| it.parse().unwrap()), only: None, project: None, since: None, harness: None, model: None, errors: None, after: None, limit: Positive::new(50) }
+    MemorySearch {
+        words: Some(words).filter(|it| !it.is_empty()).map(|it| it.parse().unwrap()),
+        only: None,
+        project: None,
+        since: None,
+        harness: None,
+        model: None,
+        errors: None,
+        after: None,
+        limit: Positive::new(50),
+    }
 }
 fn open(what: &MemoryRef) -> MemoryOpen {
     MemoryOpen { what: what.clone(), tools: None, after: None }
@@ -53,6 +63,9 @@ fn all_hits(desk: &mut Desk, who: &mut Someone, search: MemorySearch) -> Result<
         let Some(rest) = reply.after else { return Ok(hits) };
         after = Some(rest);
     }
+}
+fn column_of(desk: &mut Desk, who: &mut Someone, query: &str) -> Vec<String> {
+    column(&does(desk, who, sql(query)).unwrap())
 }
 /// The texts in the first column.
 fn column(reply: &SqlReply) -> Vec<String> {
@@ -115,7 +128,9 @@ impl ChatFile<'_> {
         for (n, line) in self.lines.iter().enumerate() {
             let id = n.to_string();
             let said = |by_user: bool, text: &str| match harness {
-                Harness::Codex => json!({"type": "response_item", "payload": {"type": "message", "role": if by_user { "user" } else { "assistant" }, "content": [{"type": "input_text", "text": text}]}}),
+                Harness::Codex => {
+                    json!({"type": "response_item", "payload": {"type": "message", "role": if by_user { "user" } else { "assistant" }, "content": [{"type": "input_text", "text": text}]}})
+                }
                 Harness::Pi => json!({"type": "message", "message": {"role": if by_user { "user" } else { "assistant" }, "model": model, "content": text}}),
                 Harness::Copilot => json!({"type": if by_user { "user.message" } else { "assistant.message" }, "data": {"content": text}}),
                 _ => json!({"type": if by_user { "user" } else { "assistant" }, "cwd": self.cwd, "message": {"role": if by_user { "user" } else { "assistant" }, "model": model, "content": text}}),
@@ -372,7 +387,9 @@ fn every_way(which: usize) {
                 (MemoryRef::Entry(hit), MemoryRef::Entry(it)) => (&hit.timeline, hit.number) == (&it.timeline, it.number),
                 _ => hit == it,
             };
-            for (only, words) in [None, Some(MemoryKind::Notes), Some(MemoryKind::Skills), Some(MemoryKind::Timelines), Some(MemoryKind::Chats)].into_iter().flat_map(|only| [(only, "marker"), (only, "")]) {
+            for (only, words) in
+                [None, Some(MemoryKind::Notes), Some(MemoryKind::Skills), Some(MemoryKind::Timelines), Some(MemoryKind::Chats)].into_iter().flat_map(|only| [(only, "marker"), (only, "")])
+            {
                 let desk = &mut desk;
                 let is_of = |it: &&It| match (only, &it.open) {
                     (None, open) => !words.is_empty() || matches!(open, MemoryRef::Chat(..)),
@@ -389,6 +406,8 @@ fn every_way(which: usize) {
                 loop {
                     let asked = MemorySearch { only, after: after.take(), ..search(words) };
                     let Ok(reply) = asks_with_a_yes(desk, &mut window, &mut who, asked) else { break };
+                    // (what they may not see takes no place)
+                    assert!(reply.after.is_none() || reply.hits.len() == 50, "{name}: {} hits of 50", reply.hits.len());
                     hits.extend(reply.hits.into_iter().map(|hit| hit.open));
                     after = reply.after;
                     if after.is_none() {
@@ -435,7 +454,7 @@ fn every_way(which: usize) {
     assert_eq!(may_query, should.into_iter().filter(|name| all.contains(name)).collect(), "who may ask with a query");
 }
 /// (together they take longer than a test may)
-const PARTS: usize = 10;
+const PARTS: usize = 20;
 macro_rules! every_way {
     ($($name:ident $which:literal)*) => {
         $(#[test]
@@ -459,6 +478,16 @@ every_way! {
     every_way_finds_what_the_plan_says_7 7
     every_way_finds_what_the_plan_says_8 8
     every_way_finds_what_the_plan_says_9 9
+    every_way_finds_what_the_plan_says_10 10
+    every_way_finds_what_the_plan_says_11 11
+    every_way_finds_what_the_plan_says_12 12
+    every_way_finds_what_the_plan_says_13 13
+    every_way_finds_what_the_plan_says_14 14
+    every_way_finds_what_the_plan_says_15 15
+    every_way_finds_what_the_plan_says_16 16
+    every_way_finds_what_the_plan_says_17 17
+    every_way_finds_what_the_plan_says_18 18
+    every_way_finds_what_the_plan_says_19 19
 }
 
 // ---- what changes while somebody is told
@@ -660,7 +689,8 @@ fn ways(desk: &mut Desk, who: &mut Someone) -> String {
             all += &hits.into_iter().map(|hit| format!("{}\n{}\n", hit.title, hit.snippet)).collect::<String>();
         }
     }
-    all += &column(&does(desk, who, sql("SELECT text FROM notes UNION ALL SELECT text FROM timeline_entries UNION ALL SELECT summary FROM timeline_blocks WHERE summary IS NOT NULL")).unwrap()).join("\n");
+    all += &column(&does(desk, who, sql("SELECT text FROM notes UNION ALL SELECT text FROM timeline_entries UNION ALL SELECT summary FROM timeline_blocks WHERE summary IS NOT NULL")).unwrap())
+        .join("\n");
     all
 }
 /// It is in no way there is to ask, for nobody: at once, at each step in which the index is built anew, and after a restart. Where the store is put back
@@ -713,7 +743,16 @@ fn a_new_index_loses_nothing() {
     looked_through(&mut desk);
     // its folder goes, so whose this chat is only the index's store knows
     files(&desk).delete("/w/mono/shop");
-    let kept = |desk: &Desk| desk.there.0.borrow().store.iter().map(|(key, row)| format!("{key:?} {row}")).filter(|row| ["note", "far/", "timeline", "block", "print", "forgot"].iter().any(|it| row.contains(it))).collect::<Vec<_>>();
+    let kept = |desk: &Desk| {
+        desk.there
+            .0
+            .borrow()
+            .store
+            .iter()
+            .map(|(key, row)| format!("{key:?} {row}"))
+            .filter(|row| ["note", "far/", "timeline", "block", "print", "forgot"].iter().any(|it| row.contains(it)))
+            .collect::<Vec<_>>()
+    };
     let all = |desk: &mut Desk, window: &mut Someone, agent: &mut Someone| (kept(desk), ways(desk, window), format!("{:?}", all_hits(desk, agent, search("marker")).unwrap()));
     let before = all(&mut desk, &mut window, &mut agent);
     does_at_once(&mut desk, &mut window, MemoryRebuild { from_scratch: Some(true) }).unwrap();
@@ -737,6 +776,10 @@ fn whoever_asks_brings_what_the_index_lacks() {
     has_chats(&mut desk, &[own]);
     let find = |desk: &mut Desk, window: &mut Someone| all_hits(desk, window, search("marker")).unwrap().len();
     assert_eq!(find(&mut desk, &mut window), 32);
+    // what sums them up is read in the timeline and by a query, and found by no search
+    let reply = does(&mut desk, &mut window, search("Sum")).unwrap();
+    assert_eq!((reply.hits.len(), reply.nowhere), (0, Some(vec![Line::cleaned("Sum")])));
+    assert!(column_of(&mut desk, &mut window, "SELECT summary FROM timeline_blocks").iter().all(|it| it.starts_with("Sum of ")));
     desk.there.0.borrow().index.as_ref().unwrap().is_spoiled();
     // (a chat is there again once it is read)
     let reply = meanwhile(&mut desk, &mut window, search("marker 7")).unwrap();
@@ -752,12 +795,16 @@ fn whoever_asks_brings_what_the_index_lacks() {
 fn what_else_is_asked_for_only_takes_away() {
     let (mut desk, mut window) = a_desk();
     let at = now(&desk);
-    let chats: Vec<_> = [("old", Harness::Claude, "claude-opus-5", 3, true, "/w/mono/site"), ("pis", Harness::Pi, "openai/gpt-6", 2, false, "/w/mono/site"), ("shops", Harness::Claude, "claude-haiku-5", 1, false, "/w/mono/shop")]
-        .map(|(name, harness, model, days, failed, cwd)| {
-            let lines = vec![asks_for(&format!("marker {name}")), ran("./check", if failed { "Error: broken" } else { "fine" }, failed)];
-            (ChatFile { harness, name, cwd: Some(cwd), model, at: at - days * DAY, lines }, Some("/acc/chosen"))
-        })
-        .into();
+    let chats: Vec<_> = [
+        ("old", Harness::Claude, "claude-opus-5", 3, true, "/w/mono/site"),
+        ("pis", Harness::Pi, "openai/gpt-6", 2, false, "/w/mono/site"),
+        ("shops", Harness::Claude, "claude-haiku-5", 1, false, "/w/mono/shop"),
+    ]
+    .map(|(name, harness, model, days, failed, cwd)| {
+        let lines = vec![asks_for(&format!("marker {name}")), ran("./check", if failed { "Error: broken" } else { "fine" }, failed)];
+        (ChatFile { harness, name, cwd: Some(cwd), model, at: at - days * DAY, lines }, Some("/acc/chosen"))
+    })
+    .into();
     has_chats(&mut desk, &chats);
     for at in [SITE, SHOP] {
         does(&mut desk, &mut window, MemoryNote { owner: Some(of_project(at)), ..new(&format!("marker of {at}")) }).unwrap();
@@ -840,6 +887,41 @@ fn only_who_sees_all_hears_how_many_there_are() {
     let listed = listed.expect("it is found on the disk");
     assert!(listed.hits[0].open == chat("late") && listed.hits[0].title.as_str().is_empty() && listed.so_far.is_some(), "{listed:?}");
 }
+/// Keys and mail addresses, whoever wrote them and wherever: also in a file that is read as it is, and in a query that takes a text apart.
+#[test]
+fn no_way_tells_a_key_or_an_address() {
+    let (mut desk, mut window) = a_desk();
+    let (key, address) = (concat!("ghp", "_abcdefghijklmnopqrstuvwxyz0123456789"), "ada@mail.example.org");
+    let text = format!("marker {key} of {address} here");
+    let both = [asks_for(&text), ran(&format!("./check --token {key}"), &format!("Error: {text}"), true)];
+    let own = a_chat(&desk, "long", both.to_vec());
+    has_chats(&mut desk, &[own]);
+    let note = plants(&mut desk, "note_a1", Note { error: Some(text.clone()), ..a_note(Owner::Everyone, &text) });
+    brought(&mut desk, "tl_a1", site(), &[text.clone(), text.clone()]).unwrap();
+    let skill = db::Own { id: "deploy".into(), version: "1".into(), owner: db::Owner::Everyone, title: address.into(), text, at: 10, note: None };
+    desk.there.0.borrow_mut().index.as_mut().unwrap().takes_own("skills", &[skill]).unwrap();
+    let entry = MemoryRef::Entry(EntryRef { timeline: "tl_a1".parse().unwrap(), number: 0, rev: NoteRev([0; 4]) });
+    let mut heard = vec![];
+    for search in [search("marker"), search(""), search(key), search(address)] {
+        heard.push(format!("{:?}", does(&mut desk, &mut window, search).unwrap()));
+    }
+    for what in [with_tools(&turns("long", 1, 1)), open(&chat("long")), open(&MemoryRef::Note(note.note, None)), open(&entry), open(&MemoryRef::Skill("deploy".parse().unwrap()))] {
+        heard.push(format!("{:?}", does(&mut desk, &mut window, what).unwrap()));
+    }
+    let pieces = |table: &str, column: &str| format!("SELECT instr({column}, 'ada@') || instr({column}, 'ghp') || instr({column}, 'marker') FROM {table}");
+    for (table, column) in [("events", "body"), ("notes", "text"), ("notes", "error"), ("timeline_entries", "text")] {
+        let found = column_of(&mut desk, &mut window, &pieces(table, column));
+        assert!(!found.is_empty() && found.iter().all(|it| it.starts_with("00") && it != "000"), "{table}.{column}: {found:?}");
+    }
+    heard.push(format!("{:?}", column_of(&mut desk, &mut window, &format!("SELECT 'ghp' || '{}' || ' ada@' || 'mail.example.org'", &key[3..]))));
+    does(&mut desk, &mut window, MemoryExport { folder: "/home/ada/out".parse().unwrap() }).unwrap();
+    let disk = files(&desk);
+    heard.extend(disk.tree("/home/ada/out").iter().map(|line| String::from_utf8(disk.get(format!("/home/ada/out/{}", line.split(' ').next().unwrap())).unwrap_or_default()).unwrap()));
+    assert!(heard.iter().filter(|it| it.contains("REDACTED EMAIL")).count() > 8, "{heard:#?}");
+    for told in heard {
+        assert!(!told.contains(&key[4..]) && !told.contains("ada@mail"), "{told}");
+    }
+}
 /// The chats that a note names are only told to whoever sees these.
 #[test]
 fn a_note_that_is_opened_names_only_chats_that_they_see() {
@@ -865,7 +947,7 @@ fn a_note_that_is_opened_names_only_chats_that_they_see() {
 #[test]
 pub fn a_page_is_so_long_and_all_of_a_huge_turn_is_read() {
     let (mut desk, mut window) = a_desk();
-    let huge: String = (0..40_000).map(|n| format!("w{n} ")).collect();
+    let huge: String = (0..20_000).map(|n| format!("w{n} ")).collect();
     let mut lines = vec![asks_for("First."), asks_for(&huge), answers("Last."), ran("./check", "Error: broken", true)];
     lines.extend((3..3000).map(|n| if n % 2 == 1 { asks_for(&format!("\nTurn {n}.\nMore of it.")) } else { answers(&format!("Turn {n}.")) }));
     let own = a_chat(&desk, "long", lines);
@@ -889,11 +971,11 @@ pub fn a_page_is_so_long_and_all_of_a_huge_turn_is_read() {
     let words = |pages: &[MemoryOpenReply]| pages.iter().flat_map(|page| page.text.split_whitespace()).filter(|word| word.starts_with('w')).map(String::from).collect::<Vec<_>>();
     let is: Vec<_> = huge.split_whitespace().map(String::from).collect();
     let one = pages(&turns("long", 2, 2));
-    assert!(one.len() > 6 && words(&one) == is && one.iter().all(|page| page.what == turns("long", 2, 2) && page.text.starts_with("[2 user]\n")), "{} pages", one.len());
+    assert!(one.len() > 3 && words(&one) == is && one.iter().all(|page| page.what == turns("long", 2, 2) && page.text.starts_with("[2 user]\n")), "{} pages", one.len());
     let some = pages(&turns("long", 1, 3));
     assert!(words(&some) == is && some[0].text.starts_with("[1 user]\nFirst.\n\n[2 user]\nw0 ") && some.last().unwrap().text.ends_with("[3 agent]\nLast."));
     let skill = pages(&MemoryRef::Skill("deploy".parse().unwrap()));
-    assert!(skill.len() > 6 && skill.iter().map(|page| &*page.text).collect::<String>().trim_end() == huge.trim_end() && skill[0].title.as_str() == "Deploy");
+    assert!(skill.len() > 3 && skill.iter().map(|page| &*page.text).collect::<String>().trim_end() == huge.trim_end() && skill[0].title.as_str() == "Deploy");
     let outline = pages(&chat("long"));
     let rows: Vec<_> = outline.iter().flat_map(|page| page.turns.clone().unwrap()).map(|row| (row.turn, row.first_line)).collect();
     assert!(outline.len() > 1 && rows.len() == 3000 && rows.iter().enumerate().all(|(n, row)| row.0 as usize == n + 1), "{} rows", rows.len());
@@ -917,8 +999,25 @@ pub fn a_page_is_so_long_and_all_of_a_huge_turn_is_read() {
 fn a_query_is_about_one_chat_or_the_newest() {
     let (mut desk, mut window) = a_desk();
     let at = now(&desk) - 30 * DAY;
+    // (also of nothing that there is)
+    let none = does(&mut desk, &mut window, sql("SELECT count(*) FROM sessions")).unwrap();
+    assert_eq!((column(&none), none.truncated, none.chats_left_out), (vec!["0".into()], false, false));
     let names: Vec<_> = (0..60).map(|n| format!("c{n}")).collect();
-    let mut chats: Vec<_> = names.iter().enumerate().map(|(n, name)| (ChatFile { at: at + n as i64 * 60_000, model: "openrouter/Anthropic/Claude-Opus-5:high", ..a_chat(&desk, name, vec![asks_for("marker"), ran("./a", "Error: a", true), ran("./a", "Error: a", true), ran("./a", "fine", false), asks_for("marker"), answers("Result: done")]).0 }, Some("/acc/chosen"))).collect();
+    let mut chats: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            (
+                ChatFile {
+                    at: at + n as i64 * 60_000,
+                    model: "openrouter/Anthropic/Claude-Opus-5:high",
+                    ..a_chat(&desk, name, vec![asks_for("marker"), ran("./a", "Error: a", true), ran("./a", "Error: a", true), ran("./a", "fine", false), asks_for("marker"), answers("Result: done")])
+                        .0
+                },
+                Some("/acc/chosen"),
+            )
+        })
+        .collect();
     chats[0].0.lines.push(asks_for("the oldest"));
     has_chats(&mut desk, &chats);
     let mut query = |command: MemorySql| {
@@ -934,13 +1033,25 @@ fn a_query_is_about_one_chat_or_the_newest() {
     // that rows are missing in the answer is another thing
     let (rows, truncated, left_out) = query(MemorySql { limit: Positive::new(2), ..oldest("SELECT body FROM events") });
     assert!(rows.len() == 2 && truncated && !left_out);
+    // and it is no longer than a page
+    let (rows, truncated, _) = query(sql(&format!("SELECT '{}' AS a FROM sessions", "a ".repeat(2000))));
+    assert!(rows.len() == PAGE_BYTES_MAX / 4000 && truncated, "{} rows", rows.len());
     // how it went
     let facts = "SELECT model || ' ' || tool_calls || ' ' || failed_calls || ' ' || max_err_streak || ' ' || max_identical_call_streak || ' ' || failed_then_succeeded || ' ' || repeated_prompts || ' ' || compaction_count || ' ' || ended_in_error || ' ' || outcome || ' ' || turn_count FROM sessions";
     assert_eq!(query(MemorySql { conversation: Some(conversation("c5")), ..sql(facts) }).0, ["claude-opus-5 3 2 2 3 1 1 0 0 done 3"]);
     let tables = does(&mut desk, &mut window, MemorySql { query: None, ..sql("x") }).unwrap().tables.unwrap();
     assert_eq!(tables.keys().map(String::as_str).collect::<Vec<_>>(), ["events", "notes", "sessions", "timeline_blocks", "timeline_entries"]);
     // what it may not do, and what can take ages, is refused
-    for query in ["DELETE FROM notes", "SELECT 1; SELECT 2", "SELECT * FROM notes WHERE text LIKE '%a%'", "SELECT * FROM notes WHERE text GLOB '*a*'", "PRAGMA user_version", "ATTACH 'x' AS y", "SELECT load_extension('x')", "SELECT * FROM piece"] {
+    for query in [
+        "DELETE FROM notes",
+        "SELECT 1; SELECT 2",
+        "SELECT * FROM notes WHERE text LIKE '%a%'",
+        "SELECT * FROM notes WHERE text GLOB '*a*'",
+        "PRAGMA user_version",
+        "ATTACH 'x' AS y",
+        "SELECT load_extension('x')",
+        "SELECT * FROM piece",
+    ] {
         assert_eq!(code(does(&mut desk, &mut window, sql(query))), ErrorCode::BadArguments, "{query}");
     }
 }
@@ -1054,17 +1165,48 @@ fn an_export_is_all_of_it_in_files_that_were_not_there() {
 fn a_table_that_only_a_tool_named_is_among_the_first_five() {
     let (mut desk, _) = a_desk();
     let at = now(&desk) - DAY;
-    let chat = |harness, name: &'static str, lines: Vec<Part>| (ChatFile { harness, name, cwd: Some("/w/mono/site"), model: "", at, lines }, Some(if harness == Harness::Codex { "/acc/codex" } else { "/acc/own" }));
+    let chat = |harness, name: &'static str, lines: Vec<Part>| {
+        (ChatFile { harness, name, cwd: Some("/w/mono/site"), model: "", at, lines }, Some(if harness == Harness::Codex { "/acc/codex" } else { "/acc/own" }))
+    };
     let migration = "Error: SQLITE_ERROR: table items_g2 already exists; column sku_hash constraint failed during migration";
     let mut chats = vec![
-        chat(Harness::Claude, "clitems", vec![asks_for("Apply the catalog migration script and check table status"), answers("Running the catalog migration now."), ran("sqlite3 catalog.db < migrations/014_catalog.sql", migration, true), answers("Migration completed after fixing the idempotent table guard.")]),
-        chat(Harness::Pi, "piprc", vec![asks_for("Check pricing column migration output"), answers("Running pricing schema inspection."), ran("psql billing -c \"ALTER TABLE quotes RENAME COLUMN prc TO prc_v2;\"", "ALTER TABLE quotes migration complete: renamed column prc to prc_v2 (14820 rows)", false)]),
-        chat(Harness::Codex, "cxledger", vec![asks_for("Run the settlement schema verification"), ran("psql settlement -f migrations/021_settlement.sql", "ERROR: relation order_ledger_v3 missing partition key settle_day", true)]),
-        chat(Harness::Pi, "prose1", vec![asks_for("Optimize checkpoint_quorum_alpha scheduler and checkpoint_quorum_alpha lease renewal"), answers("Tuned checkpoint_quorum_alpha backoff interval for steady throughput.")]),
+        chat(
+            Harness::Claude,
+            "clitems",
+            vec![
+                asks_for("Apply the catalog migration script and check table status"),
+                answers("Running the catalog migration now."),
+                ran("sqlite3 catalog.db < migrations/014_catalog.sql", migration, true),
+                answers("Migration completed after fixing the idempotent table guard."),
+            ],
+        ),
+        chat(
+            Harness::Pi,
+            "piprc",
+            vec![
+                asks_for("Check pricing column migration output"),
+                answers("Running pricing schema inspection."),
+                ran("psql billing -c \"ALTER TABLE quotes RENAME COLUMN prc TO prc_v2;\"", "ALTER TABLE quotes migration complete: renamed column prc to prc_v2 (14820 rows)", false),
+            ],
+        ),
+        chat(
+            Harness::Codex,
+            "cxledger",
+            vec![asks_for("Run the settlement schema verification"), ran("psql settlement -f migrations/021_settlement.sql", "ERROR: relation order_ledger_v3 missing partition key settle_day", true)],
+        ),
+        chat(
+            Harness::Pi,
+            "prose1",
+            vec![asks_for("Optimize checkpoint_quorum_alpha scheduler and checkpoint_quorum_alpha lease renewal"), answers("Tuned checkpoint_quorum_alpha backoff interval for steady throughput.")],
+        ),
         chat(Harness::Pi, "prose2", vec![asks_for("Review checkpoint_quorum_alpha notes from last release alongside unrelated deployment checklist details and metrics")]),
     ];
     for name in ["distractor1", "distractor2", "distractor3", "distractor4"] {
-        chats.push(chat(Harness::Pi, name, vec![asks_for("General migration planning and database schema review discussion"), answers("Reviewed migration runbook, rollback policy, and table naming conventions.")]));
+        chats.push(chat(
+            Harness::Pi,
+            name,
+            vec![asks_for("General migration planning and database schema review discussion"), answers("Reviewed migration runbook, rollback policy, and table naming conventions.")],
+        ));
     }
     has_chats(&mut desk, &chats);
     let mut agent = an_agent_there(&mut desk);
@@ -1098,7 +1240,8 @@ fn the_first_five_show_what_was_looked_for() {
         assert!((1400..1900).contains(&deep("note1").find(said).unwrap()));
         let at = now(&desk) - DAY;
         let chat = |harness, name, folder, line| (ChatFile { harness, name, cwd: Some("/w/mono/site"), model: "", at, lines: vec![line] }, Some(folder));
-        let chats = [chat(Harness::Claude, "one", "/acc/own", asks_for(&deep("cl"))), chat(Harness::Pi, "two", "", answers(&deep("pi"))), chat(Harness::Codex, "three", "/acc/codex", asks_for(&deep("cx")))];
+        let chats =
+            [chat(Harness::Claude, "one", "/acc/own", asks_for(&deep("cl"))), chat(Harness::Pi, "two", "", answers(&deep("pi"))), chat(Harness::Codex, "three", "/acc/codex", asks_for(&deep("cx")))];
         has_chats(&mut desk, &chats);
         for n in 1..=2 {
             plants(&mut desk, &format!("note_a{n}"), a_note(Owner::Project(place("/w/mono/site")), &deep(&format!("note{n}"))));

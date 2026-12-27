@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Memory, Sees, Those, Whose,
+    ask::tells,
     forget::Print,
     note::{Author, From, rev_of},
 };
@@ -209,7 +210,7 @@ pub(super) fn summaries(cx: &Cx<'_>, sees: &Sees, most: usize) -> Result<(Vec<db
             }
             // (one that can't be read is told by nobody)
             let summary = read_block(cx, id, &it.waits, span).ok().and_then(|block| block.summary).filter(|_| open.gone.is_empty());
-            all.push(db::Block { timeline: id.to_string(), first: span.first, last: span.last(), summary: summary.map(|text| hidden(&text).into_owned()) });
+            all.push(db::Block { timeline: id.to_string(), first: span.first, last: span.last(), summary: summary.as_deref().map(tells) });
         }
     }
     Ok((all, false))

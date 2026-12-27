@@ -13,7 +13,7 @@ use std::{
 };
 
 use deckhand_files::{
-    secrets::hidden,
+    secrets::hidden_with_addresses,
     sqlite::{
         memory::{self as db, Index, Lacks},
         query::{Answer, QueryError, QueryLimits},
@@ -44,10 +44,10 @@ use crate::{
 /// So many entries are read from the store at a time, for an index that lacks them.
 const ENTRIES: u32 = if cfg!(test) { 8 } else { 1000 };
 
-/// **All that is told of memory goes through here:** the start of a key that somebody has typed isn't told, wherever it stands. (That it is
+/// **All that is told of memory goes through here:** no key and no mail address is told, wherever it stands. (That it is
 /// data and no order, whoever shows it says: `WRITTEN_BY` of the protocol.)
 pub(super) fn tells(text: &str) -> String {
-    hidden(text).into_owned()
+    hidden_with_addresses(text).into_owned()
 }
 
 /// A command that the index answers.

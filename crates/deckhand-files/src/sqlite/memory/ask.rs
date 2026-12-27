@@ -13,6 +13,7 @@ use super::{
     own,
 };
 use crate::{
+    secrets::hidden_with_addresses,
     sqlite::query::{QueryLimits, Snapshot},
     transcript::{Harness, Work},
 };
@@ -631,7 +632,7 @@ impl Index {
         })?;
         Ok((snapshot, is_cut))
     }
-    /// The newest notes or entries that they may see.
+    /// The newest notes or entries that they may see, without keys and addresses: a query can take a text apart, and then nobody finds them.
     fn own_texts(&self, sees: &Sees, what: What, most: usize) -> Result<Vec<OwnText>, Error> {
         let mut which = if what == What::Note { self.notes_of(&sees.notes)? } else { entries_of(&sees.timelines) };
         if what == What::Note && !sees.nobodys {
@@ -655,7 +656,8 @@ impl Index {
             let number = timeline.as_ref().map_or(Ok::<_, Error>(0), |id| Ok(Number::of(row.get(3)?).entry(own::part(id, &path))))?;
             let owner = row.get::<_, Option<Tag>>(2)?.map(|owner| self.owner_of(owner)).transpose()?.flatten();
             let is = |at| row.get::<_, Option<bool>>(at).map(Option::unwrap_or_default);
-            texts.push(OwnText { id: timeline.unwrap_or(path), number, owner, at: row.get(4)?, text: row.get(5)?, error: row.get(6)?, is_pinned: is(7)?, is_locked: is(8)? });
+            let text = |at| Ok::<_, Error>(row.get::<_, Option<String>>(at)?.map(|text| hidden_with_addresses(&text).into_owned()));
+            texts.push(OwnText { id: timeline.unwrap_or(path), number, owner, at: row.get(4)?, text: text(5)?.unwrap_or_default(), error: text(6)?, is_pinned: is(7)?, is_locked: is(8)? });
         }
         Ok(texts)
     }

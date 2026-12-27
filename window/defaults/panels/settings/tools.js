@@ -365,7 +365,10 @@ const waiting = (v) => waitingIn(v.views.library?.skills);
 const trustResult = (reply, _cx, replies = [reply]) => {
   const trusted = replies.flatMap((one) => one.trusted ?? []);
   const failed = replies.flatMap((one) => one.failed ?? []);
-  if (failed.length > 0) return toast(`Not trusted: ${failed.map(({ skill, why }) => `${skill} (${why})`).join(", ")}`, "danger");
+  if (failed.length > 0) {
+    const why = failed.map(({ skill, why }) => `${skill} (${why})`).join(", ");
+    return toast(trusted.length > 0 ? `${plural(trusted.length, "skill")} trusted; not trusted: ${why}` : `Not trusted: ${why}`, "danger");
+  }
   if (trusted.length > 0) toast(`${plural(trusted.length, "skill")} trusted`, "success");
 };
 
@@ -385,7 +388,7 @@ const trustSkills = (v, cx) =>
       ...barring(() => (settled(v) && seal(waiting(v)) === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
       run: () => all.map(({ skill, files }) => ({ type: "skill.trust", which: { skill }, files: files.hash })),
       then: trustResult,
-      refused: lookAgain,
+      refused: (ended) => (isStale(ended) ? (ended.replies?.length ? "Some changed since, so the rest were not trusted: close this, and look again." : LOOK) : ""),
     });
   });
 
@@ -682,7 +685,9 @@ const changeProfile = (v, cx, profile, make, here) =>
     ({ text, hash }, values, changed) => {
       const fields = rulesIn(values, changed, here?.());
       const some = Object.keys(fields).length > 0;
-      return (some || changed("text")) && { type: "agent.profile.set", ...at(profile), ...(changed("text") && { text: headOf(text) + values.text }), ...(some && { fields }), ...(hash && { hash }) };
+      const head = headOf(text);
+      const body = head && !head.endsWith("\n") && values.text ? `\n${values.text}` : values.text;
+      return (some || changed("text")) && { type: "agent.profile.set", ...at(profile), ...(changed("text") && { text: head + body }), ...(some && { fields }), ...(hash && { hash }) };
     },
   );
 
@@ -736,11 +741,12 @@ const cloneProfile = (v, cx, profile) => {
 
 /** Copies in a harness's own subagent, or all that Deckhand does not have: just those that were shown. @param {Settings} v @param {Context} cx @param {NativeRow} [native] */
 const adoptProfile = (v, cx, native) => {
-  const open = (/** @type {Context} */ cx) => {
+  const open = (/** @type {Context} */ cx, /** @type {NativeRow[]} */ fresh = []) => {
     const { field, placed, gone } = placement(v);
-    const missing = () => natives(v, "agent_profile").filter((one) => !one.in_deckhand);
-    const seal = () => JSON.stringify(missing().map(({ harness, name, path, can_archive }) => [harness, name, path, can_archive]));
-    const [all, seen, slug] = [missing(), seal(), native ? slugOf(native.path.split("/").pop()) : ""];
+    const missingIn = (/** @type {NativeRow[]} */ list = []) => list.filter((one) => one.kind === "agent_profile" && !one.in_deckhand);
+    const seal = (/** @type {NativeRow[]} */ list) => JSON.stringify(list.map(({ harness, name, path, can_archive }) => [harness, name, path, can_archive]));
+    const all = missingIn(fresh);
+    const [seen, slug] = [seal(all), native ? slugOf(native.path.split("/").pop()) : ""];
     if (!native && all.length === 0) return toast("There is none to copy", "warning");
     const isTaken = (/** @type {string} */ role) => Boolean(native) && ((native.in_deckhand && role === slug) || isRole(v, role));
     const taken = isTaken(slug);
@@ -753,14 +759,14 @@ const adoptProfile = (v, cx, native) => {
         field,
         ...(native ? originalField(native.can_archive) : originalField(all.some((one) => one.can_archive), "The originals", "Archive them where possible (recommended)", "Leave them there")),
       ],
-      ...barring((values) => gone(values) || (native ? misnamed(values.role, isTaken(values.role)) : settled(v) && seal() === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
+      ...barring((values) => gone(values) || (native ? misnamed(values.role, isTaken(values.role)) : settled(v) && seal(missingIn(v.views.library?.native)) === seen ? "" : "They are not as they were shown any more: close this, and look again.")),
       run: ({ role, scope, original }) => ({ type: "agent.profile.adopt", which: native ? { source: native.path } : { all: true }, scope: placed(scope), ...(native && { role }), archive_source: original === "archive" }),
       then: told("subagent", "copied"),
       refused: lookAgain,
     });
   };
   if (native) return open(cx);
-  v.load(cx, { type: "agent.profile.list" }, (_, cx) => open(cx));
+  v.load(cx, { type: "agent.profile.list" }, (/** @type {Partial<AgentProfileListReply>} */ { native: fresh = [] }, cx) => open(cx, fresh));
 };
 
 /** All that is known of a subagent, and all that can be done with it. @param {Settings} v @param {ProfileRow} profile @param {string} id */

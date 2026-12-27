@@ -50,7 +50,7 @@ async function begin(views: object = {}) {
   core.on("library.tools", () => ({ tools: PROMPTS, managed_only: { everywhere: false, here: "inherit", on: false } }) as any);
   core.on("library.adoptions", () => ({ backups }) as any);
   core.on("skill.list", ({ edit }) => ({ skills: disk.skills.filter((one) => !edit || one.skill === edit), native: [] }));
-  core.on("agent.profile.list", ({ edit }) => ({ profiles: disk.profiles.filter((one) => !edit || one.role === edit), native: [], templates: [{ template: "blank", title: "Blank", fields: {} }, { template: "docs-writer", title: "Docs writer", fields: { description: "Writes docs" } }] }));
+  core.on("agent.profile.list", ({ edit }) => ({ profiles: disk.profiles.filter((one) => !edit || one.role === edit), native: (view.views.library?.native ?? LIBRARY.native).filter((one) => one.kind === "agent_profile"), templates: [{ template: "blank", title: "Blank", fields: {} }, { template: "docs-writer", title: "Docs writer", fields: { description: "Writes docs" } }] }));
   for (const type of ["skill.write", "skill.graduate", "skill.scope"] as const) core.on(type, ({ skill }: { skill: string }) => ({ skill, version: 4, status: "active", ...change() }) as any);
   core.on("skill.trust", ({ which }) => ({ trusted: "skill" in which ? [which.skill] : ["review"], failed: [] }));
   core.on("skill.verify", () => ({ problems: [], checks: [["bun", "test"]], digest: H("c"), state: "not_run", missing: ["jq"] }));
@@ -736,6 +736,13 @@ describe("the whole page", () => {
     expect([last(form(), "description").includes("extra"), blocked()]).toEqual([true, true]); // blocked because views haven't caught up to extra yet
     await library({ skills: [disk.skills[0], extra] });
     expect(blocked()).toBe(false);
+    // Partial failure: first skill trusts, second is refused stale -> reports prior success and does not say "nothing was done"
+    core.on("skill.trust", ({ which }) => ("skill" in which && which.skill === "extra" ? stale() : { trusted: ["review"], failed: [] }));
+    toasts.length = 0;
+    await fill({});
+    expect([toasts, view.problem.includes("nothing was done"), view.problem.includes("Some changed since")]).toEqual([[["1 skill trusted", "success"]], false, true]);
+    core.on("skill.trust", ({ which }) => ({ trusted: "skill" in which ? [which.skill] : ["review"], failed: [] }));
+    cleared();
     await fill({});
     expect(changes()).toEqual([
       { type: "skill.trust", which: { skill: "review" }, files: H("f") },
@@ -795,10 +802,13 @@ describe("the whole page", () => {
     core.on("agent.profile.list", () => refuse("not_now", "Subagents offline"));
     await press("native-adopt-all");
     expect(view.form).toBeNull();
-    core.on("agent.profile.list", () => ({ profiles: LIBRARY.profiles, native: [], templates: [] }));
+    const extraNative = native("agent_profile", "Helper Three");
+    core.on("agent.profile.list", () => ({ profiles: LIBRARY.profiles, native: [...LIBRARY.native.filter((n) => n.kind === "agent_profile"), extraNative], templates: [] }));
     await press("native-adopt-all");
+    expect([last(form(), "description").includes("Helper Three"), blocked()]).toEqual([true, true]);
+    await library({ native: [...LIBRARY.native, extraNative] });
     expect(blocked()).toBe(false);
-    await library({ native: LIBRARY.native.map((n) => (n.kind === "agent_profile" ? { ...n, can_archive: !n.can_archive } : n)) });
+    await library({ native: [...LIBRARY.native, extraNative].map((n) => (n.kind === "agent_profile" ? { ...n, can_archive: !n.can_archive } : n)) });
     expect(blocked()).toBe(true);
 
     // 5. Open form blocks submit if actions.can removes the command's permission
@@ -813,7 +823,7 @@ describe("the whole page", () => {
     await fill({});
     expect(changes()).toEqual([]);
 
-    // 6. Profile editor preserves front-matter with BOM and trailing spaces on opening fence
+    // 6. Profile editor preserves front-matter with BOM, trailing spaces, and closing fence at EOF
     await begin();
     await open("tools/Subagents");
     await more("profile:worker");
@@ -824,6 +834,13 @@ describe("the whole page", () => {
     cleared();
     await fill({ text: "New prompt" });
     expect(changes()).toEqual([{ type: "agent.profile.set", role: "worker", scope: { kind: "everywhere" }, text: "\uFEFF---  \nmode: read-only\ncustom_key: keep-me\n--- \nNew prompt", hash: H("d") }]);
+    const eofFence = "\uFEFF---\nmode: read-only\n---";
+    core.on("agent.profile.list", () => ({ profiles: [{ ...LIBRARY.profiles[0], text: eofFence }], native: [], templates: [] }));
+    await press("profile:worker-edit");
+    expect(field("text").value()).toBe("");
+    cleared();
+    await fill({ text: "Work" });
+    expect(changes()).toEqual([{ type: "agent.profile.set", role: "worker", scope: { kind: "everywhere" }, text: "\uFEFF---\nmode: read-only\n---\nWork", hash: H("d") }]);
   });
 
   /** All that can be pressed in a part sends just these, and each is a command that the core takes. (The setups: settings_library.test.ts.) */

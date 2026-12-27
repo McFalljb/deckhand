@@ -34,7 +34,7 @@ import { web } from "./web.js";
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {ReturnType<typeof viewsOf>} Shown */
 /** What is sent. @typedef {import("../../lib/protocol.gen.js").Command} Command */
-/** @typedef {import("../../lib/store.js").Ended} Ended */
+/** @typedef {import("../../lib/store.js").Ended & { replies?: object[] }} Ended */
 /** What the core answered: whoever asked knows what it has. @typedef {(data: object, cx: Context, replies?: object[]) => void} Then */
 /** @typedef {import("gpui-kit").Element} Element */
 /** @typedef {Record<string, string>} Values */
@@ -842,7 +842,13 @@ export default class Settings extends View {
     this.set(cx, { busy: true, problem: "" });
     cx.spawn(async (cx) => {
       const ended = await this.send(cx, requests);
-      if (this.form !== form) return went(ended) || this.tell(cx, ended, false);
+      if (this.form !== form) {
+        if (!went(ended) && ended.replies?.length) {
+          form.then?.(ended.replies.at(-1), cx, ended.replies);
+          this.refresh();
+        }
+        return went(ended) || this.tell(cx, ended, false);
+      }
       this.busy = false;
       // what comes back is about what was sent: what was typed since stays, and is not what is wrong
       const same = shallow(values, this.values());
@@ -854,10 +860,16 @@ export default class Settings extends View {
           form.then?.(reply, cx, ended.replies); // (it may open something else, or leave)
         }
         this.refresh();
-      } else if (same) {
-        this.problem = form.refused?.(ended, cx) || whyNot(ended);
-        this.offer(cx, ended);
-      } else this.tell(cx, ended);
+      } else {
+        if (ended.replies?.length) {
+          form.then?.(ended.replies.at(-1), cx, ended.replies);
+          this.refresh();
+        }
+        if (same) {
+          this.problem = form.refused?.(ended, cx) || whyNot(ended);
+          this.offer(cx, ended);
+        } else this.tell(cx, ended);
+      }
       cx.notify();
     });
   }

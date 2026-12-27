@@ -7,8 +7,8 @@ use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
         Command, CommandArgs,
-        automation::{JobCreate, JobList, JobOfProject, JobOwner, JobPause, JobRun, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobTrash},
-        desk::{ConfirmAccept, ConfirmCancel, Done, ViewJobForm},
+        automation::{JobCreate, JobList, JobOfProject, JobOwner, JobPause, JobRun, JobSave, JobSetEnabled, JobSetLimits, JobSetOwner, JobSetPiPath, JobTrash, OwnedByChats, OwnedByNobody},
+        desk::{ConfirmAccept, ConfirmCancel, Done, ProjectRename, ViewJobForm},
         files::{DocAtPath, DocChange, DocEdit, DocOpen, DocSave, DocTarget},
     },
     error::{ErrorCode, Refusal},
@@ -308,7 +308,17 @@ fn a_job_gets_another_owner_and_goes_to_the_trash() {
     room.passes(LOOK);
     let owner = JobOwner::Project(JobOfProject { project });
     room.asks(JobSetOwner { job: id("it"), owner: Some(owner.clone()) }).unwrap();
-    assert_eq!((room.row("it").owner, room.row("it").project), (Some(owner), Some(project)));
+    let row = room.row("it");
+    assert_eq!((row.owner, row.project, row.owner_name.unwrap().as_str()), (Some(owner), Some(project), "site"));
+    // (it is told by the name that it has by now)
+    room.asks(ProjectRename { project, name: Line::new("Shop").unwrap() }).unwrap();
+    assert_eq!(room.row("it").owner_name.unwrap().as_str(), "Shop");
+    for (owner, line) in [(JobOwner::Chats(OwnedByChats {}), "chats"), (JobOwner::Nobody(OwnedByNobody {}), "none")] {
+        room.asks(JobSetOwner { job: id("it"), owner: Some(owner) }).unwrap();
+        assert!(room.says("it").unwrap().contains(&format!("for_project: {line}\n")));
+    }
+    let gone = JobOwner::Project(JobOfProject { project: ProjectId::here(99) });
+    assert_eq!(code(room.asks(JobSetOwner { job: id("it"), owner: Some(gone) })).unwrap_err(), ErrorCode::NotFound);
     room.asks(JobSetOwner { job: id("it"), owner: None }).unwrap();
     assert_eq!(room.says("it").unwrap(), on("it", "manual", ""));
 
@@ -371,6 +381,9 @@ fn the_form_opens_in_the_window_with_the_text() {
     assert_eq!(shows(Some("it"), false), (false, None, None));
     let (open, job, text) = shows(None, true);
     assert!(open && job.is_none() && super::super::Note::read(&text.unwrap(), "").id.is_some());
+    // It is this machine's window that opens it.
+    let mut browser = room.desk.browser();
+    assert!(room.asked(&mut browser, ViewJobForm { open: true, job: None, owner: None }).is_err());
 }
 
 #[test]

@@ -1068,8 +1068,10 @@ fn a_download_no_click_asked_for_asks_the_user() {
     d.log();
     d.does_download(4, "accept");
     assert_eq!(d.log(), ["download 4 true"]);
-    let path = PathBuf::from(row(&d)["path"].as_str().unwrap());
+    let path = d.update(|t, _| t.downloads().bar(key(9)).expect("a download").path.clone());
     assert_eq!(path.parent(), Some(&*d.dir.path().join("Downloads")));
+    #[cfg(unix)]
+    assert_eq!(row(&d)["path"].as_str(), path.to_str());
     d.say.try_send((NO_BROWSER, Report::Download { id: 4, state: 2, received: 5, total: 5, path: String::new(), quarantined: true })).unwrap();
     d.settle();
     assert_eq!((&row(&d)["done"], &row(&d)["received"]), (&json!(true), &json!(5)));

@@ -596,12 +596,16 @@ impl Index {
             let mut names = BTreeSet::new();
             for Known { tag, reading, is: chat } in &chats {
                 // (the newest of a name has it, and another one with its tag)
-                let name = if names.insert(&chat.conversation) { chat.conversation.clone() } else { format!("{}@{:016x}", chat.conversation, u64::from_be_bytes(*tag)) };
+                // (as `memory.open` takes it)
+                let mut name = format!("conv_{}", chat.conversation);
+                if !names.insert(&chat.conversation) {
+                    name += &format!("~{:016x}", u64::from_be_bytes(*tag));
+                }
                 let harness = chat.sign_in.harness.name();
                 let project = chat.owner.as_ref().and_then(|owner| owner.parts().1);
                 let text = |text: &str| Value::from(text.to_owned());
                 let mut its = vec![text(&name), text(harness), project.map(text).into(), text(chat.sign_in.account()), text(&bare_model(&chat.model)), chat.title.as_deref().map(text).into()];
-                its.extend([text(&chat.role), chat.parent.as_deref().map(text).into(), chat.ended.into(), ((chat.ended - chat.started) * 1000).into(), chat.turns.into()]);
+                its.extend([text(&chat.role), chat.parent.as_ref().map(|it| format!("conv_{it}")).into(), chat.ended.into(), ((chat.ended - chat.started) * 1000).into(), chat.turns.into()]);
                 its.extend(values(chat.work.as_ref().unwrap_or(&Work::default())));
                 session.execute(params_from_iter(its))?;
                 let [first, last] = Number::all_of(*reading);

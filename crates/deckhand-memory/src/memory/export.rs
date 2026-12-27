@@ -69,7 +69,7 @@ fn named(whose: &Whose) -> (String, String) {
     }
 }
 /// `2026-12-26`, in UTC. (The days of a 400-year cycle that begins in March.)
-fn day(ms: i64) -> String {
+pub(super) fn day(ms: i64) -> String {
     let days = ms.div_euclid(86_400_000) + 719_468;
     let (era, of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
     let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;

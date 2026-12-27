@@ -971,7 +971,8 @@ proptest! {
                         let hits = index.search(&Sees::everything(), &[text], &Filter::default(), 0, 100).unwrap();
                         let mut notes: Vec<_> = hits.iter().filter(|hit| hit.what == What::Note).map(|hit| hit.id.clone().unwrap()).collect();
                         let mut entries: Vec<_> = hits.iter().filter(|hit| hit.what == What::Entry).map(|hit| hit.turn).collect();
-                        (notes.sort(), entries.sort_unstable());
+                        notes.sort();
+                        entries.sort_unstable();
                         prop_assert_eq!((notes, entries), rows.has(word));
                     }
                 }

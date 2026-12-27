@@ -136,6 +136,8 @@ impl<Q: Question> Step for Waits<Q> {
     }
 }
 
+/// Each with its number, its time in seconds and its text.
+type Entries = Vec<(u32, i64, String)>;
 /// What the index lacks of the core's rows.
 #[derive(Debug, Default, PartialEq)]
 struct Brings {
@@ -143,7 +145,7 @@ struct Brings {
     /// Of these timelines what says one of these, and these entries.
     goes: Vec<(String, Vec<Print>, BTreeSet<u32>)>,
     /// Of a timeline, those from one entry up to another.
-    entries: Vec<(String, (u32, u32), Vec<(u32, i64, String)>)>,
+    entries: Vec<(String, (u32, u32), Entries)>,
 }
 impl Brings {
     fn of(cx: &Cx<'_>, lacks: Lacks) -> Self {

@@ -1,7 +1,7 @@
 //! `memory.sql`: one query of somebody's own, over a copy of what they see and nothing else.
 
 use deckhand_files::sqlite::{
-    memory::{Block, Most},
+    memory::Most,
     query::{QueryLimits, Value},
 };
 use deckhand_protocol::{
@@ -24,7 +24,7 @@ use crate::engine::{Cx, Handle, Outcome};
 const ROWS: u32 = 50;
 const ROWS_MAX: u32 = 1000;
 /// The newest that one query looks at.
-const MOST: Most = if cfg!(test) { Most { chats: 20, entries: 20 } } else { Most { chats: 2000, entries: 20_000 } };
+const MOST: Most = if cfg!(test) { Most { chats: 50, entries: 50 } } else { Most { chats: 2000, entries: 20_000 } };
 const BLOCKS_MAX: usize = if cfg!(test) { 20 } else { 2000 };
 const LIMITS: QueryLimits =
     QueryLimits { sql_bytes: 16 << 10, value_bytes: 256 << 10, columns: 100, depth: 50, selects: 20, steps: 100_000_000, rows: ROWS as usize, bytes: 1 << 20, memory: 256 << 20 };
@@ -42,7 +42,7 @@ impl Question for MemorySql {
             query: query.as_str().into(),
             only: self.conversation.as_ref().map(|it| it.local.to_string()),
             most: MOST,
-            blocks: blocks(cx, sees)?,
+            blocks: timeline::summaries(cx, sees, BLOCKS_MAX)?,
             limits: QueryLimits { rows, ..LIMITS },
         })
     }
@@ -60,11 +60,6 @@ impl Question for MemorySql {
         }
         .into())
     }
-}
-fn blocks(cx: &Cx<'_>, sees: &Sees) -> Result<(Vec<Block>, bool), Refusal> {
-    let (all, is_cut) = timeline::summaries(cx, sees, BLOCKS_MAX)?;
-    let block = |(id, span, summary): (_, timeline::Span, _)| Block { timeline: format!("{id}"), first: span.first, last: span.last(), summary };
-    Ok((all.into_iter().map(block).collect(), is_cut))
 }
 fn cell(value: Value) -> Cell {
     match value {

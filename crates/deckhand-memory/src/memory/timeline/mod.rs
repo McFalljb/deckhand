@@ -16,7 +16,7 @@ pub(super) mod tree;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use deckhand_files::secrets::hidden;
+use deckhand_files::{secrets::hidden, sqlite::memory as db};
 use deckhand_protocol::{
     command::library::{LineKind, NapTask, TimelineLine},
     error::{ErrorCode, Refusal},
@@ -199,7 +199,7 @@ pub fn entries(cx: &Cx<'_>, sees: &Sees, of: &TimelineId, from: u32, most: u32) 
 }
 /// The blocks that somebody sees, so many at most and the newest of each timeline first, each with its summary if that is told. And whether
 /// there are more.
-pub(super) fn summaries(cx: &Cx<'_>, sees: &Sees, most: usize) -> Result<(Vec<(TimelineId, Span, Option<String>)>, bool), Refusal> {
+pub(super) fn summaries(cx: &Cx<'_>, sees: &Sees, most: usize) -> Result<(Vec<db::Block>, bool), Refusal> {
     let mut all = vec![];
     for (id, it) in timelines(cx.model, sees)? {
         let open = Open::new(cx, id, it);
@@ -209,7 +209,7 @@ pub(super) fn summaries(cx: &Cx<'_>, sees: &Sees, most: usize) -> Result<(Vec<(T
             }
             // (one that can't be read is told by nobody)
             let summary = read_block(cx, id, &it.waits, span).ok().and_then(|block| block.summary).filter(|_| open.gone.is_empty());
-            all.push((id.clone(), span, summary.map(|text| hidden(&text).into_owned())));
+            all.push(db::Block { timeline: id.to_string(), first: span.first, last: span.last(), summary: summary.map(|text| hidden(&text).into_owned()) });
         }
     }
     Ok((all, false))

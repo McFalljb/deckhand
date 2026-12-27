@@ -306,6 +306,24 @@ fn what_is_asked_of_a_tab_is_answered_once_and_a_late_call_goes_nowhere() {
     assert_ne!(page(&mut desk), before);
 }
 
+#[test]
+fn the_core_has_what_is_selected_in_a_terminal_copied() {
+    let mut desk = Desk::new(json!([]));
+    desk.views(views_of(&[("tab_7", shell_tab())]));
+    desk.attaches(SEVEN, "word");
+    draw(&mut desk.cx, desk.handle);
+    let position = Point { x: px(30.), y: px(12.) };
+    for event in [
+        MouseMoveEvent { position, ..Default::default() }.to_platform_input(),
+        MouseDownEvent { button: MouseButton::Left, position, click_count: 2, ..Default::default() }.to_platform_input(),
+        MouseUpEvent { button: MouseButton::Left, position, click_count: 2, ..Default::default() }.to_platform_input(),
+    ] {
+        desk.cx.update_window(desk.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+    }
+    let answer = desk.calls(1001, json!({ "do": "copy_selection", "tab": SEVEN }));
+    assert_eq!((&answer["end"], desk.cx.update(|cx| cx.read_from_clipboard()).and_then(|it| it.text()).as_deref()), (&json!("ok"), Some("word")), "{answer}");
+}
+
 // ---- the panes ----
 
 // A tab that moves is on the screen all the time, though its old place goes: a terminal isn't attached anew. What nobody sees isn't.

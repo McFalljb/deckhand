@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT } from "./load";
-import { ADDS, BAD, button, changes, choose, confirm, copied, core, cx, draw, focused, FOLDER, GIT, HASH, ITEMS, LATER, link, mod, model, moved, named, NEW, NOTHING, of, OFF, OLD, open, own, press, read, refuse, REPO, rig, row, rows, runsNow, said, seen, sent, settle, setUi, show, shown, start, State, toasts, ui, UPDATE, view } from "./mods";
+import { CAN, ADDS, BAD, button, changes, choose, confirm, copied, core, cx, draw, focused, FOLDER, GIT, HASH, ITEMS, LATER, link, mod, model, moved, named, NEW, NOTHING, of, OFF, OLD, open, own, press, read, refuse, REPO, rig, row, rows, runsNow, said, seen, sent, settle, setUi, show, shown, start, State, toasts, ui, UPDATE, view } from "./mods";
 
 const pages = () => named("WorkspacePage").length;
 const selected = () => named("Row").filter((one) => last(one, "selected") === true).map((one) => last(one, "label"));
@@ -11,7 +11,7 @@ const offline = (state = "offline") => setUi({ core: { state } });
 
 describe("the files", () => {
   test("the page is over the work area, between Jobs and Atlas, and leaves the sidebar beside it", () => {
-    expect(JSON.parse(read(`${ROOT}panels/mods/panel.json`))).toEqual({ slot: "work", order: 45, not_yet: true });
+    expect(JSON.parse(read(`${ROOT}panels/mods/panel.json`))).toEqual({ slot: "work", order: 45 });
     expect(read(`${ROOT}layouts/main.json`)).toContain('"slot": "work"');
   });
 
@@ -19,7 +19,8 @@ describe("the files", () => {
     for (const file of readdirSync(`${ROOT}panels/mods`).filter((one) => one.endsWith(".js"))) {
       const source = read(`${ROOT}panels/mods/${file}`);
       expect(lint(source, file)).toEqual([]);
-      expect(source).not.toMatch(/kit-lint-allow|plugin\.(approve|propose|prompt_reply)|confirm\.|["'`]mod_/);
+      // The only reference to approval can be a read of the allowed actions, never a command.
+      expect(source).not.toMatch(/kit-lint-allow|(?<!can\.includes\(")plugin\.(approve|propose|prompt_reply)|confirm\.|["'`]mod_/);
     }
   });
 
@@ -287,7 +288,7 @@ describe("a mod", () => {
 
   test("a review that the window refuses is said", async () => {
     await open();
-    own.review = { ok: false, error: "there is no mod off" };
+    own.review = { end: "refused", refusal: { code: "unsupported", message: "there is no mod off" } };
     choose("Off One");
     press("mod-review");
     await settle();
@@ -314,14 +315,14 @@ describe("a mod", () => {
   });
 
   test("an edit changes nothing of what runs until it is approved", async () => {
-    const edited = { ...GIT, state: "waiting_for_review", package: HASH("x"), asks_for: ["file_write"], would_add: { ...NOTHING, actions: [{ id: "wipe", title: "Wipe it" }] } } as const;
-    await open({ plugins: seen(edited as any) });
+    const edited: typeof GIT = { ...GIT, state: "waiting_for_review", package: HASH("x"), asks_for: ["file_write"], would_add: { ...NOTHING, actions: [{ id: "wipe", title: "Wipe it" }] } } as const;
+    await open({ plugins: seen(edited) });
     const under = (title: string) => all({ drawn: named("Section").find((one) => one.args[0] === title)! }).filter((one) => one.component === "Badge").map((one) => one.args[0]);
     expect([under("What it may do"), under("It asks for")]).toEqual([["display", "exec"], ["file_write"]]);
     expect([button("action-fetch"), button("action-wipe")].map(Boolean)).toEqual([true, false]);
     press("action-fetch");
     expect(of("plugin.action")[0].package).toBe(GIT.approved);
-    show({ plugins: seen({ ...edited, state: "running", approved: HASH("x"), asks_for: undefined, would_add: undefined, capabilities: ["file_write"], adds: edited.would_add, actions: [] } as any) });
+    show({ plugins: seen({ ...edited, state: "running", approved: HASH("x"), asks_for: undefined, would_add: undefined, capabilities: ["file_write"], adds: edited.would_add, actions: [] }) });
     await settle();
     expect([under("What it may do"), button("action-fetch"), !!button("action-wipe"), said().includes("Waiting for your approval")]).toEqual([["file_write"], undefined, true, false]);
   });
@@ -469,7 +470,7 @@ describe("what can be done", () => {
       for (const { type } of sent) pressed.add(type);
     }
     expect([...pressed].sort()).toEqual([
-      "atlas.overview", "plugin.action", "plugin.check", "plugin.disable", "plugin.open", "plugin.pause_all", "plugin.reload", "plugin.revert", "plugin.set_enabled", "review_mod", "shell.open", "terminal.send_text", "workspace.open",
+      "atlas.overview", "plugin.action", "plugin.allow_hide_rows", "plugin.check", "plugin.disable", "plugin.open", "plugin.pause_all", "plugin.reload", "plugin.revert", "plugin.set_enabled", "review_mod", "shell.open", "terminal.send_text", "workspace.open",
     ]);
   });
 });
@@ -731,5 +732,80 @@ describe("answers that come late", () => {
     await settle();
     expect(of("terminal.send_text")).toHaveLength(1);
     expect(ui().mods_open).toBe(true);
+  });
+});
+
+
+describe("exactly the version on screen", () => {
+  const click = (id: string) => last(button(id), "on_click");
+  test("a retained click cannot review, open, run or switch a replacement package", async () => {
+    const one = { ...UPDATE, adds: ADDS, open: "action:fetch", can_revert: true };
+    await open({ plugins: seen(one) });
+    const old = ["mod-review", "mod-open", "mod-reload", "action-fetch", "launch-tui", "mod-disable", "mod-revert", "mods-pause", "mods-hide-rows"].map(click);
+    show({ plugins: seen({ ...one, package: HASH("w") }) });
+    await settle();
+    for (const go of old) go({}, cx);
+    expect([changes(), view.question.is_open()]).toEqual([[], false]);
+    press("mods-pause");
+    press("mods-hide-rows");
+    expect(changes()).toEqual([{ type: "plugin.pause_all", paused: true }, { type: "plugin.allow_hide_rows", on: true }]);
+  });
+
+  test("review is the window's own gesture and still needs permission", async () => {
+    await open({ plugins: seen(NEW) });
+    const review = click("mod-review");
+    show({ actions: { can: CAN.filter((name) => name !== "plugin.approve") } });
+    await settle();
+    review({}, cx);
+    expect([last(button("mod-review"), "disabled"), changes()]).toEqual([true, []]);
+  });
+
+  test("a replacement confirmation, a revoked action or a lost connection is not authority", async () => {
+    await open();
+    choose("Git Tools");
+    press("mod-revert");
+    const yes = last(named("ConfirmModal")[0], "on_confirm");
+    press("mod-disable");
+    yes();
+    const launch = click("launch-tui");
+    show({ actions: { can: CAN.filter((one) => !["terminal.send_text", "plugin.disable"].includes(one)) } });
+    await settle();
+    confirm();
+    launch({}, cx);
+    expect(last(button("launch-tui"), "disabled")).toBe(true);
+    const run = click("action-fetch");
+    offline();
+    run({}, cx);
+    expect(changes()).toEqual([]);
+  });
+
+  test("a late Open does not leave the next selection; an obsolete shell cannot receive text", async () => {
+    await open({ plugins: seen({ ...GIT, open: "action:fetch" }, OFF) });
+    choose("Git Tools");
+    core.on("plugin.open", () => LATER);
+    core.on("shell.open", () => LATER);
+    press("mod-open");
+    press("launch-tui");
+    await settle();
+    choose("Off One");
+    show({ plugins: seen({ ...GIT, approved: HASH("v") }, OFF) });
+    await settle();
+    core.finish(core.running("plugin.open"), { opened: "page", tab: "tab_5" });
+    core.finish(core.running("shell.open"), { tab: "tab_41", session: "ses_7" });
+    await settle();
+    expect([selected(), of("terminal.send_text")]).toEqual([["Off One, Disabled"], []]);
+  });
+
+  test("private plugin data never supplies the page or another plugin's pane", async () => {
+    const plugins = seen(GIT, OFF);
+    Object.assign(plugins.git.data, { private: "private-a" });
+    Object.assign(plugins.off.data, { private: "private-b" });
+    await open({ plugins });
+    runsNow({ id: OFF.plugin, hash: GIT.approved! });
+    for (const name of rows()) {
+      choose(name);
+      expect(said()).not.toMatch(/private-[ab]/);
+      expect(named("ModSlot")).toEqual([]);
+    }
   });
 });

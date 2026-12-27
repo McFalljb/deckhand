@@ -39,7 +39,10 @@ function heading(view, mod, power, far) {
   const { plugin } = mod;
   const name = nameOf(mod);
   /** A button for a command: it waits for its answer, and for the connection. */
-  const button = (id, label, key, press) => Button.new(id).label(label).disabled(view.offline.value === true).loading(view.busy.has(`${key}:${plugin}`)).on_click(press);
+  const button = (id, label, key, press) => {
+    const { off, click } = view.guard(key === "review" ? "review_mod" : `plugin.${key}`, mod, press);
+    return Button.new(id).label(label).disabled(off).loading(view.busy.has(`${key}:${plugin}`)).on_click(click);
+  };
   const first = !mod.approved;
   const held = isHeld(mod);
   const opens = runs(mod, power) && opensOf(mod);
@@ -185,6 +188,10 @@ const plain = (adds) => [
 function added(view, mod, adds, on) {
   if (isEmpty(adds)) return [Section.new("What it adds").child(note("Nothing that its plugin.toml or its worker names."))];
   const why = !on ? "The mod does not run" : view.offline.value ? "Deckhand is not connected" : "";
+  const run = (id, title) => {
+    const { off, click } = view.guard("plugin.action", mod, () => view.runAction(mod, { id, label: title }));
+    return Button.new(`action-${id}`).label("Run").icon("play").size("sm").disabled(!!why || off).tooltip(why || "Run it as the mod").loading(view.busy.has(`run:${mod.plugin}:${id}`)).on_click(click);
+  };
   const group = (title, list, draw) => (list.length > 0 ? [Section.new(title).count(list.length).children(list.map(draw))] : []);
   return [
     ...group("Actions", adds.actions, ({ id, title, subtitle, shortcut }) =>
@@ -198,7 +205,7 @@ function added(view, mod, adds, on) {
             .child(Text.new(title || id))
             .child(note([subtitle, shortcut].filter(Boolean).join(" · ") || id)),
         )
-        .child(Button.new(`action-${id}`).label("Run").icon("play").size("sm").disabled(why !== "").tooltip(why || "Run it as the mod").loading(view.busy.has(`run:${mod.plugin}:${id}`)).on_click(() => view.runAction(mod, { id, label: title }))),
+        .child(run(id, title)),
     ),
     ...group("Panes", adds.panes, (pane) => (pane.kind === "terminal" ? commandPane(view, mod, pane, why) : ownPane(view, mod, pane))),
     ...group("Links", adds.link_handlers, (one) => card(KeyValueRow.new("Matches", one.pattern).mono(), note(linkText(one)))),
@@ -217,15 +224,17 @@ const paneTitle = (pane, ...rest) =>
 
 /** The mod's own interface, as it runs now: the window has it only of a mod that runs as it was approved. @param {View} view @param {Mod} mod @param {Pane} pane */
 function ownPane(view, mod, pane) {
-  const live = view.live.value?.some((one) => one.id === mod.plugin && one.hash === mod.approved);
+  const live = runs(mod, view.power()) && view.live.value?.some((one) => one.id === mod.plugin && one.hash === mod.approved);
   return card(paneTitle(pane), live ? Stack.new().h(280).child(ModSlot.new(`mods-${mod.plugin}-${pane.id}`, { mod: mod.plugin, pane: pane.id })) : note("It is shown while the mod runs."));
 }
 
 /** @param {View} view @param {Mod} mod @param {Pane} pane @param {string} off */
 function commandPane(view, mod, pane, off) {
-  const why = off || whyNoShell(mod, pane, view.session.value);
+  const session = view.session.value;
+  const why = off || whyNoShell(mod, pane, session);
+  const launch = view.guard("shell.open", mod, () => view.launch(mod, pane, session));
   return card(
-    paneTitle(pane, Button.new(`launch-${pane.id}`).label("Open in a shell").icon("terminal").size("sm").disabled(why !== "").tooltip(why || "Types the command into a new shell. Return runs it.").loading(view.busy.has(`launch:${mod.plugin}:${pane.id}`)).on_click(() => view.launch(mod, pane))),
+    paneTitle(pane, Button.new(`launch-${pane.id}`).label("Open in a shell").icon("terminal").size("sm").disabled(!!why || launch.off || !view.allowed.value?.can.includes("terminal.send_text")).tooltip(why || "Types the command into a new shell. Return runs it.").loading(view.busy.has(`launch:${mod.plugin}:${pane.id}`)).on_click(launch.click)),
     Text.new(commandLine(pane) || badCommand(pane)).mono().wrap(),
     pane.folder && KeyValueRow.new("Runs in", pane.folder).mono(),
   );

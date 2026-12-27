@@ -188,7 +188,8 @@ fn whatever_was_not_done_is_told_by_the_exit_code() {
         assert_eq!((did.code, did.out.len(), did.err.as_str()), (1, if later { 3 } else { 2 }, ""));
     }
     // the core ends the link: before the welcome, before anything is asked, in place of an answer, while it listens, or silently
-    let ends: [(fn(&mut Core), &str); 5] = [
+    type Plays = fn(&mut Core);
+    let ends: [(Plays, &str); 5] = [
         (|core| _ = (core.hears_bytes(), core.ends()), "It is so."),
         (|core| _ = (core.welcomes(), core.ends()), "It is so."),
         (|core| _ = (core.welcomes(), core.hears(), core.ends()), "It is so."),

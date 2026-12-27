@@ -2,7 +2,7 @@
 //! heard that before.
 //!
 //! [`PaneSizes::laid_out`] after each draw that moved a pane, and at another font or scale; [`PaneSizes::link_began`] with each
-//! new link. What these make new, [`PaneSizes::to_tell`] gives, for `Session::panes`.
+//! new link. What these make new, [`PaneSizes::tells`] gives, for `Session::panes`.
 
 use deckhand_protocol::command::desk::StartSize;
 use deckhand_protocol::frame::Grid;
@@ -44,7 +44,7 @@ impl PaneSizes {
 
     /// All of them, if the core doesn't know them so. Whoever takes this tells it.
     #[must_use = "it counts as told"]
-    pub fn to_tell(&mut self) -> Option<Panes> {
+    pub fn tells(&mut self) -> Option<Panes> {
         if self.now == self.told {
             return None;
         }
@@ -58,7 +58,7 @@ impl PaneSizes {
     pub fn starts_in(&mut self, pane: Option<PaneId>) -> (Option<Panes>, StartSize) {
         let its = self.now.panes.iter().find(|it| Some(it.pane) == pane);
         let size = its.map_or(StartSize::NotLaidOut, |it| StartSize::Pane(it.grid));
-        (self.to_tell(), size)
+        (self.tells(), size)
     }
 }
 
@@ -152,7 +152,7 @@ mod tests {
         let (half, all) = (screen.fits(2), screen.all(&[1, 2]));
         assert!(half.cols < whole.cols && screen.fits(1) != half);
         assert_eq!(screen.sizes.starts_in(Some(id(2))), (all, StartSize::Pane(half)), "the sizes go first");
-        assert_eq!(screen.sizes.to_tell(), None);
+        assert_eq!(screen.sizes.tells(), None);
 
         // the first is zoomed: the other is nowhere
         screen.places = [(1, size(px(800.), px(600.)))].into();
@@ -172,14 +172,14 @@ mod tests {
             screen.lays_out(&both);
             let all = screen.all(&[1, 2]);
             assert_ne!(all, before, "{font} at {scale}");
-            assert_eq!(screen.sizes.to_tell(), all, "{font} at {scale}");
+            assert_eq!(screen.sizes.tells(), all, "{font} at {scale}");
             screen.lays_out(&both);
-            assert_eq!(screen.sizes.to_tell(), None, "nothing is another");
+            assert_eq!(screen.sizes.tells(), None, "nothing is another");
             before = all;
         }
         screen.sizes.link_began();
-        assert_eq!(screen.sizes.to_tell(), before);
-        assert_eq!(screen.sizes.to_tell(), None);
+        assert_eq!(screen.sizes.tells(), before);
+        assert_eq!(screen.sizes.tells(), None);
     }
 
     #[test]
@@ -187,7 +187,7 @@ mod tests {
         let mut screen = Screen::new();
         screen.places = [(1, size(px(1e6), px(1e6))), (2, size(px(20.), px(20.)))].into();
         screen.lays_out(&two());
-        let told = screen.sizes.to_tell().unwrap().panes;
+        let told = screen.sizes.tells().unwrap().panes;
         assert_eq!(told.iter().map(|it| (it.pane, it.grid.cols, it.grid.rows)).collect::<Vec<_>>(), [(id(1), 2000, 1000)]);
         assert_eq!(screen.sizes.starts_in(Some(id(2))).1, StartSize::NotLaidOut);
     }

@@ -785,12 +785,12 @@ impl Work for LookNativeRemove {
             if under_link {
                 continue;
             }
-            real_writable_roots.push(found_root.real.clone());
+            real_writable_roots.push((root.clone(), found_root.real.clone()));
             if self.target.folder().as_ref() == Some(root) || self.target.folder().as_ref() == Some(&found_root.real) {
-                matched_root = Some(found_root.real);
+                matched_root = Some((root.clone(), found_root.real));
             }
         }
-        let Some(real_parent) = matched_root else {
+        let Some((configured_parent, real_parent)) = matched_root else {
             return Err(Refusal::new(ErrorCode::WrongKind, "That path isn't a removable native skill in a writable harness folder."));
         };
 
@@ -819,10 +819,13 @@ impl Work for LookNativeRemove {
         };
         let mut parts = vec![(found.real.clone(), image)];
         let mut notify = vec![real_parent];
+        if !notify.contains(&configured_parent) {
+            notify.push(configured_parent);
+        }
 
         // If removing a real directory with `links_too`, also remove alias symlinks in writable native roots.
         if self.links_too && is.kind == Kind::Folder {
-            for root in &real_writable_roots {
+            for (configured_root, root) in &real_writable_roots {
                 let Ok(list) = files.list(root, &ListReach { entries: 1_000, depth: 0, enters: &|_| false }) else { continue };
                 for entry in list.entries.iter().filter(|e| e.is.kind == Kind::Link) {
                     let Some(alias) = entry.way.from(root) else { continue };
@@ -839,6 +842,9 @@ impl Work for LookNativeRemove {
                         parts.push((alias_seen.at, alias_seen.image));
                         if !notify.contains(root) {
                             notify.push(root.clone());
+                        }
+                        if !notify.contains(configured_root) {
+                            notify.push(configured_root.clone());
                         }
                     }
                 }

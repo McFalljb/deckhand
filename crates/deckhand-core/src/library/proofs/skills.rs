@@ -185,6 +185,24 @@ fn skill_edit_refreshes_view_through_linked_main() {
 }
 
 #[test]
+fn skill_native_remove_refreshes_view_through_linked_home() {
+    let (mut desk, _) = a_desk();
+    let disk = files(&desk);
+    disk.rename(HOME, "/real/home");
+    disk.link(HOME, "/real/home");
+    disk.put("/real/home/.claude/skills/ext/SKILL.md", a_skill("ext", ""));
+    disk.link("/real/home/.codex/skills/ext", "/real/home/.claude/skills/ext");
+    let mut window = desk.window();
+    desk.watch(&mut window, &[ViewName::Library]);
+    reads(&mut desk);
+    assert!(view(&mut desk, &mut window).native.iter().any(|s| s.name.as_str() == "ext"), "native skill visible before remove");
+    let dir = format!("{HOME}/.claude/skills/ext");
+    run(&mut desk, &mut window, SkillRemove { skill: skill_id("ext"), native: Some(FileArg::new(dir).unwrap()), version: None, links_too: Some(true) }).unwrap();
+    reads(&mut desk);
+    assert!(!view(&mut desk, &mut window).native.iter().any(|s| s.name.as_str() == "ext"), "removed native skill and alias must disappear immediately under linked HOME");
+}
+
+#[test]
 fn skill_truncated_scan_preserves_unseen_trust() {
     let (mut desk, _) = a_desk();
     let mut window = desk.window();

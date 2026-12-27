@@ -125,7 +125,7 @@ deckhand agent start <harness> [<prompt>] [FLAGS]
 Start an agent: a child of yours, a tab, or a session of its own.
 What `deckhand agent start` starts knows nothing of your conversation, so its prompt says all it needs and what to answer. Check what it claims before you rely on it.
 
-  <harness>        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.
+  <harness>        `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Needed.
   <prompt>         What it is to do, with all it has to know. A `child` has to have one. `-` reads it from the input. Without it: one in a tab waits for a message.
   --place TEXT     `child`: yours, beside your work. `tab`: a tab of its own. `session`: a session of its own. Without it: `child`.
   --reason TEXT    Why the user should see a tab. Only with `--place` `tab`, else refused. Without it: a `tab` is refused.
@@ -199,7 +199,7 @@ deckhand agent restart [<agent>] [FLAGS]
 Start agents again on the same conversation.
 
   <agent>         An agent: its id, like `agt_5`, its tab, `parent` or `atlas`.
-  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed with `--changed` or `--all`, else refused.
+  --harness TEXT  `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Needed with `--changed` or `--all`, else refused.
   --changed TEXT  The harness's agents that started before a change of: the `files` they read at their start, the harness's `version`, Deckhand's own `integration` in it, its `extensions`, or its `tools`.
   --all           All of the harness's agents.
                   One of these is needed: `<agent>`, or a `--harness` with `--changed` or `--all`.
@@ -216,7 +216,7 @@ deckhand agent reload [<agent>] [FLAGS]
 Have agents read their changed settings, once they are idle.
 
   <agent>         An agent: its id, like `agt_5`, its tab, `parent` or `atlas`.
-  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed with `--changed` or `--all`, else refused.
+  --harness TEXT  `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Needed with `--changed` or `--all`, else refused.
   --changed TEXT  The harness's agents that started before a change of: the `files` they read at their start, the harness's `version`, Deckhand's own `integration` in it, its `extensions`, or its `tools`.
   --all           All of the harness's agents.
                   One of these is needed: `<agent>`, or a `--harness` with `--changed` or `--all`.
@@ -352,7 +352,7 @@ deckhand agent configure <harness> [FLAGS]
 
 Choose a harness's model, flags or account, everywhere or in one project.
 
-  <harness>        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.
+  <harness>        `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Needed.
   --model TEXT     A model, as its harness names it.
   --thinking TEXT  How much it thinks, as its harness names it.
   --flags TEXT     Flags for its command line, in one text.
@@ -374,7 +374,7 @@ deckhand agent capabilities [<harness>]
 
 Show what each harness can do.
 
-  <harness>  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: every harness.
+  <harness>  `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Without it: every harness.
 
 Example:
   deckhand agent capabilities codex
@@ -1447,7 +1447,7 @@ Search notes, old chats, skills and timelines.
   --timelines       Only entries of timelines. Without it: notes, chats, skills and timelines.
   --project TEXT    A project's id, like `prj_2`. Without it: every project you may see.
   --since TIME      A day or a time, like `2026-12-24`. Without it: however old.
-  --harness TEXT    `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: the chats of every harness.
+  --harness TEXT    `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Without it: the chats of every harness.
   --model TEXT      A model, as its harness names it. Without it: the chats with every model.
   --errors[=false]  Only chats in which a call failed. Without it: all of them.
   --after TEXT      Where to go on: what the last answer ended with. Without it: from the start.
@@ -2617,7 +2617,7 @@ Start a session of a project in one of its checkouts.
 
   <project>       A project's id, like `prj_2`. Needed.
   <path>          The checkout's folder. Needed.
-  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: the one that the project uses.
+  --harness TEXT  `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Without it: the one that the project uses.
 
 Example:
   deckhand worktree session prj_2 ~/code/web-fix --harness claude
@@ -3498,7 +3498,7 @@ deckhand library instructions-set [<text>] [FLAGS]
 
 Change the shared instructions, or a harness's own.
 
-  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`.
+  --harness TEXT  `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings.
   --everyone      What every harness is told.
                   One of these is needed: `--harness`, or `--everyone`.
   <text>          The whole new text. `-` reads it from the input. Without it: it stays as it is.
@@ -3517,7 +3517,7 @@ deckhand library instructions-adopt <source> [FLAGS]
 Take a harness's own instruction file over into Deckhand.
 
   <source>                  The path of the harness's own file or folder. Needed.
-  --harness TEXT            `pi`, `claude`, `codex`, `antigravity` or `copilot`.
+  --harness TEXT            `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings.
   --everyone                What every harness is told.
                             One of these is needed: `--harness`, or `--everyone`.
   --mode TEXT               How a harness's own text goes with the shared one: `inherit`, `append` or `replace`. Without it: it stays as it is.
@@ -3536,7 +3536,7 @@ deckhand library instruction-plan [FLAGS]
 
 Show what each harness would be told in a project.
 
-  --harness TEXT  `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: every harness.
+  --harness TEXT  `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Without it: every harness.
   --project TEXT  A project's id, like `prj_2`. Without it: where there is no project.
 
 Example:
@@ -3550,7 +3550,7 @@ deckhand library instruction-apply [<harness>] [FLAGS]
 
 Write what a harness, or every one, is told in a project where it reads it.
 
-  <harness>       `pi`, `claude`, `codex`, `antigravity` or `copilot`.
+  <harness>       `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings.
   --all           Every harness.
                   One of these is needed: `<harness>`, or `--all`.
   --project TEXT  A project's id, like `prj_2`.
@@ -3571,7 +3571,7 @@ List the tools a project's agents have, and why.
   --project TEXT     A project's id, like `prj_2`. Without it: wherever nothing else was chosen.
   --chats            In chats, which are in no project. Without it: wherever nothing else was chosen.
   --default          Wherever nothing else was chosen. Without it: the same.
-  --harness TEXT     `pi`, `claude`, `codex`, `antigravity` or `copilot`. Without it: every harness.
+  --harness TEXT     `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Without it: every harness.
   --model TEXT       A model, as its harness names it. Without it: every model.
   --kind TEXT        Only this kind, like `skills`. Without it: all kinds.
   --trace TEXT       One tool: how it is in each project, and why. Without it: no tool.
@@ -3623,7 +3623,7 @@ deckhand library prompt-create <harness> <name> [FLAGS]
 
 Create a prompt or slash command.
 
-  <harness>       `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.
+  <harness>       `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Needed.
   <name>          A name. Needed.
   --project TEXT  A project's id, like `prj_2`.
   --everywhere    In every project.
@@ -3642,7 +3642,7 @@ deckhand library template-save <name> <harness> [FLAGS]
 Save a setup template.
 
   <name>           A name. Needed.
-  <harness>        `pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.
+  <harness>        `pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Needed.
   --template TEXT  A setup template's id, starting with `tpl_`. Without it: a new one.
   --model TEXT     A model, as its harness names it. Without it: the harness's own.
   --tools JSON     A list of `{"tool": …, "set": "on", "off" or "inherit"}`. `-` reads it from the input. Without it: no choice about tools.

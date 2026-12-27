@@ -69,10 +69,10 @@ fn server(profile: Profile) -> Value {
 }
 
 /// Whoever gives a line, or calls a tool.
-struct Giving(Reader<'static>);
-const LINE: Giving = Giving(Reader::Line);
-const CALL: Giving = Giving(Reader::Agent(Agent { profile: Profile { harness: Harness::Claude, shell: false }, given: &[], may: &[] }));
-impl Edge for Giving {
+struct Giving<'a>(Reader<'a>);
+const LINE: Giving<'static> = Giving(Reader::Line);
+const CALL: Giving<'static> = Giving(Reader::Agent(Agent { profile: Profile { harness: Harness::Claude, shell: false }, given: &[], may: &[] }));
+impl Edge for Giving<'_> {
     fn reader(&self) -> Reader<'_> {
         self.0
     }
@@ -485,6 +485,7 @@ fn a_page_of_the_help_has_what_it_takes() {
         ("agent", &["a question to you", "wait again"]),
         // What is so when the watch begins is in its answer.
         ("agent watch", &["`already`"]),
+        ("agent start", &["or a name from your list in Settings"]),
     ] {
         for fact in facts {
             assert!(page(words).contains(fact), "{words}: {fact} isn't in:\n{}", page(words));
@@ -745,7 +746,8 @@ fn the_texts_keep_their_sizes() {
         }
     }
     println!("descriptions of all skills, by harness: {described:?}");
-    assert!(skills == 11 && described["pi"] <= 3 << 10 && described["claude"] <= 700, "{skills} skills, {described:?}");
+    let non_pi_ok = Harness::ALL.iter().filter(|h| **h != Harness::Pi).all(|h| described.get(h.name()).is_some_and(|n| *n <= 700));
+    assert!(skills == 12 && described["pi"] <= 3 << 10 && non_pi_ok, "{skills} skills, {described:?}");
     for (group, text) in GUIDES {
         let page = help(&[group.to_string()], |_| true).unwrap();
         println!("deckhand help {group}: {} bytes, with a guide of {} lines", page.len(), text.lines().count());
@@ -757,16 +759,64 @@ fn the_texts_keep_their_sizes() {
 #[test]
 fn one_skill_is_for_everybody() {
     let pages = pages();
-    let bodies: BTreeSet<_> = [Harness::Pi, Harness::Claude, Harness::Codex, Harness::Antigravity, Harness::Copilot]
-        .map(|harness| pages[&format!("{}/skills/deckhand/SKILL.md", harness.name())].split_once("\n---\n").unwrap().1.to_string())
-        .into();
+    let bodies: BTreeSet<_> = Harness::ALL.iter().map(|harness| pages[&format!("{}/skills/deckhand/SKILL.md", harness.name())].split_once("\n---\n").unwrap().1.to_string()).collect();
     assert_eq!(bodies.len(), 1);
     let body = bodies.first().unwrap();
     let (lines, calls) = shown(body);
     assert!(calls.is_empty() && lines.iter().all(|line| typed(line).unwrap().name() == Help), "{lines:?}");
-    assert!(!Tool::all().iter().any(|tool| body.contains(&format!("`{}`", tool.name())) || tool.name().contains('_') && body.contains(&tool.name())));
+    assert!(!body.contains("mcp__") && !Tool::all().iter().any(|tool| body.contains(&format!("`{}`", tool.name())) || tool.name().contains('_') && body.contains(&tool.name())));
     // Every guide there is can be found from it.
     assert!(GUIDES.iter().all(|(group, _)| body.contains(&format!("`deckhand help {group}`"))), "{body}");
+}
+
+/// A harness with no known tool prefix gets CLI commands in role examples, never a guessed prefix.
+#[test]
+fn other_harness_uses_cli_commands_and_never_guesses_a_prefix() {
+    let every: Vec<_> = catalogue::commands().map(|(command, _)| command).collect();
+    let start_schema = schema(Tool::Command(AgentStart)).read::<Value>().unwrap();
+    assert!(start_schema["properties"]["harness"]["description"].as_str().unwrap().contains("or a name from your list in Settings"));
+    for harness in [Harness::Other, Harness::Antigravity, Harness::Copilot] {
+        for shell in [true, false] {
+            let profile = Profile { harness, shell };
+            let given = profile.tools();
+            let agent = Agent { profile, given: &given, may: &every };
+            let edge = Giving(Reader::Agent(agent));
+            for role in templates::roles() {
+                let expected: Vec<_> = shown(&always(role)).1.into_iter().map(|(tool, given)| tools::call(tool, given, &CALL).unwrap().command.unwrap()).collect();
+                let text = templates::told_always(role, agent);
+                assert!(!text.contains("mcp__"), "{harness:?} {role}:\n{text}");
+                let (lines, calls) = shown(&text);
+                assert!(
+                    calls.is_empty()
+                        && lines.iter().any(|line| line.starts_with("deckhand agent send ") && line.contains("--expects-reply"))
+                        && lines.iter().any(|line| line.starts_with("deckhand wait ")),
+                    "{harness:?} {role}:\n{text}"
+                );
+                let actual: Vec<_> = lines
+                    .iter()
+                    .map(|line| {
+                        let called = if shell {
+                            let words = given::split(line).unwrap();
+                            let (Named::Command(cmd), rest) = given::found(&words).unwrap() else { panic!("{line}") };
+                            given::called(cmd, &rest, &LINE).unwrap()
+                        } else {
+                            let tool = if text.contains(&format!("Deckhand's tool `deckhand_read` with `{line}`")) {
+                                Tool::Read
+                            } else {
+                                assert!(text.contains(&format!("Deckhand's tool `deckhand_run` with `{line}`")), "{harness:?} {role}: {line} not wrapped:\n{text}");
+                                Tool::Run
+                            };
+                            tools::line(tool, line, None, &edge).unwrap()
+                        };
+                        assert!(!called.line.help, "{harness:?} {role}: {line} parsed as help");
+                        called.command.unwrap()
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "{harness:?} {role} (shell={shell}):\n{text}");
+                hold(agent, &[text], &format!("{harness:?} {role}"));
+            }
+        }
+    }
 }
 
 /// A role is told the same in Pi and in Claude, but for what names a tool that Claude's own helpers haven't got.
@@ -899,7 +949,13 @@ fn no_text_has_a_name_of_v1() {
         "deckhand.reviewer",
     ]);
     let all = made();
-    assert!(["commands.md", "pi.gen.ts", "schemas.json", "mcp/claude.json", "mcp/codex-no-shell.json", "claude/agents/worker.md"].iter().all(|name| all.contains_key(*name)), "{:?}", all.keys());
+    assert!(
+        ["commands.md", "pi.gen.ts", "schemas.json", "mcp/claude.json", "mcp/codex-no-shell.json", "claude/agents/worker.md", "other/skills/deckhand/SKILL.md"]
+            .iter()
+            .all(|name| all.contains_key(*name)),
+        "{:?}",
+        all.keys()
+    );
     for (name, page) in all {
         let found: Vec<_> = gone.iter().filter(|gone| page.to_lowercase().contains(**gone)).collect();
         assert!(found.is_empty(), "{name} has {found:?}");

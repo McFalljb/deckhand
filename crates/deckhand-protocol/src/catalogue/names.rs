@@ -6,7 +6,7 @@
 //! | `{agent.start}` | a command, or a tool | `deckhand agent start` | the tool, or the line and the tool that takes it |
 //! | `{--timeout_ms}` | an argument of what the text is about | `--timeout-ms`, or `<tab>` if it goes by its place | `timeout_ms` |
 //! | `{deckhand browser.read tab_7}` | a whole line that works | as it is typed | the same |
-//! | `{agent.stop {"agent": "agt_5"}}` | a call of a tool that works | | `agent_stop({"agent": "agt_5"})` |
+//! | `{agent.stop {"agent": "agt_5"}}` | a call of a tool that works | | `agent_stop({"agent": "agt_5"})`, or the line if no prefix is known |
 //! | `{{task}}` | no reference: `{task}` | | |
 //!
 //! **What a thing is said to be names only the thing itself:** `about`, and the texts of its arguments. Whoever has it can
@@ -19,7 +19,7 @@
 //! in the same way, down to the examples and the headings.
 
 use super::{
-    Arg, Own,
+    Arg, Many, Own, Takes,
     given::Named,
     tools::{Agent, Tool},
 };
@@ -284,6 +284,71 @@ pub fn line(named: Named, rest: &str) -> String {
     format!("deckhand {}{}{rest}", named.words(), if rest.is_empty() { "" } else { " " })
 }
 
+/// A tool call written as a command line, for a harness whose tool prefix isn't known.
+fn call_as_line(command: CommandName, given: &str) -> Option<String> {
+    let args = command.entry()?.args;
+    let given: serde_json::Map<String, serde_json::Value> = serde_json::from_str(given).ok()?;
+    if given.keys().any(|name| !args.iter().any(|arg| arg.name == name)) {
+        return None;
+    }
+    let (mut places, mut flags, mut in_place) = (vec![], vec![], true);
+    for arg in args {
+        let Some(value) = given.get(arg.name).filter(|value| !value.is_null()) else {
+            in_place &= !arg.by_place;
+            continue;
+        };
+        let words = value_words(arg, value)?;
+        // (`-h` alone on a command line asks for help in `given::line`, so pass it by flag name)
+        if arg.by_place && in_place && !words.iter().any(|word| word.starts_with("--") || word == "-h") {
+            places.extend(words.iter().map(|word| for_shell(word)));
+        } else {
+            flags.extend(words.iter().map(|word| match arg.takes {
+                Takes::Truth | Takes::Mark(_) if value == &serde_json::Value::Bool(true) => format!("--{}", arg.name.replace('_', "-")),
+                _ => flag(arg.name, word),
+            }));
+        }
+    }
+    let rest = [places, flags].concat().join(" ");
+    Some(format!("`{}`", line(Named::Command(command), &rest)))
+}
+
+fn value_words(arg: &Arg, value: &serde_json::Value) -> Option<Vec<String>> {
+    use serde_json::Value;
+    let plain = |one: &Value| one.as_str().map(String::from).unwrap_or_else(|| one.to_string());
+    let words = if arg.takes == Takes::Json {
+        vec![value.to_string()]
+    } else {
+        match (value, arg.many) {
+            (Value::String(text), _) => vec![text.clone()],
+            (Value::Bool(truth), _) => vec![truth.to_string()],
+            (Value::Number(number), _) => vec![number.to_string()],
+            (Value::Array(several), Many::Again) if !several.is_empty() => several.iter().map(plain).collect(),
+            (Value::Array(several), Many::Commas) if !several.is_empty() => {
+                let items: Vec<_> = several.iter().map(plain).collect();
+                if items.iter().any(|item| item.contains(',')) {
+                    return None;
+                }
+                vec![items.join(",")]
+            }
+            _ => return None,
+        }
+    };
+    if matches!(arg.takes, Takes::Long | Takes::Json) && words.iter().any(|word| word == "-") {
+        return None;
+    }
+    Some(words)
+}
+
+fn flag(name: &str, value: &str) -> String {
+    let flag = format!("--{}", name.replace('_', "-"));
+    if value.starts_with('-') || ["true", "false"].iter().any(|truth| value.eq_ignore_ascii_case(truth)) { for_shell(&format!("{flag}={value}")) } else { format!("{flag} {}", for_shell(value)) }
+}
+
+fn for_shell(word: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_-./:=@%+,#".contains(&b);
+    if !word.is_empty() && !word.starts_with(['#', '=']) && word.bytes().all(plain) { word.into() } else { format!("'{}'", word.replace('\'', r"'\''")) }
+}
+
 impl Reader<'_> {
     /// How this reader is told of what a sentence names. `None` for what they haven't got: then the sentence isn't for them.
     /// `args`: those of what the text is about.
@@ -293,11 +358,18 @@ impl Reader<'_> {
             (Names::Named(named), Self::Line) => Some(format!("`{}`", line(named, ""))),
             (Names::Line(named, rest), Self::Line) => Some(format!("`{}`", line(named, rest))),
             (Names::Tool(_) | Names::Call(..), Self::Line) => None,
-            // (no call can be written for a harness if nobody knows yet what it calls the tool)
-            (Names::Call(tool, given), Self::Agent(agent)) => {
-                let prefix = agent.profile.harness.prefix()?;
-                agent.given.contains(&tool).then(|| format!("`{prefix}{}({given})`", tool.name()))
-            }
+            // (a call can't name a tool by a prefix nobody knows yet; give the CLI command instead)
+            (Names::Call(tool, given), Self::Agent(agent)) => match agent.profile.harness.prefix() {
+                Some(prefix) => agent.given.contains(&tool).then(|| format!("`{prefix}{}({given})`", tool.name())),
+                None => {
+                    let Tool::Command(command) = tool else { return None };
+                    if !agent.may.contains(&command) {
+                        return None;
+                    }
+                    let line = call_as_line(command, given)?;
+                    agent.runs(command, &line)
+                }
+            },
             (Names::Named(named), Self::Agent(agent)) => agent.says_line(named, ""),
             (Names::Line(named, rest), Self::Agent(agent)) => agent.says_line(named, rest),
             (Names::Tool(tool), Self::Agent(agent)) => agent.shows(tool),
@@ -374,11 +446,38 @@ mod tests {
         for text in [r#"{agent.stop {"agent": }"#, r#"{agent.stop {"agent": 1} }"#, "{deckhand app.call 'a}"] {
             assert_eq!(pieces(text), [Piece::Text(text)], "{text}");
         }
-        let (given, may) = ([stop], []);
-        let says = |harness, given| Reader::Agent(Agent { profile: Profile { harness, shell: true }, given, may: &may }).says(Names::Call(stop, r#"{"agent": "agt_5"}"#), &[]);
-        assert_eq!(says(Harness::Pi, &given[..]).unwrap(), r#"`agent_stop({"agent": "agt_5"})`"#);
-        assert_eq!(says(Harness::Claude, &given[..]).unwrap(), r#"`mcp__plugin_deckhand_deckhand__agent_stop({"agent": "agt_5"})`"#);
-        assert_eq!((says(Harness::Pi, &[]), says(Harness::Other, &given[..])), (None, None));
+        let (given, may) = ([stop], [CommandName::AgentStop]);
+        let says = |profile, given, may, call| Reader::Agent(Agent { profile, given, may }).says(call, &[]);
+        let stop_call = Names::Call(stop, r#"{"agent": "agt_5"}"#);
+        let with_shell = |harness| Profile { harness, shell: true };
+        assert_eq!(says(with_shell(Harness::Pi), &given[..], &[], stop_call).unwrap(), r#"`agent_stop({"agent": "agt_5"})`"#);
+        assert_eq!(says(with_shell(Harness::Claude), &given[..], &[], stop_call).unwrap(), r#"`mcp__plugin_deckhand_deckhand__agent_stop({"agent": "agt_5"})`"#);
+        assert_eq!((says(with_shell(Harness::Pi), &[], &may, stop_call), says(with_shell(Harness::Other), &given[..], &[], stop_call)), (None, None));
+        // Unknown-prefix harnesses emit CLI commands rather than guessing a tool prefix.
+        for harness in [Harness::Other, Harness::Antigravity, Harness::Copilot] {
+            assert_eq!(says(with_shell(harness), &given[..], &may, stop_call).as_deref(), Some("`deckhand agent stop agt_5`"));
+            assert_eq!(says(with_shell(harness), &[], &may, Names::Call(Tool::Local(Local::BgControl), r#"{"action": "list"}"#)), None);
+        }
+        let no_shell = Profile { harness: Harness::Other, shell: false };
+        let wait_call = Names::Call(Tool::Command(CommandName::Wait), r#"{"mail": ["mail_3", "mail_4"]}"#);
+        let shell_call = Names::Call(Tool::Command(CommandName::ShellOpen), r#"{"session": "ses_3"}"#);
+        assert_eq!(says(no_shell, &[Tool::Run], &may, stop_call).as_deref(), Some("Deckhand's tool `deckhand_run` with `deckhand agent stop agt_5`"));
+        assert_eq!(says(no_shell, &[Tool::Read], &[CommandName::Wait], wait_call).as_deref(), Some("Deckhand's tool `deckhand_read` with `deckhand wait --mail mail_3,mail_4`"));
+        assert_eq!(says(no_shell, &[Tool::Read, Tool::Run], &[CommandName::ShellOpen], shell_call), None);
+        assert_eq!(says(no_shell, &[], &may, stop_call), None);
+        let edge = crate::catalogue::given::Nowhere(Reader::Line);
+        for (cmd, json) in
+            [(CommandName::AgentSend, r#"{"agent": "parent", "text": "<ask 'user'>", "wake": true, "expects_reply": false, "expires_ms": 1800000}"#), (CommandName::AskUser, r#"{"question": "-h"}"#)]
+        {
+            let allowed = [cmd];
+            let emitted = Reader::Agent(Agent { profile: with_shell(Harness::Other), given: &[], may: &allowed }).says(Names::Call(Tool::Command(cmd), json), &[]).unwrap();
+            let raw = emitted.strip_prefix('`').and_then(|s| s.strip_suffix('`')).unwrap();
+            let typed = crate::catalogue::given::split(raw).unwrap();
+            let (Named::Command(parsed), rest) = crate::catalogue::given::find(&typed).unwrap() else { panic!("{raw}") };
+            let called = crate::catalogue::given::called(parsed, rest, &edge).unwrap();
+            let from_json = crate::catalogue::given::command(cmd, serde_json::from_str(json).unwrap(), &edge).unwrap();
+            assert_eq!((called.line.help, called.command), (false, Some(from_json)), "{raw}");
+        }
         let bare = |reference| Names::read(reference).unwrap().bare();
         assert_eq!([r#"agent.stop {"agent": "agt_5"}"#, "deckhand agent.stop agt_5"].map(bare), [bare("agent.stop"); 2]);
         assert_eq!(bare(r#"bg_control {"action": "list"}"#), bare("bg_control"));

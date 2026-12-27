@@ -977,11 +977,17 @@ class CleanTests(unittest.TestCase):
     def test_redacts_quoted_cookies_and_split_header_or_env_names(self) -> None:
         """Quoted Cookie values and split header/env names across all break forms must be redacted & refused."""
         for brk in ("\n", "\r\n", "\r", "\\\n"):
-            # Whole-quoted cookie, JSON cookie, and key="quoted" cookie across every break form.
+            # Whole-quoted cookie, JSON cookie, escaped-JSON cookie, truncated quoted cookie,
+            # closing-quote-on-next-line cookie, and key="quoted" cookie across every break form.
             for raw in (
                 _join("Cook", "ie: ", '"sid=cookie_head', brk, 'cookie_tail"\n'),
+                _join("Cook", "ie: ", '"sid=cookie_head', brk, 'cookie_tail', brk, '"\n'),
+                _join("Cook", "ie: ", '"sid=cookie_head', brk, 'cookie_tail\n'),
                 _join('{"Cook', 'ie": ', '"sid=cookie_head', brk, 'cookie_tail"}\n'),
+                _join('{\\"Cook', 'ie\\": ', '\\"sid=cookie_head', brk, 'cookie_tail\\"}\n'),
+                _join("Cook", "ie: ", 'sid=\\"cookie_head', brk, 'cookie_tail\\"\n'),
                 _join("Cook", "ie: ", 'sid="cookie_head', brk, 'cookie_tail"\n'),
+                _join("Cook", "ie: ", 'sid="cookie_head', brk, 'cookie_tail\n'),
                 _join("Cook", "ie: ", "'sid=cookie_head", brk, "cookie_tail'\n"),
             ):
                 cleaned, count = clean.sanitize_text(raw)
@@ -996,19 +1002,21 @@ class CleanTests(unittest.TestCase):
                 self.assertNotIn("cookie_head", kept)
                 self.assertNotIn("cookie_tail", kept)
 
-        # Split header and environment variable names across LF, CRLF, and CR (with preceding context lines).
+        # Split header and environment variable names across LF, CRLF, and CR
+        # (including timestamps like [12:34] and 4+-line splits).
         for brk in ("\n", "\r\n", "\r"):
             for raw, needle in (
                 (_join("before\nAuth", brk, "orization: Bear", "er ", "hdr_tok_head", brk, "hdr_tok_tail\n\nstatus: done\n"), "hdr_tok_tail"),
+                (_join("before\nAu", brk, "th", brk, "or", brk, "iza", brk, "tion: Bear", "er ", "hdr4_head", brk, "hdr4_tail\n\nstatus: done\n"), "hdr4_tail"),
                 (_join("before\nX-Api-", brk, "Key: ", "xkey_split_head", brk, "xkey_split_tail\n\nstatus: done\n"), "xkey_split_tail"),
-                (_join("before\nAPI_", brk, "KEY=", "env_split_head", brk, "env_split_tail\n\nstatus: done\n"), "env_split_tail"),
+                (_join("[12:34] API_", brk, "KEY=", "ts_split_head", brk, "ts_split_tail\n\nstatus: done\n"), "ts_split_tail"),
+                (_join("2026-12-27 12:34:56 A", brk, "P", brk, "I_", brk, "KEY=", "ts4_split_head", brk, "ts4_split_tail\n\nstatus: done\n"), "ts4_split_tail"),
                 (_join("before\nDECKHAND_", brk, "TOKEN=", "dh_split_head", brk, "dh_split_tail\n\nstatus: done\n"), "dh_split_tail"),
                 (_join("before\nCook", brk, "ie: sid=", "ck_split_head", brk, "ck_split_tail\n\nstatus: done\n"), "ck_split_tail"),
             ):
                 cleaned, count = clean.sanitize_text(raw)
                 self.assertGreaterEqual(count, 1, f"missed split name ({brk!r}): {raw!r}")
                 self.assertNotIn(needle, cleaned, f"leaked {needle} ({brk!r}): {cleaned!r}")
-                self.assertIn("before\n", cleaned)
                 self.assertIn("status: done\n", cleaned)
                 self.assertNotEqual(clean.verify_clean(raw), [], f"verifier missed split name ({brk!r}): {raw!r}")
                 self.assertEqual(clean.verify_clean(cleaned, raw_text=raw), [])

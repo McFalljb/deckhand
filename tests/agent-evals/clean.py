@@ -211,7 +211,7 @@ def _scan_candidate_value(
     while i < n:
         ch = norm_text[i]
         if stop_char is not None and ch == stop_char:
-            break
+            return "".join(chars), i
         if ch in ("\n", "\t"):
             if stop_char is not None:
                 # Inside an explicitly delimited value (quotes or URL user:pass@), do not span blank lines.
@@ -263,23 +263,33 @@ def _join_split_anchor_names(norm: _Normalized) -> _Normalized:
             and s[i - 1] in _ANCHOR_NAME_CHAR
             and s[i + 1] in _ANCHOR_NAME_CHAR
         ):
-            # Reject if this segment already contains `:` or `=` (we are inside a value, not a key name).
+            # Reject if this segment already contains an unbracketed key/value separator (`=` or `:<ws|quote>`),
+            # while allowing timestamps like `[12:34]` or `12:34:56` before the key name.
             b = i - 1
-            while b >= 0 and s[b] not in ("\n", ",", "{", ";", "("):
-                if s[b] in (":", "="):
+            ident_before = 0
+            while b >= 0 and s[b] in _ANCHOR_NAME_CHAR:
+                ident_before += 1
+                b -= 1
+            has_prev_sep = False
+            while b >= 0 and s[b] not in ("\n", ",", "{", ";", "(", "]"):
+                if s[b] == "=":
+                    has_prev_sep = True
+                    break
+                if s[b] == ":" and b + 1 < n and s[b + 1] in (" ", "\t", '"', "'"):
+                    has_prev_sep = True
                     break
                 b -= 1
-            no_prev_sep = b < 0 or s[b] not in (":", "=")
 
             # Require the remainder on the next line to be an identifier immediately followed by `:` or `=`.
             f = i + 1
             while f < n and s[f] in _ANCHOR_NAME_CHAR:
                 f += 1
-            while f < n and s[f] in (" ", "\t", '"', "'"):
+            ident_after = f - (i + 1)
+            while f < n and s[f] in (" ", "\t", '"', "'", "\\"):
                 f += 1
             leads_to_sep = f < n and s[f] in (":", "=")
 
-            if no_prev_sep and leads_to_sep:
+            if not has_prev_sep and leads_to_sep and ident_before + ident_after <= 64:
                 changed = True
                 i += 1
                 continue
@@ -292,53 +302,96 @@ def _join_split_anchor_names(norm: _Normalized) -> _Normalized:
     return _Normalized("".join(out_chars), out_starts, out_ends)
 
 
+def _scan_quoted_body(
+    norm_text: str,
+    start: int,
+    quote: str,
+    *,
+    escaped: bool = False,
+    allow_single_space: bool = True,
+) -> tuple[str, int, bool]:
+    """Scan inside a quoted or escaped-quoted span across soft breaks, stopping on blank lines."""
+    n = len(norm_text)
+    i = start
+    chars: list[str] = []
+    last_end = start
+    while i < n:
+        if escaped and norm_text[i] == "\\" and i + 1 < n and norm_text[i + 1] == quote:
+            return "".join(chars), i, True
+        ch = norm_text[i]
+        if not escaped and ch == quote:
+            return "".join(chars), i, True
+        if ch in ("\n", "\t"):
+            if ch == "\n" and i + 1 < n and norm_text[i + 1] == "\n":
+                break
+            i += 1
+            continue
+        if ch == " ":
+            if allow_single_space or (chars and chars[-1] == ";"):
+                chars.append(ch)
+                i += 1
+                last_end = i
+                continue
+            break
+        chars.append(ch)
+        i += 1
+        last_end = i
+    return "".join(chars), last_end, False
+
+
 def _scan_cookie_value(
     norm_text: str,
     start: int,
     char_re: re.Pattern[str],
 ) -> tuple[str, int, int]:
-    """Scan a Cookie header/field value, supporting whole-quoted and key=\"quoted\" values across soft breaks."""
+    """Scan a Cookie header/field value, supporting whole-quoted, escaped-quoted, truncated, and key=\"quoted\" pairs."""
     n = len(norm_text)
-    if start < n and norm_text[start] in ('"', "'"):
-        quote = norm_text[start]
-        val_start = start + 1
-        val, val_end = _scan_candidate_value(
-            norm_text, val_start, _ANY_CHAR_RE, stop_char=quote, allow_single_space=True
-        )
-        if val_end < n and norm_text[val_end] == quote:
+    if start < n:
+        if norm_text[start] == "\\" and start + 1 < n and norm_text[start + 1] in ('"', "'"):
+            quote = norm_text[start + 1]
+            val_start = start + 2
+            val, val_end, closed = _scan_quoted_body(norm_text, val_start, quote, escaped=True, allow_single_space=True)
+            if closed:
+                return val, val_start, val_end
+            val, val_end, _ = _scan_quoted_body(norm_text, val_start, quote, escaped=True, allow_single_space=False)
             return val, val_start, val_end
-        return "", val_start, val_start
+        if norm_text[start] in ('"', "'"):
+            quote = norm_text[start]
+            val_start = start + 1
+            val, val_end, closed = _scan_quoted_body(norm_text, val_start, quote, escaped=False, allow_single_space=True)
+            if closed:
+                return val, val_start, val_end
+            # Truncated quoted cookie without closing quote: fail closed on cookie tokens (no arbitrary prose).
+            val, val_end, _ = _scan_quoted_body(norm_text, val_start, quote, escaped=False, allow_single_space=False)
+            return val, val_start, val_end
 
     i = start
     chars: list[str] = []
     last_end = start
     while i < n:
         ch = norm_text[i]
-        if ch in ('"', "'") and chars and chars[-1] == "=":
-            quote = ch
-            chars.append(quote)
-            i += 1
+        if chars and chars[-1] == "=" and (
+            ch in ('"', "'")
+            or (ch == "\\" and i + 1 < n and norm_text[i + 1] in ('"', "'"))
+        ):
+            escaped = ch == "\\"
+            quote = norm_text[i + 1] if escaped else ch
+            opener_len = 2 if escaped else 1
+            chars.append(norm_text[i : i + opener_len])
+            i += opener_len
             last_end = i
-            closed = False
-            while i < n:
-                qc = norm_text[i]
-                if qc == quote:
-                    chars.append(quote)
-                    i += 1
-                    last_end = i
-                    closed = True
-                    break
-                if qc in ("\n", "\t"):
-                    if qc == "\n" and i + 1 < n and norm_text[i + 1] == "\n":
-                        break
-                    i += 1
-                    continue
-                chars.append(qc)
-                i += 1
+            inner, inner_end, closed = _scan_quoted_body(norm_text, i, quote, escaped=escaped, allow_single_space=True)
+            chars.append(inner)
+            if closed:
+                chars.append(norm_text[inner_end : inner_end + opener_len])
+                i = inner_end + opener_len
                 last_end = i
-            if not closed:
-                break
-            continue
+                continue
+            # Truncated key="... value: keep fail-closed scan up to inner_end (without prose spaces).
+            inner2, inner_end2, _ = _scan_quoted_body(norm_text, i, quote, escaped=escaped, allow_single_space=False)
+            chars[-1] = inner2
+            last_end = inner_end2
+            break
         if ch in ("\n", "\t"):
             if _is_soft_break(norm_text, i):
                 nxt = i + 1
@@ -419,7 +472,7 @@ _ANY_CHAR_RE = re.compile(r".")
 # Contextual anchor rules: (kind, anchor_re, char_re, min_len).
 _CONTEXT_ANCHORS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...] = (
     ("auth_header", re.compile(r"(?i)\b(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?"), _BARE_VAL_CHAR_RE, 6),
-    ("cookie", re.compile(r"(?i)\bcookie[\"']?\s*:\s*"), _COOKIE_CHAR_RE, 6),
+    ("cookie", re.compile(r"(?i)\bcookie\\?[\"']?\s*:\s*"), _COOKIE_CHAR_RE, 6),
     ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:"), _URL_PASS_CHAR_RE, 3),
     ("url_query", re.compile(r"(?i)[?&](?:[a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*)="), _URL_QUERY_CHAR_RE, 4),
     ("kv_quoted", re.compile(rf"(?i)\b{_SECRET_NAME}[\"']?\s*[:=]\s*([\"'])"), _ANY_CHAR_RE, 4),
@@ -501,14 +554,15 @@ def _scan_contextual_anchors(
     norm: _Normalized,
     anchors: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...],
 ) -> list[tuple[int, int, str]]:
-    """Match contextual anchors in norm and in up to two split-anchor-name views."""
+    """Match contextual anchors in norm and iteratively in split-anchor-name views until convergence."""
     found = _scan_contextual_anchors_view(norm, anchors)
-    joined = _join_split_anchor_names(norm)
-    if joined is not norm:
-        found.extend(_scan_contextual_anchors_view(joined, anchors))
-        joined2 = _join_split_anchor_names(joined)
-        if joined2 is not joined:
-            found.extend(_scan_contextual_anchors_view(joined2, anchors))
+    cur = norm
+    for _ in range(16):
+        nxt = _join_split_anchor_names(cur)
+        if nxt is cur:
+            break
+        found.extend(_scan_contextual_anchors_view(nxt, anchors))
+        cur = nxt
     return found
 
 
@@ -627,7 +681,7 @@ _INDEP_PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
 _INDEP_PEM_RE = re.compile(r"-----BEGIN\s+[A-Z ]*PRIVATE\s+KEY")
 _INDEP_CONTEXT_ANCHORS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], int], ...] = (
     ("auth_header", re.compile(r"(?i)\b(?:authorization|x-[a-z0-9-]*(?:key|token|secret|auth[a-z-]*))\s*:\s*(?:(?:bearer|basic|token)\s+)?"), _BARE_VAL_CHAR_RE, 6),
-    ("cookie", re.compile(r"(?i)\bcookie[\"']?\s*:\s*"), _COOKIE_CHAR_RE, 6),
+    ("cookie", re.compile(r"(?i)\bcookie\\?[\"']?\s*:\s*"), _COOKIE_CHAR_RE, 6),
     ("url_creds", re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^\s/:?#\"'`<>\\,;&]+:"), _URL_PASS_CHAR_RE, 3),
     ("url_query", re.compile(r"(?i)[?&][a-z0-9_.-]*(?:token|key|secret|password|auth)[a-z0-9_.-]*="), _URL_QUERY_CHAR_RE, 4),
     ("kv_quoted", re.compile(rf"(?i)\b{_SECRET_NAME}\s*[\"']?\s*[:=]\s*([\"'])"), _ANY_CHAR_RE, 4),

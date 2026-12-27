@@ -1,8 +1,8 @@
 //! Who sees and changes what is as plan §3.16 C says it, for every kind of row and everybody who can ask; a query with the same sets
 //! finds the same; nobody gets more by having less; and what the user set lasts.
 
-pub mod edges;
-pub mod notes;
+mod edges;
+mod notes;
 mod orders;
 
 use std::{
@@ -1163,3 +1163,14 @@ fn a_worktree_in_the_place_of_a_linked_folder_takes_no_link_along() {
     assert_eq!(is(&desk), (Ok(place("/srv/elsewhere")), Some(place("/w/mono"))));
     assert_eq!(linked(&desk), ["/w/mono/shop", "/srv/other"].map(place).into());
 }
+
+/// Whoever adds a limit names the test that shows what happens when it is full, each package its own.
+/// (`scripts/check-rust-domains.py` wants every one of them named.)
+const _: fn(crate::limits::Which) -> fn() = |of| {
+    use crate::limits::Which as W;
+    match of {
+        W::NOTES_MAX | W::NOTES_OF_ONE_MAX => notes::there_are_so_many_notes_at_most,
+        W::PINNED_CHARS_MAX => notes::all_pinned_notes_of_an_agent_fit_at_its_start,
+        W::NOTES_A_DAY_STRICT | W::NOTES_A_DAY_BALANCED => notes::agents_change_notes_so_many_times_a_day,
+    }
+};

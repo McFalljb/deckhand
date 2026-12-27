@@ -25,7 +25,7 @@ mod index;
 mod links;
 mod note;
 #[cfg(test)]
-pub(crate) mod proofs;
+mod proofs;
 mod scan;
 
 use std::collections::BTreeSet;

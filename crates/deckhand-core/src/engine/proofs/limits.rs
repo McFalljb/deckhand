@@ -16,8 +16,5 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::DOCS_LEFT_BYTES_MAX => crate::docs::proofs::of_the_documents_left_the_first_goes,
         W::COPY_BYTES_MAX | W::COPIES_BYTES_MAX => crate::docs::proofs::disk::what_isnt_kept_says_why_and_holds_the_core_up,
         W::COPY_WAIT => crate::docs::proofs::disk::what_becomes_of_a_copy_says_its_file,
-        W::NOTES_MAX | W::NOTES_OF_ONE_MAX => crate::memory::proofs::notes::there_are_so_many_notes_at_most,
-        W::PINNED_CHARS_MAX => crate::memory::proofs::notes::all_pinned_notes_of_an_agent_fit_at_its_start,
-        W::NOTES_A_DAY_STRICT | W::NOTES_A_DAY_BALANCED => crate::memory::proofs::notes::agents_change_notes_so_many_times_a_day,
     }
 };

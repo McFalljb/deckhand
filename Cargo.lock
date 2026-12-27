@@ -531,6 +531,7 @@ dependencies = [
  "deckhand-holder-wire",
  "deckhand-launch",
  "deckhand-ledger",
+ "deckhand-memory",
  "deckhand-policy",
  "deckhand-protocol",
  "deckhand-release",
@@ -649,6 +650,27 @@ dependencies = [
  "deckhand-protocol",
  "itf",
  "jiff 1.1.1",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "deckhand-memory"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-ledger",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-terminal",
+ "deckhand-workspace",
  "proptest",
  "serde",
  "serde_json",

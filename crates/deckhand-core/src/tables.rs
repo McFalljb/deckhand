@@ -82,7 +82,7 @@ domains! {
     #[cfg(any(test, feature = "sim"))]
     script: Probe [];
     #[cfg(any(test, feature = "sim"))]
-    probe: Owners [Settings Terminals Launches Ledger Activity Memory Harnesses];
+    probe: Owners [Settings Terminals Launches Ledger Activity Harnesses];
 }
 
 macro_rules! views {

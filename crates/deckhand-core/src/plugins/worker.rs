@@ -4,7 +4,7 @@ use super::{Hold, Plugins, Run, current, holds, package, stale};
 use crate::{
     activity,
     engine::{
-        Cx, Handle, Now, Outcome, Step, Unasked,
+        Cx, GivenUp, Handle, Now, Outcome, Step, Unasked,
         io::{Effect, Outside, PluginHost, Pool, Work},
         on,
         tokens::{self, Gets, Good, Token},
@@ -168,9 +168,13 @@ impl Step for Runs {
         let run = self.0;
         let id = &run.plugin;
         cx.model[Plugins].starting.remove(id);
-        let Ok((host, source)) = came else {
-            failed(cx, &run);
-            return Ok(Done {}.into());
+        let (host, source) = match came {
+            Ok(launched) => launched,
+            Err(why) if matches!(why.code(), ErrorCode::NotFound | ErrorCode::BadArguments | ErrorCode::TooLarge | ErrorCode::Stale) => {
+                failed(cx, &run);
+                return Ok(Done {}.into());
+            }
+            Err(why) => return Err(why),
         };
         cx.model[Plugins].retiring.remove(id);
         let spec = cx.model[Plugins].records.get(id).unwrap().approved.as_ref().unwrap().version.manifest.spec.clone();
@@ -190,10 +194,14 @@ impl Step for Runs {
         let settings = HostSettings { socket: HostPath::new(cx.socket()).expect("socket path"), workers: vec![worker] };
         let check = cx.now().mono.after(Duration::from_secs(5));
         cx.model[Plugins].hosts.insert(id.clone(), Active { run: run.clone(), host: host.clone(), credential, check });
-        if cx.begin(on::work(Configure(host, settings)), Ready(run.clone())).is_err() {
-            failed(cx, &run);
-        }
+        cx.begin(on::work(Configure(host, settings)), Ready(run))?;
         Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        let starting = &mut cx.model[Plugins].starting;
+        if starting.get(&self.0.plugin) == Some(&self.0) {
+            starting.remove(&self.0.plugin);
+        }
     }
 }
 #[derive(PartialEq)]
@@ -222,11 +230,16 @@ impl Unasked for Ready {
 impl Step for Ready {
     type Came = ();
     type Reply = Done;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        if came.is_err() {
-            failed(cx, &self.0);
-        }
+    fn go_on(self, _: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
+        came?;
         Ok(Done {}.into())
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        let id = &self.0.plugin;
+        if cx.model[Plugins].hosts.get(id).is_some_and(|host| host.run == self.0) {
+            cx.model[Plugins].hosts.remove(id);
+            holds::retire(cx, id);
+        }
     }
 }
 pub(super) fn command(cx: &mut Cx<'_>, name: CommandName) {

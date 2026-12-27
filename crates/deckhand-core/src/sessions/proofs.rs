@@ -99,7 +99,7 @@ fn writes_nothing<T>(desk: &mut Desk, what: impl FnOnce(&mut Desk) -> T) -> T {
 }
 
 /// The harness supplies a child, not a shell command for a second launcher. Its tab can be the first on the desk.
-fn running_install() -> (Desk, Someone, AgentInstall, TabId, SessionId, ChildKey) {
+pub(crate) fn running_install() -> (Desk, Someone, AgentInstall, TabId, SessionId, ChildKey) {
     let mut desk = Desk::new();
     desk.attaches();
     let mut user = desk.window();

@@ -74,17 +74,20 @@ impl Handle<Plugins> for PluginAction {
         if matches!(cx.caller, Caller::Plugin { .. }) && worker::caller(cx)? != run {
             return Err(stale());
         }
+        if self.session.is_some_and(|s| !sessions::may_see_session(&cx.see(), s)) {
+            return Err(Refusal::new(ErrorCode::NotFound, "No such session."));
+        }
+        let may = &cx.model[Plugins].records.get(&self.plugin).unwrap().approved.as_ref().unwrap().version.manifest.spec.capabilities;
         if self.action.as_str() == "store" && !has(cx.model, &run, &self.action) {
             // A panel without a worker uses its host-stamped plugin and hash, never an argument namespace.
-            if !matches!(cx.caller, Caller::UserHere {})
-                || !cx.model[Plugins].records.get(&self.plugin).unwrap().approved.as_ref().unwrap().version.manifest.spec.capabilities.contains(&PluginCapability::Display)
-            {
+            if !matches!(cx.caller, Caller::UserHere {}) || !may.contains(&PluginCapability::Display) {
                 return Err(stale());
             }
             let query = self.args.ok_or_else(stale)?.read().map_err(|_| bad("Invalid store action."))?;
             store::access(cx, &run, query)?;
         } else {
-            let project = self.session.and_then(|s| sessions::project_of(cx.model, s));
+            let reads = !matches!(cx.caller, Caller::Plugin { .. }) || may.contains(&PluginCapability::ReadState);
+            let project = self.session.filter(|_| reads).and_then(|s| sessions::project_of(cx.model, s));
             dispatch(cx, run, PluginActionEvent { plugin: self.plugin, action: self.action, args: self.args, session: self.session, project })?;
         }
         Ok(Done {}.into())

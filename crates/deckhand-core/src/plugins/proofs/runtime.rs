@@ -9,11 +9,11 @@ use deckhand_files::program::{Captured, End};
 use deckhand_protocol::{
     caller::Caller,
     command::desk::ConfirmAccept,
-    id::{AgentId, AskId, SessionId, TabId},
+    id::{AgentId, AskId, ConversationId, SessionId, TabId},
     json::Json,
     message::{ClientMessage, CoreMessage, EventPlace, EventsSubscribe, Happened},
     number::Count,
-    plugin::{PluginBar, PluginStyle, StoredValue, StyledFile, StyledRow, StyledSession},
+    plugin::{PluginBar, PluginStyle, StoredValue, StyledConversation, StyledFile, StyledRow, StyledSession},
     text::{Line, Text},
     view::{Mark, ViewName},
     which::OneSession,
@@ -31,9 +31,12 @@ fn active() -> (Desk, Someone, Someone, Sha256) {
     active_in(Desk::new())
 }
 fn active_in(desk: Desk) -> (Desk, Someone, Someone, Sha256) {
+    with_worker(desk, &A.replace("'display'", "'display','exec','read_state'"))
+}
+fn with_worker(desk: Desk, manifest: &str) -> (Desk, Someone, Someone, Sha256) {
     let (mut d, mut user, _) = running_in(desk);
     let (fs, root) = disk(&d);
-    fs.put(root.path().join("plugin.toml"), A.replace("'display'", "'display','exec','read_state'"));
+    fs.put(root.path().join("plugin.toml"), manifest);
     fs.put(root.path().join("worker/main.js"), "function check(){} ");
     let hash = reload(&mut d, &mut user).plugins[0].package;
     ask(&mut d, &mut user, approve(hash)).unwrap();
@@ -105,6 +108,29 @@ pub(crate) fn surface_bounds() {
     assert!(shown.styles.iter().all(|s| s.hidden == Some(false)));
 }
 #[test]
+fn style_values_and_clear() {
+    let (mut d, _, mut worker, _) = active();
+    let mut set = style("/file");
+    set.style.icon = Some(line("éééé"));
+    for color in ["accent", "waiting", "error", "muted", "success", "#12abCD"] {
+        set.style.color = Some(line(color));
+        ask(&mut d, &mut worker, set.clone()).unwrap();
+    }
+    let kept = private(&d).shown.styles;
+    assert_eq!((&kept[0].color, &kept[0].icon), (&set.style.color, &set.style.icon));
+    let invalid = ["javascript:alert(1)", "worker", "#12345", "#12345g", "#1234567"].map(|bad| {
+        set.style.color = Some(line(bad));
+        ask(&mut d, &mut worker, set.clone()).err()
+    });
+    set.style.color = None;
+    set.style.icon = Some(line("ééééx"));
+    let long_icon = ask(&mut d, &mut worker, set).err();
+    assert_eq!((invalid, long_icon), ([Some(ErrorCode::BadArguments); 5], Some(ErrorCode::BadArguments)));
+    assert_eq!(private(&d).shown.styles, kept);
+    ask(&mut d, &mut worker, PluginStyleClear { which: all() }).unwrap();
+    assert!(private(&d).shown.styles.is_empty());
+}
+#[test]
 fn owners_never_remove_one_another_and_agents_leave() {
     let (mut d, mut user, mut worker, _) = active();
     level(&mut d, &mut user, Level::Free);
@@ -115,10 +141,10 @@ fn owners_never_remove_one_another_and_agents_leave() {
     let mut b = d.program(crate::engine::testing::for_agent(2));
     let mut script = d.program(for_script());
     d.watch(&mut user, &[ViewName::Desk, ViewName::Plugins]);
-    for (who, name) in [(&mut worker, "worker"), (&mut a, "first"), (&mut b, "second"), (&mut script, "script")] {
+    for (who, name, color) in [(&mut worker, "worker", "accent"), (&mut a, "first", "waiting"), (&mut b, "second", "error"), (&mut script, "script", "muted")] {
         ask(&mut d, who, bar(name)).unwrap();
         let mut s = style("/file");
-        s.style.color = Some(line(name));
+        s.style.color = Some(line(color));
         if name == "worker" {
             s.style.icon = Some(line("star"));
         }
@@ -128,7 +154,7 @@ fn owners_never_remove_one_another_and_agents_leave() {
     let desk = user.views.views().desk.as_ref().unwrap();
     assert_eq!(desk.surfaces.as_ref().unwrap().len(), 3);
     let merged = &desk.styles.as_ref().unwrap()[0];
-    assert_eq!((&merged.icon, &merged.color), (&Some(line("star")), &Some(line("script"))));
+    assert_eq!((&merged.icon, &merged.color), (&Some(line("star")), &Some(line("muted"))));
     assert_eq!(private(&d).shown.bars[0].text.as_str(), "worker");
     let mut another = d.program(for_script());
     ask(&mut d, &mut another, PluginBarRemove { bar: line("note"), on: all() }).unwrap();
@@ -150,6 +176,8 @@ fn hide_is_decided_when_the_row_is_drawn() {
     let mut s = style("/ignored");
     s.style.on = StyledRow::Session(StyledSession { session });
     ask(&mut d, &mut worker, s).unwrap();
+    assert!(ask(&mut d, &mut worker, PluginAllowHideRows { on: true }).is_err());
+    assert!(!d.model()[Plugins].settings().hide);
     for on in [false, true, false] {
         ask(&mut d, &mut user, PluginAllowHideRows { on }).unwrap();
         let see = crate::views::See { model: d.model(), who: &Caller::UserHere {}, client: None };
@@ -228,6 +256,17 @@ fn store_canary_only_in_user_views_and_survives_restart() {
     let mut user = d.window();
     d.watch(&mut user, &[ViewName::Plugins]);
     assert_eq!(user.views.views().plugins.as_ref().unwrap().0[&id()].data.0["secret"], value(canary));
+}
+#[test]
+fn unread_approval_with_saved_data_pauses_plugins() {
+    let (mut d, _, _, _) = active();
+    assert!(d.model()[Plugins].data.get(&id()).unwrap().saved.is_some());
+    assert!(d.there.0.borrow_mut().store.insert(("plugins".into(), "\"sample\"".into()), "{}".into()).is_some());
+    d.restart(Ends::Killed);
+    rests(&mut d);
+    assert!(d.model()[Plugins].settings().paused);
+    assert!(d.model()[Plugins].data.get(&id()).unwrap().saved.is_some());
+    assert!(d.plugin_hosts().is_empty());
 }
 #[test]
 fn switch_snapshots_the_last_write_and_restore_consent_expires() {
@@ -356,6 +395,68 @@ pub(crate) fn strikes() {
     d.later(Duration::from_secs(6));
     assert!(ask(&mut d, &mut user, PluginReport { plugin: Some(id()), ..report(false) }).is_err());
 }
+fn launching() -> Desk {
+    let (mut d, mut user, _) = running();
+    let (fs, root) = disk(&d);
+    fs.put(root.path().join("worker/main.js"), "function check(){} ");
+    let hash = reload(&mut d, &mut user).plugins[0].package;
+    d.asks(&mut user, approve(hash));
+    d.works("Publish");
+    d.later(Duration::ZERO);
+    assert!(d.is_at_work("Launch"));
+    d
+}
+#[test]
+fn disk_full_during_launch_retries_without_a_hold() {
+    let mut d = launching();
+    d.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "full"));
+    d.works("Launch");
+    assert!(d.model().engine.not_saved().is_some());
+    assert!(d.model()[Plugins].starting.get(&id()).is_none());
+    assert!(d.plugin_hosts().is_empty());
+    assert_eq!(private(&d).about.state, PluginState::Running);
+    d.there.0.borrow_mut().trouble = None;
+    d.later(Duration::from_secs(5));
+    rests(&mut d);
+    connected(&mut d);
+}
+fn refuse_job(d: &mut Desk, why: Refusal) {
+    assert_eq!(d.there.0.borrow().jobs.len(), 1);
+    let slot = d.there.0.borrow_mut().jobs.pop_first().unwrap().0;
+    d.turn(crate::engine::io::Event::Done { slot, made: Err(why) });
+}
+#[test]
+fn a_busy_launch_retries_but_a_changed_package_does_not() {
+    let mut d = launching();
+    refuse_job(&mut d, Refusal::new(ErrorCode::Busy, "busy"));
+    assert_eq!(private(&d).about.state, PluginState::Running);
+    d.later(Duration::ZERO);
+    let at = package::copy(d.model().engine.data(), &id(), private(&d).about.package).unwrap();
+    disk(&d).0.put(at.path().join("worker/main.js"), "changed()");
+    d.works("Launch");
+    assert_eq!(private(&d).about.state, PluginState::Broken);
+    assert!(d.plugin_hosts().is_empty());
+}
+#[test]
+fn disk_full_during_configure_retires_the_unconfigured_host() {
+    let mut d = launching();
+    d.works("Launch");
+    assert!(d.is_at_work("Configure"));
+    let host = d.plugin_hosts()[0];
+    let credential = d.model()[Plugins].hosts.get(&id()).unwrap().credential;
+    let full = Refusal::new(ErrorCode::DiskFull, "full");
+    d.there.0.borrow_mut().trouble = Some(full.clone());
+    // The job ends before writing settings, while the disk also refuses the cleanup.
+    refuse_job(&mut d, full);
+    assert!(d.model()[Plugins].hosts.get(&id()).is_none());
+    assert!(crate::engine::tokens::get(d.model(), &credential).is_none());
+    assert!(d.plugin_hosts().is_empty());
+    d.there.0.borrow_mut().trouble = None;
+    d.later(Duration::from_secs(5));
+    rests(&mut d);
+    assert_ne!(d.plugin_hosts()[0], host);
+    connected(&mut d);
+}
 #[test]
 fn handoff_revokes_before_start_and_unreported_end_is_not_a_strike() {
     let (mut d, mut user, mut worker, hash) = active();
@@ -381,6 +482,53 @@ fn handoff_revokes_before_start_and_unreported_end_is_not_a_strike() {
     let c = d.plugin_hosts()[0];
     assert_ne!(b, c);
     assert!(d.worker(c).is_ok());
+}
+#[test]
+fn actions_only_resolve_visible_projects_with_read_state() {
+    for reads in [false, true] {
+        let (mut desk, _, _, _, hidden, _) = sessions::proofs::running_install();
+        let [project] = crate::workspace::testing::projects(&mut desk, ["/work"]);
+        let (mut d, _, mut worker, hash) = if reads { active_in(desk) } else { with_worker(desk, A) };
+        let mut observer = connected(&mut d);
+        let session = SessionId::here(800);
+        d.does(|cx| {
+            sessions::put(cx, TabId::here(810), session, "shell", None);
+            sessions::works_in(cx, session, crate::workspace::OpenIn { folder: Folder::new("/work").unwrap(), project: Some(project), alone: false });
+        });
+        let call = |session| PluginAction { session: Some(session), ..action(hash) };
+        ask(&mut d, &mut worker, call(session)).unwrap();
+        let events = d.hears(&mut observer);
+        let event = events
+            .iter()
+            .find_map(|msg| match msg {
+                CoreMessage::Event(e) if let Happened::PluginAction(a) = &e.what => Some(a),
+                _ => None,
+            })
+            .unwrap();
+        let refused = ask(&mut d, &mut worker, call(hidden)).err();
+        assert_eq!((event.session, event.project, refused), (Some(session), reads.then_some(project), Some(ErrorCode::NotFound)));
+        assert!(!d.hears(&mut observer).iter().any(|msg| matches!(msg, CoreMessage::Event(e) if matches!(&e.what, Happened::PluginAction(_)))));
+    }
+}
+#[test]
+fn conversation_style_cannot_hide_an_invisible_session() {
+    let (desk, _, _, _, hidden, _) = sessions::proofs::running_install();
+    let (mut d, mut user, mut worker, _) = with_worker(desk, A);
+    let visible = SessionId::here(800);
+    d.does(|cx| sessions::put(cx, TabId::here(810), visible, "shell", None));
+    ask(&mut d, &mut user, PluginAllowHideRows { on: true }).unwrap();
+    let conversation = ConversationId::named("one").unwrap();
+    let mut set = style("/ignored");
+    set.style.on = StyledRow::Conversation(StyledConversation { conversation: conversation.clone() });
+    ask(&mut d, &mut worker, set).unwrap();
+    let see = crate::views::See { model: d.model(), who: &Caller::UserHere {}, client: None };
+    // The conversation can become known after the style was set.
+    for session in [visible, hidden] {
+        let mut rows = sessions::sessions(&see).unwrap();
+        rows.0.get_mut(&session).unwrap().conversation = Some(conversation.clone());
+        crate::plugins::in_sessions(&see, &mut rows);
+        assert_eq!(rows.0[&session].hidden, session == visible);
+    }
 }
 #[test]
 fn action_arguments_are_private_and_only_registered_actions_dispatch() {
@@ -432,7 +580,11 @@ fn cards_reuse_pending_loopback_tabs() {
     let page = json!({ "url":"http://localhost:1024/", "loading":true, "page":"open", "private_page":false, "per_cent_zoom":100 });
     let what = json!({"kind":"page", "tab":first.tab.unwrap(), "number":1, "document":1, "title":"Untrusted page", "page":page});
     d.says(&user, &ClientMessage::TabReport(serde_json::from_value(json!({"what":what})).unwrap()));
+    ask(&mut d, &mut user, deckhand_protocol::command::desk::TabFocus { tab: TabId::here(90) }).unwrap();
+    let focused = |d: &Desk| sessions::desk(&crate::views::See { model: d.model(), who: &Caller::UserHere {}, client: None }).unwrap().tab;
+    assert_eq!(focused(&d), Some(TabId::here(90)));
     assert_eq!(first, ask(&mut d, &mut user, PluginOpen { plugin: id() }).unwrap());
+    assert_eq!(focused(&d), first.tab);
     let row = &user.views.views().tabs.as_ref().unwrap().0[&first.tab.unwrap()];
     assert_eq!(row.opened_by_plugin, Some(id()));
     assert_eq!(row.title, line("sample"));

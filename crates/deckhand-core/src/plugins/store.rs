@@ -30,7 +30,9 @@ pub(super) fn check(model: &Model) {
         assert!(fits(&data.values));
         if let Some((version, saved)) = &data.saved {
             assert!(fits(saved));
-            assert_eq!(Some(*version), model[Plugins].records.get(id).and_then(|row| row.previous.as_ref()).map(|p| p.version.hash));
+            if let Some(Ok(row)) = model[Plugins].records.find(id) {
+                assert_eq!(Some(*version), row.previous.as_ref().map(|p| p.version.hash));
+            }
         }
     }
 }

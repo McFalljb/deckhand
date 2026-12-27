@@ -63,7 +63,7 @@ pub(super) fn check(model: &Model) {
             assert_eq!(current(model, &run.plugin).as_ref(), Some(run));
         }
         assert!(s.bars.len() <= PLUGIN_BARS_MAX && s.bars.iter().all(|b| b.text.as_str().len() <= PLUGIN_BAR_BYTES_MAX));
-        assert!(s.styles.len() <= PLUGIN_STYLES_MAX && s.styles.iter().all(|(_, s)| s.order.unwrap_or_default().abs() <= PLUGIN_ORDER_MAX));
+        assert!(s.styles.len() <= PLUGIN_STYLES_MAX && s.styles.iter().all(|(_, s)| valid_decoration(s) && s.order.unwrap_or_default().abs() <= PLUGIN_ORDER_MAX));
     }
 }
 fn target(cx: &Cx<'_>, session: Option<SessionId>) -> Result<Target, Refusal> {
@@ -112,6 +112,13 @@ impl Handle<Plugins> for PluginBarRemove {
         Ok(Done {}.into())
     }
 }
+fn valid_decoration(style: &PluginStyle) -> bool {
+    style.icon.as_ref().is_none_or(|icon| icon.as_str().len() <= 8)
+        && style.color.as_ref().is_none_or(|color| {
+            let color = color.as_str();
+            matches!(color, "accent" | "waiting" | "error" | "muted" | "success") || color.strip_prefix('#').is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+}
 impl Handle<Plugins> for PluginStyleSet {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         target(
@@ -131,9 +138,10 @@ impl Handle<Plugins> for PluginStyleSet {
             }
         }
         style.order = style.order.map(|n| n.clamp(-PLUGIN_ORDER_MAX, PLUGIN_ORDER_MAX));
-        for line in [&mut style.color, &mut style.icon].into_iter().flatten() {
-            *line = Line::cleaned(line.as_str());
+        if !valid_decoration(&style) {
+            return Err(bad("Use a named color or #RRGGBB and an icon of at most 8 bytes."));
         }
+        style.icon = style.icon.map(|icon| Line::cleaned(icon.as_str()));
         let unit = cx.unit();
         let styles = &mut own(cx)?.styles;
         styles.retain(|(_, old)| old.on != style.on);
@@ -189,10 +197,10 @@ impl Surface {
 fn merged(see: &See<'_>, rows: &Table<SessionId, SessionRow>) -> Vec<PluginStyle> {
     let state = &see.model[Plugins];
     let allowed = state.settings().hide;
-    let mut ordered: Vec<_> = state.surfaces.iter().flat_map(|(_, surface)| &surface.styles).collect();
-    ordered.sort_by_key(|(when, _)| *when);
+    let mut ordered: Vec<_> = state.surfaces.iter().flat_map(|(_, surface)| surface.styles.iter().map(move |(when, s)| (*when, &surface.by, s))).collect();
+    ordered.sort_by_key(|(when, _, _)| *when);
     let mut result = BTreeMap::new();
-    for (_, s) in ordered {
+    for (_, by, s) in ordered {
         let style = visible(s, rows, allowed);
         let mut add = |style: PluginStyle| {
             let key = named(&style.on);
@@ -211,7 +219,13 @@ fn merged(see: &See<'_>, rows: &Table<SessionId, SessionRow>) -> Vec<PluginStyle
             }
         };
         if let StyledRow::Conversation(c) = &style.on {
-            for row in rows.0.values().filter(|r| r.conversation.as_ref() == Some(&c.conversation)) {
+            // A conversation may have opened since the style was set. Check its owner, not the viewer.
+            let owner = See { model: see.model, who: by, client: None };
+            let matches = rows.0.values().filter(|r| r.conversation.as_ref() == Some(&c.conversation));
+            if matches.clone().any(|r| !sessions::may_see_session(&owner, r.session)) {
+                continue;
+            }
+            for row in matches {
                 add(PluginStyle { on: StyledRow::Session(StyledSession { session: row.session }), ..style.clone() });
             }
         }

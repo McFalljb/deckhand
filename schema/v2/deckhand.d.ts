@@ -142,8 +142,9 @@ declare module "deckhand" {
   export type AttentionView = { rows: Array<AttentionRow>, proposals: number, mail: number, };
   /**
    * What is wrong with this agent alone, one at a time: what keeps it from working comes first.
+   * `revision`: present when the user can dismiss this banner.
    */
-  export type Banner = { kind: BannerKind, text: Line, until?: Wall, };
+  export type Banner = { kind: BannerKind, text: Line, until?: Wall, revision?: Serial, };
   export type BannerKind = "not_started" | "too_old" | "quota" | "signed_out" | "silent";
   /**
    * What it wanted to do and wasn't allowed. `sha256`: of the command, by which its note can allow it. `folder`, here and

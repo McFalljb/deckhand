@@ -740,3 +740,10 @@ fn an_integration_is_compared_with_what_is_counted_on() {
     assert_eq!(fit("2.0.2", &["wait", "bg_wait", "bg_wait"]), Fit::Restart { missing: vec![line("bg_wait")] });
     assert_eq!(fit("2.0.1", &["lint"]), Fit::Lacks { missing: vec![line("lint")] });
 }
+
+#[test]
+fn a_cut_list_can_add_work_but_never_end_it() {
+    let partial = saw(json!({"fact":"tasks", "background":true, "cut":true, "running":[task("new", TaskKind::Watch)]}));
+    let (it, _) = after(Reporter::Hooks, false, [Report::Started, saw(began("first", TaskKind::Command)), partial]);
+    assert_eq!(it.held().count(), 2);
+}

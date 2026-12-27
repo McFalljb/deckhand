@@ -65,5 +65,5 @@ fn ends(input: Input<'_>, call: Input<'_>, failed: bool) -> Vec<Fact> {
     }
 }
 fn nothing_runs() -> Fact {
-    Fact::Tasks(TasksFact { running: vec![], background: None })
+    Fact::Tasks(TasksFact { running: vec![], background: None, cut: None })
 }

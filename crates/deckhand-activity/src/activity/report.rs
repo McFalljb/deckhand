@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use deckhand_files::secrets::{self, Begins};
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
-    activity::{Odd, Report, Seen},
+    activity::{self, Odd, Report, Screen, Seen},
     agent::{Fact, TaskBeganFact, TaskKind},
     caller::Caller,
     command::agents::{AgentReport, AgentStart, ReportReply, TaskNamed},
@@ -16,7 +16,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Activity, News, above,
+    Activity, above,
     agents::{self, Did},
     fits::both_ends,
     news, shown, stall,
@@ -27,6 +27,24 @@ use crate::{
     model::Model,
     policy,
 };
+
+/// An adapter can name a task it recognised under another name and report the terminal's independent evidence.
+/// It sees a copy: a rejected report changes nothing, including what the adapter recognised.
+pub trait Hooks: Sync {
+    fn prepare(&self, model: &Model, child: ChildKey, current: &mut activity::Activity, seen: &mut Seen) -> Option<Screen>;
+}
+/// What the adapter knows of its tasks and conversation. Use `is_shown` and `See` before showing any of it.
+pub fn record(model: &Model, agent: AgentId) -> Option<&activity::Activity> {
+    Some(&model[Activity].doing.get(&agent)?.activity)
+}
+/// Which agent's terminal changed, if any.
+pub fn screen(cx: &mut Cx<'_>, child: ChildKey, read: impl FnOnce(&Model, AgentId) -> Option<Screen>) -> Option<AgentId> {
+    let (agent, _) = cx.model[Activity].agents.iter().find(|(_, row)| row.child() == Some(child))?;
+    let agent = *agent;
+    let word = read(cx.model, agent)?;
+    agents::hears(cx, agent, Report::Screen(word)).ok()?;
+    Some(agent)
+}
 
 impl Handle<Activity> for AgentReport {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ReportReply> {
@@ -72,7 +90,6 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
     let did = agents::hears(cx, agent, Report::Saw(seen.clone()))?;
     stall::saw(cx, agent, &seen.facts);
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
-    cx.tell(News::Saw { agent, seen });
     Ok((did, if begins { put_together(cx.model, agent, above(cx.model).told_at_start) } else { None }))
 }
 

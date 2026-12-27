@@ -37,12 +37,18 @@ pub(super) struct Tasks {
     any: Option<At>,
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     asked_for: VecDeque<Asked>,
+    /// An end of a turn without a list: only unconfirmed launches from that turn go.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unconfirmed: Option<At>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Task {
     /// By which its harness knows it.
     name: Line,
+    /// A launch whose name in lists differs. Bound once by its adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listed_as: Option<Line>,
     /// The newest moment at which it began, and of a hook's list that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     began: Option<u64>,
@@ -115,34 +121,60 @@ impl Tasks {
     /// can run in front of the turn.
     fn gone(&self, task: &Task, kind: TaskKind) -> Option<At> {
         let in_front = kind == TaskKind::Subagent && task.listed <= task.began;
-        let lists = [self.full, self.any.filter(|_| !in_front)].into_iter().flatten();
+        let unconfirmed = self.unconfirmed.filter(|_| kind == TaskKind::Command && task.listed < task.began);
+        let lists = [self.full, self.any.filter(|_| !in_front), unconfirmed].into_iter().flatten();
         lists.into_iter().find(|list| task.began.max(task.listed) < Some(list.clock))
     }
 
     pub fn rows(&self) -> impl Iterator<Item = &TaskRow> {
         self.all.iter().filter_map(|task| task.row.as_ref())
     }
+    pub fn named_rows(&self) -> impl Iterator<Item = (&Line, Option<&Line>, &TaskRow)> {
+        self.all.iter().filter_map(|task| Some((&task.name, task.listed_as.as_ref().or(task.listed.map(|_| &task.name)), task.row.as_ref()?)))
+    }
+    pub fn bind(&mut self, launch: &Line, alias: &Line) {
+        if let Some(task) = self.all.iter_mut().find(|it| it.name == *launch && it.is_open() && it.listed_as.is_none()) {
+            task.listed_as = Some(alias.clone());
+        }
+    }
+    pub fn unconfirmed(&mut self, at: At) -> Vec<TaskRow> {
+        if self.unconfirmed.is_none_or(|last| at.clock > last.clock) {
+            self.unconfirmed = Some(at);
+        }
+        self.close()
+    }
     /// The one that is spoken of by that name.
     fn named(&mut self, name: &Line) -> &mut Task {
         let there = self.all.iter().rposition(|task| task.name == *name).unwrap_or_else(|| {
-            self.all.push(Task { name: name.clone(), began: None, listed: None, ended: None, row: None, agent_type: None, until: None, elsewhere: false, active: Active::default() });
+            self.all.push(Task { name: name.clone(), listed_as: None, began: None, listed: None, ended: None, row: None, agent_type: None, until: None, elsewhere: false, active: Active::default() });
             self.all.len() - 1
         });
         &mut self.all[there]
     }
 
     /// It began then. If it is over by now, by its end or by a list that was made since, it is never shown.
-    pub fn begins(&mut self, at: At, says: &TaskBeganFact, ids: &mut impl NewIds) {
+    pub fn begins(&mut self, at: At, says: &TaskBeganFact, native_subagents: bool, ids: &mut impl NewIds) {
+        let before_full = self.full.is_some_and(|list| list.clock > at.clock);
         let task = self.named(&says.task);
         if task.began < Some(at.clock) {
             task.began = Some(at.clock);
+            // A background snapshot can overtake a native start. Once known, the native
+            // agent is in front of the turn and only its own end can finish it.
+            if native_subagents
+                && says.kind == TaskKind::Subagent
+                && task.row.as_ref().is_some_and(|row| row.ended.is_none() && row.kind == TaskKind::Subagent)
+                && !before_full
+                && task.ended.is_none_or(|end| end.clock < at.clock)
+            {
+                task.listed = None;
+            }
             task.row.iter_mut().filter(|row| row.ended.is_none()).for_each(|row| row.started = at.wall);
         }
         self.shows(at, says, ids);
     }
     /// All that runs, or all that runs in the `background`. What isn't there has ended, and nobody said how.
-    pub fn list(&mut self, at: At, running: &[TaskBeganFact], background: bool, ids: &mut impl NewIds) -> Vec<TaskRow> {
-        let lists = [Some(&mut self.any), (!background).then_some(&mut self.full)];
+    pub fn list(&mut self, at: At, running: &[TaskBeganFact], background: bool, cut: bool, ids: &mut impl NewIds) -> Vec<TaskRow> {
+        let lists = [(!cut).then_some(&mut self.any), (!cut && !background).then_some(&mut self.full)];
         lists.into_iter().flatten().for_each(|last| *last = last.filter(|last| at.clock <= last.clock).or(Some(at)));
         for says in running {
             let task = self.named(&says.task);
@@ -151,7 +183,7 @@ impl Tasks {
         // (first what ended: it makes room)
         let ended = self.close();
         running.iter().for_each(|says| self.shows(at, says, ids));
-        if !at.hook {
+        if !at.hook && !cut {
             self.no_hook_comes();
         }
         ended
@@ -159,7 +191,7 @@ impl Tasks {
     /// What is said from now on is newer than all of this. So what is open runs, and no list has to be remembered, but that it had a
     /// subagent: that one isn't in front of the turn.
     pub fn no_hook_comes(&mut self) {
-        (self.full, self.any) = (None, None);
+        (self.full, self.any, self.unconfirmed) = (None, None, None);
         self.all.retain(|task| task.row.is_some());
         for task in &mut self.all {
             let is_open = task.is_open();
@@ -183,8 +215,13 @@ impl Tasks {
         let row =
             TaskRow { task: ids.task(&says.task), kind: says.kind, title: title.clone(), started: at.wall, ended: None, exit: None, outcome: None, last_output: None, agent: None, stalled: None };
         let until = says.timeout_ms.map(|ms| Wall::at(at.wall.ms().saturating_add_unsigned(ms.get())));
-        let before = self.all[there].clone();
+        let mut before = self.all[there].clone();
         let is_first = before.row.is_none();
+        if !is_first && before.listed_as.is_some() && before.began > before.listed {
+            // A reused launch name is no confirmation of this task.
+            before.listed_as = None;
+            before.listed = None;
+        }
         let task = Task { row: Some(row), agent_type, until, elsewhere: says.elsewhere == Some(true), active: Active::since(at.wall), ..before };
         if is_first { self.all[there] = task } else { self.all.push(task) }
     }
@@ -277,6 +314,7 @@ impl Tasks {
         // (a word on one without a row counts, too: what says that it began can come after this)
         self.all.retain(|task| task.row.is_some() || task.ended.is_some() || task.began.max(task.listed).is_some());
         (self.full, self.any) = (self.full.filter(|list| list.clock >= since), self.any.filter(|list| list.clock >= since));
+        self.unconfirmed = self.unconfirmed.filter(|end| end.clock >= since);
         self.asked_for.retain(|asked| asked.at >= since);
     }
     /// Lets go of what ended long ago. Not while a hook can still speak of it: it would run again. (A list that was made just within
@@ -303,7 +341,7 @@ impl Tasks {
     }
 
     pub fn moments(&mut self) -> impl Iterator<Item = &mut u64> {
-        let lists = [&mut self.full, &mut self.any].into_iter().flatten().map(|at| &mut at.clock);
+        let lists = [&mut self.full, &mut self.any, &mut self.unconfirmed].into_iter().flatten().map(|at| &mut at.clock);
         let of_each = self.all.iter_mut().flat_map(|task| task.began.iter_mut().chain(&mut task.listed).chain(task.ended.iter_mut().map(|at| &mut at.clock)));
         lists.chain(of_each).chain(self.asked_for.iter_mut().map(|asked| &mut asked.at))
     }

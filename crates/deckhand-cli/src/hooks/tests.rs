@@ -35,9 +35,8 @@ fn claudes_turns() {
     says("prompt-submit", json!({ "prompt": "\n  Fix the login\nSECRET second line" }), json!([{ "fact": "turn_began", "prompt": "Fix the login" }]));
     says("prompt-submit", json!({ "prompt": "é".repeat(99) }), json!([{ "fact": "turn_began", "prompt": "é".repeat(99) }]));
     says("prompt-submit", json!({ "prompt": "\n \n" }), json!([{ "fact": "turn_began" }]));
-    let none = json!({ "fact": "tasks", "running": [] });
     for (message, how) in [("SECRET Which one?  \n", "question"), ("SECRET Done.", "finished")] {
-        says("stop", json!({ "last_assistant_message": message }), json!([none, { "fact": "turn_ended", "how": how }]));
+        says("stop", json!({ "last_assistant_message": message }), json!([{ "fact": "turn_ended", "how": how }]));
     }
     says("stop-failure", json!({ "error": "rate_limit", "error_details": "SECRET", "last_assistant_message": "SECRET?" }), json!([{ "fact": "turn_ended", "how": "failed" }]));
     says("notification", json!({ "notification_type": "idle_prompt" }), json!([{ "fact": "turn_ended" }]));
@@ -120,23 +119,28 @@ fn what_claude_runs() {
     ]);
     let crons = json!([{ "id": "c1", "schedule": "0 9 * * *", "recurring": true, "prompt": "check it" }]);
     let running = json!([
-        { "task": "7", "kind": "command", "title": "shell #7", "command": "tail -f x" }, { "task": "m1", "kind": "watch", "title": "CI" },
+        { "task": "task-7", "kind": "command", "title": "shell #task-7", "command": "tail -f x" }, { "task": "m1", "kind": "watch", "title": "CI" },
         { "task": "a2", "kind": "subagent", "title": "Explore", "agent_type": "Explore" }, { "task": "w1", "kind": "command", "title": "nightly" },
-        { "task": "c1", "kind": "timer", "title": "check it", "command": "check it", "schedule": "0 9 * * *", "recurring": true }
+        { "task": "c1", "kind": "timer", "title": "wakeup", "command": "check it", "schedule": "0 9 * * *", "recurring": true }
     ]);
     let stop = json!({ "background_tasks": tasks, "session_crons": crons, "last_assistant_message": "SECRET" });
     // (what runs comes first: nobody hears of an end without it)
-    says("stop", stop.clone(), json!([{ "fact": "tasks", "running": running }, { "fact": "turn_ended", "how": "finished" }]));
+    says("stop", stop.clone(), json!([{ "fact": "tasks", "running": running, "background": true, "cut": true }, { "fact": "turn_ended", "how": "finished" }]));
     let mut of_a_subagent = stop;
     of_a_subagent["agent_id"] = json!("a1");
     of_a_subagent["agent_transcript_path"] = json!("/t/a.jsonl");
     let end = json!({ "fact": "task_ended", "task": "a1", "file": "/t/a.jsonl" });
-    says("subagent-stop", of_a_subagent, json!([end, { "fact": "tasks", "running": running, "background": true }]));
+    says("subagent-stop", of_a_subagent, json!([end, { "fact": "tasks", "running": running, "background": true, "cut": true }]));
     // (one that doesn't say what else runs says nothing of it)
     says("subagent-stop", json!({ "agent_id": "a1" }), json!([{ "fact": "task_ended", "task": "a1" }]));
+    says("stop", json!({ "background_tasks": [] }), json!([{ "fact": "tasks", "background": true, "running": [] }, { "fact": "turn_ended", "how": "finished" }]));
     // (a task that isn't in the list has ended. So each that runs is in it, however many)
     let many: Vec<_> = (0..100).map(|i| json!({ "id": format!("t{i}"), "type": "shell", "status": "running" })).collect();
     assert_eq!(said("stop", &json!({ "background_tasks": many }))[0]["running"].as_array().unwrap().len(), 100);
+    let many: Vec<_> = (0..=deckhand_protocol::activity::RUNNING_MAX).map(|i| json!({ "id": format!("t{i}"), "status": "running" })).collect();
+    let cut = said("stop", &json!({ "background_tasks": many }));
+    assert_eq!(cut[0]["cut"], true);
+    assert_eq!(cut[0]["running"].as_array().unwrap().len(), deckhand_protocol::activity::RUNNING_MAX);
 }
 
 #[test]

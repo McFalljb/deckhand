@@ -117,19 +117,19 @@ describe("the notices", () => {
     const banner = (kind: string, more: object = {}) => showTab(70, { shows: { banner: { kind, text: "Something is wrong.", ...more } } });
     const actions = () => ["start", "copy", "settings", "dismiss"].filter((one) => has(`warning-${one}`));
     await show({ start: { everywhere: starts("codex").map((one) => ({ ...one, ...(one.harness === "codex" && { install: { item: "cli", target: "copy", command: "npm i -g codex", update: true, runs_here: true } }) })), projects: [] } });
-    await banner("too_old");
+    await banner("too_old", { revision: "1" });
     expect([says("Something is wrong."), actions()]).toEqual([true, ["copy", "dismiss"]]);
     await press("warning-copy");
     expect([copied, toasted]).toEqual([["npm i -g codex"], [["Copied: paste it in a shell tab", "success"]]]);
-    await banner("silent");
+    await banner("silent", { revision: "2" });
     expect(actions()).toEqual(["settings", "dismiss"]);
     await press("warning-settings");
-    await banner("not_started");
-    expect(actions()).toEqual(["start", "dismiss"]);
-    await press("warning-start");
     await press("warning-dismiss");
-    expect(took()).toEqual([{ type: "view.focus", widget: "settings:codex_status" }, { type: "agent.resume", what: { kind: "agent", agent: "agt_70" } }, { type: "agent.dismiss_banner", agent: "agt_70" }]);
-    await banner("quota", { until: new Date().setHours(17, 5, 0, 0) });
+    await banner("not_started");
+    expect(actions()).toEqual(["start"]);
+    await press("warning-start");
+    expect(took()).toEqual([{ type: "view.focus", widget: "settings:codex_status" }, { type: "agent.dismiss_banner", agent: "agt_70", kind: "silent", revision: "2" }, { type: "agent.resume", what: { kind: "agent", agent: "agt_70" } }]);
+    await banner("quota", { revision: "3", until: new Date().setHours(17, 5, 0, 0) });
     expect([says("Something is wrong. It goes on at 17:05."), actions()]).toEqual([true, ["dismiss"]]);
   });
 

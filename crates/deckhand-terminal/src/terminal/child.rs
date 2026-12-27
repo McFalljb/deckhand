@@ -229,6 +229,11 @@ fn a_slice(waits: &VecDeque<u8>) -> usize {
 fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     wears(cx);
     let now = cx.now().wall;
+    let status = |vt: &Vt| {
+        use deckhand_protocol::view::ReportedState::*;
+        (vt.terminal().dec_mode(2004) == Some(true), [Working, Waiting, Idle, Done, Error].map(|state| vt.marks().says(state)))
+    };
+    let before = status(&cx.model[Terminals].screen(key).expect("it is there").vt);
     let Child { told, record, .. } = cx.model[Terminals].children.get(&key).expect("whoever asks has looked").clone();
     loop {
         let read = cx.model[Terminals].read(key);
@@ -246,6 +251,9 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
         if cx.took() >= TURN {
             break;
         }
+    }
+    if before != status(&cx.model[Terminals].screen(key).expect("it is there").vt) {
+        cx.tell(super::News::Status(key));
     }
     viewers::show(cx, key);
     asks_for_the_rest(cx, key);

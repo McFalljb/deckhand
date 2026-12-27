@@ -390,7 +390,8 @@ pub(super) fn is_atlas(model: &Model, tab: TabId) -> bool {
 /// What an agent does that ends with its program. The user agrees to that for this very program.
 pub(super) fn loses(cx: &Cx<'_>, agent: AgentId) -> Option<Warning> {
     let model = &*cx.model;
-    let words = match activity::does_behind(model, agent, cx.now().wall)? {
+    let state = activity::does_behind(model, agent, cx.now().wall)?;
+    let words = match &state {
         ActivityState::Working(_) => "is at work, and that ends.",
         ActivityState::NeedsUser(_) => "waits for your answer, and that ends.",
         ActivityState::WaitingOnBackground(_) => "still has something running in the background, and that ends.",
@@ -399,6 +400,23 @@ pub(super) fn loses(cx: &Cx<'_>, agent: AgentId) -> Option<Warning> {
     };
     let child = harness::started(model, agent).map(|its| its.child.get());
     let title = tab_of(model, agent).and_then(|tab| Some(model[Sessions].tab(tab).ok()?.title.told().into())).unwrap_or_else(|| agent.to_string());
+    if let ActivityState::WaitingOnBackground(bg) = state
+        && let Some(record) = activity::record(model, agent).filter(|it| it.harness().as_str() == "claude")
+    {
+        // The user agrees to this work, not the next batch in the same program. Titles never contain a command.
+        let tasks = record.tasks().filter(|task| task.ended.is_none() && task.kind.holds());
+        let titles: Vec<_> = tasks.take(8).map(|task| task.title.clone().cut(80).to_string()).collect();
+        let mut warning = format!("{title} {words}");
+        if !titles.is_empty() {
+            warning.push(' ');
+            warning.push_str(&titles.join(", "));
+            let more = bg.what.as_slice().len() - titles.len();
+            if more > 0 {
+                warning.push_str(&format!(" and {more} more"));
+            }
+        }
+        return Some(Warning::new(&(agent, child, bg.what), warning));
+    }
     Some(Warning::new(&(agent, child), format!("{title} {words}")))
 }
 /// As with `tab.close`: whoever runs in a session leaves what stands beside them there to the user, and Atlas everybody does. `is_own`:
@@ -460,7 +478,7 @@ pub(super) fn ends(cx: &mut Cx<'_>, agent: AgentId, by: &Caller, why: Option<&st
 
 pub(super) fn shown(see: &See<'_>, tab: TabId, its: &Its) -> AgentTab {
     let sessions = &see.model[Sessions];
-    let banner = sessions.why.get(&tab).map(|why| Banner { kind: BannerKind::NotStarted, text: see.line(why), until: None });
+    let banner = sessions.why.get(&tab).map(|why| Banner { kind: BannerKind::NotStarted, text: see.line(why), until: None, revision: None });
     let needs = sessions.later.get(&its.agent).map(|later| vec![AgentNeed { offer: later.offer(), restart: later.restarts, state: NeedState::Queued, runs: None }]);
     harness::in_tab(see, AgentTab { agent: its.agent, needs, held: None, held_why: None, held_revision: None, panels: None, action_items: None, todos: None, banner, waiting_mail: None })
 }

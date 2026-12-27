@@ -413,7 +413,8 @@ wire! {
     /// `rev`: goes up with each change of it. `panel.action` says which one the user saw.
     pub struct AgentPanel { panel: Line, title: Line, rev: Count, rows: Vec<PanelRow> }
     /// What is wrong with this agent alone, one at a time: what keeps it from working comes first.
-    pub struct Banner { kind: BannerKind, text: Line ; until: Wall }
+    /// `revision`: present when the user can dismiss this banner.
+    pub struct Banner { kind: BannerKind, text: Line ; until: Wall, revision: Serial }
     /// `restart`: only `agent.restart` helps, else `agent.reload` is enough. That is each agent's own: after an update of
     /// Deckhand one can read its new part, and another was started with the old one's folder. `runs`: the version of the
     /// harness it is.

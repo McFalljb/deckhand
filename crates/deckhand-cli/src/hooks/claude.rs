@@ -26,7 +26,7 @@ pub fn saw(word: &str, input: Input<'_>, _: Option<&str>) -> Option<Saw> {
             return Saw::report(conversation, facts);
         }
         "prompt-submit" => vec![input.turn()],
-        "stop" => vec![Fact::Tasks(TasksFact { running: running(input).unwrap_or_default(), background: None }), input.end()],
+        "stop" => running(input).into_iter().chain([input.end()]).collect(),
         "stop-failure" => vec![over(Some(TurnEnd::Failed))],
         "notification" => vec![notification(input.text("notification_type")?)?],
         "model" => vec![input.model("to_model")?],
@@ -39,8 +39,7 @@ pub fn saw(word: &str, input: Input<'_>, _: Option<&str>) -> Option<Saw> {
         "subagent-start" => vec![subagent(input)?],
         "subagent-stop" => {
             let end = Fact::TaskEnded(TaskEndedFact { file: input.path("agent_transcript_path"), ..ended(input.id("agent_id")?) });
-            let rest = running(input).map(|running| Fact::Tasks(TasksFact { running, background: Some(true) }));
-            [end].into_iter().chain(rest).collect()
+            [end].into_iter().chain(running(input)).collect()
         }
         // (the agent's own calls say nothing new)
         "agent-tool" => vec![Fact::TaskOutput(TaskOutputFact { task: input.id("agent_id")?, tool: Some(input.said("tool_name")?), matched: None, more_matched: None })],
@@ -124,16 +123,41 @@ fn subagent(input: Input<'_>) -> Option<Fact> {
     Some(Fact::TaskBegan(TaskBeganFact { agent_type, model: input.said("model"), ..task(input.id("agent_id")?, TaskKind::Subagent, title) }))
 }
 /// What still runs in the background, and what is to wake it. `None`: its Claude Code doesn't say.
-fn running(input: Input<'_>) -> Option<Vec<TaskBeganFact>> {
-    // (a word that nobody knows holds nothing up)
-    let runs = |task: &Input<'_>| task.text("status").is_some_and(|status| ["running", "pending", "in_progress", "queued", "starting"].contains(&status));
-    let tasks = input.each("background_tasks")?.filter(runs).filter_map(|task| background(task.text("id")?, task.text("type").unwrap_or("task"), task));
-    Some(tasks.chain(input.each("session_crons").into_iter().flatten().filter_map(timer)).collect())
+fn running(input: Input<'_>) -> Option<Fact> {
+    let tasks = input.each("background_tasks")?;
+    let mut running = vec![];
+    let mut cut = false;
+    for task in tasks {
+        match task.text("status") {
+            Some("running" | "pending" | "in_progress" | "queued" | "starting") => {}
+            Some(_) => continue,
+            None => {
+                cut = true;
+                continue;
+            }
+        }
+        match task.text("id").and_then(|id| background(id, task.text("type").unwrap_or("task"), task)) {
+            Some(task) => running.push(task),
+            None => cut = true,
+        }
+    }
+    for cron in input.each("session_crons").into_iter().flatten() {
+        match timer(cron) {
+            Some(timer) => running.push(timer),
+            None => cut = true,
+        }
+    }
+    // Never tell the core that what didn't fit has finished.
+    if running.len() > deckhand_protocol::activity::RUNNING_MAX {
+        running.truncate(deckhand_protocol::activity::RUNNING_MAX);
+        cut = true;
+    }
+    Some(Fact::Tasks(TasksFact { running, background: Some(true), cut: cut.then_some(true) }))
 }
 /// `says`: where its title and its command are.
 fn background(id: &str, kind: &str, says: Input<'_>) -> Option<TaskBeganFact> {
-    // (the end of a turn can put this before the name that Bash gave)
-    let id = Line::new(id.strip_prefix("task-").unwrap_or(id)).ok().filter(|id| !id.as_str().is_empty())?;
+    // The adapter alone knows which launch this could be, if any.
+    let id = Line::new(id).ok().filter(|id| !id.as_str().is_empty() && id.as_str() != "task-")?;
     let title = ["description", "name", "agent_type", "tool"].into_iter().find_map(|name| says.said(name));
     // (never its command: that has a place of its own, and a title goes to more people)
     let title = title.unwrap_or_else(|| Line::cleaned(&format!("{kind} #{}", id.as_str())));
@@ -146,7 +170,7 @@ fn background(id: &str, kind: &str, says: Input<'_>) -> Option<TaskBeganFact> {
 }
 fn timer(cron: Input<'_>) -> Option<TaskBeganFact> {
     let prompt = cron.said("prompt");
-    let title = prompt.clone().unwrap_or_else(|| words("wakeup"));
+    let title = words("wakeup");
     Some(TaskBeganFact { command: prompt.as_ref().map(plain), schedule: cron.said("schedule"), recurring: Some(cron.is("recurring")), ..task(cron.id("id")?, TaskKind::Timer, title) })
 }
 

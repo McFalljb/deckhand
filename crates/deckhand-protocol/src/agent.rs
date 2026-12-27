@@ -152,7 +152,8 @@ args! {
     /// Every task that runs now, for a harness that tells only the sum. What isn't there has ended.
     /// `background`: it has only what runs in the background. A subagent that isn't in it, nor was in a list before, can still
     /// run in front of the turn.
-    pub struct TasksFact { running: Vec<TaskBeganFact> ; background: bool }
+    /// `cut`: some entries were left out. Nothing ends by absence from this list.
+    pub struct TasksFact { running: Vec<TaskBeganFact> ; background: bool, cut: bool }
     /// Everything as it is now. An integration with a link says it first, each time the link is made: until then
     /// nothing is claimed of its agent, since nobody knows what happened meanwhile.
     pub struct NowFact { turn: bool, running: Vec<TaskBeganFact>, dialogs: Vec<DialogOpenedFact> }

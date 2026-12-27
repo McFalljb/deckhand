@@ -13,6 +13,7 @@ use crate::{
     number::{Count, Positive, Serial},
     policy::{Bounds, Level},
     text::{AccountName, FileArg, HarnessId, HostPath, Line, SomeText, Text, Wall},
+    view::BannerKind,
     which::{OneTab, OrAll, Place},
 };
 
@@ -53,7 +54,8 @@ args! {
     /// Puts an offer (`HarnessOffer`) off until the next change of that kind. What waits for an agent to be idle because
     /// of it is dropped, and the other offers stay.
     pub struct AgentReloadLater { harness: HarnessId, offer: OfferKind }
-    pub struct AgentDismissBanner { agent: AgentRef }
+    /// Only the banner the user saw, in the run in which they saw it.
+    pub struct AgentDismissBanner { agent: AgentRef, kind: BannerKind, revision: Serial }
 
     /// An old conversation, in a tab of `session`, or in a session of its own.
     pub struct EndedConversation { conversation: ConversationId ; session: SessionId, account: AccountName }
@@ -275,8 +277,8 @@ args! {
     ///    left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.
     /// 3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.
     ///    Its agent starts nobody in it before that.
-    /// 4. When a turn is over (`Stop`), nothing runs in front of it: say `tasks` with all that runs, also if that is nothing.
-    ///    A list of what runs in the background alone (`SubagentStop`) says `background`.
+    /// 4. Say `tasks` only when there is a list, even if empty. A background-only list (Claude's `Stop` or `SubagentStop`)
+    ///    says `background`. If any running entries could not be included, say `cut`: absence does not mean an end.
     /// 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
     pub struct AgentReport { facts: Vec<Fact> ; conversation: ConversationFact, began: Serial, takes_news: bool }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }

@@ -1104,7 +1104,7 @@ describe("without a link, or without leave", () => {
   /** Every control and row that sends a command of the core's when it is pressed, in all that is on screen. */
   const views = async () => {
     await show({ panes: { ses_7: split() }, desk: { ...SEEN.desk, back_to: "ses_8" } });
-    await showTab(70, { shows: { banner: { kind: "silent", text: "Its hooks do not run." }, held: [{ text: "a", at: 1, from: { kind: "script" }, maybe_there: false }], held_revision: 1, needs: [{ restart: true, state: "open" }] } });
+    await showTab(70, { shows: { banner: { kind: "silent", text: "Its hooks do not run.", revision: "42" }, held: [{ text: "a", at: 1, from: { kind: "script" }, maybe_there: false }], held_revision: 1, needs: [{ restart: true, state: "open" }] } });
   };
   const live = () => draw().filter((it) => /Button$/.test(it.component) && !last(it, "disabled")).map((it) => it.args[0]);
   /** What is the window's own, so it works without the core. */

@@ -120,7 +120,7 @@ impl Domain for Harnesses {
     commands! {
         AgentInstall AgentConfigure AgentConfigureReset AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove
         AgentRuleReject AgentRuleRemove AgentAccountAdd AgentAccountRemove AgentAccountRename AgentAccountSetDefault AgentReloadLater
-        AgentDismissBanner SetupOpen SetupRefreshShellEnv FolderSet
+        SetupOpen SetupRefreshShellEnv FolderSet
     }
     fn view(view: ViewName, see: &See<'_>, into: &mut Views) {
         match view {
@@ -231,5 +231,5 @@ pub fn in_status(see: &See<'_>, status: &mut StatusView) {
 stubs! {
     Harnesses;
     agents: AgentExtension AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject
-        AgentRuleRemove AgentDismissBanner;
+        AgentRuleRemove;
 }

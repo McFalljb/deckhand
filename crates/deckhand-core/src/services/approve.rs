@@ -15,7 +15,7 @@ use deckhand_protocol::{
     caller::{Caller, Placement},
     command::{
         CommandName,
-        automation::{ServiceHealth, ServiceList, ServiceListReply, ServiceReply, ServiceRow, ServiceSave, ServiceStatus, ServiceText},
+        automation::{ServiceList, ServiceListReply, ServiceReply, ServiceRow, ServiceSave, ServiceText},
         library::LedgerKind,
     },
     error::{ErrorCode, Refusal},
@@ -628,11 +628,11 @@ pub fn row_for(see: &See<'_>, id: &ServiceId, rec: &Record) -> ServiceRow {
     let secrets = Secrets::from_pass_env(see.model, &parsed.pass_env);
     let obs = see.model[Services].observed.get(id);
     let changed = obs.is_some_and(|it| it.changed);
-    let status = if changed { ServiceStatus::WaitingForReview } else { ServiceStatus::Stopped };
-    let health = if parsed.health_port.is_some() { ServiceHealth::Unknown } else { ServiceHealth::None };
+    let overlay = super::run::row_overlay(see.model, id, rec, changed);
     let name = secrets.line(parsed.name.as_str());
     let description = parsed.description.as_ref().map(|d| see.line(&Words::new(&secrets.hide(d.as_str()))));
-    let note = obs.and_then(|it| it.note.as_ref()).map(|words| see.line(&Words::new(&secrets.hide(words.told())))).or_else(|| changed.then(|| Line::cleaned("changed: review")));
+    let note =
+        overlay.note.or_else(|| obs.and_then(|it| it.note.as_ref())).map(|words| see.line(&Words::new(&secrets.hide(words.told())))).or_else(|| changed.then(|| Line::cleaned("changed: review")));
     let ports = (!parsed.ports.is_empty()).then_some(parsed.ports);
     let plugin = match &rec.owner {
         Owner::Plugin { plugin } => Some(plugin.clone()),
@@ -641,8 +641,8 @@ pub fn row_for(see: &See<'_>, id: &ServiceId, rec: &Record) -> ServiceRow {
     ServiceRow {
         service: id.clone(),
         name,
-        status,
-        health,
+        status: overlay.status,
+        health: overlay.health,
         restarts: rec.restarts,
         stopped_by_user: rec.stopped_by_user,
         changed,
@@ -652,14 +652,14 @@ pub fn row_for(see: &See<'_>, id: &ServiceId, rec: &Record) -> ServiceRow {
         placement: rec.placement,
         description,
         ports,
-        since: None,
-        pid: None,
-        last_exit: None,
-        exit: None,
+        since: overlay.since,
+        pid: overlay.pid,
+        last_exit: overlay.last_exit,
+        exit: overlay.exit,
         note,
         open: parsed.open,
         plugin,
-        every_interface: None,
+        every_interface: overlay.every_interface,
     }
 }
 

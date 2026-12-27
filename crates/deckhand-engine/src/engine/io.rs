@@ -3,6 +3,7 @@
 pub mod files;
 pub mod git;
 mod programs;
+pub mod service;
 
 use std::{any::Any, collections::BTreeSet, fmt::Debug, sync::Arc, time::Duration};
 
@@ -19,6 +20,7 @@ use deckhand_protocol::{
 use serde_json::{Map, Value};
 
 pub use self::programs::{BeganWith, Look, Looked, Run, UsersGit, UsersOwn};
+pub use self::service::{PortBusy, RUN_LOCK_FD, ServiceProcess, ServiceSignal};
 use self::{
     files::Files,
     git::{Git, Ran},
@@ -425,6 +427,15 @@ pub trait Outside {
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal>;
     /// Every process that lives, in one look. An error: one of them can't be looked at at all, so nobody knows whose it is.
     fn processes(&mut self) -> Result<Vec<Lives>, Refusal>;
+    /// Probes `127.0.0.1:port` (falling back to `[::1]:port`) for TCP reachability within `timeout`.
+    fn tcp_probe(&mut self, port: u16, timeout: Duration) -> bool;
+    /// Checks whether a local TCP `port` is currently held by a listening process (reported, never reclaimed).
+    fn port_owner(&mut self, port: u16) -> PortBusy;
+    /// Inspects a service's `run.lock` and recorded leader without sending any signal.
+    fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal>;
+    /// Rechecks ownership right before each signal and signals only verified owned targets (the leader's group
+    /// while `leader` still matches, plus live holders of `RUN_LOCK_FD`).
+    fn service_signal(&mut self, lock: &Place, leader: Option<ProcessId>, signal: ServiceSignal) -> Result<ServiceProcess, Refusal>;
     /// When the day began that this moment is in, where the user is. (Their time zone can change, and a day can have 23 hours or 25.)
     fn midnight(&self, at: Wall) -> Wall;
     /// Whether it should end: ask often.

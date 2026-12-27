@@ -1,0 +1,359 @@
+//! Real OS hooks for managed services (`Outside`): TCP health probes, declared port checks,
+//! `run.lock` ownership inspection, and verified group/lock-holder signaling.
+
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
+    path::Path,
+    thread::sleep,
+    time::Duration,
+};
+
+use deckhand_core::engine::io::{PortBusy, ProcessId, RUN_LOCK_FD, ServiceProcess, ServiceSignal};
+use deckhand_os::process::{self, Life, has_fd_file, life, process_name, signal as send_signal, signal_group};
+use deckhand_protocol::error::Refusal;
+use rustix::{
+    fs::{FlockOperation, Mode, OFlags, flock, fstat, open},
+    io::Errno,
+    process::{Pid, getpgid},
+};
+
+/// Briefly poll after `SIGKILL` so fast exits report `GroupGone` without waiting a full retry interval.
+const KILL_POLL_ROUNDS: usize = 20;
+const KILL_POLL_STEP: Duration = Duration::from_millis(5);
+
+/// Probes `127.0.0.1:port` (falling back to `[::1]:port`) within `timeout`.
+pub fn tcp_probe(port: u16, timeout: Duration) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let half = timeout.checked_div(2).unwrap_or(Duration::from_millis(100)).max(Duration::from_millis(50));
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    if TcpStream::connect_timeout(&v4, half).is_ok() {
+        return true;
+    }
+    let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+    TcpStream::connect_timeout(&v6, half).is_ok()
+}
+
+/// Checks whether a local TCP port is currently occupied by another program (reported, never reclaimed).
+pub fn port_owner(port: u16) -> PortBusy {
+    if port == 0 {
+        return PortBusy::Free;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(found) = linux_port_owner(port) {
+        return found;
+    }
+    if tcp_probe(port, Duration::from_millis(150)) {
+        return PortBusy::Held { pid: None, name: None, every_interface: false };
+    }
+    PortBusy::Free
+}
+
+enum LockState {
+    Free,
+    Held { dev: u64, ino: u64 },
+    Uncertain,
+}
+
+fn check_lock(path: &Path) -> LockState {
+    let fd = match open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return LockState::Free,
+        Err(_) => return LockState::Uncertain,
+    };
+    match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {
+            let _ = flock(&fd, FlockOperation::Unlock);
+            LockState::Free
+        }
+        Err(Errno::WOULDBLOCK) => match fstat(&fd) {
+            Ok(st) => {
+                #[cfg(target_os = "macos")]
+                let dev = u64::from(st.st_dev.cast_unsigned());
+                #[cfg(not(target_os = "macos"))]
+                let dev = st.st_dev;
+                LockState::Held { dev, ino: st.st_ino }
+            }
+            Err(_) => LockState::Uncertain,
+        },
+        Err(_) => LockState::Uncertain,
+    }
+}
+
+fn leader_life(leader: Option<ProcessId>) -> (Option<Pid>, Life) {
+    let Some(ProcessId { pid, started }) = leader else {
+        return (None, Life::Ended);
+    };
+    if pid <= 1 || started == 0 {
+        return (None, Life::Ended);
+    }
+    let Some(raw) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return (None, Life::Ended);
+    };
+    (Some(raw), life(raw, started))
+}
+
+/// Inspects a service's `run.lock` and recorded leader without sending any signal.
+pub fn inspect(lock: &Path, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
+    let (leader_pid, l_life) = leader_life(leader);
+    let leader_alive = l_life == Life::Runs;
+    let lock_state = check_lock(lock);
+    let (lock_held, lock_id) = match lock_state {
+        LockState::Free => (false, None),
+        LockState::Held { dev, ino } => (true, Some((dev, ino))),
+        LockState::Uncertain => (false, None),
+    };
+    let uncertain = l_life == Life::Unknown || matches!(lock_state, LockState::Uncertain);
+    let held_by = describe_holder(leader_pid, leader_alive, lock_id, uncertain);
+    Ok(ServiceProcess { leader_alive, lock_held, uncertain, signaled: 0, held_by })
+}
+
+/// Rechecks ownership immediately before each signal and signals only verified owned targets:
+/// - While `leader` still lives with its exact recorded start time, signals its process group.
+/// - While `run.lock` is held, signals live non-zombie processes holding fd `RUN_LOCK_FD` (100)
+///   on that exact `(dev, ino)` (rechecked right before each `kill(2)`).
+/// - Never signals a low-fd reader, a stranger reusing a pgid, PID 1, or this process.
+pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Result<ServiceProcess, Refusal> {
+    let raw_sig = match sig {
+        ServiceSignal::Term => libc::SIGTERM,
+        ServiceSignal::Kill => libc::SIGKILL,
+    };
+    let my_pid = std::process::id();
+    let (leader_pid, l_life) = leader_life(leader);
+    let leader_alive = l_life == Life::Runs;
+    let lock_state = check_lock(lock);
+    let mut signaled = 0_usize;
+
+    if leader_alive
+        && let (Some(lpid), Some(leader_id)) = (leader_pid, leader)
+        && life(lpid, leader_id.started) == Life::Runs
+    {
+        // Only signal the process group if the verified leader still leads its own group.
+        let sent = if getpgid(Some(lpid)).ok() == Some(lpid) { signal_group(lpid, raw_sig) } else { send_signal(lpid, raw_sig) };
+        if sent.is_ok() {
+            signaled += 1;
+        }
+    }
+
+    if let LockState::Held { dev, ino } = lock_state
+        && let Ok(all) = process::all()
+    {
+        for p in all {
+            if p.pid <= 1 || p.pid == my_pid {
+                continue;
+            }
+            if leader_alive && leader.is_some_and(|l| p.group == l.pid) {
+                continue;
+            }
+            let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
+                continue;
+            };
+            // Verify live identity and inherited lock fd 100 right before signaling.
+            if !has_fd_file(pid, RUN_LOCK_FD, dev, ino) {
+                continue;
+            }
+            if !matches!(check_lock(lock), LockState::Held { dev: d2, ino: i2 } if d2 == dev && i2 == ino) {
+                break;
+            }
+            if life(pid, p.born) == Life::Runs && has_fd_file(pid, RUN_LOCK_FD, dev, ino) && send_signal(pid, raw_sig).is_ok() {
+                signaled += 1;
+            }
+        }
+    }
+
+    if sig == ServiceSignal::Kill {
+        for _ in 0..KILL_POLL_ROUNDS {
+            let now = inspect(lock, leader)?;
+            if !now.may_run() {
+                return Ok(ServiceProcess { signaled, ..now });
+            }
+            sleep(KILL_POLL_STEP);
+        }
+    }
+    let mut after = inspect(lock, leader)?;
+    after.signaled = signaled;
+    Ok(after)
+}
+
+fn describe_holder(leader_pid: Option<Pid>, leader_alive: bool, lock_id: Option<(u64, u64)>, uncertain: bool) -> Option<String> {
+    if leader_alive && let Some(pid) = leader_pid {
+        let name = process_name(pid).unwrap_or_else(|| "an unknown program".into());
+        return Some(format!("it can't be stopped: held by {name} (pid {})", pid.as_raw_nonzero().get()));
+    }
+    if let Some((dev, ino)) = lock_id {
+        let my_pid = std::process::id();
+        if let Ok(all) = process::all() {
+            for p in &all {
+                if p.pid <= 1 || p.pid == my_pid {
+                    continue;
+                }
+                if let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw)
+                    && has_fd_file(pid, RUN_LOCK_FD, dev, ino)
+                {
+                    let name = process_name(pid).unwrap_or_else(|| "an unknown program".into());
+                    return Some(format!("its run lock can't be freed: held by {name} (pid {})", p.pid));
+                }
+            }
+        }
+        return Some("its run lock can't be freed: held by a process Deckhand can't see (another user's or external holder)".into());
+    }
+    if uncertain {
+        return Some("process state could not be verified".into());
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn linux_port_owner(port: u16) -> Option<PortBusy> {
+    let mut found_inode: Option<(u64, bool)> = None;
+    for (path, is_v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in text.lines().skip(1) {
+            let cols: Vec<&str> = line.split_ascii_whitespace().collect();
+            if cols.len() < 10 || cols[3] != "0A" {
+                continue;
+            }
+            let Some((addr_hex, port_hex)) = cols[1].split_once(':') else {
+                continue;
+            };
+            if u16::from_str_radix(port_hex, 16).ok() != Some(port) {
+                continue;
+            }
+            let every_interface = if is_v6 { addr_hex == "00000000000000000000000000000000" } else { addr_hex == "00000000" };
+            let inode = cols[9].parse::<u64>().ok().unwrap_or(0);
+            found_inode = Some((inode, every_interface));
+            break;
+        }
+        if found_inode.is_some() {
+            break;
+        }
+    }
+    let (inode, every_interface) = found_inode?;
+    let target = format!("socket:[{inode}]");
+    if inode != 0
+        && let Ok(entries) = std::fs::read_dir("/proc")
+    {
+        for entry in entries.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+                continue;
+            };
+            for fd in fds.flatten() {
+                if std::fs::read_link(fd.path()).ok().and_then(|p| p.to_str().map(str::to_owned)).as_deref() == Some(target.as_str()) {
+                    let name = i32::try_from(pid).ok().and_then(Pid::from_raw).and_then(process_name);
+                    return Some(PortBusy::Held { pid: Some(pid), name, every_interface });
+                }
+            }
+        }
+    }
+    Some(PortBusy::Held { pid: None, name: None, every_interface })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::TcpListener,
+        os::fd::AsRawFd,
+        process::{Child, Command},
+    };
+
+    use super::*;
+
+    /// Guarantees every spawned child is killed and reaped even on panic.
+    struct Guard(Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn tcp_probe_and_port_owner_detect_listener_and_free_port() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(tcp_probe(port, Duration::from_secs(1)));
+        assert!(matches!(port_owner(port), PortBusy::Held { .. }));
+        drop(listener);
+        assert!(!tcp_probe(port, Duration::from_millis(200)));
+        assert_eq!(port_owner(port), PortBusy::Free);
+    }
+
+    #[test]
+    fn ownership_signals_fd100_holder_and_spares_low_fd_reader_and_stranger() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("run.lock");
+        let lock_str = lock_path.to_str().unwrap().to_owned();
+
+        // Spawn a stranger that does not hold run.lock (self-terminates in 15s max).
+        let mut stranger = Guard(Command::new("/bin/sleep").arg("15").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        let stranger_pid = stranger.0.id();
+
+        // Spawn a low-fd reader holding run.lock open on fd 3 (NOT fd 100) without flock: must NEVER be signalled.
+        // `exec` replaces `sh` directly with `sleep` so killing the child leaves zero grandchild processes.
+        let reader_cmd = format!("exec 3<'{lock_str}'; exec /bin/sleep 15");
+        let _touch = std::fs::File::create(&lock_path).unwrap();
+        let mut reader =
+            Guard(Command::new("/bin/sh").args(["-c", &reader_cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        let reader_pid = reader.0.id();
+
+        // Spawn a process that holds flock on run.lock at fd 100 (inherited lock holder) in its own session!
+        // Uses python3 to open, flock, dup2 to fd 100, and sleep up to 15s (self-terminating).
+        let helper = format!(
+            "import os, fcntl, time, sys\n\
+             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
+             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
+             os.dup2(fd, {RUN_LOCK_FD})\n\
+             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
+             os.setsid()\n\
+             sys.stdout.write('ready\\n'); sys.stdout.flush()\n\
+             time.sleep(15)\n"
+        );
+        let mut daemon =
+            Guard(Command::new("python3").args(["-c", &helper]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        let daemon_pid = daemon.0.id();
+        {
+            use std::io::{BufRead, BufReader};
+            let mut line = String::new();
+            let mut rdr = BufReader::new(daemon.0.stdout.take().unwrap());
+            rdr.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+        }
+
+        // Wait briefly for reader to open fd 3.
+        sleep(Duration::from_millis(80));
+
+        // Inspect with no leader (leader exited): lock must be reported held!
+        let before = inspect(&lock_path, None).unwrap();
+        assert!(!before.leader_alive);
+        assert!(before.lock_held);
+        assert!(before.may_run());
+
+        // Signal Kill with no leader: must kill the fd-100 daemon and spare both the low-fd reader and the stranger!
+        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        assert!(after.signaled >= 1, "fd-100 holder must be signalled: {after:?}");
+        let _ = daemon.0.wait();
+        let check_free = inspect(&lock_path, None).unwrap();
+        assert!(!check_free.may_run(), "lock must be free after fd-100 holder is killed: {check_free:?}");
+
+        // Stranger and low-fd reader must BOTH still be alive!
+        assert!(stranger.0.try_wait().unwrap().is_none(), "stranger pid {stranger_pid} must never be signalled");
+        assert!(reader.0.try_wait().unwrap().is_none(), "low-fd reader pid {reader_pid} must never be signalled");
+        let _ = daemon_pid;
+
+        // External low-fd flock holder (NOT at fd 100): inspect reports lock_held, signal spares it!
+        let ext_file = open(&lock_path, OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR).unwrap();
+        flock(&ext_file, FlockOperation::NonBlockingLockExclusive).unwrap();
+        assert_ne!(ext_file.as_raw_fd(), RUN_LOCK_FD);
+        let ext_inspect = inspect(&lock_path, None).unwrap();
+        assert!(ext_inspect.lock_held && ext_inspect.may_run());
+        let ext_sig = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        assert_eq!(ext_sig.signaled, 0, "low-fd flock holder must never be signalled");
+        assert!(ext_sig.lock_held);
+    }
+}

@@ -1,8 +1,11 @@
-//! Contract proofs for services S1: spec parsing, program/cwd/port resolution, secret redaction,
-//! exact-bytes + resolved-program approval, `Kept` unread/downgrade safety, authority, and views.
+//! Contract proofs for services S1 and S2: spec parsing, approval, runtime supervision,
+//! Quint ITF trace replay, exhaustive state-space sweep, and crash/ownership durability.
 
 mod approve;
+mod run;
 mod spec;
+mod sweep;
+mod trace;
 
 use std::collections::BTreeMap;
 

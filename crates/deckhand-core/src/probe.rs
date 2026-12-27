@@ -37,6 +37,7 @@ impl Domain for Owners {
             let has_owner = |model: &Model, whose: &Owner| match whose {
                 Owner::Tab(tab) => model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some()) || crate::harness::installer(model).is_some_and(|it| it.tab == *tab),
                 Owner::Agent(agent) => model[Sessions].has_child(*agent),
+                Owner::Service(service) => crate::services::lookup(model, service).ok().flatten().is_some(),
                 _ => false,
             };
             launched(cx, news, has_owner);

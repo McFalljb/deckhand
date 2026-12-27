@@ -368,6 +368,17 @@ pub fn program(process: Pid) -> Option<(u64, u64)> {
     Some((file.dev(), file.ino()))
 }
 
+/// Whether `process` currently holds the exact file `(dev, ino)` open at descriptor number `fd`.
+/// Used for service `run.lock` ownership: only an inherited descriptor at `RUN_LOCK_FD` (100) proves ownership.
+pub fn has_fd_file(process: Pid, fd: i32, dev: u64, ino: u64) -> bool {
+    fd_file(process, fd) == Some((dev, ino))
+}
+
+/// Short display name of a running process (executable basename or comm), if accessible.
+pub fn process_name(process: Pid) -> Option<String> {
+    short_name(process)
+}
+
 struct About {
     born: u64,
     /// 0: it has none.
@@ -412,6 +423,24 @@ mod linux {
     pub fn program_path(process: Pid) -> Option<String> {
         // what it runs even if the file was replaced: following this link needs no path
         Some(format!("/proc/{process}/exe"))
+    }
+
+    pub fn fd_file(process: Pid, fd: i32) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(format!("/proc/{}/fd/{fd}", process.as_raw_nonzero().get())).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+
+    pub fn short_name(process: Pid) -> Option<String> {
+        let pid = process.as_raw_nonzero().get();
+        if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+            let trimmed = comm.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        exe.file_name()?.to_str().map(str::to_owned)
     }
 
     pub fn about(process: Pid) -> io::Result<About> {
@@ -531,6 +560,38 @@ mod macos {
         Some(std::ffi::OsString::from_vec(path).into())
     }
 
+    pub fn fd_file(process: Pid, fd: i32) -> Option<(u64, u64)> {
+        const PROC_PIDFDVNODEINFO: c_int = 1;
+        #[repr(C)]
+        struct ProcFileInfo {
+            fi_openflags: u32,
+            fi_status: u32,
+            fi_offset: libc::off_t,
+            fi_type: i32,
+            fi_guardflags: u32,
+        }
+        #[repr(C)]
+        struct VnodeFdInfo {
+            pfi: ProcFileInfo,
+            pvi: libc::vnode_info,
+        }
+        const _: () = assert!(size_of::<VnodeFdInfo>() == 176);
+        // SAFETY: `VnodeFdInfo` matches Darwin's `struct vnode_fdinfo` (176 bytes, plain data) and `proc_pidfdinfo` writes at most `size` bytes.
+        let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<VnodeFdInfo>() as c_int;
+        let n = unsafe { libc::proc_pidfdinfo(process.as_raw_nonzero().get(), fd, PROC_PIDFDVNODEINFO, (&raw mut info).cast(), size) };
+        if n != size {
+            return None;
+        }
+        let stat = info.pvi.vi_stat;
+        Some((u64::from(stat.vst_dev), stat.vst_ino))
+    }
+
+    pub fn short_name(process: Pid) -> Option<String> {
+        let path = program_path(process)?;
+        path.file_name()?.to_str().map(str::to_owned)
+    }
+
     pub fn about(process: Pid) -> io::Result<About> {
         // SAFETY: that is this kind's struct, of numbers only. The 1 asks for one that waits to be reaped, too.
         let it: libc::proc_bsdinfo = unsafe { ask(process.as_raw_nonzero().get(), libc::PROC_PIDTBSDINFO, 1) }?;
@@ -609,6 +670,21 @@ mod macos {
 #[test]
 fn a_list_that_cant_be_had_isnt_an_empty_one() {
     assert!(macos::pids(|_, _| -1).is_err() && macos::pids(|_, _| 0).unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn has_fd_file_matches_open_file_and_not_other_fd() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let meta = file.as_file().metadata().unwrap();
+    let me = Pid::from_raw(std::process::id() as i32).unwrap();
+    let fd = file.as_file().as_raw_fd();
+    assert!(has_fd_file(me, fd, meta.dev(), meta.ino()));
+    assert!(!has_fd_file(me, fd, meta.dev(), meta.ino().wrapping_add(1)));
+    assert!(!has_fd_file(me, fd + 200, meta.dev(), meta.ino()));
+    assert!(process_name(me).is_some());
 }
 
 #[cfg(all(test, target_os = "linux"))]

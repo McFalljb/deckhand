@@ -129,6 +129,46 @@ impl Seen {
 
 pub type Looks = Rc<dyn Fn(&Look) -> Result<Looked, Refusal>>;
 
+/// Synthetic OS state for managed services in `Desk` tests and simulations.
+#[derive(Debug, Default)]
+pub struct ServiceWorld {
+    /// Local TCP ports that answer health probes.
+    pub tcp_up: BTreeSet<u16>,
+    /// External processes occupying declared TCP ports (reported, never reclaimed).
+    pub port_owners: BTreeMap<u16, PortBusy>,
+    /// Per-`run.lock` path synthetic process and lock state.
+    pub locks: BTreeMap<String, SyntheticServiceLock>,
+    /// Lock paths where OS inspection fails closed (uncertain).
+    pub uncertain: BTreeSet<String>,
+    /// Every verified signal delivered: `(lock_path, target_pid, signal)`.
+    pub signals: Vec<(String, u32, ServiceSignal)>,
+    /// Leaders that ignore `SIGTERM` (must be force-killed with `SIGKILL`).
+    pub ignores_term: BTreeSet<ProcessId>,
+}
+
+/// Synthetic process group and `run.lock` state for one service.
+#[derive(Debug, Clone, Default)]
+pub struct SyntheticServiceLock {
+    /// Live processes associated with this service or reusing its group id.
+    pub processes: Vec<SyntheticProcess>,
+    /// An inaccessible / low-fd external lock holder (holds `flock`, never signalled, named on refusal).
+    pub external_lock_holder: Option<String>,
+}
+
+/// One synthetic process for ownership verification tests.
+#[derive(Debug, Clone)]
+pub struct SyntheticProcess {
+    pub id: ProcessId,
+    pub group: u32,
+    /// True iff this process holds `run.lock` at `RUN_LOCK_FD` (100).
+    pub holds_lock_fd: bool,
+    /// True iff this process ignores `SIGTERM`.
+    pub ignores_term: bool,
+    /// True iff this process belongs to another session (stranger: must NEVER be signalled).
+    pub stranger: bool,
+    pub name: String,
+}
+
 #[derive(Default)]
 pub struct World {
     /// In milliseconds.
@@ -213,6 +253,7 @@ pub struct World {
     /// The requests for which something left that does more than look.
     pub did: BTreeSet<RequestId>,
     pub holder: holder::Scripted,
+    pub services: ServiceWorld,
     random: u32,
 }
 impl World {
@@ -569,6 +610,20 @@ impl Outside for Worker {
         let world = self.there.0.borrow();
         if world.cant_tell { Err(Refusal::new(ErrorCode::Busy, "Nobody can tell which are there.")) } else { Ok(world.processes.clone()) }
     }
+    fn tcp_probe(&mut self, port: u16, _timeout: Duration) -> bool {
+        self.there.0.borrow().services.tcp_up.contains(&port)
+    }
+    fn port_owner(&mut self, port: u16) -> PortBusy {
+        self.there.0.borrow().services.port_owners.get(&port).cloned().unwrap_or(PortBusy::Free)
+    }
+    fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
+        let world = self.there.0.borrow();
+        Ok(synthetic_service_inspect(&world, lock.told().as_str(), leader))
+    }
+    fn service_signal(&mut self, lock: &Place, leader: Option<ProcessId>, signal: ServiceSignal) -> Result<ServiceProcess, Refusal> {
+        let mut world = self.there.0.borrow_mut();
+        Ok(synthetic_service_signal(&mut world, lock.told().as_str(), leader, signal))
+    }
     fn midnight(&self, at: Wall) -> Wall {
         let zone = self.there.0.borrow().zone;
         Wall::at((at.ms() + zone).div_euclid(DAY) * DAY - zone)
@@ -581,6 +636,98 @@ impl Worker {
     fn answers(&self) -> answers::Answers {
         self.there.0.borrow().answers.clone()
     }
+}
+
+fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<ProcessId>) -> ServiceProcess {
+    if world.cant_tell || world.services.uncertain.contains(lock_path) {
+        return ServiceProcess { leader_alive: false, lock_held: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
+    }
+    let entry = world.services.locks.get(lock_path);
+    let leader_in_holder = leader.is_some_and(|l| l.pid > 1 && l.started != 0 && world.holder.is_there(l));
+    let leader_in_entry = leader.is_some_and(|l| l.pid > 1 && l.started != 0 && entry.is_some_and(|e| e.processes.iter().any(|p| p.id == l)));
+    let leader_alive = leader_in_holder || leader_in_entry;
+    let holder_holds_lock = world.holder.ran.iter().any(|r| r.runs && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
+    let fd_holder = entry.and_then(|e| e.processes.iter().find(|p| p.holds_lock_fd));
+    let external = entry.and_then(|e| e.external_lock_holder.as_ref());
+    let lock_held = holder_holds_lock || fd_holder.is_some() || external.is_some();
+    let held_by = if leader_alive {
+        let pid = leader.map_or(0, |l| l.pid);
+        let name = entry.and_then(|e| e.processes.iter().find(|p| Some(p.id) == leader).map(|p| p.name.as_str())).unwrap_or("service");
+        Some(format!("it can't be stopped: held by {name} (pid {pid})"))
+    } else if let Some(p) = fd_holder {
+        Some(format!("its run lock can't be freed: held by {} (pid {})", p.name, p.id.pid))
+    } else if let Some(ext) = external {
+        Some(format!("its run lock can't be freed: held by {ext}"))
+    } else if holder_holds_lock {
+        Some("its run lock is held by a running service instance".into())
+    } else {
+        None
+    };
+    ServiceProcess { leader_alive, lock_held, uncertain: false, signaled: 0, held_by }
+}
+
+fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<ProcessId>, signal: ServiceSignal) -> ServiceProcess {
+    if world.cant_tell || world.services.uncertain.contains(lock_path) {
+        return ServiceProcess { leader_alive: false, lock_held: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
+    }
+    let before = synthetic_service_inspect(world, lock_path, leader);
+    let mut signaled = 0;
+    if before.leader_alive
+        && let Some(l) = leader
+    {
+        world.services.signals.push((lock_path.to_owned(), l.pid, signal));
+        signaled += 1;
+        let ignores = signal == ServiceSignal::Term && world.services.ignores_term.contains(&l);
+        if !ignores {
+            world.holder.is_killed(l);
+        }
+        if let Some(entry) = world.services.locks.get_mut(lock_path) {
+            entry.processes.retain(|p| {
+                let in_group = p.group == l.pid || p.id == l;
+                if !in_group {
+                    return true;
+                }
+                assert!(!p.stranger, "stranger process {:?} in reused group {} was signalled", p.id, l.pid);
+                signal == ServiceSignal::Term && p.ignores_term
+            });
+        }
+    }
+    if before.lock_held {
+        if let Some(entry) = world.services.locks.get_mut(lock_path) {
+            let mut to_signal = Vec::new();
+            entry.processes.retain(|p| {
+                if !p.holds_lock_fd {
+                    return true;
+                }
+                assert!(!p.stranger, "stranger process {:?} was signalled as lock holder", p.id);
+                to_signal.push(p.id.pid);
+                signal == ServiceSignal::Term && p.ignores_term
+            });
+            for pid in to_signal {
+                world.services.signals.push((lock_path.to_owned(), pid, signal));
+                signaled += 1;
+            }
+        }
+        // Also signal any running holder service child that holds this lock_path (e.g. after core restart with dead holder).
+        let matching_holder: Vec<ProcessId> = world
+            .holder
+            .ran
+            .iter()
+            .filter(|r| r.runs && Some(r.id()) != leader && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path))
+            .map(|r| r.id())
+            .collect();
+        for pid in matching_holder {
+            world.services.signals.push((lock_path.to_owned(), pid.pid, signal));
+            signaled += 1;
+            let ignores = signal == ServiceSignal::Term && world.services.ignores_term.contains(&pid);
+            if !ignores {
+                world.holder.is_killed(pid);
+            }
+        }
+    }
+    let mut after = synthetic_service_inspect(world, lock_path, leader);
+    after.signaled = signaled;
+    after
 }
 /// What a worker has, for a domain's `Work` without a `Desk`: these files (`Disk::files`, or `disk::real` in a temporary folder),
 /// and programs as in a `Desk`.

@@ -1,5 +1,6 @@
 //! R1 contract proofs: paired identity records, two-sided pairing commit, self-pairing refusal,
-//! targets & names, case-insensitive uniqueness, backoff, waiting statuses, keeps_awake, views, and secret redaction.
+//! targets & names, case-folded uniqueness, backoff, waiting statuses, domain timer effects,
+//! keeps_awake, views, secret/address redaction, real release target spellings, and unread-registry behavior.
 
 use std::time::Duration;
 
@@ -10,19 +11,23 @@ use deckhand_protocol::{
     hello::{CoreInfo, Welcome},
     id::{MachineId, StoreEpoch},
     message::CoreMessage,
-    number::Serial,
+    number::{Count, Serial},
     text::{Line, Text},
     version::PROTOCOL,
-    view::MachineState,
+    view::{MachineState, ViewFull, ViewRev, Views},
 };
 
 use super::{TwoCores, confirm_ok, enable_reachable, line, make_desk, watch_machines};
 use crate::{
-    engine::testing::{Ends, Heard},
+    engine::{
+        io::Event,
+        testing::{Desk, Ends, Heard, setup},
+    },
     machines::{
-        BACKOFF_MAX, BACKOFF_MIN, Backoff, PairCommit, PairOffer, PairedHow, PrivateKey, PublicKey, UP_RESET, accept_pair_offer, adopt_connection, begin_pair_with_identity, cancel_pair, clean_name,
-        clean_os_arch, clean_target, commit_pair_local, commit_pair_remote, complete_login, default_name, is_enabled, is_reachable, lets_in, link_state, on_core_message, on_disconnect,
-        pending_pair_of, record_of, removal_rev_of, set_running_work, validate_name, validate_target, waits_for_user,
+        BACKOFF_MAX, BACKOFF_MIN, Backoff, FULL_RETRY_WAIT, LinkEffect, PairCommit, PairOffer, PairedHow, PrivateKey, PublicKey, RECONNECT_AFTER, UP_RESET, accept_pair_offer, adopt_connection,
+        begin_pair_with_identity, cancel_pair, clean_name, clean_os_arch, clean_target, commit_pair_local, commit_pair_remote, complete_login, default_name, is_enabled, is_reachable, lets_in,
+        link_state, name_key, on_core_message, on_disconnect, pending_effects_of, pending_handle_of, pending_pair_of, record_of, removal_rev_of, set_running_work, take_pending_effects, validate_name,
+        validate_target, waits_for_user,
     },
     model::Domain,
 };
@@ -33,6 +38,20 @@ fn target_cleaning_validation_and_default_names() {
     assert_eq!(clean_target("ssh://me@nuc/"), "me@nuc");
     assert_eq!(clean_target("SSH nuc"), "nuc");
     assert_eq!(clean_target("sshbox"), "sshbox");
+
+    // P0 #1: multi-byte UTF-8 straddling byte indices 4 and 6 must NEVER panic in clean_target!
+    for utf8_target in ["abcéhost", "abcdeéhost", "ééé", "ssh éhost", "ssh://éhost/"] {
+        let cleaned = clean_target(utf8_target);
+        let err = validate_target(&cleaned).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments, "non-ASCII target {utf8_target:?} must be refused cleanly");
+    }
+    // End-to-end through public `MachinePair` command!
+    let mut desk = make_desk("Mac-A", "macos", "arm64", 0x15);
+    let mut win = desk.window();
+    desk.asks(&mut win, MachinePair { target: line("abcéhost"), name: None });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::BadArguments)));
+    desk.asks(&mut win, MachinePair { target: line("abcdeéhost"), name: None });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::BadArguments)));
 
     // Explicit ports are refused with guidance to use ~/.ssh/config.
     for port in ["ssh://me@nuc:2222/", "me@nuc:2222", "nuc:22"] {
@@ -79,7 +98,7 @@ fn target_cleaning_validation_and_default_names() {
 
 #[test]
 fn self_pairing_is_refused_by_identity_and_by_key_before_storing_anything() {
-    let mut desk = make_desk("Mac-A", "darwin", "arm64", 0xAA);
+    let mut desk = make_desk("Mac-A", "macos", "arm64", 0xAA);
     let self_id = desk.model().engine.machine();
     let self_key = PublicKey([0xAA; 32]);
     let other_id = MachineId([0x99; 8]);
@@ -95,11 +114,12 @@ fn self_pairing_is_refused_by_identity_and_by_key_before_storing_anything() {
 
     // Responder refusing an offer from its own MachineId or PublicKey.
     let offer_same_id = PairOffer {
+        initiator_attempt: 1,
         initiator_machine: self_id,
         initiator_key: other_key,
         initiator_name: line("clone"),
         initiator_addresses: vec![],
-        initiator_os: line("darwin"),
+        initiator_os: line("macos"),
         initiator_arch: line("arm64"),
         initiator_version: None,
         initiator_managed: false,
@@ -108,19 +128,16 @@ fn self_pairing_is_refused_by_identity_and_by_key_before_storing_anything() {
     assert_eq!(desk.tries(|cx| accept_pair_offer(cx, offer_same_id, self_key, &[])).unwrap_err().code(), ErrorCode::BadArguments);
 
     let offer_same_key = PairOffer {
+        initiator_attempt: 2,
         initiator_machine: other_id,
         initiator_key: self_key,
-        ..PairOffer {
-            initiator_machine: other_id,
-            initiator_key: self_key,
-            initiator_name: line("clone2"),
-            initiator_addresses: vec![],
-            initiator_os: line("darwin"),
-            initiator_arch: line("arm64"),
-            initiator_version: None,
-            initiator_managed: false,
-            initiator_runs_without_login: None,
-        }
+        initiator_name: line("clone2"),
+        initiator_addresses: vec![],
+        initiator_os: line("macos"),
+        initiator_arch: line("arm64"),
+        initiator_version: None,
+        initiator_managed: false,
+        initiator_runs_without_login: None,
     };
     assert_eq!(desk.tries(|cx| accept_pair_offer(cx, offer_same_key, self_key, &[])).unwrap_err().code(), ErrorCode::BadArguments);
 
@@ -137,41 +154,97 @@ fn two_sided_pairing_writes_pending_by_both_identities_before_trust_and_cancel_r
     enable_reachable(&mut cores.b, &mut cores.win_b);
 
     // Step 1: initiator A starts pairing -> pending on A, NOT trusted yet.
-    let (key_a, offer) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b") }, &[])).unwrap();
-    assert!(pending_pair_of(cores.a.model(), &key_a).is_some());
+    let (handle_a, offer) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b") }, &[])).unwrap();
+    assert!(pending_pair_of(cores.a.model(), &handle_a.key).is_some());
     assert!(record_of(cores.a.model(), cores.id_b).is_none());
 
     // Step 2: responder B accepts offer -> written down by BOTH identities in pending, STILL NOT trusted by `lets_in`!
-    let (key_b, commit) = cores.b.tries(|cx| accept_pair_offer(cx, offer.clone(), cores.key_b, &[line("100.64.0.2:7434")])).unwrap();
-    assert!(pending_pair_of(cores.b.model(), &key_b).is_some());
-    assert_eq!(key_b.local, cores.id_b);
-    assert_eq!(key_b.peer, cores.id_a);
+    let (handle_b, commit) = cores.b.tries(|cx| accept_pair_offer(cx, offer, cores.key_b, &[line("100.64.0.2:7434")])).unwrap();
+    assert!(pending_pair_of(cores.b.model(), &handle_b.key).is_some());
+    assert_eq!(handle_b.key.local, cores.id_b);
+    assert_eq!(handle_b.key.peer, cores.id_a);
     assert!(record_of(cores.b.model(), cores.id_a).is_none());
     assert_eq!(lets_in(cores.b.model(), cores.id_a).unwrap_err().code(), ErrorCode::NotAccepting, "uncommitted peer must never be trusted");
 
     // Suppose A cancels or local save fails before A commits: neither side trusts the other.
-    assert!(cores.a.tries(|cx| Ok(cancel_pair(cx, &key_a))).unwrap());
-    assert!(pending_pair_of(cores.a.model(), &key_a).is_none());
+    assert!(cores.a.tries(|cx| Ok(cancel_pair(cx, &handle_a))).unwrap());
+    assert!(pending_pair_of(cores.a.model(), &handle_a.key).is_none());
     assert!(lets_in(cores.b.model(), cores.id_a).is_err());
 
-    // On retry, B reconciles the lingering pending entry cleanly by the same `(local, peer)` identity pair,
-    // then both sides commit and B trusts A.
-    let (key_a2, offer2) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b") }, &[])).unwrap();
-    let (key_b2, commit2) = cores.b.tries(|cx| accept_pair_offer(cx, offer2, cores.key_b, &[line("100.64.0.2:7434")])).unwrap();
-    assert_eq!(key_b2, key_b);
-    let _ = commit; // first commit discarded after cancel
-    cores.a.tries(|cx| commit_pair_local(cx, &key_a2, commit2)).unwrap();
-    cores.b.tries(|cx| commit_pair_remote(cx, &key_b2)).unwrap();
+    // On retry, B reconciles the lingering pending entry cleanly by the same `(local, peer)` identity pair
+    // with a brand-new monotonic attempt token, then both sides commit and B trusts A.
+    let (handle_a2, offer2) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b") }, &[])).unwrap();
+    let (handle_b2, commit2) = cores.b.tries(|cx| accept_pair_offer(cx, offer2, cores.key_b, &[line("100.64.0.2:7434")])).unwrap();
+    assert_eq!(handle_b2.key, handle_b.key);
+    assert!(handle_b2.attempt > handle_b.attempt, "retry must allocate a fresh attempt token");
+    // Stale cancel and stale commit from attempt 1 on B MUST NOT affect attempt 2!
+    assert!(!cores.b.tries(|cx| Ok(cancel_pair(cx, &handle_b))).unwrap());
+    assert_eq!(cores.b.tries(|cx| commit_pair_remote(cx, &handle_b, commit.responder_removal_rev)).unwrap_err().code(), ErrorCode::Gone);
+    // Stale commit from attempt 1 on A MUST NOT consume attempt 2!
+    assert_eq!(cores.a.tries(|cx| commit_pair_local(cx, &handle_a2, commit)).unwrap_err().code(), ErrorCode::Gone);
 
-    assert!(pending_pair_of(cores.a.model(), &key_a2).is_none());
-    assert!(pending_pair_of(cores.b.model(), &key_b2).is_none());
+    let resp_rev = commit2.responder_removal_rev;
+    cores.a.tries(|cx| commit_pair_local(cx, &handle_a2, commit2)).unwrap();
+    cores.b.tries(|cx| commit_pair_remote(cx, &handle_b2, resp_rev)).unwrap();
+
+    assert!(pending_pair_of(cores.a.model(), &handle_a2.key).is_none());
+    assert!(pending_pair_of(cores.b.model(), &handle_b2.key).is_none());
     assert!(lets_in(cores.b.model(), cores.id_a).is_ok(), "trusted only after both commits");
+}
+
+/// P0 #2 & P0 #3: pairing commits are strictly bound to identity, key, side/stage, unique attempt token, and responder_removal_rev.
+#[test]
+fn pairing_commit_binds_identity_key_side_stage_attempt_and_removal_rev() {
+    let mut cores = TwoCores::new();
+    let (handle_a, offer) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Direct, &[])).unwrap();
+    let (handle_b, commit) = cores.b.tries(|cx| accept_pair_offer(cx, offer, cores.key_b, &[])).unwrap();
+
+    // P0 #2: commit_pair_remote on initiator's pending exchange is refused (wrong side/stage)!
+    assert_eq!(cores.a.tries(|cx| commit_pair_remote(cx, &handle_a, 0)).unwrap_err().code(), ErrorCode::BadArguments);
+    assert!(record_of(cores.a.model(), cores.id_b).is_none());
+
+    // P0 #2: commit_pair_local on responder's pending exchange is refused (wrong side/stage)!
+    let bogus_local = PairCommit { responder_machine: cores.id_a, responder_key: cores.key_a, initiator_attempt: handle_b.attempt, ..commit.clone() };
+    assert_eq!(cores.b.tries(|cx| commit_pair_local(cx, &handle_b, bogus_local)).unwrap_err().code(), ErrorCode::BadArguments);
+    assert!(record_of(cores.b.model(), cores.id_a).is_none());
+
+    // P0 #2: wrong key K2 for B is refused!
+    let wrong_key = PairCommit { responder_key: PublicKey([0x99; 32]), ..commit.clone() };
+    assert_eq!(cores.a.tries(|cx| commit_pair_local(cx, &handle_a, wrong_key)).unwrap_err().code(), ErrorCode::NotDeckhand);
+
+    // P0 #2: different machine identity C with matching removal_rev is refused!
+    let wrong_machine = PairCommit { responder_machine: MachineId([0xCC; 8]), ..commit.clone() };
+    assert_eq!(cores.a.tries(|cx| commit_pair_local(cx, &handle_a, wrong_machine)).unwrap_err().code(), ErrorCode::NotDeckhand);
+
+    // P0 #3: responder commit with mismatched expected_removal_rev is refused!
+    assert_eq!(cores.b.tries(|cx| commit_pair_remote(cx, &handle_b, commit.responder_removal_rev + 1)).unwrap_err().code(), ErrorCode::Gone);
+
+    // P0 #3: initiate attempt 1, remove B, start attempt 2 -> stale attempt 1 commit AND delayed cancel MUST NOT consume or delete attempt 2!
+    let stale_commit = commit.clone();
+    cores.a.asks(&mut cores.win_a, MachineRemove { machine: cores.id_b });
+    confirm_ok(&mut cores.a, &mut cores.win_a);
+    let (handle_a2, offer2) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Direct, &[])).unwrap();
+    assert!(handle_a2.attempt > handle_a.attempt);
+    assert_eq!(cores.a.tries(|cx| commit_pair_local(cx, &handle_a, stale_commit.clone())).unwrap_err().code(), ErrorCode::Gone);
+    assert_eq!(cores.a.tries(|cx| commit_pair_local(cx, &handle_a2, stale_commit)).unwrap_err().code(), ErrorCode::Gone);
+    assert!(!cores.a.tries(|cx| Ok(cancel_pair(cx, &handle_a))).unwrap(), "delayed cancel from attempt 1 must not delete attempt 2");
+    assert!(pending_pair_of(cores.a.model(), &handle_a2.key).is_some(), "attempt 2 must survive stale cancel");
+
+    // Legitimate attempt 2 succeeds cleanly!
+    let (handle_b2, commit2) = cores.b.tries(|cx| accept_pair_offer(cx, offer2, cores.key_b, &[])).unwrap();
+    let resp_rev = commit2.responder_removal_rev;
+    cores.a.tries(|cx| commit_pair_local(cx, &handle_a2, commit2)).unwrap();
+    cores.b.tries(|cx| commit_pair_remote(cx, &handle_b2, resp_rev)).unwrap();
+
+    // P0 #2: replacing an already-paired machine's key is refused (must remove first)!
+    let err = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, PublicKey([0x77; 32]), "Linux-B-NewKey", PairedHow::Direct, &[])).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::AlreadyExists);
 }
 
 #[test]
 fn late_login_and_late_commit_never_undo_a_later_removal_even_across_restart() {
     let mut cores = TwoCores::new();
-    let (key_a, offer) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b") }, &[])).unwrap();
+    let (handle_a, offer) = cores.a.tries(|cx| begin_pair_with_identity(cx, cores.id_b, cores.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b") }, &[])).unwrap();
     let (_, commit) = cores.b.tries(|cx| accept_pair_offer(cx, offer, cores.key_b, &[])).unwrap();
 
     // User removes the pending machine before the commit arrives!
@@ -180,7 +253,7 @@ fn late_login_and_late_commit_never_undo_a_later_removal_even_across_restart() {
     assert_eq!(removal_rev_of(cores.a.model(), cores.id_b), 1);
 
     // Late commit MUST fail and never resurrect the machine.
-    assert_eq!(cores.a.tries(|cx| commit_pair_local(cx, &key_a, commit)).unwrap_err().code(), ErrorCode::Gone);
+    assert_eq!(cores.a.tries(|cx| commit_pair_local(cx, &handle_a, commit)).unwrap_err().code(), ErrorCode::Gone);
     assert!(record_of(cores.a.model(), cores.id_b).is_none());
 
     // Now pair normally, start an interactive login attempt at rev 1, then remove and restart core A!
@@ -206,16 +279,69 @@ fn late_login_and_late_commit_never_undo_a_later_removal_even_across_restart() {
     assert_eq!(cores.a.tries(|cx| complete_login(cx, cores.id_b, login_rev)).unwrap_err().code(), ErrorCode::Gone);
 }
 
+/// P1 #7: public `MachinePair` command can cleanly re-pair a previously removed machine,
+/// while still refusing if the real machine is removed *after* `MachinePair` started.
+#[test]
+fn public_machine_pair_repairs_previously_removed_machine() {
+    let mut desk = make_desk("Mac-A", "macos", "arm64", 0x10);
+    let mut win = desk.window();
+    let id_b = MachineId([0x42; 8]);
+    let mk_commit = |initiator_attempt: u64| PairCommit {
+        initiator_attempt,
+        responder_attempt: 1,
+        responder_machine: id_b,
+        responder_key: PublicKey([0x42; 32]),
+        responder_name: line("Box-B"),
+        responder_addresses: vec![line("100.64.0.10:7434")],
+        responder_os: line("linux"),
+        responder_arch: line("x86_64"),
+        responder_version: Some(line("0.33.0")),
+        responder_managed: true,
+        responder_runs_without_login: Some(true),
+        responder_removal_rev: 0,
+    };
+
+    // 1. Pair B via public `MachinePair` and commit.
+    desk.asks(&mut win, MachinePair { target: line("me@box-b.local"), name: None });
+    let r1: MachineReply = desk.reply::<MachinePair>(&mut win);
+    let h1 = pending_handle_of(desk.model(), r1.machine).expect("pending handle");
+    desk.tries(|cx| commit_pair_local(cx, &h1, mk_commit(h1.attempt))).unwrap();
+    assert!(record_of(desk.model(), id_b).is_some());
+
+    // 2. Remove B (removal_rev becomes 1).
+    desk.asks(&mut win, MachineRemove { machine: id_b });
+    confirm_ok(&mut desk, &mut win);
+    assert_eq!(removal_rev_of(desk.model(), id_b), 1);
+
+    // 3. Re-pair B via public `MachinePair` -> MUST succeed even though removal_rev(id_b) == 1!
+    desk.asks(&mut win, MachinePair { target: line("me@box-b.local"), name: None });
+    let r2: MachineReply = desk.reply::<MachinePair>(&mut win);
+    let h2 = pending_handle_of(desk.model(), r2.machine).expect("pending handle 2");
+    desk.tries(|cx| commit_pair_local(cx, &h2, mk_commit(h2.attempt))).expect("public MachinePair re-pair after prior removal must succeed");
+    assert!(record_of(desk.model(), id_b).is_some());
+
+    // 4. Start another public `MachinePair` (on a different target), THEN remove id_b while pairing is in flight -> MUST be refused with Gone!
+    desk.asks(&mut win, MachinePair { target: line("me@box-b-alt.local"), name: Some(line("Alt")) });
+    let r3: MachineReply = desk.reply::<MachinePair>(&mut win);
+    let h3 = pending_handle_of(desk.model(), r3.machine).expect("pending handle 3");
+    desk.asks(&mut win, MachineRemove { machine: id_b });
+    confirm_ok(&mut desk, &mut win);
+    assert_eq!(desk.tries(|cx| commit_pair_local(cx, &h3, mk_commit(h3.attempt))).unwrap_err().code(), ErrorCode::Gone);
+}
+
 #[test]
 fn pair_rename_case_insensitive_and_remove_preserves_addresses() {
-    let mut desk = make_desk("Mac-A", "darwin", "arm64", 0x10);
+    let mut desk = make_desk("Mac-A", "macos", "arm64", 0x10);
     let mut win = desk.window();
+    let mut browser = desk.browser();
+    watch_machines(&mut desk, &mut win);
+    watch_machines(&mut desk, &mut browser);
 
     // Pair first machine via SSH target string.
     desk.asks(&mut win, MachinePair { target: line("ssh me@nuc.home.arpa"), name: None });
     let first: MachineReply = desk.reply::<MachinePair>(&mut win);
 
-    // Pair second machine with same host label -> falls back to full target; duplicate target refused.
+    // P1 #13: Pair second machine with same host label -> disambiguates safely ("nuc (2)"), NEVER exposing "me2@nuc.lan"!
     desk.asks(&mut win, MachinePair { target: line("ssh://me2@nuc.lan/"), name: None });
     let second: MachineReply = desk.reply::<MachinePair>(&mut win);
     assert_ne!(first.machine, second.machine);
@@ -224,14 +350,17 @@ fn pair_rename_case_insensitive_and_remove_preserves_addresses() {
     assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
 
     // Commit both pending pairs into stored records so rename/remove operate on full records.
-    let self_id = desk.model().engine.machine();
-    let commit = |peer_id: MachineId, key_byte: u8| PairCommit {
+    let h1 = pending_handle_of(desk.model(), first.machine).unwrap();
+    let h2 = pending_handle_of(desk.model(), second.machine).unwrap();
+    let commit = |initiator_attempt: u64, peer_id: MachineId, key_byte: u8| PairCommit {
+        initiator_attempt,
+        responder_attempt: 1,
         responder_machine: peer_id,
         responder_key: PublicKey([key_byte; 32]),
         responder_name: line("remote"),
         responder_addresses: vec![line("100.64.0.10:7434")],
         responder_os: line("linux"),
-        responder_arch: line("amd64"),
+        responder_arch: line("x86_64"),
         responder_version: Some(line("0.33.0")),
         responder_managed: true,
         responder_runs_without_login: Some(true),
@@ -239,11 +368,19 @@ fn pair_rename_case_insensitive_and_remove_preserves_addresses() {
     };
     let id1 = MachineId([1; 8]);
     let id2 = MachineId([2; 8]);
-    desk.tries(|cx| commit_pair_local(cx, &crate::machines::PairKey { local: self_id, peer: first.machine }, commit(id1, 0x31))).unwrap();
-    desk.tries(|cx| commit_pair_local(cx, &crate::machines::PairKey { local: self_id, peer: second.machine }, commit(id2, 0x32))).unwrap();
+    desk.tries(|cx| commit_pair_local(cx, &h1, commit(h1.attempt, id1, 0x31))).unwrap();
+    desk.tries(|cx| commit_pair_local(cx, &h2, commit(h2.attempt, id2, 0x32))).unwrap();
 
     assert_eq!(record_of(desk.model(), id1).unwrap().name.as_str(), "nuc");
-    assert_eq!(record_of(desk.model(), id2).unwrap().name.as_str(), "me2@nuc.lan");
+    assert_eq!(record_of(desk.model(), id2).unwrap().name.as_str(), "nuc (2)");
+
+    // P1 #13: Browser workspaces view NEVER sees SSH username or address in either `name` or `address`!
+    let _ = desk.hears(&mut browser);
+    let br_ws = browser.views.views().workspaces.as_ref().unwrap();
+    for row in &br_ws.machines {
+        assert!(row.address.is_none());
+        assert!(!row.name.as_str().contains('@') && !row.name.as_str().contains("me2") && !row.name.as_str().contains("nuc.lan"), "name leaked target: {}", row.name);
+    }
 
     // Rename changes ONLY the name (cleaned), NEVER the target/addresses.
     desk.asks(&mut win, MachineRename { machine: id1, name: line("  Lab box ") });
@@ -254,7 +391,7 @@ fn pair_rename_case_insensitive_and_remove_preserves_addresses() {
     assert_eq!(rec1.addresses, vec![line("100.64.0.10:7434")]);
 
     // Case-insensitive collision with another machine is refused.
-    desk.asks(&mut win, MachineRename { machine: id1, name: line("ME2@NUC.LAN") });
+    desk.asks(&mut win, MachineRename { machine: id1, name: line("NUC (2)") });
     assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
 
     // Changing only own casing is allowed.
@@ -268,7 +405,7 @@ fn pair_rename_case_insensitive_and_remove_preserves_addresses() {
     let rec1_after = record_of(desk.model(), id1).unwrap();
     assert_eq!(rec1_after.name.as_str(), "lab BOX");
     assert_eq!(rec1_after.how.target().unwrap().as_str(), "me@nuc.home.arpa");
-    assert_eq!(record_of(desk.model(), id2).unwrap().name.as_str(), "me2@nuc.lan");
+    assert_eq!(record_of(desk.model(), id2).unwrap().name.as_str(), "nuc (2)");
 
     // Remove asks first; cancelling leaves it intact; accepting removes it completely.
     desk.asks(&mut win, MachineRemove { machine: id1 });
@@ -282,6 +419,87 @@ fn pair_rename_case_insensitive_and_remove_preserves_addresses() {
     desk.asks(&mut win, MachineRemove { machine: id1 });
     confirm_ok(&mut desk, &mut win);
     assert!(record_of(desk.model(), id1).is_none());
+}
+
+/// P1 #14: full Unicode case-folding uniqueness (`Σ` vs `ς`, `ß` vs `SS`) and guaranteed-unique responder fallback names.
+#[test]
+fn unicode_case_folding_and_responder_fallback_uniqueness() {
+    assert_eq!(name_key("Σ"), name_key("ς"));
+    assert_eq!(name_key("ΟΔΥΣΣΕΥΣ"), name_key("οδυσσευς"));
+    assert_eq!(name_key("ß"), name_key("SS"));
+    assert_eq!(name_key("ẞ"), name_key("ss"));
+    assert_eq!(name_key("K"), name_key("k"));
+
+    let mut desk = make_desk("Mac-A", "macos", "arm64", 0x10);
+    let mut win = desk.window();
+    desk.asks(&mut win, MachinePair { target: line("me@alpha"), name: Some(line("Σ")) });
+    let r1: MachineReply = desk.reply::<MachinePair>(&mut win);
+    // Pairing a second machine with `ς` (case-folding equivalent to `Σ`) MUST be refused!
+    desk.asks(&mut win, MachinePair { target: line("me@beta"), name: Some(line("ς")) });
+    assert!(matches!(desk.answer(&mut win), Heard::Refused(ErrorCode::AlreadyExists)));
+
+    // Commit `Σ`, then rename collision with `ς` / `σ` is refused too.
+    let h1 = pending_handle_of(desk.model(), r1.machine).unwrap();
+    let c1 = PairCommit {
+        initiator_attempt: h1.attempt,
+        responder_attempt: 1,
+        responder_machine: MachineId([0xA1; 8]),
+        responder_key: PublicKey([0xA1; 32]),
+        responder_name: line("alpha"),
+        responder_addresses: vec![],
+        responder_os: line("linux"),
+        responder_arch: line("x86_64"),
+        responder_version: None,
+        responder_managed: false,
+        responder_runs_without_login: None,
+        responder_removal_rev: 0,
+    };
+    desk.tries(|cx| commit_pair_local(cx, &h1, c1)).unwrap();
+
+    // Responder fallback collision test: pre-occupy preferred name, suffixed name, AND raw machine-ID string!
+    let peer_id = MachineId([0xB2; 8]);
+    let peer_str = peer_id.to_string();
+    let suffixed = format!("dup-{}", &peer_str[..6]);
+    for (idx, taken_name) in ["dup", suffixed.as_str(), peer_str.as_str()].into_iter().enumerate() {
+        let id = MachineId([0xD0 + idx as u8; 8]);
+        let key = PublicKey([0xD0 + idx as u8; 32]);
+        let (h, _) = desk.tries(|cx| begin_pair_with_identity(cx, id, key, taken_name, PairedHow::Direct, &[])).unwrap();
+        let c = PairCommit {
+            initiator_attempt: h.attempt,
+            responder_attempt: 1,
+            responder_machine: id,
+            responder_key: key,
+            responder_name: line(taken_name),
+            responder_addresses: vec![],
+            responder_os: line("linux"),
+            responder_arch: line("x86_64"),
+            responder_version: None,
+            responder_managed: false,
+            responder_runs_without_login: None,
+            responder_removal_rev: 0,
+        };
+        desk.tries(|cx| commit_pair_local(cx, &h, c)).unwrap();
+    }
+
+    // Responder receives offer from `peer_id` preferring "dup" -> ALL three first candidates are taken,
+    // yet responder MUST still pick a guaranteed-unique name and commit without violating `Machines::check`!
+    let offer = PairOffer {
+        initiator_attempt: 1,
+        initiator_machine: peer_id,
+        initiator_key: PublicKey([0xB2; 32]),
+        initiator_name: line("dup"),
+        initiator_addresses: vec![],
+        initiator_os: line("linux"),
+        initiator_arch: line("x86_64"),
+        initiator_version: None,
+        initiator_managed: false,
+        initiator_runs_without_login: None,
+    };
+    let (hb, commit) = desk.tries(|cx| accept_pair_offer(cx, offer, PublicKey([0x10; 32]), &[])).unwrap();
+    desk.tries(|cx| commit_pair_remote(cx, &hb, commit.responder_removal_rev)).unwrap();
+    let rec = record_of(desk.model(), peer_id).unwrap();
+    assert_ne!(name_key(rec.name.as_str()), name_key(&peer_str));
+    desk.core.check();
 }
 
 #[test]
@@ -316,6 +534,7 @@ fn reachable_is_off_by_default_asks_when_turned_on_and_browser_can_only_connect(
     }
     cores.a.asks(&mut browser, MachineConnect { machine: cores.id_b });
     assert_eq!(cores.a.answer(&mut browser), Heard::Done, "paired browser may call machine.connect");
+    assert!(pending_effects_of(cores.a.model(), cores.id_b).contains(&LinkEffect::Reconnect(cores.id_b)));
 }
 
 #[test]
@@ -357,12 +576,15 @@ fn backoff_fake_clock_and_waiting_statuses_never_auto_retry() {
     assert_eq!(link_state(cores.a.model(), cores.id_b), Some(MachineState::Refused));
     assert!(crate::machines::Machines::next(cores.a.model(), zero_now).is_none());
 
-    // MachineConnect wakes it up.
+    // P0 #6: MachineConnect wakes it up AND immediately queues a concrete `Reconnect` effect!
     cores.a.asks(&mut cores.win_a, MachineConnect { machine: cores.id_b });
     assert_eq!(cores.a.answer(&mut cores.win_a), Heard::Done);
     assert_eq!(link_state(cores.a.model(), cores.id_b), Some(MachineState::Reconnecting));
+    let mut effs = Vec::new();
+    cores.a.does(|cx| effs = take_pending_effects(cx, cores.id_b));
+    assert_eq!(effs, vec![LinkEffect::Reconnect(cores.id_b)]);
 
-    // NeedsLogin: waits for user, then MachineRename wakes it up!
+    // NeedsLogin: waits for user, then MachineRename wakes it up with `Reconnect` effect!
     let gen2 = cores.a.tries(|cx| adopt_connection(cx, cores.id_b)).unwrap().0;
     cores.a.does(|cx| {
         on_disconnect(cx, cores.id_b, gen2, MachineState::NeedsLogin, Some(line("login needed")), None);
@@ -371,6 +593,56 @@ fn backoff_fake_clock_and_waiting_statuses_never_auto_retry() {
     cores.a.asks(&mut cores.win_a, MachineRename { machine: cores.id_b, name: line("Linux-B2") });
     assert_eq!(cores.a.answer(&mut cores.win_a), Heard::Done);
     assert_eq!(link_state(cores.a.model(), cores.id_b), Some(MachineState::Reconnecting));
+    assert_eq!(pending_effects_of(cores.a.model(), cores.id_b), vec![LinkEffect::Reconnect(cores.id_b)]);
+}
+
+/// P0 #6: `Machines::due` emits concrete domain effects (`Reconnect` after backoff / heartbeat timeout,
+/// and `SubscribeWhole` after 30 s bad-full-view retry) instead of discarding them!
+#[test]
+fn domain_timers_emit_concrete_reconnect_and_subscribe_whole_effects() {
+    let mut cores = TwoCores::new();
+    cores.pair_both_and_reach();
+
+    // 1. Offline backoff timer fires -> emits `LinkEffect::Reconnect(id_b)`!
+    let g1 = cores.a.tries(|cx| adopt_connection(cx, cores.id_b)).unwrap().0;
+    cores.a.does(|cx| {
+        on_disconnect(cx, cores.id_b, g1, MachineState::Offline, Some(line("offline")), None);
+    });
+    assert!(pending_effects_of(cores.a.model(), cores.id_b).is_empty(), "not due yet");
+    cores.a.there.0.borrow_mut().now += BACKOFF_MIN.as_millis() as u64;
+    cores.a.turn(Event::Deadline);
+    let mut effs = Vec::new();
+    cores.a.does(|cx| effs = take_pending_effects(cx, cores.id_b));
+    assert_eq!(effs, vec![LinkEffect::Reconnect(cores.id_b)], "backoff due must emit Reconnect");
+
+    // 2. Bad whole view 30 s timer fires -> emits `LinkEffect::SubscribeWhole { machine, conn_gen }`!
+    let g2 = cores.connect_a_to_b();
+    // Send oversized ViewFull to trigger 30 s retry timer.
+    let bad_full = CoreMessage::ViewFull(ViewFull { at: ViewRev { epoch: Serial::new(1).unwrap(), rev: Count::new(99).unwrap() }, views: Views::default() });
+    let _ = cores.a.tries(|cx| on_core_message(cx, cores.id_b, g2, bad_full, (deckhand_protocol::limits::VIEWS_BYTES_MAX as usize) + 1).map_err(|v| v.0)).unwrap();
+    // Keep heartbeat alive with Pong right before 30 s expires so link stays Online when 30 s fires.
+    for _ in 0..10 {
+        cores.a.there.0.borrow_mut().now += 2_000;
+        let _ = cores.a.tries(|cx| on_core_message(cx, cores.id_b, g2, CoreMessage::Pong(deckhand_protocol::message::Pong { n: Count::new(1).unwrap() }), 16).map_err(|v| v.0)).unwrap();
+        cores.a.turn(Event::Deadline);
+    }
+    assert!(pending_effects_of(cores.a.model(), cores.id_b).is_empty(), "20 s < 30 s");
+    for _ in 0..5 {
+        cores.a.there.0.borrow_mut().now += 2_000;
+        let _ = cores.a.tries(|cx| on_core_message(cx, cores.id_b, g2, CoreMessage::Pong(deckhand_protocol::message::Pong { n: Count::new(2).unwrap() }), 16).map_err(|v| v.0)).unwrap();
+        cores.a.turn(Event::Deadline);
+    }
+    cores.a.does(|cx| effs = take_pending_effects(cx, cores.id_b));
+    assert_eq!(effs, vec![LinkEffect::SubscribeWhole { machine: cores.id_b, conn_gen: g2 }], "30 s bad-full retry must emit SubscribeWhole");
+    let _ = FULL_RETRY_WAIT;
+
+    // 3. Heartbeat timeout (5 s with viewer attached) -> disconnects g2 and emits `LinkEffect::Reconnect`!
+    cores.a.there.0.borrow_mut().now += RECONNECT_AFTER.as_millis() as u64;
+    cores.a.turn(Event::Deadline);
+    assert_eq!(link_state(cores.a.model(), cores.id_b), Some(MachineState::Reconnecting));
+    assert!(!crate::machines::is_current_gen(cores.a.model(), cores.id_b, g2), "timed-out gen must be invalidated");
+    cores.a.does(|cx| effs = take_pending_effects(cx, cores.id_b));
+    assert_eq!(effs, vec![LinkEffect::Reconnect(cores.id_b)]);
 }
 
 #[test]
@@ -448,7 +720,7 @@ fn keeps_awake_only_when_online_with_running_work_and_views_redact_secrets_and_a
     let fg = fresh.a.tries(|cx| adopt_connection(cx, fresh.id_b)).unwrap().0;
     let w = Welcome {
         protocol: PROTOCOL.speaks,
-        core: CoreInfo { machine: fresh.id_b, name: line("Linux-B"), epoch: Serial::new(1).unwrap(), os: line("linux"), arch: line("amd64"), managed: false, version: None, runs_without_login: None },
+        core: CoreInfo { machine: fresh.id_b, name: line("Linux-B"), epoch: Serial::new(1).unwrap(), os: line("linux"), arch: line("x86_64"), managed: false, version: None, runs_without_login: None },
         store_epoch: StoreEpoch(1),
         caller: deckhand_protocol::caller::Caller::UserElsewhere { machine: fresh.id_a },
         commands: vec![],
@@ -470,17 +742,31 @@ fn keeps_awake_only_when_online_with_running_work_and_views_redact_secrets_and_a
     assert!(!ws_json.contains(&"de".repeat(16)));
 }
 
+/// P1 #12: allowlist matches real `deckhand_release::Target::HERE` spellings (`macos`/`linux` + `arm64`/`x86_64`)
+/// and real `testing::setup()`, while hostile or legacy spellings keep previous validated metadata.
 #[test]
 fn hostile_hello_os_arch_keeps_previous_validated_values() {
-    let old_os = line("darwin");
+    let old_os = line("macos");
     let old_arch = line("arm64");
-    assert_eq!(clean_os_arch("freebsd", "arm64", &old_os, &old_arch), (old_os.clone(), old_arch.clone()));
-    assert_eq!(clean_os_arch("linux", "mips64", &old_os, &old_arch), (old_os.clone(), old_arch.clone()));
-    assert_eq!(clean_os_arch("linux", "amd64", &old_os, &old_arch), (line("linux"), line("amd64")));
+    // All real release targets (`linux-x86_64`, `macos-arm64`, `macos-x86_64`) + real `testing::setup()` pass!
+    let default_setup = setup();
+    assert_eq!(clean_os_arch(default_setup.os.as_str(), default_setup.arch.as_str(), &line(""), &line("")), (default_setup.os.clone(), default_setup.arch.clone()));
+    for (os, arch) in [("linux", "x86_64"), ("macos", "arm64"), ("macos", "x86_64")] {
+        assert_eq!(clean_os_arch(os, arch, &line(""), &line("")), (line(os), line(arch)));
+    }
+    // Hostile or legacy spellings keep previous validated values.
+    for (bad_os, bad_arch) in [("freebsd", "arm64"), ("linux", "mips64"), ("darwin", "arm64"), ("linux", "amd64"), ("EvilOS", "badarch")] {
+        assert_eq!(clean_os_arch(bad_os, bad_arch, &old_os, &old_arch), (old_os.clone(), old_arch.clone()));
+    }
 
-    // End-to-end through `on_core_message` Welcome with hostile os/arch.
+    // End-to-end through pairing and `Welcome` with real `Setup` -> stored record keeps `linux` + `x86_64`!
     let mut cores = TwoCores::new();
     cores.pair_both();
+    assert_eq!(record_of(cores.a.model(), cores.id_b).unwrap().os.as_str(), "linux");
+    assert_eq!(record_of(cores.a.model(), cores.id_b).unwrap().arch.as_str(), "x86_64");
+    assert_eq!(record_of(cores.b.model(), cores.id_a).unwrap().os.as_str(), "macos");
+    assert_eq!(record_of(cores.b.model(), cores.id_a).unwrap().arch.as_str(), "arm64");
+
     let conn_gen = cores.a.tries(|cx| adopt_connection(cx, cores.id_b)).unwrap().0;
     let welcome = Welcome {
         protocol: PROTOCOL.speaks,
@@ -502,4 +788,38 @@ fn hostile_hello_os_arch_keeps_previous_validated_values() {
     let eff = cores.a.tries(|cx| on_core_message(cx, cores.id_b, conn_gen, CoreMessage::Welcome(welcome), 200).map_err(|v| v.0)).unwrap();
     assert_eq!(eff.core_info.unwrap().os.as_str(), "");
     assert_eq!(record_of(cores.a.model(), cores.id_b).unwrap().os.as_str(), "linux", "validated stored os stays intact");
+    assert_eq!(record_of(cores.a.model(), cores.id_b).unwrap().arch.as_str(), "x86_64", "validated stored arch stays intact");
+}
+
+/// Parity audit: unread rows in `machines`, `machines_settings`, and `machines_removed` stay intact in store
+/// and allow LESS (never more).
+#[test]
+fn unread_machine_rows_allow_less_and_stay_intact_in_store() {
+    let mut desk = Desk::of(setup(), &crate::engine::testing::ALL);
+    let unread_machine = MachineId([0xEE; 8]);
+    let unread_key = format!(r#""{unread_machine}""#);
+    {
+        let mut w = desk.there.0.borrow_mut();
+        w.store.insert(("machines".into(), unread_key.clone()), r#"{"future_v99_field":true}"#.into());
+        w.store.insert(("machines_settings".into(), "null".into()), r#"{"enabled":"not-a-bool"}"#.into());
+        w.store.insert(("machines_removed".into(), unread_key.clone()), r#""not-a-number""#.into());
+        w.on_drive = w.store.clone();
+    }
+    desk.restart(Ends::Killed);
+
+    // Unread settings row: allows LESS (`enabled == false` and `reachable == false`).
+    assert!(!is_enabled(desk.model()), "unread settings must disable rather than enable");
+    assert!(!is_reachable(desk.model()), "unread settings must never allow incoming links");
+
+    // Unread machine record: refused by `lets_in`, not silently overwritten.
+    assert!(lets_in(desk.model(), unread_machine).is_err());
+
+    // Unread removal tombstone: `complete_login` refuses with `CoreOutdated`, never assuming rev 0!
+    assert_eq!(desk.tries(|cx| complete_login(cx, unread_machine, 0)).unwrap_err().code(), ErrorCode::CoreOutdated);
+
+    // Unread rows remain intact in the store!
+    let store = &desk.there.0.borrow().store;
+    assert_eq!(store.get(&("machines".into(), unread_key.clone())).map(String::as_str), Some(r#"{"future_v99_field":true}"#));
+    assert_eq!(store.get(&("machines_settings".into(), "null".into())).map(String::as_str), Some(r#"{"enabled":"not-a-bool"}"#));
+    assert_eq!(store.get(&("machines_removed".into(), unread_key)).map(String::as_str), Some(r#""not-a-number""#));
 }

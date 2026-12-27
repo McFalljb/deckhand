@@ -35,6 +35,16 @@ impl fmt::Display for PairKey {
     }
 }
 
+/// Unique handle identifying one specific pairing attempt (table key + monotonic attempt token).
+///
+/// A stale commit or delayed cancel from an earlier attempt carries its old `attempt` token and can
+/// never consume or delete a newer pairing attempt for the same `(local, peer)` pair.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PairHandle {
+    pub key: PairKey,
+    pub attempt: u64,
+}
+
 /// Which side of the pairing exchange this record belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +69,15 @@ pub enum PairStage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingPair {
     pub key: PairKey,
+    /// Monotonic attempt token uniquely identifying this exchange on this core.
+    #[serde(default)]
+    pub attempt: u64,
+    /// Initiator's attempt token (echoed in `PairOffer` and `PairCommit` to bind replies to this attempt).
+    #[serde(default)]
+    pub initiator_attempt: u64,
+    /// True when `key.peer` and `peer_key` are already bound to the real peer identity (vs a `MachinePair` placeholder).
+    #[serde(default)]
+    pub peer_known: bool,
     pub side: PairSide,
     pub stage: PairStage,
     pub name: Line,
@@ -79,12 +98,16 @@ pub struct PendingPair {
     pub runs_without_login: Option<bool>,
     /// Removal counter of `key.peer` captured when this attempt started; a later removal invalidates this attempt.
     pub removal_rev: u64,
+    /// Global removal clock captured when this attempt started (used so placeholder `MachinePair` re-pair works after prior removal, while refusing any removal after start).
+    #[serde(default)]
+    pub started_removal_clock: u64,
     pub created: Wall,
 }
 
 /// First message of the two-sided pairing exchange (from initiator to responder).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairOffer {
+    pub initiator_attempt: u64,
     pub initiator_machine: MachineId,
     pub initiator_key: PublicKey,
     pub initiator_name: Line,
@@ -99,6 +122,8 @@ pub struct PairOffer {
 /// Responder's signed-in-SSH reply after recording the pending exchange by both identities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairCommit {
+    pub initiator_attempt: u64,
+    pub responder_attempt: u64,
     pub responder_machine: MachineId,
     pub responder_key: PublicKey,
     pub responder_name: Line,
@@ -133,12 +158,15 @@ pub fn bump_removal(removed: &mut Kept<MachineId, u64>, machine: MachineId) -> u
 }
 
 /// Ensures `attempt_rev` still matches the durable removal revision for `machine`.
-/// A cancel or late login / late commit from before a later removal is always refused.
+/// A cancel or late login / late commit from before a later removal is always refused,
+/// and an unread removal tombstone refuses conservatively (allows less, never more).
 pub fn check_not_removed_since(removed: &Kept<MachineId, u64>, machine: MachineId, attempt_rev: u64) -> Result<(), Refusal> {
-    if removal_rev(removed, machine) != attempt_rev {
-        return Err(Refusal::new(ErrorCode::Gone, "This machine was removed while pairing or logging in was under way."));
+    match removed.find(&machine) {
+        Some(Err(_)) => Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand recorded a removal for this machine that this version can't read.")),
+        Some(Ok(&rev)) if rev != attempt_rev => Err(Refusal::new(ErrorCode::Gone, "This machine was removed while pairing or logging in was under way.")),
+        None if attempt_rev != 0 => Err(Refusal::new(ErrorCode::Gone, "This machine was removed while pairing or logging in was under way.")),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Checks whether a display name is already taken (case-insensitively) by any other paired or pending machine.
@@ -180,30 +208,59 @@ pub fn check_pending_capacity(pending: &Kept<PairKey, PendingPair>, key: &PairKe
     Ok(())
 }
 
-/// Ensures no *other* paired machine already owns `public_key` (one record per paired identity/key).
+/// Ensures no *other* paired machine already owns `public_key`, and never silently replaces an
+/// existing paired machine's public key (a machine must be removed before re-pairing with a new key).
 pub fn check_unique_key(records: &Kept<MachineId, Record>, machine: MachineId, public_key: PublicKey) -> Result<(), Refusal> {
     if records.iter().any(|(id, rec)| *id != machine && rec.public_key == public_key) {
         return Err(Refusal::new(ErrorCode::AlreadyExists, "A machine with this key is already paired under another identity."));
     }
+    if let Some(existing) = records.get(&machine)
+        && existing.public_key != public_key
+    {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "This machine is already paired with a different key. Remove it first to re-pair."));
+    }
     Ok(())
 }
 
-/// Picks a unique display name for a responder receiving a pairing offer.
+/// Disambiguates `base` safely (`base (2)`, `base (3)`, …) within `NAME_BYTES_MAX`, never falling back to a raw SSH target or username.
+pub fn disambiguate_name(records: &Kept<MachineId, Record>, pending: &Kept<PairKey, PendingPair>, base: &str, except: Option<MachineId>) -> Line {
+    let cleaned = super::record::clean_name(base);
+    let root = if cleaned.is_empty() { "machine".to_owned() } else { cleaned };
+    if !name_taken(records, pending, &root, except) {
+        return Line::new(root).expect("cleaned name");
+    }
+    for n in 2usize.. {
+        let suffix = format!(" ({n})");
+        let room = super::record::NAME_BYTES_MAX.saturating_sub(suffix.len());
+        let trimmed = super::record::cut_utf8(&root, room).trim_end();
+        let candidate = format!("{trimmed}{suffix}");
+        if !name_taken(records, pending, &candidate, except) {
+            return Line::new(candidate).expect("disambiguated name");
+        }
+    }
+    unreachable!("finite number of paired and pending machines")
+}
+
+/// Picks a guaranteed-unique display name for a responder receiving a pairing offer.
 pub fn pick_responder_name(records: &Kept<MachineId, Record>, pending: &Kept<PairKey, PendingPair>, preferred: &Line, peer: MachineId) -> Line {
     let cleaned = super::record::clean_name(preferred.as_str());
-    let base = if cleaned.is_empty() { peer.to_string() } else { cleaned };
+    let peer_str = peer.to_string();
+    let base = if cleaned.is_empty() { peer_str.clone() } else { cleaned };
     if !name_taken(records, pending, &base, Some(peer)) {
         return Line::new(base).expect("cleaned name");
     }
     // Disambiguate with a short suffix of the peer's identity, always staying within NAME_BYTES_MAX.
-    let suffix = format!("-{}", &peer.to_string()[..6]);
+    let suffix = format!("-{}", &peer_str[..6]);
     let room = super::record::NAME_BYTES_MAX.saturating_sub(suffix.len());
-    let trimmed = super::record::cut_utf8(&base, room);
+    let trimmed = super::record::cut_utf8(&base, room).trim_end();
     let candidate = format!("{trimmed}{suffix}");
     if !name_taken(records, pending, &candidate, Some(peer)) {
         return Line::new(candidate).expect("disambiguated name");
     }
-    Line::new(peer.to_string()).expect("machine id fits in Line")
+    if !name_taken(records, pending, &peer_str, Some(peer)) {
+        return Line::new(peer_str).expect("machine id fits in Line");
+    }
+    disambiguate_name(records, pending, &peer_str, Some(peer))
 }
 
 /// Normalizes addresses and validates an incoming `PendingPair` invariant.

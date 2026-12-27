@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use deckhand_protocol::{
     command::{
         Command,
-        desk::{ConfirmAccept, MachineSetReachable},
+        desk::{ConfirmAccept, MachineSetReachable, RequestOutcomeReply},
     },
     hello::{Client as HelloClient, MachineHello, write_hello},
     id::{MachineId, RequestId},
@@ -38,15 +38,13 @@ pub(super) fn make_desk(name: &str, os: &str, arch: &str, seed_byte: u8) -> Desk
     s.os = line(os);
     s.arch = line(arch);
     let mut desk = Desk::of(s, &crate::engine::testing::ALL);
-    // Give each core a distinct identity by advancing RNG before store init if needed;
-    // since Desk::of starts with random=0, we differentiate via `set_local_public_key`
-    // and distinct machine ids when pairing two cores.
     let key = PublicKey([seed_byte; 32]);
     desk.does(|cx| set_local_public_key(cx, key));
     desk
 }
 
-/// Creates two real `Desk` cores with distinct `MachineId`s and Ed25519 public keys.
+/// Creates two real `Desk` cores with distinct `MachineId`s and Ed25519 public keys,
+/// using real `deckhand_release::Target::HERE` spellings (`macos`/`arm64` and `linux`/`x86_64`).
 pub(super) struct TwoCores {
     pub a: Desk,
     pub b: Desk,
@@ -63,22 +61,24 @@ pub(super) struct TwoCores {
     /// Stalled view messages from B -> A (simulates independent QUIC `view.*` stream lagging behind control).
     pub stalled_views_b_to_a: VecDeque<(ConnGen, CoreMessage, usize)>,
     pub stall_views_b_to_a: bool,
-    /// All results delivered through A's `view_rev` barrier.
+    /// All final results delivered through A's `view_rev` barrier.
     pub delivered_on_a: Vec<ReleasedResult>,
+    /// All reconciled outcomes (`Done(Untold)`, `Running`, `NotRun`, `Unknown`) delivered through A's barrier.
+    pub reconciled_on_a: Vec<(RequestId, RequestOutcomeReply)>,
 }
 
 impl TwoCores {
     pub fn new() -> Self {
         let mut s_a = setup();
         s_a.name = line("Mac-A");
-        s_a.os = line("darwin");
+        s_a.os = line("macos");
         s_a.arch = line("arm64");
         let mut a = Desk::of(s_a, &crate::engine::testing::ALL);
 
         let mut s_b = setup();
         s_b.name = line("Linux-B");
         s_b.os = line("linux");
-        s_b.arch = line("amd64");
+        s_b.arch = line("x86_64");
         // Seed B's world with a distinct machine id in its store before starting.
         let mut b = Desk::of(s_b, &crate::engine::testing::ALL);
         {
@@ -100,7 +100,22 @@ impl TwoCores {
         let win_a = a.window();
         let win_b = b.window();
 
-        Self { a, b, win_a, win_b, id_a, id_b, key_a, key_b, a_to_b_gen: None, b_link_for_a: None, stalled_views_b_to_a: VecDeque::new(), stall_views_b_to_a: false, delivered_on_a: Vec::new() }
+        Self {
+            a,
+            b,
+            win_a,
+            win_b,
+            id_a,
+            id_b,
+            key_a,
+            key_b,
+            a_to_b_gen: None,
+            b_link_for_a: None,
+            stalled_views_b_to_a: VecDeque::new(),
+            stall_views_b_to_a: false,
+            delivered_on_a: Vec::new(),
+            reconciled_on_a: Vec::new(),
+        }
     }
 
     /// Pairs A and B using the full two-sided exchange with commits on both sides, and turns `reachable` ON on both.
@@ -112,18 +127,19 @@ impl TwoCores {
 
     /// Two-sided pairing commit between A (initiator) and B (responder).
     pub fn pair_both(&mut self) {
-        let (key_a_side, offer) = self
+        let (handle_a, offer) = self
             .a
             .tries(|cx| begin_pair_with_identity(cx, self.id_b, self.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b.local") }, &[line("100.64.0.2:7434")]))
             .expect("begin pair on A");
-        let (key_b_side, commit) = self.b.tries(|cx| accept_pair_offer(cx, offer, self.key_b, &[line("100.64.0.2:7434")])).expect("accept offer on B");
-        let committed_b = self.a.tries(|cx| commit_pair_local(cx, &key_a_side, commit)).expect("commit local on A");
+        let (handle_b, commit) = self.b.tries(|cx| accept_pair_offer(cx, offer, self.key_b, &[line("100.64.0.2:7434")])).expect("accept offer on B");
+        let resp_rev = commit.responder_removal_rev;
+        let committed_b = self.a.tries(|cx| commit_pair_local(cx, &handle_a, commit)).expect("commit local on A");
         assert_eq!(committed_b, self.id_b);
-        let committed_a = self.b.tries(|cx| commit_pair_remote(cx, &key_b_side)).expect("commit remote on B");
+        let committed_a = self.b.tries(|cx| commit_pair_remote(cx, &handle_b, resp_rev)).expect("commit remote on B");
         assert_eq!(committed_a, self.id_a);
     }
 
-    /// Opens a fresh connection from A to B (atomically bumping `ConnGen` on A) and pumps hello + welcome.
+    /// Opens a fresh connection from A to B (atomically bumping durable `ConnGen` on A) and pumps hello + welcome.
     pub fn connect_a_to_b(&mut self) -> ConnGen {
         let (conn_gen, hello) = self.a.tries(|cx| adopt_connection(cx, self.id_b)).expect("adopt connection on A");
         let link = self.b.connects(&Peer::Machine { machine: self.id_a });
@@ -163,6 +179,7 @@ impl TwoCores {
                 }
                 let eff = self.a.tries(|cx| on_core_message(cx, self.id_b, conn_gen, msg, encoded).map_err(|v| v.0)).expect("deliver message");
                 self.delivered_on_a.extend(eff.released.clone());
+                self.reconciled_on_a.extend(eff.reconciled.clone());
                 outbound.extend(eff.send.clone());
                 all_effects.push(eff);
             }
@@ -180,6 +197,7 @@ impl TwoCores {
             let eff = self.a.tries(|cx| on_core_message(cx, self.id_b, conn_gen, msg, encoded).map_err(|v| v.0)).expect("deliver stalled view");
             released.extend(eff.released.clone());
             self.delivered_on_a.extend(eff.released);
+            self.reconciled_on_a.extend(eff.reconciled);
             if let Some(link) = self.b_link_for_a {
                 for out in eff.send {
                     self.b.turn(Event::Said { link, bytes: write(&out) });
@@ -234,7 +252,7 @@ pub(super) fn confirm_ok(desk: &mut Desk, window: &mut Someone) -> String {
     summary
 }
 
-/// Watches `ViewName::Workspaces` and `ViewName::Settings` on `who`.
+/// Watches `ViewName::Workspaces`, `ViewName::Settings`, and `ViewName::Start` on `who`.
 pub(super) fn watch_machines(desk: &mut Desk, who: &mut Someone) {
     desk.watch(who, &[ViewName::Workspaces, ViewName::Settings, ViewName::Start]);
 }

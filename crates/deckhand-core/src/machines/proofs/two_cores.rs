@@ -1,12 +1,13 @@
 //! Two-core world proofs (plan §7 points 1, 5, 7 + W4-G R3):
 //! Two real `Core`s connected over a made-up bidirectional wire with cuts between any two steps,
-//! stalled `view.*` stream, both cores killed, store rolled back on either side, remote's own window
-//! working alongside the hub, and removal + re-pairing in between.
+//! stalled `view.*` stream, hub killed mid-request & mid-held-result, both cores killed, store rolled back
+//! on either side (asserting peer `Unknown` outcome!), remote's own window working alongside the hub,
+//! and removal + re-pairing in between.
 
 use deckhand_protocol::{
     command::{
         Command,
-        desk::{FolderProject, MachineRemove, NewProject, ProjectAdd, SettingSet},
+        desk::{FolderProject, MachineRemove, NewProject, ProjectAdd, ProjectReply, RequestOutcomeReply, SettingSet},
     },
     hello::{Client as HelloClient, MachineHello, write_hello},
     message::{CoreMessage, write},
@@ -43,7 +44,8 @@ fn project_count(desk: &Desk) -> usize {
 }
 
 /// Plan §7 point 1: across link cuts at every phase (before answer, after peer commits before reply arrives,
-/// during replay), no command is lost or applied twice, in BOTH directions (A -> B and B -> A).
+/// during replay), no command is lost or applied twice, in BOTH directions (A -> B and B -> A),
+/// and returned reply IDs are tagged with the peer's `MachineId`.
 #[test]
 fn two_cores_no_command_lost_or_applied_twice_across_cuts_both_directions() {
     let mut cores = TwoCores::new();
@@ -65,7 +67,10 @@ fn two_cores_no_command_lost_or_applied_twice_across_cuts_both_directions() {
     // Reconnect A -> B with the SAME ClientRun: B's `Welcome.again` replays the missed answer,
     // A's `view.subscribe` delivers the full view, and A delivers `req1` EXACTLY ONCE without re-running it on B!
     let _gen2 = cores.connect_a_to_b();
-    assert_eq!(cores.delivered_on_a.iter().filter(|r| r.id == req1).count(), 1, "req1 delivered exactly once after reconnect");
+    let rel1 = cores.delivered_on_a.iter().find(|r| r.id == req1).expect("req1 delivered after reconnect");
+    assert_eq!(cores.delivered_on_a.iter().filter(|r| r.id == req1).count(), 1, "req1 delivered exactly once");
+    let reply1: ProjectReply = rel1.answer.clone().read::<ProjectAdd>().expect("typed ProjectReply");
+    assert_eq!(reply1.project.machine, Some(cores.id_b), "reply ProjectId must be tagged with peer B");
     assert_eq!(project_count(&cores.b), 1, "command must NOT be applied twice on B");
 
     // ---- Direction B -> A: symmetrically connect B as client to A and run a real command on A!
@@ -111,6 +116,8 @@ fn two_cores_no_command_lost_or_applied_twice_across_cuts_both_directions() {
         }
     }
     assert_eq!(delivered_on_b.iter().filter(|r| r.id == req_b1).count(), 1, "B received its answer once after cut");
+    let reply_b1: ProjectReply = delivered_on_b.iter().find(|r| r.id == req_b1).unwrap().answer.clone().read::<ProjectAdd>().unwrap();
+    assert_eq!(reply_b1.project.machine, Some(cores.id_a), "B's reply ProjectId must be tagged with peer A");
     assert_eq!(project_count(&cores.a), 1, "A applied B's command once");
 }
 
@@ -193,7 +200,8 @@ fn two_cores_hub_and_remotes_own_window_work_together() {
     }
 }
 
-/// W4-G R3: Both cores killed, store rolled back on either side, and removal + re-pairing in between!
+/// W4-G R3 (P0 #5 + P1 #18): Hub A killed *mid-request* AND *mid-held-result*, BOTH cores killed mid-request,
+/// store rolled back on either side (explicitly asserting peer returns `Unknown`!), and removal + re-pairing in between!
 #[test]
 fn two_cores_both_killed_store_rollback_and_removal_plus_repairing() {
     let mut cores = TwoCores::new();
@@ -205,31 +213,53 @@ fn two_cores_both_killed_store_rollback_and_removal_plus_repairing() {
 
     let _gen1 = cores.connect_a_to_b();
 
-    // Dispatch command to B, let B commit it, then KILL B before A gets the reply!
+    // 1. Dispatch command to B, let B commit it, then KILL B before A gets the reply!
     let cmd1 = project_add_on(&cores.b, "/work/before-b-kill");
     let req1 = cores.send_a_to_b(cmd1);
     finish_looks(&mut cores.b);
     assert_eq!(project_count(&cores.b), 1);
     cores.cut_a_to_b();
     cores.b.restart(Ends::Killed);
-    // Reconnect A -> B: B's restarted core sends Welcome without `again`, so A automatically probes `request.outcome`
-    // for `req1` and learns `Done` (delivered through the view_rev barrier once B's first whole view arrives)!
     let _gen2 = cores.connect_a_to_b();
     assert_eq!(cores.delivered_on_a.iter().filter(|r| r.id == req1).count(), 1, "reconciled Done after B killed");
+    let reply1: ProjectReply = cores.delivered_on_a.iter().find(|r| r.id == req1).unwrap().answer.clone().read::<ProjectAdd>().unwrap();
+    assert_eq!(reply1.project.machine, Some(cores.id_b), "recovered reply after B kill must tag ProjectId with B");
     assert_eq!(project_count(&cores.b), 1);
 
-    // Now KILL BOTH cores! Stored pairings and `reachable` survive on both sides; reconnect succeeds cleanly!
-    cores.cut_a_to_b();
+    // 2. P0 #5: KILL HUB A *WHILE* one request is unresolved in flight AND another result is held behind stalled views!
+    cores.stall_views_b_to_a = true;
+    let cmd_held = project_add_on(&cores.b, "/work/held-before-a-kill");
+    let req_held = cores.send_a_to_b(cmd_held);
+    finish_looks(&mut cores.b);
+    cores.pump_b_to_a();
+    assert!(!cores.delivered_on_a.iter().any(|r| r.id == req_held), "req_held is held behind stalled view on A");
+
+    let cmd_mid = project_add_on(&cores.b, "/work/mid-request-both-killed");
+    let req_mid = cores.send_a_to_b(cmd_mid);
+    finish_looks(&mut cores.b);
+    assert_eq!(project_count(&cores.b), 3, "B committed both projects before crash");
+
+    // Kill BOTH Hub A (with req_mid unresolved AND req_held in ViewGate!) AND Peer B!
+    cores.stalled_views_b_to_a.clear();
+    cores.stall_views_b_to_a = false;
+    cores.b_link_for_a = None;
     cores.a.restart(Ends::Killed);
     cores.b.restart(Ends::Killed);
     cores.win_a = cores.a.window();
     cores.win_b = cores.b.window();
     assert!(record_of(cores.a.model(), cores.id_b).is_some());
     assert!(record_of(cores.b.model(), cores.id_a).is_some());
+
+    // Reconnect A -> B: A's persisted journal reconciles `req_mid` via `request.outcome` against B (getting `Done`
+    // with peer-tagged `ProjectId`!) AND B's first whole view releases persisted `req_held`!
     let _gen3 = cores.connect_a_to_b();
     assert_eq!(link_state(cores.a.model(), cores.id_b), Some(MachineState::Online));
+    assert_eq!(cores.delivered_on_a.iter().filter(|r| r.id == req_held).count(), 1, "persisted held result released after hub A kill");
+    assert_eq!(cores.delivered_on_a.iter().filter(|r| r.id == req_mid).count(), 1, "persisted mid-request id reconciled via request.outcome after both cores killed");
+    let reply_mid: ProjectReply = cores.delivered_on_a.iter().find(|r| r.id == req_mid).unwrap().answer.clone().read::<ProjectAdd>().unwrap();
+    assert_eq!(reply_mid.project.machine, Some(cores.id_b), "reconciled ProjectId after hub restart must carry peer B");
 
-    // Roll back B's store while an unacknowledged command was in flight -> `request.outcome` reports `Unknown` (NOT `Done`!).
+    // 3. P1 #18: Roll back B's store while an unacknowledged command was in flight -> peer MUST explicitly return `Unknown`!
     let cmd_rb = project_add_on(&cores.b, "/work/lost-to-b-rollback");
     let req_rb = cores.send_a_to_b(cmd_rb);
     finish_looks(&mut cores.b);
@@ -241,15 +271,20 @@ fn two_cores_both_killed_store_rollback_and_removal_plus_repairing() {
     let probes = cores.a.tries(|cx| Ok(probe_unknown(cx, cores.id_b, gen4))).unwrap();
     assert!(probes.is_empty(), "already reconciled on Welcome without again");
     assert!(!cores.delivered_on_a.iter().any(|r| r.id == req_rb), "req_rb must not be falsely delivered after B rolled back");
+    assert!(
+        cores.reconciled_on_a.iter().any(|(id, outcome)| *id == req_rb && matches!(outcome, RequestOutcomeReply::Unknown(_))),
+        "peer B must explicitly return RequestOutcomeReply::Unknown for rolled-back req_rb; got {:?}",
+        cores.reconciled_on_a
+    );
 
-    // Roll back A's store: A still has B paired from snapshot and can reconnect without duplicating B's state!
+    // 4. Roll back A's store: A still has B paired from snapshot and can reconnect without duplicating B's state!
     cores.cut_a_to_b();
     cores.a.restart(Ends::PutBack);
     cores.win_a = cores.a.window();
     let _gen5 = cores.connect_a_to_b();
     assert_eq!(link_state(cores.a.model(), cores.id_b), Some(MachineState::Online));
 
-    // Removal + re-pairing in between:
+    // 5. Removal + re-pairing in between:
     // Capture login_rev before removal, remove B on A AND A on B, verify incoming hello is refused,
     // verify late login from before removal is refused, then re-pair cleanly and reconnect!
     let old_login_rev = removal_rev_of(cores.a.model(), cores.id_b);

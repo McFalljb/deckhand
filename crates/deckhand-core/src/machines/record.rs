@@ -115,6 +115,15 @@ impl Default for MachineSettings {
         Self { enabled: true, reachable: false }
     }
 }
+
+/// Durable monotonic counters for pairing attempt tokens and removal ordering across restarts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineCounters {
+    #[serde(default)]
+    pub pair_attempt: u64,
+    #[serde(default)]
+    pub removal_clock: u64,
+}
 /// Truncates `s` to at most `max` UTF-8 bytes without splitting a scalar value.
 pub fn cut_utf8(s: &str, max: usize) -> &str {
     &s[..s.floor_char_boundary(max.min(s.len()))]
@@ -228,13 +237,13 @@ pub const fn waits_for_user(state: MachineState) -> bool {
     matches!(state, MachineState::NeedsLogin | MachineState::Refused | MachineState::Unsupported)
 }
 
-/// Whether `os` is a known supported platform from `uname -sm` / hello.
+/// Whether `os` is a known supported platform from `deckhand_release::Target::HERE` (`macos` | `linux`).
 pub fn is_known_os(os: &str) -> bool {
-    matches!(os, "darwin" | "linux")
+    matches!(os, "macos" | "linux")
 }
-/// Whether `arch` is a known supported architecture from `uname -sm` / hello.
+/// Whether `arch` is a known supported architecture from `deckhand_release::Target::HERE` (`arm64` | `x86_64`).
 pub fn is_known_arch(arch: &str) -> bool {
-    matches!(arch, "arm64" | "amd64")
+    matches!(arch, "arm64" | "x86_64")
 }
 /// Accepts `(os, arch)` from an untrusted peer only when both are known allowlisted values; else keeps the old values.
 pub fn clean_os_arch(os: &str, arch: &str, old_os: &Line, old_arch: &Line) -> (Line, Line) {
@@ -244,10 +253,10 @@ pub fn clean_os_arch(os: &str, arch: &str, old_os: &Line, old_arch: &Line) -> (L
 /// Cleans what a user pasted as an SSH target: trims whitespace, drops a leading `ssh ` or `ssh://` (and trailing `/`).
 pub fn clean_target(raw: &str) -> String {
     let mut s = raw.trim();
-    if s.len() > 4 && s[..4].eq_ignore_ascii_case("ssh ") {
+    if s.len() > 4 && s.as_bytes()[..4].eq_ignore_ascii_case(b"ssh ") {
         s = s[4..].trim();
     }
-    if s.len() > 6 && s[..6].eq_ignore_ascii_case("ssh://") {
+    if s.len() > 6 && s.as_bytes()[..6].eq_ignore_ascii_case(b"ssh://") {
         s = s[6..].trim_end_matches('/');
     }
     s.to_owned()
@@ -345,9 +354,31 @@ pub fn validate_name(raw: &str) -> Result<Line, Refusal> {
     Line::new(cleaned).map_err(|why| Refusal::new(ErrorCode::BadArguments, why.to_string()))
 }
 
-/// Case-insensitive comparison key for machine name uniqueness ("two names differing only in case are one").
+/// Full Unicode case-folded key for machine name uniqueness ("two names differing only in case are one").
 pub fn name_key(name: &str) -> String {
-    name.to_lowercase()
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            '\u{00df}' | '\u{1e9e}' => out.push_str("ss"),
+            '\u{03c2}' => out.push('\u{03c3}'),
+            _ => {
+                for upper in ch.to_uppercase() {
+                    if upper == '\u{1e9e}' {
+                        out.push_str("ss");
+                    } else {
+                        for lower in upper.to_lowercase() {
+                            if lower == '\u{00df}' {
+                                out.push_str("ss");
+                            } else {
+                                out.push(lower);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Cleans and bounds a list of candidate addresses received during pairing.

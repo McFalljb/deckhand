@@ -4,6 +4,7 @@
 //! browsers, other machines, or remote agents (`See::here`).
 
 use deckhand_protocol::{
+    caller::Caller,
     text::{HarnessId, Line},
     view::{MachineRow, MachineStart, MachineState, SettingsView, StartRow, StartState, StartView, WorkspacesView},
 };
@@ -55,10 +56,12 @@ pub fn workspaces(see: &See<'_>) -> Option<WorkspacesView> {
 
 /// Fills in `StartView.machines` for online paired machines (when `machines_on` is enabled).
 ///
-/// Until a machine's mirrored checklist arrives (R4), offers `pi` as its default fallback (`before/W4-G.md` §1).
+/// Never exposes a machine's own paired peers to another machine (`Caller::UserElsewhere`), preventing
+/// third-machine transit leaks across mirrored views. Until a machine's mirrored checklist arrives (R4),
+/// offers `pi` as its default fallback (`before/W4-G.md` §1).
 pub fn in_start(see: &See<'_>, view: &mut StartView) {
     let state = &see.model[Machines];
-    if !state.is_enabled() {
+    if !state.is_enabled() || matches!(see.who, Caller::UserElsewhere { .. }) {
         view.machines = None;
         return;
     }

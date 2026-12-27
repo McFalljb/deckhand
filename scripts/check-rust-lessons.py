@@ -90,6 +90,7 @@ IGNORED = """
 1 crates/deckhand-core/src/docs/proofs/disk.rs
 1 crates/deckhand-engine/src/engine/proofs/disk/harms.rs
 1 crates/deckhand-engine/src/engine/proofs/disk/same.rs
+1 crates/deckhand-core/src/engine/proofs/turns.rs
 1 crates/deckhand-core/src/ledger/proofs/meddles.rs
 1 crates/deckhand-core/src/ledger/proofs/single.rs
 1 crates/deckhand-core/src/ledger/proofs/whole.rs

@@ -136,11 +136,12 @@ impl Shown {
     /// What moved. Built again is only what was built from something that moved. A change is only of what was there and still
     /// is: if a view comes or goes, everything is sent whole.
     pub fn moved(&mut self, wanted: &[ViewName], see: &See<'_>, to: &mut To<'_>) {
-        let tables = see.model.tables();
-        let has_moved = |read: &Read| read.iter().any(|(table, generation)| tables[*table].generation() != *generation);
         if self.waits {
             return;
         }
+        let mut now = vec![];
+        see.model.each_table(&mut |table| now.push(table.generation()));
+        let has_moved = |read: &Read| read.iter().any(|(table, generation)| now[*table] != *generation);
         if self.read.get(&None).is_some_and(has_moved) {
             let before = std::mem::take(&mut self.views);
             self.build_all(wanted, see);
@@ -256,10 +257,14 @@ pub fn next(rev: Count) -> Count {
 
 /// Which tables somebody looks at meanwhile.
 fn noting(model: &Model, look: impl FnOnce()) -> Read {
-    let tables = model.tables();
-    for table in &tables {
-        table.take_seen();
-    }
+    model.each_table(&mut |table| _ = table.take_seen());
     look();
-    tables.iter().enumerate().filter(|(_, table)| table.take_seen()).map(|(at, table)| (at, table.generation())).collect()
+    let (mut read, mut at) = (Read::default(), 0);
+    model.each_table(&mut |table| {
+        if table.take_seen() {
+            read.push((at, table.generation()));
+        }
+        at += 1;
+    });
+    read
 }

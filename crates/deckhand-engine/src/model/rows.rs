@@ -371,8 +371,9 @@ impl<K: Ord + Clone, V: Clone + PartialEq> Table for Live<K, V> {
 
 /// A domain's part of the model: its tables.
 pub trait State: Default + 'static {
-    fn tables(&self) -> Vec<&dyn Table>;
-    fn tables_mut(&mut self) -> Vec<&mut dyn Table>;
+    /// Shows each of them, always in the same order. (No list of them: every turn goes over all of the model's several times.)
+    fn each_table(&self, see: &mut dyn FnMut(&dyn Table));
+    fn each_table_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table));
 }
 
 /// Declares a domain's state: `Kept`, `Live` and `Loose` tables. A `Kept` one has a name in the store, which never changes.
@@ -390,11 +391,11 @@ macro_rules! state {
             }
         }
         impl $crate::model::rows::State for $state {
-            fn tables(&self) -> Vec<&dyn $crate::model::rows::Table> {
-                vec![$( &self.$field ),*]
+            fn each_table(&self, see: &mut dyn FnMut(&dyn $crate::model::rows::Table)) {
+                $( see(&self.$field); )*
             }
-            fn tables_mut(&mut self) -> Vec<&mut dyn $crate::model::rows::Table> {
-                vec![$( &mut self.$field ),*]
+            fn each_table_mut(&mut self, see: &mut dyn FnMut(&mut dyn $crate::model::rows::Table)) {
+                $( see(&mut self.$field); )*
             }
         }
     };

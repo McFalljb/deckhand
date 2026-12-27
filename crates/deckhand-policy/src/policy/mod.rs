@@ -332,7 +332,9 @@ impl Domain for Policy {
     }
     /// (Working it all out once more would take most of the time of a turn that is about something else.)
     fn check(model: &Model) {
-        if model[Policy].tables().iter().filter(|table| table.take_moved()).count() > 0 {
+        let mut has_moved = false;
+        model[Policy].each_table(&mut |table| has_moved |= table.take_moved());
+        if has_moved {
             model[Policy].check_all();
         }
     }

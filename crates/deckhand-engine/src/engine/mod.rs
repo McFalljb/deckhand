@@ -215,9 +215,13 @@ impl Core {
         let Found { rows, revision, may_lack, marked } = io.load()?;
         let mut model = Model::new(domains);
         for row in rows {
-            let table = model.tables_mut().into_iter().find(|table| table.kept() == Some(&row.table));
-            let read = table.is_none_or(|table| table.load(&row.key, &row.row));
-            if !read {
+            let mut is_read = true;
+            model.each_table_mut(&mut |table| {
+                if table.kept() == Some(&row.table) {
+                    is_read = table.load(&row.key, &row.row);
+                }
+            });
+            if !is_read {
                 io.note(&format!("the store has a row of {} that this Deckhand can't read, and leaves it: {}", row.table, row.key));
             }
         }
@@ -740,8 +744,13 @@ impl Core {
 
     /// Stores what was changed, before anything that does as much leaves. An error: it is undone.
     fn store(&mut self, effect: Effect, if_not: IfNotStored) -> Result<(), Refusal> {
-        let mut changes = vec![];
-        if let Err(refusal) = self.model.tables().iter().try_for_each(|table| table.changes(&mut changes)) {
+        let (mut changes, mut can) = (vec![], Ok(()));
+        self.model.each_table(&mut |table| {
+            if can.is_ok() {
+                can = table.changes(&mut changes);
+            }
+        });
+        if let Err(refusal) = can {
             // (nothing ever stores this, so it can't be owed)
             self.model.undo();
             self.model.settle();

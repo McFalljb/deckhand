@@ -8,6 +8,7 @@ mod rests;
 mod rights;
 mod store;
 mod told;
+mod turns;
 
 use std::time::Duration;
 

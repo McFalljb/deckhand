@@ -92,16 +92,16 @@ impl Part {
 }
 /// A domain's state, whatever is in it.
 trait Slot: Any {
-    fn its_tables(&self) -> Vec<&dyn Table>;
-    fn its_tables_mut(&mut self) -> Vec<&mut dyn Table>;
+    fn each_of_its(&self, see: &mut dyn FnMut(&dyn Table));
+    fn each_of_its_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table));
     fn keeps_some(&self, client: ClientId) -> bool;
 }
 impl<D: Domain> Slot for D {
-    fn its_tables(&self) -> Vec<&dyn Table> {
-        self.tables()
+    fn each_of_its(&self, see: &mut dyn FnMut(&dyn Table)) {
+        self.each_table(see);
     }
-    fn its_tables_mut(&mut self) -> Vec<&mut dyn Table> {
-        self.tables_mut()
+    fn each_of_its_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table)) {
+        self.each_table_mut(see);
     }
     fn keeps_some(&self, client: ClientId) -> bool {
         self.keeps_for(client)
@@ -164,11 +164,17 @@ impl Model {
     pub fn above(&self) -> &'static Above {
         &self.domains.above
     }
-    pub fn tables(&self) -> Vec<&dyn Table> {
-        self.engine.tables().into_iter().chain(self.slots.iter().flat_map(|slot| slot.its_tables())).collect()
+    /// The engine's, then each domain's: always in the same order.
+    pub fn each_table(&self, see: &mut dyn FnMut(&dyn Table)) {
+        self.engine.each_table(see);
+        self.each_of_the_domains(see);
     }
-    pub fn tables_mut(&mut self) -> Vec<&mut dyn Table> {
-        self.engine.tables_mut().into_iter().chain(self.slots.iter_mut().flat_map(|slot| slot.its_tables_mut())).collect()
+    pub fn each_table_mut(&mut self, see: &mut dyn FnMut(&mut dyn Table)) {
+        self.engine.each_table_mut(see);
+        self.slots.iter_mut().for_each(|slot| slot.each_of_its_mut(see));
+    }
+    fn each_of_the_domains(&self, see: &mut dyn FnMut(&dyn Table)) {
+        self.slots.iter().for_each(|slot| slot.each_of_its(see));
     }
     pub fn next(&self, now: Now) -> Option<Moment> {
         Own::next(self, now).into_iter().chain(self.domains.parts.iter().filter_map(|part| (part.next)(self, now))).min()
@@ -183,26 +189,30 @@ impl Model {
         self.domains.parts.iter().for_each(|part| (part.check)(self));
     }
     pub fn is_touched(&self) -> bool {
-        self.tables().iter().any(|table| table.touched())
+        let mut is_touched = false;
+        self.each_table(&mut |table| is_touched |= table.touched());
+        is_touched
     }
     /// Whether a domain has changed something that is stored. What the engine writes down for itself, like a question or the
     /// last id, is nothing that anybody wanted.
     pub(crate) fn has_lasting_change(&self) -> bool {
-        let own = self.engine.tables();
-        let is_own = |name| own.iter().any(|table| table.kept() == Some(name));
-        self.tables().iter().any(|table| table.touched() && table.kept().is_some_and(|name| !is_own(name)))
+        let mut has = false;
+        self.each_of_the_domains(&mut |table| has |= table.touched() && table.kept().is_some());
+        has
     }
     /// Whether all that was changed can be taken back.
     pub(crate) fn can_undo(&self) -> bool {
-        self.tables().iter().all(|table| table.can_undo() || !table.touched())
+        let mut can = true;
+        self.each_table(&mut |table| can &= table.can_undo() || !table.touched());
+        can
     }
     pub fn undo(&mut self) {
-        self.tables_mut().iter_mut().for_each(|table| table.undo());
+        self.each_table_mut(&mut |table| table.undo());
     }
     /// What the store lacks.
     pub fn owed(&self) -> Vec<Change> {
         let mut owed = vec![];
-        self.tables().iter().for_each(|table| table.owed(&mut owed));
+        self.each_table(&mut |table| table.owed(&mut owed));
         owed
     }
     pub fn owes(&self) -> bool {
@@ -210,12 +220,12 @@ impl Model {
     }
     /// What was changed stays, and the next commit stores it.
     pub(crate) fn owe(&mut self) {
-        self.tables_mut().iter_mut().for_each(|table| table.owe());
+        self.each_table_mut(&mut |table| table.owe());
     }
     pub fn paid(&mut self) {
-        self.tables_mut().iter_mut().for_each(|table| table.paid());
+        self.each_table_mut(&mut |table| table.paid());
     }
     pub fn settle(&mut self) {
-        self.tables_mut().iter_mut().for_each(|table| table.settle());
+        self.each_table_mut(&mut |table| table.settle());
     }
 }

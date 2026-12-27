@@ -232,17 +232,25 @@ struct InFolder {
     it: AgentStart,
     /// For whom it is to work.
     works_for: Option<AgentId>,
+    /// The account that it would have had when it was asked for.
+    account: Option<Place>,
+}
+fn account_of(it: &AgentStart, cx: &Cx<'_>, project: Option<ProjectId>) -> Option<Place> {
+    harness::account_for(cx.model, &it.harness, project, it.account.as_ref())
 }
 impl Step for InFolder {
     type Came = Place;
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<AgentStarted> {
-        let (Self { it, .. }, folder) = (self, came?);
+        let (Self { it, account, .. }, folder) = (self, came?);
         if let Some(it) = there(&it, cx) {
             return Ok(it.into());
         }
         let mut at = whereto(&it, cx)?;
         workspace::is_part_of(cx.model, &at.open, &folder)?;
+        if account.is_some_and(|was| account_of(&it, cx, at.open.project).is_some_and(|now| now != was)) {
+            return Err(harness::another_account());
+        }
         at.open.folder = folder;
         begins(it, at, cx)
     }
@@ -285,7 +293,7 @@ impl Handle<Sessions> for AgentStart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         activity::flags_are_the_users(self, cx.caller)?;
         let Where { at, beside, open, .. } = whereto(self, cx)?;
-        let other_account = harness::is_another_account(cx, &self.harness, open.project, self.account.as_ref());
+        let other_account = harness::is_another_account(cx, &self.harness, open.project, self.account.as_ref())?;
         Ok(Target::new(at, Is::NewAgent { beside, started: false, other_account }))
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
@@ -300,8 +308,8 @@ impl Handle<Sessions> for AgentStart {
         let at = whereto(&self, cx)?;
         let Some(folder) = &at.named else { return begins(self, at, cx) };
         let within = workspace::bounds(cx.model, cx.caller, folder, For::List)?;
-        let works_for = whose(cx).filter(|_| !at.beside);
-        cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), InFolder { it: self, works_for })
+        let (works_for, account) = (whose(cx).filter(|_| !at.beside), account_of(&self, cx, at.open.project));
+        cx.wait(on::work(LooksIn { within, is_here: matches!(cx.caller, Caller::UserHere {}) }), InFolder { it: self, works_for, account })
     }
 }
 

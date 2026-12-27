@@ -120,11 +120,9 @@ fn is_readable(model: &Model, project: Option<ProjectId>, harness: &HarnessId) -
     !rows.has_unread_key() && [project, None].iter().all(|place| !matches!(rows.find(&(*place, harness.clone())), Some(Err(_))))
 }
 static NONE: Choice = Choice { account: None, model: None, thinking: None, fallback: None, flags: None, never_asks: None, used: None };
-/// The project's, and those for everywhere. Where they can't be read nothing was chosen, for whoever has asked `is_readable`.
+/// The project's, and those for everywhere. One that can't be read chose nothing, for whoever has asked `is_readable`. The other one counts
+/// all the same.
 fn both<'a>(model: &'a Model, project: Option<ProjectId>, harness: &HarnessId) -> [&'a Choice; 2] {
-    if !is_readable(model, project, harness) {
-        return [&NONE; 2];
-    }
     let row = |place| model[Harnesses].choices.get(&(place, harness.clone())).unwrap_or(&NONE);
     [project.map_or(&NONE, |project| row(Some(project))), row(None)]
 }
@@ -259,16 +257,23 @@ fn is_known(see: &See<'_>, wish: &Wish) -> Result<(), Refusal> {
     }
     // (nobody else is told that there is a way around it)
     let way = if is_here { " Start it once with the defaults, or choose anew in Settings." } else { "" };
-    let why = Refusal::new(ErrorCode::ChoicesUnreadable, format!("Deckhand can't read what was chosen for {} here.{way}", wish.harness));
-    let detail = |project| Detail::Choice(ChoiceDetail { project, harness: wish.harness.clone(), account: None });
-    Err(if let Some(project) = wish.project { why.with(detail(project)) } else { why })
+    Err(nobody_can_read(wish.project, &wish.harness, way))
+}
+fn nobody_can_read(project: Option<ProjectId>, harness: &HarnessId, way: &str) -> Refusal {
+    let why = Refusal::new(ErrorCode::ChoicesUnreadable, format!("Deckhand can't read what was chosen for {harness} here.{way}"));
+    let detail = |project| Detail::Choice(ChoiceDetail { project, harness: harness.clone(), account: None });
+    if let Some(project) = project { why.with(detail(project)) } else { why }
 }
 pub(super) fn account_gone(project: ProjectId, harness: &HarnessId, name: &Line) -> Refusal {
     let why = Refusal::new(ErrorCode::ProjectChoiceGone, format!("The account {name}, which this project chose, isn't there any more. Choose another one, or the default."));
     why.with(Detail::Choice(ChoiceDetail { project, harness: harness.clone(), account: Some(name.clone()) }))
 }
 /// The account that a new agent would get there now. `said`: the one that whoever starts it names. `None`: its harness has no others.
+/// (Where nobody can read what was chosen, nobody says that it would be the default.)
 fn of_a_new_one(model: &Model, harness: &HarnessId, project: Option<ProjectId>, said: Option<&AccountName>) -> Result<Option<Account>, Refusal> {
+    if !is_readable(model, project, harness) {
+        return Err(nobody_can_read(project, harness, ""));
+    }
     let [own, everywhere] = both(model, project, harness);
     let asks = accounts::Asks { said, before: None, project: project.zip(own.account.as_ref()), everywhere: everywhere.account.as_ref(), place: project };
     Ok(accounts::pick(model, adapter::of(model, harness)?, &asks)?.map(|it| it.account))
@@ -280,15 +285,26 @@ pub fn asks_for(model: &Model, harness: &HarnessId, project: Option<ProjectId>, 
     let account = of_a_new_one(model, harness, project, said).ok()?;
     Some(account.map_or_else(|| name.into(), |it| format!("{name} as {} ({})", it.name, String::from(it.folder))))
 }
-/// Whether a new agent would be on another account of the caller's own harness. (One that can't be started is refused as such.)
-pub fn is_another_account(cx: &Cx<'_>, harness: &HarnessId, project: Option<ProjectId>, said: Option<&AccountName>) -> bool {
-    let Caller::Agent { agent, .. } = cx.caller else { return false };
-    let Ok(Some(would)) = of_a_new_one(cx.model, harness, project, said) else { return false };
-    match cx.model[Harnesses].started.get(agent).and_then(Row::last) {
+/// The folder of the account that a new agent would have there now, for whoever starts it only later. `None`: as in `asks_for`.
+pub fn account_for(model: &Model, harness: &HarnessId, project: Option<ProjectId>, said: Option<&AccountName>) -> Option<Place> {
+    of_a_new_one(model, harness, project, said).ok().flatten().map(|it| it.folder)
+}
+/// Whether a new agent would be on another account of the caller's own harness. (One that can't be started is refused as such.) An error:
+/// nobody can read what was chosen there, so nobody but the user can start one, and the user isn't asked about it either.
+pub fn is_another_account(cx: &Cx<'_>, harness: &HarnessId, project: Option<ProjectId>, said: Option<&AccountName>) -> Result<bool, Refusal> {
+    if cx.caller.is_user() {
+        return Ok(false);
+    }
+    let would = match of_a_new_one(cx.model, harness, project, said) {
+        Err(why) if why.code() == ErrorCode::ChoicesUnreadable => return Err(why),
+        would => would.ok().flatten(),
+    };
+    let (Caller::Agent { agent, .. }, Some(would)) = (cx.caller, would) else { return Ok(false) };
+    Ok(match cx.model[Harnesses].started.get(agent).and_then(Row::last) {
         Some(its) if its.harness != *harness => false,
         // (nobody knows which one it has)
         its => its.and_then(|its| its.account.as_ref()).is_none_or(|its| its.folder != would.folder),
-    }
+    })
 }
 
 // ---- who still needs an account
@@ -344,7 +360,7 @@ fn with(model: &Model, it: &AgentConfigure) -> Result<(Choice, Choice), Refusal>
         }
         HarnessSetting::Flags(it) => {
             let words = it.flags.as_ref().map(|line| flags::split(line.as_str())).transpose()?;
-            words.iter().try_for_each(|words| flags::to_save(facts, words).map(drop))?;
+            words.iter().try_for_each(|words| flags::to_save(facts, words).and_then(|_| flags::in_a_line(words)).map(drop))?;
             is.flags = words;
         }
         HarnessSetting::Account(it) => {
@@ -427,22 +443,25 @@ impl Handle<Harnesses> for AgentConfigure {
         let weakens = with(cx.model, self).map_or(true, |(was, is)| weakens(cx.model, &key(self), &was, &is));
         Ok(Target::new(Reach::AllLocal, Is::harness_setting(self, weakens)))
     }
-    /// (Their yes is to this account and to these flags. What stands behind a flag isn't said.)
+    /// (Their yes is to this account and to these flags. What stands behind a flag isn't said. Nor is which model a project is to have:
+    /// whoever sees the question elsewhere isn't told that in Settings either.)
     fn asks(&self, cx: &Cx<'_>) -> String {
         let what = names(&key(self), what_of(&self.set));
+        let named = |all: [Option<Line>; 2], none: &str| match all.into_iter().flatten().map(|it| it.as_str().to_owned()).reduce(|all, it| format!("{all}, {it}")) {
+            Some(_) if matches!(self.place, At::Project(_)) => "another one, which isn't named here".into(),
+            all => all.unwrap_or(none.into()),
+        };
         let to = match (&self.set, with(cx.model, self)) {
             (_, Err(_)) => "something that can't be".into(),
             (HarnessSetting::Account(_), Ok((_, is))) => is.account.map_or("the default".into(), |it| format!("{} ({})", it.name, String::from(it.folder))),
-            (HarnessSetting::Model(_), Ok((_, is))) => {
-                [is.model, is.thinking].into_iter().flatten().map(|it| it.as_str().to_owned()).reduce(|all, it| format!("{all}, {it}")).unwrap_or("the default".into())
-            }
+            (HarnessSetting::Model(_), Ok((_, is))) => named([is.model, is.thinking], "the default"),
             (HarnessSetting::Flags(_), Ok((_, is))) => {
                 let facts = adapter::of(cx.model, &self.harness).map(Harness::facts);
                 let all = facts.and_then(|facts| flags::to_save(facts, is.flags.as_deref().unwrap_or_default())).unwrap_or_default();
                 let less = if all.iter().any(Given::weakens) { ", with which it can ask less, or do more" } else { "" };
                 if all.is_empty() { "none".into() } else { all.iter().map(Given::name).collect::<Vec<_>>().join(", ") + less }
             }
-            (HarnessSetting::Fallback(_), Ok((_, is))) => is.fallback.map_or("none".into(), |it| it.as_str().into()),
+            (HarnessSetting::Fallback(_), Ok((_, is))) => named([is.fallback, None], "none"),
             (HarnessSetting::SkipPermissions(_), Ok((_, is))) => format!("{:?}", is.never_asks),
             (HarnessSetting::Use(_), Ok((_, is))) => format!("{:?}", is.used),
         };
@@ -562,7 +581,7 @@ pub(super) fn in_settings(see: &See<'_>, view: &mut SettingsView) {
             skips_permissions: row.never_asks,
             used_here: row.used,
             flag_count: row.flags.as_ref().map(|it| flags::read(harness.facts(), it).map_or(it.len(), |all| all.len()) as u32),
-            flags: row.flags.as_ref().and_then(|it| see.only_here(Line::of(&flags::join(it)).ok()?)),
+            flags: row.flags.as_ref().and_then(|it| see.only_here(flags::in_a_line(it).ok()?)),
         })
     });
     view.choices = choices.collect();

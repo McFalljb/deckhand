@@ -319,6 +319,39 @@ fn an_accounts_folder_is_guarded_from_the_next_job_on_also_once_it_is_removed() 
     assert_eq!([reads("work/auth.json"), reads("old/auth.json")], [Ok(()), secret]);
 }
 
+/// The core says which folders are guarded on its own thread, so it never waits for a job that looks at them, on a slow disk.
+#[test]
+fn nobody_waits_for_a_job_that_looks_where_the_sign_ins_are() {
+    let home = tempfile::tempdir().unwrap();
+    let (workers, wakes) = workers(home.path());
+    let accounts = (0..3_000).map(|n| Account { agent: Agent::Codex, dir: home.path().join(n.to_string()), removed: false }).collect();
+    Arc::make_mut(&mut workers.0.places()).accounts = accounts;
+    // (the job has them as well while it looks: so whoever gets them then didn't have to wait)
+    let is_looking = || Arc::strong_count(&workers.0.places()) > 1;
+    let mut was_looking = false;
+    for round in 0..50 {
+        let is_through = Arc::new(AtomicBool::new(false));
+        let (says_so, files) = (is_through.clone(), slot(Pool::Files, 0, round));
+        workers.start(
+            files,
+            job(move |outside| {
+                outside.files();
+                says_so.store(true, Relaxed);
+                says(())
+            }),
+        );
+        while !was_looking && !is_through.load(Relaxed) {
+            was_looking = is_looking();
+            thread::yield_now();
+        }
+        ends(&workers, &wakes, 1);
+        if was_looking {
+            return;
+        }
+    }
+    panic!("they were kept from everybody else for as long as a job looked");
+}
+
 /// Another core has the files then.
 #[test]
 fn nothing_is_written_once_the_core_has_ended() {

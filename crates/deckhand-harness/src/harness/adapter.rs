@@ -24,7 +24,7 @@ use deckhand_protocol::{
     version::Release,
 };
 
-use super::{Accounts, Flags, Has, Installs, Models, Program, Tools, Wish};
+use super::{Accounts, Applied, Flags, Has, Installs, Models, Program, Tools, Wish};
 use crate::{
     activity::Account,
     engine::{Cx, On, io::Outside},
@@ -158,7 +158,11 @@ impl Can {
 
 /// What an adapter goes by: the wish, and what was found and decided about it.
 pub struct Ready<'a> {
+    /// With the model, how much it thinks and the flags that all of that comes to.
     pub wish: &'a Wish,
+    /// Who said the first two of these. **What is `From::Before` nobody has said now:** an agent that goes on can have another model by then
+    /// than the one that it was started with, and an adapter can leave that to its program.
+    pub applied: &'a Applied,
     pub way: &'static Way,
     pub program: &'a Program,
     /// `None`: this harness has no accounts. **What tells its program which one it is by a variable, whoever starts it sets:** an adapter

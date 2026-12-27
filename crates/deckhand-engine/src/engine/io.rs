@@ -313,6 +313,9 @@ pub trait Process {
     /// These accounts' folders, and no others: no job that starts from now on reads a sign-in or a chat in one as a file. What is said
     /// while a core starts comes before its first job.
     fn guards(&mut self, all: Vec<Guarded>);
+    /// A small file of Deckhand's own, for what a part has to know before the first job. It waits for the drive, so this is only for a
+    /// core that starts. `None`: there is none. An error: it is longer than `most`, or can't be read.
+    fn own_file(&self, file: &Place, most: usize) -> Result<Option<Vec<u8>>, Refusal>;
     /// Whether it still runs, and is the same one. When in doubt, no.
     fn runs(&self, process: ProcessId) -> bool;
     /// For the session holder, after each commit and before anything that follows from it leaves.

@@ -20,7 +20,7 @@ use deckhand_protocol::{
 };
 
 use super::adapter::Facts;
-use crate::limits::{FLAG_BYTES_MAX, FLAG_WORDS_MAX, FLAGS_BYTES_MAX};
+use crate::limits::{FLAG_BYTES_MAX, FLAG_WORDS_MAX, FLAGS_BYTES_MAX, client::LINE_CHARS_MAX};
 
 /// What a harness takes.
 #[derive(Debug)]
@@ -327,6 +327,10 @@ pub(super) fn split(line: &str) -> Result<Vec<String>, Refusal> {
 pub(super) fn join(words: &[String]) -> String {
     words.iter().map(|word| quote(word)).collect::<Vec<_>>().join(" ")
 }
+/// The same, if it can be shown like that: with its quotes it is longer than what somebody has written.
+pub(super) fn in_a_line(words: &[String]) -> Result<Line, Refusal> {
+    Line::new(join(words)).map_err(|_| bad(format!("With their quotes these flags are more than {LINE_CHARS_MAX} signs.")))
+}
 pub(super) fn words(all: &[Given]) -> Vec<String> {
     all.iter().flat_map(|it| it.words.iter().cloned()).collect()
 }
@@ -388,9 +392,10 @@ fn one(facts: &Facts, words: &[String]) -> Result<(Given, usize), Refusal> {
         (Value::One | Value::Many, Some("")) => return refused("It needs a value."),
         (Value::One, None) if behind == 0 => return refused("It needs a value."),
         (Value::Many, None) if behind == 0 && known.is_some() => return refused("It needs a value."),
-        (Value::One, Some(value)) => (Some(value), 1),
+        // (one that has its value in the same word takes no other: what follows would be a prompt)
+        (Value::One | Value::Many, Some(value)) => (Some(value), 1),
         (Value::One, None) => (Some(&*words[1]), 2),
-        (Value::Many, value) => (value.or(words.get(1).filter(|_| behind > 0).map(|word| &**word)), 1 + behind),
+        (Value::Many, None) => (words.get(1).filter(|_| behind > 0).map(|word| &**word), 1 + behind),
     };
     let (of, is) = match known {
         None => (called.to_owned(), Is::Other { asks: false, weakens: true }),

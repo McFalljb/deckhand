@@ -247,7 +247,11 @@ impl Outside for Worker {
     fn files(&mut self) -> &mut dyn Files {
         let Going { shared, .. } = &self.going;
         // (made anew for each job: accounts come and go)
-        self.files.get_or_insert_with(|| Acts { drive: System::new(&shared.places().clone(), shared.trash.clone()), gate: self.going.clone() })
+        self.files.get_or_insert_with(|| {
+            // (in a line of its own: the core's own thread waits for whoever has them, and this looks at the disk)
+            let places = shared.places().clone();
+            Acts { drive: System::new(&places, shared.trash.clone()), gate: self.going.clone() }
+        })
     }
     fn accounts(&mut self, file: &Place, change: &mut dyn FnMut(&mut Map<String, Value>) -> bool) -> Result<(), Refusal> {
         let _busy = Busy::begin(&self.going.shared).ok_or_else(is_ending)?;

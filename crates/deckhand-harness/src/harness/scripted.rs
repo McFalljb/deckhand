@@ -140,6 +140,8 @@ impl Harness for Scripted {
         self.facts
     }
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal> {
+        let (chosen, applied) = (&ready.wish.chosen, ready.applied);
+        assert_eq!([&applied.model, &applied.thinking].map(|it| it.as_ref().map(|(it, _)| it)), [chosen.model.as_ref(), chosen.thinking.as_ref()]);
         let named = |id: &ConversationId| id.local.as_str().to_string();
         let fresh = self.names.then(|| ConversationId::named(ready.fresh).expect("a UUID is one"));
         let mut args = match &ready.wish.talk {
@@ -150,8 +152,13 @@ impl Harness for Scripted {
         if let (Some(fresh), false) = (&fresh, matches!(ready.wish.talk, Talk::GoesOn { .. })) {
             args.extend(["--new".into(), named(fresh)]);
         }
-        args.extend(ready.wish.chosen.model.iter().flat_map(|model| ["--model".into(), model.as_str().into()]));
-        args.extend(ready.wish.chosen.thinking.iter().flat_map(|thinks| ["--effort".into(), thinks.as_str().into()]));
+        // Shares lets its program remember changes made during the conversation unless the caller chooses anew.
+        let remembers = self.facts.harness == "shares" && matches!(ready.wish.talk, Talk::GoesOn { .. });
+        for (flag, setting) in [("--model", &applied.model), ("--effort", &applied.thinking)] {
+            if let Some((value, _)) = setting.as_ref().filter(|(_, from)| !remembers || *from != From::Before) {
+                args.extend([flag.into(), value.as_str().into()]);
+            }
+        }
         args.extend(ready.wish.chosen.flags.clone());
         let said = said(&ready.wish.chosen.flags);
         let is_kept = self.names && ready.confine == Confinement::ReadOnly && said.is_none();

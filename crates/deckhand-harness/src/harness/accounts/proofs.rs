@@ -1,5 +1,5 @@
 //! Every small list of Antigravity's accounts, and every change of it: at most one uses the system's keychain, and no change of ours gives
-//! that to another one.
+//! that to another one. Those that Deckhand found itself go with their folder, and no others.
 
 use super::*;
 
@@ -11,15 +11,16 @@ fn at(name: &str) -> Place {
 fn each(mut does: impl FnMut(&Map<String, Value>, &dyn Fn(&str) -> bool)) {
     let kinds = [(GOOGLE, ""), (GOOGLE, "file"), (GOOGLE, "keyring"), ("gemini-api-key", "keyring")];
     let most = kinds.len() + 1;
-    for nth in 0..most.pow(3) {
-        let is = [nth % most, nth / most % most, nth / most / most];
+    for nth in 0..2 * most.pow(3) {
+        let is = [nth % most, nth / most % most, nth / most / most % most];
+        let source = if nth < most.pow(3) { "added" } else { "found" };
         let list: Vec<_> = NAMES
             .iter()
             .zip(is)
             .filter(|(_, is)| *is > 0)
             .map(|(name, is)| {
                 let (method, storage) = kinds[is - 1];
-                json!({ "name": name, "method": method, "storage": storage, "dir": String::from(at(name)), "source": "added", "theirs": 1 })
+                json!({ "name": name, "method": method, "storage": storage, "dir": String::from(at(name)), "source": source, "theirs": 1 })
             })
             .collect();
         let Value::Object(map) = json!({ "accounts": list, "theirs": { "deep": [1] }, "agyPath": "/bin/agy" }) else { unreachable!() };
@@ -32,13 +33,15 @@ fn each(mut does: impl FnMut(&Map<String, Value>, &dyn Fn(&str) -> bool)) {
 #[test]
 fn at_most_one_google_account_is_in_the_keychain_and_no_change_gives_it_to_another() {
     let entry = |name: &str, storage: &str| Entry { name: name.into(), dir: Some(at(name)), method: GOOGLE.into(), source: "found".into(), storage: storage.into(), ..Entry::default() };
-    let sync = |storage| Edit::Sync(Sync { adds: vec![(at("new"), entry("new", storage)), (at("b"), entry("b", storage))], drops: vec!["a".into()] });
-    let adds = |may_hold| Edit::Add { entry: entry("new", ""), cloud: [None, Some("here".into())], may_hold };
+    // (of "b" somebody else's folder is gone, that had its name)
+    let gone = [("a", at("a")), ("b", at("another")), (DEFAULT, at(DEFAULT))].map(|(name, at)| (name.to_owned(), at));
+    let sync = |storage| Edit::Sync(Sync { adds: vec![(at("new"), entry("new", storage)), (at("b"), entry("b", storage))], drops: gone.clone().into() });
+    let adds = |may_hold| Edit::Add { entry: entry("new", ""), at: at("new"), cloud: [None, Some("here".into())], may_hold };
     let name = |name: &str| Edit::Name(name.into(), GOOGLE.into(), a_label("Mine"));
     let mut edits = vec![sync("keyring"), adds(true), adds(false), Edit::Default(None), Edit::Default(Some("a".into())), Edit::Name("a".into(), GOOGLE.into(), None)];
     edits.extend(NAMES.map(name));
     edits.extend(["a", "b"].map(|name| Edit::Remove(name.into(), Some(at(name)))));
-    let (mut holds, mut refused, mut taken) = (0, 0, 0);
+    let (mut holds, mut refused, mut taken, mut dropped) = (0, 0, 0, 0);
     each(|map, has| {
         let before = List::of(map);
         let holder = before.holder(has);
@@ -72,6 +75,14 @@ fn at_most_one_google_account_is_in_the_keychain_and_no_change_gives_it_to_anoth
                 let was = map[LIST].as_array().unwrap().iter().find(|was| was["name"] == it["name"]);
                 assert!(was.is_none_or(|was| ["method", "storage", "dir", "theirs"].iter().all(|key| was[key] == it[key])), "{edit:?} of {map:?}");
             }
+            if let Edit::Sync(_) = edit {
+                let is_there = |list: &List, name: &str| list.entries.iter().any(|it| it.name == name);
+                let goes = |it: &Entry| it.name == "a" && it.source == "found" && !it.is_marked();
+                for it in &before.entries {
+                    assert_eq!(is_there(&after, &it.name), !goes(it), "{} of {map:?}", it.name);
+                    dropped += usize::from(goes(it));
+                }
+            }
             if let Edit::Remove(name, dir) = edit {
                 assert!(!after.entries.iter().any(|it| it.name == *name) && after.removed.contains(dir.as_ref().unwrap()));
                 // (whoever looked before that doesn't bring it back)
@@ -81,7 +92,7 @@ fn at_most_one_google_account_is_in_the_keychain_and_no_change_gives_it_to_anoth
             }
         }
     });
-    assert!(holds > 300 && refused > 100 && taken > 100, "{holds} {refused} {taken}");
+    assert!(holds > 600 && refused > 200 && taken > 200 && dropped > 200, "{holds} {refused} {taken} {dropped}");
 }
 
 /// Pi's extension has the same cases.

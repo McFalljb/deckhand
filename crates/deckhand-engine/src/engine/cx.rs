@@ -427,6 +427,10 @@ impl Cx<'_> {
     pub fn guards(&mut self, all: Vec<Guarded>) {
         self.turn.guards = Some(all);
     }
+    /// See [`Process::own_file`](super::io::Process::own_file). Only `harness` calls this, in its `start`.
+    pub fn own_file(&self, file: &Place, most: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        self.io.own_file(file, most)
+    }
     /// To the session holder, once this unit is stored. What came of it is news. An error: it doesn't fit into a frame. Only
     /// `terminal` can call this, and only for what neither starts a child nor lets it go.
     pub fn tell_holder(&mut self, _: impl SpeaksForTerminals, message: &ToHolder<'_>, effect: Effect) -> Result<(), Fault> {

@@ -16,6 +16,7 @@
 //! | the account isn't there | `not_found`, or `project_choice_gone` if the project chose it |
 //! | a newer Deckhand has written a record of this agent | `core_outdated` |
 //! | somebody else has the conversation, or may have it: `started` | `still_running`, `busy` |
+//! | it would be on another account by now than when it was looked for. Nobody tries that again by themselves: `Looks::same_account` | `not_now` |
 //! | what was looked for was something else: its conversation, or its own last program, is another one by now | `stale` |
 //! | its program isn't there, or too old | `not_installed`. If it couldn't be looked for everywhere, `busy` |
 //! | the conversation isn't on the disk | `gone`. If it couldn't be looked for everywhere, why |
@@ -227,6 +228,11 @@ impl Looks {
         let sure = account.and_then(|it| it.sure.clone());
         Ok(Self { harness: *adapter, home, sure, conversation, folder: wish.folder.clone(), or_new, places, shell: find::said(model, &wish.harness), own })
     }
+    /// Whether that was for the same account. **Whoever wants one means the folder that it was then:** its name, or what a project chose,
+    /// can be another one's a moment later, and nobody goes on with that unless they are asked for it anew.
+    pub fn same_account(&self, was: &Self) -> Result<(), Refusal> {
+        if self.home == was.home { Ok(()) } else { Err(another_account()) }
+    }
 }
 impl Work for Looks {
     type Made = Saw;
@@ -241,7 +247,13 @@ impl Work for Looks {
         Ok(Saw { looked: self, program, conversation, works_in })
     }
 }
+
 // ---- what whoever starts one calls
+
+/// See `Looks::same_account`. (Not `stale`: that is tried again.)
+pub fn another_account() -> Refusal {
+    Refusal::new(ErrorCode::NotNow, "Meanwhile it would run on another account than when it was asked for. Look which one it is to have, and start it again.")
+}
 
 /// Refuses what can be known already.
 pub fn looks(cx: &Cx<'_>, wish: &Wish) -> Result<Looks, Refusal> {
@@ -437,7 +449,9 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     let on_disk = saw.conversation.as_ref();
     let began = on_disk.and_then(|found| found.them.first()?.began);
     let mut asked = asks(see, wish, began)?;
-    if (Looks { shell: saw.looked.shell.clone(), ..Looks::of(see.model, wish, &asked)? }) != saw.looked {
+    let looks = Looks { shell: saw.looked.shell.clone(), ..Looks::of(see.model, wish, &asked)? };
+    looks.same_account(&saw.looked)?;
+    if looks != saw.looked {
         return Err(Refusal::new(ErrorCode::Stale, "Meanwhile it is to start with something else than what was looked for."));
     }
     let (adapter, facts) = (asked.adapter, asked.adapter.facts());
@@ -495,8 +509,18 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         (confine, shell) = (confine.max(before.confinement).min(Confinement::ReadOnly), shell && before.shell);
     }
     let wish = &now;
-    let mut own =
-        adapter.plan(&Ready { wish, way, program, account: asked.settled.account.as_ref().map(|it| &it.account), prompt, confine, shell, tools: wish.picked.as_ref().map(|it| &it.tools), fresh })?;
+    let mut own = adapter.plan(&Ready {
+        wish,
+        applied: &applied,
+        way,
+        program,
+        account: asked.settled.account.as_ref().map(|it| &it.account),
+        prompt,
+        confine,
+        shell,
+        tools: wish.picked.as_ref().map(|it| &it.tools),
+        fresh,
+    })?;
     if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));
     }

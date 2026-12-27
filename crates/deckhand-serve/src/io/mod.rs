@@ -19,12 +19,17 @@ use deckhand_core::{
     engine::io::{Chance, Clock, Found, Guarded, Holder, Job, Lasts, LinkId, Log, Mark, MessageBus, Now, Process, ProcessId, Sent, Slot, Storage, Watch},
     model::{place::Place, rows::Change},
 };
+use deckhand_files::read::read_own;
 use deckhand_holder_wire::Moment;
 use deckhand_os::{
     machine,
     process::{Life, life},
 };
-use deckhand_protocol::{error::Refusal, frame::Channel, text::Wall};
+use deckhand_protocol::{
+    error::{ErrorCode, Refusal},
+    frame::Channel,
+    text::Wall,
+};
 use rustix::process::Pid;
 
 use self::{logs::Logs, store::Store, watch::Eyes, workers::Workers};
@@ -81,6 +86,9 @@ impl<B, H: HolderLink> Process for World<B, H> {
     }
     fn guards(&mut self, all: Vec<Guarded>) {
         self.workers.guards(all);
+    }
+    fn own_file(&self, file: &Place, most: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        read_own(file.path(), most).map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("{} can't be read: {why}.", file.name())))
     }
     fn runs(&self, process: ProcessId) -> bool {
         // (one whose beginning isn't known could be any later one)

@@ -403,6 +403,13 @@ impl Process for There {
         world.trail.push("guards".into());
         world.guarded = all;
     }
+    fn own_file(&self, file: &Place, most: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        let disk = self.0.borrow().files.clone();
+        match files::Files::read(&mut disk.files(), file, most, files::Over::Refuse) {
+            Err(why) if why.code() == ErrorCode::NotFound => Ok(None),
+            came => came.map(|read| Some(read.bytes)),
+        }
+    }
     fn runs(&self, process: ProcessId) -> bool {
         let world = self.0.borrow();
         process == program(1) || !world.cant_tell && (world.runs.contains(&process) || world.holder.is_there(process))

@@ -157,6 +157,9 @@ impl Process for World {
     }
     fn cancel(&mut self, _: Slot) {}
     fn guards(&mut self, _: Vec<Guarded>) {}
+    fn own_file(&self, _: &Place, _: usize) -> Result<Option<Vec<u8>>, Refusal> {
+        Ok(None)
+    }
     fn runs(&self, it: ProcessId) -> bool {
         rustix::process::Pid::from_raw(it.pid as i32).and_then(process::born) == Some(it.started)
     }

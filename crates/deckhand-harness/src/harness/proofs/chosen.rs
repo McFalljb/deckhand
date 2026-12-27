@@ -16,7 +16,10 @@ use deckhand_protocol::{
 };
 
 use super::*;
-use crate::engine::testing::{Heard, Someone};
+use crate::engine::{
+    self,
+    testing::{Heard, Someone},
+};
 
 pub fn here() -> At {
     At::Project(ProjectId::here(1))
@@ -153,6 +156,22 @@ fn an_agent_that_goes_on_keeps_what_it_had_and_a_default_is_nobodys_word() {
     assert!(args(&desk).ends_with("--model large"), "{}", args(&desk));
 }
 
+/// This adapter lets the program remember both settings unless somebody says them again, even with the same values.
+#[test]
+fn an_adapter_can_tell_what_was_said_now_from_what_the_agent_had_before() {
+    let (mut desk, _) = a_project();
+    let chosen = Chosen { model: Some(line("small")), thinking: Some(line("high")), ..Chosen::default() };
+    let it = Wish { harness: "shares".parse().unwrap(), chosen: chosen.clone(), ..wish(1, Talk::New) };
+    let child = runs(&mut desk, &it);
+    let talk = goes_on(started::started(desk.model(), agent(1)).unwrap().conversation.as_ref().unwrap().local.as_str());
+    ends(&mut desk, child);
+    for (chosen, says) in [(Chosen::default(), false), (chosen, true)] {
+        let child = runs(&mut desk, &Wish { talk: talk.clone(), chosen, ..it.clone() });
+        assert_eq!(["--model small", "--effort high"].map(|what| args(&desk).contains(what)), [says; 2]);
+        ends(&mut desk, child);
+    }
+}
+
 /// A default that this Deckhand doesn't take falls away with all others, and that is said. What somebody says now is refused.
 #[test]
 fn saved_flags_fall_away_as_a_whole_and_what_is_said_now_is_refused() {
@@ -229,7 +248,10 @@ fn a_flag_that_weakens_is_kept_by_whom_the_user_gave_it_and_by_nobody_else() {
 
 /// A row that a newer Deckhand wrote. (Nothing is chosen in the other project.)
 fn unreadable(desk: &mut Desk) {
-    let key = ("harness_choices".to_string(), r#"["prj_1","scripted"]"#.to_string());
+    unreadable_in(desk, r#"["prj_1","scripted"]"#);
+}
+fn unreadable_in(desk: &mut Desk, key: &str) {
+    let key = ("harness_choices".to_string(), key.to_string());
     desk.there.0.borrow_mut().store.insert(key, r#"{"newer":1}"#.into());
     desk.restart(Ends::Killed);
     knows(desk);
@@ -271,6 +293,28 @@ fn what_nobody_can_read_only_the_user_at_this_window_goes_around_and_only_while_
     assert_eq!(code(&does(&mut desk, &mut window, sets("scripted", here(), model("small")))), Some(ErrorCode::ChoicesUnreadable));
     desk.tries(|cx| AgentConfigureReset { change: None }.run(cx).map(drop)).unwrap();
     assert_eq!([code(&may_as(&mut desk, &HERE, &it)), code(&may_as(&mut desk, &HERE, &once))], [None, Some(ErrorCode::BadArguments)]);
+}
+
+/// Only one of the two rows can't be read. What the other one says is a choice all the same.
+#[test]
+fn whoever_goes_around_what_cant_be_read_has_what_can_be() {
+    let once = Wish { use_default_for_now: true, by_hand: true, ..wish(2, Talk::New) };
+    for (key, place, from) in [(r#"[null,"scripted"]"#, here(), From::Project), (r#"["prj_1","scripted"]"#, EVERYWHERE, From::Everywhere)] {
+        let (mut desk, mut window) = a_project();
+        signed::has_accounts(&mut desk, &["work"]);
+        chooses(&mut desk, &mut window, place, account(Some("Work")));
+        unreadable_in(&mut desk, key);
+        login::goes_on(&mut desk);
+        let picks = |desk: &Desk| choices::account(desk.model(), &once, adapter::of(desk.model(), &once.harness).unwrap()).map(|it| it.map(|it| (it.account.folder, it.from)));
+        assert_eq!(picks(&desk).unwrap(), Some((super::place("/home/ada/.scripted-work"), from)), "{key}");
+        assert_eq!(code(&may_as(&mut desk, &HERE, &once)), None);
+        // It is gone, and nobody gets another one in silence.
+        workspace::testing::files(&desk).delete("/home/ada/.scripted-work");
+        desk.does(accounts::anew);
+        login::goes_on(&mut desk);
+        let gone = if from == From::Project { ErrorCode::ProjectChoiceGone } else { ErrorCode::NotFound };
+        assert_eq!(code(&may_as(&mut desk, &HERE, &once)), Some(gone), "{key}");
+    }
 }
 
 // ---- commands
@@ -330,12 +374,18 @@ fn an_agent_chooses_only_what_the_user_lets_it() {
         let before = choice(desk, &HERE, Some(1));
         let (ask, shown, token) = desk.question(window).unwrap_or_else(|| panic!("nobody is asked: {said:?}"));
         assert!(matches!(said, Heard::Asks(_, _, None)), "{said:?}");
+        // Whoever else sees the question isn't told which model it is, as in Settings.
+        for who in [Caller::UserInBrowser { device: "dev_a1".parse().unwrap() }, Caller::UserElsewhere { machine: deckhand_protocol::id::MachineId([7; 8]) }] {
+            let seen = serde_json::to_string(&engine::questions(&See { model: desk.model(), who: &who, client: None })).unwrap();
+            assert!(seen.contains("prj_1") && !seen.contains("private") && !seen.contains("s3cret"), "{who:?}: {seen}");
+        }
         desk.asks(window, ConfirmAccept { ask, token });
         desk.hears(window);
         assert_ne!(choice(desk, &HERE, Some(1)), before);
         shown
     };
-    assert_eq!(asks(&mut desk, &mut window, model("small")), "Set scripted model, prj_1 to small.");
+    assert_eq!(asks(&mut desk, &mut window, model("small")), "Set scripted model, prj_1 to another one, which isn't named here.");
+    asks(&mut desk, &mut window, model("private/s3cret"));
     // The user can let it do so by itself. But not what makes one ask less.
     let change = PolicyChange::Act(PolicyAct { role, act: Act::ChangeSettings, decision: Decision::Allow });
     does(&mut desk, &mut window, PolicySet { change, place: At::Project(ProjectId::here(7)) }).unwrap();
@@ -379,6 +429,18 @@ fn a_choice_that_cant_be_changes_nothing_and_no_question_has_a_secret() {
     assert!(asked.contains("`--theme`, `--unknown`, with which it can ask less") && !asked.contains("s3cret"), "{asked}");
     signed::has_accounts(&mut desk, &["work"]);
     assert!(asks(&mut desk, account(Some("Work"))).contains("Work (/home/ada/.scripted-work)"));
+}
+
+/// With its quotes a line is longer than as somebody wrote it, and then nobody could be shown it to change it.
+#[test]
+fn flags_that_cant_be_shown_in_a_line_arent_saved() {
+    let (mut desk, mut window) = a_project();
+    let quotes = |n: usize| flags(&format!("--theme \"{}\"", "'".repeat(n)));
+    assert_eq!(code(&does(&mut desk, &mut window, sets("scripted", here(), quotes(200)))), Some(ErrorCode::BadArguments));
+    assert!(choice(&desk, &HERE, Some(1)).is_none());
+    does(&mut desk, &mut window, sets("scripted", here(), quotes(100))).unwrap();
+    let its = choice(&desk, &HERE, Some(1)).unwrap();
+    assert!(its.flag_count == Some(1) && its.flags.is_some());
 }
 
 #[test]
@@ -462,6 +524,15 @@ fn raw_flags_and_a_projects_model_stay_on_this_machine() {
         let is_away = !matches!(who, Caller::Agent { .. } | Caller::Script {});
         assert!(!seen.contains("--theme") && !seen.contains("/home/ada") && seen.contains("private/s3cret") != is_away, "{who:?}: {seen}");
         assert!(seen.contains("large") && seen.contains(r#""flag_count":1"#) == seen.contains("flag_count"), "{seen}");
+    }
+    // Nor in a question that whoever sees the one who asks is shown, wherever they are.
+    let asks = |place, set| sets("scripted", place, set);
+    let thinks = HarnessSetting::Model(ModelSetting { model: None, thinking: Some(line("s3cret")) });
+    for set in [model("private/s3cret"), thinks, HarnessSetting::Fallback(FallbackSetting { model: Some(line("private/s3cret")) })] {
+        let words = |desk: &mut Desk, place| desk.tries(|cx| Ok::<_, Refusal>(asks(place, set.clone()).asks(cx))).unwrap();
+        let asked = words(&mut desk, self::here());
+        assert!(!asked.contains("s3cret") && !asked.contains("private") && asked.contains("prj_1"), "{asked}");
+        assert!(words(&mut desk, EVERYWHERE).contains("s3cret"), "what holds everywhere is everybody's to see");
     }
     // Nor is one in a log.
     let id: HarnessId = "scripted".parse().unwrap();

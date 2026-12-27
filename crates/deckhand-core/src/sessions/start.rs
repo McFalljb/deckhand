@@ -40,7 +40,7 @@ use super::{
 use crate::{
     activity,
     engine::{Cx, GivenUp, LinkId, Outcome, Step, Unasked, UnitNo, on, tokens::Given},
-    harness::{self, Begun, Chosen, Profile, Saw, Talk, Wish},
+    harness::{self, Begun, Chosen, Looks, Profile, Saw, Talk, Wish},
     launch::{self, How, Launches, MayRun, Owner},
     library,
     model::{
@@ -154,7 +154,7 @@ impl Start {
         let looks = harness::looks(cx, &self.agreed(cx)?)?;
         cx.model[Sessions].going.insert(self.agent, self.no);
         match cx.link().zip(self.tab).filter(|_| self.size == Some(StartSize::NotLaidOut)) {
-            Some((link, tab)) if !shows(cx.model, link, tab) => cx.wait(on::end_of(&the_pane_of(tab), LAID_OUT_WAIT), LaidOut(self, tab, link)),
+            Some((link, tab)) if !shows(cx.model, link, tab) => cx.wait(on::end_of(&the_pane_of(tab), LAID_OUT_WAIT), LaidOut(self, tab, link, Box::new(looks))),
             _ => cx.wait(on::work(looks), Theirs(self)),
         }
     }
@@ -274,14 +274,16 @@ fn the_pane_of(tab: TabId) -> String {
 }
 /// The pane is laid out, or doesn't come. (That isn't a word that somebody gives, so a command line that is gone has it go on.)
 #[derive(Debug, Clone, PartialEq)]
-struct LaidOut(Start, TabId, LinkId);
+struct LaidOut(Start, TabId, LinkId, Box<Looks>);
 impl Step for LaidOut {
     type Came = ();
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<AgentStarted> {
         came.or_else(|why| if why.code() == ErrorCode::Timeout { Ok(()) } else { Err(why) })?;
         self.0.is_on(cx.model)?;
-        Start { size: None, ..self.0 }.for_them(cx)
+        let start = Start { size: None, ..self.0 };
+        harness::looks(cx, &start.agreed(cx)?)?.same_account(&self.3)?;
+        start.for_them(cx)
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
         self.0.fails(cx, said);
@@ -408,7 +410,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
     match news.of() {
         Some(terminal::News::Typed { child, by, .. }) if by.is_user() => typed(cx, *child),
         Some(terminal::News::Panes(_)) => {
-            let laid_out: Vec<_> = cx.waiting::<LaidOut>().filter(|LaidOut(_, tab, link)| shows(cx.model, *link, *tab)).map(|step| step.1).collect();
+            let laid_out: Vec<_> = cx.waiting::<LaidOut>().filter(|LaidOut(_, tab, link, _)| shows(cx.model, *link, *tab)).map(|step| step.1).collect();
             laid_out.into_iter().for_each(|tab| cx.end_of(&the_pane_of(tab), &Ok(())));
         }
         _ => {}

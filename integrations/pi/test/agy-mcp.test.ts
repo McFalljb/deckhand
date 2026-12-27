@@ -248,7 +248,6 @@ async function withAntigravityExt<T>(
 		settings?: () => any;
 		branch?: any[];
 		sessionId?: string;
-		executeTool?: (name: string, args: any, signal?: AbortSignal) => Promise<any>;
 	},
 	fn: (h: {
 		tools: Map<string, any>;
@@ -295,7 +294,6 @@ async function withAntigravityExt<T>(
 		model: { provider: "antigravity", id: "default", contextWindow: 1_000_000 },
 		modelRegistry: { refresh: async () => {}, registerProvider: () => {} },
 		sessionManager: { getBranch: () => branch, getSessionId: () => opts.sessionId ?? "ext-sess" },
-		...(opts.executeTool ? { executeTool: opts.executeTool } : {}),
 	};
 	const prevProbe = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
 	(globalThis as any)[Symbol.for("deckhand.antigravity.probe")] = { off: true, delayMs: 0 };
@@ -1508,171 +1506,252 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 		await rDef.ag.closeAll();
 	}
 
-	// 6b. Extension registers NO antigravity_deferred_tool (no 13th tool), executes deferred tools directly via ctx.executeTool,
-	//     excludes hidden/codemode/inactive direct tools, refuses non-Antigravity model, and skips deferred bridging when executeTool or active tools are absent
-	let activeList = ["read", "codemode", "desk_show"];
-	const execLog: { name: string; args: any; aborted: boolean }[] = [];
+	// 6b-1. Extension registers NO antigravity_deferred_tool (zero 13th tool); extractPiTools(context) is the sole source
+	//       of advertised declarations so retained `antigravity` never leaks inactive deferred, hidden, or codemode tools
 	await withAntigravityExt(
 		{
-			activeTools: () => activeList,
+			activeTools: () => ["read", "codemode", "antigravity"],
 			allTools: () => [
+				{ name: "read", exposure: "direct", description: "Read" },
+				{ name: "antigravity", exposure: "direct", description: "Delegate" },
 				{ name: "codemode", exposure: "direct", description: "Codemode" },
 				{ name: "desk_show", exposure: "direct", description: "Hidden by codemode" },
-				{ name: "intercom", exposure: "deferred", description: "Intercom" },
+				{ name: "intercom", exposure: "deferred", description: "Deferred intercom" },
 				{ name: "mcp__blender__look", exposure: "codemode", description: "Blender" },
 				{ name: "init_experiment", exposure: "direct", description: "Inactive direct" },
 			],
-			executeTool: async (name, args, signal) => {
-				execLog.push({ name, args, aborted: Boolean(signal?.aborted) });
-				return { result: { content: [{ type: "text", text: `exec:${name}:${String(args.msg ?? "")}` }], details: {} }, isError: false };
-			},
 		},
-		async ({ tools, provider, ctx, readLog }) => {
+		async ({ tools, provider, readLog }) => {
 			assert.equal(tools.has("antigravity_deferred_tool"), false, "extension must not register a 13th antigravity_deferred_tool");
-
-			// Active session with executeTool -> deferred intercom IS bridged alongside codemode while hidden desk_show, codemode mcp__blender__look, and inactive init_experiment stay excluded
-			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
-			const t1 = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg('mcp-call: intercom {"msg":"hi"}')] }, { sessionId: "ext-hidden-1" }));
+			const declaredTools: PiToolDef[] = [
+				{ name: "read", description: "Read", parameters: { type: "object", properties: {} } },
+				{ name: "antigravity", description: "Delegate", parameters: { type: "object", properties: {} } },
+				{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } },
+			];
+			const t1 = await drive(
+				provider.streamSimple(
+					MODEL,
+					{ tools: declaredTools, messages: [userMsg('mcp-call: intercom {"msg":"nope"}')] },
+					{ sessionId: "ext-sole-source" },
+				),
+			);
 			assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
-			assert.equal(textOf(t1.msg), "mcp-results: intercom:exec:intercom:hi");
-			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode", "intercom"]);
-			assert.deepEqual(execLog, [{ name: "intercom", args: { msg: "hi" }, aborted: false }]);
-
-			// Empty active tool list (no-tools mode) -> deferred intercom is NOT bridged
-			activeList = [];
-			const t2 = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi 2")] }, { sessionId: "ext-hidden-2" }));
-			assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
-			assert.deepEqual(readLog().filter((m) => m.mcpConnected === BRIDGE_MCP_SERVER).at(-1)?.tools, ["codemode"]);
-
-			// Non-Antigravity active model -> executeDeferredTool refuses execution
-			activeList = ["read", "codemode", "desk_show"];
-			ctx.model = { provider: "anthropic", id: "claude" };
-			const t3 = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg('mcp-call: intercom {"msg":"blocked"}')] }, { sessionId: "ext-hidden-3" }));
-			assert.equal(t3.msg.stopReason, "stop", t3.msg.errorMessage);
-			assert.match(textOf(t3.msg), /only available during Antigravity turns/i);
-			assert.equal(execLog.length, 1, "refused call must not invoke ctx.executeTool");
-			ctx.model = { provider: "antigravity", id: "default", contextWindow: 1_000_000 };
-
-			W.hit("proxy_and_hidden_guard");
-		},
-	);
-
-	// 6b-2. Without ctx.executeTool, deferred tools are NOT bridged (never advertise uncallable declarations)
-	await withAntigravityExt(
-		{
-			activeTools: () => ["read", "codemode"],
-			allTools: () => [
-				{ name: "codemode", exposure: "direct", description: "Codemode" },
-				{ name: "intercom", exposure: "deferred", description: "Intercom" },
-			],
-		},
-		async ({ provider, readLog }) => {
-			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
-			const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-no-exec" }));
-			assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
 			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
+			assert.match(textOf(t1.msg), /Unknown pi tool: "intercom"/, "inactive deferred tool must never be bridged or callable");
+			W.hit("retained_antigravity_no_leak");
 		},
 	);
 
-	// 6b-3. Restricted Pi tool allowlists (--tools read,grep,find,ls / PI_KIT_READONLY=1 / restricted setActiveTools / --exclude-tools)
-	//       must NOT expose inactive deferred extensions or pass them to ctx.executeTool
-	const roExecLog: string[] = [];
+	// 6b-2. Active tool narrowing / --exclude-tools via declaration removal removes tools cleanly and never leaks deferred tools
 	await withAntigravityExt(
 		{
-			activeTools: () => ["read", "grep", "find", "ls"],
+			activeTools: () => ["read", "codemode", "todo"],
 			allTools: () => [
 				{ name: "read", exposure: "direct", description: "Read" },
-				{ name: "grep", exposure: "direct", description: "Grep" },
-				{ name: "find", exposure: "direct", description: "Find" },
-				{ name: "ls", exposure: "direct", description: "Ls" },
+				{ name: "codemode", exposure: "direct", description: "Codemode" },
+				{ name: "todo", exposure: "direct", description: "Todo" },
 				{ name: "intercom", exposure: "deferred", description: "Intercom" },
 			],
-			executeTool: async (name) => {
-				roExecLog.push(name);
-				return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
-			},
 		},
 		async ({ provider, readLog }) => {
-			// Nonempty built-in-only allowlist (e.g. --tools read,grep,find,ls) must not bridge deferred intercom
-			const t1 = await drive(provider.streamSimple(MODEL, { messages: [userMsg('mcp-call: intercom {"msg":"nope"}')] }, { sessionId: "ext-ro-allowlist" }));
+			const initTools: PiToolDef[] = [
+				{ name: "read", description: "Read", parameters: { type: "object", properties: {} } },
+				{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } },
+				{ name: "todo", description: "Todo", parameters: { type: "object", properties: {} } },
+				{ name: "intercom", description: "Intercom", parameters: { type: "object", properties: {} } },
+			];
+			const m1: any[] = [userMsg("turn 1")];
+			const t1 = await drive(provider.streamSimple(MODEL, { tools: initTools, messages: m1 }, { sessionId: "ext-narrow-1" }));
 			assert.equal(t1.msg.stopReason, "stop", t1.msg.errorMessage);
-			assert.equal(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER), undefined, "built-in-only allowlist must not bridge inactive deferred tools");
-			assert.deepEqual(roExecLog, [], "restricted allowlist must never invoke ctx.executeTool for deferred tools");
+			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode", "intercom", "todo"]);
+
+			// Narrow active declarations (as Pi does for --exclude-tools intercom or setActiveTools)
+			const sysRemove = { role: "system", content: "", toolsRemoved: [{ name: "intercom" }] };
+			const t2 = await drive(
+				provider.streamSimple(
+					MODEL,
+					{ tools: initTools, messages: [...m1, t1.msg, sysRemove, userMsg('mcp-call: intercom {"msg":"blocked"}')] },
+					{ sessionId: "ext-narrow-1" },
+				),
+			);
+			assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
+			assert.match(textOf(t2.msg), /Unknown pi tool: "intercom"/, "removed tool must no longer be callable");
+
+			// Remaining declared tool still executes through normal parked toolUse leg
+			const m3 = [...m1, t1.msg, sysRemove, userMsg('mcp-call: intercom {"msg":"blocked"}'), t2.msg, userMsg('mcp-call: todo {"action":"list"}')];
+			const t3Leg = await drive(provider.streamSimple(MODEL, { tools: initTools, messages: m3 }, { sessionId: "ext-narrow-1" }));
+			assert.equal(t3Leg.msg.stopReason, "toolUse", t3Leg.msg.errorMessage);
+			const tc = toolCallsOf(t3Leg.msg)[0];
+			assert.equal(tc.name, "todo");
+			const t3Done = await drive(
+				provider.streamSimple(
+					MODEL,
+					{ tools: initTools, messages: [...m3, t3Leg.msg, toolResultMsg(tc.id, "todo", "todo-ok")] },
+					{ sessionId: "ext-narrow-1" },
+				),
+			);
+			assert.equal(t3Done.msg.stopReason, "stop", t3Done.msg.errorMessage);
+			assert.equal(textOf(t3Done.msg), "mcp-results: todo:todo-ok");
 		},
 	);
 
-	// PI_KIT_READONLY=1 must not bridge deferred tools even when another non-builtin tool is active
+	// Built-in-only narrowing / PI_KIT_READONLY=1 with inactive deferred tools mounts no bridge
 	await withAntigravityExt(
 		{
 			env: { PI_KIT_READONLY: "1" },
-			activeTools: () => ["read", "codemode"],
+			activeTools: () => ["read", "grep", "find", "ls"],
 			allTools: () => [
-				{ name: "codemode", exposure: "direct", description: "Codemode" },
+				{ name: "read", exposure: "direct", description: "Read" },
 				{ name: "intercom", exposure: "deferred", description: "Intercom" },
 			],
-			executeTool: async (name) => {
-				roExecLog.push(name);
-				return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
-			},
 		},
 		async ({ provider, readLog }) => {
-			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
-			const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-ro-env" }));
+			const builtins: PiToolDef[] = [
+				{ name: "read", description: "Read" },
+				{ name: "grep", description: "Grep" },
+			];
+			const t = await drive(provider.streamSimple(MODEL, { tools: builtins, messages: [userMsg("hi")] }, { sessionId: "ext-narrow-ro" }));
 			assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
-			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
-			assert.deepEqual(roExecLog, []);
+			assert.equal(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER), undefined, "built-in-only declarations must not mount MCP bridge");
+			W.hit("exclude_tools_and_narrowing");
 		},
 	);
 
-	// Restricted setActiveTools dropping our own registered `antigravity` tool must not bridge inactive deferred tools
+	// 6b-3. Late activation via declaration delta (Pi's tool_search activates a deferred tool by real name;
+	//       subsequent calls flow naturally through the native parked-call / turn path)
 	await withAntigravityExt(
 		{
-			activeTools: () => ["read", "codemode"],
+			activeTools: () => ["read", "tool_search"],
 			allTools: () => [
-				{ name: "antigravity", exposure: "direct", description: "Delegate" },
-				{ name: "codemode", exposure: "direct", description: "Codemode" },
+				{ name: "tool_search", exposure: "direct", description: "Search deferred tools" },
 				{ name: "intercom", exposure: "deferred", description: "Intercom" },
 			],
-			executeTool: async (name) => {
-				roExecLog.push(name);
-				return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
-			},
 		},
 		async ({ provider, readLog }) => {
-			const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
-			const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-restricted-active" }));
-			assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
-			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
-			assert.deepEqual(roExecLog, []);
+			const toolSearchDef: PiToolDef = { name: "tool_search", description: "Search deferred tools", parameters: { type: "object", properties: { query: { type: "string" } } } };
+			const intercomDef: PiToolDef = { name: "intercom", description: "Intercom", parameters: { type: "object", properties: { msg: { type: "string" } } } };
+			const m1: any[] = [userMsg('mcp-call: tool_search {"query":"intercom"}')];
+			const leg1 = await drive(provider.streamSimple(MODEL, { tools: [toolSearchDef], messages: m1 }, { sessionId: "ext-late-act" }));
+			assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
+			assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["tool_search"]);
+			const searchCall = toolCallsOf(leg1.msg)[0];
+			assert.equal(searchCall.name, "tool_search");
+
+			// Pi executes tool_search, adds intercom via toolsAdded delta, and resumes the parked turn
+			const deltaAdded = { role: "system", content: "", toolsAdded: [intercomDef] };
+			const m1Resumed = [...m1, leg1.msg, toolResultMsg(searchCall.id, "tool_search", "activated intercom"), deltaAdded];
+			const t1Done = await drive(provider.streamSimple(MODEL, { tools: [toolSearchDef], messages: m1Resumed }, { sessionId: "ext-late-act" }));
+			assert.equal(t1Done.msg.stopReason, "stop", t1Done.msg.errorMessage);
+
+			// Next turn calls intercom by its real name via normal parked toolUse -> toolResult
+			const m2 = [...m1Resumed, t1Done.msg, userMsg('mcp-call: intercom {"msg":"hello"}')];
+			const leg2 = await drive(provider.streamSimple(MODEL, { tools: [toolSearchDef], messages: m2 }, { sessionId: "ext-late-act" }));
+			assert.equal(leg2.msg.stopReason, "toolUse", leg2.msg.errorMessage);
+			const intercomCall = toolCallsOf(leg2.msg)[0];
+			assert.equal(intercomCall.name, "intercom");
+			assert.deepEqual(intercomCall.arguments, { msg: "hello" });
+			const t2Done = await drive(
+				provider.streamSimple(
+					MODEL,
+					{ tools: [toolSearchDef], messages: [...m2, leg2.msg, toolResultMsg(intercomCall.id, "intercom", "sent:hello")] },
+					{ sessionId: "ext-late-act" },
+				),
+			);
+			assert.equal(t2Done.msg.stopReason, "stop", t2Done.msg.errorMessage);
+			assert.equal(textOf(t2Done.msg), "mcp-results: intercom:sent:hello");
+			W.hit("late_activation_delta");
 		},
 	);
 
-	// CLI --tools allowlist (nonempty with an extension tool) must exclude unlisted deferred tools
-	const savedArgv = [...process.argv];
+	// 6b-4. Parked-turn resumption with a changed tool budget syncs bridge tools + instructions atomically
+	//       without blocking on waitForRefresh: a fresh initialize handshake never names a tool as both
+	//       available and omitted, and preserves launch-time deckhandFirstHook guidance
+	let capturedParkedBridge: Awaited<ReturnType<typeof createPiToolBridge>> | undefined;
+	const rParkedBudget = rig(
+		{ FAKE_AGY_IGNORE_LIST_CHANGED: "1" },
+		{
+			listChangedWaitMs: 2_000,
+			launch: () => ({ deckhandFirstHook: true }),
+			createBridge: async (tools, cb, opts) => {
+				capturedParkedBridge = await createPiToolBridge(tools, cb, opts);
+				return capturedParkedBridge;
+			},
+		},
+	);
 	try {
-		process.argv = [...savedArgv, "--tools", "read,codemode"];
-		await withAntigravityExt(
-			{
-				activeTools: () => ["read", "codemode"],
-				allTools: () => [
-					{ name: "codemode", exposure: "direct", description: "Codemode" },
-					{ name: "intercom", exposure: "deferred", description: "Intercom" },
-				],
-				executeTool: async (name) => {
-					roExecLog.push(name);
-					return { result: { content: [{ type: "text", text: "should-not-run" }], details: {} }, isError: false };
-				},
-			},
-			async ({ provider, readLog }) => {
-				const sysCm = { role: "system", content: "", toolsAdded: [{ name: "codemode", description: "Codemode", parameters: { type: "object", properties: {} } }] };
-				const t = await drive(provider.streamSimple(MODEL, { messages: [sysCm, userMsg("hi")] }, { sessionId: "ext-cli-tools-flag" }));
-				assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
-				assert.deepEqual(readLog().find((m) => m.mcpConnected === BRIDGE_MCP_SERVER)?.tools, ["codemode"]);
-				assert.deepEqual(roExecLog, []);
-			},
+		const deskShow = syntheticTool("desk_show", 400);
+		const subTool = syntheticTool("subagent", 500);
+		const victimTool = syntheticTool("zz_victim", 2_000);
+		const sys1 = { role: "system", content: "You are pi.", toolsAdded: [deskShow, subTool, victimTool] };
+		const m1: any[] = [sys1, userMsg('mcp-call: desk_show {"path":"a"}')];
+		const leg1 = await drive(rParkedBudget.ag.provider.streamSimple(MODEL, { messages: m1 }, { sessionId: "parked-budget" }));
+		assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
+		assert.ok(capturedParkedBridge);
+		const deskCall = toolCallsOf(leg1.msg)[0];
+		assert.equal(deskCall.name, "desk_show");
+
+		// Before budget overflow: zz_victim is available and nothing is omitted
+		const beforeClient = await connectBridgeClient(capturedParkedBridge);
+		try {
+			const initBefore = await beforeClient.send("initialize", { protocolVersion: "2024-11-05" });
+			const instrBefore: string = initBefore.result.instructions ?? "";
+			assert.match(instrBefore, /\bzz_victim\b/);
+			assert.doesNotMatch(instrBefore, /Omitted tools \(did not fit within the MCP schema budget\):/);
+			assert.match(instrBefore, /invoke_subagent.*blocked/, "launch-time deckhandFirstHook must appear in handshake");
+		} finally {
+			await beforeClient.close();
+		}
+
+		// Parked resumption adds enough tools to push zz_victim out of the 32 KB schema budget
+		const fillerTools = Array.from({ length: 32 }, (_, i) => syntheticTool(`pad_${String(i).padStart(2, "0")}`, 1_100));
+		const sysOverflow = { role: "system", content: "", toolsAdded: fillerTools };
+		const resumeStart = Date.now();
+		const resumed = await drive(
+			rParkedBudget.ag.provider.streamSimple(
+				MODEL,
+				{ messages: [...m1, leg1.msg, toolResultMsg(deskCall.id, "desk_show", "shown"), sysOverflow] },
+				{ sessionId: "parked-budget" },
+			),
 		);
+		const resumeElapsed = Date.now() - resumeStart;
+		assert.equal(resumed.msg.stopReason, "stop", resumed.msg.errorMessage);
+		assert.ok(resumeElapsed < 1_000, `parked resumption must be non-blocking (took ${resumeElapsed}ms vs listChangedWaitMs=2000)`);
+
+		// Fresh MCP initialize handshake after parked resumption must agree with tools/list:
+		// never name any tool as both available and omitted, and preserve deckhandFirstHook guidance
+		const afterClient = await connectBridgeClient(capturedParkedBridge);
+		try {
+			const initAfter = await afterClient.send("initialize", { protocolVersion: "2024-11-05" });
+			const listAfter = await afterClient.send("tools/list");
+			const listedNames = new Set<string>(listAfter.result.tools.map((t: any) => t.name));
+			const omittedAfter = capturedParkedBridge.omittedTools();
+			assert.ok(omittedAfter.includes("zz_victim"), "zz_victim must be pushed into omittedTools after overflow");
+			assert.equal(listedNames.has("zz_victim"), false, "zz_victim must not be in tools/list");
+
+			const instrAfter: string = initAfter.result.instructions ?? "";
+			const exposedMatch = /live Deckhand and pi extension tools \(([^)]+)\)/.exec(instrAfter);
+			assert.ok(exposedMatch, "handshake must list exposed tools");
+			const exposedNames = new Set(exposedMatch[1].split(",").map((s) => s.trim()));
+			const omittedMatch = /Omitted tools \(did not fit within the MCP schema budget\): ([^.\n]+)\./.exec(instrAfter);
+			assert.ok(omittedMatch, "handshake must list omitted tools");
+			const handshakeOmitted = new Set(omittedMatch[1].split(",").map((s) => s.trim()));
+
+			assert.equal(handshakeOmitted.has("zz_victim"), true, "zz_victim must be named as omitted");
+			assert.equal(exposedNames.has("zz_victim"), false, "zz_victim must NOT also be named as available");
+			for (const name of omittedAfter) {
+				assert.equal(handshakeOmitted.has(name), true, `omitted tool ${name} must be named in Omitted tools`);
+				assert.equal(exposedNames.has(name), false, `omitted tool ${name} must NEVER also appear in exposed tools`);
+			}
+			for (const name of listedNames) {
+				assert.equal(handshakeOmitted.has(name), false, `listed tool ${name} must NOT appear in Omitted tools`);
+			}
+			assert.match(instrAfter, /invoke_subagent.*blocked/, "parked resumption must preserve launch-time deckhandFirstHook guidance");
+			W.hit("parked_resume_budget_handshake");
+		} finally {
+			await afterClient.close();
+		}
 	} finally {
-		process.argv = savedArgv;
+		await rParkedBudget.ag.closeAll();
 	}
 
 	// 6c. Abortable waitForRefresh with live authenticated client that never re-lists
@@ -1851,13 +1930,15 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 					{ messages: [...m1, t1.msg, userMsg("occupancy:410000")] },
 					{
 						sessionId: "eot-def-compact",
-						onPayload: () => {
-							if (!inflightCall) inflightCall = sideClient.send("tools/call", { name: "slow_def", arguments: {} }).catch(() => {});
+						onPayload: async () => {
+							if (!inflightCall) {
+								inflightCall = sideClient.send("tools/call", { name: "slow_def", arguments: {} }).catch(() => {});
+								await eotDeferredStartedP;
+							}
 						},
 					},
 				),
 			);
-			await eotDeferredStartedP;
 			assert.equal(t2.msg.stopReason, "stop", t2.msg.errorMessage);
 			// End-of-turn /compact must NOT have been sent while slow_def was in flight
 			const compactPrompts = rEotCompact
@@ -1942,7 +2023,17 @@ test("deferred tools (direct execution without 13th tool), hiddenDeclarations, a
 		await rp3.ag.closeAll();
 	}
 
-	W.assertAll(["deferred_e2e", "proxy_and_hidden_guard", "abortable_refresh", "over_32_deferred", "aborted_section_preserved", "preamble_delta_resume"]);
+	W.assertAll([
+		"deferred_e2e",
+		"retained_antigravity_no_leak",
+		"exclude_tools_and_narrowing",
+		"late_activation_delta",
+		"parked_resume_budget_handshake",
+		"abortable_refresh",
+		"over_32_deferred",
+		"aborted_section_preserved",
+		"preamble_delta_resume",
+	]);
 });
 
 // ============================================================================

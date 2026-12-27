@@ -77,8 +77,10 @@ done < "$W/tokens"
 [ "$(sort -u "$W/tokens" | wc -l | tr -d ' ')" = 5 ] && echo "ok: a new token at each start" || { echo "FAILED: a token was reused"; fail=1; }
 # what the hooks must never pass on: a subagent's prompt and result
 if grep -rqsF "FAKE SECRET" "$W/run1.log" "$W/run2.log" "$W/data"; then echo "FAILED: a subagent's prompt or result reached Deckhand"; fail=1; else echo "ok: no subagent prompt or result in Deckhand's output or data"; fi
-# v2 Claude plugin wrapper: honors only DECKHAND_CLI (no legacy PI_DESK_CLI fallback or bin/pi-desk alias)
+# app bundle compatibility symlink (scripts/bundle-app.sh, scripts/release.sh)
 A="$ROOT/build/Deckhand.app/Contents/MacOS"
+[ "$(readlink "$A/pi-desk-cli")" = deckhand-cli ] && echo "ok: pi-desk-cli links to deckhand-cli in the bundle" || { echo "FAILED: no pi-desk-cli -> deckhand-cli link in the bundle"; fail=1; }
+# v2 Claude plugin wrapper: honors only DECKHAND_CLI (no legacy PI_DESK_CLI fallback or bin/pi-desk alias)
 [ ! -e build/claude-code/bin/pi-desk ] && echo "ok: legacy bin/pi-desk removed from Claude plugin" || { echo "FAILED: legacy bin/pi-desk still present in Claude plugin"; fail=1; }
 old=$(env -i PATH=/usr/bin:/bin PI_DESK_CLI="$A/deckhand-cli" PI_DESK_SOCKET=/nonexistent/old.sock PI_DESK_CLAUDE_TOKEN=x build/claude-code/bin/deckhand state 2>&1 || true)
 case "$old" in

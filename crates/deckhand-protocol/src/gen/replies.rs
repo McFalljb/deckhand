@@ -23,6 +23,7 @@ const WRITTEN_BY: &[(&str, &str)] = &[
     ("HelpRow.arguments", "Deckhand"),
     ("HelpRow.example", "Deckhand"),
     ("HelpRow.reply", "Deckhand"),
+    ("MemorySearchReply.so_far", "Deckhand"),
     ("ToolRow.next_step", "Deckhand"),
     // What they answered, and what they noted on a page. (What they chose is theirs, and the words of it are the agent's.)
     ("AnswerNews.text", "User"),

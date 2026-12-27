@@ -32,7 +32,7 @@ const NAMES_NOTHING: &str = "\
     panel.set panel.remove action_item.set action_item.withdraw action_item.list comment.keep comment.take \
     file.list file.find file.search file.create file.create_folder file.move file.copy file.trash file.reveal_outside file.copy_path \
     file_tree.expand file_tree.collapse_all file_tree.set_root file_tree.filter file_tree.hide_ignored file_tree.page doc.recover dock.list \
-    memory.sql memory.rebuild memory.set_enabled memory.set_retention skill.lint \
+    memory.export memory.rebuild memory.set_enabled memory.set_retention skill.lint \
     library.instructions library.instructions_set library.instructions_adopt library.adoptions ledger.check ledger.record \
     proposal.list proposal.rejected grant.create grant.list job.list job.set_pi_path job.set_limits \
     plugin.list plugin.check plugin.revoke_remote_panel plugin.set_enabled plugin.pause_all plugin.allow_hide_rows plugin.register_action \

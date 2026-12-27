@@ -1738,7 +1738,7 @@ answer.content = "text"
 answer.note = "gone: fenced"
 [memory_query]
 args.sql = "query"
-args.session_id = "gone: §3.16 A: a query says it itself (`WHERE`), and only the user and Atlas can make one"
+args.session_id = "conversation"
 args.project_id = "gone: §3.16 A: a query says it itself (`WHERE`), and only the user and Atlas can make one"
 args.all_projects = "gone: §3.16 A: a query says it itself (`WHERE`), and only the user and Atlas can make one"
 args.account = "gone: account"

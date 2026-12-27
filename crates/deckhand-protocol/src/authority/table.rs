@@ -323,6 +323,7 @@ pub const fn of(command: CommandName) -> Row {
         MemoryPin => own(Memory, Shared).act(CurateNotes).asks(Asks::UnlessFree).no_scripts().users(HERE),
         MemoryUndo => own(Memory, Shared).act(CurateNotes).no_scripts().users(HERE),
         MemoryLock | MemorySetEnabled => user(HERE),
+        MemoryExport => user(HERE).writes_files(),
         MemoryMove => deckhand(HERE, Memory, Shared).act(CurateNotes),
         MemorySql => deckhand(ALL, Memory, Deckhand),
         MemoryRebuild => workspace(Memory, Deckhand).plugin(RunProcess),

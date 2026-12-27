@@ -821,6 +821,7 @@ fn nobody_gets_past_what_confines_them() {
         DockCreate,
         DockAddResource,
         DockRemoveResource,
+        MemoryExport,
         LibraryInstructionApply,
         LibraryTemplateApply,
         LibraryTemplateSync,

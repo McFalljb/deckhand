@@ -707,9 +707,9 @@ commands! {
     "app.inspect" AppInspect -> Done;
 
     // Memory and the library
-    #[doc = "Search notes, old chats and skills."]
+    #[doc = "Search notes, old chats, skills and timelines."]
     "memory.search" MemorySearch -> MemorySearchReply;
-    #[doc = "Read a note, a skill or a part of an old chat."]
+    #[doc = "Read a note, a skill, an entry of a timeline or a part of an old chat."]
     "memory.open" MemoryOpen -> MemoryOpenReply;
     #[doc = "Save a note for later agents, or replace one."]
     "memory.note" MemoryNote -> NoteReply;
@@ -733,6 +733,8 @@ commands! {
     "memory.undo" MemoryUndo -> Done;
     #[doc = "Ask the memory index with one SQL query that changes nothing."]
     "memory.sql" MemorySql -> SqlReply;
+    #[doc = "Write all notes and timelines down as Markdown, for a person to read."]
+    "memory.export" MemoryExport -> MemoryExportReply;
     #[doc = "Build the memory index again."]
     "memory.rebuild" MemoryRebuild -> Done;
     #[doc = "Switch agent memory on or off."]

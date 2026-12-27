@@ -13977,7 +13977,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Search notes, old chats and skills.",
+          "description": "Search notes, old chats, skills and timelines.",
           "properties": {
             "after": {
               "anyOf": [
@@ -14077,7 +14077,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read a note, a skill or a part of an old chat.",
+          "description": "Read a note, a skill, an entry of a timeline or a part of an old chat.",
           "properties": {
             "after": {
               "anyOf": [
@@ -14393,6 +14393,16 @@
           "additionalProperties": false,
           "description": "Ask the memory index with one SQL query that changes nothing.",
           "properties": {
+            "conversation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ConversationId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "limit": {
               "anyOf": [
                 {
@@ -14420,6 +14430,24 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Write all notes and timelines down as Markdown, for a person to read.",
+          "properties": {
+            "folder": {
+              "$ref": "#/$defs/HostPath"
+            },
+            "type": {
+              "const": "memory.export",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "folder"
           ],
           "type": "object"
         },
@@ -18900,12 +18928,12 @@
         },
         {
           "const": "memory.search",
-          "description": "Search notes, old chats and skills.",
+          "description": "Search notes, old chats, skills and timelines.",
           "type": "string"
         },
         {
           "const": "memory.open",
-          "description": "Read a note, a skill or a part of an old chat.",
+          "description": "Read a note, a skill, an entry of a timeline or a part of an old chat.",
           "type": "string"
         },
         {
@@ -18961,6 +18989,11 @@
         {
           "const": "memory.sql",
           "description": "Ask the memory index with one SQL query that changes nothing.",
+          "type": "string"
+        },
+        {
+          "const": "memory.export",
+          "description": "Write all notes and timelines down as Markdown, for a person to read.",
           "type": "string"
         },
         {
@@ -30034,6 +30067,31 @@
       ],
       "type": "object"
     },
+    "MemoryExport": {
+      "additionalProperties": false,
+      "description": "Writes all notes and timelines down as Markdown, for a person to read: a file for each owner, in a folder where none of them is yet.\nNothing ever reads them again.",
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/HostPath"
+        }
+      },
+      "required": [
+        "folder"
+      ],
+      "type": "object"
+    },
+    "MemoryExportReply": {
+      "description": "`files`: so many were written.",
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
     "MemoryForget": {
       "additionalProperties": false,
       "properties": {
@@ -30156,10 +30214,12 @@
       "type": "object"
     },
     "MemoryKind": {
+      "description": "`Timelines`: their entries. A summary is never found, since the entries under it are.",
       "enum": [
         "notes",
         "chats",
-        "skills"
+        "skills",
+        "timelines"
       ],
       "type": "string"
     },
@@ -30437,7 +30497,7 @@
       "type": "object"
     },
     "MemoryRef": {
-      "pattern": "^(note|skill|conv)_",
+      "pattern": "^((note|skill|conv)_|tl_[^#]+[.][0-9]+#[0-9a-f]{8}$)",
       "type": "string"
     },
     "MemorySearch": {
@@ -30534,7 +30594,7 @@
       "type": "object"
     },
     "MemorySearchReply": {
-      "description": "`nowhere`: words that matched nothing at all. `indexed`: how much of everything was searched, in\nthousandths, while the index is being built.",
+      "description": "`nowhere`: words that are in nothing that whoever asks may see. `indexed`: how much of everything was searched, in\nthousandths, while the index is being built. `so_far`: the same in words. It has numbers only for who sees everything.",
       "properties": {
         "after": {
           "anyOf": [
@@ -30568,6 +30628,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "so_far": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -30605,8 +30675,18 @@
     },
     "MemorySql": {
       "additionalProperties": false,
-      "description": "Without a query: the tables there are.",
+      "description": "Without a query: the tables there are. `conversation`: only that one is looked at, however many newer ones there are.",
       "properties": {
+        "conversation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "limit": {
           "anyOf": [
             {
@@ -41769,6 +41849,22 @@
         {
           "properties": {
             "command": {
+              "const": "memory.export",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/MemoryExportReply"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
               "const": "memory.rebuild",
               "type": "string"
             },
@@ -47201,7 +47297,7 @@
       "type": "string"
     },
     "SqlReply": {
-      "description": "`truncated`: there are more rows than these. `chats_left_out`: there are more chats than one query looks at, so a count\ncan be too low.",
+      "description": "`truncated`: there are more rows than these. `chats_left_out`: there are more chats, or entries of timelines, than one query looks\nat, so a count can be too low.",
       "properties": {
         "chats_left_out": {
           "type": "boolean"
@@ -54984,6 +55080,15 @@
         "$ref": "#/$defs/Done"
       }
     },
+    "memory.export": {
+      "about": "Write all notes and timelines down as Markdown, for a person to read.",
+      "arguments": {
+        "$ref": "#/$defs/MemoryExport"
+      },
+      "reply": {
+        "$ref": "#/$defs/MemoryExportReply"
+      }
+    },
     "memory.forget": {
       "about": "Remove a note, or an entry of a timeline, for good.",
       "arguments": {
@@ -55057,7 +55162,7 @@
       }
     },
     "memory.open": {
-      "about": "Read a note, a skill or a part of an old chat.",
+      "about": "Read a note, a skill, an entry of a timeline or a part of an old chat.",
       "arguments": {
         "$ref": "#/$defs/MemoryOpen"
       },
@@ -55084,7 +55189,7 @@
       }
     },
     "memory.search": {
-      "about": "Search notes, old chats and skills.",
+      "about": "Search notes, old chats, skills and timelines.",
       "arguments": {
         "$ref": "#/$defs/MemorySearch"
       },

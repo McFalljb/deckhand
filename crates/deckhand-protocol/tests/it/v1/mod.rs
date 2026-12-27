@@ -474,6 +474,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     ("new", &[Here], "@local", "plugin.approve_remote_panel plugin.revoke_remote_panel", "§3.10 E: v1 drew no panels of another machine's plugins"),
     ("new", &[Here, Atlas], "@local", "memory.pin", "§3.16 B: asks, except on Free"),
     ("new", &[Job, Tab], "@own_session..same_project", "memory.pin", "the same, and §3.16 C: for notes of its own project"),
+    ("new", &[Here], "@local", "memory.export", "§3.16 B: an export writes Markdown for reading, and is never read back"),
     ("new", &[Here, Atlas], "@local", "memory.undo", "§3.16 B: every change of a note can be undone, at this window as a pin is, and by an agent only what the user didn't decide"),
     ("new", &[Job, Tab], "@own_session..same_project", "memory.undo", "the same, and §3.16 C: for notes of its own project"),
     ("new", &[Here, Browser], "", "ask.answer confirm.accept doc.image", "the user's answers, and #633"),

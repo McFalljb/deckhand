@@ -142,7 +142,7 @@ export const setUi = (partial: any) => {
   store.setState({ ui: { ...store.getState().ui, ...partial } });
 };
 
-export const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }, { default: Services, offers }] = await load(
+export const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }, { default: Services }] = await load(
   {
     "gpui-kit": { View: class {}, div: () => element("div", []) },
     "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
@@ -282,10 +282,6 @@ export const VIEWS = () => ({
     // another machine's job may have the id of one here
     remote: [job("a1", "Disk check", { machine: 2 })],
   },
-  services: {
-    keep_sessions: true, max: 32, may_run: true, may_save: true, may_delete: true,
-    items: [{ id: "u/web", name: "Web", status: "running", health: "ok", ports: [5173], open: "http://127.0.0.1:5173/", start: "deckhand" }, { id: "u/db", name: "Database", status: "failed", ports: [5432], note: "It exited 5 times", start: "manual" }],
-  },
   usage: {
     items: [
       { label: "work", source: "claude", plan: "Max", status: "ok", ...periods(900), models: [{ model: "opus", ...periods(300) }, { model: "haiku", ...periods(600) }], bars: [{ name: "", window_mins: 300, known: true, used: 96, resets_at: NOW }] },
@@ -320,7 +316,6 @@ export async function add(Panel: any) {
   await settle();
 }
 export const atlas = (atlas_tab: string) => open(Atlas, { atlas_open: true, atlas_tab });
-export const services = (more: any = {}) => open(Services, {}, { navigation: { focus_widget: "", left_tab: "services" }, ...more });
 /** What Atlas's bar has as shown, "" while Atlas has no page on screen. */
 export const page = () => (isClosed() ? "" : IDS[last(control("atlas-tabs"), "index")]);
 /** Presses one of Atlas's bar. */
@@ -379,7 +374,8 @@ export function desk() {
   const told = (command: any) => {
     does[command.type](command);
     const [focus_widget, focus_target] = at.focus.split(":");
-    store.setState({ navigation: { focus_widget, focus_target, left_tab: at.left }, atlas: { ...store.getState().atlas, open: at.home } });
+    // (the Services page is on the new core's views already: it sees the same moves there)
+    store.setState({ views: { services: {}, desk: { left_tab: at.left }, navigation: { focus: at.focus } }, navigation: { focus_widget, focus_target, left_tab: at.left }, atlas: { ...store.getState().atlas, open: at.home } });
     return {};
   };
   for (const type of Object.keys(does)) answers[type] = async (command: any) => (await null, told(command));

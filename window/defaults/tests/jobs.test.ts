@@ -3,12 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, ROOT } from "./load";
-import { answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, offers, open, page, panel, panels, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, sorted, state, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
+import { answers, Atlas, atlas, begin, cancel, choose, type Command, command, control, cx, draw, end, everything, hold, isClosed, job, jobs, Jobs, modal, named, notes, NOW, open, page, panel, panels, press, read, redraws, rig, row, rows, running, sameIdTwice, sameStateTwice, sent, settle, setUi, slice, sorted, state, TABLE, take, texts, toasts, UNTYPED, VIEWS, wrong } from "./jobs";
 beforeEach(begin);
 afterEach(end);
 
 describe("the panels' files", () => {
-  for (const [name, order] of [["jobs", 40], ["services", 47], ["atlas", 50]] as const) {
+  for (const [name, order] of [["jobs", 40], ["atlas", 50]] as const) {
     test(`${name}: over the work area, beside the sidebar, and the kit's rules with no exception`, () => {
       const dir = `${ROOT}panels/${name}`;
       expect(JSON.parse(read(`${dir}/panel.json`))).toEqual({ slot: "work", order });
@@ -31,7 +31,7 @@ describe("the panels' files", () => {
 });
 
 test("closed, each is an empty box, and asks the core for nothing", async () => {
-  for (const Panel of [Jobs, Services, Atlas]) {
+  for (const Panel of [Jobs, Atlas]) {
     for (const navigation of [{}, { focus_widget: "settings", left_tab: "sessions" }, { focus_widget: "palette" }]) {
       await open(Panel, { atlas_tab: "usage" }, { navigation });
       expect(isClosed()).toBe(true);

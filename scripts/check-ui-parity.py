@@ -96,9 +96,13 @@ ALLOWED: dict[str, str] = {
     "set_memory_cross_project": "Replaced by set_project_memory_link, one project at a time.",
     "show_hidden": "The sidebar's eye sends set_filter with show_hidden.",
     "start_home": "Opening Atlas starts it (set_home).",
-    # v2's command does it, from the same place in Settings
+    # v2's command does it, from the same place in Settings and in the Dry Docks
     "add_antigravity_account": "agent.account.add.",
     "add_claude_account": "agent.account.add.",
+    "dry_dock_add_resource": "dock.add_resource.",
+    "dry_dock_create": "dock.create.",
+    "dry_dock_recipe_save": "dock.recipe_save.",
+    "dry_dock_remove_resource": "dock.remove_resource.",
     "harness_overlay_set": "agent.rule.set.",
     "install_agy": "agent.install.",
     "remove_antigravity_account": "agent.account.remove.",

@@ -1,7 +1,7 @@
 // Atlas's pages, and which page is over which. (What draws them: jobs.ts.)
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { add, answers, Atlas, atlas, begin, cancel, choose, command, control, CORE, cx, desk, draw, end, everything, focused, go, isClosed, job, jobs, Jobs, modal, named, notes, NOW, open, page, panel, press, read, rig, row, rows, sameIdTwice, sameStateTwice, sent, services, Services, settle, setUi, slice, state, store, TABS, take, texts, toasts, VIEWS } from "./jobs";
+import { add, answers, Atlas, atlas, begin, cancel, choose, command, control, CORE, cx, desk, draw, end, everything, focused, go, isClosed, job, jobs, Jobs, modal, named, notes, NOW, open, page, panel, press, read, rig, row, rows, sameIdTwice, sameStateTwice, sent, Services, settle, setUi, slice, state, store, TABS, take, texts, toasts, VIEWS } from "./jobs";
 import { last } from "./load";
 beforeEach(begin);
 afterEach(end);
@@ -224,13 +224,11 @@ describe("Atlas opens and closes", () => {
       expect([id, page(), sameStateTwice(), sameIdTwice()]).toEqual([id, id, [], []]);
     }
     expect(texts()).toContain("Two copies of the notes");
-    await services();
-    expect([sameStateTwice(), sameIdTwice()]).toEqual([[], []]);
   });
 
   test("whatever is pressed on any page is a command the core has", async () => {
     rig.answers = { memory_timeline: { scopes: [{ scope: "atlas", project_id: 0, pending_count: 1, label: "Atlas" }, { scope: "/gone", project_id: 0, pending_count: 2, label: "gone" }], total_pending: 3 }, memory_search: { total: 0, hits: [] } };
-    for (const show of [...TABS.map(([id]: string[]) => () => atlas(id)), () => services()]) {
+    for (const show of TABS.map(([id]: string[]) => () => atlas(id))) {
       await show();
       const ids = draw().filter((one) => ["Button", "IconButton"].includes(one.component)).map((one) => one.args[0]);
       expect(ids.length).toBeGreaterThan(2);
@@ -240,7 +238,7 @@ describe("Atlas opens and closes", () => {
         for (const one of named("ConfirmModal")) if (one.args[0].shown) await modal("ConfirmModal", "on_confirm");
       }
     }
-    expect(new Set(everything.map((one) => one.type)).size).toBeGreaterThan(15);
+    expect(new Set(everything.map((one) => one.type)).size).toBeGreaterThan(12);
   });
 });
 

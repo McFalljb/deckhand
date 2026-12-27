@@ -640,9 +640,9 @@ pub struct Cast {
 }
 pub fn start(there: &There, setup: Setup, cast: &'static Cast) -> Result<Core, String> {
     let mut core = Core::start(Box::new(there.clone()), setup, cast.domains)?;
+    core.check(); // (first: what comes now would hide a change that the start left behind)
     core.model[Probe].speaks(&cast.says);
     core.model.settle();
-    core.check();
     Ok(core)
 }
 /// Good as long as the machine runs: for whoever's program doesn't matter to a test.

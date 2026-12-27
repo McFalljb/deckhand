@@ -65,6 +65,7 @@ docs/text.rs@fn f(see: &See<'_>) { see .model [crate::sessions::Sessions].tab() 
 docs/text.rs@use crate::sessions::Sessions as All; fn f(all: &Model) { all[All].tab() }@domains: docs uses sessions
 docs/text.rs@fn hear(news: &News) { if let Some(it) = news.of::<crate::sessions::News>() {} }@domains: docs uses sessions
 docs/text.rs@use crate::tables::*;@domains: crate::tables::* takes whatever there is
+docs/text.rs@fn f(cx: &mut Cx<'_>) { (crate::ALL.above.terminals.holder_gone)(cx) }@domains: crate::ALL leads to every domain
 ../../deckhand-settings/src/settings/mod.rs@use crate::docs;@domains: settings uses docs
 activity/mod.rs@use deckhand_settings::Settings;@domains: activity uses settings
 activity/mod.rs@use deckhand_engine::engine::Cx;@
@@ -280,7 +281,7 @@ crate() { # FOLDER NAME
 for at in . window; do printf '[workspace]\nresolver = "3"\nmembers = ["crates/*"]\nexclude = ["window"]\n' > "$T/lint/$at/Cargo.toml"; done
 crate crates deckhand-core; crate crates deckhand-serve; crate window/crates deckhand-app-tab
 cp "$ROOT/crates/deckhand-core/clippy.toml" "$T/lint/crates/deckhand-core/"
-for part in engine settings policy terminal; do # (each package has to have its own: Clippy reads only the one beside the manifest)
+for part in engine settings policy terminal launch; do # (each package has to have its own: Clippy reads only the one beside the manifest)
   cmp -s "$ROOT/crates/deckhand-core/clippy.toml" "$ROOT/crates/deckhand-$part/clippy.toml" || wrong "deckhand-$part/clippy.toml isn't the core's"
 done
 lint() { # FOLDER CRATE BODY MESSAGE: Clippy says MESSAGE, or nothing when it is empty

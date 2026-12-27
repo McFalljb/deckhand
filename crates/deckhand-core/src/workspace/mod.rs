@@ -284,10 +284,15 @@ pub trait Above: Sync {
     }
 }
 
-/// One of `engine::above::Above::others`.
-pub struct AllAbove(pub &'static [&'static dyn Above]);
+/// One of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.
+pub struct AllAbove(&'static [&'static dyn Above]);
+impl AllAbove {
+    pub const fn new(all: &'static [&'static dyn Above]) -> Self {
+        Self(all)
+    }
+}
 fn above(model: &Model) -> impl Iterator<Item = &'static dyn Above> + use<> {
-    model.above().of::<AllAbove>().0.iter().copied()
+    model.given::<AllAbove>().0.iter().copied()
 }
 
 // ---- what others tell

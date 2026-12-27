@@ -143,7 +143,7 @@ impl<S: Domain> IndexMut<Key<S>> for Model {
     }
 }
 fn isnt_here(state: &str) -> ! {
-    panic!("this core was put together without {state}: `Domains::parts`")
+    panic!("this core was put together without {state}: `Domains::parts`, or `Above::others`")
 }
 
 impl Model {
@@ -160,12 +160,18 @@ impl Model {
     fn slot_mut(&mut self, state: TypeId) -> Option<&mut dyn Any> {
         self.at.get(&state).map(|at| &mut *self.slots[*at] as &mut dyn Any)
     }
-    pub fn domains(&self) -> &'static Domains {
+    pub(crate) fn domains(&self) -> &'static Domains {
         self.domains
     }
-    /// What the engine and the views ask of the domains.
-    pub fn above(&self) -> &'static Above {
+    /// What the engine and the views ask of the domains. **It is theirs alone:** a domain that had it could call each one above it.
+    pub(crate) fn above(&self) -> &'static Above {
         &self.domains.above
+    }
+    /// What this core was given of a domain's own, for that one: a table whose type is the domain's (`Above::others`). It stops without
+    /// one, if only an empty one, and doesn't go on without whoever should have been asked.
+    pub fn given<T: Any>(&self) -> &'static T {
+        let is = |it: &&'static (dyn Any + Sync)| (*it as &dyn Any).downcast_ref();
+        self.domains.above.others.iter().find_map(is).unwrap_or_else(|| isnt_here(type_name::<T>()))
     }
     pub fn tables(&self) -> Vec<&dyn Table> {
         self.engine.tables().into_iter().chain(self.slots.iter().flat_map(|slot| slot.its_tables())).collect()

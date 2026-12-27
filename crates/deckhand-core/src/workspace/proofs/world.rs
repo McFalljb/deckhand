@@ -45,7 +45,7 @@ static DOMAINS: Domains = Domains {
         terminals: terminal::FOR_ENGINE,
         programs: launch::FOR_ENGINE,
         folders: workspace::FOR_ENGINE,
-        others: &[&AllAbove(&[&Somebody])],
+        others: &[&AllAbove::new(&[&Somebody])],
         ..probe::ABOVE
     },
 };

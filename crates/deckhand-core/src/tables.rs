@@ -225,8 +225,15 @@ pub(crate) const OF_ALL: Domains = Domains {
     },
 };
 
+/// Every table that a domain asks for by its type is there, or the core stops where that one first asks.
+#[test]
+fn each_who_looks_up_is_given_its_table() {
+    let model = crate::model::Model::new(&ALL);
+    let _: &workspace::AllAbove = model.given();
+}
+
 /// Whoever stands above `workspace` and knows something of its folders: what is kept for a project, and which conversations there are.
-const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove(&[&docs::InFolders]);
+const ABOVE_FOLDERS: workspace::AllAbove = workspace::AllAbove::new(&[&docs::InFolders]);
 
 /// Whoever has something in a tab that would go with it, and stands above `sessions`. Each is asked before one closes.
 pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];

@@ -23,7 +23,7 @@ use deckhand_protocol::{
     policy::Reach,
     table::Table,
     text::{Line, Text},
-    view::{AskRow, Asked as Question, MachineRow, Mark, ProjectRow, SessionPanes, SessionRow, TabRow, TabShows, ViewName, Views},
+    view::{AskRow, Asked as Question, MachineRow, Mark, ProjectRow, SessionPanes, SessionRow, TabRow, TabShows, ViewName},
 };
 
 use super::Toolset;
@@ -131,10 +131,10 @@ impl<'a> Near<'a> {
         Self::new(cx.see(), cx.at().1)
     }
     pub fn projects(&self) -> &Table<ProjectId, ProjectRow> {
-        self.projects.get_or_init(|| build(&self.see, &[ViewName::Projects]).projects.unwrap_or_default())
+        self.projects.get_or_init(|| views::build(&self.see, &[ViewName::Projects]).projects.unwrap_or_default())
     }
     pub fn sessions(&self) -> &Table<SessionId, SessionRow> {
-        self.sessions.get_or_init(|| build(&self.see, &[ViewName::Sessions]).sessions.unwrap_or_default())
+        self.sessions.get_or_init(|| views::build(&self.see, &[ViewName::Sessions]).sessions.unwrap_or_default())
     }
     /// Which there is, for a command that names it.
     pub fn session(&self, session: SessionId) -> Result<&SessionRow, Refusal> {
@@ -167,13 +167,6 @@ pub(super) fn target(at: Reach) -> Target {
 pub(super) fn none(what: impl fmt::Display) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no {what}."))
 }
-/// These views, as far as they are for such a caller at all.
-pub(super) fn build(see: &See<'_>, which: &[ViewName]) -> Views {
-    let mut all = Views::default();
-    which.iter().filter(|view| views::is_for(see.who, **view)).for_each(|view| (see.model.domains().views)(*view, see, &mut all));
-    all
-}
-
 /// What something is of. An id of another machine says that it is there.
 #[derive(Default)]
 pub(super) struct Of {
@@ -241,7 +234,7 @@ struct Asked<'a> {
 impl<'a> Asked<'a> {
     fn of(cx: &'a Cx<'_>, select: Option<&StateSelect>) -> Result<Self, Refusal> {
         let near = Near::of(cx);
-        let agents = build(&near.see, &[ViewName::Agents]).agents.unwrap_or_default();
+        let agents = views::build(&near.see, &[ViewName::Agents]).agents.unwrap_or_default();
         let wanted = match select {
             None => Wanted::All,
             Some(StateSelect::NeedsMe(SelectAll {})) => Wanted::NeedsMe,
@@ -351,7 +344,7 @@ impl Handle<Toolset> for StateGet {
         let after = self.after.as_ref().map(|after| go_on(after, asked.wanted)).transpose()?;
         let agents = std::mem::take(&mut asked.agents);
         let (who, near, wanted) = (asked.near.see.who, &asked.near, asked.wanted);
-        let views = build(&near.see, &[ViewName::Confirmations, ViewName::Tabs, ViewName::Panes, ViewName::Workspaces, ViewName::Desk]);
+        let views = views::build(&near.see, &[ViewName::Confirmations, ViewName::Tabs, ViewName::Panes, ViewName::Workspaces, ViewName::Desk]);
 
         let (project, session) = views.desk.map_or((None, None), |desk| (desk.project, desk.session));
         let mut reply = StateGetReply {

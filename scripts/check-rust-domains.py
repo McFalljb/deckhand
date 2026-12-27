@@ -169,6 +169,8 @@ def named_by(source):
         path = source.whole(path)
         if path in (["crate", "*"], ["crate", "tables", "*"]):
             fail("domains", source.at(at), f"`{'::'.join(path)}` takes whatever there is", "Name what you use, so that it can be seen here.")
+        if path[-1] in ("ALL", "OF_ALL", "WITH_SCRIPTS") and path[:-1] in (["crate"], ["crate", "tables"]):
+            fail("domains", source.at(at), f"`{'::'.join(path)}` leads to every domain", "Whoever puts a core together has it, and no domain.")
         yield at, domain_in(path)
 
 

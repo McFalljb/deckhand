@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { last, ROOT } from "./load";
-import { agree, click, connected, control, copied, core, draw, ids, isOff, LATER, named, noIcons, press, pressAll, redrawn, refuse, rows, said, sent, services, Services, setUi, show, start, store, submit, tick, timers, toasts, twice, view } from "./pages_core";
+import { agree, click, connected, control, copied, core, draw, ids, isOff, LATER, named, noIcons, press, pressAll, redrawn, refuse, rows, said, sent, services, Services, setUi, settle, show, start, store, submit, tick, timers, toasts, twice, view } from "./pages_core";
 
 const { append, GAP, offers, pageOf, TEMPLATE } = services;
 const [BOX, MINI] = ["00000000000000a2", "00000000000000a3"];
@@ -141,6 +141,9 @@ describe("Services", () => {
     core.on("service.start", () => LATER);
     await press("service-start");
     expect(isOff("service-start")).toBe(true);
+    view.act("u/db", { type: "service.stop", service: "u/db" }); // a press from before that was drawn
+    await settle();
+    expect(sent).toEqual([{ type: "service.start", service: "u/db" }]);
     await click("Web");
     expect(isOff("service-restart")).toBe(false); // another one's
     core.finish(core.running("service.start"), refuse("busy", "It is stopping."));
@@ -164,6 +167,14 @@ describe("Services", () => {
     await press("service-start");
     expect([control("service-allow"), toasts]).toEqual([undefined, ["Mods are off."]]);
     expect([control("service-edit"), control("service-delete")]).toEqual([undefined, undefined]); // its text is the mod's
+    // the page was left and opened again before the answer: that is said, and is no offer of this visit
+    core.on("service.start", () => LATER);
+    await press("service-start");
+    await show({ desk: { atlas_open: false, left_tab: "sessions" } });
+    await show({ desk: { atlas_open: false, left_tab: "services" } });
+    core.finish(core.running("service.start"), (lift("plugin.set_enabled"), off));
+    await settle();
+    expect([control("service-allow"), toasts.length]).toEqual([undefined, 2]);
   });
 
   test("a log is followed while it is shown, and no longer", async () => {

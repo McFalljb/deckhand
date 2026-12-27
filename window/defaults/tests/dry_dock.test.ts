@@ -402,6 +402,19 @@ describe("the Dry Docks", () => {
     await typed(view.name, "Mine");
     await answer("dock.create", refuse("not_found", "no such folder"));
     expect([view.modal.is_open(), view.name.value(), last(form(), "submitting"), toasts]).toEqual([true, "Mine", false, ["no such folder"]]);
+    // that one is sent, too, before the first is answered: it still waits for its own answer
+    await use();
+    await submit();
+    const first = core.running("dock.create");
+    await press("docks-close");
+    await agree();
+    setUi({ dry_dock_open: true });
+    await settle();
+    await use();
+    await submit();
+    core.finish(first, refuse("busy"));
+    await show({});
+    expect(last(form(), "submitting")).toBe(true);
   });
 
   test("closing lets go of the draft and its fields", async () => {

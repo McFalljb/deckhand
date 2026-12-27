@@ -1,4 +1,4 @@
-// The update bar, the status bar and the work's rail (the inspector has inspector_core.ts) against a `deckhand-ui` that writes down what it is told, and a
+// The update bar and the status bar (the inspector has inspector_core.ts) against a `deckhand-ui` that writes down what it is told, and a
 // store whose watchers are counted: what is drawn of the views, which commands the controls send,
 // and which changes draw again. The real runtime loads them in `cargo test -p deckhand-shell`.
 
@@ -82,8 +82,7 @@ export const MODULES: Record<string, any> = {
   },
 };
 
-// (Rail: the agent sidebar while it is shut)
-export const [{ default: UpdateBar }, { default: StatusBar }, Rail] = await load(MODULES, "panels/update_bar/main.js", "panels/status_bar/main.js", "panels/work/rail.js");
+export const [{ default: UpdateBar }, { default: StatusBar }] = await load(MODULES, "panels/update_bar/main.js", "panels/status_bar/main.js");
 
 /** The views change as deltas do: only the slices given are new. True when the panel would draw again. */
 export function change(slices: any): boolean {

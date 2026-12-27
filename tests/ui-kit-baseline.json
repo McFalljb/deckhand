@@ -4,8 +4,7 @@
     "jobs/ask.js": 1, "jobs/editor.js": 5, "jobs/form.js": 3, "jobs/main.js": 3, "jobs/note.js": 5,
     "sidebar/act.js": 2, "sidebar/dialogs.js": 1, "sidebar/main.js": 23, "sidebar/menus.js": 5, "sidebar/model.js": 16,
     "status_bar/main.js": 1,
-    "update_bar/main.js": 2,
-    "work/main.js": 3, "work/menu.js": 1, "work/model.js": 1, "work/new_tab.js": 2, "work/notices.js": 6, "work/rail.js": 2, "work/rail_model.js": 1, "work/send.js": 1
+    "update_bar/main.js": 2
   },
-  "own_core": ["examples.test.ts", "ide.ts", "inspector.ts", "jobs.ts", "kit_gallery.test.ts", "load.test.ts", "sidebar.ts", "work.ts"]
+  "own_core": ["examples.test.ts", "ide.ts", "inspector.ts", "jobs.ts", "kit_gallery.test.ts", "load.test.ts", "sidebar.ts"]
 }

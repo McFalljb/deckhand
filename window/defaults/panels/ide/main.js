@@ -9,7 +9,7 @@ import {
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
-import { treeOf } from "../work/model.js";
+import { treeOf } from "./old_work.js";
 import { Checkouts } from "./checkouts.js";
 import { Explorer } from "./explorer.js";
 import { Git } from "./git.js";

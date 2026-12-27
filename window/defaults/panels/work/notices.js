@@ -1,89 +1,83 @@
-// What the work area says over its panes: that the desk or the session is shown or runs elsewhere, files an
-// agent read that changed, a newer pi or Claude Code, messages of other agents and comments that wait, and
-// what is wrong with the tab in front. Nothing while there is nothing.
+// What the work area says over its panes: that the session's machine is away, what changed for the harnesses since their agents
+// started, messages and comments that wait, and what is wrong with the agent in front. Nothing while there is nothing.
 
-import { div } from "gpui-kit";
-import { Button, IconButton, Row, Stack, Text, TextArea, TextAreaState } from "deckhand-ui";
-import { run, setUi, store, toast, watch } from "deckhand";
-import { bytesText, plural } from "../../lib/words.js";
-import { HARNESSES, isAgent, isAway, machineOf } from "./model.js";
+import { Button, Stack } from "deckhand-ui";
+import { run, setUi, toast, watch } from "deckhand";
+import { clock } from "../inspector/model.js";
+import { waitsOf } from "../modals/notifications.js";
 import { shallow } from "../../lib/store.js";
-import { follow, send } from "./send.js";
+import { plural } from "../../lib/words.js";
+import { Comments } from "./comments.js";
+import { act, line, note } from "./line.js";
+import { isAway, offersOf, putOffOf, restartOf, sameRows, sessionOf, stepOf, withModel } from "./model.js";
 
-/** @typedef {import("deckhand").Command} Command */
+/** @import { AgentNeed, Banner, HarnessId, HeldWhy, MachineState } from "../../lib/protocol.gen.js" */
+/** @import { Session, Tab } from "./model.js" */
 
-/**
- * The notices of every agent's tab, as `tabs` has them: what restarts them, what puts it off, and the words.
- * @type {[string, string, string, Command, Command][]}
- */
-const RELOADS = [
-  ["pi_update", "Restart", "Which pi tabs run an older pi", { type: "pi_restart_updated" }, { type: "pi_reload_later", restart: true }],
-  ["pi_reload", "Reload", "Which files changed, and what each pi tab does", { type: "pi_reload_all", only_changed: true }, { type: "pi_reload_later" }],
-  ["claude_reload", "Restart", "Which files changed", { type: "claude_restart_changed" }, { type: "claude_reload_later" }],
-  ["claude_update", "Restart", "What a restart does", { type: "claude_restart_changed", update: true }, { type: "claude_reload_later", update: true }],
-];
-const RESUMES = "Each tab resumes its conversation. Background work stops.";
-
-const NONE = Object.freeze([]);
+/** How another machine is, and what brings it back: asking it again, or its own window. @type {Partial<Record<MachineState, [string, "again" | "machines" | ""]>>} */
+const AWAY = {
+  connecting: ["connecting…", ""],
+  reconnecting: ["connecting again…", ""],
+  updating: ["it gets a newer Deckhand…", ""],
+  offline: ["offline", "again"],
+  stale: ["not heard of for a while", "again"],
+  refused: ["it refused this Mac", "machines"],
+  needs_login: ["it needs you to sign in", "machines"],
+  needs_update: ["its Deckhand is too old", "machines"],
+  not_installed: ["it has no Deckhand", "machines"],
+  unsupported: ["Deckhand does not run there", "machines"],
+};
+/** What the user's *Send now* passes over: what they typed, and that nobody knows whether it is there. @type {(HeldWhy | undefined)[]} */
+const SENDS = [undefined, "user_typing", "maybe_there"];
+/** Where the settings of a harness are. @param {string} harness */
+const settingsOf = (harness) => `settings:${harness === "antigravity" ? "agy" : harness}_status`;
+const RESUMES = "Each goes on with its conversation, once it is idle.";
 
 export class Notices {
-  /** In the view's `init`: what it watches ends with the view. @param {any} cx one that is good across an `await` */
+  /** In the view's `init`: what it watches ends with the view. @param {import("gpui-kit").Context} cx one that is good across an `await` */
   constructor(cx) {
-    this.reloads = RELOADS.map(([key]) => watch((s) => s.tabs?.[key] ?? null));
-    this.pending = watch((s) => s.tabs?.pending_comments ?? 0);
-    this.ofSession = watch((s) => s.tabs?.session_comments ?? NONE);
-    this.machine = watch(machineOf, shallow);
-    /** The browser that has the desk now. */
-    this.viewer = watch((s) => s.notifications?.web?.viewer ?? "");
-    /** Files whose unsaved text the core kept when it stopped. */
-    this.recoverable = watch((s) => s.docs?.recoverable ?? 0);
-    this.later = 0; // so many of them were put off here
+    this.offers = watch(offersOf, sameRows);
+    this.putOff = watch(putOffOf);
+    /** Files whose unsaved text the core kept when it ended. */
+    this.recoverable = watch((s) => Object.keys(s.views.recoverable ?? {}).length);
+    /** What waits for the agent in front, as the notifications have it. */
+    this.waits = watch((s) => {
+      const { tabs, agents, sessions, tools, start, atlas, projects, actions, notifications } = s.views;
+      const front = tabs?.[sessionOf(s)?.front];
+      return front?.shows.kind === "agent" ? waitsOf({ offline: false, tabs: { [front.tab]: front }, agents, sessions, tools, start, atlas, projects, actions, notifications }) : [];
+    }, sameRows);
+    /** How the program is installed anew that is too old, by its harness. */
+    this.installs = watch((s) => Object.fromEntries((s.views.start?.everywhere ?? []).filter((one) => one.install).map((one) => [one.harness, one.install.command])), shallow);
+    this.later = 0; // so many of the files were put off here
     this.details = ""; // the notice whose details are shown
-    this.listing = false; // the comments are shown
-    this.editing = 0; // the comment that is being written again
-    this.editGen = 0; // which opening of the field this is
-    this.text = TextAreaState.new("Comment");
-    this.text.on("change", (_, cx) => cx.notify());
-    // a comment's marker on a page was clicked: `n` counts (`ui` is another object after every change)
-    follow((s) => s.ui.comment_ask?.n, (n) => {
-      const ask = /** @type {any} */ (store.getState().ui.comment_ask);
-      if (n) cx.spawn((cx) => this.asked(cx, ask));
-    });
+    this.comments = new Comments(cx);
   }
 
-  /** @param {any} session @param {any} tab the tab in front */
+  /** @param {Session | null} session @param {Tab | undefined} tab the tab in front */
   render(session, tab) {
     const rows = [
       ...(session ? this.elsewhere(session) : []),
       ...this.recovered(),
-      ...RELOADS.flatMap(([key, ...words], i) => (this.reloads[i].value ? this.reload(key, this.reloads[i].value, words) : [])),
-      ...(tab ? [...this.ended(tab), ...this.ownReload(tab), ...this.warnings(tab), ...this.held(tab), ...this.peers(tab)] : []),
-      ...(session ? this.comments(session, tab) : []),
+      ...this.offers.value.flatMap((offer) => this.offer(offer)),
+      ...(tab?.agent ? [...this.ended(tab), ...this.needs(tab), ...this.banner(tab), ...this.waiting(tab)] : []),
+      ...(session ? this.comments.render(session, tab) : []),
     ];
     return rows.length > 0 ? Stack.new().flex_none().spacing("xs").inset("md", "xs").children(rows) : null;
   }
 
-  // ---- elsewhere ----
-
+  /** @param {Session} session */
   elsewhere(session) {
-    const machine = this.machine.value;
-    const viewer = this.viewer.value;
-    const rows = [];
-    if (viewer) rows.push(line(`Viewed in ${viewer}`).child(act("viewer-take-back", "Take Back", { type: "focus_session", session: session.id })));
-    if (isAway(machine)) {
-      const { no, name, status, action, label } = machine;
-      const again = { offline: "Reconnect", taken: "Take Back" }[status] ?? action;
-      const request = status === "needs_login" ? { type: "machine_login", no } : { type: "machine_connect", no };
-      rows.push(
-        line(`On ${name} · ${(label || status).toLowerCase()}`, "warning")
-          // (what installs or updates it is asked on its own page)
-          .when(["offline", "taken", "needs_login", "refused"].includes(status) && Boolean(again), (row) => row.child(act("machine-again", again, /** @type {Command} */ (request)))),
-      );
-    }
-    return rows;
+    if (!isAway(session)) return [];
+    const [how, back] = AWAY[session.state] ?? ["not connected", ""];
+    return [
+      line(`On ${session.machine || "another machine"} · ${how}`, "warning")
+        .when(back === "again", (row) => row.child(act("machine-again", "Reconnect", { type: "machine.connect", machine: session.remote })))
+        // (what installs it, or pairs it again, is asked there)
+        .when(back === "machines", (row) => row.child(Button.new("machine-show").label("Show machines").size("sm").on_click(() => setUi({ machines_open: true })))),
+    ];
   }
 
-  /** Unsaved text from before the core stopped. Each file's editor says what can be done with its own. */
+  /** Unsaved text from before the core ended. Each file's editor says what can be done with its own. */
   recovered() {
     const count = this.recoverable.value;
     if (count === 0 || count === this.later) return [];
@@ -98,28 +92,18 @@ export class Notices {
     ];
   }
 
-  /** Why the process of the tab in front is gone, and how it starts again. */
-  ended(tab) {
-    if (!tab.exit_message) return [];
-    const type = tab.kind === "pi" ? "pi_restart" : "claude_restart";
-    return [
-      line(tab.exit_message, "warning")
-        .when(tab.status === "exited" && isAgent(tab), (row) => row.child(act("exit-restart", "Restart", { type, tab_id: tab.id })))
-        .when(tab.pick_model === true, (row) => row.child(act("exit-restart-model", "Restart with model…", { type, tab_id: tab.id, pick_model: true }).variant("ghost"))),
-    ];
-  }
+  // ---- what changed for the harnesses ----
 
-  // ---- reloads ----
-
-  reload(key, { message, can, details, files }, [label, tip, now, later]) {
+  /** @param {ReturnType<typeof offersOf>[number]} offer */
+  offer({ key, harness, offer, message, reload, restart, details }) {
     const open = this.details === key;
-    const lines = files ? [RESUMES, ...files] : (details ?? NONE);
+    const which = /** @type {const} */ ({ kind: "changed", harness, offer });
     return [
       line(message)
         .child(
           Button.new(`${key}-details`)
             .label(open ? "Hide details" : "Details")
-            .tooltip(tip)
+            .tooltip("What changed, and what each agent does")
             .size("sm")
             .variant("ghost")
             .on_click((_, cx) => {
@@ -127,169 +111,75 @@ export class Notices {
               cx.notify();
             }),
         )
-        .child(act(`${key}-later`, "Later", later).variant("ghost").tooltip("Hide this until the next change"))
-        .when(can === true, (row) => row.child(act(`${key}-now`, label, now))),
-      ...(open ? [Stack.new().inset("sm", "none").children((lines.length > 0 ? lines : ["No tab is running"]).map((text) => note(text)))] : []),
+        .child(act(`${key}-later`, "Later", { type: "agent.reload_later", harness, offer }).variant("ghost").tooltip("Hide this until the next change"))
+        .when(reload > 0, (row) => row.child(act(`${key}-reload`, `Reload ${reload}`, { type: "agent.reload", which })))
+        .when(restart > 0, (row) => row.child(act(`${key}-restart`, `Restart ${restart}`, { type: "agent.restart", which }).tooltip(RESUMES))),
+      ...(open ? [Stack.new().inset("sm", "none").children([...(restart > 0 ? [RESUMES] : []), ...details.split("\n")].map((text) => note(text)))] : []),
     ];
   }
 
-  /** The tab in front read a file that changed: it alone can be reloaded. Claude Code's have the notice of them all. */
-  ownReload(tab) {
-    if (tab.reload !== "changed") return [];
-    if (tab.kind === "pi") return [line("A file pi reads changed.").child(act("tab-reload", "Reload this tab", { type: "pi_reload", tab_id: tab.id }))];
-    if (tab.harness !== "codex" && tab.harness !== "copilot") return [];
-    return [line("A file it reads at its start changed.").child(act("tab-reload", "Restart changed tabs", { type: "claude_restart_changed", harness: tab.harness }))];
+  /** What the agent in front needs itself, unless the bar over it is about this one alone or the user put that off. @param {Tab} tab */
+  needs({ id, agent, harness, name, shows }) {
+    if (shows.kind !== "agent") return [];
+    const off = this.putOff.value.split(" ");
+    const isSaid = (/** @type {AgentNeed} */ { offer }) => this.offers.value.some((one) => one.only === id && one.offer === offer) || off.includes(`${harness}-${offer}`);
+    const all = (shows.needs ?? []).filter((need) => !isSaid(need));
+    const open = all.filter((need) => need.state === "open");
+    const restart = open.some((need) => need.restart);
+    const which = /** @type {const} */ ({ kind: "one", agent });
+    return [
+      ...(open.length > 0 ? [line(`What ${name} reads at its start changed.`).child(act("tab-reload", restart ? "Restart this tab" : "Reload this tab", restart ? { type: "agent.restart", which } : { type: "agent.reload", which }))] : []),
+      ...all.filter((need) => need.state !== "open").slice(0, 1).map((need) => line(`${name} ${stepOf(need)}.`)),
+    ];
   }
 
   // ---- the agent in front ----
 
-  warnings(tab) {
-    if (!isAgent(tab)) return [];
-    return (tab.harness_warnings ?? NONE).map((text) =>
-      line(text, "warning")
-        .when(Boolean(tab.update_command), (row) =>
+  /** Why its program is gone, and how it starts again. @param {Tab} tab */
+  ended(tab) {
+    if (!tab.ended) return [];
+    return [line(`${tab.ended}.`, "warning").child(act("exit-restart", "Restart", restartOf(tab).command)).when(tab.picks_model, (row) => row.child(act("exit-restart-model", "Restart with model…", withModel(tab)).variant("ghost")))];
+  }
+
+  /** What is wrong with it, in the core's words. @param {Tab} tab */
+  banner({ agent, harness, shows }) {
+    const banner = shows.kind === "agent" ? shows.banner : undefined;
+    if (!banner) return [];
+    const install = banner.kind === "too_old" ? this.installs.value[harness] : "";
+    const until = banner.kind === "quota" && banner.until ? ` It goes on at ${clock(banner.until)}.` : "";
+    return [
+      line(banner.text + until, "warning")
+        .when(banner.kind === "not_started", (row) => row.child(act("warning-start", "Try again", { type: "agent.resume", what: { kind: "agent", agent } })))
+        .when(Boolean(install), (row) =>
           row.child(
-            Button.new("warning-copy").label("Copy update command").tooltip(tab.update_command).size("sm").on_click((_, cx) => {
-              cx.write_to_clipboard(tab.update_command);
+            Button.new("warning-copy").label("Copy update command").tooltip(install).size("sm").on_click((_, cx) => {
+              cx.write_to_clipboard(install);
               toast("Copied: paste it in a shell tab", "success");
             }),
           ),
         )
-        .when(tab.hooks_silent === true, (row) => row.child(act("warning-settings", "Show settings", { type: "set_focus", widget: "settings:claude_status" })))
-        .when(tab.kind === "claude", (row) =>
-          row.child(
-            // (the window sends it as its own: the core remembers it, for this run or for this version)
-            act("warning-dismiss", "Dismiss", /** @type {any} */ ({ type: "claude_status_dismiss", tab_id: tab.id })).variant("ghost"),
-          ),
-        ),
-    );
-  }
-
-  /** Messages for the agent that wait for it to be ready. */
-  held(tab) {
-    const { count = 0, message, who } = tab.held_texts ?? {};
-    if (count === 0) return [];
-    const words = message || `${plural(count, "message")} from ${who || "Atlas"} waiting`;
-    return [line(words).child(act("held-send", "Send now", { type: "claude_held", tab_id: tab.id, op: "send" })).child(act("held-drop", "Drop", { type: "claude_held", tab_id: tab.id, op: "drop" }).variant("ghost"))];
-  }
-
-  /** Messages of other agents to the one in front: who asks and how much. The core never shows what they say. */
-  peers(tab) {
-    return (tab.peer_notices ?? NONE).map(({ mail_id, ask_id, from_tab, from_harness, from_title, awaiting, bytes }) => {
-      const harness = HARNESSES[from_harness] ?? (from_harness || "agent");
-      const from = from_title && from_title !== harness ? `${from_title} (${harness}, tab ${from_tab})` : `${harness} (tab ${from_tab})`;
-      // (the user's in src/core/command_table.odin, but newer than the released commands the types are of)
-      const answer = (type) => /** @type {any} */ ({ type, mail_id });
-      return line(`Peer ${ask_id ? "ask" : "message"} from ${from} · ${bytesText(bytes)} · ${awaiting ? "Awaiting approval" : "Queued"}`, awaiting ? "warning" : "secondary")
-        .when(awaiting === true, (row) =>
-          row.child(
-            act(`peer-approve-${mail_id}`, "Approve", answer("peer_approve"))
-              .variant("primary")
-              .disabled(tab.peer_muted === true)
-              .tooltip(tab.peer_muted ? "Unmute this tab before approving" : "The agent gets it once it is ready"),
-          ),
-        )
-        .child(act(`peer-drop-${mail_id}`, "Drop", answer("peer_drop")).variant("ghost"));
-    });
-  }
-
-  // ---- comments the agent has not got ----
-
-  /**
-   * The session's own, and those of the tab in front. pi takes a page's without the others. In a session
-   * without pi the hook of its agent takes all there are, and only the page's own command goes: the core
-   * refuses the session's while a page is in front (`Comments_Send_Now`, src/core/comments.odin).
-   */
-  comments(session, tab) {
-    const all = this.pending.value;
-    const listed = [...(tab?.comment_list ?? NONE), ...this.ofSession.value];
-    if (all === 0 && listed.length === 0) return [];
-    const page = tab?.kind === "browser" && tab.comments > 0;
-    const together = page && session.agent === "claude"; // the core's word for a session without pi, whichever agent it has
-    const others = all > (tab?.comment_list ?? NONE).filter(({ resolved }) => !resolved).length;
-    return [
-      line(`${plural(all || listed.length, "comment")} not sent yet`)
-        .when(listed.length > 0, (row) =>
-          row.child(
-            Button.new("comments-show").label(this.listing ? "Hide" : "Show").size("sm").variant("ghost").on_click((_, cx) => {
-              Object.assign(this, { listing: !this.listing, editing: 0 });
-              cx.notify();
-            }),
-          ),
-        )
-        .when(page, (row) => row.child(act("comments-send-tab", together && others ? `Send all ${all} pending` : "Send this page's", { type: "comments_send_now", session: session.id, tab_id: tab.id })))
-        .when(all > 0 && !together, (row) => row.child(act("comments-send", "Send now", { type: "comments_send_now", session: session.id }))),
-      ...(this.listing ? listed.map((comment) => this.comment(comment)) : []),
+        .when(banner.kind === "silent" || banner.kind === "signed_out", (row) => row.child(act("warning-settings", "Show settings", { type: "view.focus", widget: settingsOf(harness) })))
+        .child(act("warning-dismiss", "Dismiss", { type: "agent.dismiss_banner", agent }).variant("ghost")),
     ];
   }
 
-  comment({ id, text, file, line: at, resolved, redacted }) {
-    if (this.editing === id) {
-      const typed = this.text.value().trim();
-      const field = div().id("comment-field");
-      field.on_key_down(({ keystroke }, cx) => {
-        if (keystroke === "escape") this.edit(cx, 0);
-        else if (keystroke === "cmd-enter" && typed !== "") this.save(cx, id, typed);
-        else return;
-        cx.stop_propagation();
-      });
-      return Stack.new()
-        .spacing("xs")
-        .inset("sm", "none")
-        .child(field.child(TextArea.new(this.text).label("Comment").height(64)))
-        .child(
-          Row.new()
-            .spacing("xs")
-            .justify("end")
-            .child(Button.new("comment-cancel").label("Cancel").size("sm").variant("ghost").on_click((_, cx) => this.edit(cx, 0)))
-            .child(Button.new("comment-save").label("Save").size("sm").disabled(typed === "").on_click((_, cx) => void this.save(cx, id, typed))),
-        );
-    }
-    return Row.new()
-      .spacing("xs")
-      .inset("sm", "none")
-      .child(note(file ? `${file}:${at} · ${text}` : text, resolved ? "muted" : "secondary").flex_1().min_w_0())
-      // its paths were shortened for this viewer: saved, it would lose them
-      .when(!redacted, (row) => row.child(IconButton.new(`comment-edit-${id}`, "pencil", "Edit comment").size("sm").variant("ghost").on_click((_, cx) => this.edit(cx, id, text))))
-      .child(IconButton.new(`comment-delete-${id}`, "delete", "Delete comment").size("sm").variant("ghost").on_click(() => void send({ type: "comment_delete", comment_id: id })));
-  }
-
-  /** Opens the comment whose marker was clicked, once its tab is in front. */
-  async asked(cx, { tab_id, comment_id }) {
-    if (!(await send({ type: "focus_tab", tab_id })).ok) return;
-    const tab = store.getState().tabs?.items?.find((one) => one.id === tab_id);
-    const comment = tab?.comment_list?.find((one) => one.id === comment_id);
-    if (!comment || comment.redacted) return;
-    this.listing = true;
-    if (this.editing !== comment_id) this.edit(cx, comment_id, comment.text); // (what is typed for it already stays)
-    else this.text.focus();
-    // whoever told of the change is who `cx` goes with, so its `notify` may draw another view: this draws this one
-    setUi({ comment_ask: null });
-  }
-
-  edit(cx, id, text = "") {
-    this.editing = id;
-    this.editGen += 1;
-    this.text.set_value(text);
-    if (id) this.text.focus();
-    cx.notify();
-  }
-
-  /** By the time the core answers the field may have been opened anew, or typed in: then it stays. */
-  save(cx, id, text) {
-    const { editGen } = this;
-    cx.spawn(async (cx) => {
-      const { ok } = await send({ type: "comment_edit", comment_id: id, text });
-      if (ok && editGen === this.editGen && this.text.value().trim() === text) this.edit(cx, 0);
+  /** Messages of other agents to it, and texts that wait for it to be ready. Of the first the core never shows what they say. @param {Tab} tab */
+  waiting({ agent, muted }) {
+    return this.waits.value.map((one) => {
+      const { mail, title, about, awaiting } = one;
+      if (!mail) {
+        const { why, count, revision } = /** @type {{ why?: HeldWhy, count: number, revision?: number }} */ (one);
+        const able = SENDS.includes(why);
+        const held = (/** @type {"send_first" | "drop_all"} */ action) => /** @type {const} */ ({ type: "agent.held", agent, action, revision }); // of the list as it is shown
+        return line(`Waiting: ${about}`)
+          .child(act("held-send", "Send now", held("send_first"), !able).tooltip(!able ? "Not yet: it can't take it now" : why === "maybe_there" ? "It is typed once more, also if it is there already" : "Without waiting for what is typed in its tab"))
+          .child(act("held-drop", count > 1 ? `Drop all ${count}` : "Drop", held("drop_all")).variant("ghost"));
+      }
+      return line(`${title} · ${about} · ${awaiting ? "Awaiting approval" : "Queued"}`, awaiting ? "warning" : "secondary")
+        .when(awaiting, (row) =>
+          row.child(act(`peer-approve-${mail}`, "Approve", { type: "agent.mail_approve", mail }, muted).variant("primary").tooltip(muted ? "Unmute this tab before approving" : "The agent gets it once it is ready")),
+        )
+        .child(act(`peer-drop-${mail}`, "Drop", { type: "agent.mail_drop", mail }).variant("ghost"));
     });
   }
 }
-
-/** @param {string} text @param {"muted" | "secondary"} ink */
-const note = (text, ink = "muted") => Text.new(text).size("sm").ink(ink).wrap();
-
-/** One notice: its words, and room for what can be done. @param {string} text @param {"secondary" | "warning"} ink */
-const line = (text, ink = "secondary") => Row.new().spacing("xs").child(Text.new(text).size("sm").ink(ink).wrap().flex_1().min_w_0());
-
-/** @param {string} id @param {string} label @param {Command} request */
-const act = (id, label, request) => Button.new(id).label(label).size("sm").on_click(() => void send(request));

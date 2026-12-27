@@ -172,6 +172,13 @@ ALLOWED: dict[str, str] = {
     "subagent_profile_set": "agent.profile.set.",
     "subagent_profiles_get": "agent.profile.list.",
     "subagents_adopt_all": "agent.profile.adopt, with all of them as which.",
+    "app_declared": "app.list.",
+    "claude_reload_later": "agent.reload_later.",
+    "claude_restart": "agent.restart, or agent.resume once it ended.",
+    "pi_reload": "agent.reload.",
+    "pi_reload_later": "agent.reload_later.",
+    "pi_restart": "agent.restart, or agent.resume once it ended.",
+    "set_split": "pane.resize.",
 }
 
 

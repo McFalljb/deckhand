@@ -25,11 +25,12 @@ use deckhand_protocol::{
     view::{AttentionRow, AttentionView, Mark},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 use sha2::Digest as _;
 
 use crate::{
     engine::{
-        Cx, Outcome, Step,
+        Cx, GivenUp, Outcome, Step,
         command::Handle,
         io::{Effect, Outside, Pool, Work, files::Last},
         on,
@@ -58,13 +59,14 @@ pub enum Owner {
 }
 
 /// The approved spec text pinned together with its resolved executable path and SHA-256 digest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "StoredApproved", into = "StoredApproved")]
 pub struct Approved {
     toml: Arc<str>,
     program: Place,
     hash: Sha256,
     approved_at: Wall,
+    extra: BTreeMap<String, Json>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,11 +75,13 @@ struct StoredApproved {
     program: Place,
     hash: Sha256,
     approved_at: Wall,
+    #[serde(default, flatten)]
+    extra: BTreeMap<String, Json>,
 }
 
 impl From<Approved> for StoredApproved {
     fn from(it: Approved) -> Self {
-        Self { toml: it.toml.to_string(), program: it.program, hash: it.hash, approved_at: it.approved_at }
+        Self { toml: it.toml.to_string(), program: it.program, hash: it.hash, approved_at: it.approved_at, extra: it.extra }
     }
 }
 
@@ -89,7 +93,7 @@ impl TryFrom<StoredApproved> for Approved {
             return Err("service approval hash does not match its spec and resolved program");
         }
         spec::parse(&stored.toml).map_err(|_| "service spec cannot be parsed by this version of Deckhand")?;
-        Ok(Self { toml: Arc::from(stored.toml), program: stored.program, hash: stored.hash, approved_at: stored.approved_at })
+        Ok(Self { toml: Arc::from(stored.toml), program: stored.program, hash: stored.hash, approved_at: stored.approved_at, extra: stored.extra })
     }
 }
 
@@ -97,7 +101,12 @@ impl Approved {
     pub fn new(toml: Arc<str>, program: Place, approved_at: Wall) -> Result<Self, Refusal> {
         spec::parse(&toml)?;
         let hash = spec_hash(&toml, &program);
-        Ok(Self { toml, program, hash, approved_at })
+        Ok(Self { toml, program, hash, approved_at, extra: BTreeMap::new() })
+    }
+
+    fn with_extra(mut self, extra: BTreeMap<String, Json>) -> Self {
+        self.extra = extra;
+        self
     }
 
     pub fn toml(&self) -> &str {
@@ -123,7 +132,7 @@ impl Approved {
 }
 
 /// One durable service record in `Kept<ServiceId, Record>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "StoredRecord", into = "StoredRecord")]
 pub struct Record {
     pub owner: Owner,
@@ -132,6 +141,7 @@ pub struct Record {
     pub placement: Placement,
     pub stopped_by_user: bool,
     pub restarts: u32,
+    pub(crate) extra: BTreeMap<String, Json>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,21 +149,18 @@ struct StoredRecord {
     owner: Owner,
     slug: String,
     approved: Approved,
-    #[serde(default = "default_placement")]
     placement: Placement,
     #[serde(default)]
     stopped_by_user: bool,
     #[serde(default)]
     restarts: u32,
-}
-
-fn default_placement() -> Placement {
-    Placement::Host
+    #[serde(default, flatten)]
+    extra: BTreeMap<String, Json>,
 }
 
 impl From<Record> for StoredRecord {
     fn from(it: Record) -> Self {
-        Self { owner: it.owner, slug: it.slug, approved: it.approved, placement: it.placement, stopped_by_user: it.stopped_by_user, restarts: it.restarts }
+        Self { owner: it.owner, slug: it.slug, approved: it.approved, placement: it.placement, stopped_by_user: it.stopped_by_user, restarts: it.restarts, extra: it.extra }
     }
 }
 
@@ -166,7 +173,15 @@ impl TryFrom<StoredRecord> for Record {
         if matches!(&stored.owner, Owner::Plugin { plugin } if plugin.machine.is_some()) {
             return Err("plugin owner must be local");
         }
-        Ok(Self { owner: stored.owner, slug: stored.slug, approved: stored.approved, placement: stored.placement, stopped_by_user: stored.stopped_by_user, restarts: stored.restarts })
+        Ok(Self {
+            owner: stored.owner,
+            slug: stored.slug,
+            approved: stored.approved,
+            placement: stored.placement,
+            stopped_by_user: stored.stopped_by_user,
+            restarts: stored.restarts,
+            extra: stored.extra,
+        })
     }
 }
 
@@ -193,6 +208,21 @@ pub struct Observed {
     pub note: Option<Words>,
 }
 
+/// In-flight `service.save` write reservation held while `WriteSpecWork` is running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Saving {
+    pub fresh: bool,
+    pub ports: Vec<u16>,
+    pub name: Line,
+}
+
+/// Per-service monotonic generation so delayed `service.list` reads never clobber newer saves or reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct LookEpoch {
+    pub state_seq: u64,
+    pub last_look: u64,
+}
+
 /// Domain-separated, length-prefixed SHA-256 over the exact spec text and resolved executable path.
 ///
 /// Format: `"deckhand-service-v1\0" || len(toml) || ":" || toml || "\0argv0\0" || program`.
@@ -212,12 +242,41 @@ pub fn hash_short(hash: &Sha256) -> u64 {
     u64::from_be_bytes(hash.0[..8].try_into().expect("32 bytes"))
 }
 
-// ---- invariants and queries
+// ---- startup validation, invariants and queries
+
+/// Validates loaded `Kept` rows on startup and quarantines identity mismatches, duplicate-port conflicts,
+/// or overflow rows beyond `SERVICES_MAX` into `unread` without deleting them from the store.
+pub(crate) fn start(cx: &mut Cx<'_>) {
+    let mut bad: BTreeSet<ServiceId> = BTreeSet::new();
+    let mut port_owners: BTreeMap<u16, Vec<ServiceId>> = BTreeMap::new();
+    for (id, rec) in cx.model[Services].services.iter() {
+        if rec.service_id() != *id || !spec::slug_ok(&rec.slug) {
+            bad.insert(id.clone());
+            continue;
+        }
+        for port in rec.spec().ports {
+            port_owners.entry(port).or_default().push(id.clone());
+        }
+    }
+    for owners in port_owners.into_values() {
+        if owners.len() > 1 {
+            bad.extend(owners);
+        }
+    }
+    let remaining: Vec<ServiceId> = cx.model[Services].services.iter().map(|(id, _)| id.clone()).filter(|id| !bad.contains(id)).collect();
+    if remaining.len() > SERVICES_MAX {
+        bad.extend(remaining.into_iter().skip(SERVICES_MAX));
+    }
+    for id in bad {
+        cx.model[Services].services.quarantine_unread(&id);
+    }
+}
 
 /// Checks every readable service's invariants without crashing when `Kept` holds unread rows from a newer core.
 pub fn check(model: &Model) {
     let services = &model[Services].services;
-    assert!(services.len() <= SERVICES_MAX, "more readable services than SERVICES_MAX");
+    let saving = &model[Services].saving;
+    assert!(services.len() + in_flight_creates(model) <= SERVICES_MAX, "more readable + in-flight services than SERVICES_MAX");
     let mut seen_ports: BTreeMap<u16, ServiceId> = BTreeMap::new();
     for (id, rec) in services.iter() {
         assert_eq!(rec.service_id(), *id, "service key {id} does not match owner/slug");
@@ -230,9 +289,31 @@ pub fn check(model: &Model) {
             }
         }
     }
+    let mut saving_ports: BTreeMap<u16, ServiceId> = BTreeMap::new();
+    for (id, in_flight) in saving.iter() {
+        if in_flight.fresh {
+            assert!(services.find(id).is_none(), "fresh in-flight save {id} already exists in store");
+        } else {
+            assert!(services.get(id).is_some(), "update in-flight save {id} missing from store");
+        }
+        for &port in &in_flight.ports {
+            if let Some(other) = seen_ports.get(&port)
+                && other != id
+            {
+                panic!("in-flight save {id} conflicts with saved service {other} on port {port}");
+            }
+            if let Some(other) = saving_ports.insert(port, id.clone()) {
+                panic!("in-flight saves {other} and {id} both reserve port {port}");
+            }
+        }
+    }
     for (id, _) in model[Services].observed.iter() {
         assert!(services.get(id).is_some(), "observed state for unknown service {id}");
     }
+}
+
+fn in_flight_creates(model: &Model) -> usize {
+    model[Services].saving.iter().filter(|(_, s)| s.fresh).count()
 }
 
 /// Total services known in the store, including unread rows from a newer core.
@@ -250,12 +331,45 @@ pub fn lookup<'a>(model: &'a Model, id: &ServiceId) -> Result<Option<&'a Record>
     }
 }
 
-/// Checks whether any other saved service (stopped included) already declares any port in `ports`.
+enum UnreadPorts {
+    Known { id: Option<ServiceId>, name: Line, ports: Vec<u16> },
+    Unknown,
+}
+
+fn inspect_unread_row(raw_key: &str, raw_row: &str) -> UnreadPorts {
+    let id: Option<ServiceId> = serde_json::from_str(raw_key).ok();
+    let Ok(Json::Object(obj)) = serde_json::from_str::<Json>(raw_row) else {
+        return UnreadPorts::Unknown;
+    };
+    let Some(toml) = obj.get("approved").and_then(|a| a.get("toml")).and_then(Json::as_str) else {
+        return UnreadPorts::Unknown;
+    };
+    let Ok(mut ports) = spec::extract_ports_from_toml(toml) else {
+        return UnreadPorts::Unknown;
+    };
+    if let Some(json_ports) = obj.get("ports") {
+        let Some(arr) = json_ports.as_array() else {
+            return UnreadPorts::Unknown;
+        };
+        for item in arr {
+            let Some(port) = item.as_u64().and_then(|n| u16::try_from(n).ok()).filter(|&p| p != 0) else {
+                return UnreadPorts::Unknown;
+            };
+            if !ports.contains(&port) {
+                ports.push(port);
+            }
+        }
+    }
+    let name = spec::extract_name_from_toml(toml).unwrap_or_else(|| Line::cleaned(id.as_ref().map_or("unread service", |id| id.local.as_str())));
+    UnreadPorts::Known { id, name, ports }
+}
+
+/// Checks whether any other saved, in-flight, or unread service (stopped included) already declares any port in `ports`.
 pub fn port_conflict(model: &Model, exclude: Option<&ServiceId>, ports: &[u16]) -> Option<PortConflict> {
     if ports.is_empty() {
         return None;
     }
-    let others: Vec<(ServiceId, Line, Vec<u16>)> = model[Services]
+    let mut others: Vec<(ServiceId, Line, Vec<u16>)> = model[Services]
         .services
         .iter()
         .filter(|(id, _)| exclude != Some(*id))
@@ -265,10 +379,54 @@ pub fn port_conflict(model: &Model, exclude: Option<&ServiceId>, ports: &[u16]) 
             (id.clone(), secrets.line(parsed.name.as_str()), parsed.ports)
         })
         .collect();
+    for (id, in_flight) in model[Services].saving.iter().filter(|(id, _)| exclude != Some(*id)) {
+        if !in_flight.ports.is_empty() {
+            others.push((id.clone(), in_flight.name.clone(), in_flight.ports.clone()));
+        }
+    }
+    for (raw_key, raw_row) in model[Services].services.unread_rows() {
+        if let UnreadPorts::Known { id: Some(id), name, ports: their_ports } = inspect_unread_row(raw_key, raw_row)
+            && exclude != Some(&id)
+            && !their_ports.is_empty()
+        {
+            others.push((id, name, their_ports));
+        }
+    }
     spec::port_conflict(ports, others.iter().map(|(id, name, p)| (id.clone(), name.clone(), p.as_slice())))
 }
 
-/// All ports currently reserved across all readable saved services (stopped included).
+/// Validates that `ports` do not collide with any readable, in-flight, or unread service (failing closed on opaque unread rows).
+fn check_ports(model: &Model, exclude: Option<&ServiceId>, ports: &[u16]) -> Result<(), Refusal> {
+    if ports.is_empty() {
+        return Ok(());
+    }
+    if let Some(conflict) = port_conflict(model, exclude, ports) {
+        return Err(port_conflict_refusal(&conflict));
+    }
+    let exclude_key = exclude.and_then(|id| serde_json::to_string(id).ok());
+    for (raw_key, raw_row) in model[Services].services.unread_rows() {
+        if exclude_key.as_deref() == Some(raw_key) {
+            continue;
+        }
+        match inspect_unread_row(raw_key, raw_row) {
+            UnreadPorts::Known { id: None, name, ports: their_ports } => {
+                if let Some(&port) = ports.iter().find(|p| their_ports.contains(p)) {
+                    return Err(Refusal::new(
+                        ErrorCode::AlreadyExists,
+                        format!("Port {port} is already declared by {} (an unread service from a newer Deckhand). Two services never declare the same port.", name.as_str()),
+                    ));
+                }
+            }
+            UnreadPorts::Known { id: Some(_), .. } => {}
+            UnreadPorts::Unknown => {
+                return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand wrote a service whose ports this version cannot read, so declaring ports is refused."));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// All ports currently reserved across all readable and parseable unread saved services (stopped included).
 pub fn reserved_ports(model: &Model) -> BTreeMap<u16, ServiceId> {
     let mut out = BTreeMap::new();
     for (id, rec) in model[Services].services.iter() {
@@ -276,11 +434,40 @@ pub fn reserved_ports(model: &Model) -> BTreeMap<u16, ServiceId> {
             out.insert(port, id.clone());
         }
     }
+    for (raw_key, raw_row) in model[Services].services.unread_rows() {
+        if let UnreadPorts::Known { id: Some(id), ports, .. } = inspect_unread_row(raw_key, raw_row) {
+            for port in ports {
+                out.entry(port).or_insert_with(|| id.clone());
+            }
+        }
+    }
     out
+}
+
+fn bump_seq(cx: &mut Cx<'_>) -> u64 {
+    let next = cx.model[Services].next_seq.get(&()).copied().unwrap_or(0) + 1;
+    cx.model[Services].next_seq.insert((), next);
+    next
+}
+
+fn advance_state_epoch(cx: &mut Cx<'_>, id: &ServiceId) {
+    let seq = bump_seq(cx);
+    let prev = cx.model[Services].looks.get(id).copied().unwrap_or_default();
+    cx.model[Services].looks.insert(id.clone(), LookEpoch { state_seq: seq, last_look: prev.last_look.max(seq) });
 }
 
 /// Updates live disk observation for a user service after a worker reads its `service.toml`.
 pub fn record_disk_look(cx: &mut Cx<'_>, id: &ServiceId, read: SpecRead) {
+    if cx.model[Services].services.get(id).is_none() {
+        return;
+    }
+    let seq = bump_seq(cx);
+    let prev = cx.model[Services].looks.get(id).copied().unwrap_or_default();
+    cx.model[Services].looks.insert(id.clone(), LookEpoch { state_seq: prev.state_seq, last_look: prev.last_look.max(seq) });
+    apply_disk_look(cx, id, read);
+}
+
+fn apply_disk_look(cx: &mut Cx<'_>, id: &ServiceId, read: SpecRead) {
     let Some(rec) = cx.model[Services].services.get(id) else {
         return;
     };
@@ -309,20 +496,23 @@ pub fn record_disk_look(cx: &mut Cx<'_>, id: &ServiceId, read: SpecRead) {
 pub fn approve_plugin_service(cx: &mut Cx<'_>, plugin: PluginId, slug: &str, toml: Arc<str>, program: Place) -> Result<ServiceId, Refusal> {
     let id = spec::plugin_id(&plugin, slug).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Invalid plugin service slug."))?;
     let parsed = spec::parse(&toml)?;
+    if cx.model[Services].saving.get(&id).is_some() {
+        return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is already being saved. Try again.")));
+    }
     let existing = lookup(cx.model, &id)?;
-    if existing.is_none() && total_count(cx.model) >= SERVICES_MAX {
+    if existing.is_none() && total_count(cx.model) + in_flight_creates(cx.model) >= SERVICES_MAX {
         return Err(Refusal::new(ErrorCode::NoRoom, format!("At most {SERVICES_MAX} services.")));
     }
-    if let Some(conflict) = port_conflict(cx.model, Some(&id), &parsed.ports) {
-        return Err(port_conflict_refusal(&conflict));
-    }
-    let approved = Approved::new(toml, program, cx.now().wall)?;
+    check_ports(cx.model, Some(&id), &parsed.ports)?;
+    let (placement, stopped_by_user, restarts, extra, approved_extra) =
+        existing.map_or_else(|| (Placement::Host, false, 0, BTreeMap::new(), BTreeMap::new()), |rec| (rec.placement, rec.stopped_by_user, rec.restarts, rec.extra.clone(), rec.approved.extra.clone()));
+    let approved = Approved::new(toml, program, cx.now().wall)?.with_extra(approved_extra);
     let fresh = existing.is_none();
-    let (stopped_by_user, restarts) = existing.map_or((false, 0), |rec| (rec.stopped_by_user, rec.restarts));
-    let record = Record { owner: Owner::Plugin { plugin }, slug: slug.to_owned(), approved, placement: Placement::Host, stopped_by_user, restarts };
+    let record = Record { owner: Owner::Plugin { plugin }, slug: slug.to_owned(), approved, placement, stopped_by_user, restarts, extra };
     let hash = record.approved.hash();
     cx.model[Services].services.insert(id.clone(), record);
     cx.model[Services].observed.remove(&id);
+    advance_state_epoch(cx, &id);
     cx.tell(News::Saved { service: id.clone(), hash, fresh });
     Ok(id)
 }
@@ -428,8 +618,12 @@ impl Handle<Services> for ServiceList {
         let rec = lookup(cx.model, &id)?.ok_or_else(|| not_found(&id))?;
         match &rec.owner {
             Owner::User => {
-                let work = ReadSpecWork { data: cx.model.engine.data().clone(), slug: rec.slug.clone() };
-                cx.wait(on::work(work), AfterListRead { service: id })
+                let slug = rec.slug.clone();
+                let data = cx.model.engine.data().clone();
+                let state_seq = cx.model[Services].looks.get(&id).map_or(0, |e| e.state_seq);
+                let look_seq = bump_seq(cx);
+                let work = ReadSpecWork { data, slug };
+                cx.wait(on::work(work), AfterListRead { service: id, state_seq, look_seq })
             }
             Owner::Plugin { .. } => {
                 let see = cx.see();
@@ -462,6 +656,8 @@ impl Work for ReadSpecWork {
 #[derive(Debug, Clone, PartialEq)]
 struct AfterListRead {
     service: ServiceId,
+    state_seq: u64,
+    look_seq: u64,
 }
 
 impl Step for AfterListRead {
@@ -473,7 +669,12 @@ impl Step for AfterListRead {
         if lookup(cx.model, &self.service)?.is_none() {
             return Err(not_found(&self.service));
         }
-        record_disk_look(cx, &self.service, read);
+        let epoch = cx.model[Services].looks.get(&self.service).copied().unwrap_or_default();
+        let in_flight_save = cx.model[Services].saving.get(&self.service).is_some();
+        if !in_flight_save && epoch.state_seq == self.state_seq && self.look_seq > epoch.last_look {
+            cx.model[Services].looks.insert(self.service.clone(), LookEpoch { state_seq: epoch.state_seq, last_look: self.look_seq });
+            apply_disk_look(cx, &self.service, read);
+        }
         let rec = lookup(cx.model, &self.service)?.ok_or_else(|| not_found(&self.service))?;
         let see = cx.see();
         let obs = cx.model[Services].observed.get(&self.service);
@@ -510,6 +711,9 @@ fn validate_save_target(model: &Model, service: Option<&ServiceId>, expected_has
     }
     let slug = match service {
         Some(id) => {
+            if model[Services].saving.get(id).is_some() {
+                return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is already being saved. Try again.")));
+            }
             let rec = lookup(model, id)?.ok_or_else(|| not_found(id))?;
             if !matches!(rec.owner, Owner::User) {
                 return Err(Refusal::new(ErrorCode::WrongKind, format!("Service {id} belongs to a plugin and is approved with its plugin.")));
@@ -522,15 +726,13 @@ fn validate_save_target(model: &Model, service: Option<&ServiceId>, expected_has
             Some(rec.slug.clone())
         }
         None => {
-            if total_count(model) >= SERVICES_MAX {
+            if total_count(model) + in_flight_creates(model) >= SERVICES_MAX {
                 return Err(Refusal::new(ErrorCode::NoRoom, format!("At most {SERVICES_MAX} services.")));
             }
             None
         }
     };
-    if let Some(conflict) = port_conflict(model, service, &parsed.ports) {
-        return Err(port_conflict_refusal(&conflict));
-    }
+    check_ports(model, service, &parsed.ports)?;
     Ok(slug)
 }
 
@@ -538,7 +740,8 @@ fn known_user_slugs(model: &Model) -> BTreeSet<String> {
     let services = &model[Services].services;
     let readable = services.iter().filter(|&(_, rec)| matches!(rec.owner, Owner::User)).map(|(_, rec)| rec.slug.clone());
     let unread = services.unread().filter_map(|id| id.local.as_str().strip_prefix("u/").map(str::to_owned));
-    readable.chain(unread).collect()
+    let saving = model[Services].saving.iter().filter_map(|(id, _)| id.local.as_str().strip_prefix("u/").map(str::to_owned));
+    readable.chain(unread).chain(saving).collect()
 }
 
 fn missing_program_message(command: &CommandLine) -> String {
@@ -634,12 +837,16 @@ impl Step for AfterResolve {
             Some(id) => id.clone(),
             None => {
                 let id = spec::user_id(&slug).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Invalid service slug."))?;
-                if cx.model[Services].services.find(&id).is_some() {
+                if cx.model[Services].services.find(&id).is_some() || cx.model[Services].saving.get(&id).is_some() {
                     return Err(Refusal::new(ErrorCode::Stale, "Another service took that name while saving. Try again."));
                 }
                 id
             }
         };
+        let secrets = Secrets::from_pass_env(cx.model, &parsed.pass_env);
+        let reservation = Saving { fresh: self.service.is_none(), ports: parsed.ports, name: secrets.line(parsed.name.as_str()) };
+        cx.model[Services].saving.insert(id.clone(), reservation);
+        advance_state_epoch(cx, &id);
         let work = WriteSpecWork { data: cx.model.engine.data().clone(), slug: slug.clone(), toml: self.toml.clone(), fresh: self.service.is_none() };
         cx.wait(on::work(work), AfterWrite { id, slug, toml: self.toml, program, fresh: self.service.is_none(), expected_hash: self.expected_hash })
     }
@@ -700,22 +907,33 @@ impl Step for AfterWrite {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<ServiceReply> {
         came?;
         let parsed = spec::parse(&self.toml)?;
+        // Release our own reservation before re-validating; if any check below fails, the unit undoes and `given_up` releases it.
+        cx.model[Services].saving.remove(&self.id);
         let service_arg = (!self.fresh).then_some(&self.id);
         validate_save_target(cx.model, service_arg, self.expected_hash, &parsed)?;
         if self.fresh && cx.model[Services].services.find(&self.id).is_some() {
             return Err(Refusal::new(ErrorCode::Stale, "Another service took that name while saving. Try again."));
         }
-        let approved = Approved::new(self.toml, self.program, cx.now().wall)?;
-        let (stopped_by_user, restarts) = cx.model[Services].services.get(&self.id).map_or((false, 0), |rec| (rec.stopped_by_user, rec.restarts));
-        let record = Record { owner: Owner::User, slug: self.slug, approved, placement: Placement::Host, stopped_by_user, restarts };
+        let (placement, stopped_by_user, restarts, extra, approved_extra) = cx.model[Services]
+            .services
+            .get(&self.id)
+            .map_or_else(|| (Placement::Host, false, 0, BTreeMap::new(), BTreeMap::new()), |rec| (rec.placement, rec.stopped_by_user, rec.restarts, rec.extra.clone(), rec.approved.extra.clone()));
+        let approved = Approved::new(self.toml, self.program, cx.now().wall)?.with_extra(approved_extra);
+        let record = Record { owner: Owner::User, slug: self.slug, approved, placement, stopped_by_user, restarts, extra };
         let hash = record.approved.hash();
         let program = cx.see().host(record.approved.program());
         cx.model[Services].services.insert(self.id.clone(), record);
         cx.model[Services].observed.remove(&self.id);
+        advance_state_epoch(cx, &self.id);
         let action = if self.fresh { "created" } else { "saved" };
         ledger::chosen_for_good(cx, LedgerKind::Settings, Line::cleaned(action), Line::cleaned(&format!("service {}", self.id)));
         cx.tell(News::Saved { service: self.id.clone(), hash, fresh: self.fresh });
         Ok(ServiceReply { service: self.id, hash, program, note: None }.into())
+    }
+
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        cx.model[Services].saving.remove(&self.id);
+        advance_state_epoch(cx, &self.id);
     }
 }
 

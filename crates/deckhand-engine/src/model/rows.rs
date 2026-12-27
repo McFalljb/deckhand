@@ -170,9 +170,10 @@ pub trait Table {
 pub struct Kept<K, V> {
     name: &'static str,
     rows: Rows<K, V>,
-    unread: BTreeSet<String>,
+    /// Raw JSON `(key, row)` of rows this core can't read (or quarantined at startup).
+    unread: BTreeMap<String, String>,
     /// Of `unread`, since the last `settle`: their rows go.
-    let_go: BTreeSet<String>,
+    let_go: BTreeMap<String, String>,
     /// The keys whose rows the store has otherwise, because it couldn't be written.
     owed: BTreeSet<String>,
 }
@@ -289,21 +290,39 @@ impl<K: Ord + Clone + Serialize, V: Clone + PartialEq> Kept<K, V> {
     /// What there is under this key, where `get` says only what can be read. **Not there, and there but not readable, are two answers:**
     /// whoever takes the one for the other uses a number twice, or undoes what a newer Deckhand wrote.
     pub fn find(&self, key: &K) -> Option<Result<&V, Unread>> {
-        let is_unread = || !self.unread.is_empty() && self.unread.contains(&json(key));
+        let is_unread = || !self.unread.is_empty() && self.unread.contains_key(&json(key));
         self.rows.get(key).map(Ok).or_else(|| is_unread().then_some(Err(Unread)))
+    }
+}
+impl<K: Ord + Clone + Serialize, V: Clone + PartialEq + Serialize> Kept<K, V> {
+    /// Moves a loaded row into `unread` without deleting or modifying it in the store on disk.
+    /// Intended for startup validation when a row fails cross-field or cross-row invariants.
+    pub fn quarantine_unread(&mut self, key: &K) -> bool {
+        debug_assert!(!self.rows.before.contains_key(key), "quarantine_unread is only for settled loaded rows");
+        let Some(row) = self.rows.rows.remove(key) else {
+            return false;
+        };
+        self.unread.insert(json(key), json(&row));
+        self.rows.generation += 1;
+        true
     }
 }
 impl<K, V> Kept<K, V> {
     pub fn named(name: &'static str) -> Self {
         assert!(!name.starts_with(FAR), "{name}: the store never reads it at the start");
-        Self { name, rows: Rows::default(), unread: BTreeSet::new(), let_go: BTreeSet::new(), owed: BTreeSet::new() }
+        Self { name, rows: Rows::default(), unread: BTreeMap::new(), let_go: BTreeMap::new(), owed: BTreeSet::new() }
+    }
+    /// The raw JSON `(key, row)` of every row that this core can't read.
+    pub fn unread_rows(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.rows.seen.set(true);
+        self.unread.iter().map(|(key, row)| (key.as_str(), row.as_str()))
     }
 }
 impl<K: DeserializeOwned, V> Kept<K, V> {
     /// The keys of the rows that this core can't read. (One whose key it can't read either has none to tell.)
     pub fn unread(&self) -> impl Iterator<Item = K> {
         self.rows.seen.set(true);
-        self.unread.iter().filter_map(|key| serde_json::from_str(key).ok())
+        self.unread.keys().filter_map(|key| serde_json::from_str(key).ok())
     }
     /// Whether there is any row that this core can't read.
     pub fn has_unread(&self) -> bool {
@@ -313,12 +332,12 @@ impl<K: DeserializeOwned, V> Kept<K, V> {
     /// Whether there is a row whose very key this core can't read, so nobody can say what it is about.
     pub fn has_unread_key(&self) -> bool {
         self.rows.seen.set(true);
-        self.unread.iter().any(|key| serde_json::from_str::<K>(key).is_err())
+        self.unread.keys().any(|key| serde_json::from_str::<K>(key).is_err())
     }
     /// Takes rows that this core can't read out of the store: the user has decided anew about what they were for. `which`: by
     /// their key, if it can be read.
     pub fn let_go_of(&mut self, which: impl Fn(Option<&K>) -> bool) {
-        let gone: Vec<_> = self.unread.extract_if(.., |key| which(serde_json::from_str(key).ok().as_ref())).collect();
+        let gone: Vec<_> = self.unread.extract_if(.., |key, _| which(serde_json::from_str(key).ok().as_ref())).collect();
         self.rows.generation += u64::from(!gone.is_empty());
         self.let_go.extend(gone);
     }
@@ -444,14 +463,14 @@ impl<K: Ord + Clone + Serialize + DeserializeOwned, V: Clone + PartialEq + Seria
     }
     fn changes(&self, to: &mut Vec<Change>) -> Result<(), Refusal> {
         // (first: another row can take the place of one)
-        to.extend(self.let_go.iter().map(|key| Change { table: self.name, key: key.clone(), row: None }));
+        to.extend(self.let_go.keys().map(|key| Change { table: self.name, key: key.clone(), row: None }));
         for (key, before) in &self.rows.before {
             let now = self.rows.rows.get(key);
             if now == before.as_ref() {
                 continue;
             }
             let key = json(key);
-            if self.unread.contains(&key) {
+            if self.unread.contains_key(&key) {
                 return Err(Refusal::new(ErrorCode::CoreOutdated, format!("A newer Deckhand wrote {key} of its {}, and this one can't change it.", self.name)));
             }
             to.push(Change { table: self.name, key, row: now.map(json) });
@@ -460,7 +479,7 @@ impl<K: Ord + Clone + Serialize + DeserializeOwned, V: Clone + PartialEq + Seria
     }
     fn owe(&mut self) {
         self.owed.extend(std::mem::take(&mut self.rows.before).keys().map(json));
-        self.owed.append(&mut self.let_go);
+        self.owed.extend(std::mem::take(&mut self.let_go).into_keys());
     }
     fn owed(&self, to: &mut Vec<Change>) {
         let row = |key: &String| self.rows.rows.get(&serde_json::from_str(key).ok()?).map(json);
@@ -472,9 +491,9 @@ impl<K: Ord + Clone + Serialize + DeserializeOwned, V: Clone + PartialEq + Seria
     fn load(&mut self, key: &str, row: &str) -> bool {
         match (serde_json::from_str(key), serde_json::from_str(row)) {
             (Ok(key), Ok(row)) => drop(self.rows.rows.insert(key, row)),
-            _ => drop(self.unread.insert(key.into())),
+            _ => drop(self.unread.insert(key.into(), row.into())),
         }
-        !self.unread.contains(key)
+        !self.unread.contains_key(key)
     }
 }
 impl<K: Ord + Clone, V: Clone + PartialEq> Table for Live<K, V> {

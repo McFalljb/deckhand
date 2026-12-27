@@ -21,10 +21,12 @@ pub use self::{
 };
 
 use crate::{
-    engine::command::stubs,
+    engine::{Cx, command::stubs},
     model::{Domain, Model, rows::state},
     views::See,
 };
+
+use self::approve::{LookEpoch, Saving};
 
 state! {
     pub struct Services {
@@ -32,6 +34,12 @@ state! {
         services: Kept<ServiceId, Record> = "services",
         /// Latest disk observation for user services whose `service.toml` differs from the approved hash or cannot be read.
         observed: Live<ServiceId, Observed>,
+        /// In-flight `service.save` writes currently touching disk: serializes per-service writes and reserves ports/slots.
+        saving: Live<ServiceId, Saving>,
+        /// Per-service approval/observation epochs so delayed `service.list` reads cannot overwrite newer state.
+        looks: Live<ServiceId, LookEpoch>,
+        /// Monotonic sequence counter for `looks` epochs and read ordering within this run of the core.
+        next_seq: Live<(), u64>,
     }
 }
 
@@ -44,6 +52,10 @@ pub enum News {
 }
 
 impl Domain for Services {
+    fn start(cx: &mut Cx<'_>) {
+        approve::start(cx);
+    }
+
     fn check(model: &Model) {
         approve::check(model);
     }

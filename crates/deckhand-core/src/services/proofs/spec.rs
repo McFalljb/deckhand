@@ -203,16 +203,28 @@ fn secrets_redacts_env_values_lines_overlaps_and_before_cutting() {
     let short_val = "abc"; // < 4 bytes: not redacted as env secret
     let secrets = Secrets::new([val_a.as_str(), val_b.as_str(), multiline.as_str(), short_val]);
 
-    // Overlapping values and multiline (>= 4 bytes) redacted; short (< 4 bytes) preserved.
+    // Overlapping values and multiline (>= 4 bytes) redacted with NO unmatched suffix leaking; short (< 4 bytes) preserved.
     let text = format!("prefix {} and {} and {} end", ["alpha", "Secret", "99", "omega"].concat(), ["multi", "Line", "Key42"].concat(), short_val);
     let hidden = secrets.hide(&text);
-    assert!(!hidden.contains(&val_a) && !hidden.contains(&val_b) && !hidden.contains(&["multi", "Line", "Key42"].concat()), "{hidden}");
+    assert_eq!(hidden, "prefix [REDACTED] and [REDACTED] and abc end", "overlapping values must not leak unmatched suffix: {hidden}");
+    assert!(!hidden.contains("omega") && !hidden.contains("alpha") && !hidden.contains("Secret") && !hidden.contains(&["multi", "Line", "Key42"].concat()), "{hidden}");
     assert!(hidden.contains(short_val), "{hidden}");
 
-    // Unseen characters / ANSI inside a secret do not bypass redaction.
-    let obfuscated = format!("x \u{202e}{} y", val_a);
-    let hidden_obf = secrets.hide(&obfuscated);
-    assert!(!hidden_obf.contains(&val_a), "{hidden_obf}");
+    // Self-overlapping repeated secret leaves no unmatched suffix visible.
+    let self_overlap = Secrets::new(["abab"]);
+    assert_eq!(self_overlap.hide("x ababab y"), "x [REDACTED] y");
+
+    // Unseen characters INSIDE a secret value do not bypass redaction.
+    let with_unseen = "x alpha\u{200b}Secret\u{202e}99 y";
+    let hidden_unseen = secrets.hide(with_unseen);
+    assert_eq!(hidden_unseen, "x [REDACTED] y", "unseen chars inside secret must not bypass redaction: {hidden_unseen}");
+
+    // Actual ANSI escape sequences INSIDE a secret value (and combined with unseen chars) do not bypass redaction.
+    let with_ansi = "x alpha\x1b[31mSecret\x1b[0m99 y";
+    let hidden_ansi = secrets.hide(with_ansi);
+    assert_eq!(hidden_ansi, "x [REDACTED] y", "ANSI inside secret must not bypass redaction: {hidden_ansi}");
+    let with_both = "x alpha\x1b[1;33m\u{200b}Secret\x1b[0m\u{feff}99 y";
+    assert_eq!(secrets.hide(with_both), "x [REDACTED] y");
 
     // Redaction happens BEFORE cutting so a trailing secret isn't exposed half-cut.
     let before_cut = format!("1234567890{}", val_a);

@@ -106,6 +106,8 @@ pub trait Files {
     fn make_kept(&mut self, at: &Place, what: &New) -> Result<(Item, Result<(), Hitch>), NotDone>;
     /// Moves it there, where nothing is. Another way to write its own name counts as nothing.
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone>;
+    /// Sets exact permissions on `item` via its open handle, refusing symlinks and races.
+    fn set_mode(&mut self, item: &Item, mode: u32) -> Result<(), NotDone>;
     /// Copies it there, where nothing is. Of a folder it copies the `entries` that [`Files::list`] said were in it, without what the
     /// domain took out of them, and nothing else. Links stay links. What can't be copied is said, and the rest goes on. A cancel or a
     /// full disk ends it, and what was copied by then stays. It gets its name last.
@@ -306,6 +308,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn move_to(&mut self, item: &Item, to: &Place) -> Result<Item, NotDone> {
         let is = Acts::move_to(self, item.at.path(), &item.is, to.path()).map_err(not_done)?;
         Ok(Item { at: to.clone(), is })
+    }
+    fn set_mode(&mut self, item: &Item, mode: u32) -> Result<(), NotDone> {
+        Acts::set_mode(self, item.at.path(), &item.is, mode).map_err(not_done)
     }
     fn copy(&mut self, what: &Listed, to: &Place) -> Result<Copied, NotDone> {
         let acts::Copied { is, reached, missing, stopped } = Acts::copy(self, what, to.path()).map_err(not_done)?;

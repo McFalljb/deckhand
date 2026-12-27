@@ -73,18 +73,22 @@ pub fn send<C: CommandArgs + Into<Command>>(desk: &mut Desk, who: &mut Someone, 
         }
     }
     let messages = desk.reads(who.link);
+    extract_answer::<C>(id, messages).unwrap_or_else(|| panic!("no final answer for request {id:?}"))
+}
+
+pub fn extract_answer<C: CommandArgs>(id: deckhand_protocol::id::RequestId, messages: Vec<CoreMessage>) -> Option<Result<C::Reply, Refusal>> {
     for msg in messages.into_iter().rev() {
         match msg {
             CoreMessage::Result(ResultMessage { id: got, result: Said::Final(Finally { answer }), .. }) if got == id => {
-                return decode::<C>(answer);
+                return Some(decode::<C>(answer));
             }
             CoreMessage::Finished(Finished { id: got, answer, .. }) if got == id => {
-                return decode::<C>(answer);
+                return Some(decode::<C>(answer));
             }
             _ => {}
         }
     }
-    panic!("no final answer for request {id:?}");
+    None
 }
 
 fn decode<C: CommandArgs>(answer: deckhand_protocol::message::Final) -> Result<C::Reply, Refusal> {

@@ -29,7 +29,7 @@ use toml_edit::{Item, Value as TomlValue};
 use crate::{
     engine::io::{
         Save,
-        files::{Files, Found, Last, New, NewFile, NewFolder, NotDone, folders_above},
+        files::{Files, Found, Item as FileItem, Last, New, NewFile, NewFolder, NotDone, folders_above},
     },
     launch,
     model::{
@@ -164,6 +164,39 @@ fn toml_value_to_json(value: &TomlValue) -> Result<Json, Refusal> {
         TomlValue::Array(items) => items.iter().map(toml_value_to_json).collect::<Result<Vec<_>, _>>().map(Json::Array),
         TomlValue::InlineTable(_) => Err(bad("Inline tables are not allowed in service.toml.")),
     }
+}
+
+/// Best-effort extraction of top-level `ports` from a `service.toml` that may contain unknown keys from a newer core.
+/// Returns `Err(())` if the TOML itself cannot be parsed or `ports` has a shape this version does not understand.
+pub(crate) fn extract_ports_from_toml(toml: &str) -> Result<Vec<u16>, ()> {
+    let doc = toml_parser::parse(toml).map_err(|_| ())?;
+    let Some(item) = doc.get("ports") else {
+        return Ok(Vec::new());
+    };
+    let Item::Value(TomlValue::Array(arr)) = item else {
+        return Err(());
+    };
+    let mut ports = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let TomlValue::Integer(n) = entry else {
+            return Err(());
+        };
+        let port = u16::try_from(*n.value()).map_err(|_| ())?;
+        if port == 0 {
+            return Err(());
+        }
+        ports.push(port);
+    }
+    Ok(ports)
+}
+
+/// Best-effort extraction of top-level `name` from an unread `service.toml` for conflict messages.
+pub(crate) fn extract_name_from_toml(toml: &str) -> Option<Line> {
+    let doc = toml_parser::parse(toml).ok()?;
+    let Item::Value(TomlValue::String(name)) = doc.get("name")? else {
+        return None;
+    };
+    Some(ServiceSpec::label(name.value()))
 }
 
 // ---- slugs, ids and paths
@@ -455,6 +488,11 @@ pub fn write_spec_file(files: &mut dyn Files, data: &Place, slug: &str, toml: &[
         Found { is: Some(thing), .. } if thing.kind == Kind::File => {
             // Read the existing file pinned to this real directory so save_over never follows a link or clobbers a race.
             let current = files.read_to_remember(&path, Some(&dir_real), DOC_BYTES_MAX as usize)?;
+            // Tighten overly permissive owner-writable files to 0o600 before save_over so the replacement is also 0o600.
+            // Owner-read-only files stay untouched so save_over still refuses them as ReadOnly.
+            if current.is.is.mode & 0o777 != 0o600 && current.is.is.mode & 0o200 != 0 {
+                files.set_mode(&current.is, 0o600).map_err(not_done_refusal)?;
+            }
             let hash = Sha256(sha2::Sha256::digest(&current.bytes).into());
             let save = Save { to: path, text: Arc::from(toml), instead_of: OnDisk::File(DiskHas { hash }), within: Some(dir_id) };
             match files.save_over(&current.is.is, &save) {
@@ -472,11 +510,20 @@ pub fn write_spec_file(files: &mut dyn Files, data: &Place, slug: &str, toml: &[
 
 fn ensure_private_dir(files: &mut dyn Files, dir: &Place) -> Result<(Place, Id), Refusal> {
     match files.at(dir, Last::Itself)? {
-        Found { real, is: Some(thing) } if thing.kind == Kind::Folder => Ok((real, thing.id)),
+        Found { real, is: Some(thing) } if thing.kind == Kind::Folder => {
+            let id = thing.id;
+            if thing.mode & 0o777 != 0o700 {
+                files.set_mode(&FileItem { at: real.clone(), is: thing }, 0o700).map_err(not_done_refusal)?;
+            }
+            Ok((real, id))
+        }
         Found { is: Some(thing), .. } if thing.kind == Kind::Link => Err(Refusal::new(ErrorCode::WrongKind, format!("{} is a symbolic link, not a folder.", dir.name()))),
         Found { is: Some(_), .. } => Err(Refusal::new(ErrorCode::WrongKind, format!("{} is not a folder.", dir.name()))),
         Found { is: None, .. } => {
             let made = files.make(dir, &New::Folder(NewFolder { mode: 0o700, files: vec![] })).map_err(not_done_refusal)?;
+            if made.is.mode & 0o777 != 0o700 {
+                files.set_mode(&made, 0o700).map_err(not_done_refusal)?;
+            }
             Ok((made.at, made.is.id))
         }
     }

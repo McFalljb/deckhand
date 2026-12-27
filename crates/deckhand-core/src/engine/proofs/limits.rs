@@ -5,7 +5,6 @@
 const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::{ledger::proofs as ledger, limits::Which as W};
     match of {
-        W::HELD_TEXTS_MAX | W::HELD_TEXT_BYTES_MAX => crate::harness::proofs::texts::so_many_texts_wait_and_none_is_too_long,
         W::DOCS_LEFT_BYTES_MAX => crate::docs::proofs::of_the_documents_left_the_first_goes,
         W::COPY_BYTES_MAX | W::COPIES_BYTES_MAX => crate::docs::proofs::disk::what_isnt_kept_says_why_and_holds_the_core_up,
         W::COPY_WAIT => crate::docs::proofs::disk::what_becomes_of_a_copy_says_its_file,

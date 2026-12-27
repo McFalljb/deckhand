@@ -13,10 +13,6 @@ deckhand_engine::limits! {
     COPY_BYTES_MAX: usize = 8 << 20, Wire Refuse;
     /// All those copies together. None that somebody can still want makes room for another. (v1: `JOURNAL_TOTAL_MAX`)
     COPIES_BYTES_MAX: u64 = 64 << 20, Wire Refuse;
-    /// Texts that wait until an agent in a terminal can take them. (v1: `CLAUDE_HELD_MAX`)
-    HELD_TEXTS_MAX: usize = 8, Wire Refuse;
-    /// Each of them, in bytes: with what stands around it, it goes to the holder in one piece. (v1: 64 KiB, `CLAUDE_PROMPT_MAX`)
-    HELD_TEXT_BYTES_MAX: usize = (64 << 10) - 32, Wire Refuse;
     /// Changes in the ledger that were undone, or that later ones cover. With more the oldest goes, and what is kept to undo it.
     CHANGES_KEPT_MAX: usize = 500, Wire DropOldest;
     /// Changes that are the last ones of something. With more the oldest goes, too.

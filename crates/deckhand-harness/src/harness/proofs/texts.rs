@@ -316,7 +316,7 @@ fn what_an_agent_would_take_for_more_than_words_is_refused() {
     assert_eq!(it.sent, ["me@example.org"]);
 }
 #[test]
-pub(crate) fn so_many_texts_wait_and_none_is_too_long() {
+pub(super) fn so_many_texts_wait_and_none_is_too_long() {
     let mut it = Seat::new();
     it.types("d");
     assert_eq!(code(&it.gives(&"x".repeat(HELD_TEXT_BYTES_MAX + 1))), Some(ErrorCode::TooLarge));

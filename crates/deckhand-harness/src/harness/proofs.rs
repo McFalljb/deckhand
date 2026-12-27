@@ -3,7 +3,7 @@
 mod desk;
 mod orders;
 mod picks;
-pub(crate) mod texts;
+mod texts;
 
 use std::time::Duration;
 
@@ -1070,3 +1070,11 @@ fn giving_up_an_unreadable_record_tells_listeners_it_is_gone() {
     desk.does(|cx| launch::given_up(cx, child));
     assert_eq!(launch::may_run(desk.model(), child), MayRun::No);
 }
+
+/// Whoever adds a limit names the test that shows what happens when it is full.
+const _: fn(crate::limits::Which) -> fn() = |of| {
+    use crate::limits::Which as W;
+    match of {
+        W::HELD_TEXTS_MAX | W::HELD_TEXT_BYTES_MAX => texts::so_many_texts_wait_and_none_is_too_long,
+    }
+};

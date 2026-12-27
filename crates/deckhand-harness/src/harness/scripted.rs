@@ -16,12 +16,16 @@ use crate::{
     model::{Domain, Model, place::Place, rows::state},
 };
 use deckhand_protocol::{activity::Reporter, agent::Confinement, error::Refusal, id::ConversationId, text::Wall, version::Release};
+use serde::{
+    Deserialize,
+    de::{IntoDeserializer, value::Error},
+};
 
 state! {
     /// What a test has these two say, and what they were told.
     pub struct Script {
-        told: Kept<(), String> = "scripted_told",
-        needs: Kept<(AgentId, OfferKind), bool> = "scripted_needs",
+        told: Kept<(), String> = "probe_told",
+        needs: Kept<(AgentId, OfferKind), bool> = "probe_needs",
     }
 }
 pub enum News {}
@@ -81,7 +85,7 @@ const FLAGS: &[Flag] = &[
 /// With `--confined=…` it is confined like that, whatever it was to be.
 fn said(flags: &[String]) -> Option<Confinement> {
     let word = flags.iter().find_map(|flag| flag.strip_prefix("--confined="))?;
-    serde_json::from_value(word.into()).ok()
+    Confinement::deserialize(IntoDeserializer::<Error>::into_deserializer(word)).ok()
 }
 
 impl Harness for Scripted {

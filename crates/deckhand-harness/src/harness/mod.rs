@@ -16,8 +16,8 @@ mod composer;
 mod manifest;
 mod pick;
 #[cfg(test)]
-pub(crate) mod proofs;
-#[cfg(test)]
+mod proofs;
+#[cfg(any(test, feature = "testing"))]
 pub mod scripted;
 mod start;
 mod started;

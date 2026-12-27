@@ -135,11 +135,20 @@ fn all_cases() -> impl Iterator<Item = Case> {
 }
 #[test]
 fn nobody_has_more_than_any_one_of_mode_tools_exclusions_servers_and_starter_allows() {
+    // (none of the lists of a case has five, so each two of their entries come together)
+    nobody_has_more(5);
+}
+#[test]
+#[ignore = "the same for long: each case, and not only every fifth"]
+fn nobody_has_more_than_any_one_allows_in_any_case() {
+    nobody_has_more(1);
+}
+fn nobody_has_more(every: usize) {
     let (all, mut seen) = (ALL.into_iter().collect::<BTreeSet<_>>(), [0; 5]);
     // (what `policy` says to the few bounds that there are: asked each time, that alone would take twenty seconds)
     let bounds = |(confinement, shell)| Bounds { confinement, shell, ..Bounds::none() };
     let says_policy = BY.map(|by| (by, starter(by.0, by.1))).map(|(by, whose)| (by, BY.map(|asks| child(&whose, &bounds(asks))), whose.1));
-    for case in all_cases() {
+    for case in all_cases().step_by(every) {
         let (mode, tools) = (case.mode.map(line), case.tools.map(|it| these(it).unwrap()));
         let fields = ProfileFields { mode, tools, without_tools: some(case.without), mcp_servers: case.servers.map(lines), ..ProfileFields::default() };
         let asked = bounds(case.asked);
@@ -265,6 +274,14 @@ fn v1s_cases_choose_the_same_model() {
 /// Every list of models that there is, that is empty or that couldn't be read, with every starter, profile and wish.
 #[test]
 fn a_provider_paid_for_by_use_is_only_taken_where_somebody_wrote_it() {
+    only_taken_where_somebody_wrote_it(7);
+}
+#[test]
+#[ignore = "the same for long: with each list of models, and not only every seventh"]
+fn a_provider_paid_for_by_use_is_only_taken_where_somebody_wrote_it_whatever_there_is() {
+    only_taken_where_somebody_wrote_it(1);
+}
+fn only_taken_where_somebody_wrote_it(every: usize) {
     const MODELS: [&str; 5] = ["anthropic/opus", "claude-bridge/opus", "antigravity/default", "antigravity/gemini", "acme/gpt"];
     const BY_USE: [&str; 3] = ["anthropic/", "acme/", "gone/"];
     const NAMES: [&str; 6] = ["", "opus", "anthropic/opus", "antigravity/gemini", "acme/gpt", "gone/away"];
@@ -272,7 +289,9 @@ fn a_provider_paid_for_by_use_is_only_taken_where_somebody_wrote_it() {
     let maker = |model: &str| ["opus", "sonnet", "acme"].iter().find(|it| model.contains(**it)).map_or("google", |it| if *it == "acme" { "acme" } else { "anthropic" });
     let name = |it: &str| (!it.is_empty()).then(|| line(it));
     let mut seen = [0; 5];
-    for (list, starter, own) in (0..34_usize).flat_map(|list| ["", "claude-bridge/opus", "anthropic/sonnet"].into_iter().flat_map(move |by| NAMES.map(|own| (list, by, own)))) {
+    for (list, starter, own) in
+        (0..34_usize).filter(|list| list % every == 0 || *list > 31).flat_map(|list| ["", "claude-bridge/opus", "anthropic/sonnet"].into_iter().flat_map(move |by| NAMES.map(|own| (list, by, own))))
+    {
         let all: Vec<_> = MODELS.into_iter().enumerate().filter(|(n, _)| list & 1 << n != 0).map(|(_, it)| it).collect();
         let as_lines = lines(&all);
         let models = [Models::These(&as_lines), Models::Unread, Models::Any][list.saturating_sub(31).min(2)];

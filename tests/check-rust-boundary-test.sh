@@ -178,6 +178,7 @@ tokio: deckhand-client leads to it
 tokio: deckhand-core leads to it
 tokio: deckhand-engine leads to it
 tokio: deckhand-fake-app leads to it
+tokio: deckhand-harness leads to it
 tokio: deckhand-launch leads to it
 tokio: deckhand-plugin-host leads to it
 tokio: deckhand-policy leads to it

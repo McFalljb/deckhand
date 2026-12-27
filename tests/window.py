@@ -4,13 +4,16 @@
     tests/window.py [CRATE ...] [--only TEXT]     all of them, or these crates' (those with TEXT in their name)
     tests/window.py --changed [BASE] [--list]     those that what changed since BASE can affect
     tests/window.py --part 1/2|2/2                CI's
+    tests/window.py --panels                      the panels' own (`bun test` in window/defaults)
+    … --junit FILE                                also: which tests passed, for scripts/check-parity.py --ran
 
 Cargo runs one test program after another, once all are linked. Most of them draw, so they run one test
 at a time, or wait for a clock or another program: here each starts as soon as it is linked, and N
 (--programs) run side by side. All run whatever fails, then the doc tests. A program's threads are cargo's
 (RUST_TEST_THREADS). App tabs' start an app: crates/deckhand-fake-app is built for them, and
 DECKHAND_FAKE_APP says where it is. (Set it yourself to run one test by hand, without this. Another
-app than this checkout's fails here.)
+app than this checkout's fails here.) cargo-nextest would start a program for each test, and none before the
+last is linked: so the results are read from what each program prints, and get the names nextest gives.
 
 --changed goes by the files changed since BASE (default: main's merge base), committed or not: a crate
 that has one of them or names it in its sources, and every crate that uses such a crate. A file of
@@ -28,7 +31,9 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -170,8 +175,47 @@ def fake_app(said=None):
     return built
 
 
+def ends(name, said, ok):
+    """[(suite, test, how it ended)] from what a test program printed. One whose line another output broke isn't
+    in there, nor one whose line goes on; of a program that failed and doesn't say in which test, none passed."""
+    found = re.findall(r"(?m)^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:(?<=ignored), .*)?$", said)
+    blamed = ok or any(end == "FAILED" for _, end in found)
+    return [(name.replace(" ", "::"), test, end if blamed or end != "ok" else "FAILED") for test, end in found]
+
+
+def write_junit(path, cases):
+    how = {"ok": "", "FAILED": "<failure/>", "ignored": "<skipped/>"}
+    worst = {}  # two of one name count as one, which passed only if both did
+    for suite, test, end in cases:
+        worst[suite, test] = max(end, worst.get((suite, test), end), key=["ok", "ignored", "FAILED"].index)
+    lines = [f"<testsuite name={quoteattr(suite)}><testcase name={quoteattr(test)}>{how[end]}</testcase></testsuite>" for (suite, test), end in worst.items()]
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("\n".join(["<testsuites>", *lines, "</testsuites>", ""]), encoding="utf-8")
+
+
+def panels(junit):
+    """`bun test` for the panels. Its own report names a test's groups and its file apart: here they are one name."""
+    with tempfile.TemporaryDirectory() as made:
+        report = Path(made, "bun.xml")
+        code = subprocess.run(["bun", "test", "--reporter=junit", f"--reporter-outfile={report}"], cwd=WINDOW / "defaults").returncode
+        found = []
+
+        def walk(suite, file, outer):
+            for one in suite:
+                name = [*outer, one.get("name")]
+                if one.tag == "testsuite":
+                    walk(one, file or one.get("name"), name if file else [])
+                elif one.tag == "testcase":
+                    said = {child.tag for child in one}
+                    found.append((f"window/defaults/{file}", " > ".join(name), "ignored" if "skipped" in said else "FAILED" if said & {"failure", "error"} else "ok"))
+        if report.exists():
+            walk(xml.etree.ElementTree.parse(report).getroot(), None, [])
+    write_junit(junit, found)
+    return code
+
+
 def run(name, args, folder, env=None, app=None):
-    """Runs one to its end and prints all it said at once. (name, seconds, whether it passed)
+    """Runs one to its end and prints all it said at once. (name, seconds, whether it passed, how each test ended)
     app: the one its tests start. It has to say that one's SHA-256, or it may have started another."""
     start = time.monotonic()
     late = ""
@@ -190,7 +234,7 @@ def run(name, args, folder, env=None, app=None):
         code, late = 1, f": it doesn't say that it started {app}"
     with printing:
         print(f"\n=== {name}: {'ok' if code == 0 else f'FAILED (exit {code}{late})'} in {took:.1f} s\n{said.strip()}", flush=True)
-    return name, took, code == 0
+    return name, took, code == 0, ends(name, said, code == 0)
 
 
 def main():
@@ -201,8 +245,12 @@ def main():
     parser.add_argument("--list", action="store_true", help="say which crates, and run nothing")
     # (more of them gain nothing on 12 cores, and tests that wait for macOS to say what changed on disk fail)
     parser.add_argument("--programs", type=int, default=2, help="how many run side by side")
+    parser.add_argument("--panels", action="store_true", help="bun's tests, and nothing of cargo's")
+    parser.add_argument("--junit", metavar="FILE", default=str(WINDOW / "target/junit.xml"), help="default: window/target/junit.xml")
     parser.add_argument("crates", nargs="*")
     args = parser.parse_args()
+    if args.panels:
+        return panels(args.junit)
     if args.changed is not None:
         base, files = scenes.changed_files(args.changed)
         wanted = affected(files)
@@ -248,14 +296,15 @@ def main():
             tests.append(pool.submit(run, "doc tests", folder=WINDOW, **cargo("--no-fail-fast", "--doc", *(packages(names, part=True) if args.part else ["-p", "deckhand", *packages(documented, part=True)]))))
         ended = [test.result() for test in tests]
     print(f"\nbuilt after {built:.1f} s, over after {time.monotonic() - start:.1f} s:")
-    for name, took, ok in sorted(ended, key=lambda one: -one[1]):
+    write_junit(args.junit, [one for *_, cases in ended for one in cases])
+    for name, took, ok, _ in sorted(ended, key=lambda one: -one[1]):
         print(f"  {took:6.1f} s  {name}{'' if ok else '  FAILED'}")
     # (every crate has tests: none at all means that cargo's messages were not understood)
     if not started:
         print("window.py: cargo named no test program", file=sys.stderr)
     if set(names) == set(crates(None)):
         window_cargo.keep("test", before, window_cargo.used(said))
-    return 0 if started and all(ok for _, _, ok in ended) else 1
+    return 0 if started and all(ok for _, _, ok, _ in ended) else 1
 
 
 if __name__ == "__main__":

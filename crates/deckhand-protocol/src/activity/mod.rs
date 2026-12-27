@@ -21,7 +21,7 @@
 //! any kind.)
 //!
 //! **An end that was told stays.** Whoever began under that name after that is another task, with a row and an id of its own. What a
-//! reader sees of what comes late (`tests/order.rs` holds that there is nothing else):
+//! reader sees of what comes late (`tests/it/order.rs` holds that there is nothing else):
 //!
 //! | What comes late | What is told |
 //! |---|---|

@@ -27,7 +27,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Change, Front, Kind, Later, Side, Tab, To, again, begin, change,
+    Change, Front, Kind, Later, Sessions, Side, Tab, To, again, begin, change,
     membership::not_now,
     no_session, no_tab,
     panes::{meant, own_session},
@@ -76,19 +76,19 @@ pub struct Its {
     whose: Option<AgentId>,
 }
 pub(super) fn its(model: &Model, tab: TabId) -> Option<&Its> {
-    model.sessions.tab(tab).ok()?.agent.as_ref()
+    model[Sessions].tab(tab).ok()?.agent.as_ref()
 }
 /// Whether somebody is told of this tab. One that is starting `activity` doesn't know yet, so other agents aren't told of it.
 pub(super) fn may_see(see: &See<'_>, tab: TabId) -> bool {
-    see.model.sessions.tabs.get(&tab).and_then(|tab| tab.agent.as_ref()).is_none_or(|its| activity::is_shown(see, its.agent))
+    see.model[Sessions].tabs.get(&tab).and_then(|tab| tab.agent.as_ref()).is_none_or(|its| activity::is_shown(see, its.agent))
 }
 /// A session is there for whoever may see one of its tabs, if it has any.
 pub(super) fn may_see_session(see: &See<'_>, session: SessionId) -> bool {
-    see.model.sessions.layout(session).is_ok_and(|layout| layout.tabs.is_empty() || layout.tabs.iter().any(|it| may_see(see, it.tab)))
+    see.model[Sessions].layout(session).is_ok_and(|layout| layout.tabs.is_empty() || layout.tabs.iter().any(|it| may_see(see, it.tab)))
 }
 /// The tab that somebody names.
 pub(super) fn tab<'a>(cx: &'a Cx<'_>, tab: TabId) -> Result<&'a Tab, Refusal> {
-    cx.model.sessions.tab(tab).and_then(|row| if may_see(&cx.see(), tab) { Ok(row) } else { Err(no_tab(tab)) })
+    cx.model[Sessions].tab(tab).and_then(|row| if may_see(&cx.see(), tab) { Ok(row) } else { Err(no_tab(tab)) })
 }
 /// The agent that somebody names.
 pub(super) fn find(cx: &Cx<'_>, which: AgentRef) -> Result<AgentId, Refusal> {
@@ -96,7 +96,7 @@ pub(super) fn find(cx: &Cx<'_>, which: AgentRef) -> Result<AgentId, Refusal> {
     if activity::is_shown(&cx.see(), agent) { Ok(agent) } else { Err(activity::no_such_agent()) }
 }
 pub(super) fn tab_of(model: &Model, agent: AgentId) -> Option<TabId> {
-    model.sessions.tabs.iter().find(|(_, tab)| tab.agent.as_ref().is_some_and(|its| its.agent == agent)).map(|(id, _)| *id)
+    model[Sessions].tabs.iter().find(|(_, tab)| tab.agent.as_ref().is_some_and(|its| its.agent == agent)).map(|(id, _)| *id)
 }
 pub(super) fn named(cx: &Cx<'_>, agent: AgentId) -> Result<TabId, Refusal> {
     tab_of(cx.model, agent).ok_or_else(|| Refusal::new(ErrorCode::Unsupported, "It isn't in a tab, so whoever started it has to do that."))
@@ -116,7 +116,7 @@ impl Where {
     fn of(cx: &Cx<'_>, session: Option<SessionId>, project: Option<ProjectId>) -> Result<Self, Refusal> {
         let open = match (session, project) {
             (Some(session), _) if !may_see_session(&cx.see(), session) => return Err(no_session(session)),
-            (Some(session), _) => cx.model.sessions.session(session)?.works_in().cloned().ok_or_else(|| not_now("This session has no folder in which an agent could work."))?,
+            (Some(session), _) => cx.model[Sessions].session(session)?.works_in().cloned().ok_or_else(|| not_now("This session has no folder in which an agent could work."))?,
             (None, Some(project)) => {
                 workspace::is_listed(cx.model, project)?;
                 OpenIn { folder: workspace::folder_of(cx.model, project)?.clone(), project: Some(project), alone: false }
@@ -144,11 +144,11 @@ impl Where {
     fn makes(&self, cx: &mut Cx<'_>, title: Words, its: Its) -> Result<TabId, Refusal> {
         let session = self.session.unwrap_or_else(|| {
             let session = begin(cx, false);
-            cx.model.sessions.sessions.change(&session).expect("just begun").unkept = true;
+            cx.model[Sessions].sessions.change(&session).expect("just begun").unkept = true;
             works_in(cx, session, self.open.clone());
             session
         });
-        if cx.model.sessions.session(session)?.is_atlas() && !cx.caller.is_user() {
+        if cx.model[Sessions].session(session)?.is_atlas() && !cx.caller.is_user() {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only the user opens a tab beside Atlas."));
         }
         let front = if cx.caller.is_user() { Front::Keys } else { Front::Behind };
@@ -185,7 +185,7 @@ fn there(it: &AgentStart, cx: &Cx<'_>) -> Option<(TabId, AgentId)> {
         let is_shown = || activity::is_shown(&cx.see(), its.agent) || !activity::is_there(cx.model, its.agent);
         is_theirs && is_shown() && is_at_it(cx.model, its.agent).is_err()
     };
-    cx.model.sessions.tabs.iter().find_map(|(tab, row)| row.agent.as_ref().filter(|its| is_it(its)).map(|its| (*tab, its.agent)))
+    cx.model[Sessions].tabs.iter().find_map(|(tab, row)| row.agent.as_ref().filter(|its| is_it(its)).map(|its| (*tab, its.agent)))
 }
 /// Looks where the folder leads in which somebody wants an agent to work, and whether they may have it there.
 #[derive(Debug, Clone, PartialEq)]
@@ -249,7 +249,7 @@ fn begins(it: AgentStart, at: Where, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
     let new = Wish { by_hand, gives_flags, placement, title, chosen, prompt: it.prompt, tools, ..plain(tab, agent, it.harness, by, (at.open.folder, at.open.project)) };
     Start { new: Some(Box::new(new)), size: it.size, ..Start::on(cx, tab, agent) }.for_them(cx)
 }
-impl Handle for AgentStart {
+impl Handle<Sessions> for AgentStart {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         activity::flags_are_the_users(self, cx.caller)?;
         Ok(Target::new(whereto(self, cx)?.at, Is::NewAgent { beside: true, started: false, other_account: false }))
@@ -278,13 +278,13 @@ fn which(it: &AgentResume, cx: &Cx<'_>) -> Result<(TabId, AgentId), Refusal> {
         (is_in_it && activity::is_shown(&cx.see(), agent)).then_some((*tab, agent))
     };
     let none = || Refusal::new(ErrorCode::Unsupported, "No agent in a tab has this conversation, and this Deckhand can't look for it on the disk yet.");
-    cx.model.sessions.tabs.iter().find_map(has_it).ok_or_else(none)
+    cx.model[Sessions].tabs.iter().find_map(has_it).ok_or_else(none)
 }
 fn start_of(it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refusal> {
     let (tab, agent) = which(it, cx)?;
     Ok(Start { prompt: it.prompt.clone(), model: it.model.clone(), size: it.size, ..Start::on(cx, tab, agent) })
 }
-impl Handle for AgentResume {
+impl Handle<Sessions> for AgentResume {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let (tab, agent) = which(self, cx)?;
         if is_atlas(cx.model, tab) && !cx.caller.is_user() {
@@ -313,7 +313,7 @@ impl Handle for AgentResume {
     }
 }
 pub(super) fn is_atlas(model: &Model, tab: TabId) -> bool {
-    model.sessions.tab(tab).is_ok_and(|tab| model.sessions.session(tab.session).is_ok_and(|session| session.is_atlas()))
+    model[Sessions].tab(tab).is_ok_and(|tab| model[Sessions].session(tab.session).is_ok_and(|session| session.is_atlas()))
 }
 
 /// What an agent does that ends with its program. The user agrees to that for this very program.
@@ -327,14 +327,14 @@ pub(super) fn loses(cx: &Cx<'_>, agent: AgentId) -> Option<Warning> {
         ActivityState::NotStarted(_) | ActivityState::Parked(_) | ActivityState::Idle(_) | ActivityState::Exited(_) => return None,
     };
     let child = harness::started(model, agent).map(|its| its.child.get());
-    let title = tab_of(model, agent).and_then(|tab| Some(model.sessions.tab(tab).ok()?.title.told().into())).unwrap_or_else(|| agent.to_string());
+    let title = tab_of(model, agent).and_then(|tab| Some(model[Sessions].tab(tab).ok()?.title.told().into())).unwrap_or_else(|| agent.to_string());
     Some(Warning::new(&(agent, child), format!("{title} {words}")))
 }
 /// As with `tab.close`: whoever runs in a session leaves what stands beside them there to the user, and Atlas everybody does. `is_own`:
 /// they started it.
 pub(super) fn is_theirs_to_end(cx: &Cx<'_>, tab: Option<TabId>, is_own: bool) -> Result<(), Refusal> {
     cx.not_itself(tab, None)?;
-    let is_beside = tab.and_then(|tab| Some(cx.model.sessions.tab(tab).ok()?.session)).is_some_and(|session| own_session(cx) == Some(session));
+    let is_beside = tab.and_then(|tab| Some(cx.model[Sessions].tab(tab).ok()?.session)).is_some_and(|session| own_session(cx) == Some(session));
     if !cx.caller.is_user() && (is_beside && !is_own || tab.is_some_and(|tab| is_atlas(cx.model, tab))) {
         return Err(Refusal::new(ErrorCode::UserOnly, "Only the user does that with this one."));
     }
@@ -343,7 +343,7 @@ pub(super) fn is_theirs_to_end(cx: &Cx<'_>, tab: Option<TabId>, is_own: bool) ->
 fn is_own(target: &Target) -> bool {
     matches!(target.is, Is::Agent { started: true, .. })
 }
-impl Handle for AgentStop {
+impl Handle<Sessions> for AgentStop {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let agent = find(cx, self.agent)?;
         let target = activity::target(&cx.see(), agent);
@@ -361,7 +361,7 @@ impl Handle for AgentStop {
         let agent = find(cx, self.agent)?;
         let (was_starting, tab) = (is_starting(cx.model, agent), tab_of(cx.model, agent));
         drops(cx, agent, &cancelled());
-        cx.model.sessions.first.remove(&agent);
+        cx.model[Sessions].first.remove(&agent);
         let its = [harness::started(cx.model, agent).map(|its| its.child), harness::begins(cx.model, agent)];
         let all: Vec<_> = its.into_iter().flatten().filter(|child| launch::may_run(cx.model, *child) != MayRun::No).collect();
         if all.is_empty() {
@@ -375,13 +375,13 @@ impl Handle for AgentStop {
 }
 
 pub(super) fn shown(see: &See<'_>, tab: TabId, its: &Its) -> AgentTab {
-    let sessions = &see.model.sessions;
+    let sessions = &see.model[Sessions];
     let banner = sessions.why.get(&tab).map(|why| Banner { kind: BannerKind::NotStarted, text: see.line(why), until: None });
     let needs = sessions.later.get(&its.agent).map(|later| vec![AgentNeed { offer: later.offer(), restart: later.restarts, state: NeedState::Queued, runs: None }]);
     harness::in_tab(see, AgentTab { agent: its.agent, needs, held: None, held_why: None, held_revision: None, panels: None, action_items: None, todos: None, banner, waiting_mail: None })
 }
 pub(super) fn check(model: &Model) {
-    let sessions = &model.sessions;
+    let sessions = &model[Sessions];
     let mut all = std::collections::BTreeSet::new();
     for (tab, row) in sessions.tabs.iter() {
         let Some(its) = &row.agent else { continue };

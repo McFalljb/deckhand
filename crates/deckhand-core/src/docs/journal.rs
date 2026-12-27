@@ -193,8 +193,8 @@ impl Docs {
 /// Whether the drive has all that no file has for sure.
 pub fn are_kept(model: &Model) -> Kept {
     let mut all = Kept::All;
-    let is_kept = |id, doc: &Doc| model.docs.copies_of(id).any(|(_, copy)| copy.item().is_some() && copy.head.rev == doc.rev);
-    for (id, doc) in model.docs.open.iter().filter(|(id, doc)| doc.needs_copy() && !is_kept(**id, doc)) {
+    let is_kept = |id, doc: &Doc| model[Docs].copies_of(id).any(|(_, copy)| copy.item().is_some() && copy.head.rev == doc.rev);
+    for (id, doc) in model[Docs].open.iter().filter(|(id, doc)| doc.needs_copy() && !is_kept(**id, doc)) {
         match doc.unkept(model) {
             None => all = Kept::NotYet,
             Some((_, why)) if doc.is_unsaved() => return Kept::Never(*id, why),
@@ -206,7 +206,7 @@ pub fn are_kept(model: &Model) -> Kept {
 }
 /// Every text that has no copy yet gets one now, and not only after a moment of quiet.
 pub fn hurry(cx: &mut Cx<'_>) {
-    cx.model.docs.open.change_each(|_, doc| {
+    cx.model[Docs].open.change_each(|_, doc| {
         doc.journal.waits = doc.journal.waits.map(|waits| Waits { is_hurried: true, ..waits });
         doc.journal.failed = None;
     });
@@ -215,10 +215,10 @@ pub fn hurry(cx: &mut Cx<'_>) {
 /// Its text is another one, or what it began from, or whether its file has it.
 pub fn changed(cx: &mut Cx<'_>, id: DocId) {
     let now = cx.now().mono;
-    let doc = cx.model.docs.doc(id).expect("it is open");
-    let has_one = cx.model.docs.copies_of(id).any(|(_, copy)| copy.head.rev == doc.rev);
+    let doc = cx.model[Docs].doc(id).expect("it is open");
+    let has_one = cx.model[Docs].copies_of(id).any(|(_, copy)| copy.head.rev == doc.rev);
     let (needs, waits) = (doc.needs_copy(), (doc.is_unsaved() || !has_one) && !doc.is_secret(cx.model));
-    let journal = &mut cx.model.docs.open.change(&id).expect("just seen").journal;
+    let journal = &mut cx.model[Docs].open.change(&id).expect("just seen").journal;
     if !needs {
         *journal = Journal::default();
         ends(cx, id, None);
@@ -229,12 +229,12 @@ pub fn changed(cx: &mut Cx<'_>, id: DocId) {
 }
 /// The last one who had it open has left it.
 pub fn is_left(cx: &mut Cx<'_>, id: DocId) {
-    let journal = &mut cx.model.docs.open.change(&id).expect("it is open").journal;
+    let journal = &mut cx.model[Docs].open.change(&id).expect("it is open").journal;
     journal.waits = journal.waits.map(|waits| Waits { is_hurried: true, ..waits });
 }
 /// Nobody needs the copies of this document any more, but for this one.
 pub fn ends(cx: &mut Cx<'_>, id: DocId, but: Option<&str>) {
-    cx.model.docs.copies.change_each(|name, copy| {
+    cx.model[Docs].copies.change_each(|name, copy| {
         if copy.why == Why::Of(id) && Some(&**name) != but {
             copy.why = Why::Goes;
         }
@@ -247,21 +247,21 @@ fn when(doc: &Doc) -> Option<Moment> {
     Some(doc.journal.failed.as_ref().map_or(due, |(_, again)| due.max(*again)))
 }
 pub fn next(model: &Model) -> Option<Moment> {
-    let docs = &model.docs;
+    let docs = &model[Docs];
     let at_once = docs.copies.iter().any(|(_, copy)| copy.why == Why::Goes || copy.item().is_none()).then(Moment::default);
     docs.open.iter().filter_map(|(_, doc)| when(doc)).chain(at_once).min().filter(|_| docs.is_at_drive.is_empty())
 }
 /// One text at a time goes to the drive, as it is when the drive is free, and with it goes what nobody needs any more.
 pub fn due(cx: &mut Cx<'_>) {
-    if !cx.model.docs.is_at_drive.is_empty() {
+    if !cx.model[Docs].is_at_drive.is_empty() {
         return;
     }
     let now = cx.now().mono;
-    let first = cx.model.docs.open.iter().filter_map(|(id, doc)| Some((when(doc)?, *id))).min().filter(|(at, _)| *at <= now);
+    let first = cx.model[Docs].open.iter().filter_map(|(id, doc)| Some((when(doc)?, *id))).min().filter(|(at, _)| *at <= now);
     if let Some((_, id)) = first {
         copies(cx, id);
     }
-    let docs = &mut cx.model.docs;
+    let docs = &mut cx.model[Docs];
     docs.copies.remove_each(|_, copy| copy.why == Why::Goes && copy.item().is_none());
     let text = |(name, copy): (&String, &Copy)| if let At::OnItsWay(text) = &copy.at { Some((name.clone(), copy.head.clone(), text.clone())) } else { None };
     // (what somebody types goes first, before what was handed in)
@@ -279,14 +279,14 @@ pub fn due(cx: &mut Cx<'_>) {
 /// Its text as it is now is to go to the drive.
 fn copies(cx: &mut Cx<'_>, id: DocId) {
     let (at, name) = (cx.now().wall, cx.nonce());
-    let doc = cx.model.docs.open.change(&id).expect("just seen");
+    let doc = cx.model[Docs].open.change(&id).expect("just seen");
     doc.journal = Journal::default();
     let doc = doc.clone();
     // (else `unkept` says why. The next change looks again)
     if doc.text.len() <= COPY_BYTES_MAX {
-        let instead_of = cx.model.docs.copies_of(id).map(|(name, _)| name.clone()).collect();
+        let instead_of = cx.model[Docs].copies_of(id).map(|(name, _)| name.clone()).collect();
         let head = Head { path: doc.place, opened: Some(doc.opened), rev: doc.rev, at, base: doc.disk, hash: NO_HASH, instead_of };
-        if let Err(why) = cx.model.docs.sends(&name, Copy::new(head, doc.text, Why::Of(id))) {
+        if let Err(why) = cx.model[Docs].sends(&name, Copy::new(head, doc.text, Why::Of(id))) {
             fails(cx, &name, why);
         }
     }
@@ -294,8 +294,8 @@ fn copies(cx: &mut Cx<'_>, id: DocId) {
 /// This one isn't on the drive. Its document tries again in a while.
 fn fails(cx: &mut Cx<'_>, name: &str, why: Refusal) {
     let now = cx.now().mono;
-    if let Some(Copy { why: Why::Of(id), .. }) = cx.model.docs.copies.remove(&name.to_owned()) {
-        let journal = &mut cx.model.docs.open.change(&id).expect("else it went").journal;
+    if let Some(Copy { why: Why::Of(id), .. }) = cx.model[Docs].copies.remove(&name.to_owned()) {
+        let journal = &mut cx.model[Docs].open.change(&id).expect("else it went").journal;
         journal.waits = journal.waits.or(Some(Waits { first: now, last: now, is_hurried: true }));
         journal.failed = Some((why, now.after(WRITE_AGAIN)));
     }
@@ -304,7 +304,7 @@ fn fails(cx: &mut Cx<'_>, name: &str, why: Refusal) {
 /// it was kept. (`Err`: it isn't, and why. What becomes of the writing, the view `recoverable` says.)
 pub fn takes_over(cx: &mut Cx<'_>, path: Place, text: &str, base: OnDisk, at: Wall) -> Result<(), Refusal> {
     let hash = hash_of(text.as_bytes());
-    if cx.model.docs.copies.iter().any(|(_, copy)| copy.head.path == path && copy.head.hash == hash) {
+    if cx.model[Docs].copies.iter().any(|(_, copy)| copy.head.path == path && copy.head.hash == hash) {
         return Ok(());
     }
     if text.len() > COPY_BYTES_MAX {
@@ -312,7 +312,7 @@ pub fn takes_over(cx: &mut Cx<'_>, path: Place, text: &str, base: OnDisk, at: Wa
     }
     let head = Head { path, opened: None, rev: Count::default(), at, base, hash, instead_of: vec![] };
     let name = cx.nonce();
-    cx.model.docs.sends(&name, Copy::new(head, Text::new(text), Why::Offered(None))).inspect_err(|_| _ = cx.model.docs.copies.remove(&name))
+    cx.model[Docs].sends(&name, Copy::new(head, Text::new(text), Why::Offered(None))).inspect_err(|_| _ = cx.model[Docs].copies.remove(&name))
 }
 /// More than a [`Head`] takes. (a path has at most 4 KiB, and a byte of it at most six in JSON)
 pub const HEAD_BYTES: u64 = 32 << 10;
@@ -383,8 +383,8 @@ impl Step for Did {
     type Came = Option<Item>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Option<Item>, Refusal>) -> Outcome<Done> {
-        cx.model.docs.is_at_drive.remove(&());
-        cx.model.docs.copies.remove_each(|_, copy| copy.item().is_some_and(|item| self.clears.contains(item)));
+        cx.model[Docs].is_at_drive.remove(&());
+        cx.model[Docs].copies.remove_each(|_, copy| copy.item().is_some_and(|item| self.clears.contains(item)));
         let Some(name) = self.made else { return Ok(Done {}.into()) };
         match came {
             Ok(item) => lands(cx, &name, item.expect("it was to make one")),
@@ -395,7 +395,7 @@ impl Step for Did {
 }
 /// The drive has it. So those before it can go.
 fn lands(cx: &mut Cx<'_>, name: &str, item: Item) {
-    let copy = cx.model.docs.copies.change(&name.to_owned()).expect("only its job takes it away");
+    let copy = cx.model[Docs].copies.change(&name.to_owned()).expect("only its job takes it away");
     copy.at = At::There(item);
     match copy.why {
         Why::Of(id) => ends(cx, id, Some(name)),
@@ -404,7 +404,7 @@ fn lands(cx: &mut Cx<'_>, name: &str, item: Item) {
 }
 
 pub fn check(model: &Model) {
-    let docs = &model.docs;
+    let docs = &model[Docs];
     for (name, copy) in docs.copies.iter() {
         assert!(copy.item().is_some() || copy.why != Why::Beside, "{name} is the user's, and nobody makes it");
         if let Why::Of(id) = copy.why {

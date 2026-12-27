@@ -39,7 +39,7 @@ fn quiet_children_cost_a_turn_nothing() {
 
 /// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture what_a_turn_costs`
 #[test]
-#[ignore = "it measures, and says nothing in a debug build"]
+#[ignore = "measures: says nothing in a debug build"]
 fn what_a_turn_costs() {
     for children in [1, 200, 2000] {
         let (mut t, core) = many(children + 1);
@@ -79,7 +79,7 @@ fn what_a_turn_costs() {
 /// One child that prints without an end, by itself; and 200 of them, each on two streams, ahead of one byte of a terminal.
 /// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture what_a_flood_costs`
 #[test]
-#[ignore = "it measures, and says nothing in a debug build"]
+#[ignore = "measures: says nothing in a debug build"]
 fn what_a_flood_costs() {
     let turn = |t: &mut Run| {
         let ready = t.ready();

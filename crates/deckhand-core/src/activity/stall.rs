@@ -34,7 +34,7 @@ use deckhand_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Notice, agents,
+    Activity, Notice, agents,
     news::{Voice, tell},
     notices::ring,
     wait::Reader,
@@ -45,7 +45,7 @@ use crate::{
         io::{Effect, Lives, Outside, Pool, ProcessId, Work},
         on,
     },
-    launch::{self, How},
+    launch::{self, How, Launches},
     model::Model,
     settings,
 };
@@ -106,7 +106,7 @@ pub(super) enum Looks {
 /// What its integration saw. (Its tasks have their ids by now.)
 pub(super) fn saw(cx: &mut Cx<'_>, agent: AgentId, facts: &[Fact]) {
     let boot = cx.model.engine.boot().to_string();
-    let its = &mut cx.model.activity;
+    let its = &mut cx.model[Activity];
     let Some(doing) = its.doing.get(&agent) else { return };
     let named = facts.iter().flat_map(|fact| match fact {
         Fact::TaskBegan(it) => std::slice::from_ref(it),
@@ -126,18 +126,18 @@ pub(super) fn saw(cx: &mut Cx<'_>, agent: AgentId, facts: &[Fact]) {
 }
 /// Its harness said that it ended.
 pub(super) fn task_ended(cx: &mut Cx<'_>, agent: AgentId, task: TaskId) {
-    cx.model.activity.programs.remove(&(agent, task));
+    cx.model[Activity].programs.remove(&(agent, task));
 }
 /// Nobody knows what happens there until its link is back.
 pub(super) fn not_heard(cx: &mut Cx<'_>, agent: AgentId) {
-    cx.model.activity.evidence.remove_each(|who, _| who.agent() == agent);
+    cx.model[Activity].evidence.remove_each(|who, _| who.agent() == agent);
 }
 /// Its program is over, or another one took its place. Nobody has said of what is left that it ended, so it can run still.
 pub(super) fn program_ended(cx: &mut Cx<'_>, agent: AgentId) {
     not_heard(cx, agent);
-    let left: Vec<_> = cx.model.activity.programs.iter().filter(|((of, _), _)| *of == agent).map(|(key, it)| (*key, it.clone())).collect();
+    let left: Vec<_> = cx.model[Activity].programs.iter().filter(|((of, _), _)| *of == agent).map(|(key, it)| (*key, it.clone())).collect();
     for (key, it) in left {
-        cx.model.activity.programs.remove(&key);
+        cx.model[Activity].programs.remove(&key);
         if let Some(program) = it.program.is().filter(|_| it.boot == cx.model.engine.boot()) {
             launch::ends_what_is_left(cx, program);
         }
@@ -146,7 +146,7 @@ pub(super) fn program_ended(cx: &mut Cx<'_>, agent: AgentId) {
 
 /// Everything that could stand still: since when nothing was heard of it, and the program that would compute.
 fn quiet(model: &Model) -> Vec<(Who, Wall, ProcessId)> {
-    let its = &model.activity;
+    let its = &model[Activity];
     let mut all = vec![];
     for (agent, doing) in its.doing.iter() {
         let Some(program) = program(model, *agent).filter(|_| !matches!(doing.is, ActivityState::Unknown(_))) else { continue };
@@ -163,20 +163,20 @@ fn quiet(model: &Model) -> Vec<(Who, Wall, ProcessId)> {
     all
 }
 fn program(model: &Model, agent: AgentId) -> Option<ProcessId> {
-    let child = model.activity.agents.get(&agent)?.child()?;
-    if let How::Runs(program) = model.launch.get(child)?.how { Some(program) } else { None }
+    let child = model[Activity].agents.get(&agent)?.child()?;
+    if let How::Runs(program) = model[Launches].get(child)?.how { Some(program) } else { None }
 }
 /// When to look at it next. (By the core's own clock: while the machine sleeps nobody can compute.)
 fn look_at(model: &Model, who: Who, quiet: Wall, now: Now) -> Moment {
-    match model.activity.evidence.get(&who).filter(|it| it.quiet == quiet) {
+    match model[Activity].evidence.get(&who).filter(|it| it.quiet == quiet) {
         Some(last) => last.at.after(settings::stands_still_after(model)),
         None => now.mono.after(SETTLES.saturating_sub(Duration::from_millis(now.wall.ms().saturating_sub(quiet.ms()).max(0).unsigned_abs()))),
     }
 }
 pub(super) fn next(model: &Model, now: Now) -> Option<Moment> {
-    let is_named = model.activity.programs.iter().any(|(_, it)| it.program.is().is_none());
+    let is_named = model[Activity].programs.iter().any(|(_, it)| it.program.is().is_none());
     let first = quiet(model).into_iter().map(|(who, quiet, _)| look_at(model, who, quiet, now)).chain(is_named.then_some(now.mono)).min()?;
-    match model.activity.looks.get(&()) {
+    match model[Activity].looks.get(&()) {
         Some(Looks::Now) => None,
         Some(Looks::Again(at)) => Some(first.max(*at)),
         None => Some(first),
@@ -184,9 +184,9 @@ pub(super) fn next(model: &Model, now: Now) -> Option<Moment> {
 }
 pub(super) fn due(cx: &mut Cx<'_>, now: Now) {
     if next(cx.model, now).is_some_and(|at| at <= now.mono) {
-        let named = cx.model.activity.programs.iter().filter(|(_, it)| it.program.is().is_none()).map(|(key, _)| *key).collect();
+        let named = cx.model[Activity].programs.iter().filter(|(_, it)| it.program.is().is_none()).map(|(key, _)| *key).collect();
         let begun = cx.begin(on::work(Look), Looked { named });
-        cx.model.activity.looks.insert((), if begun.is_ok() { Looks::Now } else { Looks::Again(now.mono.after(AGAIN)) });
+        cx.model[Activity].looks.insert((), if begun.is_ok() { Looks::Now } else { Looks::Again(now.mono.after(AGAIN)) });
     }
 }
 
@@ -213,14 +213,14 @@ impl Step for Looked {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Vec<Lives>, Refusal>) -> Outcome<Done> {
         let now = cx.now();
         let Ok(all) = came else {
-            cx.model.activity.looks.insert((), Looks::Again(now.mono.after(AGAIN)));
+            cx.model[Activity].looks.insert((), Looks::Again(now.mono.after(AGAIN)));
             return Ok(Done {}.into());
         };
-        cx.model.activity.looks.remove(&());
+        cx.model[Activity].looks.remove(&());
         believes(cx, &all, self.named);
         let under = under(&all);
         let quiet = quiet(cx.model);
-        cx.model.activity.evidence.remove_each(|who, _| quiet.iter().all(|(there, ..)| there != who));
+        cx.model[Activity].evidence.remove_each(|who, _| quiet.iter().all(|(there, ..)| there != who));
         for (who, quiet, program) in quiet {
             if look_at(cx.model, who, quiet, now) <= now.mono {
                 looked(cx, who, quiet, used(&all, &under, program));
@@ -237,10 +237,10 @@ impl Unasked for Looked {
 /// Of each that was named: whether it is what it was said to be.
 fn believes(cx: &mut Cx<'_>, all: &[Lives], named: Vec<(AgentId, TaskId)>) {
     for key in named {
-        let Some((Which::Named(pid), it)) = cx.model.activity.programs.get(&key).map(|it| (it.program, it.clone())) else { continue };
+        let Some((Which::Named(pid), it)) = cx.model[Activity].programs.get(&key).map(|it| (it.program, it.clone())) else { continue };
         match program(cx.model, key.0).and_then(|above| below(all, pid, above)) {
-            Some(program) => _ = cx.model.activity.programs.insert(key, Runs { program: Which::Is(program), ..it }),
-            None => _ = cx.model.activity.programs.remove(&key),
+            Some(program) => _ = cx.model[Activity].programs.insert(key, Runs { program: Which::Is(program), ..it }),
+            None => _ = cx.model[Activity].programs.remove(&key),
         }
     }
 }
@@ -272,16 +272,16 @@ fn used(all: &[Lives], under: &Under<'_>, program: ProcessId) -> Option<Used> {
 /// It was due, and this is what its processes have used by now.
 fn looked(cx: &mut Cx<'_>, who: Who, quiet: Wall, used: Option<Used>) {
     let (now, is_known) = (cx.now(), used.is_some());
-    let last = cx.model.activity.evidence.get(&who).filter(|it| it.quiet == quiet).cloned();
+    let last = cx.model[Activity].evidence.get(&who).filter(|it| it.quiet == quiet).cloned();
     let is_same = is_known && last.as_ref().is_some_and(|last| last.used == used);
     // (nobody has looked before the first time, and until something else is seen it is quiet since it was heard last)
     let since = last.as_ref().map_or(quiet, |last| if is_same { last.since } else { now.wall });
     let is_seen_to_compute = is_known && !is_same && last.is_some_and(|last| last.used.is_some());
-    cx.model.activity.evidence.insert(who, Evidence { quiet, since, at: now.mono, used });
+    cx.model[Activity].evidence.insert(who, Evidence { quiet, since, at: now.mono, used });
     if is_same || is_seen_to_compute {
         let agent = who.agent();
         let title = match who {
-            Who::Child(_) => agents::stands_still(cx, agent, is_same.then_some(since)).then(|| cx.model.activity.title(agent)),
+            Who::Child(_) => agents::stands_still(cx, agent, is_same.then_some(since)).then(|| cx.model[Activity].title(agent)),
             Who::Task(_, task) => agents::task_stands_still(cx, agent, task, since, is_same).map(|task| {
                 let title = task.title.clone();
                 tell(cx, agent, NewsItem::Stalled(StalledNews { task, since }), Voice::Wakes);
@@ -289,7 +289,7 @@ fn looked(cx: &mut Cx<'_>, who: Who, quiet: Wall, used: Option<Used>) {
             }),
         };
         if let Some(title) = title {
-            let its = &cx.model.activity;
+            let its = &cx.model[Activity];
             let (known, doing) = its.agents.get(&agent).zip(its.doing.get(&agent)).map(|(row, doing)| (row.known.clone(), &doing.activity)).expect("it was just looked at");
             // (somebody can have put the clock back)
             let minutes = now.wall.ms().saturating_sub(since.ms()).max(settings::stands_still_after(cx.model).as_millis() as i64) / 60_000;
@@ -301,7 +301,7 @@ fn looked(cx: &mut Cx<'_>, who: Who, quiet: Wall, used: Option<Used>) {
 }
 
 pub(super) fn check(model: &Model) {
-    let its = &model.activity;
+    let its = &model[Activity];
     let runs = |agent: &AgentId| its.agents.get(agent).is_some_and(|row| row.child().is_some());
     // (of an agent whose row this core can't read nobody knows)
     assert!(its.programs.iter().all(|((agent, _), _)| runs(agent) || its.agents.has_unread()), "a task's process is known, and its agent's program is over");

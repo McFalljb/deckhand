@@ -72,7 +72,7 @@ mod tests {
 
     /// It never touches the user's own Trash: a disk that isn't the home's has one of its own.
     #[test]
-    #[ignore = "it needs TMPDIR on a disk of its own, such as a RAM disk"]
+    #[ignore = "needs: TMPDIR on a disk of its own, such as a RAM disk"]
     fn it_says_where_it_put_something() {
         let folder = tempfile::tempdir().unwrap();
         let home = deckhand_os::places::account().unwrap().home;

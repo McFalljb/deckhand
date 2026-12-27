@@ -1,6 +1,6 @@
 //! What is generated is what is sent: everything we write fits the committed schema, everything the schema
 //! describes is read, and JavaScript gives every message back as it was. (That the committed schema is what the
-//! types make is asked in `tests/generated.rs`. So these need no `export`, which doubles the time to build.)
+//! types make is asked in `tests/it/generated.rs`. So these need no `export`, which doubles the time to build.)
 
 use std::{
     collections::{BTreeMap, BTreeSet},

@@ -22,5 +22,6 @@ pub fn usage(_: &See<'_>) -> Option<UsageView> {
 pub fn in_settings(_: &See<'_>, _: &mut SettingsView) {}
 
 stubs! {
+    Usage;
     desk: UsageRefresh UsageSetSources;
 }

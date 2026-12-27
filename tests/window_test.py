@@ -3,6 +3,7 @@
 whatever fails is said (./build.sh test runs it). Run with python3 -B."""
 import contextlib
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -17,12 +18,20 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import window
 
+parity = importlib.import_module("check-parity")  # (who reads the results)
+
 KIT = window.WINDOW / "crates/deckhand-kit"
 # (prints what $FAKE/build has and exits as $FAKE/code says; for the doc tests it says how it was called)
 CARGO = '#!/bin/sh\ncase "$*" in *--doc*) echo "doc tests of $*"; exit 0 ;; esac\ncat "$FAKE/build"\nexit "$(cat "$FAKE/code")"\n'
 
 # (a pull request whose changed files are $CHANGED's; no merge commit: ci-lanes.sh takes $BASE)
 GIT = '#!/bin/sh\ncase "$*" in *HEAD^2*) exit 1 ;; diff*) exec cat "$CHANGED" ;; rev-parse*) exit 0 ;; esac\nexit 9\n'
+
+BUN = """<testsuites name="bun test"><testsuite name="tests/ide.test.ts" file="tests/ide.test.ts">
+<testcase name="alone" classname="" file="tests/ide.test.ts"/>
+<testsuite name="Git" file="tests/ide.test.ts" line="3"><testsuite name="a"><testcase name="&quot;b&quot; &amp; c" classname="a"/></testsuite>
+<testcase name="fails"><failure type="AssertionError"/></testcase><testcase name="later"><skipped/></testcase><testcase name="later"/></testsuite></testsuite></testsuites>
+"""
 
 
 class Window(unittest.TestCase):
@@ -41,7 +50,9 @@ class Window(unittest.TestCase):
             cargo.write_text(CARGO)
             cargo.chmod(0o755)
             env = {**os.environ, "CARGO": str(cargo), "FAKE": fake, "DECKHAND_BUILD_CACHE": "0"}
-            return subprocess.run([sys.executable, "-B", window.__file__, "deckhand-kit"], env=env, capture_output=True, text=True, timeout=60)
+            done = subprocess.run([sys.executable, "-B", window.__file__, "deckhand-kit", "--junit", f"{fake}/junit.xml"], env=env, capture_output=True, text=True, timeout=60)
+            done.ran = parity.results([f"{fake}/junit.xml"]) if Path(fake, "junit.xml").exists() else None
+            return done
 
     def artifact(self, name, path, test=True):
         return {"reason": "compiler-artifact", "executable": path, "profile": {"test": test}, "manifest_path": str(KIT / "Cargo.toml"), "target": {"name": name, "kind": ["test"]}}
@@ -164,6 +175,24 @@ class Window(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         for said in ["deckhand-kit one: FAILED (exit 101)", "why", "deckhand-kit two: ok", "deckhand-kit three: ok", "doc tests of"]:
             self.assertIn(said, done.stdout)
+
+    def test_the_results_say_what_passed_as_the_parity_list_names_it(self):
+        done = self.run_with({
+            "one": "echo 'test a::b ... ok'; echo 'test c - should panic ... ok'; echo 'test d ... FAILED'; echo 'test e ... ignored, needs: x'; echo 'test f ... noise'; echo ok; echo 'test g ... ok: a line of its own'; echo FAILED; exit 101",
+            "two": "echo 'test a::b ... ok'",
+            "twice": "echo 'test h ... ok'; echo 'test h ... ignored'; echo 'test i ... ignored'; echo 'test i ... ok'",
+            "three": "echo 'test cut::off ... ok'; exit 134"})
+        self.assertEqual(done.ran, {"v2:deckhand-kit::one::a::b": True, "v2:deckhand-kit::one::c": True, "v2:deckhand-kit::one::d": False, "v2:deckhand-kit::two::a::b": True, "v2:deckhand-kit::three::cut::off": False})
+
+    def test_a_panels_test_is_named_by_its_file_and_its_groups(self):
+        with tempfile.TemporaryDirectory() as fake:
+            bun = Path(fake, "bun")
+            bun.write_text(f"#!/bin/sh\ncat > \"${{3#--reporter-outfile=}}\" <<'END'\n{BUN}END\nexit 1\n")
+            bun.chmod(0o755)
+            with unittest.mock.patch.dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}"):
+                self.assertEqual(window.panels(f"{fake}/junit.xml"), 1)
+            file = "v2:window/defaults/tests/ide.test.ts"
+            self.assertEqual(parity.results([f"{fake}/junit.xml"]), {f"{file}::alone": True, f"{file}::Git > a > \"b\" & c": True, f"{file}::Git > fails": False})
 
     def test_a_build_that_fails_or_has_no_tests_fails_it(self):
         self.assertEqual(self.run_with({"one": "echo one"}, code=101).returncode, 1)

@@ -4,9 +4,6 @@
 // (tests may read their fixtures; the build without them is checked all the same)
 #![cfg_attr(test, allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::disallowed_types))]
 
-#[cfg(panic = "abort")]
-compile_error!("deckhand-core catches panics, so it can't be built with panic = \"abort\" (the profile `release-cli` is the CLI's)");
-
 #[cfg(all(feature = "sim", not(test), not(debug_assertions)))]
 compile_error!("`sim` is a world made up for tests, and never in a program that is released. An optimized simulator: --profile sim");
 
@@ -21,29 +18,32 @@ pub mod docs;
 pub mod engine;
 pub mod harness;
 pub mod jobs;
-pub mod launch;
 pub mod ledger;
 pub mod library;
 pub mod limits;
 pub mod machines;
 pub mod mail;
 pub mod memory;
-pub mod model;
 pub mod pi;
 pub mod plugins;
-pub mod policy;
 #[cfg(any(test, feature = "sim"))]
 pub mod probe;
 pub mod services;
 pub mod sessions;
-pub mod settings;
 pub mod tabhost;
 mod tables;
-pub mod terminal;
 pub mod toolset;
 pub mod updates;
 pub mod usage;
 pub mod viewer;
-pub mod views;
 pub mod web;
-pub mod workspace;
+
+#[cfg(any(test, feature = "sim"))]
+use deckhand_engine::engine::testing::probe as script;
+pub use deckhand_engine::{HAS_TESTING, model, views};
+pub use deckhand_launch as launch;
+pub use deckhand_policy as policy;
+pub use deckhand_settings as settings;
+pub use deckhand_terminal as terminal;
+pub use deckhand_workspace as workspace;
+pub use tables::ALL;

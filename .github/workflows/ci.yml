@@ -16,6 +16,10 @@ on:
         description: Only the root Rust workspace and its rules (one Mac instead of six), for a lane of the v2 work
         type: boolean
         default: false
+      long:
+        description: Also the tests of the Rust workspace that are too long for every push
+        type: boolean
+        default: true
   schedule: # nightly on main: the window on Linux and Windows too
     - cron: "43 6 * * *"
 
@@ -138,7 +142,15 @@ jobs:
       - uses: ./.github/actions/setup
         with: { odin: "false", cef: "false", crates: "true" }
       - name: Panels, themes, keys and layout (bun test, tsc)
-        run: cd window/defaults && bun test && bun run typecheck
+        run: python3 tests/window.py --panels --junit target/panels-junit.xml && cd window/defaults && bun run typecheck
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-panels
+          path: target/panels-junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Panels are built from the design system
         run: node scripts/check-ui-kit.mjs --self-test && node scripts/check-ui-kit.mjs
       - name: Native screens are built from the design system
@@ -191,6 +203,14 @@ jobs:
       - name: Test (macOS)
         if: runner.os == 'macOS'
         run: python3 tests/window.py --part "$WINDOW_PART"
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        continue-on-error: true
+        with:
+          name: rust-junit-window-${{ strategy.job-index }}
+          path: window/target/junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
       # the test programs: a fifth of what each later run would fetch and unpack
       - name: Leave out of the cache what every run links anew
         if: runner.os == 'macOS' && steps.setup.outputs.cargo-cached != 'true'
@@ -236,7 +256,7 @@ jobs:
       - name: Bun
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
       - name: Format, Clippy, tests, the CLI's own build, and what the programs load
-        run: scripts/check-rust.sh fmt clippy test cli links
+        run: scripts/check-rust.sh fmt clippy test shipped cli links
       # Installed by itself, and then started by the runner's own systemd: the program that was built above
       - name: The core as a systemd user unit
         if: runner.os == 'Linux'
@@ -253,6 +273,36 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+  # Its tests that take minutes each, which `rust` leaves out. Only in a run started by hand, as every branch gets before it is joined
+  rust-long:
+    needs: paths
+    if: github.event_name == 'workflow_dispatch' && inputs.long && needs.paths.outputs.rust == 'true'
+    name: rust (long, ${{ matrix.part }} of 3)
+    # (all of them on one machine take more than forty minutes)
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "false", crates: "true" }
+      - name: The long tests, optimised
+        run: scripts/check-rust.sh long
+        env: { LONG_PART: "${{ matrix.part }}/3" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-long-${{ matrix.part }}
+          path: target/nextest/long/junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
+
   # What holds for both Rust workspaces and is the same on every system: what each program may be built
   # from, licenses and advisories, and the list of what v2 has to do. Compiles next to nothing.
   rust-rules:
@@ -265,6 +315,16 @@ jobs:
         with: { persist-credentials: false }
       - name: Everything v1 does has an answer in v2's list
         run: python3 scripts/check-parity.py && python3 scripts/check-parity.py --self-test
+      - name: Nothing of v1's window is lost (scripts/check-window-rows.py)
+        run: mkdir -p target && python3 scripts/check-window-rows.py --junit target/window-rows-junit.xml && python3 scripts/check-window-rows.py --self-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: rust-junit-window-rows
+          path: target/window-rows-junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
       - uses: ./.github/actions/setup
         with: { odin: "false", cef: "false", crates: "true" }
       - name: What each Rust program is built from; licenses and advisories
@@ -823,7 +883,7 @@ jobs:
   # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
   # (it is skipped), which is why the jobs it needs are listed here too.
   ci-ok:
-    needs: [paths, holder-rev, core-boundary, window-defaults, window, rust, rust-rules, web, pi, formal, unit, unit-checks, linux-core, linux, scenes-build, scenes-main]
+    needs: [paths, holder-rev, core-boundary, window-defaults, window, rust, rust-long, rust-rules, web, pi, formal, unit, unit-checks, linux-core, linux, scenes-build, scenes-main]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

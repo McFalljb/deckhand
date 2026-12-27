@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     engine::Cx,
     ledger::{Came, How, Piece, Stands, undo},
+    probe::Probe,
 };
 
 /// Every kind of part, there and back and there again. Whoever undoes an undo has the change again.
@@ -217,7 +218,8 @@ fn what_somebody_writes_meanwhile_is_never_lost() {
             };
             if undone {
                 runs(&mut desk, &mut user, &format!("change {change}")).unwrap();
-                desk.asks(&mut user, LedgerUndo { what: one(last(&desk)) });
+                let what = one(last(&desk));
+                desk.asks(&mut user, LedgerUndo { what });
                 writes(call);
             } else {
                 // (the last part finds something else, so all before it goes back)
@@ -416,7 +418,7 @@ fn a_later_part_that_never_left_takes_nothing_back() {
     let files = desk.there.0.borrow().files.clone();
     desk.runs(&mut agent, "change /w/one:->1 & /w/two:->mine");
     desk.works("Prepare");
-    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.does(|cx| cx.model[Probe].set("gone", "1"));
     desk.works("Act(");
     assert_eq!(text(&desk, "/w/one"), "1");
     assert!(!desk.is_at_work("Act(") && desk.is_at_work("Back"));
@@ -566,7 +568,7 @@ fn a_place_is_one_changes_at_a_time() {
                     desk.works("Sees");
                 }
                 if other.contains("/w/S/A") && step == "Prepare" {
-                    let its = desk.model().ledger.begun.iter().next_back().map(|(id, _)| *id).unwrap();
+                    let its = desk.model()[Ledger].begun.iter().next_back().map(|(id, _)| *id).unwrap();
                     desk.works(&format!("Prepare({its})"));
                 }
                 assert_eq!(answered(&mut desk, &mut user), Some(Err(ErrorCode::Busy)), "{step} {other}");
@@ -589,7 +591,7 @@ fn a_place_is_one_changes_at_a_time() {
 fn runs_beside(desk: &mut Desk, user: &mut Someone, step: &str) -> Result<(), ErrorCode> {
     let was = text(desk, "/w/b");
     desk.runs(user, &format!("change /w/b:{was}>{was}b"));
-    let id = desk.model().ledger.begun.iter().next_back().map(|(id, _)| *id).unwrap();
+    let id = desk.model()[Ledger].begun.iter().next_back().map(|(id, _)| *id).unwrap();
     desk.works(&format!("Prepare({id})"));
     desk.works(&format!("Act({id},"));
     assert!(desk.is_at_work(step));
@@ -1048,7 +1050,7 @@ fn whoever_may_not_have_it_any_more_gets_nothing() {
     let mut agent = desk.agent(1, Level::Free);
     puts(&desk, "/w/a", "a");
     desk.runs(&mut agent, "change /w/a:a>A");
-    desk.does(|cx| cx.model.probe.set("gone", "1"));
+    desk.does(|cx| cx.model[Probe].set("gone", "1"));
     desk.works("Prepare");
     assert!(!desk.is_at_work("Act"));
     rests(&mut desk);
@@ -1344,7 +1346,7 @@ fn a_choice_is_undone_by_its_command() {
     let mut user = desk.window();
     runs(&mut desk, &mut user, "choose x 1").unwrap();
     runs(&mut desk, &mut user, "choose y 9; choose x 2").unwrap();
-    let value = |desk: &Desk| desk.model().probe.row("x").map(String::from);
+    let value = |desk: &Desk| desk.model()[Probe].row("x").map(String::from);
     let ids: Vec<_> = changes(&desk).into_iter().map(|(id, _)| id).collect();
     assert_eq!(undoes(&mut desk, &mut user, one(ids[0])).unwrap_err(), ErrorCode::Stale, "the same was chosen again since");
     assert_eq!(undoes(&mut desk, &mut user, one(ids[2])).unwrap().undone, [ids[2]]);
@@ -1362,7 +1364,7 @@ fn a_choice_is_undone_by_its_command() {
 fn a_chain_of_undos_lies_over_what_its_first_one_does() {
     let mut desk = Desk::new();
     let mut user = desk.window();
-    let value = |desk: &Desk| desk.model().probe.row("x").map(String::from);
+    let value = |desk: &Desk| desk.model()[Probe].row("x").map(String::from);
     let [first, second] = ["choose x 1", "choose x 2"].map(|script| {
         runs(&mut desk, &mut user, script).unwrap();
         last(&desk)
@@ -1392,7 +1394,7 @@ fn a_choice_and_the_fact_that_it_undid_another_have_one_commit() {
     desk.restart(Ends::Killed);
     let mut user = desk.window();
 
-    assert_eq!(desk.model().probe.row("x"), Some("-"));
+    assert_eq!(desk.model()[Probe].row("x"), Some("-"));
     assert_eq!(row(&mut desk, &mut user, id).state, LedgerState::Reverted);
     assert_eq!(changes(&desk).last().unwrap().1.undoes, Some(id));
 }
@@ -1405,14 +1407,14 @@ fn a_choice_sets_back_only_what_can_go_back_and_is_of_its_kind() {
     desk.does(|cx| {
         let [first, second, third] = [(); 3].map(|()| choose(cx, LedgerKind::Prompt, None));
         let undo = choose(cx, LedgerKind::Prompt, Some(third));
-        assert_eq!(cx.model.ledger.changes.get(&third).unwrap().stands, Stands::Undone { by: Some(undo) });
+        assert_eq!(cx.model[Ledger].changes.get(&third).unwrap().stands, Stands::Undone { by: Some(undo) });
         for (id, what) in [(first, "covered"), (third, "undone"), ("chg_99999".parse().unwrap(), "not there")] {
             let is_refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| choose(cx, LedgerKind::Prompt, Some(id)))).is_err();
             assert!(is_refused, "{what}");
         }
-        assert_eq!(cx.model.ledger.changes.len(), 4);
+        assert_eq!(cx.model[Ledger].changes.len(), 4);
         let other = choose(cx, LedgerKind::Memory, Some(second));
-        let changes = &cx.model.ledger.changes;
+        let changes = &cx.model[Ledger].changes;
         assert_eq!((changes.get(&other).unwrap().undoes, &changes.get(&second).unwrap().stands), (None, &Stands::Done));
     });
 }
@@ -1444,18 +1446,18 @@ fn an_undo_that_waits_writes_over_no_newer_choice() {
         let mut desk = Desk::new();
         let mut user = desk.window();
         let choose = |cx: &mut Cx<'_>, value: &str, back: &str| {
-            cx.model.probe.set("x", value);
+            cx.model[Probe].set("x", value);
             chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script(back))
         };
         desk.does(|cx| _ = choose(cx, "1", "wait; choose x -"));
         let first = last(&desk);
         desk.asks(&mut user, LedgerUndo { what: if is_one { one(first) } else { since(Wall::at(0)) } });
-        assert_eq!(desk.model().probe.row("x"), Some("1"));
+        assert_eq!(desk.model()[Probe].row("x"), Some("1"));
         desk.does(|cx| _ = choose(cx, "2", "choose x 1"));
         let newer = last(&desk);
         desk.runs(&mut user, "end choose");
         rests(&mut desk);
-        assert_eq!(desk.model().probe.row("x"), Some("2"));
+        assert_eq!(desk.model()[Probe].row("x"), Some("2"));
         assert_eq!(changes(&desk).into_iter().map(|(id, row)| (id, row.stands)).collect::<Vec<_>>(), [(first, Stands::Done), (newer, Stands::Done)]);
         let told = desk.hears(&mut user).into_iter().find_map(|message| Some(format!("{message:?}")).filter(|it| it.contains(&format!("Undo {newer} first"))));
         assert!(told.is_some(), "one: {is_one}");
@@ -1507,9 +1509,9 @@ fn an_unreadable_predecessor_cannot_return_above_a_newer_choice() {
     desk.there.0.borrow_mut().store.insert(key, original);
     desk.restart(Ends::Killed);
     let mut user = desk.window();
-    assert_eq!(desk.model().probe.row("x"), Some("2"));
+    assert_eq!(desk.model()[Probe].row("x"), Some("2"));
     assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap_err(), ErrorCode::Stale);
-    assert_eq!(desk.model().probe.row("x"), Some("2"));
+    assert_eq!(desk.model()[Probe].row("x"), Some("2"));
 }
 /// The same the other way round: it undoes what lay over the one that it can't read. Then that one is in effect again, and can be undone.
 #[test]
@@ -1531,7 +1533,7 @@ fn what_an_older_core_undid_lies_over_nothing_any_more() {
     desk.restart(Ends::Killed);
     let mut user = desk.window();
     assert_eq!(undoes(&mut desk, &mut user, one(first)).unwrap().undone, [first]);
-    assert_eq!(desk.model().probe.row("x"), Some("-"));
+    assert_eq!(desk.model()[Probe].row("x"), Some("-"));
 }
 /// Somebody names a file by way of a link, and others change it by its own name until a worker has looked. Of two changes the later one has
 /// the higher number, always: so this one isn't done, though the file says again what it said.
@@ -1554,7 +1556,7 @@ fn whoever_was_overtaken_by_way_of_a_link_looks_again() {
 /// By what each is about, and not each with each. The most that there can be: all in places of their own, all in the same ones, and all of them
 /// lines of one file.
 #[test]
-#[ignore = "it says something only for an optimized build on a quiet machine"]
+#[ignore = "measures: says something only for an optimized build on a quiet machine"]
 fn what_lies_over_what_is_known_in_time() {
     use crate::limits::PARTS_MAX;
     let whole = |at: String| Piece::Whole { at: Place::new(&at).unwrap(), was: Image::Nothing, is: Image::of_text(b"x"), how: How::Moved, from: None, folders: vec![] };
@@ -1567,7 +1569,7 @@ fn what_lies_over_what_is_known_in_time() {
             for n in 0..1_000 {
                 let row = Row { parts: (0..PARTS_MAX).map(|part| piece(n, part)).collect(), ..Row::new(cx, LedgerKind::Memory, "changed") };
                 let id = cx.new_id();
-                cx.model.ledger.changes.insert(id, row);
+                cx.model[Ledger].changes.insert(id, row);
             }
             let began = std::time::Instant::now();
             undo::sets_right(cx);
@@ -1584,18 +1586,18 @@ fn two_waiting_undos_cannot_both_restore_the_same_choice() {
     let mut desk = Desk::new();
     let mut user = desk.window();
     desk.does(|cx| {
-        cx.model.probe.set("x", "1");
+        cx.model[Probe].set("x", "1");
         chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("wait; choose x -"));
     });
     let original = last(&desk);
 
     desk.asks(&mut user, LedgerUndo { what: one(original) });
     desk.asks(&mut user, LedgerUndo { what: one(original) });
-    assert_eq!(desk.model().probe.row("x"), Some("1"));
+    assert_eq!(desk.model()[Probe].row("x"), Some("1"));
     desk.runs(&mut user, "end choose");
     rests(&mut desk);
 
-    assert_eq!(desk.model().probe.row("x"), Some("-"));
+    assert_eq!(desk.model()[Probe].row("x"), Some("-"));
     assert_eq!(changes(&desk).iter().filter(|(_, row)| row.undoes == Some(original)).count(), 1);
 }
 /// The command that undoes a choice waits once more after it has done so. What it did itself doesn't stop it.
@@ -1604,12 +1606,12 @@ fn an_undo_isnt_in_its_own_way() {
     let mut desk = Desk::new();
     let (mut user, mut other) = (desk.window(), desk.agent(1, Level::Free));
     desk.does(|cx| {
-        cx.model.probe.set("x", "1");
+        cx.model[Probe].set("x", "1");
         chosen(cx, LedgerKind::Prompt, Line::new("chosen").unwrap(), Line::new("x").unwrap(), None, |_| probe::a_script("choose x -; wait"));
     });
     let original = last(&desk);
     desk.asks(&mut user, LedgerUndo { what: one(original) });
-    assert_eq!(desk.model().probe.row("x"), Some("-"));
+    assert_eq!(desk.model()[Probe].row("x"), Some("-"));
     assert!(answered(&mut desk, &mut user).is_none());
     desk.runs(&mut other, "end");
     let undone = answered(&mut desk, &mut user).unwrap().unwrap().read::<LedgerUndo>().unwrap().undone;
@@ -1785,7 +1787,8 @@ fn nothing_is_saved_through_a_folder_that_has_become_a_link() {
             files.put("/w/other/a", is);
             if is_undone {
                 runs(&mut desk, &mut user, &format!("change {change}")).unwrap();
-                desk.asks(&mut user, LedgerUndo { what: one(last(&desk)) });
+                let what = one(last(&desk));
+                desk.asks(&mut user, LedgerUndo { what });
             } else {
                 desk.runs(&mut user, &format!("change {change}"));
             }
@@ -2385,7 +2388,7 @@ pub fn what_is_too_large_to_be_kept_isnt_changed() {
         let mut begun = Ok(());
         desk.does(|cx| begun = probe::begin_to_change(cx, change, "live came done or live came WHY"));
         rests(&mut desk);
-        let came = begun.map_or_else(|why| why.code().as_str().to_string(), |()| desk.model().probe.live("came").unwrap().to_string());
+        let came = begun.map_or_else(|why| why.code().as_str().to_string(), |()| desk.model()[Probe].live("came").unwrap().to_string());
         assert_eq!(text(&desk, "/w/a"), if came == "done" { "b" } else { "a" });
         puts(&desk, "/w/a", "a");
         came

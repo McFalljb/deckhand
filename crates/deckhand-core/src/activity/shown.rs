@@ -50,11 +50,11 @@ pub(super) fn itself(who: &Caller) -> Option<AgentId> {
 }
 /// The agent that is in this tab.
 pub fn in_tab(model: &Model, tab: TabId) -> Option<AgentId> {
-    model.activity.agents.iter().find(|(_, row)| row.known.tab == Some(tab)).map(|(agent, _)| *agent)
+    model[Activity].agents.iter().find(|(_, row)| row.known.tab == Some(tab)).map(|(agent, _)| *agent)
 }
 /// Which agent somebody means.
 pub fn find(see: &See<'_>, which: AgentRef) -> Result<AgentId, Refusal> {
-    let its = &see.model.activity;
+    let its = &see.model[Activity];
     let found = match which {
         AgentRef::Agent(agent) => Some(agent),
         AgentRef::Tab(tab) => in_tab(see.model, tab),
@@ -68,7 +68,7 @@ fn is_atlas(its: &Activity, agent: AgentId) -> bool {
 }
 /// What a command is about that is about this agent, for whoever asks. **Every command that names one asks here.**
 pub fn target(see: &See<'_>, agent: AgentId) -> Target {
-    let its = &see.model.activity;
+    let its = &see.model[Activity];
     let Some((row, doing)) = its.agents.get(&agent).zip(its.doing.get(&agent)) else {
         return Target::new(Reach::AllLocal, Is::Agent { started: false, taken_over: true, muted: true, other_account: true, atlas: false });
     };
@@ -85,11 +85,11 @@ pub fn goes_on(see: &See<'_>, agent: AgentId, beside: bool) -> Target {
     Target::new(how_far(see, itself(see.who), agent), is)
 }
 fn is_started_by(see: &See<'_>, agent: AgentId) -> bool {
-    itself(see.who).is_some_and(|own| see.model.activity.parent(agent) == Some(own))
+    itself(see.who).is_some_and(|own| see.model[Activity].parent(agent) == Some(own))
 }
 fn how_far(see: &See<'_>, own: Option<AgentId>, agent: AgentId) -> Reach {
     let Some(own) = own else { return Reach::AllLocal };
-    let session = |agent| see.model.activity.agents.get(&agent).and_then(|row| row.known.session);
+    let session = |agent| see.model[Activity].agents.get(&agent).and_then(|row| row.known.session);
     let is_with = |one: Option<SessionId>, other| one.is_some() && one == other;
     if own == agent || is_with(session(own), session(agent)) {
         return Reach::OwnSession;
@@ -101,7 +101,7 @@ pub(super) fn project_of(model: &Model, agent: AgentId) -> Option<ProjectId> {
 }
 /// Of the caller's harness, on another account. Somebody of whom nobody knows the account sees none.
 fn is_of_another_account(see: &See<'_>, agent: AgentId) -> bool {
-    let its = &see.model.activity;
+    let its = &see.model[Activity];
     let of = |agent| Some((its.doing.get(&agent)?.activity.harness(), its.agents.get(&agent)?.known.account.as_ref().map(|account| &account.folder)));
     let Some(own) = itself(see.who) else { return false };
     match (of(own), of(agent)) {
@@ -116,22 +116,22 @@ pub fn is_shown(see: &See<'_>, agent: AgentId) -> bool {
     if itself(see.who).is_none_or(|own| own == agent) {
         return true;
     }
-    if is_on_another_machine(agent) && see.model.activity.agents.get(&agent).is_none() {
+    if is_on_another_machine(agent) && see.model[Activity].agents.get(&agent).is_none() {
         return may_look(see, Reach::PairedMachines);
     }
     let target = target(see, agent);
     let may = |command| !matches!(decide(see.who.asker(&Given(see.model)), command, &target), Verdict::Refuse(_));
-    may(CommandName::AgentStatus) && (!is_atlas(&see.model.activity, agent) || may(CommandName::AgentSend))
+    may(CommandName::AgentStatus) && (!is_atlas(&see.model[Activity], agent) || may(CommandName::AgentSend))
 }
 
 /// Atlas, and whoever looks isn't told that it is there.
 pub(super) fn is_hidden_atlas(see: &See<'_>, agent: AgentId) -> bool {
-    is_atlas(&see.model.activity, agent) && !is_shown(see, agent)
+    is_atlas(&see.model[Activity], agent) && !is_shown(see, agent)
 }
 
 /// This agent, as one who looks.
 pub(super) fn as_reader(model: &Model, agent: AgentId) -> Option<Caller> {
-    model.activity.doing.get(&agent).map(|doing| Caller::Agent { agent, role: doing.activity.role() })
+    model[Activity].doing.get(&agent).map(|doing| Caller::Agent { agent, role: doing.activity.role() })
 }
 /// Whether an agent is shown this one that it started, or another. (It is asked each time: one that is on another account now can be
 /// on the same one again.)
@@ -155,12 +155,12 @@ pub(super) fn is_told_all(see: &See<'_>) -> bool {
     !matches!(see.who, Caller::Plugin { .. })
 }
 pub fn agents(see: &See<'_>) -> Option<Table<AgentId, AgentRow>> {
-    let shown = see.model.activity.agents.iter().map(|(agent, _)| *agent).filter(|agent| is_shown(see, *agent));
+    let shown = see.model[Activity].agents.iter().map(|(agent, _)| *agent).filter(|agent| is_shown(see, *agent));
     Some(Table(shown.filter_map(|agent| Some((agent, row(see, agent, false)?))).collect()))
 }
 /// `whole`: with all that its tasks gave.
 fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
-    let its = &see.model.activity;
+    let its = &see.model[Activity];
     let (row, doing) = its.agents.get(&agent).zip(its.doing.get(&agent))?;
     let Known { tab, session, placement, account, folder, title } = &row.known;
     let activity = &doing.activity;
@@ -193,7 +193,7 @@ fn row(see: &See<'_>, agent: AgentId, whole: bool) -> Option<AgentRow> {
 /// All that runs for it, and what ended last: what its harness started, and the agents that are to give it a result. `whole`: with all
 /// that each gave, and with those, too, that ended so long ago that only a piece of news names them which it was given.
 pub(super) fn works(see: &See<'_>, agent: AgentId, whole: bool) -> Vec<TaskRow> {
-    let its = &see.model.activity;
+    let its = &see.model[Activity];
     let gave = |task: &TaskRow| {
         let all = its.gave(agent, task.task).filter(|_| is_told_all(see))?;
         Some(if whole { all.text() } else { shortened(all.as_str(), SHOWN_CHARS_MAX, "agent.status has all of it") })
@@ -239,7 +239,7 @@ pub fn event_for(see: &See<'_>, what: &mut Happened) {
     }
 }
 
-impl Handle for AgentStatus {
+impl Handle<Activity> for AgentStatus {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         find(&cx.see(), self.agent).map(|agent| target(&cx.see(), agent))
     }
@@ -249,11 +249,11 @@ impl Handle for AgentStatus {
         if self.tail.is_some_and(|tail| tail > 0) {
             return Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't read the conversation of an agent yet. Ask without `tail`."));
         }
-        let result = see.all(cx.model.activity.result(agent).filter(|_| is_told_all(&see)));
+        let result = see.all(cx.model[Activity].result(agent).filter(|_| is_told_all(&see)));
         Ok(AgentStatusReply { agent: row(&see, agent, true).ok_or_else(no_such_agent)?, result, tail: None }.into())
     }
 }
-impl Handle for AgentList {
+impl Handle<Activity> for AgentList {
     /// Of each agent it is asked besides whether the caller may see it. So without a project this is about nothing far.
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let own = itself(cx.caller).and_then(|own| project_of(cx.model, own));
@@ -264,7 +264,7 @@ impl Handle for AgentList {
         let see = cx.see();
         // (somebody who asks for the others isn't one of them)
         let is_asked_for = |agent: &AgentId| itself(see.who) != Some(*agent) && self.project.is_none_or(|project| project_of(see.model, *agent) == Some(project));
-        let agents = see.model.activity.agents.iter().map(|(agent, _)| *agent).filter(|agent| is_asked_for(agent) && is_shown(&see, *agent));
+        let agents = see.model[Activity].agents.iter().map(|(agent, _)| *agent).filter(|agent| is_asked_for(agent) && is_shown(&see, *agent));
         let agents = agents.filter_map(|agent| row(&see, agent, false)).collect();
         let level = itself(see.who).and_then(|own| policy::rights_of(see.model, &own)).map(|rights| rights.level());
         Ok(AgentListReply { agents, watching: itself(see.who).map(|own| watch::watched_by(&see, own)), level }.into())

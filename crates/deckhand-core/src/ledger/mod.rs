@@ -360,7 +360,7 @@ impl Domain for Ledger {
         change::start(cx);
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        model.ledger.due.iter().map(|(_, at)| *at).min()
+        model[Ledger].due.iter().map(|(_, at)| *at).min()
     }
     fn due(cx: &mut Cx<'_>) {
         change::due(cx);
@@ -374,28 +374,28 @@ impl Domain for Ledger {
 
 /// Whether this change is remembered, undone or not.
 pub fn is_there(model: &Model, change: ChangeId) -> bool {
-    model.ledger.changes.find(&change).is_some()
+    model[Ledger].changes.find(&change).is_some()
 }
 /// Whether something that is only in the store can go back by this change now, for `who`: else why not. For its own command, that somebody
 /// can send without an undo.
 pub fn can_go_back(model: &Model, who: &Caller, change: ChangeId) -> Result<(), Refusal> {
-    let is_heard = model.ledger.changes.get(&change).is_some_and(|row| hears_of(model, who, row));
+    let is_heard = model[Ledger].changes.get(&change).is_some_and(|row| hears_of(model, who, row));
     if is_heard { undo::why_not(model, change).map_or(Ok(()), Err) } else { Err(unknown(change)) }
 }
 /// How many changes of this kind agents and programs have made since then. What was undone counts, and an undo doesn't.
 pub fn made_since(model: &Model, kind: LedgerKind, since: Wall) -> usize {
     let is_one = |row: &Row| row.kind == kind && row.at >= since && row.undoes.is_none() && row.by.as_ref().is_some_and(|by| !by.is_user());
-    model.ledger.changes.iter().filter(|(_, row)| is_one(row)).count()
+    model[Ledger].changes.iter().filter(|(_, row)| is_one(row)).count()
 }
 /// Whose notes were changed, and when, is for the user and Atlas. Everybody else hears of what they did themselves, and of the others what
 /// they hear of a change that isn't there. As long as agents have no memory, that is so for all of them, and all changes.
 fn hears_of(model: &Model, who: &Caller, row: &Row) -> bool {
     let is_atlas = matches!(who, Caller::Agent { agent, role: AgentRole::Atlas } if agent.machine.is_none());
-    row.kind != LedgerKind::Memory || who.is_user() || model.ledger.notes_are_heard.get(&()).is_some() && (is_atlas || row.by.as_ref() == Some(who))
+    row.kind != LedgerKind::Memory || who.is_user() || model[Ledger].notes_are_heard.get(&()).is_some() && (is_atlas || row.by.as_ref() == Some(who))
 }
 /// Whether agents hear of changes of notes: `memory` says so when it starts, and whenever that changes. Until then they don't.
 pub fn notes_are_heard(cx: &mut Cx<'_>, yes: bool) {
-    let told = &mut cx.model.ledger.notes_are_heard;
+    let told = &mut cx.model[Ledger].notes_are_heard;
     _ = if yes { told.insert((), ()) } else { told.remove(&()) };
 }
 
@@ -403,5 +403,6 @@ pub fn notes_are_heard(cx: &mut Cx<'_>, yes: bool) {
 pub fn in_attention(_: &See<'_>, _: &mut AttentionView) {}
 
 stubs! {
+    Ledger;
     library: ProposalList ProposalApprove ProposalDismiss ProposalRejected ProposalRestore GrantCreate GrantList GrantPause GrantResume GrantRevoke GrantNarrow;
 }

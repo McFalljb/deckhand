@@ -3,7 +3,8 @@
 # takes a subcommand from $CARGO_HOME/bin before PATH, so an old `cargo clippy` there would run unseen.
 # The versions are those of rust-toolchain.toml and devbox.json.
 #
-#   scripts/check-rust.sh [STEP...]   fmt clippy test deny cli links boundary (default: all of them)
+#   scripts/check-rust.sh [STEP...]   fmt clippy test shipped deny cli links boundary (default: all of them)
+#   scripts/check-rust.sh long        the tests that are left out of `test` because they are long, optimised
 #
 # Without the pinned Rust on PATH it runs itself through devbox.
 set -euo pipefail
@@ -25,7 +26,7 @@ tool() { is "$1 $(sed -n "s/^ *\"$1@\([^\"]*\)\".*/\1/p" devbox.json)" cargo "${
 
 is "rustc $rust" rustc --version
 is "channel = \"$rust\"" grep '^channel' window/rust-toolchain.toml
-for step in "${@:-fmt clippy test deny cli links boundary}"; do
+for step in "${@:-fmt clippy test shipped deny cli links boundary}"; do
   for step in $step; do
     case "$step" in
       fmt) cargo fmt --all --check ;;
@@ -38,6 +39,20 @@ for step in "${@:-fmt clippy test deny cli links boundary}"; do
         # which tells them that it isn't an old one; `links` would build these anyway)
         cargo build --locked --workspace --all-features --bins
         cargo nextest run --locked --workspace --all-features ;;
+      long) # `#[ignore = "the same for long: …"]`, and what the lifecycle's own list calls so. Optimised, with the assertions
+        tool cargo-nextest
+        { read -r packages; read -r others; } < <(python3 -I scripts/check-rust-lessons.py --long) || true
+        [ -n "${others:-}" ] || { echo "check-rust: long: no list of the tests" >&2; exit 1; }
+        # (what some of them start: see `test`)
+        # shellcheck disable=SC2086
+        cargo build --locked --profile sim --all-features --bins $packages -p deckhand-holder -p deckhand-sim
+        cargo build --locked --profile sim --all-features -p deckhand-client --examples
+        # shellcheck disable=SC2086
+        cargo nextest run --locked --cargo-profile sim --profile long --all-features $packages --run-ignored only \
+          ${LONG_PART:+--partition "count:$LONG_PART"} -E "not ($others)" ;;
+      shipped) # `clippy` and `test` have every feature on, so the made-up world of the tests too (`sim`, `testing`). This is the
+        # only step that builds the core as it is released, without it
+        cargo check --locked -p deckhand-serve --lib --bins ;;
       deny)
         tool cargo-deny
         cargo deny --locked --all-features check ;;

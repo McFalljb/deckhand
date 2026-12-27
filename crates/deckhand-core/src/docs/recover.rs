@@ -14,7 +14,7 @@
 use std::{collections::BTreeSet, ffi::OsStr, time::Duration};
 
 use super::{
-    Doc,
+    Doc, Docs,
     change::{Author, How, may_write, take},
     disk::{self, NOTHING, Read, has, hash_of},
     gone_since,
@@ -101,7 +101,7 @@ fn read(files: &mut dyn Files, at: &Place) -> Result<(Head, Vec<u8>), Refusal> {
 }
 /// Asked at the start, and again when a document is opened if it failed.
 pub fn scan(cx: &mut Cx<'_>) {
-    if cx.model.docs.is_scanned.is_empty() {
+    if cx.model[Docs].is_scanned.is_empty() {
         let _ = cx.begin(on::work(Scans(journal::folder(cx.model))), Scanned);
     }
 }
@@ -113,11 +113,11 @@ impl Step for Scanned {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
         if let Ok(found) = came {
-            cx.model.docs.is_scanned.insert((), ());
+            cx.model[Docs].is_scanned.insert((), ());
             for (name, copy) in found {
                 // (what this core has made meanwhile it knows itself)
-                if cx.model.docs.copies.get(&name).is_none() {
-                    cx.model.docs.copies.insert(name.clone(), copy);
+                if cx.model[Docs].copies.get(&name).is_none() {
+                    cx.model[Docs].copies.insert(name.clone(), copy);
                     looks(cx, &name);
                 }
             }
@@ -127,10 +127,10 @@ impl Step for Scanned {
 }
 /// It is shown as soon as somebody has looked at its file.
 pub fn looks(cx: &mut Cx<'_>, name: &str) {
-    let Some(copy) = cx.model.docs.copies.get(&name.to_owned()).filter(|copy| copy.why == Why::Offered(None)) else { return };
+    let Some(copy) = cx.model[Docs].copies.get(&name.to_owned()).filter(|copy| copy.why == Why::Offered(None)) else { return };
     let look = LooksBeside { place: copy.head.path.clone(), base: copy.head.base.clone(), hash: copy.head.hash };
     if cx.begin(on::work(look), Looks(name.to_owned())).is_err() {
-        cx.model.docs.copies.change(&name.to_owned()).expect("just seen").why = Why::Offered(Some(DiskState::Changed));
+        cx.model[Docs].copies.change(&name.to_owned()).expect("just seen").why = Why::Offered(Some(DiskState::Changed));
     }
 }
 
@@ -184,8 +184,8 @@ pub fn left(files: &mut dyn Files, opened: &Opened, hash: Option<Sha256>) -> Opt
 }
 /// These are beside this file now, and no others.
 pub fn found(cx: &mut Cx<'_>, (real, left): Beside) {
-    cx.model.docs.copies.remove_each(|_, copy| copy.why == Why::Beside && copy.head.path == real);
-    left.into_iter().for_each(|(name, copy)| _ = cx.model.docs.copies.insert(name, copy));
+    cx.model[Docs].copies.remove_each(|_, copy| copy.why == Why::Beside && copy.head.path == real);
+    left.into_iter().for_each(|(name, copy)| _ = cx.model[Docs].copies.insert(name, copy));
 }
 /// A save has just put something there.
 pub fn looks_beside(cx: &mut Cx<'_>, place: &Place) {
@@ -203,7 +203,7 @@ impl Step for Looks {
         let (its, has_folder, beside) = came.unwrap_or((Some(DiskState::Changed), false, None));
         beside.into_iter().for_each(|beside| found(cx, beside));
         let now = cx.now().wall.ms();
-        if let Some(copy) = cx.model.docs.copies.change(&self.0).filter(|copy| copy.why == Why::Offered(None)) {
+        if let Some(copy) = cx.model[Docs].copies.change(&self.0).filter(|copy| copy.why == Why::Offered(None)) {
             let is_forgotten = its == Some(DiskState::Missing) && has_folder && now - copy.head.at.ms() > COPY_WAIT.as_millis() as i64;
             copy.why = if its.is_none() || is_forgotten { Why::Goes } else { Why::Offered(its) };
         }
@@ -223,7 +223,7 @@ impl Copy {
     }
 }
 pub fn recoverable(see: &See<'_>) -> Option<Table<String, RecoverableRow>> {
-    see.model.docs.is_scanned.get(&())?;
+    see.model[Docs].is_scanned.get(&())?;
     let row = |(name, copy): (&String, &Copy)| {
         let (its, head) = (copy.its()?, &copy.head);
         // (whoever may not read it doesn't hear of it)
@@ -234,11 +234,11 @@ pub fn recoverable(see: &See<'_>) -> Option<Table<String, RecoverableRow>> {
             RecoverableRow { path: see.file(&head.path), rev: head.rev, at: head.at, bytes: Count::new(copy.bytes)?, diverged: its == DiskState::Changed, missing: its == DiskState::Missing, drawn };
         Some((name.clone(), row))
     };
-    Some(Table(see.model.docs.copies.iter().filter_map(row).collect()))
+    Some(Table(see.model[Docs].copies.iter().filter_map(row).collect()))
 }
 /// One that this caller may read. (whether there is another one, nobody is told)
 fn copy<'a>(cx: &'a Cx<'_>, name: &str) -> Result<&'a Copy, Refusal> {
-    let copy = cx.model.docs.copies.get(&name.to_owned()).filter(|copy| copy.its().is_some() && copy.reach(cx.model, cx.caller, For::Read).is_ok());
+    let copy = cx.model[Docs].copies.get(&name.to_owned()).filter(|copy| copy.its().is_some() && copy.reach(cx.model, cx.caller, For::Read).is_ok());
     copy.ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no such copy any more."))
 }
 /// The newest one of a document's file that this caller may read.
@@ -246,7 +246,7 @@ pub fn newest(cx: &Cx<'_>, doc: &Doc) -> Result<Copy, Refusal> {
     let is_its = |copy: &&Copy| {
         copy.its().is_some() && (copy.head.path == doc.place || copy.head.opened.as_ref().is_some_and(|it| it.real == doc.opened.real)) && copy.reach(cx.model, cx.caller, For::Read).is_ok()
     };
-    let newest = cx.model.docs.copies.iter().map(|(_, copy)| copy).filter(is_its).max_by_key(|copy| copy.head.at);
+    let newest = cx.model[Docs].copies.iter().map(|(_, copy)| copy).filter(is_its).max_by_key(|copy| copy.head.at);
     newest.cloned().ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no copy of this file."))
 }
 
@@ -308,7 +308,7 @@ impl Step for Discarded {
     type Reply = DocRecoverReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<DocRecoverReply> {
         came?;
-        cx.model.docs.copies.remove(&self.0);
+        cx.model[Docs].copies.remove(&self.0);
         Ok(nothing().into())
     }
 }
@@ -316,7 +316,7 @@ fn nothing() -> DocRecoverReply {
     DocRecoverReply { doc: None, text: None, disk: None, diverged: None, missing: None }
 }
 
-impl Handle for DocRecover {
+impl Handle<Docs> for DocRecover {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         let is_begun = cx.has_begun();
         let what = if self.action == RecoverAction::Compare { For::Read } else { For::Write };
@@ -332,7 +332,7 @@ impl Handle for DocRecover {
             if copy.why == Why::Beside {
                 return cx.wait(on::work(Discards(copy.item().expect("it is there").clone())), Discarded(self.copy));
             }
-            cx.model.docs.copies.change(&self.copy).expect("just seen").why = Why::Goes;
+            cx.model[Docs].copies.change(&self.copy).expect("just seen").why = Why::Goes;
             return Ok(nothing().into());
         }
         let bounds = bounds(cx.model, cx.caller, &copy.head.path, For::Read)?;
@@ -361,34 +361,34 @@ impl Step for Recovers {
         let name = cx.see().named(&head.path);
         let file = file.ok_or_else(|| Refusal::new(ErrorCode::NotFound, format!("{name} isn't there any more. Compare, and save the text somewhere else.")))??;
         let text = text_of(text)?;
-        let id = match cx.model.docs.which(&file) {
-            Some(id) if cx.model.docs.doc(id)?.settled >= self.began => return self.of.run(cx),
+        let id = match cx.model[Docs].which(&file) {
+            Some(id) if cx.model[Docs].doc(id)?.settled >= self.began => return self.of.run(cx),
             Some(id) => {
                 disk::sees(cx, id, Some(file));
                 id
             }
             None => open::opens(cx, file),
         };
-        let doc = cx.model.docs.doc(id)?;
+        let doc = cx.model[Docs].doc(id)?;
         if doc.is_unsaved() || doc.saving.is_some() {
             return Err(Refusal::new(ErrorCode::UnsavedChanges, format!("{name} is open with changes that aren't saved. Compare first.")));
         }
         may_write(cx, id)?;
-        let edits = cx.model.docs.doc(id)?.text.to(&text);
+        let edits = cx.model[Docs].doc(id)?.text.to(&text);
         if !edits.is_empty() {
             take(cx, id, Author::of(cx), edits, How::Another { is_in_file: false })?;
-            cx.model.docs.open.change(&id).expect("just seen").disk = head.base;
+            cx.model[Docs].open.change(&id).expect("just seen").disk = head.base;
         }
         if why != Why::Beside {
             // (its document has it from now on, until the drive has the next one)
-            let rev = cx.model.docs.doc(id)?.rev;
-            let copy = cx.model.docs.copies.change(&self.of.copy).expect("just seen");
+            let rev = cx.model[Docs].doc(id)?.rev;
+            let copy = cx.model[Docs].copies.change(&self.of.copy).expect("just seen");
             (copy.why, copy.head.rev) = (Why::Of(id), rev);
         }
         journal::changed(cx, id);
         open::close_if_done(cx, id);
-        let diverged = cx.model.docs.doc(id).is_ok_and(|doc| doc.state() != DiskState::Same);
-        let doc = cx.model.docs.doc(id).is_ok().then_some(id);
+        let diverged = cx.model[Docs].doc(id).is_ok_and(|doc| doc.state() != DiskState::Same);
+        let doc = cx.model[Docs].doc(id).is_ok().then_some(id);
         Ok(DocRecoverReply { doc, diverged: Some(diverged), missing: Some(false), ..nothing() }.into())
     }
 }

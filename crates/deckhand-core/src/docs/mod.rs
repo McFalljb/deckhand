@@ -43,7 +43,7 @@ use deckhand_syntax::Language;
 
 use crate::{
     engine::{
-        Cx, Now, UnitNo, Warning,
+        Cx, Now, UnitNo, Warning, above,
         command::stubs,
         io::{LinkId, files::SignIn},
         links,
@@ -83,20 +83,23 @@ pub enum News {
     /// A save is over: which revision its file has now, or why it has something else.
     Saved { doc: DocId, rev: Result<Count, Refusal> },
 }
+/// What it does for the engine.
+pub const FOR_ENGINE: above::Texts = above::Texts { unsaved: |model| model[Docs].unsaved().collect(), decided };
 impl Domain for Docs {
     fn start(cx: &mut Cx<'_>) {
         recover::scan(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
-        match news {
-            model::News::Links(links::News::Went(link)) => open::went(cx, *link),
-            model::News::Workspace(workspace::News::OnDisk(folders)) => disk::heard(cx, folders),
-            _ => {}
+        if let Some(links::News::Went(link)) = news.of() {
+            open::went(cx, *link);
+        }
+        if let Some(workspace::News::OnDisk(folders)) = news.of() {
+            disk::heard(cx, folders);
         }
     }
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        let left = model.docs.open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT));
-        left.into_iter().chain(journal::next(model)).chain(disk::next(&model.docs)).min()
+        let left = model[Docs].open.iter().filter(|(_, doc)| !doc.is_unsaved()).filter_map(|(_, doc)| doc.left).min().map(|left| left.after(CLIENT_WAIT));
+        left.into_iter().chain(journal::next(model)).chain(disk::next(&model[Docs])).min()
     }
     /// What is neither in its file nor on the drive is nowhere else.
     fn keeps_awake(model: &Model, _: Now) -> bool {
@@ -108,7 +111,7 @@ impl Domain for Docs {
         disk::due(cx);
     }
     fn check(model: &Model) {
-        model.docs.check();
+        model[Docs].check();
         journal::check(model);
     }
 }
@@ -300,7 +303,7 @@ fn target(reached: Reached) -> Target {
     Target::new(reached.at, Is::Thing { started: false, taken_over: false })
 }
 fn about(cx: &Cx<'_>, id: DocId, what: For) -> Result<Target, Refusal> {
-    cx.model.docs.doc(id)?.reach(cx.model, cx.caller, what).map(target)
+    cx.model[Docs].doc(id)?.reach(cx.model, cx.caller, what).map(target)
 }
 /// For what a command was about that has begun: this is asked again after each wait, and by then it can have gone by itself.
 fn gone_since() -> Target {
@@ -315,7 +318,7 @@ fn is_readonly(see: &See<'_>, doc: &Doc) -> bool {
 
 /// What was decided about a document's unsaved text. Only for the very text they saw, and only by whoever `may_decide`.
 pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate, Refusal> {
-    let doc = cx.model.docs.doc(id)?;
+    let doc = cx.model[Docs].doc(id)?;
     let then = by.iter().find(|it| it.doc == id && it.rev == doc.rev).map(|it| it.then);
     may_decide(cx, id, then)?;
     then.ok_or_else(|| Refusal::new(ErrorCode::UnsavedChanges, format!("{} has changes that aren't saved.", cx.see().named(&doc.place))))
@@ -324,7 +327,7 @@ pub fn decided(cx: &Cx<'_>, id: DocId, by: &[DocDecision]) -> Result<UnsavedFate
 /// and to throw it away is to change the text, so they have to be somebody who may. And only the user throws away what somebody else
 /// wrote. **Whoever sits here can always give up what is open here,** whatever has become of its project: else nothing would close it.
 fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), Refusal> {
-    let doc = cx.model.docs.doc(id)?;
+    let doc = cx.model[Docs].doc(id)?;
     let is_here = *cx.caller == Caller::UserHere {};
     if !is_here {
         about(cx, id, For::Read)?;
@@ -335,7 +338,7 @@ fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), R
     // (a link is another client each time, and an agent is still the same one. All scripts have one name)
     let run = matches!(cx.caller, Caller::Script {}).then(|| Author::of(cx).by);
     let is_theirs = |batch: &Batch| batch.caller == *cx.caller && run.is_none_or(|run| batch.by == run);
-    let wrote_all = |saved: Count| saved >= doc.oldest && cx.model.docs.since(id, saved).iter().all(|(_, batch)| is_theirs(batch));
+    let wrote_all = |saved: Count| saved >= doc.oldest && cx.model[Docs].since(id, saved).iter().all(|(_, batch)| is_theirs(batch));
     if then != Some(UnsavedFate::Discard) || cx.caller.is_user() || doc.saved.is_some_and(wrote_all) {
         return Ok(());
     }
@@ -346,7 +349,7 @@ fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), R
 pub struct InFolders;
 impl workspace::Above for InFolders {
     fn unsaved_in(&self, cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
-        let docs = cx.model.docs.open.iter().filter(|(_, doc)| doc.is_unsaved() && folder.way_to(&doc.place).is_some());
+        let docs = cx.model[Docs].open.iter().filter(|(_, doc)| doc.is_unsaved() && folder.way_to(&doc.place).is_some());
         let warning = |(id, doc): (&DocId, &Doc)| Warning::new(&(id, doc.rev), format!("{} has changes that aren't saved.", cx.see().named(&doc.place)));
         Warning::all(docs.map(warning))
     }
@@ -375,7 +378,7 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
             disk: doc.state(),
             line_end: doc.line_end,
             readonly,
-            tabs: see.model.docs.tabs(*id).collect(),
+            tabs: see.model[Docs].tabs(*id).collect(),
             recovery: if readonly && !doc.is_unsaved() { Recovery::ReadOnly } else { doc.recovery(see.model) },
             saved: doc.saved,
             language: language(doc),
@@ -383,9 +386,10 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
         };
         Some((*id, row))
     };
-    Some(Table(see.model.docs.open.iter().filter_map(row).collect()))
+    Some(Table(see.model[Docs].open.iter().filter_map(row).collect()))
 }
 
 stubs! {
+    Docs;
     files: DocImage;
 }

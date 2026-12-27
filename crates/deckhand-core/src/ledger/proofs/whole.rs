@@ -357,7 +357,7 @@ fn whatever_breaks_a_change_is_whole_or_not_there() {
     assert!(breaks_everywhere(2, 4) > 1000);
 }
 #[test]
-#[ignore = "about a minute: before a report"]
+#[ignore = "the same for long: about a minute, before a report"]
 fn whatever_breaks_a_change_is_whole_or_not_there_for_long() {
     println!("{} runs with something that breaks", breaks_everywhere(3, 1));
 }
@@ -470,7 +470,7 @@ fn watches(files: &Disk, there: &There, before: &Rc<Texts>, seen: &Rc<Cell<usize
 /// The same on this machine's disk: the core is killed before each change of it that an act makes. (A file that takes another's place is
 /// one such change. What a kill in the middle of that does, `deckhand_files::save` shows.)
 #[test]
-#[cfg_attr(target_os = "macos", ignore = "on a RAM disk: before a report")]
+#[cfg_attr(target_os = "macos", ignore = "needs: a RAM disk, before a report")]
 fn a_killed_core_leaves_whole_changes_on_this_machines_disk() {
     let all: Vec<_> = all_runs(&Does::ALL, 2).into_iter().filter(|run| *run.last().unwrap() != Does::Edit).collect();
     let count = each(&all, |run| {

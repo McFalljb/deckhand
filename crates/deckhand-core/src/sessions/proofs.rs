@@ -76,7 +76,7 @@ fn text(panes: &SessionPanes) -> String {
     [Some(&panes.main), panes.files.as_ref()].into_iter().flatten().map(side).collect::<Vec<_>>().join(" / ")
 }
 fn pane_of(desk: &Desk, id: u64) -> PaneId {
-    let sessions = &desk.model().sessions;
+    let sessions = &desk.model()[Sessions];
     sessions.layout(sessions.tab(tab(id)).unwrap().session).unwrap().pane_of(tab(id)).unwrap()
 }
 /// What of sessions and tabs is stored by this: the tables, one for each row.

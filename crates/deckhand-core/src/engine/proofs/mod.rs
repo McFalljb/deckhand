@@ -1,85 +1,47 @@
-//! The engine's own promises, from frame to frame. What a real domain does with it is proved beside that domain.
+//! What the engine and several domains promise together, from frame to frame. (The engine's own proofs are in its package.)
 
-mod disk;
-mod ends;
 mod git;
 mod holder;
-mod life;
 mod limits;
-mod links;
-mod order;
 mod promises;
-mod questions;
 mod rests;
+mod rights;
 mod store;
 mod told;
-mod turn;
-mod views;
-mod waits;
+mod turns;
 
 use std::time::Duration;
 
 use deckhand_protocol::{
+    caller::Caller,
     command::{
-        CommandName,
-        desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestCancel, RequestOutcome, RequestOutcomeReply},
+        Command, CommandName,
+        desk::{ConfirmAccept, ConfirmCancel, NoticeKind, RequestOutcome, RequestOutcomeReply},
     },
+    error::{ErrorCode, Refusal},
+    id::{AskId, RequestId, StoreEpoch},
+    message::{Call, ClientMessage, CoreMessage, EventsSubscribe, Final, Finally, Happened, Request, ResultMessage, Said, Tick, write},
+    number::Count,
     policy::{Level, Reach},
-    text::Secret,
-    view::ViewName,
+    text::{Line, Secret},
+    version::PROTOCOL,
+    view::{ViewName, ViewRev},
 };
-
-use crate::probe::{self, a_script};
 
 use super::{
-    testing::{Heard::*, *},
+    ends::Ending,
+    io::{Effect, Mark, Peer},
+    testing::{
+        Heard::*,
+        inside::{an_agent, full, outcome, row},
+        *,
+    },
+    tokens::Token,
     *,
 };
-
-fn row(desk: &Desk, key: &str) -> Option<String> {
-    desk.core.model.probe.row(key).map(String::from)
-}
-fn unread(client: &Someone) -> u64 {
-    client.views.views().notifications.as_ref().unwrap().unread.get()
-}
-/// The number with which its title begins.
-fn newest(client: &Someone) -> usize {
-    client.views.views().notifications.as_ref().unwrap().rows[0].title.as_str().split(' ').next().unwrap().parse().unwrap()
-}
-fn accept(desk: &mut Desk, client: &mut Someone, asks: Heard) {
-    let Asks(ask, _, Some(token)) = asks else { panic!("{asks:?} isn't a question for them") };
-    desk.asks(client, ConfirmAccept { ask, token });
-}
-fn outcome(desk: &mut Desk, client: &mut Someone, of: RequestId) -> &'static str {
-    desk.asks(client, RequestOutcome { request: of });
-    let said = desk.hears(client).pop().unwrap();
-    let CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) = said else { panic!("{said:?}") };
-    match answer.read::<RequestOutcome>().unwrap() {
-        RequestOutcomeReply::Running(_) => "running",
-        RequestOutcomeReply::Done(_) => "done",
-        RequestOutcomeReply::Refused(_) => "refused",
-        RequestOutcomeReply::NotRun(_) => "not run",
-        RequestOutcomeReply::Unknown(_) => "unknown",
-    }
-}
-fn full() -> Refusal {
-    Refusal::new(ErrorCode::DiskFull, "The disk is full.")
-}
-/// What breaks here is meant to, and nobody has to read of it.
-fn silently<R>(what: impl FnOnce() -> R) -> std::thread::Result<R> {
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(what));
-    std::panic::set_hook(hook);
-    done
-}
-/// Runs a script that a mistake is in. Whether the core has ended, and the request's id.
-fn quietly(desk: &mut Desk, client: &Someone, script: &str) -> (bool, RequestId) {
-    let id = RequestId { epoch: client.epoch, client: client.run, seq: (900 + script.len() as u64).into() };
-    let bytes = write(&ClientMessage::Command(Request { id, command: a_script(script) }));
-    let ran = silently(|| desk.core.turn(Event::Said { link: client.link, bytes })).unwrap();
-    (ran.is_err(), id)
-}
-fn an_agent() -> Caller {
-    Caller::Agent { agent: "agt_1".parse().unwrap(), role: deckhand_protocol::caller::AgentRole::TabAgent }
-}
+use crate::{
+    limits::REST,
+    model::place::Place,
+    probe::{self, Probe, a_script},
+    views::See,
+};

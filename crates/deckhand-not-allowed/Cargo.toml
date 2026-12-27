@@ -1,0 +1,21 @@
+[package]
+name = "deckhand-not-allowed"
+description = "What mustn't compile against the core. A package of its own, so that the core's own tests don't build it a second time, as a library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+test = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+deckhand-core.workspace = true
+deckhand-files.workspace = true
+deckhand-holder-wire.workspace = true
+trybuild.workspace = true

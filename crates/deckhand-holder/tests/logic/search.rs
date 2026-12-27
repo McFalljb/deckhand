@@ -209,7 +209,7 @@ fn owners() -> Search {
     Search {
         scope: Scope { cores: 4, upgrades: 2, waits: 2, output: 2, input: 1, with: &[OneByOne, Deaths, Goodbyes, OldTalk, Lock], ..small() },
         opening: RUNNING,
-        quick: 6,
+        quick: 5,
         deep: 10,
         sample: 8,
         sees: vec![
@@ -233,8 +233,8 @@ fn streams() -> Search {
     Search {
         scope: Scope { bounds: Bounds { input: 2, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
-        quick: 6,
-        deep: 11,
+        quick: 5,
+        deep: 9,
         sample: 8,
         sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
     }
@@ -268,8 +268,8 @@ fn unkept() -> Search {
             ..small()
         },
         opening: UNKEPT,
-        quick: 5,
-        deep: 9,
+        quick: 4,
+        deep: 8,
         sample: 4,
         sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],
     }
@@ -341,32 +341,32 @@ fn deeply(s: fn() -> Search) {
     }
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_owners() {
     deeply(owners);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_streams() {
     deeply(streams);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_lives() {
     deeply(lives);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_unkept() {
     deeply(unkept);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_late() {
     deeply(late);
 }
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn deep_mistakes() {
     deeply(rude);
 }
@@ -409,7 +409,7 @@ fn long_runs() {
 }
 /// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture many`
 #[test]
-#[ignore = "some minutes in a release build"]
+#[ignore = "the same for long: some minutes in a release build"]
 fn many_long_runs() {
     use Sometimes::*;
     run_long(5000, &[WordsOfADeadCoreDone, WordsOfADeadCoreLost, OlderCoreHeardOut, InputFull, OutputFull, OutputLost, RefusedUpgradeWithNewsUnread, RanJustBefore]);

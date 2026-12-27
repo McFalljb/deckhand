@@ -28,11 +28,11 @@ use crate::{
         io::Work,
         testing::{Desk, Ends, a_worker, disk::Disk, holder::Asked},
     },
-    launch::{MayRun, Owner},
+    launch::{Launches, MayRun, Owner},
     limits::ENDED_AGENTS_KEPT_MAX,
     model::place::{Place, Words},
     policy::{self, StartedBy},
-    probe,
+    probe::{self, Probe},
 };
 
 fn agent(n: u64) -> AgentId {
@@ -94,7 +94,7 @@ fn looked(wish: &Wish) -> Looks {
 }
 /// The same, and it was looked for just now.
 fn now(cx: &Cx<'_>, it: &Wish, saw: &Saw) -> Saw {
-    let own = cx.model.harness.started.get(&it.agent).and_then(started::Row::last).map(|its| (its.child, its.conversation.clone()));
+    let own = cx.model[Harnesses].started.get(&it.agent).and_then(started::Row::last).map(|its| (its.child, its.conversation.clone()));
     Saw { looked: Looks { own, ..saw.looked.clone() }, ..saw.clone() }
 }
 fn again(cx: &mut Cx<'_>, it: &Wish) -> Result<Option<ChildKey>, Refusal> {
@@ -107,7 +107,7 @@ fn desk() -> Desk {
     let mut desk = Desk::new();
     desk.attaches();
     knows(&mut desk);
-    desk.does(|cx| cx.model.probe.set("keeps", "1"));
+    desk.does(|cx| cx.model[Probe].set("keeps", "1"));
     desk
 }
 fn knows(desk: &mut Desk) {
@@ -124,9 +124,9 @@ fn starts_as(desk: &mut Desk, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     desk.tries(|cx| {
         let saw = now(cx, wish, saw);
         let begun = start(cx, wish, &saw)?;
-        let row = if cx.model.probe.row(&format!("child.{whose}")).is_some() { "next" } else { "child" };
-        cx.model.probe.set(&format!("{row}.{whose}"), &begun.child.get().to_string());
-        cx.model.probe.set(&format!("agent.{whose}"), &wish.agent.local.to_string());
+        let row = if cx.model[Probe].row(&format!("child.{whose}")).is_some() { "next" } else { "child" };
+        cx.model[Probe].set(&format!("{row}.{whose}"), &begun.child.get().to_string());
+        cx.model[Probe].set(&format!("agent.{whose}"), &wish.agent.local.to_string());
         Ok(begun)
     })
 }
@@ -165,7 +165,7 @@ fn code<T>(came: &Result<T, Refusal>) -> Option<ErrorCode> {
 }
 /// Of what it runs with, or is to run with.
 fn has_row(desk: &Desk, n: u64) -> bool {
-    desk.model().harness.started.get(&agent(n)).is_some()
+    desk.model()[Harnesses].started.get(&agent(n)).is_some()
 }
 
 /// Everything about it is wrong. It hears of one thing after the other, in the order that `start.rs` says, and until the last is
@@ -176,7 +176,7 @@ fn a_wish_is_refused_before_anything_of_it_has_begun() {
     let other = {
         desk.attaches();
         knows(&mut desk);
-        desk.does(|cx| cx.model.probe.set("keeps", "1"));
+        desk.does(|cx| cx.model[Probe].set("keeps", "1"));
         runs(&mut desk, &wish(1, goes_on("taken")))
     };
     desk.cuts(0);
@@ -365,10 +365,10 @@ fn what_an_agent_can_depends_on_its_release_and_on_how_it_runs() {
     assert_eq!([is(&desk, 3), is(&desk, 9)], [Can::NotYet("It hasn't connected to Deckhand yet."), Can::NotYet("It doesn't run now.")]);
     let tells = |desk: &mut Desk, n, what: Do| desk.tries(|cx| tell(cx, agent(n), what).map(drop));
     assert_eq!([code(&tells(&mut desk, 3, give.clone())), code(&tells(&mut desk, 4, give.clone()))], [Some(ErrorCode::NotNow), Some(ErrorCode::Unsupported)]);
-    assert_eq!(desk.model().probe.row("told"), None, "a refused one reaches no adapter");
+    assert_eq!(desk.model()[Probe].row("told"), None, "a refused one reaches no adapter");
     for (what, told) in [(give, "is given Go"), (Do::Interrupt, "is interrupted"), (Do::Reload, "reloads"), (Do::Rename(line("Ada")), "is called Ada"), (Do::Model(line("small")), "has small")] {
         tells(&mut desk, 1, what).unwrap();
-        assert_eq!(desk.model().probe.row("told"), Some(&*format!("agt_1 {told}")));
+        assert_eq!(desk.model()[Probe].row("told"), Some(&*format!("agt_1 {told}")));
     }
 }
 
@@ -542,7 +542,7 @@ fn an_agent_of_another_account_has_none_of_this_one() {
     runs(&mut desk, &silent(1, Talk::New));
     let account = |name: &str, folder: &str| Some(Account { name: line(name), folder: place(folder) });
     let is = |desk: &mut Desk, its: Option<Account>, wishes: Option<Account>| {
-        desk.does(|cx| cx.model.harness.started.change(&agent(1)).unwrap().runs.as_mut().unwrap().account = its);
+        desk.does(|cx| cx.model[Harnesses].started.change(&agent(1)).unwrap().runs.as_mut().unwrap().account = its);
         !started::others(desk.model(), &silent(2, goes_on("one")), wishes.as_ref(), None).doubts.is_empty()
     };
     assert!(is(&mut desk, None, None) && is(&mut desk, account("work", "/home/ada/.w"), account("job", "/home/ada/.w")));
@@ -604,10 +604,10 @@ fn an_agent_starts_again_only_when_its_old_program_is_gone() {
     assert!(matches!(activity::does(desk.model(), agent(1)).unwrap().0, ActivityState::Exited(it) if matches!(it.outcome, Outcome::Stopped(_))), "somebody ended it");
     assert_eq!(desk.tries(|cx| again(cx, &it)), Ok(None), "there is nothing left to end");
     let new = starts(&mut desk, &it).unwrap().child;
-    assert!(desk.model().launch.get(old).is_some(), "its screen stays until the new one runs");
+    assert!(desk.model()[Launches].get(old).is_some(), "its screen stays until the new one runs");
     desk.holder(|holder| holder.reads_all());
     desk.holder(|holder| vec![holder.starts(new)]);
-    assert!(desk.model().launch.get(old).is_none());
+    assert!(desk.model()[Launches].get(old).is_none());
     assert_eq!(started(desk.model(), agent(1)).unwrap().child, new);
 }
 
@@ -757,7 +757,7 @@ fn a_replacement_that_never_ran_does_not_replace_what_was_applied() {
     desk.holder(|holder| holder.reads_all());
     desk.holder(|holder| vec![holder.fails(next, deckhand_holder_wire::record::Step::Program, 2)]);
 
-    assert!(desk.model().launch.get(old).is_some());
+    assert!(desk.model()[Launches].get(old).is_some());
     assert_eq!(started(desk.model(), agent(1)), Some(&applied));
     assert_eq!(may(&mut desk, &wish(2, goes_on("one"))), None);
     desk.restart(Ends::Killed);
@@ -809,7 +809,7 @@ fn a_reservation_is_not_a_program_that_can_be_told_something() {
     let refused = |desk: &mut Desk| {
         assert_ne!(can(desk.model(), agent(1), &give), Can::Yes);
         assert!(desk.tries(|cx| tell(cx, agent(1), give.clone()).map(drop)).is_err());
-        assert_eq!(desk.model().probe.row("told"), None);
+        assert_eq!(desk.model()[Probe].row("told"), None);
     };
     refused(&mut desk);
     desk.holder(|holder| holder.reads_all());
@@ -1021,7 +1021,7 @@ fn an_ended_program_is_not_callable_while_its_holder_has_yet_to_say_so() {
         }
         assert_ne!(can(desk.model(), agent(1), &Do::Interrupt), Can::Yes);
         assert!(desk.tries(|cx| tell(cx, agent(1), Do::Interrupt).map(drop)).is_err());
-        assert_eq!(desk.model().probe.row("told"), None);
+        assert_eq!(desk.model()[Probe].row("told"), None);
     }
 }
 
@@ -1039,4 +1039,24 @@ fn a_successful_unreported_resume_is_not_evidence_against_a_silent_writer() {
     assert_eq!(agreed(desk.model(), &next), vec![first]);
     says(&mut desk, 1, first, "two");
     assert_eq!(may(&mut desk, &next), None);
+}
+
+/// Whoever keeps something for as long as a program may run hears that it can't any more: there is a row for it here.
+#[test]
+fn giving_up_an_unreadable_record_tells_listeners_it_is_gone() {
+    let mut desk = desk();
+    let child = ChildKey::new(5).unwrap();
+    {
+        let mut world = desk.there.0.borrow_mut();
+        world.store.insert(("starts".into(), "5".into()), r#"{"ghost":1}"#.into());
+        world.store.insert(
+            ("started".into(), r#""agt_1""#.into()),
+            r#"{"runs":{"child":5,"harness":"codex","began":1000,"terminal":false,"program":{"at":"/home/ada/bin/codex","is":{"dev":1,"ino":4,"born":0}},"folder":"/w/site","epoch":"dbc1b4c900ffe48d","confinement":"read_only"}}"#
+                .into(),
+        );
+    }
+    desk.restart(Ends::Killed);
+    assert_eq!(launch::may_run(desk.model(), child), MayRun::NobodyKnows);
+    desk.does(|cx| launch::given_up(cx, child));
+    assert_eq!(launch::may_run(desk.model(), child), MayRun::No);
 }

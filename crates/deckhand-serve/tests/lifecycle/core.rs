@@ -53,8 +53,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ("with_nothing_to_be_kept_no_program_outlives_its_core", with_nothing_to_be_kept_no_program_outlives_its_core),
     ("a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing", a_holder_that_hears_of_it_only_with_the_goodbye_keeps_nothing),
     ("a_core_that_is_told_to_end_before_it_began_leaves_as_any_other", a_core_that_is_told_to_end_before_it_began_leaves_as_any_other),
-    ("in_any_order_the_core_that_was_launched_last_is_the_one", in_any_order_the_core_that_was_launched_last_is_the_one),
-    ("whatever_the_holder_does_a_core_serves_in_time", whatever_the_holder_does_a_core_serves_in_time),
+    ("what_the_holder_was_told_last_counts", || drop(what_the_holder_was_told_last_counts())),
+    ("what_ran_and_nobody_stored_is_over_for_the_next_core", what_ran_and_nobody_stored_is_over_for_the_next_core),
+    // (one in which all happens, and nobody waits long)
+    ("in_any_order_the_core_that_was_launched_last_is_the_one", || in_any_order_the_core_that_was_launched_last_is_the_one(270..=270, 1)),
     #[cfg(target_os = "linux")]
     ("a_core_that_ends_while_somebody_launches_is_no_core_that_runs", a_core_that_ends_while_somebody_launches_is_no_core_that_runs),
     #[cfg(target_os = "linux")]
@@ -63,6 +65,11 @@ pub const TESTS: &[(&str, fn())] = &[
     ("programs_may_open_as_many_files_as_before", programs_may_open_as_many_files_as_before),
     #[cfg(target_os = "linux")]
     ("at_rest_nothing_wakes_a_core_but_its_ping", at_rest_nothing_wakes_a_core_but_its_ping),
+];
+pub const LONG_ONES: &[(&str, fn())] = &[
+    ("in_any_order_the_core_that_was_launched_last_is_the_one_for_long", || in_any_order_the_core_that_was_launched_last_is_the_one(1..=HOLDERS, HISTORIES)),
+    ("whatever_the_holder_does_a_core_serves_in_time", whatever_the_holder_does_a_core_serves_in_time),
+    ("whoever_is_awaited_finds_all_and_if_nobody_comes_all_ends", whoever_is_awaited_finds_all_and_if_nobody_comes_all_ends),
 ];
 #[cfg(target_os = "linux")]
 pub const KILLED_AT_EACH_STEP: &[(&str, fn())] = &[
@@ -836,19 +843,19 @@ fn a_core_that_is_told_to_end_before_it_began_leaves_as_any_other() {
 /// is closed and opened at once: the next one is another core, and the program runs on.
 ///
 /// And whoever is told by a launch that a core runs finds that one, unless it began to end after that.
-fn in_any_order_the_core_that_was_launched_last_is_the_one() {
+fn in_any_order_the_core_that_was_launched_last_is_the_one(seeds: std::ops::RangeInclusive<u64>, histories: u64) {
     let mut rigs = vec![];
-    for n in 0..HOLDERS {
+    for seed in seeds {
         #[cfg(target_os = "linux")]
-        let rig = if n % 2 == 0 { crate::units::with_tools(Rig::at_home()) } else { Rig::new() };
+        let rig = if seed % 2 == 1 { crate::units::with_tools(Rig::at_home()) } else { Rig::new() };
         #[cfg(target_os = "macos")]
         let rig = Rig::new();
         rig.play(json!({ "core": "serves", "unit": "notices late" }));
         rig.install(&rig.package("one"));
-        rigs.push((n, rig));
+        rigs.push((seed, rig));
     }
     std::thread::scope(|scope| {
-        let all: Vec<_> = rigs.into_iter().map(|(n, rig)| scope.spawn(move || orders(&rig, n + 1))).collect();
+        let all: Vec<_> = rigs.into_iter().map(|(seed, rig)| scope.spawn(move || orders(&rig, seed, histories))).collect();
         all.into_iter().for_each(|one| one.join().unwrap());
     });
 }
@@ -868,7 +875,7 @@ fn watches(rig: &Rig, cores: &std::sync::Weak<std::sync::Mutex<BTreeMap<i32, Opt
         there.map(|core| cores.entry(core).or_insert(None));
     }
 }
-fn orders(rig: &Rig, seed: u64) {
+fn orders(rig: &Rig, seed: u64, histories: u64) {
     let mut chance = Chance(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let tell = |word, signal| rig.running(word).into_iter().for_each(|it| drop(process::signal(it, signal)));
     // (nobody else has the store then)
@@ -878,7 +885,7 @@ fn orders(rig: &Rig, seed: u64) {
             return lock;
         }
     };
-    for n in 1..=HISTORIES {
+    for n in 1..=histories {
         // every older core says that nothing is to be kept
         rig.launch().unwrap();
         let lock = instead();
@@ -1059,8 +1066,9 @@ fn with_nothing_to_be_kept_no_program_outlives_its_core() {
     }
     rig.wait_until("the holder has watched over it all the same", || rig.running("serve").len() == 1 && answers(&rig));
     assert_eq!(rig.holder(), holder);
-
-    // What the holder was told last counts, also if the core goes right after it. And who is awaited finds all.
+}
+/// Also if the core goes right after it. (The first program is over then, and nobody has let go of it.)
+fn what_the_holder_was_told_last_counts() -> Rig {
     let rig = with_a_holder();
     let mut core = Played::new(&rig);
     core.begins(1, LONG);
@@ -1071,7 +1079,10 @@ fn with_nothing_to_be_kept_no_program_outlives_its_core() {
     core.says(&ToHolder::Keep { sessions: false });
     core.goes_at_once();
     all_children(&rig, &[]);
-
+    rig
+}
+fn whoever_is_awaited_finds_all_and_if_nobody_comes_all_ends() {
+    let rig = what_the_holder_was_told_last_counts();
     let mut core = Played::new(&rig);
     assert!(!core.its.holder.keeps_sessions);
     core.begins(2, LONG);
@@ -1086,8 +1097,9 @@ fn with_nothing_to_be_kept_no_program_outlives_its_core() {
     core.leaves(Leave::Successor).unwrap();
     all_children(&rig, &[]);
     assert!(begin.elapsed() > Duration::from_secs(15), "they waited for it: {:?}", begin.elapsed());
-
-    // It ran, and no core has stored that. The next one says so, and how it ended: it doesn't say that it never came to it
+}
+/// The next core says that it ran, and how it ended: it doesn't say that it never came to it.
+fn what_ran_and_nobody_stored_is_over_for_the_next_core() {
     let rig = with_a_holder();
     let mut core = Played::new(&rig);
     core.says(&ToHolder::Keep { sessions: false });

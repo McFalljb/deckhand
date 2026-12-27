@@ -54,7 +54,7 @@ fn a_child_that_says(first: &[Value]) -> Team {
     team.starts(2, new(2));
     team.starts(1, child_of(2, 1, true));
     team.desk.there.0.borrow_mut().processes = vec![process(AGENT, 1, AGENT), process(BUILD, AGENT, BUILD), process(COMPILER, BUILD, BUILD), process(FOREIGN, 1, FOREIGN)];
-    team.desk.does(|cx| launch::runs_as(cx, 99, ChildKey::new(1).unwrap(), id(AGENT)));
+    team.desk.does(|cx| launch::testing::runs_as(cx, 99, ChildKey::new(1).unwrap(), id(AGENT)));
     team.reports(1, first);
     team
 }
@@ -80,11 +80,11 @@ impl Team {
     /// The numbers of all that said to agent `n` that something stands still.
     fn stalls(&self, n: u64) -> BTreeSet<u64> {
         let is_one = |news: &NewsItem| matches!(news, NewsItem::Stalled(_)) || matches!(news, NewsItem::Agent(it) if it.stalled.is_some());
-        self.desk.model().activity.news_of(agent(n)).filter(|it| is_one(&it.news.news)).map(|it| it.news.seq.get()).collect()
+        self.desk.model()[Activity].news_of(agent(n)).filter(|it| is_one(&it.news.news)).map(|it| it.news.seq.get()).collect()
     }
     /// What the bell says of it.
     fn bell(&self) -> Vec<String> {
-        self.desk.model().activity.notices.iter().map(|(_, it)| it.title.told().to_string()).collect()
+        self.desk.model()[Activity].notices.iter().map(|(_, it)| it.title.told().to_string()).collect()
     }
     /// Whether whoever looks sees that agent 1 stands still, and its command.
     fn shown(&mut self) -> [bool; 2] {
@@ -224,7 +224,7 @@ impl Scene {
     }
     fn is_right(&mut self) {
         // (a command that stands still ends it)
-        if self.is_on(Waits) && self.team.desk.model().activity.waits.is_empty() {
+        if self.is_on(Waits) && self.team.desk.model()[Activity].waits.is_empty() {
             self.on.remove(&(Waits as u8));
             self.stirs([true, false]);
         }
@@ -502,7 +502,7 @@ fn no_process_of_another_start_of_the_machine_is_ended() {
             world.on_drive = world.store.clone();
         }
         team.desk.restart(ends);
-        assert_eq!(team.desk.model().activity.programs.iter().count(), 1);
+        assert_eq!(team.desk.model()[Activity].programs.iter().count(), 1);
         team.is_over(1, launch::Owner::Tab(TabId::here(99_u64)), None);
         team.minutes(2);
         assert_eq!(team.desk.there.0.borrow().processes.iter().any(|it| it.id == id(BUILD)), ends == Ends::PowerCut, "{ends:?}");

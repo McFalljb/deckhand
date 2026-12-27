@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use deckhand_protocol::id::{PaneId, SessionId, SplitId, TabId};
 
 use super::{
-    Session,
+    Session, Sessions,
     membership::{Layout, Member, Numbers, Tabs},
     sight::{Shown, Sight},
     tree::Tree,
@@ -15,18 +15,18 @@ use super::{
 use crate::engine::Cx;
 
 pub(super) fn repair(cx: &mut Cx<'_>) {
-    let sessions = &cx.model.sessions;
+    let sessions = &cx.model[Sessions];
     let mut tabs: BTreeMap<SessionId, Tabs> = sessions.sessions.iter().map(|(id, row)| (*id, Tabs { atlas: row.atlas, ..Tabs::default() })).collect();
     sessions.tabs.iter().for_each(|(id, tab)| _ = tabs.entry(tab.session).or_default().known.insert(*id, tab.what()));
     let mut all = All { unread: sessions.tabs.unread().collect(), ..All::default() };
     for (id, tabs) in tabs {
         // (what a newer core wrote keeps its tabs, and this one shows none of it)
-        let Ok(stored) = cx.model.sessions.sessions.find(&id).transpose() else { continue };
+        let Ok(stored) = cx.model[Sessions].sessions.find(&id).transpose() else { continue };
         let stored = stored.cloned();
         let session = stored.clone().unwrap_or_else(|| Session::empty(false, cx.pane()));
         let right = all.mended(&session, &tabs, cx);
         if stored.as_ref() != Some(&right) {
-            cx.model.sessions.sessions.insert(id, right);
+            cx.model[Sessions].sessions.insert(id, right);
         }
     }
 }

@@ -46,6 +46,7 @@ use crate::{
         tokens::Token,
     },
     policy::{self, Origin, StartedBy},
+    probe::Probe,
     sessions,
     views::See,
 };
@@ -53,10 +54,10 @@ use crate::{
 /// What the views have from now on, in place of what the domains make.
 pub(super) fn shows(desk: &mut Desk, views: &Value) {
     desk.does(|cx| {
-        cx.model.probe.set_live("stand-in", "");
+        cx.model[Probe].set_live("stand-in", "");
         for (name, view) in views.as_object().unwrap() {
             let all: Views = serde_json::from_value(json!({ name: view })).unwrap_or_else(|why| panic!("{name}: {why}"));
-            cx.model.probe.show(ViewName::from_name(name).unwrap(), Some(all));
+            cx.model[Probe].show(ViewName::from_name(name).unwrap(), Some(all));
         }
     });
 }
@@ -803,7 +804,7 @@ fn a_cut_off_agent_is_offered_nothing() {
 /// The core has one loop, and everybody waits for it. Of `help` it is what the command does, and that its answer becomes JSON; of
 /// `state.get` the whole turn, with what the desk of the tests looks at besides.
 #[test]
-#[ignore = "it measures, and says nothing in a debug build"]
+#[ignore = "measures: says nothing in a debug build"]
 fn what_an_answer_costs_the_loop() {
     fn says(what: &str, mut took: Vec<Duration>) {
         let first = took.remove(0);

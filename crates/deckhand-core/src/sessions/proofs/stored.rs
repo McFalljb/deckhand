@@ -29,7 +29,7 @@ fn two_sessions() -> (Desk, SessionId) {
     desk.does(|cx| {
         let session = opens(cx, [1, 2, 3, 4]);
         first = Some(session);
-        let pane = |cx: &Cx<'_>, of| cx.model.sessions.layout(session).unwrap().pane_of(tab(of)).unwrap();
+        let pane = |cx: &Cx<'_>, of| cx.model[Sessions].layout(session).unwrap().pane_of(tab(of)).unwrap();
         for (id, at) in [(3, Direction::Right), (4, Direction::Down)] {
             let to = To::Edge { pane: pane(cx, 1), at };
             change(cx, session, Change::Move { tab: tab(id), to, front: Front::Keys }).unwrap();
@@ -109,7 +109,7 @@ fn whatever_is_broken_no_tab_is_lost() {
     for (what, wrong) in broken(&row(&desk, "sessions", &key)) {
         puts(&desk, "sessions", &key, &wrong);
         desk.restart(Ends::Killed);
-        let sessions = &desk.model().sessions;
+        let sessions = &desk.model()[Sessions];
         assert_eq!(sessions.tabs.iter().map(|(id, _)| id.local.get()).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8], "{what}");
         let now = store(&desk);
         match sessions.session(session) {
@@ -159,7 +159,7 @@ fn whatever_two_things_are_broken_no_tab_is_lost() {
         let what = [one, other].map(|it| breaks(&mut rows, it));
         puts_back(&desk, &rows);
         desk.restart(Ends::Killed);
-        let (now, sessions) = (store(&desk), &desk.model().sessions);
+        let (now, sessions) = (store(&desk), &desk.model()[Sessions]);
         // (what is in no pane twice, and in one that shows it, `check` has looked at)
         prop_assert_eq!(sessions.tabs.iter().count() + sessions.tabs.unread().count(), 8, "{:?}", &what);
         let tables = [("sessions", sessions.sessions.unread().map(|id| id.to_string()).collect::<Vec<_>>()), ("tabs", sessions.tabs.unread().map(|id| id.to_string()).collect())];
@@ -169,7 +169,7 @@ fn whatever_two_things_are_broken_no_tab_is_lost() {
         desk.restart(Ends::Killed);
         prop_assert_eq!(&store(&desk), &now, "{:?}: once more", &what);
 
-        let layouts: Vec<_> = desk.model().sessions.sessions.iter().map(|(id, _)| (*id, desk.model().sessions.layout(*id).unwrap().into_owned())).collect();
+        let layouts: Vec<_> = desk.model()[Sessions].sessions.iter().map(|(id, _)| (*id, desk.model()[Sessions].layout(*id).unwrap().into_owned())).collect();
         for (session, layout) in layouts {
             let Some((id, pane)) = layout.panes().filter(|pane| layout.strip(*pane).count() > 1).find_map(|pane| Some((layout.strip(pane).last()?, pane))) else { continue };
             desk.does(|cx| change(cx, session, Change::Move { tab: id, to: To::Edge { pane, at: Direction::Right }, front: Front::Keys }).unwrap());
@@ -230,7 +230,7 @@ fn a_pane_with_nothing_that_can_be_read_is_kept_and_not_drawn() {
 }
 /// The first split of its main side.
 fn split_of(desk: &Desk, session: SessionId) -> SplitId {
-    desk.model().sessions.layout(session).unwrap().tree(Side::Main).unwrap().split_ids().next().unwrap()
+    desk.model()[Sessions].layout(session).unwrap().tree(Side::Main).unwrap().split_ids().next().unwrap()
 }
 
 #[test]
@@ -327,7 +327,7 @@ fn it_is_put_right_as_the_user_left_it() {
 #[test]
 fn a_repaired_pane_never_gets_the_number_of_the_next_one() {
     let (mut desk, _) = two_sessions();
-    let session = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let session = desk.model()[Sessions].tab(tab(7)).unwrap().session;
     let key = session.to_string();
     let next = row(&desk, "ids", "pane_").as_u64().unwrap() + 1;
     let mut wrong = row(&desk, "sessions", &key);
@@ -348,13 +348,13 @@ fn a_repaired_pane_never_gets_the_number_of_the_next_one() {
 #[test]
 fn two_sessions_cannot_own_the_same_pane_after_repair() {
     let (mut desk, first) = two_sessions();
-    let second = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let second = desk.model()[Sessions].tab(tab(7)).unwrap().session;
     let mut wrong = row(&desk, "sessions", &second.to_string());
     wrong["layout"]["main"][0]["pane"]["id"] = json!(pane_of(&desk, 1));
     puts(&desk, "sessions", &second.to_string(), &wrong);
     desk.restart(Ends::Killed);
     for (id, session) in [(1, first), (7, second)] {
-        assert_eq!(desk.model().sessions.with_pane(pane_of(&desk, id)), Ok(session));
+        assert_eq!(desk.model()[Sessions].with_pane(pane_of(&desk, id)), Ok(session));
     }
 }
 
@@ -386,7 +386,7 @@ fn a_session_that_cannot_be_read_shows_none_of_its_tabs() {
     let views = window.views.views();
     assert!(!views.panes.as_ref().unwrap().0.contains_key(&first));
     assert!(views.tabs.as_ref().unwrap().0.values().all(|it| it.session != first));
-    assert_eq!([1, 7].map(|id| desk.model().sessions.tab(tab(id)).is_ok()), [false, true], "nor is one reached by its id");
+    assert_eq!([1, 7].map(|id| desk.model()[Sessions].tab(tab(id)).is_ok()), [false, true], "nor is one reached by its id");
     assert_eq!(row(&desk, "sessions", &key), newer);
 }
 
@@ -405,7 +405,7 @@ fn a_file_whose_place_is_lost_goes_to_the_focused_files_pane() {
     desk.restart(Ends::Killed);
     let mut window = looks(&mut desk);
     assert_eq!(drawn(&mut desk, &mut window, session), before);
-    assert_eq!(desk.model().sessions.sight(session, Viewer::Window).unwrap().in_front(), Some(tab(5)));
+    assert_eq!(desk.model()[Sessions].sight(session, Viewer::Window).unwrap().in_front(), Some(tab(5)));
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn losing_the_main_tabs_place_does_not_let_it_close() {
 #[test]
 fn a_stored_divider_is_never_addressable_in_two_sessions() {
     let (mut desk, first) = two_sessions();
-    let second = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let second = desk.model()[Sessions].tab(tab(7)).unwrap().session;
     let pane = pane_of(&desk, 7);
     desk.does(|cx| {
         change(cx, second, Change::Move { tab: tab(8), to: To::Edge { pane, at: Direction::Right }, front: Front::Keys }).unwrap();
@@ -473,20 +473,20 @@ fn joining_a_visible_strip_leaves_an_unreadable_tab_in_its_pane() {
     desk.asks(&mut window, PaneClose { pane: original });
     assert_eq!(desk.answer(&mut window), Heard::Done);
     assert_ne!(pane_of(&desk, 2), original);
-    assert!(desk.model().sessions.tab(tab(1)).is_err());
-    assert!(!desk.model().sessions.layout(session).unwrap().panes().any(|pane| pane == original));
+    assert!(desk.model()[Sessions].tab(tab(1)).is_err());
+    assert!(!desk.model()[Sessions].layout(session).unwrap().panes().any(|pane| pane == original));
     writes_nothing(&mut desk, |desk| desk.restart(Ends::Killed));
 
     puts(&desk, "tabs", "tab_1", &saved);
     writes_nothing(&mut desk, |desk| desk.restart(Ends::Killed));
     assert_eq!(pane_of(&desk, 1), original);
-    assert_eq!(desk.model().sessions.sight(session, Viewer::Window).unwrap().shows(original), Some(tab(1)));
+    assert_eq!(desk.model()[Sessions].sight(session, Viewer::Window).unwrap().shows(original), Some(tab(1)));
 }
 
 #[test]
 fn an_unreadable_tabs_number_is_still_taken() {
     let (mut desk, _) = two_sessions();
-    let other = desk.model().sessions.tab(tab(7)).unwrap().session;
+    let other = desk.model()[Sessions].tab(tab(7)).unwrap().session;
     let mut newer = row(&desk, "tabs", "tab_1");
     newer["kind"] = json!("hologram");
     puts(&desk, "tabs", "tab_1", &newer);
@@ -537,5 +537,5 @@ fn a_script_in_an_unreadable_tab_is_still_in_its_session() {
         desk.answer(&mut script)
     };
     assert_eq!([closes(2), closes(8)], [Heard::Refused(ErrorCode::UserOnly), Heard::Done]);
-    assert!(desk.model().sessions.layout(session).unwrap().member(tab(2)).is_some());
+    assert!(desk.model()[Sessions].layout(session).unwrap().member(tab(2)).is_some());
 }

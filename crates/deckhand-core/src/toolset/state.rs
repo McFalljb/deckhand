@@ -23,12 +23,13 @@ use deckhand_protocol::{
     policy::Reach,
     table::Table,
     text::{Line, Text},
-    view::{AskRow, Asked as Question, MachineRow, Mark, ProjectRow, SessionPanes, SessionRow, TabRow, TabShows, ViewName, Views},
+    view::{AskRow, Asked as Question, MachineRow, Mark, ProjectRow, SessionPanes, SessionRow, TabRow, TabShows, ViewName},
 };
 
+use super::Toolset;
 use crate::{
     engine::{Cx, Handle, Outcome},
-    policy, tables,
+    policy,
     views::{
         self, See, may_look,
         pages::{Page, Row},
@@ -101,7 +102,7 @@ struct Walk {
     is_first: bool,
 }
 impl Walk {
-    fn rows<R: Row>(&mut self, rows: impl Iterator<Item = (At, R)>) -> Result<Vec<R>, Refusal> {
+    fn rows<R: Row<Toolset>>(&mut self, rows: impl Iterator<Item = (At, R)>) -> Result<Vec<R>, Refusal> {
         let Self { page, newest, is_first } = self;
         page.rows(rows.filter(|(at, _)| {
             let (kind, number, _) = at.parts();
@@ -130,10 +131,10 @@ impl<'a> Near<'a> {
         Self::new(cx.see(), cx.at().1)
     }
     pub fn projects(&self) -> &Table<ProjectId, ProjectRow> {
-        self.projects.get_or_init(|| build(&self.see, &[ViewName::Projects]).projects.unwrap_or_default())
+        self.projects.get_or_init(|| views::build(&self.see, &[ViewName::Projects]).projects.unwrap_or_default())
     }
     pub fn sessions(&self) -> &Table<SessionId, SessionRow> {
-        self.sessions.get_or_init(|| build(&self.see, &[ViewName::Sessions]).sessions.unwrap_or_default())
+        self.sessions.get_or_init(|| views::build(&self.see, &[ViewName::Sessions]).sessions.unwrap_or_default())
     }
     /// Which there is, for a command that names it.
     pub fn session(&self, session: SessionId) -> Result<&SessionRow, Refusal> {
@@ -166,13 +167,6 @@ pub(super) fn target(at: Reach) -> Target {
 pub(super) fn none(what: impl fmt::Display) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no {what}."))
 }
-/// These views, as far as they are for such a caller at all.
-pub(super) fn build(see: &See<'_>, which: &[ViewName]) -> Views {
-    let mut all = Views::default();
-    which.iter().filter(|view| views::is_for(see.who, **view)).for_each(|view| tables::build(*view, see, &mut all));
-    all
-}
-
 /// What something is of. An id of another machine says that it is there.
 #[derive(Default)]
 pub(super) struct Of {
@@ -240,7 +234,7 @@ struct Asked<'a> {
 impl<'a> Asked<'a> {
     fn of(cx: &'a Cx<'_>, select: Option<&StateSelect>) -> Result<Self, Refusal> {
         let near = Near::of(cx);
-        let agents = build(&near.see, &[ViewName::Agents]).agents.unwrap_or_default();
+        let agents = views::build(&near.see, &[ViewName::Agents]).agents.unwrap_or_default();
         let wanted = match select {
             None => Wanted::All,
             Some(StateSelect::NeedsMe(SelectAll {})) => Wanted::NeedsMe,
@@ -294,10 +288,10 @@ fn find<'r>(who: &Caller, agents: &'r Table<AgentId, AgentRow>, which: AgentRef)
 }
 
 /// Who it is, where, what it does and what of it still runs.
-impl Row for ProjectRow {}
-impl Row for SessionRow {}
-impl Row for SessionPanes {}
-impl Row for AgentRow {
+impl Row<Toolset> for ProjectRow {}
+impl Row<Toolset> for SessionRow {}
+impl Row<Toolset> for SessionPanes {}
+impl Row<Toolset> for AgentRow {
     fn shorten(&mut self) -> bool {
         self.last_message = None;
         self.tasks.iter_mut().for_each(|tasks| {
@@ -307,7 +301,7 @@ impl Row for AgentRow {
         false
     }
 }
-impl Row for TabRow {
+impl Row<Toolset> for TabRow {
     fn shorten(&mut self) -> bool {
         match &mut self.shows {
             TabShows::Agent(it) => (it.held, it.panels, it.action_items, it.todos, it.banner, it.waiting_mail) = Default::default(),
@@ -317,7 +311,7 @@ impl Row for TabRow {
         false
     }
 }
-impl Row for AskRow {
+impl Row<Toolset> for AskRow {
     fn shorten(&mut self) -> bool {
         match &mut self.asked {
             Question::Question(it) => begins(&mut it.question),
@@ -327,7 +321,7 @@ impl Row for AskRow {
         }
     }
 }
-impl Row for MachineRow {}
+impl Row<Toolset> for MachineRow {}
 /// So much of a text is in a summary, in characters.
 const IN_SHORT: usize = 400;
 /// `true`: it is longer.
@@ -337,7 +331,7 @@ fn begins(text: &mut Text) -> bool {
     true
 }
 
-impl Handle for StateGet {
+impl Handle<Toolset> for StateGet {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         Ok(target(Asked::of(cx, self.select.as_ref())?.at()))
     }
@@ -350,7 +344,7 @@ impl Handle for StateGet {
         let after = self.after.as_ref().map(|after| go_on(after, asked.wanted)).transpose()?;
         let agents = std::mem::take(&mut asked.agents);
         let (who, near, wanted) = (asked.near.see.who, &asked.near, asked.wanted);
-        let views = build(&near.see, &[ViewName::Confirmations, ViewName::Tabs, ViewName::Panes, ViewName::Workspaces, ViewName::Desk]);
+        let views = views::build(&near.see, &[ViewName::Confirmations, ViewName::Tabs, ViewName::Panes, ViewName::Workspaces, ViewName::Desk]);
 
         let (project, session) = views.desk.map_or((None, None), |desk| (desk.project, desk.session));
         let mut reply = StateGetReply {

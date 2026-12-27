@@ -1,6 +1,7 @@
 //! Which stretch of an agent's life a word belongs to: which run of its program, and which conversation in it.
 
 use super::*;
+use crate::probe::Probe;
 
 fn hooks(n: u64) -> New {
     New { reporter: Reporter::Hooks, ..new(n) }
@@ -240,7 +241,7 @@ fn the_first_that_ended_goes_first() {
     for n in all.clone().rev() {
         team.ends(n, Some(Exit::Code(0)));
     }
-    let there = |team: &Team| team.desk.model().activity.agents.iter().map(|(agent, _)| agent.local.get()).collect::<Vec<_>>();
+    let there = |team: &Team| team.desk.model()[Activity].agents.iter().map(|(agent, _)| agent.local.get()).collect::<Vec<_>>();
     assert_eq!(there(&team), (1..=max + 1).collect::<Vec<_>>(), "the one that ended first is gone");
     team.starts(100, child_of(1, 100, true));
     team.reports(1, &[talks(ONE, Some(false))]);
@@ -327,7 +328,7 @@ fn a_hidden_agents_confirmation_is_hidden_too() {
         testing::may(cx, 2, Level::Free, Some(Reach::AllLocal));
     });
     assert_eq!(team.looks_at(2, "agt_1").unwrap_err().code(), ErrorCode::NotFound);
-    team.desk.does(|cx| cx.model.probe.set("lost", "work"));
+    team.desk.does(|cx| cx.model[Probe].set("lost", "work"));
     team.desk.runs(team.links.get_mut(&1).unwrap(), "set a 1");
     let Heard::Asks(ask, ..) = team.desk.answer(team.links.get_mut(&1).unwrap()) else { panic!("the user was not asked") };
     assert_eq!(team.desk.question(&mut team.window).unwrap().0, ask);

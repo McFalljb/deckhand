@@ -303,7 +303,7 @@ fn a_question_is_shown_to_the_user_alone() {
     let secret = concat!("ghp_", "0123456789abcdefghijABCDEFGHIJ012345");
     team.desk.asks(&mut tool, serde_json::from_value::<AskUser>(json!({ "question": format!("Is {secret} right?"), "options": [{ "label": "Yes", "about": secret }] })).unwrap());
     let row = team.questions().pop().unwrap();
-    assert!(!serde_json::to_string(&row).unwrap().contains(secret) && !format!("{:?}", team.desk.model().activity.asks.iter().collect::<Vec<_>>()).contains(secret));
+    assert!(!serde_json::to_string(&row).unwrap().contains(secret) && !format!("{:?}", team.desk.model()[Activity].asks.iter().collect::<Vec<_>>()).contains(secret));
     assert_eq!((row.tab, row.session, row.project), (Some(TabId::here(1_u64)), Some(SessionId::here(1_u64)), Some(ProjectId::here(1_u64))));
     for token in [testing::for_agent(1), testing::for_agent(2), testing::for_script()] {
         let mut who = team.desk.program(token);

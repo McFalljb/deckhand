@@ -29,17 +29,17 @@ use serde_json::{Map, Value};
 use super::{
     Cx, Event, LinkId, Outcome, Setup, Step, Unasked, Warning,
     command::{AnyCommand, Told, told},
-    cx::Decided,
     io::Peer,
     on,
     outbox::{Next, Sending},
-    testing::{Desk, Ends, HOME, always, is_on, program, setup, signed},
+    testing::{Cast, Desk, Ends, HOME, always, check_all, inside, is_on, program, setup, signed},
     tokens::{self, Gets, Token},
 };
 use crate::{
     activity::{self, Known, New, Voice},
     docs,
-    model::{Model, place::Place},
+    model::{Domains, Model, place::Place},
+    probe::{self, Probe},
     tables,
     views::See,
     workspace::{self, Seen},
@@ -93,10 +93,10 @@ impl Shows {
     }
     /// What is there now, for the next core.
     pub fn of(model: &Model) -> Self {
-        Self(model.probe.shows().iter().map(|(view, it)| (*view, Some(it.clone()))).collect())
+        Self(model[Probe].shows().iter().map(|(view, it)| (*view, Some(it.clone()))).collect())
     }
     fn show(self, model: &mut Model) {
-        self.0.into_iter().for_each(|(view, it)| model.probe.show(view, it));
+        self.0.into_iter().for_each(|(view, it)| model[Probe].show(view, it));
     }
 }
 impl Done {
@@ -202,19 +202,21 @@ thread_local! {
 }
 
 /// The engine's own stay as they are.
-fn handlers(command: &Command) -> &dyn AnyCommand {
+static STAND_IN: Cast = Cast { domains: &DOMAINS, is_on, says: probe::says, at_the_end: check_all, at_first: |_| {} };
+static DOMAINS: Domains = Domains { commands: handlers, ..tables::OF_ALL };
+fn handlers(command: &Command) -> Box<dyn AnyCommand + '_> {
     match command.name() {
         CommandName::ConfirmAccept | CommandName::ConfirmCancel | CommandName::RequestCancel | CommandName::RequestOutcome => tables::handlers(command),
-        _ => &MadeUp,
+        _ => Box::new(MadeUp),
     }
 }
 struct MadeUp;
 /// What `StandIn::has_files` makes the core's own (the rest of the documents' commands isn't built yet), and what an agent says that is
 /// really there.
-fn own<'a>(cx: &Cx<'a>) -> Option<&'a dyn AnyCommand> {
-    let command = &cx.asked.expect("a request").command;
+fn own<'a>(cx: &Cx<'a>) -> Option<Box<dyn AnyCommand + 'a>> {
+    let command = cx.asked();
     let is_own = match command.name() {
-        CommandName::DocOpen | CommandName::DocEdit | CommandName::DocUndo | CommandName::DocRedo | CommandName::DocClose => cx.model.probe.live(HAS_FILES).is_some(),
+        CommandName::DocOpen | CommandName::DocEdit | CommandName::DocUndo | CommandName::DocRedo | CommandName::DocClose => cx.model[Probe].live(HAS_FILES).is_some(),
         _ => is_an_agents(cx),
     };
     is_own.then(|| tables::handlers(command))
@@ -224,7 +226,7 @@ fn is_an_agents(cx: &Cx<'_>) -> bool {
 }
 const HAS_FILES: &str = "files";
 fn asked(cx: &Cx<'_>) -> CommandName {
-    cx.asked.expect("a request").command.name()
+    cx.asked().name()
 }
 fn asks_first(command: CommandName) -> String {
     format!("asks first {command}")
@@ -235,7 +237,7 @@ impl AnyCommand for MadeUp {
         own(cx).map_or_else(|| Ok(Target::easiest(asked(cx))), |it| it.about(cx))
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
-        let words = cx.model.probe.row(&asks_first(asked(cx)))?;
+        let words = cx.model[Probe].row(&asks_first(asked(cx)))?;
         Some(Warning::new(&words, words))
     }
     fn asks(&self, cx: &Cx<'_>) -> String {
@@ -245,16 +247,15 @@ impl AnyCommand for MadeUp {
         let Some(it) = own(cx) else { return does(cx, None).map(told) };
         let did = it.run(cx)?;
         if is_an_agents(cx) {
-            let request = cx.asked.expect("a request");
-            TELLS.with_borrow_mut(|all| all.push(Out::Did(request.id, Box::new((*request.command).clone()))));
+            TELLS.with_borrow_mut(|all| all.push(Out::Did(cx.asked_by().0, Box::new(cx.asked().clone()))));
         }
         Ok(did)
     }
 }
 /// `known`: what the test has said already.
 pub(crate) fn does(cx: &mut Cx<'_>, known: Option<Does>) -> Outcome<Typed> {
-    let request = cx.asked.expect("a request");
-    let ask = || ASKS.with_borrow_mut(|asks| asks.as_mut().expect("somebody says what a command does")(request.id, &request.caller, &request.command));
+    let ((id, caller), command) = (cx.asked_by(), cx.asked());
+    let ask = || ASKS.with_borrow_mut(|asks| asks.as_mut().expect("somebody says what a command does")(id, caller, command));
     let Does { shows, then } = known.unwrap_or_else(ask);
     shows.show(cx.model);
     match then {
@@ -266,9 +267,9 @@ pub(crate) fn does(cx: &mut Cx<'_>, known: Option<Does>) -> Outcome<Typed> {
         Then::Refused(refusal) => Err(refusal),
         Then::Later { did } => {
             if did {
-                cx.model.probe.set(&format!("did {}", request.id), "");
+                cx.model[Probe].set(&format!("did {id}"), "");
             }
-            cx.wait(on::word(FOR_EVER), Rest(request.id))
+            cx.wait(on::word(FOR_EVER), Rest(id))
         }
     }
 }
@@ -302,24 +303,20 @@ impl Unasked for Answered {
 }
 
 // ---- views
-pub(crate) fn is_one(model: &Model) -> bool {
-    model.probe.live(IS_ONE).is_some()
-}
-const IS_ONE: &str = "stand-in";
 /// What the test shows, in place of what the domains would. The questions before a command are the engine's, and so is
 /// `client`, and `docs` once there are files.
 pub(crate) fn shows(view: ViewName, see: &See<'_>, into: &mut Views) {
-    if !is_one(see.model) || view == ViewName::Client || view == ViewName::Docs && see.model.probe.live(HAS_FILES).is_some() {
+    if !probe::stands_in(see.model) || view == ViewName::Client || view == ViewName::Docs && see.model[Probe].live(HAS_FILES).is_some() {
         return;
     }
-    let mut its = see.model.probe.shows().get(&view).cloned().unwrap_or_default();
+    let mut its = see.model[Probe].shows().get(&view).cloned().unwrap_or_default();
     if let (Some(all), Some(its)) = (&mut into.confirmations, its.confirmations.take()) {
         all.0.extend(its.0);
         return;
     }
     if view != ViewName::Confirmations {
-        tables::take(view, into, &mut Views::default());
-        tables::take(view, &mut its, into);
+        into.take(view, &mut Views::default());
+        its.take(view, into);
     }
 }
 
@@ -358,11 +355,11 @@ impl Who {
     /// Lets them in from now on, and says what the edge would of them.
     fn comes(self, cx: &mut Cx<'_>) -> Peer {
         let mut has = |caller, gets, token: &Secret| {
-            cx.model.engine.tokens.insert(tokens::hash(token), Token { caller, gets, tab: None, session: None, good: always() });
+            inside::gives(cx, token, Token { caller, gets, tab: None, session: None, good: always() });
         };
         match self {
             Self::Browser(device, key) => {
-                cx.model.probe.pair(&device, key.as_ref().map(Secret::reveal));
+                cx.model[Probe].pair(&device, key.as_ref().map(Secret::reveal));
                 return Peer::Browser { device };
             }
             Self::Window => return Peer::Program { line: vec![program(100)], ours: signed("a build") },
@@ -403,7 +400,7 @@ impl StandIn {
             Some(Ok(bytes)) if bytes <= FRAME_BYTES_MAX as usize => bytes,
             Some(_) => return wrong(format_args!("a message has at most {FRAME_BYTES_MAX} bytes, so `large_view` isn't more")),
         };
-        let desk = Desk::of(Setup { version, large_view, window: tokens::hash(&Secret::new("window")), ..setup() }, handlers);
+        let desk = Desk::of(Setup { version, large_view, window: tokens::hash(&Secret::new("window")), ..setup() }, &STAND_IN);
         let mut it = Self { desk, links: BTreeMap::new(), last: LinkId(0), out: vec![], shown: BTreeMap::new() };
         it.begins(Shows::default());
         Ok(it)
@@ -412,10 +409,10 @@ impl StandIn {
     fn begins(&mut self, shows: Shows) {
         self.desk.is_needed();
         self.desk.does(|cx| {
-            cx.model.probe.set_live(IS_ONE, "");
+            cx.model[Probe].set_live(probe::STANDS_IN, "");
             shows.show(cx.model);
             if !self.shown.is_empty() {
-                cx.model.probe.set_live(HAS_FILES, "");
+                cx.model[Probe].set_live(HAS_FILES, "");
                 lets_everybody_in(cx);
             }
         });
@@ -501,7 +498,7 @@ impl StandIn {
             return wrong(format_args!("link {} comes after link {}", link.0, self.last.0));
         }
         if let Who::Agent(.., token) | Who::Script(token) | Who::Plugin(.., token) = &who
-            && self.desk.model().engine.tokens.get(&tokens::hash(token)).is_some_and(|it| !who.is(&it.caller))
+            && inside::token(self.desk.model(), token).is_some_and(|it| !who.is(&it.caller))
         {
             return wrong("somebody else has this token");
         }
@@ -555,15 +552,13 @@ impl StandIn {
     /// `words`: what would be lost. `None`: the user isn't asked any more.
     pub fn ask_first(&mut self, command: CommandName, words: Option<&str>) {
         self.desk.does(|cx| match words {
-            Some(words) => cx.model.probe.set(&asks_first(command), words),
-            None => cx.model.probe.unset(&asks_first(command)),
+            Some(words) => cx.model[Probe].set(&asks_first(command), words),
+            None => cx.model[Probe].unset(&asks_first(command)),
         });
     }
     /// The command of a request that was told `Later`, and isn't over.
     pub fn waits(&self, request: RequestId) -> Made<CommandName> {
-        let life = &self.desk.core.life;
-        let waits = life.with::<Rest>().any(|(_, step)| step.0 == request);
-        life.get(request).filter(|_| waits).map(|it| it.whole.asked.command.name()).ok_or_else(|| Wrong(format!("nobody waits for {request}")))
+        self.desk.core.waits_with(request, |step: &Rest| step.0 == request).ok_or_else(|| Wrong(format!("nobody waits for {request}")))
     }
     pub fn finish(&mut self, request: RequestId, does: &Does) -> Made<()> {
         self.waits(request)?;
@@ -572,17 +567,8 @@ impl StandIn {
     }
     /// The user answers a question of the engine's.
     pub fn decide(&mut self, ask: AskId, yes: bool) -> Made<()> {
-        let asks = &self.desk.model().engine.asks;
-        let Some(question) = asks.get(&ask).cloned() else { return wrong(format_args!("the engine doesn't ask {ask}")) };
-        self.desk.does(|cx| {
-            if yes {
-                cx.model.engine.asks.remove(&ask);
-                cx.turn.decided.push(Decided::Agreed(question.asked.id, question.seen));
-            } else {
-                cx.turn_down(ask, Refusal::new(ErrorCode::Declined, "The user doesn't want this."));
-            }
-        });
-        Ok(())
+        let no = (!yes).then(|| Refusal::new(ErrorCode::Declined, "The user doesn't want this."));
+        if self.desk.decide(ask, no) { Ok(()) } else { wrong(format_args!("the engine doesn't ask {ask}")) }
     }
     /// Something that a domain says by itself.
     pub fn send(&mut self, link: LinkId, message: &Value) -> Made<()> {
